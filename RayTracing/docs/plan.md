@@ -88,6 +88,24 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
       `EnvironmentIrradianceA/B` and the SSR texture are decoded in their stages.
 - [ ] The game's device: DXR tier 1.1 (inline RayQuery), free VRAM at 4K.
 
+**Stage 1 design** (from stage 0's findings):
+- Find the game's pipelines by the resource names in their DXIL (NPC Motion's `shader_reflection.cpp` reads them):
+  the environment mesh shaders bind `MeshletsSRVs`/`ControlPointsSRVs`, the LOD passes `MeshletLODHierarchyNodesSRVs`,
+  skinned draws `BoneMatrices`, GPU-scene draws `View_PrimitiveSceneData`.
+- Resolve the bindless arrays (one element per rendering group) to buffers with NPC Motion's descriptor mirror
+  (`descriptors.cpp`), keyed by rendering group; drop a group's BLASes when its buffers are destroyed (streaming).
+- BLAS per primitive (prefab), one geometry per mesh: our compute pass walks each mesh's LOD hierarchy at the
+  error limit of `CurrentMeshMipIndices` and writes a uint32 index buffer (`UniqueVertexIndices[vertex offset +
+  local]`); the vertex buffer is the group's own `Positions` buffer (R32G32B32_FLOAT, stride 12), so no copies.
+  Built a few per frame, compacted later.
+- TLAS every frame from the control points (rotation + position + group origin, in translated world around the
+  camera), plus characters: our skinning pass into a buffer, BLAS refit every frame; GPU-scene draws from their
+  vertex and index buffers.
+- Check in game: inline ray queries from the camera, distance against the game's depth (dev dump compared offline).
+- Open until measured in game: the descriptor mirror's CPU cost with both add-ons installed (NPC Motion has its
+  own), how often the environment's descriptor arrays change, DXR tier and free VRAM. The first build is a probe
+  that logs exactly these.
+
 **Stage 1: the scene in an acceleration structure**
 - [ ] BLAS and TLAS built in game from the game's own data (environment cached, characters every frame).
 - [ ] Check: primary rays from the camera against our TLAS match the game's depth: median relative difference below
