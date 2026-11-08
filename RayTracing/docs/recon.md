@@ -159,3 +159,20 @@ at 2848).
   `SetPipelineState` are "all": no run was counted. Build 2 keeps one current pipeline.
 - RenderDoc lists only the array elements a dispatch read (`tools/rdc_array_extent.py`: 2, 7 and 2 elements at
   11450, 11623 and 4443, sparse: 2-4 and 6-9 at 11623), so the valid extent of an array is unknown on the CPU.
+
+## Probe session 2 (2026-11-08 15:29-15:31, build 4c2f689)
+
+- Found and running (per frame, walking and standing): 8 environment mesh pipelines (~25 dispatches a frame), 2
+  culling (~16), 5 LOD (~15-18) and 3 meshlet passes (~16): the LOD chain runs once per view (main view, shadow
+  cascades and others); 85 skinned (180-360 draws) and 17 GPU-scene pipelines (200-415 draws). Three pipelines had
+  one of the probed names but not the pair (reflection "failures", harmless).
+- Every dispatch binds a new descriptor table for its arrays (~20,000 different handles in 10 s, a few hundred
+  reused when the ring wraps): Unreal copies the descriptors into its online heap per dispatch. So our passes run
+  inside the game's command list at those dispatches, where the tables are valid, and put the game's state back.
+- Each bindless array is its own root descriptor table (binding 0), next to Unreal's two shared tables and root
+  constant buffers: e.g. the environment mesh shader's `MeshletsSRVs` (t0 space3) in root parameter 5, 9, 10, 11 or
+  12 depending on the pipeline; the LOD pass's hierarchy (t0 space10) in parameter 6 or 7; the meshlet pass's group
+  indices (t0 space9) in 7 or 8; the culling pass's mesh infos (t0 space4) in 7. Our compute root signature needs
+  one table with one unbounded SRV range per array we read, and gets the game's handle of that dispatch.
+- NPC Motion's byte search finds all 85 skinned shaders the bit-shift search finds: no NPC Motion bug.
+- The probe's callbacks cost about 0.2 ms of CPU time a frame; video memory in use settled at 8.0 GB.
