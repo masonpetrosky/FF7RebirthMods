@@ -1,13 +1,14 @@
-// FF7 Rebirth Ray Tracing, stage 1 probe build 2 (docs/plan.md, "Stage 1 design"). Logs in ReShade.log, every
+// FF7 Rebirth Ray Tracing, stage 1 probe build 3 (docs/plan.md, "Stage 1 design"). Logs in ReShade.log, every
 // LogSeconds, what the scene capture relies on and only the running game can tell:
 // - the device's ray tracing and mesh shader tiers and the video memory budget and usage;
 // - the game's pipelines found by the resource names in their DXIL (bit-shift search, dxil_names.hpp): the
 //   environment's mesh shaders, its culling, LOD and meshlet passes, skinned and GPU-scene vertex shaders, and how
 //   often each runs per frame;
-// - per kind, the descriptor tables bound at its dispatches (the root parameter holding its bindless arrays), and
-//   whether they stay the same from one window to the next: our GPU passes will read the game's data through them;
-// - the root signature layouts of those passes, once;
-// - skinned pipelines found by NPC Motion's plain byte search against the bit-shift search;
+// - the GPU read test (read_test.hpp): once per window, at the game's next pipeline bind after an environment mesh
+//   dispatch, our compute pass reads that dispatch's meshlets through the game's own tables and root constant buffers
+//   and reports a vertex count and the world-space bounding box one window later; then the game's compute root
+//   signature, its root arguments and the pipeline being bound are put back. It runs only when every root argument
+//   the game set in that command list is known, so the state can be restored exactly;
 // - what the probe's own callbacks cost. There is no descriptor mirror (1.2-2.5 ms a frame in probe build 1).
 // SPDX-License-Identifier: MIT
 
@@ -22,15 +23,14 @@
 #include <cstdio>
 #include <filesystem>
 #include <mutex>
-#include <set>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "descriptors.hpp"
 #include "dxil_names.hpp"
+#include "read_test.hpp"
 #include "shader_reflection.hpp"
 
 using namespace reshade::api;
@@ -43,6 +43,8 @@ ff7rt::ShaderReflection g_reflection;
 std::string g_reflection_error;
 fs::path g_ini_path;
 double g_log_seconds = 10.0;
+bool g_read_test_enabled = true;
+UINT g_srv_increment = 0;
 
 void Log(reshade::log::level level, const std::string& message) {
   reshade::log::message(level, ("FF7 Rebirth Ray Tracing: " + message).c_str());
@@ -90,36 +92,13 @@ const char* KindName(Kind kind) {
   }
 }
 
-// The array whose root parameter (descriptor table) a kind's dispatches are followed by, and the second name the
-// reflection is asked for alongside it.
-struct Probe {
-  const char* array;
-  const char* other;
-  shader_stage stage;
-};
-
-Probe ProbeOf(Kind kind) {
-  switch (kind) {
-    case Kind::environment_mesh: return {"MeshletsSRVs", "ControlPointsSRVs", shader_stage::mesh};
-    case Kind::cull_pass: return {"MeshInfosSRVs", "ControlPointsSRVs", shader_stage::compute};
-    case Kind::lod_pass: return {"MeshletLODHierarchyNodesSRVs", "ControlPointsSRVs", shader_stage::compute};
-    case Kind::meshlet_pass: return {"MeshletGroupIndicesSRVs", "CullDataSRVs", shader_stage::compute};
-    default: return {nullptr, nullptr, shader_stage::vertex};
-  }
-}
-
 struct PipelineInfo {
   Kind kind = Kind::none;
-  bool has_binding = false;
-  ff7rt::Binding binding;  // the probed array's register
 };
 
 std::shared_mutex g_pipelines_mutex;
 std::unordered_map<uint64_t, PipelineInfo> g_pipelines;
 std::atomic<uint32_t> g_known[kKinds];
-std::atomic<uint32_t> g_reflection_failures{0};
-std::atomic<uint32_t> g_skinned_plain{0};  // skinned vertex shaders NPC Motion's plain byte search finds
-std::atomic<uint32_t> g_skinned_names{0};  // ... and the bit-shift search
 
 const shader_desc* Shader(const pipeline_subobject& subobject) {
   const auto* s = static_cast<const shader_desc*>(subobject.data);
@@ -130,64 +109,95 @@ Kind Classify(pipeline_subobject_type type, const shader_desc& s) {
   const auto has = [&](const char* name) { return ff7rt::ContainsName(s.code, s.code_size, name); };
   switch (type) {
     case pipeline_subobject_type::mesh_shader:
-      return has("MeshletsSRVs") && has("ControlPointsSRVs") ? Kind::environment_mesh : Kind::none;
+      return has("MeshletsSRVs") && has("ControlPointsSRVs") && has("PositionsSRVs") &&
+                     has("UniqueVertexIndicesSRVs") && has("BatchedMeshletsSRV")
+                 ? Kind::environment_mesh
+                 : Kind::none;
     case pipeline_subobject_type::compute_shader:
       if (has("MeshletLODHierarchyNodesSRVs")) return Kind::lod_pass;
       if (has("MeshletGroupIndicesSRVs") && has("CullDataSRVs")) return Kind::meshlet_pass;
       if (has("CurrentMeshMipIndicesSRVs") && has("MeshInfosSRVs")) return Kind::cull_pass;
       return Kind::none;
-    case pipeline_subobject_type::vertex_shader: {
-      const bool names = has("PreviousBoneMatrices");
-      if (names) {
-        ++g_skinned_names;
-        if (ff7rt::ContainsBytes(s.code, s.code_size, "PreviousBoneMatrices")) ++g_skinned_plain;
-        return Kind::skinned;
-      }
+    case pipeline_subobject_type::vertex_shader:
+      if (has("PreviousBoneMatrices")) return Kind::skinned;
       return has("View_PrimitiveSceneData") ? Kind::gpu_scene : Kind::none;
-    }
     default:
       return Kind::none;
   }
 }
 
+// The registers of the environment mesh shader's resources the read test binds (the same in every environment mesh
+// pipeline seen so far; checked per pipeline with the reflection).
+struct EnvRegisters {
+  ff7rt::Binding batched, control_points, meshlets, unique_vertex_indices, positions;
+};
+std::unordered_map<uint64_t, EnvRegisters> g_env_registers;  // under g_pipelines_mutex
+std::atomic<uint32_t> g_env_unreflected{0};
+
 void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_subobject* subobjects, pipeline pipeline) {
   const Timer timer;
   PipelineInfo info;
+  EnvRegisters regs;
+  bool has_regs = false;
   for (uint32_t i = 0; i < count && info.kind == Kind::none; ++i) {
     const shader_desc* s = Shader(subobjects[i]);
     if (s == nullptr) continue;
     info.kind = Classify(subobjects[i].type, *s);
-    if (info.kind == Kind::none) continue;
-    const Probe probe = ProbeOf(info.kind);
-    if (probe.array != nullptr) {
+    if (info.kind == Kind::environment_mesh) {
       ff7rt::Binding unused;
-      info.has_binding = g_reflection.FindPair(s->code, s->code_size, probe.array, probe.other, &info.binding, &unused);
-      if (!info.has_binding) ++g_reflection_failures;
+      has_regs = g_reflection.FindPair(s->code, s->code_size, "BatchedMeshletsSRV", "ControlPointsSRVs", &regs.batched,
+                                       &regs.control_points) &&
+                 g_reflection.FindPair(s->code, s->code_size, "MeshletsSRVs", "UniqueVertexIndicesSRVs", &regs.meshlets,
+                                       &regs.unique_vertex_indices) &&
+                 g_reflection.FindPair(s->code, s->code_size, "PositionsSRVs", "MeshletsSRVs", &regs.positions, &unused);
+      if (!has_regs) ++g_env_unreflected;
     }
   }
   if (info.kind == Kind::none) return;
   ++g_known[static_cast<int>(info.kind)];
   std::unique_lock lock(g_pipelines_mutex);
   g_pipelines[pipeline.handle] = info;
+  if (has_regs) g_env_registers[pipeline.handle] = regs;
 }
 
 void OnDestroyPipeline(device*, pipeline pipeline) {
   std::unique_lock lock(g_pipelines_mutex);
   g_pipelines.erase(pipeline.handle);
+  g_env_registers.erase(pipeline.handle);
 }
 
 // ---------------------------------------------------------------------------------------------
-// Command lists: Direct3D 12 has one pipeline state slot, but separate graphics and compute root arguments
+// Command lists: Direct3D 12 has one pipeline state slot, but separate graphics and compute root arguments, which
+// are followed here per root parameter so the compute ones can be put back after our pass.
+
+struct RootBuffer {
+  descriptor_type type = descriptor_type::sampler;  // sampler = not set
+  buffer_range range = {};
+};
 
 struct Bound {
   pipeline_layout layout = {0};
   std::vector<descriptor_table> tables;
+  std::vector<RootBuffer> buffers;
+  std::vector<std::vector<uint32_t>> constants;
+
+  void Use(pipeline_layout l) {
+    if (layout == l) return;
+    layout = l;
+    tables.clear();
+    buffers.clear();
+    constants.clear();
+  }
 };
 
 struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData {
   PipelineInfo current;
+  uint64_t current_pipeline = 0;
   Bound graphics;
   Bound compute;
+  bool pending = false;  // a read test to record at the next pipeline bind
+  uint64_t pending_window = 0;
+  ff7rt::read_test::Inputs pending_inputs;
 };
 
 void OnInitCommandList(command_list* cmd_list) { cmd_list->create_private_data<CommandListData>(); }
@@ -197,62 +207,204 @@ void OnResetCommandList(command_list* cmd_list) {
   if (auto* data = cmd_list->get_private_data<CommandListData>()) *data = CommandListData{};
 }
 
-void OnBindPipeline(command_list* cmd_list, pipeline_stage, pipeline pipeline) {
-  auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr) return;
-  std::shared_lock lock(g_pipelines_mutex);
-  const auto it = g_pipelines.find(pipeline.handle);
-  data->current = it != g_pipelines.end() ? it->second : PipelineInfo{};
+Bound& BoundFor(CommandListData& data, shader_stage stages) {
+  return (stages & shader_stage::compute) != 0 ? data.compute : data.graphics;
 }
 
 void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t first,
                             uint32_t count, const descriptor_table* tables, uint32_t, const uint32_t*) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return;
-  Bound& bound = (stages & shader_stage::compute) != 0 ? data->compute : data->graphics;
-  if (bound.layout != layout) {
-    bound.layout = layout;
-    bound.tables.clear();
-  }
+  Bound& bound = BoundFor(*data, stages);
+  bound.Use(layout);
   if (bound.tables.size() < first + count) bound.tables.resize(first + count);
   for (uint32_t i = 0; i < count; ++i) bound.tables[first + i] = tables[i];
 }
 
+void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
+                       const descriptor_table_update& update) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr || update.count == 0 || update.descriptors == nullptr) return;
+  Bound& bound = BoundFor(*data, stages);
+  bound.Use(layout);
+  if (bound.buffers.size() <= param) bound.buffers.resize(param + 1);
+  switch (update.type) {
+    case descriptor_type::constant_buffer:
+    case descriptor_type::buffer_shader_resource_view:
+    case descriptor_type::buffer_unordered_access_view:
+      bound.buffers[param] = {update.type, static_cast<const buffer_range*>(update.descriptors)[0]};
+      break;
+    default:
+      bound.buffers[param] = {};  // not a root buffer we can put back
+      break;
+  }
+}
+
+void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
+                     uint32_t first, uint32_t count, const void* values) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return;
+  Bound& bound = BoundFor(*data, stages);
+  bound.Use(layout);
+  if (bound.constants.size() <= param) bound.constants.resize(param + 1);
+  std::vector<uint32_t>& c = bound.constants[param];
+  if (c.size() < first + count) c.resize(first + count);
+  memcpy(c.data() + first, values, count * sizeof(uint32_t));
+}
+
+D3D12_GPU_VIRTUAL_ADDRESS Address(const buffer_range& range) {
+  if (range.buffer.handle == 0) return 0;
+  return reinterpret_cast<ID3D12Resource*>(range.buffer.handle)->GetGPUVirtualAddress() + range.offset;
+}
+
+bool IsTable(pipeline_layout_param_type type) {
+  return type == pipeline_layout_param_type::descriptor_table ||
+         type == pipeline_layout_param_type::descriptor_table_with_flags;
+}
+
+// Whether every root argument of the compute layout set in this command list is known (so it can be put back).
+bool CanRestore(const ff7rt::Descriptors& descriptors, const Bound& bound, std::string* why) {
+  if (bound.layout == 0) return true;
+  const std::vector<pipeline_layout_param_type> types = descriptors.ParamTypes(bound.layout);
+  if (types.empty()) {
+    *why = "unknown compute layout";
+    return false;
+  }
+  for (size_t i = 0; i < types.size(); ++i) {
+    if (IsTable(types[i])) {
+      if (i >= bound.tables.size() || bound.tables[i] == 0) {
+        *why = "compute table " + std::to_string(i) + " not seen";
+        return false;
+      }
+    } else if (types[i] == pipeline_layout_param_type::push_constants) {
+      if (i >= bound.constants.size() || bound.constants[i].empty()) {
+        *why = "compute root constants " + std::to_string(i) + " not seen";
+        return false;
+      }
+    } else if (i >= bound.buffers.size() || bound.buffers[i].type == descriptor_type::sampler ||
+               bound.buffers[i].range.buffer.handle == 0) {
+      *why = "compute root buffer " + std::to_string(i) + " not seen";
+      return false;
+    }
+  }
+  return true;
+}
+
+void RestoreCompute(ID3D12GraphicsCommandList* list, const Bound& bound) {
+  if (bound.layout == 0) return;
+  list->SetComputeRootSignature(reinterpret_cast<ID3D12RootSignature*>(bound.layout.handle));
+  for (UINT i = 0; i < bound.tables.size(); ++i)
+    if (bound.tables[i] != 0) list->SetComputeRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{bound.tables[i].handle});
+  for (UINT i = 0; i < bound.buffers.size(); ++i) {
+    const RootBuffer& b = bound.buffers[i];
+    const D3D12_GPU_VIRTUAL_ADDRESS address = Address(b.range);
+    if (address == 0) continue;
+    if (b.type == descriptor_type::constant_buffer) list->SetComputeRootConstantBufferView(i, address);
+    if (b.type == descriptor_type::buffer_shader_resource_view) list->SetComputeRootShaderResourceView(i, address);
+    if (b.type == descriptor_type::buffer_unordered_access_view) list->SetComputeRootUnorderedAccessView(i, address);
+  }
+  for (UINT i = 0; i < bound.constants.size(); ++i)
+    if (!bound.constants[i].empty())
+      list->SetComputeRoot32BitConstants(i, static_cast<UINT>(bound.constants[i].size()), bound.constants[i].data(), 0);
+}
+
 // ---------------------------------------------------------------------------------------------
-// Per-window counters and the tables seen at each kind's dispatches
+// Per-window counters, and the read test
 
 std::atomic<uint64_t> g_frames{0};
+std::atomic<uint64_t> g_window{1};  // the current logging window's number
 std::atomic<uint64_t> g_runs[kKinds];
-std::atomic<uint64_t> g_unlocated[kKinds];
+std::atomic<bool> g_test_wanted{true};
+std::atomic<uint64_t> g_tests_recorded{0};
+std::mutex g_note_mutex;
+std::string g_test_note;  // why the test did not run this window, if it did not
 
-std::mutex g_tables_mutex;
-std::set<uint64_t> g_tables[kKinds];           // this window
-std::set<uint64_t> g_previous_tables[kKinds];  // the last window
-std::unordered_set<uint64_t> g_described_layouts;
-std::vector<std::string> g_layout_notes;
+void SetNote(const std::string& note) {
+  std::lock_guard lock(g_note_mutex);
+  g_test_note = note;
+}
 
-void Note(Kind kind, command_list* cmd_list, const CommandListData& data) {
-  ++g_runs[static_cast<int>(kind)];
-  if (!data.current.has_binding) return;
-  const Probe probe = ProbeOf(kind);
-  const Bound& bound = probe.stage == shader_stage::compute ? data.compute : data.graphics;
-  const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
+bool LocateTable(const ff7rt::Descriptors& descriptors, const Bound& bound, const ff7rt::Binding& b, uint64_t* handle) {
   ff7rt::Descriptors::Slot slot;
-  if (descriptors == nullptr || !descriptors->LocateShaderResource(bound.layout, bound.tables, probe.stage,
-                                                                   data.current.binding.reg,
-                                                                   data.current.binding.space, &slot)) {
-    ++g_unlocated[static_cast<int>(kind)];
+  if (!descriptors.LocateShaderResource(bound.layout, bound.tables, shader_stage::mesh, b.reg, b.space, &slot))
+    return false;
+  *handle = bound.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
+  return true;
+}
+
+bool LocateRootCbv(const ff7rt::Descriptors& descriptors, const Bound& bound, uint32_t reg,
+                   D3D12_GPU_VIRTUAL_ADDRESS* address) {
+  uint32_t param = 0;
+  if (!descriptors.LocateRootConstantBuffer(bound.layout, shader_stage::mesh, reg, 0, &param) ||
+      param >= bound.buffers.size() || bound.buffers[param].type != descriptor_type::constant_buffer)
+    return false;
+  *address = Address(bound.buffers[param].range);
+  return *address != 0;
+}
+
+// At an environment mesh dispatch: gather the read test's inputs and leave it pending for the next pipeline bind.
+void PrepareReadTest(command_list* cmd_list, CommandListData& data) {
+  if (!g_read_test_enabled || data.pending || !ff7rt::read_test::ready() || !g_test_wanted.load()) return;
+  const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
+  if (descriptors == nullptr) return;
+  EnvRegisters regs;
+  {
+    std::shared_lock lock(g_pipelines_mutex);
+    const auto it = g_env_registers.find(data.current_pipeline);
+    if (it == g_env_registers.end()) return;
+    regs = it->second;
+  }
+  if (regs.batched.reg != 0 || regs.batched.space != 0) {
+    SetNote("BatchedMeshletsSRV is not t0 space0");
     return;
   }
-  std::lock_guard lock(g_tables_mutex);
-  g_tables[static_cast<int>(kind)].insert(bound.tables[slot.param].handle);
-  if (g_described_layouts.insert(bound.layout.handle).second) {
-    char head[160];
-    snprintf(head, sizeof(head), "%s: %s (t%u space%u) in root parameter %u, binding %u of %s", KindName(kind),
-             probe.array, data.current.binding.reg, data.current.binding.space, slot.param, slot.binding,
-             descriptors->Describe(bound.layout).c_str());
-    g_layout_notes.push_back(head);
+  ff7rt::read_test::Inputs in;
+  const Bound& g = data.graphics;
+  if (!LocateTable(*descriptors, g, regs.batched, &in.space0) ||
+      !LocateTable(*descriptors, g, regs.control_points, &in.control_points) ||
+      !LocateTable(*descriptors, g, regs.meshlets, &in.meshlets) ||
+      !LocateTable(*descriptors, g, regs.unique_vertex_indices, &in.unique_vertex_indices) ||
+      !LocateTable(*descriptors, g, regs.positions, &in.positions)) {
+    SetNote("an array's table was not found at the dispatch (" + descriptors->Describe(g.layout) + ")");
+    return;
   }
+  if (!LocateRootCbv(*descriptors, g, 0, &in.globals) || !LocateRootCbv(*descriptors, g, 1, &in.view) ||
+      !LocateRootCbv(*descriptors, g, 2, &in.groups)) {
+    SetNote("a root constant buffer b0-b2 was not found at the dispatch (" + descriptors->Describe(g.layout) + ")");
+    return;
+  }
+  data.pending = true;
+  data.pending_window = g_window.load();
+  data.pending_inputs = in;
+}
+
+// At the game's next pipeline bind on that command list: record the test, then put the game's state back.
+void RunPendingReadTest(command_list* cmd_list, CommandListData& data, pipeline bound_now) {
+  data.pending = false;
+  const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
+  std::string why;
+  if (descriptors == nullptr || !CanRestore(*descriptors, data.compute, &why)) {
+    SetNote("not recorded: " + why);
+    return;
+  }
+  if (!g_test_wanted.exchange(false)) return;  // another command list took this window's test
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  ff7rt::read_test::Record(list, data.pending_inputs, data.pending_window);
+  RestoreCompute(list, data.compute);
+  cmd_list->bind_pipeline(pipeline_stage::all, bound_now);
+  ++g_tests_recorded;
+  SetNote({});
+}
+
+void OnBindPipeline(command_list* cmd_list, pipeline_stage, pipeline pipeline) {
+  const Timer timer;
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return;
+  if (data->pending && pipeline.handle != 0) RunPendingReadTest(cmd_list, *data, pipeline);
+  data->current_pipeline = pipeline.handle;
+  std::shared_lock lock(g_pipelines_mutex);
+  const auto it = g_pipelines.find(pipeline.handle);
+  data->current = it != g_pipelines.end() ? it->second : PipelineInfo{};
 }
 
 bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource, uint64_t, uint32_t, uint32_t) {
@@ -260,20 +412,21 @@ bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, res
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
   const Kind kind = data->current.kind;
-  if (kind == Kind::environment_mesh && (type == indirect_command::dispatch_mesh || type == indirect_command::unknown))
-    Note(kind, cmd_list, *data);
-  else if ((kind == Kind::cull_pass || kind == Kind::lod_pass || kind == Kind::meshlet_pass) &&
-           (type == indirect_command::dispatch || type == indirect_command::unknown))
-    Note(kind, cmd_list, *data);
+  if (kind == Kind::environment_mesh && (type == indirect_command::dispatch_mesh || type == indirect_command::unknown)) {
+    ++g_runs[static_cast<int>(kind)];
+    PrepareReadTest(cmd_list, *data);
+  } else if ((kind == Kind::cull_pass || kind == Kind::lod_pass || kind == Kind::meshlet_pass) &&
+             (type == indirect_command::dispatch || type == indirect_command::unknown)) {
+    ++g_runs[static_cast<int>(kind)];
+  }
   return false;
 }
 
 bool OnDispatch(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
-  const Timer timer;
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
   const Kind kind = data->current.kind;
-  if (kind == Kind::cull_pass || kind == Kind::lod_pass || kind == Kind::meshlet_pass) Note(kind, cmd_list, *data);
+  if (kind == Kind::cull_pass || kind == Kind::lod_pass || kind == Kind::meshlet_pass) ++g_runs[static_cast<int>(kind)];
   return false;
 }
 
@@ -285,7 +438,7 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t, uint32_t, uint32_t, int32_t
 }
 
 // ---------------------------------------------------------------------------------------------
-// Device: ray tracing tier, mesh shaders, video memory
+// Device
 
 IDXGIAdapter3* g_adapter = nullptr;
 
@@ -297,13 +450,10 @@ void OnInitDevice(device* dev) {
   if (SUCCEEDED(native->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))))
     text += "ray tracing tier " + std::to_string(options5.RaytracingTier / 10) + "." +
             std::to_string(options5.RaytracingTier % 10);
-  D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7 = {};
-  if (SUCCEEDED(native->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &options7, sizeof(options7))))
-    text += ", mesh shader tier " + std::to_string(options7.MeshShaderTier / 10) + "." +
-            std::to_string(options7.MeshShaderTier % 10);
-  wchar_t system_dir[MAX_PATH];
-  GetSystemDirectoryW(system_dir, MAX_PATH);
+  g_srv_increment = native->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   if (g_adapter == nullptr) {
+    wchar_t system_dir[MAX_PATH];
+    GetSystemDirectoryW(system_dir, MAX_PATH);
     if (HMODULE dxgi = LoadLibraryW((fs::path(system_dir) / L"dxgi.dll").c_str())) {
       using CreateFactory = HRESULT(WINAPI*)(UINT, REFIID, void**);
       auto create = reinterpret_cast<CreateFactory>(GetProcAddress(dxgi, "CreateDXGIFactory2"));
@@ -314,8 +464,17 @@ void OnInitDevice(device* dev) {
       }
     }
   }
+  if (g_read_test_enabled && !ff7rt::read_test::ready()) {
+    std::string error;
+    if (ff7rt::read_test::Initialize(native, &error))
+      text += "; read test ready";
+    else
+      text += "; read test not available: " + error;
+  }
   Log(reshade::log::level::info, "Device: " + text + ".");
 }
+
+void OnDestroyDevice(device*) { ff7rt::read_test::Shutdown(); }
 
 std::string VideoMemory() {
   if (g_adapter == nullptr) return "video memory unknown";
@@ -328,13 +487,12 @@ std::string VideoMemory() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The log line, once per window
+// The log lines, once per window
 
 void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
   static uint64_t window_start = Now();
   static uint64_t last_frames = 0;
   static uint64_t last_runs[kKinds] = {};
-  static uint64_t last_unlocated[kKinds] = {};
   static uint64_t last_callback_ticks = 0;
   static const double frequency = Frequency();
   const uint64_t frames = ++g_frames;
@@ -345,39 +503,38 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
   char line[512];
   snprintf(line, sizeof(line), "%.0f frames in %.1f s. Per frame:", n, seconds);
   std::string text = line;
-  std::lock_guard lock(g_tables_mutex);
   for (int k = 1; k < kKinds; ++k) {
-    const uint64_t runs = g_runs[k].load(), unlocated = g_unlocated[k].load();
-    snprintf(line, sizeof(line), " %s %.1f (%u pipelines", KindName(static_cast<Kind>(k)), (runs - last_runs[k]) / n,
+    const uint64_t runs = g_runs[k].load();
+    snprintf(line, sizeof(line), " %s %.1f (%u)", KindName(static_cast<Kind>(k)), (runs - last_runs[k]) / n,
              g_known[k].load());
     text += line;
-    if (ProbeOf(static_cast<Kind>(k)).array != nullptr) {
-      size_t kept = 0;
-      for (uint64_t t : g_tables[k]) kept += g_previous_tables[k].count(t);
-      snprintf(line, sizeof(line), "; %zu tables, %zu of them also last window; %.1f unlocated",
-               g_tables[k].size(), kept, (unlocated - last_unlocated[k]) / n);
-      text += line;
-      g_previous_tables[k] = std::move(g_tables[k]);
-      g_tables[k].clear();
-    }
-    text += ")";
     last_runs[k] = runs;
-    last_unlocated[k] = unlocated;
   }
   const uint64_t ticks = g_callback_ticks.load();
-  snprintf(line, sizeof(line), ". Skinned shaders: %u by name, %u of them by NPC Motion's byte search.",
-           g_skinned_names.load(), g_skinned_plain.load());
-  text += line;
-  snprintf(line, sizeof(line), " This add-on's callbacks: %.1f us a frame. ", 1e6 * (ticks - last_callback_ticks) / frequency / n);
+  snprintf(line, sizeof(line), ". This add-on's callbacks: %.1f us a frame. ",
+           1e6 * (ticks - last_callback_ticks) / frequency / n);
   text += line;
   text += VideoMemory() + ".";
-  if (g_reflection_failures != 0) text += " Reflection failures: " + std::to_string(g_reflection_failures.load()) + ".";
+  if (g_env_unreflected != 0) text += " Environment pipelines without reflected registers: " +
+                                      std::to_string(g_env_unreflected.load()) + ".";
   Log(reshade::log::level::info, text);
-  for (const std::string& note : g_layout_notes) Log(reshade::log::level::info, "Layout: " + note);
-  g_layout_notes.clear();
+  // The read test recorded in the window before this one (the GPU is long done with it).
+  if (g_read_test_enabled) {
+    const uint64_t window = g_window.load();
+    std::string note;
+    {
+      std::lock_guard lock(g_note_mutex);
+      note = g_test_note;
+    }
+    Log(reshade::log::level::info, "Window " + std::to_string(window - 1) + " " +
+                                       ff7rt::read_test::Read(window - 1) + " (tests recorded so far: " +
+                                       std::to_string(g_tests_recorded.load()) + (note.empty() ? "" : "; " + note) + ").");
+  }
   window_start = now;
   last_frames = frames;
   last_callback_ticks = ticks;
+  ++g_window;
+  g_test_wanted = true;
 }
 
 void Initialize(HMODULE module) {
@@ -386,11 +543,14 @@ void Initialize(HMODULE module) {
   const fs::path dir = fs::path(path).parent_path();
   g_ini_path = dir / "FF7RebirthRayTracing.ini";
   g_log_seconds = std::max(1, ReadIniInt(L"LogSeconds", 10));
+  g_read_test_enabled = ReadIniInt(L"ReadTest", 1) != 0;
   // NPC Motion and the Vegetation and Hair Fix ship dxcompiler.dll in their folders.
   const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error))
-    Log(reshade::log::level::info, "Probe build 2 loaded; using " + g_reflection.path().string() + ".");
+    Log(reshade::log::level::info, std::string("Probe build 3 loaded; read test ") +
+                                       (g_read_test_enabled ? "on" : "off") + "; using " +
+                                       g_reflection.path().string() + ".");
   else
     Log(reshade::log::level::error, "No shader reflection: " + g_reflection_error);
 }
@@ -404,6 +564,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       Initialize(module);
       ff7rt::Descriptors::RegisterEvents(false);  // layouts only: no descriptor mirror
       reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+      reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
       reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
       reshade::register_event<reshade::addon_event::destroy_pipeline>(OnDestroyPipeline);
       reshade::register_event<reshade::addon_event::init_command_list>(OnInitCommandList);
@@ -411,6 +572,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       reshade::register_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
       reshade::register_event<reshade::addon_event::bind_pipeline>(OnBindPipeline);
       reshade::register_event<reshade::addon_event::bind_descriptor_tables>(OnBindDescriptorTables);
+      reshade::register_event<reshade::addon_event::push_descriptors>(OnPushDescriptors);
+      reshade::register_event<reshade::addon_event::push_constants>(OnPushConstants);
       reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(OnDrawOrDispatchIndirect);
       reshade::register_event<reshade::addon_event::dispatch>(OnDispatch);
       reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
@@ -418,6 +581,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       break;
     case DLL_PROCESS_DETACH:
       reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
+      reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
       ff7rt::Descriptors::UnregisterEvents();
       reshade::unregister_addon(module);
       if (g_adapter != nullptr) g_adapter->Release();

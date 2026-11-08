@@ -136,6 +136,14 @@ std::string Descriptors::Describe(pipeline_layout layout) const {
   return out;
 }
 
+std::vector<pipeline_layout_param_type> Descriptors::ParamTypes(pipeline_layout layout) const {
+  std::vector<pipeline_layout_param_type> types;
+  const auto it = layouts_.find(layout.handle);
+  if (it == layouts_.end()) return types;
+  for (const Param& p : it->second) types.push_back(p.type);
+  return types;
+}
+
 resource_view Descriptors::View(descriptor_heap heap, uint32_t offset) const {
   const auto it = heaps_.find(heap.handle);
   if (it == heaps_.end() || offset >= it->second.descriptors.size()) return {0};

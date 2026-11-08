@@ -8,14 +8,40 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>")
 
+# Our compute shaders, compiled to DXIL headers with the Windows SDK's dxc (which signs them with the dxil.dll next to
+# it): shader(<symbol> <file> <profile> <entry>) writes ${SHADER_DIR}/<symbol>.h. (NPC Motion's rule.)
+find_program(FXC fxc REQUIRED)
+get_filename_component(SDK_BIN_DIR ${FXC} DIRECTORY)
+find_program(DXC dxc HINTS ${SDK_BIN_DIR} NO_DEFAULT_PATH REQUIRED)
+set(SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+set(SHADER_HEADERS)
+function(shader symbol file profile entry)
+  set(header ${SHADER_DIR}/${symbol}.h)
+  add_custom_command(
+    OUTPUT ${header}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
+    COMMAND ${DXC} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
+    DEPENDS src/${file}
+    VERBATIM)
+  set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
+endfunction()
+shader(kReadTestClear read_test.hlsl cs_6_0 Clear)
+shader(kReadTestMain read_test.hlsl cs_6_0 Main)
+
 # The ReShade add-on (stage 1 probe build for now), with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing SHARED src/addon.cpp src/descriptors.cpp src/dxil_names.cpp src/shader_reflection.cpp
-            ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
-target_include_directories(FF7RebirthRayTracing PRIVATE src third_party/reshade third_party/imgui)
+            src/read_test.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc ${SHADER_HEADERS})
+target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} third_party/reshade third_party/imgui)
 target_link_libraries(FF7RebirthRayTracing PRIVATE d3d12)
 set_target_properties(FF7RebirthRayTracing PROPERTIES SUFFIX ".addon64")
 
 # Offline check of the pipeline recognition on shader containers dumped from captures (tests/reflect_test.cpp).
 add_executable(reflect_test tests/reflect_test.cpp src/dxil_names.cpp src/shader_reflection.cpp)
 target_include_directories(reflect_test PRIVATE src)
+
+# Offline check of the GPU read test on synthetic data in the game's formats, with the debug layer
+# (tests/read_test_test.cpp).
+add_executable(read_test_test tests/read_test_test.cpp src/read_test.cpp ${SHADER_HEADERS})
+target_include_directories(read_test_test PRIVATE src ${SHADER_DIR})
+target_link_libraries(read_test_test PRIVATE d3d12)

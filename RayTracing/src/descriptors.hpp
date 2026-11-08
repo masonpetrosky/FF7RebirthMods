@@ -42,6 +42,9 @@ class __declspec(uuid("7d2a4e91-3c5b-4f8e-a1d6-9b0c2e7f5a13")) Descriptors {
   // The layout's parameters in short form (for the log), e.g. "0:table(srv t0 x64 ps) 9:push(cbv b1 vs)".
   std::string Describe(reshade::api::pipeline_layout layout) const;
 
+  // The type of each root parameter of a layout (empty when the layout is unknown).
+  std::vector<reshade::api::pipeline_layout_param_type> ParamTypes(reshade::api::pipeline_layout layout) const;
+
   // The resource view last written to a heap slot (by the game's view creation, descriptor copies or updates).
   reshade::api::resource_view View(reshade::api::descriptor_heap heap, uint32_t offset) const;
 
