@@ -144,6 +144,14 @@ std::vector<pipeline_layout_param_type> Descriptors::ParamTypes(pipeline_layout 
   return types;
 }
 
+bool Descriptors::IsSamplerParam(pipeline_layout layout, size_t index) const {
+  const auto it = layouts_.find(layout.handle);
+  if (it == layouts_.end() || index >= it->second.size() || it->second[index].ranges.empty()) return false;
+  for (const descriptor_range& range : it->second[index].ranges)
+    if (range.type != descriptor_type::sampler) return false;
+  return true;
+}
+
 resource_view Descriptors::View(descriptor_heap heap, uint32_t offset) const {
   const auto it = heaps_.find(heap.handle);
   if (it == heaps_.end() || offset >= it->second.descriptors.size()) return {0};

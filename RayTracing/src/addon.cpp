@@ -275,6 +275,7 @@ bool CanRestore(const ff7rt::Descriptors& descriptors, const Bound& bound, std::
     return false;
   }
   for (size_t i = 0; i < types.size(); ++i) {
+    if (!IsTable(types[i]) && descriptors.IsSamplerParam(bound.layout, i)) continue;  // static samplers
     if (IsTable(types[i])) {
       if (i >= bound.tables.size() || bound.tables[i] == 0) *unset += " table" + std::to_string(i);
     } else if (types[i] == pipeline_layout_param_type::push_constants) {

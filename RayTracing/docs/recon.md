@@ -185,3 +185,13 @@ at 2848).
   the game sets it before its own shaders read it, so unset tables and root constants need nothing. Root buffers
   (CBV/SRV/UAV) still block when unseen: ReShade reports them only when it can resolve their address. Build 3b also
   prefers command lists with no compute state for the first 200 environment dispatches of a window.
+
+## Probe session 4 (2026-11-08 15:48-15:50, build e744440)
+
+- The game ran and exited normally; the read test again did not run: "compute root buffer 4 not seen" in a compute
+  layout `0:table(srv x64) 1:table(uav x16) 2:push(cbv b0) 3:constants() 4:push(6 samplers, space 1000)`. Parameter
+  4 is how ReShade lists a Direct3D 12 root signature's static samplers (after the real parameters): part of the
+  root signature, nothing to bind or put back. Build 3c skips sampler-only parameters.
+- ReShade has no event for `SetComputeRootSignature`; the layout comes with the argument events. Unreal sets a root
+  signature's arguments right after the root signature, with no pipeline bind in between, so at the test (a pipeline
+  bind) the tracked layout is the bound one.

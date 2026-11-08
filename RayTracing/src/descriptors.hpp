@@ -45,6 +45,10 @@ class __declspec(uuid("7d2a4e91-3c5b-4f8e-a1d6-9b0c2e7f5a13")) Descriptors {
   // The type of each root parameter of a layout (empty when the layout is unknown).
   std::vector<reshade::api::pipeline_layout_param_type> ParamTypes(reshade::api::pipeline_layout layout) const;
 
+  // Whether parameter `index` holds only samplers: ReShade lists a Direct3D 12 root signature's static samplers as an
+  // extra parameter after the real ones; they are part of the root signature, with nothing to bind or put back.
+  bool IsSamplerParam(reshade::api::pipeline_layout layout, size_t index) const;
+
   // The resource view last written to a heap slot (by the game's view creation, descriptor copies or updates).
   reshade::api::resource_view View(reshade::api::descriptor_heap heap, uint32_t offset) const;
 
