@@ -6,8 +6,10 @@
 //   walk the 8-wide hierarchy (416-byte nodes) from the root: a child (reference at +384 + 4 c) is visited when
 //   limit < its error (+256 + 16 c, .w); a reference with the top bit set is a LOD group (64 bytes: first entry,
 //   count) whose meshlets (MeshletGroupIndices) are taken when their own error (CullData +32) is at most the limit.
-// The thread counts first, takes its output range with one atomic add, then walks again to write. Every read is
-// bounded by the copy's sizes (Constants); anything out of range is counted, never followed.
+// The thread counts first, takes its output range with one atomic add, then walks again to write (mesh, meshlet)
+// pairs, the decode's work list (capture_decode.hlsl). Every read is bounded by the copy's sizes (Constants), and a
+// walk visits at most node_count nodes (a tree visits each once; a cycle in a torn copy must not hang the GPU);
+// anything out of range is counted, never followed.
 // SPDX-License-Identifier: MIT
 
 ByteAddressBuffer MeshInfos : register(t0);
@@ -19,7 +21,7 @@ ByteAddressBuffer CullData : register(t5);
 
 // Per mesh 16 bytes: meshlet count, first output entry, root node, limit (float bits).
 RWByteAddressBuffer MeshOut : register(u0);
-// The selected meshlets (uint each), each mesh's run contiguous.
+// The selected meshlets, uint2 (mesh, meshlet) each, each mesh's run contiguous.
 RWByteAddressBuffer MeshletOut : register(u1);
 // 0 entries taken, 4 meshes that did not fit, 8 meshes with an out-of-range reference, 12 deepest stack.
 RWByteAddressBuffer Counters : register(u2);
@@ -37,16 +39,20 @@ cbuffer Constants : register(b0) {
 
 static const uint kStack = 64;
 
-uint Walk(uint root, float limit, bool write, uint base, inout bool bad, inout uint deepest) {
+uint Walk(uint mesh, uint root, float limit, bool write, uint base, inout bool bad, inout uint deepest) {
   uint stack[kStack];
   uint top = 0;
   stack[top++] = root;
-  uint n = 0;
+  uint n = 0, visits = 0;
   while (top > 0) {
     const uint node = stack[--top];
     if (node >= node_count) {
       bad = true;
       continue;
+    }
+    if (++visits > node_count) {
+      bad = true;  // more visits than nodes: not a tree
+      break;
     }
     for (uint c = 0; c < 8; ++c) {
       const int ref = asint(Nodes.Load(node * 416 + 384 + 4 * c));
@@ -59,18 +65,18 @@ uint Walk(uint root, float limit, bool write, uint base, inout bool bad, inout u
           continue;
         }
         const uint first = LodGroups.Load(group * 64), count = LodGroups.Load(group * 64 + 4);
+        if (first > index_count || count > index_count - first) {
+          bad = true;
+          continue;
+        }
         for (uint e = first; e < first + count; ++e) {
-          if (e >= index_count) {
-            bad = true;
-            break;
-          }
           const uint m = GroupIndices.Load(e * 4);
           if (m >= meshlet_count) {
             bad = true;
             continue;
           }
           if (asfloat(CullData.Load(m * 68 + 32)) <= limit) {
-            if (write) MeshletOut.Store((base + n) * 4, m);
+            if (write) MeshletOut.Store2((base + n) * 8, uint2(mesh, m));
             ++n;
           }
         }
@@ -98,15 +104,15 @@ uint Walk(uint root, float limit, bool write, uint base, inout bool bad, inout u
   const float limit = asfloat(MeshInfos.Load(record + 48 + 4 * min(mip, 15u)));
   bool bad = false;
   uint deepest = 0;
-  uint n = Walk(root, limit, false, 0, bad, deepest);
+  uint n = Walk(mesh, root, limit, false, 0, bad, deepest);
   uint base = 0;
   Counters.InterlockedAdd(0, n, base);
   uint unused_value;
-  if (base + n > capacity) {
+  if (base > capacity || n > capacity - base) {
     Counters.InterlockedAdd(4, 1, unused_value);
     n = 0;
   } else if (n > 0) {
-    Walk(root, limit, true, base, bad, deepest);
+    Walk(mesh, root, limit, true, base, bad, deepest);
   }
   MeshOut.Store4(mesh * 16, uint4(n, base, root, asuint(limit)));
   if (bad) Counters.InterlockedAdd(8, 1, unused_value);

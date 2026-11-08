@@ -1,0 +1,174 @@
+// Shared Direct3D 12 plumbing for the offline tests: a device with the debug layer (and optionally GPU-based
+// validation), buffers, one-shot submissions, readbacks, and the debug layer's error count.
+// Default-heap buffers are created in COMMON state and every submission is its own ExecuteCommandLists, so buffers
+// are promoted implicitly to their first use in a list and decay back to COMMON after it.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <d3d12.h>
+#include <d3d12sdklayers.h>
+#include <windows.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <vector>
+
+namespace ff7rt::test {
+
+inline std::vector<uint8_t> ReadFile(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  return std::vector<uint8_t>((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+template <class T>
+std::vector<T> ReadArray(const std::filesystem::path& path) {
+  const std::vector<uint8_t> bytes = ReadFile(path);
+  std::vector<T> values(bytes.size() / sizeof(T));
+  if (!values.empty()) memcpy(values.data(), bytes.data(), values.size() * sizeof(T));
+  return values;
+}
+
+class Gpu {
+ public:
+  ID3D12Device* device = nullptr;
+
+  bool Init(bool gpu_based_validation) {
+    ID3D12Debug* debug = nullptr;
+    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
+      debug->EnableDebugLayer();
+      ID3D12Debug1* debug1 = nullptr;
+      if (gpu_based_validation && SUCCEEDED(debug->QueryInterface(IID_PPV_ARGS(&debug1)))) {
+        debug1->SetEnableGPUBasedValidation(TRUE);
+        debug1->Release();
+      }
+      debug->Release();
+    }
+    if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) return false;
+    device->QueryInterface(IID_PPV_ARGS(&info_));
+    D3D12_COMMAND_QUEUE_DESC qd = {D3D12_COMMAND_LIST_TYPE_DIRECT, 0, D3D12_COMMAND_QUEUE_FLAG_NONE, 0};
+    return SUCCEEDED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue_))) &&
+           SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_))) &&
+           (event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr)) != nullptr;
+  }
+
+  // A buffer of at least `size` bytes (a 256-byte multiple); an upload buffer gets `data`, zero-padded.
+  ID3D12Resource* Buffer(D3D12_HEAP_TYPE type, size_t size, D3D12_RESOURCE_FLAGS flags,
+                         const void* data = nullptr) const {
+    D3D12_HEAP_PROPERTIES heap = {};
+    heap.Type = type;
+    D3D12_RESOURCE_DESC desc = {};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = std::max<size_t>((size + 255) & ~size_t{255}, 256);
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    desc.Flags = flags;
+    const D3D12_RESOURCE_STATES state = type == D3D12_HEAP_TYPE_UPLOAD     ? D3D12_RESOURCE_STATE_GENERIC_READ
+                                        : type == D3D12_HEAP_TYPE_READBACK ? D3D12_RESOURCE_STATE_COPY_DEST
+                                                                           : D3D12_RESOURCE_STATE_COMMON;
+    ID3D12Resource* r = nullptr;
+    if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&r))))
+      return nullptr;
+    if (type == D3D12_HEAP_TYPE_UPLOAD) {
+      void* mapped = nullptr;
+      r->Map(0, nullptr, &mapped);
+      memset(mapped, 0, desc.Width);
+      if (data != nullptr) memcpy(mapped, data, size);
+      r->Unmap(0, nullptr);
+    }
+    return r;
+  }
+
+  ID3D12Resource* Upload(const void* data, size_t size) const {
+    return Buffer(D3D12_HEAP_TYPE_UPLOAD, size, D3D12_RESOURCE_FLAG_NONE, data);
+  }
+  template <class T>
+  ID3D12Resource* Upload(const std::vector<T>& values) const {
+    return Upload(values.data(), values.size() * sizeof(T));
+  }
+
+  // A default-heap buffer for unordered access, every byte `fill`.
+  ID3D12Resource* Uav(size_t size, uint8_t fill = 0) {
+    ID3D12Resource* r = Buffer(D3D12_HEAP_TYPE_DEFAULT, size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    std::vector<uint8_t> pattern(static_cast<size_t>(r->GetDesc().Width), fill);
+    ID3D12Resource* staging = Upload(pattern);
+    Run([&](ID3D12GraphicsCommandList* list) { list->CopyBufferRegion(r, 0, staging, 0, pattern.size()); });
+    staging->Release();
+    return r;
+  }
+
+  // Records with `record` into a fresh command list, runs it and waits for it.
+  void Run(const std::function<void(ID3D12GraphicsCommandList*)>& record) {
+    ID3D12CommandAllocator* allocator = nullptr;
+    device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
+    ID3D12GraphicsCommandList* list = nullptr;
+    device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&list));
+    record(list);
+    list->Close();
+    ID3D12CommandList* lists[] = {list};
+    queue_->ExecuteCommandLists(1, lists);
+    queue_->Signal(fence_, ++fence_value_);
+    fence_->SetEventOnCompletion(fence_value_, event_);
+    WaitForSingleObject(event_, 60000);
+    list->Release();
+    allocator->Release();
+  }
+
+  // The first `size` bytes of a default-heap buffer.
+  std::vector<uint8_t> Read(ID3D12Resource* buffer, size_t size) {
+    ID3D12Resource* readback = Buffer(D3D12_HEAP_TYPE_READBACK, size, D3D12_RESOURCE_FLAG_NONE);
+    Run([&](ID3D12GraphicsCommandList* list) { list->CopyBufferRegion(readback, 0, buffer, 0, size); });
+    std::vector<uint8_t> bytes(size);
+    void* mapped = nullptr;
+    D3D12_RANGE range = {0, size};
+    readback->Map(0, &range, &mapped);
+    memcpy(bytes.data(), mapped, size);
+    D3D12_RANGE none = {0, 0};
+    readback->Unmap(0, &none);
+    readback->Release();
+    return bytes;
+  }
+  template <class T>
+  std::vector<T> ReadArray(ID3D12Resource* buffer, size_t count) {
+    const std::vector<uint8_t> bytes = Read(buffer, count * sizeof(T));
+    std::vector<T> values(count);
+    if (count != 0) memcpy(values.data(), bytes.data(), count * sizeof(T));
+    return values;
+  }
+
+  // Errors (and corruption) the debug layer stored so far; prints the first few.
+  UINT64 DebugErrors() const {
+    UINT64 errors = 0;
+    if (info_ == nullptr) return 0;
+    for (UINT64 i = 0; i < info_->GetNumStoredMessages(); ++i) {
+      SIZE_T size = 0;
+      info_->GetMessage(i, nullptr, &size);
+      std::vector<char> buffer(size);
+      auto* message = reinterpret_cast<D3D12_MESSAGE*>(buffer.data());
+      info_->GetMessage(i, message, &size);
+      if (message->Severity <= D3D12_MESSAGE_SEVERITY_ERROR) {
+        ++errors;
+        if (errors <= 5) std::printf("debug layer: %s\n", message->pDescription);
+      }
+    }
+    return errors;
+  }
+
+ private:
+  ID3D12InfoQueue* info_ = nullptr;
+  ID3D12CommandQueue* queue_ = nullptr;
+  ID3D12Fence* fence_ = nullptr;
+  HANDLE event_ = nullptr;
+  UINT64 fence_value_ = 0;
+};
+
+}  // namespace ff7rt::test

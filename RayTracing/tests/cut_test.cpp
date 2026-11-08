@@ -1,7 +1,8 @@
 // Offline test of the GPU cut (src/capture_cut.hlsl) on real game data: the culling arrays of the Kalm chain's
 // rendering groups and the Python cut of every mesh (tools/export_cut_reference.py writes both into one folder).
 // cut_test <folder>: for each group g<g>_*.bin found, runs the cut, reads it back and compares every mesh's meshlet
-// set with g<g>_expected.bin, with the Direct3D 12 debug layer. Exit code 0 when every mesh matches.
+// set with g<g>_expected.bin (every entry of a mesh's run must name that mesh), with the Direct3D 12 debug layer.
+// Exit code 0 when every mesh matches.
 // SPDX-License-Identifier: MIT
 
 #include <d3d12.h>
@@ -133,7 +134,7 @@ int main(int argc, char** argv) {
 
     ff7rt::capture::CutOutputs out;
     out.capacity = std::max<uint32_t>(in.meshlet_count, 1);
-    const size_t meshes_bytes = size_t{in.mesh_count} * 16, meshlets_bytes = size_t{out.capacity} * 4;
+    const size_t meshes_bytes = size_t{in.mesh_count} * 16, meshlets_bytes = size_t{out.capacity} * 8;
     ID3D12Resource* o_meshes = Buffer(D3D12_HEAP_TYPE_DEFAULT, meshes_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     ID3D12Resource* o_meshlets = Buffer(D3D12_HEAP_TYPE_DEFAULT, meshlets_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
@@ -184,10 +185,15 @@ int main(int argc, char** argv) {
       std::vector<uint32_t> want(expected.begin() + at + 1, expected.begin() + at + 1 + n);
       at += 1 + n;
       const uint32_t got_n = meshes[m * 4], got_base = meshes[m * 4 + 1];
-      std::vector<uint32_t> got(entries + got_base, entries + got_base + got_n);
+      std::vector<uint32_t> got;
+      bool own = true;
+      for (uint32_t i = 0; i < got_n; ++i) {
+        own = own && entries[(got_base + i) * 2] == m;
+        got.push_back(entries[(got_base + i) * 2 + 1]);
+      }
       std::sort(got.begin(), got.end());
       ++meshes_checked;
-      if (got != want) {
+      if (got != want || !own) {
         ++wrong;
         if (wrong <= 3)
           std::printf("  group %d mesh %u: GPU %u meshlets, expected %u (root %u, limit %g)\n", g, m, got_n, n,

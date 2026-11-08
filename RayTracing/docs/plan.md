@@ -139,8 +139,13 @@ in the command list of their dispatch. So the capture keeps its own copy of each
    (and, at the culling chain's lists, its MeshInfos, PrimitiveInfos, LOD hierarchy, LOD groups, MeshletGroupIndices,
    CullData and CurrentMeshMipIndices) into them. A fingerprint that changes later means streaming replaced the group:
    its copies and BLASes are dropped and it starts again. Budget: the groups seen so far hold 5-30 MB each.
-3. *Cut and BLAS.* From our copies, a pass walks each mesh's LOD hierarchy at the error limit of its streamed mip and
-   writes a uint32 triangle list into our positions copy, with the counts to a readback. When they arrive the CPU
+3. *Cut, decode and BLAS.* From our copies, the cut (`src/capture_cut.hlsl`) walks each mesh's LOD hierarchy at the
+   error limit of its streamed mip and lists its meshlets as (mesh, meshlet) entries, each mesh's run contiguous. The
+   decode (`src/capture_decode.hlsl`) first sizes every mesh (triangle counts to a readback); once the CPU has placed
+   the meshes it writes their triangles as a triangle soup, three mesh-space float3s per triangle and no index buffer,
+   which a BLAS build reads directly. Root descriptors have no bounds checks, so both passes check every index against
+   the copies' sizes without overflow and bound every loop (a torn copy must not hang the GPU): bad entries are
+   skipped, triangles with a bad vertex stored inactive (NaN), all of it counted. When the counts arrive the CPU
    records the BLAS builds (one per prefab, one geometry per mesh), a few MB of triangles per frame, compacted later.
 4. *TLAS.* Every frame a pass writes the instances of the control points whose BLAS exists (quaternion and position
    plus the group origin, translated around the camera, the group origins from the base pass's b2); an upper bound
@@ -150,6 +155,16 @@ Characters and GPU-scene draws come after: their vertex and index buffers are bo
 which ReShade reports with their resources, so their BLASes need no copies (skinned ones through our skinning pass).
 Built offline first: the copy, cut, BLAS and ray query passes run on synthetic groups in the game's formats with the
 debug layer, checked against CPU results, before the next game session.
+
+Offline results so far (debug layer on, no errors):
+- The cut on the Kalm capture's culling chain (`tests/cut_test.cpp`, data from `tools/export_cut_reference.py`):
+  7 groups, 561 meshes, 28,081 meshlets, every mesh's set identical to the Python cut (`tools/check_lod_cut.py`).
+- The decode on the two groups Kalm's base-pass dispatch 11450 draws (`tests/decode_test.cpp`, data from
+  `tools/export_decode_reference.py`): 3,665 and 16,941 triangles bit for bit as decoded in Python, every offset and
+  count exact. With corrupted data appended (meshlets past the mesh shader's 128 vertices or triangles or the copies'
+  ends, ranges that wrap, vertex references out of range, an entry of another mesh, runs out of range) every piece
+  is skipped or stored inactive and counted exactly; with the soup five triangles short those five are dropped and
+  nothing lands past its end. Also clean under GPU-based validation.
 
 **Stage 1: the scene in an acceleration structure**
 - [ ] BLAS and TLAS built in game from the game's own data (environment cached, characters every frame).
