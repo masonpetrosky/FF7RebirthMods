@@ -71,7 +71,9 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
       (832 meshlets) decoded from the raw buffers matches RenderDoc's mesh shader output vertex for vertex
       (`docs/recon.md`).
 - [ ] Environment LODs and streaming: which meshlets make up a whole mesh at each LOD, which mesh a control point
-      uses, and how streaming changes them.
+      uses, and how streaming changes them. Decoded on 2026-11-08 (`docs/recon.md` "The environment's LODs"). Check:
+      for control points near the camera, our camera-independent cut at the game's error limit equals the game's
+      own `BatchedMeshlets` for them.
 - [ ] Skinned characters and other vertex-shader draws: vertex formats, skinning inputs. Check: our skinning of one
       character matches RenderDoc's vertex shader output (largest error below 0.1 cm).
 - [ ] Foliage and other masked materials: where the opacity comes from (texture, threshold, dithering), what an

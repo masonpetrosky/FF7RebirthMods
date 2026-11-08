@@ -64,6 +64,40 @@ environment's materials the way the game does (stage 4).
 `View_DirectionalLightColor` and `View_DirectionalLightDirection` are in the View constant buffer (offsets 2832,
 2848): the sun for stage 2.
 
-Next for the environment: which meshlets make up a whole mesh at each LOD (`MeshInfos`, `MeshletLODHierarchyNodes`,
-`MeshletLODGroups`, `MeshletGroupIndices`, `CurrentMeshMipIndices` in the culling passes) and which mesh a control
-point uses, so a BLAS can hold a whole mesh instead of this frame's culled meshlets.
+## The environment's LODs (2026-11-08)
+
+Three compute passes per view pick the meshlets (Kalm main view: 2334, 2478, 2500; dumps in
+`captures/meshdispatch_f8775/eid_2334` and `captures/lodpasses_f8775`). Structures as typed in the DXIL; field
+meanings from how the shaders use them:
+
+| Structure | Size | Fields used |
+|---|---|---|
+| `FMassiveEnvironmentControlPoint` | 32 | +0 int: primitive index (`& 0x3FFFFFFF`; bit 30 switches the group's LOD scale off), +4 float3 position, +16 float4 quaternion |
+| `FMassiveEnvironmentPrimitiveInfo` | 144 | +0 first mesh, +4 last mesh (a prefab = a range of meshes), +12 flags; 16 ints, then float3/float4 bounds |
+| `FMassiveEnvironmentMeshInfo` | 112 | +0 material, +12 root LOD hierarchy node, +20 number of mips, +32 bounding sphere (mesh space), +48 float[16] error limit per mip |
+| `FMeshletLODHierarchyNode` | 416 | 8 children: +16 c bounding sphere, +256 + 16 c `.w` the child's error, +384 + 4 c reference (-1 empty, top bit set = LOD group `& 0x7FFFFFFF`, else a node) |
+| `FMeshletLODGroup` | 64 | +0 first entry, +4 count (entries in `MeshletGroupIndices`), then 3 float4 |
+| `MeshletGroupIndices` | 4 | entry -> meshlet index |
+| `FMeshletCullData` | 68 per meshlet | +0 culling sphere, +16 LOD sphere, +32 the meshlet's own LOD error (0 = finest), +36 float3, +48 float, +52 float3, +64 int |
+| `CurrentMeshMipIndices` | 4 per mesh | the finest mip streamed in |
+
+1. **2334 (shader3988, instance culling):** for each culled control point, for each mesh of its primitive: the mip
+   the screen size wants (requested from streaming through `RequestedMeshMipIndices`), then
+   `mip = max(wanted, CurrentMeshMipIndices[mesh])`, so never finer than what is resident; writes a LOD node
+   `{material << 16 | control point int & 0xFFFF, group << 24 | control point, root node, asint(error limit of mip)}`.
+2. **2478 (shader4001, `ComputeMassiveEnvironmentGenerateBatches`):** walks the 8-wide hierarchy from the root;
+   visits a child when `error limit < child error` and its projected error is large enough; a LOD group child is
+   written out in chunks of 64 meshlets: `{flags 0xC0000000 | ..., group << 24 | control point, first entry |
+   count << 24, asint(error limit)}`.
+3. **2500 (shader4003, `GenerateMassiveEnvironmentBatchedMeshlets`):** per entry, `meshlet = MeshletGroupIndices
+   [first + i]`; frustum test on the culling sphere; LOD test: drawn when the meshlet's error is 0, or
+   `scale * error <= max(scale * error limit, projected bound)` (the scale is `LODParameters.x` times the group's
+   `RenderDataLODParameters`); appends `BatchedMeshlets`.
+
+For ray tracing the same cut works without the camera: from `MeshInfo` +12 with the error limit of
+`CurrentMeshMipIndices[mesh]`, visit children whose error is above the limit, and take the meshlets whose own error
+is at most the limit. That is the finest detail streamed in, independent of the view, and a BLAS holds one mesh at
+one cut, shared by all its control points.
+
+Next check: for control points near the camera (where the projected bound does not decide), this cut computed
+offline from the capture's buffers must equal the game's own `BatchedMeshlets` for them.
