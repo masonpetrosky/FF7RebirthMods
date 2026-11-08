@@ -144,3 +144,18 @@ Injector is gone). Dumps in `captures/lighting_f8775`.
 
 The sun is also in the View constant buffer (`View_DirectionalLightColor` at 2832, `View_DirectionalLightDirection`
 at 2848).
+
+## Probe session 1 (2026-11-08 15:17-15:19, build 272081d)
+
+- Ray tracing tier 1.2, mesh shader tier 1.0 (RTX 5070 Ti, 15,995 MB). Video memory budget 15,227 MB; the game
+  climbed from 3.0 to 8.1 GB while loading and walking: about 7 GB free for our acceleration structures.
+- The descriptor mirror (NPC Motion's, copied) cost 1.2-2.5 ms of CPU time per frame: 2,900-6,300 copy/update calls
+  and 15,000-27,000 descriptors a frame. NPC Motion pays the same. The ray tracing add-on therefore keeps no mirror.
+- The plain byte search found 85 skinned vertex shaders but no environment, LOD, culling or GPU-scene pipeline: DXIL
+  names are LLVM bitcode strings at any bit offset (shifts 1-7 in those shaders, 0 in the skinned ones). The
+  bit-shift search (`src/dxil_names.cpp`, from the Vegetation and Hair Fix) finds all of them in the captured
+  containers, and the reflection returns their registers (`tests/reflect_test.cpp`).
+- The probe split Direct3D 12's one pipeline slot into graphics and compute by the bind event's stages, which for
+  `SetPipelineState` are "all": no run was counted. Build 2 keeps one current pipeline.
+- RenderDoc lists only the array elements a dispatch read (`tools/rdc_array_extent.py`: 2, 7 and 2 elements at
+  11450, 11623 and 4443, sparse: 2-4 and 6-9 at 11623), so the valid extent of an array is unknown on the CPU.
