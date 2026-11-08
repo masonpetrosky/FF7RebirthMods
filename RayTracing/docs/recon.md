@@ -219,3 +219,14 @@ at 2848).
   there: the dispatch's tables are still valid, the tables' descriptor heap is bound again in case the game changed
   heaps, and nothing of the game's follows in the list, so no game state is put back at all (Unreal sets its state
   again in every new command list). The compute-state tracking and restore of builds 3-3d are gone.
+
+## Probe session 7 (2026-11-08 16:14-16:16, build fbe0364): the GPU read path works in the game
+
+- The read test recorded in all 11 windows, just before the game closed the command list, and the game ran and
+  exited normally. Where the dispatch had work, every referenced meshlet was decoded and none skipped: e.g. 1,088
+  meshlets, 44,178 vertices (about 40 per meshlet), box -10,291..-5,582 x -29..1,340 x -1,458..-380 cm with the camera
+  at (-4,138, 1,186, -317); standing still, two windows read the same bucket (78 and 79 meshlets, the same box) with
+  the camera at (275, 3,512, 318). The other windows caught a bucket with nothing to draw that frame (list 0).
+- So the stage 1 path works in game: our compute pass reads the game's meshlets, positions and control points
+  through the game's own per-dispatch descriptor tables, at the command list's close, without touching the game's
+  state.

@@ -121,6 +121,12 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
   the captured containers: shifts 1-7). The skinned shaders' names happened to be byte-aligned (NPC Motion uses the
   plain search too: to be checked whether it misses some).
 
+**Stage 1 progress (2026-11-08):** probe builds 1-4 in seven short sessions; build 4's GPU read test reads the
+environment's meshlets through the game's own tables at the command list's close and decodes them in game
+(`docs/recon.md`, probe sessions 1-7). Next: the environment capture proper (the camera-independent cut where the
+game's culling chain runs, the decode and BLAS builds where its base pass runs, both at the lists' close), the
+TLAS, and the primary-ray check.
+
 **Stage 1: the scene in an acceleration structure**
 - [ ] BLAS and TLAS built in game from the game's own data (environment cached, characters every frame).
 - [ ] Check: primary rays from the camera against our TLAS match the game's depth: median relative difference below
