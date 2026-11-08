@@ -75,8 +75,9 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
       for control points near the camera, our camera-independent cut at the game's error limit equals the game's
       own `BatchedMeshlets` for them. Passed: all 3,045 meshlets the game selected in the Kalm chain are in our
       cut, none missing.
-- [ ] Skinned characters and other vertex-shader draws: vertex formats, skinning inputs. Check: our skinning of one
-      character matches RenderDoc's vertex shader output (largest error below 0.1 cm).
+- [x] Skinned characters and other vertex-shader draws: vertex formats, skinning inputs. Check: our skinning of one
+      character matches RenderDoc's vertex shader output (largest error below 0.1 cm). Passed 2026-11-08 in clip
+      space (1.3e-7 relative), and a static GPU-scene draw likewise (`docs/recon.md`).
 - [ ] Foliage and other masked materials: where the opacity comes from (texture, threshold, dithering), what an
       any-hit shader needs.
 - [ ] Lights: the sun's direction and colour, local light parameters, the sky. Check: our decoded sun reproduces the

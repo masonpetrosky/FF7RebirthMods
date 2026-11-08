@@ -5,7 +5,7 @@ Run inside RenderDoc's embedded Python (..\\FF7RebirthMods\\tools\\rdc.sh tools/
   RDC_OUT      output directory (created)
   RDC_EIDS     comma-separated event IDs
   RDC_SAVEBUF  optional: save every bound buffer up to this many bytes (raw, buf<id>_<offset>.bin)
-  RDC_MSOUT    optional: "1" to save the mesh shader's output (RenderDoc's post-mesh data) as raw bytes + layout
+  RDC_MSOUT    optional: "1" to save the mesh or vertex shader's output (RenderDoc's post-transform data), raw + layout
 For each event writes eid_<n>/state.txt (action, stages, bindings with reflection names, constant buffer values,
 root signature elements, render targets) and per stage shader_<stage>.txt (disassembly) + shader_<stage>.bin
 (the container the game passed), then exits the RenderDoc process.
@@ -203,6 +203,38 @@ def inspect(controller, eid, textures, buffers, names, targets, actions):
         depth = pipe.GetDepthTarget()
         if depth.resource != rd.ResourceId.Null():
             lines.append("  DSV %s view=%s" % (describe(depth.resource), depth.format.Name()))
+    if not (flags & (rd.ActionFlags.Dispatch | rd.ActionFlags.MeshDispatch)):
+        # the input assembler: layout, vertex buffers, index buffer and the draw's offsets (ia.json + raw data)
+        ia = {"indexOffset": int(getattr(action, "indexOffset", 0)), "baseVertex": int(getattr(action, "baseVertex", 0)),
+              "vertexOffset": int(getattr(action, "vertexOffset", 0)), "numIndices": int(action.numIndices),
+              "inputs": [], "vbuffers": [], "ibuffer": None}
+        for a in pipe.GetVertexInputs():
+            ia["inputs"].append({"name": a.name, "slot": int(a.vertexBuffer), "byteOffset": int(a.byteOffset),
+                                 "format": a.format.Name(), "perInstance": bool(a.perInstance), "used": bool(a.used)})
+        for i, vb in enumerate(pipe.GetVBuffers()):
+            entry = {"slot": i, "resource": int(vb.resourceId), "byteOffset": int(vb.byteOffset),
+                     "byteStride": int(vb.byteStride), "byteSize": int(vb.byteSize)}
+            if SAVE_BUF and vb.resourceId != rd.ResourceId.Null():
+                size = min(int(vb.byteSize), SAVE_BUF)
+                data = controller.GetBufferData(vb.resourceId, vb.byteOffset, size)
+                entry["file"] = "vb%d.bin" % i
+                with open(os.path.join(out, entry["file"]), "wb") as f:
+                    f.write(bytes(data))
+            ia["vbuffers"].append(entry)
+        ib = pipe.GetIBuffer()
+        if ib.resourceId != rd.ResourceId.Null():
+            ia["ibuffer"] = {"resource": int(ib.resourceId), "byteOffset": int(ib.byteOffset),
+                             "byteStride": int(ib.byteStride), "byteSize": int(ib.byteSize)}
+            if SAVE_BUF:
+                size = min(int(ib.byteSize), SAVE_BUF)
+                data = controller.GetBufferData(ib.resourceId, ib.byteOffset, size)
+                ia["ibuffer"]["file"] = "ib.bin"
+                with open(os.path.join(out, "ib.bin"), "wb") as f:
+                    f.write(bytes(data))
+        with open(os.path.join(out, "ia.json"), "w", encoding="utf-8") as f:
+            json.dump(ia, f, indent=1)
+        lines.append("input assembler: %d inputs, %d vertex buffers, index buffer %s" % (
+            len(ia["inputs"]), len(ia["vbuffers"]), "yes" if ia["ibuffer"] else "no"))
     try:
         d3d12 = controller.GetD3D12PipelineState()
         sig = {"rootSignatureResourceId": str(d3d12.rootSignatureResourceId),
@@ -211,9 +243,10 @@ def inspect(controller, eid, textures, buffers, names, targets, actions):
             json.dump(sig, f, indent=1, default=str)
     except Exception as exc:
         lines.append("root signature dump failed: %s" % exc)
-    if MS_OUT and flags & rd.ActionFlags.MeshDispatch:
+    if MS_OUT and not (flags & rd.ActionFlags.Dispatch):
         try:
-            mesh = controller.GetPostVSData(0, 0, rd.MeshDataStage.MeshOut)
+            stage_out = rd.MeshDataStage.MeshOut if flags & rd.ActionFlags.MeshDispatch else rd.MeshDataStage.VSOut
+            mesh = controller.GetPostVSData(0, 0, stage_out)
             info = obj_fields(mesh)
             info["meshletSizes"] = [[int(m.numIndices), int(m.numVertices)] for m in mesh.meshletSizes]
             with open(os.path.join(out, "msout.json"), "w", encoding="utf-8") as f:

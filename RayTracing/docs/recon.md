@@ -106,3 +106,23 @@ occluded and kept for its second occlusion pass) are in our cut; none missing, n
 meshlets for those 404 control points: their whole meshes, including the parts outside the view. Notes: the
 meshlet pass's `BatchableCountsParameters` sits at packoffset 416 (400 in the other two), and its `.y` (5 here)
 is added to the local rendering group in the stored entries.
+
+## Characters and other vertex-shader draws (2026-11-08)
+
+The base pass's 177 `DrawIndexedInstanced` draws (Kalm 12323-13958) are characters and what they carry: 159 GPU
+skinned (NPC Motion's recon), the rest static meshes on Unreal's GPU scene. Dumps in `captures/vsdraws_f8775`
+(`rdc_meshdispatch.py` now also saves the input assembler: `ia.json`, vertex and index buffers).
+
+- **Skinned** (event 12361, Unreal 4.26's GPU skin vertex factory): positions `R32G32B32_FLOAT` (stream 0),
+  bone indices `R8G8B8A8_UINT` and weights `R8G8B8A8_UNORM` (stream 3, offsets 0 and 4; `ATTRIBUTE14`/`15` alias
+  them: 4 influences), 16-bit indices, the draw a section of its mesh (`indexOffset` 192). Bone `b` is four float4
+  rows `BoneMatrices[4 b + r]`, `.xyz` used: a 4x3 matrix with the translation in row 3. `skinned = [p, 1] x
+  sum_k w_k B_k`, then `x Primitive_LocalToWorld` (constant buffer, row vectors) `+ View_PreViewTranslation`.
+- **Static** (event 12347, local vertex factory): positions in stream 0 and a per-instance `R32_UINT`
+  (`ATTRIBUTE13`) = the GPU scene primitive ID; `View_PrimitiveSceneData` holds 28 float4 rows per primitive in this
+  game, `LocalToWorld` rows 0-3, `PreviousLocalToWorld` rows 10-13.
+
+**Check passed** (`tools/check_vs_draw.py`): both rebuilt from their raw inputs match RenderDoc's vertex shader
+output: the skinned section's 430 vertices (1,752 indices) within 0.00034 in clip space (1.3e-7 relative), the
+static mesh's 1,097 vertices (GPU scene primitive 2956) within 0.00031 (1.1e-7). A compute pass of ours can skin
+characters exactly as the game does, for a BLAS refit every frame.
