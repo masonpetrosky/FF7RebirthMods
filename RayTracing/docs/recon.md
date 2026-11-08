@@ -209,3 +209,13 @@ at 2848).
   b1. Build 3d (`src/env_variant.cpp`) lets the test use only variants whose bindings and constant buffer offsets
   match by reflection; `tests/env_variant_test.cpp` classifies the captured base pass (11450, 11623), prepass (4443)
   and shadow (9390) shaders correctly.
+
+## Probe session 6 (2026-11-08 15:59-16:01, build af750c8)
+
+- The game ran and exited normally; two of the eight environment mesh pipelines are the base pass variant. The read
+  test never ran and left no note: it waited for the game's next pipeline bind after a base pass dispatch, and the
+  base pass lists have none (as in the Kalm capture: the scenery's mesh dispatches with one pipeline, then `Close`).
+- ReShade's `close_command_list` event comes just before `ID3D12GraphicsCommandList::Close`. Build 4 records the test
+  there: the dispatch's tables are still valid, the tables' descriptor heap is bound again in case the game changed
+  heaps, and nothing of the game's follows in the list, so no game state is put back at all (Unreal sets its state
+  again in every new command list). The compute-state tracking and restore of builds 3-3d are gone.
