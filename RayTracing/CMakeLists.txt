@@ -25,8 +25,8 @@ function(shader symbol file profile entry)
   add_custom_command(
     OUTPUT ${header}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
-    COMMAND ${DXC} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 ${defines} -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
-    DEPENDS src/${file}
+    COMMAND ${DXC} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -I ${CMAKE_CURRENT_SOURCE_DIR}/src ${defines} -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
+    DEPENDS src/${file} src/decode_core.hlsli
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
 endfunction()
@@ -48,11 +48,20 @@ foreach(kind Culling=1 Lod=2 Meshlet=3 Base=4)
     shader(kSurvey${name}${entry} game_survey.hlsl cs_6_0 ${entry} KIND=${number})
   endforeach()
 endforeach()
+# The base pass's decode through the game's tables (game_survey.hlsl, "Base pass only").
+shader(kSurveyBaseSize game_survey.hlsl cs_6_0 SizeFromGame KIND=4)
+shader(kSurveyBasePlace game_survey.hlsl cs_6_0 PlaceFromGame KIND=4)
+shader(kSurveyBaseDecode game_survey.hlsl cs_6_0 DecodeFromGame KIND=4)
+shader(kSurveyBaseDecodeFinish game_survey.hlsl cs_6_0 DecodeFinish KIND=4)
+# The check in game: one group's TLAS instances, then rays through the game's depth samples.
+shader(kGroupInstances group_instances.hlsl cs_6_0 Main)
+shader(kDepthCheckClear depth_check.hlsl cs_6_5 Clear)
+shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
 
 # The ReShade add-on (stage 1 capture build), with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing SHARED src/addon.cpp src/descriptors.cpp src/dxil_names.cpp src/shader_reflection.cpp
-            src/game_passes.cpp src/survey.cpp src/capture.cpp src/capture_manager.cpp src/compute.cpp
+            src/game_passes.cpp src/survey.cpp src/capture.cpp src/capture_manager.cpp src/compute.cpp src/accel.cpp
             ${CMAKE_CURRENT_BINARY_DIR}/version.rc ${SHADER_HEADERS})
 target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} third_party/reshade third_party/imgui)
 target_link_libraries(FF7RebirthRayTracing PRIVATE d3d12)
@@ -104,6 +113,6 @@ target_link_libraries(survey_test PRIVATE d3d12)
 # Offline check of the capture manager over simulated frames on fake game tables (tests/manager_test.cpp): surveys,
 # copies, cuts and readbacks through its own fences, against the game's views and the Python cut.
 add_executable(manager_test tests/manager_test.cpp src/capture_manager.cpp src/capture.cpp src/survey.cpp
-               src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp ${SHADER_HEADERS})
+               src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp ${SHADER_HEADERS})
 target_include_directories(manager_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(manager_test PRIVATE d3d12)

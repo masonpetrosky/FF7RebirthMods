@@ -1,16 +1,12 @@
-// Environment capture, the decode: the triangles of the cut's meshlets, three mesh-space positions each, into one
-// "triangle soup" buffer that BLAS builds read directly (docs/plan.md, stage 1 environment capture design). Reads our
-// raw copies of a rendering group's mesh data, laid out as the game's mesh shader reads them (docs/recon.md "The
-// environment's mesh shader, decoded"): Meshlets {vertex count, vertex offset, triangle count, triangle offset},
-// PrimitiveIndices (three 10-bit meshlet-local indices per triangle), UniqueVertexIndices, Positions (float3).
-// The work comes from the cut (capture_cut.hlsl): (mesh, meshlet) entries, each mesh's run contiguous.
+// Environment capture, the decode over our own copies (the offline tests' path; in game the same logic runs through
+// the game's tables, game_survey.hlsl): the triangles of the cut's meshlets, three mesh-space positions each, into
+// one "triangle soup" buffer that BLAS builds read directly (docs/plan.md, stage 1). Reads raw copies of a rendering
+// group's mesh data, laid out as the game's mesh shader reads them (docs/recon.md "The environment's mesh shader,
+// decoded"), and the cut's (mesh, meshlet) entries, each mesh's run contiguous (capture_cut.hlsl).
 // Two passes, because a BLAS build needs its triangle count on the CPU:
-//   Size:   one thread per mesh: walks its run in order, giving every entry its first triangle within the mesh, and
-//           writes the mesh's triangle count. The counts are read back and the CPU places the meshes (MeshBase).
-//   Decode: one group of 64 threads per entry writes its triangles at MeshBase[mesh] + the entry's offset.
-// Root descriptors have no bounds checks, so every index is checked against the copies' sizes without overflow:
-// an entry or meshlet out of range (or past the game's limits) is skipped and counted; a triangle with a vertex out
-// of range is stored inactive (NaN positions: DXR builds leave it out) and counted.
+//   Size:   one thread per mesh (decode_core.hlsli SizeMesh). The counts are read back and the CPU places the meshes.
+//   Decode: one group of 64 threads per entry (DecodeEntry), at MeshBase[mesh] + the entry's offset.
+// Root descriptors have no bounds checks, so every index is checked against the copies' sizes (decode_core.hlsli).
 // SPDX-License-Identifier: MIT
 
 ByteAddressBuffer Meshlets : register(t0);             // 16 bytes per meshlet
@@ -38,99 +34,52 @@ cbuffer Constants : register(b0) {
   uint groups_x;        // Decode: groups per row of the dispatch
 };
 
-// The game's mesh shader runs 128 threads per meshlet, one vertex and one triangle each.
-static const uint kMaxVertices = 128;
-static const uint kMaxTriangles = 128;
-static const uint kSkipped = 0xFFFFFFFFu;
-static const uint kNaN = 0x7FC00000u;
+struct DecodeSizes {
+  uint entry_count, meshlet_count, uvi_count, prim_count, vertex_count, mesh_count, soup_triangles;
+};
 
-// The meshlet record when the meshlet and its vertex and triangle ranges lie within the copies and the game's limits.
-bool ValidMeshlet(uint meshlet, out uint4 m) {
-  m = uint4(0, 0, 0, 0);
-  if (meshlet >= meshlet_count) return false;
-  m = Meshlets.Load4(meshlet * 16);
-  return m.x <= kMaxVertices && m.z <= kMaxTriangles && m.y <= uvi_count && m.x <= uvi_count - m.y &&
-         m.w <= prim_count && m.z <= prim_count - m.w;
+DecodeSizes Sizes() {
+  DecodeSizes s;
+  s.entry_count = entry_count;
+  s.meshlet_count = meshlet_count;
+  s.uvi_count = uvi_count;
+  s.prim_count = prim_count;
+  s.vertex_count = vertex_count;
+  s.mesh_count = mesh_count;
+  s.soup_triangles = soup_triangles;
+  return s;
 }
 
-// The mesh's run (entry count, first entry) when the mesh and its run lie within the copies.
-bool ValidRun(uint mesh, out uint2 run) {
-  run = uint2(0, 0);
-  if (mesh >= mesh_count) return false;
-  run = Runs.Load2(mesh * 16);
-  return run.y <= entry_count && run.x <= entry_count - run.y;
+uint4 LoadMeshlet(uint meshlet) { return Meshlets.Load4(meshlet * 16); }
+uint LoadUvi(uint index) { return UniqueVertexIndices.Load(index * 4); }
+uint LoadPrim(uint index) { return PrimitiveIndices.Load(index * 4); }
+uint3 LoadPosition(uint vertex) { return Positions.Load3(vertex * 12); }
+uint2 LoadEntry(uint entry) { return Entries.Load2(entry * 8); }
+uint2 LoadRun(uint mesh) { return Runs.Load2(mesh * 16); }
+uint LoadEntryOffset(uint entry) { return EntryOffsets.Load(entry * 4); }
+void StoreEntryOffset(uint entry, uint value) { EntryOffsets.Store(entry * 4, value); }
+uint LoadMeshBase(uint mesh) { return MeshBase.Load(mesh * 4); }
+void StoreMeshTriangles(uint mesh, uint value) { MeshTriangles.Store(mesh * 4, value); }
+void StoreTriangle(uint slot, uint3 a, uint3 b, uint3 c) {
+  const uint at = slot * 36;
+  Soup.Store3(at, a);
+  Soup.Store3(at + 12, b);
+  Soup.Store3(at + 24, c);
 }
+void AddCounter(uint which, uint value) {
+  uint previous;
+  Counters.InterlockedAdd(which * 4, value, previous);
+}
+
+#include "decode_core.hlsli"
 
 [numthreads(1, 1, 1)] void ClearCounters() { Counters.Store4(0, uint4(0, 0, 0, 0)); }
 
 [numthreads(64, 1, 1)] void Size(uint3 thread : SV_DispatchThreadID) {
-  const uint mesh = thread.x;
-  if (mesh >= mesh_count) return;
-  uint previous;
-  uint2 run;
-  if (!ValidRun(mesh, run)) {
-    MeshTriangles.Store(mesh * 4, 0);
-    Counters.InterlockedAdd(12, 1, previous);
-    return;
-  }
-  uint total = 0, skipped = 0;
-  for (uint j = 0; j < run.x; ++j) {
-    const uint e = run.y + j;
-    const uint2 entry = Entries.Load2(e * 8);
-    uint4 m;
-    if (entry.x != mesh || !ValidMeshlet(entry.y, m)) {
-      EntryOffsets.Store(e * 4, kSkipped);
-      ++skipped;
-      continue;
-    }
-    EntryOffsets.Store(e * 4, total);
-    total += m.z;
-  }
-  MeshTriangles.Store(mesh * 4, total);
-  if (skipped != 0) Counters.InterlockedAdd(0, skipped, previous);
+  if (thread.x < mesh_count) SizeMesh(Sizes(), thread.x);
 }
 
 [numthreads(64, 1, 1)] void Decode(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   const uint e = group.y * groups_x + group.x;
-  if (e >= entry_count) return;
-  const uint2 entry = Entries.Load2(e * 8);
-  uint2 run;
-  uint4 m;
-  // Only an entry Size placed: one inside its own mesh's run, so this capture wrote its offset.
-  if (!ValidRun(entry.x, run) || e - run.y >= run.x || !ValidMeshlet(entry.y, m)) return;
-  const uint within = EntryOffsets.Load(e * 4);
-  if (within == kSkipped) return;
-  const uint mesh_base = MeshBase.Load(entry.x * 4);
-  const uint room =
-      mesh_base <= soup_triangles && within <= soup_triangles - mesh_base ? soup_triangles - mesh_base - within : 0;
-  const uint base = mesh_base + within;
-  uint inactive = 0, stored = 0;
-  for (uint i = thread.x; i < m.z; i += 64) {
-    if (i >= room) {
-      ++inactive;  // dropped: past the end of the soup
-      continue;
-    }
-    const uint packed = PrimitiveIndices.Load((m.w + i) * 4);
-    uint3 p[3];
-    bool ok = true;
-    [unroll] for (uint k = 0; k < 3; ++k) {
-      const uint local = (packed >> (10 * k)) & 1023u;
-      const uint v = local < m.x ? UniqueVertexIndices.Load((m.y + local) * 4) : kSkipped;
-      ok = ok && v < vertex_count;
-      p[k] = v < vertex_count ? Positions.Load3(v * 12) : uint3(kNaN, kNaN, kNaN);
-    }
-    if (ok) {
-      ++stored;
-    } else {
-      ++inactive;
-      p[0] = p[1] = p[2] = uint3(kNaN, kNaN, kNaN);
-    }
-    const uint at = (base + i) * 36;
-    Soup.Store3(at, p[0]);
-    Soup.Store3(at + 12, p[1]);
-    Soup.Store3(at + 24, p[2]);
-  }
-  uint previous;
-  if (inactive != 0) Counters.InterlockedAdd(4, inactive, previous);
-  if (stored != 0) Counters.InterlockedAdd(8, stored, previous);
+  if (e < entry_count) DecodeEntry(Sizes(), e, thread.x);
 }

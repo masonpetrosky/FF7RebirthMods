@@ -189,6 +189,15 @@ Offline results so far (debug layer on, no errors):
   sizes differ, outside the arena) and the skip of done requests are exact. Every descriptor past the two groups is
   left uninitialized and GPU-based validation reports no read of one; with one referenced descriptor left
   uninitialized on purpose (`--poison`) it reports exactly that read, so the clean run means something.
+- The whole capture over simulated frames (`tests/manager_test.cpp` on the same fake tables, with the scene depth
+  RenderDoc saved at 11450 and its View): both groups found in the first frame, copied (6.0 MB, bit for bit), cut
+  (identical to the Python cut on all 660 meshes), sized and decoded through the base pass's own tables (640,405
+  triangles; every mesh identical to a Python decode of its cut from the game's arrays, `tools/export_chain_reference.py`),
+  a BLAS for every one of the 555 prefabs (39 MB), and the check: 45,158 instances, 129,600 rays through the game's
+  depth samples. No sample has our geometry in front of the game's (0.00% nearer); 26.3% agree within 1%; 54.1% are
+  farther (characters, the lamp post, bushes and the scenery of groups not captured stand in front: the agreement
+  image, `tools/check_image.py`, shows white exactly on the arcade and floor of groups 12-13 and gray exactly on
+  those); 19.5% hit nothing (floor of other groups). Clean under GPU-based validation.
 
 **Stage 1 in game: the capture (design, 2026-11-08).** Replaces steps 1-2 of the draft above. The facts it rests on
 are in `docs/recon.md` ("How the passes number the groups"): each pass's arrays are numbered locally, a group has
@@ -215,20 +224,27 @@ the same buffers in all its passes, and each pass's work list says which element
   each); at the next base pass close that references it, the decode writes its soup through the game's tables and
   the BLASes are built from the soup in the same list. Reading through the game's descriptors is bounds-checked by
   the views; only our own copies (root descriptors) need the shaders' own checks.
-- *TLAS:* every frame at the first base pass close, the instance pass over every captured group's control points
-  (prefab to BLAS through a table; prefabs without a BLAS inactive), then the TLAS build.
+- *TLAS:* for the check, at a base pass close: the instance pass over every captured group's control points (prefab to
+  BLAS through a table; prefabs without a BLAS inactive; the offset from the base pass's own $Globals and View), then
+  the TLAS build. Every frame once stage 2 needs it.
 - *Readbacks:* ReShade's execute event comes before the game's submission, so a list's results count as done when a
   fence we signal on its queue at the present after its submission has passed.
-- *Streaming and budgets:* a group not seen for 30 s, or whose sizes change, is dropped (copies, soup, BLASes); the
-  resident mips are copied again every few seconds and a group whose mips changed is cut again. Budgets (ini):
-  copies and soups up to 1 GB, BLASes up to 1.5 GB; groups past them wait.
-- *The check* (the next session's goal): at the first base pass close of each log window (the depth target is bound
-  for the mesh dispatch, in DEPTH_WRITE state): a barrier to shader resource, one ray per pixel from the base pass's
-  `View_ClipToTranslatedWorld` against our TLAS, compared with the device depth, a barrier back. Logged: pixels
-  compared, ours within 1%, ours farther, ours nearer, ours missing, median relative difference.
-- *Pass for that session* (environment only: characters and props are not in the TLAS yet, so stage 1's 97% check
-  waits for them): "ours nearer" (geometry where the game has none) below 0.5% of the compared pixels; within 1% for
-  at least 97% of the pixels where both hit; no hang or device removal, and the game exits normally.
+- *Streaming and budgets:* a group is kept until its global slot shows another group and it has not been seen for
+  2 s since (out of view is no reason: its scenery still casts shadows); one whose sizes change is copied again; the
+  culling survey hashes the resident mips, and a group whose mips changed gets them copied again and is cut, decoded
+  and built again. Buffers (ini): copies, work arrays, soup, BLASes and scratch, each its own buffer with its state
+  followed per command list; groups past them wait and are counted.
+- *The check* (`src/depth_check.hlsl`): once per log window at a base pass close. The scene depth is D32S8 and the
+  base pass keeps its depth plane in DEPTH_READ | NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE (Kalm, from the
+  first environment dispatch to the last character draw: `tools/rdc_depth_state.py`), so it is read as it is, with no
+  barrier; a barrier on it after the dispatch skips the check. Every 4th pixel: the game's surface point from its
+  depth with `View_ClipToTranslatedWorld`, our ray from the camera through it. Logged: samples, sky, within 1%,
+  farther, nearer, no hit, median difference; with `DumpFolder` the distances for an image.
+- *Pass for the next session* (environment only: characters and props are not in the TLAS yet, so stage 1's 97%
+  check waits for them): "ours nearer" (our geometry in front of what the game drew) below 0.5% of the samples; in
+  the agreement images white exactly where captured scenery is visible and gray only on characters, props and
+  scenery not captured; the share within 1% growing as groups are captured; no hang or device removal, and the game
+  exits normally.
 - *Offline first:* the four passes recognized by reflection on the captured shaders; survey and copy passes on fake
   game tables (a descriptor heap laid out like the game's, real arrays of the Kalm chain 2531-2622 and base pass
   11450, the work lists as the game left them) with exact fingerprints, sizes and copied bytes; the whole manager over

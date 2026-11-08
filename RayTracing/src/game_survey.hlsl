@@ -96,6 +96,10 @@ cbuffer Ours : register(b0, space99) {
   uint request_count;
   uint arena_bytes;     // the arena's size: every write is checked against it
   uint list_capacity;   // most work entries scanned
+  uint soup_total;      // base pass: the soup buffer's size in triangles: every write is checked against it
+  uint groups_x;        // base pass: groups per row of the decode dispatch
+  uint ours_unused0;
+  uint ours_unused1;
 };
 
 static const uint kElements = 64;
@@ -107,12 +111,14 @@ static const uint kNotFound = 0xFFFFFFFFu;
 
 // Survey record (survey_offset + ...):
 //   header  +0 kind, +4 work count as the game reads it, +8 entries scanned, +12 entries past element 63,
-//           +16 referenced mask (two words), +24 the dispatch's group base (base pass: Counts.x; chains: 0),
-//           +28 Counts.y (base pass) or BatchableCountsParameters' count index (chains)
+//           +16 referenced mask (two words), +24 the dispatch's group base (base pass: Counts.x; meshlet pass:
+//           BatchableCountsParameters.y; global group = base + element; culling, LOD: 0), +28 Counts.y (base pass)
+//           or BatchableCountsParameters' count index (chains)
 //   element e at +64 + 64 e: fingerprint (two words), control point count and stride, then per array its element
-//           count and stride (structured; typed buffers: stride 0); base pass: +48 the group's origin (three floats)
-//   request r at +64 + 64 * 64 + 32 r: element found (or ~0), status (0 not here, 1 copied, 2 sizes differ,
-//           3 already done, 4 destination out of the arena)
+//           count and stride (structured; typed buffers: stride 0); culling pass: +40 a hash of the resident mips;
+//           base pass: +48 the group's origin (three floats)
+//   request r at +64 + 64 * 64 + 32 r: element found (or ~0), status (0 not here, 1 copied or done, 2 sizes differ,
+//           3 already done, 4 destination out of the arena), then (base pass decode requests) +8 four counters
 uint ElementAt(uint e) { return survey_offset + kHeader + e * kElementRecord; }
 uint RequestStatusAt(uint r) { return survey_offset + kHeader + kElements * kElementRecord + r * kRequestStatus; }
 
@@ -197,6 +203,8 @@ uint EntryElement(uint i) {
     Survey.Store2(survey_offset + 4, uint2(raw, scanned));
 #if KIND == KIND_BASE
     Survey.Store2(survey_offset + 24, uint2(MassiveEnvironmentCounts.x, index));
+#elif KIND == KIND_MESHLET
+    Survey.Store2(survey_offset + 24, uint2(BatchableCountsParameters.y, index));  // added to the local group
 #else
     Survey.Store2(survey_offset + 24, uint2(0, index));
 #endif
@@ -212,6 +220,8 @@ uint EntryElement(uint i) {
 
 groupshared uint g_sum;
 groupshared uint g_xor;
+groupshared uint g_mips_sum;  // culling pass: the resident mips' hash
+groupshared uint g_mips_xor;
 
 bool Marked(uint element) {
   const uint mask = Survey.Load(survey_offset + 16 + (element / 32) * 4);
@@ -247,6 +257,8 @@ uint2 StructuredSize(uint which, uint element) {
   if (thread.x == 0) {
     g_sum = 0;
     g_xor = 0;
+    g_mips_sum = 0;
+    g_mips_xor = 0;
   }
   GroupMemoryBarrierWithGroupSync();
   if (thread.x < min(count, 64u)) {
@@ -257,12 +269,24 @@ uint2 StructuredSize(uint which, uint element) {
     InterlockedAdd(g_sum, h, previous);
     InterlockedXor(g_xor, Hash(h + 0x632BE5ABu), previous);
   }
+#if KIND == KIND_CULLING
+  // The resident mips change as streaming refines or coarsens a group: their hash tells the CPU to copy and cut again.
+  const uint mips = StructuredSize(2, element).x;
+  for (uint i = thread.x; i < mips; i += 64) {
+    const uint h = Hash(Hash(i + 0x27D4EB2Fu) ^ CurrentMeshMipIndicesSRVs[NonUniformResourceIndex(element)][i]);
+    uint previous;
+    InterlockedAdd(g_mips_sum, h, previous);
+    InterlockedXor(g_mips_xor, Hash(h + 0x165667B1u), previous);
+  }
+#endif
   GroupMemoryBarrierWithGroupSync();
   if (thread.x == 0) {
     const uint at = ElementAt(element);
     Survey.Store4(at, uint4(Hash(g_sum ^ Hash(count)), Hash(g_xor ^ Hash(stride + 0x85EBCA6Bu)), count, stride));
     [unroll] for (uint a = 0; a < ARRAYS; ++a) Survey.Store2(at + 16 + a * 8, StructuredSize(a, element));
-#if KIND == KIND_BASE
+#if KIND == KIND_CULLING
+    Survey.Store2(at + 40, uint2(g_mips_sum, g_mips_xor));
+#elif KIND == KIND_BASE
     Survey.Store3(at + 48, asuint(RenderDataPositions[element].xyz));  // as the mesh shader: b2 + 16 element
 #endif
   }
@@ -360,3 +384,126 @@ uint2 RequestState(uint r) {
   Survey.Store2(RequestStatusAt(r), state);
   if (state.y == 1) Arena.Store(Requests.Load(r * kRequestRecord + 12), 1);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Base pass only: the decode through the game's own tables (decode_core.hlsli), for the groups this dispatch
+// references. Decode requests (Requests, 64 bytes each): fingerprint (two words), mode (1 size, 2 decode), status word
+// (arena: 0 not done; DecodeFinish sets 1), then arena offsets: runs (16 bytes a mesh), entries (8 an entry), mesh
+// triangles (4 a mesh), entry offsets (4 an entry), mesh bases (4 a mesh); the group's first triangle in the soup and
+// its triangle count there; mesh count; entry count. The counters go to the request's status block (+8).
+//   SizeFromGame   (meshes / 64, requests): Size for mode 1 requests.
+//   PlaceFromGame  (requests): mode 2: each mesh's first triangle within the group's soup (the sizes' prefix sum).
+//   DecodeFromGame (groups_x, rows, requests): mode 2: Decode, one group per entry.
+//   DecodeFinish   (1): per request its outcome, and the status word of every request done here.
+#if KIND == KIND_BASE
+RWByteAddressBuffer Soup : register(u2, space99);
+
+static uint s_element, s_runs, s_entries, s_mesh_triangles, s_entry_offsets, s_mesh_base, s_soup_first, s_counters;
+
+struct DecodeSizes {
+  uint entry_count, meshlet_count, uvi_count, prim_count, vertex_count, mesh_count, soup_triangles;
+};
+
+uint4 LoadMeshlet(uint meshlet) {
+  const Meshlet m = MeshletsSRVs[NonUniformResourceIndex(s_element)][meshlet];
+  return uint4(m.w[0], m.w[1], m.w[2], m.w[3]);
+}
+uint LoadUvi(uint index) { return UniqueVertexIndicesSRVs[NonUniformResourceIndex(s_element)][index]; }
+uint LoadPrim(uint index) { return PrimitiveIndicesSRVs[NonUniformResourceIndex(s_element)][index]; }
+uint3 LoadPosition(uint vertex) {
+  const uint e = NonUniformResourceIndex(s_element);
+  return uint3(asuint(PositionsSRVs[e][vertex * 3]), asuint(PositionsSRVs[e][vertex * 3 + 1]),
+               asuint(PositionsSRVs[e][vertex * 3 + 2]));
+}
+uint2 LoadEntry(uint entry) { return Arena.Load2(s_entries + entry * 8); }
+uint2 LoadRun(uint mesh) { return Arena.Load2(s_runs + mesh * 16); }
+uint LoadEntryOffset(uint entry) { return Arena.Load(s_entry_offsets + entry * 4); }
+void StoreEntryOffset(uint entry, uint value) { Arena.Store(s_entry_offsets + entry * 4, value); }
+uint LoadMeshBase(uint mesh) { return Arena.Load(s_mesh_base + mesh * 4); }
+void StoreMeshTriangles(uint mesh, uint value) { Arena.Store(s_mesh_triangles + mesh * 4, value); }
+void StoreTriangle(uint slot, uint3 a, uint3 b, uint3 c) {
+  const uint at = (s_soup_first + slot) * 36;
+  Soup.Store3(at, a);
+  Soup.Store3(at + 12, b);
+  Soup.Store3(at + 24, c);
+}
+void AddCounter(uint which, uint value) {
+  uint previous;
+  Survey.InterlockedAdd(s_counters + which * 4, value, previous);
+}
+
+#include "decode_core.hlsli"
+
+// Whether `count` items of `size` bytes fit in the arena from `offset` (no overflow).
+bool Fits(uint offset, uint count, uint size) { return offset <= arena_bytes && count <= (arena_bytes - offset) / size; }
+
+// The request's state: 1 when it runs here (its group is referenced by this dispatch, it is not done yet and every range
+// fits), else the status code (0 not here, 3 done before, 4 a range outside the arena or the soup). Sets the loads'
+// statics and `s` when it runs.
+uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
+  s = (DecodeSizes)0;
+  const uint at = r * kRequestRecord;
+  if (r >= request_count || (mode != 0 && Requests.Load(at + 8) != mode)) return 0;
+  const uint status_word = Requests.Load(at + 12);
+  if (status_word > arena_bytes - 4) return 4;
+  if (Arena.Load(status_word) != 0) return 3;
+  const uint element = FindElement(Requests.Load2(at));
+  if (element == kNotFound) return 0;
+  const uint4 offsets = Requests.Load4(at + 16);  // runs, entries, mesh triangles, entry offsets
+  const uint mesh_base = Requests.Load(at + 32);
+  const uint4 rest = Requests.Load4(at + 36);  // soup first, soup triangles, mesh count, entry count
+  if (!Fits(offsets.x, rest.z, 16) || !Fits(offsets.y, rest.w, 8) || !Fits(offsets.z, rest.z, 4) ||
+      !Fits(offsets.w, rest.w, 4) || !Fits(mesh_base, rest.z, 4) || rest.x > soup_total ||
+      rest.y > soup_total - rest.x)
+    return 4;
+  s_element = element;
+  s_runs = offsets.x;
+  s_entries = offsets.y;
+  s_mesh_triangles = offsets.z;
+  s_entry_offsets = offsets.w;
+  s_mesh_base = mesh_base;
+  s_soup_first = rest.x;
+  s_counters = RequestStatusAt(r) + 8;
+  s.entry_count = rest.w;
+  s.meshlet_count = ArraySize(1, element).x;
+  s.uvi_count = ArraySize(2, element).x;
+  s.prim_count = ArraySize(3, element).x;
+  s.vertex_count = ArraySize(4, element).x / 3;
+  s.mesh_count = rest.z;
+  s.soup_triangles = rest.y;
+  return 1;
+}
+
+[numthreads(64, 1, 1)] void SizeFromGame(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
+  DecodeSizes s;
+  if (SetUpRequest(group.y, 1, s) != 1) return;
+  const uint mesh = group.x * 64 + thread.x;
+  if (mesh < s.mesh_count) SizeMesh(s, mesh);
+}
+
+[numthreads(1, 1, 1)] void PlaceFromGame(uint3 group : SV_GroupID) {
+  DecodeSizes s;
+  if (SetUpRequest(group.x, 2, s) != 1) return;
+  uint total = 0;
+  for (uint m = 0; m < s.mesh_count; ++m) {
+    Arena.Store(s_mesh_base + m * 4, total);
+    total += Arena.Load(s_mesh_triangles + m * 4);
+  }
+}
+
+[numthreads(64, 1, 1)] void DecodeFromGame(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
+  DecodeSizes s;
+  if (SetUpRequest(group.z, 2, s) != 1) return;
+  const uint e = group.y * groups_x + group.x;
+  if (e < s.entry_count) DecodeEntry(s, e, thread.x);
+}
+
+[numthreads(64, 1, 1)] void DecodeFinish(uint3 thread : SV_DispatchThreadID) {
+  const uint r = thread.x;
+  if (r >= request_count) return;
+  DecodeSizes s;
+  const uint state = SetUpRequest(r, 0, s);
+  Survey.Store2(RequestStatusAt(r), uint2(state == 1 ? s_element : kNotFound, state));
+  if (state == 1) Arena.Store(Requests.Load(r * kRequestRecord + 12), 1);
+}
+#endif

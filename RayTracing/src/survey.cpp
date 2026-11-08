@@ -2,15 +2,20 @@
 
 #include "survey.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
 #include "compute.hpp"
 #include "kSurveyBaseClear.h"
 #include "kSurveyBaseCopy.h"
+#include "kSurveyBaseDecode.h"
+#include "kSurveyBaseDecodeFinish.h"
 #include "kSurveyBaseDescribe.h"
 #include "kSurveyBaseFinish.h"
 #include "kSurveyBaseMark.h"
+#include "kSurveyBasePlace.h"
+#include "kSurveyBaseSize.h"
 #include "kSurveyCullingClear.h"
 #include "kSurveyCullingCopy.h"
 #include "kSurveyCullingDescribe.h"
@@ -42,6 +47,10 @@ struct KindPasses {
   ID3D12PipelineState* describe = nullptr;
   ID3D12PipelineState* copy = nullptr;
   ID3D12PipelineState* finish = nullptr;
+  ID3D12PipelineState* size = nullptr;  // base pass: the decode through the game's tables
+  ID3D12PipelineState* place = nullptr;
+  ID3D12PipelineState* decode = nullptr;
+  ID3D12PipelineState* decode_finish = nullptr;
   UINT resources = 0;
 };
 
@@ -94,12 +103,13 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, PassKind kind, std::string* 
     root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // its groups
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Survey
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Arena
+  root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Soup (base pass)
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE);
   D3D12_ROOT_PARAMETER1 constants = {};
   constants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
   constants.Constants.ShaderRegister = 0;
   constants.Constants.RegisterSpace = 99;
-  constants.Constants.Num32BitValues = 4;
+  constants.Constants.Num32BitValues = 8;
   constants.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
   params.push_back(constants);
 
@@ -177,7 +187,13 @@ bool Initialize(ID3D12Device* device, std::string* error) {
     if (k.clear == nullptr || k.mark == nullptr || k.describe == nullptr || k.copy == nullptr || k.finish == nullptr)
       return false;
   }
-  return true;
+  KindPasses& base = g_kinds[Index(PassKind::kBase)];
+  base.size = compute::MakePipeline(device, base.root, kSurveyBaseSize, sizeof(kSurveyBaseSize), "size", error);
+  base.place = compute::MakePipeline(device, base.root, kSurveyBasePlace, sizeof(kSurveyBasePlace), "place", error);
+  base.decode = compute::MakePipeline(device, base.root, kSurveyBaseDecode, sizeof(kSurveyBaseDecode), "decode", error);
+  base.decode_finish = compute::MakePipeline(device, base.root, kSurveyBaseDecodeFinish,
+                                             sizeof(kSurveyBaseDecodeFinish), "decode finish", error);
+  return base.size != nullptr && base.place != nullptr && base.decode != nullptr && base.decode_finish != nullptr;
 }
 
 bool ready() { return g_kinds[Index(PassKind::kBase)].finish != nullptr; }
@@ -192,13 +208,18 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   if (game.kind == PassKind::kBase) list->SetComputeRootConstantBufferView(param++, game.groups);
   list->SetComputeRootUnorderedAccessView(param++, out.survey);
   list->SetComputeRootUnorderedAccessView(param++, out.arena);
-  // Requests are read only by Copy and Finish, which run only with requests; without them the parameter stays unset
-  // (binding the survey or arena buffer there would make it a shader resource and a UAV at once).
+  // The soup is written only by the base pass decode, and requests are read only by the passes that run with
+  // requests; otherwise these parameters stay unset (binding the survey or arena buffer there instead would make one
+  // buffer a shader resource and a UAV at once).
+  if (out.soup != 0) list->SetComputeRootUnorderedAccessView(param, out.soup);
+  ++param;
   if (out.requests != 0) list->SetComputeRootShaderResourceView(param, out.requests);
   ++param;
-  const uint32_t constants[4] = {out.survey_offset, out.requests != 0 ? out.request_count : 0, out.arena_bytes,
-                                 out.list_capacity};
-  list->SetComputeRoot32BitConstants(param, 4, constants, 0);
+  const uint32_t request_count = out.requests != 0 ? out.request_count : 0;
+  const uint32_t groups_x = std::max<uint32_t>(1, std::min<uint32_t>(out.max_entries, 65535));
+  const uint32_t constants[8] = {out.survey_offset, request_count, out.arena_bytes, out.list_capacity,
+                                 out.soup != 0 ? out.soup_triangles : 0, groups_x, 0, 0};
+  list->SetComputeRoot32BitConstants(param, 8, constants, 0);
   list->SetPipelineState(k.clear);
   list->Dispatch((kRecordBytes / 4 + 63) / 64, 1, 1);
   compute::UavBarrier(list);
@@ -208,6 +229,25 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   list->SetPipelineState(k.describe);
   list->Dispatch(kElements, 1, 1);
   compute::UavBarrier(list);
+  if (game.kind == PassKind::kBase && out.soup != 0) {  // decode requests (without a soup: copy requests, below)
+    if (request_count == 0) return;
+    if (out.max_meshes != 0) {  // size requests
+      list->SetPipelineState(k.size);
+      list->Dispatch((out.max_meshes + 63) / 64, request_count, 1);
+    }
+    if (out.max_entries != 0) {  // decode requests: their mesh bases, then the triangles
+      list->SetPipelineState(k.place);
+      list->Dispatch(request_count, 1, 1);
+      compute::UavBarrier(list);
+      list->SetPipelineState(k.decode);
+      list->Dispatch(groups_x, (out.max_entries + groups_x - 1) / groups_x, request_count);
+    }
+    compute::UavBarrier(list);
+    list->SetPipelineState(k.decode_finish);
+    list->Dispatch(1, 1, 1);
+    compute::UavBarrier(list);
+    return;
+  }
   if (out.requests != 0 && out.request_count != 0) {
     list->SetPipelineState(k.copy);
     list->Dispatch(256, out.request_count * (ArrayCount(game.kind) + 1), 1);
@@ -216,6 +256,13 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
     list->Dispatch(1, 1, 1);
     compute::UavBarrier(list);
   }
+}
+
+void WriteDecodeRequest(void* destination, const DecodeRequest& r) {
+  const uint32_t words[16] = {static_cast<uint32_t>(r.fingerprint), static_cast<uint32_t>(r.fingerprint >> 32),
+                              r.mode, r.status_word, r.runs, r.entries, r.mesh_triangles, r.entry_offsets, r.mesh_base,
+                              r.soup_first, r.soup_triangles, r.mesh_count, r.entry_count, 0, 0, 0};
+  memcpy(destination, words, sizeof(words));
 }
 
 void WriteRequest(void* destination, uint64_t fingerprint, uint32_t mask, uint32_t status_word,
@@ -251,12 +298,14 @@ bool Parse(const void* bytes, uint32_t request_count, SurveyRecord* record) {
       info.count[a + 1] = r[4 + a * 2];
       info.stride[a + 1] = r[5 + a * 2];
     }
+    if (record->kind == PassKind::kCulling) info.mips_hash = uint64_t{r[10]} | uint64_t{r[11]} << 32;
     memcpy(info.origin, r + 12, 12);
   }
   for (uint32_t i = 0; i < request_count && i < kMaxRequests; ++i) {
     const uint32_t* r = w + (64 + kElements * 64 + i * 32) / 4;
     record->request_element[i] = r[0];
     record->request_status[i] = r[1];
+    memcpy(record->request_counters[i], r + 2, 16);
   }
   return true;
 }
@@ -278,7 +327,9 @@ void Shutdown() {
   for (KindPasses& k : g_kinds) {
     for (IUnknown* p : {static_cast<IUnknown*>(k.clear), static_cast<IUnknown*>(k.mark),
                         static_cast<IUnknown*>(k.describe), static_cast<IUnknown*>(k.copy),
-                        static_cast<IUnknown*>(k.finish), static_cast<IUnknown*>(k.root)})
+                        static_cast<IUnknown*>(k.finish), static_cast<IUnknown*>(k.size),
+                        static_cast<IUnknown*>(k.place), static_cast<IUnknown*>(k.decode),
+                        static_cast<IUnknown*>(k.decode_finish), static_cast<IUnknown*>(k.root)})
       compute::Release(p);
     k = KindPasses{};
   }

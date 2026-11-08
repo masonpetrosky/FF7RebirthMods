@@ -1,4 +1,4 @@
-// FF7 Rebirth Ray Tracing, stage 1 capture build 1 (docs/plan.md, "Stage 1 in game: the capture"). The environment
+// FF7 Rebirth Ray Tracing, stage 1 capture build 2 (docs/plan.md, "Stage 1 in game: the capture"). The environment
 // capture runs inside the game's command lists (capture_manager.hpp) and logs to ReShade.log every LogSeconds:
 // - the game's environment passes, recognized by reflection (game_passes.hpp): the culling, LOD and meshlet passes of
 //   each view's culling chain and the base pass's mesh shaders; skinned and GPU-scene draws by name, for the counts;
@@ -6,8 +6,10 @@
 //   recorded just before the game's dispatch, through the game's own tables of that dispatch, and then the game's
 //   compute root signature, every root argument it set in that command list and its pipeline are put back. This runs
 //   only when every root buffer the game set is known (ReShade reports one only when it can resolve its address);
-// - at a base pass dispatch its tables are kept, and the survey is recorded when the game closes that command list;
-// - the cuts of the groups whose copies are complete, at a list's close;
+// - at a base pass dispatch its tables, scene depth and View are kept, and when the game closes that command list:
+//   the survey, the sizes and decodes of captured groups through those tables, the cuts and BLAS builds due, and once
+//   per window the check: the TLAS over every captured group, and rays through the game's depth samples against it
+//   (the depth plane is read in the state the base pass keeps it in; a barrier on it after the dispatch skips it);
 // - readbacks through fences we signal at present on the queues that ran our lists.
 // Nothing is drawn or changed in the game's picture yet.
 // SPDX-License-Identifier: MIT
@@ -46,6 +48,7 @@ fs::path g_ini_path;
 double g_log_seconds = 10.0;
 bool g_capture_enabled = true;
 ff7rt::capture::Settings g_settings;
+fs::path g_dump_folder;  // DumpFolder: the check's distances are written there (empty: not)
 UINT g_srv_increment = 0;
 ff7rt::capture::Manager g_manager;
 std::atomic<bool> g_manager_ready{false};
@@ -172,6 +175,7 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   uint64_t current_pipeline = 0;
   Bound graphics;
   Bound compute;
+  uint64_t dsv = 0;  // the depth-stencil view bound for drawing
   ff7rt::capture::ListWork work;
 };
 
@@ -195,6 +199,28 @@ void OnResetCommandList(command_list* cmd_list) {
   data->current_pipeline = 0;
   data->graphics = {};
   data->compute = {};
+  data->dsv = 0;
+}
+
+void OnBindRenderTargetsAndDepthStencil(command_list* cmd_list, uint32_t, const resource_view*, resource_view dsv) {
+  if (auto* data = cmd_list->get_private_data<CommandListData>()) data->dsv = dsv.handle;
+}
+
+// The same through a Direct3D 12 render pass.
+bool OnBeginRenderPass(command_list* cmd_list, uint32_t, const render_pass_render_target_desc*,
+                       const render_pass_depth_stencil_desc* ds, render_pass_flags) {
+  if (auto* data = cmd_list->get_private_data<CommandListData>()) data->dsv = ds != nullptr ? ds->view.handle : 0;
+  return false;
+}
+
+// A barrier on the scene depth after the base pass dispatch we took it from: its state is no longer the one the check
+// relies on (the depth plane in DEPTH_READ | NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE).
+void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage*,
+               const resource_usage*) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr || data->work.depth.depth == nullptr) return;
+  for (uint32_t i = 0; i < count; ++i)
+    if (reinterpret_cast<ID3D12Resource*>(resources[i].handle) == data->work.depth.depth) data->work.depth_touched = true;
 }
 
 void OnBindPipeline(command_list* cmd_list, pipeline_stage, pipeline pipeline) {
@@ -410,7 +436,27 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
     NoteSkip(g_skipped_bindings, why);
     return;
   }
-  g_manager.AtBaseDispatch(&data.work, game, heap);
+  // The scene depth and the View for the check: the depth plane is read through an SRV of the view's format.
+  ff7rt::capture::DepthInfo depth;
+  if (data.dsv != 0) {
+    const resource r = dev->get_resource_from_view(resource_view{data.dsv});
+    const auto format = static_cast<DXGI_FORMAT>(dev->get_resource_view_desc(resource_view{data.dsv}).format);
+    const DXGI_FORMAT srv = format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS
+                            : format == DXGI_FORMAT_D32_FLOAT         ? DXGI_FORMAT_R32_FLOAT
+                            : format == DXGI_FORMAT_D24_UNORM_S8_UINT ? DXGI_FORMAT_R24_UNORM_X8_TYPELESS
+                            : format == DXGI_FORMAT_D16_UNORM         ? DXGI_FORMAT_R16_UNORM
+                                                                      : DXGI_FORMAT_UNKNOWN;
+    uint32_t param = 0;
+    if (r.handle != 0 && srv != DXGI_FORMAT_UNKNOWN &&
+        descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::mesh, 1, 0, &param) &&
+        param < data.graphics.buffers.size() && data.graphics.buffers[param].type == descriptor_type::constant_buffer) {
+      depth.depth = reinterpret_cast<ID3D12Resource*>(r.handle);
+      depth.srv_format = srv;
+      depth.view = Address(data.graphics.buffers[param].range);
+      depth.globals = game.globals;
+    }
+  }
+  g_manager.AtBaseDispatch(&data.work, game, heap, depth);
 }
 
 bool IsChain(ff7rt::PassKind kind) {
@@ -499,7 +545,8 @@ void OnInitDevice(device* dev) {
     std::string error;
     if (g_manager.Initialize(native, g_settings, &error)) {
       g_manager_ready = true;
-      text += "; capture ready (arena " + std::to_string(g_settings.arena_mb) + " MB)";
+      text += "; capture ready (copies " + std::to_string(g_settings.copies_mb) + " MB, soup " +
+              std::to_string(g_settings.soup_mb) + " MB, BLASes " + std::to_string(g_settings.blas_mb) + " MB)";
     } else {
       text += "; capture not available: " + error;
     }
@@ -584,6 +631,23 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     }
     Log(reshade::log::level::info, text + ".");
     for (const std::string& report : g_manager.Report()) Log(reshade::log::level::info, report);
+    // The check's distances, for an image (tools/check_image.py), when a dump folder is set.
+    static int dump_number = 0;
+    for (const ff7rt::capture::CheckResult& c : g_manager.TakeChecks()) {
+      if (g_dump_folder.empty() || c.image.empty()) continue;
+      std::error_code ec;
+      fs::create_directories(g_dump_folder, ec);
+      const fs::path file = g_dump_folder / ("check_" + std::to_string(++dump_number) + ".bin");
+      FILE* f = nullptr;
+      if (_wfopen_s(&f, file.c_str(), L"wb") == 0 && f != nullptr) {
+        const uint32_t header[2] = {c.samples_x, c.samples_y};
+        fwrite(header, sizeof(header), 1, f);
+        fwrite(c.image.data(), 4, c.image.size(), f);
+        fclose(f);
+        Log(reshade::log::level::info, "Check image written: " + file.string());
+      }
+    }
+    g_manager.RequestCheck();  // one per window
     last_restores = g_restores.load();
     last_skip_restore = g_skipped_restore.load();
     last_skip_bindings = g_skipped_bindings.load();
@@ -600,13 +664,24 @@ void Initialize(HMODULE module) {
   g_ini_path = dir / "FF7RebirthRayTracing.ini";
   g_log_seconds = std::max(1, ReadIniInt(L"LogSeconds", 10));
   g_capture_enabled = ReadIniInt(L"Capture", 1) != 0;
-  g_settings.arena_mb = static_cast<uint32_t>(std::clamp(ReadIniInt(L"ArenaMB", 256), 16, 2048));
+  g_settings.copies_mb = static_cast<uint32_t>(std::clamp(ReadIniInt(L"CopiesMB", 256), 16, 2048));
+  g_settings.work_mb = static_cast<uint32_t>(std::clamp(ReadIniInt(L"WorkMB", 256), 16, 2048));
+  g_settings.soup_mb = static_cast<uint32_t>(std::clamp(ReadIniInt(L"SoupMB", 512), 16, 4000));
+  g_settings.blas_mb = static_cast<uint32_t>(std::clamp(ReadIniInt(L"BlasMB", 1024), 16, 4000));
+  g_settings.scratch_mb = static_cast<uint32_t>(std::clamp(ReadIniInt(L"ScratchMB", 256), 16, 2048));
+  g_settings.check_step = static_cast<uint32_t>(std::clamp(ReadIniInt(L"CheckStep", 4), 1, 64));
+  {
+    wchar_t folder[MAX_PATH] = {};
+    GetPrivateProfileStringW(L"FF7RebirthRayTracing", L"DumpFolder", L"", folder, MAX_PATH, g_ini_path.c_str());
+    g_dump_folder = folder;
+    g_settings.check_image = !g_dump_folder.empty();
+  }
   g_settings.survey_every = static_cast<uint32_t>(std::clamp(ReadIniInt(L"SurveyEvery", 60), 1, 600));
   // NPC Motion and the Vegetation and Hair Fix ship dxcompiler.dll in their folders.
   const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error)) {
-    Log(reshade::log::level::info, std::string("Capture build 1 loaded; capture ") +
+    Log(reshade::log::level::info, std::string("Capture build 2 loaded; capture ") +
                                        (g_capture_enabled ? "on" : "off") + ", survey every " +
                                        std::to_string(g_settings.survey_every) + " frames; using " +
                                        g_reflection.path().string() + ".");
@@ -641,6 +716,10 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       reshade::register_event<reshade::addon_event::dispatch_mesh>(OnDispatchMesh);
       reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(OnDrawOrDispatchIndirect);
       reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
+      reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(
+          OnBindRenderTargetsAndDepthStencil);
+      reshade::register_event<reshade::addon_event::begin_render_pass>(OnBeginRenderPass);
+      reshade::register_event<reshade::addon_event::barrier>(OnBarrier);
       reshade::register_event<reshade::addon_event::present>(OnPresent);
       break;
     case DLL_PROCESS_DETACH:
