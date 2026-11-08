@@ -165,6 +165,15 @@ Offline results so far (debug layer on, no errors):
   ends, ranges that wrap, vertex references out of range, an entry of another mesh, runs out of range) every piece
   is skipped or stored inactive and counted exactly; with the soup five triangles short those five are dropped and
   nothing lands past its end. Also clean under GPU-based validation.
+- Acceleration structures and rays on the same dispatch (`tests/rt_test.cpp`, data from
+  `tools/export_rt_reference.py`): its 829 work-list entries decoded as one mesh per control point (33), one BLAS
+  each (1.7 MB for 27,959 triangles, about 62 bytes a triangle before compaction), the TLAS from our instance pass
+  (`src/accel_instances.hlsl`: the game's offset summed in float in its order, the quaternion as a matrix; every
+  description identical to the CPU's), and 22,592 camera rays traced with inline ray queries (`src/ray_test.hlsl`):
+  8,192 aimed through drawn triangles and a 160 x 90 grid. Against a CPU ray tracer on our triangles placed with
+  the game's formula, and against the game's own triangles (RenderDoc's mesh shader output taken back to translated
+  world): no ray disagrees on hit or miss, every hit is the same triangle, and the worst distance difference is
+  2.4e-5 relative (about 0.07 cm at 30 m). Also clean under GPU-based validation.
 
 **Stage 1: the scene in an acceleration structure**
 - [ ] BLAS and TLAS built in game from the game's own data (environment cached, characters every frame).

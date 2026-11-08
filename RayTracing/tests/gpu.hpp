@@ -88,6 +88,27 @@ class Gpu {
     return r;
   }
 
+  // A buffer for acceleration structures (created in, and always in, RAYTRACING_ACCELERATION_STRUCTURE state).
+  ID3D12Resource* Accel(size_t size) const {
+    D3D12_HEAP_PROPERTIES heap = {};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC desc = {};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = std::max<size_t>((size + 255) & ~size_t{255}, 256);
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    ID3D12Resource* r = nullptr;
+    if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                                               D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, nullptr,
+                                               IID_PPV_ARGS(&r))))
+      return nullptr;
+    return r;
+  }
+
   ID3D12Resource* Upload(const void* data, size_t size) const {
     return Buffer(D3D12_HEAP_TYPE_UPLOAD, size, D3D12_RESOURCE_FLAG_NONE, data);
   }

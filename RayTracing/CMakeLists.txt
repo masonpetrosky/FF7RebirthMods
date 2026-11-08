@@ -32,6 +32,8 @@ shader(kCaptureCut capture_cut.hlsl cs_6_0 Cut)
 shader(kCaptureDecodeClear capture_decode.hlsl cs_6_0 ClearCounters)
 shader(kCaptureSize capture_decode.hlsl cs_6_0 Size)
 shader(kCaptureDecode capture_decode.hlsl cs_6_0 Decode)
+shader(kAccelInstances accel_instances.hlsl cs_6_0 Main)
+shader(kRayTest ray_test.hlsl cs_6_5 Main)
 
 # The ReShade add-on (stage 1 probe build for now), with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
@@ -57,12 +59,18 @@ target_include_directories(env_variant_test PRIVATE src)
 
 # Offline check of the environment capture's cut on real game data (tests/cut_test.cpp, the folder from
 # tools/export_cut_reference.py).
-add_executable(cut_test tests/cut_test.cpp src/capture.cpp ${SHADER_HEADERS})
+add_executable(cut_test tests/cut_test.cpp src/capture.cpp src/compute.cpp ${SHADER_HEADERS})
 target_include_directories(cut_test PRIVATE src ${SHADER_DIR})
 target_link_libraries(cut_test PRIVATE d3d12)
 
 # Offline check of the environment capture's decode on real game data and on corrupted data (tests/decode_test.cpp,
 # the folder from tools/export_decode_reference.py).
-add_executable(decode_test tests/decode_test.cpp src/capture.cpp ${SHADER_HEADERS})
+add_executable(decode_test tests/decode_test.cpp src/capture.cpp src/compute.cpp ${SHADER_HEADERS})
 target_include_directories(decode_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(decode_test PRIVATE d3d12)
+
+# Offline check of the acceleration structures over the capture: one dispatch's BLASes, instances and TLAS, rays
+# against two CPU references (tests/rt_test.cpp, the folder from tools/export_rt_reference.py).
+add_executable(rt_test tests/rt_test.cpp src/capture.cpp src/accel.cpp src/compute.cpp ${SHADER_HEADERS})
+target_include_directories(rt_test PRIVATE src tests ${SHADER_DIR})
+target_link_libraries(rt_test PRIVATE d3d12)
