@@ -187,7 +187,20 @@ int main(int argc, char** argv) {
     };
     std::vector<Copy> copies;
     std::vector<uint32_t> want_status, request_words;
+    struct Request {
+      uint64_t fingerprint;
+      uint32_t mask, status_word, destinations[5], counts[5];
+    };
+    std::vector<Request> written;
     uint32_t request_count = 0;
+    // The requests with tickets ticket_base + r, as the capture writes them.
+    const auto write_requests = [&](uint32_t ticket_base) {
+      for (uint32_t r = 0; r < request_count; ++r) {
+        const Request& q = written[r];
+        ff7rt::survey::WriteRequest(requests.data() + size_t{r} * ff7rt::survey::kRequestBytes, q.fingerprint, q.mask,
+                                    q.status_word, ticket_base + r, q.destinations, q.counts);
+      }
+    };
     const auto add_request = [&](uint64_t fingerprint, uint32_t element, bool real, uint32_t expected_status,
                                  uint32_t count_delta, bool outside) {
       uint32_t destinations[5] = {}, counts[5] = {};
@@ -201,8 +214,10 @@ int main(int argc, char** argv) {
         if (!outside) arena_used += (bytes + 255) & ~255u;
       }
       const uint32_t status_word = (status_words++) * 4;
-      ff7rt::survey::WriteRequest(requests.data() + size_t{request_count} * ff7rt::survey::kRequestBytes, fingerprint,
-                                  (1u << (arrays + 1)) - 1, status_word, destinations, counts);
+      Request q = {fingerprint, (1u << (arrays + 1)) - 1, status_word, {}, {}};
+      memcpy(q.destinations, destinations, sizeof(destinations));
+      memcpy(q.counts, counts, sizeof(counts));
+      written.push_back(q);
       want_status.push_back(expected_status);
       request_words.push_back(status_word);
       ++request_count;
@@ -222,6 +237,8 @@ int main(int argc, char** argv) {
     add_request(first_fp ^ 0x5A5A5A5A5A5A5A5Aull, 0, false, ff7rt::survey::kNotHere, 0, false);
     add_request(first_fp, expected.elements.begin()->first, false, ff7rt::survey::kSizesDiffer, 1, false);
     add_request(first_fp, expected.elements.begin()->first, false, ff7rt::survey::kOutOfArena, 0, true);
+    constexpr uint32_t kTickets = 100;  // run 1's tickets; run 3 gives the same status words new ones
+    write_requests(kTickets);
     ID3D12Resource* request_buffer = gpu.Upload(requests);
     keep.push_back(request_buffer);
 
@@ -285,7 +302,7 @@ int main(int argc, char** argv) {
     for (uint32_t r = 0; r < request_count; ++r) {
       uint32_t word;
       memcpy(&word, arena_bytes.data() + request_words[r], 4);
-      check(word == (want_status[r] == ff7rt::survey::kCopied ? 1u : 0u), "status word " + std::to_string(r));
+      check(word == (want_status[r] == ff7rt::survey::kCopied ? kTickets + r : 0u), "status word " + std::to_string(r));
     }
     // Scribble over the first copy, run again: the done requests must be skipped and leave it alone.
     std::vector<uint8_t> scribble(256, 0xEE);
@@ -303,6 +320,28 @@ int main(int argc, char** argv) {
     const std::vector<uint8_t> after = gpu.Read(arena, size_t{copies[0].destination} + 256);
     check(std::all_of(after.begin() + copies[0].destination, after.end(), [](uint8_t b) { return b == 0xEE; }),
           "a done request copied again");
+    // Run 3: the same status words for new requests (new tickets), as when the capture recycles them: every request
+    // must run again as in run 1, the scribbled copy copied again, and the words hold the new tickets.
+    write_requests(kTickets + 1000);
+    request_buffer = gpu.Upload(requests);
+    keep.push_back(request_buffer);
+    const ff7rt::survey::SurveyRecord third = run(slot * 2 + 1);
+    for (uint32_t r = 0; r < request_count; ++r)
+      check(third.request_status[r] == want_status[r], "recycled word, request " + std::to_string(r) + " status " +
+                                                           std::to_string(third.request_status[r]));
+    const std::vector<uint8_t> again = gpu.Read(arena, arena_used);
+    for (const Copy& c : copies) {
+      const View* v = by_slot[{first_array + c.array, c.element}];
+      const uint8_t* source = buffer_bytes[v->path].data() + size_t{v->first} * ElementSize(v->type);
+      check(memcmp(again.data() + c.destination, source, c.bytes) == 0,
+            "recycled word: copy of element " + std::to_string(c.element) + " array " + std::to_string(c.array));
+    }
+    for (uint32_t r = 0; r < request_count; ++r) {
+      uint32_t word;
+      memcpy(&word, again.data() + request_words[r], 4);
+      check(word == (want_status[r] == ff7rt::survey::kCopied ? kTickets + 1000 + r : 0u),
+            "recycled status word " + std::to_string(r));
+    }
     std::printf("%-8s work %u, scanned %u, groups referenced %zu, requests %u: %s\n", k.name, first.work_count,
                 first.scanned, expected.elements.size(), request_count, wrong == 0 ? "ok" : "WRONG");
     failures += wrong;

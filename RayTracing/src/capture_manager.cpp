@@ -114,6 +114,12 @@ uint32_t Bits(float f) {
   return u;
 }
 
+float Float(uint32_t u) {
+  float f;
+  memcpy(&f, &u, 4);
+  return f;
+}
+
 constexpr uint32_t kRequestRegion = survey::kMaxRequests * survey::kRequestBytes;
 constexpr uint32_t kTableHalf = 1u << 20;  // BLAS address tables per check
 constexpr uint32_t kHeapSlots = 64;
@@ -121,7 +127,7 @@ constexpr uint32_t kHeapSlots = 64;
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------------------------
-// Allocator
+// Allocator and status words
 
 bool Manager::Allocator::Allocate(uint32_t bytes, Range* range) {
   const uint32_t aligned = (bytes + 255) & ~255u;
@@ -141,7 +147,9 @@ bool Manager::Allocator::Allocate(uint32_t bytes, Range* range) {
   return false;
 }
 
-void Manager::Allocator::Insert(const Range& range) {
+// A range goes back whole: allocations are 256-byte multiples (a range read back keeps its exact size).
+void Manager::Allocator::Insert(const Range& given) {
+  const Range range{given.offset, (given.bytes + 255) & ~255u};
   auto it = std::lower_bound(free_.begin(), free_.end(), range.offset,
                              [](const Range& r, uint32_t offset) { return r.offset < offset; });
   it = free_.insert(it, range);
@@ -159,15 +167,19 @@ void Manager::Allocator::Free(const Range& range, uint64_t frame) {
   if (range.bytes != 0) quarantine_.push_back({frame, range});
 }
 
+void Manager::Allocator::FreeNow(const Range& range) {
+  if (range.bytes != 0) Insert(range);
+}
+
 void Manager::Allocator::Tick(uint64_t frame) {
-  for (auto it = quarantine_.begin(); it != quarantine_.end();) {
-    if (frame - it->first < kQuarantineFrames) {
-      ++it;
-      continue;
-    }
-    Insert(it->second);
-    it = quarantine_.erase(it);
+  size_t kept = 0;
+  for (size_t i = 0; i < quarantine_.size(); ++i) {
+    if (frame - quarantine_[i].first < kQuarantineFrames)
+      quarantine_[kept++] = quarantine_[i];
+    else
+      Insert(quarantine_[i].second);
   }
+  quarantine_.resize(kept);
 }
 
 uint64_t Manager::Allocator::free_bytes() const {
@@ -176,12 +188,45 @@ uint64_t Manager::Allocator::free_bytes() const {
   return n;
 }
 
+bool Manager::StatusWords::Take(uint32_t* offset) {
+  uint32_t word;
+  if (!free_.empty()) {
+    word = free_.back();
+    free_.pop_back();
+  } else if (next_ < capacity_) {
+    word = next_++;
+  } else {
+    return false;
+  }
+  ++in_use_;
+  *offset = word * 4;
+  return true;
+}
+
+void Manager::StatusWords::Give(uint32_t offset, uint64_t frame) {
+  if (offset == kNoWord) return;
+  quarantine_.push_back({frame, offset / 4});
+  --in_use_;
+}
+
+void Manager::StatusWords::Tick(uint64_t frame) {
+  size_t kept = 0;
+  for (size_t i = 0; i < quarantine_.size(); ++i) {
+    if (frame - quarantine_[i].first < kQuarantineFrames)
+      quarantine_[kept++] = quarantine_[i];
+    else
+      free_.push_back(quarantine_[i].second);
+  }
+  quarantine_.resize(kept);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Setup
 
 bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::string* error) {
   device_ = device;
   settings_ = settings;
+  settings_.max_rebuilding = std::max<uint32_t>(settings_.max_rebuilding, 1);
   if (FAILED(device->QueryInterface(IID_PPV_ARGS(&device5_)))) {
     *error = "no ID3D12Device5 (ray tracing)";
     return false;
@@ -282,6 +327,8 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   blas_alloc_.Reset(0, static_cast<uint32_t>(blas_bytes_));
   scratch_alloc_.Reset(0, static_cast<uint32_t>(scratch_bytes_));
   bulk_alloc_.Reset(0, kBulkBytes);
+  copy_words_.Reset(kStatusBytes / 4);
+  work_words_.Reset(kStatusBytes / 4);
   slots_.assign(kSlots, Slot{});
   for (auto& w : wants_) w = true;  // survey everything in the first frame
   wants_[0] = false;
@@ -336,12 +383,26 @@ void Manager::Use(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, Lis
   *state = wanted;  // from COMMON: promoted at its first use in this list
 }
 
-bool Manager::AddBulk(uint32_t slot, Bulk::What what, uint64_t fingerprint, const Range& source) {
+uint32_t Manager::Ticket() {
+  const uint32_t ticket = next_ticket_++;
+  if (next_ticket_ == 0) next_ticket_ = 1;  // a status word that was never used holds 0
+  return ticket;
+}
+
+void Manager::Note(const std::string& line) {
+  if (notes_.size() < kNotesPerWindow)
+    notes_.push_back(line);
+  else
+    ++notes_dropped_;
+}
+
+bool Manager::AddBulk(uint32_t slot, Bulk::What what, uint64_t fingerprint, uint32_t serial, const Range& source) {
   Range readback;
   if (source.bytes == 0 || !bulk_alloc_.Allocate(source.bytes, &readback)) return false;
   Bulk b;
   b.what = what;
   b.fingerprint = fingerprint;
+  b.serial = serial;
   b.source_offset = source.offset;
   b.readback = {readback.offset, source.bytes};
   slots_[slot].bulk.push_back(b);
@@ -351,61 +412,105 @@ bool Manager::AddBulk(uint32_t slot, Bulk::What what, uint64_t fingerprint, cons
 // ---------------------------------------------------------------------------------------------------------------
 // The group pipeline
 
-void Manager::PlanCopy(Group& g, PassKind kind, uint32_t mask) {
+bool Manager::PlanCopy(Group& g, PassKind kind, uint32_t mask) {
   const int k = Index(kind);
-  if (next_copy_status_ >= kStatusBytes / 4) {
-    ++stats_.no_room;
-    return;
-  }
   CopyRequest r;
   Range ranges[5] = {};
   for (uint32_t a = 0; a <= survey::ArrayCount(kind); ++a) {
     if ((mask >> a & 1) == 0) continue;
     const uint64_t bytes = uint64_t{g.counts[k][a]} * survey::DwordsPerElement(kind, a) * 4;
     if (bytes > copies_bytes_ || !copies_alloc_.Allocate(static_cast<uint32_t>(bytes), &ranges[a])) {
-      for (uint32_t b = 0; b < a; ++b) copies_alloc_.Free(ranges[b], frame_);
+      for (uint32_t b = 0; b < a; ++b) copies_alloc_.FreeNow(ranges[b]);
       ++stats_.no_room;
-      return;
+      return false;
     }
     r.destinations[a] = ranges[a].offset;
     r.counts[a] = g.counts[k][a];
+  }
+  if (!copy_words_.Take(&r.status_word)) {
+    for (const Range& range : ranges) copies_alloc_.FreeNow(range);
+    ++stats_.no_status;
+    return false;
   }
   for (uint32_t a = 0; a <= survey::ArrayCount(kind); ++a) {
     if ((mask >> a & 1) == 0) continue;
     copies_alloc_.Free(g.copies[k][a], frame_);  // a copy this one replaces
     g.copies[k][a] = ranges[a];
   }
+  CancelCopy(g.copy[k]);
   r.mask = mask;
-  r.status_word = 4 * next_copy_status_++;
+  r.ticket = Ticket();
   r.active = true;
+  r.planned = frame_;
   g.copy[k] = r;
+  return true;
 }
 
-void Manager::Restart(Group& g) {
-  for (Range* r : {&g.runs, &g.entries, &g.mesh_triangles, &g.entry_offsets, &g.mesh_base}) {
-    work_alloc_.Free(*r, frame_);
-    *r = Range{};
+void Manager::CancelCopy(CopyRequest& r) {
+  copy_words_.Give(r.status_word, frame_);
+  r = CopyRequest{};
+}
+
+void Manager::StartGeneration(Group& g) {
+  g.next = Generation{};
+  Enter(g.next, Stage::kCopying);
+  g.next.serial = next_serial_++;
+  g.next.started = frame_;
+  g.rebuild_frame = frame_;
+}
+
+void Manager::FreeGeneration(Generation& n) {
+  for (Range* r : {&n.runs, &n.entries, &n.mesh_triangles, &n.entry_offsets, &n.mesh_base}) work_alloc_.Free(*r, frame_);
+  soup_alloc_.Free(n.soup, frame_);
+  for (const Range& r : n.blas) blas_alloc_.Free(r, frame_);
+  work_words_.Give(n.size.status_word, frame_);
+  work_words_.Give(n.decode.status_word, frame_);
+  n = Generation{};
+}
+
+void Manager::Swap(Group& g) {
+  Generation& a = g.active;
+  Generation& n = g.next;
+  const bool rebuild = a.stage == Stage::kComplete;
+  uint32_t built = 0, reused = 0;
+  uint64_t bytes = 0;
+  for (size_t p = 0; p < n.prefabs.size(); ++p) {
+    if (n.prefabs[p] == PrefabState::kReuse && p < a.blas.size()) {
+      n.blas[p] = a.blas[p];  // it now belongs to this generation
+      a.blas[p] = Range{};
+      ++reused;
+    } else if (n.prefabs[p] == PrefabState::kBuilt) {
+      ++built;
+    }
+    bytes += n.blas[p].bytes;
   }
-  soup_alloc_.Free(g.soup, frame_);
-  g.soup = Range{};
-  for (const Range& r : g.blas) blas_alloc_.Free(r, frame_);
-  scratch_alloc_.Free(g.scratch, frame_);
-  g.scratch = Range{};
-  g.blas.clear();
-  g.blas_addresses.clear();
-  g.cut_recorded = g.cut_done = g.size_done = g.decode_done = g.blas_recorded = g.blas_done = false;
-  g.size = survey::DecodeRequest{};
-  g.decode = survey::DecodeRequest{};
-  g.triangles.clear();
+  if (rebuild) {
+    ++stats_.rebuilds_done;
+    stats_.prefabs_rebuilt += built;
+    stats_.prefabs_reused += reused;
+  } else {
+    ++stats_.first_builds;
+    char line[256];
+    snprintf(line, sizeof(line), "Group %s: %u of %zu prefabs have a BLAS (%.1f MB).", Hex(g.fingerprint).c_str(),
+             built, n.prefabs.size(), bytes / 1048576.0);
+    Note(line);
+  }
+  FreeGeneration(a);  // the BLASes kept moved above
+  a = std::move(n);
+  Enter(a, Stage::kComplete);
+  n = Generation{};
 }
 
 void Manager::Drop(Group& g) {
-  Restart(g);
-  for (int k = 0; k < kPassKinds; ++k)
+  FreeGeneration(g.next);
+  FreeGeneration(g.active);
+  for (int k = 0; k < kPassKinds; ++k) {
     for (Range& r : g.copies[k]) {
       copies_alloc_.Free(r, frame_);
       r = Range{};
     }
+    CancelCopy(g.copy[k]);
+  }
   if (g.global != 0xFFFFFFFFu) {
     const auto it = globals_.find(g.global);
     if (it != globals_.end() && it->second == g.fingerprint) globals_.erase(it);
@@ -414,58 +519,153 @@ void Manager::Drop(Group& g) {
 }
 
 void Manager::Advance(Group& g) {
-  const bool copied = g.copy[kC].done && g.copy[kL].done && g.copy[kM].done;
-  if (!copied) return;
-  if (g.cut_done && g.size.mode == 0 && !g.size_done) {
-    const uint32_t meshes = g.counts[kC][2], entries = std::max<uint32_t>(g.cut_counters[0], 1);
-    Range triangles, offsets;
-    if (next_work_status_ >= kStatusBytes / 4 || !work_alloc_.Allocate(4 * std::max<uint32_t>(meshes, 1), &triangles)) {
-      ++stats_.no_room;
-      return;
+  Generation& n = g.next;
+  if (n.stage == Stage::kSize && n.size.mode == 0) {
+    const uint32_t meshes = g.counts[kC][2], entries = std::max<uint32_t>(n.cut_counters[0], 1);
+    if (meshes == 0) {
+      n.triangles.clear();
+      Enter(n, Stage::kDecode);
+    } else {
+      Range triangles, offsets;
+      uint32_t word = kNoWord;
+      if (uint64_t{4} * meshes > work_bytes_ || uint64_t{4} * entries > work_bytes_ ||
+          !work_alloc_.Allocate(4 * meshes, &triangles)) {
+        ++stats_.no_room;
+        return;
+      }
+      if (!work_alloc_.Allocate(4 * entries, &offsets)) {
+        work_alloc_.FreeNow(triangles);
+        ++stats_.no_room;
+        return;
+      }
+      if (!work_words_.Take(&word)) {
+        work_alloc_.FreeNow(triangles);
+        work_alloc_.FreeNow(offsets);
+        ++stats_.no_status;
+        return;
+      }
+      n.mesh_triangles = triangles;
+      n.entry_offsets = offsets;
+      survey::DecodeRequest& r = n.size;
+      r.fingerprint = g.fingerprint;
+      r.mode = 1;
+      r.status_word = word;
+      r.ticket = Ticket();
+      r.runs = n.runs.offset;
+      r.entries = n.entries.offset;
+      r.mesh_triangles = triangles.offset;
+      r.entry_offsets = offsets.offset;
+      r.mesh_count = meshes;
+      r.entry_count = n.cut_counters[0];
     }
-    if (!work_alloc_.Allocate(4 * entries, &offsets)) {
-      work_alloc_.Free(triangles, frame_);
-      ++stats_.no_room;
-      return;
-    }
-    g.mesh_triangles = triangles;
-    g.entry_offsets = offsets;
-    g.size.fingerprint = g.fingerprint;
-    g.size.mode = 1;
-    g.size.status_word = 4 * next_work_status_++;
-    g.size.runs = g.runs.offset;
-    g.size.entries = g.entries.offset;
-    g.size.mesh_triangles = g.mesh_triangles.offset;
-    g.size.entry_offsets = g.entry_offsets.offset;
-    g.size.mesh_count = meshes;
-    g.size.entry_count = g.cut_counters[0];
   }
-  if (g.size_done && g.decode.mode == 0 && !g.decode_done) {
+  if (n.stage == Stage::kDecode && n.decode.mode == 0) {
     uint64_t total = 0;
-    for (const uint32_t t : g.triangles) total += t;
-    if (total == 0) {  // nothing to decode or build
-      g.decode_done = g.blas_recorded = g.blas_done = true;
-      return;
+    for (const uint32_t t : n.triangles) total += t;
+    if (total == 0) {
+      Enter(n, Stage::kBuild);  // nothing to decode or build
+    } else {
+      const uint32_t meshes = static_cast<uint32_t>(n.triangles.size());
+      Range soup, base;
+      uint32_t word = kNoWord;
+      if (total > soup_triangles_ || !soup_alloc_.Allocate(static_cast<uint32_t>(total), &soup)) {
+        ++stats_.no_room;
+        return;
+      }
+      if (!work_alloc_.Allocate(4 * meshes, &base)) {
+        soup_alloc_.FreeNow(soup);
+        ++stats_.no_room;
+        return;
+      }
+      if (!work_words_.Take(&word)) {
+        soup_alloc_.FreeNow(soup);
+        work_alloc_.FreeNow(base);
+        ++stats_.no_status;
+        return;
+      }
+      n.soup = soup;
+      n.mesh_base = base;
+      n.decode = n.size;
+      n.decode.mode = 2;
+      n.decode.status_word = word;
+      n.decode.ticket = Ticket();
+      n.decode.mesh_base = base.offset;
+      n.decode.soup_first = soup.offset;
+      n.decode.soup_triangles = static_cast<uint32_t>(total);
     }
-    Range soup, base;
-    if (total > soup_triangles_ || next_work_status_ >= kStatusBytes / 4 ||
-        !soup_alloc_.Allocate(static_cast<uint32_t>(total), &soup)) {
-      ++stats_.no_room;
-      return;
+  }
+  if (n.stage == Stage::kBuild && !n.planned && g.prefabs_known) PlanPrefabs(g);
+}
+
+// Per prefab: no triangles (no BLAS), the generation in use's BLAS (a rebuild where none of its meshes changed), or a
+// build.
+void Manager::PlanPrefabs(Group& g) {
+  Generation& n = g.next;
+  const Generation& a = g.active;
+  const bool rebuild = a.stage == Stage::kComplete;
+  const size_t meshes = n.triangles.size();
+  n.bases.assign(meshes, 0);
+  uint32_t total = 0;
+  for (size_t m = 0; m < meshes; ++m) {
+    n.bases[m] = total;
+    total += n.triangles[m];
+  }
+  const size_t count = g.prefabs.size();
+  n.prefabs.assign(count, PrefabState::kEmpty);
+  n.blas.assign(count, Range{});
+  n.blas_addresses.assign(count, 0);
+  n.unbuilt = n.unrecorded = n.cursor = 0;
+  for (size_t p = 0; p < count; ++p) {
+    const auto [first, last] = g.prefabs[p];
+    uint64_t triangles = 0;
+    bool changed = !rebuild;
+    for (uint64_t m = first; m <= last && m < meshes; ++m) {
+      triangles += n.triangles[m];
+      changed = changed || (m < n.changed.size() && n.changed[m] != 0);
     }
-    if (!work_alloc_.Allocate(4 * std::max<uint32_t>(g.size.mesh_count, 1), &base)) {
-      soup_alloc_.Free(soup, frame_);
-      ++stats_.no_room;
-      return;
+    if (triangles == 0) continue;
+    if (!changed && p < a.blas_addresses.size() && a.blas_addresses[p] != 0) {
+      n.prefabs[p] = PrefabState::kReuse;
+      n.blas_addresses[p] = a.blas_addresses[p];
+      continue;
     }
-    g.soup = soup;
-    g.mesh_base = base;
-    g.decode = g.size;
-    g.decode.mode = 2;
-    g.decode.status_word = 4 * next_work_status_++;
-    g.decode.mesh_base = g.mesh_base.offset;
-    g.decode.soup_first = g.soup.offset;
-    g.decode.soup_triangles = static_cast<uint32_t>(total);
+    n.prefabs[p] = PrefabState::kWanted;
+    ++n.unbuilt;
+    ++n.unrecorded;
+  }
+  n.planned = true;
+  if (n.unbuilt == 0) Swap(g);
+}
+
+// First generations start at once; a rebuild starts when the resident mips differ from the copy's, at most every
+// rebuild_frames per group and max_rebuilding at a time (the longest waiting first).
+void Manager::PlanRebuilds() {
+  uint32_t rebuilding = 0;
+  std::vector<Group*> waiting;
+  for (auto& [fp, g] : groups_) {
+    if (g.active.stage == Stage::kNone && g.next.stage == Stage::kNone) {
+      StartGeneration(g);
+      continue;
+    }
+    if (g.active.stage != Stage::kComplete) continue;
+    if (g.next.stage != Stage::kNone) {
+      // One waiting for a pass that does not come (its group out of view) does not hold the others up.
+      if (g.next.stage == Stage::kBuild || frame_ - g.next.since < settings_.stuck_frames) ++rebuilding;
+      continue;
+    }
+    if (g.copy[kC].done && g.mips_hash != g.copied_mips_hash && frame_ - g.rebuild_frame >= settings_.rebuild_frames)
+      waiting.push_back(&g);
+  }
+  std::sort(waiting.begin(), waiting.end(),
+            [](const Group* x, const Group* y) { return x->mips_changed_frame < y->mips_changed_frame; });
+  for (Group* g : waiting) {
+    if (rebuilding >= settings_.max_rebuilding) break;
+    if (!PlanCopy(*g, PassKind::kCulling, kMipsMask)) break;  // no room: later
+    g->copied_mips_hash = g->mips_hash;
+    g->mips_changed_frame = 0;
+    StartGeneration(*g);
+    ++rebuilding;
+    ++stats_.rebuilds;
   }
 }
 
@@ -484,9 +684,9 @@ bool Manager::AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* work, c
   for (auto& [fp, g] : groups_) {
     CopyRequest& r = g.copy[k];
     if (!r.active || r.done || s.requests.size() == survey::kMaxRequests) continue;
-    survey::WriteRequest(requests + s.requests.size() * survey::kRequestBytes, fp, r.mask, r.status_word,
+    survey::WriteRequest(requests + s.requests.size() * survey::kRequestBytes, fp, r.mask, r.status_word, r.ticket,
                          r.destinations, r.counts);
-    s.requests.push_back({fp, r.status_word});
+    s.requests.push_back({fp, r.ticket});
   }
   Use(list, survey_, &work->survey, ListWork::State::kUav);
   Use(list, copies_, &work->copies, ListWork::State::kUav);
@@ -514,6 +714,7 @@ void Manager::AtBaseDispatch(ListWork* work, const survey::GameBindings& game, I
 }
 
 void Manager::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWork* work) {
+  Generation& n = g.next;
   CutInputs in;
   in.mesh_count = g.counts[kC][2];
   in.mip_count = g.counts[kC][3];
@@ -521,23 +722,39 @@ void Manager::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWork* wor
   in.lod_group_count = g.counts[kL][1];
   in.index_count = g.counts[kM][2];
   in.meshlet_count = g.counts[kM][1];
+  if (in.mesh_count == 0) {  // nothing to cut, size, decode or build
+    if (g.active.stage == Stage::kComplete) {
+      ++stats_.rebuilds_unchanged;
+      FreeGeneration(n);
+    } else {
+      n.cut.clear();
+      Enter(n, Stage::kSize);
+    }
+    return;
+  }
   const uint32_t capacity = std::max<uint32_t>(in.meshlet_count, 1);
-  if (g.runs.bytes == 0) {
+  if (n.runs.bytes == 0) {
     Range runs, entries;
-    if (!work_alloc_.Allocate(16 * std::max<uint32_t>(in.mesh_count, 1), &runs)) {
+    if (uint64_t{16} * in.mesh_count > work_bytes_ || uint64_t{8} * capacity > work_bytes_ ||
+        !work_alloc_.Allocate(16 * in.mesh_count, &runs)) {
       ++stats_.no_room;
       return;
     }
     if (!work_alloc_.Allocate(8 * capacity, &entries)) {
-      work_alloc_.Free(runs, frame_);
+      work_alloc_.FreeNow(runs);
       ++stats_.no_room;
       return;
     }
-    g.runs = runs;
-    g.entries = entries;
+    n.runs = runs;
+    n.entries = entries;
   }
   const uint32_t slot = AllocateSlot(Purpose::kCut);
   if (slot == kSlots) return;
+  // The runs come back with the counters: a rebuild compares them with the generation in use.
+  if (!AddBulk(slot, Bulk::What::kRuns, g.fingerprint, n.serial, {n.runs.offset, 16 * in.mesh_count})) {
+    slots_[slot].state = SlotState::kFree;
+    return;
+  }
   Use(list, survey_, &work->survey, ListWork::State::kUav);
   Use(list, copies_, &work->copies, ListWork::State::kRead);
   Use(list, work_, &work->work, ListWork::State::kUav);
@@ -549,114 +766,120 @@ void Manager::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWork* wor
   in.group_indices = copies + g.copies[kM][2].offset;
   in.cull_data = copies + g.copies[kM][1].offset;
   CutOutputs out;
-  out.meshes = w + g.runs.offset;
-  out.meshlets = w + g.entries.offset;
+  out.meshes = w + n.runs.offset;
+  out.meshlets = w + n.entries.offset;
   out.counters = survey_->GetGPUVirtualAddress() + uint64_t{slot} * survey::kRecordStride + 64;
   out.capacity = capacity;
   out.marker = 0xC0700000u | slot;
   capture::RecordCut(list, in, out);
   slots_[slot].fingerprint = g.fingerprint;
+  slots_[slot].serial = n.serial;
   work->records.push_back(slot);
-  g.cut_recorded = true;
+  Enter(n, Stage::kCut);
   ++stats_.cuts_recorded;
 }
 
+// The wanted prefabs' BLASes, first generations before rebuilds (each the longest waiting first), within the frame's
+// budget. Each build has its own scratch range, given back once the slot is read.
 void Manager::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
-  struct Build {
-    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
-    std::vector<accel::SoupGeometry> geometries;
-    std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> descs;
+  const auto over_budget = [&](uint64_t triangles) {
+    return builds_this_frame_ != 0 && (builds_this_frame_ >= settings_.blas_builds_per_frame ||
+                                       triangles_this_frame_ + triangles > settings_.blas_triangles_per_frame);
   };
-  std::vector<Build> builds;
-  std::vector<uint64_t> built;
-  const D3D12_GPU_VIRTUAL_ADDRESS soup = soup_->GetGPUVirtualAddress();
-  for (auto& [fp, g] : groups_) {
-    if (!g.decode_done || !g.prefabs_known || g.blas_recorded || g.soup.bytes == 0) continue;
-    std::vector<uint32_t> base(g.triangles.size());
-    uint32_t total = 0;
-    for (size_t m = 0; m < g.triangles.size(); ++m) {
-      base[m] = total;
-      total += g.triangles[m];
-    }
-    // Per prefab its meshes [first, last] (inclusive, as the culling pass walks them) with triangles.
-    std::vector<Build> group_builds(g.prefabs.size());
-    std::vector<D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO> infos(g.prefabs.size());
-    uint64_t scratch_total = 0;
-    for (size_t p = 0; p < g.prefabs.size(); ++p) {
+  if (over_budget(0)) return;
+  std::vector<Group*> due;
+  for (auto& [fp, g] : groups_)
+    if (g.next.stage == Stage::kBuild && g.next.planned && g.next.unrecorded != 0) due.push_back(&g);
+  if (due.empty()) return;
+  std::sort(due.begin(), due.end(), [](const Group* x, const Group* y) {
+    const bool x_rebuild = x->active.stage == Stage::kComplete, y_rebuild = y->active.stage == Stage::kComplete;
+    return x_rebuild != y_rebuild ? !x_rebuild : x->next.started < y->next.started;
+  });
+  const D3D12_GPU_VIRTUAL_ADDRESS soup = soup_->GetGPUVirtualAddress(), blas_va = blas_->GetGPUVirtualAddress(),
+                                  scratch_va = scratch_->GetGPUVirtualAddress();
+  uint32_t slot = kSlots;
+  ID3D12GraphicsCommandList4* list4 = nullptr;
+  std::vector<accel::SoupGeometry> geometries;
+  std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> descs;
+  uint32_t recorded = 0;
+  bool stop = false;
+  for (Group* gp : due) {
+    Group& g = *gp;
+    Generation& n = g.next;
+    uint32_t p = n.cursor;
+    for (; p < n.prefabs.size(); ++p) {
+      if (n.prefabs[p] != PrefabState::kWanted) continue;
+      // Per prefab its meshes [first, last] (inclusive, as the culling pass walks them) with triangles.
       const auto [first, last] = g.prefabs[p];
-      for (uint32_t m = first; m <= last && m < g.triangles.size(); ++m)
-        if (g.triangles[m] != 0)
-          group_builds[p].geometries.push_back({soup + (uint64_t{g.soup.offset} + base[m]) * 36, g.triangles[m]});
-      if (group_builds[p].geometries.empty()) continue;
-      group_builds[p].desc.Inputs = accel::BlasInputs(group_builds[p].geometries, &group_builds[p].descs);
-      device5_->GetRaytracingAccelerationStructurePrebuildInfo(&group_builds[p].desc.Inputs, &infos[p]);
-      scratch_total += (infos[p].ScratchDataSizeInBytes + 255) & ~uint64_t{255};
-    }
-    Range scratch;
-    if (scratch_total > scratch_bytes_ || !scratch_alloc_.Allocate(static_cast<uint32_t>(scratch_total), &scratch)) {
-      ++stats_.no_room;
-      continue;  // retried at the next close, when scratch is free again
-    }
-    g.blas.assign(g.prefabs.size(), Range{});
-    g.blas_addresses.assign(g.prefabs.size(), 0);
-    bool room = true;
-    uint64_t scratch_at = scratch.offset;
-    for (size_t p = 0; p < g.prefabs.size() && room; ++p) {
-      if (group_builds[p].geometries.empty()) continue;
-      const uint64_t bytes = infos[p].ResultDataMaxSizeInBytes;
-      if (bytes > blas_bytes_ || !blas_alloc_.Allocate(static_cast<uint32_t>(bytes), &g.blas[p])) {
-        room = false;
+      geometries.clear();
+      uint64_t triangles = 0;
+      for (uint64_t m = first; m <= last && m < n.triangles.size(); ++m) {
+        if (n.triangles[m] == 0) continue;
+        geometries.push_back({soup + (uint64_t{n.soup.offset} + n.bases[m]) * 36, n.triangles[m]});
+        triangles += n.triangles[m];
+      }
+      if (over_budget(triangles)) {
+        stop = true;
         break;
       }
-      g.blas_addresses[p] = blas_->GetGPUVirtualAddress() + g.blas[p].offset;
-      group_builds[p].desc.DestAccelerationStructureData = g.blas_addresses[p];
-      group_builds[p].desc.ScratchAccelerationStructureData = scratch_->GetGPUVirtualAddress() + scratch_at;
-      scratch_at += (infos[p].ScratchDataSizeInBytes + 255) & ~uint64_t{255};
+      D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
+      desc.Inputs = accel::BlasInputs(geometries, &descs);
+      D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
+      device5_->GetRaytracingAccelerationStructurePrebuildInfo(&desc.Inputs, &info);
+      Range blas, scratch;
+      if (info.ResultDataMaxSizeInBytes > blas_bytes_ ||
+          !blas_alloc_.Allocate(static_cast<uint32_t>(info.ResultDataMaxSizeInBytes), &blas)) {
+        ++stats_.no_room;
+        stop = true;
+        break;
+      }
+      if (info.ScratchDataSizeInBytes > scratch_bytes_ ||
+          !scratch_alloc_.Allocate(static_cast<uint32_t>(info.ScratchDataSizeInBytes), &scratch)) {
+        blas_alloc_.FreeNow(blas);
+        ++stats_.no_room;
+        stop = true;
+        break;
+      }
+      if (slot == kSlots) {
+        slot = AllocateSlot(Purpose::kBlas);
+        if (slot != kSlots && FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) {
+          slots_[slot].state = SlotState::kFree;
+          slot = kSlots;
+        }
+        if (slot == kSlots) {
+          blas_alloc_.FreeNow(blas);
+          scratch_alloc_.FreeNow(scratch);
+          stop = true;
+          break;
+        }
+        Use(list, soup_, &work->soup, ListWork::State::kRead);
+      }
+      desc.DestAccelerationStructureData = blas_va + blas.offset;
+      desc.ScratchAccelerationStructureData = scratch_va + scratch.offset;
+      list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+      n.blas[p] = blas;
+      n.blas_addresses[p] = blas_va + blas.offset;
+      n.prefabs[p] = PrefabState::kRecorded;
+      --n.unrecorded;
+      slots_[slot].builds.push_back({g.fingerprint, n.serial, p});
+      slots_[slot].scratch.push_back(scratch);
+      ++builds_this_frame_;
+      triangles_this_frame_ += triangles;
+      stats_.blas_triangles += triangles;
+      ++recorded;
     }
-    if (!room) {
-      for (const Range& r : g.blas) blas_alloc_.Free(r, frame_);
-      g.blas.clear();
-      g.blas_addresses.clear();
-      scratch_alloc_.Free(scratch, frame_);
-      ++stats_.no_room;
-      continue;
-    }
-    g.scratch = scratch;
-    for (Build& b : group_builds)
-      if (!b.geometries.empty()) builds.push_back(std::move(b));
-    built.push_back(fp);
+    n.cursor = p;  // every prefab before p is recorded or not wanted
+    if (stop) break;
   }
-  if (built.empty()) return;
-  const uint32_t slot = AllocateSlot(Purpose::kBlas);
-  ID3D12GraphicsCommandList4* list4 = nullptr;
-  if (slot == kSlots || FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) {
-    // No record to learn when they are done (or no list to build on): try again at the next close.
-    if (slot != kSlots) slots_[slot].state = SlotState::kFree;
-    for (const uint64_t fp : built) {
-      Group& g = groups_[fp];
-      for (const Range& r : g.blas) blas_alloc_.Free(r, frame_);
-      scratch_alloc_.Free(g.scratch, frame_);
-      g.blas.clear();
-      g.blas_addresses.clear();
-      g.scratch = Range{};
-    }
-    return;
-  }
-  Use(list, soup_, &work->soup, ListWork::State::kRead);
-  for (Build& b : builds) {
-    b.desc.Inputs.pGeometryDescs = b.descs.data();  // the vector moved
-    list4->BuildRaytracingAccelerationStructure(&b.desc, 0, nullptr);
-  }
+  if (slot == kSlots) return;
   list4->Release();
-  compute::UavBarrier(list);  // the BLASes, before a TLAS build reads them
-  slots_[slot].blas_groups = built;
+  compute::UavBarrier(list);  // the BLASes, before anything in this list reads them
   work->records.push_back(slot);
-  for (const uint64_t fp : built) groups_[fp].blas_recorded = true;
-  stats_.blas_built += builds.size();
+  stats_.blas_built += recorded;
 }
 
 void Manager::RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work) {
-  // Every group with BLASes, an origin and its control points.
+  // Every group with a complete generation, an origin and its control points.
   struct Item {
     const Group* g;
     uint32_t first_instance, table_offset;
@@ -664,9 +887,11 @@ void Manager::RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work) {
   std::vector<Item> items;
   uint32_t instances = 0, table_bytes = 0;
   for (auto& [fp, g] : groups_) {
-    if (!g.blas_done || !g.has_origin || g.copies[kC][0].bytes == 0 || g.blas_addresses.empty()) continue;
+    const Generation& a = g.active;
+    if (a.stage != Stage::kComplete || !g.has_origin || g.copies[kC][0].bytes == 0 || a.blas_addresses.empty())
+      continue;
     const uint32_t cps = g.counts[kC][0];
-    const uint32_t table = static_cast<uint32_t>(g.blas_addresses.size() * 8);
+    const uint32_t table = static_cast<uint32_t>(a.blas_addresses.size() * 8);
     if (instances + cps > settings_.max_instances || table_bytes + table > kTableHalf) continue;
     items.push_back({&g, instances, table_bytes});
     instances += cps;
@@ -683,7 +908,7 @@ void Manager::RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work) {
   if (settings_.check_image && !work_alloc_.Allocate(samples_x * samples_y * 8, &image)) image = Range{};
   const uint32_t slot = AllocateSlot(Purpose::kCheck);
   if (slot == kSlots) {
-    work_alloc_.Free(image, frame_);
+    work_alloc_.FreeNow(image);
     list4->Release();
     return;
   }
@@ -691,7 +916,7 @@ void Manager::RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work) {
   tables_half_ ^= 1;
   uint8_t* tables = tables_bytes_ + size_t{tables_half_} * kTableHalf;
   for (const Item& it : items)
-    memcpy(tables + it.table_offset, it.g->blas_addresses.data(), it.g->blas_addresses.size() * 8);
+    memcpy(tables + it.table_offset, it.g->active.blas_addresses.data(), it.g->active.blas_addresses.size() * 8);
   const D3D12_GPU_VIRTUAL_ADDRESS tables_va = tables_->GetGPUVirtualAddress() + uint64_t{tables_half_} * kTableHalf;
   // Instances.
   Use(list, copies_, &work->copies, ListWork::State::kRead);
@@ -705,7 +930,7 @@ void Manager::RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work) {
     const Group& g = *it.g;
     list->SetComputeRootShaderResourceView(0, copies_->GetGPUVirtualAddress() + g.copies[kC][0].offset);
     list->SetComputeRootShaderResourceView(1, tables_va + it.table_offset);
-    const uint32_t constants[8] = {g.counts[kC][0],    static_cast<uint32_t>(g.blas_addresses.size()),
+    const uint32_t constants[8] = {g.counts[kC][0],    static_cast<uint32_t>(g.active.blas_addresses.size()),
                                    it.first_instance,  settings_.max_instances,
                                    Bits(g.origin[0]),  Bits(g.origin[1]),
                                    Bits(g.origin[2]),  it.first_instance};
@@ -765,7 +990,7 @@ void Manager::RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work) {
   s.samples_x = samples_x;
   s.samples_y = samples_y;
   if (image.bytes != 0) {
-    AddBulk(slot, Bulk::What::kImage, 0, image);
+    AddBulk(slot, Bulk::What::kImage, 0, 0, image);
     work_alloc_.Free(image, frame_);  // reused after the quarantine; its readback copy comes first in this list
   }
   work->records.push_back(slot);
@@ -776,9 +1001,11 @@ void Manager::RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work) {
 void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   std::lock_guard lock(mutex_);
   if (readback_bytes_ == nullptr) return;
-  // 1. The base pass surveys, with the size and decode requests pending.
+  // 1. The base pass surveys, with the building generations' size and decode requests (when they or the survey of
+  // every dispatch are due; for the other work below a close is enough).
   ID3D12DescriptorHeap* bound = nullptr;
-  for (const ListWork::Base& base : work->bases) {
+  for (size_t b = 0; base_surveys_ && b < work->bases.size(); ++b) {
+    const ListWork::Base& base = work->bases[b];
     const uint32_t slot = AllocateSlot(Purpose::kSurvey);
     if (slot == kSlots) break;
     Slot& s = slots_[slot];
@@ -786,15 +1013,17 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
     uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
     uint32_t max_meshes = 0, max_entries = 0;
     for (auto& [fp, g] : groups_) {
-      const survey::DecodeRequest* r = g.size.mode == 1 && !g.size_done       ? &g.size
-                                       : g.decode.mode == 2 && !g.decode_done ? &g.decode
-                                                                              : nullptr;
+      const Generation& n = g.next;
+      const survey::DecodeRequest* r = n.stage == Stage::kSize && n.size.mode == 1     ? &n.size
+                                       : n.stage == Stage::kDecode && n.decode.mode == 2 ? &n.decode
+                                                                                         : nullptr;
       if (r == nullptr || s.requests.size() == survey::kMaxRequests) continue;
       // A size goes in only with the read of its triangle counts (read in the same list, after it).
-      if (r->mode == 1 && !AddBulk(slot, Bulk::What::kTriangles, fp, {g.mesh_triangles.offset, 4 * r->mesh_count}))
+      if (r->mode == 1 &&
+          !AddBulk(slot, Bulk::What::kTriangles, fp, n.serial, {n.mesh_triangles.offset, 4 * r->mesh_count}))
         continue;
       survey::WriteDecodeRequest(requests + s.requests.size() * survey::kRequestBytes, *r);
-      s.requests.push_back({fp, r->status_word});
+      s.requests.push_back({fp, r->ticket});
       if (r->mode == 1)
         max_meshes = std::max(max_meshes, r->mesh_count);
       else
@@ -829,17 +1058,20 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   uint32_t read_slot = kSlots;
   for (auto& [fp, g] : groups_) {
     const bool copied = g.copy[kC].done && g.copy[kL].done && g.copy[kM].done;
-    if (copied && !g.cut_recorded && !g.cut_done) RecordCut(list, g, work);
-    if (g.copy[kC].done && !g.prefabs_requested && g.copies[kC][1].bytes != 0) {
-      if (read_slot == kSlots) {
-        read_slot = AllocateSlot(Purpose::kSurvey);  // a record with no survey: kind none
-        if (read_slot == kSlots) continue;
-        work->records.push_back(read_slot);
-      }
-      if (AddBulk(read_slot, Bulk::What::kPrefabs, fp,
-                  {g.copies[kC][1].offset, g.counts[kC][1] * 144}))
-        g.prefabs_requested = true;
+    if (copied && g.next.stage == Stage::kCopying) RecordCut(list, g, work);
+    if (!g.copy[kC].done || g.prefabs_requested) continue;
+    if (g.counts[kC][1] == 0) {  // no prefabs
+      g.prefabs_requested = g.prefabs_known = true;
+      g.prefabs.clear();
+      continue;
     }
+    if (read_slot == kSlots) {
+      read_slot = AllocateSlot(Purpose::kSurvey);  // a record with no survey: kind none
+      if (read_slot == kSlots) continue;
+      work->records.push_back(read_slot);
+    }
+    if (AddBulk(read_slot, Bulk::What::kPrefabs, fp, 0, {g.copies[kC][1].offset, g.counts[kC][1] * 144}))
+      g.prefabs_requested = true;
   }
   // 3. BLAS builds due; 4. the check.
   RecordBlas(list, work);
@@ -892,30 +1124,34 @@ void Manager::AtReset(ListWork* work) {
     // Work that will not run: record it again later.
     if (s.purpose == Purpose::kCut) {
       const auto it = groups_.find(s.fingerprint);
-      if (it != groups_.end() && !it->second.cut_done) it->second.cut_recorded = false;
+      if (it != groups_.end() && it->second.next.serial == s.serial && it->second.next.stage == Stage::kCut)
+        Enter(it->second.next, Stage::kCopying);
     } else if (s.purpose == Purpose::kBlas) {
-      for (const uint64_t fp : s.blas_groups) {
-        const auto it = groups_.find(fp);
-        if (it == groups_.end() || it->second.blas_done) continue;
-        Group& g = it->second;
-        for (const Range& r : g.blas) blas_alloc_.Free(r, frame_);
-        scratch_alloc_.Free(g.scratch, frame_);
-        g.blas.clear();
-        g.blas_addresses.clear();
-        g.scratch = Range{};
-        g.blas_recorded = false;
+      for (const Range& r : s.scratch) scratch_alloc_.FreeNow(r);
+      for (const BlasBuild& b : s.builds) {
+        const auto it = groups_.find(b.fingerprint);
+        if (it == groups_.end()) continue;
+        Generation& n = it->second.next;
+        if (n.serial != b.serial || b.prefab >= n.prefabs.size() || n.prefabs[b.prefab] != PrefabState::kRecorded)
+          continue;
+        blas_alloc_.Free(n.blas[b.prefab], frame_);
+        n.blas[b.prefab] = Range{};
+        n.blas_addresses[b.prefab] = 0;
+        n.prefabs[b.prefab] = PrefabState::kWanted;
+        ++n.unrecorded;
+        n.cursor = std::min(n.cursor, b.prefab);
       }
     } else if (s.purpose == Purpose::kCheck) {
       check_recorded_ = false;
     }
     for (const Bulk& b : s.bulk) {
-      bulk_alloc_.Free(b.readback, frame_);
+      bulk_alloc_.FreeNow(b.readback);  // never copied into
       if (b.what == Bulk::What::kPrefabs) {
         const auto it = groups_.find(b.fingerprint);
         if (it != groups_.end() && !it->second.prefabs_known) it->second.prefabs_requested = false;
       }
     }
-    s.state = SlotState::kFree;
+    s = Slot{};
   }
   work->Clear();
 }
@@ -941,13 +1177,20 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     bool changed = false;
     for (uint32_t a = 0; a <= arrays; ++a) changed |= g.seen[k] && g.counts[k][a] != info.count[a];
     if (changed) {
-      notes_.push_back("Group " + Hex(g.fingerprint) + " changed its " + PassName(s.kind) + " arrays: copied again.");
+      // Everything built from the old arrays goes: both generations (and, for the culling arrays, the prefabs).
+      Note("Group " + Hex(g.fingerprint) + " changed its " + PassName(s.kind) + " arrays: copied and built again.");
       for (Range& r : g.copies[k]) {
         copies_alloc_.Free(r, frame_);
         r = Range{};
       }
-      g.copy[k] = CopyRequest{};
-      Restart(g);
+      CancelCopy(g.copy[k]);
+      FreeGeneration(g.next);
+      FreeGeneration(g.active);
+      if (s.kind == PassKind::kCulling) {
+        g.prefabs_requested = g.prefabs_known = false;
+        g.prefabs.clear();
+      }
+      ++stats_.arrays_changed;
     }
     for (uint32_t a = 0; a <= arrays; ++a) g.counts[k][a] = info.count[a];
     g.seen[k] = true;
@@ -970,21 +1213,16 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       g.global = global;
     }
     if (s.kind == PassKind::kCulling) {
-      g.mips_hash = info.mips_hash;
-      // The resident mips changed since the copy: copy them again and start over below the copies.
-      const bool copying = g.copy[kC].active && !g.copy[kC].done;
-      if (g.copy[kC].done && g.copied_mips_hash != info.mips_hash && !copying) {
-        PlanCopy(g, PassKind::kCulling, kMipsMask);
-        if (g.copy[kC].active && !g.copy[kC].done) {
-          g.copied_mips_hash = info.mips_hash;  // what the new copy will hold
-          Restart(g);
-          ++stats_.mips_recopies;
-        }
-      }
+      g.mips_hash = info.mips_hash;  // a difference from the copy's is rebuilt (PlanRebuilds)
+      if (g.mips_hash == g.copied_mips_hash)
+        g.mips_changed_frame = 0;
+      else if (g.mips_changed_frame == 0)
+        g.mips_changed_frame = frame_;
     }
-    if (CopyMask(s.kind) != 0 && !g.copy[k].active && !g.copy[k].done) {
-      PlanCopy(g, s.kind, CopyMask(s.kind));
-      if (s.kind == PassKind::kCulling) g.copied_mips_hash = info.mips_hash;
+    if (CopyMask(s.kind) != 0 && !g.copy[k].active && !g.copy[k].done &&
+        PlanCopy(g, s.kind, CopyMask(s.kind)) && s.kind == PassKind::kCulling) {
+      g.copied_mips_hash = info.mips_hash;
+      g.mips_changed_frame = 0;
     }
   }
   for (size_t i = 0; i < s.requests.size(); ++i) {
@@ -994,161 +1232,212 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     const uint32_t status = record.request_status[i];
     if (s.kind != PassKind::kBase) {
       CopyRequest& r = g.copy[k];
-      if (r.status_word != s.requests[i].second || !r.active) continue;  // an earlier request of this group
+      if (r.ticket != s.requests[i].second || !r.active || r.done) continue;  // an earlier request, or known
       if (status == survey::kCopied || status == survey::kAlreadyDone) {
-        if (!r.done) ++stats_.copies_done;
+        ++stats_.copies_done;
         r.done = true;
+        copy_words_.Give(r.status_word, frame_);
+        r.status_word = kNoWord;
       } else if (status == survey::kSizesDiffer) {
         ++stats_.sizes_differ;
       } else if (status == survey::kOutOfArena) {
         ++stats_.out_of_range;
-        r.active = false;
+        CancelCopy(r);  // planned again at the next survey
       }
       continue;
     }
     // Base pass: size or decode requests (1 ran here, 3 done before in another list, 4 a range out of bounds). Base
     // pass lists all run on the direct queue, so work done before is complete for what this list reads after it.
+    // Sizes are taken with their triangle counts (ProcessBulk).
     if (status == 4) ++stats_.out_of_range;
-    if (g.decode.mode == 2 && g.decode.status_word == s.requests[i].second && (status == 1 || status == 3) &&
-        !g.decode_done) {
-      g.decode_done = true;
-      memcpy(g.decode_counters, record.request_counters[i], sizeof(g.decode_counters));
-      ++stats_.decodes_done;
+    Generation& n = g.next;
+    if (n.stage != Stage::kDecode || n.decode.mode != 2 || n.decode.ticket != s.requests[i].second ||
+        (status != 1 && status != 3))
+      continue;
+    if (status == 1) memcpy(n.decode_counters, record.request_counters[i], sizeof(n.decode_counters));
+    work_words_.Give(n.decode.status_word, frame_);
+    n.decode.status_word = kNoWord;
+    ++stats_.decodes_done;
+    if (g.active.stage != Stage::kComplete) {
       char line[256];
       snprintf(line, sizeof(line),
                "Group %s decoded: %u triangles stored, %u inactive or dropped, %u entries and %u meshes skipped.",
-               Hex(g.fingerprint).c_str(), g.decode_counters[2], g.decode_counters[1], g.decode_counters[0],
-               g.decode_counters[3]);
-      notes_.push_back(line);
+               Hex(g.fingerprint).c_str(), n.decode_counters[2], n.decode_counters[1], n.decode_counters[0],
+               n.decode_counters[3]);
+      Note(line);
     }
+    Enter(n, Stage::kBuild);
   }
 }
 
-void Manager::Process(uint32_t slot) {
-  Slot& s = slots_[slot];
-  const uint8_t* bytes = readback_bytes_ + size_t{slot} * survey::kRecordStride;
-  ++stats_.processed;
-  survey::SurveyRecord record;
-  bool record_ok = false;
-  if (s.purpose == Purpose::kSurvey && s.kind != PassKind::kNone) {
-    record_ok = survey::Parse(bytes, static_cast<uint32_t>(s.requests.size()), &record) && record.kind == s.kind;
-    if (record_ok)
-      ProcessSurvey(s, record);
-    else
-      ++stats_.stale;
-  } else if (s.purpose == Purpose::kCut) {
-    const auto it = groups_.find(s.fingerprint);
-    if (it != groups_.end() && it->second.cut_recorded && !it->second.cut_done) {
-      Group& g = it->second;
-      uint32_t counters[5];
-      memcpy(counters, bytes + 64, sizeof(counters));
-      if (counters[4] != (0xC0700000u | slot)) {
-        ++stats_.stale;
-        g.cut_recorded = false;  // record it again
-      } else {
-        memcpy(g.cut_counters, counters, 16);
-        g.cut_done = true;
-        ++stats_.cuts_done;
-        char line[256];
-        snprintf(line, sizeof(line),
-                 "Group %s cut: %u meshes, %u meshlets (meshes that did not fit %u, with a bad reference %u, deepest "
-                 "stack %u).",
-                 Hex(g.fingerprint).c_str(), g.counts[kC][2], counters[0], counters[1], counters[2], counters[3]);
-        notes_.push_back(line);
-      }
+void Manager::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
+  const auto it = groups_.find(s.fingerprint);
+  if (it == groups_.end()) return;
+  Group& g = it->second;
+  Generation& n = g.next;
+  if (n.serial != s.serial || n.stage != Stage::kCut) return;
+  uint32_t counters[5];
+  memcpy(counters, bytes + 64, sizeof(counters));
+  const Bulk* runs = nullptr;
+  for (const Bulk& b : s.bulk)
+    if (b.what == Bulk::What::kRuns) runs = &b;
+  const uint32_t meshes = g.counts[kC][2];
+  if (counters[4] != (0xC0700000u | slot) || runs == nullptr || runs->source_offset != n.runs.offset ||
+      runs->readback.bytes < uint64_t{16} * meshes) {
+    ++stats_.stale;
+    Enter(n, Stage::kCopying);  // record it again
+    return;
+  }
+  memcpy(n.cut_counters, counters, 16);
+  n.cut.resize(meshes);
+  const uint8_t* r = bulk_bytes_ + runs->readback.offset;
+  for (uint32_t m = 0; m < meshes; ++m) {
+    uint32_t w[4];
+    memcpy(w, r + size_t{m} * 16, 16);
+    n.cut[m] = {w[0], w[2], w[3]};
+  }
+  ++stats_.cuts_done;
+  const Generation& a = g.active;
+  if (a.stage == Stage::kComplete) {
+    // A rebuild: the meshes whose cut changed (a smaller error limit is finer).
+    n.changed.assign(meshes, 0);
+    uint32_t changed = 0;
+    for (uint32_t m = 0; m < meshes; ++m) {
+      if (m < a.cut.size() && n.cut[m] == a.cut[m]) continue;
+      n.changed[m] = 1;
+      ++changed;
+      if (m >= a.cut.size()) continue;
+      const float now = Float(n.cut[m].limit), before = Float(a.cut[m].limit);
+      if (now < before)
+        ++stats_.meshes_finer;
+      else if (now > before)
+        ++stats_.meshes_coarser;
     }
-  } else if (s.purpose == Purpose::kBlas) {
-    for (const uint64_t fp : s.blas_groups) {
-      const auto it = groups_.find(fp);
-      if (it == groups_.end() || !it->second.blas_recorded || it->second.blas_done) continue;
-      Group& g = it->second;
-      g.blas_done = true;
-      scratch_alloc_.Free(g.scratch, frame_);
-      g.scratch = Range{};
-      uint64_t bytes_used = 0;
-      uint32_t prefabs_built = 0;
-      for (const Range& r : g.blas) {
-        bytes_used += r.bytes;
-        prefabs_built += r.bytes != 0;
-      }
-      char line[256];
-      snprintf(line, sizeof(line), "Group %s: %u of %zu prefabs have a BLAS (%.1f MB).", Hex(fp).c_str(),
-               prefabs_built, g.prefabs.size(), bytes_used / 1048576.0);
-      notes_.push_back(line);
+    if (changed == 0) {  // the mips that changed do not change the cut: keep the generation in use
+      ++stats_.rebuilds_unchanged;
+      FreeGeneration(n);
+      return;
     }
-  } else if (s.purpose == Purpose::kCheck) {
-    check_recorded_ = false;
-    uint32_t w[8 + 64];
-    memcpy(w, bytes + 64, sizeof(w));
-    if (w[0] != (0xC4EC0000u | slot)) {
-      ++stats_.stale;
-    } else {
-      CheckResult c;
-      c.frame = s.frame;
-      c.samples = w[1];
-      c.sky_both = w[2];
-      c.sky_ours_hit = w[3];
-      c.game_hit_ours_missed = w[4];
-      c.within = w[5];
-      c.farther = w[6];
-      c.nearer = w[7];
-      memcpy(c.bins, w + 8, sizeof(c.bins));
-      c.samples_x = s.samples_x;
-      c.samples_y = s.samples_y;
-      c.groups = s.check_groups;
-      c.instances = s.check_instances;
-      for (const Bulk& b : s.bulk)
-        if (b.what == Bulk::What::kImage) {
-          c.image.resize(b.readback.bytes / 4);
-          memcpy(c.image.data(), bulk_bytes_ + b.readback.offset, b.readback.bytes);
-        }
-      ++stats_.checks;
-      // The median |difference| among the hits, by bins.
-      const uint32_t hits = c.within + c.farther + c.nearer;
-      uint32_t seen = 0;
-      int median_bin = -1;
-      for (int b = 0; b < 64 && hits != 0; ++b) {
-        seen += c.bins[b];
-        if (seen * 2 >= hits) {
-          median_bin = b;
-          break;
-        }
-      }
-      const uint32_t surface = hits + c.game_hit_ours_missed;
-      const std::string median = median_bin < 0    ? "none"
-                                 : median_bin == 0 ? "below 2^-23"
-                                                   : "between 2^" + std::to_string(median_bin - 24) + " and 2^" +
-                                                         std::to_string(median_bin - 23);
-      char line[640];
-      snprintf(line, sizeof(line),
-               "Check: %u groups, %u instances; %u samples. Where the game shows sky: %u, ours hit there %u. Where it "
-               "shows a surface (%u): ours within 1%% %u (%.1f%%), farther %u (%.1f%%), nearer %u (%.2f%%), no hit "
-               "%u (%.1f%%); median |difference| %s.",
-               c.groups, c.instances, c.samples, c.sky_both + c.sky_ours_hit, c.sky_ours_hit, surface, c.within,
-               surface ? 100.0 * c.within / surface : 0.0, c.farther, surface ? 100.0 * c.farther / surface : 0.0,
-               c.nearer, surface ? 100.0 * c.nearer / surface : 0.0, c.game_hit_ours_missed,
-               surface ? 100.0 * c.game_hit_ours_missed / surface : 0.0, median.c_str());
-      notes_.push_back(line);
-      checks_.push_back(std::move(c));
+  } else {
+    char line[256];
+    snprintf(line, sizeof(line),
+             "Group %s cut: %u meshes, %u meshlets (meshes that did not fit %u, with a bad reference %u, deepest "
+             "stack %u).",
+             Hex(g.fingerprint).c_str(), meshes, counters[0], counters[1], counters[2], counters[3]);
+    Note(line);
+  }
+  Enter(n, Stage::kSize);
+}
+
+void Manager::ProcessBlas(Slot& s) {
+  for (const Range& r : s.scratch) scratch_alloc_.FreeNow(r);  // the builds are done
+  s.scratch.clear();
+  std::vector<uint64_t> touched;
+  for (const BlasBuild& b : s.builds) {
+    const auto it = groups_.find(b.fingerprint);
+    if (it == groups_.end()) continue;
+    Generation& n = it->second.next;
+    if (n.serial != b.serial || n.stage != Stage::kBuild || b.prefab >= n.prefabs.size() ||
+        n.prefabs[b.prefab] != PrefabState::kRecorded)
+      continue;
+    n.prefabs[b.prefab] = PrefabState::kBuilt;
+    --n.unbuilt;
+    if (touched.empty() || touched.back() != b.fingerprint) touched.push_back(b.fingerprint);
+  }
+  for (const uint64_t fp : touched) {
+    const auto it = groups_.find(fp);
+    if (it == groups_.end()) continue;
+    const Generation& n = it->second.next;
+    if (n.stage == Stage::kBuild && n.planned && n.unbuilt == 0) Swap(it->second);
+  }
+}
+
+void Manager::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
+  check_recorded_ = false;
+  uint32_t w[8 + 64];
+  memcpy(w, bytes + 64, sizeof(w));
+  if (w[0] != (0xC4EC0000u | slot)) {
+    ++stats_.stale;
+    return;
+  }
+  CheckResult c;
+  c.frame = s.frame;
+  c.samples = w[1];
+  c.sky_both = w[2];
+  c.sky_ours_hit = w[3];
+  c.game_hit_ours_missed = w[4];
+  c.within = w[5];
+  c.farther = w[6];
+  c.nearer = w[7];
+  memcpy(c.bins, w + 8, sizeof(c.bins));
+  c.samples_x = s.samples_x;
+  c.samples_y = s.samples_y;
+  c.groups = s.check_groups;
+  c.instances = s.check_instances;
+  for (const Bulk& b : s.bulk)
+    if (b.what == Bulk::What::kImage) {
+      c.image.resize(b.readback.bytes / 4);
+      memcpy(c.image.data(), bulk_bytes_ + b.readback.offset, b.readback.bytes);
+    }
+  ++stats_.checks;
+  // The median |difference| among the hits, by bins.
+  const uint32_t hits = c.within + c.farther + c.nearer;
+  uint32_t seen = 0;
+  int median_bin = -1;
+  for (int b = 0; b < 64 && hits != 0; ++b) {
+    seen += c.bins[b];
+    if (seen * 2 >= hits) {
+      median_bin = b;
+      break;
     }
   }
-  // Range reads.
+  const uint32_t surface = hits + c.game_hit_ours_missed;
+  const std::string median = median_bin < 0    ? "none"
+                             : median_bin == 0 ? "below 2^-23"
+                                               : "between 2^" + std::to_string(median_bin - 24) + " and 2^" +
+                                                     std::to_string(median_bin - 23);
+  char line[640];
+  snprintf(line, sizeof(line),
+           "Check: %u groups, %u instances; %u samples. Where the game shows sky: %u, ours hit there %u. Where it "
+           "shows a surface (%u): ours within 1%% %u (%.1f%%), farther %u (%.1f%%), nearer %u (%.2f%%), no hit "
+           "%u (%.1f%%); median |difference| %s.",
+           c.groups, c.instances, c.samples, c.sky_both + c.sky_ours_hit, c.sky_ours_hit, surface, c.within,
+           surface ? 100.0 * c.within / surface : 0.0, c.farther, surface ? 100.0 * c.farther / surface : 0.0,
+           c.nearer, surface ? 100.0 * c.nearer / surface : 0.0, c.game_hit_ours_missed,
+           surface ? 100.0 * c.game_hit_ours_missed / surface : 0.0, median.c_str());
+  notes_.push_back(line);  // never dropped
+  checks_.push_back(std::move(c));
+}
+
+void Manager::ProcessBulk(Slot& s, const survey::SurveyRecord* record) {
   for (const Bulk& b : s.bulk) {
     const auto it = groups_.find(b.fingerprint);
-    if (b.what == Bulk::What::kTriangles && it != groups_.end() && record_ok) {
+    if (b.what == Bulk::What::kTriangles && it != groups_.end() && record != nullptr) {
       Group& g = it->second;
+      Generation& n = g.next;
       // From a record whose size request ran in this list or before it (status 1 or 3).
       for (size_t i = 0; i < s.requests.size(); ++i) {
         if (s.requests[i].first != b.fingerprint ||
-            (record.request_status[i] != 1 && record.request_status[i] != 3))
+            (record->request_status[i] != 1 && record->request_status[i] != 3))
           continue;
-        if (g.size.mode != 1 || g.size_done || g.size.status_word != s.requests[i].second ||
-            g.mesh_triangles.offset != b.source_offset)
+        if (n.serial != b.serial || n.stage != Stage::kSize || n.size.mode != 1 ||
+            n.size.ticket != s.requests[i].second || n.mesh_triangles.offset != b.source_offset ||
+            b.readback.bytes < uint64_t{4} * n.size.mesh_count)
           break;
-        g.triangles.assign(g.size.mesh_count, 0);
-        memcpy(g.triangles.data(), bulk_bytes_ + b.readback.offset, size_t{g.size.mesh_count} * 4);
-        g.size_done = true;
+        n.triangles.assign(n.size.mesh_count, 0);
+        memcpy(n.triangles.data(), bulk_bytes_ + b.readback.offset, size_t{n.size.mesh_count} * 4);
+        work_words_.Give(n.size.status_word, frame_);
+        n.size.status_word = kNoWord;
         ++stats_.sizes_done;
+        // A mesh with the same cut must have the same triangles; one that does not is built again (and counted).
+        const Generation& a = g.active;
+        if (a.stage == Stage::kComplete)
+          for (size_t m = 0; m < n.triangles.size() && m < n.changed.size(); ++m)
+            if (n.changed[m] == 0 && (m >= a.triangles.size() || a.triangles[m] != n.triangles[m])) {
+              n.changed[m] = 1;
+              ++stats_.meshes_unexpected;
+            }
+        Enter(n, Stage::kDecode);
         break;
       }
     } else if (b.what == Bulk::What::kPrefabs && it != groups_.end()) {
@@ -1169,30 +1458,63 @@ void Manager::Process(uint32_t slot) {
         g.prefabs_requested = false;  // the copy moved: read it again
       }
     }
-    bulk_alloc_.Free(b.readback, frame_);
+    // (Runs are read in ProcessCut, the check's image in ProcessCheck.)
+    bulk_alloc_.FreeNow(b.readback);  // the copy into it is done
   }
-  for (auto& [fp, g] : groups_) Advance(g);
+  s.bulk.clear();
 }
 
+void Manager::Process(uint32_t slot) {
+  Slot& s = slots_[slot];
+  const uint8_t* bytes = readback_bytes_ + size_t{slot} * survey::kRecordStride;
+  ++stats_.processed;
+  survey::SurveyRecord record;
+  bool record_ok = false;
+  switch (s.purpose) {
+    case Purpose::kSurvey:
+      if (s.kind != PassKind::kNone) {
+        record_ok = survey::Parse(bytes, static_cast<uint32_t>(s.requests.size()), &record) && record.kind == s.kind;
+        if (record_ok)
+          ProcessSurvey(s, record);
+        else
+          ++stats_.stale;
+      }
+      break;
+    case Purpose::kCut: ProcessCut(slot, s, bytes); break;
+    case Purpose::kBlas: ProcessBlas(s); break;
+    case Purpose::kCheck: ProcessCheck(slot, s, bytes); break;
+  }
+  ProcessBulk(s, record_ok ? &record : nullptr);
+}
+
+// Requests waiting less than stuck_frames get every dispatch of their kind; older ones (their group out of view) only
+// the surveys of every dispatch.
 void Manager::UpdateWants() {
   const bool everything = settings_.survey_every != 0 && frame_ % settings_.survey_every == 0;
-  bool pending[kPassKinds] = {};
+  const auto fresh = [&](uint64_t since) { return frame_ - since < settings_.stuck_frames; };
+  bool chains[kPassKinds] = {}, decodes = false, close = false;
   for (auto& [fp, g] : groups_) {
-    for (int k = 1; k < kPassKinds; ++k) pending[k] |= g.copy[k].active && !g.copy[k].done;
+    for (int k = 1; k < kB; ++k) chains[k] |= g.copy[k].active && !g.copy[k].done && fresh(g.copy[k].planned);
+    const Generation& n = g.next;
+    decodes |= ((n.stage == Stage::kSize && n.size.mode == 1) || (n.stage == Stage::kDecode && n.decode.mode == 2)) &&
+               fresh(n.since);
+    // Work for a base pass list's close: a cut, a prefab read or BLAS builds.
     const bool copied = g.copy[kC].done && g.copy[kL].done && g.copy[kM].done;
-    // Work for a base pass list's close: decode requests, cuts, prefab reads and BLAS builds due.
-    pending[kB] |= (g.size.mode == 1 && !g.size_done) || (g.decode.mode == 2 && !g.decode_done) ||
-                   (copied && !g.cut_recorded && !g.cut_done) || (g.copy[kC].done && !g.prefabs_requested) ||
-                   (g.decode_done && g.prefabs_known && !g.blas_recorded);
+    close |= (copied && n.stage == Stage::kCopying) || (g.copy[kC].done && !g.prefabs_requested) ||
+             (n.stage == Stage::kBuild && n.planned && n.unrecorded != 0);
   }
-  for (int k = 1; k < kPassKinds; ++k) wants_[k] = everything || pending[k];
-  wants_[kB] = wants_[kB] || (check_wanted_ && !check_recorded_);  // the check needs a base pass close with its depth
+  for (int k = 1; k < kB; ++k) wants_[k] = everything || chains[k];
+  base_surveys_ = everything || decodes;
+  wants_[kB] = base_surveys_ || close || (check_wanted_ && !check_recorded_);  // the check: a base pass close
 }
 
 void Manager::AtPresent() {
   std::unique_lock lock(mutex_);
   if (readback_bytes_ == nullptr) return;
   ++frame_;
+  most_builds_ = std::max(most_builds_, builds_this_frame_);
+  builds_this_frame_ = 0;
+  triangles_this_frame_ = 0;
   for (auto& [queue, q] : queues_) {
     if (q.submitted.empty()) continue;
     ++q.value;
@@ -1225,6 +1547,8 @@ void Manager::AtPresent() {
   }
   for (Allocator* a : {&copies_alloc_, &work_alloc_, &soup_alloc_, &blas_alloc_, &scratch_alloc_, &bulk_alloc_})
     a->Tick(frame_);
+  copy_words_.Tick(frame_);
+  work_words_.Tick(frame_);
   for (auto it = groups_.begin(); it != groups_.end();) {
     Group& g = it->second;
     if (g.replaced_frame == 0 || frame_ - g.last_frame < kReplacedFrames || frame_ - g.replaced_frame < kReplacedFrames) {
@@ -1234,46 +1558,63 @@ void Manager::AtPresent() {
     Drop(g);
     it = groups_.erase(it);
   }
+  for (auto& [fp, g] : groups_) Advance(g);
+  PlanRebuilds();
   UpdateWants();
 }
 
 std::vector<std::string> Manager::Report() {
   std::lock_guard lock(mutex_);
   std::vector<std::string> lines;
-  uint32_t copied = 0, cut = 0, decoded = 0, ready = 0;
+  uint32_t complete = 0, building = 0, rebuilding = 0, waiting = 0;
   uint64_t triangles = 0, blas_bytes = 0;
   for (auto& [fp, g] : groups_) {
-    copied += g.copy[kC].done && g.copy[kL].done && g.copy[kM].done;
-    cut += g.cut_done;
-    decoded += g.decode_done;
-    ready += g.blas_done;
-    if (g.decode_done) triangles += g.decode.soup_triangles;
-    for (const Range& r : g.blas) blas_bytes += r.bytes;
+    const bool in_use = g.active.stage == Stage::kComplete, built = g.next.stage != Stage::kNone;
+    complete += in_use;
+    building += built;
+    rebuilding += in_use && built;
+    waiting += in_use && !built && g.mips_hash != g.copied_mips_hash;
+    if (in_use)
+      for (const uint32_t t : g.active.triangles) triangles += t;
+    for (const Range& r : g.active.blas) blas_bytes += r.bytes;
+    for (const Range& r : g.next.blas) blas_bytes += r.bytes;
   }
   const Stats& n = stats_;
   const Stats& o = reported_;
   const auto d = [](uint64_t a, uint64_t b) { return static_cast<unsigned long long>(a - b); };
-  char line[1200];
+  char line[1400];
   snprintf(line, sizeof(line),
-           "Capture: %zu groups (%llu new, %llu dropped), %u with all copies, %u cut, %u decoded, %u with BLASes; "
-           "%.2f M triangles, BLASes %.0f MB; in use: copies %.1f of %u MB, work %.1f of %u MB, soup %.0f of %u MB, "
-           "BLAS memory %.0f of %llu MB. This window: surveys culling %llu, LOD %llu, meshlet %llu, base %llu; "
-           "copy requests %llu, done %llu (mips again %llu, sizes differ %llu, out of range %llu, no room %llu); "
-           "cuts %llu of %llu recorded, sizes %llu, decodes %llu, BLAS builds %llu, checks %llu (skipped, depth "
-           "touched: %llu); records read %llu (stale %llu, no free slot %llu, never submitted %llu).",
-           groups_.size(), d(n.groups_new, o.groups_new), d(n.groups_dropped, o.groups_dropped), copied, cut,
-           decoded, ready, triangles / 1e6, blas_bytes / 1048576.0,
+           "Capture: %zu groups (%llu new, %llu dropped), %u in use, %u building (%u of them rebuilds); %.2f M "
+           "triangles in use, BLASes %.0f MB; in use: copies %.1f of %u MB, work %.1f of %u MB, soup %.0f of %u MB, "
+           "BLAS memory %.0f of %llu MB, status words %u. This window: surveys culling %llu, LOD %llu, meshlet %llu, "
+           "base %llu; copy requests %llu, done %llu (sizes differ %llu, out of range %llu, no room %llu, no status "
+           "word %llu, arrays changed %llu); cuts %llu of %llu recorded, sizes %llu, decodes %llu, BLAS builds %llu "
+           "(%.2f M triangles, most in a frame %u), checks %llu (skipped, depth touched: %llu); records read %llu "
+           "(stale %llu, no free slot %llu, never submitted %llu).",
+           groups_.size(), d(n.groups_new, o.groups_new), d(n.groups_dropped, o.groups_dropped), complete, building,
+           rebuilding, triangles / 1e6, blas_bytes / 1048576.0,
            (copies_bytes_ - kStatusBytes - copies_alloc_.free_bytes()) / 1048576.0, copies_bytes_ >> 20,
            (work_bytes_ - kStatusBytes - work_alloc_.free_bytes()) / 1048576.0, work_bytes_ >> 20,
            (soup_triangles_ - soup_alloc_.free_bytes()) * 36.0 / 1048576.0, (soup_triangles_ * 36u) >> 20,
            (blas_bytes_ - blas_alloc_.free_bytes()) / 1048576.0, static_cast<unsigned long long>(blas_bytes_ >> 20),
-           d(n.surveys[kC], o.surveys[kC]), d(n.surveys[kL], o.surveys[kL]), d(n.surveys[kM], o.surveys[kM]),
-           d(n.surveys[kB], o.surveys[kB]), d(n.requests_sent, o.requests_sent), d(n.copies_done, o.copies_done),
-           d(n.mips_recopies, o.mips_recopies), d(n.sizes_differ, o.sizes_differ), d(n.out_of_range, o.out_of_range),
-           d(n.no_room, o.no_room), d(n.cuts_done, o.cuts_done), d(n.cuts_recorded, o.cuts_recorded),
+           copy_words_.in_use() + work_words_.in_use(), d(n.surveys[kC], o.surveys[kC]),
+           d(n.surveys[kL], o.surveys[kL]), d(n.surveys[kM], o.surveys[kM]), d(n.surveys[kB], o.surveys[kB]),
+           d(n.requests_sent, o.requests_sent), d(n.copies_done, o.copies_done), d(n.sizes_differ, o.sizes_differ),
+           d(n.out_of_range, o.out_of_range), d(n.no_room, o.no_room), d(n.no_status, o.no_status),
+           d(n.arrays_changed, o.arrays_changed), d(n.cuts_done, o.cuts_done), d(n.cuts_recorded, o.cuts_recorded),
            d(n.sizes_done, o.sizes_done), d(n.decodes_done, o.decodes_done), d(n.blas_built, o.blas_built),
-           d(n.checks, o.checks), d(n.check_skipped_touched, o.check_skipped_touched), d(n.processed, o.processed),
-           d(n.stale, o.stale), d(n.no_slot, o.no_slot), d(n.dropped_slots, o.dropped_slots));
+           (n.blas_triangles - o.blas_triangles) / 1e6, most_builds_, d(n.checks, o.checks),
+           d(n.check_skipped_touched, o.check_skipped_touched), d(n.processed, o.processed), d(n.stale, o.stale),
+           d(n.no_slot, o.no_slot), d(n.dropped_slots, o.dropped_slots));
+  lines.push_back(line);
+  snprintf(line, sizeof(line),
+           "Streaming this window: first builds %llu; rebuilds started %llu, done %llu, nothing to rebuild %llu; "
+           "meshes cut finer %llu, coarser %llu (triangle counts changed with the same cut: %llu); prefabs rebuilt "
+           "%llu, kept %llu. Now %u groups with changed mips wait for a rebuild.",
+           d(n.first_builds, o.first_builds), d(n.rebuilds, o.rebuilds), d(n.rebuilds_done, o.rebuilds_done),
+           d(n.rebuilds_unchanged, o.rebuilds_unchanged), d(n.meshes_finer, o.meshes_finer),
+           d(n.meshes_coarser, o.meshes_coarser), d(n.meshes_unexpected, o.meshes_unexpected),
+           d(n.prefabs_rebuilt, o.prefabs_rebuilt), d(n.prefabs_reused, o.prefabs_reused), waiting);
   lines.push_back(line);
   for (auto& [fp, g] : groups_) {
     if (g.logged || !g.seen[kC] || !g.has_origin) continue;
@@ -1287,6 +1628,9 @@ std::vector<std::string> Manager::Report() {
   }
   for (std::string& note : notes_) lines.push_back(std::move(note));
   notes_.clear();
+  if (notes_dropped_ != 0) lines.push_back("(" + std::to_string(notes_dropped_) + " more group notes this window.)");
+  notes_dropped_ = 0;
+  most_builds_ = 0;
   reported_ = stats_;
   return lines;
 }
@@ -1298,16 +1642,42 @@ std::vector<CheckResult> Manager::TakeChecks() {
   return taken;
 }
 
+Manager::Stats Manager::stats() {
+  std::lock_guard lock(mutex_);
+  return stats_;
+}
+
 bool Manager::CutOf(uint64_t fingerprint, CutView* view) {
   std::lock_guard lock(mutex_);
   const auto it = groups_.find(fingerprint);
-  if (it == groups_.end() || !it->second.cut_done) return false;
+  if (it == groups_.end() || it->second.active.stage != Stage::kComplete) return false;
   const Group& g = it->second;
   view->mesh_count = g.counts[kC][2];
-  view->runs = g.runs.offset;
-  view->entries = g.entries.offset;
-  view->capacity = g.entries.bytes / 8;
-  memcpy(view->counters, g.cut_counters, sizeof(view->counters));
+  view->runs = g.active.runs.offset;
+  view->entries = g.active.entries.offset;
+  view->capacity = g.active.entries.bytes / 8;
+  memcpy(view->counters, g.active.cut_counters, sizeof(view->counters));
+  return true;
+}
+
+bool Manager::SoupOf(uint64_t fingerprint, uint32_t* first, std::vector<uint32_t>* mesh_triangles) {
+  std::lock_guard lock(mutex_);
+  const auto it = groups_.find(fingerprint);
+  if (it == groups_.end() || it->second.active.stage != Stage::kComplete) return false;
+  *first = it->second.active.soup.offset;
+  *mesh_triangles = it->second.active.triangles;
+  return true;
+}
+
+bool Manager::GroupOf(uint64_t fingerprint, GroupView* view) {
+  std::lock_guard lock(mutex_);
+  const auto it = groups_.find(fingerprint);
+  if (it == groups_.end()) return false;
+  const Group& g = it->second;
+  view->serial = g.active.stage == Stage::kComplete ? g.active.serial : 0;
+  view->building = g.next.stage != Stage::kNone ? g.next.serial : 0;
+  view->prefabs = g.prefabs;
+  view->blas = g.active.blas_addresses;
   return true;
 }
 
@@ -1315,30 +1685,37 @@ bool Manager::CopyOf(uint64_t fingerprint, PassKind kind, uint32_t array, uint32
   std::lock_guard lock(mutex_);
   const auto it = groups_.find(fingerprint);
   const int k = Index(kind);
-  if (it == groups_.end() || !it->second.copy[k].done || array > 4) return false;
-  *offset = it->second.copies[k][array].offset;
-  *bytes = static_cast<uint32_t>(uint64_t{it->second.counts[k][array]} * survey::DwordsPerElement(kind, array) * 4);
-  return true;
-}
-
-bool Manager::SoupOf(uint64_t fingerprint, uint32_t* first, std::vector<uint32_t>* mesh_triangles) {
-  std::lock_guard lock(mutex_);
-  const auto it = groups_.find(fingerprint);
-  if (it == groups_.end() || !it->second.decode_done) return false;
-  *first = it->second.soup.offset;
-  *mesh_triangles = it->second.triangles;
+  if (it == groups_.end() || array > 4) return false;
+  const Group& g = it->second;
+  if (!g.copy[k].done) return false;  // none yet, or a newer one on its way
+  *offset = g.copies[k][array].offset;
+  *bytes = static_cast<uint32_t>(uint64_t{g.counts[k][array]} * survey::DwordsPerElement(kind, array) * 4);
   return true;
 }
 
 bool Manager::Ready(uint64_t fingerprint) {
   std::lock_guard lock(mutex_);
   const auto it = groups_.find(fingerprint);
-  return it != groups_.end() && it->second.blas_done;
+  return it != groups_.end() && it->second.active.stage == Stage::kComplete;
 }
 
 size_t Manager::group_count() {
   std::lock_guard lock(mutex_);
   return groups_.size();
+}
+
+uint32_t Manager::status_words_in_use() {
+  std::lock_guard lock(mutex_);
+  return copy_words_.in_use() + work_words_.in_use();
+}
+
+void Manager::InUse(uint64_t bytes[5]) {
+  std::lock_guard lock(mutex_);
+  bytes[0] = copies_alloc_.in_use();
+  bytes[1] = work_alloc_.in_use();
+  bytes[2] = soup_alloc_.in_use();
+  bytes[3] = blas_alloc_.in_use();
+  bytes[4] = scratch_alloc_.in_use();
 }
 
 }  // namespace ff7rt::capture

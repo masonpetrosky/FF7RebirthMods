@@ -677,13 +677,24 @@ void Initialize(HMODULE module) {
     g_settings.check_image = !g_dump_folder.empty();
   }
   g_settings.survey_every = static_cast<uint32_t>(std::clamp(ReadIniInt(L"SurveyEvery", 60), 1, 600));
+  g_settings.rebuild_frames = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RebuildFrames", 300), 0, 100000));
+  g_settings.max_rebuilding = static_cast<uint32_t>(std::clamp(ReadIniInt(L"MaxRebuilding", 2), 1, 64));
+  g_settings.stuck_frames = static_cast<uint32_t>(std::clamp(ReadIniInt(L"StuckFrames", 300), 10, 100000));
+  g_settings.blas_builds_per_frame = static_cast<uint32_t>(std::clamp(ReadIniInt(L"BlasBuildsPerFrame", 64), 1, 100000));
+  g_settings.blas_triangles_per_frame =
+      static_cast<uint32_t>(std::clamp(ReadIniInt(L"BlasTrianglesPerFrame", 1 << 19), 1024, 1 << 28));
   // NPC Motion and the Vegetation and Hair Fix ship dxcompiler.dll in their folders.
   const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error)) {
-    Log(reshade::log::level::info, std::string("Capture build 2 loaded; capture ") +
+    Log(reshade::log::level::info, std::string("Capture build 3 loaded; capture ") +
                                        (g_capture_enabled ? "on" : "off") + ", survey every " +
-                                       std::to_string(g_settings.survey_every) + " frames; using " +
+                                       std::to_string(g_settings.survey_every) + " frames, rebuilds at most every " +
+                                       std::to_string(g_settings.rebuild_frames) + " frames (" +
+                                       std::to_string(g_settings.max_rebuilding) + " at a time), BLAS builds at most " +
+                                       std::to_string(g_settings.blas_builds_per_frame) + " and " +
+                                       std::to_string(g_settings.blas_triangles_per_frame) +
+                                       " triangles a frame; using " +
                                        g_reflection.path().string() + ".");
   } else {
     g_capture_enabled = false;  // without reflection no pass is recognized

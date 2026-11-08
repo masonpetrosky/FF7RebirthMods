@@ -12,6 +12,8 @@
 //   Copy:     for each copy request (a fingerprint and destinations in our arena), the arrays of the marked element
 //             with that fingerprint, if its sizes are the requested ones and the request is not done yet.
 //   Finish:   marks the requests copied here as done (their status words in the arena), so later dispatches skip them.
+// A status word is done for a request when it holds that request's ticket (+60 in the request; never 0), so the CPU can
+// give a word to a new request, with a new ticket, without clearing it first.
 // Reads through the game's descriptors are bounds-checked by the views; our own buffers are root descriptors, so
 // every write into them is checked here against the sizes the CPU gave.
 // SPDX-License-Identifier: MIT
@@ -297,7 +299,7 @@ uint2 StructuredSize(uint which, uint element) {
 
 // Request record r in Requests (+r * 64): fingerprint (two words), array mask (bit a), status word offset in the
 // arena; then per array (control points first) its destination offset in the arena (+16 + 4 a) and its expected
-// element count (+40 + 4 a).
+// element count (+40 + 4 a); +60 the ticket.
 uint FindElement(uint2 fingerprint) {
   for (uint e = 0; e < kElements; ++e)
     if (Marked(e) && all(Survey.Load2(ElementAt(e)) == fingerprint)) return e;
@@ -350,7 +352,8 @@ uint LoadDword(uint a, uint element, uint dword) {
 uint2 RequestState(uint r) {
   const uint at = r * kRequestRecord;
   const uint status_word = Requests.Load(at + 12);
-  if (status_word + 4 > arena_bytes || Arena.Load(status_word) != 0) return uint2(kNotFound, 3);
+  if (status_word > arena_bytes - 4) return uint2(kNotFound, 4);
+  if (Arena.Load(status_word) == Requests.Load(at + 60)) return uint2(kNotFound, 3);
   const uint element = FindElement(Requests.Load2(at));
   if (element == kNotFound) return uint2(kNotFound, 0);
   const uint mask = Requests.Load(at + 8);
@@ -382,15 +385,15 @@ uint2 RequestState(uint r) {
   if (r >= request_count) return;
   const uint2 state = RequestState(r);
   Survey.Store2(RequestStatusAt(r), state);
-  if (state.y == 1) Arena.Store(Requests.Load(r * kRequestRecord + 12), 1);
+  if (state.y == 1) Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Base pass only: the decode through the game's own tables (decode_core.hlsli), for the groups this dispatch
 // references. Decode requests (Requests, 64 bytes each): fingerprint (two words), mode (1 size, 2 decode), status word
-// (arena: 0 not done; DecodeFinish sets 1), then arena offsets: runs (16 bytes a mesh), entries (8 an entry), mesh
-// triangles (4 a mesh), entry offsets (4 an entry), mesh bases (4 a mesh); the group's first triangle in the soup and
-// its triangle count there; mesh count; entry count. The counters go to the request's status block (+8).
+// (in the arena: done when it holds the ticket, +60), then arena offsets: runs (16 bytes a mesh), entries (8 an entry),
+// mesh triangles (4 a mesh), entry offsets (4 an entry), mesh bases (4 a mesh); the group's first triangle in the soup
+// and its triangle count there; mesh count; entry count. The counters go to the request's status block (+8).
 //   SizeFromGame   (meshes / 64, requests): Size for mode 1 requests.
 //   PlaceFromGame  (requests): mode 2: each mesh's first triangle within the group's soup (the sizes' prefix sum).
 //   DecodeFromGame (groups_x, rows, requests): mode 2: Decode, one group per entry.
@@ -446,7 +449,7 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
   if (r >= request_count || (mode != 0 && Requests.Load(at + 8) != mode)) return 0;
   const uint status_word = Requests.Load(at + 12);
   if (status_word > arena_bytes - 4) return 4;
-  if (Arena.Load(status_word) != 0) return 3;
+  if (Arena.Load(status_word) == Requests.Load(at + 60)) return 3;
   const uint element = FindElement(Requests.Load2(at));
   if (element == kNotFound) return 0;
   const uint4 offsets = Requests.Load4(at + 16);  // runs, entries, mesh triangles, entry offsets
@@ -504,6 +507,6 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
   DecodeSizes s;
   const uint state = SetUpRequest(r, 0, s);
   Survey.Store2(RequestStatusAt(r), uint2(state == 1 ? s_element : kNotFound, state));
-  if (state == 1) Arena.Store(Requests.Load(r * kRequestRecord + 12), 1);
+  if (state == 1) Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
 }
 #endif

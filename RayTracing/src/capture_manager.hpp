@@ -5,13 +5,17 @@
 //            compute state back) and base pass dispatches (at the command list's close), every `survey_every` frames
 //            and whenever requests of that kind are pending;
 //   copies   of the culling, LOD and meshlet passes' arrays into our copies buffer, repeated until a survey reports
-//            them done; the resident mips again whenever their hash changes (and everything below again);
-//   the cut  on the copies, at a list's close;
-//   size and decode through the base pass's own tables at its list's close: the meshes' triangle counts (read back),
-//            then their triangles into the soup;
-//   BLASes   one per prefab (a range of meshes, PrimitiveInfos read back), one geometry per mesh, at a list's close;
-//   the check once per `RequestCheck`: every captured group's control points become TLAS instances, the TLAS is
-//            built and rays from the camera through the game's depth samples are traced against it.
+//            them done;
+//   then a generation: the cut on the copies (its runs read back), the size and decode through the base pass's own
+//            tables (the meshes' triangle counts read back, then their triangles into the generation's soup), and a
+//            BLAS per prefab (a range of meshes, PrimitiveInfos read back once), one geometry per mesh;
+//   the check once per `RequestCheck`: every complete group's control points become TLAS instances, the TLAS is built
+//            and rays from the camera through the game's depth samples are traced against it.
+// Streaming: when a group's resident mips change (the culling survey hashes them), the mips are copied again and a new
+// generation is built beside the one in use, which stays in use until the new one is complete. Only the prefabs with
+// a mesh whose cut changed get new BLASes; the others keep theirs (a mesh with the same cut decodes to the same
+// triangles in the same order). Rebuilds are spaced `rebuild_frames` apart per group, `max_rebuilding` groups at a
+// time, and BLAS builds are budgeted per frame.
 // Readbacks: each list's records and range reads are copied to readback buffers at its close; when the list is
 // submitted (ReShade's execute event, which comes before the submission) they are tied to that queue, and at the next
 // present we signal a fence on the queue; they are read once the fence has passed. Every buffer's state is tracked
@@ -41,6 +45,13 @@ struct Settings {
   uint32_t max_instances = 1u << 18;
   uint32_t check_step = 4;    // the check traces every check_step-th pixel in x and y
   bool check_image = false;   // read the check's distances back for an image
+  // A group whose resident mips changed is rebuilt at most every rebuild_frames frames, max_rebuilding at a time.
+  uint32_t rebuild_frames = 300, max_rebuilding = 2;
+  // Work that has waited this long for a pass that does not come (its group out of view) is only offered at the
+  // surveys of every dispatch, and a rebuild waiting so no longer counts against max_rebuilding.
+  uint32_t stuck_frames = 300;
+  // BLAS builds recorded a frame, at most (at least one: a prefab larger than the triangle budget is built alone).
+  uint32_t blas_builds_per_frame = 64, blas_triangles_per_frame = 1u << 19;  // ~1.5 ms of CPU at 64 builds
 };
 
 // The base pass's scene depth and constant buffers, for the check.
@@ -103,27 +114,49 @@ class Manager {
   void AtExecute(ID3D12CommandQueue* queue, ListWork* work);
   void AtReset(ListWork* work);
 
-  // At present: fences for this frame's submissions, the readbacks that are done, the next frame's wishes.
+  // At present: fences for this frame's submissions, the readbacks that are done, the rebuilds due, the next frame's
+  // wishes.
   void AtPresent();
 
-  // The check runs at the next base pass close with depth information and captured groups.
+  // The check runs at the next base pass close with depth information and complete groups.
   void RequestCheck() { check_wanted_ = true; }
 
   // Log lines since the last call, and the checks done since (taken).
   std::vector<std::string> Report();
   std::vector<CheckResult> TakeChecks();
 
+  // Running totals since Initialize (the log's numbers per window are their differences).
+  struct Stats {
+    uint64_t surveys[kPassKinds] = {}, no_slot = 0, stale = 0, processed = 0, dropped_slots = 0;
+    uint64_t requests_sent = 0, copies_done = 0, sizes_differ = 0, out_of_range = 0, no_room = 0, no_status = 0;
+    uint64_t arrays_changed = 0, cuts_recorded = 0, cuts_done = 0, sizes_done = 0, decodes_done = 0;
+    uint64_t blas_built = 0, blas_triangles = 0;
+    uint64_t groups_new = 0, groups_dropped = 0, checks = 0, check_skipped_touched = 0;
+    uint64_t first_builds = 0, rebuilds = 0, rebuilds_done = 0, rebuilds_unchanged = 0;
+    uint64_t meshes_finer = 0, meshes_coarser = 0, meshes_unexpected = 0, prefabs_rebuilt = 0, prefabs_reused = 0;
+  };
+  Stats stats();
+
   // For tests.
   struct CutView {
     uint32_t mesh_count = 0, runs = 0, entries = 0, capacity = 0;
     uint32_t counters[4] = {};
   };
+  // The generation in use: its cut, its soup (first triangle, triangle counts per mesh), its BLASes.
   bool CutOf(uint64_t fingerprint, CutView* view);
-  bool CopyOf(uint64_t fingerprint, PassKind kind, uint32_t array, uint32_t* offset, uint32_t* bytes);
-  // A group's soup (first triangle, triangle counts per mesh) once decoded.
   bool SoupOf(uint64_t fingerprint, uint32_t* first, std::vector<uint32_t>* mesh_triangles);
-  bool Ready(uint64_t fingerprint);  // its BLASes are built
+  struct GroupView {
+    uint32_t serial = 0, building = 0;  // the generations in use and being built (0: none)
+    std::vector<std::pair<uint32_t, uint32_t>> prefabs;  // first and last mesh
+    std::vector<uint64_t> blas;                          // per prefab the BLAS in use (0: none)
+  };
+  bool GroupOf(uint64_t fingerprint, GroupView* view);
+  bool CopyOf(uint64_t fingerprint, PassKind kind, uint32_t array, uint32_t* offset, uint32_t* bytes);
+  bool Ready(uint64_t fingerprint);  // a complete generation is in use
   size_t group_count();
+  uint32_t status_words_in_use();
+  // Bytes allocated (quarantined ranges included) in the copies, work, soup (triangles), BLAS and scratch buffers.
+  void InUse(uint64_t bytes[5]);
   ID3D12Resource* copies() const { return copies_; }
   ID3D12Resource* work_buffer() const { return work_; }
   ID3D12Resource* soup() const { return soup_; }
@@ -134,32 +167,95 @@ class Manager {
   static constexpr uint32_t kQuarantineFrames = 32;
   static constexpr uint64_t kReplacedFrames = 120;      // a replaced group unseen for this long is dropped
   static constexpr uint32_t kBulkBytes = 32u << 20;     // range readbacks in flight
+  static constexpr uint32_t kNoWord = 0xFFFFFFFFu;
+  static constexpr uint32_t kNotesPerWindow = 40;
 
   struct Range {
     uint32_t offset = 0, bytes = 0;
   };
   // First fit over one buffer, 256-byte aligned; freed ranges wait kQuarantineFrames before reuse (a list recorded
-  // earlier may still write or read them).
+  // earlier may still write or read them), unless the GPU is known to be done with them (FreeNow).
   class Allocator {
    public:
     void Reset(uint32_t start, uint32_t bytes) {
+      total_ = bytes;
       free_ = {{start, bytes}};
       quarantine_.clear();
     }
     bool Allocate(uint32_t bytes, Range* range);
     void Free(const Range& range, uint64_t frame);
+    void FreeNow(const Range& range);
     void Tick(uint64_t frame);
     uint64_t free_bytes() const;
+    uint64_t in_use() const { return total_ - free_bytes(); }
 
    private:
     void Insert(const Range& range);
+    uint64_t total_ = 0;
     std::vector<Range> free_;
     std::vector<std::pair<uint64_t, Range>> quarantine_;
   };
+  // Status words (4 bytes) at the start of the copies or work buffer: one per request, taken when the request is
+  // planned and given back once its outcome is known or it is dropped; reused after the quarantine with a new ticket.
+  class StatusWords {
+   public:
+    void Reset(uint32_t words) {
+      capacity_ = words;
+      next_ = in_use_ = 0;
+      free_.clear();
+      quarantine_.clear();
+    }
+    bool Take(uint32_t* offset);                  // its byte offset
+    void Give(uint32_t offset, uint64_t frame);   // kNoWord: nothing
+    void Tick(uint64_t frame);
+    uint32_t in_use() const { return in_use_; }
+
+   private:
+    uint32_t capacity_ = 0, next_ = 0, in_use_ = 0;
+    std::vector<uint32_t> free_;
+    std::vector<std::pair<uint64_t, uint32_t>> quarantine_;
+  };
   struct CopyRequest {
     bool active = false, done = false;
-    uint32_t mask = 0, status_word = 0;
+    uint64_t planned = 0;  // frame
+    uint32_t mask = 0, status_word = kNoWord, ticket = 0;
     uint32_t destinations[5] = {}, counts[5] = {};
+  };
+  // One generation of a group: a cut of its resident mips and what is built from it.
+  enum class Stage : uint8_t {
+    kNone,      // no generation
+    kCopying,   // waiting for the copies; the cut is recorded at a close once they are done
+    kCut,       // its cut recorded
+    kSize,      // cut; the size request
+    kDecode,    // sized; the decode request
+    kBuild,     // decoded; the BLASes (once the prefabs are known)
+    kComplete,  // the generation in use
+  };
+  enum class PrefabState : uint8_t { kEmpty, kReuse, kWanted, kRecorded, kBuilt };
+  struct Run {  // a mesh's cut (cut.hlsl's runs, the first entry left out)
+    uint32_t meshlets = 0, root = 0, limit = 0;  // limit: float bits
+    bool operator==(const Run&) const = default;
+  };
+  struct Generation {
+    Generation() { size.status_word = decode.status_word = kNoWord; }
+    Stage stage = Stage::kNone;
+    uint32_t serial = 0;
+    uint64_t started = 0, since = 0;  // frames: when it started, when it entered its stage
+    Range runs, entries;   // the cut, in work_
+    uint32_t cut_counters[4] = {};
+    std::vector<Run> cut;          // per mesh, read back
+    std::vector<uint8_t> changed;  // per mesh, a rebuild's: its cut differs from the generation in use
+    survey::DecodeRequest size, decode;              // mode 0: not planned; status_word kNoWord once done
+    Range mesh_triangles, entry_offsets, mesh_base;  // in work_
+    std::vector<uint32_t> triangles, bases;          // per mesh (read back) and their prefix sums
+    Range soup;                                      // in soup_, in triangles
+    uint32_t decode_counters[4] = {};
+    bool planned = false;  // the prefab states below are set
+    std::vector<PrefabState> prefabs;
+    std::vector<Range> blas;               // per prefab, its own (a reused one is the other generation's)
+    std::vector<uint64_t> blas_addresses;  // per prefab (0: none)
+    uint32_t unbuilt = 0, unrecorded = 0;  // prefabs wanted or recorded; wanted
+    uint32_t cursor = 0;                   // no prefab before it is wanted
   };
   struct Group {
     uint64_t fingerprint = 0;
@@ -169,46 +265,42 @@ class Manager {
     uint32_t counts[kPassKinds][5] = {};
     float origin[3] = {};
     bool has_origin = false, logged = false;
-    uint64_t mips_hash = 0;
-    CopyRequest copy[kPassKinds];  // culling, LOD, meshlet
-    Range copies[kPassKinds][5];   // in copies_ (array 0 = control points)
-    uint64_t copied_mips_hash = 0;  // the mips the copy holds
+    uint64_t mips_hash = 0;           // the culling survey's latest
+    uint64_t copied_mips_hash = 0;    // the mips the latest copy holds
+    uint64_t mips_changed_frame = 0;  // when they first differed (0: they do not)
+    uint64_t rebuild_frame = 0;       // when the last generation started
+    CopyRequest copy[kPassKinds];     // culling, LOD, meshlet
+    Range copies[kPassKinds][5];      // in copies_ (array 0 = control points)
     // Prefabs (PrimitiveInfos +0 first mesh, +4 last mesh), read back once.
     bool prefabs_requested = false, prefabs_known = false;
     std::vector<std::pair<uint32_t, uint32_t>> prefabs;
-    // The pipeline below the copies; Restart() drops it all.
-    bool cut_recorded = false, cut_done = false;
-    Range runs, entries;  // in work_
-    uint32_t cut_counters[4] = {};
-    survey::DecodeRequest size, decode;  // mode 0 = none
-    bool size_done = false, decode_done = false;
-    Range mesh_triangles, entry_offsets, mesh_base;  // in work_
-    std::vector<uint32_t> triangles;                  // per mesh, read back
-    Range soup;                                       // in soup_, in triangles
-    uint32_t decode_counters[4] = {};
-    bool blas_recorded = false, blas_done = false;
-    std::vector<Range> blas;               // per prefab in blas_ (bytes 0: none)
-    std::vector<uint64_t> blas_addresses;  // per prefab
-    Range scratch;                         // in scratch_, until the builds are done
+    Generation active, next;  // in use (kComplete, or kNone before the first is done); being built
   };
   enum class SlotState : uint8_t { kFree, kRecorded, kSubmitted, kInFlight };
   enum class Purpose : uint8_t { kSurvey, kCut, kBlas, kCheck };
   struct Bulk {
-    enum class What : uint8_t { kPrefabs, kTriangles, kImage } what = What::kPrefabs;
+    enum class What : uint8_t { kPrefabs, kTriangles, kRuns, kImage } what = What::kPrefabs;
     uint64_t fingerprint = 0;
+    uint32_t serial = 0;         // triangles and runs: the generation
     uint32_t source_offset = 0;  // the source range's offset when recorded (it must still be the group's)
     Range readback;              // in bulk_
+  };
+  struct BlasBuild {
+    uint64_t fingerprint = 0;
+    uint32_t serial = 0, prefab = 0;
   };
   struct Slot {
     SlotState state = SlotState::kFree;
     Purpose purpose = Purpose::kSurvey;
     PassKind kind = PassKind::kNone;
-    uint64_t fingerprint = 0;  // cut slots: the group
-    // survey slots: the requests that went in, in order (group, status word: a group's request is replaced when its
-    // arrays change, so an outcome counts only for the request it was recorded for)
+    uint64_t fingerprint = 0;  // cut slots: the group and generation
+    uint32_t serial = 0;
+    // survey slots: the requests that went in, in order (group, ticket: an outcome counts only for the request it
+    // was recorded for)
     std::vector<std::pair<uint64_t, uint32_t>> requests;
     std::vector<Bulk> bulk;
-    std::vector<uint64_t> blas_groups;  // BLAS slots: the groups built
+    std::vector<BlasBuild> builds;  // BLAS slots
+    std::vector<Range> scratch;     // BLAS slots: given back once the builds are done
     uint32_t check_groups = 0, check_instances = 0, samples_x = 0, samples_y = 0;
     uint64_t frame = 0;
     ID3D12CommandQueue* queue = nullptr;
@@ -219,25 +311,34 @@ class Manager {
     uint64_t value = 0;
     std::vector<uint32_t> submitted;  // slots since the last signal
   };
-  struct Stats {
-    uint64_t surveys[kPassKinds] = {}, no_slot = 0, stale = 0, processed = 0, dropped_slots = 0;
-    uint64_t requests_sent = 0, copies_done = 0, mips_recopies = 0, sizes_differ = 0, out_of_range = 0;
-    uint64_t no_room = 0, cuts_recorded = 0, cuts_done = 0, sizes_done = 0, decodes_done = 0, blas_built = 0;
-    uint64_t groups_new = 0, groups_dropped = 0, checks = 0, check_skipped_touched = 0;
-  };
 
+  void Enter(Generation& n, Stage stage) {
+    n.stage = stage;
+    n.since = frame_;
+  }
   uint32_t AllocateSlot(Purpose purpose);  // under mutex_; kSlots when none is free
   void Use(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, ListWork::State* state, ListWork::State wanted);
+  uint32_t Ticket();
+  void Note(const std::string& line);
   void Process(uint32_t slot);
   void ProcessSurvey(Slot& s, const survey::SurveyRecord& record);
-  void PlanCopy(Group& g, PassKind kind, uint32_t mask);
-  void Restart(Group& g);  // drops the cut, size, decode and BLASes (the copies stay)
+  void ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes);
+  void ProcessBlas(Slot& s);
+  void ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes);
+  void ProcessBulk(Slot& s, const survey::SurveyRecord* record);
+  bool PlanCopy(Group& g, PassKind kind, uint32_t mask);
+  void CancelCopy(CopyRequest& r);
+  void StartGeneration(Group& g);
+  void FreeGeneration(Generation& n);  // its own ranges and status words
+  void Swap(Group& g);                 // the generation being built is complete: it replaces the one in use
   void Drop(Group& g);
-  void Advance(Group& g);  // plans the next stage once the previous one is done
+  void Advance(Group& g);  // plans the building generation's next request once the previous one is done
+  void PlanPrefabs(Group& g);
+  void PlanRebuilds();
   void RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWork* work);
   void RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work);
-  bool AddBulk(uint32_t slot, Bulk::What what, uint64_t fingerprint, const Range& source);
+  bool AddBulk(uint32_t slot, Bulk::What what, uint64_t fingerprint, uint32_t serial, const Range& source);
   void UpdateWants();
 
   mutable std::mutex mutex_;
@@ -274,18 +375,23 @@ class Manager {
   uint64_t blas_bytes_ = 0, scratch_bytes_ = 0;
   uint64_t tlas_size_ = 0, tlas_scratch_size_ = 0;
   Allocator copies_alloc_, work_alloc_, soup_alloc_, blas_alloc_, scratch_alloc_, bulk_alloc_;
-  uint32_t next_copy_status_ = 0, next_work_status_ = 0;
+  StatusWords copy_words_, work_words_;
+  uint32_t next_ticket_ = 1, next_serial_ = 1;
   std::vector<Slot> slots_;
   uint32_t next_slot_ = 0;
   std::unordered_map<ID3D12CommandQueue*, Queue> queues_;
   std::unordered_map<uint64_t, Group> groups_;
   std::unordered_map<uint32_t, uint64_t> globals_;  // global slot -> the group last seen there
   uint64_t frame_ = 0;
+  uint32_t builds_this_frame_ = 0, most_builds_ = 0;  // most_builds_: in a frame of this log window
+  uint64_t triangles_this_frame_ = 0;
   std::atomic<bool> wants_[kPassKinds] = {};
   std::atomic<bool> check_wanted_{false};
+  bool base_surveys_ = true;  // the next closes survey their base pass dispatches (else only their depth is kept)
   bool check_recorded_ = false;  // one check in flight at a time
   Stats stats_, reported_;
   std::vector<std::string> notes_;
+  uint32_t notes_dropped_ = 0;
   std::vector<CheckResult> checks_;
 };
 

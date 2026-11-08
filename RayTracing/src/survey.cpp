@@ -261,11 +261,11 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
 void WriteDecodeRequest(void* destination, const DecodeRequest& r) {
   const uint32_t words[16] = {static_cast<uint32_t>(r.fingerprint), static_cast<uint32_t>(r.fingerprint >> 32),
                               r.mode, r.status_word, r.runs, r.entries, r.mesh_triangles, r.entry_offsets, r.mesh_base,
-                              r.soup_first, r.soup_triangles, r.mesh_count, r.entry_count, 0, 0, 0};
+                              r.soup_first, r.soup_triangles, r.mesh_count, r.entry_count, 0, 0, r.ticket};
   memcpy(destination, words, sizeof(words));
 }
 
-void WriteRequest(void* destination, uint64_t fingerprint, uint32_t mask, uint32_t status_word,
+void WriteRequest(void* destination, uint64_t fingerprint, uint32_t mask, uint32_t status_word, uint32_t ticket,
                   const uint32_t* destinations, const uint32_t* expected_counts) {
   uint32_t words[16] = {static_cast<uint32_t>(fingerprint), static_cast<uint32_t>(fingerprint >> 32), mask,
                         status_word};
@@ -273,6 +273,7 @@ void WriteRequest(void* destination, uint64_t fingerprint, uint32_t mask, uint32
     words[4 + a] = destinations[a];
     words[10 + a] = expected_counts[a];
   }
+  words[15] = ticket;
   memcpy(destination, words, sizeof(words));
 }
 

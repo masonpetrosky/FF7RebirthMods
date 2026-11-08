@@ -134,9 +134,13 @@ surface agree within 1% (median difference about 1e-6), and what does not is und
 in front (not captured yet), and alpha-tested foliage is solid in ours (0.75-2.6% "nearer" in foliage-heavy views,
 under 0.35% elsewhere). Its weak point is streaming: every change of a group's resident mips rebuilt the whole group
 from scratch, about 10,000 prefab BLAS builds every 10 s while walking, with groups missing mid-rebuild and the
-add-on's CPU time up to 2 ms a frame. Next, in this order: (1) each group keeps its last complete BLASes until a
-rebuild is done, and is rebuilt at most every few seconds, a few groups at a time; (2) characters (skinned, refit
-every frame) and props (GPU-scene draws) in the TLAS; (3) foliage opacity, before stage 2's shadows.
+add-on's CPU time up to 2 ms a frame. Capture build 3 (offline, 2026-11-08) fixes that: a group keeps the
+generation in use (its cut, soup and BLASes) until a rebuild is complete, and a rebuild builds only the prefabs with
+a mesh whose cut changed (a mesh with the same cut decodes to the same triangles in the same order, so every other
+prefab keeps its BLAS); rebuilds are spaced per group and limited in number, BLAS builds budgeted per frame, and the
+requests' status words reused (build 2 took a new one per request and would have run out after about 15 minutes of
+walking). Next: characters (skinned, refit every frame) and props (GPU-scene draws) in the TLAS; then foliage
+opacity, before stage 2's shadows.
 
 **Stage 1 environment capture design (draft, 2026-11-08).** Two facts shape it: a BLAS build needs its vertex and
 triangle counts on the CPU when it is recorded, while our cut runs on the GPU; and the game's tables are valid only
@@ -204,6 +208,21 @@ Offline results so far (debug layer on, no errors):
   farther (characters, the lamp post, bushes and the scenery of groups not captured stand in front: the agreement
   image, `tools/check_image.py`, shows white exactly on the arcade and floor of groups 12-13 and gray exactly on
   those); 19.5% hit nothing (floor of other groups). Clean under GPU-based validation.
+- Streaming over simulated frames (the same test, phases B-E; the cut and decode references ported to C++ from
+  `tools/export_cut_reference.py` and `tools/export_chain_reference.py`, identical to them on all 660 meshes, so
+  mips the game capture never had can be checked). A third of group 12's coarsenable meshes one mip coarser: 13
+  meshes cut differently, in 13 prefabs; group 12 alone was rebuilt, in 10 frames, with both groups ready on every
+  frame; every mesh cut and decoded as the references say for the new mips, the other 265 stored byte for byte as
+  before, exactly those 13 prefabs rebuilt and the other 239 keeping their BLASes. The mips back: rebuilt no sooner
+  than the test's 30-frame spacing after the first rebuild began, everything as in the first build, the check's
+  counters identical to the first check's. Ten more rebuilds back and forth, one with the mips changed again just
+  after it began (cut with the newer mips; the next rebuild found nothing to rebuild). With the base pass not drawn,
+  a rebuild waiting longer than stuck_frames no longer held the other group's back, and the base pass was asked for
+  only at the surveys of every dispatch; drawn again, both finished. At the end the memory and status words in use
+  exactly as after the first build. At most 64 BLAS builds a frame; without the debug layer the manager's calls take
+  0.04-0.08 ms a frame on average while rebuilding, 1.5 ms in a frame with 64 BLAS builds (about 23 us a build, near
+  the game's: capture session 2). Clean under GPU-based validation. The survey test now also gives the same status
+  words to new requests (new tickets) and checks that every request runs again.
 
 **Stage 1 in game: the capture (design, 2026-11-08).** Replaces steps 1-2 of the draft above. The facts it rests on
 are in `docs/recon.md` ("How the passes number the groups"): each pass's arrays are numbered locally, a group has
@@ -236,9 +255,19 @@ the same buffers in all its passes, and each pass's work list says which element
 - *Readbacks:* ReShade's execute event comes before the game's submission, so a list's results count as done when a
   fence we signal on its queue at the present after its submission has passed.
 - *Streaming and budgets:* a group is kept until its global slot shows another group and it has not been seen for
-  2 s since (out of view is no reason: its scenery still casts shadows); one whose sizes change is copied again; the
-  culling survey hashes the resident mips, and a group whose mips changed gets them copied again and is cut, decoded
-  and built again. Buffers (ini): copies, work arrays, soup, BLASes and scratch, each its own buffer with its state
+  2 s since (out of view is no reason: its scenery still casts shadows); one whose sizes change is copied and built
+  again from scratch. The culling survey hashes the resident mips; when they differ from the copy's, the mips are
+  copied again and a new generation is cut, sized and decoded beside the one in use (build 3). The cut's runs (per
+  mesh its meshlet count, root and error limit) come back with it: if no mesh's cut changed, the new generation is
+  dropped; otherwise only the prefabs with a changed mesh get new BLASes, the others keep theirs, and the new
+  generation replaces the old one once its last BLAS is built (the old one's memory reused 32 frames later). Per group
+  a rebuild at most every `RebuildFrames` (300), `MaxRebuilding` (2) at a time, the longest waiting first; at most
+  `BlasBuildsPerFrame` (64) builds and `BlasTrianglesPerFrame` (512 K) triangles a frame, first builds before
+  rebuilds. A request waiting longer than `StuckFrames` (300) for a pass that does not come (its group out of view)
+  is offered only at the surveys of every dispatch and no longer holds a rebuild slot. The base pass is surveyed only
+  for decode requests and at the surveys of every dispatch: cuts, BLAS builds, prefab reads and the check need only
+  its list's close. A request's status word holds its ticket once done, so words are reused (after 32 frames) without
+  being cleared. Buffers (ini): copies, work arrays, soup, BLASes and scratch, each its own buffer with its state
   followed per command list; groups past them wait and are counted.
 - *The check* (`src/depth_check.hlsl`): once per log window at a base pass close. The scene depth is D32S8 and the
   base pass keeps its depth plane in DEPTH_READ | NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE (Kalm, from the
@@ -246,11 +275,14 @@ the same buffers in all its passes, and each pass's work list says which element
   barrier; a barrier on it after the dispatch skips the check. Every 4th pixel: the game's surface point from its
   depth with `View_ClipToTranslatedWorld`, our ray from the camera through it. Logged: samples, sky, within 1%,
   farther, nearer, no hit, median difference; with `DumpFolder` the distances for an image.
-- *Pass for the next session* (environment only: characters and props are not in the TLAS yet, so stage 1's 97%
-  check waits for them): "ours nearer" (our geometry in front of what the game drew) below 0.5% of the samples; in
-  the agreement images white exactly where captured scenery is visible and gray only on characters, props and
-  scenery not captured; the share within 1% growing as groups are captured; no hang or device removal, and the game
-  exits normally.
+- *Session 2 (capture build 2) passed* except for streaming (`docs/recon.md`, "Capture session 2").
+- *Pass for the next session* (capture build 3; environment only, characters and props not in the TLAS yet): while
+  walking, no check below 80% within 1% once 5 groups are in use (session 2 dipped to about 70% with groups
+  mid-rebuild); prefab BLAS builds per 10 s window at least 10 times fewer than session 2's 1,600-12,400; the
+  add-on's callbacks below 0.3 ms a frame on average (session 2: 0.3-2.1 ms); groups waiting for a rebuild do not
+  pile up (the log's count stays well below the groups in use); "ours nearer" only at foliage, as before; no hang or
+  device removal, and the game exits normally. To read from the log: how many meshes a mips change touches (finer,
+  coarser) and how often a rebuild finds nothing to rebuild.
 - *Offline first:* the four passes recognized by reflection on the captured shaders; survey and copy passes on fake
   game tables (a descriptor heap laid out like the game's, real arrays of the Kalm chain 2531-2622 and base pass
   11450, the work lists as the game left them) with exact fingerprints, sizes and copied bytes; the whole manager over

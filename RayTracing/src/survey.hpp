@@ -59,8 +59,9 @@ bool ready();
 void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Outputs& out);
 
 // A copy request: the group's fingerprint, which arrays (bit a; 0 = the control points), a status word in the arena
-// (0 = not done; the pass sets 1), and per array its destination in the arena and its expected element count.
-void WriteRequest(void* destination, uint64_t fingerprint, uint32_t mask, uint32_t status_word,
+// and the request's ticket (never 0: the pass stores it in the word once the request is done, and skips a request
+// whose word holds its ticket), and per array its destination in the arena and its expected element count.
+void WriteRequest(void* destination, uint64_t fingerprint, uint32_t mask, uint32_t status_word, uint32_t ticket,
                   const uint32_t* destinations, const uint32_t* expected_counts);
 
 // A base pass decode request (game_survey.hlsl, "Base pass only"): mode 1 sizes the group's meshes (mesh triangles
@@ -68,7 +69,7 @@ void WriteRequest(void* destination, uint64_t fingerprint, uint32_t mask, uint32
 // offsets of the cut's runs and entries and of the decode's own arrays.
 struct DecodeRequest {
   uint64_t fingerprint = 0;
-  uint32_t mode = 0, status_word = 0;
+  uint32_t mode = 0, status_word = 0, ticket = 0;  // the status word and ticket as for copy requests
   uint32_t runs = 0, entries = 0, mesh_triangles = 0, entry_offsets = 0, mesh_base = 0;
   uint32_t soup_first = 0, soup_triangles = 0, mesh_count = 0, entry_count = 0;
 };

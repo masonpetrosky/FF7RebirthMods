@@ -40,9 +40,10 @@ class Gpu {
   ID3D12Device* device = nullptr;
   ID3D12CommandQueue* queue() const { return queue_; }
 
-  bool Init(bool gpu_based_validation) {
+  // `debug_layer` off: as in the game, for timing (no validation then).
+  bool Init(bool gpu_based_validation, bool debug_layer = true) {
     ID3D12Debug* debug = nullptr;
-    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
+    if (debug_layer && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
       debug->EnableDebugLayer();
       ID3D12Debug1* debug1 = nullptr;
       if (gpu_based_validation && SUCCEEDED(debug->QueryInterface(IID_PPV_ARGS(&debug1)))) {

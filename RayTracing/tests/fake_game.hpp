@@ -124,6 +124,20 @@ class FakeGame {
     return bytes.at(v.path).data() + size_t{v.first} * FakeElementSize(v.type);
   }
 
+  // Changes the dwords of a view of 4-byte elements in place, in its buffer and in `bytes`, as streaming changes the
+  // game's arrays (call it between frames, with the GPU idle).
+  bool WriteWords(PassKind kind, uint32_t resource, uint32_t element, const std::vector<uint32_t>& words) {
+    const FakeView* v = View(kind, resource, element);
+    if (v == nullptr || FakeElementSize(v->type) != 4 || words.size() > v->count) return false;
+    const size_t at = size_t{v->first} * 4;
+    memcpy(bytes[v->path].data() + at, words.data(), words.size() * 4);
+    uint8_t* mapped = nullptr;
+    if (FAILED(buffers_[v->path]->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) return false;
+    memcpy(mapped + at, words.data(), words.size() * 4);
+    buffers_[v->path]->Unmap(0, nullptr);
+    return true;
+  }
+
   ~FakeGame() {
     for (auto& [path, buffer] : buffers_) buffer->Release();
     for (ID3D12Resource* r : keep_) r->Release();
