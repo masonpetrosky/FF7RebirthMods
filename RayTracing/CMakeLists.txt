@@ -27,6 +27,8 @@ function(shader symbol file profile entry)
 endfunction()
 shader(kReadTestClear read_test.hlsl cs_6_0 Clear)
 shader(kReadTestMain read_test.hlsl cs_6_0 Main)
+shader(kCaptureClearCounters capture_cut.hlsl cs_6_0 ClearCounters)
+shader(kCaptureCut capture_cut.hlsl cs_6_0 Cut)
 
 # The ReShade add-on (stage 1 probe build for now), with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
@@ -49,3 +51,9 @@ target_link_libraries(read_test_test PRIVATE d3d12)
 # Offline check of which environment mesh shader variants the read test can use (tests/env_variant_test.cpp).
 add_executable(env_variant_test tests/env_variant_test.cpp src/env_variant.cpp src/shader_reflection.cpp)
 target_include_directories(env_variant_test PRIVATE src)
+
+# Offline check of the environment capture's cut on real game data (tests/cut_test.cpp, the folder from
+# tools/export_cut_reference.py).
+add_executable(cut_test tests/cut_test.cpp src/capture.cpp ${SHADER_HEADERS})
+target_include_directories(cut_test PRIVATE src ${SHADER_DIR})
+target_link_libraries(cut_test PRIVATE d3d12)
