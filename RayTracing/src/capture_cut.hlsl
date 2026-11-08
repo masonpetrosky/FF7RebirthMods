@@ -23,7 +23,8 @@ ByteAddressBuffer CullData : register(t5);
 RWByteAddressBuffer MeshOut : register(u0);
 // The selected meshlets, uint2 (mesh, meshlet) each, each mesh's run contiguous.
 RWByteAddressBuffer MeshletOut : register(u1);
-// 0 entries taken, 4 meshes that did not fit, 8 meshes with an out-of-range reference, 12 deepest stack.
+// 0 entries taken, 4 meshes that did not fit, 8 meshes with an out-of-range reference, 12 deepest stack, 16 the
+// marker (written by ClearCounters, so a readback can tell the counters arrived).
 RWByteAddressBuffer Counters : register(u2);
 
 cbuffer Constants : register(b0) {
@@ -34,7 +35,7 @@ cbuffer Constants : register(b0) {
   uint index_count;     // entries in GroupIndices
   uint meshlet_count;   // entries in CullData
   uint capacity;        // entries in MeshletOut
-  uint unused;
+  uint marker;
 };
 
 static const uint kStack = 64;
@@ -91,7 +92,10 @@ uint Walk(uint mesh, uint root, float limit, bool write, uint base, inout bool b
   return n;
 }
 
-[numthreads(1, 1, 1)] void ClearCounters() { Counters.Store4(0, uint4(0, 0, 0, 0)); }
+[numthreads(1, 1, 1)] void ClearCounters() {
+  Counters.Store4(0, uint4(0, 0, 0, 0));
+  Counters.Store(16, marker);
+}
 
 [numthreads(64, 1, 1)] void Cut(uint3 thread : SV_DispatchThreadID) {
   const uint mesh = thread.x;

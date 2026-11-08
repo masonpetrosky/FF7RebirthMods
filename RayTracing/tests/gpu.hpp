@@ -38,6 +38,7 @@ std::vector<T> ReadArray(const std::filesystem::path& path) {
 class Gpu {
  public:
   ID3D12Device* device = nullptr;
+  ID3D12CommandQueue* queue() const { return queue_; }
 
   bool Init(bool gpu_based_validation) {
     ID3D12Debug* debug = nullptr;

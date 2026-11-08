@@ -99,3 +99,10 @@ add_executable(survey_test tests/survey_test.cpp src/survey.cpp src/game_passes.
                ${SHADER_HEADERS})
 target_include_directories(survey_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(survey_test PRIVATE d3d12)
+
+# Offline check of the capture manager over simulated frames on fake game tables (tests/manager_test.cpp): surveys,
+# copies, cuts and readbacks through its own fences, against the game's views and the Python cut.
+add_executable(manager_test tests/manager_test.cpp src/capture_manager.cpp src/capture.cpp src/survey.cpp
+               src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp ${SHADER_HEADERS})
+target_include_directories(manager_test PRIVATE src tests ${SHADER_DIR})
+target_link_libraries(manager_test PRIVATE d3d12)

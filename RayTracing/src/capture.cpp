@@ -72,7 +72,7 @@ void RecordCut(ID3D12GraphicsCommandList* list, const CutInputs& in, const CutOu
   list->SetComputeRootUnorderedAccessView(7, out.meshlets);
   list->SetComputeRootUnorderedAccessView(8, out.counters);
   const uint32_t constants[kConstants] = {in.mesh_count,  in.mip_count,     in.node_count, in.lod_group_count,
-                                          in.index_count, in.meshlet_count, out.capacity,  0};
+                                          in.index_count, in.meshlet_count, out.capacity,  out.marker};
   list->SetComputeRoot32BitConstants(9, kConstants, constants, 0);
   list->SetPipelineState(g_clear);
   list->Dispatch(1, 1, 1);

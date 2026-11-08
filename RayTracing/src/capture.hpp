@@ -28,13 +28,15 @@ struct CutInputs {
 };
 
 // Where the cut goes: per mesh 16 bytes (its run: entry count, first entry; then root, limit), the entries (uint2 mesh,
-// meshlet each, `capacity` of them) and 16 bytes of counters (entries taken, meshes that did not fit, meshes with an
-// out-of-range reference, deepest stack). All in UNORDERED_ACCESS state.
+// meshlet each, `capacity` of them) and 20 bytes of counters (entries taken, meshes that did not fit, meshes with an
+// out-of-range reference, deepest stack, then `marker`, written first so a readback can tell they arrived). All in
+// UNORDERED_ACCESS state.
 struct CutOutputs {
   D3D12_GPU_VIRTUAL_ADDRESS meshes = 0;
   D3D12_GPU_VIRTUAL_ADDRESS meshlets = 0;
   D3D12_GPU_VIRTUAL_ADDRESS counters = 0;
   uint32_t capacity = 0;
+  uint32_t marker = 0;
 };
 
 // Raw copies of one rendering group's mesh data, the cut's output for it, and their sizes in entries.

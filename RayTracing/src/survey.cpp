@@ -192,7 +192,10 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   if (game.kind == PassKind::kBase) list->SetComputeRootConstantBufferView(param++, game.groups);
   list->SetComputeRootUnorderedAccessView(param++, out.survey);
   list->SetComputeRootUnorderedAccessView(param++, out.arena);
-  list->SetComputeRootShaderResourceView(param++, out.requests != 0 ? out.requests : out.survey);
+  // Requests are read only by Copy and Finish, which run only with requests; without them the parameter stays unset
+  // (binding the survey or arena buffer there would make it a shader resource and a UAV at once).
+  if (out.requests != 0) list->SetComputeRootShaderResourceView(param, out.requests);
+  ++param;
   const uint32_t constants[4] = {out.survey_offset, out.requests != 0 ? out.request_count : 0, out.arena_bytes,
                                  out.list_capacity};
   list->SetComputeRoot32BitConstants(param, 4, constants, 0);

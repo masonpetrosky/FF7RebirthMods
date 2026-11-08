@@ -1,0 +1,174 @@
+// Fake game tables for the offline tests: the views of one dispatch of each environment pass kind
+// (tools/export_survey_reference.py: the Kalm chain 2570/2600/2622 and its base pass 11450) laid out in a
+// shader-visible heap the way the game's tables are: one table per resource, an array's table one descriptor per
+// rendering group with room for 64, every descriptor past the dumped groups left uninitialized (GPU-based validation
+// reports any read of one), and the dispatch's constant buffers as root constant buffers.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "gpu.hpp"
+#include "survey.hpp"
+
+namespace ff7rt::test {
+
+struct FakeView {
+  uint32_t resource = 0, element = 0, first = 0, count = 0;
+  std::string path, type;
+};
+
+struct FakeExpectedElement {
+  uint64_t fingerprint = 0;
+  std::vector<uint32_t> counts, strides;  // per array, the control points first
+  uint32_t origin[3] = {};
+};
+
+struct FakeExpected {
+  uint32_t work = 0, scanned = 0;
+  std::map<uint32_t, FakeExpectedElement> elements;
+};
+
+inline uint32_t FakeElementSize(const std::string& type) {
+  if (type == "u32" || type == "f32") return 4;
+  if (type == "u32x2") return 8;
+  return static_cast<uint32_t>(std::stoul(type.substr(1)));
+}
+
+struct FakeKind {
+  const char* name;
+  PassKind kind;
+};
+constexpr FakeKind kFakeKinds[] = {{"culling", PassKind::kCulling},
+                                   {"lod", PassKind::kLod},
+                                   {"meshlet", PassKind::kMeshlet},
+                                   {"base", PassKind::kBase}};
+
+class FakeGame {
+ public:
+  ID3D12DescriptorHeap* heap = nullptr;
+  survey::GameBindings bindings[kPassKinds];
+  std::vector<FakeView> views[kPassKinds];
+  FakeExpected expected[kPassKinds];
+  std::map<std::string, std::vector<uint8_t>> bytes;  // per buffer file
+
+  // `skip` leaves one view's descriptor uninitialized (kind, resource, element), for the poison check.
+  bool Build(Gpu& gpu, const std::filesystem::path& root, std::string* error, int skip_kind = -1,
+             uint32_t skip_resource = 0, uint32_t skip_element = 0) {
+    D3D12_DESCRIPTOR_HEAP_DESC desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4096,
+                                       D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    if (FAILED(gpu.device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap)))) return false;
+    const UINT increment = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    uint32_t next = 0;
+    for (const FakeKind& k : kFakeKinds) {
+      const int ki = static_cast<int>(k.kind);
+      if (!Load(root / k.name, &views[ki], &expected[ki])) {
+        *error = std::string("no data for ") + k.name;
+        return false;
+      }
+      size_t count = 0;
+      const PassResource* resources = PassResources(k.kind, &count);
+      survey::GameBindings& game = bindings[ki];
+      game.kind = k.kind;
+      std::vector<uint32_t> start(count);
+      for (size_t r = 0; r < count; ++r) {
+        start[r] = next;
+        next += resources[r].array ? survey::kElements : 1;
+        game.tables[r] = {heap->GetGPUDescriptorHandleForHeapStart().ptr + UINT64{start[r]} * increment};
+      }
+      for (const FakeView& v : views[ki]) {
+        if (buffers_.count(v.path) == 0) {
+          bytes[v.path] = ReadFile(v.path);
+          buffers_[v.path] = gpu.Upload(bytes[v.path]);
+        }
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+        srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Format = v.type == "u32"     ? DXGI_FORMAT_R32_UINT
+                     : v.type == "u32x2" ? DXGI_FORMAT_R32G32_UINT
+                     : v.type == "f32"   ? DXGI_FORMAT_R32_FLOAT
+                                         : DXGI_FORMAT_UNKNOWN;
+        srv.Buffer.FirstElement = v.first;
+        srv.Buffer.NumElements = v.count;
+        srv.Buffer.StructureByteStride = srv.Format == DXGI_FORMAT_UNKNOWN ? FakeElementSize(v.type) : 0;
+        D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
+        cpu.ptr += size_t{start[v.resource] + v.element} * increment;
+        if (!(ki == skip_kind && v.resource == skip_resource && v.element == skip_element))
+          gpu.device->CreateShaderResourceView(buffers_[v.path], &srv, cpu);
+      }
+      ID3D12Resource* globals = gpu.Upload(ReadFile(root / k.name / "globals.bin"));
+      keep_.push_back(globals);
+      game.globals = globals->GetGPUVirtualAddress();
+      if (k.kind == PassKind::kBase) {
+        ID3D12Resource* groups = gpu.Upload(ReadFile(root / k.name / "groups.bin"));
+        keep_.push_back(groups);
+        game.groups = groups->GetGPUVirtualAddress();
+      }
+    }
+    return true;
+  }
+
+  // A view by kind, resource and element, or null.
+  const FakeView* View(PassKind kind, uint32_t resource, uint32_t element) const {
+    for (const FakeView& v : views[static_cast<int>(kind)])
+      if (v.resource == resource && v.element == element) return &v;
+    return nullptr;
+  }
+  // The bytes a view covers.
+  const uint8_t* ViewBytes(const FakeView& v) const {
+    return bytes.at(v.path).data() + size_t{v.first} * FakeElementSize(v.type);
+  }
+
+  ~FakeGame() {
+    for (auto& [path, buffer] : buffers_) buffer->Release();
+    for (ID3D12Resource* r : keep_) r->Release();
+    if (heap != nullptr) heap->Release();
+  }
+
+ private:
+  static bool Load(const std::filesystem::path& folder, std::vector<FakeView>* views, FakeExpected* expected) {
+    std::ifstream manifest(folder / "manifest.txt");
+    FakeView v;
+    while (manifest >> v.resource >> v.element >> v.path >> v.type >> v.first >> v.count) views->push_back(v);
+    std::ifstream file(folder / "expected.txt");
+    std::string line, word;
+    while (std::getline(file, line)) {
+      std::istringstream in(line);
+      in >> word;
+      if (word == "work") {
+        in >> expected->work >> word >> expected->scanned;
+      } else if (word == "element") {
+        uint32_t e;
+        std::string hex;
+        in >> e >> word >> hex;
+        FakeExpectedElement& x = expected->elements[e];
+        x.fingerprint = std::stoull(hex, nullptr, 16);
+        std::string token;
+        while (in >> token) {
+          if (token == "origin") {
+            for (uint32_t& o : x.origin) {
+              in >> hex;
+              o = static_cast<uint32_t>(std::stoul(hex, nullptr, 16));
+            }
+            break;
+          }
+          uint32_t stride;
+          in >> stride;
+          x.counts.push_back(static_cast<uint32_t>(std::stoul(token)));
+          x.strides.push_back(stride);
+        }
+      }
+    }
+    return !views->empty() && !expected->elements.empty();
+  }
+
+  std::map<std::string, ID3D12Resource*> buffers_;
+  std::vector<ID3D12Resource*> keep_;
+};
+
+}  // namespace ff7rt::test
