@@ -30,6 +30,7 @@
 
 #include "descriptors.hpp"
 #include "dxil_names.hpp"
+#include "env_variant.hpp"
 #include "read_test.hpp"
 #include "shader_reflection.hpp"
 
@@ -126,31 +127,25 @@ Kind Classify(pipeline_subobject_type type, const shader_desc& s) {
   }
 }
 
-// The registers of the environment mesh shader's resources the read test binds (the same in every environment mesh
-// pipeline seen so far; checked per pipeline with the reflection).
-struct EnvRegisters {
-  ff7rt::Binding batched, control_points, meshlets, unique_vertex_indices, positions;
-};
-std::unordered_map<uint64_t, EnvRegisters> g_env_registers;  // under g_pipelines_mutex
-std::atomic<uint32_t> g_env_unreflected{0};
+// The environment mesh pipelines whose shader binds what the read test reads (env_variant.hpp: the base pass
+// variant), with their registers. The prepass and shadow variants bind other buffers at t1, b1 and b2.
+std::unordered_map<uint64_t, ff7rt::EnvRegisters> g_env_registers;  // under g_pipelines_mutex
+std::atomic<uint32_t> g_env_compatible{0};
+std::atomic<uint32_t> g_env_incompatible{0};
 
 void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_subobject* subobjects, pipeline pipeline) {
   const Timer timer;
   PipelineInfo info;
-  EnvRegisters regs;
+  ff7rt::EnvRegisters regs;
   bool has_regs = false;
   for (uint32_t i = 0; i < count && info.kind == Kind::none; ++i) {
     const shader_desc* s = Shader(subobjects[i]);
     if (s == nullptr) continue;
     info.kind = Classify(subobjects[i].type, *s);
     if (info.kind == Kind::environment_mesh) {
-      ff7rt::Binding unused;
-      has_regs = g_reflection.FindPair(s->code, s->code_size, "BatchedMeshletsSRV", "ControlPointsSRVs", &regs.batched,
-                                       &regs.control_points) &&
-                 g_reflection.FindPair(s->code, s->code_size, "MeshletsSRVs", "UniqueVertexIndicesSRVs", &regs.meshlets,
-                                       &regs.unique_vertex_indices) &&
-                 g_reflection.FindPair(s->code, s->code_size, "PositionsSRVs", "MeshletsSRVs", &regs.positions, &unused);
-      if (!has_regs) ++g_env_unreflected;
+      std::string why;
+      has_regs = ff7rt::ReadTestCompatible(g_reflection, s->code, s->code_size, &regs, &why);
+      ++(has_regs ? g_env_compatible : g_env_incompatible);
     }
   }
   if (info.kind == Kind::none) return;
@@ -351,25 +346,29 @@ void PrepareReadTest(command_list* cmd_list, CommandListData& data) {
   if (g_env_dispatches_in_window.fetch_add(1) < 200 && data.compute.layout != 0) return;
   const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
   if (descriptors == nullptr) return;
-  EnvRegisters regs;
+  ff7rt::EnvRegisters regs;
   {
     std::shared_lock lock(g_pipelines_mutex);
     const auto it = g_env_registers.find(data.current_pipeline);
-    if (it == g_env_registers.end()) return;
+    if (it == g_env_registers.end()) return;  // not the base pass variant (env_variant.hpp)
     regs = it->second;
-  }
-  if (regs.batched.reg != 0 || regs.batched.space != 0) {
-    SetNote("BatchedMeshletsSRV is not t0 space0");
-    return;
   }
   ff7rt::read_test::Inputs in;
   const Bound& g = data.graphics;
+  uint64_t offset0 = 0, instance_count = 0;
   if (!LocateTable(*descriptors, g, regs.batched, &in.space0) ||
+      !LocateTable(*descriptors, g, regs.offset0, &offset0) ||
+      !LocateTable(*descriptors, g, regs.instance_count, &instance_count) ||
       !LocateTable(*descriptors, g, regs.control_points, &in.control_points) ||
       !LocateTable(*descriptors, g, regs.meshlets, &in.meshlets) ||
       !LocateTable(*descriptors, g, regs.unique_vertex_indices, &in.unique_vertex_indices) ||
       !LocateTable(*descriptors, g, regs.positions, &in.positions)) {
     SetNote("an array's table was not found at the dispatch (" + descriptors->Describe(g.layout) + ")");
+    return;
+  }
+  // Our space-0 range reads t0-t2 as three consecutive descriptors from t0's.
+  if (offset0 != in.space0 + g_srv_increment || instance_count != in.space0 + 2ull * g_srv_increment) {
+    SetNote("t0-t2 are not consecutive descriptors in the game's table");
     return;
   }
   if (!LocateRootCbv(*descriptors, g, 0, &in.globals) || !LocateRootCbv(*descriptors, g, 1, &in.view) ||
@@ -521,8 +520,8 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
            1e6 * (ticks - last_callback_ticks) / frequency / n);
   text += line;
   text += VideoMemory() + ".";
-  if (g_env_unreflected != 0) text += " Environment pipelines without reflected registers: " +
-                                      std::to_string(g_env_unreflected.load()) + ".";
+  text += " Environment pipelines the read test can use: " + std::to_string(g_env_compatible.load()) + " of " +
+          std::to_string(g_env_compatible.load() + g_env_incompatible.load()) + ".";
   Log(reshade::log::level::info, text);
   // The read test recorded in the window before this one (the GPU is long done with it).
   if (g_read_test_enabled) {

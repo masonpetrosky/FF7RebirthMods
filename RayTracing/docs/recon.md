@@ -195,3 +195,17 @@ at 2848).
 - ReShade has no event for `SetComputeRootSignature`; the layout comes with the argument events. Unreal sets a root
   signature's arguments right after the root signature, with no pipeline bind in between, so at the test (a pipeline
   bind) the tracked layout is the bound one.
+
+## Probe session 5 (2026-11-08 15:52-15:54, build d2ebeda)
+
+- The read test ran 10 times inside the game's command lists and the game ran and exited normally: binding the
+  game's tables to our root signature and putting its compute state back work. The game never set its compute
+  root signature's root constants (parameter 3).
+- One run read a base pass dispatch (a menu scene): all 203 of its meshlets, 4,300 vertices, a 2 m box at the origin,
+  the camera nearby. The others landed on other variants of the environment mesh shader and read the wrong buffers
+  (every entry skipped, implausible camera): the depth prepass (`MainInPrePass`) binds
+  `MassiveEnvironmentCullingGroups` at b2 (group origins at another offset) and the shadow depth pass
+  (`MainInShadowDepthBatched`) has the instance counts at t1 (no `BatchedMeshletsOffset0`) and `ShadowDepthPass` at
+  b1. Build 3d (`src/env_variant.cpp`) lets the test use only variants whose bindings and constant buffer offsets
+  match by reflection; `tests/env_variant_test.cpp` classifies the captured base pass (11450, 11623), prepass (4443)
+  and shadow (9390) shaders correctly.

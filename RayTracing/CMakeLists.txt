@@ -30,7 +30,7 @@ shader(kReadTestMain read_test.hlsl cs_6_0 Main)
 
 # The ReShade add-on (stage 1 probe build for now), with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
-add_library(FF7RebirthRayTracing SHARED src/addon.cpp src/descriptors.cpp src/dxil_names.cpp src/shader_reflection.cpp
+add_library(FF7RebirthRayTracing SHARED src/addon.cpp src/descriptors.cpp src/dxil_names.cpp src/env_variant.cpp src/shader_reflection.cpp
             src/read_test.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc ${SHADER_HEADERS})
 target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} third_party/reshade third_party/imgui)
 target_link_libraries(FF7RebirthRayTracing PRIVATE d3d12)
@@ -45,3 +45,7 @@ target_include_directories(reflect_test PRIVATE src)
 add_executable(read_test_test tests/read_test_test.cpp src/read_test.cpp ${SHADER_HEADERS})
 target_include_directories(read_test_test PRIVATE src ${SHADER_DIR})
 target_link_libraries(read_test_test PRIVATE d3d12)
+
+# Offline check of which environment mesh shader variants the read test can use (tests/env_variant_test.cpp).
+add_executable(env_variant_test tests/env_variant_test.cpp src/env_variant.cpp src/shader_reflection.cpp)
+target_include_directories(env_variant_test PRIVATE src)
