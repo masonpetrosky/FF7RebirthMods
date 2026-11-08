@@ -127,10 +127,16 @@ environment's meshlets through the game's own tables at the command list's close
 per dispatch, and NPC Motion's search finds all skinned shaders.) Then the capture, built and checked offline
 (below), and capture build 1 in game (`docs/recon.md`, "Capture session 1"): the surveys at the culling-chain
 dispatches with the game's state put back ran about 3,600 times without a skip, and every group the main view's
-chains surveyed was copied and cut without an error, at 30 us of CPU time a frame. Next build: the resident mips
-copied again and groups cut again when they change; groups kept until their global slot shows another group or
-memory runs short (not dropped for being out of view); then the decode through the base pass's tables, one BLAS per
-prefab, the TLAS and the primary-ray check against the game's depth.
+chains surveyed was copied and cut without an error, at 30 us of CPU time a frame. Capture build 2 in game
+(`docs/recon.md`, "Capture session 2") adds the decode through the base pass's tables, one BLAS per prefab, the TLAS
+and the check against the game's depth: with the environment alone, 85-97% of the samples where the game shows a
+surface agree within 1% (median difference about 1e-6), and what does not is understood: characters and props stand
+in front (not captured yet), and alpha-tested foliage is solid in ours (0.75-2.6% "nearer" in foliage-heavy views,
+under 0.35% elsewhere). Its weak point is streaming: every change of a group's resident mips rebuilt the whole group
+from scratch, about 10,000 prefab BLAS builds every 10 s while walking, with groups missing mid-rebuild and the
+add-on's CPU time up to 2 ms a frame. Next, in this order: (1) each group keeps its last complete BLASes until a
+rebuild is done, and is rebuilt at most every few seconds, a few groups at a time; (2) characters (skinned, refit
+every frame) and props (GPU-scene draws) in the TLAS; (3) foliage opacity, before stage 2's shadows.
 
 **Stage 1 environment capture design (draft, 2026-11-08).** Two facts shape it: a BLAS build needs its vertex and
 triangle counts on the CPU when it is recorded, while our cut runs on the GPU; and the game's tables are valid only
@@ -252,8 +258,10 @@ the same buffers in all its passes, and each pass's work list says which element
 
 **Stage 1: the scene in an acceleration structure**
 - [ ] BLAS and TLAS built in game from the game's own data (environment cached, characters every frame).
+      Environment done (capture build 2, 2026-11-08); characters and props to do.
 - [ ] Check: primary rays from the camera against our TLAS match the game's depth: median relative difference below
       0.1% and at least 97% of pixels within 1% (P3R reached 96.8%, the rest alpha-tested leaves and glass).
+      Environment alone, 2026-11-08: median about 1e-6, 85-97% within 1% (the rest characters, props, foliage).
 - [ ] Debug view: ray-traced depth and normals beside the G-buffer's, in grayscale.
 - [ ] Cost: TLAS build below 0.3 ms a frame, BLAS builds spread over frames, acceleration structures below 1.5 GB.
 

@@ -274,3 +274,26 @@ at 2848).
   Groups unseen for 30 s were dropped (2-4 a window) and copied again when seen again. Both point at the next build:
   copy the resident mips again every few seconds and cut again when they change, and keep a group until its global
   slot shows another group or memory runs short (scenery out of view still casts shadows and shows in reflections).
+
+## Capture session 2 (2026-11-08 18:15-18:18, capture build 2, 030f6d6): the check in game
+
+- The game ran about 2.5 minutes of walking and standing and exited normally; no errors in ReShade.log.
+- Twelve checks, one per 10 s window (images: `tools/check_image.py` on the dumps). Once 5-15 groups were captured,
+  of the samples where the game shows a surface: 85-97% within 1% (97.1% on a staircase), median relative
+  difference between 2^-21 and 2^-20 (about 1e-6: the same geometry to a hundredth of a millimetre at 10 m), our
+  ray hitting nothing at most 1.6%.
+- Ours nearer than the game (the error case): 0.00-0.34% in eight checks, 0.75-2.6% in four. In every image those
+  samples outline alpha-tested foliage (a fern, bushes, palm fronds, a tree's canopy against the sky): our triangles
+  are opaque, while the game cuts the leaves out of their cards with their textures. Foliage needs its opacity before
+  stage 2 (leaf-shaped shadows).
+- Ours farther (2.6-30%) lies exactly on characters and props: Cloud, NPCs, a café's umbrella, sofas and potted
+  palm, benches, a vending machine, lamp posts, deck chairs. They are drawn as GPU-scene and skinned meshes, not
+  through the environment's mesh shaders, and are stage 1's remaining work.
+- 15-20 groups at a time, 0.7-1.3 M triangles, BLASes 44-81 MB.
+- Churn: while walking, the resident mips of most groups changed every few seconds (mips copied again 15-192 times a
+  window, still 20-60 standing still), and every change dropped the group's soup and BLASes and rebuilt them all:
+  1,600-12,400 prefab BLAS builds a window. So at check time some groups were mid-rebuild and missing from the TLAS
+  (the checks with about 70% agreement), and the add-on's callbacks rose from 30 us to 0.3-2.1 ms a frame (the BLAS
+  builds' recording and their prebuild queries), the frame rate about 8% below session 1's walk. The next build keeps
+  each group's last complete BLASes until its rebuild is done, and rebuilds a group at most every few seconds and a
+  few groups at a time.
