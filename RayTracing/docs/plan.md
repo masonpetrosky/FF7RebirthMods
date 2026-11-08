@@ -174,6 +174,61 @@ Offline results so far (debug layer on, no errors):
   the game's formula, and against the game's own triangles (RenderDoc's mesh shader output taken back to translated
   world): no ray disagrees on hit or miss, every hit is the same triangle, and the worst distance difference is
   2.4e-5 relative (about 0.07 cm at 30 m). Also clean under GPU-based validation.
+- Pass recognition (`tests/pass_test.cpp`): all 23 environment shaders of the Kalm frame classified right: the main
+  view's culling, LOD and meshlet passes of both chains dumped, the four base pass variants, and none of the
+  others (control point culling, the second occlusion pass, prepass and shadow variants; the shadow chains' passes
+  have their constants or registers elsewhere). The game's integer buffers are `Buffer<uint>`.
+- The survey and copies on fake game tables (`tests/survey_test.cpp`, data from `tools/export_survey_reference.py`:
+  Kalm chain 2570/2600/2622 and base pass 11450 with every view as the game made it): in all four kinds the
+  referenced groups (0 and 1), their fingerprints (the same in all four kinds), array sizes and origins match the
+  Python answers, every requested array is copied bit for bit, and the four request outcomes (copied, not here,
+  sizes differ, outside the arena) and the skip of done requests are exact. Every descriptor past the two groups is
+  left uninitialized and GPU-based validation reports no read of one; with one referenced descriptor left
+  uninitialized on purpose (`--poison`) it reports exactly that read, so the clean run means something.
+
+**Stage 1 in game: the capture (design, 2026-11-08).** Replaces steps 1-2 of the draft above. The facts it rests on
+are in `docs/recon.md` ("How the passes number the groups"): each pass's arrays are numbered locally, a group has
+the same buffers in all its passes, and each pass's work list says which elements it reads.
+- *Group identity:* a fingerprint of an element's control points (the array's size and a hash of its first 64
+  records), computed on the GPU in every pass. The CPU keeps one record per fingerprint.
+- *Survey and copies at the game's passes* (`src/game_survey.hlsl`, `src/survey.cpp`). For one dispatch of one of
+  the four passes (culling 3988, LOD 4001, meshlets 4003, base pass 3944): a survey pass reads the dispatch's work
+  list through the game's own tables exactly as the game's shader does, marks the referenced elements and writes
+  each one's fingerprint and array sizes (`GetDimensions`) to a readback; then a copy pass copies what the CPU asked
+  for, for a wanted fingerprint found among this dispatch's referenced elements: culling pass MeshInfos,
+  PrimitiveInfos, CurrentMeshMipIndices and ControlPoints; LOD pass hierarchy nodes and LOD groups; meshlet pass
+  MeshletGroupIndices and CullData (a few MB a group). Sizes are checked again on the GPU; the status goes to the
+  readback. Elements a dispatch does not reference are never read. *Where:* the base pass's work lists stay put for
+  the frame, so its survey runs at the list's close (as the read test did). The culling chains do not: every chain
+  of a list uses the same work-list buffers from offset 0 (`buf372`, `buf373`, `buf374` in Kalm), so by the close
+  they hold the last chain's lists, and reading them through an earlier dispatch's tables would index groups that
+  table does not hold. So the chains' surveys run at the game's dispatch itself, just before it, and the game's
+  compute root signature, root arguments and pipeline are put back for its dispatch (probe builds 3-3d did this in
+  game; it runs only when every root buffer the game set in that list is known).
+- *Cut, size, decode, BLAS.* Once a group has all its copies, the cut runs on them at the next list close. At the
+  next base pass close that references the group, Size reads its meshlets through the game's tables; when the counts
+  are back the CPU places the meshes and sizes one BLAS per prefab (`PrimitiveInfos`: a range of meshes, one geometry
+  each); at the next base pass close that references it, the decode writes its soup through the game's tables and
+  the BLASes are built from the soup in the same list. Reading through the game's descriptors is bounds-checked by
+  the views; only our own copies (root descriptors) need the shaders' own checks.
+- *TLAS:* every frame at the first base pass close, the instance pass over every captured group's control points
+  (prefab to BLAS through a table; prefabs without a BLAS inactive), then the TLAS build.
+- *Readbacks:* ReShade's execute event comes before the game's submission, so a list's results count as done when a
+  fence we signal on its queue at the present after its submission has passed.
+- *Streaming and budgets:* a group not seen for 30 s, or whose sizes change, is dropped (copies, soup, BLASes); the
+  resident mips are copied again every few seconds and a group whose mips changed is cut again. Budgets (ini):
+  copies and soups up to 1 GB, BLASes up to 1.5 GB; groups past them wait.
+- *The check* (the next session's goal): at the first base pass close of each log window (the depth target is bound
+  for the mesh dispatch, in DEPTH_WRITE state): a barrier to shader resource, one ray per pixel from the base pass's
+  `View_ClipToTranslatedWorld` against our TLAS, compared with the device depth, a barrier back. Logged: pixels
+  compared, ours within 1%, ours farther, ours nearer, ours missing, median relative difference.
+- *Pass for that session* (environment only: characters and props are not in the TLAS yet, so stage 1's 97% check
+  waits for them): "ours nearer" (geometry where the game has none) below 0.5% of the compared pixels; within 1% for
+  at least 97% of the pixels where both hit; no hang or device removal, and the game exits normally.
+- *Offline first:* the four passes recognized by reflection on the captured shaders; survey and copy passes on fake
+  game tables (a descriptor heap laid out like the game's, real arrays of the Kalm chain 2531-2622 and base pass
+  11450, the work lists as the game left them) with exact fingerprints, sizes and copied bytes; the whole manager over
+  simulated frames on that data up to the TLAS, with rays against a CPU reference.
 
 **Stage 1: the scene in an acceleration structure**
 - [ ] BLAS and TLAS built in game from the game's own data (environment cached, characters every frame).

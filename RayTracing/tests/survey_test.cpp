@@ -1,0 +1,322 @@
+// Offline test of our passes at the game's environment passes (src/game_survey.hlsl, src/survey.cpp) on fake game
+// tables: the views of the Kalm chain 2570/2600/2622 and its base pass 11450, laid out in a shader-visible heap the
+// way the game's tables are (one table per resource; arrays one descriptor per rendering group), every descriptor past
+// the dumped groups left uninitialized so GPU-based validation reports any read of an element the dispatch does not
+// reference (tools/export_survey_reference.py writes the views and the expected answers).
+// survey_test <folder> [--gbv]: per pass kind, the survey must find the referenced groups, their fingerprints (the
+// same in every kind), array sizes and (base pass) origins exactly as computed in Python; copy requests must copy
+// every array bit for bit and report found / not here / sizes differ / out of the arena exactly; a second run must
+// skip the done requests. Exit code 0 when all of it holds and the debug layer reports no errors.
+// SPDX-License-Identifier: MIT
+
+#include <cstdio>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "gpu.hpp"
+#include "survey.hpp"
+
+namespace {
+
+using ff7rt::PassKind;
+using ff7rt::test::Gpu;
+
+struct View {
+  uint32_t resource = 0, element = 0, first = 0, count = 0;
+  std::string path, type;
+};
+
+struct ExpectedElement {
+  uint64_t fingerprint = 0;
+  std::vector<uint32_t> counts, strides;  // per array, the control points first
+  uint32_t origin[3] = {};
+};
+
+struct Expected {
+  uint32_t work = 0, scanned = 0;
+  std::map<uint32_t, ExpectedElement> elements;
+};
+
+uint32_t ElementSize(const std::string& type) {
+  if (type == "u32" || type == "f32") return 4;
+  if (type == "u32x2") return 8;
+  return static_cast<uint32_t>(std::stoul(type.substr(1)));
+}
+
+bool LoadKind(const std::filesystem::path& folder, std::vector<View>* views, Expected* expected) {
+  std::ifstream manifest(folder / "manifest.txt");
+  View v;
+  while (manifest >> v.resource >> v.element >> v.path >> v.type >> v.first >> v.count) views->push_back(v);
+  std::ifstream file(folder / "expected.txt");
+  std::string line, word;
+  while (std::getline(file, line)) {
+    std::istringstream in(line);
+    in >> word;
+    if (word == "work") {
+      in >> expected->work >> word >> expected->scanned;
+    } else if (word == "element") {
+      uint32_t e;
+      std::string hex;
+      in >> e >> word >> hex;
+      ExpectedElement& x = expected->elements[e];
+      x.fingerprint = std::stoull(hex, nullptr, 16);
+      std::string token;
+      while (in >> token) {
+        if (token == "origin") {
+          for (uint32_t& o : x.origin) {
+            in >> hex;
+            o = static_cast<uint32_t>(std::stoul(hex, nullptr, 16));
+          }
+          break;
+        }
+        uint32_t stride;
+        in >> stride;
+        x.counts.push_back(static_cast<uint32_t>(std::stoul(token)));
+        x.strides.push_back(stride);
+      }
+    }
+  }
+  return !views->empty() && !expected->elements.empty();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 2) {
+    std::printf("usage: survey_test <folder written by export_survey_reference.py> [--gbv]\n");
+    return 2;
+  }
+  const std::filesystem::path root = argv[1];
+  const bool gbv = argc > 2 && std::string(argv[2]) == "--gbv";
+  // --poison (after --gbv): leave the culling pass's mesh infos of group 1 uninitialized although the dispatch
+  // references it, to see GPU-based validation report the read (the test must then FAIL).
+  const bool poison = argc > 3 && std::string(argv[3]) == "--poison";
+  Gpu gpu;
+  if (!gpu.Init(gbv)) return 2;
+  std::string error;
+  setvbuf(stdout, nullptr, _IONBF, 0);
+  if (!ff7rt::survey::Initialize(gpu.device, &error)) {
+    std::printf("Initialize failed: %s\n", error.c_str());
+    return 1;
+  }
+
+  D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4096,
+                                          D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+  ID3D12DescriptorHeap* heap = nullptr;
+  gpu.device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap));
+  const UINT increment = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+  uint32_t next_descriptor = 0;
+
+  std::map<std::string, ID3D12Resource*> buffers;
+  std::map<std::string, std::vector<uint8_t>> buffer_bytes;
+  ID3D12Resource* survey = gpu.Uav(size_t{ff7rt::survey::kRecordStride} * 8);
+  constexpr uint32_t kArenaBytes = 256u << 20;  // the base pass's arrays are 62 MB for these two groups
+  ID3D12Resource* arena = gpu.Uav(kArenaBytes);
+  std::vector<ID3D12Resource*> keep;
+  int failures = 0;
+  std::map<uint32_t, uint64_t> fingerprints_seen;  // element -> fingerprint, across kinds
+  uint32_t arena_used = 4096;                      // status words first
+  uint32_t status_words = 0;
+
+  const struct {
+    const char* name;
+    PassKind kind;
+  } kinds[] = {{"culling", PassKind::kCulling}, {"lod", PassKind::kLod}, {"meshlet", PassKind::kMeshlet},
+               {"base", PassKind::kBase}};
+  int slot = 0;
+  for (const auto& k : kinds) {
+    std::vector<View> views;
+    Expected expected;
+    if (!LoadKind(root / k.name, &views, &expected)) {
+      std::printf("%s: no data\n", k.name);
+      return 2;
+    }
+    size_t resource_count = 0;
+    const ff7rt::PassResource* resources = ff7rt::PassResources(k.kind, &resource_count);
+    const uint32_t arrays = ff7rt::survey::ArrayCount(k.kind);
+    const uint32_t first_array = static_cast<uint32_t>(resource_count) - arrays - 1;  // the control points
+
+    // The tables: one region per resource, 64 descriptors for an array (only the dumped groups written).
+    ff7rt::survey::GameBindings game;
+    game.kind = k.kind;
+    std::vector<uint32_t> table_start(resource_count);
+    for (size_t r = 0; r < resource_count; ++r) {
+      table_start[r] = next_descriptor;
+      next_descriptor += resources[r].array ? ff7rt::survey::kElements : 1;
+      game.tables[r] = {heap->GetGPUDescriptorHandleForHeapStart().ptr + UINT64{table_start[r]} * increment};
+    }
+    std::map<std::pair<uint32_t, uint32_t>, const View*> by_slot;
+    for (const View& v : views) {
+      if (buffers.count(v.path) == 0) {
+        buffer_bytes[v.path] = ff7rt::test::ReadFile(v.path);
+        buffers[v.path] = gpu.Upload(buffer_bytes[v.path]);
+      }
+      D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+      srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+      srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      srv.Format = v.type == "u32" ? DXGI_FORMAT_R32_UINT
+                   : v.type == "u32x2" ? DXGI_FORMAT_R32G32_UINT
+                   : v.type == "f32" ? DXGI_FORMAT_R32_FLOAT
+                                     : DXGI_FORMAT_UNKNOWN;
+      srv.Buffer.FirstElement = v.first;
+      srv.Buffer.NumElements = v.count;
+      srv.Buffer.StructureByteStride = srv.Format == DXGI_FORMAT_UNKNOWN ? ElementSize(v.type) : 0;
+      D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
+      cpu.ptr += size_t{table_start[v.resource] + v.element} * increment;
+      if (!(poison && k.kind == PassKind::kCulling && v.resource == 4 && v.element == 1))
+        gpu.device->CreateShaderResourceView(buffers[v.path], &srv, cpu);
+      by_slot[{v.resource, v.element}] = &v;
+    }
+    const std::vector<uint8_t> globals = ff7rt::test::ReadFile(root / k.name / "globals.bin");
+    ID3D12Resource* globals_buffer = gpu.Upload(globals);
+    keep.push_back(globals_buffer);
+    game.globals = globals_buffer->GetGPUVirtualAddress();
+    if (k.kind == PassKind::kBase) {
+      ID3D12Resource* groups = gpu.Upload(ff7rt::test::ReadFile(root / k.name / "groups.bin"));
+      keep.push_back(groups);
+      game.groups = groups->GetGPUVirtualAddress();
+    }
+
+    // Requests: every array of each referenced group, then three that must fail in their own way.
+    std::vector<uint8_t> requests(ff7rt::survey::kRequestBytes * ff7rt::survey::kMaxRequests);
+    struct Copy {
+      uint32_t element, array, destination, bytes;
+    };
+    std::vector<Copy> copies;
+    std::vector<uint32_t> want_status, request_words;
+    uint32_t request_count = 0;
+    const auto add_request = [&](uint64_t fingerprint, uint32_t element, bool real, uint32_t expected_status,
+                                 uint32_t count_delta, bool outside) {
+      uint32_t destinations[5] = {}, counts[5] = {};
+      for (uint32_t a = 0; a <= arrays; ++a) {
+        const View* v = by_slot.count({first_array + a, element}) ? by_slot[{first_array + a, element}] : nullptr;
+        const uint32_t n = v != nullptr ? v->count : 0;
+        const uint32_t bytes = n * ff7rt::survey::DwordsPerElement(k.kind, a) * 4;
+        counts[a] = n + (a == 1 ? count_delta : 0);
+        destinations[a] = outside ? kArenaBytes - 16 : arena_used;
+        if (real) copies.push_back({element, a, arena_used, bytes});
+        if (!outside) arena_used += (bytes + 255) & ~255u;
+      }
+      const uint32_t status_word = (status_words++) * 4;
+      ff7rt::survey::WriteRequest(requests.data() + size_t{request_count} * ff7rt::survey::kRequestBytes, fingerprint,
+                                  (1u << (arrays + 1)) - 1, status_word, destinations, counts);
+      want_status.push_back(expected_status);
+      request_words.push_back(status_word);
+      ++request_count;
+    };
+    for (const auto& [e, x] : expected.elements) {
+      const View* cp = by_slot[{first_array, e}];
+      const std::vector<uint8_t>& bytes = buffer_bytes[cp->path];
+      const uint64_t fp = ff7rt::survey::Fingerprint(bytes.data() + size_t{cp->first} * 32, cp->count, 32);
+      if (fp != x.fingerprint) {
+        std::printf("  %s element %u: the CPU fingerprint %016llx is not Python's %016llx\n", k.name, e,
+                    static_cast<unsigned long long>(fp), static_cast<unsigned long long>(x.fingerprint));
+        ++failures;
+      }
+      add_request(fp, e, true, ff7rt::survey::kCopied, 0, false);
+    }
+    const uint64_t first_fp = expected.elements.begin()->second.fingerprint;
+    add_request(first_fp ^ 0x5A5A5A5A5A5A5A5Aull, 0, false, ff7rt::survey::kNotHere, 0, false);
+    add_request(first_fp, expected.elements.begin()->first, false, ff7rt::survey::kSizesDiffer, 1, false);
+    add_request(first_fp, expected.elements.begin()->first, false, ff7rt::survey::kOutOfArena, 0, true);
+    ID3D12Resource* request_buffer = gpu.Upload(requests);
+    keep.push_back(request_buffer);
+
+    // Run 1: survey and copies. Run 2 after scribbling over the first copy: done requests must be skipped.
+    const auto run = [&](int record) {
+      ff7rt::survey::Outputs out;
+      out.survey = survey->GetGPUVirtualAddress();
+      out.survey_offset = record * ff7rt::survey::kRecordStride;
+      out.arena = arena->GetGPUVirtualAddress();
+      out.arena_bytes = kArenaBytes;
+      out.requests = request_buffer->GetGPUVirtualAddress();
+      out.request_count = request_count;
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->SetDescriptorHeaps(1, &heap);
+        ff7rt::survey::Record(list, game, out);
+      });
+      std::vector<uint8_t> bytes = gpu.Read(survey, size_t{ff7rt::survey::kRecordStride} * (record + 1));
+      ff7rt::survey::SurveyRecord parsed;
+      ff7rt::survey::Parse(bytes.data() + static_cast<size_t>(record) * ff7rt::survey::kRecordStride, request_count, &parsed);
+      return parsed;
+    };
+    std::fprintf(stderr, "%s: running\n", k.name);
+    const ff7rt::survey::SurveyRecord first = run(slot * 2);
+    std::fprintf(stderr, "%s: ran\n", k.name);
+    int wrong = 0;
+    const auto check = [&](bool ok, const std::string& what) {
+      if (!ok && ++wrong <= 6) std::printf("  %s: %s\n", k.name, what.c_str());
+    };
+    check(first.kind == k.kind, "kind");
+    check(first.work_count == expected.work && first.scanned == expected.scanned,
+          "work " + std::to_string(first.work_count) + " scanned " + std::to_string(first.scanned));
+    for (uint32_t e = 0; e < ff7rt::survey::kElements; ++e) {
+      const ff7rt::survey::ElementInfo& got = first.elements[e];
+      const auto want = expected.elements.find(e);
+      if (want == expected.elements.end()) {
+        check(!got.referenced && got.fingerprint == 0 && got.count[0] == 0, "element " + std::to_string(e) +
+                                                                                 " not referenced but described");
+        continue;
+      }
+      check(got.referenced, "element " + std::to_string(e) + " not marked");
+      check(got.fingerprint == want->second.fingerprint, "element " + std::to_string(e) + " fingerprint");
+      for (uint32_t a = 0; a <= arrays; ++a)
+        check(a < want->second.counts.size() && got.count[a] == want->second.counts[a] &&
+                  got.stride[a] == want->second.strides[a],
+              "element " + std::to_string(e) + " array " + std::to_string(a) + " size " +
+                  std::to_string(got.count[a]) + "/" + std::to_string(got.stride[a]));
+      if (k.kind == PassKind::kBase) check(memcmp(got.origin, want->second.origin, 12) == 0, "origin");
+      if (fingerprints_seen.count(e) != 0) check(fingerprints_seen[e] == got.fingerprint, "fingerprint across kinds");
+      fingerprints_seen[e] = got.fingerprint;
+    }
+    for (uint32_t r = 0; r < request_count; ++r)
+      check(first.request_status[r] == want_status[r], "request " + std::to_string(r) + " status " +
+                                                           std::to_string(first.request_status[r]));
+    const std::vector<uint8_t> arena_bytes = gpu.Read(arena, arena_used);
+    for (const Copy& c : copies) {
+      const View* v = by_slot[{first_array + c.array, c.element}];
+      const uint8_t* source = buffer_bytes[v->path].data() + size_t{v->first} * ElementSize(v->type);
+      check(memcmp(arena_bytes.data() + c.destination, source, c.bytes) == 0,
+            "copy of element " + std::to_string(c.element) + " array " + std::to_string(c.array));
+    }
+    for (uint32_t r = 0; r < request_count; ++r) {
+      uint32_t word;
+      memcpy(&word, arena_bytes.data() + request_words[r], 4);
+      check(word == (want_status[r] == ff7rt::survey::kCopied ? 1u : 0u), "status word " + std::to_string(r));
+    }
+    // Scribble over the first copy, run again: the done requests must be skipped and leave it alone.
+    std::vector<uint8_t> scribble(256, 0xEE);
+    ID3D12Resource* scribble_buffer = gpu.Upload(scribble);
+    keep.push_back(scribble_buffer);
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      list->CopyBufferRegion(arena, copies[0].destination, scribble_buffer, 0, 256);
+    });
+    const ff7rt::survey::SurveyRecord second = run(slot * 2 + 1);
+    for (uint32_t r = 0; r < request_count; ++r) {
+      const uint32_t want = want_status[r] == ff7rt::survey::kCopied ? ff7rt::survey::kAlreadyDone : want_status[r];
+      check(second.request_status[r] == want, "second run request " + std::to_string(r) + " status " +
+                                                  std::to_string(second.request_status[r]));
+    }
+    const std::vector<uint8_t> after = gpu.Read(arena, size_t{copies[0].destination} + 256);
+    check(std::all_of(after.begin() + copies[0].destination, after.end(), [](uint8_t b) { return b == 0xEE; }),
+          "a done request copied again");
+    std::printf("%-8s work %u, scanned %u, groups referenced %zu, requests %u: %s\n", k.name, first.work_count,
+                first.scanned, expected.elements.size(), request_count, wrong == 0 ? "ok" : "WRONG");
+    failures += wrong;
+    ++slot;
+  }
+  const UINT64 errors = gpu.DebugErrors();
+  const bool pass = failures == 0 && errors == 0;
+  std::printf("fingerprints the same in all kinds; debug layer errors: %llu%s\n%s\n",
+              static_cast<unsigned long long>(errors), gbv ? " (GPU-based validation on)" : "", pass ? "PASS" : "FAIL");
+  for (auto& [path, buffer] : buffers) buffer->Release();
+  for (ID3D12Resource* r : keep) r->Release();
+  survey->Release();
+  arena->Release();
+  heap->Release();
+  ff7rt::survey::Shutdown();
+  return pass ? 0 : 1;
+}

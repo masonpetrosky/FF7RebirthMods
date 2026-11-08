@@ -107,6 +107,26 @@ meshlets for those 404 control points: their whole meshes, including the parts o
 meshlet pass's `BatchableCountsParameters` sits at packoffset 416 (400 in the other two), and its `.y` (5 here)
 is added to the local rendering group in the stored entries.
 
+**How the passes number the groups** (`tools/rdc_group_map.py` over the whole Kalm frame, 172 dispatches that read
+`ControlPointsSRVs`, in `captures/group_map_f8775.json`). The environment runs as chains of four compute passes,
+one chain per set of groups and view: shader 3941 (culls the control points), 3988 (the culling pass above,
+`GenerateMassiveEnvironmentBatchedNodesCS`), 4001 (LOD), 4003 (meshlets), e.g. 2531/2570/2600/2622 for global groups
+12-13, which the base pass draws at 11450. Each chain's four passes give their array elements the same buffers (a
+local numbering); the meshlet pass makes them global with `BatchableCountsParameters.y` and the base pass makes them
+local again with `MassiveEnvironmentCounts.x`. Every one of the 20 global groups that both a meshlet pass and a base
+pass read has the same `ControlPoints` buffer in both, so a group's buffers are the same in its chain and its base
+pass, and a fingerprint of an element's control points identifies its group in any pass. Each pass finds its work
+and indexes its arrays like this (the safety rule needs exactly these):
+
+| Pass | Work count | Work entry | Array element |
+|---|---|---|---|
+| culling (3988) | `NumCulledControlPointsSRV[4 BatchableCountsParameters.w]` | `CulledControlPointsSRV[i]` (uint; i = thread) | `entry >> 24` (control point `& 0xFFFFFF`) |
+| LOD (4001) | `RearrangedIndirectDispatchInstanceCountSRV[BatchableCountsParameters.w]` | `BatchedNodesSRV[i]` (int4; i = group) | `.y >> 24` (control point `.y & 0xFFFFFF`) |
+| meshlets (4003) | `RearrangedIndirectDispatchInstanceCountSRV[BatchableCountsParameters.x]` (at 416) | `BatchedNodesSRV[i]` (int4; i = group) | `.y >> 24` |
+| base pass (3944) | `RearrangedIndirectDispatchMeshInstanceCountSRV[Counts.y]` | `BatchedMeshletsSRV[BatchedMeshletsOffset0[Counts.y] + i]` | `(x >> 24) - Counts.x` |
+
+The shadow views run their own compute shaders (110022-110045) and mesh shaders (109982, 109985, 110012).
+
 ## Characters and other vertex-shader draws (2026-11-08)
 
 The base pass's 177 `DrawIndexedInstanced` draws (Kalm 12323-13958) are characters and what they carry: 159 GPU

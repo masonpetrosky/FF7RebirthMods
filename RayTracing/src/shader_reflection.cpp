@@ -46,6 +46,26 @@ bool ShaderReflection::Initialize(const std::filesystem::path* directories, size
   return false;
 }
 
+bool ShaderReflection::DescribeResource(const void* code, size_t size, const char* name, ResourceInfo* info) const {
+  if (create_ == nullptr) return false;
+  ComPtr<IDxcUtils> utils;
+  if (FAILED(create_(&CLSID_DxcUtils, &__uuidof(IDxcUtils), reinterpret_cast<void**>(&utils)))) return false;
+  const DxcBuffer buffer = {code, size, DXC_CP_ACP};
+  ComPtr<ID3D12ShaderReflection> reflection;
+  if (FAILED(utils->CreateReflection(&buffer, __uuidof(ID3D12ShaderReflection), reinterpret_cast<void**>(&reflection))))
+    return false;
+  D3D12_SHADER_INPUT_BIND_DESC desc = {};
+  if (FAILED(reflection->GetResourceBindingDescByName(name, &desc))) return false;
+  info->binding.reg = desc.BindPoint;
+  info->binding.space = desc.Space;
+  info->type = static_cast<uint32_t>(desc.Type);
+  info->dimension = static_cast<uint32_t>(desc.Dimension);
+  info->return_type = static_cast<uint32_t>(desc.ReturnType);
+  info->stride = desc.Type == D3D_SIT_STRUCTURED || desc.Type == D3D_SIT_UAV_RWSTRUCTURED ? desc.NumSamples : 0;
+  info->count = desc.BindCount;
+  return true;
+}
+
 bool ShaderReflection::FindPair(const void* code, size_t size, const char* first, const char* second,
                                 Binding* first_binding, Binding* second_binding) const {
   if (create_ == nullptr) return false;

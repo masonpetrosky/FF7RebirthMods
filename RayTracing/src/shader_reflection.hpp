@@ -15,6 +15,16 @@ struct Binding {
   uint32_t space = 0;
 };
 
+// What a shader declares for one resource (D3D12_SHADER_INPUT_BIND_DESC's fields).
+struct ResourceInfo {
+  Binding binding;
+  uint32_t type = 0;         // D3D_SHADER_INPUT_TYPE: 2 texture or typed buffer, 5 structured, 7 byte address
+  uint32_t dimension = 0;    // D3D_SRV_DIMENSION: 1 buffer
+  uint32_t return_type = 0;  // D3D_RESOURCE_RETURN_TYPE of a typed buffer: 3 sint, 4 uint, 5 float
+  uint32_t stride = 0;       // a structured buffer's structure size
+  uint32_t count = 0;        // array size (0 when unbounded)
+};
+
 class ShaderReflection {
  public:
   // Loads dxcompiler.dll from the first directory that has one. The module is never unloaded (DllMain).
@@ -22,6 +32,8 @@ class ShaderReflection {
   bool initialized() const { return create_ != nullptr; }
   const std::filesystem::path& path() const { return path_; }
 
+  // Finds a named resource's declaration in a DXIL container. False when it is missing.
+  bool DescribeResource(const void* code, size_t size, const char* name, ResourceInfo* info) const;
   // Finds the registers of two named resources in a DXIL container. False when either is missing.
   bool FindPair(const void* code, size_t size, const char* first, const char* second, Binding* first_binding,
                 Binding* second_binding) const;

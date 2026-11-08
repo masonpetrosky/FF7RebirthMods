@@ -9,7 +9,8 @@ add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>")
 
 # Our compute shaders, compiled to DXIL headers with the Windows SDK's dxc (which signs them with the dxil.dll next to
-# it): shader(<symbol> <file> <profile> <entry>) writes ${SHADER_DIR}/<symbol>.h. (NPC Motion's rule.)
+# it): shader(<symbol> <file> <profile> <entry> [<NAME=value> ...]) writes ${SHADER_DIR}/<symbol>.h, compiled with those
+# defines. (NPC Motion's rule.)
 find_program(FXC fxc REQUIRED)
 get_filename_component(SDK_BIN_DIR ${FXC} DIRECTORY)
 find_program(DXC dxc HINTS ${SDK_BIN_DIR} NO_DEFAULT_PATH REQUIRED)
@@ -17,10 +18,14 @@ set(SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 set(SHADER_HEADERS)
 function(shader symbol file profile entry)
   set(header ${SHADER_DIR}/${symbol}.h)
+  set(defines)
+  foreach(define ${ARGN})
+    list(APPEND defines -D ${define})
+  endforeach()
   add_custom_command(
     OUTPUT ${header}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
-    COMMAND ${DXC} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
+    COMMAND ${DXC} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 ${defines} -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
     DEPENDS src/${file}
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
@@ -34,6 +39,15 @@ shader(kCaptureSize capture_decode.hlsl cs_6_0 Size)
 shader(kCaptureDecode capture_decode.hlsl cs_6_0 Decode)
 shader(kAccelInstances accel_instances.hlsl cs_6_0 Main)
 shader(kRayTest ray_test.hlsl cs_6_5 Main)
+# Our passes at the game's culling, LOD, meshlet and base passes (game_survey.hlsl), one set per pass kind.
+foreach(kind Culling=1 Lod=2 Meshlet=3 Base=4)
+  string(REPLACE "=" ";" parts ${kind})
+  list(GET parts 0 name)
+  list(GET parts 1 number)
+  foreach(entry Clear Mark Describe Copy Finish)
+    shader(kSurvey${name}${entry} game_survey.hlsl cs_6_0 ${entry} KIND=${number})
+  endforeach()
+endforeach()
 
 # The ReShade add-on (stage 1 probe build for now), with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
@@ -74,3 +88,14 @@ target_link_libraries(decode_test PRIVATE d3d12)
 add_executable(rt_test tests/rt_test.cpp src/capture.cpp src/accel.cpp src/compute.cpp ${SHADER_HEADERS})
 target_include_directories(rt_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(rt_test PRIVATE d3d12)
+
+# Offline check of which pipelines are the game's culling, LOD, meshlet and base passes (tests/pass_test.cpp).
+add_executable(pass_test tests/pass_test.cpp src/game_passes.cpp src/shader_reflection.cpp)
+target_include_directories(pass_test PRIVATE src)
+
+# Offline check of our passes at the game's environment passes on fake game tables built from the Kalm capture's
+# buffers (tests/survey_test.cpp), with GPU-based validation: referenced groups, fingerprints, sizes and copies.
+add_executable(survey_test tests/survey_test.cpp src/survey.cpp src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp
+               ${SHADER_HEADERS})
+target_include_directories(survey_test PRIVATE src tests ${SHADER_DIR})
+target_link_libraries(survey_test PRIVATE d3d12)

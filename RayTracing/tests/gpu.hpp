@@ -144,15 +144,21 @@ class Gpu {
     allocator->Release();
   }
 
-  // The first `size` bytes of a default-heap buffer.
+  // The first `size` bytes of a default-heap buffer (zeros past its end or when the readback fails).
   std::vector<uint8_t> Read(ID3D12Resource* buffer, size_t size) {
-    ID3D12Resource* readback = Buffer(D3D12_HEAP_TYPE_READBACK, size, D3D12_RESOURCE_FLAG_NONE);
-    Run([&](ID3D12GraphicsCommandList* list) { list->CopyBufferRegion(readback, 0, buffer, 0, size); });
     std::vector<uint8_t> bytes(size);
+    const size_t available = std::min<size_t>(size, static_cast<size_t>(buffer->GetDesc().Width));
+    if (size > available) std::printf("  (read of %zu bytes past the buffer's %zu)\n", size, available);
+    ID3D12Resource* readback = Buffer(D3D12_HEAP_TYPE_READBACK, available, D3D12_RESOURCE_FLAG_NONE);
+    Run([&](ID3D12GraphicsCommandList* list) { list->CopyBufferRegion(readback, 0, buffer, 0, available); });
     void* mapped = nullptr;
-    D3D12_RANGE range = {0, size};
-    readback->Map(0, &range, &mapped);
-    memcpy(bytes.data(), mapped, size);
+    D3D12_RANGE range = {0, available};
+    if (FAILED(readback->Map(0, &range, &mapped)) || mapped == nullptr) {
+      std::printf("  (readback failed: device removed?)\n");
+      readback->Release();
+      return bytes;
+    }
+    memcpy(bytes.data(), mapped, available);
     D3D12_RANGE none = {0, 0};
     readback->Unmap(0, &none);
     readback->Release();

@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: MIT
+
+#include "game_passes.hpp"
+
+#include <d3dcommon.h>
+
+#include <iterator>
+
+namespace ff7rt {
+namespace {
+
+constexpr uint32_t kTyped = D3D_SIT_TEXTURE, kStructured = D3D_SIT_STRUCTURED;
+constexpr uint32_t kUint = D3D_RETURN_TYPE_UINT, kFloat = D3D_RETURN_TYPE_FLOAT;
+
+// Registers, types and strides as the captured shaders declare them (Kalm chain 2570/2600/2622, base pass 11450;
+// the integer buffers are Buffer<uint>, which RenderDoc's disassembly prints as int).
+constexpr PassResource kCulling[] = {
+    {"NumCulledControlPointsSRV", 0, 0, kTyped, kUint, 0, false},
+    {"CulledControlPointsSRV", 1, 0, kTyped, kUint, 0, false},
+    {"ControlPointsSRVs", 0, 2, kStructured, 0, 32, true},
+    {"PrimitiveInfosSRVs", 0, 3, kStructured, 0, 144, true},
+    {"MeshInfosSRVs", 0, 4, kStructured, 0, 112, true},
+    {"CurrentMeshMipIndicesSRVs", 0, 6, kTyped, kUint, 0, true},
+};
+constexpr PassResource kLod[] = {
+    {"RearrangedIndirectDispatchInstanceCountSRV", 0, 0, kTyped, kUint, 0, false},
+    {"BatchedNodesSRV", 1, 0, kStructured, 0, 16, false},
+    {"ControlPointsSRVs", 0, 2, kStructured, 0, 32, true},
+    {"MeshletLODGroupsSRVs", 0, 8, kStructured, 0, 64, true},
+    {"MeshletLODHierarchyNodesSRVs", 0, 10, kStructured, 0, 416, true},
+};
+constexpr PassResource kMeshlet[] = {
+    {"RearrangedIndirectDispatchInstanceCountSRV", 1, 0, kTyped, kUint, 0, false},
+    {"BatchedNodesSRV", 2, 0, kStructured, 0, 16, false},
+    {"ControlPointsSRVs", 0, 2, kStructured, 0, 32, true},
+    {"CullDataSRVs", 0, 7, kStructured, 0, 68, true},
+    {"MeshletGroupIndicesSRVs", 0, 9, kStructured, 0, 4, true},
+};
+constexpr PassResource kBase[] = {
+    {"BatchedMeshletsSRV", 0, 0, kTyped, kUint, 0, false},
+    {"BatchedMeshletsOffset0", 1, 0, kTyped, kUint, 0, false},
+    {"RearrangedIndirectDispatchMeshInstanceCountSRV", 2, 0, kTyped, kUint, 0, false},
+    {"ControlPointsSRVs", 0, 1, kStructured, 0, 32, true},
+    {"MeshletsSRVs", 0, 3, kStructured, 0, 16, true},
+    {"UniqueVertexIndicesSRVs", 0, 4, kTyped, kUint, 0, true},
+    {"PrimitiveIndicesSRVs", 0, 5, kTyped, kUint, 0, true},
+    {"PositionsSRVs", 0, 6, kTyped, kFloat, 0, true},
+};
+
+struct Constant {
+  const char* buffer;
+  uint32_t reg;
+  const char* variable;
+  uint32_t offset;
+};
+
+constexpr Constant kCullingConstants[] = {{"$Globals", 0, "BatchableCountsParameters", 400}};
+constexpr Constant kLodConstants[] = {{"$Globals", 0, "BatchableCountsParameters", 400}};
+constexpr Constant kMeshletConstants[] = {{"$Globals", 0, "BatchableCountsParameters", 416}};
+constexpr Constant kBaseConstants[] = {
+    {"$Globals", 0, "MassiveEnvironmentOrigin", 0},
+    {"$Globals", 0, "MassiveEnvironmentCounts", 400},
+    {"View", 1, "View_TranslatedWorldToClip", 0},
+    {"View", 1, "View_ClipToTranslatedWorld", 768},
+    {"View", 1, "View_WorldCameraOrigin", 1200},
+    {"View", 1, "View_TranslatedWorldCameraOrigin", 1216},
+    {"View", 1, "View_PreViewTranslation", 1248},
+    {"View", 1, "View_ViewRectMin", 2528},
+    {"View", 1, "View_ViewSizeAndInvSize", 2544},
+    {"MassiveEnvironmentRenderingGroups", 2, "MassiveEnvironmentRenderingGroups_RenderDataPositions", 0},
+};
+
+struct Kind {
+  PassKind kind;
+  const char* signature;  // a resource only this kind declares
+  const PassResource* resources;
+  size_t resource_count;
+  const Constant* constants;
+  size_t constant_count;
+};
+
+constexpr Kind kKinds[] = {
+    {PassKind::kCulling, "NumCulledControlPointsSRV", kCulling, std::size(kCulling), kCullingConstants,
+     std::size(kCullingConstants)},
+    {PassKind::kLod, "MeshletLODHierarchyNodesSRVs", kLod, std::size(kLod), kLodConstants, std::size(kLodConstants)},
+    {PassKind::kMeshlet, "MeshletGroupIndicesSRVs", kMeshlet, std::size(kMeshlet), kMeshletConstants,
+     std::size(kMeshletConstants)},
+    {PassKind::kBase, "BatchedMeshletsOffset0", kBase, std::size(kBase), kBaseConstants, std::size(kBaseConstants)},
+};
+
+bool Matches(const ShaderReflection& reflection, const void* code, size_t size, const Kind& kind, std::string* why) {
+  for (size_t i = 0; i < kind.resource_count; ++i) {
+    const PassResource& want = kind.resources[i];
+    ResourceInfo got;
+    if (!reflection.DescribeResource(code, size, want.name, &got)) {
+      *why = std::string(want.name) + " missing";
+      return false;
+    }
+    const bool view = got.type == want.type && got.dimension == D3D_SRV_DIMENSION_BUFFER &&
+                      (want.type != kTyped || got.return_type == want.return_type) &&
+                      (want.type != kStructured || got.stride == want.stride);
+    if (got.binding.reg != want.reg || got.binding.space != want.space || !view || (got.count == 0) != want.array) {
+      *why = std::string(want.name) + " at t" + std::to_string(got.binding.reg) + " space" +
+             std::to_string(got.binding.space) + ", type " + std::to_string(got.type) + ", return " +
+             std::to_string(got.return_type) + ", stride " + std::to_string(got.stride) + ", count " +
+             std::to_string(got.count);
+      return false;
+    }
+  }
+  for (size_t i = 0; i < kind.constant_count; ++i) {
+    const Constant& want = kind.constants[i];
+    Binding cb;
+    uint32_t offset = 0;
+    if (!reflection.FindConstant(code, size, want.buffer, want.variable, &cb, &offset) || cb.reg != want.reg ||
+        cb.space != 0 || offset != want.offset) {
+      *why = std::string(want.variable) + " not at " + want.buffer + " b" + std::to_string(want.reg) + " +" +
+             std::to_string(want.offset);
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+const char* PassName(PassKind kind) {
+  switch (kind) {
+    case PassKind::kCulling: return "culling";
+    case PassKind::kLod: return "LOD";
+    case PassKind::kMeshlet: return "meshlet";
+    case PassKind::kBase: return "base";
+    default: return "none";
+  }
+}
+
+const PassResource* PassResources(PassKind kind, size_t* count) {
+  for (const Kind& k : kKinds) {
+    if (k.kind == kind) {
+      *count = k.resource_count;
+      return k.resources;
+    }
+  }
+  *count = 0;
+  return nullptr;
+}
+
+PassKind ClassifyPass(const ShaderReflection& reflection, const void* code, size_t size, std::string* why) {
+  why->clear();
+  for (const Kind& kind : kKinds) {
+    ResourceInfo signature;
+    if (!reflection.DescribeResource(code, size, kind.signature, &signature)) continue;
+    if (Matches(reflection, code, size, kind, why)) return kind.kind;
+    *why = std::string(PassName(kind.kind)) + " pass, but " + *why;
+    return PassKind::kNone;
+  }
+  return PassKind::kNone;
+}
+
+}  // namespace ff7rt
