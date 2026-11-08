@@ -29,7 +29,7 @@ namespace ff7rt::capture {
 
 struct Settings {
   uint32_t arena_mb = 256;
-  uint32_t survey_every = 30;  // frames between surveys of every dispatch
+  uint32_t survey_every = 60;  // frames between surveys of every dispatch
 };
 
 // What one command list did with us. Lives with the command list (ReShade private data, or the test).

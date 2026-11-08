@@ -49,10 +49,11 @@ foreach(kind Culling=1 Lod=2 Meshlet=3 Base=4)
   endforeach()
 endforeach()
 
-# The ReShade add-on (stage 1 probe build for now), with a version resource for ReShade's add-on list.
+# The ReShade add-on (stage 1 capture build), with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
-add_library(FF7RebirthRayTracing SHARED src/addon.cpp src/descriptors.cpp src/dxil_names.cpp src/env_variant.cpp src/shader_reflection.cpp
-            src/read_test.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc ${SHADER_HEADERS})
+add_library(FF7RebirthRayTracing SHARED src/addon.cpp src/descriptors.cpp src/dxil_names.cpp src/shader_reflection.cpp
+            src/game_passes.cpp src/survey.cpp src/capture.cpp src/capture_manager.cpp src/compute.cpp
+            ${CMAKE_CURRENT_BINARY_DIR}/version.rc ${SHADER_HEADERS})
 target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} third_party/reshade third_party/imgui)
 target_link_libraries(FF7RebirthRayTracing PRIVATE d3d12)
 set_target_properties(FF7RebirthRayTracing PROPERTIES SUFFIX ".addon64")
