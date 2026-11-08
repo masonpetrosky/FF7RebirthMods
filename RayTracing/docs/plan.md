@@ -123,10 +123,14 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
 
 **Stage 1 progress (2026-11-08):** probe builds 1-4 in seven short sessions; build 4's GPU read test reads the
 environment's meshlets through the game's own tables at the command list's close and decodes them in game
-(`docs/recon.md`, probe sessions 1-7). Next: the environment capture proper (the camera-independent cut where the
-game's culling chain runs, the decode and BLAS builds where its base pass runs, both at the lists' close), the
-TLAS, and the primary-ray check. (The table-handle and plain-search notes above are superseded: the tables are
-per dispatch, and NPC Motion's search finds all skinned shaders.)
+(`docs/recon.md`, probe sessions 1-7). (The table-handle and plain-search notes above are superseded: the tables are
+per dispatch, and NPC Motion's search finds all skinned shaders.) Then the capture, built and checked offline
+(below), and capture build 1 in game (`docs/recon.md`, "Capture session 1"): the surveys at the culling-chain
+dispatches with the game's state put back ran about 3,600 times without a skip, and every group the main view's
+chains surveyed was copied and cut without an error, at 30 us of CPU time a frame. Next build: the resident mips
+copied again and groups cut again when they change; groups kept until their global slot shows another group or
+memory runs short (not dropped for being out of view); then the decode through the base pass's tables, one BLAS per
+prefab, the TLAS and the primary-ray check against the game's depth.
 
 **Stage 1 environment capture design (draft, 2026-11-08).** Two facts shape it: a BLAS build needs its vertex and
 triangle counts on the CPU when it is recorded, while our cut runs on the GPU; and the game's tables are valid only

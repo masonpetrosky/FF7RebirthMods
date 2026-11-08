@@ -250,3 +250,27 @@ at 2848).
 - So the stage 1 path works in game: our compute pass reads the game's meshlets, positions and control points
   through the game's own per-dispatch descriptor tables, at the command list's close, without touching the game's
   state.
+
+## Capture session 1 (2026-11-08 17:38-17:41, capture build 1, 980d2f0): the capture works in game
+
+- The game ran about 2.5 minutes of walking and exited normally; the game window read `ReShade.ini` again (Shader
+  Injector's dummy swap chain is gone).
+- Recognized by reflection: 1 culling, 1 LOD, 1 meshlet and 2 base pass pipelines; 10 others have the names but
+  other declarations (the shadow chains' passes and the like) and were left alone. Per frame about 6 culling, 4 LOD,
+  6 meshlet and 3 base pass dispatches.
+- Our surveys at the culling-chain dispatches, recorded just before the game's own with its compute root signature,
+  root arguments and pipeline put back: 100-370 in every 10 s window, about 3,600 in all, none skipped (every root
+  buffer the game had set was known every time).
+- Groups: 16-21 known at a time, global slots 0-18. Every group the main view's chains surveyed got all its copies
+  (8.6 MB of the 256 MB arena) and its cut, with no mesh that did not fit and no reference out of range (deepest LOD
+  stack 5). From 1 control point, 1 mesh and 8 meshlets up to 7,589 control points, 266 prefabs, 334 meshes and
+  43,332 meshlets (2.46 M vertices); cuts of 1 to 9,258 meshlets. Copy requests: none with sizes that differed, none
+  outside the arena, never out of room.
+- Readbacks: 300-430 records a window, none stale, never short of slots, every list's records submitted.
+- Cost: the add-on's callbacks 26-33 us a frame (66-97 us while loading). Video memory in use rose with the game's
+  streaming from 3.3 to 8.4 GB of a 15.2 GB budget.
+- Streaming, seen in the log: global slots are reused by other groups as the player walks (slots 0, 1, 2, 13 and 16
+  each held two groups); a group cut twice gave 43 then 16 meshlets, its resident mips having coarsened in between.
+  Groups unseen for 30 s were dropped (2-4 a window) and copied again when seen again. Both point at the next build:
+  copy the resident mips again every few seconds and cut again when they change, and keep a group until its global
+  slot shows another group or memory runs short (scenery out of view still casts shadows and shows in reflections).
