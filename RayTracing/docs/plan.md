@@ -1,0 +1,115 @@
+# FF7 Rebirth Ray Tracing: plan (2026-11-08)
+
+## Goal
+
+Our own ray-traced lighting for FINAL FANTASY VII REBIRTH as a ReShade add-on we wrote ourselves, published on Nexus
+as our mod: ray-traced sun and local-light shadows, ambient occlusion, diffuse global illumination and reflections,
+and in the end a path-traced mode, all denoised and upscaled by DLSS Ray Reconstruction. It replaces Shader Injector
+(frostbone25's lighting mod) in the user's install; the user decided on 2026-11-08 to stop using it.
+
+## Why this is bigger than Persona 3 Reload
+
+Persona 3 Reload ships Unreal 4.27's ray tracing: the engine builds acceleration structures every frame and has a hit
+shader for every material, so our work there reused the game's TLAS and hit groups and only added ray generation.
+FF7 Rebirth ships none of that:
+
+- Its project config (`End/Config/DefaultEngine.ini`) never sets `r.RayTracing`, so no ray tracing shaders were
+  cooked and nothing builds acceleration structures.
+- Its static environment is drawn by Square Enix's own GPU-driven mesh-shader path (`r.AllowMeshShaderForStaticMesh`,
+  meshlet LODs, `r.MeshStreaming`, `r.MassiveEnvironmentStreaming`): compute passes cull "control points" and
+  "primitive infos" into buffers and `ExecuteIndirect` dispatches the mesh shaders (59 `IndirectDispatchMesh` in the
+  Kalm capture). There is no vertex buffer we can hand to a BLAS build as it is.
+
+So we build the scene ourselves: the geometry, the materials at hit points and the lights.
+
+## What carries over
+
+- DLSS Ray Reconstruction in the game's own NGX context, with guides from this game's G-buffer (NPC Motion's
+  development build, `FF7RebirthMods/NpcMotion/src/ray_reconstruction.*`, `rr_guides.hlsl`): tested in game three
+  times on 2026-11-08; preset F halves static flicker for +2 ms of GPU time.
+- The G-buffer layout (GBufferA-E as Shader Injector's 1.0.0.5 decoder reads it, checked by the RR guides), the base
+  pass's seven render targets, the View matrices (TranslatedWorldToView, ViewToClip) read every frame.
+- From Persona 3 Reload (`Persona3ReloadDLSS/docs/pathtracing.md`): native D3D12 ray tracing from a ReShade add-on,
+  the primary-ray-against-depth check, the light decode and direct-light comparisons.
+- FF7RebirthMods' game-wide tools: `tools/launch_rdc.ps1` and `rdc.sh` + `rdc_*.py` (captures), `noise_session.py`
+  (flicker), `perf_session.py` (frame times), and the captures in `FF7RebirthMods/captures`.
+
+## Design (target)
+
+1. **Scene.** Per frame, from what the game draws:
+   - environment (mesh shaders): the game's meshlet data decoded into one BLAS per resident mesh LOD, built once and
+     cached, refreshed when streaming replaces it; instance transforms from the game's instance data every frame;
+   - skinned characters (vertex-shader skinning): our own skinning pass from the game's vertex streams and bone
+     matrices (NPC Motion already follows them), BLAS refit every frame;
+   - other vertex-shader draws (props, foliage, anything not on the mesh-shader path): BLAS per vertex and index range,
+     cached by identity;
+   - a TLAS every frame. Ray masks separate characters, foliage (any-hit opacity) and the rest.
+2. **Lights.** The sun from the game's directional light pass, local lights from the local light passes' constants,
+   the sky and ambient from what the game's indirect lighting pass (SampleGI) reads.
+3. **Effects**, each one its own stage and setting, each replacing the game's term at the pass that uses it:
+   sun shadows (the directional light pass's shadow term), local-light shadows, ambient occlusion (the AO texture),
+   diffuse GI (SampleGI's indirect diffuse), reflections (SSR and the reflection composite), then a path-traced mode
+   (ReSTIR direct and indirect light).
+4. **Denoising and upscaling.** Ray Reconstruction in place of the game's DLSS Super Resolution. The RR code moves
+   here from NPC Motion's development build (never released). Open: NPC Motion's released DLSS fixes hook the same
+   NGX calls, so exactly one add-on may replace the evaluation; settle how the two chain in stage 1.
+5. **Settings, overlay, logs and development dumps** as in our other add-ons.
+
+## Stages and checks
+
+Each stage ends with its checks passed and written into `docs/recon.md`. In-game sessions need the user (they launch
+the game and say "ready"); installs need their OK, the game closed and a backup.
+
+**Stage 0: recon** (offline from the existing captures, then one new capture where needed)
+- [ ] Environment geometry: how the mesh shaders read positions and indices (buffers, formats, quantisation), where
+      each instance's transform lives, how LODs and streaming change it. Check: one mesh decoded from a capture into
+      triangles, placed by its instance and projected with the View matrix, matches the capture's depth where it is
+      visible (median relative difference below 0.1%).
+- [ ] Skinned characters and other vertex-shader draws: vertex formats, skinning inputs. Check: our skinning of one
+      character matches RenderDoc's vertex shader output (largest error below 0.1 cm).
+- [ ] Foliage and other masked materials: where the opacity comes from (texture, threshold, dithering), what an
+      any-hit shader needs.
+- [ ] Lights: the sun's direction and colour, local light parameters, the sky. Check: our decoded sun reproduces the
+      directional light pass on a lit surface within 2%.
+- [ ] Integration points: the shadow term in the directional light pass, the AO texture and its readers, SampleGI's
+      inputs and outputs, the reflection composite.
+- [ ] The game's device: DXR tier 1.1 (inline RayQuery), free VRAM at 4K.
+
+**Stage 1: the scene in an acceleration structure**
+- [ ] BLAS and TLAS built in game from the game's own data (environment cached, characters every frame).
+- [ ] Check: primary rays from the camera against our TLAS match the game's depth: median relative difference below
+      0.1% and at least 97% of pixels within 1% (P3R reached 96.8%, the rest alpha-tested leaves and glass).
+- [ ] Debug view: ray-traced depth and normals beside the G-buffer's, in grayscale.
+- [ ] Cost: TLAS build below 0.3 ms a frame, BLAS builds spread over frames, acceleration structures below 1.5 GB.
+
+**Stage 2: ray-traced sun shadows** (the first visible feature)
+- [ ] The directional light pass uses our ray-traced visibility instead of the game's shadow maps.
+- [ ] Checks at three spots (Costa del Sol bar, a Kalm street, the Grasslands): no light leaks and no shadow acne
+      where the game's shadows are right; contact shadows under feet and props; leaves cast leaf-shaped shadows.
+- [ ] Flicker A/B (`noise_session.py`) and cost (`perf_session.py`): at most 1.5 ms at 4K with DLSS Performance.
+- [ ] The user's eye, switching it by key.
+
+**Stage 3: ray-traced ambient occlusion, then local-light shadows**, with the same kinds of checks.
+
+**Stage 4: materials at hit points** (needed for GI and reflections). Decide from stage 0 and 1 facts between:
+(a) baking each mesh's material into UV-space textures with the game's own pixel shaders (our mesh shader puts the
+mesh in UV space and feeds the game's pixel shader, which writes its G-buffer into our textures); (b) a world-space
+cache filled from the G-buffer where surfaces were seen; (c) a constant per material. Check: base colour returned at
+hits against the G-buffer for primary rays (P3R's check: median difference below 0.02).
+
+**Stage 5: ray-traced diffuse GI** (one bounce: sun, sky and local lights at the hit), denoised by RR.
+
+**Stage 6: ray-traced reflections.**
+
+**Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
+
+**Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK.
+
+## Risks
+
+- The meshlet format may be quantised or compressed and mesh streaming may evict data a BLAS needs; the scene only
+  holds what the game has resident around the camera.
+- Foliage needs opacity at any-hit; the Vegetation and Hair Fix's soft-edged hair fringe has no geometry of its own.
+- Cost at 4K on an RTX 5070 Ti, and VRAM next to the game's own.
+- Game updates change shaders and buffer layouts.
+- Until stages 2-6 land, the game runs without Shader Injector's SSGI, SSR and water changes.
