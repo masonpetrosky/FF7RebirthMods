@@ -105,6 +105,21 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
 - Open until measured in game: the descriptor mirror's CPU cost with both add-ons installed (NPC Motion has its
   own), how often the environment's descriptor arrays change, DXR tier and free VRAM. The first build is a probe
   that logs exactly these.
+- **Revised after the first probe session (2026-11-08):** ray tracing tier 1.2, about 7 GB of video memory free
+  next to the game; the descriptor mirror costs 1.2-2.5 ms of CPU time per frame (4,000 copies, 20,000 descriptors),
+  so there is no mirror. Instead our compute passes read the game's data on the GPU through the descriptor tables
+  the game binds for its own passes (our root signature repeats the game's table ranges; the tables' GPU handles
+  come from the bind events, which cost nothing to follow). A pass only indexes the array elements (rendering
+  groups) that the game's own data of that frame references (its LOD node and meshlet lists): RenderDoc reports
+  only the elements a dispatch read (sparse, e.g. 2-4 and 6-9), so nothing on the CPU says how far an array is
+  valid, and an empty descriptor read on the GPU can hang the game. A mesh lives in one group, so one referenced
+  meshlet makes its whole mesh safe to read; over frames and views (the main view and the shadow cascades) the
+  scene fills with what the game draws around the camera. Bounding positions are copied into our own buffers for
+  the BLAS builds (no CPU knowledge of the game's buffers needed).
+- Names in DXIL are LLVM bitcode strings at any bit offset: the probe's byte search missed the environment, LOD,
+  culling and GPU-scene shaders; the Vegetation and Hair Fix's bit-shift search finds them all (checked offline on
+  the captured containers: shifts 1-7). The skinned shaders' names happened to be byte-aligned (NPC Motion uses the
+  plain search too: to be checked whether it misses some).
 
 **Stage 1: the scene in an acceleration structure**
 - [ ] BLAS and TLAS built in game from the game's own data (environment cached, characters every frame).

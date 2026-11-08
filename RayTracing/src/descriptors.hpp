@@ -18,8 +18,10 @@ namespace ff7rt {
 
 class __declspec(uuid("7d2a4e91-3c5b-4f8e-a1d6-9b0c2e7f5a13")) Descriptors {
  public:
-  // Registers the add-on events the tracking needs. Call once from DllMain after register_addon.
-  static void RegisterEvents();
+  // Registers the add-on events the tracking needs. Call once from DllMain after register_addon. `mirror` also follows
+  // every descriptor copy and update so View() works; it costs 1.2-2.5 ms of CPU time a frame in this game, so the
+  // ray tracing add-on tracks only the layouts (LocateShaderResource) and leaves the descriptors to the GPU.
+  static void RegisterEvents(bool mirror);
   static void UnregisterEvents();
 
   // Where the shader resource view of register t`reg` (space `space`) for `stage` lives, given the layout and the

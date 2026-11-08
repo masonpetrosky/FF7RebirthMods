@@ -47,16 +47,22 @@ std::string Stages(shader_stage stages) {
   if ((stages & shader_stage::vertex) != 0) out += "vs";
   if ((stages & shader_stage::pixel) != 0) out += out.empty() ? "ps" : "+ps";
   if ((stages & shader_stage::compute) != 0) out += out.empty() ? "cs" : "+cs";
+  if ((stages & shader_stage::mesh) != 0) out += out.empty() ? "ms" : "+ms";
+  if ((stages & shader_stage::amplification) != 0) out += out.empty() ? "as" : "+as";
   return out.empty() ? "other" : out;
 }
 
+bool g_mirror = false;
+
 }  // namespace
 
-void Descriptors::RegisterEvents() {
+void Descriptors::RegisterEvents(bool mirror) {
+  g_mirror = mirror;
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   reshade::register_event<reshade::addon_event::init_pipeline_layout>(OnInitPipelineLayout);
   reshade::register_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPipelineLayout);
+  if (!mirror) return;
   reshade::register_event<reshade::addon_event::copy_descriptor_tables>(OnCopyDescriptorTables);
   reshade::register_event<reshade::addon_event::update_descriptor_tables>(OnUpdateDescriptorTables);
 }
@@ -66,6 +72,7 @@ void Descriptors::UnregisterEvents() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::init_pipeline_layout>(OnInitPipelineLayout);
   reshade::unregister_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPipelineLayout);
+  if (!g_mirror) return;
   reshade::unregister_event<reshade::addon_event::copy_descriptor_tables>(OnCopyDescriptorTables);
   reshade::unregister_event<reshade::addon_event::update_descriptor_tables>(OnUpdateDescriptorTables);
 }
