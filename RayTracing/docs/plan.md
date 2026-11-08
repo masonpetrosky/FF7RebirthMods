@@ -52,7 +52,10 @@ So we build the scene ourselves: the geometry, the materials at hit points and t
    (ReSTIR direct and indirect light).
 4. **Denoising and upscaling.** Ray Reconstruction in place of the game's DLSS Super Resolution. The RR code moves
    here from NPC Motion's development build (never released). Open: NPC Motion's released DLSS fixes hook the same
-   NGX calls, so exactly one add-on may replace the evaluation; settle how the two chain in stage 1.
+   NGX calls by swapping the executable's pointers to `_nvngx.dll`'s `NVSDK_NGX_D3D12_CreateFeature` and
+   `EvaluateFeature` for its own (`dlss_probe.cpp` `SwapPointers`); a second add-on doing the same finds those
+   pointers already gone. Both add-ons are ours, so they get an explicit hand-off (for example NPC Motion exporting
+   its original pointers, or calling an evaluation hook this add-on registers); settle it in stage 1.
 5. **Settings, overlay, logs and development dumps** as in our other add-ons.
 
 ## Stages and checks
