@@ -64,10 +64,14 @@ Each stage ends with its checks passed and written into `docs/recon.md`. In-game
 the game and say "ready"); installs need their OK, the game closed and a backup.
 
 **Stage 0: recon** (offline from the existing captures, then one new capture where needed)
-- [ ] Environment geometry: how the mesh shaders read positions and indices (buffers, formats, quantisation), where
-      each instance's transform lives, how LODs and streaming change it. Check: one mesh decoded from a capture into
+- [x] Environment geometry: how the mesh shaders read positions and indices (buffers, formats, quantisation), where
+      each instance's transform lives. Check: one mesh decoded from a capture into
       triangles, placed by its instance and projected with the View matrix, matches the capture's depth where it is
-      visible (median relative difference below 0.1%).
+      visible (median relative difference below 0.1%). Passed with a stronger check on 2026-11-08: a whole dispatch
+      (832 meshlets) decoded from the raw buffers matches RenderDoc's mesh shader output vertex for vertex
+      (`docs/recon.md`).
+- [ ] Environment LODs and streaming: which meshlets make up a whole mesh at each LOD, which mesh a control point
+      uses, and how streaming changes them.
 - [ ] Skinned characters and other vertex-shader draws: vertex formats, skinning inputs. Check: our skinning of one
       character matches RenderDoc's vertex shader output (largest error below 0.1 cm).
 - [ ] Foliage and other masked materials: where the opacity comes from (texture, threshold, dithering), what an

@@ -122,6 +122,7 @@ def inspect(controller, eid, textures, buffers, names, targets, actions):
         return "res%d '%s'" % (key, names.get(key, ""))
 
     saved = set()
+    bindings = []  # machine-readable: every used SRV/UAV/CBV with its array slot and saved file
     for stage in stages:
         shader = pipe.GetShader(stage)
         if shader == rd.ResourceId.Null():
@@ -149,16 +150,23 @@ def inspect(controller, eid, textures, buffers, names, targets, actions):
                 label = refl_list[idx].name if 0 <= idx < len(refl_list) else "#%d" % idx
                 desc = used.descriptor
                 rid = desc.resource
-                lines.append("  %s %-32s %s  view=%s first=%d bytes=%d stride=%d" % (
-                    title, label, describe(rid), desc.format.Name(), desc.firstElement, desc.numElements,
-                    desc.elementByteSize))
+                element = getattr(used.access, "arrayElement", 0)
+                lines.append("  %s %-32s [%d] %s  view=%s offset=%s size=%s stride=%s" % (
+                    title, label, element, describe(rid), desc.format.Name(), getattr(desc, "byteOffset", "?"),
+                    getattr(desc, "byteSize", "?"), getattr(desc, "elementByteSize", "?")))
                 key = int(rid)
-                if SAVE_BUF and key in buffers and key not in saved:
-                    saved.add(key)
-                    length = min(buffers[key].length, SAVE_BUF)
-                    data = controller.GetBufferData(rid, 0, length)
-                    with open(os.path.join(out, "buf%d.bin" % key), "wb") as f:
-                        f.write(bytes(data))
+                record = {"stage": stage_name, "kind": title, "name": label, "element": element, "resource": key,
+                          "byteOffset": getattr(desc, "byteOffset", 0), "byteSize": getattr(desc, "byteSize", 0),
+                          "format": desc.format.Name()}
+                if SAVE_BUF and key in buffers:
+                    record["file"] = "buf%d.bin" % key
+                    if key not in saved:
+                        saved.add(key)
+                        length = min(buffers[key].length, SAVE_BUF)
+                        data = controller.GetBufferData(rid, 0, length)
+                        with open(os.path.join(out, "buf%d.bin" % key), "wb") as f:
+                            f.write(bytes(data))
+                bindings.append(record)
         if refl is not None:
             for slot, block in enumerate(refl.constantBlocks):
                 try:
@@ -170,6 +178,15 @@ def inspect(controller, eid, textures, buffers, names, targets, actions):
                         block.name, slot, describe(desc.resource), desc.byteOffset, desc.byteSize))
                     for var in variables:
                         lines.extend(fmt_var(var, 2))
+                    # the raw bytes too (the text above rounds to 6 digits); only what the block declares
+                    size = min(int(desc.byteSize), 65536)
+                    raw = controller.GetBufferData(desc.resource, desc.byteOffset, size)
+                    cb_file = "cb_%s_%s.bin" % (stage_name, block.name.strip("$"))
+                    with open(os.path.join(out, cb_file), "wb") as f:
+                        f.write(bytes(raw))
+                    bindings.append({"stage": stage_name, "kind": "CBV", "name": block.name, "slot": slot,
+                                     "resource": int(desc.resource), "byteOffset": int(desc.byteOffset),
+                                     "byteSize": int(desc.byteSize), "file": cb_file})
                 except Exception as exc:
                     lines.append("  CBV %s (slot %d) failed: %s" % (block.name, slot, exc))
         for target in targets[:1]:
@@ -198,6 +215,7 @@ def inspect(controller, eid, textures, buffers, names, targets, actions):
         try:
             mesh = controller.GetPostVSData(0, 0, rd.MeshDataStage.MeshOut)
             info = obj_fields(mesh)
+            info["meshletSizes"] = [[int(m.numIndices), int(m.numVertices)] for m in mesh.meshletSizes]
             with open(os.path.join(out, "msout.json"), "w", encoding="utf-8") as f:
                 json.dump(info, f, indent=1, default=str)
             if mesh.vertexResourceId != rd.ResourceId.Null():
@@ -214,6 +232,8 @@ def inspect(controller, eid, textures, buffers, names, targets, actions):
             lines.append("mesh output failed: %s" % exc)
     with open(os.path.join(out, "state.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
+    with open(os.path.join(out, "bindings.json"), "w", encoding="utf-8") as f:
+        json.dump(bindings, f, indent=1)
     log("inspected", eid)
 
 

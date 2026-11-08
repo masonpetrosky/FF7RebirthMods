@@ -27,3 +27,43 @@ Findings log for `docs/plan.md`. Newest at the end of each section.
   SampleGI 14538 (compute: volume irradiance, ambient cube, sky/ground gradient), SSR 14550, ambient/reflection
   composite 14568, water 14659, fog 14682.
 - From the Texture Upscaler's work: the environment's UV0 reaches the pixel shader in `COLOR0.xy`.
+
+## The environment's mesh shader, decoded (2026-11-08)
+
+Kalm event 11450 (`tools/rdc_meshdispatch.py`, dump in `captures/meshdispatch_f8775_11450`): an indirect mesh
+dispatch of 64 x 13 groups in the pass before the base pass, mesh shader `MainInBasePass` (SM 6.6, hash
+fc09557e...), no amplification shader, 128 threads, one meshlet per group. It reads (array `[]` = one element per
+rendering group, indexed non-uniformly; two elements in use there):
+
+| Binding | Contents |
+|---|---|
+| `BatchedMeshletsSRV` (uint2) | the culled, LOD-selected meshlets: `x & 0xFFFFFF` meshlet, `x >> 24` rendering group (minus `MassiveEnvironmentCounts.x`), `y & 0xFFFFF` control point, `y >> 20` 12 bits passed on to the pixel shader |
+| `BatchedMeshletsOffset0`, `RearrangedIndirectDispatchMeshInstanceCountSRV` | start and count of this dispatch's entries (indexed by `MassiveEnvironmentCounts.y`); groups past the count output one zero triangle |
+| `MeshletsSRVs[]` (`FMeshlet`, 16 B) | vertex count, vertex offset, triangle count, triangle offset (DirectXMesh's layout) |
+| `UniqueVertexIndicesSRVs[]` (uint) | meshlet vertex -> vertex index |
+| `PrimitiveIndicesSRVs[]` (uint) | one triangle per word: three 10-bit meshlet-local indices |
+| `PositionsSRVs[]` (float) | plain float3 positions, 12 bytes a vertex (a pool: the buffer is larger than its data) |
+| `TexcoordsSRVs[]` (half2), `TangentsSRVs[]` (R10G10B10A2) | UV0; an octahedral tangent frame |
+| `ControlPointsSRVs[]` (`FMassiveEnvironmentControlPoint`, 32 B) | `int` (unused here), float3 position at +4, float4 rotation quaternion at +16: an instance, rigid, no scale |
+| `$Globals` | `MassiveEnvironmentOrigin`, `MassiveEnvironmentCounts`, culling planes and HZB parameters |
+| `MassiveEnvironmentRenderingGroups` | `RenderDataPositions[128]` (each group's origin in world space), `RenderDataOffsets[128]` |
+
+Vertex: `translated world = rotate(q, position) + control point + RenderDataPositions[group] +
+MassiveEnvironmentOrigin.xyz + View_PreViewTranslation`, then `View_TranslatedWorldToClip`. Instances are rigid
+transforms, so each one maps onto a ray-tracing instance as it is.
+
+**Check passed** (`tools/check_meshlet_decode.py`): every meshlet decoded from the raw buffers in Python matches
+RenderDoc's mesh shader output: 832 of 832 meshlets with the same vertex and triangle counts, identical triangles,
+largest clip-space difference 0.0004 (4e-7 relative, float32 rounding). The decoded vertices are Kalm's buildings
+around the camera (24 x 30 x 9 m). This is stronger than the plan's depth comparison.
+
+The pixel shader is bindless: `MaterialInfosSRVs[]` (112 B per material) and one large `MaterialTextures` array
+(per material a BC1 sRGB base colour, a BC5 normal map and BC4 masks). So hit points can likely read the
+environment's materials the way the game does (stage 4).
+
+`View_DirectionalLightColor` and `View_DirectionalLightDirection` are in the View constant buffer (offsets 2832,
+2848): the sun for stage 2.
+
+Next for the environment: which meshlets make up a whole mesh at each LOD (`MeshInfos`, `MeshletLODHierarchyNodes`,
+`MeshletLODGroups`, `MeshletGroupIndices`, `CurrentMeshMipIndices` in the culling passes) and which mesh a control
+point uses, so a BLAS can hold a whole mesh instead of this frame's culled meshlets.
