@@ -125,7 +125,31 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
 environment's meshlets through the game's own tables at the command list's close and decodes them in game
 (`docs/recon.md`, probe sessions 1-7). Next: the environment capture proper (the camera-independent cut where the
 game's culling chain runs, the decode and BLAS builds where its base pass runs, both at the lists' close), the
-TLAS, and the primary-ray check.
+TLAS, and the primary-ray check. (The table-handle and plain-search notes above are superseded: the tables are
+per dispatch, and NPC Motion's search finds all skinned shaders.)
+
+**Stage 1 environment capture design (draft, 2026-11-08).** Two facts shape it: a BLAS build needs its vertex and
+triangle counts on the CPU when it is recorded, while our cut runs on the GPU; and the game's tables are valid only
+in the command list of their dispatch. So the capture keeps its own copy of each rendering group and works from that:
+1. *Group sizes.* At the close of a list whose base pass or shadow dispatch references a group (its own list says
+   so: the safety rule), a pass writes the group's array sizes (`GetDimensions`) and a fingerprint (a hash of its first
+   control points, meshlets and positions) to a readback buffer.
+2. *Group copy.* A few frames later the CPU knows the sizes, allocates our buffers, and at the next list that
+   references the group a pass copies its Positions, UniqueVertexIndices, PrimitiveIndices, Meshlets and ControlPoints
+   (and, at the culling chain's lists, its MeshInfos, PrimitiveInfos, LOD hierarchy, LOD groups, MeshletGroupIndices,
+   CullData and CurrentMeshMipIndices) into them. A fingerprint that changes later means streaming replaced the group:
+   its copies and BLASes are dropped and it starts again. Budget: the groups seen so far hold 5-30 MB each.
+3. *Cut and BLAS.* From our copies, a pass walks each mesh's LOD hierarchy at the error limit of its streamed mip and
+   writes a uint32 triangle list into our positions copy, with the counts to a readback. When they arrive the CPU
+   records the BLAS builds (one per prefab, one geometry per mesh), a few MB of triangles per frame, compacted later.
+4. *TLAS.* Every frame a pass writes the instances of the control points whose BLAS exists (quaternion and position
+   plus the group origin, translated around the camera, the group origins from the base pass's b2); an upper bound
+   of instances from the readbacks, unused ones masked out.
+5. *Check.* Inline ray queries from the camera at the base pass list's close, distance against the game's depth.
+Characters and GPU-scene draws come after: their vertex and index buffers are bound through the input assembler,
+which ReShade reports with their resources, so their BLASes need no copies (skinned ones through our skinning pass).
+Built offline first: the copy, cut, BLAS and ray query passes run on synthetic groups in the game's formats with the
+debug layer, checked against CPU results, before the next game session.
 
 **Stage 1: the scene in an acceleration structure**
 - [ ] BLAS and TLAS built in game from the game's own data (environment cached, characters every frame).
