@@ -80,10 +80,12 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
       space (1.3e-7 relative), and a static GPU-scene draw likewise (`docs/recon.md`).
 - [ ] Foliage and other masked materials: where the opacity comes from (texture, threshold, dithering), what an
       any-hit shader needs.
-- [ ] Lights: the sun's direction and colour, local light parameters, the sky. Check: our decoded sun reproduces the
-      directional light pass on a lit surface within 2%.
-- [ ] Integration points: the shadow term in the directional light pass, the AO texture and its readers, SampleGI's
-      inputs and outputs, the reflection composite.
+- [x] Lights: the sun's direction and colour, local light parameters (`DeferredLightUniforms` per light draw). The
+      sky and the 2% reproduction of the sun pass move to stage 5 (GI needs light at hit points; stages 2-4 keep
+      the game's own lighting and only replace its shadow and AO inputs).
+- [x] Integration points: the shadow term in the directional light pass, the AO texture and its readers, SampleGI's
+      inputs and outputs, the reflection composite (`docs/recon.md` "Lighting passes"). The encodings of
+      `EnvironmentIrradianceA/B` and the SSR texture are decoded in their stages.
 - [ ] The game's device: DXR tier 1.1 (inline RayQuery), free VRAM at 4K.
 
 **Stage 1: the scene in an acceleration structure**
