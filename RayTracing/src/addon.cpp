@@ -262,8 +262,12 @@ bool IsTable(pipeline_layout_param_type type) {
          type == pipeline_layout_param_type::descriptor_table_with_flags;
 }
 
-// Whether every root argument of the compute layout set in this command list is known (so it can be put back).
-bool CanRestore(const ff7rt::Descriptors& descriptors, const Bound& bound, std::string* why) {
+// Whether the compute root arguments set in this command list can be put back after our pass. A table or root
+// constants the game never set are undefined before our pass and stay undefined after it (the game sets them before
+// a shader of its own reads them), so they need nothing. A root buffer (CBV/SRV/UAV) that was not seen may have been
+// set after all: ReShade reports one only when it can resolve its address. So an unseen root buffer blocks the test.
+// `unset` lists the parameters never seen, for the log.
+bool CanRestore(const ff7rt::Descriptors& descriptors, const Bound& bound, std::string* why, std::string* unset) {
   if (bound.layout == 0) return true;
   const std::vector<pipeline_layout_param_type> types = descriptors.ParamTypes(bound.layout);
   if (types.empty()) {
@@ -272,18 +276,12 @@ bool CanRestore(const ff7rt::Descriptors& descriptors, const Bound& bound, std::
   }
   for (size_t i = 0; i < types.size(); ++i) {
     if (IsTable(types[i])) {
-      if (i >= bound.tables.size() || bound.tables[i] == 0) {
-        *why = "compute table " + std::to_string(i) + " not seen";
-        return false;
-      }
+      if (i >= bound.tables.size() || bound.tables[i] == 0) *unset += " table" + std::to_string(i);
     } else if (types[i] == pipeline_layout_param_type::push_constants) {
-      if (i >= bound.constants.size() || bound.constants[i].empty()) {
-        *why = "compute root constants " + std::to_string(i) + " not seen";
-        return false;
-      }
+      if (i >= bound.constants.size() || bound.constants[i].empty()) *unset += " constants" + std::to_string(i);
     } else if (i >= bound.buffers.size() || bound.buffers[i].type == descriptor_type::sampler ||
                bound.buffers[i].range.buffer.handle == 0) {
-      *why = "compute root buffer " + std::to_string(i) + " not seen";
+      *why = "compute root buffer " + std::to_string(i) + " not seen (" + descriptors.Describe(bound.layout) + ")";
       return false;
     }
   }
@@ -342,9 +340,14 @@ bool LocateRootCbv(const ff7rt::Descriptors& descriptors, const Bound& bound, ui
   return *address != 0;
 }
 
+std::atomic<uint32_t> g_env_dispatches_in_window{0};
+
 // At an environment mesh dispatch: gather the read test's inputs and leave it pending for the next pipeline bind.
+// For the first 200 environment dispatches of a window only command lists with no compute state are taken (nothing
+// to put back there); after that any list whose compute state can be put back.
 void PrepareReadTest(command_list* cmd_list, CommandListData& data) {
   if (!g_read_test_enabled || data.pending || !ff7rt::read_test::ready() || !g_test_wanted.load()) return;
+  if (g_env_dispatches_in_window.fetch_add(1) < 200 && data.compute.layout != 0) return;
   const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
   if (descriptors == nullptr) return;
   EnvRegisters regs;
@@ -382,8 +385,8 @@ void PrepareReadTest(command_list* cmd_list, CommandListData& data) {
 void RunPendingReadTest(command_list* cmd_list, CommandListData& data, pipeline bound_now) {
   data.pending = false;
   const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
-  std::string why;
-  if (descriptors == nullptr || !CanRestore(*descriptors, data.compute, &why)) {
+  std::string why, unset;
+  if (descriptors == nullptr || !CanRestore(*descriptors, data.compute, &why, &unset)) {
     SetNote("not recorded: " + why);
     return;
   }
@@ -393,7 +396,9 @@ void RunPendingReadTest(command_list* cmd_list, CommandListData& data, pipeline 
   RestoreCompute(list, data.compute);
   cmd_list->bind_pipeline(pipeline_stage::all, bound_now);
   ++g_tests_recorded;
-  SetNote({});
+  SetNote(data.compute.layout == 0 ? "recorded where no compute state was set"
+                                   : "recorded and the compute state put back" +
+                                         (unset.empty() ? std::string() : "; never set by the game:" + unset));
 }
 
 void OnBindPipeline(command_list* cmd_list, pipeline_stage, pipeline pipeline) {
@@ -534,6 +539,7 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
   last_frames = frames;
   last_callback_ticks = ticks;
   ++g_window;
+  g_env_dispatches_in_window = 0;
   g_test_wanted = true;
 }
 

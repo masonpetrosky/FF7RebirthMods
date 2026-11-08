@@ -176,3 +176,12 @@ at 2848).
   one table with one unbounded SRV range per array we read, and gets the game's handle of that dispatch.
 - NPC Motion's byte search finds all 85 skinned shaders the bit-shift search finds: no NPC Motion bug.
 - The probe's callbacks cost about 0.2 ms of CPU time a frame; video memory in use settled at 8.0 GB.
+
+## Probe session 3 (2026-11-08 15:43-15:45, build c7170a8)
+
+- The game ran and exited normally. The GPU read test never ran: in every window the command list's compute root
+  signature had a root-constants parameter (3) the game had not set, and the first rule required every parameter to
+  have been seen. Direct3D 12 leaves a root argument the game never set undefined before our pass and after it, and
+  the game sets it before its own shaders read it, so unset tables and root constants need nothing. Root buffers
+  (CBV/SRV/UAV) still block when unseen: ReShade reports them only when it can resolve their address. Build 3b also
+  prefers command lists with no compute state for the first 200 environment dispatches of a window.
