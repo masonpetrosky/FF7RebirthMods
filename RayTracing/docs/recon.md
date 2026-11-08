@@ -99,5 +99,10 @@ For ray tracing the same cut works without the camera: from `MeshInfo` +12 with 
 is at most the limit. That is the finest detail streamed in, independent of the view, and a BLAS holds one mesh at
 one cut, shared by all its control points.
 
-Next check: for control points near the camera (where the projected bound does not decide), this cut computed
-offline from the capture's buffers must equal the game's own `BatchedMeshlets` for them.
+**Check passed** (`tools/check_lod_cut.py`, Kalm chain 2334/2478/2500, dump in
+`captures/lodpasses_f8775_bufs`): for each of the 477 LOD nodes the game walked, our camera-independent cut at the
+game's error limit was computed from the capture's buffers. All 3,045 meshlets the game selected (772 drawn, 2,273
+occluded and kept for its second occlusion pass) are in our cut; none missing, none coarser. Our cut holds 77,988
+meshlets for those 404 control points: their whole meshes, including the parts outside the view. Notes: the
+meshlet pass's `BatchableCountsParameters` sits at packoffset 416 (400 in the other two), and its `.y` (5 here)
+is added to the local rendering group in the stored entries.
