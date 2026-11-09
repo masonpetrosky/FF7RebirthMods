@@ -162,6 +162,14 @@ characters exactly as the game does, for a BLAS refit every frame.
   them in the same list after the game's draws (promotions to read states accumulate). The bone matrices, the
   `Primitive` and `View` constants and the instance IDs live in upload-heap rings (GENERIC_READ: readable as they
   are; the same 8 MB buffers hold all three); the GPU scene buffer is in ALL_SHADER_RESOURCE.
+- **Every draw rebuilt on the CPU** (`tools/export_draws_reference.py` saves each draw's inputs and RenderDoc's clip
+  positions per index to `captures/draws_f8775`; `tools/check_draws_reference.py`): all 177 match the game's vertex
+  shaders, the props within 1.6e-7 and the characters within 1.9e-7 relative. Two facts on the way: a skeletal mesh's
+  vertex buffer holds all its sections, each with its own bone map, and a draw binds only its section's bones, so
+  only the vertices its indices reference can be skinned (others index bones past the view); and the largest mesh
+  (165,255 vertices, 14 sections drawn with 32-bit indices: Cloud, by its size) has eight influences, a 16-byte skin
+  stream with the extra indices and weights (`ATTRIBUTE14`/`15`) at 4 and 12 (with four they alias `ATTRIBUTE3`/`4`).
+  Unreal suballocates static buffers: one prop's vertices and indices are two ranges of the same resource.
 
 ## Lighting passes and where each effect plugs in (2026-11-08)
 
