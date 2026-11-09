@@ -459,6 +459,32 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
 - [ ] Flicker A/B (`noise_session.py`) and cost (`perf_session.py`): at most 1.5 ms at 4K with DLSS Performance.
 - [ ] The user's eye, switching it by key.
 
+**Stage 2 design (draft, 2026-11-08):**
+- *Where:* the sun's full-screen draw (`DirectionalLight` pixel shader, Kalm 14481) reads `LightAttenuationTexture` at
+  the pixel (no filtering) and lights with `.x * .z`, then fades that toward 1 with distance (`DeferredLightUniforms`,
+  Unreal's cascade fade) and adds its own 8-step screen-space contact shadow. The cascaded shadow maps are projected
+  into it by three draws before (14422-14433). Ours replaces `.x` (what `.z` holds is to find: kept if it is not the
+  cascades); the fade stays the game's in the first version.
+- *How:* at the sun's draw, before it: our pass writes `.x` through the texture's render target (a draw of ours with
+  only that channel written; the texture is found as the projection draws' render target), then the game's state goes
+  back for its draw. Per pixel one ray from the depth's surface point, offset along the G-buffer normal and by a
+  distance-scaled bias (our finest LOD against the game's coarser distant one: capture session 3), towards the sun
+  (`DeferredLightUniforms`' direction; its source radius, 0.0047, gives soft penumbras later, with Ray Reconstruction
+  or a denoiser); masked surfaces tested as in the check (alpha.hlsli).
+- *The scene every frame:* a TLAS built before the sun's draw from the environment's groups (as the check's) and the
+  characters and props of this frame. Characters get persistent BLASes, one per section (known by its fingerprint),
+  built once and refit every frame after their skinning in the base pass lists' closes; props keep theirs (their
+  instances move, their geometry does not); both dropped when not drawn for a while. Replaces the check's per-frame
+  fresh builds (1-4 ms).
+- *Key:* M4 (Delete) switches between ours and the game's shadows (free since Shader Injector went; the key list in
+  FF7RebirthMods' CLAUDE.md gets it).
+- *Checks offline first* (Kalm: the sun pass's inputs dumped, `captures/lighting_f8775`): our visibility against the
+  game's `.x` where the game's cascades are sharp: lit and shadowed agree on at least 95% of those pixels, no acne
+  (lit, flat, facing the sun: at least 99.5% lit), leaf-shaped shadows under the palms of a capture with foliage; the
+  TLAS every frame within 0.5 ms and the rays within 1.5 ms at 1080p (Kalm's internal size at 4K with DLSS
+  Performance); clean under GPU-based validation. Then in game with the key: the user's eye, `noise_session.py`,
+  `perf_session.py`.
+
 **Stage 3: ray-traced ambient occlusion, then local-light shadows**, with the same kinds of checks.
 
 **Stage 4: materials at hit points** (needed for GI and reflections). Decide from stage 0 and 1 facts between:
