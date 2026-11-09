@@ -66,6 +66,13 @@ for line in lines:
         cur['tlas'] = num(r'instances and TLAS ([\d.]+) ms', line)
         cur['rays'] = num(r'depth sample and rays ([\d.]+)', line)
         cur['draws_ms'] = num(r'characters and props ([\d.]+);', line)
+    elif 'Masks this window' in line:
+        cur['m_surv'] = num(r'masked prepass surveys (\d+)', line, int)
+        cur['m_grp'] = num(r'groups it found lately (\d+)', line, int)
+        cur['m_rnd'] = num(r'rounds (\d+)', line, int)
+        cur['masked'] = num(r', masked (\d+)', line, int)
+        cur['m_opq'] = num(r'opaque (\d+)', line, int)
+        cur['m_slots'] = num(r'pool slots in use (\d+)', line, int)
     elif 'Character and prop draws recorded' in line:
         cur['drawn'] = num(r'for the check: (\d+)', line, int)
         cur['skipped'] = num(r'; skipped (\d+)', line, int)
@@ -82,7 +89,8 @@ cols = [('time', 8), ('frames', 6), ('cb', 7), ('vram', 5), ('groups', 6), ('in_
         ('rebuilding', 5), ('mtris', 5), ('blas_mb', 5), ('s_cull', 6), ('s_base', 6), ('builds', 6), ('most', 4),
         ('rb_start', 5), ('rb_done', 5), ('rb_none', 5), ('finer', 5), ('coarser', 6), ('pf_rebuilt', 6),
         ('pf_kept', 7), ('waiting', 5), ('c_groups', 4), ('within', 6), ('farther', 6), ('nearer', 6),
-        ('nohit', 6), ('gpu', 5), ('tlas', 5), ('rays', 5), ('drawn', 5), ('skipped', 4), ('draws_ms', 6)]
+        ('nohit', 6), ('gpu', 5), ('tlas', 5), ('rays', 5), ('drawn', 5), ('skipped', 4), ('draws_ms', 6),
+        ('m_surv', 6), ('m_grp', 5), ('m_rnd', 5), ('masked', 6), ('m_opq', 5), ('m_slots', 7)]
 print(' '.join(f'{c[:c_w] if len(c) > c_w else c:>{c_w}}' for c, c_w in cols))
 for r in rows:
     print(' '.join(f'{"" if r.get(c) is None else r.get(c):>{w}}' for c, w in cols))
