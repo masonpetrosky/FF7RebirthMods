@@ -69,6 +69,7 @@ shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
 shader(kDepthCheckSample depth_check.hlsl cs_6_5 Sample)
 # Characters and props: a section's geometry (skinned or not) and its instances.
 shader(kDrawGeometry draw_geometry.hlsl cs_6_0 Geometry SKINNED=0)
+shader(kDrawCopyMask draw_geometry.hlsl cs_6_0 CopyMask)
 shader(kDrawGeometrySkinned draw_geometry.hlsl cs_6_0 Geometry SKINNED=1)
 shader(kDrawCharacterInstance draw_geometry.hlsl cs_6_0 CharacterInstance)
 shader(kDrawPropInstances draw_geometry.hlsl cs_6_0 PropInstances)

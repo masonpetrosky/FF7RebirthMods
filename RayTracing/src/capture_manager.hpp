@@ -78,6 +78,12 @@ struct DrawRecord {
   D3D12_GPU_DESCRIPTOR_HANDLE scene = {};
   ID3D12DescriptorHeap* heap = nullptr;
   bool casts = true;  // the game draws this section into its shadow maps; false: our sun's rays pass through it
+  // A section the game cuts out by a mask in its shadow pass (its shadow pixel shader reads Material_Texture2D_5),
+  // with the base pass's descriptor of that texture (in `heap`) and geometry.uvs set: rays test its mask. `section`
+  // names it across frames (its index buffer range), for its mask's pool slot.
+  bool masked = false;
+  D3D12_GPU_DESCRIPTOR_HANDLE mask = {};
+  uint64_t section = 0;
 };
 
 // What one command list did with us. Lives with the command list (ReShade private data, or the test).
@@ -177,6 +183,9 @@ class Manager {
     // want of pool slots or arena.
     uint64_t mask_rounds = 0, mask_rounds_claimed = 0, masks_masked = 0, masks_opaque = 0, masks_transparent = 0;
     uint64_t masks_no_room = 0;
+    // Masked characters and props: sections drawn with their mask, masks copied, sections left opaque for want of a
+    // pool slot or record.
+    uint64_t draws_masked = 0, draw_masks_copied = 0, draw_masks_no_room = 0;
   };
   Stats stats();
 
@@ -208,6 +217,11 @@ class Manager {
   ID3D12Resource* records() const { return records_; }  // the mesh records (uint2 each)
   ID3D12Resource* tlas() const { return tlas_; }        // the last check's TLAS
   ID3D12Resource* instances() const { return instances_; }  // the last check's TLAS instances, 64 bytes each
+  // The pool slot of a masked character's or prop's mask (DrawRecord::section), ~0 when it has none.
+  uint32_t DrawMaskSlot(uint64_t section) const {
+    const auto it = draw_masks_.find(section);
+    return it != draw_masks_.end() && it->second.copied != 0 ? it->second.slot : ~0u;
+  }
   // The generation in use's first mesh record (kNoWord: none written).
   uint32_t RecordsOf(uint64_t fingerprint);
   // A group's mask table (in work_buffer(), survey::kMaskMaterials records) and the pool slots it holds.
@@ -471,6 +485,15 @@ class Manager {
   uint32_t draw_instance_count_ = 0;  // in that frame's region
   uint32_t last_check_instances_ = 0;  // in the last check's TLAS (for the log)
   std::unordered_map<uint64_t, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO> draw_prebuilds_;  // by triangles
+  // Masked sections' masks in the pool: per section its slot and the frame it was last copied (copied again every
+  // kDrawMaskRefresh frames: the game streams finer mips in by replacing the texture).
+  struct DrawMask {
+    uint32_t slot = 0;
+    uint64_t copied = 0;
+  };
+  std::unordered_map<uint64_t, DrawMask> draw_masks_;
+  static constexpr uint64_t kDrawMaskRefresh = 600;
+  static constexpr uint32_t kMaxDrawMasks = 512, kDrawMaskCopiesPerList = 8;
   struct PendingCheck {
     bool sampled = false;
     uint64_t frame = 0;

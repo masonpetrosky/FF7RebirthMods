@@ -1420,6 +1420,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   struct Item {
     const DrawRecord* d;
     uint32_t triangles, instance_first;
+    uint32_t mask_record = 0, record = 0, copy_slot = kNoWord;  // masked: its mask's record and its mesh record
     Range soup, blas, scratch;
     std::vector<accel::SoupGeometry> geometries;
     std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> descs;
@@ -1428,6 +1429,15 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   std::vector<Item> items;
   items.reserve(records.size());
   const D3D12_GPU_VIRTUAL_ADDRESS soup_va = soup_->GetGPUVirtualAddress(), blas_va = blas_->GetGPUVirtualAddress();
+  // Masked sections: one mesh record each, from one piece of the records (left opaque without one).
+  uint32_t masked = 0;
+  for (const DrawRecord& d : records) masked += d.masked && d.geometry.uvs != 0 && d.geometry.uv_stride != 0;
+  Range draw_records;
+  if (masked != 0 && !records_alloc_.Allocate(masked * 8, &draw_records)) {
+    stats_.draw_masks_no_room += masked;
+    masked = 0;
+  }
+  uint32_t next_record = draw_records.offset / 8, copies = 0;
   for (const DrawRecord& d : records) {
     const uint32_t triangles = d.geometry.index_count / 3;
     const uint32_t instances = d.skinned ? 1 : d.instance_count;
@@ -1439,19 +1449,46 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     Item it;
     it.d = &d;
     it.triangles = triangles;
+    // A masked section's mask: its pool slot (copied now when new or due again), its mesh record.
+    if (masked != 0 && d.masked && d.geometry.uvs != 0 && d.geometry.uv_stride != 0) {
+      auto m = draw_masks_.find(d.section);
+      if (m == draw_masks_.end() && draw_masks_.size() < kMaxDrawMasks) {
+        Range slot;
+        if (mask_alloc_.Allocate(256, &slot)) m = draw_masks_.emplace(d.section, DrawMask{slot.offset / 256, 0}).first;
+      }
+      if (m == draw_masks_.end()) {
+        ++stats_.draw_masks_no_room;
+      } else {
+        const bool due = m->second.copied == 0 || frame_ - m->second.copied >= kDrawMaskRefresh;
+        if (due && copies < kDrawMaskCopiesPerList) {
+          it.copy_slot = m->second.slot;
+          m->second.copied = frame_;
+          ++copies;
+        }
+        // A mask never copied yet (no copy left in this list) stays opaque this time.
+        if (m->second.copied != 0) {
+          it.mask_record = 0xC0000000u | (draws::kMaskGrid - 1) << 21 | (draws::kMaskGrid - 1) << 12 |
+                           (m->second.slot & 0xFFFu);
+          it.record = next_record++;
+        }
+      }
+    }
     if (!soup_alloc_.Allocate(triangles, &it.soup)) {
       ++stats_.draws_no_room;
       continue;
     }
     it.geometries = {{soup_va + uint64_t{it.soup.offset} * 36, triangles}};
     it.inputs = accel::BlasInputs(it.geometries, &it.descs,
-                                  D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD);
-    // The sizes depend on the triangle count alone (one geometry, the same flags): asked once per count.
-    auto known = draw_prebuilds_.find(triangles);
+                                  D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
+                                  it.mask_record != 0 ? D3D12_RAYTRACING_GEOMETRY_FLAG_NONE
+                                                      : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE);
+    // The sizes depend on the triangle count and the geometry's flags alone (one geometry): asked once per pair.
+    const uint64_t prebuild_key = uint64_t{triangles} * 2 + (it.mask_record != 0 ? 1 : 0);
+    auto known = draw_prebuilds_.find(prebuild_key);
     if (known == draw_prebuilds_.end()) {
       D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
       device5_->GetRaytracingAccelerationStructurePrebuildInfo(&it.inputs, &info);
-      known = draw_prebuilds_.emplace(triangles, info).first;
+      known = draw_prebuilds_.emplace(prebuild_key, info).first;
     }
     const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO& info = known->second;
     if (info.ResultDataMaxSizeInBytes > blas_bytes_ ||
@@ -1482,6 +1519,11 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     if (slot != kSlots) slots_[slot].state = SlotState::kFree;
     if (!items.empty()) draw_instance_count_ = items.front().instance_first;
     stats_.draws_no_room += items.size();
+    if (draw_records.bytes != 0) records_alloc_.FreeNow(draw_records);
+    for (const Item& it : items)  // their copies were not recorded: due again
+      if (it.copy_slot != kNoWord)
+        for (auto& [section, m] : draw_masks_)
+          if (m.slot == it.copy_slot && m.copied == frame_) m.copied = 0;
     list4->Release();
     return;
   }
@@ -1503,11 +1545,21 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     }
     draws::Outputs out;
     out.soup = soup_va;
+    if (it.mask_record != 0) {
+      Use(list, soup_uv_, &work->soup_uv, ListWork::State::kUav);
+      out.soup_uv = soup_uv_->GetGPUVirtualAddress();
+    }
     out.soup_first = it.soup.offset;
     out.soup_triangles = soup_triangles_;
     out.counters = work_va;
     out.counters_offset = counters.offset + 16 * static_cast<uint32_t>(i);
     draws::RecordGeometry(list, it.d->geometry, out);
+    // Its mask, when due, through the same heap.
+    if (it.copy_slot != kNoWord) {
+      Use(list, masks_, &work->masks, ListWork::State::kUav);
+      draws::RecordCopyMask(list, it.d->mask, masks_->GetGPUVirtualAddress(), it.copy_slot);
+      ++stats_.draw_masks_copied;
+    }
   }
   // The BLASes.
   Use(list, soup_, &work->soup, ListWork::State::kRead);
@@ -1537,6 +1589,14 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     in.blas = blas_va + it.blas.offset;
     in.id = 0x800000u | (it.instance_first & 0x7FFFFFu);
     in.mask = d.casts ? draws::kAllInstances : draws::kAllInstances & ~draws::kCasters;
+    if (it.mask_record != 0) {  // its ID names its mesh record, which its instance pass writes
+      Use(list, records_, &work->mesh_records, ListWork::State::kUav);
+      in.id = it.record;
+      in.records = records_->GetGPUVirtualAddress();
+      in.soup_first = it.soup.offset;
+      in.mask_record = it.mask_record;
+      ++stats_.draws_masked;
+    }
     in.view = d.view;
     if (d.skinned) {
       in.primitive = d.primitive;
@@ -1558,6 +1618,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     blas_alloc_.Free(it.blas, frame_);
     scratch_alloc_.Free(it.scratch, frame_);
   }
+  if (draw_records.bytes != 0) records_alloc_.Free(draw_records, frame_);
   // Exactly the counters: the allocation is rounded up to 256 bytes, and what lies past them is stale.
   AddBulk(slot, Bulk::What::kDrawCounters, 0, 0, {counters.offset, 16 * static_cast<uint32_t>(items.size())});
   work_alloc_.Free(counters, frame_);
@@ -2281,13 +2342,15 @@ std::vector<std::string> Manager::Report() {
            "Streaming this window: first builds %llu; rebuilds started %llu, done %llu, nothing to rebuild %llu; "
            "meshes cut finer %llu, coarser %llu (triangle counts changed with the same cut: %llu); prefabs rebuilt "
            "%llu, kept %llu. Now %u groups with changed mips wait for a rebuild. Characters and props for the check: "
-           "%llu sections, %.2f M triangles (no room %llu; triangles out of range %llu, bone rows out of range %llu).",
+           "%llu sections, %.2f M triangles (no room %llu; triangles out of range %llu, bone rows out of range %llu); "
+           "masked %llu (masks copied %llu, left opaque for want of room %llu).",
            d(n.first_builds, o.first_builds), d(n.rebuilds, o.rebuilds), d(n.rebuilds_done, o.rebuilds_done),
            d(n.rebuilds_unchanged, o.rebuilds_unchanged), d(n.meshes_finer, o.meshes_finer),
            d(n.meshes_coarser, o.meshes_coarser), d(n.meshes_unexpected, o.meshes_unexpected),
            d(n.prefabs_rebuilt, o.prefabs_rebuilt), d(n.prefabs_reused, o.prefabs_reused), waiting,
            d(n.draws, o.draws), (n.draw_triangles - o.draw_triangles) / 1e6, d(n.draws_no_room, o.draws_no_room),
-           d(n.draw_inactive, o.draw_inactive), d(n.draw_bones_out, o.draw_bones_out));
+           d(n.draw_inactive, o.draw_inactive), d(n.draw_bones_out, o.draw_bones_out), d(n.draws_masked, o.draws_masked),
+           d(n.draw_masks_copied, o.draw_masks_copied), d(n.draw_masks_no_room, o.draw_masks_no_room));
   lines.push_back(line);
   uint32_t masked_groups = 0;
   for (const auto& [fp, g] : groups_) masked_groups += g.masked_frame != 0 && frame_ - g.masked_frame <= kMaskSeenFrames;

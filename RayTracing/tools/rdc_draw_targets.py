@@ -7,7 +7,8 @@ Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_draw_targets.py and:
   RDC_OUT    output directory (created)
 Writes draw_targets.json: per draw its event, depth target (resource, size, format), viewport, vertex and pixel
 shaders, vertex buffer 0 (positions: resource, offset), index buffer (resource, offset, stride) and the draw's index
-range, instance count and the resource names it binds to the vertex shader that say what kind of draw it is.
+range, instance count, the resource names its vertex shader binds (which say what kind of draw it is) and those its
+pixel shader binds (a shadow depth draw with a pixel shader reading `Material_Texture2D_5` is cut out by a mask).
 """
 import json
 import os
@@ -54,6 +55,8 @@ def main():
         names = []
         if refl is not None:
             names = [r.name for r in refl.readOnlyResources] + [c.name for c in refl.constantBlocks]
+        prefl = pipe.GetShaderReflection(rd.ShaderStage.Pixel)
+        ps_names = [r.name for r in prefl.readOnlyResources] if prefl is not None else []
         vbs = pipe.GetVBuffers()
         vb0 = vbs[0] if vbs else None
         ib = pipe.GetIBuffer()
@@ -67,7 +70,7 @@ def main():
             "vs": int(pipe.GetShader(rd.ShaderStage.Vertex)), "ps": int(pipe.GetShader(rd.ShaderStage.Pixel)),
             "vb0": [int(vb0.resourceId), int(vb0.byteOffset), int(vb0.byteStride)] if vb0 else None,
             "ib": [int(ib.resourceId), int(ib.byteOffset), int(ib.byteStride)],
-            "bindings": names,
+            "bindings": names, "psBindings": ps_names,
         })
     with open(os.path.join(OUT_DIR, "draw_targets.json"), "w", encoding="utf-8") as f:
         json.dump(records, f, indent=0)

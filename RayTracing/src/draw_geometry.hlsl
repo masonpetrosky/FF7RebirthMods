@@ -7,12 +7,19 @@
 //                     in mesh space (36 bytes). Every index, vertex and bone row is checked: a triangle with a vertex
 //                     out of range is stored inactive (NaN), a bone row out of range is left out, and both are counted.
 //                     The first 64 triangles' indices and unskinned positions make the section's fingerprint.
+//                     A masked section (uv_stride not 0) also stores each triangle's three UVs of its first UV channel
+//                     (half2, from Uvs) in SoupUv at the same slot (12 bytes), for the alpha test (alpha.hlsli).
 //   ClearCounters     index_count dwords of Counters from counters_offset to 0 (the counters accumulate with atomics, so
 //                     a section's are cleared before its geometry pass runs again).
 //   CharacterInstance one thread: the instance of a skinned section: Primitive's LocalToWorld (rows 0-3 at 0) and
 //                     View_PreViewTranslation (View +1248), as the game's vertex shader places it.
 //   PropInstances     a thread per instance of a GPU scene draw: its primitive ID (InstanceData, uint32 apart by
 //                     id_stride), LocalToWorld from the GPU scene (rows 28 id .. 28 id + 3) and the same translation.
+//                     Both also write a masked section's mesh record (mask_record not 0) at its InstanceID.
+//   CopyMask          a thread per word of a mask slot: the section's mask (Material_Texture2D_5, through the game's
+//                     descriptor) on a kMaskGrid x kMaskGrid grid, a texel kept where the red sampled bilinearly at
+//                     the cell's centre, at the mip nearest kMaskGrid texels across, is at least one half, as the
+//                     game's shadow pass keeps it (docs/recon.md, "What casts the game's shadows").
 // Instances are D3D12_RAYTRACING_INSTANCE_DESCs (64 bytes) written to Instances at instance_first. Geometry is
 // compiled twice: SKINNED 1 for characters, 0 for props (which then never refer to the skin or the bones).
 // SPDX-License-Identifier: MIT
@@ -22,6 +29,9 @@ ByteAddressBuffer PositionData : register(t1);  // the game's vertex buffer 0 (1
 ByteAddressBuffer SkinData : register(t2);      // characters: vertex buffer 3; props: their instances' primitive IDs
 Buffer<float4> BoneMatrices : register(t3);     // characters, through the game's own descriptor
 StructuredBuffer<float4> Scene : register(t4);  // props: View_PrimitiveSceneData, through the game's own descriptor
+ByteAddressBuffer Uvs : register(t5);           // masked sections: the first UV channel (half2, uv_stride apart)
+Texture2D<float4> MaskTexture : register(t6);   // CopyMask: the section's mask, through the game's own descriptor
+SamplerState MaskSampler : register(s0);        // bilinear, wrapping
 
 cbuffer Primitive : register(b0) {
   float4 LocalToWorld[4];  // rows: x, y, z, translation
@@ -33,6 +43,9 @@ cbuffer View : register(b1) {
 RWByteAddressBuffer Soup : register(u0);       // 36 bytes a triangle
 RWByteAddressBuffer Instances : register(u1);  // 64 bytes an instance
 RWByteAddressBuffer Counters : register(u2);   // at counters_offset: fingerprint (two words), inactive, bones out
+RWByteAddressBuffer SoupUv : register(u3);     // 12 bytes a triangle: three half2 UVs
+RWByteAddressBuffer Masks : register(u4);      // the mask pool: kMaskSlotBytes a slot
+RWByteAddressBuffer Records : register(u5);    // mesh records (uint2 each, alpha.hlsli)
 
 cbuffer Constants : register(b2) {
   uint index_byte_offset;  // the section's first index within IndexData
@@ -52,7 +65,13 @@ cbuffer Constants : register(b2) {
   uint instance_count;     // props
   uint index_bytes;        // bytes readable in IndexData (root views have no bounds checks: every read is checked)
   uint skin_bytes;         // bytes readable in SkinData
+  uint uv_stride;          // masked sections: bytes between a vertex's UVs in Uvs (0: no UVs)
+  uint uv_bytes;           // bytes readable in Uvs
+  uint mask_slot;          // CopyMask: the pool slot
+  uint mask_record;        // instances of a masked section: its mask's record (0: no record to write)
 };
+
+static const uint kMaskGrid = 512, kMaskSlotBytes = 32768;  // draws.hpp, survey.hpp
 
 static const uint kNaN = 0x7FC00000u;
 
@@ -135,6 +154,16 @@ float3 Skin(uint vertex, float3 p, inout uint bones_out) {
       p[k] = Skin(v[k], raw, bones_out);
     }
   }
+  if (uv_stride != 0) {
+    uint3 uv = uint3(0, 0, 0);
+    if (ok) {
+      [unroll] for (uint k = 0; k < 3; ++k) {
+        const uint from = v[k] * uv_stride;
+        uv[k] = uv_bytes >= 4 && from <= uv_bytes - 4 && from / uv_stride == v[k] ? Uvs.Load(from) : 0;
+      }
+    }
+    SoupUv.Store3((soup_first + t) * 12, uv);
+  }
   const uint at = (soup_first + t) * 36;
   if (ok) {
     Soup.Store3(at, asuint(p[0]));
@@ -167,9 +196,15 @@ void WriteInstance(uint index, float4 rows[4], float3 translation) {
   Instances.Store2(at + 56, uint2(blas_low, blas_high));
 }
 
+// A masked section's mesh record, at its InstanceID: its first triangle's UV soup slot and its mask's record.
+void WriteRecord() {
+  if (mask_record != 0) Records.Store2((instance_id & 0xFFFFFFu) * 8, uint2(soup_first, mask_record));
+}
+
 [numthreads(1, 1, 1)] void CharacterInstance() {
   float4 rows[4] = {LocalToWorld[0], LocalToWorld[1], LocalToWorld[2], LocalToWorld[3]};
   WriteInstance(instance_first, rows, ViewRows[78].xyz);
+  WriteRecord();
 }
 
 [numthreads(64, 1, 1)] void PropInstances(uint3 thread : SV_DispatchThreadID) {
@@ -186,4 +221,20 @@ void WriteInstance(uint index, float4 rows[4], float3 translation) {
   }
   WriteInstance(instance_first + i, rows, ViewRows[78].xyz);
   if (!ok) Instances.Store(instance_first * 64 + i * 64 + 48, 0);  // mask 0: never hit
+  if (i == 0) WriteRecord();
+}
+
+[numthreads(64, 1, 1)] void CopyMask(uint3 thread : SV_DispatchThreadID) {
+  const uint word = thread.x;
+  if (word >= kMaskGrid * kMaskGrid / 32) return;
+  uint width, height, mips;
+  MaskTexture.GetDimensions(0, width, height, mips);
+  const float lod = max(log2(float(max(max(width, height), 1u)) / kMaskGrid), 0.0);
+  const uint y = word / (kMaskGrid / 32), x0 = word % (kMaskGrid / 32) * 32;
+  uint bits = 0;
+  for (uint k = 0; k < 32; ++k) {
+    const float2 uv = (float2(x0 + k, y) + 0.5) / kMaskGrid;
+    if (MaskTexture.SampleLevel(MaskSampler, uv, lod).x >= 0.5) bits |= 1u << k;
+  }
+  Masks.Store(mask_slot * kMaskSlotBytes + word * 4, bits);
 }

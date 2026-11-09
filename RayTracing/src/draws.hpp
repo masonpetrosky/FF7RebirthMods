@@ -18,6 +18,10 @@ namespace ff7rt::draws {
 // docs/recon.md, "What casts the game's shadows") is in the TLAS without kCasters.
 constexpr uint32_t kCasters = 0x01, kAllInstances = 0xFF;
 
+// A masked section's mask in the mask pool: the material's mask texture resampled to kMaskGrid x kMaskGrid bits
+// (a slot of survey::kMaskSlotBytes), so its record is known without reading the texture's size.
+constexpr uint32_t kMaskGrid = 512;
+
 // One section's geometry: its indices and positions (and, for a character, its skin and bones).
 struct Geometry {
   D3D12_GPU_VIRTUAL_ADDRESS indices = 0;   // 4-byte aligned, at or before the section's first index
@@ -33,12 +37,17 @@ struct Geometry {
   uint32_t skin_stride = 0, skin_bytes = 0;
   uint32_t index_at = 0, weight_at = 4, extra_index_at = 0xFF, extra_weight_at = 0xFF;
   D3D12_GPU_DESCRIPTOR_HANDLE bones = {};
+  // Masked sections: the first UV channel (R16G16_FLOAT, `uv_stride` bytes a vertex, from its offset in the vertex),
+  // whose three values per triangle go to the UV soup beside its positions. 0: none.
+  D3D12_GPU_VIRTUAL_ADDRESS uvs = 0;
+  uint32_t uv_stride = 0, uv_bytes = 0;
 };
 
 // Where the section's triangles and its counters go (counters: 16 bytes at `counters` + offset: fingerprint (two
 // words), triangles stored inactive, bone rows out of range).
 struct Outputs {
-  D3D12_GPU_VIRTUAL_ADDRESS soup = 0;  // 36 bytes a triangle
+  D3D12_GPU_VIRTUAL_ADDRESS soup = 0;     // 36 bytes a triangle
+  D3D12_GPU_VIRTUAL_ADDRESS soup_uv = 0;  // 12 bytes a triangle (three half2), when the geometry has UVs
   uint32_t soup_first = 0, soup_triangles = 0;
   D3D12_GPU_VIRTUAL_ADDRESS counters = 0;
   uint32_t counters_offset = 0;
@@ -57,6 +66,10 @@ struct Instances {
   D3D12_GPU_VIRTUAL_ADDRESS ids = 0;
   uint32_t id_stride = 4, id_bytes = 0, count = 0;
   D3D12_GPU_DESCRIPTOR_HANDLE scene = {};
+  // A masked section: its mesh record (alpha.hlsli: its first triangle's UV soup slot and its mask record), written
+  // at `records` + 8 `id` by the same pass; its BLAS's geometry is not opaque, so rays test the mask.
+  D3D12_GPU_VIRTUAL_ADDRESS records = 0;
+  uint32_t soup_first = 0, mask_record = 0;
 };
 
 bool Initialize(ID3D12Device* device, std::string* error);
@@ -68,6 +81,11 @@ void Shutdown();
 void RecordClearCounters(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS counters, uint32_t offset,
                          uint32_t dwords);
 void RecordGeometry(ID3D12GraphicsCommandList* list, const Geometry& g, const Outputs& out);
+// Copies a masked section's mask (the game's descriptor of its Material_Texture2D_5) into pool slot `slot` of
+// `masks`: kMaskGrid x kMaskGrid bits, a texel kept where the texture's red, sampled bilinearly at the mip nearest
+// kMaskGrid texels across, is at least one half (the game's shadow pass's test). Returns the slot's mask record.
+uint32_t RecordCopyMask(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE mask,
+                        D3D12_GPU_VIRTUAL_ADDRESS masks, uint32_t slot);
 void RecordCharacterInstance(ID3D12GraphicsCommandList* list, const Instances& in);
 void RecordPropInstances(ID3D12GraphicsCommandList* list, const Instances& in);
 

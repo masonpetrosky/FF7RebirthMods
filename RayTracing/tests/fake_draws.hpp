@@ -13,6 +13,7 @@
 #include "capture_manager.hpp"
 #include "draws.hpp"
 #include "gpu.hpp"
+#include "textures.hpp"
 
 namespace ff7rt::test {
 
@@ -24,6 +25,13 @@ struct FakeDraw {
   std::vector<uint8_t> pos, skin, ids, idx, prim, clip;
   std::vector<float> bones;
   bool casts = true;  // casters.txt (tools/export_casters.py): the game draws this section into its shadow maps
+  bool cut = false;   // ... and cuts it out by its mask there
+  // masks.txt (tools/export_draw_masks.py): the first UV channel (uv_stride bytes a vertex) and the mask's mip.
+  std::vector<uint8_t> uv, mask;
+  uint32_t uv_stride = 0, mask_width = 0, mask_height = 0;
+  ID3D12Resource *uv_buf = nullptr, *mask_tex = nullptr;
+  D3D12_GPU_DESCRIPTOR_HANDLE mask_srv = {};
+  bool masked() const { return cut && mask_srv.ptr != 0 && uv_buf != nullptr; }
   bool skinned() const { return kind == 1; }
   uint32_t triangles() const { return index_count / 3; }
   // On the GPU.
@@ -52,10 +60,24 @@ class FakeDraws {
       draws.push_back(d);
     // Which cast shadows in the game, when the reference has the list (tools/export_casters.py).
     std::ifstream casters(root / "casters.txt");
-    uint32_t eid = 0, casts = 0;
-    while (casters >> eid >> casts)
+    uint32_t eid = 0, casts = 0, cut = 0;
+    while (casters >> eid >> casts >> cut)
       for (FakeDraw& f : draws)
-        if (f.eid == eid) f.casts = casts != 0;
+        if (f.eid == eid) f.casts = casts != 0, f.cut = cut != 0;
+    // The masked ones' UVs and masks.
+    std::ifstream masks(root / "masks.txt");
+    uint32_t uv_stride = 0, width = 0, height = 0, mip = 0, width0 = 0, height0 = 0;
+    uint32_t mask_count = 0;
+    while (masks >> eid >> uv_stride >> width >> height >> mip >> width0 >> height0)
+      for (FakeDraw& f : draws)
+        if (f.eid == eid && f.cut) {
+          f.uv = ReadFile(root / ("d" + std::to_string(eid) + "_uv.bin"));
+          f.mask = ReadFile(root / ("d" + std::to_string(eid) + "_mask.bin"));
+          f.uv_stride = uv_stride;
+          f.mask_width = width;
+          f.mask_height = height;
+          mask_count += !f.uv.empty() && !f.mask.empty();
+        }
     view = ReadArray<float>(root / "view.bin");
     scene = ReadArray<float>(root / "scene.bin");
     if (draws.empty() || view.size() < 1024 || scene.empty()) {
@@ -76,7 +98,7 @@ class FakeDraws {
         f.ids = ReadFile(file("ids"));
       }
     }
-    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, skinned + 1,
+    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, skinned + 1 + mask_count,
                                                   D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     if (FAILED(gpu.device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)))) {
       *error = "no descriptor heap";
@@ -98,6 +120,11 @@ class FakeDraws {
         f.prim_buf = gpu.Upload(f.prim);
       } else {
         f.ids_buf = gpu.Upload(f.ids);
+      }
+      if (f.cut && !f.uv.empty() && !f.mask.empty()) {
+        f.uv_buf = gpu.Default(f.uv.data(), f.uv.size());
+        f.mask_tex = Bc4Texture(gpu, f.mask, f.mask_width, f.mask_height);
+        if (f.mask_tex != nullptr) f.mask_srv = TextureSrv(gpu, f.mask_tex);
       }
     }
     return true;
@@ -128,6 +155,9 @@ class FakeDraws {
     return g;
   }
 
+  // The name the add-on gives a section across frames (DrawRecord::section): here one per draw.
+  static uint64_t Section(const FakeDraw& f) { return 0x5EC7000000000000ull | f.eid; }
+
   // The draw as the add-on records it at the draw.
   capture::DrawRecord Record(const FakeDraw& f) const {
     capture::DrawRecord r;
@@ -145,12 +175,21 @@ class FakeDraws {
     }
     r.heap = heap;
     r.casts = f.casts;
+    r.section = Section(f);
+    if (f.masked()) {
+      r.masked = true;
+      r.mask = f.mask_srv;
+      r.geometry.uvs = f.uv_buf->GetGPUVirtualAddress();
+      r.geometry.uv_stride = f.uv_stride;
+      r.geometry.uv_bytes = static_cast<uint32_t>(f.uv.size());
+    }
     return r;
   }
 
   ~FakeDraws() {
     for (FakeDraw& f : draws)
-      for (ID3D12Resource* r : {f.pos_buf, f.idx_buf, f.skin_buf, f.bones_buf, f.prim_buf, f.ids_buf})
+      for (ID3D12Resource* r : {f.pos_buf, f.idx_buf, f.skin_buf, f.bones_buf, f.prim_buf, f.ids_buf, f.uv_buf,
+                                f.mask_tex})
         if (r != nullptr) r->Release();
     for (ID3D12Resource* r : {view_buf, scene_buf})
       if (r != nullptr) r->Release();
@@ -158,6 +197,16 @@ class FakeDraws {
   }
 
  private:
+  // A texture's SRV (every mip) in the next free slot of the heap.
+  D3D12_GPU_DESCRIPTOR_HANDLE TextureSrv(Gpu& gpu, ID3D12Resource* texture) {
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
+    cpu.ptr += size_t{next_} * increment_;
+    gpu.device->CreateShaderResourceView(texture, nullptr, cpu);
+    D3D12_GPU_DESCRIPTOR_HANDLE handle = heap->GetGPUDescriptorHandleForHeapStart();
+    handle.ptr += uint64_t{next_++} * increment_;
+    return handle;
+  }
+
   D3D12_GPU_DESCRIPTOR_HANDLE Srv(Gpu& gpu, ID3D12Resource* buffer, DXGI_FORMAT format, uint32_t elements,
                                   uint32_t stride) {
     D3D12_SHADER_RESOURCE_VIEW_DESC desc = {};

@@ -572,6 +572,15 @@ int main(int argc, char** argv) {
   const int first_build_frames = frame;
   check(most_builds <= settings.blas_builds_per_frame,
         "A: " + std::to_string(most_builds) + " BLAS builds in one frame, over the budget");
+  // The masked characters' masks are copied a few a list, in check frames: checks until they are all in, so A and the
+  // checks after it see the same scene.
+  for (int round = 0; round < 8 && !draws_path.empty(); ++round) {
+    bool all_in = true;
+    for (const ff7rt::test::FakeDraw& f : fake_draws.draws)
+      if (f.masked() && manager.DrawMaskSlot(ff7rt::test::FakeDraws::Section(f)) == ~0u) all_in = false;
+    if (all_in) break;
+    run_check("masks");
+  }
   const ff7rt::capture::Manager::Stats before_check = manager.stats();
   const ff7rt::capture::CheckResult check_a = run_check("A");
   {

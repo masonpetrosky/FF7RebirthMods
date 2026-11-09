@@ -321,6 +321,22 @@ shadow passes' pixel shaders (`tools/rdc_draw_ps.py` with `RDC_MIN_TARGETS=0`, `
 - With the casters' mask: 1.82% of our shadowed pixels lit in the game, 8,023 of those 10,645 in its blur band.
   Checks kept in the test: at least 99.8% lit where the game is fully lit away from its shadows, at most 2.5% of ours
   lit in the game, clean under GPU-based validation.
+- Masked characters (built the same day): a section the game's shadow pass cuts out (its pixel shader reads
+  `Material_Texture2D_5`; the add-on keeps that flag with the section) gets, from the base pass draw, the mask's
+  descriptor and its first UV channel (`ATTRIBUTE5`, `R16G16_FLOAT`, vertex buffer 2). Its mask is copied on the GPU
+  through that descriptor into the mask pool as a 512 x 512 bit grid (bilinear at each cell's centre at the mip nearest
+  512 across, kept at 0.5), once per section and again every 600 frames (the game streams finer mips in by replacing
+  the texture; Kalm's NPC hair masks were 64 x 64 that frame); its triangles' UVs go to the UV soup and a mesh record
+  makes the environment's alpha test (`alpha.hlsli`) work for it unchanged. Offline: all 23 of Kalm's masked casters,
+  0 of 5.8 million cells differing from a decode of their BC4 mips (196,502 within 0.02 of a half left out); the depth
+  check's "ours nearer" samples 42 -> 13.
+- The hair still self-shadows where the game's is lit: on Cloud's head 172 pixels, rays from one strand hitting the
+  next 0.1-3 cm away. G-buffer B (`captures/lightatten_f8775/gbuffer_14481/tex2320`, B8G8R8A8: alpha's low four bits
+  the shading model) has default lit (1) almost everywhere, preintegrated skin (3, faces and arms, 6,768 pixels), hair
+  (7, 5,873 pixels), cloth (8, Cloud's clothes) and eye (9). Unreal's hair model keeps the strand's tangent in G-buffer
+  A, not a normal, so our normal offset and facing test are wrong there. Next: by shading model, hair offset toward the
+  sun only (a few cm), and skin, foliage, hair and eyes traced also when facing away (offset to the sun's side), as the
+  game lights their transmission from `.y` of the same texture.
 
 ## Probe session 1 (2026-11-08 15:17-15:19, build 272081d)
 

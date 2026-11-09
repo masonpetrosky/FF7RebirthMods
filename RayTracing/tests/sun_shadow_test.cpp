@@ -16,6 +16,8 @@
 //                 <light attenuation raw> <DeferredLightUniforms cbuffer> [--gbv] [--image <file>] [--detail <file>]
 //   The raws are tools/rdc_textures.py's mip 0 of G-buffer A (R10G10B10A2) and of LightAttenuationTexture (B8G8R8A8).
 //   --image: the game's .x, ours and where they differ, side by side (grayscale).
+// The masked characters' and props' masks (draws reference: casters.txt, masks.txt) are checked against a decode of
+// their BC4 mip: the copy keeps a cell where the mip sampled bilinearly at its centre is at least one half.
 //   --detail: for the diagnosis, the rays' hits (sun_shadow.hlsl, DETAIL) and the TLAS's instances: uint32 width,
 //   height, environment instances, character and prop instances, then 32 bytes a pixel, then 64 bytes an instance.
 // Exit code 0 when all of it holds and the debug layer reports no errors.
@@ -33,6 +35,7 @@
 #include "kSunVisibility.h"
 #include "kSunVisibilityDetail.h"
 #include "scene.hpp"
+#include "textures.hpp"
 
 namespace {
 
@@ -184,9 +187,65 @@ int main(int argc, char** argv) {
   };
   for (int i = 0; i < 300 && !all_ready(); ++i) run_frame();
   check(all_ready(), "the groups not built");
-  manager.RequestCheck();
-  for (int i = 0; i < 20 && checks.empty(); ++i) run_frame();
+  // Checks until every masked draw's mask is in (the add-on copies a few a list, and draws are taken in a check's
+  // frame): the rays use the last check's TLAS.
+  const auto masks_in = [&]() {
+    for (const ff7rt::test::FakeDraw& f : draws.draws)
+      if (f.masked() && manager.DrawMaskSlot(ff7rt::test::FakeDraws::Section(f)) == ~0u) return false;
+    return true;
+  };
+  for (int round = 0; round < 8; ++round) {
+    const size_t before = checks.size();
+    manager.RequestCheck();
+    for (int i = 0; i < 20 && checks.size() == before; ++i) run_frame();
+    if (masks_in() && checks.size() > before) break;
+  }
   check(!checks.empty() && checks.back().draw_instances != 0, "no check with the characters and props");
+
+  // The masked draws' masks: each cell against the spec's decode of the mip, sampled bilinearly (wrapping) at the
+  // cell's centre; cells within 0.02 of one half are left out (the GPU's BC4 decode and filter differ a little).
+  {
+    const std::vector<uint8_t> pool = gpu.Read(manager.masks(), manager.masks()->GetDesc().Width);
+    uint32_t masked_draws = 0, copied = 0;
+    uint64_t cells = 0, differ = 0, near_half = 0;
+    for (const ff7rt::test::FakeDraw& f : draws.draws) {
+      if (!f.masked()) continue;
+      ++masked_draws;
+      const uint32_t slot = manager.DrawMaskSlot(ff7rt::test::FakeDraws::Section(f));
+      if (slot == ~0u) continue;
+      ++copied;
+      const uint32_t w = f.mask_width, h = f.mask_height;
+      const auto texel = [&](int x, int y) {
+        return ff7rt::test::Bc4Texel(f.mask, w, static_cast<uint32_t>((x % int(w) + int(w)) % int(w)),
+                                     static_cast<uint32_t>((y % int(h) + int(h)) % int(h)));
+      };
+      for (uint32_t y = 0; y < ff7rt::draws::kMaskGrid; ++y)
+        for (uint32_t x = 0; x < ff7rt::draws::kMaskGrid; ++x) {
+          const float u = (x + 0.5f) / ff7rt::draws::kMaskGrid * w - 0.5f,
+                      v = (y + 0.5f) / ff7rt::draws::kMaskGrid * h - 0.5f;
+          const int x0 = static_cast<int>(std::floor(u)), y0 = static_cast<int>(std::floor(v));
+          const float fx = u - x0, fy = v - y0;
+          const float value = (texel(x0, y0) * (1 - fx) + texel(x0 + 1, y0) * fx) * (1 - fy) +
+                              (texel(x0, y0 + 1) * (1 - fx) + texel(x0 + 1, y0 + 1) * fx) * fy;
+          if (std::fabs(value - 0.5f) < 0.02f) {
+            ++near_half;
+            continue;
+          }
+          const uint32_t t = y * ff7rt::draws::kMaskGrid + x;
+          const size_t at = size_t{slot} * 32768 + (t >> 5) * 4;
+          uint32_t word = 0;
+          memcpy(&word, pool.data() + at, 4);
+          ++cells;
+          differ += ((word >> (t & 31)) & 1u) != (value >= 0.5f ? 1u : 0u);
+        }
+    }
+    std::printf("masked draws %u, masks copied %u: %llu cells checked, %llu differ (%llu within 0.02 of a half left "
+                "out)\n",
+                masked_draws, copied, static_cast<unsigned long long>(cells), static_cast<unsigned long long>(differ),
+                static_cast<unsigned long long>(near_half));
+    check(masked_draws == 0 || copied == masked_draws, "masked draws without their mask copied");
+    check(differ <= cells / 1000, "mask cells differ from the decode: " + std::to_string(differ));
+  }
 
   // The rays: right after the check, while its characters' BLASes are still in their quarantine.
   D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0,

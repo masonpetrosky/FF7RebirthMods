@@ -28,7 +28,6 @@
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "capture_manager.hpp"
@@ -95,13 +94,16 @@ struct DrawLayout {
   uint32_t pos_slot = 0xFF;                     // ATTRIBUTE0: float3 positions at offset 0 of their own stream
   uint32_t skin_slot = 0xFF, index_at = 0xFF, weight_at = 0xFF, extra_index_at = 0xFF, extra_weight_at = 0xFF;
   uint32_t id_slot = 0xFF, id_offset = 0;       // ATTRIBUTE13: the primitive ID per instance
+  uint32_t uv_slot = 0xFF, uv_at = 0;           // ATTRIBUTE5: the first UV channel, R16G16_FLOAT
   ff7rt::Binding srv, view, primitive{0xFF, 0};
+  ff7rt::Binding mask{0xFF, 0};                 // the pixel shader's Material_Texture2D_5 (a masked material's mask)
 };
 
 struct PipelineInfo {
   ff7rt::PassKind pass = ff7rt::PassKind::kNone;
   Draw draw = Draw::none;
-  bool shadow_depth = false;  // a shadow depth pass's vertex shader (binds ShadowDepthPass)
+  bool shadow_depth = false;   // a shadow depth pass's vertex shader (binds ShadowDepthPass)
+  bool shadow_masked = false;  // ... with a pixel shader that cuts it out by Material_Texture2D_5
   DrawLayout layout;
 };
 
@@ -162,10 +164,12 @@ uint32_t FormatBytes(format f) {
 DrawLayout DrawLayoutOf(Draw draw, uint32_t count, const pipeline_subobject* subobjects) {
   DrawLayout l;
   const shader_desc* vs = nullptr;
+  const shader_desc* ps = nullptr;
   const input_element* elements = nullptr;
   uint32_t element_count = 0;
   for (uint32_t i = 0; i < count; ++i) {
     if (subobjects[i].type == pipeline_subobject_type::vertex_shader) vs = Shader(subobjects[i]);
+    if (subobjects[i].type == pipeline_subobject_type::pixel_shader) ps = Shader(subobjects[i]);
     if (subobjects[i].type == pipeline_subobject_type::input_layout) {
       elements = static_cast<const input_element*>(subobjects[i].data);
       element_count = subobjects[i].count;
@@ -189,6 +193,9 @@ DrawLayout DrawLayoutOf(Draw draw, uint32_t count, const pipeline_subobject* sub
       case 4:
         if (e.format == format::r8g8b8a8_unorm) l.weight_at = offset;
         break;
+      case 5:
+        if (e.format == format::r16g16_float) l.uv_slot = e.buffer_binding, l.uv_at = offset;
+        break;
       case 14:
         if (e.format == format::r8g8b8a8_uint) l.extra_index_at = offset;
         break;
@@ -211,6 +218,11 @@ DrawLayout DrawLayoutOf(Draw draw, uint32_t count, const pipeline_subobject* sub
   l.srv = infos[0].binding;
   l.view = infos[1].binding;
   if (draw == Draw::skinned) l.primitive = infos[2].binding;
+  // A masked material's mask, used when the game's shadow pass cuts this section out (RecordDraw).
+  if (ps != nullptr && ff7rt::ContainsName(ps->code, ps->code_size, "Material_Texture2D_5")) {
+    ff7rt::ResourceInfo mask;
+    if (g_reflection.DescribeResource(ps->code, ps->code_size, "Material_Texture2D_5", &mask)) l.mask = mask.binding;
+  }
   l.ok = l.pos_slot != 0xFF && (draw == Draw::skinned ? l.skin_slot != 0xFF && l.weight_at != 0xFF
                                                        : l.id_slot != 0xFF);
   return l;
@@ -228,6 +240,11 @@ void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_sub
       shadow_depth = shadow_depth || info.shadow_depth;
     }
   info.shadow_depth = shadow_depth;
+  if (shadow_depth)
+    for (uint32_t i = 0; i < count; ++i)
+      if (subobjects[i].type == pipeline_subobject_type::pixel_shader)
+        if (const shader_desc* ps = Shader(subobjects[i]))
+          info.shadow_masked = ff7rt::ContainsName(ps->code, ps->code_size, "Material_Texture2D_5");
   // A prepass mesh shader is the masked prepass only with a pixel shader that reads the masks (the opaque prepass's
   // reads none).
   if (info.pass == ff7rt::PassKind::kMasked) {
@@ -673,8 +690,10 @@ std::atomic<uint64_t> g_draws_not_casting{0};  // recorded draws whose section n
 // rays, as the game leaves it out of its shadow maps (faces, eyes, lashes, its lamp posts). Kept for the session:
 // a frame's shadow passes may be recorded after its base pass, on other threads.
 std::mutex g_casters_mutex;
-std::unordered_set<uint64_t> g_casters;
+constexpr uint8_t kCastsBit = 1, kMaskedBit = 2;  // a section's flags: drawn into a shadow map, cut out there by a mask
+std::unordered_map<uint64_t, uint8_t> g_casters;
 std::atomic<uint64_t> g_caster_draws{0};
+std::atomic<uint64_t> g_draws_masked{0};  // recorded draws given their mask
 
 uint64_t SectionKey(uint64_t index_buffer, uint64_t first_byte, uint32_t index_count) {
   uint64_t h = index_buffer * 0x9E3779B97F4A7C15ull;
@@ -689,14 +708,15 @@ void NoteCaster(const CommandListData& data, uint32_t first_index, uint32_t inde
   const uint64_t key = SectionKey(ib.buffer, ib.offset + uint64_t{first_index} * ib.stride, index_count);
   ++g_caster_draws;
   std::lock_guard lock(g_casters_mutex);
-  g_casters.insert(key);
+  g_casters[key] |= kCastsBit | (data.current.shadow_masked ? kMaskedBit : 0);
 }
 
-// Before the first shadow pass everything casts.
-bool Casts(uint64_t index_buffer, uint64_t first_byte, uint32_t index_count) {
-  const uint64_t key = SectionKey(index_buffer, first_byte, index_count);
+// A section's flags; before the first shadow pass everything casts.
+uint8_t CasterFlags(uint64_t key) {
   std::lock_guard lock(g_casters_mutex);
-  return g_casters.empty() || g_casters.count(key) != 0;
+  if (g_casters.empty()) return kCastsBit;
+  const auto it = g_casters.find(key);
+  return it != g_casters.end() ? it->second : 0;
 }
 std::mutex g_draw_skip_mutex;
 std::string g_draw_skip_why;
@@ -739,7 +759,9 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
   if (ib.buffer == 0 || (ib.stride != 2 && ib.stride != 4) || first + uint64_t{index_count} * ib.stride > ib_size ||
       ib_size - (first & ~uint64_t{3}) > 0xFFFFFFFFu)
     return SkipDraw("no index buffer in range");
-  r.casts = Casts(ib.buffer, first, index_count);
+  r.section = SectionKey(ib.buffer, first, index_count);
+  const uint8_t caster = CasterFlags(r.section);
+  r.casts = (caster & kCastsBit) != 0;
   g.indices = address(ib.buffer, first & ~uint64_t{3});
   g.index_byte_offset = static_cast<uint32_t>(first & 3);
   g.index_bytes = static_cast<uint32_t>(ib_size - (first & ~uint64_t{3}));
@@ -793,9 +815,28 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
     r.instance_count = instance_count;
     r.scene = srv;
   }
+  // A section the game's shadow pass cuts out by its mask: the base pass's descriptor of the mask and its UVs.
+  if ((caster & kMaskedBit) != 0 && l.uv_slot != 0xFF && l.mask.reg != 0xFF) {
+    const CommandListData::VertexBuffer& uv = data.vertex_buffers[l.uv_slot];
+    const uint64_t uv_size = size_of(uv.buffer), uv_from = uv.offset + l.uv_at;
+    ff7rt::Descriptors::Slot mask_slot;
+    if (uv.buffer != 0 && uv.stride >= 4 && uv_from % 4 == 0 && uv_from + 4 <= uv_size &&
+        descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::pixel,
+                                          l.mask.reg, l.mask.space, &mask_slot) &&
+        mask_slot.param < data.graphics.tables.size() && data.graphics.tables[mask_slot.param].handle != 0) {
+      r.mask = {data.graphics.tables[mask_slot.param].handle + uint64_t{mask_slot.binding} * g_srv_increment};
+      if (HeapOf(dev, r.mask.ptr) == r.heap) {
+        g.uvs = address(uv.buffer, uv_from);
+        g.uv_stride = uv.stride;
+        g.uv_bytes = static_cast<uint32_t>(std::min<uint64_t>(uv_size - uv_from, 0xFFFFFFFFu));
+        r.masked = true;
+      }
+    }
+  }
   g_manager.AtDraw(&data.work, r);
   ++g_draws_recorded;
   if (!r.casts) ++g_draws_not_casting;
+  if (r.masked) ++g_draws_masked;
 }
 
 bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index,
@@ -950,25 +991,29 @@ void OnPresent(command_queue* queue, swapchain*, const rect*, const rect*, uint3
     }
     Log(reshade::log::level::info, text + ".");
     {
-      static uint64_t last_recorded = 0, last_skipped = 0, last_not_casting = 0, last_caster_draws = 0;
+      static uint64_t last_recorded = 0, last_skipped = 0, last_not_casting = 0, last_caster_draws = 0,
+                      last_masked = 0;
       std::string draw_why;
       {
         std::lock_guard lock(g_draw_skip_mutex);
         draw_why = g_draw_skip_why;
       }
       const uint64_t recorded = g_draws_recorded.load(), skipped = g_draws_skipped.load(),
-                     not_casting = g_draws_not_casting.load(), caster_draws = g_caster_draws.load();
+                     not_casting = g_draws_not_casting.load(), caster_draws = g_caster_draws.load(),
+                     masked = g_draws_masked.load();
       size_t casters = 0;
       {
         std::lock_guard lock(g_casters_mutex);
         casters = g_casters.size();
       }
       snprintf(line, sizeof(line),
-               "Character and prop draws recorded for the check: %llu (casting no shadow in the game: %llu); skipped "
+               "Character and prop draws recorded for the check: %llu (casting no shadow in the game: %llu, with "
+               "their mask: %llu); skipped "
                "%llu%s%s. Skinned and GPU scene pipelines whose inputs are not the known ones: %u. Shadow depth "
                "draws %llu, pipelines %u; sections that cast %zu.",
                static_cast<unsigned long long>(recorded - last_recorded),
                static_cast<unsigned long long>(not_casting - last_not_casting),
+               static_cast<unsigned long long>(masked - last_masked),
                static_cast<unsigned long long>(skipped - last_skipped), draw_why.empty() ? "" : " (last: ",
                draw_why.empty() ? "" : (draw_why + ")").c_str(), g_draw_layouts_unknown.load(),
                static_cast<unsigned long long>(caster_draws - last_caster_draws), g_known_shadow_depth.load(),
@@ -978,6 +1023,7 @@ void OnPresent(command_queue* queue, swapchain*, const rect*, const rect*, uint3
       last_skipped = skipped;
       last_not_casting = not_casting;
       last_caster_draws = caster_draws;
+      last_masked = masked;
     }
     for (const std::string& report : g_manager.Report()) Log(reshade::log::level::info, report);
     // The check's distances, for an image (tools/check_image.py), when a dump folder is set.
