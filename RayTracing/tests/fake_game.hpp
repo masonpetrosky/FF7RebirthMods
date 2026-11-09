@@ -35,7 +35,7 @@ struct FakeExpected {
 };
 
 inline uint32_t FakeElementSize(const std::string& type) {
-  if (type == "u32" || type == "f32") return 4;
+  if (type == "u32" || type == "f32" || type == "f16x2") return 4;
   if (type == "u32x2") return 8;
   return static_cast<uint32_t>(std::stoul(type.substr(1)));
 }
@@ -92,6 +92,7 @@ class FakeGame {
         srv.Format = v.type == "u32"     ? DXGI_FORMAT_R32_UINT
                      : v.type == "u32x2" ? DXGI_FORMAT_R32G32_UINT
                      : v.type == "f32"   ? DXGI_FORMAT_R32_FLOAT
+                     : v.type == "f16x2" ? DXGI_FORMAT_R16G16_FLOAT
                                          : DXGI_FORMAT_UNKNOWN;
         srv.Buffer.FirstElement = v.first;
         srv.Buffer.NumElements = v.count;

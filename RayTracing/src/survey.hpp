@@ -28,7 +28,7 @@ uint32_t DwordsPerElement(PassKind kind, uint32_t array);  // array 0 = the cont
 // The game's descriptors and constant buffers of one dispatch.
 struct GameBindings {
   PassKind kind = PassKind::kNone;
-  D3D12_GPU_DESCRIPTOR_HANDLE tables[8] = {};  // per resource of the kind, PassResources order
+  D3D12_GPU_DESCRIPTOR_HANDLE tables[12] = {};  // per resource of the kind, PassResources order
   D3D12_GPU_VIRTUAL_ADDRESS globals = 0;       // $Globals (b0)
   D3D12_GPU_VIRTUAL_ADDRESS groups = 0;        // MassiveEnvironmentRenderingGroups (b2), base pass only
 };
@@ -45,7 +45,8 @@ struct Outputs {
   uint32_t request_count = 0;
   uint32_t list_capacity = 1u << 20;         // most work entries scanned
   D3D12_GPU_VIRTUAL_ADDRESS soup = 0;        // base pass: 36 bytes a triangle
-  uint32_t soup_triangles = 0;               // its size
+  D3D12_GPU_VIRTUAL_ADDRESS soup_uv = 0;     // base pass: 12 bytes a triangle, the same slots (three half2 UVs)
+  uint32_t soup_triangles = 0;               // their size
   uint32_t max_meshes = 0, max_entries = 0;  // base pass: the largest mesh and entry counts among the requests
 };
 

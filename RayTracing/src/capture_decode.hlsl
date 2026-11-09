@@ -7,6 +7,7 @@
 //   Size:   one thread per mesh (decode_core.hlsli SizeMesh). The counts are read back and the CPU places the meshes.
 //   Decode: one group of 64 threads per entry (DecodeEntry), at MeshBase[mesh] + the entry's offset.
 // Root descriptors have no bounds checks, so every index is checked against the copies' sizes (decode_core.hlsli).
+// This path copies no UVs: it writes none (texcoord_count 0); the game's path does (game_survey.hlsl).
 // SPDX-License-Identifier: MIT
 
 ByteAddressBuffer Meshlets : register(t0);             // 16 bytes per meshlet
@@ -35,7 +36,7 @@ cbuffer Constants : register(b0) {
 };
 
 struct DecodeSizes {
-  uint entry_count, meshlet_count, uvi_count, prim_count, vertex_count, mesh_count, soup_triangles;
+  uint entry_count, meshlet_count, uvi_count, prim_count, vertex_count, mesh_count, soup_triangles, texcoord_count;
 };
 
 DecodeSizes Sizes() {
@@ -47,6 +48,7 @@ DecodeSizes Sizes() {
   s.vertex_count = vertex_count;
   s.mesh_count = mesh_count;
   s.soup_triangles = soup_triangles;
+  s.texcoord_count = 0;
   return s;
 }
 
@@ -54,6 +56,7 @@ uint4 LoadMeshlet(uint meshlet) { return Meshlets.Load4(meshlet * 16); }
 uint LoadUvi(uint index) { return UniqueVertexIndices.Load(index * 4); }
 uint LoadPrim(uint index) { return PrimitiveIndices.Load(index * 4); }
 uint3 LoadPosition(uint vertex) { return Positions.Load3(vertex * 12); }
+uint LoadTexcoord(uint vertex) { return 0; }
 uint2 LoadEntry(uint entry) { return Entries.Load2(entry * 8); }
 uint2 LoadRun(uint mesh) { return Runs.Load2(mesh * 16); }
 uint LoadEntryOffset(uint entry) { return EntryOffsets.Load(entry * 4); }
@@ -66,6 +69,7 @@ void StoreTriangle(uint slot, uint3 a, uint3 b, uint3 c) {
   Soup.Store3(at + 12, b);
   Soup.Store3(at + 24, c);
 }
+void StoreTriangleUvs(uint slot, uint3 uvs) {}
 void AddCounter(uint which, uint value) {
   uint previous;
   Counters.InterlockedAdd(which * 4, value, previous);

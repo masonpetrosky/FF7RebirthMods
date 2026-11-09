@@ -78,6 +78,7 @@ StructuredBuffer<Meshlet> MeshletsSRVs[] : register(t0, space3);
 Buffer<uint> UniqueVertexIndicesSRVs[] : register(t0, space4);
 Buffer<uint> PrimitiveIndicesSRVs[] : register(t0, space5);
 Buffer<float> PositionsSRVs[] : register(t0, space6);
+Buffer<float2> TexcoordsSRVs[] : register(t0, space7);  // R16G16_FLOAT, one per vertex: read by the decode alone
 cbuffer Globals : register(b0, space0) {
   float4 MassiveEnvironmentOrigin;  // +0
   uint4 GlobalsPadding[24];
@@ -400,11 +401,12 @@ uint2 RequestState(uint r) {
 //   DecodeFinish   (1): per request its outcome, and the status word of every request done here.
 #if KIND == KIND_BASE
 RWByteAddressBuffer Soup : register(u2, space99);
+RWByteAddressBuffer UvSoup : register(u3, space99);  // 12 bytes per soup slot: three half2 UVs
 
 static uint s_element, s_runs, s_entries, s_mesh_triangles, s_entry_offsets, s_mesh_base, s_soup_first, s_counters;
 
 struct DecodeSizes {
-  uint entry_count, meshlet_count, uvi_count, prim_count, vertex_count, mesh_count, soup_triangles;
+  uint entry_count, meshlet_count, uvi_count, prim_count, vertex_count, mesh_count, soup_triangles, texcoord_count;
 };
 
 uint4 LoadMeshlet(uint meshlet) {
@@ -418,6 +420,11 @@ uint3 LoadPosition(uint vertex) {
   return uint3(asuint(PositionsSRVs[e][vertex * 3]), asuint(PositionsSRVs[e][vertex * 3 + 1]),
                asuint(PositionsSRVs[e][vertex * 3 + 2]));
 }
+uint LoadTexcoord(uint vertex) {
+  // The view converts the game's halves to floats; converting back gives the same bits (a NaN stays a NaN).
+  const float2 uv = TexcoordsSRVs[NonUniformResourceIndex(s_element)][vertex];
+  return f32tof16(uv.x) | (f32tof16(uv.y) << 16);
+}
 uint2 LoadEntry(uint entry) { return Arena.Load2(s_entries + entry * 8); }
 uint2 LoadRun(uint mesh) { return Arena.Load2(s_runs + mesh * 16); }
 uint LoadEntryOffset(uint entry) { return Arena.Load(s_entry_offsets + entry * 4); }
@@ -430,6 +437,7 @@ void StoreTriangle(uint slot, uint3 a, uint3 b, uint3 c) {
   Soup.Store3(at + 12, b);
   Soup.Store3(at + 24, c);
 }
+void StoreTriangleUvs(uint slot, uint3 uvs) { UvSoup.Store3((s_soup_first + slot) * 12, uvs); }
 void AddCounter(uint which, uint value) {
   uint previous;
   Survey.InterlockedAdd(s_counters + which * 4, value, previous);
@@ -474,6 +482,7 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
   s.vertex_count = ArraySize(4, element).x / 3;
   s.mesh_count = rest.z;
   s.soup_triangles = rest.y;
+  TexcoordsSRVs[NonUniformResourceIndex(element)].GetDimensions(s.texcoord_count);
   return 1;
 }
 

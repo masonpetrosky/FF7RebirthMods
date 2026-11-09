@@ -104,6 +104,7 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, PassKind kind, std::string* 
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Survey
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Arena
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Soup (base pass)
+  root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 3, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // UvSoup (base pass)
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE);
   D3D12_ROOT_PARAMETER1 constants = {};
   constants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -212,6 +213,8 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   // requests; otherwise these parameters stay unset (binding the survey or arena buffer there instead would make one
   // buffer a shader resource and a UAV at once).
   if (out.soup != 0) list->SetComputeRootUnorderedAccessView(param, out.soup);
+  ++param;
+  if (out.soup != 0 && out.soup_uv != 0) list->SetComputeRootUnorderedAccessView(param, out.soup_uv);
   ++param;
   if (out.requests != 0) list->SetComputeRootShaderResourceView(param, out.requests);
   ++param;

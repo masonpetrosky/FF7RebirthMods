@@ -5,6 +5,7 @@
 #include <d3dcommon.h>
 
 #include <iterator>
+#include <string_view>
 
 namespace ff7rt {
 namespace {
@@ -45,6 +46,8 @@ constexpr PassResource kBase[] = {
     {"UniqueVertexIndicesSRVs", 0, 4, kTyped, kUint, 0, true},
     {"PrimitiveIndicesSRVs", 0, 5, kTyped, kUint, 0, true},
     {"PositionsSRVs", 0, 6, kTyped, kFloat, 0, true},
+    // Read by the decode alone (not copied; after the copyable arrays): R16G16_FLOAT views, Buffer<half2> in the game.
+    {"TexcoordsSRVs", 0, 7, kTyped, kFloat, 0, true},
 };
 
 struct Constant {
@@ -131,6 +134,14 @@ const char* PassName(PassKind kind) {
     case PassKind::kBase: return "base";
     default: return "none";
   }
+}
+
+uint32_t FirstArrayResource(PassKind kind) {
+  size_t count = 0;
+  const PassResource* resources = PassResources(kind, &count);
+  for (size_t i = 0; i < count; ++i)
+    if (std::string_view(resources[i].name) == "ControlPointsSRVs") return static_cast<uint32_t>(i);
+  return 0;
 }
 
 const PassResource* PassResources(PassKind kind, size_t* count) {

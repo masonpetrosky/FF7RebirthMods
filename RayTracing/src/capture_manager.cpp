@@ -246,6 +246,8 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   copies_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, copies_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
   work_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, work_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
   soup_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, soup_bytes, uav, D3D12_RESOURCE_STATE_COMMON);
+  soup_uv_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{soup_triangles_} * 12, uav,
+                        D3D12_RESOURCE_STATE_COMMON);
   blas_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, blas_bytes_, uav,
                      D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
   scratch_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scratch_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
@@ -263,9 +265,9 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                        D3D12_RESOURCE_STATE_GENERIC_READ);
   draw_instances_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kDrawRegions} * kMaxDrawInstances * 64, uav,
                                D3D12_RESOURCE_STATE_COMMON);
-  if (copies_ == nullptr || work_ == nullptr || soup_ == nullptr || blas_ == nullptr || scratch_ == nullptr ||
-      instances_ == nullptr || survey_ == nullptr || readback_ == nullptr || bulk_ == nullptr || upload_ == nullptr ||
-      tables_ == nullptr || draw_instances_ == nullptr) {
+  if (copies_ == nullptr || work_ == nullptr || soup_ == nullptr || soup_uv_ == nullptr || blas_ == nullptr ||
+      scratch_ == nullptr || instances_ == nullptr || survey_ == nullptr || readback_ == nullptr || bulk_ == nullptr ||
+      upload_ == nullptr || tables_ == nullptr || draw_instances_ == nullptr) {
     *error = "the capture's buffers could not be created";
     return false;
   }
@@ -369,6 +371,7 @@ void Manager::Shutdown() {
   for (auto& [queue, q] : queues_) compute::Release(q.fence);
   queues_.clear();
   for (IUnknown* p : {static_cast<IUnknown*>(copies_), static_cast<IUnknown*>(work_), static_cast<IUnknown*>(soup_),
+                      static_cast<IUnknown*>(soup_uv_),
                       static_cast<IUnknown*>(blas_), static_cast<IUnknown*>(scratch_),
                       static_cast<IUnknown*>(instances_), static_cast<IUnknown*>(tlas_),
                       static_cast<IUnknown*>(tlas_scratch_), static_cast<IUnknown*>(survey_),
@@ -381,8 +384,8 @@ void Manager::Shutdown() {
                       static_cast<IUnknown*>(check_list_), static_cast<IUnknown*>(draw_instances_),
                       static_cast<IUnknown*>(device5_)})
     compute::Release(p);
-  copies_ = work_ = soup_ = blas_ = scratch_ = instances_ = tlas_ = tlas_scratch_ = survey_ = readback_ = bulk_ =
-      upload_ = tables_ = nullptr;
+  copies_ = work_ = soup_ = soup_uv_ = blas_ = scratch_ = instances_ = tlas_ = tlas_scratch_ = survey_ = readback_ =
+      bulk_ = upload_ = tables_ = nullptr;
   heap_ = nullptr;
   instance_pso_ = check_pso_ = check_clear_ = nullptr;
   instance_root_ = check_root_ = nullptr;
@@ -1354,7 +1357,10 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
     }
     Use(list, survey_, &work->survey, ListWork::State::kUav);
     Use(list, work_, &work->work, ListWork::State::kUav);
-    if (!s.requests.empty()) Use(list, soup_, &work->soup, ListWork::State::kUav);
+    if (!s.requests.empty()) {
+      Use(list, soup_, &work->soup, ListWork::State::kUav);
+      Use(list, soup_uv_, &work->soup_uv, ListWork::State::kUav);
+    }
     survey::Outputs out;
     out.survey = survey_->GetGPUVirtualAddress();
     out.survey_offset = slot * survey::kRecordStride;
@@ -1364,6 +1370,7 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
     out.request_count = static_cast<uint32_t>(s.requests.size());
     if (!s.requests.empty()) {
       out.soup = soup_->GetGPUVirtualAddress();
+      out.soup_uv = soup_uv_->GetGPUVirtualAddress();
       out.soup_triangles = soup_triangles_;
       out.max_meshes = max_meshes;
       out.max_entries = max_entries;

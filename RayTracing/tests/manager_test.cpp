@@ -63,6 +63,28 @@ uint64_t SortedHash(std::vector<Triangle> triangles) {
   return h;
 }
 
+// A triangle with its vertices' first UVs: 36 bytes of positions, then three half2 (the UV soup's 12 bytes).
+using TriangleUv = std::array<uint8_t, 48>;
+
+// A half's bits with every NaN made one quiet NaN: the decode reads the game's halves as floats and converts them
+// back (f32tof16), which keeps every other value's bits.
+void CanonicalHalves(TriangleUv* t) {
+  for (size_t at = 36; at < 48; at += 2) {
+    uint16_t h;
+    memcpy(&h, t->data() + at, 2);
+    if ((h & 0x7C00) == 0x7C00 && (h & 0x03FF) != 0) h = 0x7E00;
+    memcpy(t->data() + at, &h, 2);
+  }
+}
+
+uint64_t SortedHashUv(std::vector<TriangleUv> triangles) {
+  for (TriangleUv& t : triangles) CanonicalHalves(&t);
+  std::sort(triangles.begin(), triangles.end());
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (const TriangleUv& t : triangles) h = Fnv(t.data(), t.size(), h);
+  return h;
+}
+
 template <class T>
 T Load(const std::vector<uint8_t>& bytes, size_t at) {
   T v{};
@@ -81,7 +103,7 @@ std::vector<T> As(const std::vector<uint8_t>& bytes) {
 struct GroupData {
   uint32_t element = 0;
   uint64_t fingerprint = 0;
-  std::vector<uint8_t> mesh_infos, nodes, positions;
+  std::vector<uint8_t> mesh_infos, nodes, positions, texcoords;  // texcoords: R16G16_FLOAT, 4 bytes a vertex
   std::vector<int32_t> lod_groups;  // 16 a group: first entry, count, ...
   std::vector<uint32_t> group_indices, meshlets, uvi, prims;
   std::vector<float> own_error;     // CullData +32 per meshlet
@@ -162,6 +184,27 @@ std::vector<Triangle> CpuDecode(const GroupData& d, const std::vector<uint32_t>&
   return triangles;
 }
 
+// The same with each vertex's first UV (0 past the UV array, as the decode).
+std::vector<TriangleUv> CpuDecodeUv(const GroupData& d, const std::vector<uint32_t>& meshlets) {
+  std::vector<TriangleUv> triangles;
+  for (const uint32_t meshlet : meshlets) {
+    const uint32_t vertex_offset = d.meshlets[size_t{meshlet} * 4 + 1], count = d.meshlets[size_t{meshlet} * 4 + 2],
+                   triangle_offset = d.meshlets[size_t{meshlet} * 4 + 3];
+    for (uint32_t t = 0; t < count; ++t) {
+      const uint32_t packed = d.prims[size_t{triangle_offset} + t];
+      TriangleUv tri{};
+      for (int k = 0; k < 3; ++k) {
+        const uint32_t vertex = d.uvi[size_t{vertex_offset} + ((packed >> (10 * k)) & 1023u)];
+        memcpy(tri.data() + 12 * k, d.positions.data() + size_t{vertex} * 12, 12);
+        if (size_t{vertex} * 4 + 4 <= d.texcoords.size())
+          memcpy(tri.data() + 36 + 4 * k, d.texcoords.data() + size_t{vertex} * 4, 4);
+      }
+      triangles.push_back(tri);
+    }
+  }
+  return triangles;
+}
+
 // The saved D32S8 depth (8 bytes a pixel: float depth, stencil, padding) as an R32_FLOAT texture in
 // NON_PIXEL_SHADER_RESOURCE state, the depth plane's state at the base pass.
 ID3D12Resource* DepthTexture(ff7rt::test::Gpu& gpu, const std::filesystem::path& folder, uint32_t* width,
@@ -217,11 +260,7 @@ ID3D12Resource* DepthTexture(ff7rt::test::Gpu& gpu, const std::filesystem::path&
   return texture;
 }
 
-uint32_t FirstArray(PassKind kind) {
-  size_t resources = 0;
-  ff7rt::PassResources(kind, &resources);
-  return static_cast<uint32_t>(resources) - ff7rt::survey::ArrayCount(kind) - 1;
-}
+uint32_t FirstArray(PassKind kind) { return ff7rt::FirstArrayResource(kind); }
 
 }  // namespace
 
@@ -326,6 +365,7 @@ int main(int argc, char** argv) {
     d.uvi = As<uint32_t>(view_bytes(PassKind::kBase, 2, e));
     d.prims = As<uint32_t>(view_bytes(PassKind::kBase, 3, e));
     d.positions = view_bytes(PassKind::kBase, 4, e);
+    d.texcoords = view_bytes(PassKind::kBase, 5, e);  // after the copied arrays: the decode's alone
   }
   check(data.size() == 2, "the fake game has " + std::to_string(data.size()) + " groups, not 2");
   const std::vector<uint32_t> original_mips_first = data.begin()->second.mips;
@@ -511,7 +551,8 @@ int main(int argc, char** argv) {
     uint64_t total = 0;
     for (const uint32_t t : triangles) total += t;
     const std::vector<uint8_t> soup = gpu.Read(manager.soup(), (size_t{first} + total) * 36);
-    int decode_wrong = 0;
+    const std::vector<uint8_t> uvs = gpu.Read(manager.soup_uv(), (size_t{first} + total) * 12);
+    int decode_wrong = 0, uv_wrong = 0;
     stored->assign(triangles.size(), 0);
     uint64_t base = first;
     for (uint32_t m = 0; m < triangles.size(); ++m) {
@@ -523,11 +564,22 @@ int main(int argc, char** argv) {
       const bool ok = want.size() == tris.size() && SortedHash(want) == SortedHash(tris);
       if (!ok && ++decode_wrong <= 2)
         std::printf("  %s mesh %u: %u triangles, expected %zu\n", name.c_str(), m, triangles[m], want.size());
+      // Each triangle with its UVs: the UV soup's slot is the triangle's.
+      std::vector<TriangleUv> with_uvs(triangles[m]);
+      for (uint32_t t = 0; t < triangles[m]; ++t) {
+        memcpy(with_uvs[t].data(), tris[t].data(), 36);
+        memcpy(with_uvs[t].data() + 36, uvs.data() + (base - triangles[m] + t) * 12, 12);
+      }
+      const std::vector<TriangleUv> want_uv =
+          m < cut.size() ? CpuDecodeUv(d, cut[m].meshlets) : std::vector<TriangleUv>();
+      if ((want_uv.size() != with_uvs.size() || SortedHashUv(want_uv) != SortedHashUv(with_uvs)) && ++uv_wrong <= 2)
+        std::printf("  %s mesh %u: UVs differ\n", name.c_str(), m);
     }
+    check(uv_wrong == 0, name + ": " + std::to_string(uv_wrong) + " meshes with UVs not the game's");
     check(triangles.size() == cut.size() && decode_wrong == 0,
           name + ": " + std::to_string(decode_wrong) + " meshes decoded wrong");
     std::printf("%s: copies identical, %u meshes cut as the reference (%u meshlets), %llu triangles decoded as the "
-                "reference\n",
+                "reference, their UVs the game's\n",
                 name.c_str(), cv.mesh_count, cv.counters[0], static_cast<unsigned long long>(total));
   };
   // Per prefab: whether any of its meshes is marked, and its triangles.

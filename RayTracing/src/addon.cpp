@@ -775,7 +775,8 @@ void OnInitDevice(device* dev) {
     if (g_manager.Initialize(native, g_settings, &error)) {
       g_manager_ready = true;
       text += "; capture ready (copies " + std::to_string(g_settings.copies_mb) + " MB, soup " +
-              std::to_string(g_settings.soup_mb) + " MB, BLASes " + std::to_string(g_settings.blas_mb) + " MB)";
+              std::to_string(g_settings.soup_mb) + " MB and its UVs " + std::to_string(g_settings.soup_mb / 3) +
+              " MB, BLASes " + std::to_string(g_settings.blas_mb) + " MB)";
     } else {
       text += "; capture not available: " + error;
     }

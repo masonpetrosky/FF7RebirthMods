@@ -91,7 +91,7 @@ struct ListWork {
   DepthInfo depth;                // the last base pass dispatch's, for the check
   bool depth_touched = false;     // a barrier on the depth came after it: no check in this list
   State survey = State::kCommon, copies = State::kCommon, work = State::kCommon, soup = State::kCommon,
-        instances = State::kCommon;
+        soup_uv = State::kCommon, instances = State::kCommon;
   void Clear() { *this = ListWork{}; }
 };
 
@@ -192,6 +192,7 @@ class Manager {
   ID3D12Resource* copies() const { return copies_; }
   ID3D12Resource* work_buffer() const { return work_; }
   ID3D12Resource* soup() const { return soup_; }
+  ID3D12Resource* soup_uv() const { return soup_uv_; }  // 12 bytes per soup triangle: its vertices' half2 UVs
 
  private:
   static constexpr uint32_t kSlots = 1024;              // records in flight
@@ -388,6 +389,7 @@ class Manager {
   ID3D12Resource* copies_ = nullptr;
   ID3D12Resource* work_ = nullptr;
   ID3D12Resource* soup_ = nullptr;
+  ID3D12Resource* soup_uv_ = nullptr;
   ID3D12Resource* blas_ = nullptr;
   ID3D12Resource* scratch_ = nullptr;
   ID3D12Resource* instances_ = nullptr;

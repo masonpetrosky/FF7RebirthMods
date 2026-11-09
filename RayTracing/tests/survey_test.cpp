@@ -41,7 +41,7 @@ struct Expected {
 };
 
 uint32_t ElementSize(const std::string& type) {
-  if (type == "u32" || type == "f32") return 4;
+  if (type == "u32" || type == "f32" || type == "f16x2") return 4;
   if (type == "u32x2") return 8;
   return static_cast<uint32_t>(std::stoul(type.substr(1)));
 }
@@ -137,7 +137,7 @@ int main(int argc, char** argv) {
     size_t resource_count = 0;
     const ff7rt::PassResource* resources = ff7rt::PassResources(k.kind, &resource_count);
     const uint32_t arrays = ff7rt::survey::ArrayCount(k.kind);
-    const uint32_t first_array = static_cast<uint32_t>(resource_count) - arrays - 1;  // the control points
+    const uint32_t first_array = ff7rt::FirstArrayResource(k.kind);  // the control points
 
     // The tables: one region per resource, 64 descriptors for an array (only the dumped groups written).
     ff7rt::survey::GameBindings game;
@@ -160,6 +160,7 @@ int main(int argc, char** argv) {
       srv.Format = v.type == "u32" ? DXGI_FORMAT_R32_UINT
                    : v.type == "u32x2" ? DXGI_FORMAT_R32G32_UINT
                    : v.type == "f32" ? DXGI_FORMAT_R32_FLOAT
+                   : v.type == "f16x2" ? DXGI_FORMAT_R16G16_FLOAT
                                      : DXGI_FORMAT_UNKNOWN;
       srv.Buffer.FirstElement = v.first;
       srv.Buffer.NumElements = v.count;

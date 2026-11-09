@@ -1,18 +1,22 @@
 // The decode's logic (docs/plan.md, stage 1), shared by capture_decode.hlsl (our copies, root descriptors) and
 // game_survey.hlsl's base pass variant (the game's own tables). Per mesh, Size walks its run of cut entries in order,
 // giving each entry its first triangle within the mesh and the mesh its triangle count; per entry, Decode writes the
-// entry's triangles, three mesh-space positions each, at the mesh's base plus the entry's offset. Every index is
-// checked against the sizes without overflow: an entry or meshlet out of range (or past the game's limits) is skipped
-// and counted; a triangle with a vertex out of range is stored inactive (NaN positions: DXR builds leave it out).
+// entry's triangles, three mesh-space positions each, at the mesh's base plus the entry's offset, and in the same slot
+// of the UV soup its three vertices' first UVs (half2 each, as the game stores them; 0 where a vertex has none).
+// Every index is checked against the sizes without overflow: an entry or meshlet out of range (or past the game's
+// limits) is skipped and counted; a triangle with a vertex out of range is stored inactive (NaN positions: DXR
+// builds leave it out).
 // The includer defines, before including:
 //   struct DecodeSizes { uint entry_count, meshlet_count, uvi_count, prim_count, vertex_count, mesh_count,
-//                        soup_triangles; };
+//                        soup_triangles, texcoord_count; };
 //   uint4 LoadMeshlet(uint meshlet);  // vertex count, vertex offset, triangle count, triangle offset
 //   uint LoadUvi(uint index); uint LoadPrim(uint index); uint3 LoadPosition(uint vertex);  // float bits
+//   uint LoadTexcoord(uint vertex);  // vertex < texcoord_count: its first UV, two halves (u low)
 //   uint2 LoadEntry(uint entry); uint2 LoadRun(uint mesh);  // (mesh, meshlet); (entry count, first entry)
 //   uint LoadEntryOffset(uint entry); void StoreEntryOffset(uint entry, uint value);
 //   uint LoadMeshBase(uint mesh); void StoreMeshTriangles(uint mesh, uint value);
 //   void StoreTriangle(uint slot, uint3 a, uint3 b, uint3 c);  // slot < soup_triangles
+//   void StoreTriangleUvs(uint slot, uint3 uvs);  // the same slot: the three vertices' LoadTexcoord
 //   void AddCounter(uint which, uint value);  // 0 entries skipped, 1 inactive or dropped, 2 stored, 3 meshes skipped
 // SPDX-License-Identifier: MIT
 
@@ -86,12 +90,14 @@ void DecodeEntry(DecodeSizes s, uint e, uint thread) {
     }
     const uint packed = LoadPrim(m.w + i);
     uint3 p[3];
+    uint uv[3];
     bool ok = true;
     [unroll] for (uint k = 0; k < 3; ++k) {
       const uint local = (packed >> (10 * k)) & 1023u;
       const uint v = local < m.x ? LoadUvi(m.y + local) : kSkippedEntry;
       ok = ok && v < s.vertex_count;
       p[k] = v < s.vertex_count ? LoadPosition(v) : uint3(kNaN, kNaN, kNaN);
+      uv[k] = v < s.texcoord_count ? LoadTexcoord(v) : 0u;
     }
     if (ok) {
       ++stored;
@@ -100,6 +106,7 @@ void DecodeEntry(DecodeSizes s, uint e, uint thread) {
       p[0] = p[1] = p[2] = uint3(kNaN, kNaN, kNaN);
     }
     StoreTriangle(base + i, p[0], p[1], p[2]);
+    StoreTriangleUvs(base + i, uint3(uv[0], uv[1], uv[2]));
   }
   if (inactive != 0) AddCounter(1, inactive);
   if (stored != 0) AddCounter(2, stored);

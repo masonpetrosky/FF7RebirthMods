@@ -31,8 +31,12 @@ struct PassResource {
 };
 
 // The resources of a kind in the order our survey and copy root signatures take them (one descriptor table each):
-// the work list first, then the per-group arrays.
+// the work list first, then the per-group arrays our copies take (the control points first, survey::ArrayCount after
+// them), then (base pass) the arrays only the decode reads (the UVs).
 const PassResource* PassResources(PassKind kind, size_t* count);
+
+// The index of the control points among PassResources(kind): the first copyable array.
+uint32_t FirstArrayResource(PassKind kind);
 
 // Classifies a shader container. `why` says what differed when the entry names say it is one of the four kinds but
 // a declaration does not match.

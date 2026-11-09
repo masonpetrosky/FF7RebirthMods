@@ -6,11 +6,11 @@ export_survey_reference.py CULLING_DIR LOD_DIR MESHLET_DIR BASE_DIR OUT_DIR
 
 Per kind (culling, lod, meshlet, base) OUT_DIR/<kind>/ gets:
   manifest.txt   one line per view: resource index (game_passes.cpp order), array element, buffer file (absolute),
-                 view type (s<stride> structured, u32 / u32x2 / f32 typed), first element, element count
+                 view type (s<stride> structured, u32 / u32x2 / f32 / f16x2 typed), first element, element count
   globals.bin    the dispatch's $Globals; groups.bin (base pass) its MassiveEnvironmentRenderingGroups
   expected.txt   work count as the game reads it, entries scanned, the referenced elements, and per referenced element
-                 its fingerprint and per array (control points first) element count and stride (typed: 0), and for
-                 the base pass the group origin
+                 its fingerprint and per copied array (control points first) element count and stride (typed: 0),
+                 and for the base pass the group origin (the arrays only the decode reads, the UVs, are not described)
 """
 import json
 import os
@@ -29,13 +29,14 @@ KINDS = {
     "base": [("BatchedMeshletsSRV", "u32x2"), ("BatchedMeshletsOffset0", "u32"),
              ("RearrangedIndirectDispatchMeshInstanceCountSRV", "u32"), ("ControlPointsSRVs", "s32"),
              ("MeshletsSRVs", "s16"), ("UniqueVertexIndicesSRVs", "u32"), ("PrimitiveIndicesSRVs", "u32"),
-             ("PositionsSRVs", "f32")],
+             ("PositionsSRVs", "f32"), ("TexcoordsSRVs", "f16x2")],
 }
+DECODE_ONLY = {"TexcoordsSRVs"}  # bound for the decode, neither described nor copied by the survey
 WORK = {"culling": 2, "lod": 2, "meshlet": 2, "base": 3}  # the first resources are the work list
 
 
 def size_of(view):
-    return {"u32": 4, "u32x2": 8, "f32": 4}.get(view) or int(view[1:])
+    return {"u32": 4, "u32x2": 8, "f32": 4, "f16x2": 4}.get(view) or int(view[1:])
 
 
 def h32(x):  # game_survey.hlsl's lowbias32
@@ -118,7 +119,7 @@ def main():
                     entries.append(g - counts[0])
         referenced = sorted({e for e in entries if e < 64})
         lines = [f"work {count} scanned {len(entries)}", "referenced " + " ".join(map(str, referenced))]
-        arrays = list(range(WORK[kind], len(KINDS[kind])))
+        arrays = [i for i in range(WORK[kind], len(KINDS[kind])) if KINDS[kind][i][0] not in DECODE_ONLY]
         for e in referenced:
             cp = views[(WORK[kind], e)]
             fields = [f"element {e} fingerprint {fingerprint(cp[4], cp[3], 32):016x}"]
