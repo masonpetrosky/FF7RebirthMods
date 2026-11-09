@@ -259,6 +259,23 @@ Injector is gone). Dumps in `captures/lighting_f8775`.
 The sun is also in the View constant buffer (`View_DirectionalLightColor` at 2832, `View_DirectionalLightDirection`
 at 2848).
 
+## The sun's shadow texture (2026-11-08)
+
+Kalm, `captures/shadowproj_f8775` (the projection draws) and `captures/lightatten_f8775` (`LightAttenuationTexture`,
+tex 3904, 1920 x 1080 `B8G8R8A8`, saved before 14422, at 14429 and before the sun's draw 14481):
+- The texture starts the frame at 1 in every channel. The static shadow projection (14422, `MainStaticShadowPS`: a
+  precomputed shadow map of the static scene in tiles, `StaticShadowDepthTileData`) and then two cascade draws (14430
+  and 14433, the 4096 x 2048 `ShadowDepthTexture` atlas) write `.x` and `.y` only, combined by minimum: after the
+  static projection 44% of the pixels are 0, after the cascades 46% (35% fully lit). `.z` and `.w` stay 1 (no per-object
+  shadows in this frame). In Unreal's layout `.x` and `.y` are the whole-scene shadows of opaque and subsurface
+  materials, `.z` and `.w` the per-object ones; every projection shader writes one value to all four outputs, the
+  blend state choosing the channels.
+- The sun's draw (`DirectionalVertexMain` with `DrawRectangleParameters`: full screen; `DeferredLightPixelMain`) reads
+  the texture at the pixel and lights with `.x * .z`, then fades toward 1 with `DeferredLightUniforms_DistanceFadeMAD`
+  (the first two floats of that buffer: `saturate(depth * x + y)` squared) and adds an 8-step screen-space contact
+  shadow. Local lights use `RadialVertexMain` (light volumes) with the same pixel shader's other permutations.
+So our visibility goes into `.x` and `.y` (write mask red and green), `.z` stays the game's.
+
 ## Probe session 1 (2026-11-08 15:17-15:19, build 272081d)
 
 - Ray tracing tier 1.2, mesh shader tier 1.0 (RTX 5070 Ti, 15,995 MB). Video memory budget 15,227 MB; the game

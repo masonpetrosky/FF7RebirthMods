@@ -463,11 +463,14 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
 - *Where:* the sun's full-screen draw (`DirectionalLight` pixel shader, Kalm 14481) reads `LightAttenuationTexture` at
   the pixel (no filtering) and lights with `.x * .z`, then fades that toward 1 with distance (`DeferredLightUniforms`,
   Unreal's cascade fade) and adds its own 8-step screen-space contact shadow. The cascaded shadow maps are projected
-  into it by three draws before (14422-14433). Ours replaces `.x` (what `.z` holds is to find: kept if it is not the
-  cascades); the fade stays the game's in the first version.
-- *How:* at the sun's draw, before it: our pass writes `.x` through the texture's render target (a draw of ours with
-  only that channel written; the texture is found as the projection draws' render target), then the game's state goes
-  back for its draw. Per pixel one ray from the depth's surface point, offset along the G-buffer normal and by a
+  into it by three draws before (14422 the static scene's precomputed shadow map, 14430 and 14433 the cascades), all
+  into `.x` and `.y` combined by minimum; `.z` stays 1 (`docs/recon.md`, "The sun's shadow texture"). Ours replaces
+  `.x` and `.y`; the fade stays the game's in the first version.
+- *How:* at the sun's draw (recognized by its vertex shader's `DrawRectangleParameters` and its pixel shader's
+  `LightAttenuationTexture` and `DeferredLightUniforms`), before it: our pass writes `.x` and `.y` through the
+  texture's render target (a draw of ours writing only those channels; the texture is the render target of the
+  projection draws, recognized by their `ShadowDepthTexture` or `StaticShadowDepthTileData`; its state followed through
+  the list's barriers), then the game's state goes back for its draw. Per pixel one ray from the depth's surface point, offset along the G-buffer normal and by a
   distance-scaled bias (our finest LOD against the game's coarser distant one: capture session 3), towards the sun
   (`DeferredLightUniforms`' direction; its source radius, 0.0047, gives soft penumbras later, with Ray Reconstruction
   or a denoiser); masked surfaces tested as in the check (alpha.hlsli).
