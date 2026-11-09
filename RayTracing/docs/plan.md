@@ -290,28 +290,35 @@ the same buffers in all its passes, and each pass's work list says which element
 
 **Stage 1 in game: characters and props (design, 2026-11-08).** The facts are in `docs/recon.md` ("Characters and
 other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K triangles) and 18 GPU scene props.
-- *At the draw* (the base pass first; the shadow passes later, for casters off screen): the add-on already knows the
-  skinned and GPU scene pipelines by their shaders' names. At each such draw it records, with no GPU work, the vertex
-  buffer views (positions in slot 0; skinned: bone indices and weights in slot 3; GPU scene: primitive IDs in slot
-  1), the index buffer view, the draw's counts and offsets, the vertex shader's SRV table (`BoneMatrices` or
+- *At the draw* (the base pass first: a skinned or GPU scene pipeline drawn with four or more render targets, the
+  G-buffer, bound; the shadow passes later, for casters off screen): the add-on already knows the skinned and GPU
+  scene pipelines by their shaders' names. At each such draw it records, with no GPU work, the vertex buffer views
+  (positions in slot 0; skinned: bone indices and weights in slot 3; GPU scene: primitive IDs in slot 1), the index
+  buffer view, the draw's counts and offsets, the vertex shader's SRV table (`BoneMatrices` or
   `View_PrimitiveSceneData` at t0) and its root constant buffers (skinned: `Primitive` b2, `View` b1; GPU scene:
   `View` b0). All of it is valid in that command list, so the work happens at its close.
 - *Sections:* a section is (vertex buffer 0, index buffer, first index, index count, base vertex). Unreal suballocates
-  its buffers and a freed mesh's range can later hold another, so a section is known by a fingerprint of its indices
-  and first positions, computed on the GPU at the close as for the environment's groups.
-- *Props:* one BLAS per section, built at a close straight from the game's vertex and index buffers (float3
-  positions, 16- or 32-bit indices), kept while in use and dropped least recently used past its budget. Instances:
-  per drawn instance the TLAS instance pass reads its primitive ID and `LocalToWorld` (GPU scene rows 0-3 of 28) and
-  `View_PreViewTranslation`, as the vertex shader does.
-- *Characters:* every frame at the close our skinning pass (`tools/check_vs_draw.py`'s formula: four influences,
-  `BoneMatrices` as 4x3 rows) writes each drawn section's vertices skinned, in mesh space, to our buffer; a BLAS per
-  section is built once (allow update) and refit every frame from them; the instance transform is
-  `Primitive_LocalToWorld` plus `View_PreViewTranslation`. Sections not drawn for a while are dropped.
+  its buffers and a freed mesh's range can later hold another, so a section is also known by a fingerprint of its
+  first indices and their unskinned positions, computed on the GPU with its geometry.
+- *Geometry pass* (one dispatch per section, a thread per triangle): it reads the section's three indices (16- or
+  32-bit) and their positions from the game's buffers, skins them for a character (only the vertices a section's
+  indices reference: each section has its own bone map; four or eight influences, `BoneMatrices` as 4x3 rows), and
+  writes the triangle to our soup in mesh space, as the environment's decode does (no index buffer). Every index,
+  vertex and bone row is checked against its view's size; a triangle out of range is stored inactive and counted.
+- *Props:* the geometry pass and one BLAS per section when the section is new (and again when its fingerprint,
+  checked at the surveys of every dispatch, changes); BLASes kept while drawn and dropped least recently used past
+  their budget. Instances every frame: a dispatch per prop draw reads each instance's primitive ID and `LocalToWorld`
+  (GPU scene rows 0-3 of 28) and `View_PreViewTranslation`, as the vertex shader does, and writes its instance.
+- *Characters:* every frame the geometry pass skins each drawn section into the soup and writes its instance
+  (`Primitive_LocalToWorld` plus `View_PreViewTranslation`); a BLAS per section is built when the section is new
+  (allow update) and refit every frame after, rebuilt now and then. Sections not drawn for a while are dropped.
 - *Cost:* GPU timestamps around our work at each close, summed per log window, before anything runs every frame.
-- *Checks offline* (the Kalm capture's 177 draws with their buffers dumped): every section's triangles and every
-  instance's transform, rebuilt by our passes from the raw inputs, match RenderDoc's vertex shader output (clip
-  positions within 1e-6 relative, as `tools/check_vs_draw.py` did for two draws); a refit after the bones change
-  equals a CPU skinning; the depth check on Kalm's frame with the environment, characters and props together.
+- *Checks offline* (`tests/draws_test.cpp` on the Kalm capture's 177 draws, `tools/export_draws_reference.py`; the CPU
+  reference `tools/check_draws_reference.py` already rebuilds all of them within 1.9e-7): every section's soup times
+  its instance's transform, rebuilt by our passes from the raw inputs placed as the game had them (offsets and
+  alignment kept), matches RenderDoc's clip positions within 1e-5 relative; rays through triangles hit them; a refit
+  after the bones move equals a CPU skinning; clean under GPU-based validation; then the depth check on Kalm's frame
+  with the environment, characters and props together.
 - *Check in game:* stage 1's: at least 97% of the samples within 1% where the scene is captured (the rest foliage and
   distant LODs), characters and props white in the agreement images, and the GPU cost of skinning, refits and builds
   per frame in the log.
