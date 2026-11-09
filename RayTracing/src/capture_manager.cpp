@@ -2292,7 +2292,7 @@ std::vector<std::string> Manager::Report() {
   for (const auto& [fp, g] : groups_) masked_groups += g.masked_frame != 0 && frame_ - g.masked_frame <= kMaskSeenFrames;
   snprintf(line, sizeof(line),
            "Masks this window: masked prepass surveys %llu, groups it found lately %u; rounds %llu (%llu claimed "
-           "masks), masked %llu, opaque %llu, transparent %llu, not planned for want of room %llu; pool slots in "
+           "materials), materials captured: masked %llu, opaque %llu, transparent %llu, not planned for want of room %llu; pool slots in "
            "use %u of %u.",
            d(n.surveys[Index(PassKind::kMasked)], o.surveys[Index(PassKind::kMasked)]), masked_groups,
            d(n.mask_rounds, o.mask_rounds), d(n.mask_rounds_claimed, o.mask_rounds_claimed),

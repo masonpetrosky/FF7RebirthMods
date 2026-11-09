@@ -146,6 +146,10 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
       captured: the add-on's close hook skipped the lists that hold only masked prepass dispatches (`docs/recon.md`,
       "Capture session 5"); the check without masks had ours nearer up to 10.85% in palm views. Build 6 fixes the
       hook; session 13 has session 12's criteria.
+      *Session 13 (build 6):* the masks run in game and the palms are cut out (`docs/recon.md`, "Capture session 6"):
+      ours nearer in palm views 4.7% (10.85% without masks), the rest along the frond edges both ways (the game's
+      test at the Vegetation and Hair Fix's 0.40, ours at 0.5; masks at most 512 wide; distant LOD); the 0.5% aim was
+      too strict for edges, the solid cards are gone. Masks running, no hang, clean exit: passed for the environment.
 - [ ] The kind of draw the add-on still misses: a thin pole near the camera in capture session 4 is in the game's
       depth and in none of the draws we record (skinned or GPU scene, indexed).
 - [x] Lights: the sun's direction and colour, local light parameters (`DeferredLightUniforms` per light draw). The

@@ -70,7 +70,7 @@ for line in lines:
         cur['m_surv'] = num(r'masked prepass surveys (\d+)', line, int)
         cur['m_grp'] = num(r'groups it found lately (\d+)', line, int)
         cur['m_rnd'] = num(r'rounds (\d+)', line, int)
-        cur['masked'] = num(r', masked (\d+)', line, int)
+        cur['masked'] = num(r'masked (\d+), opaque', line, int)
         cur['m_opq'] = num(r'opaque (\d+)', line, int)
         cur['m_slots'] = num(r'pool slots in use (\d+)', line, int)
     elif 'Character and prop draws recorded' in line:

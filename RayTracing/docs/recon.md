@@ -474,3 +474,21 @@ at 2848).
 - Characters and props 68-2,535 sections a check, none skipped, 0.5-4.7 ms of GPU time a check. The check's instances
   and TLAS took 0.20-0.39 ms per check in game (7-15 groups), its rays 0.04-0.07 ms. Callbacks 56-627 us a frame per
   window, 164 us on average.
+
+## Capture session 6 (2026-11-08 21:54-21:56, capture build 6, 5bf5953): leaves cut out in game
+
+- About 2.5 minutes on the resort's promenade again (palms, deck chairs, Cloud); the game exited normally with no
+  errors in ReShade.log.
+- The masks run in game: 190-340 masked prepass surveys per 10 s window, 3-12 groups found by them, 37-89 rounds a
+  window (17 claimed materials in the first: 2 masks, 29 opaque placeholders; 6 masks and 64 placeholders over the
+  session), pool slots in use 2-452 of 1,024 (most of them rounds in flight), no round short of room.
+- The palms are cut out: in check 6 (the view of session 5's check 7) our fronds have the game's leaf shapes where
+  they were solid cards. Ours nearer in the palm views 4.65-4.72% (session 5: 10.85%), its largest connected patch
+  110-115 samples (760), within 1% 91.3% (88.0%). What is left lies along the frond edges, both ways: ours nearer
+  (mostly 1-30%: a frond behind the one we hit) and ours farther or missing (2.5% and 1.6% in those views, up from
+  0.9% and 0.2%). Probable causes: the game's test is plain at 0.40 there (the Vegetation and Hair Fix's threshold in
+  the user's ini) and ours at 0.5, so our leaves are a little thinner; our masks stop at 512 x 512; the game draws
+  distant palms at a coarser LOD than the one we cut. Elsewhere 0.32-2.4% nearer, within 1% 95.2-99.4%.
+- Costs: our GPU work 0.004-0.071 ms a frame; per check the instances and TLAS 0.21-0.38 ms, the rays (now with the
+  alpha test) 0.04-0.11 ms, the characters and props 1.1-4.7 ms. Callbacks 43-534 us a frame per window, 147 us on
+  average.
