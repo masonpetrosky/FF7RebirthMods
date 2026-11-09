@@ -147,6 +147,22 @@ output: the skinned section's 430 vertices (1,752 indices) within 0.00034 in cli
 static mesh's 1,097 vertices (GPU scene primitive 2956) within 0.00031 (1.1e-7). A compute pass of ours can skin
 characters exactly as the game does, for a BLAS refit every frame.
 
+**Census of the base pass** (`tools/rdc_draw_census.py` on Kalm 12323-13958, `captures/draw_census_f8775`):
+- 159 skinned draws: 140 distinct sections (vertex buffer, index buffer and index range), 478,926 triangles, 11 vertex
+  shaders, 16-bit indices in 145 and 32-bit in 14. 18 GPU scene draws: 14 sections, 11,094 triangles, one vertex
+  shader, 16-bit indices, one instance each. All have float3 positions in vertex buffer 0. In game (capture session
+  3's counts, every pass, shadows included) 106-397 skinned and 74-642 GPU scene draws a frame.
+- Where the inputs are (reflection of the two vertex shaders): skinned: `BoneMatrices` (`Buffer<float4>`) at t0 of
+  the vertex shader's SRV table, `$Globals` b0, `View` b1, `Primitive` b2 (`LocalToWorld`), bone indices and weights
+  in vertex buffer 3 (8 bytes: four uint8, four unorm8). GPU scene: `View_PrimitiveSceneData` at t0 (one 3.5 MB buffer,
+  28 float4 per primitive), `View` b0, the primitive ID per instance in vertex buffer 1 (uint32).
+- States at the draw as RenderDoc tracks them: the static vertex and index buffers still show their creation upload's
+  state (COPY_DEST for most, COMMON or GENERIC_READ for a few), which is in effect COMMON: every buffer decays to
+  COMMON when an ExecuteCommandLists finishes and is promoted on use, so our compute passes and BLAS builds can read
+  them in the same list after the game's draws (promotions to read states accumulate). The bone matrices, the
+  `Primitive` and `View` constants and the instance IDs live in upload-heap rings (GENERIC_READ: readable as they
+  are; the same 8 MB buffers hold all three); the GPU scene buffer is in ALL_SHADER_RESOURCE.
+
 ## Lighting passes and where each effect plugs in (2026-11-08)
 
 Kalm events after the base pass (vanilla: the capture ran without hook DLLs, so this is what runs now that Shader
