@@ -23,6 +23,7 @@ struct FakeDraw {
            weight_at = 0, extra_index_at = 255, extra_weight_at = 255, id_stride = 0;
   std::vector<uint8_t> pos, skin, ids, idx, prim, clip;
   std::vector<float> bones;
+  bool casts = true;  // casters.txt (tools/export_casters.py): the game draws this section into its shadow maps
   bool skinned() const { return kind == 1; }
   uint32_t triangles() const { return index_count / 3; }
   // On the GPU.
@@ -49,6 +50,12 @@ class FakeDraws {
            d.vertices >> d.pos_offset >> d.index_stride >> d.ib_offset >> d.skin_stride >> d.index_at >>
            d.weight_at >> d.extra_index_at >> d.extra_weight_at >> d.id_stride)
       draws.push_back(d);
+    // Which cast shadows in the game, when the reference has the list (tools/export_casters.py).
+    std::ifstream casters(root / "casters.txt");
+    uint32_t eid = 0, casts = 0;
+    while (casters >> eid >> casts)
+      for (FakeDraw& f : draws)
+        if (f.eid == eid) f.casts = casts != 0;
     view = ReadArray<float>(root / "view.bin");
     scene = ReadArray<float>(root / "scene.bin");
     if (draws.empty() || view.size() < 1024 || scene.empty()) {
@@ -137,6 +144,7 @@ class FakeDraws {
       r.scene = scene_srv;
     }
     r.heap = heap;
+    r.casts = f.casts;
     return r;
   }
 

@@ -1536,6 +1536,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     in.first = region + it.instance_first;
     in.blas = blas_va + it.blas.offset;
     in.id = 0x800000u | (it.instance_first & 0x7FFFFFu);
+    in.mask = d.casts ? draws::kAllInstances : draws::kAllInstances & ~draws::kCasters;
     in.view = d.view;
     if (d.skinned) {
       in.primitive = d.primitive;

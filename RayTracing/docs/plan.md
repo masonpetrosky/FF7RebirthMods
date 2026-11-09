@@ -487,6 +487,20 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
   TLAS every frame within 0.5 ms and the rays within 1.5 ms at 1080p (Kalm's internal size at 4K with DLSS
   Performance); clean under GPU-based validation. Then in game with the key: the user's eye, `noise_session.py`,
   `perf_session.py`.
+  Offline visibility passed 2026-11-08 (`tests/sun_shadow_test.cpp`; `docs/recon.md`, "Our sun shadows against the
+  game's"): 99.92% lit where the game is fully lit away from its own shadows (the rest real contact shadows its depth
+  bias loses), 98.2% of our shadows inside the game's (the rest its blur band: its shadows are filtered over several
+  pixels, ours sharp). The "agree where the cascades are sharp" check became these two, which separate acne and
+  wrong occluders from the game's blur.
+- *What casts:* as in the game: a section none of its shadow depth passes draws (faces, eyes, lashes; the lamp posts
+  and shrine lanterns) is in our TLAS without the casters bit of the instance mask (`docs/recon.md`, "What casts the
+  game's shadows"); built 2026-11-08.
+- *Masked characters:* hair casts cut out by `Material_Texture2D_5 >= 0.5` at the vertex UV, as the game's shadow
+  pass does, and `Primitive_DynamicCoverage` above one half; without it hair cards shadow solid (Cloud's hair would
+  darken his face). Next, before the pass in game.
+- *Penumbra:* the sun's disk (`SourceRadius`, 0.0047) by one jittered ray a pixel a frame, blue noise over frames, left
+  to the game's temporal upscaler (and Ray Reconstruction later): physically about 1 cm per metre, much sharper than
+  the game's blurred cascades.
 
 **Stage 3: ray-traced ambient occlusion, then local-light shadows**, with the same kinds of checks.
 

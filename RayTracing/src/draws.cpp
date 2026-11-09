@@ -148,7 +148,8 @@ namespace {
 void InstanceConstants(ID3D12GraphicsCommandList* list, const Instances& in, uint32_t skin_bytes) {
   const uint32_t constants[kConstants] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, in.first,
                                           static_cast<uint32_t>(in.blas), static_cast<uint32_t>(in.blas >> 32),
-                                          in.id, in.id_stride, in.count, 0, skin_bytes, 0};
+                                          (in.id & 0xFFFFFFu) | (in.mask << 24), in.id_stride, in.count, 0,
+                                          skin_bytes, 0};
   list->SetComputeRoot32BitConstants(kConsts, kConstants, constants, 0);
 }
 

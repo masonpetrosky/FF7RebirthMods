@@ -4,7 +4,9 @@ Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_draw_ps.py and:
   RDC_FILE   path to the .rdc capture
   RDC_OUT    output folder (created)
   RDC_FIRST  first event to look at, RDC_LAST the last (the base pass's draws; Kalm: 12323 and 13958)
-For every indexed draw in that range with four or more render targets bound: its vertex and pixel shaders, the
+  RDC_MIN_TARGETS  render targets a draw binds at least (default 4, the base pass; 0 for the shadow passes, Kalm's
+                   8912-11031, whose draws without a pixel shader are left out)
+For every indexed draw in that range with that many render targets bound: its vertex and pixel shaders, the
 names of both stages' read-only resources (with each element's resource, format and size), and whether the pixel
 shader can discard (`Discard(` in its disassembly). Writes draws.json, and ps_<id>.txt (the disassembly) once per
 pixel shader that can discard.
@@ -19,6 +21,7 @@ CAPTURE = os.environ["RDC_FILE"]
 OUT = os.environ["RDC_OUT"]
 FIRST = int(os.environ.get("RDC_FIRST", "0"))
 LAST = int(os.environ.get("RDC_LAST", "1000000000"))
+MIN_TARGETS = int(os.environ.get("RDC_MIN_TARGETS", "4"))
 os.makedirs(OUT, exist_ok=True)
 
 
@@ -68,7 +71,7 @@ def main():
     for action in actions_of(controller.GetRootActions(), []):
         controller.SetFrameEvent(action.eventId, False)
         pipe = controller.GetPipelineState()
-        if sum(1 for t in pipe.GetOutputTargets() if int(t.resource) != 0) < 4:
+        if sum(1 for t in pipe.GetOutputTargets() if int(t.resource) != 0) < MIN_TARGETS:
             continue
         vrefl = pipe.GetShaderReflection(rd.ShaderStage.Vertex)
         prefl = pipe.GetShaderReflection(rd.ShaderStage.Pixel)

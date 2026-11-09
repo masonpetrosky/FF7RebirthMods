@@ -13,6 +13,11 @@
 
 namespace ff7rt::draws {
 
+// InstanceMask bits of our TLAS instances. Rays that are the sun's (or a light's) ask for kCasters; the depth check
+// asks for everything. A section the game never draws into its shadow maps (faces, eyes, lashes, its lamp posts:
+// docs/recon.md, "What casts the game's shadows") is in the TLAS without kCasters.
+constexpr uint32_t kCasters = 0x01, kAllInstances = 0xFF;
+
 // One section's geometry: its indices and positions (and, for a character, its skin and bones).
 struct Geometry {
   D3D12_GPU_VIRTUAL_ADDRESS indices = 0;   // 4-byte aligned, at or before the section's first index
@@ -45,6 +50,7 @@ struct Instances {
   uint32_t first = 0;
   uint64_t blas = 0;
   uint32_t id = 0;                          // InstanceID (24 bits)
+  uint32_t mask = kAllInstances;            // InstanceMask
   D3D12_GPU_VIRTUAL_ADDRESS view = 0;       // the draw's View constant buffer
   D3D12_GPU_VIRTUAL_ADDRESS primitive = 0;  // characters: its Primitive constant buffer
   // Props: the instances' primitive IDs (uint32, `id_stride` apart) and View_PrimitiveSceneData's descriptor.

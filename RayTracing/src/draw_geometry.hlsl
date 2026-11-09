@@ -47,7 +47,7 @@ cbuffer Constants : register(b2) {
   uint counters_offset;
   uint instance_first;
   uint blas_low, blas_high;
-  uint instance_id;        // InstanceID (24 bits); the mask is 0xFF
+  uint instance_id;        // InstanceID (bits 0-23) and InstanceMask (bits 24-31)
   uint id_stride;          // props: bytes between primitive IDs
   uint instance_count;     // props
   uint index_bytes;        // bytes readable in IndexData (root views have no bounds checks: every read is checked)
@@ -162,7 +162,7 @@ void WriteInstance(uint index, float4 rows[4], float3 translation) {
   const uint at = index * 64;
   [unroll] for (uint r = 0; r < 3; ++r)
     Instances.Store4(at + 16 * r, asuint(float4(rows[0][r], rows[1][r], rows[2][r], rows[3][r] + translation[r])));
-  Instances.Store(at + 48, (instance_id & 0xFFFFFFu) | (0xFFu << 24));  // InstanceID, InstanceMask
+  Instances.Store(at + 48, instance_id);  // InstanceID, InstanceMask
   Instances.Store(at + 52, 0);                                           // contribution 0, no flags
   Instances.Store2(at + 56, uint2(blas_low, blas_high));
 }

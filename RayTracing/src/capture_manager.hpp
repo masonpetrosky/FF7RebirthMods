@@ -77,6 +77,7 @@ struct DrawRecord {
   uint32_t id_stride = 4, id_bytes = 0, instance_count = 1;
   D3D12_GPU_DESCRIPTOR_HANDLE scene = {};
   ID3D12DescriptorHeap* heap = nullptr;
+  bool casts = true;  // the game draws this section into its shadow maps; false: our sun's rays pass through it
 };
 
 // What one command list did with us. Lives with the command list (ReShade private data, or the test).
@@ -205,6 +206,8 @@ class Manager {
   ID3D12Resource* soup_uv() const { return soup_uv_; }  // 12 bytes per soup triangle: its vertices' half2 UVs
   ID3D12Resource* masks() const { return masks_; }      // the mask pool
   ID3D12Resource* records() const { return records_; }  // the mesh records (uint2 each)
+  ID3D12Resource* tlas() const { return tlas_; }        // the last check's TLAS
+  ID3D12Resource* instances() const { return instances_; }  // the last check's TLAS instances, 64 bytes each
   // The generation in use's first mesh record (kNoWord: none written).
   uint32_t RecordsOf(uint64_t fingerprint);
   // A group's mask table (in work_buffer(), survey::kMaskMaterials records) and the pool slots it holds.

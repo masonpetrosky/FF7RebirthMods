@@ -1,0 +1,368 @@
+// Offline test of the sun's visibility by ray tracing (src/sun_shadow.hlsl; docs/plan.md, "Stage 2 design") on the
+// Kalm frame: the capture builds Kalm's groups 12-13 and its characters and props (as tests/manager_test.cpp does), the
+// check's TLAS holds them, and one ray per pixel goes toward the sun (DeferredLightUniforms_Direction of the sun's
+// draw 14481) from the scene depth, with G-buffer A's normals. Against the game's shadows (LightAttenuationTexture .x
+// just before 14481: its static shadow map and cascades, docs/recon.md "The sun's shadow texture"): our scene is only
+// part of Kalm's, so a shadow the game has and we lack says nothing here. What we check (docs/recon.md, "Our sun
+// shadows against the game's"):
+//  - where the game is fully lit (.x >= 250) with no shadow of its own within 6 pixels, at least 99.8% of our pixels
+//    are lit: acne from our ray offsets or occluders the game does not cast with would show here (the rest is contact
+//    shadows the game's depth bias loses);
+//  - of the pixels facing the sun that we shadow, at most 2.5% are lit in the game (.x >= 128): the game's shadows are
+//    blurred over several pixels and ours are sharp, so thin occluders and shadow edges differ by that much.
+// The sections the game does not cast with (casters.txt in the draws reference, tools/export_casters.py) are left out
+// of the sun's rays as the add-on leaves them out.
+// sun_shadow_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw>
+//                 <light attenuation raw> <DeferredLightUniforms cbuffer> [--gbv] [--image <file>] [--detail <file>]
+//   The raws are tools/rdc_textures.py's mip 0 of G-buffer A (R10G10B10A2) and of LightAttenuationTexture (B8G8R8A8).
+//   --image: the game's .x, ours and where they differ, side by side (grayscale).
+//   --detail: for the diagnosis, the rays' hits (sun_shadow.hlsl, DETAIL) and the TLAS's instances: uint32 width,
+//   height, environment instances, character and prop instances, then 32 bytes a pixel, then 64 bytes an instance.
+// Exit code 0 when all of it holds and the debug layer reports no errors.
+// SPDX-License-Identifier: MIT
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "capture_manager.hpp"
+#include "compute.hpp"
+#include "fake_draws.hpp"
+#include "fake_game.hpp"
+#include "gpu.hpp"
+#include "kSunVisibility.h"
+#include "kSunVisibilityDetail.h"
+#include "scene.hpp"
+
+namespace {
+
+using ff7rt::PassKind;
+
+// A texture of `format` (4 bytes a pixel) from tightly packed rows, in NON_PIXEL_SHADER_RESOURCE.
+ID3D12Resource* Texture4(ff7rt::test::Gpu& gpu, const std::vector<uint8_t>& raw, uint32_t width, uint32_t height,
+                         DXGI_FORMAT format) {
+  if (raw.size() < size_t{width} * height * 4) return nullptr;
+  D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
+  D3D12_RESOURCE_DESC desc = {};
+  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  desc.Width = width;
+  desc.Height = height;
+  desc.DepthOrArraySize = 1;
+  desc.MipLevels = 1;
+  desc.Format = format;
+  desc.SampleDesc.Count = 1;
+  ID3D12Resource* texture = nullptr;
+  if (FAILED(gpu.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                 nullptr, IID_PPV_ARGS(&texture))))
+    return nullptr;
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
+  UINT64 total = 0;
+  gpu.device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+  std::vector<uint8_t> pixels(static_cast<size_t>(total));
+  for (uint32_t y = 0; y < height; ++y)
+    memcpy(pixels.data() + size_t{y} * footprint.Footprint.RowPitch, raw.data() + size_t{y} * width * 4, width * 4);
+  ID3D12Resource* upload = gpu.Upload(pixels);
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    D3D12_TEXTURE_COPY_LOCATION dst = {texture, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
+    D3D12_TEXTURE_COPY_LOCATION src = {upload, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
+    src.PlacedFootprint = footprint;
+    list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    D3D12_RESOURCE_BARRIER b = {};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = texture;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    list->ResourceBarrier(1, &b);
+  });
+  upload->Release();
+  return texture;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 8) {
+    std::printf("usage: sun_shadow_test <survey reference> <depth folder> <View cbuffer> <draws reference> "
+                "<G-buffer A raw> <light attenuation raw> <DeferredLightUniforms cbuffer> [--gbv] [--image <file>] "
+                "[--detail <file>]\n");
+    return 2;
+  }
+  bool gbv = false;
+  std::string image, detail;
+  for (int i = 8; i < argc; ++i) {
+    if (std::string(argv[i]) == "--gbv") gbv = true;
+    if (std::string(argv[i]) == "--image" && i + 1 < argc) image = argv[++i];
+    if (std::string(argv[i]) == "--detail" && i + 1 < argc) detail = argv[++i];
+  }
+  ff7rt::test::Gpu gpu;
+  if (!gpu.Init(gbv)) {
+    std::printf("no device\n");
+    return 2;
+  }
+  ff7rt::test::FakeGame game;
+  ff7rt::test::FakeDraws draws;
+  std::string error;
+  if (!game.Build(gpu, argv[1], &error) || !draws.Load(gpu, argv[4], &error)) {
+    std::printf("fake game: %s\n", error.c_str());
+    return 2;
+  }
+  const int kB = static_cast<int>(PassKind::kBase);
+  uint32_t width = 0, height = 0;
+  ID3D12Resource* depth = ff7rt::test::DepthTexture(gpu, argv[2], &width, &height);
+  const std::vector<uint8_t> view_bytes = ff7rt::test::ReadFile(argv[3]);
+  ID3D12Resource* view = gpu.Upload(view_bytes);
+  ID3D12Resource* gbuffer = Texture4(gpu, ff7rt::test::ReadFile(argv[5]), width, height, DXGI_FORMAT_R10G10B10A2_UNORM);
+  const std::vector<uint8_t> attenuation = ff7rt::test::ReadFile(argv[6]);
+  const std::vector<uint8_t> light = ff7rt::test::ReadFile(argv[7]);
+  if (depth == nullptr || gbuffer == nullptr || attenuation.size() < size_t{width} * height * 4 || light.size() < 64) {
+    std::printf("missing inputs\n");
+    return 2;
+  }
+  float to_sun[3];
+  memcpy(to_sun, light.data() + 48, 12);  // DeferredLightUniforms_Direction
+
+  // The scene: Kalm's groups and its characters and props, in the check's TLAS.
+  ff7rt::capture::DepthInfo depth_info;
+  depth_info.depth = depth;
+  depth_info.srv_format = DXGI_FORMAT_R32_FLOAT;
+  depth_info.view = view->GetGPUVirtualAddress();
+  depth_info.globals = game.bindings[kB].globals;
+  ff7rt::capture::Settings settings;
+  settings.copies_mb = 64;
+  settings.work_mb = 64;
+  settings.soup_mb = 128;
+  settings.blas_mb = 256;
+  settings.scratch_mb = 128;
+  settings.survey_every = 2;
+  settings.max_instances = 1 << 16;
+  ff7rt::capture::Manager manager;
+  if (!manager.Initialize(gpu.device, settings, &error)) {
+    std::printf("manager: %s\n", error.c_str());
+    return 2;
+  }
+  ID3D12Fence* idle = nullptr;
+  gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&idle));
+  HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  ff7rt::capture::ListWork work;
+  int frame = 0;
+  std::vector<ff7rt::capture::CheckResult> checks;
+  const auto run_frame = [&]() {
+    ID3D12CommandAllocator* allocator = nullptr;
+    gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
+    ID3D12GraphicsCommandList* list = nullptr;
+    gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&list));
+    list->SetDescriptorHeaps(1, &game.heap);
+    for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
+      if (manager.Wants(kind)) manager.AtChainDispatch(list, &work, game.bindings[static_cast<int>(kind)]);
+    if (manager.Wants(PassKind::kBase)) manager.AtBaseDispatch(&work, game.bindings[kB], game.heap, depth_info);
+    if (manager.WantsDraws())
+      for (const ff7rt::test::FakeDraw& f : draws.draws) manager.AtDraw(&work, draws.Record(f));
+    manager.AtClose(list, &work);
+    list->Close();
+    manager.AtExecute(gpu.queue(), &work);
+    ID3D12CommandList* lists[] = {list};
+    gpu.queue()->ExecuteCommandLists(1, lists);
+    manager.AtPresent(gpu.queue());
+    gpu.queue()->Signal(idle, frame + 1);
+    idle->SetEventOnCompletion(frame + 1, event);
+    WaitForSingleObject(event, 60000);
+    list->Release();
+    allocator->Release();
+    for (auto& c : manager.TakeChecks()) checks.push_back(std::move(c));
+    ++frame;
+  };
+  int wrong = 0;
+  const auto check = [&](bool ok, const std::string& what) {
+    if (!ok && ++wrong <= 40) std::printf("  FAIL: %s\n", what.c_str());
+  };
+  const auto& elements = game.expected[static_cast<int>(PassKind::kCulling)].elements;
+  const auto all_ready = [&]() {
+    for (const auto& [e, x] : elements)
+      if (!manager.Ready(x.fingerprint)) return false;
+    return true;
+  };
+  for (int i = 0; i < 300 && !all_ready(); ++i) run_frame();
+  check(all_ready(), "the groups not built");
+  manager.RequestCheck();
+  for (int i = 0; i < 20 && checks.empty(); ++i) run_frame();
+  check(!checks.empty() && checks.back().draw_instances != 0, "no check with the characters and props");
+
+  // The rays: right after the check, while its characters' BLASes are still in their quarantine.
+  D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0,
+                                   D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
+  D3D12_ROOT_PARAMETER1 params[9] = {};
+  params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+  params[0].DescriptorTable = {1, &range};
+  for (UINT i = 1; i <= 4; ++i) {
+    params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[i].Descriptor = {i + 1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};  // t2-t5
+  }
+  params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+  params[5].Descriptor = {0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
+  params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+  params[6].Descriptor = {1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
+  params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+  params[7].Constants = {0, 99, 8};
+  params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;  // DETAIL's u1
+  params[8].Descriptor = {1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
+  D3D12_VERSIONED_ROOT_SIGNATURE_DESC rs = {};
+  rs.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+  rs.Desc_1_1.NumParameters = 9;
+  rs.Desc_1_1.pParameters = params;
+  ID3DBlob* blob = nullptr;
+  ID3DBlob* message = nullptr;
+  ID3D12RootSignature* root = nullptr;
+  if (FAILED(D3D12SerializeVersionedRootSignature(&rs, &blob, &message)) ||
+      FAILED(gpu.device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)))) {
+    std::printf("root signature\n");
+    return 2;
+  }
+  blob->Release();
+  ID3D12PipelineState* pso =
+      detail.empty()
+          ? ff7rt::compute::MakePipeline(gpu.device, root, kSunVisibility, sizeof(kSunVisibility), "sun visibility",
+                                         &error)
+          : ff7rt::compute::MakePipeline(gpu.device, root, kSunVisibilityDetail, sizeof(kSunVisibilityDetail),
+                                         "sun visibility (detail)", &error);
+  if (pso == nullptr) {
+    std::printf("%s\n", error.c_str());
+    return 2;
+  }
+  ID3D12DescriptorHeap* heap = nullptr;
+  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+  gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap));
+  const UINT increment = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+  D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
+  gpu.device->CreateShaderResourceView(depth, nullptr, cpu);
+  cpu.ptr += increment;
+  gpu.device->CreateShaderResourceView(gbuffer, nullptr, cpu);
+  ID3D12Resource* out = gpu.Uav(size_t{width} * height * 4);
+  ID3D12Resource* hits = gpu.Uav(detail.empty() ? 256 : size_t{width} * height * 32);
+  // Biases: along the normal 2 cm + 0.002 per cm of distance, toward the sun 1 cm.
+  const float biases[3] = {2.0f, 0.002f, 1.0f};
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    list->SetDescriptorHeaps(1, &heap);
+    list->SetComputeRootSignature(root);
+    list->SetPipelineState(pso);
+    list->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
+    list->SetComputeRootShaderResourceView(1, manager.tlas()->GetGPUVirtualAddress());
+    list->SetComputeRootShaderResourceView(2, manager.records()->GetGPUVirtualAddress());
+    list->SetComputeRootShaderResourceView(3, manager.soup_uv()->GetGPUVirtualAddress());
+    list->SetComputeRootShaderResourceView(4, manager.masks()->GetGPUVirtualAddress());
+    list->SetComputeRootUnorderedAccessView(5, out->GetGPUVirtualAddress());
+    list->SetComputeRootUnorderedAccessView(8, hits->GetGPUVirtualAddress());
+    list->SetComputeRootConstantBufferView(6, view->GetGPUVirtualAddress());
+    uint32_t constants[8];
+    memcpy(constants, to_sun, 12);
+    memcpy(constants + 3, biases, 12);
+    constants[6] = width;
+    constants[7] = 0;
+    list->SetComputeRoot32BitConstants(7, 8, constants, 0);
+    list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+  });
+  const std::vector<uint32_t> ours = gpu.ReadArray<uint32_t>(out, size_t{width} * height);
+
+  // Against the game's .x (byte 2 of B8G8R8A8). Where the game has a shadow within 6 pixels (a box filter of its
+  // shadowed pixels, rows then columns).
+  constexpr int kNear = 6;
+  std::vector<uint8_t> rows(size_t{width} * height, 0), near_shadow(size_t{width} * height, 0);
+  for (uint32_t y = 0; y < height; ++y) {
+    int count = 0;
+    const auto shadowed = [&](int x) { return attenuation[(size_t{y} * width + x) * 4 + 2] < 128 ? 1 : 0; };
+    for (int x = 0; x < kNear && x < static_cast<int>(width); ++x) count += shadowed(x);
+    for (int x = 0; x < static_cast<int>(width); ++x) {
+      if (x + kNear < static_cast<int>(width)) count += shadowed(x + kNear);
+      if (x - kNear - 1 >= 0) count -= shadowed(x - kNear - 1);
+      rows[size_t{y} * width + static_cast<size_t>(x)] = count != 0;
+    }
+  }
+  for (uint32_t x = 0; x < width; ++x) {
+    int count = 0;
+    for (int y = 0; y < kNear && y < static_cast<int>(height); ++y) count += rows[static_cast<size_t>(y) * width + x];
+    for (int y = 0; y < static_cast<int>(height); ++y) {
+      if (y + kNear < static_cast<int>(height)) count += rows[static_cast<size_t>(y + kNear) * width + x];
+      if (y - kNear - 1 >= 0) count -= rows[static_cast<size_t>(y - kNear - 1) * width + x];
+      near_shadow[static_cast<size_t>(y) * width + x] = count != 0;
+    }
+  }
+  uint64_t facing = 0, ours_shadowed = 0, false_shadow = 0, missed = 0, both_shadowed = 0, away = 0;
+  uint64_t clean = 0, clean_shadowed = 0, false_in_penumbra = 0;
+  std::vector<uint8_t> picture(size_t{width} * 3 * height, 0);
+  for (uint32_t y = 0; y < height; ++y)
+    for (uint32_t x = 0; x < width; ++x) {
+      const size_t i = size_t{y} * width + x;
+      const uint8_t value = attenuation[i * 4 + 2];
+      const uint32_t v = ours[i];
+      picture[size_t{y} * width * 3 + x] = value;
+      picture[size_t{y} * width * 3 + width + x] = v == 255 ? 255 : v == 0 ? 0 : v == 2 ? 40 : 128;
+      uint8_t diff = 128;  // the sky or facing away
+      if (v == 2) ++away;
+      if (v == 0 || v == 255) {
+        ++facing;
+        const bool lit = value >= 128;
+        ours_shadowed += v == 0;
+        false_shadow += v == 0 && lit;
+        false_in_penumbra += v == 0 && lit && value < 250;
+        if (value >= 250 && near_shadow[i] == 0) {
+          ++clean;
+          clean_shadowed += v == 0;
+        }
+        missed += v == 255 && !lit;
+        both_shadowed += v == 0 && !lit;
+        diff = v == 0 && lit ? 0 : v == 255 && !lit ? 200 : 255;  // black: ours only; light gray: the game's only
+      }
+      picture[size_t{y} * width * 3 + 2 * width + x] = diff;
+    }
+  const double false_rate = ours_shadowed ? double(false_shadow) / ours_shadowed : 0;
+  const double clean_rate = clean ? double(clean_shadowed) / clean : 1;
+  check(ours_shadowed != 0, "no pixel shadowed by our scene");
+  check(clean > 100000, "too few pixels fully lit in the game away from its shadows");
+  check(clean_rate <= 0.002, "where the game is fully lit away from its shadows we shadow " +
+                                 std::to_string(clean_shadowed) + " of " + std::to_string(clean) + " pixels");
+  check(false_rate <= 0.025, "false shadows: " + std::to_string(false_shadow) + " of our " +
+                                 std::to_string(ours_shadowed) + " shadowed pixels are lit in the game");
+  std::printf("pixels facing the sun %llu (away %llu): we shadow %llu, %llu of them in the game's shadow too "
+              "(%.2f%% lit in the game, %llu of those in its penumbra); the game's shadows we lack: %llu (our scene "
+              "is part of Kalm's)\nfully lit in the game with no shadow of its own within %d pixels: %llu, of them "
+              "shadowed by us %llu (%.3f%%)\n",
+              static_cast<unsigned long long>(facing), static_cast<unsigned long long>(away),
+              static_cast<unsigned long long>(ours_shadowed), static_cast<unsigned long long>(both_shadowed),
+              100 * false_rate, static_cast<unsigned long long>(false_in_penumbra),
+              static_cast<unsigned long long>(missed), kNear, static_cast<unsigned long long>(clean),
+              static_cast<unsigned long long>(clean_shadowed), 100 * clean_rate);
+  if (!image.empty()) {
+    std::ofstream file(image, std::ios::binary);
+    const uint32_t size[2] = {width * 3, height};
+    file.write(reinterpret_cast<const char*>(size), 8);
+    file.write(reinterpret_cast<const char*>(picture.data()), picture.size());
+  }
+
+  if (!detail.empty()) {
+    const uint32_t environment = checks.empty() ? 0 : checks.back().instances;
+    const uint32_t others = checks.empty() ? 0 : checks.back().draw_instances;
+    const std::vector<uint8_t> rays = gpu.Read(hits, size_t{width} * height * 32);
+    const std::vector<uint8_t> descs = gpu.Read(manager.instances(), size_t{environment + others} * 64);
+    std::ofstream file(detail, std::ios::binary);
+    const uint32_t head[4] = {width, height, environment, others};
+    file.write(reinterpret_cast<const char*>(head), 16);
+    file.write(reinterpret_cast<const char*>(rays.data()), rays.size());
+    file.write(reinterpret_cast<const char*>(descs.data()), descs.size());
+  }
+
+  hits->Release();
+  out->Release();
+  heap->Release();
+  pso->Release();
+  root->Release();
+  gbuffer->Release();
+  manager.Shutdown();
+  idle->Release();
+  CloseHandle(event);
+  depth->Release();
+  view->Release();
+  const UINT64 errors = gpu.DebugErrors();
+  std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),
+              gbv ? " (GPU-based validation on)" : "", wrong == 0 && errors == 0 ? "PASS" : "FAIL");
+  return wrong == 0 && errors == 0 ? 0 : 1;
+}

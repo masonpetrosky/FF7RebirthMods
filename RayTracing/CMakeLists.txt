@@ -61,6 +61,9 @@ shader(kSurveyMaskedMasksFinish game_survey.hlsl cs_6_0 MasksFinish KIND=5)
 # The check in game: one group's TLAS instances, then rays through the game's depth samples.
 shader(kGroupInstances group_instances.hlsl cs_6_0 Main)
 shader(kMeshRecords mesh_records.hlsl cs_6_0 Main)
+# Stage 2: the sun's visibility by ray tracing (offline form).
+shader(kSunVisibility sun_shadow.hlsl cs_6_5 Visibility)
+shader(kSunVisibilityDetail sun_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis
 shader(kDepthCheckClear depth_check.hlsl cs_6_5 Clear)
 shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
 shader(kDepthCheckSample depth_check.hlsl cs_6_5 Sample)
@@ -150,3 +153,11 @@ add_executable(masked_scene_test tests/masked_scene_test.cpp src/capture_manager
                ${SHADER_HEADERS})
 target_include_directories(masked_scene_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(masked_scene_test PRIVATE d3d12)
+
+# Offline check of the sun's visibility by ray tracing on the Kalm frame against the game's shadows
+# (tests/sun_shadow_test.cpp): no false shadows where we find an occluder, no acne where the game is lit.
+add_executable(sun_shadow_test tests/sun_shadow_test.cpp src/capture_manager.cpp src/capture.cpp src/survey.cpp
+               src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp src/draws.cpp
+               ${SHADER_HEADERS})
+target_include_directories(sun_shadow_test PRIVATE src tests ${SHADER_DIR})
+target_link_libraries(sun_shadow_test PRIVATE d3d12)

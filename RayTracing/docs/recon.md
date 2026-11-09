@@ -276,6 +276,52 @@ tex 3904, 1920 x 1080 `B8G8R8A8`, saved before 14422, at 14429 and before the su
   shadow. Local lights use `RadialVertexMain` (light volumes) with the same pixel shader's other permutations.
 So our visibility goes into `.x` and `.y` (write mask red and green), `.z` stays the game's.
 
+## What casts the game's shadows (2026-11-08)
+
+Kalm, every indexed draw with its depth target (`tools/rdc_draw_targets.py`, `captures/draw_targets_f8775`) and the
+shadow passes' pixel shaders (`tools/rdc_draw_ps.py` with `RDC_MIN_TARGETS=0`, `captures/shadow_ps_f8775`):
+- The cascades' atlas (4096 x 2048 `R16_TYPELESS`) gets 209 indexed draws in 8912-11031, every one a skinned or GPU
+  scene draw whose vertex shader binds `ShadowDepthPass` (vertex shaders 109955, 109949, 109977, 117963 and six
+  more), no colour target, a 2040 x 2040 viewport per cascade. They draw the same sections as the base pass: Cloud's
+  hair, body and sword are the same index buffer ranges.
+- A base pass section casts when a shadow depth draw draws its index buffer range (`tools/export_casters.py`): 104 of
+  Kalm's 177 do, 73 do not. Left out per section while the rest of the mesh casts: every character's face parts
+  (Cloud's face, 17,916 triangles, pixel shader 3986; the eyes, 110087, 64 triangles on an NPC; a 150-170 triangle
+  section with 110061; the masked lashes, 110084). Left out whole: the lamp posts (a 4.45 m pole, 1,951 triangles,
+  and its 108-triangle head), the lanterns of the wall shrines, two other props, and one 225-234 triangle masked mesh
+  per NPC (110084). So in this game the lamp posts cast no sun shadow at all.
+- Masked casters (24 of the base pass's draws: hair 110152 seventeen times, 110169 twice, 110084 four times, one
+  616-triangle section of the sword) are cut in the shadow pass by `Material_Texture2D_5.SampleBias(uv, 0).x >= 0.5`
+  at the vertex UV (`TEXCOORD0`) and `Primitive_DynamicCoverage > (checker ? 0.666 : 0.334)`, a fade dithered on a
+  2 x 2 checker of the pixel position (pixel shaders 109950, 109953, 109988; 109980, the sword's, loads
+  `Material_Texture2D_15` instead): the environment's masked shadow pass's plain threshold, no noise.
+- The add-on follows the game: shadow depth pipelines are known by `ShadowDepthPass`, the sections they draw (index
+  buffer, first index, count) are kept for the session, and a base pass section none of them drew goes into our TLAS
+  without the instance mask's casters bit, which the sun's rays ask for (`draws.hpp`).
+
+## Our sun shadows against the game's (2026-11-08, offline)
+
+`tests/sun_shadow_test.cpp` on Kalm: one ray per pixel (`src/sun_shadow.hlsl`) from the scene depth's surface, offset
+2 cm + 0.2% of its distance from the camera along G-buffer A's normal and 1 cm toward the sun, against the game's
+`.x` before the sun's draw. Our scene is groups 12-13 and the characters and props, so the game has shadows we lack
+(442,110 pixels); what counts is where we shadow and the game does not.
+- First run, every section casting: of 591,614 pixels we shadow, 2.50% are lit in the game. The rays' hits
+  (`--detail`: instance, triangle, distance per pixel) put them on: sections the game does not cast with (4,137
+  pixels: the lamp posts and shrine lanterns, then nothing else), a banner (record 141: 3 m of cloth 8 m up, one mesh;
+  its shadow agrees on 71% and is offset on the rest, as cloth the game sways in its shaders while ours keeps the
+  rest pose), hair cards casting solid (about 920 pixels: no masks for characters yet), Cloud's sword, and pixels
+  next to the game's shadow edges.
+- The game's sun shadows are blurred over several to tens of pixels (filtered, with temporal noise); ours are sharp,
+  as the sun's 0.27 degree disk gives about a centimetre of penumbra per metre between occluder and receiver. A thin
+  occluder's shadow (the Buster Sword's blade, hair spikes) crosses the game's 50% line in a dotted line.
+- Where the game is fully lit with no shadow of its own within 6 pixels (418,373 pixels): we shadowed 0.63%, nearly
+  all of it from the sections the game does not cast with. With them out of the sun's rays: 0.081% (339 pixels), of
+  them 109 with the occluder closer than 10 cm, every one on a wall shrine's pilasters and pediment, which stand 10-20
+  cm out from the wall: contact shadows the game's depth bias loses, not acne. Our offsets cause none here.
+- With the casters' mask: 1.82% of our shadowed pixels lit in the game, 8,023 of those 10,645 in its blur band.
+  Checks kept in the test: at least 99.8% lit where the game is fully lit away from its shadows, at most 2.5% of ours
+  lit in the game, clean under GPU-based validation.
+
 ## Probe session 1 (2026-11-08 15:17-15:19, build 272081d)
 
 - Ray tracing tier 1.2, mesh shader tier 1.0 (RTX 5070 Ti, 15,995 MB). Video memory budget 15,227 MB; the game
