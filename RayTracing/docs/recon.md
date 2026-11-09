@@ -170,6 +170,11 @@ characters exactly as the game does, for a BLAS refit every frame.
   (165,255 vertices, 14 sections drawn with 32-bit indices: Cloud, by its size) has eight influences, a 16-byte skin
   stream with the extra indices and weights (`ATTRIBUTE14`/`15`) at 4 and 12 (with four they alias `ATTRIBUTE3`/`4`).
   Unreal suballocates static buffers: one prop's vertices and indices are two ranges of the same resource.
+- **Which lists draw what** (`tools/rdc_submissions.py`, `captures/submissions_f8775`): the environment's base pass is
+  eight parallel command lists submitted together (event 11396; its dispatch 11450 is in the list 11407-11453), and
+  the characters and props are four more lists submitted later (12298: lists 12304-12751, 12752-13162, 13163-13550,
+  13551-13960). So a check at the environment pass's close can never hold this frame's characters: they are recorded
+  in other lists, maybe on other threads at the same time, and run after it.
 
 ## Lighting passes and where each effect plugs in (2026-11-08)
 

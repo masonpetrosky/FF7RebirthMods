@@ -325,6 +325,12 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
   triangle the GPU names, within 2.5e-7 of the distance); every bone moved 25 cm, the characters skinned again and
   refit in place: within 2.2e-7 of a CPU skinning, the rays all hit; the fingerprints unchanged by the pose. Clean
   under GPU-based validation.
+- *Where the check runs:* the characters' lists run after the environment's (`docs/recon.md`), so the check moves:
+  at the environment pass's close (the depth already holds everything: the prepass drew it, and it is readable there)
+  a pass copies the check's depth samples and the View rows it needs into our own buffers; at the present, in a
+  command list of our own submitted on the present's queue after all of the frame's lists, the TLAS is built from
+  the environment's groups and this frame's character and prop instances and the rays are traced against our copy.
+  Stage 2 needs the same shape (a TLAS complete after the base pass).
 - *Check in game:* stage 1's: at least 97% of the samples within 1% where the scene is captured (the rest foliage and
   distant LODs), characters and props white in the agreement images, and the GPU cost of skinning, refits and builds
   per frame in the log.
