@@ -145,6 +145,17 @@ def main():
         manifest["draws"].append(record)
     with open(os.path.join(OUT_DIR, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=1)
+    # The same for tests/draws_test.cpp, a draw a line: eid kind (1 skinned, 2 GPU scene) indices instances
+    # index_offset base_vertex vertices pos_offset index_stride ib_offset skin_stride index_at weight_at
+    # extra_index_at extra_weight_at (255: none) id_stride
+    with open(os.path.join(OUT_DIR, "manifest.txt"), "w", encoding="utf-8") as f:
+        for d in manifest["draws"]:
+            skinned = d["kind"] == "skinned"
+            f.write(" ".join(str(v) for v in (
+                d["eid"], 1 if skinned else 2, d["numIndices"], d["numInstances"], d["indexOffset"], d["baseVertex"],
+                d["vertices"], d["posOffset"], d["indexStride"], d["ibOffset"], d.get("skinStride", 0),
+                d.get("indexAt", 0), d.get("weightAt", 0), d.get("extraIndexAt", 255), d.get("extraWeightAt", 255),
+                d.get("idStride", 0))) + "\n")
     controller.Shutdown()
     cap.Shutdown()
 

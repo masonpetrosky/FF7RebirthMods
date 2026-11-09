@@ -24,8 +24,9 @@ uint32_t Bits(float f) {
 
 }  // namespace
 
-D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS BlasInputs(const std::vector<SoupGeometry>& geometries,
-                                                                std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>* descs) {
+D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS BlasInputs(
+    const std::vector<SoupGeometry>& geometries, std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>* descs,
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags) {
   descs->assign(geometries.size(), {});
   for (size_t i = 0; i < geometries.size(); ++i) {
     D3D12_RAYTRACING_GEOMETRY_DESC& d = (*descs)[i];
@@ -39,7 +40,7 @@ D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS BlasInputs(const std::vecto
   }
   D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
   inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-  inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+  inputs.Flags = flags;
   inputs.NumDescs = static_cast<UINT>(descs->size());
   inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
   inputs.pGeometryDescs = descs->data();

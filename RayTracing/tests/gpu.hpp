@@ -119,6 +119,19 @@ class Gpu {
     return Upload(values.data(), values.size() * sizeof(T));
   }
 
+  // A default-heap buffer (COMMON between submissions, as the game's static buffers are) of `offset` + `size` bytes,
+  // `data` at `offset` and zeros before it.
+  ID3D12Resource* Default(const void* data, size_t size, size_t offset = 0,
+                          D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE) {
+    ID3D12Resource* r = Buffer(D3D12_HEAP_TYPE_DEFAULT, offset + size, flags);
+    std::vector<uint8_t> bytes(offset + size, 0);
+    if (size != 0) memcpy(bytes.data() + offset, data, size);
+    ID3D12Resource* staging = Upload(bytes);
+    Run([&](ID3D12GraphicsCommandList* list) { list->CopyBufferRegion(r, 0, staging, 0, bytes.size()); });
+    staging->Release();
+    return r;
+  }
+
   // A default-heap buffer for unordered access, every byte `fill`.
   ID3D12Resource* Uav(size_t size, uint8_t fill = 0) {
     ID3D12Resource* r = Buffer(D3D12_HEAP_TYPE_DEFAULT, size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);

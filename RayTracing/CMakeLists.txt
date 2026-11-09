@@ -57,6 +57,12 @@ shader(kSurveyBaseDecodeFinish game_survey.hlsl cs_6_0 DecodeFinish KIND=4)
 shader(kGroupInstances group_instances.hlsl cs_6_0 Main)
 shader(kDepthCheckClear depth_check.hlsl cs_6_5 Clear)
 shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
+# Characters and props: a section's geometry (skinned or not) and its instances.
+shader(kDrawGeometry draw_geometry.hlsl cs_6_0 Geometry SKINNED=0)
+shader(kDrawGeometrySkinned draw_geometry.hlsl cs_6_0 Geometry SKINNED=1)
+shader(kDrawCharacterInstance draw_geometry.hlsl cs_6_0 CharacterInstance)
+shader(kDrawPropInstances draw_geometry.hlsl cs_6_0 PropInstances)
+shader(kDrawClearCounters draw_geometry.hlsl cs_6_0 ClearCounters)
 
 # The ReShade add-on (stage 1 capture build), with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
@@ -112,6 +118,11 @@ target_link_libraries(survey_test PRIVATE d3d12)
 
 # Offline check of the capture manager over simulated frames on fake game tables (tests/manager_test.cpp): surveys,
 # copies, cuts and readbacks through its own fences, against the game's views and the Python cut.
+# Offline check of the character and prop passes on Kalm's base pass draws (tests/draws_test.cpp).
+add_executable(draws_test tests/draws_test.cpp src/draws.cpp src/accel.cpp src/compute.cpp ${SHADER_HEADERS})
+target_include_directories(draws_test PRIVATE src tests ${SHADER_DIR})
+target_link_libraries(draws_test PRIVATE d3d12)
+
 add_executable(manager_test tests/manager_test.cpp src/capture_manager.cpp src/capture.cpp src/survey.cpp
                src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp ${SHADER_HEADERS})
 target_include_directories(manager_test PRIVATE src tests ${SHADER_DIR})

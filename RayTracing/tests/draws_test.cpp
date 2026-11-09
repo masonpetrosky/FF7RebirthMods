@@ -1,0 +1,589 @@
+// Offline test of the character and prop passes (src/draws.cpp, src/draw_geometry.hlsl) on the 177 draws of Kalm's
+// base pass (tools/export_draws_reference.py: each draw's inputs and RenderDoc's clip positions; the CPU reference
+// tools/check_draws_reference.py rebuilds them all within 1.9e-7). The inputs go into buffers as the game had them:
+// the static vertex, index and skin data in default-heap buffers (COMMON between submissions) at their offsets modulo
+// 256, the bones, Primitive and View constants and the instance IDs in upload buffers, BoneMatrices and the GPU scene
+// through descriptors.
+//   1. Every section's geometry pass into one soup, a BLAS per section (characters allow updates), every instance,
+//      the TLAS.
+//   2. Every section's triangles through its instance's transform and View_TranslatedWorldToClip equal RenderDoc's
+//      clip positions within 1e-5 relative; no triangle inactive, no bone row out of range.
+//   3. Rays from the camera through up to 16 triangles of each section (centroids from the CPU reference) all hit,
+//      at the centroid's distance or nearer.
+//   4. Every bone moved by (0, 0, 25) cm, the characters skinned again into the same soup and their BLASes refit in
+//      place: their triangles equal a CPU skinning with the moved bones, and rays through the moved centroids hit.
+//   5. The fingerprints are the same after the refit (they hash the unskinned data).
+// draws_test <draws reference folder> [--gbv]
+// Exit code 0 when all of it holds and the debug layer reports no errors.
+// SPDX-License-Identifier: MIT
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "accel.hpp"
+#include "compute.hpp"
+#include "draws.hpp"
+#include "gpu.hpp"
+
+namespace {
+
+using Vec3 = std::array<double, 3>;
+
+template <class T>
+T At(const std::vector<uint8_t>& b, size_t at) {
+  T v{};
+  if (at + sizeof(T) <= b.size()) memcpy(&v, b.data() + at, sizeof(T));
+  return v;
+}
+
+struct Draw {
+  uint32_t eid = 0, kind = 0, index_count = 0, instance_count = 0, index_offset = 0;
+  int32_t base_vertex = 0;
+  uint32_t vertices = 0, pos_offset = 0, index_stride = 2, ib_offset = 0, skin_stride = 0, index_at = 0,
+           weight_at = 0, extra_index_at = 255, extra_weight_at = 255, id_stride = 0;
+  std::vector<uint8_t> pos, skin, ids, idx, prim, clip;
+  std::vector<float> bones;
+  bool skinned() const { return kind == 1; }
+  uint32_t triangles() const { return index_count / 3; }
+  // On the GPU.
+  ID3D12Resource *pos_buf = nullptr, *idx_buf = nullptr, *skin_buf = nullptr, *bones_buf = nullptr,
+                 *prim_buf = nullptr, *ids_buf = nullptr;
+  uint32_t idx_at = 0, pos_at = 0;
+  D3D12_GPU_DESCRIPTOR_HANDLE bones_srv = {};
+  uint32_t soup_first = 0, instance_first = 0;
+  uint64_t blas_offset = 0, scratch_offset = 0;
+  std::vector<ff7rt::accel::SoupGeometry> geometries;
+  std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> descs;
+  D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
+};
+
+// The section's vertex for index k in mesh space (CPU reference), skinned with `bones` for a character.
+Vec3 Local(const Draw& d, uint32_t k, const std::vector<float>& bones) {
+  const uint32_t index = d.index_stride == 2 ? At<uint16_t>(d.idx, 2 * size_t{k}) : At<uint32_t>(d.idx, 4 * size_t{k});
+  const size_t v = static_cast<size_t>(static_cast<int64_t>(index) + d.base_vertex);
+  const Vec3 p = {At<float>(d.pos, 12 * v), At<float>(d.pos, 12 * v + 4), At<float>(d.pos, 12 * v + 8)};
+  if (!d.skinned()) return p;
+  Vec3 sum = {0, 0, 0};
+  for (int set = 0; set < 2; ++set) {
+    const uint32_t ia = set == 0 ? d.index_at : d.extra_index_at, wa = set == 0 ? d.weight_at : d.extra_weight_at;
+    if (ia == 255) continue;
+    for (uint32_t k4 = 0; k4 < 4; ++k4) {
+      const double w = At<uint8_t>(d.skin, v * d.skin_stride + wa + k4) / 255.0;
+      const size_t row = 4u * size_t{At<uint8_t>(d.skin, v * d.skin_stride + ia + k4)};
+      if (w == 0 || (row + 3) * 4 + 3 >= bones.size()) continue;
+      for (int c = 0; c < 3; ++c)
+        sum[c] += w * (p[0] * bones[row * 4 + c] + p[1] * bones[(row + 1) * 4 + c] + p[2] * bones[(row + 2) * 4 + c] +
+                       bones[(row + 3) * 4 + c]);
+    }
+  }
+  return sum;
+}
+
+// The section's LocalToWorld rows (instance 0): the Primitive constants, or the GPU scene's rows of its primitive.
+std::array<double, 16> LocalToWorld(const Draw& d, const std::vector<float>& scene) {
+  std::array<double, 16> m = {};
+  if (d.skinned()) {
+    for (int i = 0; i < 16; ++i) m[i] = At<float>(d.prim, 4 * size_t(i));
+  } else {
+    const size_t id = At<uint32_t>(d.ids, 0);
+    for (int i = 0; i < 16; ++i) m[i] = 28 * 4 * id + i < scene.size() ? scene[28 * 4 * id + i] : 0;
+  }
+  return m;
+}
+
+Vec3 Translate(const Vec3& p, const std::array<double, 16>& m, const Vec3& pre_view) {
+  Vec3 t;
+  for (int c = 0; c < 3; ++c) t[c] = p[0] * m[c] + p[1] * m[4 + c] + p[2] * m[8 + c] + m[12 + c] + pre_view[c];
+  return t;
+}
+
+std::array<double, 4> Clip(const Vec3& t, const std::vector<float>& view) {
+  std::array<double, 4> c;
+  for (int j = 0; j < 4; ++j) c[j] = t[0] * view[j] + t[1] * view[4 + j] + t[2] * view[8 + j] + view[12 + j];
+  return c;
+}
+
+double RelativeDifference(const std::array<double, 4>& a, const std::array<double, 4>& b) {
+  double d = 0, s = 1e-6;
+  for (int j = 0; j < 4; ++j) {
+    d = std::max(d, std::abs(a[j] - b[j]));
+    s = std::max(s, std::abs(b[j]));
+  }
+  return d / s;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 2) {
+    std::printf("usage: draws_test <draws reference folder> [--gbv]\n");
+    return 2;
+  }
+  setvbuf(stdout, nullptr, _IONBF, 0);
+  const std::filesystem::path root = argv[1];
+  const bool gbv = argc > 2 && std::string(argv[2]) == "--gbv";
+  ff7rt::test::Gpu gpu;
+  if (!gpu.Init(gbv)) return 2;
+  ID3D12Device5* device5 = nullptr;
+  std::string error;
+  if (FAILED(gpu.device->QueryInterface(IID_PPV_ARGS(&device5))) || !ff7rt::draws::Initialize(gpu.device, &error) ||
+      !ff7rt::accel::Initialize(gpu.device, &error)) {
+    std::printf("initialize: %s\n", error.c_str());
+    return 2;
+  }
+  int wrong = 0;
+  const auto check = [&](bool ok, const std::string& what) {
+    if (!ok && ++wrong <= 30) std::printf("  FAIL: %s\n", what.c_str());
+  };
+
+  // The draws.
+  std::vector<Draw> draws;
+  {
+    std::ifstream manifest(root / "manifest.txt");
+    Draw d;
+    while (manifest >> d.eid >> d.kind >> d.index_count >> d.instance_count >> d.index_offset >> d.base_vertex >>
+           d.vertices >> d.pos_offset >> d.index_stride >> d.ib_offset >> d.skin_stride >> d.index_at >> d.weight_at >>
+           d.extra_index_at >> d.extra_weight_at >> d.id_stride)
+      draws.push_back(d);
+  }
+  const std::vector<float> view = ff7rt::test::ReadArray<float>(root / "view.bin");
+  const std::vector<float> scene = ff7rt::test::ReadArray<float>(root / "scene.bin");
+  if (draws.empty() || view.size() < 1024 || scene.empty()) {
+    std::printf("no draws reference in %s\n", argv[1]);
+    return 2;
+  }
+  const Vec3 pre_view = {view[312], view[313], view[314]};  // byte 1248
+  const Vec3 camera = {view[304], view[305], view[306]};    // TranslatedWorldCameraOrigin, byte 1216
+  uint32_t total_triangles = 0, total_instances = 0, skinned = 0;
+  for (Draw& d : draws) {
+    const auto file = [&](const char* name) { return root / ("d" + std::to_string(d.eid) + "_" + name + ".bin"); };
+    d.pos = ff7rt::test::ReadFile(file("pos"));
+    d.idx = ff7rt::test::ReadFile(file("idx"));
+    d.clip = ff7rt::test::ReadFile(file("clip"));
+    if (d.skinned()) {
+      d.skin = ff7rt::test::ReadFile(file("skin"));
+      d.bones = ff7rt::test::ReadArray<float>(file("bones"));
+      d.prim = ff7rt::test::ReadFile(file("prim"));
+      ++skinned;
+    } else {
+      d.ids = ff7rt::test::ReadFile(file("ids"));
+    }
+    d.soup_first = total_triangles;
+    d.instance_first = total_instances;
+    total_triangles += d.triangles();
+    total_instances += d.skinned() ? 1 : d.instance_count;
+  }
+  std::printf("%zu draws (%u skinned), %u triangles, %u instances\n", draws.size(), skinned, total_triangles,
+              total_instances);
+
+  // The game's buffers and descriptors.
+  ID3D12DescriptorHeap* heap = nullptr;
+  const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, skinned + 1,
+                                                D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+  gpu.device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap));
+  const UINT increment = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+  uint32_t next_descriptor = 0;
+  const auto srv = [&](ID3D12Resource* buffer, DXGI_FORMAT format, uint32_t elements, uint32_t stride) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC desc = {};
+    desc.Format = format;
+    desc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    desc.Buffer.NumElements = elements;
+    desc.Buffer.StructureByteStride = stride;
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
+    cpu.ptr += size_t{next_descriptor} * increment;
+    gpu.device->CreateShaderResourceView(buffer, &desc, cpu);
+    D3D12_GPU_DESCRIPTOR_HANDLE handle = heap->GetGPUDescriptorHandleForHeapStart();
+    handle.ptr += uint64_t{next_descriptor++} * increment;
+    return handle;
+  };
+  ID3D12Resource* view_buf = gpu.Upload(ff7rt::test::ReadFile(root / "view.bin"));
+  ID3D12Resource* scene_buf = gpu.Default(scene.data(), scene.size() * 4);
+  const D3D12_GPU_DESCRIPTOR_HANDLE scene_srv =
+      srv(scene_buf, DXGI_FORMAT_UNKNOWN, static_cast<uint32_t>(scene.size() / 4), 16);
+  for (Draw& d : draws) {
+    d.pos_at = d.pos_offset % 256;
+    d.pos_buf = gpu.Default(d.pos.data(), d.pos.size(), d.pos_at);
+    d.idx_at = (d.ib_offset + d.index_offset * d.index_stride) % 256;
+    d.idx_buf = gpu.Default(d.idx.data(), d.idx.size(), d.idx_at);
+    if (d.skinned()) {
+      d.skin_buf = gpu.Default(d.skin.data(), d.skin.size());
+      d.bones_buf = gpu.Upload(d.bones);
+      d.bones_srv = srv(d.bones_buf, DXGI_FORMAT_R32G32B32A32_FLOAT, static_cast<uint32_t>(d.bones.size() / 4), 0);
+      d.prim_buf = gpu.Upload(d.prim);
+    } else {
+      d.ids_buf = gpu.Upload(d.ids);
+    }
+  }
+  ID3D12Resource* soup = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{total_triangles} * 36,
+                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* instances = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{total_instances} * 64,
+                                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* counters = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, draws.size() * 16,
+                                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+
+  // BLASes: one per section in one buffer, scratch for a build or an update each.
+  uint64_t blas_bytes = 0, scratch_bytes = 0;
+  const auto align = [](uint64_t v) { return (v + 255) & ~uint64_t{255}; };
+  for (Draw& d : draws) {
+    d.geometries = {{soup->GetGPUVirtualAddress() + uint64_t{d.soup_first} * 36, d.triangles()}};
+    d.inputs = ff7rt::accel::BlasInputs(
+        d.geometries, &d.descs,
+        d.skinned() ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
+                          D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
+                    : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE);
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
+    device5->GetRaytracingAccelerationStructurePrebuildInfo(&d.inputs, &info);
+    d.blas_offset = blas_bytes;
+    d.scratch_offset = scratch_bytes;
+    blas_bytes += align(info.ResultDataMaxSizeInBytes);
+    scratch_bytes += align(std::max(info.ScratchDataSizeInBytes, info.UpdateScratchDataSizeInBytes));
+  }
+  for (Draw& d : draws) d.inputs.pGeometryDescs = d.descs.data();
+  ID3D12Resource* blas = gpu.Accel(blas_bytes);
+  ID3D12Resource* scratch = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, scratch_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS tlas_inputs =
+      ff7rt::accel::TlasInputs(instances->GetGPUVirtualAddress(), total_instances);
+  D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO tlas_info = {};
+  device5->GetRaytracingAccelerationStructurePrebuildInfo(&tlas_inputs, &tlas_info);
+  ID3D12Resource* tlas = gpu.Accel(tlas_info.ResultDataMaxSizeInBytes);
+  ID3D12Resource* tlas_scratch = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, tlas_info.ScratchDataSizeInBytes,
+                                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+
+  // The geometry pass of the draws in `which` (all, or the characters), then their BLASes built or refit, then (when
+  // `place`) every instance, then the TLAS and the rays.
+  const auto geometry = [&](ID3D12GraphicsCommandList* list, bool characters_only) {
+    ID3D12DescriptorHeap* heaps[] = {heap};
+    list->SetDescriptorHeaps(1, heaps);
+    ff7rt::draws::RecordClearCounters(list, counters->GetGPUVirtualAddress(), 0, static_cast<uint32_t>(draws.size() * 4));
+    ff7rt::compute::UavBarrier(list);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      const Draw& d = draws[i];
+      if (characters_only && !d.skinned()) continue;
+      ff7rt::draws::Geometry g;
+      const uint32_t aligned = d.idx_at & ~3u;
+      g.indices = d.idx_buf->GetGPUVirtualAddress() + aligned;
+      g.index_byte_offset = d.idx_at - aligned;
+      g.index_bytes = static_cast<uint32_t>(d.idx_buf->GetDesc().Width) - aligned;
+      g.index_count = d.index_count;
+      g.index_size = d.index_stride;
+      g.base_vertex = d.base_vertex;
+      g.positions = d.pos_buf->GetGPUVirtualAddress() + d.pos_at;
+      g.vertex_count = d.vertices;
+      if (d.skinned()) {
+        g.skin = d.skin_buf->GetGPUVirtualAddress();
+        g.skin_stride = d.skin_stride;
+        g.skin_bytes = static_cast<uint32_t>(d.skin.size());
+        g.index_at = d.index_at;
+        g.weight_at = d.weight_at;
+        g.extra_index_at = d.extra_index_at;
+        g.extra_weight_at = d.extra_weight_at;
+        g.bones = d.bones_srv;
+      }
+      ff7rt::draws::Outputs out;
+      out.soup = soup->GetGPUVirtualAddress();
+      out.soup_first = d.soup_first;
+      out.soup_triangles = total_triangles;
+      out.counters = counters->GetGPUVirtualAddress();
+      out.counters_offset = static_cast<uint32_t>(i * 16);
+      ff7rt::draws::RecordGeometry(list, g, out);
+    }
+    ff7rt::compute::Transition(list, soup, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  };
+  const auto build = [&](ID3D12GraphicsCommandList* list, bool update) {
+    ID3D12GraphicsCommandList4* list4 = nullptr;
+    list->QueryInterface(IID_PPV_ARGS(&list4));
+    for (Draw& d : draws) {
+      if (update && !d.skinned()) continue;
+      D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
+      desc.DestAccelerationStructureData = blas->GetGPUVirtualAddress() + d.blas_offset;
+      desc.Inputs = d.inputs;
+      if (update) {
+        desc.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+        desc.SourceAccelerationStructureData = desc.DestAccelerationStructureData;
+      }
+      desc.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress() + d.scratch_offset;
+      list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+    }
+    list4->Release();
+    ff7rt::compute::UavBarrier(list);  // the BLASes, before the TLAS reads them
+  };
+  const auto place = [&](ID3D12GraphicsCommandList* list) {
+    for (const Draw& d : draws) {
+      ff7rt::draws::Instances in;
+      in.instances = instances->GetGPUVirtualAddress();
+      in.first = d.instance_first;
+      in.blas = blas->GetGPUVirtualAddress() + d.blas_offset;
+      in.id = d.eid;
+      in.view = view_buf->GetGPUVirtualAddress();
+      if (d.skinned()) {
+        in.primitive = d.prim_buf->GetGPUVirtualAddress();
+        ff7rt::draws::RecordCharacterInstance(list, in);
+      } else {
+        in.ids = d.ids_buf->GetGPUVirtualAddress();
+        in.id_stride = d.id_stride;
+        in.id_bytes = static_cast<uint32_t>(d.ids.size());
+        in.count = d.instance_count;
+        in.scene = scene_srv;
+        ff7rt::draws::RecordPropInstances(list, in);
+      }
+    }
+    ff7rt::compute::Transition(list, instances, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  };
+  const auto trace = [&](ID3D12GraphicsCommandList* list, ID3D12Resource* rays, uint32_t ray_count, ID3D12Resource* hits) {
+    ID3D12GraphicsCommandList4* list4 = nullptr;
+    list->QueryInterface(IID_PPV_ARGS(&list4));
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
+    desc.DestAccelerationStructureData = tlas->GetGPUVirtualAddress();
+    desc.Inputs = tlas_inputs;
+    desc.ScratchAccelerationStructureData = tlas_scratch->GetGPUVirtualAddress();
+    list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+    list4->Release();
+    ff7rt::compute::UavBarrier(list);
+    ff7rt::accel::RecordRayTest(list, tlas->GetGPUVirtualAddress(), rays->GetGPUVirtualAddress(), ray_count,
+                                hits->GetGPUVirtualAddress());
+  };
+
+  // Rays from the camera through up to 16 triangles of each section, at their centroids (CPU reference); `bones`
+  // per draw (characters). Returns the rays, and per ray its draw, triangle and the centroid's distance.
+  struct RayInfo {
+    size_t draw;
+    uint32_t triangle;
+    double distance;
+  };
+  const auto make_rays = [&](const std::vector<std::vector<float>>& bones, std::vector<RayInfo>* infos) {
+    std::vector<float> rays;
+    for (size_t i = 0; i < draws.size(); ++i) {
+      const Draw& d = draws[i];
+      const std::array<double, 16> m = LocalToWorld(d, scene);
+      const uint32_t n = std::min<uint32_t>(16, d.triangles());
+      for (uint32_t j = 0; j < n; ++j) {
+        const uint32_t t = j * d.triangles() / n;
+        Vec3 p[3], c = {0, 0, 0};
+        for (uint32_t k = 0; k < 3; ++k) {
+          p[k] = Translate(Local(d, 3 * t + k, bones[i]), m, pre_view);
+          for (int a = 0; a < 3; ++a) c[a] += p[k][a] / 3;
+        }
+        const Vec3 e1 = {p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]},
+                   e2 = {p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]};
+        const Vec3 normal = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+        const Vec3 to = {c[0] - camera[0], c[1] - camera[1], c[2] - camera[2]};
+        const double distance = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+        const double area2 = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+        if (area2 < 1e-3 || distance < 1) continue;  // degenerate, or at the camera
+        const double facing = std::abs(normal[0] * to[0] + normal[1] * to[1] + normal[2] * to[2]) / (area2 * distance);
+        if (facing < 1e-2) continue;  // seen edge-on: a ray through it can pass between its edges
+        rays.insert(rays.end(), {static_cast<float>(camera[0]), static_cast<float>(camera[1]),
+                                 static_cast<float>(camera[2]), 0.0f, static_cast<float>(to[0] / distance),
+                                 static_cast<float>(to[1] / distance), static_cast<float>(to[2] / distance),
+                                 static_cast<float>(distance * 1.001 + 0.1)});
+        infos->push_back({i, t, distance});
+      }
+    }
+    return rays;
+  };
+  // Checks every ray hit at its centroid's distance or nearer, and that whatever it hit is real: the hit point lies on
+  // the triangle the GPU names (instance and primitive), rebuilt on the CPU with `bones`. Prints how many hit their own
+  // triangle (the others hit something in front: the far side of a body, clothes over it, another character).
+  std::vector<size_t> draw_of_instance(total_instances, 0);
+  for (size_t i = 0; i < draws.size(); ++i)
+    for (uint32_t k = 0; k < (draws[i].skinned() ? 1 : draws[i].instance_count); ++k)
+      draw_of_instance[draws[i].instance_first + k] = i;
+  const auto check_rays = [&](const std::vector<uint32_t>& hits, const std::vector<float>& rays,
+                              const std::vector<RayInfo>& infos, const std::vector<std::vector<float>>& bones,
+                              const char* what) {
+    int missing = 0, own = 0, farther = 0, unreal = 0;
+    double worst_off = 0;
+    for (size_t r = 0; r < infos.size(); ++r) {
+      float t;
+      memcpy(&t, &hits[4 * r], 4);
+      const RayInfo& info = infos[r];
+      const Draw& d = draws[info.draw];
+      if (t < 0) {
+        if (++missing <= 3)
+          std::printf("  %s: ray through event %u triangle %u (%.0f cm away) hit nothing\n", what, d.eid, info.triangle,
+                      info.distance);
+        continue;
+      }
+      if (t > info.distance * (1 + 1e-4) + 0.05) ++farther;
+      own += hits[4 * r + 1] == d.instance_first && hits[4 * r + 2] == info.triangle;
+      // The named triangle, and the hit point's distance from it (closest point on a triangle, Ericson 5.1.5).
+      const uint32_t instance = hits[4 * r + 1], primitive = hits[4 * r + 2];
+      if (instance >= total_instances) {
+        ++unreal;
+        continue;
+      }
+      const size_t hd = draw_of_instance[instance];
+      const Draw& h = draws[hd];
+      if (primitive >= h.triangles()) {
+        ++unreal;
+        continue;
+      }
+      const std::array<double, 16> m = LocalToWorld(h, scene);
+      Vec3 a = Translate(Local(h, 3 * primitive, bones[hd]), m, pre_view),
+           b = Translate(Local(h, 3 * primitive + 1, bones[hd]), m, pre_view),
+           c = Translate(Local(h, 3 * primitive + 2, bones[hd]), m, pre_view);
+      Vec3 p;
+      for (int k = 0; k < 3; ++k) p[k] = rays[8 * r + k] + double{t} * rays[8 * r + 4 + k];
+      const auto sub = [](const Vec3& x, const Vec3& y) { return Vec3{x[0] - y[0], x[1] - y[1], x[2] - y[2]}; };
+      const auto dot = [](const Vec3& x, const Vec3& y) { return x[0] * y[0] + x[1] * y[1] + x[2] * y[2]; };
+      const Vec3 ab = sub(b, a), ac = sub(c, a), ap = sub(p, a);
+      const double d1 = dot(ab, ap), d2 = dot(ac, ap);
+      Vec3 q;
+      const Vec3 bp = sub(p, b), cp = sub(p, c);
+      const double d3 = dot(ab, bp), d4 = dot(ac, bp), d5 = dot(ab, cp), d6 = dot(ac, cp);
+      const double vc = d1 * d4 - d3 * d2, vb = d5 * d2 - d1 * d6, va = d3 * d6 - d5 * d4;
+      if (d1 <= 0 && d2 <= 0) {
+        q = a;
+      } else if (d3 >= 0 && d4 <= d3) {
+        q = b;
+      } else if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+        const double v = d1 / (d1 - d3);
+        q = {a[0] + v * ab[0], a[1] + v * ab[1], a[2] + v * ab[2]};
+      } else if (d6 >= 0 && d5 <= d6) {
+        q = c;
+      } else if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+        const double w = d2 / (d2 - d6);
+        q = {a[0] + w * ac[0], a[1] + w * ac[1], a[2] + w * ac[2]};
+      } else if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+        const double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        q = {b[0] + w * (c[0] - b[0]), b[1] + w * (c[1] - b[1]), b[2] + w * (c[2] - b[2])};
+      } else {
+        const double denominator = 1.0 / (va + vb + vc), v = vb * denominator, w = vc * denominator;
+        q = {a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w};
+      }
+      const Vec3 off = sub(p, q);
+      const double distance = std::sqrt(dot(off, off));
+      worst_off = std::max(worst_off, distance / std::max<double>(t, 1));
+      unreal += distance > 1e-4 * t + 0.02;
+    }
+    check(missing == 0 && farther == 0 && unreal == 0,
+          std::string(what) + ": " + std::to_string(missing) + " rays missed, " + std::to_string(farther) +
+              " hit farther than their triangle, " + std::to_string(unreal) + " hit off the triangle named");
+    std::printf("%s: %zu rays, %d hit their own triangle and the rest a real triangle in front (hit points within "
+                "%.2g of the distance of the triangle named); %d missed\n",
+                what, infos.size(), own, worst_off, missing);
+  };
+  // Every section's soup through its instance's transform against `expected` clip positions per index (RenderDoc's,
+  // or the CPU reference's when `bones` are given).
+  const auto check_soup = [&](const std::vector<float>& got_soup, const std::vector<float>& got_instances,
+                              const std::vector<std::vector<float>>* bones, const char* what) {
+    double worst = 0;
+    uint32_t worst_eid = 0;
+    int bad = 0;
+    for (size_t i = 0; i < draws.size(); ++i) {
+      const Draw& d = draws[i];
+      if (bones != nullptr && !d.skinned()) continue;
+      const float* transform = &got_instances[size_t{d.instance_first} * 16];
+      const std::array<double, 16> m = LocalToWorld(d, scene);
+      double error = 0;
+      for (uint32_t k = 0; k < d.index_count - d.index_count % 3; ++k) {
+        const float* v = &got_soup[(size_t{d.soup_first} + k / 3) * 9 + (k % 3) * 3];
+        Vec3 t;
+        for (int r = 0; r < 3; ++r)
+          t[r] = transform[4 * r] * double{v[0]} + transform[4 * r + 1] * double{v[1]} +
+                 transform[4 * r + 2] * double{v[2]} + transform[4 * r + 3];
+        std::array<double, 4> expected;
+        if (bones == nullptr) {
+          for (int j = 0; j < 4; ++j) expected[j] = At<float>(d.clip, 16 * size_t{k} + 4 * j);
+        } else {
+          expected = Clip(Translate(Local(d, k, (*bones)[i]), m, pre_view), view);
+        }
+        error = std::max(error, RelativeDifference(Clip(t, view), expected));
+      }
+      if (error > worst) {
+        worst = error;
+        worst_eid = d.eid;
+      }
+      bad += error > 1e-5;
+    }
+    check(bad == 0, std::string(what) + ": " + std::to_string(bad) + " sections differ (worst " +
+                        std::to_string(worst) + " at event " + std::to_string(worst_eid) + ")");
+    std::printf("%s: worst relative clip difference %.3g (event %u)\n", what, worst, worst_eid);
+  };
+
+  // 1-3. Everything built, placed and traced.
+  std::vector<std::vector<float>> bones(draws.size());
+  for (size_t i = 0; i < draws.size(); ++i) bones[i] = draws[i].bones;
+  std::vector<RayInfo> infos;
+  const std::vector<float> rays = make_rays(bones, &infos);
+  ID3D12Resource* ray_buf = gpu.Upload(rays);
+  const uint32_t ray_count = static_cast<uint32_t>(infos.size());
+  ID3D12Resource* hits = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{ray_count} * 16 + 16,
+                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    geometry(list, false);
+    build(list, false);
+    place(list);
+    trace(list, ray_buf, ray_count, hits);
+  });
+  const std::vector<float> soup_1 = gpu.ReadArray<float>(soup, size_t{total_triangles} * 9);
+  const std::vector<float> instances_1 = gpu.ReadArray<float>(instances, size_t{total_instances} * 16);
+  const std::vector<uint32_t> counters_1 = gpu.ReadArray<uint32_t>(counters, draws.size() * 4);
+  check_soup(soup_1, instances_1, nullptr, "built, against RenderDoc");
+  {
+    uint32_t inactive = 0, bones_out = 0;
+    for (size_t i = 0; i < draws.size(); ++i) {
+      inactive += counters_1[4 * i + 2];
+      bones_out += counters_1[4 * i + 3];
+    }
+    check(inactive == 0 && bones_out == 0, "triangles inactive " + std::to_string(inactive) + ", bone rows out of range " +
+                                               std::to_string(bones_out));
+  }
+  check_rays(gpu.ReadArray<uint32_t>(hits, size_t{ray_count} * 4), rays, infos, bones, "built");
+
+  // 4-5. The bones moved, the characters skinned again and refit.
+  for (size_t i = 0; i < draws.size(); ++i) {
+    Draw& d = draws[i];
+    if (!d.skinned()) continue;
+    for (size_t row = 3; 4 * row + 3 < bones[i].size(); row += 4) bones[i][4 * row + 2] += 25.0f;
+    void* mapped = nullptr;
+    d.bones_buf->Map(0, nullptr, &mapped);
+    memcpy(mapped, bones[i].data(), bones[i].size() * 4);
+    d.bones_buf->Unmap(0, nullptr);
+  }
+  std::vector<RayInfo> moved_infos;
+  const std::vector<float> moved_rays = make_rays(bones, &moved_infos);
+  ID3D12Resource* moved_ray_buf = gpu.Upload(moved_rays);
+  const uint32_t moved_count = static_cast<uint32_t>(moved_infos.size());
+  ID3D12Resource* moved_hits = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{moved_count} * 16 + 16,
+                                          D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    geometry(list, true);
+    build(list, true);
+    trace(list, moved_ray_buf, moved_count, moved_hits);
+  });
+  const std::vector<float> soup_2 = gpu.ReadArray<float>(soup, size_t{total_triangles} * 9);
+  const std::vector<uint32_t> counters_2 = gpu.ReadArray<uint32_t>(counters, draws.size() * 4);
+  check_soup(soup_2, instances_1, &bones, "refit, against the CPU with the bones moved");
+  check_rays(gpu.ReadArray<uint32_t>(moved_hits, size_t{moved_count} * 4), moved_rays, moved_infos, bones, "refit");
+  {
+    int changed = 0;
+    for (size_t i = 0; i < draws.size(); ++i)
+      if (draws[i].skinned()) changed += counters_1[4 * i] != counters_2[4 * i] || counters_1[4 * i + 1] != counters_2[4 * i + 1];
+    check(changed == 0, std::to_string(changed) + " characters' fingerprints changed with the pose");
+    std::printf("fingerprints: %d of %u characters' changed with the pose\n", changed, skinned);
+  }
+
+  const UINT64 errors = gpu.DebugErrors();
+  const bool pass = wrong == 0 && errors == 0;
+  std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),
+              gbv ? " (GPU-based validation on)" : "", pass ? "PASS" : "FAIL");
+  for (Draw& d : draws)
+    for (ID3D12Resource* r : {d.pos_buf, d.idx_buf, d.skin_buf, d.bones_buf, d.prim_buf, d.ids_buf}) ff7rt::compute::Release(r);
+  for (ID3D12Resource* r : {view_buf, scene_buf, soup, instances, counters, blas, scratch, tlas, tlas_scratch, ray_buf, hits,
+                            moved_ray_buf, moved_hits})
+    ff7rt::compute::Release(r);
+  heap->Release();
+  device5->Release();
+  ff7rt::draws::Shutdown();
+  ff7rt::accel::Shutdown();
+  return pass ? 0 : 1;
+}

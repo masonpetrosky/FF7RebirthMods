@@ -319,6 +319,12 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
   alignment kept), matches RenderDoc's clip positions within 1e-5 relative; rays through triangles hit them; a refit
   after the bones move equals a CPU skinning; clean under GPU-based validation; then the depth check on Kalm's frame
   with the environment, characters and props together.
+- *Offline result (2026-11-08, `tests/draws_test.cpp`):* all 177 sections (490,020 triangles) through our geometry
+  pass, a BLAS each and their instances, against RenderDoc: worst relative clip difference 2.8e-7; 2,804 rays through
+  their triangles all hit, 412 their own triangle and the rest a real triangle in front (every hit point on the
+  triangle the GPU names, within 2.5e-7 of the distance); every bone moved 25 cm, the characters skinned again and
+  refit in place: within 2.2e-7 of a CPU skinning, the rays all hit; the fingerprints unchanged by the pose. Clean
+  under GPU-based validation.
 - *Check in game:* stage 1's: at least 97% of the samples within 1% where the scene is captured (the rest foliage and
   distant LODs), characters and props white in the agreement images, and the GPU cost of skinning, refits and builds
   per frame in the log.
