@@ -81,6 +81,27 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
 - [ ] Foliage and other masked materials: where the opacity comes from (texture, threshold, dithering), what an
       any-hit shader needs. Also glass and other translucent surfaces (drawn after the depth, so in game the check
       sees through them: capture session 4), and how to tell all of them apart per mesh in our capture.
+      *Found (2026-11-08, Kalm, `captures/envshaders_f8775`):* the environment's masked materials are cut out in the
+      depth prepass (`MainInPrePass`, 4513 and 4564) and the shadow passes (8631, 8892), never in the base pass
+      (11450, 11650, 11682 have no discard: they draw where the prepass left its depth). The prepass's test:
+      `MaterialTextures[t].SampleBias(View_SharedAnisotropic4XWrappedSampler, uv, View_TemporalSamplerBias.w).x >
+      noise * 255/256 + 1/512` (the noise from `View_SpatiotemporalBlueNoiseVolumeTexture` at the pixel and
+      `View_StateFrameIndex & 7`: the dither the Vegetation and Hair Fix turns into a plain test at its threshold, 0.40
+      in the user's ini), else discard. `uv` is the vertex's `TexcoordsSRVs[group]` (half2, indexed like the
+      positions); `t` = `MassiveEnvironmentCullingGroups[group].z` + the material index, which the batching passes
+      carry from the mesh's material (`GenerateMassiveEnvironmentBatchedNodesCS` puts it in each meshlet node,
+      14 bits; each batched meshlet's second word keeps 12 of them above its control point).
+      *To find:* which materials are masked and which translucent (a field of the 112-byte material info, or the
+      batch a node goes to: checked against the material indices of the meshlets each prepass dispatch draws); the
+      texture base for the main view's passes; the same for characters and props (which skinned and GPU scene
+      pipelines' pixel shaders do the dithered test, with which texture and UV stream); how glass is drawn.
+      *Design (draft):* masked triangles go into the BLASes without the opaque flag, with their UVs beside the
+      soup; a pass of ours copies each masked material's opacity texture (a mip of at most 256 x 256) through the
+      game's tables into an atlas of our own where they are bound; ray queries test candidates against it with a
+      fixed threshold. Translucent meshes are left out of shadow rays (instance or geometry mask).
+      *Checks:* offline on Kalm's prepass dispatch 4513, our test from decoded UVs and the dumped texture (noise as
+      the game had it) gives the game's coverage on at least 99% of the pixels its triangles cover; in game, "ours
+      nearer" on foliage and hair below 0.1% of the samples.
 - [ ] The kind of draw the add-on still misses: a thin pole near the camera in capture session 4 is in the game's
       depth and in none of the draws we record (skinned or GPU scene, indexed).
 - [x] Lights: the sun's direction and colour, local light parameters (`DeferredLightUniforms` per light draw). The
