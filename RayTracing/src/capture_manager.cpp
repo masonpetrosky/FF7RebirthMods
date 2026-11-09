@@ -289,6 +289,8 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
     return false;
   }
   heap_increment_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+  const D3D12_QUERY_HEAP_DESC query_desc = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2 * kQueryPairs, 0};
+  if (FAILED(device->CreateQueryHeap(&query_desc, IID_PPV_ARGS(&timestamps_)))) timestamps_ = nullptr;  // no timing
   // The instance pass (group_instances.hlsl) and the check (depth_check.hlsl).
   const auto srv_static = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
   const auto volatile_data = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE;
@@ -347,13 +349,15 @@ void Manager::Shutdown() {
                       static_cast<IUnknown*>(upload_), static_cast<IUnknown*>(tables_), static_cast<IUnknown*>(heap_),
                       static_cast<IUnknown*>(instance_pso_), static_cast<IUnknown*>(instance_root_),
                       static_cast<IUnknown*>(check_pso_), static_cast<IUnknown*>(check_clear_),
-                      static_cast<IUnknown*>(check_root_), static_cast<IUnknown*>(device5_)})
+                      static_cast<IUnknown*>(check_root_), static_cast<IUnknown*>(timestamps_),
+                      static_cast<IUnknown*>(device5_)})
     compute::Release(p);
   copies_ = work_ = soup_ = blas_ = scratch_ = instances_ = tlas_ = tlas_scratch_ = survey_ = readback_ = bulk_ =
       upload_ = tables_ = nullptr;
   heap_ = nullptr;
   instance_pso_ = check_pso_ = check_clear_ = nullptr;
   instance_root_ = check_root_ = nullptr;
+  timestamps_ = nullptr;
   device5_ = nullptr;
   readback_bytes_ = bulk_bytes_ = upload_bytes_ = tables_bytes_ = nullptr;
   groups_.clear();
@@ -387,6 +391,20 @@ uint32_t Manager::Ticket() {
   const uint32_t ticket = next_ticket_++;
   if (next_ticket_ == 0) next_ticket_ = 1;  // a status word that was never used holds 0
   return ticket;
+}
+
+uint32_t Manager::BeginTiming(ID3D12GraphicsCommandList* list) {
+  if (timestamps_ == nullptr) return kNoWord;
+  const uint32_t query = 2 * next_query_;
+  next_query_ = (next_query_ + 1) % kQueryPairs;
+  list->EndQuery(timestamps_, D3D12_QUERY_TYPE_TIMESTAMP, query);
+  return query;
+}
+
+void Manager::EndTiming(ID3D12GraphicsCommandList* list, ListWork* work, uint32_t query, uint8_t kind) {
+  if (query == kNoWord) return;
+  list->EndQuery(timestamps_, D3D12_QUERY_TYPE_TIMESTAMP, query + 1);
+  work->timings.push_back({query, kind});
 }
 
 void Manager::Note(const std::string& line) {
@@ -688,6 +706,7 @@ bool Manager::AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* work, c
                          r.destinations, r.counts);
     s.requests.push_back({fp, r.ticket});
   }
+  const uint32_t timing = BeginTiming(list);
   Use(list, survey_, &work->survey, ListWork::State::kUav);
   Use(list, copies_, &work->copies, ListWork::State::kUav);
   survey::Outputs out;
@@ -698,6 +717,7 @@ bool Manager::AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* work, c
   out.requests = upload_->GetGPUVirtualAddress() + uint64_t{slot} * kRequestRegion;
   out.request_count = static_cast<uint32_t>(s.requests.size());
   survey::Record(list, game, out);
+  EndTiming(list, work, timing, kChainSurveys);
   work->records.push_back(slot);
   ++stats_.surveys[k];
   stats_.requests_sent += s.requests.size();
@@ -797,7 +817,7 @@ void Manager::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
   });
   const D3D12_GPU_VIRTUAL_ADDRESS soup = soup_->GetGPUVirtualAddress(), blas_va = blas_->GetGPUVirtualAddress(),
                                   scratch_va = scratch_->GetGPUVirtualAddress();
-  uint32_t slot = kSlots;
+  uint32_t slot = kSlots, timing = kNoWord;
   ID3D12GraphicsCommandList4* list4 = nullptr;
   std::vector<accel::SoupGeometry> geometries;
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> descs;
@@ -853,6 +873,7 @@ void Manager::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
           break;
         }
         Use(list, soup_, &work->soup, ListWork::State::kRead);
+        timing = BeginTiming(list);
       }
       desc.DestAccelerationStructureData = blas_va + blas.offset;
       desc.ScratchAccelerationStructureData = scratch_va + scratch.offset;
@@ -874,6 +895,7 @@ void Manager::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
   if (slot == kSlots) return;
   list4->Release();
   compute::UavBarrier(list);  // the BLASes, before anything in this list reads them
+  EndTiming(list, work, timing, kBlasBuilds);
   work->records.push_back(slot);
   stats_.blas_built += recorded;
 }
@@ -912,6 +934,7 @@ void Manager::RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work) {
     list4->Release();
     return;
   }
+  const uint32_t timing = BeginTiming(list);
   // The BLAS tables, in the half the previous check did not use.
   tables_half_ ^= 1;
   uint8_t* tables = tables_bytes_ + size_t{tables_half_} * kTableHalf;
@@ -984,6 +1007,7 @@ void Manager::RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work) {
   list->SetPipelineState(check_pso_);
   list->Dispatch((samples_x + 7) / 8, (samples_y + 7) / 8, 1);
   compute::UavBarrier(list);
+  EndTiming(list, work, timing, kCheck);
   Slot& s = slots_[slot];
   s.check_groups = static_cast<uint32_t>(items.size());
   s.check_instances = instances;
@@ -1004,10 +1028,12 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   // 1. The base pass surveys, with the building generations' size and decode requests (when they or the survey of
   // every dispatch are due; for the other work below a close is enough).
   ID3D12DescriptorHeap* bound = nullptr;
+  uint32_t timing = kNoWord;
   for (size_t b = 0; base_surveys_ && b < work->bases.size(); ++b) {
     const ListWork::Base& base = work->bases[b];
     const uint32_t slot = AllocateSlot(Purpose::kSurvey);
     if (slot == kSlots) break;
+    if (timing == kNoWord) timing = BeginTiming(list);
     Slot& s = slots_[slot];
     s.kind = PassKind::kBase;
     uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
@@ -1054,11 +1080,16 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
     work->records.push_back(slot);
     ++stats_.surveys[kB];
   }
-  // 2. Cuts due; prefab reads due.
+  EndTiming(list, work, timing, kBaseSurveys);
+  // 2. Cuts due; prefab reads due (read with the records below).
+  timing = kNoWord;
   uint32_t read_slot = kSlots;
   for (auto& [fp, g] : groups_) {
     const bool copied = g.copy[kC].done && g.copy[kL].done && g.copy[kM].done;
-    if (copied && g.next.stage == Stage::kCopying) RecordCut(list, g, work);
+    if (copied && g.next.stage == Stage::kCopying) {
+      if (timing == kNoWord) timing = BeginTiming(list);
+      RecordCut(list, g, work);
+    }
     if (!g.copy[kC].done || g.prefabs_requested) continue;
     if (g.counts[kC][1] == 0) {  // no prefabs
       g.prefabs_requested = g.prefabs_known = true;
@@ -1073,6 +1104,7 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
     if (AddBulk(read_slot, Bulk::What::kPrefabs, fp, 0, {g.copies[kC][1].offset, g.counts[kC][1] * 144}))
       g.prefabs_requested = true;
   }
+  EndTiming(list, work, timing, kCuts);
   // 3. BLAS builds due; 4. the check.
   RecordBlas(list, work);
   if (check_wanted_ && !check_recorded_ && work->depth.depth != nullptr && work->depth.view != 0 &&
@@ -1084,7 +1116,13 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   }
   work->bases.clear();
   if (work->records.empty()) return;
-  // 5. Readbacks: the records, then the range reads.
+  // 5. Readbacks: the timings into the list's first record, the records, then the range reads.
+  Slot& first = slots_[work->records[0]];
+  for (size_t i = 0; i < work->timings.size() && i < kMaxTimings; ++i) {
+    list->ResolveQueryData(timestamps_, D3D12_QUERY_TYPE_TIMESTAMP, work->timings[i].first, 2, readback_,
+                           uint64_t{work->records[0]} * survey::kRecordStride + kTimingOffset + 16 * i);
+    first.timing_kinds.push_back(work->timings[i].second);
+  }
   Use(list, survey_, &work->survey, ListWork::State::kCopySource);
   for (const uint32_t slot : work->records)
     list->CopyBufferRegion(readback_, uint64_t{slot} * survey::kRecordStride, survey_,
@@ -1103,6 +1141,7 @@ void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
   std::lock_guard lock(mutex_);
   if (!work->records.empty()) {
     Queue& q = queues_[queue];
+    if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
     if (q.fence == nullptr && FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence)))) {
       for (const uint32_t slot : work->records) slots_[slot].state = SlotState::kFree;
     } else {
@@ -1485,6 +1524,16 @@ void Manager::Process(uint32_t slot) {
     case Purpose::kCheck: ProcessCheck(slot, s, bytes); break;
   }
   ProcessBulk(s, record_ok ? &record : nullptr);
+  // Our GPU time in this slot's list.
+  const auto q = queues_.find(s.queue);
+  const uint64_t frequency = q != queues_.end() ? q->second.frequency : 0;
+  for (size_t i = 0; i < s.timing_kinds.size() && frequency != 0; ++i) {
+    uint64_t t[2];
+    memcpy(t, bytes + kTimingOffset + 16 * i, 16);
+    if (t[1] <= t[0] || t[1] - t[0] > frequency) continue;  // not written, or over a second: not ours to count
+    if (s.timing_kinds[i] < kTimingKinds) stats_.gpu_ns[s.timing_kinds[i]] += (t[1] - t[0]) * 1000000000ull / frequency;
+    ++stats_.gpu_blocks;
+  }
 }
 
 // Requests waiting less than stuck_frames get every dispatch of their kind; older ones (their group out of view) only
@@ -1607,6 +1656,15 @@ std::vector<std::string> Manager::Report() {
            d(n.check_skipped_touched, o.check_skipped_touched), d(n.processed, o.processed), d(n.stale, o.stale),
            d(n.no_slot, o.no_slot), d(n.dropped_slots, o.dropped_slots));
   lines.push_back(line);
+  const uint64_t frames = std::max<uint64_t>(frame_ - reported_frame_, 1);
+  double gpu_ms[kTimingKinds], gpu_total = 0;
+  for (int k = 0; k < kTimingKinds; ++k) gpu_total += gpu_ms[k] = (n.gpu_ns[k] - o.gpu_ns[k]) / 1e6 / frames;
+  snprintf(line, sizeof(line),
+           "GPU time of our work: %.3f ms a frame (surveys at the culling chains %.3f, base pass surveys and decodes "
+           "%.3f, cuts %.3f, BLAS builds %.3f, the check %.3f; %llu blocks timed).",
+           gpu_total, gpu_ms[kChainSurveys], gpu_ms[kBaseSurveys], gpu_ms[kCuts], gpu_ms[kBlasBuilds], gpu_ms[kCheck],
+           d(n.gpu_blocks, o.gpu_blocks));
+  lines.push_back(line);
   snprintf(line, sizeof(line),
            "Streaming this window: first builds %llu; rebuilds started %llu, done %llu, nothing to rebuild %llu; "
            "meshes cut finer %llu, coarser %llu (triangle counts changed with the same cut: %llu); prefabs rebuilt "
@@ -1632,6 +1690,7 @@ std::vector<std::string> Manager::Report() {
   notes_dropped_ = 0;
   most_builds_ = 0;
   reported_ = stats_;
+  reported_frame_ = frame_;
   return lines;
 }
 

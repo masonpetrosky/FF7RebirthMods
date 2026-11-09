@@ -16,6 +16,8 @@
 // a mesh whose cut changed get new BLASes; the others keep theirs (a mesh with the same cut decodes to the same
 // triangles in the same order). Rebuilds are spaced `rebuild_frames` apart per group, `max_rebuilding` groups at a
 // time, and BLAS builds are budgeted per frame.
+// GPU cost: a timestamp pair brackets each block of our work (a chain survey; at a close the base pass surveys, the
+// cuts, the BLAS builds, the check), resolved at the list's close into its first record and summed per log window.
 // Readbacks: each list's records and range reads are copied to readback buffers at its close; when the list is
 // submitted (ReShade's execute event, which comes before the submission) they are tied to that queue, and at the next
 // present we signal a fence on the queue; they are read once the fence has passed. Every buffer's state is tracked
@@ -69,6 +71,7 @@ struct ListWork {
   };
   enum class State : uint8_t { kCommon, kUav, kRead, kCopySource };
   std::vector<uint32_t> records;  // record slots written in this list
+  std::vector<std::pair<uint32_t, uint8_t>> timings;  // timestamp pairs in this list: first query, block kind
   std::vector<Base> bases;        // base pass dispatches, surveyed at the close
   DepthInfo depth;                // the last base pass dispatch's, for the check
   bool depth_touched = false;     // a barrier on the depth came after it: no check in this list
@@ -90,6 +93,8 @@ struct CheckResult {
 
 class Manager {
  public:
+  // Our GPU work, timed per kind of block.
+  enum TimingKind : uint8_t { kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kTimingKinds };
   bool Initialize(ID3D12Device* device, const Settings& settings, std::string* error);
   void Shutdown();
 
@@ -134,6 +139,7 @@ class Manager {
     uint64_t groups_new = 0, groups_dropped = 0, checks = 0, check_skipped_touched = 0;
     uint64_t first_builds = 0, rebuilds = 0, rebuilds_done = 0, rebuilds_unchanged = 0;
     uint64_t meshes_finer = 0, meshes_coarser = 0, meshes_unexpected = 0, prefabs_rebuilt = 0, prefabs_reused = 0;
+    uint64_t gpu_ns[kTimingKinds] = {}, gpu_blocks = 0;  // our GPU work by timestamps, per TimingKind
   };
   Stats stats();
 
@@ -169,6 +175,9 @@ class Manager {
   static constexpr uint32_t kBulkBytes = 32u << 20;     // range readbacks in flight
   static constexpr uint32_t kNoWord = 0xFFFFFFFFu;
   static constexpr uint32_t kNotesPerWindow = 40;
+  static constexpr uint32_t kQueryPairs = 4096;
+  static constexpr uint32_t kTimingOffset = survey::kRecordBytes;  // in a record slot, past the survey record
+  static constexpr uint32_t kMaxTimings = (survey::kRecordStride - kTimingOffset) / 16;
 
   struct Range {
     uint32_t offset = 0, bytes = 0;
@@ -302,14 +311,15 @@ class Manager {
     std::vector<BlasBuild> builds;  // BLAS slots
     std::vector<Range> scratch;     // BLAS slots: given back once the builds are done
     uint32_t check_groups = 0, check_instances = 0, samples_x = 0, samples_y = 0;
+    std::vector<uint8_t> timing_kinds;  // the list's timestamp pairs resolved into this record (its first)
     uint64_t frame = 0;
     ID3D12CommandQueue* queue = nullptr;
     uint64_t fence_value = 0;
   };
   struct Queue {
     ID3D12Fence* fence = nullptr;
-    uint64_t value = 0;
-    std::vector<uint32_t> submitted;  // slots since the last signal
+    uint64_t value = 0, frequency = 0;  // frequency: of its timestamps
+    std::vector<uint32_t> submitted;    // slots since the last signal
   };
 
   void Enter(Generation& n, Stage stage) {
@@ -319,6 +329,8 @@ class Manager {
   uint32_t AllocateSlot(Purpose purpose);  // under mutex_; kSlots when none is free
   void Use(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, ListWork::State* state, ListWork::State wanted);
   uint32_t Ticket();
+  uint32_t BeginTiming(ID3D12GraphicsCommandList* list);  // the pair's first query
+  void EndTiming(ID3D12GraphicsCommandList* list, ListWork* work, uint32_t query, uint8_t kind);  // kNoWord: none
   void Note(const std::string& line);
   void Process(uint32_t slot);
   void ProcessSurvey(Slot& s, const survey::SurveyRecord& record);
@@ -361,6 +373,8 @@ class Manager {
   ID3D12Resource* upload_ = nullptr;  // requests, kMaxRequests per slot
   uint8_t* upload_bytes_ = nullptr;
   ID3D12Resource* tables_ = nullptr;  // BLAS address tables for the check's instance pass, two halves
+  ID3D12QueryHeap* timestamps_ = nullptr;  // pairs, a ring
+  uint32_t next_query_ = 0;
   uint8_t* tables_bytes_ = nullptr;
   uint32_t tables_half_ = 0;
   ID3D12DescriptorHeap* heap_ = nullptr;  // the depth's SRV for the check (a ring)
@@ -390,6 +404,7 @@ class Manager {
   bool base_surveys_ = true;  // the next closes survey their base pass dispatches (else only their depth is kept)
   bool check_recorded_ = false;  // one check in flight at a time
   Stats stats_, reported_;
+  uint64_t reported_frame_ = 0;
   std::vector<std::string> notes_;
   uint32_t notes_dropped_ = 0;
   std::vector<CheckResult> checks_;

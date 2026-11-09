@@ -400,7 +400,7 @@ int main(int argc, char** argv) {
     list->Release();
     allocator->Release();
     for (const std::string& line : manager.Report())
-      if (line.rfind("Capture:", 0) != 0 && line.rfind("Streaming", 0) != 0)
+      if (line.rfind("Capture:", 0) != 0 && line.rfind("Streaming", 0) != 0 && line.rfind("GPU time", 0) != 0)
         std::printf("frame %d: %s\n", frame, line.c_str());
     for (auto& c : manager.TakeChecks()) checks.push_back(std::move(c));
     const uint64_t built = manager.stats().blas_built;
@@ -534,10 +534,18 @@ int main(int argc, char** argv) {
     check(game.WriteWords(PassKind::kCulling, FirstArray(PassKind::kCulling) + 3, d.element, mips),
           "the fake game's mips could not be written");
   };
+  ff7rt::capture::Manager::Stats phase_start = manager.stats();
   const auto print_cpu = [&](const char* phase) {
+    const ff7rt::capture::Manager::Stats now = manager.stats();
+    double gpu_ms = 0;
+    for (int k = 0; k < ff7rt::capture::Manager::kTimingKinds; ++k) gpu_ms += (now.gpu_ns[k] - phase_start.gpu_ns[k]) / 1e6;
     std::printf("%s: %d frames, the manager's calls %.3f ms a frame on average, %.3f ms at most; at most %u BLAS "
-                "builds in a frame\n",
-                phase, cpu_frames, cpu_frames ? cpu_total / cpu_frames : 0.0, cpu_most, most_builds);
+                "builds in a frame; our GPU work %.3f ms a frame (%llu blocks timed)\n",
+                phase, cpu_frames, cpu_frames ? cpu_total / cpu_frames : 0.0, cpu_most, most_builds,
+                cpu_frames ? gpu_ms / cpu_frames : 0.0,
+                static_cast<unsigned long long>(now.gpu_blocks - phase_start.gpu_blocks));
+    check(now.gpu_blocks > phase_start.gpu_blocks, std::string(phase) + ": no GPU block was timed");
+    phase_start = now;
     cpu_total = cpu_most = 0;
     cpu_frames = 0;
     most_builds = 0;
@@ -817,7 +825,8 @@ int main(int argc, char** argv) {
 
   manager.AtPresent();
   const std::vector<std::string> last = manager.Report();
-  if (!last.empty()) std::printf("%s\n", last[0].c_str());
+  for (const std::string& line : last)
+    if (line.rfind("Capture:", 0) == 0 || line.rfind("GPU time", 0) == 0) std::printf("%s\n", line.c_str());
   const UINT64 errors = gpu.DebugErrors();
   const bool pass = wrong == 0 && errors == 0;
   std::printf("%d frames; debug layer errors: %llu%s\n%s\n", frame, static_cast<unsigned long long>(errors),
