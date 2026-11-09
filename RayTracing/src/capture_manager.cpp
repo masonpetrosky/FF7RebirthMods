@@ -2288,9 +2288,13 @@ std::vector<std::string> Manager::Report() {
            d(n.draws, o.draws), (n.draw_triangles - o.draw_triangles) / 1e6, d(n.draws_no_room, o.draws_no_room),
            d(n.draw_inactive, o.draw_inactive), d(n.draw_bones_out, o.draw_bones_out));
   lines.push_back(line);
+  uint32_t masked_groups = 0;
+  for (const auto& [fp, g] : groups_) masked_groups += g.masked_frame != 0 && frame_ - g.masked_frame <= kMaskSeenFrames;
   snprintf(line, sizeof(line),
-           "Masks this window: rounds %llu (%llu claimed masks), masked %llu, opaque %llu, transparent %llu, not "
-           "planned for want of room %llu; pool slots in use %u of %u.",
+           "Masks this window: masked prepass surveys %llu, groups it found lately %u; rounds %llu (%llu claimed "
+           "masks), masked %llu, opaque %llu, transparent %llu, not planned for want of room %llu; pool slots in "
+           "use %u of %u.",
+           d(n.surveys[Index(PassKind::kMasked)], o.surveys[Index(PassKind::kMasked)]), masked_groups,
            d(n.mask_rounds, o.mask_rounds), d(n.mask_rounds_claimed, o.mask_rounds_claimed),
            d(n.masks_masked, o.masks_masked), d(n.masks_opaque, o.masks_opaque),
            d(n.masks_transparent, o.masks_transparent), d(n.masks_no_room, o.masks_no_room),

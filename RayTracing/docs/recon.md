@@ -456,3 +456,21 @@ at 2848).
   from the rays (offline on Kalm's frame: instances and TLAS 0.34 ms for 45,335 instances, sample and rays 0.06 ms).
 - Streaming as in session 3: 10-20 groups, 6-16 in a check; BLAS builds 64-1,154 a window, at most 64 a frame; BLAS
   memory in use 23-82 MB. Callbacks 63-495 us a frame per window, 211 us on average (session 3: 190 us).
+
+## Capture session 5 (2026-11-08 21:45-21:48, capture build 5, f47bece): the masks never ran
+
+- About 2.5 minutes on the resort's promenade (palms, ferns, deck chairs); the game exited normally with no errors in
+  ReShade.log, its window reading `ReShade.ini`.
+- The masked prepass is recognized in game: 2 pipelines, about 6 dispatches a frame, their bindings found every time
+  they were asked for. But no mask was captured (no round in any window): the add-on's close hook handed a command
+  list to the capture only when it held readback records, base pass dispatches or the check's draws, and the masked
+  prepass runs in lists of its own (the depth prepass's), so their dispatches were collected and dropped at every
+  close (a reset clears them: nothing stale was used). The offline tests call the capture's close directly and could
+  not see it. Fixed in capture build 6 (the hook counts masked dispatches too); the log now gives the masked prepass
+  surveys and the groups they found each window.
+- So the check ran without masks: 13 checks; once the environment was in, 88.0-99.7% within 1%. Ours nearer up to
+  10.85% (check 7: palms beside the promenade's railing, our fronds solid cards in front of the sky the game shows
+  between its leaves: the case the masks are for), 5.76% and 7.98% in two more palm views, 0.2-2.5% elsewhere.
+- Characters and props 68-2,535 sections a check, none skipped, 0.5-4.7 ms of GPU time a check. The check's instances
+  and TLAS took 0.20-0.39 ms per check in game (7-15 groups), its rays 0.04-0.07 ms. Callbacks 56-627 us a frame per
+  window, 164 us on average.

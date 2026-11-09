@@ -142,6 +142,10 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
       captured (rounds with masked materials) with no hang and a clean exit; in views with foliage, ours nearer at
       most 0.5% (session 11: up to 2.08%) once the area's groups are built, the rest hair, glass and distant LOD;
       within 1% at least session 11's in the same kind of view; our GPU time per frame and per check in the log.
+      *Session 12 (build 5):* the masked prepass found in game (2 pipelines, about 6 dispatches a frame), but no mask
+      captured: the add-on's close hook skipped the lists that hold only masked prepass dispatches (`docs/recon.md`,
+      "Capture session 5"); the check without masks had ours nearer up to 10.85% in palm views. Build 6 fixes the
+      hook; session 13 has session 12's criteria.
 - [ ] The kind of draw the add-on still misses: a thin pole near the camera in capture session 4 is in the game's
       depth and in none of the draws we record (skinned or GPU scene, indexed).
 - [x] Lights: the sun's direction and colour, local light parameters (`DeferredLightUniforms` per light draw). The

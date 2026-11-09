@@ -769,8 +769,11 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instan
 // game's follows in this list, so nothing needs putting back.
 void OnCloseCommandList(command_list* cmd_list) {
   auto* data = cmd_list->get_private_data<CommandListData>();
+  // Lists with our work: readbacks, base pass or masked prepass dispatches (the masked prepass runs in lists of its
+  // own, with no base pass), or the check frame's draws.
   if (data == nullptr || !data->usable ||
-      (data->work.records.empty() && data->work.bases.empty() && data->work.draws.empty()))
+      (data->work.records.empty() && data->work.bases.empty() && data->work.masked.empty() &&
+       data->work.draws.empty()))
     return;
   const Timer timer;
   g_manager.AtClose(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), &data->work);
@@ -976,7 +979,7 @@ void Initialize(HMODULE module) {
   const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error)) {
-    Log(reshade::log::level::info, std::string("Capture build 5 loaded; capture ") +
+    Log(reshade::log::level::info, std::string("Capture build 6 loaded; capture ") +
                                        (g_capture_enabled ? "on" : "off") + ", survey every " +
                                        std::to_string(g_settings.survey_every) + " frames, rebuilds at most every " +
                                        std::to_string(g_settings.rebuild_frames) + " frames (" +
