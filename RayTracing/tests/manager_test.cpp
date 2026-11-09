@@ -22,7 +22,10 @@
 //      dispatch still ask for the base pass. Once it is drawn again both finish as the references say, and back at
 //      A's mips everything is as after A.
 // manager_test <survey reference> <cut reference> <chain reference file> <depth dump folder> <View cbuffer file>
-//              [--gbv | --timing] [--image <file>]
+//              [--gbv | --timing] [--image <file>] [--draws <draws reference folder>]
+// With --draws, Kalm's base pass characters and props (tools/export_draws_reference.py, tests/fake_draws.hpp) are drawn
+// in every frame the manager wants them (a check's frame): the check then holds them too, and must agree with the
+// game's depth on many more samples (the characters and props) with none nearer.
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -36,6 +39,7 @@
 #include <vector>
 
 #include "capture_manager.hpp"
+#include "fake_draws.hpp"
 #include "fake_game.hpp"
 
 namespace {
@@ -230,18 +234,24 @@ int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);
   const std::filesystem::path cut_root = argv[2];
   bool gbv = false, timing = false;  // --timing: no debug layer, for the manager's CPU times as in the game
-  std::string image_path;
+  std::string image_path, draws_path;
   for (int i = 6; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--timing") timing = true;
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image_path = argv[++i];
+    if (std::string(argv[i]) == "--draws" && i + 1 < argc) draws_path = argv[++i];
   }
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(gbv, !timing)) return 2;
   std::string error;
   ff7rt::test::FakeGame game;
+  ff7rt::test::FakeDraws fake_draws;
   if (!game.Build(gpu, argv[1], &error)) {
     std::printf("fake game: %s\n", error.c_str());
+    return 2;
+  }
+  if (!draws_path.empty() && !fake_draws.Load(gpu, draws_path, &error)) {
+    std::printf("fake draws: %s\n", error.c_str());
     return 2;
   }
   uint32_t width = 0, height = 0;
@@ -377,6 +387,8 @@ int main(int argc, char** argv) {
       if (manager.Wants(kind)) manager.AtChainDispatch(list, &work, game.bindings[static_cast<int>(kind)]);
     if (draw_base && manager.Wants(PassKind::kBase))
       manager.AtBaseDispatch(&work, game.bindings[static_cast<int>(PassKind::kBase)], game.heap, depth_info);
+    if (!fake_draws.draws.empty() && manager.WantsDraws())
+      for (const ff7rt::test::FakeDraw& f : fake_draws.draws) manager.AtDraw(&work, fake_draws.Record(f));
     manager.AtClose(list, &work);
     QueryPerformanceCounter(&t1);
     list->Close();
@@ -563,6 +575,24 @@ int main(int argc, char** argv) {
   check(most_builds <= settings.blas_builds_per_frame,
         "A: " + std::to_string(most_builds) + " BLAS builds in one frame, over the budget");
   const ff7rt::capture::CheckResult check_a = run_check("A");
+  if (!fake_draws.draws.empty()) {
+    const ff7rt::capture::Manager::Stats st = manager.stats();
+    check(check_a.draw_instances == fake_draws.draws.size(),
+          "A: " + std::to_string(check_a.draw_instances) + " character and prop instances in the check, not " +
+              std::to_string(fake_draws.draws.size()));
+    check(st.draw_inactive == 0 && st.draw_bones_out == 0 && st.draws_no_room == 0,
+          "A: draws with inactive triangles " + std::to_string(st.draw_inactive) + ", bone rows out of range " +
+              std::to_string(st.draw_bones_out) + ", no room " + std::to_string(st.draws_no_room));
+    // Without them the check had 34,108 samples within 1%, 70,178 farther (the characters and props among them).
+    // With them (2026-11-08) 42,639 within: Cloud and the townspeople white in the agreement image; 43 nearer (0.03%),
+    // single samples on their silhouettes where the game's alpha-tested hair and cloth leave holes in its depth.
+    check(check_a.within >= 34108 + 8000 && check_a.nearer * 2000 <= check_a.samples,
+          "A: with the characters and props, " + std::to_string(check_a.within) + " samples within 1% and " +
+              std::to_string(check_a.nearer) + " nearer");
+    std::printf("A: with %u character and prop instances the check has %u samples within 1%% (34108 without them), "
+                "%u farther (70178), %u nearer\n",
+                check_a.draw_instances, check_a.within, check_a.farther, check_a.nearer);
+  }
   verify(g12, cut_a, &stored_a[g12.element], "A");
   verify(g13, cut_a13, &stored_a[g13.element], "A");
   const std::vector<uint64_t> blas_a = blas_of(g12), blas_a13 = blas_of(g13);

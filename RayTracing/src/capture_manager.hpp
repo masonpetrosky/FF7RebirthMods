@@ -37,6 +37,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "draws.hpp"
 #include "survey.hpp"
 
 namespace ff7rt::capture {
@@ -63,16 +64,30 @@ struct DepthInfo {
   D3D12_GPU_VIRTUAL_ADDRESS view = 0, globals = 0;  // View (b1) and $Globals (b0) of that dispatch
 };
 
+// A skinned or GPU scene draw of the base pass as the add-on finds it at the draw (docs/plan.md, "Stage 1 in game:
+// characters and props"): its section's geometry in the game's buffers, its instances' placement, and the descriptor
+// heap its BoneMatrices or GPU scene descriptor lives in (bound at the close for our passes).
+struct DrawRecord {
+  bool skinned = false;
+  draws::Geometry geometry;
+  D3D12_GPU_VIRTUAL_ADDRESS view = 0, primitive = 0;  // View; characters: Primitive
+  D3D12_GPU_VIRTUAL_ADDRESS ids = 0;                  // props: the first drawn instance's primitive ID
+  uint32_t id_stride = 4, id_bytes = 0, instance_count = 1;
+  D3D12_GPU_DESCRIPTOR_HANDLE scene = {};
+  ID3D12DescriptorHeap* heap = nullptr;
+};
+
 // What one command list did with us. Lives with the command list (ReShade private data, or the test).
 struct ListWork {
   struct Base {
     survey::GameBindings game;
     ID3D12DescriptorHeap* heap = nullptr;
   };
-  enum class State : uint8_t { kCommon, kUav, kRead, kCopySource };
+  enum class State : uint8_t { kCommon, kUav, kRead, kCopySource, kCopyDest };
   std::vector<uint32_t> records;  // record slots written in this list
   std::vector<std::pair<uint32_t, uint8_t>> timings;  // timestamp pairs in this list: first query, block kind
   std::vector<Base> bases;        // base pass dispatches, surveyed at the close
+  std::vector<DrawRecord> draws;  // the check's frame: characters and props drawn, built at the close
   DepthInfo depth;                // the last base pass dispatch's, for the check
   bool depth_touched = false;     // a barrier on the depth came after it: no check in this list
   State survey = State::kCommon, copies = State::kCommon, work = State::kCommon, soup = State::kCommon,
@@ -88,13 +103,13 @@ struct CheckResult {
   uint32_t bins[64] = {};
   uint32_t samples_x = 0, samples_y = 0;
   std::vector<float> image;  // per sample: ours, the game's (cm; -1 miss or sky), when check_image
-  uint32_t groups = 0, instances = 0;
+  uint32_t groups = 0, instances = 0, draw_instances = 0;
 };
 
 class Manager {
  public:
   // Our GPU work, timed per kind of block.
-  enum TimingKind : uint8_t { kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kTimingKinds };
+  enum TimingKind : uint8_t { kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTimingKinds };
   bool Initialize(ID3D12Device* device, const Settings& settings, std::string* error);
   void Shutdown();
 
@@ -105,6 +120,13 @@ class Manager {
   // survey and the pending copies. True when it recorded something; the caller then puts the game's compute root
   // signature, root arguments and pipeline back.
   bool AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* work, const survey::GameBindings& game);
+
+  // Cheap: whether the base pass's skinned and GPU scene draws are wanted now (the frame a check samples).
+  bool WantsDraws() const { return draws_wanted_.load(std::memory_order_relaxed); }
+  // Such a draw, processed at the list's close: its geometry, a BLAS, its instances for the frame's check.
+  void AtDraw(ListWork* work, const DrawRecord& record) {
+    if (work->draws.size() < kMaxDrawsPerList) work->draws.push_back(record);
+  }
 
   // A base pass dispatch, surveyed (and decoded) at the list's close through `heap`; `depth` for the check.
   void AtBaseDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap,
@@ -141,6 +163,7 @@ class Manager {
     uint64_t first_builds = 0, rebuilds = 0, rebuilds_done = 0, rebuilds_unchanged = 0;
     uint64_t meshes_finer = 0, meshes_coarser = 0, meshes_unexpected = 0, prefabs_rebuilt = 0, prefabs_reused = 0;
     uint64_t gpu_ns[kTimingKinds] = {}, gpu_blocks = 0;  // our GPU work by timestamps, per TimingKind
+    uint64_t draws = 0, draw_triangles = 0, draws_no_room = 0, draw_inactive = 0, draw_bones_out = 0;
   };
   Stats stats();
 
@@ -287,9 +310,9 @@ class Manager {
     Generation active, next;  // in use (kComplete, or kNone before the first is done); being built
   };
   enum class SlotState : uint8_t { kFree, kRecorded, kSubmitted, kInFlight };
-  enum class Purpose : uint8_t { kSurvey, kCut, kBlas, kCheck };
+  enum class Purpose : uint8_t { kSurvey, kCut, kBlas, kCheck, kDraws };
   struct Bulk {
-    enum class What : uint8_t { kPrefabs, kTriangles, kRuns, kImage } what = What::kPrefabs;
+    enum class What : uint8_t { kPrefabs, kTriangles, kRuns, kImage, kDrawCounters } what = What::kPrefabs;
     uint64_t fingerprint = 0;
     uint32_t serial = 0;         // triangles and runs: the generation
     uint32_t source_offset = 0;  // the source range's offset when recorded (it must still be the group's)
@@ -311,7 +334,7 @@ class Manager {
     std::vector<Bulk> bulk;
     std::vector<BlasBuild> builds;  // BLAS slots
     std::vector<Range> scratch;     // BLAS slots: given back once the builds are done
-    uint32_t check_groups = 0, check_instances = 0, samples_x = 0, samples_y = 0;
+    uint32_t check_groups = 0, check_instances = 0, check_draw_instances = 0, samples_x = 0, samples_y = 0;
     std::vector<uint8_t> timing_kinds;  // the list's timestamp pairs resolved into this record (its first)
     uint64_t frame = 0;
     ID3D12CommandQueue* queue = nullptr;
@@ -351,6 +374,7 @@ class Manager {
   void RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWork* work);
   void RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordSample(ID3D12GraphicsCommandList* list, ListWork* work);
+  void ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordCheckList(ID3D12CommandQueue* queue);
   bool AddBulk(uint32_t slot, Bulk::What what, uint64_t fingerprint, uint32_t serial, const Range& source);
   void UpdateWants();
@@ -391,6 +415,12 @@ class Manager {
   // The check: its samples, View rows and origin (written at a base pass close, read at the present), our own list.
   static constexpr uint32_t kFrameViewBytes = 4352;  // View rows 0-159 at 0, the origin at 4096, then the samples
   static constexpr uint32_t kCheckAllocators = 3;
+  // Characters' and props' instances, per frame: a region each of the last kDrawRegions frames.
+  static constexpr uint32_t kMaxDrawsPerList = 4096, kMaxDrawInstances = 8192, kDrawRegions = 3;
+  ID3D12Resource* draw_instances_ = nullptr;
+  uint64_t draw_instance_frame_ = 0;
+  uint32_t draw_instance_count_ = 0;  // in that frame's region
+  std::unordered_map<uint64_t, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO> draw_prebuilds_;  // by triangles
   struct PendingCheck {
     bool sampled = false;
     uint64_t frame = 0;
@@ -420,6 +450,7 @@ class Manager {
   uint64_t triangles_this_frame_ = 0;
   std::atomic<bool> wants_[kPassKinds] = {};
   std::atomic<bool> check_wanted_{false};
+  std::atomic<bool> draws_wanted_{false};
   bool base_surveys_ = true;  // the next closes survey their base pass dispatches (else only their depth is kept)
   bool check_recorded_ = false;  // one check in flight at a time (sampled, or recorded at the present)
   Stats stats_, reported_;

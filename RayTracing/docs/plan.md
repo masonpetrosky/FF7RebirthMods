@@ -333,6 +333,15 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
   Stage 2 needs the same shape (a TLAS complete after the base pass). Built 2026-11-08 (`depth_check.hlsl` Sample and
   Check, `RecordSample`, `RecordCheckList`): offline the check gives exactly the counters it gave in the base pass's
   list, clean under GPU-based validation.
+- *For the check (built 2026-11-08):* characters and props are only needed by the check, so for now they are
+  processed only in the frame it samples: every section drawn gets its geometry pass, a BLAS of its own (fast to
+  build, freed after the check) and its instances in that frame's region, which the check's list appends after the
+  environment's (`ProcessDraws`). That is right for any number of characters sharing a mesh and costs nothing in the
+  other frames; persistent BLASes refit every frame come with stage 2, which needs them every frame. Offline
+  (`tests/manager_test.cpp --draws`, Kalm's frame with groups 12-13): 177 character and prop instances in the check,
+  42,639 samples within 1% instead of 34,108 (Cloud and the townspeople white in the agreement image), 43 nearer
+  (0.03%: single samples on their silhouettes where the game's alpha-tested hair and cloth leave holes in its depth);
+  clean under GPU-based validation.
 - *Check in game:* stage 1's: at least 97% of the samples within 1% where the scene is captured (the rest foliage and
   distant LODs), characters and props white in the agreement images, and the GPU cost of skinning, refits and builds
   per frame in the log.

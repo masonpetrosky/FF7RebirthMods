@@ -69,7 +69,7 @@ shader(kDrawClearCounters draw_geometry.hlsl cs_6_0 ClearCounters)
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing SHARED src/addon.cpp src/descriptors.cpp src/dxil_names.cpp src/shader_reflection.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp src/capture_manager.cpp src/compute.cpp src/accel.cpp
-            ${CMAKE_CURRENT_BINARY_DIR}/version.rc ${SHADER_HEADERS})
+            src/draws.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc ${SHADER_HEADERS})
 target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} third_party/reshade third_party/imgui)
 target_link_libraries(FF7RebirthRayTracing PRIVATE d3d12)
 set_target_properties(FF7RebirthRayTracing PROPERTIES SUFFIX ".addon64")
@@ -125,6 +125,7 @@ target_include_directories(draws_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(draws_test PRIVATE d3d12)
 
 add_executable(manager_test tests/manager_test.cpp src/capture_manager.cpp src/capture.cpp src/survey.cpp
-               src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp ${SHADER_HEADERS})
+               src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp src/draws.cpp
+               ${SHADER_HEADERS})
 target_include_directories(manager_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(manager_test PRIVATE d3d12)
