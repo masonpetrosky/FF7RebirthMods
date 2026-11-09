@@ -217,6 +217,21 @@ pass at `[b]`):
   texture indices (relative to the group's first texture in the base pass's own table), the rest -1, then one
   texel-density float repeated seven times (the texture streaming's: `RequestedTextureSizesUAV`).
 
+Found while building the capture of the masks (2026-11-08):
+- The masked prepass's `MassiveEnvironmentCullingGroups` (b2) holds per group `RenderDataCounters` (int4: `.z` and `.w`
+  the group's first mask slot, a running total of the groups' material counts; `.x` is not the material count: 3,572
+  for a group of 12 materials), then `TextureOffsets` (the texture streaming's), `RenderDataPositions` and
+  `RenderDataLODParameters`. Its pixel shader has a `$Globals` of its own (`MassiveEnvironmentCounts` at +16, its
+  `.x` the slots it clamps a mask index to: 32 in dispatch 4564, while a later group's first slot is 102), so only the
+  masks a dispatch's own batch draws are safe to read.
+- The opaque prepass (mesh shader 3939, Kalm 4413) has a pixel shader without `MaterialTextures`: that is what tells
+  the two prepass pipelines apart (their mesh shaders declare the same resources).
+- The placeholder in the slots of materials without a mask (resource 774) is a 4 x 4 `BC4_UNORM` of 255; another, of
+  0 (776), sits in the base pass's tables. Kalm's real masks are 128-2048 texel atlases of grass, stems, flowers and
+  leaves, 8-78% of their texels at least 0.5.
+- The GPU's BC4 decoding (RTX 5070 Ti) differs from the format's exact interpolation by up to 5/255: of Kalm's masks
+  0.1% of the texels, all within six steps of 0.5, come out on the other side of 0.5 than a decode by the spec.
+
 **Characters and props.** Of Kalm's 177 base pass draws, 43 skinned ones have a pixel shader that discards (four
 shaders), the GPU-scene props none. Three of the four shaders (42 draws, 0.24 M triangles) first fade by
 `Primitive_DynamicCoverage` (the dither for characters close to the camera) and then keep a pixel when

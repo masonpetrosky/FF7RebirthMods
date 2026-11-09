@@ -127,6 +127,21 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
       our test against the game's own decision (its noise at each pixel; its depth before and after the dispatch)
       agrees on at least 98% of the pixels its triangles cover (filtering differs at the edges); clean under
       GPU-based validation. In game: "ours nearer" below 0.3% in every check (the rest distant LOD), cost logged.
+      *Built for the environment (2026-11-08, capture build 5; design steps 1-4), offline:* the decode's UVs are the
+      game's bit for bit on every decoded triangle (`tests/manager_test.cpp`, every streaming phase); the masks of
+      Kalm's masked prepass 4564: exactly the 6 materials its batch draws claimed, their bits the BC4 data's but for
+      0.1% of texels within six steps of 0.5 (the hardware's BC4 decoding, which the game samples too;
+      `tests/masks_test.cpp`); end to end on Kalm's masked group (its chain, base pass and masked prepass as one fake
+      game, `tests/masked_scene_test.cpp`) against the frame's depth: ours nearer 1,126 samples without the masks
+      and 306 with them, none new, within 1% 1,136 and 1,050 (Kalm's depth comes from the game's dithered test, ours
+      from a plain one at 0.5: where the opacity lies between, they keep different pixels; in the user's game the
+      Vegetation and Hair Fix makes the game's test plain at 0.40). The prepass-coverage check above was replaced by
+      this one (same question, the whole path). All clean under GPU-based validation. Still to do: characters (step
+      5) and glass (step 6).
+      *Session 12 (build 5) pass:* the masked prepass found in game (its pipelines and runs in the log); masks
+      captured (rounds with masked materials) with no hang and a clean exit; in views with foliage, ours nearer at
+      most 0.5% (session 11: up to 2.08%) once the area's groups are built, the rest hair, glass and distant LOD;
+      within 1% at least session 11's in the same kind of view; our GPU time per frame and per check in the log.
 - [ ] The kind of draw the add-on still misses: a thin pole near the camera in capture session 4 is in the game's
       depth and in none of the draws we record (skinned or GPU scene, indexed).
 - [x] Lights: the sun's direction and colour, local light parameters (`DeferredLightUniforms` per light draw). The

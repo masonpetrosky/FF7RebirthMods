@@ -976,7 +976,7 @@ void Initialize(HMODULE module) {
   const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error)) {
-    Log(reshade::log::level::info, std::string("Capture build 4 loaded; capture ") +
+    Log(reshade::log::level::info, std::string("Capture build 5 loaded; capture ") +
                                        (g_capture_enabled ? "on" : "off") + ", survey every " +
                                        std::to_string(g_settings.survey_every) + " frames, rebuilds at most every " +
                                        std::to_string(g_settings.rebuild_frames) + " frames (" +
