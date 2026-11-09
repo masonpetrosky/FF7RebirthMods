@@ -573,10 +573,10 @@ std::string VideoMemory() {
 // ---------------------------------------------------------------------------------------------
 // Present: the capture's fences and readbacks; the log lines once per window
 
-void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
+void OnPresent(command_queue* queue, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
   {
     const Timer timer;
-    if (g_manager_ready) g_manager.AtPresent();
+    if (g_manager_ready) g_manager.AtPresent(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()));
   }
   static uint64_t window_start = Now();
   static uint64_t frames = 0, last_frames = 0;

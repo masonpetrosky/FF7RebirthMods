@@ -119,9 +119,10 @@ class Manager {
   void AtExecute(ID3D12CommandQueue* queue, ListWork* work);
   void AtReset(ListWork* work);
 
-  // At present: fences for this frame's submissions, the readbacks that are done, the rebuilds due, the next frame's
-  // wishes.
-  void AtPresent();
+  // At present (before it, on the queue it presents with): the check sampled in this frame, recorded in our own command
+  // list after all of the frame's lists; then fences for this frame's submissions, the readbacks that are done, the
+  // rebuilds due, the next frame's wishes.
+  void AtPresent(ID3D12CommandQueue* queue);
 
   // The check runs at the next base pass close with depth information and complete groups.
   void RequestCheck() { check_wanted_ = true; }
@@ -349,7 +350,8 @@ class Manager {
   void PlanRebuilds();
   void RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWork* work);
   void RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work);
-  void RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work);
+  void RecordSample(ID3D12GraphicsCommandList* list, ListWork* work);
+  void RecordCheckList(ID3D12CommandQueue* queue);
   bool AddBulk(uint32_t slot, Bulk::What what, uint64_t fingerprint, uint32_t serial, const Range& source);
   void UpdateWants();
 
@@ -385,6 +387,23 @@ class Manager {
   ID3D12RootSignature* check_root_ = nullptr;
   ID3D12PipelineState* check_clear_ = nullptr;
   ID3D12PipelineState* check_pso_ = nullptr;
+  ID3D12PipelineState* check_sample_ = nullptr;
+  // The check: its samples, View rows and origin (written at a base pass close, read at the present), our own list.
+  static constexpr uint32_t kFrameViewBytes = 4352;  // View rows 0-159 at 0, the origin at 4096, then the samples
+  static constexpr uint32_t kCheckAllocators = 3;
+  struct PendingCheck {
+    bool sampled = false;
+    uint64_t frame = 0;
+    uint32_t samples_x = 0, samples_y = 0, step = 1;
+  };
+  ID3D12Resource* check_frame_ = nullptr;
+  uint32_t check_frame_bytes_ = 0;
+  PendingCheck pending_check_;
+  ID3D12CommandAllocator* check_allocators_[kCheckAllocators] = {};
+  ID3D12GraphicsCommandList4* check_list_ = nullptr;
+  ID3D12CommandQueue* check_allocator_queues_[kCheckAllocators] = {};
+  uint64_t check_allocator_values_[kCheckAllocators] = {};
+  uint32_t check_allocator_next_ = 0;
   uint32_t copies_bytes_ = 0, work_bytes_ = 0, soup_triangles_ = 0;
   uint64_t blas_bytes_ = 0, scratch_bytes_ = 0;
   uint64_t tlas_size_ = 0, tlas_scratch_size_ = 0;
@@ -402,7 +421,7 @@ class Manager {
   std::atomic<bool> wants_[kPassKinds] = {};
   std::atomic<bool> check_wanted_{false};
   bool base_surveys_ = true;  // the next closes survey their base pass dispatches (else only their depth is kept)
-  bool check_recorded_ = false;  // one check in flight at a time
+  bool check_recorded_ = false;  // one check in flight at a time (sampled, or recorded at the present)
   Stats stats_, reported_;
   uint64_t reported_frame_ = 0;
   std::vector<std::string> notes_;

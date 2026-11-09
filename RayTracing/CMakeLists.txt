@@ -57,6 +57,7 @@ shader(kSurveyBaseDecodeFinish game_survey.hlsl cs_6_0 DecodeFinish KIND=4)
 shader(kGroupInstances group_instances.hlsl cs_6_0 Main)
 shader(kDepthCheckClear depth_check.hlsl cs_6_5 Clear)
 shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
+shader(kDepthCheckSample depth_check.hlsl cs_6_5 Sample)
 # Characters and props: a section's geometry (skinned or not) and its instances.
 shader(kDrawGeometry draw_geometry.hlsl cs_6_0 Geometry SKINNED=0)
 shader(kDrawGeometrySkinned draw_geometry.hlsl cs_6_0 Geometry SKINNED=1)

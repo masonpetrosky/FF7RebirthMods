@@ -330,7 +330,9 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
   a pass copies the check's depth samples and the View rows it needs into our own buffers; at the present, in a
   command list of our own submitted on the present's queue after all of the frame's lists, the TLAS is built from
   the environment's groups and this frame's character and prop instances and the rays are traced against our copy.
-  Stage 2 needs the same shape (a TLAS complete after the base pass).
+  Stage 2 needs the same shape (a TLAS complete after the base pass). Built 2026-11-08 (`depth_check.hlsl` Sample and
+  Check, `RecordSample`, `RecordCheckList`): offline the check gives exactly the counters it gave in the base pass's
+  list, clean under GPU-based validation.
 - *Check in game:* stage 1's: at least 97% of the samples within 1% where the scene is captured (the rest foliage and
   distant LODs), characters and props white in the agreement images, and the GPU cost of skinning, refits and builds
   per frame in the log.

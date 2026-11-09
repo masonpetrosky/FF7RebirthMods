@@ -12,6 +12,7 @@
 #include "compute.hpp"
 #include "kDepthCheck.h"
 #include "kDepthCheckClear.h"
+#include "kDepthCheckSample.h"
 #include "kGroupInstances.h"
 
 namespace ff7rt::capture {
@@ -315,14 +316,36 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                                    RootBuffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
                                    RootBuffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
                                    RootBuffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data),
-                                   RootConstants(0, 99, 8)},
+                                   RootConstants(0, 99, 8),
+                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data),
+                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
+                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data)},
                                   "check", error);
   instance_pso_ =
       compute::MakePipeline(device, instance_root_, kGroupInstances, sizeof(kGroupInstances), "instances", error);
   check_clear_ =
       compute::MakePipeline(device, check_root_, kDepthCheckClear, sizeof(kDepthCheckClear), "check clear", error);
   check_pso_ = compute::MakePipeline(device, check_root_, kDepthCheck, sizeof(kDepthCheck), "check", error);
-  if (instance_pso_ == nullptr || check_clear_ == nullptr || check_pso_ == nullptr) return false;
+  check_sample_ =
+      compute::MakePipeline(device, check_root_, kDepthCheckSample, sizeof(kDepthCheckSample), "check sample", error);
+  if (instance_pso_ == nullptr || check_clear_ == nullptr || check_pso_ == nullptr || check_sample_ == nullptr)
+    return false;
+  // Our own command list for the check at the present, with a few allocators.
+  for (ID3D12CommandAllocator*& allocator : check_allocators_)
+    if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))) {
+      *error = "the check's command allocators could not be created";
+      return false;
+    }
+  ID3D12GraphicsCommandList* check_list = nullptr;
+  if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, check_allocators_[0], nullptr,
+                                       IID_PPV_ARGS(&check_list))) ||
+      FAILED(check_list->QueryInterface(IID_PPV_ARGS(&check_list_)))) {
+    compute::Release(check_list);
+    *error = "the check's command list could not be created";
+    return false;
+  }
+  check_list->Release();
+  check_list_->Close();
   copies_alloc_.Reset(kStatusBytes, copies_bytes_ - kStatusBytes);
   work_alloc_.Reset(kStatusBytes, work_bytes_ - kStatusBytes);
   soup_alloc_.Reset(0, soup_triangles_);
@@ -350,7 +373,8 @@ void Manager::Shutdown() {
                       static_cast<IUnknown*>(instance_pso_), static_cast<IUnknown*>(instance_root_),
                       static_cast<IUnknown*>(check_pso_), static_cast<IUnknown*>(check_clear_),
                       static_cast<IUnknown*>(check_root_), static_cast<IUnknown*>(timestamps_),
-                      static_cast<IUnknown*>(device5_)})
+                      static_cast<IUnknown*>(check_sample_), static_cast<IUnknown*>(check_frame_),
+                      static_cast<IUnknown*>(check_list_), static_cast<IUnknown*>(device5_)})
     compute::Release(p);
   copies_ = work_ = soup_ = blas_ = scratch_ = instances_ = tlas_ = tlas_scratch_ = survey_ = readback_ = bulk_ =
       upload_ = tables_ = nullptr;
@@ -358,6 +382,13 @@ void Manager::Shutdown() {
   instance_pso_ = check_pso_ = check_clear_ = nullptr;
   instance_root_ = check_root_ = nullptr;
   timestamps_ = nullptr;
+  check_sample_ = nullptr;
+  check_frame_ = nullptr;
+  check_list_ = nullptr;
+  for (ID3D12CommandAllocator*& allocator : check_allocators_) {
+    compute::Release(allocator);
+    allocator = nullptr;
+  }
   device5_ = nullptr;
   readback_bytes_ = bulk_bytes_ = upload_bytes_ = tables_bytes_ = nullptr;
   groups_.clear();
@@ -900,7 +931,65 @@ void Manager::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
   stats_.blas_built += recorded;
 }
 
-void Manager::RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work) {
+// At a base pass close with the scene depth: our copy of its samples, the View rows and the origin, for the check
+// recorded at the present (depth_check.hlsl, Sample).
+void Manager::RecordSample(ID3D12GraphicsCommandList* list, ListWork* work) {
+  bool any = false;
+  for (auto& [fp, g] : groups_) any = any || (g.active.stage == Stage::kComplete && g.has_origin);
+  if (!any) return;
+  const D3D12_RESOURCE_DESC depth_desc = work->depth.depth->GetDesc();
+  const uint32_t step = std::max<uint32_t>(settings_.check_step, 1);
+  const uint32_t samples_x = static_cast<uint32_t>((depth_desc.Width + step - 1) / step);
+  const uint32_t samples_y = (depth_desc.Height + step - 1) / step;
+  const uint64_t bytes = kFrameViewBytes + uint64_t{samples_x} * samples_y * 4;
+  if (bytes > check_frame_bytes_) {  // no check is in flight here (check_recorded_), so the old one is free
+    compute::Release(check_frame_);
+    check_frame_bytes_ = static_cast<uint32_t>((bytes + (1u << 20) - 1) & ~uint64_t{(1u << 20) - 1});
+    check_frame_ = MakeBuffer(device_, D3D12_HEAP_TYPE_DEFAULT, check_frame_bytes_,
+                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    if (check_frame_ == nullptr) {
+      check_frame_bytes_ = 0;
+      return;
+    }
+  }
+  const uint32_t timing = BeginTiming(list);
+  // The depth's SRV in our heap (a new slot each time: an earlier sample may still be reading the last one).
+  const uint32_t heap_slot = heap_next_++ % kHeapSlots;
+  D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap_->GetCPUDescriptorHandleForHeapStart();
+  cpu.ptr += size_t{heap_slot} * heap_increment_;
+  D3D12_GPU_DESCRIPTOR_HANDLE gpu = heap_->GetGPUDescriptorHandleForHeapStart();
+  gpu.ptr += uint64_t{heap_slot} * heap_increment_;
+  D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+  srv.Format = work->depth.srv_format;
+  srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+  srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+  srv.Texture2D.MipLevels = 1;
+  srv.Texture2D.PlaneSlice = 0;
+  device_->CreateShaderResourceView(work->depth.depth, &srv, cpu);
+  ID3D12DescriptorHeap* heaps[] = {heap_};
+  list->SetDescriptorHeaps(1, heaps);
+  list->SetComputeRootSignature(check_root_);
+  list->SetComputeRootDescriptorTable(0, gpu);
+  list->SetComputeRootConstantBufferView(4, work->depth.view);
+  list->SetComputeRootUnorderedAccessView(7, check_frame_->GetGPUVirtualAddress());
+  list->SetComputeRootConstantBufferView(8, work->depth.globals);
+  const uint32_t constants[8] = {0, 0xFFFFFFFFu, step, samples_x, samples_y, 0, kFrameViewBytes, 0};
+  list->SetComputeRoot32BitConstants(5, 8, constants, 0);
+  list->SetPipelineState(check_sample_);
+  list->Dispatch((samples_x + 7) / 8, (samples_y + 7) / 8, 1);
+  EndTiming(list, work, timing, kCheck);
+  pending_check_ = {true, frame_, samples_x, samples_y, step};
+  check_recorded_ = true;
+  check_wanted_ = false;
+}
+
+// At the present, in a command list of ours on the present's queue after all of the frame's lists: the environment's
+// instances (from our copies of the control points and the origin and View rows sampled), the TLAS and the rays
+// through the sampled depths (depth_check.hlsl, Check), then the record's readback.
+void Manager::RecordCheckList(ID3D12CommandQueue* queue) {
+  const PendingCheck pc = pending_check_;
+  pending_check_ = PendingCheck{};
+  check_recorded_ = false;  // unless recorded below
   // Every group with a complete generation, an origin and its control points.
   struct Item {
     const Group* g;
@@ -919,21 +1008,31 @@ void Manager::RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work) {
     instances += cps;
     table_bytes += (table + 255) & ~255u;
   }
-  if (items.empty()) return;
-  ID3D12GraphicsCommandList4* list4 = nullptr;
-  if (FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) return;
-  const D3D12_RESOURCE_DESC depth_desc = work->depth.depth->GetDesc();
-  const uint32_t step = std::max<uint32_t>(settings_.check_step, 1);
-  const uint32_t samples_x = static_cast<uint32_t>((depth_desc.Width + step - 1) / step);
-  const uint32_t samples_y = (depth_desc.Height + step - 1) / step;
+  if (items.empty() || check_list_ == nullptr || check_frame_ == nullptr) return;
+  // Our allocator, once the GPU is done with its last list.
+  const uint32_t a = check_allocator_next_;
+  if (check_allocator_queues_[a] != nullptr) {
+    const auto q = queues_.find(check_allocator_queues_[a]);
+    if (q != queues_.end() && q->second.fence->GetCompletedValue() < check_allocator_values_[a]) return;
+  }
+  Queue& q = queues_[queue];
+  if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
+  if (q.fence == nullptr && FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence)))) return;
   Range image;
-  if (settings_.check_image && !work_alloc_.Allocate(samples_x * samples_y * 8, &image)) image = Range{};
+  if (settings_.check_image && !work_alloc_.Allocate(pc.samples_x * pc.samples_y * 8, &image)) image = Range{};
   const uint32_t slot = AllocateSlot(Purpose::kCheck);
   if (slot == kSlots) {
     work_alloc_.FreeNow(image);
-    list4->Release();
     return;
   }
+  if (FAILED(check_allocators_[a]->Reset()) || FAILED(check_list_->Reset(check_allocators_[a], nullptr))) {
+    work_alloc_.FreeNow(image);
+    slots_[slot].state = SlotState::kFree;
+    return;
+  }
+  check_allocator_next_ = (a + 1) % kCheckAllocators;
+  ID3D12GraphicsCommandList* list = check_list_;
+  ListWork work;
   const uint32_t timing = BeginTiming(list);
   // The BLAS tables, in the half the previous check did not use.
   tables_half_ ^= 1;
@@ -941,14 +1040,15 @@ void Manager::RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work) {
   for (const Item& it : items)
     memcpy(tables + it.table_offset, it.g->active.blas_addresses.data(), it.g->active.blas_addresses.size() * 8);
   const D3D12_GPU_VIRTUAL_ADDRESS tables_va = tables_->GetGPUVirtualAddress() + uint64_t{tables_half_} * kTableHalf;
-  // Instances.
-  Use(list, copies_, &work->copies, ListWork::State::kRead);
-  Use(list, instances_, &work->instances, ListWork::State::kUav);
+  const D3D12_GPU_VIRTUAL_ADDRESS frame = check_frame_->GetGPUVirtualAddress();
+  // Instances: the origin and View rows from our sample.
+  Use(list, copies_, &work.copies, ListWork::State::kRead);
+  Use(list, instances_, &work.instances, ListWork::State::kUav);
   list->SetComputeRootSignature(instance_root_);
   list->SetPipelineState(instance_pso_);
   list->SetComputeRootUnorderedAccessView(2, instances_->GetGPUVirtualAddress());
-  list->SetComputeRootConstantBufferView(3, work->depth.globals);
-  list->SetComputeRootConstantBufferView(4, work->depth.view);
+  list->SetComputeRootConstantBufferView(3, frame + 4096);
+  list->SetComputeRootConstantBufferView(4, frame);
   for (const Item& it : items) {
     const Group& g = *it.g;
     list->SetComputeRootShaderResourceView(0, copies_->GetGPUVirtualAddress() + g.copies[kC][0].offset);
@@ -960,66 +1060,75 @@ void Manager::RecordCheck(ID3D12GraphicsCommandList* list, ListWork* work) {
     list->SetComputeRoot32BitConstants(5, 8, constants, 0);
     list->Dispatch((g.counts[kC][0] + 63) / 64, 1, 1);
   }
-  Use(list, instances_, &work->instances, ListWork::State::kRead);
+  Use(list, instances_, &work.instances, ListWork::State::kRead);
   // The TLAS.
   D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
   desc.DestAccelerationStructureData = tlas_->GetGPUVirtualAddress();
   desc.Inputs = accel::TlasInputs(instances_->GetGPUVirtualAddress(), instances);
   desc.ScratchAccelerationStructureData = tlas_scratch_->GetGPUVirtualAddress();
-  list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
-  list4->Release();
+  check_list_->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
   compute::UavBarrier(list);  // the TLAS, before the rays
-  // The rays: the depth's SRV in our heap (a new slot each time: an earlier check may still be reading the last one).
-  const uint32_t heap_slot = heap_next_++ % kHeapSlots;
-  D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap_->GetCPUDescriptorHandleForHeapStart();
-  cpu.ptr += size_t{heap_slot} * heap_increment_;
-  D3D12_GPU_DESCRIPTOR_HANDLE gpu = heap_->GetGPUDescriptorHandleForHeapStart();
-  gpu.ptr += uint64_t{heap_slot} * heap_increment_;
-  D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
-  srv.Format = work->depth.srv_format;
-  srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-  srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-  srv.Texture2D.MipLevels = 1;
-  srv.Texture2D.PlaneSlice = 0;
-  device_->CreateShaderResourceView(work->depth.depth, &srv, cpu);
-  ID3D12DescriptorHeap* heaps[] = {heap_};
-  list->SetDescriptorHeaps(1, heaps);
-  Use(list, survey_, &work->survey, ListWork::State::kUav);
-  Use(list, work_, &work->work, ListWork::State::kUav);
+  // The rays through our samples.
+  Use(list, survey_, &work.survey, ListWork::State::kUav);
+  Use(list, work_, &work.work, ListWork::State::kUav);
   list->SetComputeRootSignature(check_root_);
-  list->SetComputeRootDescriptorTable(0, gpu);
   list->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
   list->SetComputeRootUnorderedAccessView(2, survey_->GetGPUVirtualAddress());
   list->SetComputeRootUnorderedAccessView(3, work_->GetGPUVirtualAddress());
-  list->SetComputeRootConstantBufferView(4, work->depth.view);
+  list->SetComputeRootConstantBufferView(4, frame);
+  list->SetComputeRootShaderResourceView(6, frame);
   const uint32_t constants[8] = {slot * survey::kRecordStride + 64,
                                  image.bytes != 0 ? image.offset : 0xFFFFFFFFu,
-                                 step,
-                                 samples_x,
-                                 samples_y,
+                                 pc.step,
+                                 pc.samples_x,
+                                 pc.samples_y,
                                  0xC4EC0000u | slot,
-                                 0,
+                                 kFrameViewBytes,
                                  0};
   list->SetComputeRoot32BitConstants(5, 8, constants, 0);
   list->SetPipelineState(check_clear_);
   list->Dispatch(2, 1, 1);
   compute::UavBarrier(list);
   list->SetPipelineState(check_pso_);
-  list->Dispatch((samples_x + 7) / 8, (samples_y + 7) / 8, 1);
+  list->Dispatch((pc.samples_x + 7) / 8, (pc.samples_y + 7) / 8, 1);
   compute::UavBarrier(list);
-  EndTiming(list, work, timing, kCheck);
+  EndTiming(list, &work, timing, kCheck);
   Slot& s = slots_[slot];
   s.check_groups = static_cast<uint32_t>(items.size());
   s.check_instances = instances;
-  s.samples_x = samples_x;
-  s.samples_y = samples_y;
+  s.samples_x = pc.samples_x;
+  s.samples_y = pc.samples_y;
+  s.frame = pc.frame;
   if (image.bytes != 0) {
     AddBulk(slot, Bulk::What::kImage, 0, 0, image);
-    work_alloc_.Free(image, frame_);  // reused after the quarantine; its readback copy comes first in this list
+    work_alloc_.Free(image, frame_);
   }
-  work->records.push_back(slot);
+  // Readbacks: the timing, the record, the image.
+  for (size_t i = 0; i < work.timings.size() && i < kMaxTimings; ++i) {
+    list->ResolveQueryData(timestamps_, D3D12_QUERY_TYPE_TIMESTAMP, work.timings[i].first, 2, readback_,
+                           uint64_t{slot} * survey::kRecordStride + kTimingOffset + 16 * i);
+    s.timing_kinds.push_back(work.timings[i].second);
+  }
+  Use(list, survey_, &work.survey, ListWork::State::kCopySource);
+  list->CopyBufferRegion(readback_, uint64_t{slot} * survey::kRecordStride, survey_,
+                         uint64_t{slot} * survey::kRecordStride, survey::kRecordBytes);
+  for (const Bulk& b : s.bulk) {
+    Use(list, work_, &work.work, ListWork::State::kCopySource);
+    list->CopyBufferRegion(bulk_, b.readback.offset, work_, b.source_offset, b.readback.bytes);
+  }
+  if (FAILED(list->Close())) {
+    for (const Bulk& b : s.bulk) bulk_alloc_.FreeNow(b.readback);
+    s = Slot{};
+    return;
+  }
+  ID3D12CommandList* lists[] = {list};
+  queue->ExecuteCommandLists(1, lists);
+  s.state = SlotState::kSubmitted;
+  s.queue = queue;
+  q.submitted.push_back(slot);
+  check_allocator_queues_[a] = queue;
+  check_allocator_values_[a] = q.value + 1;  // signalled below, at this present
   check_recorded_ = true;
-  check_wanted_ = false;
 }
 
 void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
@@ -1112,7 +1221,7 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
     if (work->depth_touched)
       ++stats_.check_skipped_touched;
     else
-      RecordCheck(list, work);
+      RecordSample(list, work);
   }
   work->bases.clear();
   if (work->records.empty()) return;
@@ -1557,17 +1666,26 @@ void Manager::UpdateWants() {
   wants_[kB] = base_surveys_ || close || (check_wanted_ && !check_recorded_);  // the check: a base pass close
 }
 
-void Manager::AtPresent() {
+void Manager::AtPresent(ID3D12CommandQueue* queue) {
   std::unique_lock lock(mutex_);
   if (readback_bytes_ == nullptr) return;
+  // The check sampled in this frame, in our own list now that all of the frame's lists are submitted.
+  if (pending_check_.sampled) {
+    if (pending_check_.frame == frame_ && queue != nullptr) {
+      RecordCheckList(queue);
+    } else {
+      pending_check_ = PendingCheck{};
+      check_recorded_ = false;
+    }
+  }
   ++frame_;
   most_builds_ = std::max(most_builds_, builds_this_frame_);
   builds_this_frame_ = 0;
   triangles_this_frame_ = 0;
-  for (auto& [queue, q] : queues_) {
+  for (auto& [submitted_to, q] : queues_) {
     if (q.submitted.empty()) continue;
     ++q.value;
-    queue->Signal(q.fence, q.value);
+    submitted_to->Signal(q.fence, q.value);
     for (const uint32_t slot : q.submitted) {
       slots_[slot].state = SlotState::kInFlight;
       slots_[slot].fence_value = q.value;

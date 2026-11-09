@@ -384,7 +384,7 @@ int main(int argc, char** argv) {
     manager.AtExecute(gpu.queue(), &work);
     ID3D12CommandList* lists[] = {list};
     gpu.queue()->ExecuteCommandLists(1, lists);
-    manager.AtPresent();
+    manager.AtPresent(gpu.queue());
     QueryPerformanceCounter(&t3);
     const double ms = 1e3 * ((t1.QuadPart - t0.QuadPart) + (t3.QuadPart - t2.QuadPart)) / frequency.QuadPart;
     cpu_total += ms;
@@ -823,7 +823,7 @@ int main(int argc, char** argv) {
   print_cpu("E");
   check(manager.group_count() == elements.size(), "groups found: " + std::to_string(manager.group_count()));
 
-  manager.AtPresent();
+  manager.AtPresent(gpu.queue());
   const std::vector<std::string> last = manager.Report();
   for (const std::string& line : last)
     if (line.rfind("Capture:", 0) == 0 || line.rfind("GPU time", 0) == 0) std::printf("%s\n", line.c_str());
