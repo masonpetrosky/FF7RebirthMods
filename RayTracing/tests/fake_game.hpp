@@ -2,7 +2,9 @@
 // (tools/export_survey_reference.py: the Kalm chain 2570/2600/2622 and its base pass 11450) laid out in a
 // shader-visible heap the way the game's tables are: one table per resource, an array's table one descriptor per
 // rendering group with room for 64, every descriptor past the dumped groups left uninitialized (GPU-based validation
-// reports any read of one), and the dispatch's constant buffers as root constant buffers.
+// reports any read of one), and the dispatch's constant buffers as root constant buffers. A masked prepass dispatch
+// (folder "masked", tools/export_masks_reference.py) is optional: its masks are textures in its MaterialTextures table
+// at the slots the frame read ("texture <slot> <dir> <id>" lines of its manifest), the table as long as they need.
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -15,6 +17,7 @@
 
 #include "gpu.hpp"
 #include "survey.hpp"
+#include "textures.hpp"
 
 namespace ff7rt::test {
 
@@ -43,11 +46,18 @@ inline uint32_t FakeElementSize(const std::string& type) {
 struct FakeKind {
   const char* name;
   PassKind kind;
+  bool optional;
 };
-constexpr FakeKind kFakeKinds[] = {{"culling", PassKind::kCulling},
-                                   {"lod", PassKind::kLod},
-                                   {"meshlet", PassKind::kMeshlet},
-                                   {"base", PassKind::kBase}};
+constexpr FakeKind kFakeKinds[] = {{"culling", PassKind::kCulling, false},
+                                   {"lod", PassKind::kLod, false},
+                                   {"meshlet", PassKind::kMeshlet, false},
+                                   {"base", PassKind::kBase, false},
+                                   {"masked", PassKind::kMasked, true}};
+
+struct FakeTexture {
+  uint32_t slot = 0, id = 0;
+  std::string dir;
+};
 
 class FakeGame {
  public:
@@ -55,6 +65,8 @@ class FakeGame {
   survey::GameBindings bindings[kPassKinds];
   std::vector<FakeView> views[kPassKinds];
   FakeExpected expected[kPassKinds];
+  std::vector<FakeTexture> textures[kPassKinds];
+  bool has[kPassKinds] = {};  // the kind's data was there
   std::map<std::string, std::vector<uint8_t>> bytes;  // per buffer file
 
   // `skip` leaves one view's descriptor uninitialized (kind, resource, element), for the poison check.
@@ -67,19 +79,34 @@ class FakeGame {
     uint32_t next = 0;
     for (const FakeKind& k : kFakeKinds) {
       const int ki = static_cast<int>(k.kind);
-      if (!Load(root / k.name, &views[ki], &expected[ki])) {
+      if (k.optional && !std::filesystem::exists(root / k.name / "manifest.txt")) continue;
+      if (!Load(root / k.name, &views[ki], &expected[ki], &textures[ki])) {
         *error = std::string("no data for ") + k.name;
         return false;
       }
+      has[ki] = true;
       size_t count = 0;
       const PassResource* resources = PassResources(k.kind, &count);
       survey::GameBindings& game = bindings[ki];
       game.kind = k.kind;
+      uint32_t texture_slots = survey::kElements;
+      for (const FakeTexture& t : textures[ki]) texture_slots = std::max(texture_slots, t.slot + 1);
       std::vector<uint32_t> start(count);
       for (size_t r = 0; r < count; ++r) {
         start[r] = next;
-        next += resources[r].array ? survey::kElements : 1;
+        next += !resources[r].array ? 1 : resources[r].pixel ? texture_slots : survey::kElements;
         game.tables[r] = {heap->GetGPUDescriptorHandleForHeapStart().ptr + UINT64{start[r]} * increment};
+      }
+      for (const FakeTexture& t : textures[ki]) {  // the masks: the pixel shader's table, the last resource
+        ID3D12Resource* texture = MaskTexture(gpu, t.dir, t.id);
+        if (texture == nullptr) {
+          *error = "mask texture " + std::to_string(t.id) + " not made";
+          return false;
+        }
+        keep_.push_back(texture);
+        D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
+        cpu.ptr += size_t{start[count - 1] + t.slot} * increment;
+        gpu.device->CreateShaderResourceView(texture, nullptr, cpu);
       }
       for (const FakeView& v : views[ki]) {
         if (buffers_.count(v.path) == 0) {
@@ -105,10 +132,15 @@ class FakeGame {
       ID3D12Resource* globals = gpu.Upload(ReadFile(root / k.name / "globals.bin"));
       keep_.push_back(globals);
       game.globals = globals->GetGPUVirtualAddress();
-      if (k.kind == PassKind::kBase) {
+      if (k.kind == PassKind::kBase || k.kind == PassKind::kMasked) {
         ID3D12Resource* groups = gpu.Upload(ReadFile(root / k.name / "groups.bin"));
         keep_.push_back(groups);
         game.groups = groups->GetGPUVirtualAddress();
+      }
+      if (k.kind == PassKind::kMasked) {
+        ID3D12Resource* pixel = gpu.Upload(ReadFile(root / k.name / "pixel_globals.bin"));
+        keep_.push_back(pixel);
+        game.pixel_globals = pixel->GetGPUVirtualAddress();
       }
     }
     return true;
@@ -146,10 +178,21 @@ class FakeGame {
   }
 
  private:
-  static bool Load(const std::filesystem::path& folder, std::vector<FakeView>* views, FakeExpected* expected) {
+  static bool Load(const std::filesystem::path& folder, std::vector<FakeView>* views, FakeExpected* expected,
+                   std::vector<FakeTexture>* textures) {
     std::ifstream manifest(folder / "manifest.txt");
-    FakeView v;
-    while (manifest >> v.resource >> v.element >> v.path >> v.type >> v.first >> v.count) views->push_back(v);
+    std::string row;
+    while (std::getline(manifest, row)) {
+      std::istringstream in(row);
+      if (row.rfind("texture", 0) == 0) {
+        std::string word;
+        FakeTexture t;
+        if (in >> word >> t.slot >> t.dir >> t.id) textures->push_back(t);
+        continue;
+      }
+      FakeView v;
+      if (in >> v.resource >> v.element >> v.path >> v.type >> v.first >> v.count) views->push_back(v);
+    }
     std::ifstream file(folder / "expected.txt");
     std::string line, word;
     while (std::getline(file, line)) {

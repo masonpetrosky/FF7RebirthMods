@@ -3,11 +3,14 @@
 // the instance is inactive), its transform the game's own (accel_instances.hlsl, checked in tests/rt_test.cpp):
 //   translated world = rotate(q, p) + (PreViewTranslation + ((control point + group origin) + MassiveEnvironmentOrigin))
 // with MassiveEnvironmentOrigin from the base pass's $Globals and PreViewTranslation from its View, read here from
-// the game's own constant buffers of that dispatch.
+// the game's own constant buffers of that dispatch. The instance's ID is its prefab's first mesh record (alpha.hlsli),
+// and an instance whose prefab has no mesh with a mask that can drop a texel is forced opaque (its BLAS geometries are
+// all built non-opaque: masks may come after the BLAS).
 // SPDX-License-Identifier: MIT
 
 ByteAddressBuffer ControlPoints : register(t0);  // our copy: 32 bytes each
-ByteAddressBuffer Blases : register(t1);         // uint2 per prefab: its BLAS address (0: none yet)
+ByteAddressBuffer Blases : register(t1);   // per prefab 16 bytes: its BLAS address (0: none yet), first record, meshes
+ByteAddressBuffer Records : register(t2);  // uint2 per mesh (mesh_records.hlsl)
 RWByteAddressBuffer Descs : register(u0);        // 64 bytes per instance
 
 cbuffer Globals : register(b0) {  // the game's $Globals at the base pass
@@ -22,8 +25,11 @@ cbuffer Constants : register(b2) {
   uint first_instance;
   uint instance_capacity;
   float3 group_origin;  // RenderDataPositions of the group
-  uint instance_id_base;  // InstanceID = base + control point (24 bits)
+  uint records_count;  // Records' size in records
 };
+
+static const uint kForceOpaque = 0x4;  // D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE
+static const uint kMostMeshes = 256;   // a prefab with more is never forced opaque
 
 [numthreads(64, 1, 1)] void Main(uint3 thread : SV_DispatchThreadID) {
   const uint i = thread.x;
@@ -32,8 +38,16 @@ cbuffer Constants : register(b2) {
   const float3 position = asfloat(head.yzw);
   const float4 q = asfloat(ControlPoints.Load4(i * 32 + 16));
   const uint prefab = head.x & 0x3FFFFFFFu;
-  const uint2 blas = prefab < prefab_count ? Blases.Load2(prefab * 8) : uint2(0, 0);
+  const uint4 entry = prefab < prefab_count ? Blases.Load4(prefab * 16) : uint4(0, 0, 0, 0);
+  const uint2 blas = entry.xy;
   const uint mask = (blas.x | blas.y) != 0 ? 0xFFu : 0u;
+  // Forced opaque unless a mesh's mask can drop a texel (masked or transparent); records past the buffer: opaque.
+  bool opaque = entry.w <= kMostMeshes;
+  for (uint m = 0; m < entry.w && m < kMostMeshes && opaque; ++m) {
+    const uint r = entry.z + m;
+    const uint record = r < records_count ? Records.Load2(r * 8).y : 0;
+    opaque = (record >> 30) != 3 && record != 0x40000001u;
+  }
   precise const float3 t = ViewRows[78].xyz + ((position + group_origin) + MassiveEnvironmentOrigin.xyz);
   const float xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;
   const float xy = q.x * q.y, xz = q.x * q.z, yz = q.y * q.z;
@@ -42,5 +56,5 @@ cbuffer Constants : register(b2) {
   Descs.Store4(at, asuint(float4(1 - 2 * (yy + zz), 2 * (xy - wz), 2 * (xz + wy), t.x)));
   Descs.Store4(at + 16, asuint(float4(2 * (xy + wz), 1 - 2 * (xx + zz), 2 * (yz - wx), t.y)));
   Descs.Store4(at + 32, asuint(float4(2 * (xz - wy), 2 * (yz + wx), 1 - 2 * (xx + yy), t.z)));
-  Descs.Store4(at + 48, uint4(((instance_id_base + i) & 0xFFFFFFu) | (mask << 24), 0, blas.x, blas.y));
+  Descs.Store4(at + 48, uint4((entry.z & 0xFFFFFFu) | (mask << 24), opaque ? kForceOpaque << 24 : 0, blas.x, blas.y));
 }

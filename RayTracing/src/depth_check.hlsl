@@ -22,6 +22,11 @@ ByteAddressBuffer Samples : register(t2);  // Check: our Frame buffer
 RWByteAddressBuffer Stats : register(u0);
 RWByteAddressBuffer Image : register(u1);
 RWByteAddressBuffer Frame : register(u2);  // Sample: View rows at 0, the origin at 4096, device depths at samples_offset
+ByteAddressBuffer Records : register(t3);  // Check: the environment's mesh records, UVs and masks (alpha.hlsli)
+ByteAddressBuffer UvSoup : register(t4);
+ByteAddressBuffer Masks : register(t5);
+
+#include "alpha.hlsli"
 
 cbuffer Globals : register(b0) {  // Sample: the game's $Globals at the base pass
   float4 MassiveEnvironmentOrigin;
@@ -90,9 +95,14 @@ bool SamplePixel(uint2 id, out uint2 pixel) {
   ray.Direction = to / max(t_game, 1e-6);
   ray.TMin = 1.0;  // cm
   ray.TMax = 1e8;
-  RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+  // Candidates come only from environment instances not forced opaque (a mesh with a mask): kept as its mask says.
+  RayQuery<RAY_FLAG_NONE> query;
   query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
   while (query.Proceed()) {
+    if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+        EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
+                         query.CandidateTriangleBarycentrics()))
+      query.CommitNonOpaqueTriangleHit();
   }
   const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
   const float t_ours = hit ? query.CommittedRayT() : -1.0;

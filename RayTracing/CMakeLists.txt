@@ -26,7 +26,7 @@ function(shader symbol file profile entry)
     OUTPUT ${header}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
     COMMAND ${DXC} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -I ${CMAKE_CURRENT_SOURCE_DIR}/src ${defines} -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
-    DEPENDS src/${file} src/decode_core.hlsli
+    DEPENDS src/${file} src/decode_core.hlsli src/alpha.hlsli
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
 endfunction()
@@ -60,6 +60,7 @@ shader(kSurveyMaskedCopyMasks game_survey.hlsl cs_6_0 CopyMasks KIND=5)
 shader(kSurveyMaskedMasksFinish game_survey.hlsl cs_6_0 MasksFinish KIND=5)
 # The check in game: one group's TLAS instances, then rays through the game's depth samples.
 shader(kGroupInstances group_instances.hlsl cs_6_0 Main)
+shader(kMeshRecords mesh_records.hlsl cs_6_0 Main)
 shader(kDepthCheckClear depth_check.hlsl cs_6_5 Clear)
 shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
 shader(kDepthCheckSample depth_check.hlsl cs_6_5 Sample)
@@ -141,3 +142,11 @@ add_executable(manager_test tests/manager_test.cpp src/capture_manager.cpp src/c
                ${SHADER_HEADERS})
 target_include_directories(manager_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(manager_test PRIVATE d3d12)
+
+# Offline check of the masked surfaces end to end on the Kalm frame's masked group (tests/masked_scene_test.cpp): its
+# masks captured at its masked prepass, and the check against the frame's depth with and without them.
+add_executable(masked_scene_test tests/masked_scene_test.cpp src/capture_manager.cpp src/capture.cpp src/survey.cpp
+               src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp src/draws.cpp
+               ${SHADER_HEADERS})
+target_include_directories(masked_scene_test PRIVATE src tests ${SHADER_DIR})
+target_link_libraries(masked_scene_test PRIVATE d3d12)

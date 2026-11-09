@@ -19,12 +19,14 @@ struct SoupGeometry {
   uint32_t triangles = 0;
 };
 
-// The inputs of a BLAS over soup geometries (opaque, no index buffer), one geometry each (GeometryIndex = its place in
-// `geometries`). The inputs point into `descs`: keep it alive and unchanged until the build is recorded.
+// The inputs of a BLAS over soup geometries (no index buffer), one geometry each (GeometryIndex = its place in
+// `geometries`), opaque unless `geometry_flags` says otherwise. The inputs point into `descs`: keep it alive and
+// unchanged until the build is recorded.
 D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS BlasInputs(
     const std::vector<SoupGeometry>& geometries, std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>* descs,
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags =
-        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE);
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+    D3D12_RAYTRACING_GEOMETRY_FLAGS geometry_flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE);
 
 // The inputs of a TLAS over `count` instance descriptions at `instance_descs` (16-byte aligned).
 D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS TlasInputs(D3D12_GPU_VIRTUAL_ADDRESS instance_descs,

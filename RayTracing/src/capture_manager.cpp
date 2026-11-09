@@ -14,6 +14,7 @@
 #include "kDepthCheckClear.h"
 #include "kDepthCheckSample.h"
 #include "kGroupInstances.h"
+#include "kMeshRecords.h"
 
 namespace ff7rt::capture {
 namespace {
@@ -250,6 +251,8 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                         D3D12_RESOURCE_STATE_COMMON);
   masks_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{settings.mask_slots} * survey::kMaskSlotBytes, uav,
                       D3D12_RESOURCE_STATE_COMMON);
+  records_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kRecords} * 8, uav, D3D12_RESOURCE_STATE_COMMON);
+  records_alloc_.Reset(0, kRecords * 8);
   mask_alloc_.Reset(0, std::min<uint32_t>(settings.mask_slots, 4096) * 256);
   blas_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, blas_bytes_, uav,
                      D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
@@ -269,7 +272,7 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   draw_instances_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kDrawRegions} * kMaxDrawInstances * 64, uav,
                                D3D12_RESOURCE_STATE_COMMON);
   if (copies_ == nullptr || work_ == nullptr || soup_ == nullptr || soup_uv_ == nullptr || masks_ == nullptr ||
-      blas_ == nullptr ||
+      records_ == nullptr || blas_ == nullptr ||
       scratch_ == nullptr || instances_ == nullptr || survey_ == nullptr || readback_ == nullptr || bulk_ == nullptr ||
       upload_ == nullptr || tables_ == nullptr || draw_instances_ == nullptr) {
     *error = "the capture's buffers could not be created";
@@ -311,8 +314,15 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                                       RootBuffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
                                       RootBuffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
                                       RootBuffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data),
-                                      RootConstants(2, 0, 8)},
+                                      RootConstants(2, 0, 8),
+                                      RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data)},
                                      "instances", error);
+  records_root_ = MakeRootSignature(device,
+                                    {RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
+                                     RootBuffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
+                                     RootBuffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
+                                     RootConstants(0, 0, 8)},
+                                    "records", error);
   D3D12_DESCRIPTOR_RANGE1 depth_range = {
       D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0,
       D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
@@ -329,10 +339,16 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                                    RootConstants(0, 99, 8),
                                    RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data),
                                    RootBuffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
-                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data)},
+                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
+                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 3, 0, volatile_data),
+                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 4, 0, volatile_data),
+                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 5, 0, volatile_data)},
                                   "check", error);
   instance_pso_ =
       compute::MakePipeline(device, instance_root_, kGroupInstances, sizeof(kGroupInstances), "instances", error);
+  records_pso_ = records_root_ == nullptr ? nullptr
+                                          : compute::MakePipeline(device, records_root_, kMeshRecords,
+                                                                  sizeof(kMeshRecords), "records", error);
   check_clear_ =
       compute::MakePipeline(device, check_root_, kDepthCheckClear, sizeof(kDepthCheckClear), "check clear", error);
   check_pso_ = compute::MakePipeline(device, check_root_, kDepthCheck, sizeof(kDepthCheck), "check", error);
@@ -376,6 +392,8 @@ void Manager::Shutdown() {
   queues_.clear();
   for (IUnknown* p : {static_cast<IUnknown*>(copies_), static_cast<IUnknown*>(work_), static_cast<IUnknown*>(soup_),
                       static_cast<IUnknown*>(soup_uv_), static_cast<IUnknown*>(masks_),
+                      static_cast<IUnknown*>(records_), static_cast<IUnknown*>(records_pso_),
+                      static_cast<IUnknown*>(records_root_),
                       static_cast<IUnknown*>(blas_), static_cast<IUnknown*>(scratch_),
                       static_cast<IUnknown*>(instances_), static_cast<IUnknown*>(tlas_),
                       static_cast<IUnknown*>(tlas_scratch_), static_cast<IUnknown*>(survey_),
@@ -388,8 +406,10 @@ void Manager::Shutdown() {
                       static_cast<IUnknown*>(check_list_), static_cast<IUnknown*>(draw_instances_),
                       static_cast<IUnknown*>(device5_)})
     compute::Release(p);
-  copies_ = work_ = soup_ = soup_uv_ = masks_ = blas_ = scratch_ = instances_ = tlas_ = tlas_scratch_ = survey_ =
-      readback_ = bulk_ = upload_ = tables_ = nullptr;
+  copies_ = work_ = soup_ = soup_uv_ = masks_ = records_ = blas_ = scratch_ = instances_ = tlas_ = tlas_scratch_ =
+      survey_ = readback_ = bulk_ = upload_ = tables_ = nullptr;
+  records_pso_ = nullptr;
+  records_root_ = nullptr;
   heap_ = nullptr;
   instance_pso_ = check_pso_ = check_clear_ = nullptr;
   instance_root_ = check_root_ = nullptr;
@@ -524,6 +544,7 @@ void Manager::StartGeneration(Group& g) {
 
 void Manager::FreeGeneration(Generation& n) {
   for (Range* r : {&n.runs, &n.entries, &n.mesh_triangles, &n.entry_offsets, &n.mesh_base}) work_alloc_.Free(*r, frame_);
+  records_alloc_.Free(n.records, frame_);
   soup_alloc_.Free(n.soup, frame_);
   for (const Range& r : n.blas) blas_alloc_.Free(r, frame_);
   work_words_.Give(n.size.status_word, frame_);
@@ -900,6 +921,55 @@ void Manager::RecordMasks(ID3D12GraphicsCommandList* list, ListWork* work) {
   }
 }
 
+// Per generation in use its mesh records (mesh_records.hlsl), when it is new or its group's masks changed.
+void Manager::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work) {
+  if (records_pso_ == nullptr) return;
+  bool bound = false;
+  uint32_t timing = kNoWord;
+  for (auto& [fp, g] : groups_) {
+    Generation& a = g.active;
+    if (a.stage != Stage::kComplete || a.records_masks == g.masks_version || g.copies[kC][2].bytes == 0 ||
+        a.mesh_base.bytes == 0)
+      continue;
+    const uint32_t meshes = static_cast<uint32_t>(a.triangles.size());
+    if (a.records.bytes == 0 && (meshes == 0 || !records_alloc_.Allocate(meshes * 8, &a.records))) continue;
+    if (!bound) {
+      timing = BeginTiming(list);
+      Use(list, copies_, &work->copies, ListWork::State::kRead);
+      Use(list, records_, &work->mesh_records, ListWork::State::kUav);
+      Use(list, work_, &work->work, ListWork::State::kUav);
+      list->SetComputeRootSignature(records_root_);
+      list->SetPipelineState(records_pso_);
+      list->SetComputeRootUnorderedAccessView(1, records_->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(2, work_->GetGPUVirtualAddress());
+      bound = true;
+    }
+    list->SetComputeRootShaderResourceView(0, copies_->GetGPUVirtualAddress() + g.copies[kC][2].offset);
+    const uint32_t constants[8] = {meshes,
+                                   a.soup.offset,
+                                   a.mesh_base.offset,
+                                   g.mask_table.bytes != 0 ? g.mask_table.offset : kNoWord,
+                                   a.records.offset / 8,
+                                   kRecords,
+                                   work_bytes_,
+                                   g.counts[kC][2]};
+    list->SetComputeRoot32BitConstants(3, 8, constants, 0);
+    list->Dispatch((meshes + 63) / 64, 1, 1);
+    a.records_masks = g.masks_version;
+  }
+  if (bound) {
+    compute::UavBarrier(list);
+    EndTiming(list, work, timing, kCuts);
+  }
+}
+
+uint32_t Manager::RecordsOf(uint64_t fingerprint) {
+  std::lock_guard lock(mutex_);
+  const auto it = groups_.find(fingerprint);
+  if (it == groups_.end() || it->second.active.records_masks == kNoWord) return kNoWord;
+  return it->second.active.records.offset / 8;
+}
+
 void Manager::EndMaskRound(Group& g, const uint8_t* list) {
   Group::MaskRound& r = g.mask_round;
   if (!r.active) return;
@@ -1042,7 +1112,9 @@ void Manager::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
         break;
       }
       D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
-      desc.Inputs = accel::BlasInputs(geometries, &descs);
+      desc.Inputs = accel::BlasInputs(geometries, &descs,
+                                      D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+                                      D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
       D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
       device5_->GetRaytracingAccelerationStructurePrebuildInfo(&desc.Inputs, &info);
       Range blas, scratch;
@@ -1170,7 +1242,7 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue) {
     if (a.stage != Stage::kComplete || !g.has_origin || g.copies[kC][0].bytes == 0 || a.blas_addresses.empty())
       continue;
     const uint32_t cps = g.counts[kC][0];
-    const uint32_t table = static_cast<uint32_t>(a.blas_addresses.size() * 8);
+    const uint32_t table = static_cast<uint32_t>(a.blas_addresses.size() * 16);
     if (instances + cps > settings_.max_instances || table_bytes + table > kTableHalf) continue;
     items.push_back({&g, instances, table_bytes});
     instances += cps;
@@ -1205,16 +1277,30 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue) {
   // The BLAS tables, in the half the previous check did not use.
   tables_half_ ^= 1;
   uint8_t* tables = tables_bytes_ + size_t{tables_half_} * kTableHalf;
-  for (const Item& it : items)
-    memcpy(tables + it.table_offset, it.g->active.blas_addresses.data(), it.g->active.blas_addresses.size() * 8);
+  for (const Item& it : items) {
+    // Per prefab: its BLAS, its first mesh record and its mesh count (no records yet: none, so forced opaque).
+    const Generation& g_active = it.g->active;
+    const bool records = g_active.records_masks != kNoWord;
+    for (size_t p = 0; p < g_active.blas_addresses.size(); ++p) {
+      const std::pair<uint32_t, uint32_t> meshes =
+          records && p < it.g->prefabs.size() ? it.g->prefabs[p] : std::pair<uint32_t, uint32_t>{1, 0};
+      const uint32_t entry[4] = {static_cast<uint32_t>(g_active.blas_addresses[p]),
+                                 static_cast<uint32_t>(g_active.blas_addresses[p] >> 32),
+                                 g_active.records.offset / 8 + meshes.first,
+                                 meshes.first <= meshes.second ? meshes.second - meshes.first + 1 : 0};
+      memcpy(tables + it.table_offset + 16 * p, entry, 16);
+    }
+  }
   const D3D12_GPU_VIRTUAL_ADDRESS tables_va = tables_->GetGPUVirtualAddress() + uint64_t{tables_half_} * kTableHalf;
   const D3D12_GPU_VIRTUAL_ADDRESS frame = check_frame_->GetGPUVirtualAddress();
   // Instances: the origin and View rows from our sample.
   Use(list, copies_, &work.copies, ListWork::State::kRead);
   Use(list, instances_, &work.instances, ListWork::State::kUav);
+  Use(list, records_, &work.mesh_records, ListWork::State::kRead);
   list->SetComputeRootSignature(instance_root_);
   list->SetPipelineState(instance_pso_);
   list->SetComputeRootUnorderedAccessView(2, instances_->GetGPUVirtualAddress());
+  list->SetComputeRootShaderResourceView(6, records_->GetGPUVirtualAddress());
   list->SetComputeRootConstantBufferView(3, frame + 4096);
   list->SetComputeRootConstantBufferView(4, frame);
   for (const Item& it : items) {
@@ -1224,7 +1310,7 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue) {
     const uint32_t constants[8] = {g.counts[kC][0],    static_cast<uint32_t>(g.active.blas_addresses.size()),
                                    it.first_instance,  settings_.max_instances,
                                    Bits(g.origin[0]),  Bits(g.origin[1]),
-                                   Bits(g.origin[2]),  it.first_instance};
+                                   Bits(g.origin[2]),  kRecords};
     list->SetComputeRoot32BitConstants(5, 8, constants, 0);
     list->Dispatch((g.counts[kC][0] + 63) / 64, 1, 1);
   }
@@ -1250,8 +1336,13 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue) {
   // The rays through our samples.
   Use(list, survey_, &work.survey, ListWork::State::kUav);
   Use(list, work_, &work.work, ListWork::State::kUav);
+  Use(list, soup_uv_, &work.soup_uv, ListWork::State::kRead);
+  Use(list, masks_, &work.masks, ListWork::State::kRead);
   list->SetComputeRootSignature(check_root_);
   list->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
+  list->SetComputeRootShaderResourceView(9, records_->GetGPUVirtualAddress());
+  list->SetComputeRootShaderResourceView(10, soup_uv_->GetGPUVirtualAddress());
+  list->SetComputeRootShaderResourceView(11, masks_->GetGPUVirtualAddress());
   list->SetComputeRootUnorderedAccessView(2, survey_->GetGPUVirtualAddress());
   list->SetComputeRootUnorderedAccessView(3, work_->GetGPUVirtualAddress());
   list->SetComputeRootConstantBufferView(4, frame);
@@ -1540,6 +1631,7 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   EndTiming(list, work, timing, kBaseSurveys);
   RecordMasks(list, work);
   work->masked.clear();
+  RecordRecords(list, work);
   // 2. Cuts due; prefab reads due (read with the records below).
   timing = kNoWord;
   uint32_t read_slot = kSlots;
@@ -2105,7 +2197,8 @@ void Manager::AtPresent(ID3D12CommandQueue* queue) {
     lock.lock();
   }
   for (Allocator* a :
-       {&copies_alloc_, &work_alloc_, &soup_alloc_, &blas_alloc_, &scratch_alloc_, &bulk_alloc_, &mask_alloc_})
+       {&copies_alloc_, &work_alloc_, &soup_alloc_, &blas_alloc_, &scratch_alloc_, &bulk_alloc_, &mask_alloc_,
+        &records_alloc_})
     a->Tick(frame_);
   copy_words_.Tick(frame_);
   work_words_.Tick(frame_);

@@ -26,12 +26,12 @@ uint32_t Bits(float f) {
 
 D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS BlasInputs(
     const std::vector<SoupGeometry>& geometries, std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>* descs,
-    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags) {
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags, D3D12_RAYTRACING_GEOMETRY_FLAGS geometry_flags) {
   descs->assign(geometries.size(), {});
   for (size_t i = 0; i < geometries.size(); ++i) {
     D3D12_RAYTRACING_GEOMETRY_DESC& d = (*descs)[i];
     d.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-    d.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+    d.Flags = geometry_flags;
     d.Triangles.IndexFormat = DXGI_FORMAT_UNKNOWN;
     d.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
     d.Triangles.VertexCount = geometries[i].triangles * 3;

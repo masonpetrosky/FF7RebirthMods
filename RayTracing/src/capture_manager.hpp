@@ -94,7 +94,7 @@ struct ListWork {
   DepthInfo depth;                // the last base pass dispatch's, for the check
   bool depth_touched = false;     // a barrier on the depth came after it: no check in this list
   State survey = State::kCommon, copies = State::kCommon, work = State::kCommon, soup = State::kCommon,
-        soup_uv = State::kCommon, instances = State::kCommon, masks = State::kCommon;
+        soup_uv = State::kCommon, instances = State::kCommon, masks = State::kCommon, mesh_records = State::kCommon;
   void Clear() { *this = ListWork{}; }
 };
 
@@ -204,6 +204,9 @@ class Manager {
   ID3D12Resource* soup() const { return soup_; }
   ID3D12Resource* soup_uv() const { return soup_uv_; }  // 12 bytes per soup triangle: its vertices' half2 UVs
   ID3D12Resource* masks() const { return masks_; }      // the mask pool
+  ID3D12Resource* records() const { return records_; }  // the mesh records (uint2 each)
+  // The generation in use's first mesh record (kNoWord: none written).
+  uint32_t RecordsOf(uint64_t fingerprint);
   // A group's mask table (in work_buffer(), survey::kMaskMaterials records) and the pool slots it holds.
   bool MasksOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_t>* slots);
   uint32_t mask_slots_in_use() const { return static_cast<uint32_t>(mask_alloc_.in_use() / 256); }
@@ -306,6 +309,10 @@ class Manager {
     std::vector<uint64_t> blas_addresses;  // per prefab (0: none)
     uint32_t unbuilt = 0, unrecorded = 0;  // prefabs wanted or recorded; wanted
     uint32_t cursor = 0;                   // no prefab before it is wanted
+    // In use: per mesh its record for ray queries (mesh_records.hlsl), in records_, written with the group's masks
+    // of version records_masks (kNoWord: not written yet).
+    Range records;
+    uint32_t records_masks = kNoWord;
   };
   struct Group {
     uint64_t fingerprint = 0;
@@ -406,6 +413,7 @@ class Manager {
   void RecordSample(ID3D12GraphicsCommandList* list, ListWork* work);
   void ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordMasks(ID3D12GraphicsCommandList* list, ListWork* work);
+  void RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work);  // the generations in use whose records are due
   // A round's list read back (`list` its bytes) or dropped (null): the slots of masked materials stay the group's.
   void EndMaskRound(Group& g, const uint8_t* list);
   void FreeMasks(Group& g);  // the table, the slots and a round in flight (after the quarantine)
@@ -422,6 +430,8 @@ class Manager {
   ID3D12Resource* soup_ = nullptr;
   ID3D12Resource* soup_uv_ = nullptr;
   ID3D12Resource* masks_ = nullptr;  // the mask pool: settings_.mask_slots slots of survey::kMaskSlotBytes
+  ID3D12Resource* records_ = nullptr;  // mesh records: kRecords of 8 bytes
+  static constexpr uint32_t kRecords = 1u << 20;  // an instance's ID (24 bits) holds a record index
   ID3D12Resource* blas_ = nullptr;
   ID3D12Resource* scratch_ = nullptr;
   ID3D12Resource* instances_ = nullptr;
@@ -476,6 +486,9 @@ class Manager {
   uint64_t tlas_size_ = 0, tlas_scratch_size_ = 0;
   Allocator copies_alloc_, work_alloc_, soup_alloc_, blas_alloc_, scratch_alloc_, bulk_alloc_;
   Allocator mask_alloc_;  // pool slots, 256 "bytes" each: rounds take kMaskClaims in one piece and give back each
+  Allocator records_alloc_;
+  ID3D12RootSignature* records_root_ = nullptr;
+  ID3D12PipelineState* records_pso_ = nullptr;
   static constexpr uint32_t kMaskRoundsPerClose = 4;
   static constexpr uint64_t kMaskSeenFrames = 300;   // a group gets rounds while a masked prepass found it this lately
   static constexpr uint64_t kMaskRoundFrames = 10;   // after a round that claimed something
