@@ -12,6 +12,8 @@
 //   Copy:     for each copy request (a fingerprint and destinations in our arena), the arrays of the marked element
 //             with that fingerprint, if its sizes are the requested ones and the request is not done yet.
 //   Finish:   marks the requests copied here as done (their status words in the arena), so later dispatches skip them.
+// The masked prepass (KIND_MASKED) has its own requests: ClaimMasks and CopyMasks capture the masks its batch reads
+// (see "Masks" at the end).
 // A status word is done for a request when it holds that request's ticket (+60 in the request; never 0), so the CPU can
 // give a word to a new request, with a new ticket, without clearing it first.
 // Reads through the game's descriptors are bounds-checked by the views; our own buffers are root descriptors, so
@@ -25,6 +27,7 @@
 #define KIND_LOD 2
 #define KIND_MESHLET 3
 #define KIND_BASE 4
+#define KIND_MASKED 5
 
 struct ControlPoint { uint w[8]; };     // 32 bytes
 struct PrimitiveInfo { uint w[36]; };   // 144
@@ -69,6 +72,25 @@ cbuffer Globals : register(b0, space0) {
   uint4 BatchableCountsParameters;  // +416 in this pass
 };
 #define ARRAYS 2  // cull data, group indices
+#elif KIND == KIND_MASKED
+Buffer<uint2> BatchedMeshletsSRV : register(t0, space0);
+Buffer<uint> BatchedMeshletsOffset0 : register(t1, space0);
+Buffer<uint> RearrangedIndirectDispatchMeshInstanceCountSRV : register(t2, space0);
+StructuredBuffer<ControlPoint> ControlPointsSRVs[] : register(t0, space1);
+Texture2D<float4> MaterialTextures[] : register(t0, space21);  // the pixel shader's: one mask per material slot
+cbuffer Globals : register(b0, space0) {
+  float4 MassiveEnvironmentOrigin;  // +0
+  uint4 GlobalsPadding[24];
+  uint4 MassiveEnvironmentCounts;  // +400: x the first group's number, y the batch
+};
+cbuffer MassiveEnvironmentCullingGroups : register(b2, space0) {
+  uint4 RenderDataCounters[128];  // per element: z the group's first mask slot
+};
+cbuffer PixelGlobals : register(b3, space0) {  // the pixel shader's own $Globals
+  float4 PixelOrigin;
+  uint4 PixelCounts;  // +16: x the slots the game's pixel shader clamps a mask index to
+};
+#define ARRAYS 0  // the control points alone (fingerprints)
 #else
 Buffer<uint2> BatchedMeshletsSRV : register(t0, space0);
 Buffer<uint> BatchedMeshletsOffset0 : register(t1, space0);
@@ -151,6 +173,17 @@ void MarkElement(uint element) {
     Survey.InterlockedAdd(survey_offset + 12, 1, previous);
 }
 
+#if KIND == KIND_BASE || KIND == KIND_MASKED
+// The batch's first entry: the prepass keeps four offsets per batch, the base pass one.
+uint BatchFirst() {
+#if KIND == KIND_MASKED
+  return BatchedMeshletsOffset0[MassiveEnvironmentCounts.y * 4];
+#else
+  return BatchedMeshletsOffset0[MassiveEnvironmentCounts.y];
+#endif
+}
+#endif
+
 // The work list as the game's shader reads it: count, then entry i -> element.
 uint WorkCount() {
   uint available = 0;
@@ -167,7 +200,7 @@ uint WorkCount() {
   const uint count = RearrangedIndirectDispatchInstanceCountSRV[BatchableCountsParameters.x];
 #else
   BatchedMeshletsSRV.GetDimensions(available);
-  const uint start = BatchedMeshletsOffset0[MassiveEnvironmentCounts.y];
+  const uint start = BatchFirst();
   const uint count = RearrangedIndirectDispatchMeshInstanceCountSRV[MassiveEnvironmentCounts.y];
   available = start <= available ? available - start : 0;
 #endif
@@ -181,7 +214,7 @@ uint EntryElement(uint i) {
 #elif KIND == KIND_LOD || KIND == KIND_MESHLET
   return BatchedNodesSRV[i].y >> 24;
 #else
-  const uint global = BatchedMeshletsSRV[BatchedMeshletsOffset0[MassiveEnvironmentCounts.y] + i].x >> 24;
+  const uint global = BatchedMeshletsSRV[BatchFirst() + i].x >> 24;
   return global >= MassiveEnvironmentCounts.x ? global - MassiveEnvironmentCounts.x : kNotFound;
 #endif
 }
@@ -204,7 +237,7 @@ uint EntryElement(uint i) {
 #endif
     Survey.Store(survey_offset, KIND);
     Survey.Store2(survey_offset + 4, uint2(raw, scanned));
-#if KIND == KIND_BASE
+#if KIND == KIND_BASE || KIND == KIND_MASKED
     Survey.Store2(survey_offset + 24, uint2(MassiveEnvironmentCounts.x, index));
 #elif KIND == KIND_MESHLET
     Survey.Store2(survey_offset + 24, uint2(BatchableCountsParameters.y, index));  // added to the local group
@@ -243,6 +276,7 @@ uint2 StructuredSize(uint which, uint element) {
 #elif KIND == KIND_MESHLET
   if (which == 0) CullDataSRVs[NonUniformResourceIndex(element)].GetDimensions(count, stride);
   if (which == 1) MeshletGroupIndicesSRVs[NonUniformResourceIndex(element)].GetDimensions(count, stride);
+#elif KIND == KIND_MASKED
 #else
   if (which == 0) MeshletsSRVs[NonUniformResourceIndex(element)].GetDimensions(count, stride);
   if (which == 1) UniqueVertexIndicesSRVs[NonUniformResourceIndex(element)].GetDimensions(count);
@@ -291,6 +325,8 @@ uint2 StructuredSize(uint which, uint element) {
     Survey.Store2(at + 40, uint2(g_mips_sum, g_mips_xor));
 #elif KIND == KIND_BASE
     Survey.Store3(at + 48, asuint(RenderDataPositions[element].xyz));  // as the mesh shader: b2 + 16 element
+#elif KIND == KIND_MASKED
+    Survey.Store(at + 16, RenderDataCounters[element].z);  // the group's first mask slot
 #endif
   }
 }
@@ -319,6 +355,8 @@ uint ArrayDwords(uint a, uint2 size) {
   const uint per[3] = {8, 16, 104};
 #elif KIND == KIND_MESHLET
   const uint per[3] = {8, 17, 1};
+#elif KIND == KIND_MASKED
+  const uint per[1] = {8};
 #else
   const uint per[5] = {8, 4, 1, 1, 1};
 #endif
@@ -340,6 +378,8 @@ uint LoadDword(uint a, uint element, uint dword) {
   if (a == 0) return ControlPointsSRVs[e][dword / 8].w[dword % 8];
   if (a == 1) return CullDataSRVs[e][dword / 17].w[dword % 17];
   return MeshletGroupIndicesSRVs[e][dword].w[0];
+#elif KIND == KIND_MASKED
+  return ControlPointsSRVs[e][dword / 8].w[dword % 8];
 #else
   if (a == 0) return ControlPointsSRVs[e][dword / 8].w[dword % 8];
   if (a == 1) return MeshletsSRVs[e][dword / 4].w[dword % 4];
@@ -517,5 +557,138 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
   const uint state = SetUpRequest(r, 0, s);
   Survey.Store2(RequestStatusAt(r), uint2(state == 1 ? s_element : kNotFound, state));
   if (state == 1) Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
+}
+#endif
+
+// ---------------------------------------------------------------------------------------------------------------
+// Masks (KIND_MASKED; docs/plan.md, stage 0 "Foliage and other masked materials", design 2). Only the masks this
+// dispatch's own batch reads are read: its entries name (element, material); the game reads mask slot
+// RenderDataCounters[element].z + material, clamped to PixelCounts.x - 1, and so do we.
+// Mask requests (64 bytes each in Requests, one per group a round): fingerprint (two words), +8 mode (3), +12 status
+// word (done when it holds the ticket), +16 the group's table in the arena (kMaterials records), +20 this round's
+// claim list in the arena (kListBytes: count, three words unused, kClaims (element, material) pairs, then kClaims
+// final records for the CPU), +24 the round's first slot in the pool (its kClaims slots follow), +28 the pool's slot
+// count, +60 the ticket.
+//   ClaimMasks (64): each entry of the batch whose group is requested claims its material when the table has no
+//                    record for it yet (at most kClaims a round; a claim past them is undone for a later round).
+//   CopyMasks (kClaims, requests): each claim's mask, at the first mip no larger than kMaskSide, one bit a texel
+//                    (at least 0.5: the game's shadow pass's test), into slot first + claim; its record into the table.
+//   MasksFinish (1): per request its element (or not here), and the status word of every request found here.
+// A record: 0 not captured (rays take it as opaque), kOpaque (every texel kept: the game's placeholder), kTransparent
+// (none kept), kClaimed (in this list's round), or kMasked | (height - 1) << 21 | (width - 1) << 12 | slot.
+#if KIND == KIND_MASKED
+RWByteAddressBuffer Masks : register(u2, space99);  // the pool: kSlotBytes per slot
+
+static const uint kMaterials = 4096;  // material indices have 12 bits in the batched meshlets
+static const uint kClaims = 64;
+static const uint kListBytes = 16 + kClaims * 12;
+static const uint kSlotBytes = 32768;  // kMaskSide * kMaskSide bits
+static const uint kMaskSide = 512;
+static const uint kRecordOpaque = 0x40000000u;
+static const uint kRecordTransparent = 0x40000001u;
+static const uint kRecordClaimed = 0x80000000u;
+static const uint kRecordMasked = 0xC0000000u;
+
+// Whether `count` items of `size` bytes fit in the arena from `offset` (no overflow).
+bool Fits(uint offset, uint count, uint size) { return offset <= arena_bytes && count <= (arena_bytes - offset) / size; }
+
+// The request's table and list when they and its status word lie in the arena, and its round fits the pool.
+bool MaskRequest(uint r, out uint table, out uint list, out uint first_slot) {
+  const uint at = r * kRequestRecord;
+  table = Requests.Load(at + 16);
+  list = Requests.Load(at + 20);
+  first_slot = Requests.Load(at + 24);
+  const uint slots = Requests.Load(at + 28);
+  return Requests.Load(at + 8) == 3 && Fits(table, kMaterials, 4) && Fits(list, 1, kListBytes) &&
+         Fits(Requests.Load(at + 12), 1, 4) && first_slot <= slots && kClaims <= slots - first_slot && slots <= 4096;
+}
+
+[numthreads(64, 1, 1)] void ClaimMasks(uint3 thread : SV_DispatchThreadID) {
+  const uint scanned = min(WorkCount(), list_capacity);
+  const uint first = BatchFirst();
+  for (uint i = thread.x; i < scanned; i += 64 * 64) {
+    const uint2 entry = BatchedMeshletsSRV[first + i];
+    const uint global = entry.x >> 24;
+    if (global < MassiveEnvironmentCounts.x) continue;
+    const uint element = global - MassiveEnvironmentCounts.x;
+    if (element >= kElements || !Marked(element)) continue;
+    const uint material = entry.y >> 20;
+    const uint2 fingerprint = Survey.Load2(ElementAt(element));
+    for (uint r = 0; r < request_count; ++r) {
+      uint table, list, first_slot;
+      if (!MaskRequest(r, table, list, first_slot) || any(Requests.Load2(r * kRequestRecord) != fingerprint)) continue;
+      if (Arena.Load(Requests.Load(r * kRequestRecord + 12)) == Requests.Load(r * kRequestRecord + 60)) break;  // done
+      uint previous;
+      Arena.InterlockedCompareExchange(table + material * 4, 0, kRecordClaimed, previous);
+      if (previous != 0) break;  // captured, or claimed by another entry
+      uint index;
+      Arena.InterlockedAdd(list, 1, index);
+      if (index < kClaims)
+        Arena.Store2(list + 16 + index * 8, uint2(element, material));
+      else
+        Arena.Store(table + material * 4, 0);  // the round is full: a later one
+      break;
+    }
+  }
+}
+
+groupshared uint g_all;  // AND of the mask's bits
+groupshared uint g_any;  // OR
+
+[numthreads(256, 1, 1)] void CopyMasks(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
+  const uint r = group.y, i = group.x;
+  uint table, list, first_slot;
+  // Uniform per group: every early return below depends on the group's request and claim alone.
+  if (r >= request_count || !MaskRequest(r, table, list, first_slot)) return;
+  if (i >= min(Arena.Load(list), kClaims)) return;
+  const uint2 claim = Arena.Load2(list + 16 + i * 8);  // element, material
+  const uint slot = first_slot + i;
+  const uint index = min(RenderDataCounters[claim.x].z + claim.y, max(PixelCounts.x, 1u) - 1);
+  Texture2D<float4> mask = MaterialTextures[NonUniformResourceIndex(index)];
+  uint width, height, levels;
+  mask.GetDimensions(0, width, height, levels);
+  uint mip = 0;
+  while (mip + 1 < levels && max(width >> mip, height >> mip) > kMaskSide) ++mip;
+  const uint w = min(max(width >> mip, 1u), kMaskSide), h = min(max(height >> mip, 1u), kMaskSide);
+  if (thread.x == 0) {
+    g_all = 0xFFFFFFFFu;
+    g_any = 0;
+  }
+  GroupMemoryBarrierWithGroupSync();
+  const uint texels = w * h, words = (texels + 31) / 32;
+  uint all = 0xFFFFFFFFu, any_set = 0;
+  for (uint word = thread.x; word < words; word += 256) {
+    uint bits = 0, used = 0;
+    for (uint b = 0; b < 32; ++b) {
+      const uint t = word * 32 + b;
+      if (t >= texels) break;
+      used |= 1u << b;
+      if (mask.Load(int3(t % w, t / w, mip)).x >= 0.5) bits |= 1u << b;
+    }
+    Masks.Store(slot * kSlotBytes + word * 4, bits);
+    all &= bits | ~used;
+    any_set |= bits;
+  }
+  uint previous;
+  InterlockedAnd(g_all, all, previous);
+  InterlockedOr(g_any, any_set, previous);
+  GroupMemoryBarrierWithGroupSync();
+  if (thread.x == 0) {
+    const uint record = g_all == 0xFFFFFFFFu ? kRecordOpaque
+                        : g_any == 0         ? kRecordTransparent
+                                             : kRecordMasked | ((h - 1) << 21) | ((w - 1) << 12) | slot;
+    Arena.Store(table + claim.y * 4, record);
+    Arena.Store(list + 16 + kClaims * 8 + i * 4, record);
+  }
+}
+
+[numthreads(64, 1, 1)] void MasksFinish(uint3 thread : SV_DispatchThreadID) {
+  const uint r = thread.x;
+  if (r >= request_count) return;
+  uint table, list, first_slot;
+  const uint element = MaskRequest(r, table, list, first_slot) ? FindElement(Requests.Load2(r * kRequestRecord))
+                                                                : kNotFound;
+  Survey.Store2(RequestStatusAt(r), uint2(element, element != kNotFound ? 1 : 0));
+  if (element != kNotFound) Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
 }
 #endif

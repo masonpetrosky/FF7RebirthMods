@@ -12,6 +12,7 @@ namespace {
 
 constexpr uint32_t kTyped = D3D_SIT_TEXTURE, kStructured = D3D_SIT_STRUCTURED;
 constexpr uint32_t kUint = D3D_RETURN_TYPE_UINT, kFloat = D3D_RETURN_TYPE_FLOAT;
+constexpr uint32_t kTexture2D = D3D_SRV_DIMENSION_TEXTURE2D;
 
 // Registers, types and strides as the captured shaders declare them (Kalm chain 2570/2600/2622, base pass 11450;
 // the integer buffers are Buffer<uint>, which RenderDoc's disassembly prints as int).
@@ -49,6 +50,15 @@ constexpr PassResource kBase[] = {
     // Read by the decode alone (not copied; after the copyable arrays): R16G16_FLOAT views, Buffer<half2> in the game.
     {"TexcoordsSRVs", 0, 7, kTyped, kFloat, 0, true},
 };
+// The masked prepass (MainInPrePass, Kalm 4513-4582): the batch it draws, the groups' control points, and in its pixel
+// shader one mask per material (Texture2D, the group's first slot in MassiveEnvironmentCullingGroups b2).
+constexpr PassResource kMasked[] = {
+    {"BatchedMeshletsSRV", 0, 0, kTyped, kUint, 0, false},
+    {"BatchedMeshletsOffset0", 1, 0, kTyped, kUint, 0, false},
+    {"RearrangedIndirectDispatchMeshInstanceCountSRV", 2, 0, kTyped, kUint, 0, false},
+    {"ControlPointsSRVs", 0, 1, kStructured, 0, 32, true},
+    {"MaterialTextures", 0, 21, kTyped, kFloat, 0, true, kTexture2D, true},
+};
 
 struct Constant {
   const char* buffer;
@@ -72,6 +82,10 @@ constexpr Constant kBaseConstants[] = {
     {"View", 1, "View_ViewSizeAndInvSize", 2544},
     {"MassiveEnvironmentRenderingGroups", 2, "MassiveEnvironmentRenderingGroups_RenderDataPositions", 0},
 };
+constexpr Constant kMaskedConstants[] = {
+    {"$Globals", 0, "MassiveEnvironmentCounts", 400},
+    {"MassiveEnvironmentCullingGroups", 2, "MassiveEnvironmentCullingGroups_RenderDataCounters", 0},
+};
 
 struct Kind {
   PassKind kind;
@@ -89,17 +103,22 @@ constexpr Kind kKinds[] = {
     {PassKind::kMeshlet, "MeshletGroupIndicesSRVs", kMeshlet, std::size(kMeshlet), kMeshletConstants,
      std::size(kMeshletConstants)},
     {PassKind::kBase, "BatchedMeshletsOffset0", kBase, std::size(kBase), kBaseConstants, std::size(kBaseConstants)},
+    {PassKind::kMasked, "BatchedMeshletsOffset0", kMasked, std::size(kMasked), kMaskedConstants,
+     std::size(kMaskedConstants)},
 };
 
-bool Matches(const ShaderReflection& reflection, const void* code, size_t size, const Kind& kind, std::string* why) {
+// The resources of one stage (`pixel` or not) and, for the mesh or compute shader, the constants.
+bool Matches(const ShaderReflection& reflection, const void* code, size_t size, const Kind& kind, bool pixel,
+             std::string* why) {
   for (size_t i = 0; i < kind.resource_count; ++i) {
     const PassResource& want = kind.resources[i];
+    if (want.pixel != pixel) continue;
     ResourceInfo got;
     if (!reflection.DescribeResource(code, size, want.name, &got)) {
       *why = std::string(want.name) + " missing";
       return false;
     }
-    const bool view = got.type == want.type && got.dimension == D3D_SRV_DIMENSION_BUFFER &&
+    const bool view = got.type == want.type && got.dimension == want.dimension &&
                       (want.type != kTyped || got.return_type == want.return_type) &&
                       (want.type != kStructured || got.stride == want.stride);
     if (got.binding.reg != want.reg || got.binding.space != want.space || !view || (got.count == 0) != want.array) {
@@ -110,7 +129,7 @@ bool Matches(const ShaderReflection& reflection, const void* code, size_t size, 
       return false;
     }
   }
-  for (size_t i = 0; i < kind.constant_count; ++i) {
+  for (size_t i = 0; i < kind.constant_count && !pixel; ++i) {
     const Constant& want = kind.constants[i];
     Binding cb;
     uint32_t offset = 0;
@@ -132,6 +151,7 @@ const char* PassName(PassKind kind) {
     case PassKind::kLod: return "LOD";
     case PassKind::kMeshlet: return "meshlet";
     case PassKind::kBase: return "base";
+    case PassKind::kMasked: return "masked prepass";
     default: return "none";
   }
 }
@@ -157,14 +177,29 @@ const PassResource* PassResources(PassKind kind, size_t* count) {
 
 PassKind ClassifyPass(const ShaderReflection& reflection, const void* code, size_t size, std::string* why) {
   why->clear();
+  // Several kinds share a signature (the base pass and the masked prepass): the first that matches; else why the
+  // first did not.
+  std::string first_why;
   for (const Kind& kind : kKinds) {
     ResourceInfo signature;
     if (!reflection.DescribeResource(code, size, kind.signature, &signature)) continue;
-    if (Matches(reflection, code, size, kind, why)) return kind.kind;
-    *why = std::string(PassName(kind.kind)) + " pass, but " + *why;
-    return PassKind::kNone;
+    std::string reason;
+    if (Matches(reflection, code, size, kind, false, &reason)) return kind.kind;
+    if (first_why.empty()) first_why = std::string(PassName(kind.kind)) + " pass, but " + reason;
   }
+  *why = first_why;
   return PassKind::kNone;
+}
+
+bool MatchesPixelShader(const ShaderReflection& reflection, PassKind kind, const void* code, size_t size,
+                        std::string* why) {
+  for (const Kind& k : kKinds) {
+    if (k.kind != kind) continue;
+    // The opaque prepass's pixel shader reads no masks (it writes the depth and the meshlet's ID alone).
+    return Matches(reflection, code, size, k, true, why);
+  }
+  *why = "no such kind";
+  return false;
 }
 
 }  // namespace ff7rt

@@ -31,6 +31,14 @@
 #include "kSurveyMeshletDescribe.h"
 #include "kSurveyMeshletFinish.h"
 #include "kSurveyMeshletMark.h"
+#include "kSurveyMaskedClaim.h"
+#include "kSurveyMaskedClear.h"
+#include "kSurveyMaskedCopy.h"
+#include "kSurveyMaskedCopyMasks.h"
+#include "kSurveyMaskedDescribe.h"
+#include "kSurveyMaskedFinish.h"
+#include "kSurveyMaskedMark.h"
+#include "kSurveyMaskedMasksFinish.h"
 
 namespace ff7rt::survey {
 namespace {
@@ -51,6 +59,9 @@ struct KindPasses {
   ID3D12PipelineState* place = nullptr;
   ID3D12PipelineState* decode = nullptr;
   ID3D12PipelineState* decode_finish = nullptr;
+  ID3D12PipelineState* claim = nullptr;  // masked prepass: the masks
+  ID3D12PipelineState* copy_masks = nullptr;
+  ID3D12PipelineState* masks_finish = nullptr;
   UINT resources = 0;
 };
 
@@ -99,11 +110,13 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, PassKind kind, std::string* 
     params.push_back(p);
   };
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // the game's $Globals
-  if (kind == PassKind::kBase)
+  if (kind == PassKind::kBase || kind == PassKind::kMasked)
     root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // its groups
+  if (kind == PassKind::kMasked)  // its pixel shader's $Globals
+    root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 3, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Survey
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Arena
-  root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Soup (base pass)
+  root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Soup or Masks
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 3, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // UvSoup (base pass)
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE);
   D3D12_ROOT_PARAMETER1 constants = {};
@@ -141,19 +154,21 @@ uint32_t ArrayCount(PassKind kind) {
     case PassKind::kLod: return 2;
     case PassKind::kMeshlet: return 2;
     case PassKind::kBase: return 4;
+    case PassKind::kMasked: return 0;
     default: return 0;
   }
 }
 
 uint32_t DwordsPerElement(PassKind kind, uint32_t array) {
   static const uint32_t culling[] = {8, 36, 28, 1}, lod[] = {8, 16, 104}, meshlet[] = {8, 17, 1},
-                        base[] = {8, 4, 1, 1, 1};
+                        base[] = {8, 4, 1, 1, 1}, masked[] = {8};
   if (array > ArrayCount(kind)) return 0;
   switch (kind) {
     case PassKind::kCulling: return culling[array];
     case PassKind::kLod: return lod[array];
     case PassKind::kMeshlet: return meshlet[array];
     case PassKind::kBase: return base[array];
+    case PassKind::kMasked: return masked[array];
     default: return 0;
   }
 }
@@ -172,6 +187,8 @@ bool Initialize(ID3D12Device* device, std::string* error) {
        CODE(kSurveyMeshletCopy), CODE(kSurveyMeshletFinish)},
       {PassKind::kBase, CODE(kSurveyBaseClear), CODE(kSurveyBaseMark), CODE(kSurveyBaseDescribe),
        CODE(kSurveyBaseCopy), CODE(kSurveyBaseFinish)},
+      {PassKind::kMasked, CODE(kSurveyMaskedClear), CODE(kSurveyMaskedMark), CODE(kSurveyMaskedDescribe),
+       CODE(kSurveyMaskedCopy), CODE(kSurveyMaskedFinish)},
   };
   for (const Set& s : sets) {
     KindPasses& k = g_kinds[Index(s.kind)];
@@ -194,7 +211,15 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   base.decode = compute::MakePipeline(device, base.root, kSurveyBaseDecode, sizeof(kSurveyBaseDecode), "decode", error);
   base.decode_finish = compute::MakePipeline(device, base.root, kSurveyBaseDecodeFinish,
                                              sizeof(kSurveyBaseDecodeFinish), "decode finish", error);
-  return base.size != nullptr && base.place != nullptr && base.decode != nullptr && base.decode_finish != nullptr;
+  KindPasses& masked = g_kinds[Index(PassKind::kMasked)];
+  masked.claim = compute::MakePipeline(device, masked.root, kSurveyMaskedClaim, sizeof(kSurveyMaskedClaim),
+                                       "claim masks", error);
+  masked.copy_masks = compute::MakePipeline(device, masked.root, kSurveyMaskedCopyMasks,
+                                            sizeof(kSurveyMaskedCopyMasks), "copy masks", error);
+  masked.masks_finish = compute::MakePipeline(device, masked.root, kSurveyMaskedMasksFinish,
+                                              sizeof(kSurveyMaskedMasksFinish), "masks finish", error);
+  return base.size != nullptr && base.place != nullptr && base.decode != nullptr && base.decode_finish != nullptr &&
+         masked.claim != nullptr && masked.copy_masks != nullptr && masked.masks_finish != nullptr;
 }
 
 bool ready() { return g_kinds[Index(PassKind::kBase)].finish != nullptr; }
@@ -206,13 +231,18 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   UINT param = 0;
   for (; param < k.resources; ++param) list->SetComputeRootDescriptorTable(param, game.tables[param]);
   list->SetComputeRootConstantBufferView(param++, game.globals);
-  if (game.kind == PassKind::kBase) list->SetComputeRootConstantBufferView(param++, game.groups);
+  if (game.kind == PassKind::kBase || game.kind == PassKind::kMasked)
+    list->SetComputeRootConstantBufferView(param++, game.groups);
+  if (game.kind == PassKind::kMasked) list->SetComputeRootConstantBufferView(param++, game.pixel_globals);
   list->SetComputeRootUnorderedAccessView(param++, out.survey);
   list->SetComputeRootUnorderedAccessView(param++, out.arena);
   // The soup is written only by the base pass decode, and requests are read only by the passes that run with
   // requests; otherwise these parameters stay unset (binding the survey or arena buffer there instead would make one
   // buffer a shader resource and a UAV at once).
-  if (out.soup != 0) list->SetComputeRootUnorderedAccessView(param, out.soup);
+  if (out.soup != 0)
+    list->SetComputeRootUnorderedAccessView(param, out.soup);
+  else if (game.kind == PassKind::kMasked && out.masks != 0)
+    list->SetComputeRootUnorderedAccessView(param, out.masks);
   ++param;
   if (out.soup != 0 && out.soup_uv != 0) list->SetComputeRootUnorderedAccessView(param, out.soup_uv);
   ++param;
@@ -232,6 +262,19 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   list->SetPipelineState(k.describe);
   list->Dispatch(kElements, 1, 1);
   compute::UavBarrier(list);
+  if (game.kind == PassKind::kMasked) {  // mask requests: claims from the batch, the copies, the requests' outcome
+    if (request_count == 0 || out.masks == 0) return;
+    list->SetPipelineState(k.claim);
+    list->Dispatch(64, 1, 1);
+    compute::UavBarrier(list);
+    list->SetPipelineState(k.copy_masks);
+    list->Dispatch(kMaskClaims, request_count, 1);
+    compute::UavBarrier(list);
+    list->SetPipelineState(k.masks_finish);
+    list->Dispatch(1, 1, 1);
+    compute::UavBarrier(list);
+    return;
+  }
   if (game.kind == PassKind::kBase && out.soup != 0) {  // decode requests (without a soup: copy requests, below)
     if (request_count == 0) return;
     if (out.max_meshes != 0) {  // size requests
@@ -268,6 +311,12 @@ void WriteDecodeRequest(void* destination, const DecodeRequest& r) {
   memcpy(destination, words, sizeof(words));
 }
 
+void WriteMaskRequest(void* destination, const MaskRequest& r) {
+  const uint32_t words[16] = {static_cast<uint32_t>(r.fingerprint), static_cast<uint32_t>(r.fingerprint >> 32), 3,
+                              r.status_word, r.table, r.list, r.first_slot, r.slots, 0, 0, 0, 0, 0, 0, 0, r.ticket};
+  memcpy(destination, words, sizeof(words));
+}
+
 void WriteRequest(void* destination, uint64_t fingerprint, uint32_t mask, uint32_t status_word, uint32_t ticket,
                   const uint32_t* destinations, const uint32_t* expected_counts) {
   uint32_t words[16] = {static_cast<uint32_t>(fingerprint), static_cast<uint32_t>(fingerprint >> 32), mask,
@@ -283,7 +332,7 @@ void WriteRequest(void* destination, uint64_t fingerprint, uint32_t mask, uint32
 bool Parse(const void* bytes, uint32_t request_count, SurveyRecord* record) {
   const auto* w = static_cast<const uint32_t*>(bytes);
   *record = SurveyRecord{};
-  if (w[0] < 1 || w[0] > 4) return false;
+  if (w[0] < 1 || w[0] > 5) return false;
   record->kind = static_cast<PassKind>(w[0]);
   record->work_count = w[1];
   record->scanned = w[2];
@@ -303,6 +352,7 @@ bool Parse(const void* bytes, uint32_t request_count, SurveyRecord* record) {
       info.stride[a + 1] = r[5 + a * 2];
     }
     if (record->kind == PassKind::kCulling) info.mips_hash = uint64_t{r[10]} | uint64_t{r[11]} << 32;
+    if (record->kind == PassKind::kMasked) info.first_mask_slot = r[4];
     memcpy(info.origin, r + 12, 12);
   }
   for (uint32_t i = 0; i < request_count && i < kMaxRequests; ++i) {
@@ -333,7 +383,9 @@ void Shutdown() {
                         static_cast<IUnknown*>(k.describe), static_cast<IUnknown*>(k.copy),
                         static_cast<IUnknown*>(k.finish), static_cast<IUnknown*>(k.size),
                         static_cast<IUnknown*>(k.place), static_cast<IUnknown*>(k.decode),
-                        static_cast<IUnknown*>(k.decode_finish), static_cast<IUnknown*>(k.root)})
+                        static_cast<IUnknown*>(k.decode_finish), static_cast<IUnknown*>(k.claim),
+                        static_cast<IUnknown*>(k.copy_masks), static_cast<IUnknown*>(k.masks_finish),
+                        static_cast<IUnknown*>(k.root)})
       compute::Release(p);
     k = KindPasses{};
   }

@@ -55,6 +55,8 @@ struct Settings {
   uint32_t stuck_frames = 300;
   // BLAS builds recorded a frame, at most (at least one: a prefab larger than the triangle budget is built alone).
   uint32_t blas_builds_per_frame = 64, blas_triangles_per_frame = 1u << 19;  // ~1.5 ms of CPU at 64 builds
+  // Masks of the environment's masked materials: slots of 32 KB in the pool (survey::kMaskSlotBytes).
+  uint32_t mask_slots = 1024;
 };
 
 // The base pass's scene depth and constant buffers, for the check.
@@ -87,11 +89,12 @@ struct ListWork {
   std::vector<uint32_t> records;  // record slots written in this list
   std::vector<std::pair<uint32_t, uint8_t>> timings;  // timestamp pairs in this list: first query, block kind
   std::vector<Base> bases;        // base pass dispatches, surveyed at the close
+  std::vector<Base> masked;       // masked prepass dispatches: their masks at the close
   std::vector<DrawRecord> draws;  // the check's frame: characters and props drawn, built at the close
   DepthInfo depth;                // the last base pass dispatch's, for the check
   bool depth_touched = false;     // a barrier on the depth came after it: no check in this list
   State survey = State::kCommon, copies = State::kCommon, work = State::kCommon, soup = State::kCommon,
-        soup_uv = State::kCommon, instances = State::kCommon;
+        soup_uv = State::kCommon, instances = State::kCommon, masks = State::kCommon;
   void Clear() { *this = ListWork{}; }
 };
 
@@ -133,6 +136,9 @@ class Manager {
   void AtBaseDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap,
                       const DepthInfo& depth);
 
+  // A masked prepass dispatch: the masks its batch reads, captured at the list's close through `heap`.
+  void AtMaskedDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap);
+
   // Just before the list is closed (nothing of the game's follows): the base pass surveys and decodes, the cuts and
   // BLAS builds due, the check if one is wanted, and the copies to the readback buffers. Binds descriptor heaps and
   // leaves our state bound.
@@ -166,6 +172,10 @@ class Manager {
     uint64_t gpu_ns[kTimingKinds] = {}, gpu_blocks = 0;  // our GPU work by timestamps, per TimingKind
     uint64_t draws = 0, draw_triangles = 0, draws_no_room = 0, draw_inactive = 0, draw_bones_out = 0;
     uint64_t draw_counters_read = 0;  // sections whose counters were read back: equals draws once all are back
+    // Masks: rounds read back (those that claimed a material), materials captured by kind, rounds not planned for
+    // want of pool slots or arena.
+    uint64_t mask_rounds = 0, mask_rounds_claimed = 0, masks_masked = 0, masks_opaque = 0, masks_transparent = 0;
+    uint64_t masks_no_room = 0;
   };
   Stats stats();
 
@@ -193,6 +203,10 @@ class Manager {
   ID3D12Resource* work_buffer() const { return work_; }
   ID3D12Resource* soup() const { return soup_; }
   ID3D12Resource* soup_uv() const { return soup_uv_; }  // 12 bytes per soup triangle: its vertices' half2 UVs
+  ID3D12Resource* masks() const { return masks_; }      // the mask pool
+  // A group's mask table (in work_buffer(), survey::kMaskMaterials records) and the pool slots it holds.
+  bool MasksOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_t>* slots);
+  uint32_t mask_slots_in_use() const { return static_cast<uint32_t>(mask_alloc_.in_use() / 256); }
 
  private:
   static constexpr uint32_t kSlots = 1024;              // records in flight
@@ -311,11 +325,24 @@ class Manager {
     bool prefabs_requested = false, prefabs_known = false;
     std::vector<std::pair<uint32_t, uint32_t>> prefabs;
     Generation active, next;  // in use (kComplete, or kNone before the first is done); being built
+    // Masks (the masked prepass, game_survey.hlsl "Masks"): a table of survey::kMaskMaterials records in work_ (zeroed
+    // in the list of its first round), the pool slots its masked materials hold, the round in flight.
+    Range mask_table;
+    std::vector<uint32_t> mask_slots;
+    uint64_t masked_frame = 0;      // the last masked prepass survey that found it
+    uint64_t mask_round_frame = 0;  // when the last round was read back, and what it claimed
+    uint32_t mask_round_claims = 0;
+    uint32_t masks_version = 0;     // rounds that captured a mask
+    struct MaskRound {
+      bool active = false;
+      uint32_t status_word = kNoWord, ticket = 0, first_slot = 0;
+      Range list;  // in work_
+    } mask_round;
   };
   enum class SlotState : uint8_t { kFree, kRecorded, kSubmitted, kInFlight };
   enum class Purpose : uint8_t { kSurvey, kCut, kBlas, kCheck, kDraws };
   struct Bulk {
-    enum class What : uint8_t { kPrefabs, kTriangles, kRuns, kImage, kDrawCounters } what = What::kPrefabs;
+    enum class What : uint8_t { kPrefabs, kTriangles, kRuns, kImage, kDrawCounters, kMaskList } what = What::kPrefabs;
     uint64_t fingerprint = 0;
     uint32_t serial = 0;         // triangles and runs: the generation
     uint32_t source_offset = 0;  // the source range's offset when recorded (it must still be the group's)
@@ -378,6 +405,10 @@ class Manager {
   void RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordSample(ID3D12GraphicsCommandList* list, ListWork* work);
   void ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work);
+  void RecordMasks(ID3D12GraphicsCommandList* list, ListWork* work);
+  // A round's list read back (`list` its bytes) or dropped (null): the slots of masked materials stay the group's.
+  void EndMaskRound(Group& g, const uint8_t* list);
+  void FreeMasks(Group& g);  // the table, the slots and a round in flight (after the quarantine)
   void RecordCheckList(ID3D12CommandQueue* queue);
   bool AddBulk(uint32_t slot, Bulk::What what, uint64_t fingerprint, uint32_t serial, const Range& source);
   void UpdateWants();
@@ -390,6 +421,7 @@ class Manager {
   ID3D12Resource* work_ = nullptr;
   ID3D12Resource* soup_ = nullptr;
   ID3D12Resource* soup_uv_ = nullptr;
+  ID3D12Resource* masks_ = nullptr;  // the mask pool: settings_.mask_slots slots of survey::kMaskSlotBytes
   ID3D12Resource* blas_ = nullptr;
   ID3D12Resource* scratch_ = nullptr;
   ID3D12Resource* instances_ = nullptr;
@@ -443,6 +475,11 @@ class Manager {
   uint64_t blas_bytes_ = 0, scratch_bytes_ = 0;
   uint64_t tlas_size_ = 0, tlas_scratch_size_ = 0;
   Allocator copies_alloc_, work_alloc_, soup_alloc_, blas_alloc_, scratch_alloc_, bulk_alloc_;
+  Allocator mask_alloc_;  // pool slots, 256 "bytes" each: rounds take kMaskClaims in one piece and give back each
+  static constexpr uint32_t kMaskRoundsPerClose = 4;
+  static constexpr uint64_t kMaskSeenFrames = 300;   // a group gets rounds while a masked prepass found it this lately
+  static constexpr uint64_t kMaskRoundFrames = 10;   // after a round that claimed something
+  static constexpr uint64_t kMaskIdleFrames = 120;   // after one that claimed nothing
   StatusWords copy_words_, work_words_;
   uint32_t next_ticket_ = 1, next_serial_ = 1;
   std::vector<Slot> slots_;
@@ -457,6 +494,7 @@ class Manager {
   std::atomic<bool> check_wanted_{false};
   std::atomic<bool> draws_wanted_{false};
   bool base_surveys_ = true;  // the next closes survey their base pass dispatches (else only their depth is kept)
+  bool masked_surveys_ = true;  // the next closes survey their masked prepass dispatches (rounds due, or every)
   bool check_recorded_ = false;  // one check in flight at a time (sampled, or recorded at the present)
   Stats stats_, reported_;
   uint64_t reported_frame_ = 0;

@@ -100,13 +100,21 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
       *Design:*
       1. UVs: the decode also writes each triangle's three UVs (`TexcoordsSRVs`, read through the base pass's
          tables like the positions) into a UV soup beside the triangle soup, same slots (stage 4 needs them too).
-      2. Masks: a new pass kind, the masked prepass (its mesh shader declares `MassiveEnvironmentCullingGroups` and
-         `TexcoordsSRVs`; its pixel shader `MaterialTextures` and a discard). At its list's close, for every group it
-         references whose masks are not captured yet, a pass of ours reads each material's slot through that pass's
-         pixel shader table and writes it into our mask buffer at 128 x 128 (8-bit), with its smallest value: a mask
-         at least 0.5 everywhere (the placeholder) counts as opaque.
-      3. Per mesh its material (MeshInfo +0, in our culling copy) gives its mask or none. A mesh with a mask is a
-         BLAS geometry without the opaque flag; the instances of prefabs with no such mesh are forced opaque.
+      2. Masks: a new pass kind, the masked prepass (its mesh shader declares the base pass's batch buffers and
+         `MassiveEnvironmentCullingGroups` at b2; its pixel shader `MaterialTextures`). Only the masks the dispatch
+         itself reads are read (as everywhere in the capture, a descriptor the game does not read may be stale): at
+         its list's close a claim pass walks the dispatch's own batch, whose entries name (group, material), and
+         claims each material of a requested group not captured yet (at most 64 a dispatch, into a list); a copy pass
+         then reads each claimed material's mask at the game's index (`RenderDataCounters[group].z` + material,
+         clamped to the pixel shader's `MassiveEnvironmentCounts.x` - 1 as the game clamps it) and writes it at the
+         first mip no larger than 512 x 512, one bit a texel (at least 0.5, the shadow pass's test), into a slot of
+         our mask pool (32 KB). Per group a table of 4096 records (one per 12-bit material index): not captured,
+         opaque (the placeholder: every texel at least 0.5), transparent, or masked (slot and size). Kalm: the
+         placeholder is a 4 x 4 of 255; the real masks are 128-2048 texels wide atlases of leaves, grass and stems.
+      3. Per mesh its material (MeshInfo +0, in our culling copy) gives its record. Every BLAS geometry is built
+         without the opaque flag (masks may arrive after its BLAS); per generation a pass writes each mesh's record
+         (its first UV slot, its mask record) whenever the generation or its group's table changes, and the
+         instances of prefabs without a masked mesh are forced opaque.
       4. Ray queries (the check, then stage 2's shadows) process the candidates on non-opaque triangles: the
          instance's ID leads to its prefab's geometry records (first UV slot, mask), the candidate's barycentrics
          give the UV, a mask texel of at least 0.5 commits it.

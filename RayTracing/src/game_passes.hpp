@@ -15,8 +15,10 @@
 
 namespace ff7rt {
 
-enum class PassKind : uint8_t { kNone = 0, kCulling, kLod, kMeshlet, kBase };
-constexpr int kPassKinds = 5;
+// kMasked: the depth prepass of the environment's masked batches (docs/recon.md "Masked surfaces"), where the masks
+// are bound: its mesh shader reads the batched meshlets like the base pass's, its pixel shader one mask per material.
+enum class PassKind : uint8_t { kNone = 0, kCulling, kLod, kMeshlet, kBase, kMasked };
+constexpr int kPassKinds = 6;
 
 const char* PassName(PassKind kind);
 
@@ -28,6 +30,8 @@ struct PassResource {
   uint32_t return_type;  // typed buffers: D3D_RESOURCE_RETURN_TYPE, else 0
   uint32_t stride;       // structured buffers, else 0
   bool array;            // one element per rendering group, unbounded
+  uint32_t dimension = 1;  // D3D_SRV_DIMENSION: 1 a buffer, 4 a 2D texture
+  bool pixel = false;      // declared by the pipeline's pixel shader (the others by its mesh or compute shader)
 };
 
 // The resources of a kind in the order our survey and copy root signatures take them (one descriptor table each):
@@ -38,8 +42,12 @@ const PassResource* PassResources(PassKind kind, size_t* count);
 // The index of the control points among PassResources(kind): the first copyable array.
 uint32_t FirstArrayResource(PassKind kind);
 
-// Classifies a shader container. `why` says what differed when the entry names say it is one of the four kinds but
-// a declaration does not match.
+// Classifies a mesh or compute shader container. `why` says what differed when the entry names say it is one of the
+// kinds but a declaration does not match.
 PassKind ClassifyPass(const ShaderReflection& reflection, const void* code, size_t size, std::string* why);
+
+// Whether a pipeline's pixel shader declares the kind's pixel shader resources (kMasked: the masks).
+bool MatchesPixelShader(const ShaderReflection& reflection, PassKind kind, const void* code, size_t size,
+                        std::string* why);
 
 }  // namespace ff7rt

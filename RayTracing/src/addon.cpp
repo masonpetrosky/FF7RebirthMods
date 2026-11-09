@@ -219,6 +219,16 @@ void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_sub
   PipelineInfo info;
   for (uint32_t i = 0; i < count && info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none; ++i)
     if (const shader_desc* s = Shader(subobjects[i])) info = Classify(subobjects[i].type, *s);
+  // A prepass mesh shader is the masked prepass only with a pixel shader that reads the masks (the opaque prepass's
+  // reads none).
+  if (info.pass == ff7rt::PassKind::kMasked) {
+    const shader_desc* ps = nullptr;
+    for (uint32_t i = 0; i < count; ++i)
+      if (subobjects[i].type == pipeline_subobject_type::pixel_shader) ps = Shader(subobjects[i]);
+    std::string why;
+    if (ps == nullptr || !ff7rt::MatchesPixelShader(g_reflection, info.pass, ps->code, ps->code_size, &why))
+      info.pass = ff7rt::PassKind::kNone;
+  }
   if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none) return;
   if (info.draw != Draw::none) {
     info.layout = DrawLayoutOf(info.draw, count, subobjects);
@@ -469,8 +479,8 @@ bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Boun
   *heap = nullptr;
   for (size_t i = 0; i < count; ++i) {
     ff7rt::Descriptors::Slot slot;
-    if (!descriptors.LocateShaderResource(bound.layout, bound.tables, stage, resources[i].reg, resources[i].space,
-                                          &slot)) {
+    if (!descriptors.LocateShaderResource(bound.layout, bound.tables, resources[i].pixel ? shader_stage::pixel : stage,
+                                          resources[i].reg, resources[i].space, &slot)) {
       *why = std::string(resources[i].name) + " is in no bound table (" + descriptors.Describe(bound.layout) + ")";
       return false;
     }
@@ -482,20 +492,24 @@ bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Boun
     }
     *heap = h;
   }
-  const auto root_cbv = [&](uint32_t reg, D3D12_GPU_VIRTUAL_ADDRESS* address) {
+  const auto root_cbv = [&](shader_stage at, uint32_t reg, D3D12_GPU_VIRTUAL_ADDRESS* address) {
     uint32_t param = 0;
-    if (!descriptors.LocateRootConstantBuffer(bound.layout, stage, reg, 0, &param) || param >= bound.buffers.size() ||
+    if (!descriptors.LocateRootConstantBuffer(bound.layout, at, reg, 0, &param) || param >= bound.buffers.size() ||
         bound.buffers[param].type != descriptor_type::constant_buffer)
       return false;
     *address = Address(bound.buffers[param].range);
     return *address != 0;
   };
-  if (!root_cbv(0, &game->globals)) {
+  if (!root_cbv(stage, 0, &game->globals)) {
     *why = "no $Globals at b0";
     return false;
   }
-  if (kind == ff7rt::PassKind::kBase && !root_cbv(2, &game->groups)) {
+  if ((kind == ff7rt::PassKind::kBase || kind == ff7rt::PassKind::kMasked) && !root_cbv(stage, 2, &game->groups)) {
     *why = "no rendering groups at b2";
+    return false;
+  }
+  if (kind == ff7rt::PassKind::kMasked && !root_cbv(shader_stage::pixel, 0, &game->pixel_globals)) {
+    *why = "no pixel shader $Globals at b0";
     return false;
   }
   return true;
@@ -581,6 +595,24 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
   g_manager.AtBaseDispatch(&data.work, game, heap, depth);
 }
 
+// A masked prepass dispatch: its bindings, for the masks at the list's close.
+void AtMaskedDispatch(command_list* cmd_list, CommandListData& data) {
+  ++g_runs[static_cast<int>(ff7rt::PassKind::kMasked)];
+  if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kMasked)) return;
+  device* dev = cmd_list->get_device();
+  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  if (descriptors == nullptr) return;
+  ff7rt::survey::GameBindings game;
+  ID3D12DescriptorHeap* heap = nullptr;
+  std::string why;
+  if (!MakeBindings(dev, *descriptors, data.graphics, ff7rt::PassKind::kMasked, shader_stage::mesh, &game, &heap,
+                    &why)) {
+    NoteSkip(g_skipped_bindings, why);
+    return;
+  }
+  g_manager.AtMaskedDispatch(&data.work, game, heap);
+}
+
 bool IsChain(ff7rt::PassKind kind) {
   return kind == ff7rt::PassKind::kCulling || kind == ff7rt::PassKind::kLod || kind == ff7rt::PassKind::kMeshlet;
 }
@@ -595,9 +627,14 @@ bool OnDispatch(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
 
 bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr || data->current.pass != ff7rt::PassKind::kBase) return false;
-  const Timer timer;
-  AtBaseDispatch(cmd_list, *data);
+  if (data == nullptr) return false;
+  if (data->current.pass == ff7rt::PassKind::kBase) {
+    const Timer timer;
+    AtBaseDispatch(cmd_list, *data);
+  } else if (data->current.pass == ff7rt::PassKind::kMasked) {
+    const Timer timer;
+    AtMaskedDispatch(cmd_list, *data);
+  }
   return false;
 }
 
@@ -611,6 +648,9 @@ bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, res
   else if (kind == ff7rt::PassKind::kBase &&
            (type == indirect_command::dispatch_mesh || type == indirect_command::unknown))
     AtBaseDispatch(cmd_list, *data);
+  else if (kind == ff7rt::PassKind::kMasked &&
+           (type == indirect_command::dispatch_mesh || type == indirect_command::unknown))
+    AtMaskedDispatch(cmd_list, *data);
   return false;
 }
 
@@ -931,6 +971,7 @@ void Initialize(HMODULE module) {
   g_settings.blas_builds_per_frame = static_cast<uint32_t>(std::clamp(ReadIniInt(L"BlasBuildsPerFrame", 64), 1, 100000));
   g_settings.blas_triangles_per_frame =
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"BlasTrianglesPerFrame", 1 << 19), 1024, 1 << 28));
+  g_settings.mask_slots = static_cast<uint32_t>(std::clamp(ReadIniInt(L"MaskSlots", 1024), 64, 4096));
   // NPC Motion and the Vegetation and Hair Fix ship dxcompiler.dll in their folders.
   const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};

@@ -29,8 +29,10 @@ uint32_t DwordsPerElement(PassKind kind, uint32_t array);  // array 0 = the cont
 struct GameBindings {
   PassKind kind = PassKind::kNone;
   D3D12_GPU_DESCRIPTOR_HANDLE tables[12] = {};  // per resource of the kind, PassResources order
-  D3D12_GPU_VIRTUAL_ADDRESS globals = 0;       // $Globals (b0)
-  D3D12_GPU_VIRTUAL_ADDRESS groups = 0;        // MassiveEnvironmentRenderingGroups (b2), base pass only
+  D3D12_GPU_VIRTUAL_ADDRESS globals = 0;        // $Globals (b0)
+  D3D12_GPU_VIRTUAL_ADDRESS groups = 0;         // b2: base pass MassiveEnvironmentRenderingGroups, masked prepass
+                                                // MassiveEnvironmentCullingGroups
+  D3D12_GPU_VIRTUAL_ADDRESS pixel_globals = 0;  // masked prepass: its pixel shader's own $Globals
 };
 
 // Our side: the survey buffer (UAV) and this dispatch's record in it, the arena (UAV) and the requests (kRequestBytes
@@ -46,6 +48,7 @@ struct Outputs {
   uint32_t list_capacity = 1u << 20;         // most work entries scanned
   D3D12_GPU_VIRTUAL_ADDRESS soup = 0;        // base pass: 36 bytes a triangle
   D3D12_GPU_VIRTUAL_ADDRESS soup_uv = 0;     // base pass: 12 bytes a triangle, the same slots (three half2 UVs)
+  D3D12_GPU_VIRTUAL_ADDRESS masks = 0;       // masked prepass: the mask pool (kMaskSlotBytes a slot)
   uint32_t soup_triangles = 0;               // their size
   uint32_t max_meshes = 0, max_entries = 0;  // base pass: the largest mesh and entry counts among the requests
 };
@@ -76,12 +79,29 @@ struct DecodeRequest {
 };
 void WriteDecodeRequest(void* destination, const DecodeRequest& request);
 
+// Masks (game_survey.hlsl, "Masks"): one request per group a round, at the masked prepass. The group's table holds
+// kMaskMaterials records in the arena (zeroed when the group's masks begin); the round's list kMaskListBytes; the
+// round may use pool slots first_slot to first_slot + kMaskClaims - 1, of `slots` in the pool.
+constexpr uint32_t kMaskMaterials = 4096;
+constexpr uint32_t kMaskClaims = 64;
+constexpr uint32_t kMaskListBytes = 16 + kMaskClaims * 12;  // count, 3 unused, claims (element, material), records
+constexpr uint32_t kMaskSlotBytes = 32768;                  // 512 x 512 bits
+constexpr uint32_t kMaskOpaque = 0x40000000u, kMaskTransparent = 0x40000001u, kMaskClaimed = 0x80000000u,
+                   kMaskMasked = 0xC0000000u;  // masked | (height - 1) << 21 | (width - 1) << 12 | slot
+struct MaskRequest {
+  uint64_t fingerprint = 0;
+  uint32_t status_word = 0, ticket = 0;  // as for copy requests
+  uint32_t table = 0, list = 0, first_slot = 0, slots = 0;
+};
+void WriteMaskRequest(void* destination, const MaskRequest& request);
+
 struct ElementInfo {
   bool referenced = false;
   uint64_t fingerprint = 0;
   uint32_t count[5] = {}, stride[5] = {};  // per array, control points first
   uint64_t mips_hash = 0;                  // culling pass: the resident mips
   float origin[3] = {};                    // base pass: RenderDataPositions
+  uint32_t first_mask_slot = 0;            // masked prepass: RenderDataCounters.z
 };
 
 struct SurveyRecord {

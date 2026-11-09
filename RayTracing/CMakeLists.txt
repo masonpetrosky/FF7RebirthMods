@@ -39,8 +39,9 @@ shader(kCaptureSize capture_decode.hlsl cs_6_0 Size)
 shader(kCaptureDecode capture_decode.hlsl cs_6_0 Decode)
 shader(kAccelInstances accel_instances.hlsl cs_6_0 Main)
 shader(kRayTest ray_test.hlsl cs_6_5 Main)
-# Our passes at the game's culling, LOD, meshlet and base passes (game_survey.hlsl), one set per pass kind.
-foreach(kind Culling=1 Lod=2 Meshlet=3 Base=4)
+# Our passes at the game's culling, LOD, meshlet and base passes and its masked prepass (game_survey.hlsl), one set
+# per pass kind.
+foreach(kind Culling=1 Lod=2 Meshlet=3 Base=4 Masked=5)
   string(REPLACE "=" ";" parts ${kind})
   list(GET parts 0 name)
   list(GET parts 1 number)
@@ -53,6 +54,10 @@ shader(kSurveyBaseSize game_survey.hlsl cs_6_0 SizeFromGame KIND=4)
 shader(kSurveyBasePlace game_survey.hlsl cs_6_0 PlaceFromGame KIND=4)
 shader(kSurveyBaseDecode game_survey.hlsl cs_6_0 DecodeFromGame KIND=4)
 shader(kSurveyBaseDecodeFinish game_survey.hlsl cs_6_0 DecodeFinish KIND=4)
+# The masked prepass's masks (game_survey.hlsl, "Masks").
+shader(kSurveyMaskedClaim game_survey.hlsl cs_6_0 ClaimMasks KIND=5)
+shader(kSurveyMaskedCopyMasks game_survey.hlsl cs_6_0 CopyMasks KIND=5)
+shader(kSurveyMaskedMasksFinish game_survey.hlsl cs_6_0 MasksFinish KIND=5)
 # The check in game: one group's TLAS instances, then rays through the game's depth samples.
 shader(kGroupInstances group_instances.hlsl cs_6_0 Main)
 shader(kDepthCheckClear depth_check.hlsl cs_6_5 Clear)
@@ -117,13 +122,20 @@ add_executable(survey_test tests/survey_test.cpp src/survey.cpp src/game_passes.
 target_include_directories(survey_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(survey_test PRIVATE d3d12)
 
-# Offline check of the capture manager over simulated frames on fake game tables (tests/manager_test.cpp): surveys,
-# copies, cuts and readbacks through its own fences, against the game's views and the Python cut.
+# Offline check of the masks on the Kalm capture's masked prepass dispatch 4564 and its masks (tests/masks_test.cpp):
+# the claims its batch makes and every mask's bits against the BC4 data decoded in Python.
+add_executable(masks_test tests/masks_test.cpp src/survey.cpp src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp
+               ${SHADER_HEADERS})
+target_include_directories(masks_test PRIVATE src tests ${SHADER_DIR})
+target_link_libraries(masks_test PRIVATE d3d12)
+
 # Offline check of the character and prop passes on Kalm's base pass draws (tests/draws_test.cpp).
 add_executable(draws_test tests/draws_test.cpp src/draws.cpp src/accel.cpp src/compute.cpp ${SHADER_HEADERS})
 target_include_directories(draws_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(draws_test PRIVATE d3d12)
 
+# Offline check of the capture manager over simulated frames on fake game tables (tests/manager_test.cpp): surveys,
+# copies, cuts and readbacks through its own fences, against the game's views and the Python cut.
 add_executable(manager_test tests/manager_test.cpp src/capture_manager.cpp src/capture.cpp src/survey.cpp
                src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp src/draws.cpp
                ${SHADER_HEADERS})
