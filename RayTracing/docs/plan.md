@@ -91,17 +91,34 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
       positions); `t` = `MassiveEnvironmentCullingGroups[group].z` + the material index, which the batching passes
       carry from the mesh's material (`GenerateMassiveEnvironmentBatchedNodesCS` puts it in each meshlet node,
       14 bits; each batched meshlet's second word keeps 12 of them above its control point).
-      *To find:* which materials are masked and which translucent (a field of the 112-byte material info, or the
-      batch a node goes to: checked against the material indices of the meshlets each prepass dispatch draws); the
-      texture base for the main view's passes; the same for characters and props (which skinned and GPU scene
-      pipelines' pixel shaders do the dithered test, with which texture and UV stream); how glass is drawn.
-      *Design (draft):* masked triangles go into the BLASes without the opaque flag, with their UVs beside the
-      soup; a pass of ours copies each masked material's opacity texture (a mip of at most 256 x 256) through the
-      game's tables into an atlas of our own where they are bound; ray queries test candidates against it with a
-      fixed threshold. Translucent meshes are left out of shadow rays (instance or geometry mask).
-      *Checks:* offline on Kalm's prepass dispatch 4513, our test from decoded UVs and the dumped texture (noise as
-      the game had it) gives the game's coverage on at least 99% of the pixels its triangles cover; in game, "ours
-      nearer" on foliage and hair below 0.1% of the samples.
+      *Found next (same day, `docs/recon.md` "Masked surfaces"):* the masked passes bind a table of their own,
+      one mask slot per material (the group's first slot + the material index; a placeholder texture in the slots
+      of materials without a mask); batches are formed per primitive and no material field says masked; the masked
+      shadow pass keeps a texel when the mask is at least 0.5 (no noise). Characters: 42 of Kalm's 159 skinned
+      draws test one texture's red channel at their first UV (`ATTRIBUTE5`) against the same noise. No glass in
+      Kalm's environment passes.
+      *Design:*
+      1. UVs: the decode also writes each triangle's three UVs (`TexcoordsSRVs`, read through the base pass's
+         tables like the positions) into a UV soup beside the triangle soup, same slots (stage 4 needs them too).
+      2. Masks: a new pass kind, the masked prepass (its mesh shader declares `MassiveEnvironmentCullingGroups` and
+         `TexcoordsSRVs`; its pixel shader `MaterialTextures` and a discard). At its list's close, for every group it
+         references whose masks are not captured yet, a pass of ours reads each material's slot through that pass's
+         pixel shader table and writes it into our mask buffer at 128 x 128 (8-bit), with its smallest value: a mask
+         at least 0.5 everywhere (the placeholder) counts as opaque.
+      3. Per mesh its material (MeshInfo +0, in our culling copy) gives its mask or none. A mesh with a mask is a
+         BLAS geometry without the opaque flag; the instances of prefabs with no such mesh are forced opaque.
+      4. Ray queries (the check, then stage 2's shadows) process the candidates on non-opaque triangles: the
+         instance's ID leads to its prefab's geometry records (first UV slot, mask), the candidate's barycentrics
+         give the UV, a mask texel of at least 0.5 commits it.
+      5. Characters: pipelines whose pixel shader runs that test are found at creation from its DXIL (the test the
+         Vegetation and Hair Fix rewrites, traced back to its texture); the add-on records the texture's descriptor
+         and the UV stream at the draw; the geometry pass writes UVs; the same mask buffer and test.
+      6. Glass: none in Kalm; capture session 4's shop windows to be found in a capture of that area.
+      *Checks:* offline on Kalm: the decode's UVs equal the game's for every decoded vertex (bit for bit); our masks
+      equal the dumped textures resampled the same way (within 1/255); through masked prepass dispatch 4564's pixels,
+      our test against the game's own decision (its noise at each pixel; its depth before and after the dispatch)
+      agrees on at least 98% of the pixels its triangles cover (filtering differs at the edges); clean under
+      GPU-based validation. In game: "ours nearer" below 0.3% in every check (the rest distant LOD), cost logged.
 - [ ] The kind of draw the add-on still misses: a thin pole near the camera in capture session 4 is in the game's
       depth and in none of the draws we record (skinned or GPU scene, indexed).
 - [x] Lights: the sun's direction and colour, local light parameters (`DeferredLightUniforms` per light draw). The

@@ -176,6 +176,56 @@ characters exactly as the game does, for a BLAS refit every frame.
   13551-13960). So a check at the environment pass's close can never hold this frame's characters: they are recorded
   in other lists, maybe on other threads at the same time, and run after it.
 
+## Masked surfaces: where the game cuts out leaves and hair (2026-11-08)
+
+From the Kalm frame (`captures/envshaders_f8775`; `tools/rdc_batches.py` and `tools/batch_materials.py` for the
+environment's batches and materials, `captures/batches_f8775.json`; `tools/rdc_draw_ps.py` for the characters' and
+props' pixel shaders, `captures/draw_ps_f8775`).
+
+**The environment.** The base pass never discards (its three variants, 11450, 11650 and 11682, draw where the depth
+prepass left its depth). Masked surfaces are cut out in the depth prepass and the shadow passes, by their own
+pipelines: the environment's mesh dispatches come in six kinds, each drawing one batch of the batched meshlets
+(`$Globals.MassiveEnvironmentCounts.y`; the prepass reads its first entry at `BatchedMeshletsOffset0[4 b]`, the base
+pass at `[b]`):
+
+| Mesh shader | Pixel shader | Dispatches | What |
+|---|---|---|---|
+| 3939 | 3938, no discard | 20 (4413-4596, 7913-8096) | opaque prepass, batches 0-8 and 14 |
+| 109937, 109999 | 109936, discards | 10 (4513-4582, 8013-8082) | masked prepass, batches 9-13 |
+| 109982 | none | 6 | opaque shadow depth |
+| 109985, 110012 | 109984, discards | 6 | masked shadow depth |
+| 3944, 110033, 109996 | no discard | 11 (11435-11682) | base pass |
+
+- The masked prepass keeps a pixel when `MaterialTextures[t].SampleBias(View_SharedAnisotropic4XWrappedSampler, uv,
+  View_TemporalSamplerBias.w).x > noise * 255/256 + 1/512`, the noise from `View_SpatiotemporalBlueNoiseVolumeTexture`
+  at (x & 127, y & 127, `View_StateFrameIndex & 7`). The masked shadow pass keeps a texel when the same channel
+  (bias 0) is at least 0.5: a plain test, no noise. Stage 2's shadows replace these, so 0.5 is our threshold.
+- `uv` is the vertex's `TexcoordsSRVs[group]` entry (`R16G16_FLOAT`, one per vertex, indexed like the positions).
+  The base pass's mesh shader binds the same arrays (space 7, and `TangentsSRVs` in space 8), so the decode we run
+  through its tables can write the UVs beside the positions.
+- `t` = `MassiveEnvironmentCullingGroups[group].z` + the material index: the masked passes bind a table of their own
+  with one slot per material (in the prepass's constant buffer each group's int4 is (material count, running total,
+  first slot, first slot)). The batching passes carry the mesh's material index (MeshInfo +0) down to every batched
+  meshlet (`GenerateMassiveEnvironmentBatchedNodesCS` puts 14 bits of it in each meshlet node, and each batched
+  meshlet's second word keeps 12 of them above its control point). Checked: dispatch 4564 draws group 0's materials
+  2 and 6-10 and reads exactly mask slots 2 and 6-10; dispatch 4526 reads group 2's materials 11, 12, 13 and 57 at
+  slots 41, 42, 43 and 87 (first slot 30) and group 3's at 102 plus theirs.
+- The masks are `BC4_UNORM` textures that only the masked passes read (none of 40 real ones is read by a base pass
+  dispatch). A material without a mask has a shared placeholder in its slot (resource 774 here): 8 of the 48 masked
+  pairs drawn. So batches are formed per primitive (a masked prefab's opaque meshes are drawn in the masked batch,
+  their test always passing), and the 112-byte material record has no field that says masked: its first ints are
+  texture indices (relative to the group's first texture in the base pass's own table), the rest -1, then one
+  texel-density float repeated seven times (the texture streaming's: `RequestedTextureSizesUAV`).
+
+**Characters and props.** Of Kalm's 177 base pass draws, 43 skinned ones have a pixel shader that discards (four
+shaders), the GPU-scene props none. Three of the four shaders (42 draws, 0.24 M triangles) first fade by
+`Primitive_DynamicCoverage` (the dither for characters close to the camera) and then keep a pixel when
+`Material_Texture2D_5.SampleBias(View_SharedAnisotropic4XWrappedSampler, TEXCOORD0, View_TemporalSamplerBias.w).x`
+beats the same noise; `TEXCOORD0` is the first UV, vertex attribute `ATTRIBUTE5` (vertex buffer 2, `R16G16_FLOAT` at
+offset 0); the first such mask is a 64 x 64 `BC4_UNORM`. The fourth (one draw, 616 triangles) is an effect material
+(a texture's alpha with `View_PerlinNoiseVolumeTexture`). No base pass draw is of a third kind (neither skinned nor
+on the GPU scene), so the pole capture session 4 lacks is drawn elsewhere: to find in a capture of that area.
+
 ## Lighting passes and where each effect plugs in (2026-11-08)
 
 Kalm events after the base pass (vanilla: the capture ran without hook DLLs, so this is what runs now that Shader
