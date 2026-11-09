@@ -139,8 +139,10 @@ generation in use (its cut, soup and BLASes) until a rebuild is complete, and a 
 a mesh whose cut changed (a mesh with the same cut decodes to the same triangles in the same order, so every other
 prefab keeps its BLAS); rebuilds are spaced per group and limited in number, BLAS builds budgeted per frame, and the
 requests' status words reused (build 2 took a new one per request and would have run out after about 15 minutes of
-walking). Next: characters (skinned, refit every frame) and props (GPU-scene draws) in the TLAS; then foliage
-opacity, before stage 2's shadows.
+walking). In game it holds (`docs/recon.md`, "Capture session 3"): 81.6-97.2% within 1% while walking, about 20
+times fewer BLAS builds than build 2 (a rebuild rebuilt 18% of a group's prefabs), 0.19 ms of CPU a frame. Next:
+characters (skinned, refit every frame) and props (GPU-scene draws) in the TLAS; then foliage opacity, before stage
+2's shadows.
 
 **Stage 1 environment capture design (draft, 2026-11-08).** Two facts shape it: a BLAS build needs its vertex and
 triangle counts on the CPU when it is recorded, while our cut runs on the GPU; and the game's tables are valid only
@@ -276,13 +278,11 @@ the same buffers in all its passes, and each pass's work list says which element
   depth with `View_ClipToTranslatedWorld`, our ray from the camera through it. Logged: samples, sky, within 1%,
   farther, nearer, no hit, median difference; with `DumpFolder` the distances for an image.
 - *Session 2 (capture build 2) passed* except for streaming (`docs/recon.md`, "Capture session 2").
-- *Pass for the next session* (capture build 3; environment only, characters and props not in the TLAS yet): while
-  walking, no check below 80% within 1% once 5 groups are in use (session 2 dipped to about 70% with groups
-  mid-rebuild); prefab BLAS builds per 10 s window at least 10 times fewer than session 2's 1,600-12,400; the
-  add-on's callbacks below 0.3 ms a frame on average (session 2: 0.3-2.1 ms); groups waiting for a rebuild do not
-  pile up (the log's count stays well below the groups in use); "ours nearer" only at foliage, as before; no hang or
-  device removal, and the game exits normally. To read from the log: how many meshes a mips change touches (finer,
-  coarser) and how often a rebuild finds nothing to rebuild.
+- *Session 3 (capture build 3) passed* (`docs/recon.md`, "Capture session 3"): no check below 80% within 1% while
+  walking (81.6-97.2%), BLAS builds per 10 s window 10-967 against session 2's 1,600-12,400, callbacks 0.19 ms a frame
+  on average, a clean exit. Open: about half the groups are one rebuild behind the game's resident mips while walking
+  (the rebuild spacing), and "ours nearer" is foliage plus distant LOD differences (the game draws distant meshes
+  coarser than the finest resident LOD we cut).
 - *Offline first:* the four passes recognized by reflection on the captured shaders; survey and copy passes on fake
   game tables (a descriptor heap laid out like the game's, real arrays of the Kalm chain 2531-2622 and base pass
   11450, the work lists as the game left them) with exact fingerprints, sizes and copied bytes; the whole manager over
@@ -290,10 +290,11 @@ the same buffers in all its passes, and each pass's work list says which element
 
 **Stage 1: the scene in an acceleration structure**
 - [ ] BLAS and TLAS built in game from the game's own data (environment cached, characters every frame).
-      Environment done (capture build 2, 2026-11-08); characters and props to do.
+      Environment done (capture builds 2-3, 2026-11-08, streaming in build 3); characters and props to do.
 - [ ] Check: primary rays from the camera against our TLAS match the game's depth: median relative difference below
       0.1% and at least 97% of pixels within 1% (P3R reached 96.8%, the rest alpha-tested leaves and glass).
-      Environment alone, 2026-11-08: median about 1e-6, 85-97% within 1% (the rest characters, props, foliage).
+      Environment alone, 2026-11-08: median about 1e-6, 85-97% within 1% (the rest characters, props, foliage);
+      81.6-97.2% while walking with streaming (build 3).
 - [ ] Debug view: ray-traced depth and normals beside the G-buffer's, in grayscale.
 - [ ] Cost: TLAS build below 0.3 ms a frame, BLAS builds spread over frames, acceleration structures below 1.5 GB.
 
@@ -325,6 +326,10 @@ hits against the G-buffer for primary rays (P3R's check: median difference below
 - The meshlet format may be quantised or compressed and mesh streaming may evict data a BLAS needs; the scene only
   holds what the game has resident around the camera.
 - Foliage needs opacity at any-hit; the Vegetation and Hair Fix's soft-edged hair fringe has no geometry of its own.
+- Level of detail: our cut takes the finest resident LOD, while the game draws distant meshes coarser (capture session
+  3: mostly 1-5% depth differences 13-60 m away, up to 11% at a grazing silhouette 27 m away). A shadow ray leaving
+  the game's surface can hit our finer version of it: ray origins need an offset growing with distance, or a cut at
+  the LOD the game draws near the camera.
 - Cost at 4K on an RTX 5070 Ti, and VRAM next to the game's own.
 - Game updates change shaders and buffer layouts.
 - Until stages 2-6 land, the game runs without Shader Injector's SSGI, SSR and water changes.

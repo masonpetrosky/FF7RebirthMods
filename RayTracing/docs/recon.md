@@ -297,3 +297,33 @@ at 2848).
   builds' recording and their prebuild queries), the frame rate about 8% below session 1's walk. The next build keeps
   each group's last complete BLASes until its rebuild is done, and rebuilds a group at most every few seconds and a
   few groups at a time.
+
+## Capture session 3 (2026-11-08 19:02-19:05, capture build 3, 91f184b): streaming without the churn
+
+- About 3.5 minutes of walking and standing in a resort area (palms, cafés, a bar, a pier); the game exited normally
+  with no errors in ReShade.log; no stale record, no missing slot, no buffer or status word short; 0-5 status words in
+  use at a time.
+- 19 checks (`captures/session10`, images by `tools/check_image.py`). The first ran before a captured group was in
+  view; in the 18 after it, with 6-16 groups in the TLAS, 81.6-97.2% of the samples where the game shows a surface
+  agree within 1% (session 2: 69.5-97.1%, its dips with groups mid-rebuild), the median difference about 1e-6 as
+  before. In the agreement images the scenery is white throughout; gray (ours farther, 2.2-16.8%) lies exactly on
+  characters and props (Cloud and the townspeople, umbrellas, café tables and chairs, lamp posts, potted palms, floor
+  mats, a curved walkway).
+- Ours nearer (0.05-3.33%): mostly only 1-5% nearer, at a median 13-60 m from the camera, and the same in session 2's
+  checks (measured again from its dumps): the game draws distant meshes at a coarser LOD than the finest one resident,
+  which is the one we cut. At grazing angles a small offset shows as a large depth difference: in check 7 a rounded
+  column 27 m away, seen nearly edge-on, makes a sliver up to 11% nearer (our side of it 10-20 cm wider). The rest is
+  foliage (black speckles on fern beds, hedges and palm crowns: our leaf cards are solid; check 12's 3.33% is mostly a
+  fern bed). For stage 2: a shadow ray leaving the game's coarser surface can hit our finer version of it, so ray
+  origins need an offset growing with distance (or, near the camera, a cut at the LOD the game draws).
+- Streaming: 407 rebuilds started, 372 done, 22 (5%) found no mesh's cut changed. A rebuild changed about 22 meshes
+  (4,204 cut finer and 4,074 coarser over the session: what comes closer refines, what falls behind coarsens) and
+  rebuilt 19 prefabs' BLASes while 87 kept theirs (6,987 rebuilt against 32,493 kept: 18%). BLAS builds 10-967 a 10 s
+  window, 8,035 in all (session 2: 1,600-12,400 a window), never more than 64 in a frame. 64 groups were new over the
+  walk and about as many dropped.
+- The add-on's callbacks: 44-388 us a frame per window, about 190 us on average (session 2: 0.3-2.1 ms).
+- Groups whose resident mips are newer than their generation: 0-11 at a time, about 5 of the 12-14 in use. The number
+  does not grow, but with a rebuild at most every 300 frames per group and 2 at a time, about half the groups are one
+  rebuild behind the game while walking.
+- Video memory in use rose from 4.3 to 10.0 GB over the session, as in session 2 at the same times (4.5 to 9.6 GB):
+  the game streaming the area in (our buffers are allocated once at startup).
