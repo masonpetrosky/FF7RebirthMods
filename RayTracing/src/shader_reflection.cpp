@@ -66,6 +66,29 @@ bool ShaderReflection::DescribeResource(const void* code, size_t size, const cha
   return true;
 }
 
+bool ShaderReflection::DescribeResources(const void* code, size_t size, const char* const* names, size_t count,
+                                         ResourceInfo* infos) const {
+  if (create_ == nullptr) return false;
+  ComPtr<IDxcUtils> utils;
+  if (FAILED(create_(&CLSID_DxcUtils, &__uuidof(IDxcUtils), reinterpret_cast<void**>(&utils)))) return false;
+  const DxcBuffer buffer = {code, size, DXC_CP_ACP};
+  ComPtr<ID3D12ShaderReflection> reflection;
+  if (FAILED(utils->CreateReflection(&buffer, __uuidof(ID3D12ShaderReflection), reinterpret_cast<void**>(&reflection))))
+    return false;
+  for (size_t i = 0; i < count; ++i) {
+    D3D12_SHADER_INPUT_BIND_DESC desc = {};
+    if (FAILED(reflection->GetResourceBindingDescByName(names[i], &desc))) return false;
+    infos[i].binding.reg = desc.BindPoint;
+    infos[i].binding.space = desc.Space;
+    infos[i].type = static_cast<uint32_t>(desc.Type);
+    infos[i].dimension = static_cast<uint32_t>(desc.Dimension);
+    infos[i].return_type = static_cast<uint32_t>(desc.ReturnType);
+    infos[i].stride = desc.Type == D3D_SIT_STRUCTURED || desc.Type == D3D_SIT_UAV_RWSTRUCTURED ? desc.NumSamples : 0;
+    infos[i].count = desc.BindCount;
+  }
+  return true;
+}
+
 bool ShaderReflection::FindPair(const void* code, size_t size, const char* first, const char* second,
                                 Binding* first_binding, Binding* second_binding) const {
   if (create_ == nullptr) return false;

@@ -278,6 +278,16 @@ the same buffers in all its passes, and each pass's work list says which element
   depth with `View_ClipToTranslatedWorld`, our ray from the camera through it. Logged: samples, sky, within 1%,
   farther, nearer, no hit, median difference; with `DumpFolder` the distances for an image.
 - *Session 2 (capture build 2) passed* except for streaming (`docs/recon.md`, "Capture session 2").
+- *Capture build 4 in game* (2026-11-08): the add-on records the base pass's skinned and GPU scene draws (four or
+  more render targets bound) in the frame a check samples: the vertex streams and offsets from each pipeline's input
+  layout (four or eight influences), the registers from one reflection of its vertex shader, the vertex and index
+  buffers bound, the SRV table and root constant buffers, every size checked; a draw that does not fit is skipped and
+  counted, with the reason, in the log. The check samples at the environment's close and traces at the present.
+- *Pass for the next session* (build 4): characters and props white in the agreement images (Cloud, townspeople,
+  umbrellas, café furniture, benches); "farther" left only on scenery not captured; within 1% at least 95% in most
+  checks (stage 1's 97% where no foliage or uncaptured scenery is in view); "nearer" only on foliage, alpha-tested hair
+  and distant LOD; draws recorded for every check with few or no skips (each reason understood); the check frame's
+  cost in the log; no hang, a clean exit.
 - *Session 3 (capture build 3) passed* (`docs/recon.md`, "Capture session 3"): no check below 80% within 1% while
   walking (81.6-97.2%), BLAS builds per 10 s window 10-967 against session 2's 1,600-12,400, callbacks 0.19 ms a frame
   on average, a clean exit. Open: about half the groups are one rebuild behind the game's resident mips while walking

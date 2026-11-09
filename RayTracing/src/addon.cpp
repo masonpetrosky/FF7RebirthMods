@@ -86,9 +86,21 @@ struct Timer {
 
 enum class Draw : uint8_t { none, skinned, gpu_scene };
 
+// Where a skinned or GPU scene pipeline's vertex shader finds what our passes read (docs/recon.md, "Characters and
+// other vertex-shader draws"): the vertex streams' slots and offsets from its input layout, the registers of its
+// BoneMatrices or View_PrimitiveSceneData and of its View and Primitive constant buffers from reflection.
+struct DrawLayout {
+  bool ok = false;
+  uint32_t pos_slot = 0xFF;                     // ATTRIBUTE0: float3 positions at offset 0 of their own stream
+  uint32_t skin_slot = 0xFF, index_at = 0xFF, weight_at = 0xFF, extra_index_at = 0xFF, extra_weight_at = 0xFF;
+  uint32_t id_slot = 0xFF, id_offset = 0;       // ATTRIBUTE13: the primitive ID per instance
+  ff7rt::Binding srv, view, primitive{0xFF, 0};
+};
+
 struct PipelineInfo {
   ff7rt::PassKind pass = ff7rt::PassKind::kNone;
   Draw draw = Draw::none;
+  DrawLayout layout;
 };
 
 std::shared_mutex g_pipelines_mutex;
@@ -128,12 +140,90 @@ PipelineInfo Classify(pipeline_subobject_type type, const shader_desc& s) {
   return info;
 }
 
+uint32_t FormatBytes(format f) {
+  switch (f) {
+    case format::r32g32b32a32_float: case format::r32g32b32a32_uint: case format::r32g32b32a32_sint: return 16;
+    case format::r32g32b32_float: case format::r32g32b32_uint: case format::r32g32b32_sint: return 12;
+    case format::r32g32_float: case format::r32g32_uint: case format::r32g32_sint: case format::r16g16b16a16_float:
+    case format::r16g16b16a16_unorm: case format::r16g16b16a16_snorm: case format::r16g16b16a16_uint:
+    case format::r16g16b16a16_sint: return 8;
+    case format::r16g16_float: case format::r16g16_unorm: case format::r16g16_snorm: case format::r16g16_uint:
+    case format::r16g16_sint: case format::r8g8b8a8_unorm: case format::r8g8b8a8_snorm: case format::r8g8b8a8_uint:
+    case format::r8g8b8a8_sint: case format::r10g10b10a2_unorm: case format::r10g10b10a2_uint:
+    case format::b8g8r8a8_unorm: case format::r32_float: case format::r32_uint: case format::r32_sint: return 4;
+    default: return 0;
+  }
+}
+
+DrawLayout DrawLayoutOf(Draw draw, uint32_t count, const pipeline_subobject* subobjects) {
+  DrawLayout l;
+  const shader_desc* vs = nullptr;
+  const input_element* elements = nullptr;
+  uint32_t element_count = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (subobjects[i].type == pipeline_subobject_type::vertex_shader) vs = Shader(subobjects[i]);
+    if (subobjects[i].type == pipeline_subobject_type::input_layout) {
+      elements = static_cast<const input_element*>(subobjects[i].data);
+      element_count = subobjects[i].count;
+    }
+  }
+  if (vs == nullptr || elements == nullptr) return l;
+  uint32_t next[16] = {};
+  for (uint32_t i = 0; i < element_count; ++i) {
+    const input_element& e = elements[i];
+    if (e.buffer_binding >= 16) continue;
+    const uint32_t offset = e.offset == 0xFFFFFFFFu ? next[e.buffer_binding] : e.offset;  // append aligned
+    next[e.buffer_binding] = offset + FormatBytes(e.format);
+    if (e.semantic == nullptr || _stricmp(e.semantic, "ATTRIBUTE") != 0) continue;
+    switch (e.semantic_index) {
+      case 0:
+        if (e.format == format::r32g32b32_float && offset == 0) l.pos_slot = e.buffer_binding;
+        break;
+      case 3:
+        if (e.format == format::r8g8b8a8_uint) l.skin_slot = e.buffer_binding, l.index_at = offset;
+        break;
+      case 4:
+        if (e.format == format::r8g8b8a8_unorm) l.weight_at = offset;
+        break;
+      case 14:
+        if (e.format == format::r8g8b8a8_uint) l.extra_index_at = offset;
+        break;
+      case 15:
+        if (e.format == format::r8g8b8a8_unorm) l.extra_weight_at = offset;
+        break;
+      case 13:
+        if (e.format == format::r32_uint && e.instance_step_rate != 0) l.id_slot = e.buffer_binding, l.id_offset = offset;
+        break;
+      default:
+        break;
+    }
+  }
+  // Four influences: the extra ones alias the first.
+  if (l.extra_index_at == l.index_at || l.extra_weight_at == l.weight_at) l.extra_index_at = l.extra_weight_at = 0xFF;
+  // One parse of the shader for all the names (pipelines are created while the game runs).
+  const char* names[3] = {draw == Draw::skinned ? "BoneMatrices" : "View_PrimitiveSceneData", "View", "Primitive"};
+  ff7rt::ResourceInfo infos[3];
+  if (!g_reflection.DescribeResources(vs->code, vs->code_size, names, draw == Draw::skinned ? 3 : 2, infos)) return l;
+  l.srv = infos[0].binding;
+  l.view = infos[1].binding;
+  if (draw == Draw::skinned) l.primitive = infos[2].binding;
+  l.ok = l.pos_slot != 0xFF && (draw == Draw::skinned ? l.skin_slot != 0xFF && l.weight_at != 0xFF
+                                                       : l.id_slot != 0xFF);
+  return l;
+}
+
+std::atomic<uint32_t> g_draw_layouts_unknown{0};
+
 void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_subobject* subobjects, pipeline pipeline) {
   const Timer timer;
   PipelineInfo info;
   for (uint32_t i = 0; i < count && info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none; ++i)
     if (const shader_desc* s = Shader(subobjects[i])) info = Classify(subobjects[i].type, *s);
   if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none) return;
+  if (info.draw != Draw::none) {
+    info.layout = DrawLayoutOf(info.draw, count, subobjects);
+    if (!info.layout.ok) ++g_draw_layouts_unknown;
+  }
   if (info.pass != ff7rt::PassKind::kNone) ++g_known_passes[static_cast<int>(info.pass)];
   if (info.draw != Draw::none) ++g_known_draws[static_cast<int>(info.draw)];
   std::unique_lock lock(g_pipelines_mutex);
@@ -176,6 +266,13 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   Bound graphics;
   Bound compute;
   uint64_t dsv = 0;  // the depth-stencil view bound for drawing
+  uint32_t render_targets = 0;  // bound for drawing (the base pass binds the G-buffer: seven)
+  struct VertexBuffer {
+    uint64_t buffer = 0, offset = 0;
+    uint32_t stride = 0;
+  };
+  VertexBuffer vertex_buffers[16];
+  VertexBuffer index_buffer;  // stride: the index size
   ff7rt::capture::ListWork work;
 };
 
@@ -200,16 +297,41 @@ void OnResetCommandList(command_list* cmd_list) {
   data->graphics = {};
   data->compute = {};
   data->dsv = 0;
+  data->render_targets = 0;
+  for (CommandListData::VertexBuffer& vb : data->vertex_buffers) vb = {};
+  data->index_buffer = {};
 }
 
-void OnBindRenderTargetsAndDepthStencil(command_list* cmd_list, uint32_t, const resource_view*, resource_view dsv) {
-  if (auto* data = cmd_list->get_private_data<CommandListData>()) data->dsv = dsv.handle;
+void OnBindRenderTargetsAndDepthStencil(command_list* cmd_list, uint32_t count, const resource_view* rtvs,
+                                        resource_view dsv) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return;
+  data->dsv = dsv.handle;
+  data->render_targets = 0;
+  for (uint32_t i = 0; i < count && rtvs != nullptr; ++i) data->render_targets += rtvs[i].handle != 0;
+}
+
+void OnBindVertexBuffers(command_list* cmd_list, uint32_t first, uint32_t count, const resource* buffers,
+                         const uint64_t* offsets, const uint32_t* strides) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr || buffers == nullptr) return;
+  for (uint32_t i = 0; i < count && first + i < 16; ++i)
+    data->vertex_buffers[first + i] = {buffers[i].handle, offsets != nullptr ? offsets[i] : 0,
+                                       strides != nullptr ? strides[i] : 0};
+}
+
+void OnBindIndexBuffer(command_list* cmd_list, resource buffer, uint64_t offset, uint32_t index_size) {
+  if (auto* data = cmd_list->get_private_data<CommandListData>()) data->index_buffer = {buffer.handle, offset, index_size};
 }
 
 // The same through a Direct3D 12 render pass.
-bool OnBeginRenderPass(command_list* cmd_list, uint32_t, const render_pass_render_target_desc*,
+bool OnBeginRenderPass(command_list* cmd_list, uint32_t count, const render_pass_render_target_desc* rts,
                        const render_pass_depth_stencil_desc* ds, render_pass_flags) {
-  if (auto* data = cmd_list->get_private_data<CommandListData>()) data->dsv = ds != nullptr ? ds->view.handle : 0;
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return false;
+  data->dsv = ds != nullptr ? ds->view.handle : 0;
+  data->render_targets = 0;
+  for (uint32_t i = 0; i < count && rts != nullptr; ++i) data->render_targets += rts[i].view.handle != 0;
   return false;
 }
 
@@ -492,9 +614,114 @@ bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, res
   return false;
 }
 
-bool OnDrawIndexed(command_list* cmd_list, uint32_t, uint32_t, uint32_t, int32_t, uint32_t) {
+std::atomic<uint64_t> g_draws_recorded{0};
+std::atomic<uint64_t> g_draws_skipped{0};
+std::mutex g_draw_skip_mutex;
+std::string g_draw_skip_why;
+
+void SkipDraw(const char* why) {
+  ++g_draws_skipped;
+  std::lock_guard lock(g_draw_skip_mutex);
+  g_draw_skip_why = why;
+}
+
+// A skinned or GPU scene draw of the base pass in the frame a check samples: what our passes need, all of it checked
+// against the buffers' sizes (our root views have no bounds checks).
+void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_count, uint32_t instance_count,
+                uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) {
+  const Timer timer;
+  const DrawLayout& l = data.current.layout;
+  if (!l.ok) return SkipDraw("its pipeline's inputs are not the known ones");
+  device* dev = cmd_list->get_device();
+  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  if (descriptors == nullptr) return;
+  const auto size_of = [&](uint64_t buffer) {
+    return buffer != 0 ? dev->get_resource_desc(resource{buffer}).buffer.size : 0;
+  };
+  const auto address = [](uint64_t buffer, uint64_t offset) {
+    return reinterpret_cast<ID3D12Resource*>(buffer)->GetGPUVirtualAddress() + offset;
+  };
+  ff7rt::capture::DrawRecord r;
+  r.skinned = data.current.draw == Draw::skinned;
+  ff7rt::draws::Geometry& g = r.geometry;
+  // Positions: float3, a stream of their own.
+  const CommandListData::VertexBuffer& pos = data.vertex_buffers[l.pos_slot];
+  const uint64_t pos_size = size_of(pos.buffer);
+  if (pos.buffer == 0 || pos.stride != 12 || pos.offset % 4 != 0 || pos.offset >= pos_size)
+    return SkipDraw("no float3 position stream");
+  g.positions = address(pos.buffer, pos.offset);
+  g.vertex_count = static_cast<uint32_t>(std::min<uint64_t>((pos_size - pos.offset) / 12, 0xFFFFFFFFu));
+  // Indices: 16 or 32 bits, from a 4-byte aligned address.
+  const CommandListData::VertexBuffer& ib = data.index_buffer;
+  const uint64_t ib_size = size_of(ib.buffer), first = ib.offset + uint64_t{first_index} * ib.stride;
+  if (ib.buffer == 0 || (ib.stride != 2 && ib.stride != 4) || first + uint64_t{index_count} * ib.stride > ib_size ||
+      ib_size - (first & ~uint64_t{3}) > 0xFFFFFFFFu)
+    return SkipDraw("no index buffer in range");
+  g.indices = address(ib.buffer, first & ~uint64_t{3});
+  g.index_byte_offset = static_cast<uint32_t>(first & 3);
+  g.index_bytes = static_cast<uint32_t>(ib_size - (first & ~uint64_t{3}));
+  g.index_count = index_count;
+  g.index_size = ib.stride;
+  g.base_vertex = vertex_offset;
+  ff7rt::Descriptors::Slot slot;
+  if (!descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::vertex, l.srv.reg,
+                                         l.srv.space, &slot) ||
+      slot.param >= data.graphics.tables.size() || data.graphics.tables[slot.param].handle == 0)
+    return SkipDraw("its BoneMatrices or GPU scene is in no bound table");
+  const D3D12_GPU_DESCRIPTOR_HANDLE srv = {data.graphics.tables[slot.param].handle +
+                                           uint64_t{slot.binding} * g_srv_increment};
+  r.heap = HeapOf(dev, srv.ptr);
+  if (r.heap == nullptr) return SkipDraw("its descriptor is in no known heap");
+  const auto root_cbv = [&](const ff7rt::Binding& b) -> D3D12_GPU_VIRTUAL_ADDRESS {
+    uint32_t param = 0;
+    if (!descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::vertex, b.reg, b.space, &param) ||
+        param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
+      return 0;
+    return Address(data.graphics.buffers[param].range);
+  };
+  r.view = root_cbv(l.view);
+  if (r.view == 0) return SkipDraw("no View constant buffer");
+  if (r.skinned) {
+    const CommandListData::VertexBuffer& skin = data.vertex_buffers[l.skin_slot];
+    const uint64_t skin_size = size_of(skin.buffer);
+    if (skin.buffer == 0 || skin.stride == 0 || skin.stride % 4 != 0 || skin.offset % 4 != 0 ||
+        skin.offset >= skin_size || skin_size - skin.offset > 0xFFFFFFFFu)
+      return SkipDraw("no skin stream");
+    g.skin = address(skin.buffer, skin.offset);
+    g.skin_stride = skin.stride;
+    g.skin_bytes = static_cast<uint32_t>(skin_size - skin.offset);
+    g.index_at = l.index_at;
+    g.weight_at = l.weight_at;
+    g.extra_index_at = l.extra_index_at;
+    g.extra_weight_at = l.extra_weight_at;
+    g.bones = srv;
+    r.primitive = root_cbv(l.primitive);
+    if (r.primitive == 0) return SkipDraw("no Primitive constant buffer");
+  } else {
+    const CommandListData::VertexBuffer& ids = data.vertex_buffers[l.id_slot];
+    const uint64_t ids_size = size_of(ids.buffer),
+                   at = ids.offset + uint64_t{first_instance} * ids.stride + l.id_offset;
+    if (ids.buffer == 0 || ids.stride < 4 || at % 4 != 0 || instance_count == 0 ||
+        at + uint64_t{instance_count - 1} * ids.stride + 4 > ids_size || ids_size - at > 0xFFFFFFFFu)
+      return SkipDraw("no primitive ID stream in range");
+    r.ids = address(ids.buffer, at);
+    r.id_stride = ids.stride;
+    r.id_bytes = static_cast<uint32_t>(ids_size - at);
+    r.instance_count = instance_count;
+    r.scene = srv;
+  }
+  g_manager.AtDraw(&data.work, r);
+  ++g_draws_recorded;
+}
+
+bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index,
+                   int32_t vertex_offset, uint32_t first_instance) {
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data != nullptr && data->current.draw != Draw::none) ++g_draws[static_cast<int>(data->current.draw)];
+  if (data == nullptr || data->current.draw == Draw::none) return false;
+  ++g_draws[static_cast<int>(data->current.draw)];
+  // The base pass draws into the G-buffer (seven targets); prepass, shadow and velocity draws bind at most one.
+  if (g_manager_ready && data->usable && data->render_targets >= 4 && g_manager.WantsDraws())
+    RecordDraw(cmd_list, *data, index_count, instance_count, first_index, vertex_offset, first_instance);
   return false;
 }
 
@@ -502,7 +729,9 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t, uint32_t, uint32_t, int32_t
 // game's follows in this list, so nothing needs putting back.
 void OnCloseCommandList(command_list* cmd_list) {
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr || !data->usable || (data->work.records.empty() && data->work.bases.empty())) return;
+  if (data == nullptr || !data->usable ||
+      (data->work.records.empty() && data->work.bases.empty() && data->work.draws.empty()))
+    return;
   const Timer timer;
   g_manager.AtClose(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), &data->work);
 }
@@ -630,6 +859,24 @@ void OnPresent(command_queue* queue, swapchain*, const rect*, const rect*, uint3
       if (!g_unmatched_why.empty()) text += " (last: " + g_unmatched_why + ")";
     }
     Log(reshade::log::level::info, text + ".");
+    {
+      static uint64_t last_recorded = 0, last_skipped = 0;
+      std::string draw_why;
+      {
+        std::lock_guard lock(g_draw_skip_mutex);
+        draw_why = g_draw_skip_why;
+      }
+      const uint64_t recorded = g_draws_recorded.load(), skipped = g_draws_skipped.load();
+      snprintf(line, sizeof(line),
+               "Character and prop draws recorded for the check: %llu; skipped %llu%s%s. Skinned and GPU scene "
+               "pipelines whose inputs are not the known ones: %u.",
+               static_cast<unsigned long long>(recorded - last_recorded),
+               static_cast<unsigned long long>(skipped - last_skipped), draw_why.empty() ? "" : " (last: ",
+               draw_why.empty() ? "" : (draw_why + ")").c_str(), g_draw_layouts_unknown.load());
+      Log(reshade::log::level::info, line);
+      last_recorded = recorded;
+      last_skipped = skipped;
+    }
     for (const std::string& report : g_manager.Report()) Log(reshade::log::level::info, report);
     // The check's distances, for an image (tools/check_image.py), when a dump folder is set.
     static int dump_number = 0;
@@ -687,7 +934,7 @@ void Initialize(HMODULE module) {
   const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error)) {
-    Log(reshade::log::level::info, std::string("Capture build 3 loaded; capture ") +
+    Log(reshade::log::level::info, std::string("Capture build 4 loaded; capture ") +
                                        (g_capture_enabled ? "on" : "off") + ", survey every " +
                                        std::to_string(g_settings.survey_every) + " frames, rebuilds at most every " +
                                        std::to_string(g_settings.rebuild_frames) + " frames (" +
@@ -727,6 +974,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       reshade::register_event<reshade::addon_event::dispatch_mesh>(OnDispatchMesh);
       reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(OnDrawOrDispatchIndirect);
       reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
+      reshade::register_event<reshade::addon_event::bind_vertex_buffers>(OnBindVertexBuffers);
+      reshade::register_event<reshade::addon_event::bind_index_buffer>(OnBindIndexBuffer);
       reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(
           OnBindRenderTargetsAndDepthStencil);
       reshade::register_event<reshade::addon_event::begin_render_pass>(OnBeginRenderPass);

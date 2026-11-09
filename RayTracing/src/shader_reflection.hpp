@@ -34,6 +34,9 @@ class ShaderReflection {
 
   // Finds a named resource's declaration in a DXIL container. False when it is missing.
   bool DescribeResource(const void* code, size_t size, const char* name, ResourceInfo* info) const;
+  // The same for several names with one parse of the container. False when any is missing.
+  bool DescribeResources(const void* code, size_t size, const char* const* names, size_t count,
+                         ResourceInfo* infos) const;
   // Finds the registers of two named resources in a DXIL container. False when either is missing.
   bool FindPair(const void* code, size_t size, const char* first, const char* second, Binding* first_binding,
                 Binding* second_binding) const;
