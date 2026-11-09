@@ -79,7 +79,10 @@ the game and say "ready"); installs need their OK, the game closed and a backup.
       character matches RenderDoc's vertex shader output (largest error below 0.1 cm). Passed 2026-11-08 in clip
       space (1.3e-7 relative), and a static GPU-scene draw likewise (`docs/recon.md`).
 - [ ] Foliage and other masked materials: where the opacity comes from (texture, threshold, dithering), what an
-      any-hit shader needs.
+      any-hit shader needs. Also glass and other translucent surfaces (drawn after the depth, so in game the check
+      sees through them: capture session 4), and how to tell all of them apart per mesh in our capture.
+- [ ] The kind of draw the add-on still misses: a thin pole near the camera in capture session 4 is in the game's
+      depth and in none of the draws we record (skinned or GPU scene, indexed).
 - [x] Lights: the sun's direction and colour, local light parameters (`DeferredLightUniforms` per light draw). The
       sky and the 2% reproduction of the sun pass move to stage 5 (GI needs light at hit points; stages 2-4 keep
       the game's own lighting and only replace its shadow and AO inputs).
@@ -140,9 +143,11 @@ a mesh whose cut changed (a mesh with the same cut decodes to the same triangles
 prefab keeps its BLAS); rebuilds are spaced per group and limited in number, BLAS builds budgeted per frame, and the
 requests' status words reused (build 2 took a new one per request and would have run out after about 15 minutes of
 walking). In game it holds (`docs/recon.md`, "Capture session 3"): 81.6-97.2% within 1% while walking, about 20
-times fewer BLAS builds than build 2 (a rebuild rebuilt 18% of a group's prefabs), 0.19 ms of CPU a frame. Next:
-characters (skinned, refit every frame) and props (GPU-scene draws) in the TLAS; then foliage opacity, before stage
-2's shadows.
+times fewer BLAS builds than build 2 (a rebuild rebuilt 18% of a group's prefabs), 0.19 ms of CPU a frame. Capture
+build 4 adds the characters and props to the check in the frame it samples, and passes stage 1's check in game
+(`docs/recon.md`, "Capture session 4"): 16 of 17 checks at or above 97% within 1% (97.0-99.7%; the other one with
+groups not built yet), characters and props white in the images. Next, before stage 2's shadows: the surfaces that
+are not plain opaque (alpha-tested foliage and hair, glass) and the kind of draw still missing.
 
 **Stage 1 environment capture design (draft, 2026-11-08).** Two facts shape it: a BLAS build needs its vertex and
 triangle counts on the CPU when it is recorded, while our cut runs on the GPU; and the game's tables are valid only
@@ -284,7 +289,7 @@ the same buffers in all its passes, and each pass's work list says which element
   buffers bound, the SRV table and root constant buffers, every size checked; a draw that does not fit is skipped and
   counted, with the reason, in the log. The check samples at the environment's close and traces at the present.
 - *Pass for the next session* (build 4): characters and props white in the agreement images (Cloud, townspeople,
-  umbrellas, café furniture, benches); "farther" left only on scenery not captured; within 1% at least 95% in most
+  umbrellas, cafÃ© furniture, benches); "farther" left only on scenery not captured; within 1% at least 95% in most
   checks (stage 1's 97% where no foliage or uncaptured scenery is in view); "nearer" only on foliage, alpha-tested hair
   and distant LOD; draws recorded for every check with few or no skips (each reason understood); the check frame's
   cost in the log; no hang, a clean exit.
@@ -355,16 +360,28 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
 - *Check in game:* stage 1's: at least 97% of the samples within 1% where the scene is captured (the rest foliage and
   distant LODs), characters and props white in the agreement images, and the GPU cost of skinning, refits and builds
   per frame in the log.
+- *Session 4 (capture build 4) passed* (`docs/recon.md`, "Capture session 4"): characters and props white in every
+  image, from the first check on; within 1% 97.0-99.7% in 16 of 17 checks (91.6% in one 45 s in, groups not built
+  yet); every draw of the two kinds recorded, none skipped; a clean exit. Ours nearer 0.12-2.08%: alpha-tested
+  foliage and hair, glass, distant LOD. Ours farther: groups not built yet and one thin pole drawn by a kind of draw
+  we do not record. The characters and props took about 1-4 ms of GPU time a check (offline 1.2 ms for 0.49 M
+  triangles), the check's TLAS 0.34 ms offline for 45,335 instances (now logged per check). Found after the session
+  and fixed: the log's counts of inactive triangles and bone rows out of range summed stale memory past the counters.
 
 **Stage 1: the scene in an acceleration structure**
 - [ ] BLAS and TLAS built in game from the game's own data (environment cached, characters every frame).
-      Environment done (capture builds 2-3, 2026-11-08, streaming in build 3); characters and props to do.
-- [ ] Check: primary rays from the camera against our TLAS match the game's depth: median relative difference below
+      Environment done (capture builds 2-3, 2026-11-08, streaming in build 3); characters and props in the check's
+      frame (build 4); every frame, with BLASes kept and refit, comes with stage 2, which needs them every frame.
+- [x] Check: primary rays from the camera against our TLAS match the game's depth: median relative difference below
       0.1% and at least 97% of pixels within 1% (P3R reached 96.8%, the rest alpha-tested leaves and glass).
       Environment alone, 2026-11-08: median about 1e-6, 85-97% within 1% (the rest characters, props, foliage);
-      81.6-97.2% while walking with streaming (build 3).
+      81.6-97.2% while walking with streaming (build 3). Passed with characters and props (build 4, capture session
+      4): median about 1e-6, 97.0-99.7% within 1% in 16 of 17 checks while walking.
 - [ ] Debug view: ray-traced depth and normals beside the G-buffer's, in grayscale.
 - [ ] Cost: TLAS build below 0.3 ms a frame, BLAS builds spread over frames, acceleration structures below 1.5 GB.
+      BLAS builds at most 64 a frame (build 3); BLASes 23-82 MB in game; the check's instances and TLAS 0.34 ms
+      offline for 45,335 instances, to measure in game (logged per check since build 4's session) and to bring under
+      0.3 ms for stage 2's TLAS every frame.
 
 **Stage 2: ray-traced sun shadows** (the first visible feature)
 - [ ] The directional light pass uses our ray-traced visibility instead of the game's shadow maps.
@@ -394,6 +411,7 @@ hits against the G-buffer for primary rays (P3R's check: median difference below
 - The meshlet format may be quantised or compressed and mesh streaming may evict data a BLAS needs; the scene only
   holds what the game has resident around the camera.
 - Foliage needs opacity at any-hit; the Vegetation and Hair Fix's soft-edged hair fringe has no geometry of its own.
+  Glass and other translucent surfaces are in our capture as solid triangles: they must not block the sun.
 - Level of detail: our cut takes the finest resident LOD, while the game draws distant meshes coarser (capture session
   3: mostly 1-5% depth differences 13-60 m away, up to 11% at a grazing silhouette 27 m away). A shadow ray leaving
   the game's surface can hit our finer version of it: ray origins need an offset growing with distance, or a cut at

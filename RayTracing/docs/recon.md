@@ -329,14 +329,14 @@ at 2848).
 
 ## Capture session 3 (2026-11-08 19:02-19:05, capture build 3, 91f184b): streaming without the churn
 
-- About 3.5 minutes of walking and standing in a resort area (palms, cafÈs, a bar, a pier); the game exited normally
+- About 3.5 minutes of walking and standing in a resort area (palms, caf√©s, a bar, a pier); the game exited normally
   with no errors in ReShade.log; no stale record, no missing slot, no buffer or status word short; 0-5 status words in
   use at a time.
 - 19 checks (`captures/session10`, images by `tools/check_image.py`). The first ran before a captured group was in
   view; in the 18 after it, with 6-16 groups in the TLAS, 81.6-97.2% of the samples where the game shows a surface
   agree within 1% (session 2: 69.5-97.1%, its dips with groups mid-rebuild), the median difference about 1e-6 as
   before. In the agreement images the scenery is white throughout; gray (ours farther, 2.2-16.8%) lies exactly on
-  characters and props (Cloud and the townspeople, umbrellas, cafÈ tables and chairs, lamp posts, potted palms, floor
+  characters and props (Cloud and the townspeople, umbrellas, caf√© tables and chairs, lamp posts, potted palms, floor
   mats, a curved walkway).
 - Ours nearer (0.05-3.33%): mostly only 1-5% nearer, at a median 13-60 m from the camera, and the same in session 2's
   checks (measured again from its dumps): the game draws distant meshes at a coarser LOD than the finest one resident,
@@ -356,3 +356,38 @@ at 2848).
   rebuild behind the game while walking.
 - Video memory in use rose from 4.3 to 10.0 GB over the session, as in session 2 at the same times (4.5 to 9.6 GB):
   the game streaming the area in (our buffers are allocated once at startup).
+
+## Capture session 4 (2026-11-08 20:05-20:08, capture build 4, ab0bc65): characters and props in the check
+
+- About 3.5 minutes in the same resort area (the promenade, caf√©s, a bar's interior); the game exited normally with no
+  errors in ReShade.log (its two warnings at exit were in session 3's log too); no stale record, no missing slot, no
+  buffer or status word short. The game's window reads `ReShade.ini` again now that Shader Injector is gone.
+- 18 checks (`captures/session11`; `tools/check_image.py` for the images, `tools/check_stats.py` for the shares and
+  clusters, `tools/session_table.py` for the log). The first, about 25 s in, ran before any environment group was complete
+  (83.9% hit nothing), and its agreement image already shows Cloud, the townspeople, umbrellas, chairs, tables, stools
+  and potted palms white: characters and props need no capture time.
+- In the 17 after it: 91.6-99.7% of the samples where the game shows a surface agree within 1% (median 98.6%; session
+  3 with the environment alone 81.6-97.2%), 16 of 17 at or above stage 1's 97%; median relative difference between
+  2^-22 and 2^-19 (about 1e-6). The exception, check 3 (91.6%, 7.8% farther), came about 45 s in with 6 groups in its TLAS
+  and 12 complete by the end of its window: its gray is floor and walls of groups not built yet.
+- Ours farther elsewhere 0.0-2.2%: scenery of groups not built yet at the edges, and in check 18 a thin pole a few
+  metres from the camera that ours lacks. No draw was skipped, so it is drawn by a kind of draw the add-on does not
+  record (neither skinned nor on the GPU scene, or not an indexed draw): to be found in a capture of this area.
+- Ours nearer 0.12-2.08% (session 3: 0.05-3.33%), in the images:
+  - alpha-tested foliage: palm fronds and ferns, our leaf cards solid, as before;
+  - alpha-tested hair: check 9's 1,497-sample cluster is Cloud's hair about a metre from the camera, where the game's
+    depth shows the room behind the gaps between his hair cards;
+  - glass: in check 18 a shop front's panes at the top right, which the game's depth looks through (translucent
+    surfaces are drawn after the depth);
+  - distant LOD differences, as in session 3.
+- Characters and props: 127-1,169 sections a check (0.31-1.32 M triangles), every draw of the two kinds recorded, none
+  skipped. Three pipelines of the two kinds have other inputs; none was drawn in a check's frame. Their GPU time was
+  about 1-4 ms a check, once per 10 s (offline 1.2 ms for Kalm's 177 sections, 0.49 M triangles).
+- The log's counts of inactive triangles and of bone rows out of range were wrong (tens of billions): the counters'
+  readback took their whole allocation, rounded up to 256 bytes, and summed stale words past the counters. Fixed after
+  the session (exactly 16 bytes a section; `tests/manager_test.cpp` checks that one counter set per section is read).
+- Our GPU work 0.016-0.089 ms a frame on average (surveys, cuts, decodes and BLAS builds). The check's own time read
+  0.000 because it was averaged over the window's frames; it is now logged per check, with the instances and TLAS apart
+  from the rays (offline on Kalm's frame: instances and TLAS 0.34 ms for 45,335 instances, sample and rays 0.06 ms).
+- Streaming as in session 3: 10-20 groups, 6-16 in a check; BLAS builds 64-1,154 a window, at most 64 a frame; BLAS
+  memory in use 23-82 MB. Callbacks 63-495 us a frame per window, 211 us on average (session 3: 190 us).

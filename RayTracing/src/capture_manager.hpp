@@ -109,7 +109,8 @@ struct CheckResult {
 class Manager {
  public:
   // Our GPU work, timed per kind of block.
-  enum TimingKind : uint8_t { kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTimingKinds };
+  // kCheck: the check's depth sample and its rays; kTlas: its instances and TLAS build (both once per check).
+  enum TimingKind : uint8_t { kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kTimingKinds };
   bool Initialize(ID3D12Device* device, const Settings& settings, std::string* error);
   void Shutdown();
 
@@ -164,6 +165,7 @@ class Manager {
     uint64_t meshes_finer = 0, meshes_coarser = 0, meshes_unexpected = 0, prefabs_rebuilt = 0, prefabs_reused = 0;
     uint64_t gpu_ns[kTimingKinds] = {}, gpu_blocks = 0;  // our GPU work by timestamps, per TimingKind
     uint64_t draws = 0, draw_triangles = 0, draws_no_room = 0, draw_inactive = 0, draw_bones_out = 0;
+    uint64_t draw_counters_read = 0;  // sections whose counters were read back: equals draws once all are back
   };
   Stats stats();
 
@@ -420,6 +422,7 @@ class Manager {
   ID3D12Resource* draw_instances_ = nullptr;
   uint64_t draw_instance_frame_ = 0;
   uint32_t draw_instance_count_ = 0;  // in that frame's region
+  uint32_t last_check_instances_ = 0;  // in the last check's TLAS (for the log)
   std::unordered_map<uint64_t, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO> draw_prebuilds_;  // by triangles
   struct PendingCheck {
     bool sampled = false;

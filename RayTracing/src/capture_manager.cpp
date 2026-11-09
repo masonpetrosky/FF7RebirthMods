@@ -1084,6 +1084,8 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue) {
   desc.ScratchAccelerationStructureData = tlas_scratch_->GetGPUVirtualAddress();
   check_list_->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
   compute::UavBarrier(list);  // the TLAS, before the rays
+  EndTiming(list, &work, timing, kTlas);  // the instances and the TLAS: what stage 2 pays every frame
+  const uint32_t rays = BeginTiming(list);
   // The rays through our samples.
   Use(list, survey_, &work.survey, ListWork::State::kUav);
   Use(list, work_, &work.work, ListWork::State::kUav);
@@ -1108,16 +1110,17 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue) {
   list->SetPipelineState(check_pso_);
   list->Dispatch((pc.samples_x + 7) / 8, (pc.samples_y + 7) / 8, 1);
   compute::UavBarrier(list);
-  EndTiming(list, &work, timing, kCheck);
+  EndTiming(list, &work, rays, kCheck);
   Slot& s = slots_[slot];
   s.check_groups = static_cast<uint32_t>(items.size());
   s.check_instances = instances;
   s.check_draw_instances = draw_instances;
+  last_check_instances_ = instances + draw_instances;
   s.samples_x = pc.samples_x;
   s.samples_y = pc.samples_y;
   s.frame = pc.frame;
   if (image.bytes != 0) {
-    AddBulk(slot, Bulk::What::kImage, 0, 0, image);
+    AddBulk(slot, Bulk::What::kImage, 0, 0, {image.offset, pc.samples_x * pc.samples_y * 8});
     work_alloc_.Free(image, frame_);
   }
   // Readbacks: the timing, the record, the image.
@@ -1302,7 +1305,8 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     blas_alloc_.Free(it.blas, frame_);
     scratch_alloc_.Free(it.scratch, frame_);
   }
-  AddBulk(slot, Bulk::What::kDrawCounters, 0, 0, {counters.offset, counters.bytes});
+  // Exactly the counters: the allocation is rounded up to 256 bytes, and what lies past them is stale.
+  AddBulk(slot, Bulk::What::kDrawCounters, 0, 0, {counters.offset, 16 * static_cast<uint32_t>(items.size())});
   work_alloc_.Free(counters, frame_);
   slots_[slot].check_groups = static_cast<uint32_t>(items.size());
   work->records.push_back(slot);
@@ -1822,6 +1826,7 @@ void Manager::Process(uint32_t slot) {
           memcpy(c, bulk_bytes_ + b.readback.offset + i, 16);
           stats_.draw_inactive += c[2];
           stats_.draw_bones_out += c[3];
+          ++stats_.draw_counters_read;
         }
       }
       break;
@@ -1969,14 +1974,21 @@ std::vector<std::string> Manager::Report() {
            d(n.check_skipped_touched, o.check_skipped_touched), d(n.processed, o.processed), d(n.stale, o.stale),
            d(n.no_slot, o.no_slot), d(n.dropped_slots, o.dropped_slots));
   lines.push_back(line);
+  // The capture's work runs in many frames: per frame on average. The check's runs once a window: per check.
   const uint64_t frames = std::max<uint64_t>(frame_ - reported_frame_, 1);
+  const uint64_t checks = d(n.checks, o.checks);
   double gpu_ms[kTimingKinds], gpu_total = 0;
-  for (int k = 0; k < kTimingKinds; ++k) gpu_total += gpu_ms[k] = (n.gpu_ns[k] - o.gpu_ns[k]) / 1e6 / frames;
+  for (int k = 0; k < kTimingKinds; ++k) {
+    const double ms = (n.gpu_ns[k] - o.gpu_ns[k]) / 1e6;
+    gpu_total += ms / frames;
+    gpu_ms[k] = k == kCheck || k == kDraws || k == kTlas ? ms / std::max<uint64_t>(checks, 1) : ms / frames;
+  }
   snprintf(line, sizeof(line),
            "GPU time of our work: %.3f ms a frame (surveys at the culling chains %.3f, base pass surveys and decodes "
-           "%.3f, cuts %.3f, BLAS builds %.3f, the check %.3f, characters and props for it %.3f; %llu blocks timed).",
-           gpu_total, gpu_ms[kChainSurveys], gpu_ms[kBaseSurveys], gpu_ms[kCuts], gpu_ms[kBlasBuilds], gpu_ms[kCheck],
-           gpu_ms[kDraws], d(n.gpu_blocks, o.gpu_blocks));
+           "%.3f, cuts %.3f, BLAS builds %.3f); per check (%llu this window): instances and TLAS %.3f ms (%u "
+           "instances), depth sample and rays %.3f, characters and props %.3f; %llu blocks timed.",
+           gpu_total, gpu_ms[kChainSurveys], gpu_ms[kBaseSurveys], gpu_ms[kCuts], gpu_ms[kBlasBuilds], checks,
+           gpu_ms[kTlas], last_check_instances_, gpu_ms[kCheck], gpu_ms[kDraws], d(n.gpu_blocks, o.gpu_blocks));
   lines.push_back(line);
   snprintf(line, sizeof(line),
            "Streaming this window: first builds %llu; rebuilds started %llu, done %llu, nothing to rebuild %llu; "

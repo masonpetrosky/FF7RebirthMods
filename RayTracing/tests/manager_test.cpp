@@ -574,12 +574,27 @@ int main(int argc, char** argv) {
   const int first_build_frames = frame;
   check(most_builds <= settings.blas_builds_per_frame,
         "A: " + std::to_string(most_builds) + " BLAS builds in one frame, over the budget");
+  const ff7rt::capture::Manager::Stats before_check = manager.stats();
   const ff7rt::capture::CheckResult check_a = run_check("A");
+  {
+    // The check's GPU time, timed apart: what stage 2 will pay every frame (the instances and the TLAS) and the rest.
+    using M = ff7rt::capture::Manager;
+    const M::Stats after = manager.stats();
+    const auto ms = [&](int k) { return (after.gpu_ns[k] - before_check.gpu_ns[k]) / 1e6; };
+    check(ms(M::kTlas) > 0 && ms(M::kCheck) > 0, "A: the check's TLAS and rays were not timed");
+    std::printf("A: the check's GPU time: instances and TLAS %.3f ms (%u instances), depth sample and rays %.3f ms, "
+                "characters and props %.3f ms\n",
+                ms(M::kTlas), check_a.instances + check_a.draw_instances, ms(M::kCheck), ms(M::kDraws));
+  }
   if (!fake_draws.draws.empty()) {
     const ff7rt::capture::Manager::Stats st = manager.stats();
     check(check_a.draw_instances == fake_draws.draws.size(),
           "A: " + std::to_string(check_a.draw_instances) + " character and prop instances in the check, not " +
               std::to_string(fake_draws.draws.size()));
+    // Session 11 (2026-11-08) read 256-byte rounded counter ranges and summed the stale words past them.
+    check(st.draw_counters_read == st.draws,
+          "A: counters of " + std::to_string(st.draw_counters_read) + " sections read back, not " +
+              std::to_string(st.draws));
     check(st.draw_inactive == 0 && st.draw_bones_out == 0 && st.draws_no_room == 0,
           "A: draws with inactive triangles " + std::to_string(st.draw_inactive) + ", bone rows out of range " +
               std::to_string(st.draw_bones_out) + ", no room " + std::to_string(st.draws_no_room));
