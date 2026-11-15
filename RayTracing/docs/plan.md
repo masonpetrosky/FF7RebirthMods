@@ -483,6 +483,9 @@ compute work comes before it in that list.
   frame's scene has Kalm's 104 casters, a check's all 177 (the first check now has all 177; it had 176). The draws
   references carry each draw's Primitive buffer and section (`identity.txt`), shared between the passes as in game,
   and the shadow passes' masks. Every test passes under GPU-based validation, every other line as before.
+  Built 2026-11-15, (4): a section is built again after a number of the frames it is taken in (CharacterRebuildFrames,
+  kPropRefreshFrames), not of presents: over 128 frames 195 sections built with one present a frame and 195 with
+  two (frame generation's); counting presents, as before, 198 and 396 (a mutation check of `manager_test`).
   *Session 16 pass:* a character's or prop's shadow stays as it leaves the view (the user's eye, at the bottom of
   the screen); no late list submitted before its scene's list; with frame generation as many builds a game frame as
   without; the callbacks' CPU time and our GPU time down; what session 15 passed holds.

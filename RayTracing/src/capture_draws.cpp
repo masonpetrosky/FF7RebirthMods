@@ -137,7 +137,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     }
     const bool opaque = it.mask_record == 0;
     const bool changed = s.built == 0 || s.triangles != triangles || s.skinned != d.skinned || s.opaque != opaque;
-    const bool due = frame_ >= s.rebuild;
+    const bool due = s.uses >= s.rebuild_after;
     // A BLAS that a list not yet submitted builds: that list may run on the GPU after this one (lists of two frames
     // close interleaved), so this one keeps to the BLAS before that build (Section::prior) when it is of this draw's
     // shape, and leaves the section out otherwise (one frame without it).
@@ -227,7 +227,8 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
         triangles_this_frame_ += triangles;
         const uint64_t period = d.skinned ? std::max<uint32_t>(settings_.character_rebuild_frames, 1) : kPropRefreshFrames;
         // Spread over the period by the section's key, so that sections first seen together are not rebuilt together.
-        s.rebuild = frame_ + period + (s.built == 0 ? (key >> 17) % period : 0);
+        s.rebuild_after = static_cast<uint32_t>(period + (s.built == 0 ? (key >> 17) % period : 0));
+        s.uses = 0;
         s.built = frame_;
         s.build_slot = slot;
         s.build_use = slots_[slot].use;
@@ -254,6 +255,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
       it.taken = character(d);
       occurrences(d).taken.insert(it.taken);
     }
+    if (it.work != Work::kBuild) ++s.uses;  // a frame it was taken in (refit or placed), toward its next build
     items.push_back(std::move(it));
   }
   // This list's block of the draw ring (a ring that went round within 8 frames is not reused: no room).

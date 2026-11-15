@@ -580,12 +580,11 @@ int main(int argc, char** argv) {
               sun_check.instances == check_a.instances && sun_check.draw_instances == check_a.draw_instances &&
               sun_check.image == check_a.image,
           "A: the check against the sun's scene differs from the one against its own");
-    check(frames.scene_instances == check_a.instances + check_a.draw_instances,
-          "A: the sun's scene has " + std::to_string(frames.scene_instances) + " instances, the check's own " +
-              std::to_string(check_a.instances + check_a.draw_instances));
+    // (The scene of the check's frame: its instances above. The last frame's sun scene may come after the check,
+    // without the sections the game does not cast with, build 3.)
     std::printf("A: against the sun's scene (%u instances) the check has %u samples within 1%%, %u farther, %u nearer: "
                 "%s\n",
-                frames.scene_instances, sun_check.within, sun_check.farther, sun_check.nearer,
+                sun_check.instances + sun_check.draw_instances, sun_check.within, sun_check.farther, sun_check.nearer,
                 sun_check.within == check_a.within && sun_check.nearer == check_a.nearer ? "as against its own"
                                                                                        : "NOT as against its own");
   }
@@ -622,6 +621,22 @@ int main(int argc, char** argv) {
     std::printf("A with ours off for 150 frames: the check has %u character and prop instances (with ours on %u), "
                 "within 1%% %u; back on, the first scene %u instances\n",
                 off.draw_instances, check_a.draw_instances, off.within, frames.scene_instances);
+    // Frame generation's presents (two a frame): sections are built again as often per frame as with one (build 3:
+    // the rebuild period counts the frames a section is taken in, not presents; session 15 had twice the builds).
+    const auto builds_over = [&](bool generated) {
+      const uint64_t start = manager.stats().sections_built;
+      for (int i = 0; i < 128; ++i) {
+        if (generated) manager.AtPresent();  // a generated frame's present: no game frame
+        frames.Run();
+      }
+      return manager.stats().sections_built - start;
+    };
+    builds_over(false);  // first a period on the steady cycle (a section's first rebuild is spread over two periods)
+    const uint64_t one = builds_over(false), two = builds_over(true);
+    std::printf("A: sections built in 128 frames, %llu with one present a frame, %llu with two\n",
+                static_cast<unsigned long long>(one), static_cast<unsigned long long>(two));
+    check(one != 0 && two * 8 <= one * 9 && one * 8 <= two * 9,
+          "A: frame generation's presents change how often sections are built again");
   }
   verify(g12, cut_a, &stored_a[g12.element], "A");
   verify(g13, cut_a13, &stored_a[g13.element], "A");

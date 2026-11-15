@@ -608,8 +608,10 @@ class Manager {
   static constexpr uint64_t kDrawMaskRefresh = 600;
   static constexpr uint32_t kMaxDrawMasks = 512, kDrawMaskCopiesPerList = 8;
   // A character's or prop's section kept across frames (stage 2): its triangles in our soup and its BLAS. A prop's are
-  // built once, and again every kPropRefreshFrames (the game's buffer range may come to hold another mesh); a
-  // character is skinned again and its BLAS refit every frame, built again every character_rebuild_frames. Keyed by
+  // built once, and again after kPropRefreshFrames frames it is taken in (the game's buffer range may come to hold
+  // another mesh); a character is skinned again and its BLAS refit every frame it is taken in, built again after
+  // character_rebuild_frames of them. Counted in its own frames, not in presents: frame generation doubles those, and
+  // a check with ours off would find every section due (session 15). Keyed by
   // the draw's section (its index range), for a character also by how many times that range was drawn before it in
   // the frame (two characters of one mesh, each in its own pose).
   struct Section {
@@ -619,7 +621,8 @@ class Manager {
     Range soup, blas;       // soup in triangles
     Range record;           // a masked section's mesh record (a 256-byte piece of records_)
     uint64_t built = 0;     // the frame it was last built (0: never)
-    uint64_t rebuild = 0;   // the frame from which it is due to be built again
+    uint32_t uses = 0;           // the frames it was taken in since it was last built
+    uint32_t rebuild_after = 0;  // ... after how many it is due to be built again
     uint64_t last = 0;      // the draw frame (draw_frames_) it was last drawn in
     // Whether the game casts with it; one that does not is drawn for checks alone, so it ages in checks: the check
     // (check_serial_) it was last drawn in.
