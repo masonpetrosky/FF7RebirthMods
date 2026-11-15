@@ -165,10 +165,11 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                        D3D12_RESOURCE_STATE_GENERIC_READ);
   draw_instances_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kDrawRing} * 64, uav,
                                D3D12_RESOURCE_STATE_COMMON);
+  stage_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kStageBytes, uav, D3D12_RESOURCE_STATE_COMMON);
   if (copies_ == nullptr || work_ == nullptr || soup_ == nullptr || soup_uv_ == nullptr || masks_ == nullptr ||
       records_ == nullptr || blas_ == nullptr ||
       scratch_ == nullptr || survey_ == nullptr || readback_ == nullptr || bulk_ == nullptr || upload_ == nullptr ||
-      draw_instances_ == nullptr) {
+      draw_instances_ == nullptr || stage_ == nullptr) {
     *error = "the capture's buffers could not be created";
     return false;
   }
@@ -303,7 +304,7 @@ void Manager::Shutdown() {
                       static_cast<IUnknown*>(check_pso_), static_cast<IUnknown*>(check_clear_),
                       static_cast<IUnknown*>(check_root_), static_cast<IUnknown*>(timestamps_),
                       static_cast<IUnknown*>(check_sample_), static_cast<IUnknown*>(check_frame_),
-                      static_cast<IUnknown*>(draw_instances_),
+                      static_cast<IUnknown*>(draw_instances_), static_cast<IUnknown*>(stage_),
                       static_cast<IUnknown*>(scene_instances_), static_cast<IUnknown*>(scene_tables_),
                       static_cast<IUnknown*>(scene_tlas_scratch_), static_cast<IUnknown*>(device5_)})
     compute::Release(p);
@@ -325,6 +326,9 @@ void Manager::Shutdown() {
   newest_view_frame_ = 0;
   view_frame_known_ = false;
   draw_ring_next_ = 0;
+  stage_next_ = 0;
+  stage_lap_ = 0;
+  bone_rows_.clear();
   sections_.clear();
   draw_frames_ = 0;
   occurrence_views_.clear();
@@ -340,6 +344,7 @@ void Manager::Shutdown() {
   check_sample_ = nullptr;
   check_frame_ = nullptr;
   draw_instances_ = nullptr;
+  stage_ = nullptr;
   draws::Shutdown();
   ReleaseOwnList(&check_own_);
   ReleaseOwnList(&batch_own_);
@@ -602,6 +607,7 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   // view is not known) processed here; 4. the check's sample.
   RecordBlas(list, work);
   if (!work->draws.empty()) {
+    StageDraws(list, work);  // what the batch reads through the game's descriptors, while they are this list's
     const uint64_t key = work->draws.front().view_key;
     bool recorded = key == 0;
     for (const Scene& sc : scenes_) recorded = recorded || sc.view_key == key;
@@ -664,7 +670,8 @@ void Manager::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work) {
       {work_, &work->work},              {soup_, &work->soup},
       {soup_uv_, &work->soup_uv},        {masks_, &work->masks},
       {records_, &work->mesh_records},
-      {scene_instances_, &work->scene_instances}, {draw_instances_, &work->draw_instances}};
+      {scene_instances_, &work->scene_instances}, {draw_instances_, &work->draw_instances},
+      {stage_, &work->stage}};
   D3D12_RESOURCE_BARRIER barriers[std::size(tracked)] = {};
   UINT count = 0;
   for (const auto& [resource, state] : tracked) {
@@ -892,12 +899,21 @@ void Manager::Process(uint32_t slot) {
       }
       for (const Bulk& b : s.bulk) {
         if (b.what != Bulk::What::kDrawCounters) continue;
-        for (uint32_t i = 0; i + 16 <= b.readback.bytes; i += 16) {
-          uint32_t c[4];
-          memcpy(c, bulk_bytes_ + b.readback.offset + i, 16);
+        for (uint32_t i = 0; i + draws::kCounterBytes <= b.readback.bytes; i += draws::kCounterBytes) {
+          uint32_t c[draws::kCounterBytes / 4];
+          memcpy(c, bulk_bytes_ + b.readback.offset + i, draws::kCounterBytes);
           stats_.draw_inactive += c[2];
           stats_.draw_bones_out += c[3];
           ++stats_.draw_counters_read;
+          // A character's: the rows its bones' view holds, for its section's next staging slot (0: its slot's list
+          // had not run, nothing learned).
+          const size_t item = i / draws::kCounterBytes;
+          if (item < s.bone_sections.size() && s.bone_sections[item] != 0 && c[4] != 0) {
+            uint32_t& rows = bone_rows_[s.bone_sections[item]];
+            const uint32_t seen = std::min(c[4], draws::kMaxBoneRows);
+            if (rows != seen) ++stats_.bone_rows_learned;
+            rows = seen;
+          }
         }
       }
       break;
@@ -1239,11 +1255,14 @@ std::vector<std::string> Manager::Report() {
     lines.push_back(line);
     snprintf(line, sizeof(line),
              "Batches: character and prop draws kept for their view's batch %llu; batches at a sun's draw %llu, at a "
-             "present %llu, for a check's own scene %llu; lists processed in themselves %llu; kept draws dropped %llu; "
-             "draws left out of a batch for their descriptors in another heap %llu.",
+             "present %llu, for a check's own scene %llu; lists processed in themselves %llu; kept draws dropped %llu. "
+             "Staged at the closes: %llu draws, %.1f MB; draws left out unstaged %llu; bone rows learned %llu times, "
+             "known for %zu sections.",
              d(n.draws_kept, o.draws_kept), d(n.batches_sun, o.batches_sun), d(n.batches_present, o.batches_present),
              d(n.batches_check, o.batches_check), d(n.draw_lists_in_place, o.draw_lists_in_place),
-             d(n.draws_kept_dropped, o.draws_kept_dropped), d(n.draws_other_heap, o.draws_other_heap));
+             d(n.draws_kept_dropped, o.draws_kept_dropped), d(n.draws_staged, o.draws_staged),
+             (n.stage_bytes - o.stage_bytes) / 1048576.0, d(n.draws_unstaged, o.draws_unstaged),
+             d(n.bone_rows_learned, o.bone_rows_learned), bone_rows_.size());
     lines.push_back(line);
   }
   uint32_t masked_groups = 0;

@@ -95,8 +95,8 @@ struct DepthInfo {
 
 // A skinned or GPU scene draw of the base pass as the add-on finds it at the draw (docs/plan.md, "Stage 1 in game:
 // characters and props"): its section's geometry in the game's buffers, its instances' placement, and the descriptor
-// heap its BoneMatrices or GPU scene descriptor lives in (bound for our passes in a list processed in itself and in our
-// own lists; the batch at the sun's draw keeps the game's bound and leaves out a draw of another).
+// heap its BoneMatrices or GPU scene descriptor lives in (bound at the close of its list, where what they hold is
+// staged for the batch: build 3 (5b)).
 struct DrawRecord {
   bool skinned = false;
   draws::Geometry geometry;
@@ -117,6 +117,10 @@ struct DrawRecord {
   bool masked = false;
   D3D12_GPU_DESCRIPTOR_HANDLE mask = {};
   uint64_t section = 0;
+  // Its staging slot (StageDraws at its list's close): the offset in the staging ring (kNoStage: none, so the batch
+  // leaves it out), the bone rows it holds and its list's stamp.
+  static constexpr uint32_t kNoStage = 0xFFFFFFFFu;
+  uint32_t stage = kNoStage, stage_rows = 0, stage_stamp = 0;
 };
 
 // What one command list did with us. Lives with the command list (ReShade private data, or the test).
@@ -143,7 +147,7 @@ struct ListWork {
   uint32_t sun_timing = 0xFFFFFFFFu;  // the sun pass's open timestamp pair (AtSunDraw to AtSunPassDone)
   State survey = State::kCommon, copies = State::kCommon, work = State::kCommon, soup = State::kCommon,
         soup_uv = State::kCommon, masks = State::kCommon, mesh_records = State::kCommon,
-        scene_instances = State::kCommon, draw_instances = State::kCommon;
+        scene_instances = State::kCommon, draw_instances = State::kCommon, stage = State::kCommon;
   void Clear() { *this = ListWork{}; }
   // Whether the manager follows this list at its submission (AtExecute): readbacks, character and prop instances
   // (processed or kept), a base pass's $Globals and frame index, the check's sample. Lists without any skip the call.
@@ -237,14 +241,14 @@ class Manager {
   };
   // At the sun's draw, in the game's list, before our pass: the scene of the draw's view (`view_key`, the ViewKey of
   // `view`, the sun's View constant buffer), recorded the first time it is asked for: the view's characters and props
-  // kept at their lists' closes, in one batch (build 3 (5b)); the environment's instances by a compute pass with
+  // kept at their lists' closes, in one batch from what those closes staged (build 3 (5b): no descriptor of the game's
+  // is read, so the heaps the game has bound stay as they are); the environment's instances by a compute pass with
   // `view`; the character and prop instances of the lists of that view submitted before this one (chosen when this
-  // list is submitted: SceneInstances); the TLAS. `heap`: the descriptor heap bound in `list`, which stays bound (the
-  // batch leaves out draws whose descriptors are in another; with none known there is no scene). The caller puts the
-  // game's compute state and pipeline back. False, with why, when there is no scene (nothing is recorded then); true
-  // starts the timing of the pass, which AtSunPassDone ends.
+  // list is submitted: SceneInstances); the TLAS. The caller puts the game's compute state and pipeline back. False,
+  // with why, when there is no scene (nothing is recorded then); true starts the timing of the pass, which
+  // AtSunPassDone ends.
   bool AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, uint64_t view_key,
-                 ID3D12DescriptorHeap* heap, SceneView* scene, std::string* why);
+                 SceneView* scene, std::string* why);
   void AtSunPassDone(ID3D12GraphicsCommandList* list, ListWork* work);
   // Stage 2 switched on and off (the add-on's key): off, the characters and props are no longer processed every frame
   // (only in a check's frame) and no scene is built, so the switch compares the cost too.
@@ -291,13 +295,14 @@ class Manager {
     // Draws of the shadow passes processed; draws of a character already taken in their frame (the shadow passes and
     // the base pass draw each up to three times); draws of non-casters with no check wanted.
     uint64_t draws_shadow = 0, draws_repeated = 0, draws_noncasting_left_out = 0;
-    // Draws left out of a batch in a game's list for their descriptors in another heap than the one it has bound.
-    uint64_t draws_other_heap = 0;
     // Build 3 (5b): draws kept at their lists' closes for their view's batch; batches at a sun's draw, at a present (a
     // view no scene took) and for a check's own scene; lists processed in themselves (closed after their view's scene
     // was recorded, or of no known view); kept draws dropped (never taken, or their list never submitted).
     uint64_t draws_kept = 0, batches_sun = 0, batches_present = 0, batches_check = 0, draw_lists_in_place = 0;
     uint64_t draws_kept_dropped = 0;
+    // What the closes staged for the batches (StageDraws): draws staged, their bytes, draws left out for want of room
+    // in the staging ring or with no descriptor to stage from; bone rows learned for the sections they belong to.
+    uint64_t draws_staged = 0, stage_bytes = 0, draws_unstaged = 0, bone_rows_learned = 0;
   };
   Stats stats();
 
@@ -359,6 +364,13 @@ class Manager {
     return SceneOf(view_key, &c) ? c.environment + c.draws : ~0u;
   }
   ID3D12Resource* draw_ring() const { return draw_instances_; }  // the lists' character and prop instances, 64 bytes each
+  ID3D12Resource* stage_ring() const { return stage_; }  // what the closes staged for the batches (StageDraws)
+  // The bone rows learned for a mesh section (DrawRecord::section), 0 when none yet.
+  uint32_t BoneRowsOf(uint64_t section) {
+    std::lock_guard lock(mutex_);
+    const auto it = bone_rows_.find(section);
+    return it != bone_rows_.end() ? it->second : 0;
+  }
   // For tests: a list's character and prop instances in draw_ring() when its draws were kept at its close for its
   // view's batch (build 3 (5b)): its share of the batch, by the list's serial (ListWork::kept_serial after the close);
   // count 0 until the batch, or when it placed none. (A list processed in itself has its own block in its ListWork,
@@ -545,6 +557,9 @@ class Manager {
     std::vector<BlasBuild> builds;  // BLAS slots
     std::vector<Range> scratch;     // BLAS slots: given back once the builds are done
     std::vector<uint64_t> sections;  // draw slots: the sections whose BLASes the list builds
+    // Draw slots: per geometry pass, in the order of its counters, the mesh section (DrawRecord::section) of a
+    // character's (its bone rows are learned from them), 0 for a prop's.
+    std::vector<uint64_t> bone_sections;
     uint64_t use = 0;                     // which allocation of the slot (a slot index alone outlives its use)
     uint32_t table_region = 0xFFFFFFFFu;  // scene slots: the table region its scene's instance pass reads
     uint32_t check_groups = 0, check_instances = 0, check_draw_instances = 0, samples_x = 0, samples_y = 0;
@@ -595,8 +610,12 @@ class Manager {
     uint32_t first = 0, count = 0;
   };
   bool RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const std::vector<DrawRecord>& records,
-                   const std::vector<uint64_t>& serials, ID3D12DescriptorHeap* heap, uint32_t* block,
-                   std::vector<DrawGroup>* groups);
+                   const std::vector<uint64_t>& serials, uint32_t* block, std::vector<DrawGroup>* groups);
+  // Build 3 (5b): at a list's close, through its draws' descriptors (their heaps bound in it), what the batches read:
+  // each draw's bone rows or its instances' LocalToWorld rows into a slot of the staging ring (DrawRecord::stage), and
+  // the masks due into the mask pool. Every pass of ours after it reads only our buffers.
+  void StageDraws(ID3D12GraphicsCommandList* list, ListWork* work);
+  bool AllocateStage(uint32_t bytes, uint32_t* offset);  // in the staging ring; false when it went round too soon
   void DropSections();  // sections not drawn in the last kSectionUnseenFrames draw frames
   void RecordMasks(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work);  // the generations in use whose records are due
@@ -608,11 +627,11 @@ class Manager {
                        D3D12_GPU_VIRTUAL_ADDRESS globals, uint64_t view_key, uint8_t timing_kind, std::string* why);
   // Build 3 (5b): a list's draws kept at its close for its view's batch (its serial in work->kept_serial).
   void KeepDraws(ListWork* work);
-  // A view's kept draws in one batch in `list` (heap: as RecordDraws): those of lists already submitted first, then,
-  // unless `submitted_only`, those of lists not yet submitted; a block per source list, which joins a scene only once
-  // that list is submitted. `kind` counts it (stats).
-  void RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, uint64_t view_key, ID3D12DescriptorHeap* heap,
-                       bool submitted_only, uint64_t* kind);
+  // A view's kept draws in one batch in `list`: those of lists already submitted first, then, unless
+  // `submitted_only`, those of lists not yet submitted; a block per source list, which joins a scene only once that
+  // list is submitted. `kind` counts it (stats).
+  void RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, uint64_t view_key, bool submitted_only,
+                       uint64_t* kind);
   void RecordPresentBatches();  // at a present: the kept draws of views no scene took, in a list of ours
   // A list's readbacks before its close: its timings into its first record, its records, their range reads.
   void RecordReadbacks(ID3D12GraphicsCommandList* list, ListWork* work);
@@ -711,6 +730,18 @@ class Manager {
   std::unordered_map<uint64_t, KeptList> kept_lists_;
   uint64_t list_serial_ = 0;
   OwnList batch_own_;  // the present's batches
+  // Build 3 (5b) after session 18: what the closes staged for the batches, in a ring: a slot is written once in
+  // kStageLapPresents presents at most (a batch takes kept draws within kDrawBlockPresents, and the GPU runs it a few
+  // frames later at most). A character's slot holds its section's bone rows as learned (kMaxBoneRows, 16 KB, until
+  // then: the batch's counters bring them back a few frames later). Room for a load-in's first frames, when about 800
+  // draws a frame are new (some 12 MB each), and for 16 presents of the deck's (about 2 MB each).
+  static constexpr uint32_t kStageBytes = 96u << 20;
+  static constexpr uint64_t kStageLapPresents = 2 * kDrawBlockPresents;
+  ID3D12Resource* stage_ = nullptr;
+  uint32_t stage_next_ = 0;
+  uint64_t stage_lap_ = 0;     // the frame the ring last wrapped in
+  uint32_t stage_stamp_ = 0;   // the last list's stamp (never 0: a slot never written holds 0)
+  std::unordered_map<uint64_t, uint32_t> bone_rows_;  // by mesh section: the rows its bones' view holds
   // The newest View frame index of a list submitted (a base pass, characters and props), once one was read.
   uint32_t newest_view_frame_ = 0;
   bool view_frame_known_ = false;

@@ -6,12 +6,13 @@ passes, skipped (and the last reason); scenes built, and the character and prop 
 prop sections built, waiting for the build budget, dropped; character lists late; sections left out for a pending
 build; the draws of the sun's shadow passes taken, of characters already taken in their frame, of non-casters left
 out (build 3); the character and prop batches a frame (build 3 (5b): at the sun's draw, at a present, for a check),
-lists processed in themselves a frame, kept draws dropped and draws of another descriptor heap left out; checks
-against the sun's scene, their own, dropped, their share within 1% and their character and prop instances; our GPU
-time a present (the characters and props, the scene, the pass); our callbacks' CPU time a frame (the character and
-prop draws, the list closes) and the capture's own work under its lock a present (at list closes, at sun draws, and
-of it all the character and prop sections); which shadows, and scenes with more character and prop instances than
-their slots when there were any. Then our warnings and notes about late lists. The default log is the game's (Win64).
+lists processed in themselves a frame, kept draws dropped, draws left out unstaged and what the closes staged (MB a
+frame); checks against the sun's scene, their own, dropped, their share within 1% and their character and prop
+instances; our GPU time a present (the characters and props, the scene, the pass); our callbacks' CPU time a frame
+(the character and prop draws, the list closes) and the capture's own work under its lock a present (at list closes,
+at sun draws, and of it all the character and prop sections); which shadows, and scenes with more character and prop
+instances than their slots when there were any. Then our warnings and notes about late lists. The default log is the
+game's (Win64).
 """
 import re
 import sys
@@ -69,7 +70,8 @@ for line in open(path, encoding='utf-8', errors='replace').read().splitlines():
             r"batches at a sun's draw (\d+)", r'at a present (\d+)', r"for a check's own scene (\d+)"))
         window['in_place'] = num(r'lists processed in themselves (\d+)', line, int)
         window['kept_dropped'] = num(r'kept draws dropped (\d+)', line, int)
-        window['other_heap'] = num(r'in another heap (\d+)', line, int)
+        window['unstaged'] = num(r'left out unstaged (\d+)', line, int)
+        window['staged_mb'] = num(r'Staged at the closes: \d+ draws, ([\d.]+) MB', line)
     elif 'GPU time of our work' in line:
         window['gpu'] = num(r'work: ([\d.]+) ms a present', line)
         window['gpu_chars'] = num(r'characters and props ([\d.]+)', line)
@@ -87,7 +89,7 @@ if window:
     rows.append(window)
 
 print('time      fps  sun/pr  sun draws/passes/skip  TLASes chars  sections built/wait/drop  late pend  '
-      'draws shadow/repeated/non-casters out  batches/frame sun/present/check in-place  kept-dropped other-heap  '
+      'draws shadow/repeated/non-casters out  batches/frame sun/present/check in-place  kept-dropped unstaged MB/frame  '
       'checks sun/own/drop  within1% (chars)  GPU ms (chars, scene, pass)  '
       'CPU us a frame: all, draws, closes; in lock a present: closes, sun (sections)')
 for w in rows:
@@ -106,7 +108,8 @@ for w in rows:
           f"{w.get('tlases') or 0:6} {w.get('scene_chars') or 0:5}  {w.get('built') or 0:7}/{w.get('waiting') or 0:5}/"
           f"{w.get('dropped') or 0:5}       {w.get('late') or 0:4} {w.get('pending') or 0:4}  "
           f"{w.get('shadow') or 0:12}/{w.get('repeated') or 0:8}/{w.get('nc_out') or 0:15}  "
-          f"{batches:>34}  {w.get('kept_dropped') or 0:12} {w.get('other_heap') or 0:10}  "
+          f"{batches:>34}  {w.get('kept_dropped') or 0:12} {w.get('unstaged') or 0:8} "
+          f"{(w.get('staged_mb') or 0) / frames:8.3f}  "
           f"{ch[0] or 0:3}/{ch[1] or 0:3}/{ch[2] or 0:3}         "
           f"{within:16}  {w.get('gpu') or 0:.3f} ({w.get('gpu_chars') or 0:.3f}, {w.get('gpu_scene') or 0:.3f}, "
           f"{w.get('gpu_pass') or 0:.3f})  "

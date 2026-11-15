@@ -43,8 +43,9 @@ struct Geometry {
   uint32_t uv_stride = 0, uv_bytes = 0;
 };
 
-// Where the section's triangles and its counters go (counters: 16 bytes at `counters` + offset: fingerprint (two
-// words), triangles stored inactive, bone rows out of range).
+// Where the section's triangles and its counters go (counters: kCounterBytes at `counters` + offset: fingerprint (two
+// words), triangles stored inactive, bone rows out of range, the rows its bones' view holds, three words unused).
+constexpr uint32_t kCounterBytes = 32;
 struct Outputs {
   D3D12_GPU_VIRTUAL_ADDRESS soup = 0;     // 36 bytes a triangle
   D3D12_GPU_VIRTUAL_ADDRESS soup_uv = 0;  // 12 bytes a triangle (three half2), when the geometry has UVs
@@ -72,21 +73,41 @@ struct Instances {
   uint32_t soup_first = 0, mask_record = 0;
 };
 
+// A draw's staging slot (build 3 (5b)): what the game's descriptors held at its list's close, copied there by
+// RecordStageBones or RecordStageScene and read from there by the batch, wherever it runs: `buffer` our staging ring,
+// `offset` the slot (16-byte aligned: a header {stamp, the rows or instances there}, then 16-byte rows), `rows` the
+// bone rows it holds, `stamp` its list's.
+struct Stage {
+  D3D12_GPU_VIRTUAL_ADDRESS buffer = 0;
+  uint32_t offset = 0, rows = 0, stamp = 0;
+};
+// The bone rows a character's slot can need: an 8-bit bone index reaches row 4 * 255 + 3.
+constexpr uint32_t kMaxBoneRows = 1024;
+
 bool Initialize(ID3D12Device* device, std::string* error);
 bool ready();
 void Shutdown();
 
-// Each sets our root signature and pipeline. The descriptor heap holding `bones` or `scene` must be bound.
+// Each sets our root signature and pipeline. Only the stage passes and CopyMask read the game's descriptors: the
+// descriptor heap holding `bones`, `scene` or `mask` must be bound for them, at the close of the list that drew it.
 // Clears `dwords` counters from `counters` + `offset` (a UAV barrier must follow before the geometry passes).
 void RecordClearCounters(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS counters, uint32_t offset,
                          uint32_t dwords);
-void RecordGeometry(ID3D12GraphicsCommandList* list, const Geometry& g, const Outputs& out);
+// A character's bones (BoneMatrices' descriptor), as many rows as its view holds up to `stage.rows`, into its slot.
+void RecordStageBones(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE bones, const Stage& stage);
+// A prop's instances' LocalToWorld rows (by `in`'s ids, id_stride, id_bytes, count and scene), into its slot.
+void RecordStageScene(ID3D12GraphicsCommandList* list, const Instances& in, const Stage& stage);
+// A section's triangles, a character's skinned with its staged bones (`fresh`: its BLAS is built from them, not
+// refit, so a slot whose list has not run gives the bind pose instead of leaving the soup as it was).
+void RecordGeometry(ID3D12GraphicsCommandList* list, const Geometry& g, const Outputs& out, const Stage& staged,
+                    bool fresh);
 // Copies a masked section's mask (the game's descriptor of its Material_Texture2D_5) into pool slot `slot` of
 // `masks`: kMaskGrid x kMaskGrid bits, a texel kept where the texture's red, sampled bilinearly at the mip nearest
 // kMaskGrid texels across, is at least one half (the game's shadow pass's test). Returns the slot's mask record.
 uint32_t RecordCopyMask(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE mask,
                         D3D12_GPU_VIRTUAL_ADDRESS masks, uint32_t slot);
 void RecordCharacterInstance(ID3D12GraphicsCommandList* list, const Instances& in);
-void RecordPropInstances(ID3D12GraphicsCommandList* list, const Instances& in);
+// A prop's instances, from its staged LocalToWorld rows (an instance whose slot lacks its stamp is never hit).
+void RecordPropInstances(ID3D12GraphicsCommandList* list, const Instances& in, const Stage& staged);
 
 }  // namespace ff7rt::draws

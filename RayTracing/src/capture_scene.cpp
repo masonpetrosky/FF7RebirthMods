@@ -193,10 +193,10 @@ void Manager::FillScene(uint32_t region) {
 // asked for, because everything it reads is done by then on the GPU: every list submitted before this one (the frame's
 // base pass lists, environment and characters; Unreal's RHI thread submits them before it records the lighting) runs
 // first on the queue. Before it, the view's characters and props kept at their lists' closes, in one batch (build 3
-// (5b)), through the game's descriptors in `heap`, which stays bound. Compute passes in the game's list: the caller puts
-// the game's compute state and pipeline back.
+// (5b)) from what those closes staged: no descriptor of the game's is read and no heap bound. Compute passes in the
+// game's list: the caller puts the game's compute state and pipeline back.
 bool Manager::AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
-                        uint64_t view_key, ID3D12DescriptorHeap* heap, SceneView* scene, std::string* why) {
+                        uint64_t view_key, SceneView* scene, std::string* why) {
   std::lock_guard lock(mutex_);
   const CpuTimer cpu(&stats_.cpu_ns[kCpuSun]);
   if (readback_bytes_ == nullptr || !settings_.frame_scene || !scene_on_ || scene_instances_ == nullptr) {
@@ -205,10 +205,6 @@ bool Manager::AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_G
   }
   if (view_key == 0) {
     *why = "its View could not be read";
-    return false;
-  }
-  if (heap == nullptr) {  // the batch could not tell which draws it may run without binding a heap of its own
-    *why = "the descriptor heap bound for it is not known";
     return false;
   }
   // The view's scene when an earlier sun's draw built it (another directional light of the view) in this list or in a
@@ -222,7 +218,7 @@ bool Manager::AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_G
     if (here || Submitted(sc.record, sc.record_use)) region = r;
   }
   if (region == kSceneRegions) {
-    RecordKeptDraws(list, work, view_key, heap, false, &stats_.batches_sun);
+    RecordKeptDraws(list, work, view_key, false, &stats_.batches_sun);
     region = RecordScene(list, work, view, env_globals_, view_key, kScene, why);
     if (region == kSceneRegions) return false;
   }
@@ -338,7 +334,7 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
   const bool own = region >= kSceneRegions;
   if (own) {
     std::string why;
-    RecordKeptDraws(list, &work, pc.view_key, nullptr, true, &stats_.batches_check);
+    RecordKeptDraws(list, &work, pc.view_key, true, &stats_.batches_check);
     region = RecordScene(list, &work, frame, frame + 4096, pc.view_key, kTlas, &why);
     if (region < kSceneRegions) FillScene(region);  // our list goes below, after every list of the view so far
   }

@@ -267,21 +267,27 @@ int main(int argc, char** argv) {
   if (lists_bench) {
     using M = ff7rt::capture::Manager;
     frames.sun_scene = true;
+    frames.time_frames = true;
     for (const uint32_t k : {1u, 4u, 16u, 1u}) {
       frames.draw_lists = k;
       for (int i = 0; i < 40; ++i) frames.Run();  // its sections built, the timings of the change read back
       const M::Stats a = manager.stats();
       const int f0 = frames.frame;
-      for (int i = 0; i < 200; ++i) frames.Run();
+      double frame_ms = 0;
+      for (int i = 0; i < 200; ++i) {
+        frames.Run();
+        frame_ms += frames.draw_lists_gpu_ms;
+      }
       const M::Stats b = manager.stats();
       const double n = frames.frame - f0;
       std::printf("%2u lists a frame: GPU %.3f ms a frame for the characters and props (%.1f sections taken, %.1f "
                   "refit, %.1f built; %.2f batches at the sun's draw, %.2f lists processed in themselves; the scene %u "
-                  "instances); under the lock %.3f ms for them, %.3f ms for the closes, %.3f ms at the sun's draw\n",
+                  "instances), the closes' staging %.3f ms in the lists; under the lock %.3f ms for them, "
+                  "%.3f ms for the closes, %.3f ms at the sun's draw\n",
                   k, double(b.gpu_ns[M::kDraws] - a.gpu_ns[M::kDraws]) / 1e6 / n, double(b.draws - a.draws) / n,
                   double(b.sections_refit - a.sections_refit) / n, double(b.sections_built - a.sections_built) / n,
                   double(b.batches_sun - a.batches_sun) / n,
-                  double(b.draw_lists_in_place - a.draw_lists_in_place) / n, frames.scene_instances,
+                  double(b.draw_lists_in_place - a.draw_lists_in_place) / n, frames.scene_instances, frame_ms / n,
                   double(b.cpu_ns[M::kCpuDraws] - a.cpu_ns[M::kCpuDraws]) / 1e6 / n,
                   double(b.cpu_ns[M::kCpuClose] - a.cpu_ns[M::kCpuClose]) / 1e6 / n,
                   double(b.cpu_ns[M::kCpuSun] - a.cpu_ns[M::kCpuSun]) / 1e6 / n);

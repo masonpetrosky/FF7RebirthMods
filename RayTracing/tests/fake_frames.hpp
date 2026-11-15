@@ -57,6 +57,8 @@ class FakeFrames {
     QueryPerformanceFrequency(&frequency_);
   }
   ~FakeFrames() {
+    compute::Release(frame_queries_);
+    compute::Release(frame_stamps_);
     compute::Release(depth);
     compute::Release(view);
   }
@@ -106,10 +108,20 @@ class FakeFrames {
   uint32_t frame_index = 0;              // the last frame's
   uint32_t scene_instances = 0;          // in the last frame's sun_scene
   double close_ms = 0, present_ms = 0;   // the manager's calls in the last frame: to its list's close, after it
+  // When set, the draw lists (draw_lists) are timed inside: draw_lists_gpu_ms, the GPU time within them summed, which
+  // is ours alone (the fake game's draws there are the manager's AtDraw calls, nothing on the GPU): the closes' staging.
+  bool time_frames = false;
+  double draw_lists_gpu_ms = 0;
   std::vector<capture::CheckResult> checks;  // every check back so far
 
   // One frame.
   void Run() {
+    if (time_frames && frame_queries_ == nullptr) {
+      const D3D12_QUERY_HEAP_DESC desc = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2 * kTimedLists, 0};
+      if (SUCCEEDED(gpu_.device->CreateQueryHeap(&desc, IID_PPV_ARGS(&frame_queries_))))
+        frame_stamps_ = gpu_.Buffer(D3D12_HEAP_TYPE_READBACK, 16 * kTimedLists, D3D12_RESOURCE_FLAG_NONE);
+    }
+    uint32_t timed_lists = 0;
     ID3D12CommandAllocator* allocator = nullptr;
     ID3D12GraphicsCommandList* list = nullptr;
     gpu_.NewList(&allocator, &list);
@@ -147,6 +159,8 @@ class FakeFrames {
         ID3D12CommandAllocator* a = nullptr;
         ID3D12GraphicsCommandList* l = nullptr;
         gpu_.NewList(&a, &l);
+        const bool timed = time_frames && frame_queries_ != nullptr && timed_lists < kTimedLists;
+        if (timed) l->EndQuery(frame_queries_, D3D12_QUERY_TYPE_TIMESTAMP, 2 * timed_lists);
         capture::ListWork w;
         for (size_t i = first; i < last; ++i) {
           capture::DrawRecord r = draws_->Record(draws_->draws[i]);
@@ -155,6 +169,12 @@ class FakeFrames {
           manager_.AtDraw(&w, r);
         }
         manager_.AtClose(l, &w);
+        if (timed) {
+          l->EndQuery(frame_queries_, D3D12_QUERY_TYPE_TIMESTAMP, 2 * timed_lists + 1);
+          l->ResolveQueryData(frame_queries_, D3D12_QUERY_TYPE_TIMESTAMP, 2 * timed_lists, 2, frame_stamps_,
+                              16 * timed_lists);
+          ++timed_lists;
+        }
         l->Close();
         manager_.AtExecute(gpu_.queue(), &w);
         ID3D12CommandList* ls[] = {l};
@@ -191,6 +211,17 @@ class FakeFrames {
     close_ms = 1e3 * (t1.QuadPart - t0.QuadPart) / frequency_.QuadPart;
     present_ms = 1e3 * (t3.QuadPart - t2.QuadPart) / frequency_.QuadPart;
     gpu_.WaitIdle();
+    draw_lists_gpu_ms = 0;
+    if (timed_lists != 0) {
+      uint64_t* t = nullptr;
+      UINT64 ticks = 1;
+      gpu_.queue()->GetTimestampFrequency(&ticks);
+      if (SUCCEEDED(frame_stamps_->Map(0, nullptr, reinterpret_cast<void**>(&t)))) {
+        for (uint32_t i = 0; i < timed_lists; ++i)
+          if (t[2 * i + 1] > t[2 * i]) draw_lists_gpu_ms += double(t[2 * i + 1] - t[2 * i]) * 1e3 / double(ticks);
+        frame_stamps_->Unmap(0, nullptr);
+      }
+    }
     for (IUnknown* u :
          std::initializer_list<IUnknown*>{list, allocator, sun_list, sun_allocator, shadow_list, shadow_allocator})
       compute::Release(u);
@@ -227,6 +258,10 @@ class FakeFrames {
   }
 
  private:
+  static constexpr uint32_t kTimedLists = 32;
+  ID3D12QueryHeap* frame_queries_ = nullptr;
+  ID3D12Resource* frame_stamps_ = nullptr;
+
   // The frame's lighting list: the scene of its view at the sun's draw.
   void SunScene(ID3D12CommandAllocator** allocator, ID3D12GraphicsCommandList** list) {
     gpu_.NewList(allocator, list);
@@ -234,8 +269,8 @@ class FakeFrames {
     capture::ListWork work;
     capture::Manager::SceneView scene;
     std::string why;
-    const bool built = manager_.AtSunDraw(*list, &work, view->GetGPUVirtualAddress(), depth_info.view_key, game_.heap,
-                                          &scene, &why);
+    const bool built =
+        manager_.AtSunDraw(*list, &work, view->GetGPUVirtualAddress(), depth_info.view_key, &scene, &why);
     check_(built, "the sun's draw has no scene: " + why);
     manager_.AtSunPassDone(*list, &work);
     manager_.AtClose(*list, &work);

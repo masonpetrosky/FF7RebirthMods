@@ -611,7 +611,7 @@ int main(int argc, char** argv) {
       framed = CheckPixelPass(
           gpu, game.arena, stand_in, in, depth, gbuffer, gbuffer_b, attenuation, ours, width, height, &framed_why,
           [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs* pass_in) {
-            if (!manager.AtSunDraw(list, &sun_work, in.view, key, game.heap, &scene, &framed_why)) return false;
+            if (!manager.AtSunDraw(list, &sun_work, in.view, key, &scene, &framed_why)) return false;
             pass_in->tlas = scene.tlas;
             pass_in->records = scene.records;
             pass_in->uv_soup = scene.uv_soup;
@@ -731,7 +731,7 @@ int main(int argc, char** argv) {
         const PixelPassResult r = CheckPixelPass(
             gpu, game.arena, stand_in, in, depth, gbuffer, gbuffer_b, attenuation, ours, width, height, &frames_why,
             [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs* pass_in) {
-              if (!manager.AtSunDraw(list, &w, in.view, key, game.heap, &sv, &frames_why)) return false;
+              if (!manager.AtSunDraw(list, &w, in.view, key, &sv, &frames_why)) return false;
               pass_in->tlas = sv.tlas;
               pass_in->records = sv.records;
               pass_in->uv_soup = sv.uv_soup;
@@ -758,8 +758,7 @@ int main(int argc, char** argv) {
         gpu.NewList(&r->allocator, &r->list);
         r->list->SetDescriptorHeaps(1, &game.heap);  // the game's heap, bound as in its lighting list
         ff7rt::capture::Manager::SceneView sv;
-        const bool built = manager.AtSunDraw(r->list, &r->work, sun_view->GetGPUVirtualAddress(), key, game.heap, &sv,
-                                             &frames_why);
+        const bool built = manager.AtSunDraw(r->list, &r->work, sun_view->GetGPUVirtualAddress(), key, &sv, &frames_why);
         manager.AtSunPassDone(r->list, &r->work);
         manager.AtClose(r->list, &r->work);
         r->list->Close();
@@ -1210,62 +1209,110 @@ int main(int argc, char** argv) {
               "16 lists: the scene or the shadows are not one list's: " + frames_why);
       }
 
-      // 11. A draw whose descriptors are in another heap than the one the lighting list has bound: the batch, which
-      // leaves the game's heap bound for its draw, leaves it out and counts it; the rest of its list as before.
+      // 11. The game draws with descriptors in several shader-visible heaps (docs/recon.md, "Session 18"): a frame's
+      // characters and props in three lists, each list's descriptors in a heap of its own, none of them the one the
+      // lighting list has bound. What the batch reads was staged at each list's close, with that list's heap bound, so
+      // the scene and the shadows are one heap's, and the game's heap stays bound in the lighting list. (The batch as
+      // session 18 ran it read the draws' descriptors at the sun's draw and left out every draw of another heap than
+      // the lighting list's: most of the shadows were missing, and some flickered.) The bone rows of every character's
+      // section are learned as its view holds them.
       {
-        ID3D12DescriptorHeap* other = nullptr;
-        const D3D12_DESCRIPTOR_HEAP_DESC other_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1,
-                                                       D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-        gpu.device->CreateDescriptorHeap(&other_desc, IID_PPV_ARGS(&other));
-        size_t odd = 0;  // the first draw that casts: it would be in the scene
-        while (odd < draws.draws.size() && !draws.draws[odd].casts) ++odd;
-        const uint32_t odd_instances =
-            odd < draws.draws.size() ? (draws.draws[odd].skinned() ? 1 : draws.draws[odd].instance_count) : 0;
+        int heaps[3] = {};
+        std::string heap_error;
+        for (int& k : heaps) k = draws.AddHeap(gpu, &heap_error);
+        check(heaps[0] > 0 && heaps[1] > 0 && heaps[2] > 0, "lists in three heaps: no heap: " + heap_error);
         const ff7rt::capture::Manager::Stats before = stats();
         const uint32_t f11 = frames.game_frame++;
         const uint64_t key = ff7rt::test::FakeViewKey(view_bytes, f11);
-        Recorded a;
-        gpu.NewList(&a.allocator, &a.list);
-        a.list->SetDescriptorHeaps(1, &game.heap);
-        for (size_t i = 0; i < draws.draws.size(); ++i) {
-          ff7rt::capture::DrawRecord d = draws.Record(draws.draws[i]);
-          d.view_frame = f11;
-          d.view_key = key;
-          if (i == odd) d.heap = other;
-          manager.AtDraw(&a.work, d);
+        Recorded a, thirds[3];
+        record(true, 0, f11, &a, view_a);
+        const size_t n = draws.draws.size();
+        for (int k = 0; k < 3 && heaps[k] > 0; ++k) {  // the k-th third of the draws, its descriptors in heap heaps[k]
+          Recorded* third = &thirds[k];
+          gpu.NewList(&third->allocator, &third->list);
+          ID3D12DescriptorHeap* h = draws.HeapAt(heaps[k]);
+          third->list->SetDescriptorHeaps(1, &h);
+          for (size_t i = n * k / 3; i < n * (k + 1) / 3; ++i) {
+            ff7rt::capture::DrawRecord d = draws.Record(draws.draws[i], heaps[k]);
+            d.view_frame = f11;
+            d.view_key = key;
+            manager.AtDraw(&third->work, d);
+          }
+          manager.AtClose(third->list, &third->work);
+          third->Closed();
+          third->list->Close();
         }
-        manager.AtClose(a.list, &a.work);
-        a.Closed();
-        a.list->Close();
         submit({&a});
-        // First a sun's draw whose bound heap is not known (the add-on could not resolve it): no scene, nothing
-        // recorded, the draws still kept; then the frame's lighting with the game's heap.
-        std::string unknown_why;
-        ff7rt::capture::ListWork unknown_work;
-        ff7rt::capture::Manager::SceneView unknown_scene;
-        ID3D12CommandAllocator* unknown_allocator = nullptr;
-        ID3D12GraphicsCommandList* unknown_list = nullptr;
-        gpu.NewList(&unknown_allocator, &unknown_list);
-        unknown_list->SetDescriptorHeaps(1, &game.heap);
-        const bool unknown_built = manager.AtSunDraw(unknown_list, &unknown_work, view->GetGPUVirtualAddress(), key,
-                                                     nullptr, &unknown_scene, &unknown_why);
-        const bool unknown_empty = unknown_work.records.empty();
-        unknown_list->Close();
-        unknown_list->Release();
-        unknown_allocator->Release();
-        const uint32_t in_f = scene_only(view, key);
+        for (Recorded& third : thirds) submit({&third});
+        light_frame(0, f11);
         present();
-        other->Release();
         const ff7rt::capture::Manager::Stats after = stats();
-        std::printf("a draw with its descriptors in another heap: left out of the batch %llu; the scene %u instances "
-                    "(a frame's %u less its %u); a sun's draw with no heap known before it: %s (%s)\n",
-                    static_cast<unsigned long long>(after.draws_other_heap - before.draws_other_heap), in_f, a_frame,
-                    odd_instances, unknown_built ? "a scene" : "no scene", unknown_why.c_str());
-        check(odd_instances != 0 && after.draws_other_heap == before.draws_other_heap + 1 &&
-                  in_f == a_frame - odd_instances,
-              "a draw of another heap: not left out of the batch and counted");
-        check(!unknown_built && unknown_empty && !unknown_why.empty(),
-              "a sun's draw with no heap known: a scene, or work recorded");
+        uint32_t sum = 0;
+        for (const Recorded& third : thirds) sum += placed(third).count;
+        uint32_t sections = 0, learned = 0;
+        for (const ff7rt::test::FakeDraw& f : draws.draws) {
+          if (!f.skinned()) continue;
+          ++sections;
+          learned += manager.BoneRowsOf(ff7rt::test::FakeDraws::Section(f)) == f.bones.size() / 4;
+        }
+        std::printf("a frame's characters and props in three lists, each in a descriptor heap of its own: they placed "
+                    "%u instances, the scene %u (a frame's %u); it differs from the compute form on %llu pixels; draws "
+                    "staged %llu, left out unstaged %llu; bone rows as their views hold them for %u of %u character "
+                    "draws\n",
+                    sum, instances[0], a_frame, static_cast<unsigned long long>(differ[0]),
+                    static_cast<unsigned long long>(after.draws_staged - before.draws_staged),
+                    static_cast<unsigned long long>(after.draws_unstaged - before.draws_unstaged), learned, sections);
+        check(ran[0] && sum == a_frame - environment && instances[0] == a_frame && differ[0] == 0 &&
+                  after.draws_unstaged == before.draws_unstaged,
+              "lists in three heaps: the scene or the shadows are not one heap's: " + frames_why);
+        check(sections != 0 && learned == sections, "lists in three heaps: bone rows not learned as their views hold them");
+      }
+
+      // 12. A frame's characters and props in one list closed before its sun's draw and submitted after the lighting,
+      // the only list that draws them, their sections new to the scene (dropped while not drawn), and the staging ring
+      // first filled with NaNs (a slot's memory may hold anything): the batch reads that list's slots before the list
+      // has run. Its block is in no scene (late), and its sections must come out sound: a first build from a slot
+      // without its stamp takes the bind pose (built from the NaNs, its triangles would stay inactive through every
+      // refit), so the next frame, its list in order, has the compute form's shadows.
+      {
+        frames.draws = false;
+        for (int i = 0; i < 125; ++i) frames.Run();  // not drawn for longer than kSectionUnseenFrames: dropped
+        frames.draws = true;
+        {
+          const uint64_t bytes = manager.stage_ring()->GetDesc().Width;
+          ID3D12Resource* nans = gpu.Upload(std::vector<uint8_t>(static_cast<size_t>(bytes), 0xFF));
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            list->CopyBufferRegion(manager.stage_ring(), 0, nans, 0, bytes);
+          });
+          nans->Release();
+        }
+        const ff7rt::capture::Manager::Stats before = stats();
+        const uint32_t f12 = frames.game_frame++;
+        Recorded a, x;
+        record(true, 0, f12, &a, view_a);            // F's base pass, no characters
+        record(false, ~size_t{0}, f12, &x, view_a);  // F's characters and props: kept, staged in x
+        submit({&a});
+        light_frame(0, f12);                         // the batch, from x's slots before x has run
+        submit({&x});                                // late
+        present();
+        const ff7rt::capture::Manager::Stats late = stats();
+        const uint32_t f13 = frames.game_frame++;
+        Recorded b;
+        record(true, ~size_t{0}, f13, &b, view_a);  // the next frame, in order
+        submit({&b});
+        light_frame(1, f13);
+        present();
+        std::printf("a late list alone with sections new to the scene, the staging filled with NaNs first: its frame's "
+                    "batch built %llu sections, its scene %u instances (the environment %u), lists counted late %llu; "
+                    "the next frame's scene %u (a frame's %u), it differs from the compute form on %llu pixels\n",
+                    static_cast<unsigned long long>(late.sections_built - before.sections_built), instances[0],
+                    environment, static_cast<unsigned long long>(late.late_draw_lists - before.late_draw_lists),
+                    instances[1], a_frame, static_cast<unsigned long long>(differ[1]));
+        check(late.sections_built != before.sections_built && instances[0] == environment &&
+                  late.late_draw_lists == before.late_draw_lists + 1,
+              "a late list alone: its frame's batch built nothing, or its block was in the scene");
+        check(ran[1] && instances[1] == a_frame && differ[1] == 0,
+              "a late list alone: a section built from its slots before it ran is not sound: " + frames_why);
       }
       b_view->Release();
     }

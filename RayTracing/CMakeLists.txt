@@ -76,7 +76,10 @@ shader(kFakeSunPS ../tests/fake_sun.hlsl ps_6_0 FakePS)
 shader(kDepthCheckClear depth_check.hlsl cs_6_5 Clear)
 shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
 shader(kDepthCheckSample depth_check.hlsl cs_6_5 Sample)
-# Characters and props: a section's geometry (skinned or not) and its instances.
+# Characters and props: what the game's descriptors hold, staged at a list's close; a section's geometry (skinned or
+# not) and its instances.
+shader(kDrawStageBones draw_geometry.hlsl cs_6_0 StageBones)
+shader(kDrawStageScene draw_geometry.hlsl cs_6_0 StageScene)
 shader(kDrawGeometry draw_geometry.hlsl cs_6_0 Geometry SKINNED=0)
 shader(kDrawCopyMask draw_geometry.hlsl cs_6_0 CopyMask)
 shader(kDrawGeometrySkinned draw_geometry.hlsl cs_6_0 Geometry SKINNED=1)

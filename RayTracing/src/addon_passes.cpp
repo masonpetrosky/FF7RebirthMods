@@ -449,11 +449,8 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   // when it set one in this list, goes back after it (none before the sun's draw in Kalm's lighting list).
   const bool compute_set = data.compute.layout != 0;
   if (compute_set && !CanRestore(*descriptors, data.compute, &why)) return SkipSun(why);
-  // The descriptor heap bound for the game's draw (its tables are in it): the frame's characters and props are batched
-  // through their descriptors in it, and it stays bound (build 3 (5b)).
-  ID3D12DescriptorHeap* heap = HeapOf(dev, in.depth.ptr);
   ff7rt::capture::Manager::SceneView scene;
-  if (!g_manager.AtSunDraw(list, &data.work, in.view, view_key, heap, &scene, &why)) return SkipSun(why);
+  if (!g_manager.AtSunDraw(list, &data.work, in.view, view_key, &scene, &why)) return SkipSun(why);
   if (compute_set) RestoreCompute(list, data.compute);
   in.tlas = scene.tlas;
   in.records = scene.records;

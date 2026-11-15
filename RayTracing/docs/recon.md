@@ -829,6 +829,26 @@ clean exit.
   (about 10 a frame), 465,000 refit, 68,000 kept.
 - Late lists: 15 in one window loading in (1-46 instances, one present after the scene, no base pass dispatch).
 
+## Session 18 (2026-11-15 15:34-15:40, stage 2 build 3 (5b), 1778408): the batch left most characters out
+
+`captures/session18`: the check images and the log. The user: "A lot of the shadows are just missing now and some of
+them are flickering"; then quit, a clean exit. Build 3b went back into the game at 15:44.
+- One batch at the sun's draw a frame (0.99-1.00), no list processed in itself, no kept draw dropped, no late list;
+  and 755,852-834,500 draws a window left out of the batch for their descriptors in another heap than the lighting
+  list's: about 840 a frame, most of the frame's character and prop draws. The scenes: 184-217 character and prop
+  instances (session 17: 742-807); the checks 87-91% within 1% (session 17: 98.8-99.5%).
+- So the game draws with descriptors in more than one shader-visible CBV/SRV/UAV heap: most of its lists (the base
+  pass's and the cascades') in other heaps than the lighting list's, and which ones changes from frame to frame (the
+  flicker: a list in the lighting list's heap that frame is in its scene). (5b)'s design took the lighting list's heap
+  for the game's one online heap; the offline fake game has one heap, so no test saw it.
+- Reading another list's descriptors at the lighting is unsafe in principle too: Unreal hands an online heap's block
+  (or a context's own heap) out again once the GPU is done with the lists that used it, which can be before the
+  lighting list runs. Before (5b) every list read its draws' descriptors while it ran.
+- The cost with about a fifth of the draws in: our GPU work 0.70 ms a present (characters and props 0.24, the scene
+  0.21, the sun's pass 0.23-0.27); under the capture's lock 0.14-0.17 ms a present at the list closes (session 17:
+  1.2-2.0) and 0.33 at the sun's draws (the batch 0.28); our callbacks 1.85 ms of CPU a frame; 90.7-91.2 fps with ours
+  against 101-102 with the game's.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).

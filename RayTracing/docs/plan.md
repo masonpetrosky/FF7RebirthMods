@@ -543,6 +543,41 @@ compute work comes before it in that list.
   lock time down (session 17: 1.57 ms a present, about 1.2-2.0 ms a present under the lock at list closes); about one
   batch at the sun's draw a frame, few lists processed in themselves, no draw left out for another heap; the shadow at
   session 16's spot stays; what session 17 passed holds.
+  *Session 18 (2026-11-15, `docs/recon.md` "Session 18"):* failed: most characters' and props' shadows missing and
+  some flickering (the user). The game draws with descriptors in several shader-visible heaps; the batch left out the
+  ~840 draws a frame whose heap was not the lighting list's. Build 3b went back into the game.
+  (5b) again, the game's descriptors read only in their own lists. At each list's close, with its draws' heaps bound
+  as before (5b) (a list's descriptors are valid while it runs; later another list's may be handed out again), a pass
+  per draw copies into a staging ring of ours what the batch would read through them: a character's `BoneMatrices`
+  rows (as many as its view holds, learned per section from the batch's counters, 1,024 until then: an 8-bit bone
+  index reaches no further), a prop's instances' LocalToWorld rows from `View_PrimitiveSceneData`; a masked
+  section's mask is copied into the pool then when due. Every slot carries its list's stamp. The batch (at the sun's
+  draw, for a check's own scene, at a present) reads only our buffers: no descriptor table, no heap. A slot without
+  its stamp when the batch runs (its list submitted after the lighting, so never in the scene) leaves its section as
+  it was: a refit keeps the last pose, a first build takes the bind pose, a prop's instances are never hit.
+  Check: a sun test frame whose lists draw with descriptors in three heaps, the lighting list's a fourth, has one
+  heap's scene and shadows (it fails with (5b) as built); a late list that alone draws sections new to the scene,
+  the staging first filled with NaNs, leaves them sound (the next frame's shadows the compute form's); every other
+  test's output as (5b)'s; Kalm's draws in 16 lists cost about one list's, the closes' copies counted (the frame's
+  whole GPU time); session 19 at session 17's place on the deck: the scene's characters as session 17's (742-807),
+  our GPU time for them and the lock time down.
+  Built 2026-11-15: at each list's close `StageDraws` copies every draw's bone rows (`StageBones`) or its instances'
+  LocalToWorld rows (`StageScene`) into a 96 MB ring of ours, a slot written once in 16 presents at most, with the
+  list's stamp, and the masks due into the pool; the batch's skinning and instance passes read only the slots (the
+  `heap` arguments and the null-heap check of 1778408 are gone). The rows a section's bones' view holds come back in
+  the batch's counters (32 bytes a section now) and size its next slot: all 159 of Kalm's character sections learned,
+  335 KB for all 177 draws. Offline: three lists in three heaps of their own, the lighting list's a fourth: the scene's
+  104 instances and the compute form's shadows on every pixel (with (5b) as session 18 ran it, none of them); a late
+  list alone, the staging filled with NaNs first: its frame's 64 first builds take the bind pose, and the next frame's
+  shadows are the compute form's; Kalm's draws in 1, 4 and 16 lists: the batch 0.30-0.34 ms of GPU, the closes'
+  staging 0.016, 0.024 and 0.056 ms (16 lists 0.39 ms in all, against 1.99 before (5b)); under the lock for 16 lists
+  0.11 ms at the closes and 0.19 at the sun's draw (0.57 before (5b)). What changes: a mask is copied at a list's
+  close, not only for a draw a batch takes, so a masked section is built with its mask the first time (262 builds
+  early in the sun test, not 292; the manager test needs one masks check fewer, so its frames come 4 earlier); the
+  log's `Batches:` line counts the staged draws and megabytes, the draws left out unstaged and the bone rows learned.
+  Mutation checks, each failing: no stamp check (the late list's NaN builds leave the next frame's shadows wrong), no
+  heap bound at the staging (the GPU reads another heap: the test crashes), no bone rows learned, no mask copied, and
+  (5b)'s seven again. Every other line as before, all under GPU-based validation.
   (6) Each late list's note says whether its scene's list was submitted before it.
   Built 2026-11-15, (1) and (3): the add-on records the shadow passes' skinned and GPU scene draws as it does the
   base pass's (casters; a prop's primitive IDs also at the cascades' `ATTRIBUTE1`), and a character drawn more than

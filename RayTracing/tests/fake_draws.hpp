@@ -211,6 +211,50 @@ class FakeDraws {
     return f.section_id != 0 ? f.section_id : 0x5EC7000000000000ull | f.eid;
   }
 
+  // Another shader-visible heap holding the same descriptors (the bones', the GPU scene's, the masks'), as the game
+  // draws with descriptors in several heaps (docs/recon.md, "Session 18"): Record(f, k) hands out heap k's, HeapAt(k)
+  // is the heap. Heap 0 is Load's. Its index, or -1.
+  int AddHeap(Gpu& gpu, std::string* error) {
+    uint32_t descriptors = 1;
+    for (const FakeDraw& f : draws) descriptors += (f.bones_buf != nullptr) + (f.mask_tex != nullptr);
+    HeapCopy c;
+    const D3D12_DESCRIPTOR_HEAP_DESC desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, descriptors,
+                                             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    if (FAILED(gpu.device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&c.heap)))) {
+      *error = "no descriptor heap";
+      return -1;
+    }
+    ID3D12DescriptorHeap* const own = heap;
+    const uint32_t own_next = next_;
+    heap = c.heap;
+    next_ = 0;
+    c.scene = Srv(gpu, scene_buf, DXGI_FORMAT_UNKNOWN, static_cast<uint32_t>(scene.size() / 4), 16);
+    for (const FakeDraw& f : draws) {
+      c.bones.push_back(f.bones_buf != nullptr ? Srv(gpu, f.bones_buf, DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                                     static_cast<uint32_t>(f.bones.size() / 4), 0)
+                                               : D3D12_GPU_DESCRIPTOR_HANDLE{});
+      c.masks.push_back(f.mask_tex != nullptr ? TextureSrv(gpu, f.mask_tex) : D3D12_GPU_DESCRIPTOR_HANDLE{});
+    }
+    heap = own;
+    next_ = own_next;
+    extra_heaps_.push_back(std::move(c));
+    return static_cast<int>(extra_heaps_.size());
+  }
+  ID3D12DescriptorHeap* HeapAt(int k) const { return k <= 0 ? heap : extra_heaps_[k - 1].heap; }
+
+  // The draw as the add-on records it at the draw, its descriptors in heap `k` (AddHeap).
+  capture::DrawRecord Record(const FakeDraw& f, int k) const {
+    capture::DrawRecord r = Record(f);
+    if (k <= 0) return r;
+    const HeapCopy& c = extra_heaps_[k - 1];
+    const size_t i = static_cast<size_t>(&f - draws.data());
+    r.heap = c.heap;
+    if (f.skinned()) r.geometry.bones = c.bones[i];
+    else r.scene = c.scene;
+    if (r.masked) r.mask = c.masks[i];
+    return r;
+  }
+
   // The draw as the add-on records it at the draw.
   capture::DrawRecord Record(const FakeDraw& f) const {
     capture::DrawRecord r;
@@ -248,9 +292,17 @@ class FakeDraws {
     for (ID3D12Resource* r : {view_buf, scene_buf})
       if (r != nullptr) r->Release();
     if (heap != nullptr && owns_heap_) heap->Release();
+    for (HeapCopy& c : extra_heaps_)
+      if (c.heap != nullptr) c.heap->Release();
   }
 
  private:
+  struct HeapCopy {
+    ID3D12DescriptorHeap* heap = nullptr;
+    D3D12_GPU_DESCRIPTOR_HANDLE scene = {};
+    std::vector<D3D12_GPU_DESCRIPTOR_HANDLE> bones, masks;  // per draw (0 where it has none)
+  };
+  std::vector<HeapCopy> extra_heaps_;
   // A texture's SRV (every mip) in the next free slot of the heap.
   D3D12_GPU_DESCRIPTOR_HANDLE TextureSrv(Gpu& gpu, ID3D12Resource* texture) {
     D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();

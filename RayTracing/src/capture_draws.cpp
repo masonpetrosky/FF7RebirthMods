@@ -20,6 +20,106 @@
 namespace ff7rt::capture {
 using namespace internal;
 
+// Build 3 (5b), after session 18: what the batches would read through the game's descriptors, staged at the close of
+// the list that drew it, where they are this list's (the game draws with descriptors in several heaps, and hands a
+// heap's descriptors out again once the lists that used them have run). A character's bone rows (as many as its
+// section's view was seen to hold, kMaxBoneRows until then) or a prop's instances' LocalToWorld rows go into a slot of
+// the staging ring, stamped with this list's stamp; a masked section's mask, when due, into the mask pool. Draws of
+// another view than the list's, and non-casters with no check wanting them, are left as they are (the batch leaves
+// them out). Each draw's heap is bound for its pass, as nothing of the game's follows in the list.
+void Manager::StageDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
+  if (stage_ == nullptr || work->draws.empty()) return;
+  if (++stage_stamp_ == 0) ++stage_stamp_;
+  const uint32_t stamp = stage_stamp_;
+  const uint64_t list_view_key = work->draws.front().view_key;
+  const D3D12_GPU_VIRTUAL_ADDRESS stage_va = stage_->GetGPUVirtualAddress();
+  ID3D12DescriptorHeap* bound = nullptr;
+  const auto bind = [&](ID3D12DescriptorHeap* heap) {
+    if (heap == nullptr || heap == bound) return;
+    ID3D12DescriptorHeap* heaps[] = {heap};
+    list->SetDescriptorHeaps(1, heaps);
+    bound = heap;
+  };
+  uint32_t copies = 0;
+  bool used = false;
+  for (DrawRecord& d : work->draws) {
+    d.stage = DrawRecord::kNoStage;
+    if (d.view_key != list_view_key || (!d.casts && !noncasters_wanted_)) continue;  // the batch leaves it out
+    if (d.geometry.index_count / 3 == 0 || (!d.skinned && d.instance_count == 0)) continue;
+    const D3D12_GPU_DESCRIPTOR_HANDLE source = d.skinned ? d.geometry.bones : d.scene;
+    uint32_t rows = 0, bytes = 0;
+    if (d.skinned) {
+      const auto known = bone_rows_.find(d.section);
+      rows = known != bone_rows_.end() ? known->second : draws::kMaxBoneRows;
+      bytes = 16 + 16 * rows;
+    } else {
+      bytes = 16 + 64 * d.instance_count;
+    }
+    uint32_t offset = 0;
+    if (source.ptr == 0 || !AllocateStage(bytes, &offset)) {
+      ++stats_.draws_unstaged;
+      continue;
+    }
+    if (!used) {
+      Use(list, stage_, &work->stage, ListWork::State::kUav);
+      used = true;
+    }
+    bind(d.heap);
+    d.stage = offset;
+    d.stage_rows = rows;
+    d.stage_stamp = stamp;
+    const draws::Stage stage = {stage_va, offset, rows, stamp};
+    if (d.skinned) {
+      draws::RecordStageBones(list, d.geometry.bones, stage);
+    } else {
+      draws::Instances in;
+      in.ids = d.ids;
+      in.id_stride = d.id_stride;
+      in.id_bytes = d.id_bytes;
+      in.count = d.instance_count;
+      in.scene = d.scene;
+      draws::RecordStageScene(list, in, stage);
+    }
+    ++stats_.draws_staged;
+    stats_.stage_bytes += bytes;
+    // A masked section's mask, new or due again, for the batches from now on (the slot's bits are read only by records
+    // written after it; this list runs before the batch that takes its draws, unless it is late, and then its block is
+    // in no scene).
+    if (!d.masked || d.geometry.uvs == 0 || d.geometry.uv_stride == 0 || d.mask.ptr == 0) continue;
+    auto m = draw_masks_.find(d.section);
+    if (m == draw_masks_.end() && draw_masks_.size() < kMaxDrawMasks) {
+      Range pool;
+      if (mask_alloc_.Allocate(256, &pool)) m = draw_masks_.emplace(d.section, DrawMask{pool.offset / 256, 0}).first;
+    }
+    if (m == draw_masks_.end()) {
+      ++stats_.draw_masks_no_room;
+      continue;
+    }
+    if ((m->second.copied != 0 && frame_ - m->second.copied < kDrawMaskRefresh) || copies >= kDrawMaskCopiesPerList)
+      continue;
+    m->second.copied = frame_;
+    ++copies;
+    Use(list, masks_, &work->masks, ListWork::State::kUav);
+    draws::RecordCopyMask(list, d.mask, masks_->GetGPUVirtualAddress(), m->second.slot);
+    ++stats_.draw_masks_copied;
+  }
+}
+
+// A slot of `bytes` (16-byte aligned) in the staging ring. The ring wraps no sooner than kStageLapPresents after it
+// last did, so a slot is not written again before the batches that read it have run.
+bool Manager::AllocateStage(uint32_t bytes, uint32_t* offset) {
+  bytes = (bytes + 15) & ~15u;
+  if (bytes > kStageBytes) return false;
+  if (stage_next_ + bytes > kStageBytes) {
+    if (frame_ - stage_lap_ < kStageLapPresents) return false;
+    stage_next_ = 0;
+    stage_lap_ = frame_;
+  }
+  *offset = stage_next_;
+  stage_next_ += bytes;
+  return true;
+}
+
 // A list's characters and props processed in the list itself, at its close (its block registered at its submission).
 void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   if (work->draws.empty()) return;
@@ -27,20 +127,20 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   records.swap(work->draws);
   uint32_t block = 0;
   std::vector<DrawGroup> groups;
-  if (!RecordDraws(list, work, records, {}, nullptr, &block, &groups) || groups.empty()) return;
+  if (!RecordDraws(list, work, records, {}, &block, &groups) || groups.empty()) return;
   work->draw_first = block;
   work->draw_count = groups.front().count;
   work->draw_view_key = records.front().view_key;
   work->draw_view_frame = records.front().view_frame;
 }
 
-// Build 3 (5b): a view's draws kept at their lists' closes, in one batch in `list`: at the view's sun's draw (the
-// lighting list, which runs after every list of the frame submitted before it), for a check's own scene, or at a
-// present. Each source list's instances form a block of their own, which joins a scene (FillScene) only once that list
-// is submitted: what (2) asks. The records of lists already submitted go first, so a character drawn in several lists
-// is taken from one that runs before `list`.
-void Manager::RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, uint64_t view_key,
-                              ID3D12DescriptorHeap* heap, bool submitted_only, uint64_t* kind) {
+// Build 3 (5b): a view's draws kept at their lists' closes, in one batch in `list`, from what those closes staged: at
+// the view's sun's draw (the lighting list, which runs after every list of the frame submitted before it), for a
+// check's own scene, or at a present. Each source list's instances form a block of their own, which joins a scene
+// (FillScene) only once that list is submitted: what (2) asks. The records of lists already submitted go first, so a
+// character drawn in several lists is taken from one that runs before `list` (whose staging is there by then).
+void Manager::RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, uint64_t view_key, bool submitted_only,
+                              uint64_t* kind) {
   const auto k = std::find_if(kept_.begin(), kept_.end(), [&](const KeptDraws& x) { return x.view_key == view_key; });
   if (k == kept_.end()) return;
   const auto submitted = [&](uint64_t serial) {
@@ -65,7 +165,7 @@ void Manager::RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, u
   kept_.erase(k);
   uint32_t block = 0;
   std::vector<DrawGroup> groups;
-  if (!RecordDraws(list, work, records, serials, heap, &block, &groups)) return;
+  if (!RecordDraws(list, work, records, serials, &block, &groups)) return;
   ++*kind;
   for (const DrawGroup& g : groups) {
     const auto kl = kept_lists_.find(g.serial);
@@ -101,7 +201,7 @@ void Manager::RecordPresentBatches() {
     }
     ListWork work;
     const uint64_t view_key = k.view_key;
-    RecordKeptDraws(list, &work, view_key, nullptr, true, &stats_.batches_present);  // takes kept_[i] out
+    RecordKeptDraws(list, &work, view_key, true, &stats_.batches_present);  // takes kept_[i] out
     if (work.records.empty())
       list->Close();  // nothing recorded
     else
@@ -112,14 +212,14 @@ void Manager::RecordPresentBatches() {
 // Every frame (stage 2; until then only the check's frame): every character and prop of `records` gets its instances
 // in a block of the draw ring, from its section kept across frames (Section): a new one, or one due to be built again,
 // gets its geometry (draw_geometry.hlsl, skinned for a character) and a BLAS built now; a character's other frames skin
-// it again into its triangles and refit its BLAS in place; a prop's keep it. All of it recorded in `list`. The records
-// of one group (`serials`, per record: its list's; empty: one group) are consecutive, and so are their instances:
-// `groups` gets each group's share of the block. With `heap`, the descriptor heap bound in `list` (a game list's, which
-// must stay bound), a record of another heap is left out; without it the records' heaps are bound as needed. The
-// scene of a view (RecordScene) takes the blocks of its view. False when nothing was recorded.
+// it again into its triangles and refit its BLAS in place; a prop's keep it. All of it recorded in `list`, from what
+// the records' lists staged at their closes (StageDraws): no descriptor of the game's is read and no heap bound, so
+// `list` may be a game's (the sun's draw) or ours. A record not staged is left out. The records of one group
+// (`serials`, per record: its list's; empty: one group) are consecutive, and so are their instances: `groups` gets each
+// group's share of the block. The scene of a view (RecordScene) takes the blocks of its view. False when nothing was
+// recorded.
 bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const std::vector<DrawRecord>& records,
-                          const std::vector<uint64_t>& serials, ID3D12DescriptorHeap* heap, uint32_t* block_out,
-                          std::vector<DrawGroup>* groups) {
+                          const std::vector<uint64_t>& serials, uint32_t* block_out, std::vector<DrawGroup>* groups) {
   groups->clear();
   if (records.empty()) return false;
   const CpuTimer cpu(&stats_.cpu_ns[kCpuDraws]);
@@ -154,12 +254,11 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     uint64_t key = 0;
     Work work = Work::kKeep;
     uint32_t triangles = 0, instance_first = 0;
-    uint32_t mask_record = 0, copy_slot = kNoWord;  // masked: its mask's record; the mask's copy due in this list
+    uint32_t mask_record = 0;  // masked: its mask's record (its mask copied at a list's close: StageDraws)
     bool prior = false;   // refits or places the section's prior BLAS (its last build's list is not submitted)
     bool opaque = true;   // its BLAS's opacity: its instance's ID names a mesh record when it is not
     bool fresh = false;   // its BLAS range was allocated in this list (never used by the GPU yet)
     uint64_t taken = 0;   // a character: its identity in the frame's taken set (character())
-    DrawMask* mask = nullptr;                        // masked: its mask in the pool
     Range scratch;
     std::vector<accel::SoupGeometry> geometries;
     std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> descs;
@@ -168,7 +267,6 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
   std::vector<Item> items;
   items.reserve(records.size());
   const D3D12_GPU_VIRTUAL_ADDRESS soup_va = soup_->GetGPUVirtualAddress(), blas_va = blas_->GetGPUVirtualAddress();
-  uint32_t copies = 0;
   for (const DrawRecord& d : records) {
     const uint32_t triangles = d.geometry.index_count / 3;
     const uint32_t instances = d.skinned ? 1 : d.instance_count;
@@ -177,15 +275,12 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       ++stats_.draws_other_view;
       continue;
     }
-    if (heap != nullptr && d.heap != nullptr && d.heap != heap) {  // its descriptors in a heap we may not bind here
-      ++stats_.draws_other_heap;
-      continue;
-    }
     stats_.draws_shadow += d.shadow;
     if (!d.casts && !noncasters_wanted_) {  // casts nothing in the game, and no check wants it
       ++stats_.draws_noncasting_left_out;
       continue;
     }
+    if (d.stage == DrawRecord::kNoStage) continue;  // nothing staged for it at its list's close (counted there)
     // A character already taken in this frame (another list's draw of it, in a shadow pass or the base pass): the first
     // stands for the others (its instance, its BLAS refit once).
     if (d.skinned && d.primitive != 0 && occurrences(d).taken.count(character(d)) != 0) {
@@ -199,22 +294,12 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     Item it;
     it.d = &d;
     it.triangles = triangles;
-    // A masked section's mask: its pool slot (its copy, when new or due again, is planned once the draw is taken).
-    // A mask never copied yet stays opaque this time.
+    // A masked section's mask: its pool slot, once a list's close copied it there (StageDraws); until then opaque.
     if (d.masked && d.geometry.uvs != 0 && d.geometry.uv_stride != 0) {
-      auto m = draw_masks_.find(d.section);
-      if (m == draw_masks_.end() && draw_masks_.size() < kMaxDrawMasks) {
-        Range pool;
-        if (mask_alloc_.Allocate(256, &pool)) m = draw_masks_.emplace(d.section, DrawMask{pool.offset / 256, 0}).first;
-      }
-      if (m == draw_masks_.end()) {
-        ++stats_.draw_masks_no_room;
-      } else {
-        it.mask = &m->second;
-        if (m->second.copied != 0)
-          it.mask_record = 0xC0000000u | (draws::kMaskGrid - 1) << 21 | (draws::kMaskGrid - 1) << 12 |
-                           (m->second.slot & 0xFFFu);
-      }
+      const auto m = draw_masks_.find(d.section);
+      if (m != draw_masks_.end() && m->second.copied != 0)
+        it.mask_record = 0xC0000000u | (draws::kMaskGrid - 1) << 21 | (draws::kMaskGrid - 1) << 12 |
+                         (m->second.slot & 0xFFFu);
     }
     // Its section.
     uint64_t key = d.section;
@@ -338,13 +423,6 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     stats_.sections_prior += it.prior;
     it.s = &s;
     it.key = key;
-    // Its mask's copy, when due (the slot's bits are read only by records written after it).
-    if (it.mask != nullptr && (it.mask->copied == 0 || frame_ - it.mask->copied >= kDrawMaskRefresh) &&
-        copies < kDrawMaskCopiesPerList) {
-      it.copy_slot = it.mask->slot;
-      it.mask->copied = frame_;
-      ++copies;
-    }
     it.instance_first = list_instances;
     list_instances += instances;
     if (d.skinned && d.primitive != 0) {
@@ -371,7 +449,8 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
   uint32_t geometry_items = 0;
   for (const Item& it : items) geometry_items += it.work != Work::kKeep;
   Range counters;
-  if (items.empty() || ring_full || (geometry_items != 0 && !work_alloc_.Allocate(16 * geometry_items, &counters))) {
+  if (items.empty() || ring_full ||
+      (geometry_items != 0 && !work_alloc_.Allocate(draws::kCounterBytes * geometry_items, &counters))) {
     for (Item& it : items) {
       scratch_alloc_.FreeNow(it.scratch);
       if (it.work == Work::kBuild) UndoBuild(*it.s, it.fresh);  // its BLAS was not built: built again next time
@@ -379,32 +458,24 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     }
     slots_[slot].state = SlotState::kFree;
     stats_.draws_no_room += items.size();
-    for (const Item& it : items)  // their copies were not recorded: due again
-      if (it.copy_slot != kNoWord)
-        for (auto& [section, m] : draw_masks_)
-          if (m.slot == it.copy_slot && m.copied == frame_) m.copied = 0;
     list4->Release();
     return false;
   }
   for (Item& it : items) it.inputs.pGeometryDescs = it.descs.data();  // the items moved
   const uint32_t timing = BeginTiming(list);
-  // The geometry: counters cleared, then a pass per section through the game's heap of its descriptors.
+  // The geometry: counters cleared, then a pass per section, a character's from its staged bones.
   Use(list, work_, &work->work, ListWork::State::kUav);
   Use(list, soup_, &work->soup, ListWork::State::kUav);
-  const D3D12_GPU_VIRTUAL_ADDRESS work_va = work_->GetGPUVirtualAddress();
-  ID3D12DescriptorHeap* bound = heap;  // a game list's heap stays (the records of another were left out above)
+  Use(list, stage_, &work->stage, ListWork::State::kRead);
+  const D3D12_GPU_VIRTUAL_ADDRESS work_va = work_->GetGPUVirtualAddress(), stage_va = stage_->GetGPUVirtualAddress();
   if (geometry_items != 0) {
-    draws::RecordClearCounters(list, work_va, counters.offset, 4 * geometry_items);
+    draws::RecordClearCounters(list, work_va, counters.offset, draws::kCounterBytes / 4 * geometry_items);
     compute::UavBarrier(list);
   }
   uint32_t counter = 0;
+  slots_[slot].bone_sections.clear();
   for (const Item& it : items) {
     if (it.work == Work::kKeep) continue;
-    if (it.d->heap != nullptr && it.d->heap != bound) {
-      ID3D12DescriptorHeap* heaps[] = {it.d->heap};
-      list->SetDescriptorHeaps(1, heaps);
-      bound = it.d->heap;
-    }
     draws::Outputs out;
     out.soup = soup_va;
     if (it.mask_record != 0) {
@@ -414,20 +485,10 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     out.soup_first = it.s->soup.offset;
     out.soup_triangles = soup_triangles_;
     out.counters = work_va;
-    out.counters_offset = counters.offset + 16 * counter++;
-    draws::RecordGeometry(list, it.d->geometry, out);
-  }
-  // Masks due, through the same heaps.
-  for (const Item& it : items) {
-    if (it.copy_slot == kNoWord) continue;
-    if (it.d->heap != nullptr && it.d->heap != bound) {
-      ID3D12DescriptorHeap* heaps[] = {it.d->heap};
-      list->SetDescriptorHeaps(1, heaps);
-      bound = it.d->heap;
-    }
-    Use(list, masks_, &work->masks, ListWork::State::kUav);
-    draws::RecordCopyMask(list, it.d->mask, masks_->GetGPUVirtualAddress(), it.copy_slot);
-    ++stats_.draw_masks_copied;
+    out.counters_offset = counters.offset + draws::kCounterBytes * counter++;
+    const draws::Stage staged = {stage_va, it.d->stage, it.d->stage_rows, it.d->stage_stamp};
+    draws::RecordGeometry(list, it.d->geometry, out, staged, it.work == Work::kBuild);
+    slots_[slot].bone_sections.push_back(it.d->skinned ? it.d->section : 0);
   }
   // The BLASes: built, or refit in place.
   Use(list, soup_, &work->soup, ListWork::State::kRead);
@@ -459,11 +520,6 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
   uint64_t triangles = 0;
   for (const Item& it : items) {
     const DrawRecord& d = *it.d;
-    if (d.heap != nullptr && d.heap != bound) {
-      ID3D12DescriptorHeap* heaps[] = {d.heap};
-      list->SetDescriptorHeaps(1, heaps);
-      bound = d.heap;
-    }
     draws::Instances in;
     in.instances = draw_instances_->GetGPUVirtualAddress();
     in.first = block + it.instance_first;
@@ -483,12 +539,8 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       in.primitive = d.primitive;
       draws::RecordCharacterInstance(list, in);
     } else {
-      in.ids = d.ids;
-      in.id_stride = d.id_stride;
-      in.id_bytes = d.id_bytes;
       in.count = d.instance_count;
-      in.scene = d.scene;
-      draws::RecordPropInstances(list, in);
+      draws::RecordPropInstances(list, in, {stage_va, d.stage, 0, d.stage_stamp});
     }
     triangles += it.triangles;
     stats_.sections_built += it.work == Work::kBuild;
@@ -499,7 +551,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
   for (const Item& it : items) scratch_alloc_.Free(it.scratch, frame_);
   // Exactly the counters: the allocation is rounded up to 256 bytes, and what lies past them is stale.
   if (geometry_items != 0) {
-    AddBulk(slot, Bulk::What::kDrawCounters, 0, 0, {counters.offset, 16 * geometry_items});
+    AddBulk(slot, Bulk::What::kDrawCounters, 0, 0, {counters.offset, draws::kCounterBytes * geometry_items});
     work_alloc_.Free(counters, frame_);
   }
   slots_[slot].check_groups = static_cast<uint32_t>(items.size());
