@@ -921,6 +921,43 @@ int main(int argc, char** argv) {
         }
         check(seen, "a later frame's rebuilds: no section was due in 80 frames");
       }
+
+      // 5. A frame whose sun's draw, and with it the scene, is recorded before its character and prop list is
+      // submitted (session 15's late lists: in menus, while loading, at moments while walking): that list runs before
+      // the lighting on the queue, but the scene was chosen when the sun's draw was recorded. It is counted late and
+      // noted as submitted before the scene's list (build 3 (6)); the scene has none of its instances (until (2)).
+      {
+        const ff7rt::capture::Manager::Stats before = stats();
+        manager.Report();  // the notes so far
+        const uint32_t f5 = frames.game_frame++;
+        Recorded a, b;
+        record(true, 0, f5, &a, view_a);            // F's base pass, no characters
+        record(false, ~size_t{0}, f5, &b, view_a);  // F's characters and props, closed but not yet submitted
+        submit({&a});
+        made.push_back(std::make_unique<Recorded>());
+        Recorded* lighting = made.back().get();
+        gpu.NewList(&lighting->allocator, &lighting->list);
+        ff7rt::capture::Manager::SceneView sv;
+        const bool built = manager.AtSunDraw(lighting->list, &lighting->work, view->GetGPUVirtualAddress(),
+                                             ff7rt::test::FakeViewKey(view_bytes, f5), &sv, &frames_why);
+        manager.AtSunPassDone(lighting->list, &lighting->work);
+        manager.AtClose(lighting->list, &lighting->work);
+        lighting->list->Close();
+        submit({&b, lighting});  // the characters' list first on the queue, then the lighting
+        present();
+        const ff7rt::capture::Manager::Stats after = stats();
+        bool noted = false;
+        for (const std::string& line : manager.Report())
+          noted = noted || (line.find("Late list:") != std::string::npos &&
+                            line.find("before the scene's list is submitted") != std::string::npos);
+        std::printf("a frame's lighting recorded before its characters' list is submitted: the scene %u instances "
+                    "(the environment %u, the list %u); lists counted late %llu, noted as before the scene's list: %s\n",
+                    built ? sv.instances : 0, environment, b.placed,
+                    static_cast<unsigned long long>(after.late_draw_lists - before.late_draw_lists),
+                    noted ? "yes" : "no");
+        check(built && after.late_draw_lists == before.late_draw_lists + 1 && noted,
+              "a frame's lighting recorded first: its characters' list not noted as late before the scene's list");
+      }
     }
   }
 

@@ -600,13 +600,18 @@ void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
       ++stats_.late_draw_lists;  // its scene is built: not in it
       if (late_notes_ < kLateNotesPerWindow) {  // what it is, to find why
         ++late_notes_;
-        char line[400];
+        // Whether the scene's own list (the lighting list with the sun's draw) was submitted before this one: if not,
+        // this list runs before it on the queue and a scene chosen at that submission could take it (build 3 (2)).
+        char line[480];
         snprintf(line, sizeof(line),
                  "Late list: %u character and prop instances of frame %u (%s), submitted %llu presents after its "
-                 "view's scene was built with %u of them; the newest frame index submitted %u.",
+                 "view's scene was built with %u of them, %s; the newest frame index submitted %u.",
                  work->draw_count, work->draw_view_frame,
                  work->depth.globals != 0 ? "with a base pass dispatch" : "no base pass dispatch",
-                 static_cast<unsigned long long>(frame_ - sc.built), sc.draws, newest_view_frame_);
+                 static_cast<unsigned long long>(frame_ - sc.built), sc.draws,
+                 Submitted(sc.record, sc.record_use) ? "the scene's list already submitted"
+                                                     : "before the scene's list is submitted",
+                 newest_view_frame_);
         Note(line);
       }
     }
