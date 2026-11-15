@@ -197,6 +197,9 @@ class Manager {
   bool AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, SceneView* scene,
                  std::string* why);
   void AtSunPassDone(ID3D12GraphicsCommandList* list, ListWork* work);
+  // Stage 2 switched on and off (the add-on's key): off, the characters and props are no longer processed every frame
+  // (only in a check's frame) and no scene is built, so the switch compares the cost too.
+  void SetSceneOn(bool on) { scene_on_ = on; }
 
   // Log lines since the last call, and the checks done since (taken).
   std::vector<std::string> Report();
@@ -624,6 +627,7 @@ class Manager {
   std::atomic<bool> wants_[kPassKinds] = {};
   std::atomic<bool> check_wanted_{false};
   std::atomic<bool> draws_wanted_{false};
+  std::atomic<bool> scene_on_{true};
   bool base_surveys_ = true;  // the next closes survey their base pass dispatches (else only their depth is kept)
   bool masked_surveys_ = true;  // the next closes survey their masked prepass dispatches (rounds due, or every)
   bool check_recorded_ = false;  // one check in flight at a time (sampled, or recorded at the present)

@@ -510,6 +510,51 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
   to the game's temporal upscaler (and Ray Reconstruction later): physically about 1 cm per metre, much sharper than
   the game's blurred cascades.
 
+**Stage 2 in game (built 2026-11-14, stage 2 build 1).** The facts (Kalm, `tools/rdc_lighting_state.py`,
+`captures/lighting_state_f8775`; `docs/recon.md` "The lighting list"): the whole lighting is one command list of the
+RHI thread, submitted after the base pass lists; the light attenuation texture is cleared and stays a render target
+through the static shadow projection (write mask .x .y, blend min) and the two cascades (.x .y, alpha blend), and one
+barrier right before the sun's draw (14480) makes it ALL_SHADER_RESOURCE; the sun's draw binds scene colour and the
+read-only depth, and its pixel shader's one SRV table holds the scene depth (t2), G-buffers A (t3) and B (t4); no
+compute work comes before it in that list.
+- *At the sun's draw* (`addon.cpp` AtSunDraw): the pipeline is the sun's when its vertex shader has
+  `DrawRectangleParameters` and its pixel shader `LightAttenuationTexture`, `DeferredLightUniforms` and
+  `SceneTexturesStruct_GBufferBTexture` (registers by reflection); the attenuation texture is render target 0 of the
+  list's sun projection draws (pixel shader with `ShadowDepthTexture` or `StaticShadowDepthTileData`, write mask .x
+  .y), its state followed through the list's barriers. Then: the frame's scene (below), our pass (`sun_pass.cpp`:
+  the texture to RENDER_TARGET, our render target view, a full-screen triangle of `SunPS` writing .x and .y, the
+  texture back) reading the scene depth and G-buffers through one-descriptor tables into the game's own table (no
+  heap change) and the direction from the game's `DeferredLightUniforms`; then the game's render targets and depth,
+  graphics root signature with every root argument set in the list (an unseen root buffer: no pass), compute state
+  (when set in the list), pipeline and topology back. Delete (M4, `SunShadowsKey`) switches ours and the game's,
+  with the per-frame scene work.
+- *Frames by submission order.* Unreal 4.26 records base pass lists on worker threads, which can close frame F+1's
+  lists before F is presented; but its RHI thread submits a frame's base pass lists before it records that frame's
+  lighting. So nothing is tied to our present counter: each list's character and prop instances go into a block of a
+  ring and count for the frame once the list is submitted; the environment's instances are written at the sun's draw
+  with the sun's own View (and the last submitted base pass's `$Globals` for `MassiveEnvironmentOrigin`); a
+  character's occurrence (two characters of one mesh, each its own BLAS) is counted per frame by its View's
+  `View_StateFrameIndex`, read by the CPU from the game's upload buffer; the depth check's sample belongs to the
+  frame its list is submitted in. A list with characters submitted after its frame's sun's draw is counted in the log
+  (it would be left out of that frame's shadows).
+- *The scene every frame* (`capture_manager.cpp`): each character's and prop's section kept with its BLAS (props
+  built once, again every 600 frames; characters skinned and refit every frame, built again every 64 frames,
+  staggered; masked ones rebuilt non-opaque once their mask is in; dropped after 120 frames unseen); at the sun's
+  draw, the environment's instances, the submitted blocks copied after them and the TLAS, recorded in the game's list
+  (two scene regions and TLASes alternating, BLAS tables in a fenced upload ring).
+- *Offline* (`tests/sun_shadow_test.cpp`, `tests/draws_test.cpp --timing`, all clean under GPU-based validation):
+  the pixel pass equals the compute form on every Kalm pixel, leaves .z and .w alone, and a stand-in for the game's
+  sun draw after it is bit-identical to its draw over the expected texture (breaking any one restore fails it); in a
+  frame of its own the TLAS built at the stand-in sun's draw (45,335 instances) gives the same shadows; with frame
+  F+1's character list closed before F's lighting, F's scene holds one frame's instances and F+1's its own, both
+  right. GPU without the debug layer: the pass 0.4-0.6 ms at 1920 x 1080, the frame's instances and TLAS about 0.35
+  ms, skinning and refitting all of Kalm's characters 0.22-0.24 ms (building them 1.3-1.5 ms).
+- *Session 14 pass:* the log shows our pass on every sun draw in the open world (sun draws = our passes, skips with
+  understood reasons only), no character lists late, the views' frame index read; the user sees ray-traced shadows
+  (Delete switches): contact shadows under feet and props, leaf-shaped palm shadows, no acne or light leaks, hair not
+  speckled, characters' shadows moving with them; the GPU time of the scene and pass in the log, and the frame rate
+  with ours against the game's at the same spot; no hang, no flicker between ours and the game's, a clean exit.
+
 **Stage 3: ray-traced ambient occlusion, then local-light shadows**, with the same kinds of checks.
 
 **Stage 4: materials at hit points** (needed for GI and reflections). Decide from stage 0 and 1 facts between:

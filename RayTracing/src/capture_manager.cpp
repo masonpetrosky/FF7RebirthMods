@@ -1789,7 +1789,7 @@ void Manager::DropSections() {
 bool Manager::AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
                         SceneView* scene, std::string* why) {
   std::lock_guard lock(mutex_);
-  if (readback_bytes_ == nullptr || !settings_.frame_scene || scene_instances_ == nullptr) {
+  if (readback_bytes_ == nullptr || !settings_.frame_scene || !scene_on_ || scene_instances_ == nullptr) {
     *why = "no scene every frame";
     return false;
   }
@@ -2521,8 +2521,9 @@ void Manager::UpdateWants() {
   wants_[Index(PassKind::kMasked)] = everything || rounds_due;
   // Every frame's draws for the scene (else only the frame the check samples), and every frame's base pass close for
   // its environment instances.
-  draws_wanted_ = settings_.frame_scene || (check_wanted_ && !check_recorded_);
-  wants_[kB] = settings_.frame_scene || base_surveys_ || close || (check_wanted_ && !check_recorded_);
+  const bool scene = settings_.frame_scene && scene_on_;
+  draws_wanted_ = scene || (check_wanted_ && !check_recorded_);
+  wants_[kB] = scene || base_surveys_ || close || (check_wanted_ && !check_recorded_);
 }
 
 void Manager::AtPresent(ID3D12CommandQueue* queue) {

@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "accel.hpp"
+#include "ray_passes.hpp"
 #include "compute.hpp"
 #include "draws.hpp"
 #include "fake_draws.hpp"
@@ -128,7 +129,7 @@ int main(int argc, char** argv) {
   ID3D12Device5* device5 = nullptr;
   std::string error;
   if (FAILED(gpu.device->QueryInterface(IID_PPV_ARGS(&device5))) || !ff7rt::draws::Initialize(gpu.device, &error) ||
-      !ff7rt::accel::Initialize(gpu.device, &error)) {
+      !ff7rt::test::InitializeRayPasses(gpu.device, &error)) {
     std::printf("initialize: %s\n", error.c_str());
     return 2;
   }
@@ -282,7 +283,7 @@ int main(int argc, char** argv) {
     list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
     list4->Release();
     ff7rt::compute::UavBarrier(list);
-    ff7rt::accel::RecordRayTest(list, tlas->GetGPUVirtualAddress(), rays->GetGPUVirtualAddress(), ray_count,
+    ff7rt::test::RecordRayTest(list, tlas->GetGPUVirtualAddress(), rays->GetGPUVirtualAddress(), ray_count,
                                 hits->GetGPUVirtualAddress());
   };
 
@@ -589,6 +590,6 @@ int main(int argc, char** argv) {
     ff7rt::compute::Release(r);
   device5->Release();
   ff7rt::draws::Shutdown();
-  ff7rt::accel::Shutdown();
+  ff7rt::test::ShutdownRayPasses();
   return pass ? 0 : 1;
 }

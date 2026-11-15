@@ -276,6 +276,28 @@ tex 3904, 1920 x 1080 `B8G8R8A8`, saved before 14422, at 14429 and before the su
   shadow. Local lights use `RadialVertexMain` (light volumes) with the same pixel shader's other permutations.
 So our visibility goes into `.x` and `.y` (write mask red and green), `.z` stays the game's.
 
+## The lighting list (2026-11-14)
+
+Kalm, `tools/rdc_submissions.py` from 13960 (`captures/submissions_f8775_lighting`) and `tools/rdc_lighting_state.py`
+over 14199-14490 with the state at 14422, 14430, 14433 and 14481 (`captures/lighting_state_f8775`):
+- Everything from the SSAO (14258) through the sun (14481), SampleGI, SSR and the composite is ONE command list
+  (14199-15536), the RHI thread's own, submitted after the character lists (12298) and two small lists in between. In
+  Unreal 4.26 the base pass lists are translated by worker tasks (they may close before the RHI thread presents the
+  frame before), and the RHI thread submits them (its wait-and-submit command) before it goes on recording the frame's
+  lighting: so at the sun's draw, the lists submitted since the last present are exactly that frame's.
+- The light attenuation texture (res3904) is cleared at 14412 and is the render target (`RENDER_TARGET`) of the static
+  projection (14422: write mask 3 = .x .y, blend One/One Min) and the cascades (14430, 14433: write mask 3,
+  SrcAlpha/InvSrcAlpha Add: their fade), with the read-only scene depth (res2289, D32S8) bound for depth bounds
+  tests; draws into a 3D texture follow (14434-14464: the translucency lighting volume); then one barrier (14480)
+  takes it `RENDER_TARGET` -> `ALL_SHADER_RESOURCE` right before the sun's draw.
+- The sun's draw (14481): `DrawIndexedInstanced` of 3 indices, viewport and scissor 1920 x 1080, render target scene
+  colour (res2374, R16G16B16A16_FLOAT) with the read-only depth; vertex shader View (b0) and `DrawRectangleParameters`
+  (b1); pixel shader one SRV table (t0 blue noise, t1 thin film, t2 scene depth, t3-t7 G-buffers A-E, t8 SSAO, t9
+  light attenuation, t10 closest HZB), `$Globals` b0, View b1, `DeferredLightUniforms` b2 as root constant buffers;
+  root signature res3957 of 7 parameters. No compute work in the list before it (only draws from 14199 to 14481).
+- `View_StateFrameIndex` is at byte 2800 of the View uniform buffer in the sun's pixel shader and in the characters'
+  and props' vertex shaders alike (the same View layout everywhere).
+
 ## What casts the game's shadows (2026-11-08)
 
 Kalm, every indexed draw with its depth target (`tools/rdc_draw_targets.py`, `captures/draw_targets_f8775`) and the

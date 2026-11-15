@@ -1005,7 +1005,8 @@ void SkipSun(const std::string& why) {
   g_sun_skip_why = why;
 }
 
-// A sun shadow projection draw: its render target is the light attenuation texture (a 2D B8G8R8A8 texture), in
+// A sun shadow projection draw: its render target is the light attenuation texture (B8G8R8A8 in Kalm; any single-sample
+// 2D format is taken, in case another add-on such as RenoDX upgraded it: the pass makes a pipeline per format), in
 // RENDER_TARGET now.
 void NoteAttenuation(command_list* cmd_list, CommandListData& data) {
   ++g_sun_projection_draws;
@@ -1015,9 +1016,8 @@ void NoteAttenuation(command_list* cmd_list, CommandListData& data) {
   if (r.handle == 0) return;
   auto* texture = reinterpret_cast<ID3D12Resource*>(r.handle);
   const D3D12_RESOURCE_DESC desc = texture->GetDesc();
-  const DXGI_FORMAT format = ff7rt::sun::TargetFormat(desc.Format);
-  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
-      (format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_R8G8B8A8_UNORM))
+  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
+      desc.DepthOrArraySize != 1)
     return;
   data.attenuation = texture;
   data.attenuation_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -1206,6 +1206,7 @@ void OnInitDevice(device* dev) {
     std::string error;
     if (g_manager.Initialize(native, g_settings, &error)) {
       g_manager_ready = true;
+      g_manager.SetSceneOn(g_sun_enabled);
       if (g_settings.frame_scene) {
         std::string sun_error;
         std::lock_guard lock(g_sun_mutex);
@@ -1269,6 +1270,7 @@ void OnPresent(command_queue* queue, swapchain*, const rect*, const rect*, uint3
   static bool sun_key_down = false;
   if (KeyPressed(g_sun_key, sun_key_down)) {
     g_sun_enabled = !g_sun_enabled;
+    g_manager.SetSceneOn(g_sun_enabled);
     Log(reshade::log::level::info, g_sun_enabled ? "Sun shadows: ours (ray traced)." : "Sun shadows: the game's.");
   }
   static uint64_t window_start = Now();
@@ -1479,7 +1481,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     case DLL_PROCESS_ATTACH:
       if (!reshade::register_addon(module)) return FALSE;
       Initialize(module);
-      ff7rt::Descriptors::RegisterEvents(false);  // layouts only: no descriptor mirror
+      ff7rt::Descriptors::RegisterEvents();
       reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
       reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
       reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);

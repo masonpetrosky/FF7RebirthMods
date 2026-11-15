@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "accel.hpp"
+#include "ray_passes.hpp"
 #include "capture.hpp"
 #include "compute.hpp"
 #include "gpu.hpp"
@@ -212,7 +213,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   std::string error;
-  if (!ff7rt::capture::Initialize(gpu.device, &error) || !ff7rt::accel::Initialize(gpu.device, &error)) {
+  if (!ff7rt::capture::Initialize(gpu.device, &error) || !ff7rt::test::InitializeRayPasses(gpu.device, &error)) {
     std::printf("Initialize failed: %s\n", error.c_str());
     return 1;
   }
@@ -304,7 +305,7 @@ int main(int argc, char** argv) {
   const uint32_t instance_count = static_cast<uint32_t>(instance_table.size() / 4);
   ID3D12Resource* tables[4] = {gpu.Upload(control_points), gpu.Upload(instance_table), gpu.Upload(group_table),
                                gpu.Upload(blas_table)};
-  ff7rt::accel::InstanceInputs in;
+  ff7rt::test::InstancePassInputs in;
   in.control_points = tables[0]->GetGPUVirtualAddress();
   in.instances = tables[1]->GetGPUVirtualAddress();
   in.groups = tables[2]->GetGPUVirtualAddress();
@@ -329,7 +330,7 @@ int main(int argc, char** argv) {
   gpu.Run([&](ID3D12GraphicsCommandList* list) {
     ID3D12GraphicsCommandList4* list4 = nullptr;
     list->QueryInterface(IID_PPV_ARGS(&list4));
-    ff7rt::accel::RecordInstances(list, in, descs->GetGPUVirtualAddress());
+    ff7rt::test::RecordInstances(list, in, descs->GetGPUVirtualAddress());
     ff7rt::compute::Transition(list, descs, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
@@ -338,7 +339,7 @@ int main(int argc, char** argv) {
     desc.ScratchAccelerationStructureData = tlas_scratch->GetGPUVirtualAddress();
     list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
     ff7rt::compute::UavBarrier(list);  // the TLAS is read next
-    ff7rt::accel::RecordRayTest(list, tlas->GetGPUVirtualAddress(), ray_buffer->GetGPUVirtualAddress(), ray_count,
+    ff7rt::test::RecordRayTest(list, tlas->GetGPUVirtualAddress(), ray_buffer->GetGPUVirtualAddress(), ray_count,
                                 hits->GetGPUVirtualAddress());
     list4->Release();
   });
@@ -415,7 +416,7 @@ int main(int argc, char** argv) {
   for (ID3D12Resource* r : {blas_buffer, scratch, descs, tlas, tlas_scratch, ray_buffer, hits}) Release(r);
   for (Group& g : groups) Release(g.soup_buffer);
   device5->Release();
-  ff7rt::accel::Shutdown();
+  ff7rt::test::ShutdownRayPasses();
   ff7rt::capture::Shutdown();
   return pass ? 0 : 1;
 }

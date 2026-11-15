@@ -357,17 +357,18 @@ int main(int argc, char** argv) {
                 "[--image <file>] [--detail <file>] [--hair-bias <cm>]\n");
     return 2;
   }
-  bool gbv = false;
+  bool gbv = false, timing = false;  // --timing: no debug layer, for the GPU times as in the game
   std::string image, detail;
   float hair_bias = 8.0f;
   for (int i = 9; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
+    if (std::string(argv[i]) == "--timing") timing = true;
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image = argv[++i];
     if (std::string(argv[i]) == "--detail" && i + 1 < argc) detail = argv[++i];
     if (std::string(argv[i]) == "--hair-bias" && i + 1 < argc) hair_bias = std::stof(argv[++i]);
   }
   ff7rt::test::Gpu gpu;
-  if (!gpu.Init(gbv)) {
+  if (!gpu.Init(gbv, !timing)) {
     std::printf("no device\n");
     return 2;
   }

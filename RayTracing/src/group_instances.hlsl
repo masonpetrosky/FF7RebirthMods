@@ -1,6 +1,6 @@
 // TLAS instances for one captured rendering group in game (docs/plan.md, stage 1): one D3D12_RAYTRACING_INSTANCE_DESC
 // per control point of our copy, its BLAS that of the control point's prefab (control point +0 & 0x3FFFFFFF; no BLAS:
-// the instance is inactive), its transform the game's own (accel_instances.hlsl, checked in tests/rt_test.cpp):
+// the instance is inactive), its transform the game's own (as tests/accel_instances.hlsl, checked in tests/rt_test.cpp):
 //   translated world = rotate(q, p) + (PreViewTranslation + ((control point + group origin) + MassiveEnvironmentOrigin))
 // with MassiveEnvironmentOrigin from the base pass's $Globals and PreViewTranslation from its View, read here from
 // the game's own constant buffers of that dispatch. The instance's ID is its prefab's first mesh record (alpha.hlsli),

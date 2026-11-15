@@ -30,15 +30,14 @@ function(shader symbol file profile entry)
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
 endfunction()
-shader(kReadTestClear read_test.hlsl cs_6_0 Clear)
-shader(kReadTestMain read_test.hlsl cs_6_0 Main)
 shader(kCaptureClearCounters capture_cut.hlsl cs_6_0 ClearCounters)
 shader(kCaptureCut capture_cut.hlsl cs_6_0 Cut)
 shader(kCaptureDecodeClear capture_decode.hlsl cs_6_0 ClearCounters)
 shader(kCaptureSize capture_decode.hlsl cs_6_0 Size)
 shader(kCaptureDecode capture_decode.hlsl cs_6_0 Decode)
-shader(kAccelInstances accel_instances.hlsl cs_6_0 Main)
-shader(kRayTest ray_test.hlsl cs_6_5 Main)
+# The offline tests' own instance and ray passes (tests/ray_passes.cpp).
+shader(kAccelInstances ../tests/accel_instances.hlsl cs_6_0 Main)
+shader(kRayTest ../tests/ray_test.hlsl cs_6_5 Main)
 # Our passes at the game's culling, LOD, meshlet and base passes and its masked prepass (game_survey.hlsl), one set
 # per pass kind.
 foreach(kind Culling=1 Lod=2 Meshlet=3 Base=4 Masked=5)
@@ -93,16 +92,6 @@ set_target_properties(FF7RebirthRayTracing PROPERTIES SUFFIX ".addon64")
 add_executable(reflect_test tests/reflect_test.cpp src/dxil_names.cpp src/shader_reflection.cpp)
 target_include_directories(reflect_test PRIVATE src)
 
-# Offline check of the GPU read test on synthetic data in the game's formats, with the debug layer
-# (tests/read_test_test.cpp).
-add_executable(read_test_test tests/read_test_test.cpp src/read_test.cpp ${SHADER_HEADERS})
-target_include_directories(read_test_test PRIVATE src ${SHADER_DIR})
-target_link_libraries(read_test_test PRIVATE d3d12)
-
-# Offline check of which environment mesh shader variants the read test can use (tests/env_variant_test.cpp).
-add_executable(env_variant_test tests/env_variant_test.cpp src/env_variant.cpp src/shader_reflection.cpp)
-target_include_directories(env_variant_test PRIVATE src)
-
 # Offline check of the environment capture's cut on real game data (tests/cut_test.cpp, the folder from
 # tools/export_cut_reference.py).
 add_executable(cut_test tests/cut_test.cpp src/capture.cpp src/compute.cpp ${SHADER_HEADERS})
@@ -117,7 +106,8 @@ target_link_libraries(decode_test PRIVATE d3d12)
 
 # Offline check of the acceleration structures over the capture: one dispatch's BLASes, instances and TLAS, rays
 # against two CPU references (tests/rt_test.cpp, the folder from tools/export_rt_reference.py).
-add_executable(rt_test tests/rt_test.cpp src/capture.cpp src/accel.cpp src/compute.cpp ${SHADER_HEADERS})
+add_executable(rt_test tests/rt_test.cpp tests/ray_passes.cpp src/capture.cpp src/accel.cpp src/compute.cpp
+               ${SHADER_HEADERS})
 target_include_directories(rt_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(rt_test PRIVATE d3d12)
 
@@ -140,7 +130,8 @@ target_include_directories(masks_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(masks_test PRIVATE d3d12)
 
 # Offline check of the character and prop passes on Kalm's base pass draws (tests/draws_test.cpp).
-add_executable(draws_test tests/draws_test.cpp src/draws.cpp src/accel.cpp src/compute.cpp ${SHADER_HEADERS})
+add_executable(draws_test tests/draws_test.cpp tests/ray_passes.cpp src/draws.cpp src/accel.cpp src/compute.cpp
+               ${SHADER_HEADERS})
 target_include_directories(draws_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(draws_test PRIVATE d3d12)
 
