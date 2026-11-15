@@ -343,6 +343,33 @@ shadow passes' pixel shaders (`tools/rdc_draw_ps.py` with `RDC_MIN_TARGETS=0`, `
   buffer, first index, count) are kept for the session, and a base pass section none of them drew goes into our TLAS
   without the instance mask's casters bit, which the sun's rays ask for (`draws.hpp`).
 
+## The sun's shadow passes' draws (2026-11-15)
+
+Kalm, for casters out of view (stage 2 build 3): every skinned and GPU scene draw of the cascades (8912-11031) and
+of the base pass (12323-13958) with what it binds (`tools/rdc_shadow_draws.py`, `captures/shadow_draws_f8775`), read
+with `tools/shadow_draws_report.py`.
+- Two cascades in the atlas: the near one 13 draws, the far one 196. 183 skinned (`BoneMatrices`, `View`,
+  `Primitive` and `ShadowDepthPass`, 27 also `$Globals`), 26 GPU scene: 22 with `View_PrimitiveSceneData` alone,
+  their primitive IDs a per-instance `R32_UINT` at `ATTRIBUTE1` (slot 2), and 4 with `LocalVF` and the base pass's
+  `ATTRIBUTE13` (slot 1). The other vertex inputs are the base pass's: positions in slot 0, bone indices and weights
+  in slot 3, the first UVs at `ATTRIBUTE5` (slot 2).
+- Each cascade binds a View of its own (elsewhere in the same upload buffer) with the base pass's
+  `View_StateFrameIndex` (8777) and `View_PreViewTranslation`: our ViewKey is the same, so the cascades' draws are
+  the main view's and are placed in its translated world.
+- The same character in both: 111 of the 183 skinned shadow draws have a base pass draw with the same section and
+  the same `Primitive` constant buffer (resource and offset), and with it the same `BoneMatrices` view and
+  `LocalToWorld`. No shadow draw has a base pass Primitive with another section (the same LODs).
+- Only in the shadow passes: 54 of the 113 characters' Primitive buffers (72 draws), 10.4-54.7 m from the camera,
+  by their origin in the main view's clip space 51 outside the view, 2 behind the camera, 1 inside (hidden); and all
+  26 props' primitive IDs there (22 sections, 14-49 m), 21 outside the view and 5 inside (no vertex shader draw of
+  the base pass draws them: hidden, or drawn by the environment's mesh shaders).
+- What the base pass draws and the cascades do not is its non-casters: 42 sections of casting characters (faces,
+  eyes: 31,798 triangles), 18 characters of one 225-425 triangle mesh each (13.7-28.4 m) and its 18 props (the lamp
+  posts and lanterns). Every character in view that casts at all is in the cascades.
+- So the cascades hold every caster near enough to shadow the game's picture, in view and out of it; of the far
+  cascade's characters about half are out of view (54 Primitive buffers to the 59 also in the base pass).
+- Order: the cascades' lists run (11119) before the base pass's lists and the lighting (14481).
+
 ## Our sun shadows against the game's (2026-11-08, offline)
 
 `tests/sun_shadow_test.cpp` on Kalm: one ray per pixel (`src/sun_shadow.hlsl`) from the scene depth's surface, offset
