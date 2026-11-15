@@ -1,0 +1,79 @@
+"""A game session's FF7RebirthRayTracing lines in ReShade.log, one line per log window.
+
+python tools/session_summary.py [<ReShade.log>] [--since HH:MM:SS]
+Per window: presents a second; sun draws, our passes, skipped (and the last reason); scenes built; character lists
+late; sections left out for a pending build; checks against the sun's scene, their own, dropped, and their share
+within 1%; our GPU time a present (the scene, the pass); our callbacks' CPU time a frame (the character and prop
+draws, the list closes, and of those the capture's own work under its lock); which shadows. Then our warnings and
+notes about late lists. The default log is the game's (Win64).
+"""
+import re
+import sys
+
+path = r'C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64\ReShade.log'
+since = None
+args = sys.argv[1:]
+if args and not args[0].startswith('--'):
+    path = args.pop(0)
+if '--since' in args:
+    since = args[args.index('--since') + 1]
+
+time_re = re.compile(r'^(\d\d:\d\d:\d\d):\d+')
+
+
+def num(pattern, text, cast=float):
+    m = re.search(pattern, text)
+    return cast(m.group(1)) if m else None
+
+
+rows, notes, window = [], [], {}
+for line in open(path, encoding='utf-8', errors='replace').read().splitlines():
+    m = time_re.match(line)
+    t = m.group(1) if m else ''
+    if (since and t and t < since) or 'FF7 Rebirth Ray Tracing' not in line:
+        continue
+    if ' frames in ' in line and 'Per frame' in line:
+        if window:
+            rows.append(window)
+        window = {'t': t, 'frames': num(r'(\d+) frames in', line), 'seconds': num(r'frames in ([\d.]+) s', line),
+                  'cb': num(r"callbacks: ([\d.]+) us", line), 'cb_draws': num(r'character and prop draws ([\d.]+)', line),
+                  'cb_closes': num(r'list closes ([\d.]+)', line)}
+    elif 'Sun shadows ' in line and 'sun draws' in line:
+        window['sun'] = tuple(num(p, line, int) for p in (r'sun draws (\d+)', r'our passes (\d+)', r'skipped (\d+)'))
+        why = re.search(r'\(last: (.*?)\); shadow', line)
+        window['why'] = why.group(1) if why else ''
+        window['state'] = re.search(r'Sun shadows ([^:]+):', line).group(1)
+    elif 'Characters and props kept:' in line:
+        window['tlases'] = num(r'TLASes built (\d+)', line, int)
+        window['late'] = num(r"after their view's scene (\d+)", line, int)
+        window['pending'] = num(r'unsubmitted list that builds them (\d+)', line, int)
+        window['checks'] = tuple(num(p, line, int) for p in (
+            r"Checks against the sun's scene (\d+)", r"Checks against the sun's scene \d+, against their own (\d+)",
+            r"against their own \d+, dropped (\d+)"))
+    elif 'GPU time of our work' in line:
+        window['gpu'] = num(r'work: ([\d.]+) ms a present', line)
+        window['gpu_scene'] = num(r"scenes at the sun's draw ([\d.]+)", line)
+        window['gpu_pass'] = num(r"the sun's pass ([\d.]+)", line)
+        window['lock_closes'] = num(r'lock, us a present: list closes ([\d.]+)', line)
+    elif 'Check: ' in line:
+        window.setdefault('within', []).append(num(r'within 1% \d+ \(([\d.]+)%\)', line))
+    elif 'Late list:' in line or 'left alone' in line or '| ERROR' in line or '| WARN' in line:
+        notes.append(line[:300])
+if window:
+    rows.append(window)
+
+print('time      fps    sun draws/passes/skip  TLASes late pend  checks sun/own/drop  within1%  GPU ms (scene, pass)  '
+      'CPU us a frame: all, draws, closes (in lock)')
+for w in rows:
+    fps = w['frames'] / w['seconds'] if w.get('frames') and w.get('seconds') else 0
+    sun = w.get('sun', (0, 0, 0))
+    ch = w.get('checks', (0, 0, 0))
+    within = ' '.join(f'{x:.1f}' for x in w.get('within', []) if x is not None)
+    print(f"{w['t']}  {fps:5.1f}  {sun[0] or 0:6}/{sun[1] or 0:6}/{sun[2] or 0:4}  {w.get('tlases') or 0:6} "
+          f"{w.get('late') or 0:4} {w.get('pending') or 0:4}  {ch[0] or 0:3}/{ch[1] or 0:3}/{ch[2] or 0:3}         "
+          f"{within:8}  {w.get('gpu') or 0:.3f} ({w.get('gpu_scene') or 0:.3f}, {w.get('gpu_pass') or 0:.3f})  "
+          f"{w.get('cb') or 0:.0f}, {w.get('cb_draws') or 0:.0f}, {w.get('cb_closes') or 0:.0f} "
+          f"({w.get('lock_closes') or 0:.0f})  {w.get('state', '')}"
+          f"{(' skip: ' + w['why']) if w.get('why') else ''}")
+for n in notes:
+    print('NOTE', n)

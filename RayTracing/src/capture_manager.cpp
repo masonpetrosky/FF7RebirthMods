@@ -3,6 +3,7 @@
 #include "capture_manager.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -436,6 +437,7 @@ void Manager::Shutdown() {
   view_frame_known_ = false;
   draw_ring_next_ = 0;
   sections_.clear();
+  draw_frames_ = 0;
   occurrence_views_.clear();
   draw_masks_.clear();
   copies_ = work_ = soup_ = soup_uv_ = masks_ = records_ = blas_ = scratch_ = survey_ = readback_ = bulk_ = upload_ =
@@ -460,6 +462,19 @@ void Manager::Shutdown() {
   groups_.clear();
   globals_.clear();
 }
+
+namespace {
+// Adds the time from its making to its end to a total, in nanoseconds.
+struct CpuTimer {
+  explicit CpuTimer(uint64_t* total) : total(total) {}
+  ~CpuTimer() {
+    *total += static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
+  }
+  uint64_t* total;
+  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+};
+}  // namespace
 
 uint32_t Manager::AllocateSlot(Purpose purpose) {
   for (uint32_t i = 0; i < kSlots; ++i) {
@@ -1394,6 +1409,7 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
 // of a view (RecordScene) takes the blocks of the lists submitted with that view.
 void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   if (work->draws.empty()) return;
+  const CpuTimer cpu(&stats_.cpu_ns[kCpuDraws]);
   std::vector<DrawRecord> records;
   records.swap(work->draws);
   const auto occurrences = [&](const DrawRecord& d) -> std::unordered_map<uint64_t, uint32_t>& {
@@ -1425,6 +1441,9 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     Work work = Work::kKeep;
     uint32_t triangles = 0, instance_first = 0;
     uint32_t mask_record = 0, copy_slot = kNoWord;  // masked: its mask's record; the mask's copy due in this list
+    bool prior = false;   // refits or places the section's prior BLAS (its last build's list is not submitted)
+    bool opaque = true;   // its BLAS's opacity: its instance's ID names a mesh record when it is not
+    bool fresh = false;   // its BLAS range was allocated in this list (never used by the GPU yet)
     DrawMask* mask = nullptr;                        // masked: its mask in the pool
     Range scratch;
     std::vector<accel::SoupGeometry> geometries;
@@ -1474,7 +1493,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
       key = (d.section ^ (0x9E3779B97F4A7C15ull * (uint64_t{before} + 1))) * 0xBF58476D1CE4E5B9ull;
     }
     Section& s = sections_[key];
-    s.last = frame_;
+    s.last = draw_frames_;
     // A masked section's mesh record (alpha.hlsli), one for as long as the section is kept.
     if (it.mask_record != 0 && s.record.bytes == 0 && !records_alloc_.Allocate(8, &s.record)) {
       ++stats_.draw_masks_no_room;
@@ -1484,20 +1503,31 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     const bool changed = s.built == 0 || s.triangles != triangles || s.skinned != d.skinned || s.opaque != opaque;
     const bool due = frame_ >= s.rebuild;
     // A BLAS that a list not yet submitted builds: that list may run on the GPU after this one (lists of two frames
-    // close interleaved), so no other list refits it, builds it again or places it until it is submitted (the section
-    // is left out of this list: one frame without it).
-    if (s.build_slot != kNoWord && s.build_slot != slot && slots_[s.build_slot].use == s.build_use &&
-        slots_[s.build_slot].state == SlotState::kRecorded) {
+    // close interleaved), so this one keeps to the BLAS before that build (Section::prior) when it is of this draw's
+    // shape, and leaves the section out otherwise (one frame without it).
+    const bool pending = s.build_slot != kNoWord && s.build_slot != slot && slots_[s.build_slot].use == s.build_use &&
+                         slots_[s.build_slot].state == SlotState::kRecorded;
+    if (!pending && s.prior.bytes != 0) {  // the build's list is submitted: no list takes the prior any more
+      blas_alloc_.Free(s.prior, frame_);
+      s.prior = Range{};
+    }
+    if (pending && (s.prior.bytes == 0 || s.prior_triangles != triangles || s.prior_opaque != opaque ||
+                    s.skinned != d.skinned)) {
       ++stats_.sections_pending;
       continue;
     }
+    it.prior = pending;
     const bool budget = builds_this_frame_ < settings_.blas_builds_per_frame &&
                         triangles_this_frame_ + triangles <= settings_.blas_triangles_per_frame;
-    if (changed && !budget && builds_this_frame_ != 0) {  // a section with no BLAS of this shape waits a frame
+    if (!it.prior && changed && !budget && builds_this_frame_ != 0) {  // no BLAS of this shape: it waits a frame
       ++stats_.sections_waiting;
       continue;
     }
-    it.work = changed || (due && budget) ? Work::kBuild : d.skinned ? Work::kRefit : Work::kKeep;
+    it.opaque = opaque;
+    it.work = it.prior ? (d.skinned ? Work::kRefit : Work::kKeep)
+              : changed || (due && budget) ? Work::kBuild
+              : d.skinned ? Work::kRefit
+                          : Work::kKeep;
     // Its BLAS's inputs: a character's allows updates; a masked one is not opaque (its candidates test the mask).
     if (it.work != Work::kKeep) {
       if (it.work == Work::kBuild && s.soup.bytes < triangles) {
@@ -1525,25 +1555,35 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
         known = draw_prebuilds_.emplace(prebuild_key, info).first;
       }
       const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO& info = known->second;
-      // A new range when the old one is too small, and when the section's opacity changes: the instances written
-      // before (which a scene may still take, a check's built a frame late) keep a BLAS of their own opacity, as their
-      // IDs say (a mesh record or none).
-      if (it.work == Work::kBuild &&
-          (s.blas.bytes < info.ResultDataMaxSizeInBytes || (s.built != 0 && s.opaque != opaque))) {
-        if (s.blas.bytes != 0) blas_alloc_.Free(s.blas, frame_);
-        s.blas = Range{};
-        if (info.ResultDataMaxSizeInBytes > blas_bytes_ ||
-            !blas_alloc_.Allocate(static_cast<uint32_t>(info.ResultDataMaxSizeInBytes), &s.blas)) {
-          ++stats_.draws_no_room;
-          s.built = 0;
-          continue;
+      // Built again: into a range of its own, the BLAS before kept as the prior for the lists that close before this
+      // one is submitted (instances written before also keep a BLAS of their own opacity, as their IDs say). Built
+      // first (or after a failed build): into its range when that is big enough (no list takes it meanwhile).
+      if (it.work == Work::kBuild) {
+        if (s.built != 0 && s.blas.bytes != 0) {
+          if (s.prior.bytes != 0) blas_alloc_.Free(s.prior, frame_);
+          s.prior = s.blas;
+          s.prior_opaque = s.opaque;
+          s.prior_triangles = s.triangles;
+          s.blas = Range{};
+        } else if (s.blas.bytes != 0 && s.blas.bytes < info.ResultDataMaxSizeInBytes) {
+          blas_alloc_.Free(s.blas, frame_);
+          s.blas = Range{};
+        }
+        if (s.blas.bytes == 0) {
+          if (info.ResultDataMaxSizeInBytes > blas_bytes_ ||
+              !blas_alloc_.Allocate(static_cast<uint32_t>(info.ResultDataMaxSizeInBytes), &s.blas)) {
+            ++stats_.draws_no_room;
+            UndoBuild(s, false);
+            continue;
+          }
+          it.fresh = true;
         }
       }
       const uint64_t scratch = it.work == Work::kBuild ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
       if (scratch > scratch_bytes_ || !scratch_alloc_.Allocate(static_cast<uint32_t>(std::max<uint64_t>(scratch, 256)),
                                                                &it.scratch)) {
         ++stats_.draws_no_room;
-        if (it.work == Work::kBuild) s.built = 0;  // its BLAS is not this shape: built when there is room
+        if (it.work == Work::kBuild) UndoBuild(s, it.fresh);  // built when there is room
         continue;
       }
       if (it.work == Work::kBuild) {
@@ -1559,9 +1599,10 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
         s.skinned = d.skinned;
         s.opaque = opaque;
       }
-    } else if (s.blas.bytes == 0) {
+    } else if ((it.prior ? s.prior : s.blas).bytes == 0) {
       continue;  // never built
     }
+    stats_.sections_prior += it.prior;
     it.s = &s;
     it.key = key;
     // Its mask's copy, when due (the slot's bits are read only by records written after it).
@@ -1595,10 +1636,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   if (items.empty() || ring_full || (geometry_items != 0 && !work_alloc_.Allocate(16 * geometry_items, &counters))) {
     for (Item& it : items) {
       scratch_alloc_.FreeNow(it.scratch);
-      if (it.work == Work::kBuild) {  // its BLAS was not built: built again next time
-        it.s->built = 0;
-        it.s->build_slot = kNoWord;
-      }
+      if (it.work == Work::kBuild) UndoBuild(*it.s, it.fresh);  // its BLAS was not built: built again next time
     }
     slots_[slot].state = SlotState::kFree;
     stats_.draws_no_room += items.size();
@@ -1657,7 +1695,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   for (const Item& it : items) {
     if (it.work == Work::kKeep) continue;
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
-    desc.DestAccelerationStructureData = blas_va + it.s->blas.offset;
+    desc.DestAccelerationStructureData = blas_va + (it.prior ? it.s->prior : it.s->blas).offset;
     desc.Inputs = it.inputs;
     if (it.work == Work::kRefit) {
       desc.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
@@ -1686,10 +1724,10 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     draws::Instances in;
     in.instances = draw_instances_->GetGPUVirtualAddress();
     in.first = block + it.instance_first;
-    in.blas = blas_va + it.s->blas.offset;
+    in.blas = blas_va + (it.prior ? it.s->prior : it.s->blas).offset;
     in.id = 0x800000u | ((block + it.instance_first) & 0x7FFFFFu);  // no mesh record (alpha.hlsli, kAlphaNoRecord)
     in.mask = d.casts ? draws::kAllInstances : draws::kAllInstances & ~draws::kCasters;
-    if (!it.s->opaque && it.mask_record != 0) {  // its ID names its mesh record, which its instance pass writes
+    if (!it.opaque && it.mask_record != 0) {  // its ID names its mesh record, which its instance pass writes
       Use(list, records_, &work->mesh_records, ListWork::State::kUav);
       in.id = it.s->record.offset / 8;
       in.records = records_->GetGPUVirtualAddress();
@@ -1730,16 +1768,31 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   stats_.draw_triangles += triangles;
 }
 
-// Sections not drawn for kSectionUnseenFrames: their triangles, BLAS and record freed (after the quarantine).
+void Manager::UndoBuild(Section& s, bool fresh) {
+  if (fresh && s.blas.bytes != 0) {
+    blas_alloc_.FreeNow(s.blas);
+    s.blas = Range{};
+  }
+  if (s.prior.bytes != 0) {
+    blas_alloc_.Free(s.prior, frame_);
+    s.prior = Range{};
+  }
+  s.built = 0;
+  s.build_slot = kNoWord;
+}
+
+// Sections not drawn in the last kSectionUnseenFrames frames whose draws were processed (draw_frames_): their
+// triangles, BLAS and record freed (after the quarantine).
 void Manager::DropSections() {
   for (auto it = sections_.begin(); it != sections_.end();) {
     Section& s = it->second;
-    if (frame_ - s.last <= kSectionUnseenFrames) {
+    if (draw_frames_ - s.last <= kSectionUnseenFrames) {
       ++it;
       continue;
     }
     if (s.soup.bytes != 0) soup_alloc_.Free(s.soup, frame_);
     if (s.blas.bytes != 0) blas_alloc_.Free(s.blas, frame_);
+    if (s.prior.bytes != 0) blas_alloc_.Free(s.prior, frame_);
     if (s.record.bytes != 0) records_alloc_.Free(s.record, frame_);
     ++stats_.sections_dropped;
     it = sections_.erase(it);
@@ -1869,7 +1922,7 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
   compute::UavBarrier(list);  // the TLAS, before the rays
   EndTiming(list, work, timing, timing_kind);
   scenes_[region] = {view_key, environment, total - environment, total, static_cast<uint32_t>(items.size()), slot,
-                     slots_[slot].use};
+                     slots_[slot].use, frame_};
   ++stats_.scene_tlases;
   return region;
 }
@@ -1882,6 +1935,7 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
 bool Manager::AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
                         uint64_t view_key, SceneView* scene, std::string* why) {
   std::lock_guard lock(mutex_);
+  const CpuTimer cpu(&stats_.cpu_ns[kCpuSun]);
   if (readback_bytes_ == nullptr || !settings_.frame_scene || !scene_on_ || scene_instances_ == nullptr) {
     *why = "no scene every frame";
     return false;
@@ -1930,6 +1984,7 @@ void Manager::AtSunPassDone(ID3D12GraphicsCommandList* list, ListWork* work) {
 
 void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   std::lock_guard lock(mutex_);
+  const CpuTimer cpu(&stats_.cpu_ns[kCpuClose]);
   if (readback_bytes_ == nullptr) return;
   // 1. The base pass surveys, with the building generations' size and decode requests (when they or the survey of
   // every dispatch are due; for the other work below a close is enough).
@@ -2081,6 +2136,7 @@ void Manager::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work) {
 
 void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
   std::lock_guard lock(mutex_);
+  const CpuTimer cpu(&stats_.cpu_ns[kCpuSubmit]);
   // Stage 2, frames and views by the View's contents: this list's characters and props with their view, for that
   // view's scene (built at a sun's draw recorded after this submission, or by the check); the newest View frame index
   // submitted (the check's: is its frame's sun's draw past?); the base pass's $Globals (the environment's origin); the
@@ -2093,8 +2149,21 @@ void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
   newer(work->depth.view_frame);
   if (work->draw_count != 0 && work->draw_view_key != 0) {
     newer(work->draw_view_frame);
-    for (const Scene& sc : scenes_)
-      if (sc.view_key == work->draw_view_key) ++stats_.late_draw_lists;  // its scene is built: not in it
+    for (const Scene& sc : scenes_) {
+      if (sc.view_key != work->draw_view_key) continue;
+      ++stats_.late_draw_lists;  // its scene is built: not in it
+      if (late_notes_ < kLateNotesPerWindow) {  // what it is, to find why
+        ++late_notes_;
+        char line[400];
+        snprintf(line, sizeof(line),
+                 "Late list: %u character and prop instances of frame %u (%s), submitted %llu presents after its "
+                 "view's scene was built with %u of them; the newest frame index submitted %u.",
+                 work->draw_count, work->draw_view_frame,
+                 work->depth.globals != 0 ? "with a base pass dispatch" : "no base pass dispatch",
+                 static_cast<unsigned long long>(frame_ - sc.built), sc.draws, newest_view_frame_);
+        Note(line);
+      }
+    }
     draw_blocks_.push_back({work->draw_first, work->draw_count, work->draw_view_key, frame_});
     std::erase_if(draw_blocks_, [&](const DrawBlock& b) { return frame_ - b.submitted >= kDrawBlockPresents; });
     if (draw_blocks_.size() > kMaxDrawBlocks)
@@ -2159,13 +2228,22 @@ void Manager::ResetLocked(ListWork* work) {
     } else if (s.purpose == Purpose::kCheck) {
       check_recorded_ = false;
     } else if (s.purpose == Purpose::kDraws) {
-      // Their BLASes were never built: built again when next drawn.
+      // The BLASes it built never were: those sections go back to the BLAS before (refit by the other lists
+      // meanwhile), or are built when next drawn.
       for (const uint64_t key : s.sections) {
         const auto it = sections_.find(key);
-        if (it != sections_.end()) {
-          it->second.built = 0;
-          it->second.build_slot = kNoWord;
+        if (it == sections_.end() || it->second.build_slot != slot || it->second.build_use != s.use) continue;
+        Section& sec = it->second;
+        if (sec.prior.bytes != 0) {
+          blas_alloc_.FreeNow(sec.blas);  // never built: its list never ran, no other list took it
+          sec.blas = sec.prior;
+          sec.prior = Range{};
+          sec.opaque = sec.prior_opaque;
+          sec.triangles = sec.prior_triangles;
+        } else {
+          sec.built = 0;
         }
+        sec.build_slot = kNoWord;
       }
     } else if (s.purpose == Purpose::kScene) {
       if (s.table_region != kNoWord) free_table_regions_.push_back(s.table_region);  // the GPU never read it
@@ -2531,6 +2609,14 @@ void Manager::Process(uint32_t slot) {
       if (s.table_region != kNoWord) free_table_regions_.push_back(s.table_region);
       break;
     case Purpose::kDraws:
+      for (const uint64_t key : s.sections) {  // the lists that took the priors ran before this one
+        const auto it = sections_.find(key);
+        if (it != sections_.end() && it->second.build_slot == slot && it->second.build_use == s.use &&
+            it->second.prior.bytes != 0) {
+          blas_alloc_.Free(it->second.prior, frame_);
+          it->second.prior = Range{};
+        }
+      }
       for (const Bulk& b : s.bulk) {
         if (b.what != Bulk::What::kDrawCounters) continue;
         for (uint32_t i = 0; i + 16 <= b.readback.bytes; i += 16) {
@@ -2593,6 +2679,7 @@ void Manager::UpdateWants() {
 
 void Manager::AtPresent() {
   std::lock_guard lock(mutex_);
+  const CpuTimer cpu(&stats_.cpu_ns[kCpuPresent]);
   if (readback_bytes_ == nullptr) return;
   // The check sampled lately (RecordSample), once the list it was sampled in is submitted: traced against the scene of
   // its view that a sun's draw built, once that draw's list is submitted to the same queue; when none comes (the scene
@@ -2623,6 +2710,7 @@ void Manager::AtPresent() {
       check_recorded_ = false;
     }
   }
+  if (draws_wanted_) ++draw_frames_;
   ++frame_;
   most_builds_ = std::max(most_builds_, builds_this_frame_);
   builds_this_frame_ = 0;
@@ -2723,6 +2811,8 @@ std::vector<std::string> Manager::Report() {
   // The capture's work runs in many frames: per frame on average. The check's runs once a window: per check.
   // Frames here are presents (with frame generation two per game frame).
   const uint64_t frames = std::max<uint64_t>(frame_ - reported_frame_, 1);
+  double cpu_us[kCpuKinds];
+  for (int k = 0; k < kCpuKinds; ++k) cpu_us[k] = (n.cpu_ns[k] - o.cpu_ns[k]) / 1e3 / frames;
   const uint64_t checks = d(n.checks, o.checks), own_scenes = d(n.checks_own_scene, o.checks_own_scene);
   double gpu_ms[kTimingKinds], gpu_total = 0;
   for (int k = 0; k < kTimingKinds; ++k) {
@@ -2736,10 +2826,12 @@ std::vector<std::string> Manager::Report() {
            "GPU time of our work: %.3f ms a present (surveys at the culling chains %.3f, base pass surveys and decodes "
            "%.3f, cuts %.3f, BLAS builds %.3f, characters and props %.3f, scenes at the sun's draw %.3f, the sun's "
            "pass %.3f); per check (%llu this window): depth sample and rays %.3f ms against %u instances, a scene of "
-           "its own %.3f ms (%llu checks built one); %llu blocks timed.",
+           "its own %.3f ms (%llu checks built one); %llu blocks timed. CPU under the capture's lock, us a present: "
+           "list closes %.1f (characters' and props' sections %.1f), sun draws %.1f, submissions %.1f, presents %.1f.",
            gpu_total, gpu_ms[kChainSurveys], gpu_ms[kBaseSurveys], gpu_ms[kCuts], gpu_ms[kBlasBuilds], gpu_ms[kDraws],
            gpu_ms[kScene], gpu_ms[kSunPass], checks, gpu_ms[kCheck], last_check_instances_, gpu_ms[kTlas],
-           static_cast<unsigned long long>(own_scenes), d(n.gpu_blocks, o.gpu_blocks));
+           static_cast<unsigned long long>(own_scenes), d(n.gpu_blocks, o.gpu_blocks), cpu_us[kCpuClose],
+           cpu_us[kCpuDraws], cpu_us[kCpuSun], cpu_us[kCpuSubmit], cpu_us[kCpuPresent]);
   lines.push_back(line);
   snprintf(line, sizeof(line),
            "Streaming this window: first builds %llu; rebuilds started %llu, done %llu, nothing to rebuild %llu; "
@@ -2764,14 +2856,16 @@ std::vector<std::string> Manager::Report() {
     const Scene& last = scenes_[(scene_next_ + kSceneRegions - 1) % kSceneRegions];
     snprintf(line, sizeof(line),
              "Characters and props kept: sections built %llu, refit %llu, kept %llu, waiting for the build budget %llu, "
-             "waiting for an unsubmitted list that builds them %llu, dropped %llu; %zu kept now (%.2f M triangles, "
+             "waiting for an unsubmitted list that builds them %llu (with the BLAS before %llu), dropped %llu; %zu kept "
+             "now (%.2f M triangles, "
              "BLASes %.0f MB); draws of another view than their list's %llu. Scenes: environment instances written "
              "%llu, TLASes built %llu (the last: %u environment and %u character and prop instances); with no base "
              "pass $Globals yet %llu, no free table region %llu; character and prop lists submitted after their view's "
              "scene %llu. Checks against the sun's scene %llu, against their own %llu, dropped %llu.",
              d(n.sections_built, o.sections_built), d(n.sections_refit, o.sections_refit),
              d(n.sections_kept, o.sections_kept), d(n.sections_waiting, o.sections_waiting),
-             d(n.sections_pending, o.sections_pending), d(n.sections_dropped, o.sections_dropped), sections_.size(),
+             d(n.sections_pending, o.sections_pending), d(n.sections_prior, o.sections_prior),
+             d(n.sections_dropped, o.sections_dropped), sections_.size(),
              section_triangles / 1e6, section_blas / 1048576.0, d(n.draws_other_view, o.draws_other_view),
              d(n.scene_environments, o.scene_environments), d(n.scene_tlases, o.scene_tlases), last.environment,
              last.draws, d(n.scene_no_globals, o.scene_no_globals), d(n.scene_no_tables, o.scene_no_tables),
@@ -2806,6 +2900,7 @@ std::vector<std::string> Manager::Report() {
   if (notes_dropped_ != 0) lines.push_back("(" + std::to_string(notes_dropped_) + " more group notes this window.)");
   notes_dropped_ = 0;
   most_builds_ = 0;
+  late_notes_ = 0;
   reported_ = stats_;
   reported_frame_ = frame_;
   return lines;

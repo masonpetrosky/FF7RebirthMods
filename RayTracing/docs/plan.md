@@ -581,6 +581,13 @@ compute work comes before it in that list.
   submitted (no frame without it); (3) the late lists logged in detail (their frame and view against the scene's, the
   time), then fixed; (4) our callbacks' CPU time per kind in the log, then the per-section passes batched; (5) the flat
   shapes on the ground: which draws they are. Then session 15.
+  Built 2026-11-15: (1) offline, after 150 frames off the check has all 177 of Kalm's character and prop instances
+  and the first scene back on all of them (with sections aged by presents: 64, and 113 waiting; `manager_test`);
+  (2) a later frame's list building 2 sections again: the earlier frame's list refits their BLAS before and its
+  scene has all 177 with the same shadows (with them left out: 175, and 1,496 pixels of shadow differ; `sun_shadow_test`);
+  (3) each late list noted (instances, frame, presents after its scene, a base pass in it or not), 4 a window; (4) the
+  callbacks' time by kind and the capture's own work under its lock (list closes, of them the sections, sun draws,
+  submissions, presents) in the log. `tools/session_summary.py` reads a session's log one window a line.
 - *Session 14 pass:* the log shows our pass on every sun draw in the open world (sun draws = our passes, skips with
   understood reasons only), no character lists late and no sections waiting for an unsubmitted list in steady play,
   the views' frame index read, no pipeline left alone for its View layout, the checks against the sun's scene (none

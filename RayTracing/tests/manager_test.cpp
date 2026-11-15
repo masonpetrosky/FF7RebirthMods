@@ -683,6 +683,36 @@ int main(int argc, char** argv) {
                 sun_check.within == check_a.within && sun_check.nearer == check_a.nearer ? "as against its own"
                                                                                        : "NOT as against its own");
   }
+  // With ours off (the add-on's key) characters and props are drawn only in a check's frame; their sections are kept
+  // all the same (they age only in frames whose draws are processed), so a check after a long while off has every one
+  // of them without waiting for builds, and so does the first scene once ours is back on (session 14: 65 and 126 of
+  // about 650, then a rebuild of 2,663 at 64 a frame).
+  if (!fake_draws.draws.empty()) {
+    manager.SetSceneOn(false);
+    for (int i = 0; i < 150; ++i) run_frame();  // more presents than kSectionUnseenFrames
+    const ff7rt::capture::Manager::Stats before = manager.stats();
+    const ff7rt::capture::CheckResult off = run_check("A with ours off");
+    const ff7rt::capture::Manager::Stats after = manager.stats();
+    check(off.draw_instances == check_a.draw_instances,
+          "A with ours off: " + std::to_string(off.draw_instances) + " character and prop instances in the check, not " +
+              std::to_string(check_a.draw_instances));
+    check(after.sections_dropped == before.sections_dropped && after.sections_waiting == before.sections_waiting,
+          "A with ours off: sections dropped " + std::to_string(after.sections_dropped - before.sections_dropped) +
+              ", waiting for the build budget " + std::to_string(after.sections_waiting - before.sections_waiting));
+    manager.SetSceneOn(true);
+    run_frame();  // the switch's frame: draws wanted from its present on (the add-on takes the key before it)
+    const ff7rt::capture::Manager::Stats on = manager.stats();
+    lighting = true;
+    run_frame();
+    lighting = false;
+    check(scene_instances == check_a.instances + check_a.draw_instances,
+          "A with ours back on: the first scene has " + std::to_string(scene_instances) + " instances, not " +
+              std::to_string(check_a.instances + check_a.draw_instances));
+    check(manager.stats().sections_waiting == on.sections_waiting, "A with ours back on: sections waited for builds");
+    std::printf("A with ours off for 150 frames: the check has %u character and prop instances (with ours on %u), "
+                "within 1%% %u; back on, the first scene %u instances\n",
+                off.draw_instances, check_a.draw_instances, off.within, scene_instances);
+  }
   verify(g12, cut_a, &stored_a[g12.element], "A");
   verify(g13, cut_a13, &stored_a[g13.element], "A");
   const std::vector<uint64_t> blas_a = blas_of(g12), blas_a13 = blas_of(g13);

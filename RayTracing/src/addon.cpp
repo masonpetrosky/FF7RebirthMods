@@ -97,11 +97,15 @@ double Frequency() {
   return static_cast<double>(value.QuadPart);
 }
 
-std::atomic<uint64_t> g_callback_ticks{0};
-
+// Our callbacks' time by kind (the log's line per window): a pipeline's creation, a culling chain dispatch, a base
+// pass or masked prepass dispatch, a character's or prop's draw, the sun's draw, a list's close, its submission, the
+// present. The manager's own times under its lock are in its report.
+enum CallbackKind : int { kCbPipeline, kCbChain, kCbEnvironment, kCbDraw, kCbSun, kCbClose, kCbSubmit, kCbPresent, kCbKinds };
+std::atomic<uint64_t> g_callback_ticks[kCbKinds];
 struct Timer {
-  Timer() : start(Now()) {}
-  ~Timer() { g_callback_ticks.fetch_add(Now() - start, std::memory_order_relaxed); }
+  explicit Timer(CallbackKind k) : kind(k), start(Now()) {}
+  ~Timer() { g_callback_ticks[kind].fetch_add(Now() - start, std::memory_order_relaxed); }
+  CallbackKind kind;
   uint64_t start;
 };
 
@@ -278,7 +282,7 @@ DrawLayout DrawLayoutOf(Draw draw, uint32_t count, const pipeline_subobject* sub
 std::atomic<uint32_t> g_draw_layouts_unknown{0};
 
 void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_subobject* subobjects, pipeline pipeline) {
-  const Timer timer;
+  const Timer timer(kCbPipeline);
   PipelineInfo info;
   bool shadow_depth = false;
   for (uint32_t i = 0; i < count && info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none; ++i)
@@ -825,7 +829,7 @@ bool IsChain(ff7rt::PassKind kind) {
 bool OnDispatch(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr || !IsChain(data->current.pass)) return false;
-  const Timer timer;
+  const Timer timer(kCbChain);
   AtChainDispatch(cmd_list, *data);
   return false;
 }
@@ -834,10 +838,10 @@ bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
   if (data->current.pass == ff7rt::PassKind::kBase) {
-    const Timer timer;
+    const Timer timer(kCbEnvironment);
     AtBaseDispatch(cmd_list, *data);
   } else if (data->current.pass == ff7rt::PassKind::kMasked) {
-    const Timer timer;
+    const Timer timer(kCbEnvironment);
     AtMaskedDispatch(cmd_list, *data);
   }
   return false;
@@ -846,7 +850,7 @@ bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
 bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource, uint64_t, uint32_t, uint32_t) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
-  const Timer timer;
+  const Timer timer(kCbEnvironment);
   const ff7rt::PassKind kind = data->current.pass;
   if (IsChain(kind) && (type == indirect_command::dispatch || type == indirect_command::unknown))
     AtChainDispatch(cmd_list, *data);
@@ -909,7 +913,7 @@ void SkipDraw(const char* why) {
 // against the buffers' sizes (our root views have no bounds checks).
 void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_count, uint32_t instance_count,
                 uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) {
-  const Timer timer;
+  const Timer timer(kCbDraw);
   const DrawLayout& l = data.current.layout;
   if (!l.ok) return SkipDraw("its pipeline's inputs are not the known ones");
   device* dev = cmd_list->get_device();
@@ -1061,7 +1065,7 @@ void NoteAttenuation(command_list* cmd_list, CommandListData& data) {
 void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   ++g_sun_draws;
   if (!g_sun_enabled || !g_sun_ready || !g_manager_ready || !data.usable) return;
-  const Timer timer;
+  const Timer timer(kCbSun);
   if (data.attenuation == nullptr) return SkipSun("no sun shadow projection before it in its command list");
   if (data.in_render_pass) return SkipSun("drawn inside a render pass");
   if (data.rtv_count == 0) return SkipSun("no render targets known");
@@ -1201,14 +1205,14 @@ void OnCloseCommandList(command_list* cmd_list) {
       (data->work.records.empty() && data->work.bases.empty() && data->work.masked.empty() &&
        data->work.draws.empty()))
     return;
-  const Timer timer;
+  const Timer timer(kCbClose);
   g_manager.AtClose(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), &data->work);
 }
 
 void OnExecuteCommandList(command_queue* queue, command_list* cmd_list) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr || !data->work.HasWork()) return;
-  const Timer timer;
+  const Timer timer(kCbSubmit);
   g_manager.AtExecute(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()), &data->work);
 }
 
@@ -1308,13 +1312,14 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     Log(reshade::log::level::info, g_sun_enabled ? "Sun shadows: ours (ray traced)." : "Sun shadows: the game's.");
   }
   {
-    const Timer timer;
+    const Timer timer(kCbPresent);
     if (g_manager_ready) g_manager.AtPresent();
   }
   static uint64_t window_start = Now();
   static uint64_t frames = 0, last_frames = 0;
   static uint64_t last_runs[ff7rt::kPassKinds] = {}, last_draws[3] = {};
   static uint64_t last_callback_ticks = 0, last_restores = 0, last_skip_restore = 0, last_skip_bindings = 0;
+  static uint64_t last_kind_ticks[kCbKinds] = {};
   static const double frequency = Frequency();
   ++frames;
   const uint64_t now = Now();
@@ -1339,8 +1344,16 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     text += line;
     last_draws[d] = draws;
   }
-  const uint64_t ticks = g_callback_ticks.load();
-  snprintf(line, sizeof(line), ". This add-on's callbacks: %.1f us a frame. ", 1e6 * (ticks - last_callback_ticks) / frequency / n);
+  uint64_t ticks = 0, kind_ticks[kCbKinds];
+  for (int k = 0; k < kCbKinds; ++k) ticks += kind_ticks[k] = g_callback_ticks[k].load();
+  const auto us = [&](int k) { return 1e6 * (kind_ticks[k] - last_kind_ticks[k]) / frequency / n; };
+  snprintf(line, sizeof(line),
+           ". This add-on's callbacks: %.1f us a frame (pipelines %.1f, culling chains %.1f, base pass and masked "
+           "prepass %.1f, character and prop draws %.1f, the sun's draw %.1f, list closes %.1f, submissions %.1f, "
+           "presents %.1f). ",
+           1e6 * (ticks - last_callback_ticks) / frequency / n, us(kCbPipeline), us(kCbChain), us(kCbEnvironment),
+           us(kCbDraw), us(kCbSun), us(kCbClose), us(kCbSubmit), us(kCbPresent));
+  for (int k = 0; k < kCbKinds; ++k) last_kind_ticks[k] = kind_ticks[k];
   text += line;
   text += VideoMemory() + ".";
   Log(reshade::log::level::info, text);

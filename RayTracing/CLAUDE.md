@@ -32,4 +32,5 @@ validation, which every change passes before it is committed.
 
 Same rules as FF7RebirthMods: the game locks loaded add-ons, so files in its Win64 folder change only with the game
 closed and a backup in `..\..\Backups\FF7Rebirth\YYYY-MM-DD-before-<change>\`; installs and in-game tests need the
-user's OK and their "ready". Check the keys already taken before adding one.
+user's OK and their "ready". Check the keys already taken before adding one. `tools/session_summary.py` reads a
+session's ReShade.log, one line per log window (passes, checks, scenes, GPU and CPU time).

@@ -165,6 +165,9 @@ class Manager {
   enum TimingKind : uint8_t {
     kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kScene, kSunPass, kTimingKinds
   };
+  // Our CPU work by kind, timed under the lock (the add-on's own times include waiting for it): a list's close (of it
+  // the characters' and props' sections), the sun's draw, a list's submission, a present.
+  enum CpuKind : uint8_t { kCpuClose, kCpuDraws, kCpuSun, kCpuSubmit, kCpuPresent, kCpuKinds };
   bool Initialize(ID3D12Device* device, const Settings& settings, std::string* error);
   void Shutdown();
 
@@ -246,6 +249,7 @@ class Manager {
     uint64_t first_builds = 0, rebuilds = 0, rebuilds_done = 0, rebuilds_unchanged = 0;
     uint64_t meshes_finer = 0, meshes_coarser = 0, meshes_unexpected = 0, prefabs_rebuilt = 0, prefabs_reused = 0;
     uint64_t gpu_ns[kTimingKinds] = {}, gpu_blocks = 0;  // our GPU work by timestamps, per TimingKind
+    uint64_t cpu_ns[kCpuKinds] = {};  // our CPU work under the lock, per CpuKind
     uint64_t draws = 0, draw_triangles = 0, draws_no_room = 0, draw_inactive = 0, draw_bones_out = 0;
     uint64_t draw_geometry = 0;       // sections whose geometry ran (built or refit; a kept prop's does not)
     uint64_t draw_counters_read = 0;  // their counters read back: equals draw_geometry once all are back
@@ -262,10 +266,11 @@ class Manager {
     // The scenes: environment instances written, TLASes built; scenes with no base pass $Globals yet, or with no free
     // table region; lists with characters or props submitted after their view's scene was built (left out of it);
     // draws of another view than their list's first (left out); sections left out of a list because a list not yet
-    // submitted builds their BLAS. Checks traced against the sun's scene of their view, against one of their own (none
-    // came), or dropped (their sample's list never submitted, or no scene could be built).
+    // submitted builds their BLAS (and they had none before), or taken with the BLAS before (sections_prior). Checks
+    // traced against the sun's scene of their view, against one of their own (none came), or dropped (their sample's
+    // list never submitted, or no scene could be built).
     uint64_t scene_environments = 0, scene_tlases = 0, scene_no_globals = 0, scene_no_tables = 0, late_draw_lists = 0;
-    uint64_t draws_other_view = 0, sections_pending = 0, checks_sun_scene = 0, checks_own_scene = 0;
+    uint64_t draws_other_view = 0, sections_pending = 0, sections_prior = 0, checks_sun_scene = 0, checks_own_scene = 0;
     uint64_t checks_no_scene = 0;
   };
   Stats stats();
@@ -516,7 +521,7 @@ class Manager {
   void RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordSample(ID3D12GraphicsCommandList* list, ListWork* work);
   void ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work);
-  void DropSections();  // sections not drawn for kSectionUnseenFrames
+  void DropSections();  // sections not drawn in the last kSectionUnseenFrames draw frames
   void RecordMasks(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work);  // the generations in use whose records are due
   // A round's list read back (`list` its bytes) or dropped (null): the slots of masked materials stay the group's.
@@ -606,12 +611,24 @@ class Manager {
     Range record;           // a masked section's mesh record (a 256-byte piece of records_)
     uint64_t built = 0;     // the frame it was last built (0: never)
     uint64_t rebuild = 0;   // the frame from which it is due to be built again
-    uint64_t last = 0;      // the frame it was last drawn
-    // The list that last built its BLAS (a draw slot and its use): until it is submitted no other list uses the BLAS.
+    uint64_t last = 0;      // the draw frame (draw_frames_) it was last drawn in
+    // The list that last built its BLAS (a draw slot and its use): until it is submitted no other list uses that BLAS
+    // (the list may run after them on the GPU). They keep to the BLAS before it, `prior` (its opacity and triangle
+    // count with it), refit in place or placed as it is, when it is of their draw's shape; a section built again goes
+    // into a range of its own for that. The prior is freed once the building list has run.
     uint32_t build_slot = 0xFFFFFFFFu;
     uint64_t build_use = 0;
+    Range prior;
+    bool prior_opaque = true;
+    uint32_t prior_triangles = 0;
   };
   std::unordered_map<uint64_t, Section> sections_;
+  // Presents whose frame's draws were wanted: sections age in these, so they are kept while ours is off (draws are
+  // then processed in a check's frame alone) and are all there when it is switched back on.
+  uint64_t draw_frames_ = 0;
+  // A build of a list that does not happen after all: the section's new range freed (now when `fresh`: never used),
+  // its BLAS before freed (other lists and scenes may still read it), built when next drawn.
+  void UndoBuild(Section& s, bool fresh);
   // Per frame and view (the draws' ViewKey): how many times each section range was drawn so far, a character's
   // occurrence. The last few (lists of two frames may close interleaved).
   struct Occurrences {
@@ -640,7 +657,10 @@ class Manager {
     uint32_t environment = 0, draws = 0, total = 0, groups = 0;
     uint32_t record = 0xFFFFFFFFu;
     uint64_t record_use = 0;
+    uint64_t built = 0;  // our frame it was built in
   };
+  uint32_t late_notes_ = 0;  // late lists noted in this log window
+  static constexpr uint32_t kLateNotesPerWindow = 4;
   Scene scenes_[kSceneRegions];
   uint32_t scene_next_ = 0;  // the region of the next scene
   std::vector<uint32_t> free_table_regions_;

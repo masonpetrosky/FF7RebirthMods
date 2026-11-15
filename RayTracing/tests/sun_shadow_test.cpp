@@ -935,6 +935,50 @@ int main(int argc, char** argv) {
               "a later frame's BLAS builds: a scene holds a BLAS built after it");
         for (int i = 0; i < 8; ++i) run_frame();  // everything built again
       }
+
+      // 4. Sections built AGAIN by a list of a later frame before it is submitted (each character every 64 frames):
+      // the earlier frame's list keeps to the BLAS before (refit in place), so its scene has every character, with the
+      // same shadows, and none is left out (session 14: 19-148 sections a window were). Frames until a rebuild comes.
+      {
+        bool seen = false;
+        for (int attempt = 0; attempt < 80 && !seen; ++attempt) {
+          const ff7rt::capture::Manager::Stats before = stats();
+          const uint32_t f4 = game_frame;
+          game_frame += 2;
+          Recorded a, b, c;
+          record(false, ~size_t{0}, f4 + 1, &b, view_a);  // F+1's characters and props, closed first: the due rebuilt
+          const ff7rt::capture::Manager::Stats built = stats();
+          record(true, ~size_t{0}, f4, &a, view_a);       // F's: the rebuilt ones from their BLAS before
+          const ff7rt::capture::Manager::Stats after_a = stats();
+          submit({&a});
+          light_frame(0, f4);
+          present();
+          record(true, 0, f4 + 1, &c, view_a);
+          submit({&c, &b});
+          light_frame(1, f4 + 1);
+          present();
+          const uint64_t rebuilt = built.sections_built - before.sections_built;
+          if (rebuilt == 0) continue;
+          seen = true;
+          const uint64_t prior = after_a.sections_prior - built.sections_prior;
+          const uint64_t left_out = after_a.sections_pending - built.sections_pending;
+          std::printf("a later frame's rebuilds: F+1's list built %llu sections again (after %d frames); F's list took "
+                      "the BLAS before for %llu of them, left out %llu, placed %u instances (a frame's %u); F's scene "
+                      "%u instances, F+1's %u; they differ from the compute form on %llu and %llu pixels\n",
+                      static_cast<unsigned long long>(rebuilt), attempt + 1, static_cast<unsigned long long>(prior),
+                      static_cast<unsigned long long>(left_out), a.placed, a_frame - environment, instances[0],
+                      instances[1], static_cast<unsigned long long>(differ[0]),
+                      static_cast<unsigned long long>(differ[1]));
+          check(prior == rebuilt && left_out == 0,
+                "a later frame's rebuilds: F's list did not keep to the BLAS before for every section built again");
+          check(a.placed == a_frame - environment && b.placed == a_frame - environment &&
+                    instances[0] == scene.instances && instances[1] == scene.instances,
+                "a later frame's rebuilds: a frame's scene misses a section");
+          check(ran[0] && ran[1] && differ[0] == 0 && differ[1] == 0,
+                "a later frame's rebuilds: the shadows differ: " + frames_why);
+        }
+        check(seen, "a later frame's rebuilds: no section was due in 80 frames");
+      }
     }
   }
 
