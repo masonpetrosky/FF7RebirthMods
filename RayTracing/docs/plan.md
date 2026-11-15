@@ -573,7 +573,8 @@ compute work comes before it in that list.
   the six members we read at our offsets (`tests/view_layout_test.cpp`). All clean under GPU-based validation; it
   found the in-place opacity rebuild above.
 - *Session 14 (2026-11-15, `docs/recon.md` "Session 14"):* our pass on every sun draw, the check against the sun's
-  scene 99.4% within 1% standing, every character in it; 96.5 against 112.0 fps (GPU-bound: our 1.6 ms); a clean exit.
+  scene 99.4% within 1% standing, every character in it; 96.5 against 112.0 fps (GPU-bound: our 1.6 ms); a clean exit;
+  the user: "it looked good", more defined and higher resolution than the game's shadows.
   Failed: no characters in the check while ours is off, nor at once when switching back; sections left out for a frame
   while a pending list builds them; late character lists while walking; 6.5 ms of CPU a frame in our callbacks.
 - *Stage 2 build 2:* (1) sections kept while ours is off (unseen counted in frames whose draws are processed, not in

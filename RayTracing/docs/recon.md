@@ -668,6 +668,8 @@ three minutes with ours, 24 seconds with the game's (M4), then ours and walking 
   game is GPU-bound there. About 560 skinned and 150 GPU scene draws a frame (Kalm's capture: 177): about 545 refits,
   110 kept and 9 builds a frame. Our callbacks took 6.2-6.7 ms of CPU a frame with ours (45-49 us with the game's),
   spread over the game's worker threads.
+- The user's eye: "it looked good. The shadows looked more defined and higher resolution" than the game's (no
+  flicker, dots or leaks mentioned).
 - Wrong or missing:
   - With the game's shadows on, the check frames had 65 and 126 of about 650 character instances (85-87% within 1%):
     a section not drawn for 120 presents is dropped, and with ours off draws are processed only in check frames,
