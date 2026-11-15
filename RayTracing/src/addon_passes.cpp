@@ -215,10 +215,11 @@ void SkipDraw(const char* why) {
   g_draw_skip_why = why;
 }
 
-// A skinned or GPU scene draw of the base pass in the frame a check samples: what our passes need, all of it checked
-// against the buffers' sizes (our root views have no bounds checks).
+// A skinned or GPU scene draw of the base pass, or of a shadow pass (`shadow`: a caster, maybe out of view), in a frame
+// whose draws are wanted: what our passes need, all of it checked against the buffers' sizes (our root views have no
+// bounds checks). A base pass section that casts nothing in the game is taken only for a check (WantsNonCasters).
 void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_count, uint32_t instance_count,
-                uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) {
+                uint32_t first_index, int32_t vertex_offset, uint32_t first_instance, bool shadow) {
   const Timer timer(kCbDraw);
   const DrawLayout& l = data.current.layout;
   if (!l.ok) return SkipDraw("its pipeline's inputs are not the known ones");
@@ -249,7 +250,12 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
     return SkipDraw("no index buffer in range");
   r.section = SectionKey(ib.buffer, first, index_count);
   const uint8_t caster = CasterFlags(r.section);
-  r.casts = (caster & kCastsBit) != 0;
+  r.shadow = shadow;
+  r.casts = shadow || (caster & kCastsBit) != 0;
+  if (!r.casts && !g_manager.WantsNonCasters()) {
+    ++g_draws_noncasting_left_out;
+    return;
+  }
   g.indices = address(ib.buffer, first & ~uint64_t{3});
   g.index_byte_offset = static_cast<uint32_t>(first & 3);
   g.index_bytes = static_cast<uint32_t>(ib_size - (first & ~uint64_t{3}));
@@ -331,6 +337,7 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
   }
   g_manager.AtDraw(&data.work, r);
   ++g_draws_recorded;
+  if (shadow) ++g_draws_shadow;
   if (!r.casts) ++g_draws_not_casting;
   if (r.masked) ++g_draws_masked;
 }
@@ -487,12 +494,15 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instan
     AtSunDraw(cmd_list, *data);
     return false;
   }
-  if (data->current.shadow_depth) NoteCaster(*data, first_index, index_count);
+  const bool shadow = data->current.shadow_depth;
+  if (shadow) NoteCaster(*data, first_index, index_count);
   if (data->current.draw == Draw::none) return false;
   ++g_draws[static_cast<int>(data->current.draw)];
-  // The base pass draws into the G-buffer (seven targets); prepass, shadow and velocity draws bind at most one.
-  if (g_manager_ready && data->usable && data->render_targets >= 4 && g_manager.WantsDraws())
-    RecordDraw(cmd_list, *data, index_count, instance_count, first_index, vertex_offset, first_instance);
+  // The base pass draws into the G-buffer (seven targets); the shadow passes (ShadowDepthPass) draw every caster near
+  // enough to shadow the picture, in view and out of it, with the base pass's View frame and translation (docs/recon.md,
+  // "The sun's shadow passes' draws"); prepass and velocity draws bind at most one target and no ShadowDepthPass.
+  if (g_manager_ready && data->usable && (data->render_targets >= 4 || shadow) && g_manager.WantsDraws())
+    RecordDraw(cmd_list, *data, index_count, instance_count, first_index, vertex_offset, first_instance, shadow);
   return false;
 }
 

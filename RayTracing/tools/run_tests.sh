@@ -20,7 +20,8 @@ r() {
 }
 r sun ./build/sun_shadow_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin \
   $C/draws_f8775 $C/lightatten_f8775/gbuffer_14481/tex2315_mip0.bin $C/lightatten_f8775/gbuffer_14481/tex2320_mip0.bin \
-  $C/lightatten_f8775/eid_14481/tex3904_mip0.bin $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin "$@"
+  $C/lightatten_f8775/eid_14481/tex3904_mip0.bin $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin \
+  --shadow-draws $C/draws_shadow_f8775 "$@"
 r manager ./build/manager_test.exe $C/survey_reference_f8775 $C/cut_reference_chain12 $C/chain_reference_f8775.txt \
   $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin --draws $C/draws_f8775 "$@"
 r masked_scene ./build/masked_scene_test.exe $C/survey_reference_masked $C/depth_f8775 \

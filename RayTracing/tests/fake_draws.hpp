@@ -1,13 +1,14 @@
-// The skinned and GPU scene draws of Kalm's base pass (tools/export_draws_reference.py) placed as the game had them,
-// for the offline tests: the static vertex, index and skin data in default-heap buffers (COMMON between submissions)
-// at their offsets modulo 256, the bones, Primitive and View constants and the instance IDs in upload buffers,
-// BoneMatrices and the GPU scene through descriptors in a shader-visible heap.
+// The skinned and GPU scene draws of Kalm's base pass, or of its sun's shadow passes (tools/export_draws_reference.py),
+// placed as the game had them, for the offline tests: the static vertex, index and skin data in default-heap buffers
+// (COMMON between submissions) at their offsets modulo 256, the bones, Primitive and View constants and the instance
+// IDs in upload buffers, BoneMatrices and the GPU scene through descriptors in a shader-visible heap.
 // SPDX-License-Identifier: MIT
 
 #pragma once
 
 #include <fstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "capture_manager.hpp"
@@ -34,11 +35,29 @@ struct FakeDraw {
   bool masked() const { return cut && mask_srv.ptr != 0 && uv_buf != nullptr; }
   bool skinned() const { return kind == 1; }
   uint32_t triangles() const { return index_count / 3; }
+  // identity.txt (tools/export_draws_reference.py): its Primitive buffer as the capture had it (0 for a prop) and its
+  // section (the index buffer range, as the add-on names it): what a base pass draw and a shadow pass draw of the same
+  // character share. 0: none in the reference.
+  uint64_t primitive_id = 0, section_id = 0;
   // On the GPU.
   ID3D12Resource *pos_buf = nullptr, *idx_buf = nullptr, *skin_buf = nullptr, *bones_buf = nullptr,
                  *prim_buf = nullptr, *ids_buf = nullptr;
+  bool prim_shared = false;  // prim_buf belongs to the SharedPrimitives it came from
   uint32_t idx_at = 0, pos_at = 0;
   D3D12_GPU_DESCRIPTOR_HANDLE bones_srv = {};
+};
+
+// The Primitive buffers of the draws of several references (the base pass's and the shadow passes'), one upload buffer
+// per Primitive buffer of the capture, so that draws of the same character have the same address, as in game.
+struct SharedPrimitives {
+  std::unordered_map<uint64_t, ID3D12Resource*> buffers;
+  SharedPrimitives() = default;
+  SharedPrimitives(const SharedPrimitives&) = delete;
+  SharedPrimitives& operator=(const SharedPrimitives&) = delete;
+  ~SharedPrimitives() {
+    for (auto& [id, buffer] : buffers)
+      if (buffer != nullptr) buffer->Release();
+  }
 };
 
 class FakeDraws {
@@ -51,13 +70,26 @@ class FakeDraws {
   D3D12_GPU_DESCRIPTOR_HANDLE scene_srv = {};
   uint32_t skinned = 0;
 
-  bool Load(Gpu& gpu, const std::filesystem::path& root, std::string* error) {
+  // `shadow`: the reference is of the shadow passes (every draw a caster, recorded as the add-on records those);
+  // `shared`: the Primitive buffers shared with another reference's draws of the same characters (by identity.txt).
+  bool Load(Gpu& gpu, const std::filesystem::path& root, std::string* error, SharedPrimitives* shared = nullptr,
+            bool shadow = false) {
+    shadow_ = shadow;
     std::ifstream manifest(root / "manifest.txt");
     FakeDraw d;
     while (manifest >> d.eid >> d.kind >> d.index_count >> d.instance_count >> d.index_offset >> d.base_vertex >>
            d.vertices >> d.pos_offset >> d.index_stride >> d.ib_offset >> d.skin_stride >> d.index_at >>
            d.weight_at >> d.extra_index_at >> d.extra_weight_at >> d.id_stride)
       draws.push_back(d);
+    // Each draw's Primitive buffer and section as the capture had them, when the reference has the list.
+    std::ifstream identity(root / "identity.txt");
+    uint64_t id_eid = 0, prim_resource = 0, prim_offset = 0, ib_resource = 0, ib_first = 0, ib_count = 0;
+    while (identity >> id_eid >> prim_resource >> prim_offset >> ib_resource >> ib_first >> ib_count)
+      for (FakeDraw& f : draws)
+        if (f.eid == id_eid) {
+          f.primitive_id = prim_resource != 0 ? (prim_resource << 40) ^ prim_offset : 0;
+          f.section_id = (((ib_resource * 0x9E3779B97F4A7C15ull) ^ ib_first) * 0xBF58476D1CE4E5B9ull) ^ ib_count;
+        }
     // Which cast shadows in the game, when the reference has the list (tools/export_casters.py).
     std::ifstream casters(root / "casters.txt");
     uint32_t eid = 0, casts = 0, cut = 0;
@@ -117,7 +149,14 @@ class FakeDraws {
         f.skin_buf = gpu.Default(f.skin.data(), f.skin.size());
         f.bones_buf = gpu.Upload(f.bones);
         f.bones_srv = Srv(gpu, f.bones_buf, DXGI_FORMAT_R32G32B32A32_FLOAT, static_cast<uint32_t>(f.bones.size() / 4), 0);
-        f.prim_buf = gpu.Upload(f.prim);
+        if (shared != nullptr && f.primitive_id != 0) {  // one buffer per Primitive buffer of the capture
+          ID3D12Resource*& buffer = shared->buffers[f.primitive_id];
+          if (buffer == nullptr) buffer = gpu.Upload(f.prim);
+          f.prim_buf = buffer;
+          f.prim_shared = true;
+        } else {
+          f.prim_buf = gpu.Upload(f.prim);
+        }
       } else {
         f.ids_buf = gpu.Upload(f.ids);
       }
@@ -155,8 +194,11 @@ class FakeDraws {
     return g;
   }
 
-  // The name the add-on gives a section across frames (DrawRecord::section): here one per draw.
-  static uint64_t Section(const FakeDraw& f) { return 0x5EC7000000000000ull | f.eid; }
+  // The name the add-on gives a section across frames (DrawRecord::section): its index buffer range, as the capture had
+  // it (identity.txt; the same for every draw of the same mesh section, as in game); without the list, one per draw.
+  static uint64_t Section(const FakeDraw& f) {
+    return f.section_id != 0 ? f.section_id : 0x5EC7000000000000ull | f.eid;
+  }
 
   // The draw as the add-on records it at the draw.
   capture::DrawRecord Record(const FakeDraw& f) const {
@@ -174,7 +216,8 @@ class FakeDraws {
       r.scene = scene_srv;
     }
     r.heap = heap;
-    r.casts = f.casts;
+    r.shadow = shadow_;
+    r.casts = shadow_ || f.casts;
     r.section = Section(f);
     if (f.masked()) {
       r.masked = true;
@@ -188,8 +231,8 @@ class FakeDraws {
 
   ~FakeDraws() {
     for (FakeDraw& f : draws)
-      for (ID3D12Resource* r : {f.pos_buf, f.idx_buf, f.skin_buf, f.bones_buf, f.prim_buf, f.ids_buf, f.uv_buf,
-                                f.mask_tex})
+      for (ID3D12Resource* r : {f.pos_buf, f.idx_buf, f.skin_buf, f.bones_buf, f.prim_shared ? nullptr : f.prim_buf,
+                                f.ids_buf, f.uv_buf, f.mask_tex})
         if (r != nullptr) r->Release();
     for (ID3D12Resource* r : {view_buf, scene_buf})
       if (r != nullptr) r->Release();
@@ -224,6 +267,7 @@ class FakeDraws {
   }
   UINT increment_ = 0;
   uint32_t next_ = 0;
+  bool shadow_ = false;  // the shadow passes' draws (Load)
 };
 
 }  // namespace ff7rt::test

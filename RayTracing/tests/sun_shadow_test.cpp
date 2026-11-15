@@ -15,9 +15,12 @@
 // of the sun's rays as the add-on leaves them out.
 // The same counts per shading model (Kalm: default lit, preintegrated skin, hair, cloth, eye) are printed, and for hair
 // and skin, which get a ray whatever they face, the counts of those facing away.
+// With the sun's shadow passes' draws (stage 2 build 3, casters out of view: docs/recon.md, "The sun's shadow passes'
+// draws"), the scene traced again with them: the pixels only they shadow, nearly all in the game's shadow too, and no
+// pixel lit that was shadowed; the rest of the test then traces with them.
 // sun_shadow_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw>
 //                 <G-buffer B raw> <light attenuation raw> <DeferredLightUniforms cbuffer> [--gbv] [--image <file>]
-//                 [--detail <file>] [--hair-bias <cm>]
+//                 [--detail <file>] [--hair-bias <cm>] [--shadow-draws <shadow passes' draws reference>]
 //   The raws are tools/rdc_textures.py's mip 0 of G-buffer A (R10G10B10A2), G-buffer B (B8G8R8A8) and
 //   LightAttenuationTexture (B8G8R8A8).
 //   --image: the game's .x, ours and where they differ, side by side (grayscale).
@@ -303,11 +306,11 @@ int main(int argc, char** argv) {
   if (argc < 9) {
     std::printf("usage: sun_shadow_test <survey reference> <depth folder> <View cbuffer> <draws reference> "
                 "<G-buffer A raw> <G-buffer B raw> <light attenuation raw> <DeferredLightUniforms cbuffer> [--gbv] "
-                "[--image <file>] [--detail <file>] [--hair-bias <cm>]\n");
+                "[--image <file>] [--detail <file>] [--hair-bias <cm>] [--shadow-draws <folder>]\n");
     return 2;
   }
   bool gbv = false, timing = false;  // --timing: no debug layer, for the GPU times as in the game
-  std::string image, detail;
+  std::string image, detail, shadow_folder;
   float hair_bias = 8.0f;
   for (int i = 9; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
@@ -315,6 +318,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image = argv[++i];
     if (std::string(argv[i]) == "--detail" && i + 1 < argc) detail = argv[++i];
     if (std::string(argv[i]) == "--hair-bias" && i + 1 < argc) hair_bias = std::stof(argv[++i]);
+    if (std::string(argv[i]) == "--shadow-draws" && i + 1 < argc) shadow_folder = argv[++i];
   }
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(gbv, !timing)) {
@@ -322,9 +326,11 @@ int main(int argc, char** argv) {
     return 2;
   }
   ff7rt::test::FakeGame game;
-  ff7rt::test::FakeDraws draws;
+  ff7rt::test::SharedPrimitives primitives;  // the base pass's and the shadow passes' draws of a character share one
+  ff7rt::test::FakeDraws draws, shadow_draws;
   std::string error;
-  if (!game.Build(gpu, argv[1], &error) || !draws.Load(gpu, argv[4], &error)) {
+  if (!game.Build(gpu, argv[1], &error) || !draws.Load(gpu, argv[4], &error, &primitives) ||
+      (!shadow_folder.empty() && !shadow_draws.Load(gpu, shadow_folder, &error, &primitives, true))) {
     std::printf("fake game: %s\n", error.c_str());
     return 2;
   }
@@ -464,26 +470,90 @@ int main(int argc, char** argv) {
   // Biases: along the normal 2 cm + 0.002 per cm of distance, toward the sun 1 cm; hair toward the sun only.
   const float biases[4] = {2.0f, 0.002f, 1.0f, hair_bias};
   ID3D12Resource* light_cb = gpu.Upload(light);
-  gpu.Run([&](ID3D12GraphicsCommandList* list) {
-    list->SetDescriptorHeaps(1, &heap);
-    list->SetComputeRootSignature(root);
-    list->SetPipelineState(pso);
-    list->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
-    list->SetComputeRootShaderResourceView(1, manager.tlas()->GetGPUVirtualAddress());
-    list->SetComputeRootShaderResourceView(2, manager.records()->GetGPUVirtualAddress());
-    list->SetComputeRootShaderResourceView(3, manager.soup_uv()->GetGPUVirtualAddress());
-    list->SetComputeRootShaderResourceView(4, manager.masks()->GetGPUVirtualAddress());
-    list->SetComputeRootUnorderedAccessView(5, out->GetGPUVirtualAddress());
-    list->SetComputeRootUnorderedAccessView(8, hits->GetGPUVirtualAddress());
-    list->SetComputeRootConstantBufferView(6, view->GetGPUVirtualAddress());
-    list->SetComputeRootConstantBufferView(9, light_cb->GetGPUVirtualAddress());
-    uint32_t constants[8] = {};
-    memcpy(constants, biases, 16);
-    constants[4] = width;
-    list->SetComputeRoot32BitConstants(7, 8, constants, 0);
-    list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-  });
-  const std::vector<uint32_t> ours = gpu.ReadArray<uint32_t>(out, size_t{width} * height);
+  // One ray a pixel against the last check's TLAS: per pixel 0 shadowed, 255 lit, 2 facing away (no ray), 3 the sky.
+  const auto trace = [&]() {
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      list->SetDescriptorHeaps(1, &heap);
+      list->SetComputeRootSignature(root);
+      list->SetPipelineState(pso);
+      list->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
+      list->SetComputeRootShaderResourceView(1, manager.tlas()->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(2, manager.records()->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(3, manager.soup_uv()->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(4, manager.masks()->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(5, out->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(8, hits->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(6, view->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(9, light_cb->GetGPUVirtualAddress());
+      uint32_t constants[8] = {};
+      memcpy(constants, biases, 16);
+      constants[4] = width;
+      list->SetComputeRoot32BitConstants(7, 8, constants, 0);
+      list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    });
+    return gpu.ReadArray<uint32_t>(out, size_t{width} * height);
+  };
+  std::vector<uint32_t> ours = trace();
+  // The sun's shadow passes' casters (stage 2 build 3): a check with them too (their masked ones' masks in), traced
+  // again. What only they shadow are the casters the base pass does not draw (Kalm: 54 characters and 26 props out of
+  // its view); every pixel shadowed without them stays shadowed (the same characters, through the other pass's draw).
+  if (!shadow_folder.empty()) {
+    const std::vector<uint32_t> without = std::move(ours);
+    const uint32_t without_instances = checks.empty() ? 0 : checks.back().draw_instances;
+    frames.shadow_draws = &shadow_draws;
+    const auto shadow_masks_in = [&]() {
+      for (const ff7rt::test::FakeDraw& f : shadow_draws.draws)
+        if (f.masked() && manager.DrawMaskSlot(ff7rt::test::FakeDraws::Section(f)) == ~0u) return false;
+      return true;
+    };
+    for (int round = 0; round < 8; ++round) {
+      const size_t before = frames.checks.size();
+      frames.Check("a check with the shadow passes' casters");
+      if (shadow_masks_in() && frames.checks.size() > before) break;
+    }
+    check(shadow_masks_in(), "the shadow passes' masked casters without their masks");
+    ours = trace();
+    uint64_t newly = 0, newly_game = 0, lost = 0;
+    for (size_t i = 0; i < ours.size(); ++i) {
+      const bool game_shadow = attenuation[i * 4 + 2] < 128;
+      if (without[i] == 255 && ours[i] == 0) {
+        ++newly;
+        newly_game += game_shadow;
+      }
+      lost += without[i] == 0 && ours[i] == 255;
+    }
+    const uint32_t with_instances = checks.empty() ? 0 : checks.back().draw_instances;
+    std::printf("the shadow passes' casters (%zu draws): the check's scene %u character and prop instances (%u "
+                "without them); %llu pixels newly shadowed, %llu of them in the game's shadow too (%.2f%%); %llu "
+                "shadowed before and lit now\n",
+                shadow_draws.draws.size(), with_instances, without_instances, static_cast<unsigned long long>(newly),
+                static_cast<unsigned long long>(newly_game), newly != 0 ? 100.0 * newly_game / newly : 0.0,
+                static_cast<unsigned long long>(lost));
+    check(newly != 0, "the shadow passes' casters shadow no pixel");
+    check(newly_game * 100 >= newly * 95, "of the pixels the shadow passes' casters shadow, too many are lit in the "
+                                          "game: " + std::to_string(newly - newly_game) + " of " +
+                                          std::to_string(newly));
+    check(lost == 0, "pixels shadowed without the shadow passes' casters and lit with them: " + std::to_string(lost));
+    // What they change against the game's shadows (pixels facing the sun).
+    uint64_t missed[2] = {}, false_shadows[2] = {};
+    for (size_t i = 0; i < ours.size(); ++i) {
+      const bool lit = attenuation[i * 4 + 2] >= 128;
+      const uint32_t v[2] = {without[i], ours[i]};
+      for (int k = 0; k < 2; ++k) {
+        missed[k] += v[k] == 255 && !lit;
+        false_shadows[k] += v[k] == 0 && lit;
+      }
+    }
+    std::printf("  with them: the game's shadows we lack %llu (%llu without), our shadows the game lights %llu (%llu "
+                "without)\n",
+                static_cast<unsigned long long>(missed[1]), static_cast<unsigned long long>(missed[0]),
+                static_cast<unsigned long long>(false_shadows[1]), static_cast<unsigned long long>(false_shadows[0]));
+    // The rest of the test as before, with the base pass's draws only (its frames and views by themselves), from a
+    // check of those again.
+    ours = without;
+    frames.shadow_draws = nullptr;
+    frames.Check("a check with the base pass's draws again");
+  }
   if (!detail.empty()) {  // the rays and the instances of the last check's scene, before others are built
     const uint32_t environment = checks.empty() ? 0 : checks.back().instances;
     const uint32_t others = checks.empty() ? 0 : checks.back().draw_instances;
@@ -680,8 +750,17 @@ int main(int argc, char** argv) {
       };
       const auto generated = [&]() { manager.AtPresent(); };  // a generated frame's present: no game frame
       const auto stats = [&]() { return manager.stats(); };
-      const uint32_t a_frame = checks.empty() ? 0 : checks.back().instances + checks.back().draw_instances;
       const uint32_t environment = checks.empty() ? 0 : checks.back().instances;
+      // A frame's scene in these scenarios (the base pass's draws only, and no check: the sections that cast nothing
+      // in the game are left out, build 3): the environment and the casting draws' instances.
+      uint32_t casting = 0, all = 0;
+      for (const ff7rt::test::FakeDraw& f : draws.draws) {
+        const uint32_t n = f.skinned() ? 1 : f.instance_count;
+        all += n;
+        if (f.casts) casting += n;
+      }
+      const uint32_t a_frame = environment + casting;
+      const uint32_t a_check_frame = environment + all;  // a frame recorded while a check is wanted: every draw
 
       // 1. Frames that overlap, as Unreal's worker threads record them: frame F's list closes, then frame F+1's
       // character list closes before F's lighting is recorded and F is presented. F's scene must hold F's characters
@@ -694,9 +773,10 @@ int main(int argc, char** argv) {
         const ff7rt::capture::CheckResult own = checks.empty() ? ff7rt::capture::CheckResult{} : checks.back();
         const ff7rt::capture::Manager::Stats before = stats();
         manager.RequestCheck();
+        generated();  // the manager's wants follow at a present: a check samples a frame begun after its request
         Recorded a, b, c;
-        const uint32_t f0 = frames.game_frame;
-        frames.game_frame += 2;
+        const uint32_t f0 = frames.game_frame + 1;  // two past the newest frame submitted (check_first_frame_)
+        frames.game_frame += 3;
         record(true, ~size_t{0}, f0, &a, view_a);       // frame F: its base pass (the check's sample), characters
         record(false, ~size_t{0}, f0 + 1, &b, view_a);  // frame F+1's characters and props, closed early
         submit({&a});
@@ -716,11 +796,11 @@ int main(int argc, char** argv) {
                     "compute form on %llu and %llu pixels; lists submitted after their view's scene %llu; the check of "
                     "F against its scene: within 1%% %u, farther %u, nearer %u (the last check, against its own "
                     "scene: %u, %u, %u)\n",
-                    instances[0], instances[1], scene.instances, static_cast<unsigned long long>(differ[0]),
+                    instances[0], instances[1], a_check_frame, static_cast<unsigned long long>(differ[0]),
                     static_cast<unsigned long long>(differ[1]), static_cast<unsigned long long>(late), traced.within,
                     traced.farther, traced.nearer, own.within, own.farther, own.nearer);
         check(ran[0] && ran[1], "overlapping frames: a pass did not run: " + frames_why);
-        check(instances[0] == scene.instances && instances[1] == scene.instances,
+        check(instances[0] == a_check_frame && instances[1] == a_check_frame,
               "overlapping frames: a frame's scene holds another frame's characters, or misses its own");
         check(differ[0] == 0 && differ[1] == 0, "overlapping frames: the shadows differ");
         check(late == 0, "overlapping frames: lists counted late");
@@ -728,7 +808,7 @@ int main(int argc, char** argv) {
               "overlapping frames: the check did not trace F's scene");
         check(traced.samples == own.samples && traced.within == own.within && traced.farther == own.farther &&
                   traced.nearer == own.nearer && traced.sky_both == own.sky_both &&
-                  traced.instances + traced.draw_instances == scene.instances,
+                  traced.instances + traced.draw_instances == a_check_frame,
               "overlapping frames: the check against F's scene differs from the last one against its own");
       }
 

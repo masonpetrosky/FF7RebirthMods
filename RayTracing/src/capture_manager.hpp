@@ -37,6 +37,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "draws.hpp"
@@ -108,6 +109,7 @@ struct DrawRecord {
   D3D12_GPU_DESCRIPTOR_HANDLE scene = {};
   ID3D12DescriptorHeap* heap = nullptr;
   bool casts = true;  // the game draws this section into its shadow maps; false: our sun's rays pass through it
+  bool shadow = false;  // drawn by a shadow pass (a caster near enough to shadow the picture, in view or not)
   // A section the game cuts out by a mask in its shadow pass (its shadow pixel shader reads Material_Texture2D_5),
   // with the base pass's descriptor of that texture (in `heap`) and geometry.uvs set: rays test its mask. `section`
   // names it across frames (its index buffer range), for its mask's pool slot.
@@ -182,8 +184,12 @@ class Manager {
   // signature, root arguments and pipeline back.
   bool AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* work, const survey::GameBindings& game);
 
-  // Cheap: whether the base pass's skinned and GPU scene draws are wanted now (the frame a check samples).
+  // Cheap: whether the skinned and GPU scene draws of the base pass and the shadow passes are wanted now (every frame
+  // with the scene on, else from a check's request until it is traced).
   bool WantsDraws() const { return draws_wanted_.load(std::memory_order_relaxed); }
+  // Cheap: whether the base pass's draws of sections that cast nothing in the game are wanted now: only for a check
+  // (its depth sees them, the sun's rays do not), from its request until it is traced.
+  bool WantsNonCasters() const { return noncasters_wanted_.load(std::memory_order_relaxed); }
   // Such a draw, processed at the list's close: its geometry, a BLAS, its instances for the frame's check.
   void AtDraw(ListWork* work, const DrawRecord& record) {
     if (work->draws.size() < kMaxDrawsPerList) work->draws.push_back(record);
@@ -272,6 +278,9 @@ class Manager {
     uint64_t scene_environments = 0, scene_tlases = 0, scene_no_globals = 0, scene_no_tables = 0, late_draw_lists = 0;
     uint64_t draws_other_view = 0, sections_pending = 0, sections_prior = 0, checks_sun_scene = 0, checks_own_scene = 0;
     uint64_t checks_no_scene = 0;
+    // Draws of the shadow passes processed; draws of a character already taken in their frame (the shadow passes and
+    // the base pass draw each up to three times); draws of non-casters with no check wanted.
+    uint64_t draws_shadow = 0, draws_repeated = 0, draws_noncasting_left_out = 0;
   };
   Stats stats();
 
@@ -612,6 +621,10 @@ class Manager {
     uint64_t built = 0;     // the frame it was last built (0: never)
     uint64_t rebuild = 0;   // the frame from which it is due to be built again
     uint64_t last = 0;      // the draw frame (draw_frames_) it was last drawn in
+    // Whether the game casts with it; one that does not is drawn for checks alone, so it ages in checks: the check
+    // (check_serial_) it was last drawn in.
+    bool caster = true;
+    uint64_t last_check = 0;
     // The list that last built its BLAS (a draw slot and its use): until it is submitted no other list uses that BLAS
     // (the list may run after them on the GPU). They keep to the BLAS before it, `prior` (its opacity and triangle
     // count with it), refit in place or placed as it is, when it is of their draw's shape; a section built again goes
@@ -624,16 +637,23 @@ class Manager {
   };
   std::unordered_map<uint64_t, Section> sections_;
   // Presents whose frame's draws were wanted: sections age in these, so they are kept while ours is off (draws are
-  // then processed in a check's frame alone) and are all there when it is switched back on.
+  // then processed in a check's frame alone) and are all there when it is switched back on. Sections the game does not
+  // cast with age in checks instead (check_serial_: a check's period of wanted non-casters, counted at its start):
+  // dropped once kNonCasterUnseenChecks checks went by without them.
   uint64_t draw_frames_ = 0;
+  uint64_t check_serial_ = 0;
+  static constexpr uint64_t kNonCasterUnseenChecks = 2;
   // A build of a list that does not happen after all: the section's new range freed (now when `fresh`: never used),
   // its BLAS before freed (other lists and scenes may still read it), built when next drawn.
   void UndoBuild(Section& s, bool fresh);
   // Per frame and view (the draws' ViewKey): how many times each section range was drawn so far, a character's
-  // occurrence. The last few (lists of two frames may close interleaved).
+  // occurrence, and the characters taken (Primitive buffer and section: the shadow passes and the base pass draw each
+  // with the same Primitive buffer, docs/recon.md "The sun's shadow passes' draws"). The last few (lists of two frames
+  // may close interleaved).
   struct Occurrences {
     uint64_t view_key = 0;  // the draws' ViewKey; when it was not read, our frame with the top bit set
     std::unordered_map<uint64_t, uint32_t> counts;
+    std::unordered_set<uint64_t> taken;
   };
   std::vector<Occurrences> occurrence_views_;
   static constexpr uint64_t kPropRefreshFrames = 600, kSectionUnseenFrames = 120;
@@ -723,6 +743,10 @@ class Manager {
   std::atomic<bool> wants_[kPassKinds] = {};
   std::atomic<bool> check_wanted_{false};
   std::atomic<bool> draws_wanted_{false};
+  std::atomic<bool> noncasters_wanted_{false};
+  // The first View frame index a check may sample since it was asked for: two past the newest submitted then, so
+  // that every list of that frame closed with the non-casters wanted. kNoWord: none asked, or frames not known.
+  uint32_t check_first_frame_ = 0xFFFFFFFFu;
   std::atomic<bool> scene_on_{true};
   bool base_surveys_ = true;  // the next closes survey their base pass dispatches (else only their depth is kept)
   bool masked_surveys_ = true;  // the next closes survey their masked prepass dispatches (rounds due, or every)

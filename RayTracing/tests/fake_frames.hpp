@@ -1,8 +1,9 @@
 // Frames as the game draws them, for the offline tests of the whole capture (tests/manager_test.cpp,
 // masked_scene_test.cpp and sun_shadow_test.cpp): each frame one command list with a dispatch of each environment pass
 // kind the manager wants, as the fake game's tables left them (tests/fake_game.hpp), the masked prepass and the base
-// pass while they are drawn, and the characters and props (tests/fake_draws.hpp) while they are drawn and wanted; then
-// its submission, a lighting list when asked for, its present, and the GPU waited for. Each frame has a View of its
+// pass while they are drawn, and the characters and props (tests/fake_draws.hpp) while they are drawn and wanted, after
+// a list of the sun's shadow passes' characters and props when given; then its submission, a lighting list when asked
+// for, its present, and the GPU waited for. Each frame has a View of its
 // own (its own View_StateFrameIndex, so its own ViewKey), as in game; the base pass's scene depth and View are the
 // Kalm frame's.
 // SPDX-License-Identifier: MIT
@@ -86,6 +87,11 @@ class FakeFrames {
   // What a frame draws, each only while the manager wants it: the base pass, the masked prepass, the characters and
   // props.
   bool base = true, masked = false, draws = true;
+  // The sun's shadow passes' characters and props (tests/fake_draws.hpp, a shadow reference), when given: drawn while
+  // the draws are, in a list of their own submitted before the frame's list, as Kalm runs its cascades before the base
+  // pass (docs/recon.md, "The sun's shadow passes' draws").
+  const FakeDraws* shadow_draws = nullptr;
+  uint32_t shadow_records = 0;  // the last frame's shadow draws handed to the manager
   // A lighting list after the frame's list: the scene of the frame's view at the sun's draw, as in game (no pass).
   bool sun_scene = false;
   std::function<void()> lighting;     // when set, runs after the frame's lists and before its present
@@ -109,6 +115,25 @@ class FakeFrames {
     frame_index = game_frame++;
     depth_info.view_frame = frame_index;
     depth_info.view_key = FakeViewKey(view_bytes, frame_index);
+    ID3D12CommandAllocator* shadow_allocator = nullptr;
+    ID3D12GraphicsCommandList* shadow_list = nullptr;
+    shadow_records = 0;
+    if (draws && shadow_draws != nullptr && !shadow_draws->draws.empty() && manager_.WantsDraws()) {
+      gpu_.NewList(&shadow_allocator, &shadow_list);
+      capture::ListWork shadow_work;
+      for (const FakeDraw& f : shadow_draws->draws) {
+        capture::DrawRecord r = shadow_draws->Record(f);
+        r.view_frame = depth_info.view_frame;  // the cascades' Views have the base pass's frame and translation
+        r.view_key = depth_info.view_key;
+        manager_.AtDraw(&shadow_work, r);
+        ++shadow_records;
+      }
+      manager_.AtClose(shadow_list, &shadow_work);
+      shadow_list->Close();
+      manager_.AtExecute(gpu_.queue(), &shadow_work);
+      ID3D12CommandList* shadow_lists[] = {shadow_list};
+      gpu_.queue()->ExecuteCommandLists(1, shadow_lists);
+    }
     for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
       if (manager_.Wants(kind)) manager_.AtChainDispatch(list, &work_, game_.bindings[static_cast<int>(kind)]);
     if (masked && manager_.Wants(PassKind::kMasked))
@@ -138,7 +163,9 @@ class FakeFrames {
     close_ms = 1e3 * (t1.QuadPart - t0.QuadPart) / frequency_.QuadPart;
     present_ms = 1e3 * (t3.QuadPart - t2.QuadPart) / frequency_.QuadPart;
     gpu_.WaitIdle();
-    for (IUnknown* u : std::initializer_list<IUnknown*>{list, allocator, sun_list, sun_allocator}) compute::Release(u);
+    for (IUnknown* u :
+         std::initializer_list<IUnknown*>{list, allocator, sun_list, sun_allocator, shadow_list, shadow_allocator})
+      compute::Release(u);
     EndFrame();
   }
 

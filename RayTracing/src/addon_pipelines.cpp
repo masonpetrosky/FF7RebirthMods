@@ -103,8 +103,12 @@ DrawLayout DrawLayoutOf(Draw draw, uint32_t count, const pipeline_subobject* sub
       case 15:
         if (e.format == format::r8g8b8a8_unorm) l.extra_weight_at = offset;
         break;
-      case 13:
+      case 13:  // the GPU scene's primitive IDs, a stream per instance
         if (e.format == format::r32_uint && e.instance_step_rate != 0) l.id_slot = e.buffer_binding, l.id_offset = offset;
+        break;
+      case 1:  // ... at ATTRIBUTE1 in the shadow passes' position-only vertex shader (a tangent elsewhere)
+        if (e.format == format::r32_uint && e.instance_step_rate != 0 && l.id_slot == 0xFF)
+          l.id_slot = e.buffer_binding, l.id_offset = offset;
         break;
       default:
         break;

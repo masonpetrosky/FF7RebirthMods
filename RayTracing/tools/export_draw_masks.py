@@ -1,4 +1,4 @@
-"""The masks of the base pass's masked characters and props, for the offline tests (RenderDoc's embedded Python): per
+"""The masks of the masked characters and props of the base pass or the sun's shadow passes, for the offline tests (RenderDoc's embedded Python): per
 draw whose pixel shader reads Material_Texture2D_5 as a BC4 texture, its first UV channel's vertex stream (ATTRIBUTE5,
 R16G16_FLOAT, the UV the game's shadow pass tests the mask at) and the mask's mip whose larger side is at most 512
 texels (the add-on copies masks to a 512 x 512 grid; a smaller texture's mip 0).
@@ -6,7 +6,7 @@ texels (the add-on copies masks to a 512 x 512 grid; a smaller texture's mip 0).
 Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/export_draw_masks.py and:
   RDC_FILE   path to the .rdc capture
   RDC_OUT    the draws reference folder (tools/export_draws_reference.py's)
-  RDC_FIRST, RDC_LAST   the event range (Kalm's base pass draws: 12323-13958)
+  RDC_FIRST, RDC_LAST   the event range (Kalm's base pass draws: 12323-13958; its cascades: 8912-11031)
 Writes per such draw d<eid>_uv.bin (vertex buffer view of ATTRIBUTE5 from its offset in the vertex) and d<eid>_mask.bin
 (the mip's BC4 blocks, row after row), and masks.txt: per draw the event, the UV stride, the mip's width and height,
 the mip level and the texture's mip 0 width and height.
@@ -53,7 +53,11 @@ def main():
     for a in actions:
         controller.SetFrameEvent(a.eventId, False)
         pipe = controller.GetPipelineState()
-        if sum(1 for t in pipe.GetOutputTargets() if int(t.resource) != 0) < 4:
+        # A base pass draw (the G-buffer: four or more targets) or a shadow pass's (its vertex shader binds
+        # ShadowDepthPass, no colour target).
+        vrefl = pipe.GetShaderReflection(rd.ShaderStage.Vertex)
+        shadow = vrefl is not None and any(c.name == "ShadowDepthPass" for c in vrefl.constantBlocks)
+        if not shadow and sum(1 for t in pipe.GetOutputTargets() if int(t.resource) != 0) < 4:
             continue
         prefl = pipe.GetShaderReflection(rd.ShaderStage.Pixel)
         if prefl is None:

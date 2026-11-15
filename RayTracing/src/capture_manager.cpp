@@ -516,10 +516,16 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   // 3. BLAS builds due; the characters and props of the check's frame; 4. the check's sample.
   RecordBlas(list, work);
   ProcessDraws(list, work);
-  // The sample only in a frame whose characters and props are being recorded (wanted since the last present): the
-  // check is asked for between presents, so the frame after the request has none yet.
-  if (check_wanted_ && !check_recorded_ && draws_wanted_ && work->depth.depth != nullptr && work->depth.view != 0 &&
-      work->depth.globals != 0) {
+  // The sample only in a frame whose characters and props are being recorded, the non-casters too, in every list of
+  // it: wanted since a present (the check is asked for between presents) and of a frame index at least
+  // check_first_frame_ (lists of the frames before may have closed before the request). Frames not known: as soon as
+  // draws are wanted.
+  const uint32_t sample_frame = work->depth.view_frame;
+  const bool frame_ok = sample_frame == kNoWord || !view_frame_known_ ||
+                        (check_first_frame_ != kNoWord &&
+                         static_cast<int32_t>(sample_frame - check_first_frame_) >= 0);
+  if (check_wanted_ && !check_recorded_ && draws_wanted_ && frame_ok && work->depth.depth != nullptr &&
+      work->depth.view != 0 && work->depth.globals != 0) {
     if (work->depth_touched)
       ++stats_.check_skipped_touched;
     else
@@ -853,10 +859,19 @@ void Manager::UpdateWants() {
   }
   masked_surveys_ = everything;
   wants_[Index(PassKind::kMasked)] = everything || rounds_due;
-  // Every frame's draws for the scene (else only the frame the check samples), and every frame's base pass close for
-  // its environment instances.
+  // Every frame's draws for the scene (else only while a check is wanted or sampled: from its request until it is
+  // traced, so that every list of its frame records them), and every frame's base pass close for its environment
+  // instances. A check's frames also take the sections that cast nothing in the game (its depth sees them, the sun's
+  // rays do not), and it samples a frame whose every list closed after the request (check_first_frame_).
   const bool scene = settings_.frame_scene && scene_on_;
-  draws_wanted_ = scene || (check_wanted_ && !check_recorded_);
+  const bool checking = check_wanted_ || pending_check_.sampled;
+  draws_wanted_ = scene || checking;
+  if (checking && !noncasters_wanted_) ++check_serial_;  // a check's period begins
+  noncasters_wanted_ = checking;
+  if (!checking)
+    check_first_frame_ = kNoWord;
+  else if (check_first_frame_ == kNoWord && view_frame_known_)
+    check_first_frame_ = newest_view_frame_ + 2;
   wants_[kB] = scene || base_surveys_ || close || (check_wanted_ && !check_recorded_);
 }
 
@@ -1041,7 +1056,9 @@ std::vector<std::string> Manager::Report() {
              "Characters and props kept: sections built %llu, refit %llu, kept %llu, waiting for the build budget %llu, "
              "waiting for an unsubmitted list that builds them %llu (with the BLAS before %llu), dropped %llu; %zu kept "
              "now (%.2f M triangles, "
-             "BLASes %.0f MB); draws of another view than their list's %llu. Scenes: environment instances written "
+             "BLASes %.0f MB); draws of another view than their list's %llu; draws of the shadow passes %llu, of a "
+             "character already taken in its frame %llu, of non-casters with no check wanted %llu. Scenes: "
+             "environment instances written "
              "%llu, TLASes built %llu (the last: %u environment and %u character and prop instances); with no base "
              "pass $Globals yet %llu, no free table region %llu; character and prop lists submitted after their view's "
              "scene %llu. Checks against the sun's scene %llu, against their own %llu, dropped %llu.",
@@ -1050,6 +1067,8 @@ std::vector<std::string> Manager::Report() {
              d(n.sections_pending, o.sections_pending), d(n.sections_prior, o.sections_prior),
              d(n.sections_dropped, o.sections_dropped), sections_.size(),
              section_triangles / 1e6, section_blas / 1048576.0, d(n.draws_other_view, o.draws_other_view),
+             d(n.draws_shadow, o.draws_shadow), d(n.draws_repeated, o.draws_repeated),
+             d(n.draws_noncasting_left_out, o.draws_noncasting_left_out),
              d(n.scene_environments, o.scene_environments), d(n.scene_tlases, o.scene_tlases), last.environment,
              last.draws, d(n.scene_no_globals, o.scene_no_globals), d(n.scene_no_tables, o.scene_no_tables),
              d(n.late_draw_lists, o.late_draw_lists), d(n.checks_sun_scene, o.checks_sun_scene),

@@ -472,6 +472,17 @@ compute work comes before it in that list.
   (5) The per-section passes batched, and recorded outside the capture's lock. Check: every test's output
   unchanged; the callbacks' CPU time in session 16.
   (6) Each late list's note says whether its scene's list was submitted before it.
+  Built 2026-11-15, (1) and (3): the add-on records the shadow passes' skinned and GPU scene draws as it does the
+  base pass's (casters; a prop's primitive IDs also at the cascades' `ATTRIBUTE1`), and a character drawn more than
+  once in its frame (the same Primitive buffer and section) is taken once. Offline, Kalm's cascades
+  (`captures/draws_shadow_f8775`) in a list before the base pass: the check's scene has 277 character and prop
+  instances against 177; 21,998 pixels more are shadowed, 21,671 of them in the game's shadow too (98.5%), and none
+  shadowed before is lit; the game's shadows we lack 420,634 against 442,305 (`sun_shadow_test --shadow-draws`). A
+  section the game does not cast with is taken only while a check is wanted or in flight, which samples a frame begun
+  after its request (every list of it with them), and ages in checks (kept until two pass without it): an ordinary
+  frame's scene has Kalm's 104 casters, a check's all 177 (the first check now has all 177; it had 176). The draws
+  references carry each draw's Primitive buffer and section (`identity.txt`), shared between the passes as in game,
+  and the shadow passes' masks. Every test passes under GPU-based validation, every other line as before.
   *Session 16 pass:* a character's or prop's shadow stays as it leaves the view (the user's eye, at the bottom of
   the screen); no late list submitted before its scene's list; with frame generation as many builds a game frame as
   without; the callbacks' CPU time and our GPU time down; what session 15 passed holds.

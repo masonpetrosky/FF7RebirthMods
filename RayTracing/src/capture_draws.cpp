@@ -30,14 +30,18 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   const CpuTimer cpu(&stats_.cpu_ns[kCpuDraws]);
   std::vector<DrawRecord> records;
   records.swap(work->draws);
-  const auto occurrences = [&](const DrawRecord& d) -> std::unordered_map<uint64_t, uint32_t>& {
+  // The draw's frame and view's occurrences (a reference to use at once: a new view may drop the oldest).
+  const auto occurrences = [&](const DrawRecord& d) -> Occurrences& {
     const uint64_t view = d.view_key != 0 ? d.view_key : (frame_ | (1ull << 63));
     for (Occurrences& o : occurrence_views_)
-      if (o.view_key == view) return o.counts;
+      if (o.view_key == view) return o;
     if (occurrence_views_.size() >= 4) occurrence_views_.erase(occurrence_views_.begin());
-    occurrence_views_.push_back({view, {}});
-    return occurrence_views_.back().counts;
+    occurrence_views_.push_back({view, {}, {}});
+    return occurrence_views_.back();
   };
+  // A character's identity in its frame: its Primitive buffer and section (the shadow passes and the base pass draw it
+  // up to three times a frame with the same Primitive buffer, docs/recon.md "The sun's shadow passes' draws").
+  const auto character = [](const DrawRecord& d) { return (d.primitive * 0x9E3779B97F4A7C15ull) ^ d.section; };
   uint32_t list_instances = 0;
   ID3D12GraphicsCommandList4* list4 = nullptr;
   if (FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) return;
@@ -62,6 +66,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     bool prior = false;   // refits or places the section's prior BLAS (its last build's list is not submitted)
     bool opaque = true;   // its BLAS's opacity: its instance's ID names a mesh record when it is not
     bool fresh = false;   // its BLAS range was allocated in this list (never used by the GPU yet)
+    uint64_t taken = 0;   // a character: its identity in the frame's taken set (character())
     DrawMask* mask = nullptr;                        // masked: its mask in the pool
     Range scratch;
     std::vector<accel::SoupGeometry> geometries;
@@ -78,6 +83,17 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     if (triangles == 0 || instances == 0) continue;
     if (d.view_key != list_view_key) {
       ++stats_.draws_other_view;
+      continue;
+    }
+    stats_.draws_shadow += d.shadow;
+    if (!d.casts && !noncasters_wanted_) {  // casts nothing in the game, and no check wants it
+      ++stats_.draws_noncasting_left_out;
+      continue;
+    }
+    // A character already taken in this frame (another list's draw of it, in a shadow pass or the base pass): the first
+    // stands for the others (its instance, its BLAS refit once).
+    if (d.skinned && d.primitive != 0 && occurrences(d).taken.count(character(d)) != 0) {
+      ++stats_.draws_repeated;
       continue;
     }
     if (list_instances + instances > kMaxDrawInstances) {
@@ -107,11 +123,13 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     // Its section.
     uint64_t key = d.section;
     if (d.skinned) {
-      const uint32_t before = occurrences(d)[d.section]++;
+      const uint32_t before = occurrences(d).counts[d.section]++;
       key = (d.section ^ (0x9E3779B97F4A7C15ull * (uint64_t{before} + 1))) * 0xBF58476D1CE4E5B9ull;
     }
     Section& s = sections_[key];
     s.last = draw_frames_;
+    s.caster = d.casts;
+    if (!d.casts) s.last_check = check_serial_;
     // A masked section's mesh record (alpha.hlsli), one for as long as the section is kept.
     if (it.mask_record != 0 && s.record.bytes == 0 && !records_alloc_.Allocate(8, &s.record)) {
       ++stats_.draw_masks_no_room;
@@ -232,6 +250,10 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     }
     it.instance_first = list_instances;
     list_instances += instances;
+    if (d.skinned && d.primitive != 0) {
+      it.taken = character(d);
+      occurrences(d).taken.insert(it.taken);
+    }
     items.push_back(std::move(it));
   }
   // This list's block of the draw ring (a ring that went round within 8 frames is not reused: no room).
@@ -255,6 +277,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     for (Item& it : items) {
       scratch_alloc_.FreeNow(it.scratch);
       if (it.work == Work::kBuild) UndoBuild(*it.s, it.fresh);  // its BLAS was not built: built again next time
+      if (it.taken != 0) occurrences(*it.d).taken.erase(it.taken);  // another list's draw of it may stand in
     }
     slots_[slot].state = SlotState::kFree;
     stats_.draws_no_room += items.size();
@@ -399,12 +422,15 @@ void Manager::UndoBuild(Section& s, bool fresh) {
   s.build_slot = kNoWord;
 }
 
-// Sections not drawn in the last kSectionUnseenFrames frames whose draws were processed (draw_frames_): their
-// triangles, BLAS and record freed (after the quarantine).
+// Sections not drawn in the last kSectionUnseenFrames frames whose draws were processed (draw_frames_), or, for one the
+// game does not cast with (drawn for checks alone), in the last kNonCasterUnseenChecks checks: their triangles, BLAS
+// and record freed (after the quarantine).
 void Manager::DropSections() {
   for (auto it = sections_.begin(); it != sections_.end();) {
     Section& s = it->second;
-    if (draw_frames_ - s.last <= kSectionUnseenFrames) {
+    const bool seen = s.caster ? draw_frames_ - s.last <= kSectionUnseenFrames
+                               : check_serial_ - s.last_check <= kNonCasterUnseenChecks;
+    if (seen) {
       ++it;
       continue;
     }

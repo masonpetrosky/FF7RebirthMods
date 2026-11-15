@@ -200,6 +200,10 @@ inline std::atomic<uint64_t> g_draws_skipped{0};
 
 inline std::atomic<uint64_t> g_draws_not_casting{0};  // recorded draws whose section no shadow pass draws
 
+inline std::atomic<uint64_t> g_draws_shadow{0};  // recorded draws of the shadow passes (casters, in view or not)
+
+inline std::atomic<uint64_t> g_draws_noncasting_left_out{0};  // base pass draws of non-casters with no check wanted
+
 // What casts the game's shadows (docs/recon.md, "What casts the game's shadows"): the sections (index buffer, first
 // index, index count) its shadow depth passes draw. A base pass section none of them drew stays out of our sun's
 // rays, as the game leaves it out of its shadow maps (faces, eyes, lashes, its lamp posts). Kept for the session:

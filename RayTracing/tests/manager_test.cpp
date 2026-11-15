@@ -592,8 +592,12 @@ int main(int argc, char** argv) {
   // With ours off (the add-on's key) characters and props are drawn only in a check's frame; their sections are kept
   // all the same (they age only in frames whose draws are processed), so a check after a long while off has every one
   // of them without waiting for builds, and so does the first scene once ours is back on (session 14: 65 and 126 of
-  // about 650, then a rebuild of 2,663 at 64 a frame).
+  // about 650, then a rebuild of 2,663 at 64 a frame): its casters, as a frame without a check takes no section the
+  // game does not cast with (build 3).
   if (!fake_draws.draws.empty()) {
+    uint32_t casting = 0;  // the instances of the draws the game casts with
+    for (const ff7rt::test::FakeDraw& f : fake_draws.draws)
+      if (f.casts) casting += f.skinned() ? 1 : f.instance_count;
     manager.SetSceneOn(false);
     for (int i = 0; i < 150; ++i) frames.Run();  // more presents than kSectionUnseenFrames
     const ff7rt::capture::Manager::Stats before = manager.stats();
@@ -611,9 +615,9 @@ int main(int argc, char** argv) {
     frames.sun_scene = true;
     frames.Run();
     frames.sun_scene = false;
-    check(frames.scene_instances == check_a.instances + check_a.draw_instances,
+    check(frames.scene_instances == check_a.instances + casting,
           "A with ours back on: the first scene has " + std::to_string(frames.scene_instances) + " instances, not " +
-              std::to_string(check_a.instances + check_a.draw_instances));
+              std::to_string(check_a.instances + casting));
     check(manager.stats().sections_waiting == on.sections_waiting, "A with ours back on: sections waited for builds");
     std::printf("A with ours off for 150 frames: the check has %u character and prop instances (with ours on %u), "
                 "within 1%% %u; back on, the first scene %u instances\n",
