@@ -679,3 +679,236 @@ three minutes with ours, 24 seconds with the game's (M4), then ours and walking 
     (each character is built again every 64 frames).
   - In three windows while walking, 103, 139 and 349 lists with characters were submitted after their view's scene
     was built (left out of that frame's shadows); not yet understood.
+
+## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
+
+Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).
+
+### The first stage 1 design and its progress notes
+
+**Stage 1 design** (from stage 0's findings):
+- Find the game's pipelines by the resource names in their DXIL (NPC Motion's `shader_reflection.cpp` reads them):
+  the environment mesh shaders bind `MeshletsSRVs`/`ControlPointsSRVs`, the LOD passes `MeshletLODHierarchyNodesSRVs`,
+  skinned draws `BoneMatrices`, GPU-scene draws `View_PrimitiveSceneData`.
+- Resolve the bindless arrays (one element per rendering group) to buffers with NPC Motion's descriptor mirror
+  (`descriptors.cpp`), keyed by rendering group; drop a group's BLASes when its buffers are destroyed (streaming).
+- BLAS per primitive (prefab), one geometry per mesh: our compute pass walks each mesh's LOD hierarchy at the
+  error limit of `CurrentMeshMipIndices` and writes a uint32 index buffer (`UniqueVertexIndices[vertex offset +
+  local]`); the vertex buffer is the group's own `Positions` buffer (R32G32B32_FLOAT, stride 12), so no copies.
+  Built a few per frame, compacted later.
+- TLAS every frame from the control points (rotation + position + group origin, in translated world around the
+  camera), plus characters: our skinning pass into a buffer, BLAS refit every frame; GPU-scene draws from their
+  vertex and index buffers.
+- Check in game: inline ray queries from the camera, distance against the game's depth (dev dump compared offline).
+- Open until measured in game: the descriptor mirror's CPU cost with both add-ons installed (NPC Motion has its
+  own), how often the environment's descriptor arrays change, DXR tier and free VRAM. The first build is a probe
+  that logs exactly these.
+- **Revised after the first probe session (2026-11-08):** ray tracing tier 1.2, about 7 GB of video memory free
+  next to the game; the descriptor mirror costs 1.2-2.5 ms of CPU time per frame (4,000 copies, 20,000 descriptors),
+  so there is no mirror. Instead our compute passes read the game's data on the GPU through the descriptor tables
+  the game binds for its own passes (our root signature repeats the game's table ranges; the tables' GPU handles
+  come from the bind events, which cost nothing to follow). A pass only indexes the array elements (rendering
+  groups) that the game's own data of that frame references (its LOD node and meshlet lists): RenderDoc reports
+  only the elements a dispatch read (sparse, e.g. 2-4 and 6-9), so nothing on the CPU says how far an array is
+  valid, and an empty descriptor read on the GPU can hang the game. A mesh lives in one group, so one referenced
+  meshlet makes its whole mesh safe to read; over frames and views (the main view and the shadow cascades) the
+  scene fills with what the game draws around the camera. Bounding positions are copied into our own buffers for
+  the BLAS builds (no CPU knowledge of the game's buffers needed).
+- Names in DXIL are LLVM bitcode strings at any bit offset: the probe's byte search missed the environment, LOD,
+  culling and GPU-scene shaders; the Vegetation and Hair Fix's bit-shift search finds them all (checked offline on
+  the captured containers: shifts 1-7). The skinned shaders' names happened to be byte-aligned (NPC Motion uses the
+  plain search too: to be checked whether it misses some).
+
+**Stage 1 progress (2026-11-08):** probe builds 1-4 in seven short sessions; build 4's GPU read test reads the
+environment's meshlets through the game's own tables at the command list's close and decodes them in game
+(`docs/recon.md`, probe sessions 1-7). (The table-handle and plain-search notes above are superseded: the tables are
+per dispatch, and NPC Motion's search finds all skinned shaders.) Then the capture, built and checked offline
+(below), and capture build 1 in game (`docs/recon.md`, "Capture session 1"): the surveys at the culling-chain
+dispatches with the game's state put back ran about 3,600 times without a skip, and every group the main view's
+chains surveyed was copied and cut without an error, at 30 us of CPU time a frame. Capture build 2 in game
+(`docs/recon.md`, "Capture session 2") adds the decode through the base pass's tables, one BLAS per prefab, the TLAS
+and the check against the game's depth: with the environment alone, 85-97% of the samples where the game shows a
+surface agree within 1% (median difference about 1e-6), and what does not is understood: characters and props stand
+in front (not captured yet), and alpha-tested foliage is solid in ours (0.75-2.6% "nearer" in foliage-heavy views,
+under 0.35% elsewhere). Its weak point is streaming: every change of a group's resident mips rebuilt the whole group
+from scratch, about 10,000 prefab BLAS builds every 10 s while walking, with groups missing mid-rebuild and the
+add-on's CPU time up to 2 ms a frame. Capture build 3 (offline, 2026-11-08) fixes that: a group keeps the
+generation in use (its cut, soup and BLASes) until a rebuild is complete, and a rebuild builds only the prefabs with
+a mesh whose cut changed (a mesh with the same cut decodes to the same triangles in the same order, so every other
+prefab keeps its BLAS); rebuilds are spaced per group and limited in number, BLAS builds budgeted per frame, and the
+requests' status words reused (build 2 took a new one per request and would have run out after about 15 minutes of
+walking). In game it holds (`docs/recon.md`, "Capture session 3"): 81.6-97.2% within 1% while walking, about 20
+times fewer BLAS builds than build 2 (a rebuild rebuilt 18% of a group's prefabs), 0.19 ms of CPU a frame. Capture
+build 4 adds the characters and props to the check in the frame it samples, and passes stage 1's check in game
+(`docs/recon.md`, "Capture session 4"): 16 of 17 checks at or above 97% within 1% (97.0-99.7%; the other one with
+groups not built yet), characters and props white in the images. Next, before stage 2's shadows: the surfaces that
+are not plain opaque (alpha-tested foliage and hair, glass) and the kind of draw still missing.
+
+### The first environment capture design (draft)
+
+**Stage 1 environment capture design (draft, 2026-11-08).** Two facts shape it: a BLAS build needs its vertex and
+triangle counts on the CPU when it is recorded, while our cut runs on the GPU; and the game's tables are valid only
+in the command list of their dispatch. So the capture keeps its own copy of each rendering group and works from that:
+1. *Group sizes.* At the close of a list whose base pass or shadow dispatch references a group (its own list says
+   so: the safety rule), a pass writes the group's array sizes (`GetDimensions`) and a fingerprint (a hash of its first
+   control points, meshlets and positions) to a readback buffer.
+2. *Group copy.* A few frames later the CPU knows the sizes, allocates our buffers, and at the next list that
+   references the group a pass copies its Positions, UniqueVertexIndices, PrimitiveIndices, Meshlets and ControlPoints
+   (and, at the culling chain's lists, its MeshInfos, PrimitiveInfos, LOD hierarchy, LOD groups, MeshletGroupIndices,
+   CullData and CurrentMeshMipIndices) into them. A fingerprint that changes later means streaming replaced the group:
+   its copies and BLASes are dropped and it starts again. Budget: the groups seen so far hold 5-30 MB each.
+3. *Cut, decode and BLAS.* From our copies, the cut (`src/capture_cut.hlsl`) walks each mesh's LOD hierarchy at the
+   error limit of its streamed mip and lists its meshlets as (mesh, meshlet) entries, each mesh's run contiguous. The
+   decode (`src/capture_decode.hlsl`) first sizes every mesh (triangle counts to a readback); once the CPU has placed
+   the meshes it writes their triangles as a triangle soup, three mesh-space float3s per triangle and no index buffer,
+   which a BLAS build reads directly. Root descriptors have no bounds checks, so both passes check every index against
+   the copies' sizes without overflow and bound every loop (a torn copy must not hang the GPU): bad entries are
+   skipped, triangles with a bad vertex stored inactive (NaN), all of it counted. When the counts arrive the CPU
+   records the BLAS builds (one per prefab, one geometry per mesh), a few MB of triangles per frame, compacted later.
+4. *TLAS.* Every frame a pass writes the instances of the control points whose BLAS exists (quaternion and position
+   plus the group origin, translated around the camera, the group origins from the base pass's b2); an upper bound
+   of instances from the readbacks, unused ones masked out.
+5. *Check.* Inline ray queries from the camera at the base pass list's close, distance against the game's depth.
+Characters and GPU-scene draws come after: their vertex and index buffers are bound through the input assembler,
+which ReShade reports with their resources, so their BLASes need no copies (skinned ones through our skinning pass).
+Built offline first: the copy, cut, BLAS and ray query passes run on synthetic groups in the game's formats with the
+debug layer, checked against CPU results, before the next game session.
+
+Offline results so far (debug layer on, no errors):
+
+### The capture's in-game design: its old header, TLAS and check lines, and its status notes
+
+**Stage 1 in game: the capture (design, 2026-11-08).** Replaces steps 1-2 of the draft above. The facts it rests on
+- *TLAS:* for the check, at a base pass close: the instance pass over every captured group's control points (prefab to
+  BLAS through a table; prefabs without a BLAS inactive; the offset from the base pass's own $Globals and View), then
+  the TLAS build. Every frame once stage 2 needs it.
+- *The check* (`src/depth_check.hlsl`): once per log window at a base pass close. The scene depth is D32S8 and the
+- *Session 2 (capture build 2) passed* except for streaming (`docs/recon.md`, "Capture session 2").
+- *Capture build 4 in game* (2026-11-08): the add-on records the base pass's skinned and GPU scene draws (four or
+  more render targets bound) in the frame a check samples: the vertex streams and offsets from each pipeline's input
+  layout (four or eight influences), the registers from one reflection of its vertex shader, the vertex and index
+  buffers bound, the SRV table and root constant buffers, every size checked; a draw that does not fit is skipped and
+  counted, with the reason, in the log. The check samples at the environment's close and traces at the present.
+- *Pass for the next session* (build 4): characters and props white in the agreement images (Cloud, townspeople,
+  umbrellas, café furniture, benches); "farther" left only on scenery not captured; within 1% at least 95% in most
+  checks (stage 1's 97% where no foliage or uncaptured scenery is in view); "nearer" only on foliage, alpha-tested hair
+  and distant LOD; draws recorded for every check with few or no skips (each reason understood); the check frame's
+  cost in the log; no hang, a clean exit.
+- *Session 3 (capture build 3) passed* (`docs/recon.md`, "Capture session 3"): no check below 80% within 1% while
+  walking (81.6-97.2%), BLAS builds per 10 s window 10-967 against session 2's 1,600-12,400, callbacks 0.19 ms a frame
+  on average, a clean exit. Open: about half the groups are one rebuild behind the game's resident mips while walking
+  (the rebuild spacing), and "ours nearer" is foliage plus distant LOD differences (the game draws distant meshes
+  coarser than the finest resident LOD we cut).
+- *Offline first:* the four passes recognized by reflection on the captured shaders; survey and copy passes on fake
+  game tables (a descriptor heap laid out like the game's, real arrays of the Kalm chain 2531-2622 and base pass
+  11450, the work lists as the game left them) with exact fingerprints, sizes and copied bytes; the whole manager over
+  simulated frames on that data up to the TLAS, with rays against a CPU reference.
+
+### Characters and props: the old header, props and characters lines, the check's old place and status notes
+
+**Stage 1 in game: characters and props (design, 2026-11-08).** The facts are in `docs/recon.md` ("Characters and
+- *Props:* the geometry pass and one BLAS per section when the section is new (and again when its fingerprint,
+  checked at the surveys of every dispatch, changes); BLASes kept while drawn and dropped least recently used past
+  their budget. Instances every frame: a dispatch per prop draw reads each instance's primitive ID and `LocalToWorld`
+  (GPU scene rows 0-3 of 28) and `View_PreViewTranslation`, as the vertex shader does, and writes its instance.
+- *Characters:* every frame the geometry pass skins each drawn section into the soup and writes its instance
+  (`Primitive_LocalToWorld` plus `View_PreViewTranslation`); a BLAS per section is built when the section is new
+  (allow update) and refit every frame after, rebuilt now and then. Sections not drawn for a while are dropped.
+- *Where the check runs:* the characters' lists run after the environment's (`docs/recon.md`), so the check moves:
+  at the environment pass's close (the depth already holds everything: the prepass drew it, and it is readable there)
+  a pass copies the check's depth samples and the View rows it needs into our own buffers; at the present, in a
+  command list of our own submitted on the present's queue after all of the frame's lists, the TLAS is built from
+  the environment's groups and this frame's character and prop instances and the rays are traced against our copy.
+  Stage 2 needs the same shape (a TLAS complete after the base pass). Built 2026-11-08 (`depth_check.hlsl` Sample and
+  Check, `RecordSample`, `RecordCheckList`): offline the check gives exactly the counters it gave in the base pass's
+  list, clean under GPU-based validation.
+- *For the check (built 2026-11-08):* characters and props are only needed by the check, so for now they are
+  processed only in the frame it samples: every section drawn gets its geometry pass, a BLAS of its own (fast to
+  build, freed after the check) and its instances in that frame's region, which the check's list appends after the
+  environment's (`ProcessDraws`). That is right for any number of characters sharing a mesh and costs nothing in the
+  other frames; persistent BLASes refit every frame come with stage 2, which needs them every frame. Offline
+  (`tests/manager_test.cpp --draws`, Kalm's frame with groups 12-13): 177 character and prop instances in the check,
+  42,639 samples within 1% instead of 34,108 (Cloud and the townspeople white in the agreement image), 43 nearer
+  (0.03%: single samples on their silhouettes where the game's alpha-tested hair and cloth leave holes in its depth);
+  clean under GPU-based validation.
+- *Check in game:* stage 1's: at least 97% of the samples within 1% where the scene is captured (the rest foliage and
+  distant LODs), characters and props white in the agreement images, and the GPU cost of skinning, refits and builds
+  per frame in the log.
+- *Session 4 (capture build 4) passed* (`docs/recon.md`, "Capture session 4"): characters and props white in every
+  image, from the first check on; within 1% 97.0-99.7% in 16 of 17 checks (91.6% in one 45 s in, groups not built
+  yet); every draw of the two kinds recorded, none skipped; a clean exit. Ours nearer 0.12-2.08%: alpha-tested
+  foliage and hair, glass, distant LOD. Ours farther: groups not built yet and one thin pole drawn by a kind of draw
+  we do not record. The characters and props took about 1-4 ms of GPU time a check (offline 1.2 ms for 0.49 M
+  triangles), the check's TLAS 0.34 ms offline for 45,335 instances (now logged per check). Found after the session
+  and fixed: the log's counts of inactive triangles and bone rows out of range summed stale memory past the counters.
+
+### The stage checklists as they were
+
+**Stage 1: the scene in an acceleration structure**
+- [ ] BLAS and TLAS built in game from the game's own data (environment cached, characters every frame).
+      Environment done (capture builds 2-3, 2026-11-08, streaming in build 3); characters and props in the check's
+      frame (build 4); every frame, with BLASes kept and refit, comes with stage 2, which needs them every frame.
+- [x] Check: primary rays from the camera against our TLAS match the game's depth: median relative difference below
+      0.1% and at least 97% of pixels within 1% (P3R reached 96.8%, the rest alpha-tested leaves and glass).
+      Environment alone, 2026-11-08: median about 1e-6, 85-97% within 1% (the rest characters, props, foliage);
+      81.6-97.2% while walking with streaming (build 3). Passed with characters and props (build 4, capture session
+      4): median about 1e-6, 97.0-99.7% within 1% in 16 of 17 checks while walking.
+- [ ] Debug view: ray-traced depth and normals beside the G-buffer's, in grayscale.
+- [ ] Cost: TLAS build below 0.3 ms a frame, BLAS builds spread over frames, acceleration structures below 1.5 GB.
+      BLAS builds at most 64 a frame (build 3); BLASes 23-82 MB in game; the check's instances and TLAS 0.34 ms
+      offline for 45,335 instances, to measure in game (logged per check since build 4's session) and to bring under
+      0.3 ms for stage 2's TLAS every frame.
+
+**Stage 2: ray-traced sun shadows** (the first visible feature)
+- [ ] The directional light pass uses our ray-traced visibility instead of the game's shadow maps.
+- [ ] Checks at three spots (Costa del Sol bar, a Kalm street, the Grasslands): no light leaks and no shadow acne
+      where the game's shadows are right; contact shadows under feet and props; leaves cast leaf-shaped shadows.
+- [ ] Flicker A/B (`noise_session.py`) and cost (`perf_session.py`): at most 1.5 ms at 4K with DLSS Performance.
+- [ ] The user's eye, switching it by key.
+
+### The stage 2 design draft (its live parts are in the plan)
+
+**Stage 2 design (draft, 2026-11-08):**
+- *Where:* the sun's full-screen draw (`DirectionalLight` pixel shader, Kalm 14481) reads `LightAttenuationTexture` at
+  the pixel (no filtering) and lights with `.x * .z`, then fades that toward 1 with distance (`DeferredLightUniforms`,
+  Unreal's cascade fade) and adds its own 8-step screen-space contact shadow. The cascaded shadow maps are projected
+  into it by three draws before (14422 the static scene's precomputed shadow map, 14430 and 14433 the cascades), all
+  into `.x` and `.y` combined by minimum; `.z` stays 1 (`docs/recon.md`, "The sun's shadow texture"). Ours replaces
+  `.x` and `.y`; the fade stays the game's in the first version.
+- *How:* at the sun's draw (recognized by its vertex shader's `DrawRectangleParameters` and its pixel shader's
+  `LightAttenuationTexture` and `DeferredLightUniforms`), before it: our pass writes `.x` and `.y` through the
+  texture's render target (a draw of ours writing only those channels; the texture is the render target of the
+  projection draws, recognized by their `ShadowDepthTexture` or `StaticShadowDepthTileData`; its state followed through
+  the list's barriers), then the game's state goes back for its draw. Per pixel one ray from the depth's surface point, offset along the G-buffer normal and by a
+  distance-scaled bias (our finest LOD against the game's coarser distant one: capture session 3), towards the sun
+  (`DeferredLightUniforms`' direction; its source radius, 0.0047, gives soft penumbras later, with Ray Reconstruction
+  or a denoiser); masked surfaces tested as in the check (alpha.hlsli).
+- *The scene every frame:* a TLAS built before the sun's draw from the environment's groups (as the check's) and the
+  characters and props of this frame. Characters get persistent BLASes, one per section (known by its fingerprint),
+  built once and refit every frame after their skinning in the base pass lists' closes; props keep theirs (their
+  instances move, their geometry does not); both dropped when not drawn for a while. Replaces the check's per-frame
+  fresh builds (1-4 ms).
+- *Key:* M4 (Delete) switches between ours and the game's shadows (free since Shader Injector went; the key list in
+  FF7RebirthMods' CLAUDE.md gets it).
+- *Checks offline first* (Kalm: the sun pass's inputs dumped, `captures/lighting_f8775`): our visibility against the
+  game's `.x` where the game's cascades are sharp: lit and shadowed agree on at least 95% of those pixels, no acne
+  (lit, flat, facing the sun: at least 99.5% lit), leaf-shaped shadows under the palms of a capture with foliage; the
+  TLAS every frame within 0.5 ms and the rays within 1.5 ms at 1080p (Kalm's internal size at 4K with DLSS
+  Performance); clean under GPU-based validation. Then in game with the key: the user's eye, `noise_session.py`,
+  `perf_session.py`.
+  Offline visibility passed 2026-11-08 (`tests/sun_shadow_test.cpp`; `docs/recon.md`, "Our sun shadows against the
+  game's"): 99.92% lit where the game is fully lit away from its own shadows (the rest real contact shadows its depth
+  bias loses), 98.2% of our shadows inside the game's (the rest its blur band: its shadows are filtered over several
+  pixels, ours sharp). The "agree where the cascades are sharp" check became these two, which separate acne and
+  wrong occluders from the game's blur.
+
+### Stage 2 in game: its old header and session 14's pass
+
+**Stage 2 in game (built 2026-11-14, stage 2 build 1).** The facts (Kalm, `tools/rdc_lighting_state.py`,
+- *Session 14 pass:* the log shows our pass on every sun draw in the open world (sun draws = our passes, skips with
+  understood reasons only), no character lists late and no sections waiting for an unsubmitted list in steady play,
+  the views' frame index read, no pipeline left alone for its View layout, the checks against the sun's scene (none
+  dropped) and within 1% as in session 13 (97-99.7%); the user sees ray-traced shadows
+  (Delete switches): contact shadows under feet and props, leaf-shaped palm shadows, no acne or light leaks, hair not
+  speckled, characters' shadows moving with them; the GPU time of the scene and pass in the log, and the frame rate
+  with ours against the game's at the same spot; no hang, no flicker between ours and the game's, a clean exit.
