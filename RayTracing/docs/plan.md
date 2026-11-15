@@ -527,6 +527,12 @@ compute work comes before it in that list.
   log's shadow depth draws of no character's or prop's pipeline near 0; characters taken twice in a frame counted
   (the cascades and the base pass draw the same ones); then the cost with the characters' shadow draws in; what
   session 16 passed holds.
+- *Session 17 (2026-11-15, `docs/recon.md` "Session 17"):* passed: the shadow at session 16's spot stays (the
+  user: "now stays"); no shadow depth draw of an unknown pipeline; characters taken twice in a frame and kept once
+  (about 300 a frame); the check 98.8-99.5%. Measured at the busier place on the deck: 80 fps with ours against
+  93.7 with the game's (about 1.8 ms a frame), our GPU work 2.11 ms a present (characters and props 1.57), our
+  callbacks 6.3-6.5 ms of CPU a frame (about 2.9 of it the game's threads waiting for the capture's lock). Next:
+  build 3's (5) against those, and props given once though the cascades draw them several times.
 
 **Open in stage 2:**
 - *Casters off screen:* our characters and props came from the base pass, so one outside the view cast no shadow

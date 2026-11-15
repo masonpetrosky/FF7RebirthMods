@@ -810,6 +810,25 @@ generation on for about a minute and a half (the options menu on the way), quit.
   through the add-on's recognition of pipelines. Fixed with a test of that recognition on the captures' own shaders
   and input layouts (`docs/plan.md`, build 3b).
 
+## Session 17 (2026-11-15 14:09-14:12, stage 2 build 3b, 86f2e71): characters out of view cast, at a cost
+
+`captures/session17`: the check images and the log. Loaded in at the busier place on the deck where session 16
+ended; the user looked at session 16's spot, then M4 to the game's shadows for about 20 seconds and back; quit. A
+clean exit.
+- The user: the shadow at the bottom left "now stays".
+- Every shadow depth draw is a known character's or prop's ("no character's or prop's 0"; 262,204-636,066 a window),
+  and characters are taken twice in a frame and kept once (213,193-293,531 a window, about 270-345 a frame: the
+  cascades and the base pass draw the same ones, as offline). The scenes: 742-807 character and prop instances, 909
+  sections kept (session 16 at its first spot: 216-256 and 232).
+- The check: 98.8-99.5% of surface samples within 1% (1,017-1,315 character and prop instances), 1.1% loading in.
+- Cost there, standing, no frame generation: 79.4-80.6 fps with ours against 93.7 with the game's (12.5 against 10.7
+  ms a frame, so about 1.8 ms). Our GPU work 2.11 ms a present: characters and props 1.57, the scene 0.21, the sun's
+  pass 0.32. Our callbacks 6.3-6.5 ms of CPU a frame against 0.1 with the game's: the draws 1.2-1.3 ms, list closes
+  4.8-4.9 ms, of which 1.9 under the capture's lock and about 2.9 the game's threads waiting for it. So the frame
+  waits on the GPU, ours included; the CPU is spread over the game's workers. 8,000-8,500 sections built a window
+  (about 10 a frame), 465,000 refit, 68,000 kept.
+- Late lists: 15 in one window loading in (1-46 instances, one present after the scene, no base pass dispatch).
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).
