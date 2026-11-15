@@ -282,6 +282,8 @@ class Manager {
     // Draws of the shadow passes processed; draws of a character already taken in their frame (the shadow passes and
     // the base pass draw each up to three times); draws of non-casters with no check wanted.
     uint64_t draws_shadow = 0, draws_repeated = 0, draws_noncasting_left_out = 0;
+    // Draws left out of a batch in a game's list for their descriptors in another heap than the one it has bound.
+    uint64_t draws_other_heap = 0;
   };
   Stats stats();
 
@@ -558,6 +560,15 @@ class Manager {
   void RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordSample(ID3D12GraphicsCommandList* list, ListWork* work);
   void ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work);
+  // A group of records in RecordDraws (a source list's, by its serial) and its share of the block: instances
+  // [first, first + count) from the block's start.
+  struct DrawGroup {
+    uint64_t serial = 0;
+    uint32_t first = 0, count = 0;
+  };
+  bool RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const std::vector<DrawRecord>& records,
+                   const std::vector<uint64_t>& serials, ID3D12DescriptorHeap* heap, uint32_t* block,
+                   std::vector<DrawGroup>* groups);
   void DropSections();  // sections not drawn in the last kSectionUnseenFrames draw frames
   void RecordMasks(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work);  // the generations in use whose records are due

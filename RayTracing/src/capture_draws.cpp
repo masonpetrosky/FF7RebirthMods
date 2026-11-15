@@ -20,16 +20,34 @@
 namespace ff7rt::capture {
 using namespace internal;
 
-// Every frame (stage 2; until then only the check's frame): every character and prop drawn in this list gets its
-// instances in this list's block of the draw ring, from its section kept across frames (Section): a new one, or
-// one due to be built again, gets its geometry (draw_geometry.hlsl, skinned for a character) and a BLAS built now; a
-// character's other frames skin it again into its triangles and refit its BLAS in place; a prop's keep it. The scene
-// of a view (RecordScene) takes the blocks of the lists submitted with that view.
+// A list's characters and props processed in the list itself, at its close (its block registered at its submission).
 void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   if (work->draws.empty()) return;
-  const CpuTimer cpu(&stats_.cpu_ns[kCpuDraws]);
   std::vector<DrawRecord> records;
   records.swap(work->draws);
+  uint32_t block = 0;
+  std::vector<DrawGroup> groups;
+  if (!RecordDraws(list, work, records, {}, nullptr, &block, &groups) || groups.empty()) return;
+  work->draw_first = block;
+  work->draw_count = groups.front().count;
+  work->draw_view_key = records.front().view_key;
+  work->draw_view_frame = records.front().view_frame;
+}
+
+// Every frame (stage 2; until then only the check's frame): every character and prop of `records` gets its instances
+// in a block of the draw ring, from its section kept across frames (Section): a new one, or one due to be built again,
+// gets its geometry (draw_geometry.hlsl, skinned for a character) and a BLAS built now; a character's other frames skin
+// it again into its triangles and refit its BLAS in place; a prop's keep it. All of it recorded in `list`. The records
+// of one group (`serials`, per record: its list's; empty: one group) are consecutive, and so are their instances:
+// `groups` gets each group's share of the block. With `heap`, the descriptor heap bound in `list` (a game list's, which
+// must stay bound), a record of another heap is left out; without it the records' heaps are bound as needed. The
+// scene of a view (RecordScene) takes the blocks of its view. False when nothing was recorded.
+bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const std::vector<DrawRecord>& records,
+                          const std::vector<uint64_t>& serials, ID3D12DescriptorHeap* heap, uint32_t* block_out,
+                          std::vector<DrawGroup>* groups) {
+  groups->clear();
+  if (records.empty()) return false;
+  const CpuTimer cpu(&stats_.cpu_ns[kCpuDraws]);
   // The draw's frame and view's occurrences (a reference to use at once: a new view may drop the oldest).
   const auto occurrences = [&](const DrawRecord& d) -> Occurrences& {
     const uint64_t view = d.view_key != 0 ? d.view_key : (frame_ | (1ull << 63));
@@ -44,17 +62,16 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   const auto character = [](const DrawRecord& d) { return (d.primitive * 0x9E3779B97F4A7C15ull) ^ d.section; };
   uint32_t list_instances = 0;
   ID3D12GraphicsCommandList4* list4 = nullptr;
-  if (FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) return;
+  if (FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) return false;
   // This list's record: its counters and timings, and what marks the BLAS builds it records (Section::build_slot).
   const uint32_t slot = AllocateSlot(Purpose::kDraws);
   if (slot == kSlots) {
     stats_.draws_no_room += records.size();
     list4->Release();
-    return;
+    return false;
   }
-  // The view of the list's draws (its first draw's: a pass of one view); draws of another view are left out.
+  // The view of the records (the first's: a pass, or a batch, of one view); records of another view are left out.
   const uint64_t list_view_key = records.front().view_key;
-  const uint32_t list_view_frame = records.front().view_frame;
   enum class Work : uint8_t { kKeep, kBuild, kRefit };
   struct Item {
     const DrawRecord* d;
@@ -83,6 +100,10 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     if (triangles == 0 || instances == 0) continue;
     if (d.view_key != list_view_key) {
       ++stats_.draws_other_view;
+      continue;
+    }
+    if (heap != nullptr && d.heap != nullptr && d.heap != heap) {  // its descriptors in a heap we may not bind here
+      ++stats_.draws_other_heap;
       continue;
     }
     stats_.draws_shadow += d.shadow;
@@ -288,7 +309,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
         for (auto& [section, m] : draw_masks_)
           if (m.slot == it.copy_slot && m.copied == frame_) m.copied = 0;
     list4->Release();
-    return;
+    return false;
   }
   for (Item& it : items) it.inputs.pGeometryDescs = it.descs.data();  // the items moved
   const uint32_t timing = BeginTiming(list);
@@ -296,7 +317,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   Use(list, work_, &work->work, ListWork::State::kUav);
   Use(list, soup_, &work->soup, ListWork::State::kUav);
   const D3D12_GPU_VIRTUAL_ADDRESS work_va = work_->GetGPUVirtualAddress();
-  ID3D12DescriptorHeap* bound = nullptr;
+  ID3D12DescriptorHeap* bound = heap;  // a game list's heap stays (the records of another were left out above)
   if (geometry_items != 0) {
     draws::RecordClearCounters(list, work_va, counters.offset, 4 * geometry_items);
     compute::UavBarrier(list);
@@ -349,13 +370,17 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   }
   list4->Release();
   compute::UavBarrier(list);
-  // The instances, in this list's block.
+  // The instances, in this block: a group's consecutive (its records were).
   Use(list, draw_instances_, &work->draw_instances, ListWork::State::kUav);
   draw_ring_next_ = block + list_instances;
-  work->draw_first = block;
-  work->draw_count = list_instances;
-  work->draw_view_key = list_view_key;
-  work->draw_view_frame = list_view_frame;
+  *block_out = block;
+  for (const Item& it : items) {
+    const size_t index = static_cast<size_t>(it.d - records.data());
+    const uint64_t serial = serials.empty() ? 0 : serials[index];
+    const uint32_t instances = it.d->skinned ? 1 : it.d->instance_count;
+    if (groups->empty() || groups->back().serial != serial) groups->push_back({serial, it.instance_first, 0});
+    groups->back().count += instances;
+  }
   uint64_t triangles = 0;
   for (const Item& it : items) {
     const DrawRecord& d = *it.d;
@@ -409,6 +434,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   stats_.draws += items.size();
   stats_.draw_geometry += geometry_items;
   stats_.draw_triangles += triangles;
+  return true;
 }
 
 void Manager::UndoBuild(Section& s, bool fresh) {
