@@ -29,8 +29,13 @@ float2 CandidateUv(uint soup_slot, float2 bary) {
   return a * (1 - bary.x - bary.y) + b * bary.x + c * bary.y;
 }
 
-// Whether an environment instance's candidate triangle is kept.
+// A character's or prop's instance with no mesh record: bit 23 of its ID (capture_manager.cpp, ProcessDraws). Its BLAS
+// is built opaque, but a scene may take an instance written before its section's BLAS was rebuilt non-opaque.
+static const uint kAlphaNoRecord = 0x800000u;
+
+// Whether an environment instance's candidate triangle is kept (an instance with no record: always).
 bool EnvironmentKeeps(uint instance_id, uint geometry, uint primitive, float2 bary) {
+  if ((instance_id & kAlphaNoRecord) != 0) return true;
   const uint2 record = Records.Load2((instance_id + geometry) * 8);
   if ((record.y >> 30) != 3) return MaskKeeps(record.y, float2(0, 0));
   return MaskKeeps(record.y, CandidateUv(record.x + primitive, bary));

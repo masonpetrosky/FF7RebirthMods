@@ -15,9 +15,11 @@
 #include <string>
 #include <vector>
 
+#include "capture_manager.hpp"
 #include "gpu.hpp"
 #include "survey.hpp"
 #include "textures.hpp"
+#include "view_layout.h"
 
 namespace ff7rt::test {
 
@@ -228,5 +230,14 @@ class FakeGame {
   std::map<std::string, ID3D12Resource*> buffers_;
   std::vector<ID3D12Resource*> keep_;
 };
+
+// A captured View as the add-on reads it (capture::ViewKey) in a frame of ours: its translation as captured, the frame
+// index ours, so that each simulated frame is a frame and view of its own.
+inline uint64_t FakeViewKey(const std::vector<uint8_t>& view, uint32_t frame) {
+  float translation[3] = {};
+  if (view.size() >= FF7RT_VIEW_PRE_VIEW_TRANSLATION + 12)
+    memcpy(translation, view.data() + FF7RT_VIEW_PRE_VIEW_TRANSLATION, 12);
+  return capture::ViewKey(frame, translation);
+}
 
 }  // namespace ff7rt::test

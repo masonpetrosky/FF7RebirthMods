@@ -1,0 +1,55 @@
+#!/bin/sh
+# Runs every offline test (docs/plan.md says what each one checks) on the Kalm capture's dumps in captures/, after
+# build.ps1. Each test's whole output goes to build/test_output/<name>.txt and its last line is printed here with its
+# exit code. Extra arguments go to the manager, masked scene and sun tests (--gbv: GPU-based validation, as before a
+# commit). The reflection tests use the Windows SDK's dxcompiler.dll, next to the dxc that CMake found.
+cd "$(dirname "$0")/.." || exit 2
+C=captures
+O=build/test_output
+D=$(dirname "$(grep '^DXC:FILEPATH=' build/CMakeCache.txt | cut -d= -f2)")
+mkdir -p $O
+failed=0
+r() {
+  name=$1
+  shift
+  start=$(date +%s)
+  "$@" > $O/$name.txt 2>&1
+  code=$?
+  [ $code -ne 0 ] && failed=$((failed + 1))
+  echo "$name (exit $code, $(( $(date +%s) - start )) s): $(tail -1 $O/$name.txt)"
+}
+r sun ./build/sun_shadow_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin \
+  $C/draws_f8775 $C/lightatten_f8775/gbuffer_14481/tex2315_mip0.bin $C/lightatten_f8775/gbuffer_14481/tex2320_mip0.bin \
+  $C/lightatten_f8775/eid_14481/tex3904_mip0.bin $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin "$@"
+r manager ./build/manager_test.exe $C/survey_reference_f8775 $C/cut_reference_chain12 $C/chain_reference_f8775.txt \
+  $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin --draws $C/draws_f8775 "$@"
+r masked_scene ./build/masked_scene_test.exe $C/survey_reference_masked $C/depth_f8775 \
+  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin "$@"
+r rt ./build/rt_test.exe $C/rt_reference_f8775
+r draws ./build/draws_test.exe $C/draws_f8775
+r survey ./build/survey_test.exe $C/survey_reference_f8775
+r masks ./build/masks_test.exe $C/masks_reference_f8775
+r cut ./build/cut_test.exe $C/cut_reference_f8775
+r decode ./build/decode_test.exe $C/decode_reference_f8775
+r view_layout ./build/view_layout_test.exe "$D" $C
+# Every dumped environment shader and what it is (the main view's chains, the four base pass variants, the masked
+# prepass; none of the others).
+r pass ./build/pass_test.exe "$D" \
+  $C/chain12_f8775/eid_2531/shader_Compute.bin none $C/chain12_f8775/eid_2570/shader_Compute.bin culling \
+  $C/chain12_f8775/eid_2600/shader_Compute.bin LOD $C/chain12_f8775/eid_2622/shader_Compute.bin meshlet \
+  $C/chain_masked_f8775/eid_11650/shader_Mesh.bin base $C/chain_masked_f8775/eid_3759/shader_Compute.bin culling \
+  $C/chain_masked_f8775/eid_3792/shader_Compute.bin LOD $C/chain_masked_f8775/eid_3814/shader_Compute.bin meshlet \
+  $C/envshaders_f8775/eid_11650/shader_Mesh.bin base $C/envshaders_f8775/eid_11682/shader_Mesh.bin base \
+  $C/envshaders_f8775/eid_2295/shader_Compute.bin none $C/envshaders_f8775/eid_4513/shader_Mesh.bin masked \
+  $C/envshaders_f8775/eid_4564/shader_Mesh.bin masked $C/envshaders_f8775/eid_7451/shader_Compute.bin none \
+  $C/envshaders_f8775/eid_8114/shader_Compute.bin none $C/envshaders_f8775/eid_8153/shader_Compute.bin none \
+  $C/envshaders_f8775/eid_8187/shader_Compute.bin none $C/envshaders_f8775/eid_8221/shader_Compute.bin none \
+  $C/envshaders_f8775/eid_8293/shader_Compute.bin none $C/envshaders_f8775/eid_8631/shader_Mesh.bin none \
+  $C/envshaders_f8775/eid_8892/shader_Mesh.bin none $C/lodpasses_f8775/eid_2478/shader_Compute.bin LOD \
+  $C/lodpasses_f8775/eid_2500/shader_Compute.bin meshlet $C/masked_f8775/eid_4413/shader_Mesh.bin none \
+  $C/masked_f8775/eid_4564/shader_Mesh.bin masked $C/meshdispatch_f8775/eid_11450/shader_Mesh.bin base \
+  $C/meshdispatch_f8775/eid_11623/shader_Mesh.bin base $C/meshdispatch_f8775/eid_2334/shader_Compute.bin culling \
+  $C/meshdispatch_f8775/eid_4443/shader_Mesh.bin none $C/meshdispatch_f8775/eid_9390/shader_Mesh.bin none \
+  $C/meshdispatch_f8775_11450/eid_11450/shader_Mesh.bin base
+if [ $failed -eq 0 ]; then echo "all passed"; else echo "$failed failed"; fi
+exit $failed

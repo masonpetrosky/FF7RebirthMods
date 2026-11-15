@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 
 #include "accel.hpp"
 #include "capture.hpp"
@@ -259,8 +260,6 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   blas_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, blas_bytes_, uav,
                      D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
   scratch_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scratch_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
-  instances_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{settings.max_instances} * 64, uav,
-                          D3D12_RESOURCE_STATE_COMMON);
   survey_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kSlots} * survey::kRecordStride, uav,
                        D3D12_RESOURCE_STATE_COMMON);
   readback_ = MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, uint64_t{kSlots} * survey::kRecordStride,
@@ -269,68 +268,55 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                      D3D12_RESOURCE_STATE_COPY_DEST);
   upload_ = MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kSlots} * kRequestRegion, D3D12_RESOURCE_FLAG_NONE,
                        D3D12_RESOURCE_STATE_GENERIC_READ);
-  tables_ = MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, 2 * kTableHalf, D3D12_RESOURCE_FLAG_NONE,
-                       D3D12_RESOURCE_STATE_GENERIC_READ);
   draw_instances_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kDrawRing} * 64, uav,
                                D3D12_RESOURCE_STATE_COMMON);
   if (copies_ == nullptr || work_ == nullptr || soup_ == nullptr || soup_uv_ == nullptr || masks_ == nullptr ||
       records_ == nullptr || blas_ == nullptr ||
-      scratch_ == nullptr || instances_ == nullptr || survey_ == nullptr || readback_ == nullptr || bulk_ == nullptr ||
-      upload_ == nullptr || tables_ == nullptr || draw_instances_ == nullptr) {
+      scratch_ == nullptr || survey_ == nullptr || readback_ == nullptr || bulk_ == nullptr || upload_ == nullptr ||
+      draw_instances_ == nullptr) {
     *error = "the capture's buffers could not be created";
     return false;
   }
   if (FAILED(readback_->Map(0, nullptr, reinterpret_cast<void**>(&readback_bytes_))) ||
       FAILED(bulk_->Map(0, nullptr, reinterpret_cast<void**>(&bulk_bytes_))) ||
-      FAILED(upload_->Map(0, nullptr, reinterpret_cast<void**>(&upload_bytes_))) ||
-      FAILED(tables_->Map(0, nullptr, reinterpret_cast<void**>(&tables_bytes_)))) {
+      FAILED(upload_->Map(0, nullptr, reinterpret_cast<void**>(&upload_bytes_)))) {
     *error = "the capture's readback or upload buffers could not be mapped";
     return false;
   }
-  // The TLAS, sized once for max_instances.
-  const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS tlas_inputs =
-      accel::TlasInputs(instances_->GetGPUVirtualAddress(), settings.max_instances);
-  D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
-  device5_->GetRaytracingAccelerationStructurePrebuildInfo(&tlas_inputs, &info);
-  tlas_size_ = info.ResultDataMaxSizeInBytes;
-  tlas_scratch_size_ = info.ScratchDataSizeInBytes;
-  tlas_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, tlas_size_, uav,
-                     D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-  tlas_scratch_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, tlas_scratch_size_, uav, D3D12_RESOURCE_STATE_COMMON);
   D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kHeapSlots,
                                           D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-  if (tlas_ == nullptr || tlas_scratch_ == nullptr ||
-      FAILED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap_)))) {
-    *error = "the TLAS or the check's descriptor heap could not be created";
+  if (FAILED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap_)))) {
+    *error = "the check's descriptor heap could not be created";
     return false;
   }
   heap_increment_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-  // Stage 2's scene every frame: instance regions, BLAS table regions, TLASes, the fence.
-  if (settings.frame_scene) {
-    scene_capacity_ = settings.max_instances + kMaxDrawInstances;
-    scene_instances_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kSceneRegions} * scene_capacity_ * 64, uav,
-                                  D3D12_RESOURCE_STATE_COMMON);
-    scene_tables_ = MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kSceneTableRegions} * kTableHalf,
-                               D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO scene_info = {};
-    if (scene_instances_ != nullptr) {
-      const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS scene_inputs =
-          accel::TlasInputs(scene_instances_->GetGPUVirtualAddress(), scene_capacity_);
-      device5_->GetRaytracingAccelerationStructurePrebuildInfo(&scene_inputs, &scene_info);
-    }
-    for (ID3D12Resource*& t : scene_tlas_)
-      t = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scene_info.ResultDataMaxSizeInBytes, uav,
-                     D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-    scene_tlas_scratch_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scene_info.ScratchDataSizeInBytes, uav,
-                                     D3D12_RESOURCE_STATE_COMMON);
-    if (scene_instances_ == nullptr || scene_tables_ == nullptr || scene_tlas_[0] == nullptr ||
-        scene_tlas_[1] == nullptr || scene_tlas_scratch_ == nullptr ||
-        FAILED(scene_tables_->Map(0, nullptr, reinterpret_cast<void**>(&scene_tables_bytes_))) ||
-        FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&scene_fence_)))) {
-      *error = "the scene's buffers could not be created";
-      return false;
-    }
+  // The scenes (stage 2's at the sun's draw, and the check's: it traces one also when stage 2 is off): instance
+  // regions, BLAS table regions, TLASes.
+  scene_capacity_ = settings.max_instances + kMaxDrawInstances;
+  scene_instances_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kSceneRegions} * scene_capacity_ * 64, uav,
+                                D3D12_RESOURCE_STATE_COMMON);
+  scene_tables_ = MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kSceneTableRegions} * kTableHalf,
+                             D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+  D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO scene_info = {};
+  if (scene_instances_ != nullptr) {
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS scene_inputs =
+        accel::TlasInputs(scene_instances_->GetGPUVirtualAddress(), scene_capacity_);
+    device5_->GetRaytracingAccelerationStructurePrebuildInfo(&scene_inputs, &scene_info);
   }
+  for (ID3D12Resource*& t : scene_tlas_)
+    t = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scene_info.ResultDataMaxSizeInBytes, uav,
+                   D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+  scene_tlas_scratch_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scene_info.ScratchDataSizeInBytes, uav,
+                                   D3D12_RESOURCE_STATE_COMMON);
+  bool tlases = true;
+  for (ID3D12Resource* t : scene_tlas_) tlases = tlases && t != nullptr;
+  if (scene_instances_ == nullptr || scene_tables_ == nullptr || !tlases || scene_tlas_scratch_ == nullptr ||
+      FAILED(scene_tables_->Map(0, nullptr, reinterpret_cast<void**>(&scene_tables_bytes_)))) {
+    *error = "the scene's buffers could not be created";
+    return false;
+  }
+  free_table_regions_.clear();
+  for (uint32_t r = kSceneTableRegions; r-- > 0;) free_table_regions_.push_back(r);
   const D3D12_QUERY_HEAP_DESC query_desc = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2 * kQueryPairs, 0};
   if (FAILED(device->CreateQueryHeap(&query_desc, IID_PPV_ARGS(&timestamps_)))) timestamps_ = nullptr;  // no timing
   // The instance pass (group_instances.hlsl) and the check (depth_check.hlsl).
@@ -423,35 +409,37 @@ void Manager::Shutdown() {
                       static_cast<IUnknown*>(records_), static_cast<IUnknown*>(records_pso_),
                       static_cast<IUnknown*>(records_root_),
                       static_cast<IUnknown*>(blas_), static_cast<IUnknown*>(scratch_),
-                      static_cast<IUnknown*>(instances_), static_cast<IUnknown*>(tlas_),
-                      static_cast<IUnknown*>(tlas_scratch_), static_cast<IUnknown*>(survey_),
-                      static_cast<IUnknown*>(readback_), static_cast<IUnknown*>(bulk_),
-                      static_cast<IUnknown*>(upload_), static_cast<IUnknown*>(tables_), static_cast<IUnknown*>(heap_),
+                      static_cast<IUnknown*>(survey_), static_cast<IUnknown*>(readback_),
+                      static_cast<IUnknown*>(bulk_), static_cast<IUnknown*>(upload_), static_cast<IUnknown*>(heap_),
                       static_cast<IUnknown*>(instance_pso_), static_cast<IUnknown*>(instance_root_),
                       static_cast<IUnknown*>(check_pso_), static_cast<IUnknown*>(check_clear_),
                       static_cast<IUnknown*>(check_root_), static_cast<IUnknown*>(timestamps_),
                       static_cast<IUnknown*>(check_sample_), static_cast<IUnknown*>(check_frame_),
                       static_cast<IUnknown*>(check_list_), static_cast<IUnknown*>(draw_instances_),
                       static_cast<IUnknown*>(scene_instances_), static_cast<IUnknown*>(scene_tables_),
-                      static_cast<IUnknown*>(scene_tlas_[0]), static_cast<IUnknown*>(scene_tlas_[1]),
-                      static_cast<IUnknown*>(scene_tlas_scratch_), static_cast<IUnknown*>(scene_fence_),
-                      static_cast<IUnknown*>(device5_)})
+                      static_cast<IUnknown*>(scene_tlas_scratch_), static_cast<IUnknown*>(device5_)})
     compute::Release(p);
+  for (ID3D12Resource*& t : scene_tlas_) {
+    compute::Release(t);
+    t = nullptr;
+  }
   scene_instances_ = scene_tables_ = scene_tlas_scratch_ = nullptr;
-  scene_tlas_[0] = scene_tlas_[1] = nullptr;
-  scene_fence_ = nullptr;
   scene_tables_bytes_ = nullptr;
-  sun_frame_ = ~0ull;
-  sun_slot_ = sun_total_ = 0;
+  for (Scene& sc : scenes_) sc = Scene{};
+  scene_next_ = 0;
+  free_table_regions_.clear();
+  check_region_ = kNoWord;
+  pending_check_ = PendingCheck{};
   env_globals_ = 0;
-  frame_draws_.clear();
+  draw_blocks_.clear();
+  newest_view_frame_ = 0;
+  view_frame_known_ = false;
   draw_ring_next_ = 0;
-  for (uint64_t& done : scene_table_done_) done = 0;
   sections_.clear();
   occurrence_views_.clear();
   draw_masks_.clear();
-  copies_ = work_ = soup_ = soup_uv_ = masks_ = records_ = blas_ = scratch_ = instances_ = tlas_ = tlas_scratch_ =
-      survey_ = readback_ = bulk_ = upload_ = tables_ = nullptr;
+  copies_ = work_ = soup_ = soup_uv_ = masks_ = records_ = blas_ = scratch_ = survey_ = readback_ = bulk_ = upload_ =
+      nullptr;
   records_pso_ = nullptr;
   records_root_ = nullptr;
   heap_ = nullptr;
@@ -468,7 +456,7 @@ void Manager::Shutdown() {
     allocator = nullptr;
   }
   device5_ = nullptr;
-  readback_bytes_ = bulk_bytes_ = upload_bytes_ = tables_bytes_ = nullptr;
+  readback_bytes_ = bulk_bytes_ = upload_bytes_ = nullptr;
   groups_.clear();
   globals_.clear();
 }
@@ -479,6 +467,7 @@ uint32_t Manager::AllocateSlot(Purpose purpose) {
     if (slots_[slot].state != SlotState::kFree) continue;
     next_slot_ = (slot + 1) % kSlots;
     slots_[slot] = Slot{};
+    slots_[slot].use = ++slot_uses_;
     slots_[slot].state = SlotState::kRecorded;
     slots_[slot].purpose = purpose;
     slots_[slot].frame = frame_;
@@ -1216,7 +1205,7 @@ void Manager::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
 }
 
 // At a base pass close with the scene depth: our copy of its samples, the View rows and the origin, for the check
-// recorded at the present (depth_check.hlsl, Sample).
+// recorded at a present (depth_check.hlsl, Sample), traced against the scene of this dispatch's view.
 void Manager::RecordSample(ID3D12GraphicsCommandList* list, ListWork* work) {
   bool any = false;
   for (auto& [fp, g] : groups_) any = any || (g.active.stage == Stage::kComplete && g.has_origin);
@@ -1262,38 +1251,29 @@ void Manager::RecordSample(ID3D12GraphicsCommandList* list, ListWork* work) {
   list->SetPipelineState(check_sample_);
   list->Dispatch((samples_x + 7) / 8, (samples_y + 7) / 8, 1);
   EndTiming(list, work, timing, kCheck);
-  pending_check_ = {true, ~0ull, samples_x, samples_y, step};  // its frame: the one its list is submitted in
+  pending_check_ = {.sampled = true,
+                    .view_key = work->depth.view_key,
+                    .sampled_frame = frame_,
+                    .view_frame = work->depth.view_frame,
+                    .samples_x = samples_x,
+                    .samples_y = samples_y,
+                    .step = step};
   work->check_sampled = true;
   check_recorded_ = true;
   check_wanted_ = false;
 }
 
-// At the present, in a command list of ours on the present's queue after all of the frame's lists: the environment's
-// instances (from our copies of the control points and the origin and View rows sampled), the TLAS and the rays
-// through the sampled depths (depth_check.hlsl, Check), then the record's readback.
-void Manager::RecordCheckList(ID3D12CommandQueue* queue) {
+// At a present, in a command list of ours on the queue the check's sample was submitted to: the rays through the
+// sampled depths (depth_check.hlsl, Check) against the scene of the sample's view, then the record's readback. That
+// scene is `region` when a sun's draw built it (its list submitted to the same queue, so it is built before ours runs:
+// the check measures the very TLAS the sun's pass traces); kSceneRegions when none came (the scene is off, or there was
+// no sun's draw for that view), and it is then built first in this list (RecordScene, with the sample's own copy of
+// the View rows and the origin).
+void Manager::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
   const PendingCheck pc = pending_check_;
   pending_check_ = PendingCheck{};
   check_recorded_ = false;  // unless recorded below
-  // Every group with a complete generation, an origin and its control points.
-  struct Item {
-    const Group* g;
-    uint32_t first_instance, table_offset;
-  };
-  std::vector<Item> items;
-  uint32_t instances = 0, table_bytes = 0;
-  for (auto& [fp, g] : groups_) {
-    const Generation& a = g.active;
-    if (a.stage != Stage::kComplete || !g.has_origin || g.copies[kC][0].bytes == 0 || a.blas_addresses.empty())
-      continue;
-    const uint32_t cps = g.counts[kC][0];
-    const uint32_t table = static_cast<uint32_t>(a.blas_addresses.size() * 16);
-    if (instances + cps > settings_.max_instances || table_bytes + table > kTableHalf) continue;
-    items.push_back({&g, instances, table_bytes});
-    instances += cps;
-    table_bytes += (table + 255) & ~255u;
-  }
-  if (items.empty() || check_list_ == nullptr || check_frame_ == nullptr) return;
+  if (check_list_ == nullptr || check_frame_ == nullptr || queue == nullptr) return;
   // Our allocator, once the GPU is done with its last list.
   const uint32_t a = check_allocator_next_;
   if (check_allocator_queues_[a] != nullptr) {
@@ -1318,73 +1298,29 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue) {
   check_allocator_next_ = (a + 1) % kCheckAllocators;
   ID3D12GraphicsCommandList* list = check_list_;
   ListWork work;
-  const uint32_t timing = BeginTiming(list);
-  // The BLAS tables, in the half the previous check did not use.
-  tables_half_ ^= 1;
-  uint8_t* tables = tables_bytes_ + size_t{tables_half_} * kTableHalf;
-  for (const Item& it : items) {
-    // Per prefab: its BLAS, its first mesh record and its mesh count (no records yet: none, so forced opaque).
-    const Generation& g_active = it.g->active;
-    const bool records = g_active.records_masks != kNoWord;
-    for (size_t p = 0; p < g_active.blas_addresses.size(); ++p) {
-      const std::pair<uint32_t, uint32_t> meshes =
-          records && p < it.g->prefabs.size() ? it.g->prefabs[p] : std::pair<uint32_t, uint32_t>{1, 0};
-      const uint32_t entry[4] = {static_cast<uint32_t>(g_active.blas_addresses[p]),
-                                 static_cast<uint32_t>(g_active.blas_addresses[p] >> 32),
-                                 g_active.records.offset / 8 + meshes.first,
-                                 meshes.first <= meshes.second ? meshes.second - meshes.first + 1 : 0};
-      memcpy(tables + it.table_offset + 16 * p, entry, 16);
-    }
-  }
-  const D3D12_GPU_VIRTUAL_ADDRESS tables_va = tables_->GetGPUVirtualAddress() + uint64_t{tables_half_} * kTableHalf;
+  work.records.push_back(slot);  // first: the list's timings go into its record
   const D3D12_GPU_VIRTUAL_ADDRESS frame = check_frame_->GetGPUVirtualAddress();
-  // Instances: the origin and View rows from our sample.
-  Use(list, copies_, &work.copies, ListWork::State::kRead);
-  Use(list, instances_, &work.instances, ListWork::State::kUav);
-  Use(list, records_, &work.mesh_records, ListWork::State::kRead);
-  list->SetComputeRootSignature(instance_root_);
-  list->SetPipelineState(instance_pso_);
-  list->SetComputeRootUnorderedAccessView(2, instances_->GetGPUVirtualAddress());
-  list->SetComputeRootShaderResourceView(6, records_->GetGPUVirtualAddress());
-  list->SetComputeRootConstantBufferView(3, frame + 4096);
-  list->SetComputeRootConstantBufferView(4, frame);
-  for (const Item& it : items) {
-    const Group& g = *it.g;
-    list->SetComputeRootShaderResourceView(0, copies_->GetGPUVirtualAddress() + g.copies[kC][0].offset);
-    list->SetComputeRootShaderResourceView(1, tables_va + it.table_offset);
-    const uint32_t constants[8] = {g.counts[kC][0],    static_cast<uint32_t>(g.active.blas_addresses.size()),
-                                   it.first_instance,  settings_.max_instances,
-                                   Bits(g.origin[0]),  Bits(g.origin[1]),
-                                   Bits(g.origin[2]),  kRecords};
-    list->SetComputeRoot32BitConstants(5, 8, constants, 0);
-    list->Dispatch((g.counts[kC][0] + 63) / 64, 1, 1);
+  const bool own = region >= kSceneRegions;
+  if (own) {
+    std::string why;
+    region = RecordScene(list, &work, frame, frame + 4096, pc.view_key, kTlas, &why);
   }
-  // This frame's characters and props after them (their lists were all submitted before this one).
-  uint32_t draw_instances = 0;
-  for (const DrawBlock& b : frame_draws_) {
-    if (b.count == 0 || instances + draw_instances + b.count > settings_.max_instances) continue;
-    Use(list, instances_, &work.instances, ListWork::State::kCopyDest);
-    list->CopyBufferRegion(instances_, uint64_t{instances + draw_instances} * 64, draw_instances_,
-                           uint64_t{b.first} * 64, uint64_t{b.count} * 64);
-    draw_instances += b.count;
+  if (region >= kSceneRegions) {  // no scene to trace
+    list->Close();
+    work_alloc_.FreeNow(image);
+    ResetLocked(&work);
+    ++stats_.checks_no_scene;
+    return;
   }
-  Use(list, instances_, &work.instances, ListWork::State::kRead);
-  // The TLAS.
-  D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
-  desc.DestAccelerationStructureData = tlas_->GetGPUVirtualAddress();
-  desc.Inputs = accel::TlasInputs(instances_->GetGPUVirtualAddress(), instances + draw_instances);
-  desc.ScratchAccelerationStructureData = tlas_scratch_->GetGPUVirtualAddress();
-  check_list_->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
-  compute::UavBarrier(list);  // the TLAS, before the rays
-  EndTiming(list, &work, timing, kTlas);  // the instances and the TLAS: what stage 2 pays every frame
+  const Scene& scene = scenes_[region];
   const uint32_t rays = BeginTiming(list);
-  // The rays through our samples.
   Use(list, survey_, &work.survey, ListWork::State::kUav);
   Use(list, work_, &work.work, ListWork::State::kUav);
+  Use(list, records_, &work.mesh_records, ListWork::State::kRead);
   Use(list, soup_uv_, &work.soup_uv, ListWork::State::kRead);
   Use(list, masks_, &work.masks, ListWork::State::kRead);
   list->SetComputeRootSignature(check_root_);
-  list->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
+  list->SetComputeRootShaderResourceView(1, scene_tlas_[region]->GetGPUVirtualAddress());
   list->SetComputeRootShaderResourceView(9, records_->GetGPUVirtualAddress());
   list->SetComputeRootShaderResourceView(10, soup_uv_->GetGPUVirtualAddress());
   list->SetComputeRootShaderResourceView(11, masks_->GetGPUVirtualAddress());
@@ -1409,18 +1345,18 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue) {
   compute::UavBarrier(list);
   EndTiming(list, &work, rays, kCheck);
   Slot& s = slots_[slot];
-  s.check_groups = static_cast<uint32_t>(items.size());
-  s.check_instances = instances;
-  s.check_draw_instances = draw_instances;
-  last_check_instances_ = instances + draw_instances;
+  s.check_groups = scene.groups;
+  s.check_instances = scene.environment;
+  s.check_draw_instances = scene.draws;
+  check_region_ = region;
+  last_check_instances_ = scene.total;
   s.samples_x = pc.samples_x;
   s.samples_y = pc.samples_y;
-  s.frame = pc.frame;
   if (image.bytes != 0) {
     AddBulk(slot, Bulk::What::kImage, 0, 0, {image.offset, pc.samples_x * pc.samples_y * 8});
     work_alloc_.Free(image, frame_);
   }
-  // Readbacks: the timing, the record, the image.
+  // Readbacks: the timings, the record, the image.
   for (size_t i = 0; i < work.timings.size() && i < kMaxTimings; ++i) {
     list->ResolveQueryData(timestamps_, D3D12_QUERY_TYPE_TIMESTAMP, work.timings[i].first, 2, readback_,
                            uint64_t{slot} * survey::kRecordStride + kTimingOffset + 16 * i);
@@ -1433,41 +1369,54 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue) {
     Use(list, work_, &work.work, ListWork::State::kCopySource);
     list->CopyBufferRegion(bulk_, b.readback.offset, work_, b.source_offset, b.readback.bytes);
   }
+  ReturnToCommon(list, &work);
   if (FAILED(list->Close())) {
-    for (const Bulk& b : s.bulk) bulk_alloc_.FreeNow(b.readback);
-    s = Slot{};
+    ResetLocked(&work);  // the slots, their readbacks and the scene's table region
     return;
   }
   ID3D12CommandList* lists[] = {list};
   queue->ExecuteCommandLists(1, lists);
-  s.state = SlotState::kSubmitted;
-  s.queue = queue;
-  q.submitted.push_back(slot);
+  for (const uint32_t r : work.records) {  // the check's, and the scene's when it built one
+    slots_[r].state = SlotState::kSubmitted;
+    slots_[r].queue = queue;
+    q.submitted.push_back(r);
+  }
   check_allocator_queues_[a] = queue;
   check_allocator_values_[a] = q.value + 1;  // signalled below, at this present
   check_recorded_ = true;
+  ++(own ? stats_.checks_own_scene : stats_.checks_sun_scene);
 }
 
 // Every frame (stage 2; until then only the check's frame): every character and prop drawn in this list gets its
 // instances in this list's block of the draw ring, from its section kept across frames (Section): a new one, or
 // one due to be built again, gets its geometry (draw_geometry.hlsl, skinned for a character) and a BLAS built now; a
-// character's other frames skin it again into its triangles and refit its BLAS in place; a prop's keep it. The
-// frame's TLAS at the sun's draw and the check's at the present take the blocks of the lists submitted in the frame.
+// character's other frames skin it again into its triangles and refit its BLAS in place; a prop's keep it. The scene
+// of a view (RecordScene) takes the blocks of the lists submitted with that view.
 void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   if (work->draws.empty()) return;
   std::vector<DrawRecord> records;
   records.swap(work->draws);
   const auto occurrences = [&](const DrawRecord& d) -> std::unordered_map<uint64_t, uint32_t>& {
-    const uint64_t frame = d.view_frame != 0xFFFFFFFFu ? d.view_frame : (frame_ | (1ull << 63));
+    const uint64_t view = d.view_key != 0 ? d.view_key : (frame_ | (1ull << 63));
     for (Occurrences& o : occurrence_views_)
-      if (o.view == d.view && o.frame == frame) return o.counts;
+      if (o.view_key == view) return o.counts;
     if (occurrence_views_.size() >= 4) occurrence_views_.erase(occurrence_views_.begin());
-    occurrence_views_.push_back({d.view, frame, {}});
+    occurrence_views_.push_back({view, {}});
     return occurrence_views_.back().counts;
   };
   uint32_t list_instances = 0;
   ID3D12GraphicsCommandList4* list4 = nullptr;
   if (FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) return;
+  // This list's record: its counters and timings, and what marks the BLAS builds it records (Section::build_slot).
+  const uint32_t slot = AllocateSlot(Purpose::kDraws);
+  if (slot == kSlots) {
+    stats_.draws_no_room += records.size();
+    list4->Release();
+    return;
+  }
+  // The view of the list's draws (its first draw's: a pass of one view); draws of another view are left out.
+  const uint64_t list_view_key = records.front().view_key;
+  const uint32_t list_view_frame = records.front().view_frame;
   enum class Work : uint8_t { kKeep, kBuild, kRefit };
   struct Item {
     const DrawRecord* d;
@@ -1490,6 +1439,10 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     const uint32_t triangles = d.geometry.index_count / 3;
     const uint32_t instances = d.skinned ? 1 : d.instance_count;
     if (triangles == 0 || instances == 0) continue;
+    if (d.view_key != list_view_key) {
+      ++stats_.draws_other_view;
+      continue;
+    }
     if (list_instances + instances > kMaxDrawInstances) {
       ++stats_.draws_no_room;
       continue;
@@ -1502,8 +1455,8 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     if (d.masked && d.geometry.uvs != 0 && d.geometry.uv_stride != 0) {
       auto m = draw_masks_.find(d.section);
       if (m == draw_masks_.end() && draw_masks_.size() < kMaxDrawMasks) {
-        Range slot;
-        if (mask_alloc_.Allocate(256, &slot)) m = draw_masks_.emplace(d.section, DrawMask{slot.offset / 256, 0}).first;
+        Range pool;
+        if (mask_alloc_.Allocate(256, &pool)) m = draw_masks_.emplace(d.section, DrawMask{pool.offset / 256, 0}).first;
       }
       if (m == draw_masks_.end()) {
         ++stats_.draw_masks_no_room;
@@ -1530,6 +1483,14 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     const bool opaque = it.mask_record == 0;
     const bool changed = s.built == 0 || s.triangles != triangles || s.skinned != d.skinned || s.opaque != opaque;
     const bool due = frame_ >= s.rebuild;
+    // A BLAS that a list not yet submitted builds: that list may run on the GPU after this one (lists of two frames
+    // close interleaved), so no other list refits it, builds it again or places it until it is submitted (the section
+    // is left out of this list: one frame without it).
+    if (s.build_slot != kNoWord && s.build_slot != slot && slots_[s.build_slot].use == s.build_use &&
+        slots_[s.build_slot].state == SlotState::kRecorded) {
+      ++stats_.sections_pending;
+      continue;
+    }
     const bool budget = builds_this_frame_ < settings_.blas_builds_per_frame &&
                         triangles_this_frame_ + triangles <= settings_.blas_triangles_per_frame;
     if (changed && !budget && builds_this_frame_ != 0) {  // a section with no BLAS of this shape waits a frame
@@ -1564,7 +1525,11 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
         known = draw_prebuilds_.emplace(prebuild_key, info).first;
       }
       const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO& info = known->second;
-      if (it.work == Work::kBuild && s.blas.bytes < info.ResultDataMaxSizeInBytes) {
+      // A new range when the old one is too small, and when the section's opacity changes: the instances written
+      // before (which a scene may still take, a check's built a frame late) keep a BLAS of their own opacity, as their
+      // IDs say (a mesh record or none).
+      if (it.work == Work::kBuild &&
+          (s.blas.bytes < info.ResultDataMaxSizeInBytes || (s.built != 0 && s.opaque != opaque))) {
         if (s.blas.bytes != 0) blas_alloc_.Free(s.blas, frame_);
         s.blas = Range{};
         if (info.ResultDataMaxSizeInBytes > blas_bytes_ ||
@@ -1588,6 +1553,8 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
         // Spread over the period by the section's key, so that sections first seen together are not rebuilt together.
         s.rebuild = frame_ + period + (s.built == 0 ? (key >> 17) % period : 0);
         s.built = frame_;
+        s.build_slot = slot;
+        s.build_use = slots_[slot].use;
         s.triangles = triangles;
         s.skinned = d.skinned;
         s.opaque = opaque;
@@ -1613,7 +1580,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   bool ring_full = false;
   if (list_instances != 0) {
     if (draw_ring_next_ + list_instances > kDrawRing) {
-      ring_full = frame_ - draw_ring_lap_ < 8;
+      ring_full = frame_ - draw_ring_lap_ < kDrawBlockPresents;
       if (!ring_full) {
         draw_ring_next_ = 0;
         draw_ring_lap_ = frame_;
@@ -1625,13 +1592,15 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   uint32_t geometry_items = 0;
   for (const Item& it : items) geometry_items += it.work != Work::kKeep;
   Range counters;
-  const uint32_t slot = items.empty() || ring_full ? kSlots : AllocateSlot(Purpose::kDraws);
-  if (slot == kSlots || (geometry_items != 0 && !work_alloc_.Allocate(16 * geometry_items, &counters))) {
+  if (items.empty() || ring_full || (geometry_items != 0 && !work_alloc_.Allocate(16 * geometry_items, &counters))) {
     for (Item& it : items) {
       scratch_alloc_.FreeNow(it.scratch);
-      if (it.work == Work::kBuild) it.s->built = 0;  // its BLAS was not built: built again next time
+      if (it.work == Work::kBuild) {  // its BLAS was not built: built again next time
+        it.s->built = 0;
+        it.s->build_slot = kNoWord;
+      }
     }
-    if (slot != kSlots) slots_[slot].state = SlotState::kFree;
+    slots_[slot].state = SlotState::kFree;
     stats_.draws_no_room += items.size();
     for (const Item& it : items)  // their copies were not recorded: due again
       if (it.copy_slot != kNoWord)
@@ -1704,6 +1673,8 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   draw_ring_next_ = block + list_instances;
   work->draw_first = block;
   work->draw_count = list_instances;
+  work->draw_view_key = list_view_key;
+  work->draw_view_frame = list_view_frame;
   uint64_t triangles = 0;
   for (const Item& it : items) {
     const DrawRecord& d = *it.d;
@@ -1716,7 +1687,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     in.instances = draw_instances_->GetGPUVirtualAddress();
     in.first = block + it.instance_first;
     in.blas = blas_va + it.s->blas.offset;
-    in.id = 0x800000u | ((block + it.instance_first) & 0x7FFFFFu);
+    in.id = 0x800000u | ((block + it.instance_first) & 0x7FFFFFu);  // no mesh record (alpha.hlsli, kAlphaNoRecord)
     in.mask = d.casts ? draws::kAllInstances : draws::kAllInstances & ~draws::kCasters;
     if (!it.s->opaque && it.mask_record != 0) {  // its ID names its mesh record, which its instance pass writes
       Use(list, records_, &work->mesh_records, ListWork::State::kUav);
@@ -1775,135 +1746,172 @@ void Manager::DropSections() {
   }
 }
 
-// At the sun's draw (stage 2), in the game's lighting list, the first time in the frame: the frame's scene in a
-// region of scene_instances_ and its TLAS, recorded here because everything they read is done by then on the GPU:
-// every list submitted before this one (the frame's base pass lists, environment and characters; Unreal's RHI thread
-// submits them before it records the lighting) runs first on the queue. In it:
-//   - the environment's instances (group_instances.hlsl, as the check's) with the sun's own View (translated world of
-//     this frame) and the $Globals of the last base pass list submitted (MassiveEnvironmentOrigin), the BLAS tables in
-//     a region of scene_tables_ (fenced: written by the CPU);
-//   - then the character and prop instances of the lists submitted since the last present (their blocks of the draw
-//     ring, written in those lists), copied after them;
+// The scene of a view (stage 2), recorded in `list` into the next region of scene_instances_ and its TLAS:
+//   - the environment's instances (group_instances.hlsl) placed with `view`, a View constant buffer of that view (the
+//     translated world they are in), and `globals`, a base pass $Globals (MassiveEnvironmentOrigin); the BLAS tables
+//     the CPU writes for them in a region of scene_tables_, given back once the GPU is done with the list (its scene
+//     slot read back) or when the list never runs;
+//   - then the character and prop instances of the lists submitted with this view (their blocks of the draw ring,
+//     written in those lists), copied after them;
 //   - then the TLAS.
-// A compute pass in the game's list: the caller puts the game's compute state back when it set one in the list.
+// What it reads must be done on the GPU before `list` runs: the view's lists are submitted to the queue `list` goes to.
+// The scene's slot goes into work->records. Its region; kSceneRegions, with why, when nothing was recorded.
+uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
+                              D3D12_GPU_VIRTUAL_ADDRESS globals, uint64_t view_key, uint8_t timing_kind,
+                              std::string* why) {
+  if (scene_instances_ == nullptr) {
+    *why = "no scene buffers";
+    return kSceneRegions;
+  }
+  if (free_table_regions_.empty()) {
+    ++stats_.scene_no_tables;
+    *why = "no free table region (the GPU is far behind)";
+    return kSceneRegions;
+  }
+  ID3D12GraphicsCommandList4* list4 = nullptr;
+  if (FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) {
+    *why = "no ray tracing command list";
+    return kSceneRegions;
+  }
+  const uint32_t slot = AllocateSlot(Purpose::kScene);  // the list's submission and completion, and the timing
+  if (slot == kSlots) {
+    list4->Release();
+    *why = "no record slot";
+    return kSceneRegions;
+  }
+  const uint32_t tr = free_table_regions_.back();
+  free_table_regions_.pop_back();
+  slots_[slot].table_region = tr;
+  work->records.push_back(slot);
+  const uint32_t region = scene_next_;
+  scene_next_ = (scene_next_ + 1) % kSceneRegions;
+  const uint32_t timing = BeginTiming(list);
+  const uint32_t first = region * scene_capacity_;
+  // The environment's instances: every group with a complete generation, an origin and its control points.
+  struct Item {
+    const Group* g;
+    uint32_t first_instance, table_offset;
+  };
+  std::vector<Item> items;
+  uint32_t environment = 0, table_bytes = 0;
+  if (globals != 0) {
+    for (auto& [fp, g] : groups_) {
+      const Generation& a = g.active;
+      if (a.stage != Stage::kComplete || !g.has_origin || g.copies[kC][0].bytes == 0 || a.blas_addresses.empty())
+        continue;
+      const uint32_t cps = g.counts[kC][0];
+      const uint32_t table = static_cast<uint32_t>(a.blas_addresses.size() * 16);
+      if (environment + cps > settings_.max_instances || table_bytes + table > kTableHalf) continue;
+      items.push_back({&g, environment, table_bytes});
+      environment += cps;
+      table_bytes += (table + 255) & ~255u;
+    }
+  } else {
+    ++stats_.scene_no_globals;
+  }
+  if (!items.empty()) {
+    // Per prefab: its BLAS, its first mesh record and its mesh count (no records yet: none, so forced opaque).
+    uint8_t* tables = scene_tables_bytes_ + size_t{tr} * kTableHalf;
+    for (const Item& it : items) {
+      const Generation& a = it.g->active;
+      const bool with_records = a.records_masks != kNoWord;
+      for (size_t p = 0; p < a.blas_addresses.size(); ++p) {
+        const std::pair<uint32_t, uint32_t> meshes =
+            with_records && p < it.g->prefabs.size() ? it.g->prefabs[p] : std::pair<uint32_t, uint32_t>{1, 0};
+        const uint32_t entry[4] = {static_cast<uint32_t>(a.blas_addresses[p]),
+                                   static_cast<uint32_t>(a.blas_addresses[p] >> 32), a.records.offset / 8 + meshes.first,
+                                   meshes.first <= meshes.second ? meshes.second - meshes.first + 1 : 0};
+        memcpy(tables + it.table_offset + 16 * p, entry, 16);
+      }
+    }
+    const D3D12_GPU_VIRTUAL_ADDRESS tables_va = scene_tables_->GetGPUVirtualAddress() + uint64_t{tr} * kTableHalf;
+    Use(list, copies_, &work->copies, ListWork::State::kRead);
+    Use(list, scene_instances_, &work->scene_instances, ListWork::State::kUav);
+    Use(list, records_, &work->mesh_records, ListWork::State::kRead);
+    list->SetComputeRootSignature(instance_root_);
+    list->SetPipelineState(instance_pso_);
+    list->SetComputeRootUnorderedAccessView(2, scene_instances_->GetGPUVirtualAddress());
+    list->SetComputeRootShaderResourceView(6, records_->GetGPUVirtualAddress());
+    list->SetComputeRootConstantBufferView(3, globals);
+    list->SetComputeRootConstantBufferView(4, view);
+    for (const Item& it : items) {
+      const Group& g = *it.g;
+      list->SetComputeRootShaderResourceView(0, copies_->GetGPUVirtualAddress() + g.copies[kC][0].offset);
+      list->SetComputeRootShaderResourceView(1, tables_va + it.table_offset);
+      const uint32_t constants[8] = {g.counts[kC][0],          static_cast<uint32_t>(g.active.blas_addresses.size()),
+                                     first + it.first_instance, first + settings_.max_instances,
+                                     Bits(g.origin[0]),         Bits(g.origin[1]),
+                                     Bits(g.origin[2]),         kRecords};
+      list->SetComputeRoot32BitConstants(5, 8, constants, 0);
+      list->Dispatch((g.counts[kC][0] + 63) / 64, 1, 1);
+    }
+    ++stats_.scene_environments;
+  }
+  // The characters and props of the lists submitted with this view (blocks still alive: not yet written over).
+  uint32_t total = environment;
+  for (const DrawBlock& b : draw_blocks_) {
+    if (b.view_key != view_key || b.count == 0 || total + b.count > scene_capacity_ ||
+        frame_ - b.submitted >= kDrawBlockPresents)
+      continue;
+    Use(list, scene_instances_, &work->scene_instances, ListWork::State::kCopyDest);
+    Use(list, draw_instances_, &work->draw_instances, ListWork::State::kCopySource);
+    list->CopyBufferRegion(scene_instances_, (uint64_t{first} + total) * 64, draw_instances_, uint64_t{b.first} * 64,
+                           uint64_t{b.count} * 64);
+    total += b.count;
+  }
+  Use(list, scene_instances_, &work->scene_instances, ListWork::State::kRead);
+  D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
+  desc.DestAccelerationStructureData = scene_tlas_[region]->GetGPUVirtualAddress();
+  desc.Inputs = accel::TlasInputs(scene_instances_->GetGPUVirtualAddress() + uint64_t{first} * 64, total);
+  desc.ScratchAccelerationStructureData = scene_tlas_scratch_->GetGPUVirtualAddress();
+  list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+  list4->Release();
+  compute::UavBarrier(list);  // the TLAS, before the rays
+  EndTiming(list, work, timing, timing_kind);
+  scenes_[region] = {view_key, environment, total - environment, total, static_cast<uint32_t>(items.size()), slot,
+                     slots_[slot].use};
+  ++stats_.scene_tlases;
+  return region;
+}
+
+// At the sun's draw (stage 2), in the game's lighting list, before our pass: the scene of the draw's view, built here
+// (RecordScene, with the sun's own View and the $Globals of the last base pass list submitted) the first time it is
+// asked for, because everything it reads is done by then on the GPU: every list submitted before this one (the frame's
+// base pass lists, environment and characters; Unreal's RHI thread submits them before it records the lighting) runs
+// first on the queue. A compute pass in the game's list: the caller puts the game's compute state and pipeline back.
 bool Manager::AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
-                        SceneView* scene, std::string* why) {
+                        uint64_t view_key, SceneView* scene, std::string* why) {
   std::lock_guard lock(mutex_);
   if (readback_bytes_ == nullptr || !settings_.frame_scene || !scene_on_ || scene_instances_ == nullptr) {
     *why = "no scene every frame";
     return false;
   }
-  ID3D12GraphicsCommandList4* list4 = nullptr;
-  if (FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) {
-    *why = "no ray tracing command list";
+  if (view_key == 0) {
+    *why = "its View could not be read";
     return false;
   }
-  if (sun_frame_ != frame_) {
-    const uint32_t tr = static_cast<uint32_t>(frame_ % kSceneTableRegions);
-    if (scene_table_done_[tr] != 0 && scene_fence_->GetCompletedValue() < scene_table_done_[tr]) {
-      list4->Release();
-      ++stats_.scene_ring_busy;
-      *why = "the scene's table region is still in use by the GPU";
-      return false;
-    }
-    const uint32_t r = (sun_slot_ + 1) % kSceneRegions;
-    const uint32_t slot = AllocateSlot(Purpose::kScene);  // for the timing
-    if (slot != kSlots) work->records.push_back(slot);
-    const uint32_t timing = slot != kSlots ? BeginTiming(list) : kNoWord;
-    const uint32_t first = r * scene_capacity_;
-    // The environment's instances.
-    struct Item {
-      const Group* g;
-      uint32_t first_instance, table_offset;
-    };
-    std::vector<Item> items;
-    uint32_t environment = 0, table_bytes = 0;
-    if (env_globals_ != 0) {
-      for (auto& [fp, g] : groups_) {
-        const Generation& a = g.active;
-        if (a.stage != Stage::kComplete || !g.has_origin || g.copies[kC][0].bytes == 0 || a.blas_addresses.empty())
-          continue;
-        const uint32_t cps = g.counts[kC][0];
-        const uint32_t table = static_cast<uint32_t>(a.blas_addresses.size() * 16);
-        if (environment + cps > settings_.max_instances || table_bytes + table > kTableHalf) continue;
-        items.push_back({&g, environment, table_bytes});
-        environment += cps;
-        table_bytes += (table + 255) & ~255u;
-      }
-    } else {
-      ++stats_.scene_no_globals;
-    }
-    if (!items.empty()) {
-      uint8_t* tables = scene_tables_bytes_ + size_t{tr} * kTableHalf;
-      for (const Item& it : items) {
-        const Generation& g_active = it.g->active;
-        const bool with_records = g_active.records_masks != kNoWord;
-        for (size_t p = 0; p < g_active.blas_addresses.size(); ++p) {
-          const std::pair<uint32_t, uint32_t> meshes =
-              with_records && p < it.g->prefabs.size() ? it.g->prefabs[p] : std::pair<uint32_t, uint32_t>{1, 0};
-          const uint32_t entry[4] = {static_cast<uint32_t>(g_active.blas_addresses[p]),
-                                     static_cast<uint32_t>(g_active.blas_addresses[p] >> 32),
-                                     g_active.records.offset / 8 + meshes.first,
-                                     meshes.first <= meshes.second ? meshes.second - meshes.first + 1 : 0};
-          memcpy(tables + it.table_offset + 16 * p, entry, 16);
-        }
-      }
-      scene_table_done_[tr] = frame_ + 1;
-      const D3D12_GPU_VIRTUAL_ADDRESS tables_va = scene_tables_->GetGPUVirtualAddress() + uint64_t{tr} * kTableHalf;
-      Use(list, copies_, &work->copies, ListWork::State::kRead);
-      Use(list, scene_instances_, &work->scene_instances, ListWork::State::kUav);
-      Use(list, records_, &work->mesh_records, ListWork::State::kRead);
-      list->SetComputeRootSignature(instance_root_);
-      list->SetPipelineState(instance_pso_);
-      list->SetComputeRootUnorderedAccessView(2, scene_instances_->GetGPUVirtualAddress());
-      list->SetComputeRootShaderResourceView(6, records_->GetGPUVirtualAddress());
-      list->SetComputeRootConstantBufferView(3, env_globals_);
-      list->SetComputeRootConstantBufferView(4, view);
-      for (const Item& it : items) {
-        const Group& g = *it.g;
-        list->SetComputeRootShaderResourceView(0, copies_->GetGPUVirtualAddress() + g.copies[kC][0].offset);
-        list->SetComputeRootShaderResourceView(1, tables_va + it.table_offset);
-        const uint32_t constants[8] = {g.counts[kC][0],          static_cast<uint32_t>(g.active.blas_addresses.size()),
-                                       first + it.first_instance, first + settings_.max_instances,
-                                       Bits(g.origin[0]),         Bits(g.origin[1]),
-                                       Bits(g.origin[2]),         kRecords};
-        list->SetComputeRoot32BitConstants(5, 8, constants, 0);
-        list->Dispatch((g.counts[kC][0] + 63) / 64, 1, 1);
-      }
-      ++stats_.scene_environments;
-    }
-    // The characters and props of the lists submitted since the last present.
-    uint32_t total = environment;
-    for (const DrawBlock& b : frame_draws_) {
-      if (b.count == 0 || total + b.count > scene_capacity_) continue;
-      Use(list, scene_instances_, &work->scene_instances, ListWork::State::kCopyDest);
-      Use(list, draw_instances_, &work->draw_instances, ListWork::State::kCopySource);
-      list->CopyBufferRegion(scene_instances_, (uint64_t{first} + total) * 64, draw_instances_, uint64_t{b.first} * 64,
-                             uint64_t{b.count} * 64);
-      total += b.count;
-    }
-    Use(list, scene_instances_, &work->scene_instances, ListWork::State::kRead);
-    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
-    desc.DestAccelerationStructureData = scene_tlas_[r]->GetGPUVirtualAddress();
-    desc.Inputs = accel::TlasInputs(scene_instances_->GetGPUVirtualAddress() + uint64_t{first} * 64, total);
-    desc.ScratchAccelerationStructureData = scene_tlas_scratch_->GetGPUVirtualAddress();
-    list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
-    compute::UavBarrier(list);  // the TLAS, before the rays
-    if (timing != kNoWord) EndTiming(list, work, timing, kScene);
-    sun_frame_ = frame_;
-    sun_slot_ = r;
-    sun_total_ = total;
-    ++stats_.scene_tlases;
+  // The view's scene when an earlier sun's draw built it (another directional light of the view) in this list or in a
+  // list already submitted (which runs before this one); else a new one.
+  uint32_t region = kSceneRegions;
+  for (uint32_t r = 0; r < kSceneRegions; ++r) {
+    const Scene& sc = scenes_[r];
+    if (sc.view_key != view_key) continue;
+    const bool here = sc.record < kSlots && slots_[sc.record].use == sc.record_use &&
+                      std::find(work->records.begin(), work->records.end(), sc.record) != work->records.end();
+    if (here || Submitted(sc.record, sc.record_use)) region = r;
   }
-  list4->Release();
+  if (region == kSceneRegions) {
+    region = RecordScene(list, work, view, env_globals_, view_key, kScene, why);
+    if (region == kSceneRegions) return false;
+  }
   Use(list, records_, &work->mesh_records, ListWork::State::kReadPixel);
   Use(list, soup_uv_, &work->soup_uv, ListWork::State::kReadPixel);
   Use(list, masks_, &work->masks, ListWork::State::kReadPixel);
-  scene->tlas = scene_tlas_[sun_slot_]->GetGPUVirtualAddress();
+  scene->tlas = scene_tlas_[region]->GetGPUVirtualAddress();
   scene->records = records_->GetGPUVirtualAddress();
   scene->uv_soup = soup_uv_->GetGPUVirtualAddress();
   scene->masks = masks_->GetGPUVirtualAddress();
-  scene->instances = sun_total_;
+  scene->instances = scenes_[region].total;
   // The pass's timing (ended in AtSunPassDone), in a record of this list.
   if (work->records.empty()) {
     const uint32_t slot = AllocateSlot(Purpose::kScene);
@@ -2023,7 +2031,10 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
       RecordSample(list, work);
   }
   work->bases.clear();
-  if (work->records.empty()) return;
+  if (work->records.empty()) {
+    ReturnToCommon(list, work);
+    return;
+  }
   // 5. Readbacks: the timings into the list's first record, the records, then the range reads.
   Slot& first = slots_[work->records[0]];
   for (size_t i = 0; i < work->timings.size() && i < kMaxTimings; ++i) {
@@ -2043,18 +2054,57 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
       list->CopyBufferRegion(bulk_, b.readback.offset, source, b.source_offset, b.readback.bytes);
     }
   }
+  ReturnToCommon(list, work);
+}
+
+void Manager::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work) {
+  const std::pair<ID3D12Resource*, ListWork::State*> tracked[] = {
+      {survey_, &work->survey},          {copies_, &work->copies},
+      {work_, &work->work},              {soup_, &work->soup},
+      {soup_uv_, &work->soup_uv},        {masks_, &work->masks},
+      {records_, &work->mesh_records},
+      {scene_instances_, &work->scene_instances}, {draw_instances_, &work->draw_instances}};
+  D3D12_RESOURCE_BARRIER barriers[std::size(tracked)] = {};
+  UINT count = 0;
+  for (const auto& [resource, state] : tracked) {
+    if (resource == nullptr || *state == ListWork::State::kCommon) continue;
+    D3D12_RESOURCE_BARRIER& b = barriers[count++];
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = resource;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b.Transition.StateBefore = Native(*state);
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+    *state = ListWork::State::kCommon;
+  }
+  if (count != 0) list->ResourceBarrier(count, barriers);
 }
 
 void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
   std::lock_guard lock(mutex_);
-  // Stage 2: frames by submission order (Unreal's RHI thread submits a frame's base pass lists before it records the
-  // frame's lighting and presents it): this list's characters and props, its base pass $Globals, its check sample.
-  if (work->draw_count != 0) {
-    frame_draws_.push_back({work->draw_first, work->draw_count});
-    if (sun_frame_ == frame_) ++stats_.late_draw_lists;  // after this frame's sun's draw: not in its scene
+  // Stage 2, frames and views by the View's contents: this list's characters and props with their view, for that
+  // view's scene (built at a sun's draw recorded after this submission, or by the check); the newest View frame index
+  // submitted (the check's: is its frame's sun's draw past?); the base pass's $Globals (the environment's origin); the
+  // queue of the check's sample.
+  const auto newer = [&](uint32_t f) {
+    if (f == kNoWord) return;
+    if (!view_frame_known_ || static_cast<int32_t>(f - newest_view_frame_) > 0) newest_view_frame_ = f;
+    view_frame_known_ = true;
+  };
+  newer(work->depth.view_frame);
+  if (work->draw_count != 0 && work->draw_view_key != 0) {
+    newer(work->draw_view_frame);
+    for (const Scene& sc : scenes_)
+      if (sc.view_key == work->draw_view_key) ++stats_.late_draw_lists;  // its scene is built: not in it
+    draw_blocks_.push_back({work->draw_first, work->draw_count, work->draw_view_key, frame_});
+    std::erase_if(draw_blocks_, [&](const DrawBlock& b) { return frame_ - b.submitted >= kDrawBlockPresents; });
+    if (draw_blocks_.size() > kMaxDrawBlocks)
+      draw_blocks_.erase(draw_blocks_.begin(), draw_blocks_.begin() + (draw_blocks_.size() - kMaxDrawBlocks));
   }
   if (work->depth.globals != 0) env_globals_ = work->depth.globals;
-  if (work->check_sampled && pending_check_.sampled) pending_check_.frame = frame_;
+  if (work->check_sampled && pending_check_.sampled) {
+    pending_check_.queue = queue;
+    pending_check_.submitted_frame = frame_;
+  }
   if (!work->records.empty()) {
     Queue& q = queues_[queue];
     if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
@@ -2073,7 +2123,13 @@ void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
 
 void Manager::AtReset(ListWork* work) {
   std::lock_guard lock(mutex_);
-  if (work->check_sampled && pending_check_.sampled && pending_check_.frame == ~0ull) {  // its sample never runs
+  ResetLocked(work);
+}
+
+// The work of a list that will not run (reset or destroyed without being submitted, never submitted, or our own list
+// that failed): its records freed, and what it would have done planned again.
+void Manager::ResetLocked(ListWork* work) {
+  if (work->check_sampled && pending_check_.sampled) {  // its sample never runs
     pending_check_ = PendingCheck{};
     check_recorded_ = false;
   }
@@ -2106,8 +2162,15 @@ void Manager::AtReset(ListWork* work) {
       // Their BLASes were never built: built again when next drawn.
       for (const uint64_t key : s.sections) {
         const auto it = sections_.find(key);
-        if (it != sections_.end()) it->second.built = 0;
+        if (it != sections_.end()) {
+          it->second.built = 0;
+          it->second.build_slot = kNoWord;
+        }
       }
+    } else if (s.purpose == Purpose::kScene) {
+      if (s.table_region != kNoWord) free_table_regions_.push_back(s.table_region);  // the GPU never read it
+      for (Scene& sc : scenes_)
+        if (sc.record == slot && sc.record_use == s.use) sc = Scene{};  // never built
     }
     for (const Bulk& b : s.bulk) {
       bulk_alloc_.FreeNow(b.readback);  // never copied into
@@ -2464,7 +2527,9 @@ void Manager::Process(uint32_t slot) {
     case Purpose::kCut: ProcessCut(slot, s, bytes); break;
     case Purpose::kBlas: ProcessBlas(s); break;
     case Purpose::kCheck: ProcessCheck(slot, s, bytes); break;
-    case Purpose::kScene: break;
+    case Purpose::kScene:
+      if (s.table_region != kNoWord) free_table_regions_.push_back(s.table_region);
+      break;
     case Purpose::kDraws:
       for (const Bulk& b : s.bulk) {
         if (b.what != Bulk::What::kDrawCounters) continue;
@@ -2526,22 +2591,38 @@ void Manager::UpdateWants() {
   wants_[kB] = scene || base_surveys_ || close || (check_wanted_ && !check_recorded_);
 }
 
-void Manager::AtPresent(ID3D12CommandQueue* queue) {
-  std::unique_lock lock(mutex_);
+void Manager::AtPresent() {
+  std::lock_guard lock(mutex_);
   if (readback_bytes_ == nullptr) return;
-  // The check sampled in a list submitted in this frame, in our own list now that all of the frame's lists are
-  // submitted (a sample whose list is not submitted yet waits for its frame).
-  if (pending_check_.sampled && pending_check_.frame != ~0ull) {
-    if (pending_check_.frame == frame_ && queue != nullptr) {
-      RecordCheckList(queue);
-    } else {
+  // The check sampled lately (RecordSample), once the list it was sampled in is submitted: traced against the scene of
+  // its view that a sun's draw built, once that draw's list is submitted to the same queue; when none comes (the scene
+  // is off, its View could not be read, a list of a later frame is submitted, so its frame's sun's draw is past, or
+  // kCheckOwnScenePresents went by), against a scene of its own. Dropped when its list is not submitted within
+  // kCheckWaitFrames.
+  if (pending_check_.sampled) {
+    const PendingCheck pc = pending_check_;
+    uint32_t region = kSceneRegions;
+    bool coming = false;  // a scene of its view whose list is not submitted yet
+    for (uint32_t r = 0; r < kSceneRegions; ++r) {
+      const Scene& sc = scenes_[r];
+      if (pc.view_key == 0 || sc.view_key != pc.view_key) continue;
+      if (SceneReady(sc, pc.queue))
+        region = r;
+      else
+        coming = true;
+    }
+    const bool past = pc.view_key == 0 || !(settings_.frame_scene && scene_on_) ||
+                      (view_frame_known_ && pc.view_frame != kNoWord &&
+                       static_cast<int32_t>(newest_view_frame_ - pc.view_frame) > 0) ||
+                      (pc.queue != nullptr && frame_ - pc.submitted_frame >= kCheckOwnScenePresents);
+    if (pc.queue != nullptr && (region != kSceneRegions || (past && !coming))) {
+      RecordCheckList(pc.queue, region);
+    } else if (frame_ - pc.sampled_frame > kCheckWaitFrames) {
+      ++stats_.checks_no_scene;
       pending_check_ = PendingCheck{};
       check_recorded_ = false;
     }
   }
-  frame_draws_.clear();
-  // The frame's end on the present's queue: its table region is free once this has passed.
-  if (scene_fence_ != nullptr && queue != nullptr) queue->Signal(scene_fence_, frame_ + 1);
   ++frame_;
   most_builds_ = std::max(most_builds_, builds_this_frame_);
   builds_this_frame_ = 0;
@@ -2572,9 +2653,7 @@ void Manager::AtPresent(ID3D12CommandQueue* queue) {
     stats_.dropped_slots += lost.size();
     ListWork work;
     work.records = lost;
-    lock.unlock();
-    AtReset(&work);
-    lock.lock();
+    ResetLocked(&work);
   }
   for (Allocator* a :
        {&copies_alloc_, &work_alloc_, &soup_alloc_, &blas_alloc_, &scratch_alloc_, &bulk_alloc_, &mask_alloc_,
@@ -2642,22 +2721,25 @@ std::vector<std::string> Manager::Report() {
            d(n.no_slot, o.no_slot), d(n.dropped_slots, o.dropped_slots));
   lines.push_back(line);
   // The capture's work runs in many frames: per frame on average. The check's runs once a window: per check.
+  // Frames here are presents (with frame generation two per game frame).
   const uint64_t frames = std::max<uint64_t>(frame_ - reported_frame_, 1);
-  const uint64_t checks = d(n.checks, o.checks);
+  const uint64_t checks = d(n.checks, o.checks), own_scenes = d(n.checks_own_scene, o.checks_own_scene);
   double gpu_ms[kTimingKinds], gpu_total = 0;
   for (int k = 0; k < kTimingKinds; ++k) {
     const double ms = (n.gpu_ns[k] - o.gpu_ns[k]) / 1e6;
     gpu_total += ms / frames;
-    gpu_ms[k] = k == kCheck || k == kTlas ? ms / std::max<uint64_t>(checks, 1) : ms / frames;
+    gpu_ms[k] = k == kCheck ? ms / std::max<uint64_t>(checks, 1)
+                : k == kTlas ? ms / std::max<uint64_t>(own_scenes, 1)
+                             : ms / frames;
   }
   snprintf(line, sizeof(line),
-           "GPU time of our work: %.3f ms a frame (surveys at the culling chains %.3f, base pass surveys and decodes "
-           "%.3f, cuts %.3f, BLAS builds %.3f, characters and props %.3f, the frame's scene %.3f, the sun's pass "
-           "%.3f); per check (%llu this window): instances and TLAS %.3f ms (%u instances), depth sample and rays "
-           "%.3f; %llu blocks timed.",
+           "GPU time of our work: %.3f ms a present (surveys at the culling chains %.3f, base pass surveys and decodes "
+           "%.3f, cuts %.3f, BLAS builds %.3f, characters and props %.3f, scenes at the sun's draw %.3f, the sun's "
+           "pass %.3f); per check (%llu this window): depth sample and rays %.3f ms against %u instances, a scene of "
+           "its own %.3f ms (%llu checks built one); %llu blocks timed.",
            gpu_total, gpu_ms[kChainSurveys], gpu_ms[kBaseSurveys], gpu_ms[kCuts], gpu_ms[kBlasBuilds], gpu_ms[kDraws],
-           gpu_ms[kScene], gpu_ms[kSunPass], checks, gpu_ms[kTlas], last_check_instances_, gpu_ms[kCheck],
-           d(n.gpu_blocks, o.gpu_blocks));
+           gpu_ms[kScene], gpu_ms[kSunPass], checks, gpu_ms[kCheck], last_check_instances_, gpu_ms[kTlas],
+           static_cast<unsigned long long>(own_scenes), d(n.gpu_blocks, o.gpu_blocks));
   lines.push_back(line);
   snprintf(line, sizeof(line),
            "Streaming this window: first builds %llu; rebuilds started %llu, done %llu, nothing to rebuild %llu; "
@@ -2679,17 +2761,22 @@ std::vector<std::string> Manager::Report() {
       section_triangles += sec.triangles;
       section_blas += sec.blas.bytes;
     }
+    const Scene& last = scenes_[(scene_next_ + kSceneRegions - 1) % kSceneRegions];
     snprintf(line, sizeof(line),
-             "Scene every frame: sections built %llu, refit %llu, kept %llu, waiting for the build budget %llu, dropped "
-             "%llu; %zu kept now (%.2f M triangles, BLASes %.0f MB). Environment instances written %llu, TLASes built "
-             "%llu (last %u instances); frames with no base pass $Globals yet %llu, table region still in use %llu; "
-             "character and prop lists submitted after their frame's sun's draw %llu.",
+             "Characters and props kept: sections built %llu, refit %llu, kept %llu, waiting for the build budget %llu, "
+             "waiting for an unsubmitted list that builds them %llu, dropped %llu; %zu kept now (%.2f M triangles, "
+             "BLASes %.0f MB); draws of another view than their list's %llu. Scenes: environment instances written "
+             "%llu, TLASes built %llu (the last: %u environment and %u character and prop instances); with no base "
+             "pass $Globals yet %llu, no free table region %llu; character and prop lists submitted after their view's "
+             "scene %llu. Checks against the sun's scene %llu, against their own %llu, dropped %llu.",
              d(n.sections_built, o.sections_built), d(n.sections_refit, o.sections_refit),
              d(n.sections_kept, o.sections_kept), d(n.sections_waiting, o.sections_waiting),
-             d(n.sections_dropped, o.sections_dropped), sections_.size(), section_triangles / 1e6,
-             section_blas / 1048576.0, d(n.scene_environments, o.scene_environments), d(n.scene_tlases, o.scene_tlases),
-             sun_total_, d(n.scene_no_globals, o.scene_no_globals), d(n.scene_ring_busy, o.scene_ring_busy),
-             d(n.late_draw_lists, o.late_draw_lists));
+             d(n.sections_pending, o.sections_pending), d(n.sections_dropped, o.sections_dropped), sections_.size(),
+             section_triangles / 1e6, section_blas / 1048576.0, d(n.draws_other_view, o.draws_other_view),
+             d(n.scene_environments, o.scene_environments), d(n.scene_tlases, o.scene_tlases), last.environment,
+             last.draws, d(n.scene_no_globals, o.scene_no_globals), d(n.scene_no_tables, o.scene_no_tables),
+             d(n.late_draw_lists, o.late_draw_lists), d(n.checks_sun_scene, o.checks_sun_scene),
+             d(n.checks_own_scene, o.checks_own_scene), d(n.checks_no_scene, o.checks_no_scene));
     lines.push_back(line);
   }
   uint32_t masked_groups = 0;

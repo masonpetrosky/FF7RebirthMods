@@ -2,6 +2,8 @@
 
 #include "game_passes.hpp"
 
+#include "view_layout.h"
+
 #include <d3dcommon.h>
 
 #include <iterator>
@@ -74,12 +76,13 @@ constexpr Constant kBaseConstants[] = {
     {"$Globals", 0, "MassiveEnvironmentOrigin", 0},
     {"$Globals", 0, "MassiveEnvironmentCounts", 400},
     {"View", 1, "View_TranslatedWorldToClip", 0},
-    {"View", 1, "View_ClipToTranslatedWorld", 768},
+    {"View", 1, "View_ClipToTranslatedWorld", FF7RT_VIEW_CLIP_TO_TRANSLATED_WORLD},
     {"View", 1, "View_WorldCameraOrigin", 1200},
-    {"View", 1, "View_TranslatedWorldCameraOrigin", 1216},
-    {"View", 1, "View_PreViewTranslation", 1248},
-    {"View", 1, "View_ViewRectMin", 2528},
-    {"View", 1, "View_ViewSizeAndInvSize", 2544},
+    {"View", 1, "View_TranslatedWorldCameraOrigin", FF7RT_VIEW_TRANSLATED_WORLD_CAMERA_ORIGIN},
+    {"View", 1, "View_PreViewTranslation", FF7RT_VIEW_PRE_VIEW_TRANSLATION},
+    {"View", 1, "View_ViewRectMin", FF7RT_VIEW_RECT_MIN},
+    {"View", 1, "View_ViewSizeAndInvSize", FF7RT_VIEW_SIZE_AND_INV_SIZE},
+    {"View", 1, "View_StateFrameIndex", FF7RT_VIEW_STATE_FRAME_INDEX},
     {"MassiveEnvironmentRenderingGroups", 2, "MassiveEnvironmentRenderingGroups_RenderDataPositions", 0},
 };
 constexpr Constant kMaskedConstants[] = {
@@ -189,6 +192,48 @@ PassKind ClassifyPass(const ShaderReflection& reflection, const void* code, size
   }
   *why = first_why;
   return PassKind::kNone;
+}
+
+bool ViewLayoutMatches(const ShaderReflection& reflection, const void* code, size_t size, uint32_t members,
+                       std::string* why) {
+  static constexpr struct {
+    uint32_t bit;
+    const char* name;
+    uint32_t offset;
+  } kMembers[] = {
+      {kViewClipToTranslatedWorld, "View_ClipToTranslatedWorld", FF7RT_VIEW_CLIP_TO_TRANSLATED_WORLD},
+      {kViewTranslatedWorldCameraOrigin, "View_TranslatedWorldCameraOrigin", FF7RT_VIEW_TRANSLATED_WORLD_CAMERA_ORIGIN},
+      {kViewPreViewTranslation, "View_PreViewTranslation", FF7RT_VIEW_PRE_VIEW_TRANSLATION},
+      {kViewRectMin, "View_ViewRectMin", FF7RT_VIEW_RECT_MIN},
+      {kViewSizeAndInvSize, "View_ViewSizeAndInvSize", FF7RT_VIEW_SIZE_AND_INV_SIZE},
+      {kViewStateFrameIndex, "View_StateFrameIndex", FF7RT_VIEW_STATE_FRAME_INDEX},
+  };
+  const char* names[std::size(kMembers)];
+  uint32_t wanted[std::size(kMembers)];
+  size_t count = 0;
+  for (const auto& m : kMembers) {
+    if ((members & m.bit) == 0) continue;
+    names[count] = m.name;
+    wanted[count++] = m.offset;
+  }
+  uint32_t offsets[std::size(kMembers)] = {};
+  Binding cb;
+  if (!reflection.FindConstants(code, size, "View", names, count, &cb, offsets)) {
+    // Which one: one parse each, only when it fails.
+    for (size_t i = 0; i < count; ++i)
+      if (!reflection.FindConstant(code, size, "View", names[i], &cb, &offsets[i])) {
+        *why = std::string(names[i]) + " is not in its View";
+        return false;
+      }
+    *why = "its View could not be reflected";
+    return false;
+  }
+  for (size_t i = 0; i < count; ++i)
+    if (offsets[i] != wanted[i]) {
+      *why = std::string(names[i]) + " at View +" + std::to_string(offsets[i]) + ", not +" + std::to_string(wanted[i]);
+      return false;
+    }
+  return true;
 }
 
 bool MatchesPixelShader(const ShaderReflection& reflection, PassKind kind, const void* code, size_t size,

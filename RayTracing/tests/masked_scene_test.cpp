@@ -31,6 +31,7 @@ using ff7rt::PassKind;
 }  // namespace
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps the lines before it
   if (argc < 4) {
     std::printf("usage: masked_scene_test <fake game> <depth folder> <View cbuffer> [--gbv] [--image <prefix>]\n");
     return 2;
@@ -59,7 +60,8 @@ int main(int argc, char** argv) {
   }
   uint32_t width = 0, height = 0;
   ID3D12Resource* depth = ff7rt::test::DepthTexture(gpu, argv[2], &width, &height);
-  ID3D12Resource* view = gpu.Upload(ff7rt::test::ReadFile(argv[3]));
+  const std::vector<uint8_t> view_bytes = ff7rt::test::ReadFile(argv[3]);
+  ID3D12Resource* view = gpu.Upload(view_bytes);
   if (depth == nullptr || view == nullptr) {
     std::printf("no depth or View\n");
     return 2;
@@ -96,6 +98,8 @@ int main(int argc, char** argv) {
   ff7rt::capture::ListWork work;
   int frame = 0;
   bool masked_drawn = false;
+  bool lighting = false;  // a lighting list after the frame's (the sun's draw builds the view's scene)
+  uint32_t scene_instances = 0;
   std::vector<ff7rt::capture::CheckResult> checks;
   const auto run_frame = [&]() {
     ID3D12CommandAllocator* allocator = nullptr;
@@ -103,6 +107,8 @@ int main(int argc, char** argv) {
     ID3D12GraphicsCommandList* list = nullptr;
     gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&list));
     list->SetDescriptorHeaps(1, &game.heap);
+    depth_info.view_frame = static_cast<uint32_t>(frame);  // the frame's View as the add-on reads it
+    depth_info.view_key = ff7rt::test::FakeViewKey(view_bytes, depth_info.view_frame);
     for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
       if (manager.Wants(kind)) manager.AtChainDispatch(list, &work, game.bindings[static_cast<int>(kind)]);
     if (masked_drawn && manager.Wants(PassKind::kMasked)) manager.AtMaskedDispatch(&work, game.bindings[kMk], game.heap);
@@ -112,12 +118,34 @@ int main(int argc, char** argv) {
     manager.AtExecute(gpu.queue(), &work);
     ID3D12CommandList* lists[] = {list};
     gpu.queue()->ExecuteCommandLists(1, lists);
-    manager.AtPresent(gpu.queue());
+    ID3D12CommandAllocator* sun_allocator = nullptr;
+    ID3D12GraphicsCommandList* sun_list = nullptr;
+    if (lighting) {  // the frame's lighting list: its view's scene at the sun's draw, as in game (no pass here)
+      gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&sun_allocator));
+      gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, sun_allocator, nullptr, IID_PPV_ARGS(&sun_list));
+      ff7rt::capture::ListWork sun_work;
+      ff7rt::capture::Manager::SceneView scene;
+      std::string why;
+      check(manager.AtSunDraw(sun_list, &sun_work, view->GetGPUVirtualAddress(), depth_info.view_key, &scene, &why),
+            "the sun's draw has no scene: " + why);
+      manager.AtSunPassDone(sun_list, &sun_work);
+      manager.AtClose(sun_list, &sun_work);
+      sun_list->Close();
+      manager.AtExecute(gpu.queue(), &sun_work);
+      ID3D12CommandList* sun_lists[] = {sun_list};
+      gpu.queue()->ExecuteCommandLists(1, sun_lists);
+      scene_instances = scene.instances;
+    }
+    manager.AtPresent();
     gpu.queue()->Signal(idle, frame + 1);
     idle->SetEventOnCompletion(frame + 1, event);
     WaitForSingleObject(event, 60000);
     list->Release();
     allocator->Release();
+    if (sun_list != nullptr) {
+      sun_list->Release();
+      sun_allocator->Release();
+    }
     for (auto& c : manager.TakeChecks()) checks.push_back(std::move(c));
     ++frame;
   };
@@ -151,6 +179,15 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 5; ++i) run_frame();  // the records written at a close after the round's readback
   const ff7rt::capture::CheckResult masked = run_check("the check with masks");
   save(masked, "_masked.bin");
+  // Again against the scene the sun's draw builds: its masked instances read the same records and masks, so the
+  // same numbers, sample for sample.
+  lighting = true;
+  const ff7rt::capture::CheckResult masked_sun = run_check("the check with masks against the sun's scene");
+  lighting = false;
+  check(manager.stats().checks_sun_scene == 1, "the check did not trace the sun's scene");
+  check(masked_sun.within == masked.within && masked_sun.farther == masked.farther &&
+            masked_sun.nearer == masked.nearer && masked_sun.image == masked.image && scene_instances == masked.instances,
+        "the check with masks against the sun's scene (" + std::to_string(scene_instances) + " instances) differs");
 
   const ff7rt::capture::Manager::Stats st = manager.stats();
   uint32_t table = 0;
@@ -180,6 +217,9 @@ int main(int argc, char** argv) {
               opaque.within, opaque.farther, opaque.nearer, opaque.game_hit_ours_missed);
   std::printf("check with masks:    %u samples, within 1%% %u, farther %u, nearer %u, no hit %u\n", masked.samples,
               masked.within, masked.farther, masked.nearer, masked.game_hit_ours_missed);
+  std::printf("check with masks against the sun's scene: within 1%% %u, farther %u, nearer %u (sample for sample as "
+              "against its own: %s)\n",
+              masked_sun.within, masked_sun.farther, masked_sun.nearer, masked_sun.image == masked.image ? "yes" : "NO");
   std::printf("masks: %llu rounds (%llu claimed), %llu masked; %u frames\n",
               static_cast<unsigned long long>(st.mask_rounds), static_cast<unsigned long long>(st.mask_rounds_claimed),
               static_cast<unsigned long long>(st.masks_masked), frame);

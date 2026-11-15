@@ -528,29 +528,54 @@ compute work comes before it in that list.
   graphics root signature with every root argument set in the list (an unseen root buffer: no pass), compute state
   (when set in the list), pipeline and topology back. Delete (M4, `SunShadowsKey`) switches ours and the game's,
   with the per-frame scene work.
-- *Frames by submission order.* Unreal 4.26 records base pass lists on worker threads, which can close frame F+1's
-  lists before F is presented; but its RHI thread submits a frame's base pass lists before it records that frame's
-  lighting. So nothing is tied to our present counter: each list's character and prop instances go into a block of a
-  ring and count for the frame once the list is submitted; the environment's instances are written at the sun's draw
-  with the sun's own View (and the last submitted base pass's `$Globals` for `MassiveEnvironmentOrigin`); a
-  character's occurrence (two characters of one mesh, each its own BLAS) is counted per frame by its View's
-  `View_StateFrameIndex`, read by the CPU from the game's upload buffer; the depth check's sample belongs to the
-  frame its list is submitted in. A list with characters submitted after its frame's sun's draw is counted in the log
-  (it would be left out of that frame's shadows).
+- *Frames and views by the View's contents* (2026-11-15, after the review of build 1). Presents say nothing about
+  frames: with frame generation ReShade's present comes for every shown frame, generated ones included (FF7RebirthMods
+  FrameLimit, measured), and Unreal 4.26 records base pass lists on worker threads, which can close frame F+1's lists
+  before F is presented. So a frame and view is the View's own `View_StateFrameIndex` and `View_PreViewTranslation`
+  (`ViewKey`, read by the CPU from the game's upload buffer once per list and View address; offsets in
+  `src/view_layout.h`, checked by reflection: `docs/recon.md`, "The View uniform buffer"). Each list's character and
+  prop instances go into a block of a ring, keyed by its view, once the list is submitted (draws of another view in
+  it are left out); at the sun's draw, the view's scene takes the environment's instances (with the sun's own View
+  and the last submitted base pass's `$Globals` for `MassiveEnvironmentOrigin`) and the blocks of that view; a
+  character's occurrence (two characters of one mesh, each its own BLAS) is counted per view. The RHI thread submits
+  a frame's base pass lists before it records that frame's lighting, so they are all in. A list with characters
+  submitted after its view's scene is counted in the log (left out of those shadows).
+- *A BLAS a list builds before it is submitted* (lists of two frames close interleaved): no other list refits, builds
+  again or places that BLAS until the list is submitted (it may run after them on the GPU); they leave the section out
+  for that frame (`sections_pending`). By lists, not by frame indices, which each view counts on its own; likewise
+  draw blocks live 8 presents, the draw ring's own reuse window. A section whose opacity changes is built into a range
+  of its own, so that instances written before keep a BLAS of their own kind (the alpha test also never reads a
+  record for an instance without one).
+- *The check traces the scene:* the depth check's rays go through the scene of its sample's view: the one the sun's
+  draw built (the very TLAS our pass traces), once that list is submitted to the same queue; when none comes (the
+  scene is off, no sun's draw for that view: a later frame's list is submitted), the check builds the scene the same
+  way itself (`RecordScene`, with its copies of the View rows and origin). One builder for both, so the check's own
+  environment pass is gone. Our own lists are submitted to the queue of the lists they follow, not the present's.
 - *The scene every frame* (`capture_manager.cpp`): each character's and prop's section kept with its BLAS (props
   built once, again every 600 frames; characters skinned and refit every frame, built again every 64 frames,
   staggered; masked ones rebuilt non-opaque once their mask is in; dropped after 120 frames unseen); at the sun's
-  draw, the environment's instances, the submitted blocks copied after them and the TLAS, recorded in the game's list
-  (two scene regions and TLASes alternating, BLAS tables in a fenced upload ring).
+  draw, the environment's instances, the submitted blocks of its view copied after them and the TLAS, recorded in the
+  game's list (two scene regions and TLASes alternating; the BLAS tables in six upload regions, each given back when
+  the GPU is done with the list that read it).
 - *Offline* (`tests/sun_shadow_test.cpp`, `tests/draws_test.cpp --timing`, all clean under GPU-based validation):
   the pixel pass equals the compute form on every Kalm pixel, leaves .z and .w alone, and a stand-in for the game's
   sun draw after it is bit-identical to its draw over the expected texture (breaking any one restore fails it); in a
   frame of its own the TLAS built at the stand-in sun's draw (45,335 instances) gives the same shadows; with frame
   F+1's character list closed before F's lighting, F's scene holds one frame's instances and F+1's its own, both
   right. GPU without the debug layer: the pass 0.4-0.6 ms at 1920 x 1080, the frame's instances and TLAS about 0.35
-  ms, skinning and refitting all of Kalm's characters 0.22-0.24 ms (building them 1.3-1.5 ms).
+  ms, skinning and refitting all of Kalm's characters 0.22-0.24 ms (building them 1.3-1.5 ms). Since 2026-11-15
+  (frames by the View's contents) also: presents of generated frames between them and F+1's lists in one
+  ExecuteCommandLists change nothing, and a check sampled in F traces F's scene with exactly the numbers of a check
+  that built its own (42,639 samples within 1%, 62,307 farther, 13 nearer; `tests/manager_test.cpp` and
+  `tests/masked_scene_test.cpp` the same, sample for sample, the masked one with its masks); a second view's lists
+  (its View 10 m off) go into its own scene only; a later frame's list that builds 64 BLASes before it is submitted
+  keeps them out of the earlier frame's scene (that list waits for all 64); every dumped game shader with a View has
+  the six members we read at our offsets (`tests/view_layout_test.cpp`). All clean under GPU-based validation; it
+  found the in-place opacity rebuild above.
 - *Session 14 pass:* the log shows our pass on every sun draw in the open world (sun draws = our passes, skips with
-  understood reasons only), no character lists late, the views' frame index read; the user sees ray-traced shadows
+  understood reasons only), no character lists late and no sections waiting for an unsubmitted list in steady play,
+  the views' frame index read, no pipeline left alone for its View layout, the checks against the sun's scene (none
+  dropped) and within 1% as in session 13 (97-99.7%); the user sees ray-traced shadows
   (Delete switches): contact shadows under feet and props, leaf-shaped palm shadows, no acne or light leaks, hair not
   speckled, characters' shadows moving with them; the GPU time of the scene and pass in the log, and the frame rate
   with ours against the game's at the same spot; no hang, no flicker between ours and the game's, a clean exit.

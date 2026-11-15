@@ -50,4 +50,19 @@ PassKind ClassifyPass(const ShaderReflection& reflection, const void* code, size
 bool MatchesPixelShader(const ShaderReflection& reflection, PassKind kind, const void* code, size_t size,
                         std::string* why);
 
+// The members of the game's View our code reads (view_layout.h), one bit each.
+enum ViewMember : uint32_t {
+  kViewClipToTranslatedWorld = 1u << 0,
+  kViewTranslatedWorldCameraOrigin = 1u << 1,
+  kViewPreViewTranslation = 1u << 2,
+  kViewRectMin = 1u << 3,
+  kViewSizeAndInvSize = 1u << 4,
+  kViewStateFrameIndex = 1u << 5,
+  kViewAllMembers = (1u << 6) - 1,
+};
+// Whether a game shader's View constant buffer holds `members` at view_layout.h's offsets (one parse). False, with
+// the first that is missing or elsewhere in why.
+bool ViewLayoutMatches(const ShaderReflection& reflection, const void* code, size_t size, uint32_t members,
+                       std::string* why);
+
 }  // namespace ff7rt

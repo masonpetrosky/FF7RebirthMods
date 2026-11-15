@@ -44,6 +44,7 @@
 #include "game_passes.hpp"
 #include "shader_reflection.hpp"
 #include "sun_pass.hpp"
+#include "view_layout.h"
 
 using namespace reshade::api;
 
@@ -146,6 +147,12 @@ std::atomic<uint32_t> g_known_draws[3];
 std::atomic<uint32_t> g_known_shadow_depth{0};
 std::atomic<uint32_t> g_known_sun_projections{0}, g_known_sun_lights{0}, g_sun_layouts_unknown{0};
 std::atomic<uint32_t> g_unmatched{0};  // shaders with an environment pass's names whose declarations differ
+// A game pipeline left alone because a declaration our passes read differs (a View member elsewhere): the first few
+// logged.
+std::atomic<uint32_t> g_layout_notes{0};
+void NoteLayout(const char* what, const std::string& why) {
+  if (g_layout_notes++ < 8) Log(reshade::log::level::warning, std::string(what) + " left alone: " + why + ".");
+}
 std::mutex g_unmatched_mutex;
 std::string g_unmatched_why;
 
@@ -251,6 +258,13 @@ DrawLayout DrawLayoutOf(Draw draw, uint32_t count, const pipeline_subobject* sub
   l.srv = infos[0].binding;
   l.view = infos[1].binding;
   if (draw == Draw::skinned) l.primitive = infos[2].binding;
+  // The View members read where it is bound: its translation (draw_geometry.hlsl) and frame (ViewIdentityOf).
+  std::string why;
+  if (!ff7rt::ViewLayoutMatches(g_reflection, vs->code, vs->code_size,
+                                ff7rt::kViewPreViewTranslation | ff7rt::kViewStateFrameIndex, &why)) {
+    NoteLayout(draw == Draw::skinned ? "A skinned draw's pipeline" : "A GPU scene draw's pipeline", why);
+    return l;
+  }
   // A masked material's mask, used when the game's shadow pass cuts this section out (RecordDraw).
   if (ps != nullptr && ff7rt::ContainsName(ps->code, ps->code_size, "Material_Texture2D_5")) {
     ff7rt::ResourceInfo mask;
@@ -312,12 +326,16 @@ void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_sub
         const char* names[5] = {"SceneTexturesStruct_SceneDepthTexture", "SceneTexturesStruct_GBufferATexture",
                                 "SceneTexturesStruct_GBufferBTexture", "View", "DeferredLightUniforms"};
         ff7rt::ResourceInfo infos[5];
-        if (g_reflection.DescribeResources(ps->code, ps->code_size, names, 5, infos)) {
+        // Its View: every member (our pass, the scene's instances and the frame identity read it).
+        std::string why = "a binding our pass reads is missing";
+        if (g_reflection.DescribeResources(ps->code, ps->code_size, names, 5, infos) &&
+            ff7rt::ViewLayoutMatches(g_reflection, ps->code, ps->code_size, ff7rt::kViewAllMembers, &why)) {
           info.sun_light = true;
           info.sun = {infos[0].binding, infos[1].binding, infos[2].binding, infos[3].binding, infos[4].binding};
           ++g_known_sun_lights;
         } else {
           ++g_sun_layouts_unknown;
+          NoteLayout("The sun's light pipeline", why);
         }
       }
     }
@@ -381,8 +399,9 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   // followed through the list's barriers from there.
   ID3D12Resource* attenuation = nullptr;
   D3D12_RESOURCE_STATES attenuation_state = D3D12_RESOURCE_STATE_COMMON;
-  // The last View constant buffer of a character or prop draw in this list and its frame index (read once).
-  uint64_t view_address = 0;
+  // The last View constant buffer read in this list (a base pass dispatch's, a character's or prop's, the sun's) and
+  // the frame and view it belongs to (ViewIdentityOf: read once per address).
+  uint64_t view_address = 0, view_key = 0;
   uint32_t view_frame = 0xFFFFFFFFu;
   struct VertexBuffer {
     uint64_t buffer = 0, offset = 0;
@@ -420,7 +439,7 @@ void OnResetCommandList(command_list* cmd_list) {
   data->topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
   data->attenuation = nullptr;
   data->attenuation_state = D3D12_RESOURCE_STATE_COMMON;
-  data->view_address = 0;
+  data->view_address = data->view_key = 0;
   data->view_frame = 0xFFFFFFFFu;
   for (CommandListData::VertexBuffer& vb : data->vertex_buffers) vb = {};
   data->index_buffer = {};
@@ -701,6 +720,46 @@ void AtChainDispatch(command_list* cmd_list, CommandListData& data) {
   ++g_restores;
 }
 
+// The frame and view a View constant buffer belongs to (capture::ViewKey), into data.view_key and data.view_frame:
+// its View_StateFrameIndex and View_PreViewTranslation (view_layout.h), read from the game's upload buffer, where
+// single-frame uniform buffers live. Once per list and address (a list's draws share their View). Key 0 and frame ~0
+// when the buffer is not CPU-readable.
+std::atomic<uint64_t> g_view_frames_unread{0};
+void ViewIdentityOf(CommandListData& data, const buffer_range& range) {
+  const uint64_t address = Address(range);
+  if (address == data.view_address) return;
+  data.view_address = address;
+  data.view_key = 0;
+  data.view_frame = 0xFFFFFFFFu;
+  auto* r = reinterpret_cast<ID3D12Resource*>(range.buffer.handle);
+  D3D12_HEAP_PROPERTIES heap = {};
+  D3D12_HEAP_FLAGS flags = {};
+  bool readable = r != nullptr && SUCCEEDED(r->GetHeapProperties(&heap, &flags));
+  readable = readable && (heap.Type == D3D12_HEAP_TYPE_UPLOAD || heap.Type == D3D12_HEAP_TYPE_READBACK ||
+                          (heap.Type == D3D12_HEAP_TYPE_CUSTOM &&
+                           heap.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE &&
+                           heap.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_UNKNOWN));
+  if (readable) {
+    const D3D12_RESOURCE_DESC desc = r->GetDesc();
+    readable = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER &&
+               range.offset + FF7RT_VIEW_STATE_FRAME_INDEX + 4 <= desc.Width;
+  }
+  void* p = nullptr;
+  if (!readable || FAILED(r->Map(0, nullptr, &p)) || p == nullptr) {
+    ++g_view_frames_unread;
+    return;
+  }
+  const uint8_t* view = static_cast<const uint8_t*>(p) + range.offset;
+  uint32_t frame = 0;
+  float translation[3] = {};
+  memcpy(&frame, view + FF7RT_VIEW_STATE_FRAME_INDEX, 4);
+  memcpy(translation, view + FF7RT_VIEW_PRE_VIEW_TRANSLATION, 12);
+  const D3D12_RANGE written = {0, 0};
+  r->Unmap(0, &written);
+  data.view_frame = frame;
+  data.view_key = ff7rt::capture::ViewKey(frame, translation);
+}
+
 // A base pass dispatch: its bindings, for the survey at the list's close.
 void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
   ++g_runs[static_cast<int>(ff7rt::PassKind::kBase)];
@@ -733,6 +792,9 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
       depth.srv_format = srv;
       depth.view = Address(data.graphics.buffers[param].range);
       depth.globals = game.globals;
+      ViewIdentityOf(data, data.graphics.buffers[param].range);
+      depth.view_key = data.view_key;
+      depth.view_frame = data.view_frame;
     }
   }
   g_manager.AtBaseDispatch(&data.work, game, heap, depth);
@@ -837,32 +899,6 @@ uint8_t CasterFlags(uint64_t key) {
 std::mutex g_draw_skip_mutex;
 std::string g_draw_skip_why;
 
-// The frame a View constant buffer belongs to: its View_StateFrameIndex (byte 2800 of the View uniform buffer in every
-// shader of this game), read from the game's upload buffer, where single-frame uniform buffers live. ~0 when the
-// buffer is not CPU-readable.
-std::atomic<uint64_t> g_view_frames_unread{0};
-uint32_t ViewFrameIndex(const buffer_range& range) {
-  auto* r = reinterpret_cast<ID3D12Resource*>(range.buffer.handle);
-  if (r == nullptr) return 0xFFFFFFFFu;
-  D3D12_HEAP_PROPERTIES heap = {};
-  D3D12_HEAP_FLAGS flags = {};
-  if (FAILED(r->GetHeapProperties(&heap, &flags))) return 0xFFFFFFFFu;
-  const bool readable = heap.Type == D3D12_HEAP_TYPE_UPLOAD || heap.Type == D3D12_HEAP_TYPE_READBACK ||
-                        (heap.Type == D3D12_HEAP_TYPE_CUSTOM &&
-                         heap.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE &&
-                         heap.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_UNKNOWN);
-  const D3D12_RESOURCE_DESC desc = r->GetDesc();
-  if (!readable || desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || range.offset + 2804 > desc.Width)
-    return 0xFFFFFFFFu;
-  void* p = nullptr;
-  if (FAILED(r->Map(0, nullptr, &p)) || p == nullptr) return 0xFFFFFFFFu;
-  uint32_t v = 0;
-  memcpy(&v, static_cast<const uint8_t*>(p) + range.offset + 2800, 4);
-  const D3D12_RANGE written = {0, 0};
-  r->Unmap(0, &written);
-  return v;
-}
-
 void SkipDraw(const char* why) {
   ++g_draws_skipped;
   std::lock_guard lock(g_draw_skip_mutex);
@@ -919,25 +955,22 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
                                            uint64_t{slot.binding} * g_srv_increment};
   r.heap = HeapOf(dev, srv.ptr);
   if (r.heap == nullptr) return SkipDraw("its descriptor is in no known heap");
-  const auto root_cbv = [&](const ff7rt::Binding& b) -> D3D12_GPU_VIRTUAL_ADDRESS {
+  const auto root_range = [&](const ff7rt::Binding& b) -> const buffer_range* {
     uint32_t param = 0;
     if (!descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::vertex, b.reg, b.space, &param) ||
         param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
-      return 0;
-    return Address(data.graphics.buffers[param].range);
+      return nullptr;
+    return &data.graphics.buffers[param].range;
   };
-  r.view = root_cbv(l.view);
+  const auto root_cbv = [&](const ff7rt::Binding& b) -> D3D12_GPU_VIRTUAL_ADDRESS {
+    const buffer_range* range = root_range(b);
+    return range != nullptr ? Address(*range) : 0;
+  };
+  const buffer_range* view = root_range(l.view);
+  r.view = view != nullptr ? Address(*view) : 0;
   if (r.view == 0) return SkipDraw("no View constant buffer");
-  // Its frame (once a list: its draws share their View).
-  if (r.view != data.view_address) {
-    data.view_address = r.view;
-    uint32_t param = 0;
-    data.view_frame = descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::vertex, l.view.reg,
-                                                            l.view.space, &param)
-                          ? ViewFrameIndex(data.graphics.buffers[param].range)
-                          : 0xFFFFFFFFu;
-    if (data.view_frame == 0xFFFFFFFFu) ++g_view_frames_unread;
-  }
+  ViewIdentityOf(data, *view);
+  r.view_key = data.view_key;
   r.view_frame = data.view_frame;
   if (r.skinned) {
     const CommandListData::VertexBuffer& skin = data.vertex_buffers[l.skin_slot];
@@ -1023,7 +1056,7 @@ void NoteAttenuation(command_list* cmd_list, CommandListData& data) {
   data.attenuation_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
 }
 
-// The sun's light draw: the frame's TLAS, then our visibility into the light attenuation texture, then the game's
+// The sun's light draw: its view's TLAS, then our visibility into the light attenuation texture, then the game's
 // state back for its draw.
 void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   ++g_sun_draws;
@@ -1048,21 +1081,25 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
     handle->ptr = data.graphics.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
     return true;
   };
-  const auto root_cbv = [&](const ff7rt::Binding& b) -> D3D12_GPU_VIRTUAL_ADDRESS {
+  const auto root_range = [&](const ff7rt::Binding& b) -> const buffer_range* {
     uint32_t param = 0;
     if (!descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, b.reg, b.space, &param) ||
         param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
-      return 0;
-    return Address(data.graphics.buffers[param].range);
+      return nullptr;
+    return &data.graphics.buffers[param].range;
   };
   ff7rt::sun::Inputs in;
   if (!table_entry(l.depth, &in.depth) || !table_entry(l.gbuffer_a, &in.gbuffer_a) ||
       !table_entry(l.gbuffer_b, &in.gbuffer_b))
     return SkipSun("the scene depth or G-buffers are in no bound table (" + descriptors->Describe(data.graphics.layout) +
                    ")");
-  in.view = root_cbv(l.view);
-  in.light = root_cbv(l.light);
+  const buffer_range* view = root_range(l.view);
+  const buffer_range* light = root_range(l.light);
+  in.view = view != nullptr ? Address(*view) : 0;
+  in.light = light != nullptr ? Address(*light) : 0;
   if (in.view == 0 || in.light == 0) return SkipSun("no View or DeferredLightUniforms constant buffer");
+  ViewIdentityOf(data, *view);  // the view whose scene the rays trace
+  const uint64_t view_key = data.view_key;
   in.attenuation = data.attenuation;
   in.attenuation_state = data.attenuation_state;
   in.normal_bias = g_normal_bias;
@@ -1098,12 +1135,12 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   for (uint32_t i = 0; i < data.rtv_count; ++i) game.render_targets[i].ptr = static_cast<SIZE_T>(data.rtvs[i]);
   game.depth_stencil.ptr = static_cast<SIZE_T>(data.dsv);
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
-  // The frame's scene is built here (a compute pass and the TLAS, the first time in the frame): the game's compute
-  // state, when it set one in this list, goes back after it (none before the sun's draw in Kalm's lighting list).
+  // The view's scene is built here (a compute pass and the TLAS, at its first sun's draw): the game's compute state,
+  // when it set one in this list, goes back after it (none before the sun's draw in Kalm's lighting list).
   const bool compute_set = data.compute.layout != 0;
   if (compute_set && !CanRestore(*descriptors, data.compute, &why)) return SkipSun(why);
   ff7rt::capture::Manager::SceneView scene;
-  if (!g_manager.AtSunDraw(list, &data.work, in.view, &scene, &why)) return SkipSun(why);
+  if (!g_manager.AtSunDraw(list, &data.work, in.view, view_key, &scene, &why)) return SkipSun(why);
   if (compute_set) RestoreCompute(list, data.compute);
   in.tlas = scene.tlas;
   in.records = scene.records;
@@ -1170,7 +1207,7 @@ void OnCloseCommandList(command_list* cmd_list) {
 
 void OnExecuteCommandList(command_queue* queue, command_list* cmd_list) {
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr || data->work.records.empty()) return;
+  if (data == nullptr || !data->work.HasWork()) return;
   const Timer timer;
   g_manager.AtExecute(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()), &data->work);
 }
@@ -1262,16 +1299,17 @@ bool KeyPressed(int vk, bool& was_down) {
   return process == GetCurrentProcessId();
 }
 
-void OnPresent(command_queue* queue, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
-  {
-    const Timer timer;
-    if (g_manager_ready) g_manager.AtPresent(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()));
-  }
+void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
+  // The key first: the manager plans the next frame's work at the present.
   static bool sun_key_down = false;
   if (KeyPressed(g_sun_key, sun_key_down)) {
     g_sun_enabled = !g_sun_enabled;
     g_manager.SetSceneOn(g_sun_enabled);
     Log(reshade::log::level::info, g_sun_enabled ? "Sun shadows: ours (ray traced)." : "Sun shadows: the game's.");
+  }
+  {
+    const Timer timer;
+    if (g_manager_ready) g_manager.AtPresent();
   }
   static uint64_t window_start = Now();
   static uint64_t frames = 0, last_frames = 0;

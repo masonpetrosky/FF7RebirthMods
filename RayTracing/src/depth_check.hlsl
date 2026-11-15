@@ -27,12 +27,13 @@ ByteAddressBuffer UvSoup : register(t4);
 ByteAddressBuffer Masks : register(t5);
 
 #include "alpha.hlsli"
+#include "view_layout.h"
 
 cbuffer Globals : register(b0) {  // Sample: the game's $Globals at the base pass
   float4 MassiveEnvironmentOrigin;
 };
 cbuffer View : register(b1) {  // Sample: the game's View at the base pass; Check: our copy of it
-  float4 ViewRows[160];  // ClipToTranslatedWorld rows 48-51, TranslatedWorldCameraOrigin 76, ViewRectMin 158, size 159
+  float4 ViewRows[FF7RT_VIEW_ROWS];  // the members in view_layout.h
 };
 cbuffer Constants : register(b0, space99) {
   uint stats_offset;
@@ -51,20 +52,21 @@ void Count(uint at) {
 }
 
 float3 Unproject(float2 ndc, float device_z) {
-  const float4 h = ndc.x * ViewRows[48] + ndc.y * ViewRows[49] + device_z * ViewRows[50] + ViewRows[51];
+  const float4 h = ndc.x * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD] + ndc.y * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 1] +
+                   device_z * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 2] + ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 3];
   return h.xyz / h.w;
 }
 
 // The sample's pixel, or false when it lies outside the view rect.
 bool SamplePixel(uint2 id, out uint2 pixel) {
-  const float2 rect_min = ViewRows[158].xy, rect_size = ViewRows[159].xy;
+  const float2 rect_min = ViewRows[FF7RT_ROW_RECT_MIN].xy, rect_size = ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy;
   pixel = uint2(rect_min) + id * step + step / 2;
   return pixel.x < uint(rect_min.x + rect_size.x) && pixel.y < uint(rect_min.y + rect_size.y);
 }
 
 [numthreads(8, 8, 1)] void Sample(uint3 id : SV_DispatchThreadID) {
   if (id.x == 0 && id.y == 0) {
-    for (uint r = 0; r < 160; ++r) Frame.Store4(16 * r, asuint(ViewRows[r]));
+    for (uint r = 0; r < FF7RT_VIEW_ROWS; ++r) Frame.Store4(16 * r, asuint(ViewRows[r]));
     Frame.Store4(4096, asuint(MassiveEnvironmentOrigin));
   }
   if (id.x >= samples_x || id.y >= samples_y) return;
@@ -82,10 +84,10 @@ bool SamplePixel(uint2 id, out uint2 pixel) {
   uint2 pixel;
   if (!SamplePixel(id.xy, pixel)) return;
   const float device_z = asfloat(Samples.Load(samples_offset + (id.y * samples_x + id.x) * 4));
-  const float2 rect_min = ViewRows[158].xy, rect_size = ViewRows[159].xy;
+  const float2 rect_min = ViewRows[FF7RT_ROW_RECT_MIN].xy, rect_size = ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy;
   const float2 uv = (float2(pixel) + 0.5 - rect_min) / rect_size;
   const float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
-  const float3 camera = ViewRows[76].xyz;
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const bool sky = !(device_z > 0);
   const float3 surface = Unproject(ndc, sky ? 1.0 : device_z);  // reverse Z: 1 is the near plane
   const float3 to = surface - camera;

@@ -8,6 +8,8 @@
 // all built non-opaque: masks may come after the BLAS).
 // SPDX-License-Identifier: MIT
 
+#include "view_layout.h"
+
 ByteAddressBuffer ControlPoints : register(t0);  // our copy: 32 bytes each
 ByteAddressBuffer Blases : register(t1);   // per prefab 16 bytes: its BLAS address (0: none yet), first record, meshes
 ByteAddressBuffer Records : register(t2);  // uint2 per mesh (mesh_records.hlsl)
@@ -17,7 +19,7 @@ cbuffer Globals : register(b0) {  // the game's $Globals at the base pass
   float4 MassiveEnvironmentOrigin;
 };
 cbuffer View : register(b1) {  // the game's View at the base pass
-  float4 ViewRows[160];  // View_PreViewTranslation at byte 1248 = row 78
+  float4 ViewRows[FF7RT_VIEW_ROWS];  // the members in view_layout.h
 };
 cbuffer Constants : register(b2) {
   uint cp_count;
@@ -48,7 +50,8 @@ static const uint kMostMeshes = 256;   // a prefab with more is never forced opa
     const uint record = r < records_count ? Records.Load2(r * 8).y : 0;
     opaque = (record >> 30) != 3 && record != 0x40000001u;
   }
-  precise const float3 t = ViewRows[78].xyz + ((position + group_origin) + MassiveEnvironmentOrigin.xyz);
+  precise const float3 t =
+      ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz + ((position + group_origin) + MassiveEnvironmentOrigin.xyz);
   const float xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;
   const float xy = q.x * q.y, xz = q.x * q.z, yz = q.y * q.z;
   const float wx = q.w * q.x, wy = q.w * q.y, wz = q.w * q.z;

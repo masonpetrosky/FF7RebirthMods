@@ -62,12 +62,8 @@ class Pass {
   ID3D12Device* device_ = nullptr;
   ID3D12RootSignature* root_ = nullptr;
   std::vector<std::pair<DXGI_FORMAT, ID3D12PipelineState*>> pipelines_;
-  ID3D12DescriptorHeap* targets_ = nullptr;  // our render target views (not shader visible)
-  static constexpr uint32_t kTargets = 8;    // a ring: a view is made again when its texture changes
-  struct Target {
-    ID3D12Resource* texture = nullptr;
-    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-  } views_[kTargets];
+  ID3D12DescriptorHeap* targets_ = nullptr;  // our render target views (not shader visible), a ring
+  static constexpr uint32_t kTargets = 8;
   uint32_t next_view_ = 0;
   UINT target_increment_ = 0;
 };

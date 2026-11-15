@@ -29,6 +29,8 @@
 //                      write mask), 0 where facing away, 1 for the sky.
 // SPDX-License-Identifier: MIT
 
+#include "view_layout.h"
+
 Texture2D<float> Depth : register(t0);        // the scene depth's depth plane
 Texture2D<float4> GBufferA : register(t1);    // world normal * 0.5 + 0.5 (hair: its tangent)
 Texture2D<float4> GBufferB : register(t2);    // alpha: the shading model in its low four bits (of 255)
@@ -44,7 +46,7 @@ RWByteAddressBuffer Detail : register(u1);  // the test's diagnosis: 32 bytes a 
 #endif
 
 cbuffer View : register(b1) {
-  float4 ViewRows[160];  // ClipToTranslatedWorld rows 48-51, TranslatedWorldCameraOrigin 76, ViewRectMin 158, size 159
+  float4 ViewRows[FF7RT_VIEW_ROWS];  // the members in view_layout.h
 };
 cbuffer Light : register(b2) {  // the game's DeferredLightUniforms of the sun's draw
   float4 LightRows[7];  // Direction (toward the light) in row 3
@@ -61,7 +63,8 @@ cbuffer Constants : register(b0, space99) {
 #include "alpha.hlsli"
 
 float3 Unproject(float2 ndc, float device_z) {
-  const float4 h = ndc.x * ViewRows[48] + ndc.y * ViewRows[49] + device_z * ViewRows[50] + ViewRows[51];
+  const float4 h = ndc.x * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD] + ndc.y * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 1] +
+                   device_z * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 2] + ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 3];
   return h.xyz / h.w;
 }
 
@@ -83,10 +86,10 @@ uint SunVisibility(uint2 pixel, out uint4 detail0, out uint4 detail1) {
   detail1 = uint4(0, 0, 0, 0);
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return kSky;  // reverse Z
-  const float2 rect_min = ViewRows[158].xy, rect_size = ViewRows[159].xy;
+  const float2 rect_min = ViewRows[FF7RT_ROW_RECT_MIN].xy, rect_size = ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy;
   const float2 uv = (float2(pixel) + 0.5 - rect_min) / rect_size;
   const float3 surface = Unproject(float2(uv.x * 2 - 1, 1 - uv.y * 2), device_z);
-  const float distance = length(surface - ViewRows[76].xyz);
+  const float distance = length(surface - ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz);
   const uint model = ShadingModel(pixel);
   const float3 to_sun = normalize(LightRows[3].xyz);
   float3 origin;
@@ -141,9 +144,9 @@ float4 SunPS(float4 position : SV_Position) : SV_Target {
 #else
 
 [numthreads(8, 8, 1)] void Visibility(uint3 id : SV_DispatchThreadID) {
-  const uint2 rect_size = uint2(ViewRows[159].xy);
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   if (id.x >= rect_size.x || id.y >= rect_size.y) return;
-  const uint2 pixel = uint2(ViewRows[158].xy) + id.xy;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   uint4 detail0, detail1;
   Out.Store((id.y * out_pitch + id.x) * 4, SunVisibility(pixel, detail0, detail1));
 #if DETAIL

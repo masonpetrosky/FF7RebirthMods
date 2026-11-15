@@ -26,7 +26,7 @@ function(shader symbol file profile entry)
     OUTPUT ${header}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
     COMMAND ${DXC} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -I ${CMAKE_CURRENT_SOURCE_DIR}/src ${defines} -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
-    DEPENDS src/${file} src/decode_core.hlsli src/alpha.hlsli
+    DEPENDS src/${file} src/decode_core.hlsli src/alpha.hlsli src/view_layout.h
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
 endfunction()
@@ -114,6 +114,11 @@ target_link_libraries(rt_test PRIVATE d3d12)
 # Offline check of which pipelines are the game's culling, LOD, meshlet and base passes (tests/pass_test.cpp).
 add_executable(pass_test tests/pass_test.cpp src/game_passes.cpp src/shader_reflection.cpp)
 target_include_directories(pass_test PRIVATE src)
+
+# Offline check of the View members our code reads (src/view_layout.h) in the game's shaders (tests/view_layout_test.cpp).
+add_executable(view_layout_test tests/view_layout_test.cpp src/dxil_names.cpp src/game_passes.cpp
+               src/shader_reflection.cpp)
+target_include_directories(view_layout_test PRIVATE src)
 
 # Offline check of our passes at the game's environment passes on fake game tables built from the Kalm capture's
 # buffers (tests/survey_test.cpp), with GPU-based validation: referenced groups, fingerprints, sizes and copies.

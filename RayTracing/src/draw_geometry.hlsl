@@ -24,6 +24,8 @@
 // compiled twice: SKINNED 1 for characters, 0 for props (which then never refer to the skin or the bones).
 // SPDX-License-Identifier: MIT
 
+#include "view_layout.h"
+
 ByteAddressBuffer IndexData : register(t0);     // the game's index buffer, from a 4-byte aligned address
 ByteAddressBuffer PositionData : register(t1);  // the game's vertex buffer 0 (12 bytes a vertex)
 ByteAddressBuffer SkinData : register(t2);      // characters: vertex buffer 3; props: their instances' primitive IDs
@@ -37,7 +39,7 @@ cbuffer Primitive : register(b0) {
   float4 LocalToWorld[4];  // rows: x, y, z, translation
 };
 cbuffer View : register(b1) {
-  float4 ViewRows[79];  // PreViewTranslation: row 78 (byte 1248)
+  float4 ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION + 1];  // up to View_PreViewTranslation (view_layout.h)
 };
 
 RWByteAddressBuffer Soup : register(u0);       // 36 bytes a triangle
@@ -203,7 +205,7 @@ void WriteRecord() {
 
 [numthreads(1, 1, 1)] void CharacterInstance() {
   float4 rows[4] = {LocalToWorld[0], LocalToWorld[1], LocalToWorld[2], LocalToWorld[3]};
-  WriteInstance(instance_first, rows, ViewRows[78].xyz);
+  WriteInstance(instance_first, rows, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz);
   WriteRecord();
 }
 
@@ -219,7 +221,7 @@ void WriteRecord() {
   if (ok) {
     [unroll] for (uint r = 0; r < 4; ++r) rows[r] = Scene[28 * id + r];
   }
-  WriteInstance(instance_first + i, rows, ViewRows[78].xyz);
+  WriteInstance(instance_first + i, rows, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz);
   if (!ok) Instances.Store(instance_first * 64 + i * 64 + 48, 0);  // mask 0: never hit
   if (i == 0) WriteRecord();
 }

@@ -89,7 +89,6 @@ void Pass::Shutdown() {
   compute::Release(targets_);
   root_ = nullptr;
   targets_ = nullptr;
-  for (Target& t : views_) t = Target{};
 }
 
 ID3D12PipelineState* Pass::PipelineFor(DXGI_FORMAT format, std::string* why) {
@@ -121,22 +120,16 @@ ID3D12PipelineState* Pass::PipelineFor(DXGI_FORMAT format, std::string* why) {
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE Pass::TargetFor(ID3D12Resource* texture, DXGI_FORMAT format) {
+  // A new view every time, in the next slot of a ring: a view kept by the texture's pointer could outlive the texture
+  // (the game makes new render targets when the resolution changes, and a new one can land at a freed one's address).
+  // A list recorded earlier with the slot's old view has its contents copied at OMSetRenderTargets.
   D3D12_CPU_DESCRIPTOR_HANDLE handle = targets_->GetCPUDescriptorHandleForHeapStart();
-  for (uint32_t i = 0; i < kTargets; ++i)
-    if (views_[i].texture == texture && views_[i].format == format) {
-      handle.ptr += size_t{i} * target_increment_;
-      return handle;
-    }
-  // A new view in the next slot (a list recorded earlier with the slot's old view has its handle's contents copied
-  // at OMSetRenderTargets, so the slot can be written now).
-  const uint32_t i = next_view_;
+  handle.ptr += size_t{next_view_} * target_increment_;
   next_view_ = (next_view_ + 1) % kTargets;
-  handle.ptr += size_t{i} * target_increment_;
   D3D12_RENDER_TARGET_VIEW_DESC rtv = {};
   rtv.Format = format;
   rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
   device_->CreateRenderTargetView(texture, &rtv, handle);
-  views_[i] = {texture, format};
   return handle;
 }
 

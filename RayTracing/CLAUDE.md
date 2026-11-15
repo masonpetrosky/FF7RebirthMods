@@ -15,9 +15,18 @@ from NPC Motion's development build there and moves here.
 
 | Folder | What it is |
 |---|---|
+| `src/` | the add-on: `addon.cpp` (ReShade events), `capture_manager.*` (the environment capture, characters and props, the scenes, the check), the passes and their HLSL; `view_layout.h` holds the View offsets C++ and HLSL share |
+| `tests/` | offline tests on the Kalm capture's dumps, one executable each (fake game tables, simulated frames) |
 | `docs/` | plan and findings |
-| `tools/` | this project's recon and analysis scripts (RenderDoc scripts run with `..\FF7RebirthMods\tools\rdc.sh`) |
+| `tools/` | this project's recon and analysis scripts (RenderDoc scripts run with `..\FF7RebirthMods\tools\rdc.sh`), `run_tests.sh` |
+| `third_party/` | ReShade and Dear ImGui headers, DXC |
 | `captures/` | git-ignored: what the tools dump |
+
+## Build and test
+
+`.\build.ps1` builds the add-on and every test into `build\`. `tools/run_tests.sh` runs all the offline tests and
+prints each one's verdict (outputs in `build\test_output\`); `tools/run_tests.sh --gbv` runs them under GPU-based
+validation, which every change passes before it is committed.
 
 ## Working on the game
 

@@ -241,7 +241,8 @@ int main(int argc, char** argv) {
   }
   uint32_t width = 0, height = 0;
   ID3D12Resource* depth = ff7rt::test::DepthTexture(gpu, argv[4], &width, &height);
-  ID3D12Resource* view = gpu.Upload(ff7rt::test::ReadFile(argv[5]));
+  const std::vector<uint8_t> view_file = ff7rt::test::ReadFile(argv[5]);
+  ID3D12Resource* view = gpu.Upload(view_file);
   if (depth == nullptr) {
     std::printf("no depth in %s\n", argv[4]);
     return 2;
@@ -365,6 +366,8 @@ int main(int argc, char** argv) {
   // sections are kept (they are dropped only after 120 frames unseen) and the scratch of their per-frame refits
   // leaves its quarantine.
   bool draw_characters = true;
+  bool lighting = false;  // a lighting list after the frame's (the sun's draw builds the view's scene)
+  uint32_t scene_instances = 0;
   const auto run_frame = [&]() {
     ID3D12CommandAllocator* allocator = nullptr;
     gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
@@ -373,6 +376,9 @@ int main(int argc, char** argv) {
     list->SetDescriptorHeaps(1, &game.heap);
     LARGE_INTEGER t0, t1, t2, t3;
     QueryPerformanceCounter(&t0);
+    // The frame's View as the add-on reads it: its own frame index (View_StateFrameIndex) and so its own ViewKey.
+    depth_info.view_frame = static_cast<uint32_t>(frame);
+    depth_info.view_key = ff7rt::test::FakeViewKey(view_file, depth_info.view_frame);
     for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
       if (manager.Wants(kind)) manager.AtChainDispatch(list, &work, game.bindings[static_cast<int>(kind)]);
     if (draw_base && manager.Wants(PassKind::kBase))
@@ -380,7 +386,8 @@ int main(int argc, char** argv) {
     if (draw_characters && !fake_draws.draws.empty() && manager.WantsDraws())
       for (const ff7rt::test::FakeDraw& f : fake_draws.draws) {
         ff7rt::capture::DrawRecord r = fake_draws.Record(f);
-        r.view_frame = static_cast<uint32_t>(frame);  // as the game's View_StateFrameIndex
+        r.view_frame = depth_info.view_frame;
+        r.view_key = depth_info.view_key;
         manager.AtDraw(&work, r);
       }
     manager.AtClose(list, &work);
@@ -390,7 +397,25 @@ int main(int argc, char** argv) {
     manager.AtExecute(gpu.queue(), &work);
     ID3D12CommandList* lists[] = {list};
     gpu.queue()->ExecuteCommandLists(1, lists);
-    manager.AtPresent(gpu.queue());
+    ID3D12CommandAllocator* sun_allocator = nullptr;
+    ID3D12GraphicsCommandList* sun_list = nullptr;
+    if (lighting) {  // the frame's lighting list: its view's scene at the sun's draw, as in game (no pass here)
+      gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&sun_allocator));
+      gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, sun_allocator, nullptr, IID_PPV_ARGS(&sun_list));
+      ff7rt::capture::ListWork sun_work;
+      ff7rt::capture::Manager::SceneView scene;
+      std::string why;
+      check(manager.AtSunDraw(sun_list, &sun_work, view->GetGPUVirtualAddress(), depth_info.view_key, &scene, &why),
+            "the sun's draw has no scene: " + why);
+      manager.AtSunPassDone(sun_list, &sun_work);
+      manager.AtClose(sun_list, &sun_work);
+      sun_list->Close();
+      manager.AtExecute(gpu.queue(), &sun_work);
+      ID3D12CommandList* sun_lists[] = {sun_list};
+      gpu.queue()->ExecuteCommandLists(1, sun_lists);
+      scene_instances = scene.instances;
+    }
+    manager.AtPresent();
     QueryPerformanceCounter(&t3);
     const double ms = 1e3 * ((t1.QuadPart - t0.QuadPart) + (t3.QuadPart - t2.QuadPart)) / frequency.QuadPart;
     cpu_total += ms;
@@ -405,8 +430,13 @@ int main(int argc, char** argv) {
     WaitForSingleObject(event, 60000);
     list->Release();
     allocator->Release();
+    if (sun_list != nullptr) {
+      sun_list->Release();
+      sun_allocator->Release();
+    }
     for (const std::string& line : manager.Report())
-      if (line.rfind("Capture:", 0) != 0 && line.rfind("Streaming", 0) != 0 && line.rfind("GPU time", 0) != 0)
+      if (line.rfind("Capture:", 0) != 0 && line.rfind("Streaming", 0) != 0 && line.rfind("GPU time", 0) != 0 &&
+          line.rfind("Characters and props kept:", 0) != 0 && line.rfind("Masks this window", 0) != 0)
         std::printf("frame %d: %s\n", frame, line.c_str());
     for (auto& c : manager.TakeChecks()) checks.push_back(std::move(c));
     const uint64_t built = manager.stats().blas_built;
@@ -626,6 +656,32 @@ int main(int argc, char** argv) {
     std::printf("A: with %u character and prop instances the check has %u samples within 1%% (34108 without them), "
                 "%u farther (70178), %u nearer\n",
                 check_a.draw_instances, check_a.within, check_a.farther, check_a.nearer);
+  }
+  // The same check against the scene the sun's draw builds (with the frame's View and the base pass's $Globals, the
+  // check's own scene with its copies of them): the same instances, so the same numbers.
+  {
+    const ff7rt::capture::Manager::Stats before = manager.stats();
+    lighting = true;
+    const ff7rt::capture::CheckResult sun_check = run_check("A against the sun's scene");
+    lighting = false;
+    const ff7rt::capture::Manager::Stats after = manager.stats();
+    check(after.checks_sun_scene == before.checks_sun_scene + 1 && after.checks_own_scene == before.checks_own_scene,
+          "A: the check did not trace the sun's scene");
+    check(sun_check.samples == check_a.samples && sun_check.within == check_a.within &&
+              sun_check.farther == check_a.farther && sun_check.nearer == check_a.nearer &&
+              sun_check.sky_both == check_a.sky_both && sun_check.sky_ours_hit == check_a.sky_ours_hit &&
+              sun_check.game_hit_ours_missed == check_a.game_hit_ours_missed &&
+              sun_check.instances == check_a.instances && sun_check.draw_instances == check_a.draw_instances &&
+              sun_check.image == check_a.image,
+          "A: the check against the sun's scene differs from the one against its own");
+    check(scene_instances == check_a.instances + check_a.draw_instances,
+          "A: the sun's scene has " + std::to_string(scene_instances) + " instances, the check's own " +
+              std::to_string(check_a.instances + check_a.draw_instances));
+    std::printf("A: against the sun's scene (%u instances) the check has %u samples within 1%%, %u farther, %u nearer: "
+                "%s\n",
+                scene_instances, sun_check.within, sun_check.farther, sun_check.nearer,
+                sun_check.within == check_a.within && sun_check.nearer == check_a.nearer ? "as against its own"
+                                                                                       : "NOT as against its own");
   }
   verify(g12, cut_a, &stored_a[g12.element], "A");
   verify(g13, cut_a13, &stored_a[g13.element], "A");
@@ -894,7 +950,7 @@ int main(int argc, char** argv) {
   print_cpu("E");
   check(manager.group_count() == elements.size(), "groups found: " + std::to_string(manager.group_count()));
 
-  manager.AtPresent(gpu.queue());
+  manager.AtPresent();
   const std::vector<std::string> last = manager.Report();
   for (const std::string& line : last)
     if (line.rfind("Capture:", 0) == 0 || line.rfind("GPU time", 0) == 0) std::printf("%s\n", line.c_str());

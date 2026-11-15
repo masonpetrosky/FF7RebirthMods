@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,7 @@
 #include "scene.hpp"
 #include "sun_pass.hpp"
 #include "textures.hpp"
+#include "view_layout.h"
 
 namespace {
 
@@ -351,6 +353,7 @@ PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::sun::Inputs& 
 }  // namespace
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps the lines before it
   if (argc < 9) {
     std::printf("usage: sun_shadow_test <survey reference> <depth folder> <View cbuffer> <draws reference> "
                 "<G-buffer A raw> <G-buffer B raw> <light attenuation raw> <DeferredLightUniforms cbuffer> [--gbv] "
@@ -423,19 +426,27 @@ int main(int argc, char** argv) {
   int frame = 0;
   std::vector<ff7rt::capture::CheckResult> checks;
   std::function<void()> lighting;  // when set, runs after the frame's lists and before its present
+  uint32_t game_frame = 0;         // the game's frame index (View_StateFrameIndex), one per frame
+  uint32_t frame_index = 0;        // the frame's in the frame loop (for its lighting)
+  bool draws_on = true;            // the characters and props drawn in the frame loop
   const auto run_frame = [&]() {
     ID3D12CommandAllocator* allocator = nullptr;
     gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
     ID3D12GraphicsCommandList* list = nullptr;
     gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&list));
     list->SetDescriptorHeaps(1, &game.heap);
+    // The frame's View as the add-on reads it: its own frame index (View_StateFrameIndex) and so its own ViewKey.
+    frame_index = game_frame++;
+    depth_info.view_frame = frame_index;
+    depth_info.view_key = ff7rt::test::FakeViewKey(view_bytes, depth_info.view_frame);
     for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
       if (manager.Wants(kind)) manager.AtChainDispatch(list, &work, game.bindings[static_cast<int>(kind)]);
     if (manager.Wants(PassKind::kBase)) manager.AtBaseDispatch(&work, game.bindings[kB], game.heap, depth_info);
-    if (manager.WantsDraws())
+    if (draws_on && manager.WantsDraws())
       for (const ff7rt::test::FakeDraw& f : draws.draws) {
         ff7rt::capture::DrawRecord r = draws.Record(f);
-        r.view_frame = static_cast<uint32_t>(frame);  // as the game's View_StateFrameIndex
+        r.view_frame = depth_info.view_frame;
+        r.view_key = depth_info.view_key;
         manager.AtDraw(&work, r);
       }
     manager.AtClose(list, &work);
@@ -444,7 +455,7 @@ int main(int argc, char** argv) {
     ID3D12CommandList* lists[] = {list};
     gpu.queue()->ExecuteCommandLists(1, lists);
     if (lighting) lighting();
-    manager.AtPresent(gpu.queue());
+    manager.AtPresent();
     gpu.queue()->Signal(idle, frame + 1);
     idle->SetEventOnCompletion(frame + 1, event);
     WaitForSingleObject(event, 60000);
@@ -603,6 +614,20 @@ int main(int argc, char** argv) {
     list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
   });
   const std::vector<uint32_t> ours = gpu.ReadArray<uint32_t>(out, size_t{width} * height);
+  if (!detail.empty()) {  // the rays and the instances of the last check's scene, before others are built
+    const uint32_t environment = checks.empty() ? 0 : checks.back().instances;
+    const uint32_t others = checks.empty() ? 0 : checks.back().draw_instances;
+    const std::vector<uint8_t> rays = gpu.Read(hits, size_t{width} * height * 32);
+    const size_t first = manager.instances_offset();
+    const std::vector<uint8_t> all = gpu.Read(manager.instances(), first + size_t{environment + others} * 64);
+    const std::vector<uint8_t> descs(all.begin() + static_cast<ptrdiff_t>(first), all.end());
+    std::ofstream file(detail, std::ios::binary);
+    const uint32_t head[4] = {width, height, environment, others};
+    file.write(reinterpret_cast<const char*>(head), 16);
+    file.write(reinterpret_cast<const char*>(rays.data()), rays.size());
+    file.write(reinterpret_cast<const char*>(descs.data()), descs.size());
+  }
+
 
   // The pass in game form (src/sun_pass.cpp) against the compute form, inside a stand-in for the game's sun draw.
   {
@@ -640,7 +665,9 @@ int main(int argc, char** argv) {
       framed = CheckPixelPass(
           gpu, in, depth, gbuffer, gbuffer_b, attenuation, ours, width, height, &framed_why,
           [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs* pass_in) {
-            if (!manager.AtSunDraw(list, &sun_work, in.view, &scene, &framed_why)) return false;
+            if (!manager.AtSunDraw(list, &sun_work, in.view, ff7rt::test::FakeViewKey(view_bytes, frame_index), &scene,
+                                   &framed_why))
+              return false;
             pass_in->tlas = scene.tlas;
             pass_in->records = scene.records;
             pass_in->uv_soup = scene.uv_soup;
@@ -677,46 +704,70 @@ int main(int argc, char** argv) {
     check(st.gpu_ns[ff7rt::capture::Manager::kSunPass] != 0 && st.gpu_ns[ff7rt::capture::Manager::kScene] != 0,
           "the scene's or the pass's timings were not read back");
 
-    // Frames that overlap, as Unreal's worker threads record them: frame F's list closes, then frame F+1's character
-    // list closes before F's lighting is recorded and F is presented. F's scene must hold F's characters and props only
-    // (F+1's list is not submitted yet), and F+1's scene its own, from the list closed early, once it is submitted.
+    // Frames and views by the View's contents (docs/plan.md, "Stage 2 in game"), in lists as Unreal records them.
     {
       struct Recorded {
         ID3D12CommandAllocator* allocator = nullptr;
         ID3D12GraphicsCommandList* list = nullptr;
         ff7rt::capture::ListWork work;
+        uint32_t placed = 0;  // the character and prop instances it placed
       };
-      const auto record = [&](bool base, bool characters, uint32_t view_frame, Recorded* r) {
+      std::vector<Recorded*> recorded;  // submitted: released at the next present, once the GPU is done
+      struct ViewOf {
+        ID3D12Resource* buffer;
+        const std::vector<uint8_t>* bytes;
+      };
+      const ViewOf view_a = {view, &view_bytes};
+      // A list of frame `view_frame` in view `v`: its base pass when `base`, then the first `count` draws drawn in that
+      // view, then the first `others` draws drawn in view `o` (left out: a list is a pass of one view).
+      const auto record = [&](bool base, size_t count, uint32_t view_frame, Recorded* r, ViewOf v, size_t others = 0,
+                              ViewOf o = {}) {
         gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&r->allocator));
         gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, r->allocator, nullptr,
                                       IID_PPV_ARGS(&r->list));
         r->list->SetDescriptorHeaps(1, &game.heap);
-        if (base) manager.AtBaseDispatch(&r->work, game.bindings[kB], game.heap, depth_info);
-        if (characters)
-          for (const ff7rt::test::FakeDraw& f : draws.draws) {
-            ff7rt::capture::DrawRecord d = draws.Record(f);
-            d.view_frame = view_frame;
-            manager.AtDraw(&r->work, d);
-          }
+        ff7rt::capture::DepthInfo d_info = depth_info;
+        d_info.view = v.buffer->GetGPUVirtualAddress();
+        d_info.view_frame = view_frame;
+        d_info.view_key = ff7rt::test::FakeViewKey(*v.bytes, view_frame);
+        if (base) manager.AtBaseDispatch(&r->work, game.bindings[kB], game.heap, d_info);
+        const auto draw = [&](size_t i, ViewOf in_view) {
+          ff7rt::capture::DrawRecord d = draws.Record(draws.draws[i]);
+          if (in_view.buffer != view) d.view = in_view.buffer->GetGPUVirtualAddress();  // (view A: the draws' own)
+          d.view_frame = view_frame;
+          d.view_key = ff7rt::test::FakeViewKey(*in_view.bytes, view_frame);
+          manager.AtDraw(&r->work, d);
+        };
+        for (size_t i = 0; i < draws.draws.size() && i < count; ++i) draw(i, v);
+        for (size_t i = 0; i < draws.draws.size() && i < others; ++i) draw(i, o);
         manager.AtClose(r->list, &r->work);
+        r->placed = r->work.draw_count;
         r->list->Close();
       };
-      const auto submit = [&](Recorded* r) {
-        manager.AtExecute(gpu.queue(), &r->work);
-        ID3D12CommandList* lists[] = {r->list};
-        gpu.queue()->ExecuteCommandLists(1, lists);
+      // Submitted together, in one ExecuteCommandLists.
+      const auto submit = [&](std::initializer_list<Recorded*> rs) {
+        std::vector<ID3D12CommandList*> lists;
+        for (Recorded* r : rs) {
+          manager.AtExecute(gpu.queue(), &r->work);
+          lists.push_back(r->list);
+          recorded.push_back(r);
+        }
+        gpu.queue()->ExecuteCommandLists(static_cast<UINT>(lists.size()), lists.data());
       };
       uint32_t instances[2] = {};
       uint64_t differ[2] = {};
       bool ran[2] = {};
-      std::string overlap_why;
-      const auto light_frame = [&](int i) {
+      std::string frames_why;
+      // A lighting list with the sun's draw for frame `view_frame` of view A: the pass against the compute form.
+      const auto light_frame = [&](int i, uint32_t view_frame) {
         ff7rt::capture::ListWork w;
         ff7rt::capture::Manager::SceneView sv;
         const PixelPassResult r = CheckPixelPass(
-            gpu, in, depth, gbuffer, gbuffer_b, attenuation, ours, width, height, &overlap_why,
+            gpu, in, depth, gbuffer, gbuffer_b, attenuation, ours, width, height, &frames_why,
             [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs* pass_in) {
-              if (!manager.AtSunDraw(list, &w, in.view, &sv, &overlap_why)) return false;
+              if (!manager.AtSunDraw(list, &w, in.view, ff7rt::test::FakeViewKey(view_bytes, view_frame), &sv,
+                                     &frames_why))
+                return false;
               pass_in->tlas = sv.tlas;
               pass_in->records = sv.records;
               pass_in->uv_soup = sv.uv_soup;
@@ -733,40 +784,157 @@ int main(int argc, char** argv) {
         ran[i] = r.ran;
         differ[i] = r.xy_differ + r.draw_differs;
       };
+      // A lighting list with only the scene (any view): its instances, ~0 when it has none.
+      std::vector<std::unique_ptr<Recorded>> made;  // scene_only's
+      const auto scene_only = [&](ID3D12Resource* sun_view, uint64_t key) {
+        made.push_back(std::make_unique<Recorded>());
+        Recorded* r = made.back().get();
+        gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&r->allocator));
+        gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, r->allocator, nullptr,
+                                      IID_PPV_ARGS(&r->list));
+        ff7rt::capture::Manager::SceneView sv;
+        uint32_t n = ~0u;
+        if (manager.AtSunDraw(r->list, &r->work, sun_view->GetGPUVirtualAddress(), key, &sv, &frames_why))
+          n = sv.instances;
+        manager.AtSunPassDone(r->list, &r->work);
+        manager.AtClose(r->list, &r->work);
+        r->list->Close();
+        submit({r});
+        return n;
+      };
       const auto present = [&]() {
-        manager.AtPresent(gpu.queue());
+        manager.AtPresent();
         gpu.queue()->Signal(idle, frame + 1);
         idle->SetEventOnCompletion(frame + 1, event);
         WaitForSingleObject(event, 60000);
         ++frame;
+        for (Recorded* r : recorded) {
+          r->list->Release();
+          r->allocator->Release();
+          r->list = nullptr;
+          r->allocator = nullptr;
+        }
+        recorded.clear();
       };
-      const uint64_t late_before = manager.stats().late_draw_lists;
-      Recorded a, b, c;
-      const uint32_t f0 = 1000000u + static_cast<uint32_t>(frame);
-      record(true, true, f0, &a);       // frame F: its base pass, characters and props
-      record(false, true, f0 + 1, &b);  // frame F+1's characters and props, closed early
-      submit(&a);
-      light_frame(0);                   // F's lighting
-      present();
-      record(true, false, f0 + 1, &c);  // frame F+1's base pass
-      submit(&c);
-      submit(&b);
-      light_frame(1);                   // F+1's lighting
-      present();
-      for (Recorded* rec : {&a, &b, &c}) {
-        rec->list->Release();
-        rec->allocator->Release();
+      const auto generated = [&]() { manager.AtPresent(); };  // a generated frame's present: no game frame
+      const auto stats = [&]() { return manager.stats(); };
+      const uint32_t a_frame = checks.empty() ? 0 : checks.back().instances + checks.back().draw_instances;
+      const uint32_t environment = checks.empty() ? 0 : checks.back().instances;
+
+      // 1. Frames that overlap, as Unreal's worker threads record them: frame F's list closes, then frame F+1's
+      // character list closes before F's lighting is recorded and F is presented. F's scene must hold F's characters
+      // and props only (F+1's list is not submitted yet), and F+1's scene its own, from the list closed early, once it
+      // is submitted. Presents of generated frames come in between (with frame generation ReShade sees every shown
+      // frame); F+1's two lists go in one ExecuteCommandLists (no buffer state of ours may carry from one to the next:
+      // GPU-based validation checks that); and a check sampled in F's list traces F's scene, the TLAS the pass traces,
+      // with the same numbers as the last check, which built its own.
+      {
+        const ff7rt::capture::CheckResult own = checks.empty() ? ff7rt::capture::CheckResult{} : checks.back();
+        const ff7rt::capture::Manager::Stats before = stats();
+        manager.RequestCheck();
+        Recorded a, b, c;
+        const uint32_t f0 = game_frame;
+        game_frame += 2;
+        record(true, ~size_t{0}, f0, &a, view_a);       // frame F: its base pass (the check's sample), characters
+        record(false, ~size_t{0}, f0 + 1, &b, view_a);  // frame F+1's characters and props, closed early
+        submit({&a});
+        generated();                                    // a generated frame's present before F's lighting
+        light_frame(0, f0);                             // F's lighting
+        present();
+        generated();
+        record(true, 0, f0 + 1, &c, view_a);            // frame F+1's base pass
+        submit({&c, &b});
+        light_frame(1, f0 + 1);                         // F+1's lighting
+        present();
+        for (int i = 0; i < 4; ++i) run_frame();  // the check read back
+        const ff7rt::capture::Manager::Stats after = stats();
+        const uint64_t late = after.late_draw_lists - before.late_draw_lists;
+        const ff7rt::capture::CheckResult traced = checks.empty() ? ff7rt::capture::CheckResult{} : checks.back();
+        std::printf("overlapping frames: frame F's scene %u instances, F+1's %u (a frame's: %u); they differ from the "
+                    "compute form on %llu and %llu pixels; lists submitted after their view's scene %llu; the check of "
+                    "F against its scene: within 1%% %u, farther %u, nearer %u (the last check, against its own "
+                    "scene: %u, %u, %u)\n",
+                    instances[0], instances[1], scene.instances, static_cast<unsigned long long>(differ[0]),
+                    static_cast<unsigned long long>(differ[1]), static_cast<unsigned long long>(late), traced.within,
+                    traced.farther, traced.nearer, own.within, own.farther, own.nearer);
+        check(ran[0] && ran[1], "overlapping frames: a pass did not run: " + frames_why);
+        check(instances[0] == scene.instances && instances[1] == scene.instances,
+              "overlapping frames: a frame's scene holds another frame's characters, or misses its own");
+        check(differ[0] == 0 && differ[1] == 0, "overlapping frames: the shadows differ");
+        check(late == 0, "overlapping frames: lists counted late");
+        check(after.checks_sun_scene == before.checks_sun_scene + 1 && after.checks_own_scene == before.checks_own_scene,
+              "overlapping frames: the check did not trace F's scene");
+        check(traced.samples == own.samples && traced.within == own.within && traced.farther == own.farther &&
+                  traced.nearer == own.nearer && traced.sky_both == own.sky_both &&
+                  traced.instances + traced.draw_instances == scene.instances,
+              "overlapping frames: the check against F's scene differs from the last one against its own");
       }
-      const uint64_t late = manager.stats().late_draw_lists - late_before;
-      std::printf("overlapping frames: frame F's scene %u instances, F+1's %u (a frame's: %u); they differ from the "
-                  "compute form on %llu and %llu pixels; lists submitted after their frame's sun's draw %llu\n",
-                  instances[0], instances[1], scene.instances, static_cast<unsigned long long>(differ[0]),
-                  static_cast<unsigned long long>(differ[1]), static_cast<unsigned long long>(late));
-      check(ran[0] && ran[1], "overlapping frames: a pass did not run: " + overlap_why);
-      check(instances[0] == scene.instances && instances[1] == scene.instances,
-            "overlapping frames: a frame's scene holds another frame's characters, or misses its own");
-      check(differ[0] == 0 && differ[1] == 0, "overlapping frames: the shadows differ");
-      check(late == 0, "overlapping frames: lists counted late");
+
+      // 2. A second view in a frame (as a scene capture draws one), its View 10 m off (PreViewTranslation): its lists'
+      // characters and props go into its own scene only, and a draw of it in a list of the first view is left out.
+      {
+        std::vector<uint8_t> b_bytes = ff7rt::test::ReadFile(std::filesystem::path(argv[4]) / "view.bin");
+        float t[3];
+        memcpy(t, b_bytes.data() + FF7RT_VIEW_PRE_VIEW_TRANSLATION, 12);
+        t[0] += 1000.0f;
+        memcpy(b_bytes.data() + FF7RT_VIEW_PRE_VIEW_TRANSLATION, t, 12);
+        ID3D12Resource* b_view = gpu.Upload(b_bytes);
+        const ViewOf view_b = {b_view, &b_bytes};
+        const ff7rt::capture::Manager::Stats before = stats();
+        const uint32_t f2 = game_frame++;
+        Recorded a, b;
+        record(true, ~size_t{0}, f2, &a, view_a, 1, view_b);  // view A's list, with one draw of view B in it
+        record(false, 10, f2, &b, view_b);                    // view B's list: ten draws
+        submit({&a, &b});
+        light_frame(0, f2);
+        const uint32_t in_b = scene_only(b_view, ff7rt::test::FakeViewKey(b_bytes, f2));
+        present();
+        const ff7rt::capture::Manager::Stats after = stats();
+        std::printf("a second view: view A's scene %u instances (a frame's %u), view B's %u (the environment %u and the "
+                    "%u instances of its ten draws); draws of another view than their list's %llu\n",
+                    instances[0], a_frame, in_b, environment, b.placed,
+                    static_cast<unsigned long long>(after.draws_other_view - before.draws_other_view));
+        check(ran[0] && differ[0] == 0 && instances[0] == a_frame,
+              "a second view: view A's scene or shadows changed: " + frames_why);
+        check(b.placed != 0 && in_b == environment + b.placed, "a second view: view B's scene is not its own");
+        check(after.draws_other_view == before.draws_other_view + 1, "a second view: the draw of view B in view A's list");
+        b_view->Release();
+      }
+
+      // 3. BLASes that a list of a later frame builds, before it is submitted: frame F+1's character list closes first
+      // and builds the sections anew (dropped while not drawn), then frame F's: F's list may not place or refit those
+      // (F+1's list runs after F's lighting on the GPU), so F's scene has none of them, and F+1's has them.
+      {
+        draws_on = false;
+        for (int i = 0; i < 125; ++i) run_frame();  // not drawn for longer than kSectionUnseenFrames: dropped
+        draws_on = true;
+        const ff7rt::capture::Manager::Stats before = stats();
+        const uint32_t f3 = game_frame;
+        game_frame += 2;
+        Recorded a, b, c;
+        record(false, ~size_t{0}, f3 + 1, &b, view_a);  // F+1's characters and props, closed first: built
+        const ff7rt::capture::Manager::Stats built = stats();
+        record(true, ~size_t{0}, f3, &a, view_a);       // F's: those sections wait for F+1's list
+        const ff7rt::capture::Manager::Stats pending = stats();
+        submit({&a});
+        const uint32_t in_f = scene_only(view, ff7rt::test::FakeViewKey(view_bytes, f3));
+        present();
+        record(true, 0, f3 + 1, &c, view_a);
+        submit({&c, &b});
+        const uint32_t in_f1 = scene_only(view, ff7rt::test::FakeViewKey(view_bytes, f3 + 1));
+        present();
+        const uint64_t new_sections = built.sections_built - before.sections_built;
+        std::printf("a later frame's BLAS builds: F+1's list built %llu sections (%u instances), F's list waited for "
+                    "%llu of them and placed %u instances; F's scene %u instances, F+1's %u (the environment %u)\n",
+                    static_cast<unsigned long long>(new_sections), b.placed,
+                    static_cast<unsigned long long>(pending.sections_pending - built.sections_pending), a.placed,
+                    in_f, in_f1, environment);
+        check(new_sections != 0 && pending.sections_pending - built.sections_pending == new_sections,
+              "a later frame's BLAS builds: F's list did not wait for each section F+1's list builds");
+        check(in_f == environment + a.placed && in_f1 == environment + b.placed && b.placed != 0,
+              "a later frame's BLAS builds: a scene holds a BLAS built after it");
+        for (int i = 0; i < 8; ++i) run_frame();  // everything built again
+      }
     }
   }
 
@@ -910,18 +1078,6 @@ int main(int argc, char** argv) {
     const uint32_t size[2] = {width * 3, height};
     file.write(reinterpret_cast<const char*>(size), 8);
     file.write(reinterpret_cast<const char*>(picture.data()), picture.size());
-  }
-
-  if (!detail.empty()) {
-    const uint32_t environment = checks.empty() ? 0 : checks.back().instances;
-    const uint32_t others = checks.empty() ? 0 : checks.back().draw_instances;
-    const std::vector<uint8_t> rays = gpu.Read(hits, size_t{width} * height * 32);
-    const std::vector<uint8_t> descs = gpu.Read(manager.instances(), size_t{environment + others} * 64);
-    std::ofstream file(detail, std::ios::binary);
-    const uint32_t head[4] = {width, height, environment, others};
-    file.write(reinterpret_cast<const char*>(head), 16);
-    file.write(reinterpret_cast<const char*>(rays.data()), rays.size());
-    file.write(reinterpret_cast<const char*>(descs.data()), descs.size());
   }
 
   light_cb->Release();

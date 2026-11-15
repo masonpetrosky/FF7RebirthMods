@@ -284,7 +284,8 @@ over 14199-14490 with the state at 14422, 14430, 14433 and 14481 (`captures/ligh
   (14199-15536), the RHI thread's own, submitted after the character lists (12298) and two small lists in between. In
   Unreal 4.26 the base pass lists are translated by worker tasks (they may close before the RHI thread presents the
   frame before), and the RHI thread submits them (its wait-and-submit command) before it goes on recording the frame's
-  lighting: so at the sun's draw, the lists submitted since the last present are exactly that frame's.
+  lighting: so at the sun's draw, that frame's lists are all submitted. Which lists are that frame's is told by their
+  View's contents, not by presents ("The View uniform buffer").
 - The light attenuation texture (res3904) is cleared at 14412 and is the render target (`RENDER_TARGET`) of the static
   projection (14422: write mask 3 = .x .y, blend One/One Min) and the cascades (14430, 14433: write mask 3,
   SrcAlpha/InvSrcAlpha Add: their fade), with the read-only scene depth (res2289, D32S8) bound for depth bounds
@@ -297,6 +298,27 @@ over 14199-14490 with the state at 14422, 14430, 14433 and 14481 (`captures/ligh
   root signature res3957 of 7 parameters. No compute work in the list before it (only draws from 14199 to 14481).
 - `View_StateFrameIndex` is at byte 2800 of the View uniform buffer in the sun's pixel shader and in the characters'
   and props' vertex shaders alike (the same View layout everywhere).
+
+## The View uniform buffer (2026-11-15)
+
+- The members our code reads, by byte offset (`src/view_layout.h`, included by C++ and HLSL alike):
+  `View_ClipToTranslatedWorld` 768 (rows 48-51), `View_TranslatedWorldCameraOrigin` 1216, `View_PreViewTranslation`
+  1248, `View_ViewRectMin` 2528, `View_ViewSizeAndInvSize` 2544, `View_StateFrameIndex` 2800. In all 66 of the 92
+  game shaders dumped from Kalm that declare a View (the environment's culling chains, mesh and pixel shaders, the
+  lighting, the shadow projections' pixel shaders, the character and prop draws) all six are at these offsets
+  (`tests/view_layout_test.cpp --all`); DXC's reflection lists a constant buffer's members whether the shader uses
+  them or not. The other 26 declare no View (the shadow projections' vertex shaders, some compute and prepass
+  shaders).
+- The add-on checks them in the reflection of each shader whose View it reads (the base pass's mesh shader in its
+  constant table, the characters' and props' vertex shaders, the sun's light pixel shader) and leaves a pipeline alone,
+  with a log line, when one differs.
+- A frame's View is bound at several addresses with the same contents (Kalm: the base pass's res70466 +7118848, the
+  sun's res109877 +2876928), so a view is known by its contents: `View_StateFrameIndex` with
+  `View_PreViewTranslation` (`ViewKey` in `capture_manager.hpp`), read by the CPU from the upload buffer the game's
+  single-frame uniform buffers live in.
+- With frame generation (DLSS-G, the user's setting) ReShade's present event comes for every shown frame, the
+  generated ones too (FF7RebirthMods FrameLimit counts 2 per game frame), so presents do not count frames; our frame
+  counter counts presents (quarantines and periods in presents are at least that long in game frames).
 
 ## What casts the game's shadows (2026-11-08)
 
