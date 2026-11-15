@@ -1,5 +1,6 @@
-# Builds the add-on with the newest installed Visual Studio (x64, Release) into build\FF7RebirthRayTracing.addon64.
-param([string]$Config = 'Release')
+# Builds the add-on and every test with the newest installed Visual Studio (x64, Release) into build\
+# (build\FF7RebirthRayTracing.addon64).
+param([ValidateSet('Release', 'Debug', 'RelWithDebInfo', 'MinSizeRel')][string]$Config = 'Release')
 $ErrorActionPreference = 'Stop'
 
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"

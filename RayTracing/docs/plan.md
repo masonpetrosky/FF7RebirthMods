@@ -478,7 +478,12 @@ and the drifted comments, went in with the review fixes of 2026-11-15):
   replaced lines and finished status notes moved verbatim to `docs/recon.md` ("The plan's first designs, as they
   were"), every old line kept (checked by script).
 - (8) In FF7RebirthMods: one shared header for the helpers each add-on copies (logging, ini reads and writes, the key
-  check; the code-patching helper of Frame Limit and NPC Motion).
+  check; the code-patching helper of Frame Limit and NPC Motion). Done 2026-11-15 (FF7RebirthMods b7ac290):
+  `common/addon.hpp` (each add-on's log, settings and keys from its name) for all five add-ons, `common/game_code.hpp`
+  (the game's executable: sections, RIP-relative targets, code writes, memory near the code, console variables) for
+  Frame Limit and NPC Motion; NPC Motion's old searches and the shared ones find the same places in the executable, and
+  the code tests give their outputs from before. The Vegetation and Hair Fix's keys now need the game in front, as the
+  others' do. This add-on's own copies of the log, ini and key helpers stay here (a repository of its own).
 Checks: every move is verbatim (the old files' code lines all in the new ones), every offline test passes under
 GPU-based validation, and the add-on's log in game reads as before.
 
