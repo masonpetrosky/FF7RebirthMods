@@ -601,8 +601,14 @@ compute work comes before it in that list.
 and the drifted comments, went in with the review fixes of 2026-11-15):
 - (4) `capture_manager.cpp` and `addon.cpp` split by concern: the capture's bookkeeping, the environment, the
   characters and props, the scenes and the check; the add-on's pipelines, command list state, the passes it hooks,
-  and the device, present and log.
-- (5) One root-signature helper for the five hand-written builders.
+  and the device, present and log. Done 2026-11-15: `capture_manager.cpp` (2,936 lines) into `capture_manager.cpp`,
+  `capture_environment.cpp`, `capture_draws.cpp` and `capture_scene.cpp` with `capture_internal.hpp`, 70 functions
+  moved verbatim; `addon.cpp` (1,573) into `addon.cpp`, `addon_pipelines.cpp`, `addon_lists.cpp` and
+  `addon_passes.cpp` with `addon_state.hpp` (the state they share; what one file alone uses stays private to it),
+  120 items moved verbatim (both checked by script). The add-on's load line now names the commit it is built from
+  (`cmake/build_info.cmake`).
+- (5) One root-signature helper for the five hand-written builders. Done 2026-11-15: `compute::MakeRootSignature`
+  with `RootView`, `RootConstants`, `RootTable`, and `compute::MakeBuffer`, for every pass and the sun test.
 - (6) Tests: the three near-identical frame loops and the two texture uploads shared, the older test on the shared
   setup.
 - (7) This plan without the superseded drafts kept inline (the history is in `docs/recon.md` and git).

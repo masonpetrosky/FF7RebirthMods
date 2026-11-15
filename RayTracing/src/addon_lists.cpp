@@ -1,0 +1,288 @@
+// Each command list's bindings as the game sets them (addon_state.hpp). Direct3D 12 has one pipeline slot but separate
+// graphics and compute root arguments, followed here per root parameter, so that the compute ones can be put back after
+// our work at a culling-chain dispatch and the graphics ones after our sun pass; also the render targets, vertex and
+// index buffers, render passes and barriers, and the descriptor heap a table lives in.
+// SPDX-License-Identifier: MIT
+
+#include "addon_state.hpp"
+
+namespace ff7rt::addon {
+
+void OnInitCommandList(command_list* cmd_list) {
+  CommandListData* data = cmd_list->create_private_data<CommandListData>();
+  auto* native = reinterpret_cast<ID3D12CommandList*>(cmd_list->get_native());
+  const D3D12_COMMAND_LIST_TYPE type = native->GetType();
+  data->usable = type == D3D12_COMMAND_LIST_TYPE_DIRECT || type == D3D12_COMMAND_LIST_TYPE_COMPUTE;
+}
+
+void OnDestroyCommandList(command_list* cmd_list) {
+  if (auto* data = cmd_list->get_private_data<CommandListData>()) g_manager.AtReset(&data->work);
+  cmd_list->destroy_private_data<CommandListData>();
+}
+
+void OnResetCommandList(command_list* cmd_list) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return;
+  g_manager.AtReset(&data->work);
+  data->current = {};
+  data->current_pipeline = 0;
+  data->graphics = {};
+  data->compute = {};
+  data->dsv = 0;
+  data->render_targets = 0;
+  data->rtv_count = 0;
+  data->in_render_pass = false;
+  data->topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  data->attenuation = nullptr;
+  data->attenuation_state = D3D12_RESOURCE_STATE_COMMON;
+  data->view_address = data->view_key = 0;
+  data->view_frame = 0xFFFFFFFFu;
+  for (CommandListData::VertexBuffer& vb : data->vertex_buffers) vb = {};
+  data->index_buffer = {};
+}
+
+void OnBindRenderTargetsAndDepthStencil(command_list* cmd_list, uint32_t count, const resource_view* rtvs,
+                                        resource_view dsv) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return;
+  data->dsv = dsv.handle;
+  data->render_targets = 0;
+  for (uint32_t i = 0; i < count && rtvs != nullptr; ++i) data->render_targets += rtvs[i].handle != 0;
+  data->rtv_count = rtvs != nullptr ? std::min<uint32_t>(count, 8) : 0;
+  for (uint32_t i = 0; i < data->rtv_count; ++i) data->rtvs[i] = rtvs[i].handle;
+}
+
+void OnBindPipelineStates(command_list* cmd_list, uint32_t count, const dynamic_state* states, const uint32_t* values) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return;
+  for (uint32_t i = 0; i < count; ++i)
+    if (states[i] == dynamic_state::primitive_topology) data->topology = static_cast<D3D12_PRIMITIVE_TOPOLOGY>(values[i]);
+}
+
+void OnBindVertexBuffers(command_list* cmd_list, uint32_t first, uint32_t count, const resource* buffers,
+                         const uint64_t* offsets, const uint32_t* strides) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr || buffers == nullptr) return;
+  for (uint32_t i = 0; i < count && first + i < 16; ++i)
+    data->vertex_buffers[first + i] = {buffers[i].handle, offsets != nullptr ? offsets[i] : 0,
+                                       strides != nullptr ? strides[i] : 0};
+}
+
+void OnBindIndexBuffer(command_list* cmd_list, resource buffer, uint64_t offset, uint32_t index_size) {
+  if (auto* data = cmd_list->get_private_data<CommandListData>()) data->index_buffer = {buffer.handle, offset, index_size};
+}
+
+// The same through a Direct3D 12 render pass.
+bool OnBeginRenderPass(command_list* cmd_list, uint32_t count, const render_pass_render_target_desc* rts,
+                       const render_pass_depth_stencil_desc* ds, render_pass_flags) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return false;
+  data->dsv = ds != nullptr ? ds->view.handle : 0;
+  data->render_targets = 0;
+  for (uint32_t i = 0; i < count && rts != nullptr; ++i) data->render_targets += rts[i].view.handle != 0;
+  data->rtv_count = 0;
+  data->in_render_pass = true;  // our sun pass cannot set render targets inside one
+  return false;
+}
+
+bool OnEndRenderPass(command_list* cmd_list) {
+  if (auto* data = cmd_list->get_private_data<CommandListData>()) data->in_render_pass = false;
+  return false;
+}
+
+namespace {
+
+// A barrier on the scene depth after the base pass dispatch we took it from: its state is no longer the one the check
+// relies on (the depth plane in DEPTH_READ | NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE).
+// ReShade's resource usage values are Direct3D 12's states (general: COMMON).
+D3D12_RESOURCE_STATES StatesOf(resource_usage usage) {
+  const uint32_t v = static_cast<uint32_t>(usage);
+  return (v & 0x80000000u) != 0 ? D3D12_RESOURCE_STATE_COMMON : static_cast<D3D12_RESOURCE_STATES>(v);
+}
+
+}  // namespace
+
+// Also: the light attenuation texture's state after the game's barriers on it.
+void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage*,
+               const resource_usage* new_states) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto* r = reinterpret_cast<ID3D12Resource*>(resources[i].handle);
+    if (r == nullptr) continue;
+    if (data->work.depth.depth != nullptr && r == data->work.depth.depth) data->work.depth_touched = true;
+    if (r == data->attenuation && new_states != nullptr) data->attenuation_state = StatesOf(new_states[i]);
+  }
+}
+
+void OnBindPipeline(command_list* cmd_list, pipeline_stage, pipeline pipeline) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return;
+  data->current_pipeline = pipeline.handle;
+  std::shared_lock lock(g_pipelines_mutex);
+  const auto it = g_pipelines.find(pipeline.handle);
+  data->current = it != g_pipelines.end() ? it->second : PipelineInfo{};
+}
+
+namespace {
+
+Bound& BoundFor(CommandListData& data, shader_stage stages) {
+  return (stages & shader_stage::compute) != 0 ? data.compute : data.graphics;
+}
+
+}  // namespace
+
+void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t first,
+                            uint32_t count, const descriptor_table* tables, uint32_t, const uint32_t*) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return;
+  Bound& bound = BoundFor(*data, stages);
+  bound.Use(layout);
+  if (bound.tables.size() < first + count) bound.tables.resize(first + count);
+  for (uint32_t i = 0; i < count; ++i) bound.tables[first + i] = tables[i];
+}
+
+void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
+                       const descriptor_table_update& update) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr || update.count == 0 || update.descriptors == nullptr) return;
+  Bound& bound = BoundFor(*data, stages);
+  bound.Use(layout);
+  if (bound.buffers.size() <= param) bound.buffers.resize(param + 1);
+  switch (update.type) {
+    case descriptor_type::constant_buffer:
+    case descriptor_type::buffer_shader_resource_view:
+    case descriptor_type::buffer_unordered_access_view:
+      bound.buffers[param] = {update.type, static_cast<const buffer_range*>(update.descriptors)[0]};
+      break;
+    default:
+      bound.buffers[param] = {};  // not a root buffer we can put back
+      break;
+  }
+}
+
+void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
+                     uint32_t first, uint32_t count, const void* values) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return;
+  Bound& bound = BoundFor(*data, stages);
+  bound.Use(layout);
+  if (bound.constants.size() <= param) bound.constants.resize(param + 1);
+  std::vector<uint32_t>& c = bound.constants[param];
+  if (c.size() < first + count) c.resize(first + count);
+  memcpy(c.data() + first, values, count * sizeof(uint32_t));
+}
+
+D3D12_GPU_VIRTUAL_ADDRESS Address(const buffer_range& range) {
+  if (range.buffer.handle == 0) return 0;
+  return reinterpret_cast<ID3D12Resource*>(range.buffer.handle)->GetGPUVirtualAddress() + range.offset;
+}
+
+namespace {
+
+bool IsTable(pipeline_layout_param_type type) {
+  return type == pipeline_layout_param_type::descriptor_table ||
+         type == pipeline_layout_param_type::descriptor_table_with_flags;
+}
+
+}  // namespace
+
+// Whether the compute root arguments set in this command list can be put back after our pass. A table or root
+// constants the game never set are undefined before our pass and stay undefined after it (the game sets them before a
+// shader of its own reads them), so they need nothing. A root buffer that was not seen may have been set after all
+// (ReShade reports one only when it can resolve its address), so an unseen root buffer blocks.
+bool CanRestore(const ff7rt::Descriptors& descriptors, const Bound& bound, std::string* why,
+                const char* stage) {
+  if (bound.layout == 0) {
+    *why = std::string("no ") + stage + " layout";
+    return false;
+  }
+  const std::vector<pipeline_layout_param_type> types = descriptors.ParamTypes(bound.layout);
+  if (types.empty()) {
+    *why = std::string("unknown ") + stage + " layout";
+    return false;
+  }
+  for (size_t i = 0; i < types.size(); ++i) {
+    if (!IsTable(types[i]) && descriptors.IsSamplerParam(bound.layout, i)) continue;  // static samplers
+    if (IsTable(types[i]) || types[i] == pipeline_layout_param_type::push_constants) continue;
+    if (i >= bound.buffers.size() || bound.buffers[i].type == descriptor_type::sampler ||
+        bound.buffers[i].range.buffer.handle == 0) {
+      *why = std::string(stage) + " root buffer " + std::to_string(i) + " not seen (" +
+             descriptors.Describe(bound.layout) + ")";
+      return false;
+    }
+  }
+  return true;
+}
+
+void RestoreCompute(ID3D12GraphicsCommandList* list, const Bound& bound) {
+  list->SetComputeRootSignature(reinterpret_cast<ID3D12RootSignature*>(bound.layout.handle));
+  for (UINT i = 0; i < bound.tables.size(); ++i)
+    if (bound.tables[i] != 0) list->SetComputeRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{bound.tables[i].handle});
+  for (UINT i = 0; i < bound.buffers.size(); ++i) {
+    const RootBuffer& b = bound.buffers[i];
+    const D3D12_GPU_VIRTUAL_ADDRESS address = Address(b.range);
+    if (address == 0) continue;
+    if (b.type == descriptor_type::constant_buffer) list->SetComputeRootConstantBufferView(i, address);
+    if (b.type == descriptor_type::buffer_shader_resource_view) list->SetComputeRootShaderResourceView(i, address);
+    if (b.type == descriptor_type::buffer_unordered_access_view) list->SetComputeRootUnorderedAccessView(i, address);
+  }
+  for (UINT i = 0; i < bound.constants.size(); ++i)
+    if (!bound.constants[i].empty())
+      list->SetComputeRoot32BitConstants(i, static_cast<UINT>(bound.constants[i].size()), bound.constants[i].data(), 0);
+}
+
+ID3D12DescriptorHeap* HeapOf(device* dev, uint64_t gpu_handle) {
+  descriptor_heap heap = {0};
+  dev->get_descriptor_heap_offset(descriptor_table{gpu_handle}, 0, 0, &heap, nullptr);
+  return reinterpret_cast<ID3D12DescriptorHeap*>(heap.handle);
+}
+
+// The game's descriptors of this dispatch for each resource the kind reads, its constant buffers, and the heap the
+// tables live in (all in one).
+bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Bound& bound, ff7rt::PassKind kind,
+                  shader_stage stage, ff7rt::survey::GameBindings* game, ID3D12DescriptorHeap** heap,
+                  std::string* why) {
+  size_t count = 0;
+  const ff7rt::PassResource* resources = ff7rt::PassResources(kind, &count);
+  game->kind = kind;
+  *heap = nullptr;
+  for (size_t i = 0; i < count; ++i) {
+    ff7rt::Descriptors::Slot slot;
+    if (!descriptors.LocateShaderResource(bound.layout, bound.tables, resources[i].pixel ? shader_stage::pixel : stage,
+                                          resources[i].reg, resources[i].space, &slot)) {
+      *why = std::string(resources[i].name) + " is in no bound table (" + descriptors.Describe(bound.layout) + ")";
+      return false;
+    }
+    game->tables[i].ptr = bound.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
+    ID3D12DescriptorHeap* h = HeapOf(dev, game->tables[i].ptr);
+    if (h == nullptr || (*heap != nullptr && h != *heap)) {
+      *why = "the tables are not all in one descriptor heap";
+      return false;
+    }
+    *heap = h;
+  }
+  const auto root_cbv = [&](shader_stage at, uint32_t reg, D3D12_GPU_VIRTUAL_ADDRESS* address) {
+    uint32_t param = 0;
+    if (!descriptors.LocateRootConstantBuffer(bound.layout, at, reg, 0, &param) || param >= bound.buffers.size() ||
+        bound.buffers[param].type != descriptor_type::constant_buffer)
+      return false;
+    *address = Address(bound.buffers[param].range);
+    return *address != 0;
+  };
+  if (!root_cbv(stage, 0, &game->globals)) {
+    *why = "no $Globals at b0";
+    return false;
+  }
+  if ((kind == ff7rt::PassKind::kBase || kind == ff7rt::PassKind::kMasked) && !root_cbv(stage, 2, &game->groups)) {
+    *why = "no rendering groups at b2";
+    return false;
+  }
+  if (kind == ff7rt::PassKind::kMasked && !root_cbv(shader_stage::pixel, 0, &game->pixel_globals)) {
+    *why = "no pixel shader $Globals at b0";
+    return false;
+  }
+  return true;
+}
+
+}  // namespace ff7rt::addon

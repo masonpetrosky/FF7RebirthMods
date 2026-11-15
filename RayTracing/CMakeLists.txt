@@ -83,12 +83,19 @@ shader(kDrawCharacterInstance draw_geometry.hlsl cs_6_0 CharacterInstance)
 shader(kDrawPropInstances draw_geometry.hlsl cs_6_0 PropInstances)
 shader(kDrawClearCounters draw_geometry.hlsl cs_6_0 ClearCounters)
 
-# The ReShade add-on (stage 1 capture build), with a version resource for ReShade's add-on list.
+# The ReShade add-on (stage 2: ray-traced sun shadows), with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
-add_library(FF7RebirthRayTracing SHARED src/addon.cpp src/descriptors.cpp src/dxil_names.cpp src/shader_reflection.cpp
+add_library(FF7RebirthRayTracing SHARED src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
+            src/descriptors.cpp src/dxil_names.cpp src/shader_reflection.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/sun_pass.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc ${SHADER_HEADERS})
-target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} third_party/reshade third_party/imgui)
+target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR} third_party/reshade third_party/imgui)
+# build_info.h: the commit the add-on is built from, for its log (cmake/build_info.cmake, run at every build).
+add_custom_target(build_info
+  COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/build_info.h
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_info.cmake
+  BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/build_info.h)
+add_dependencies(FF7RebirthRayTracing build_info)
 target_link_libraries(FF7RebirthRayTracing PRIVATE d3d12)
 set_target_properties(FF7RebirthRayTracing PROPERTIES SUFFIX ".addon64")
 

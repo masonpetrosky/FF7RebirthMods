@@ -1,0 +1,520 @@
+// Our work at the game's passes (addon_state.hpp): the culling chains' surveys and copies, the base pass and masked
+// prepass dispatches for the close, the character and prop draws (and which sections cast in the game's shadow
+// passes), the sun's draw (the view's scene and our pass), a list's close and submission.
+// SPDX-License-Identifier: MIT
+
+#include "addon_state.hpp"
+
+namespace ff7rt::addon {
+
+namespace {
+
+void NoteSkip(std::atomic<uint64_t>& counter, const std::string& why) {
+  ++counter;
+  std::lock_guard lock(g_skip_mutex);
+  g_skip_why = why;
+}
+
+// Just before a culling-chain dispatch: our survey, then the game's compute state back for its dispatch.
+void AtChainDispatch(command_list* cmd_list, CommandListData& data) {
+  const ff7rt::PassKind kind = data.current.pass;
+  ++g_runs[static_cast<int>(kind)];
+  if (!g_manager_ready || !data.usable || !g_manager.Wants(kind)) return;
+  device* dev = cmd_list->get_device();
+  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  if (descriptors == nullptr) return;
+  std::string why;
+  if (!CanRestore(*descriptors, data.compute, &why)) {
+    NoteSkip(g_skipped_restore, why);
+    return;
+  }
+  ff7rt::survey::GameBindings game;
+  ID3D12DescriptorHeap* heap = nullptr;
+  if (!MakeBindings(dev, *descriptors, data.compute, kind, shader_stage::compute, &game, &heap, &why)) {
+    NoteSkip(g_skipped_bindings, why);
+    return;
+  }
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  if (!g_manager.AtChainDispatch(list, &data.work, game)) return;
+  RestoreCompute(list, data.compute);
+  list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
+  ++g_restores;
+}
+
+// The frame and view a View constant buffer belongs to (capture::ViewKey), into data.view_key and data.view_frame:
+// its View_StateFrameIndex and View_PreViewTranslation (view_layout.h), read from the game's upload buffer, where
+// single-frame uniform buffers live. Once per list and address (a list's draws share their View). Key 0 and frame ~0
+// when the buffer is not CPU-readable.
+void ViewIdentityOf(CommandListData& data, const buffer_range& range) {
+  const uint64_t address = Address(range);
+  if (address == data.view_address) return;
+  data.view_address = address;
+  data.view_key = 0;
+  data.view_frame = 0xFFFFFFFFu;
+  auto* r = reinterpret_cast<ID3D12Resource*>(range.buffer.handle);
+  D3D12_HEAP_PROPERTIES heap = {};
+  D3D12_HEAP_FLAGS flags = {};
+  bool readable = r != nullptr && SUCCEEDED(r->GetHeapProperties(&heap, &flags));
+  readable = readable && (heap.Type == D3D12_HEAP_TYPE_UPLOAD || heap.Type == D3D12_HEAP_TYPE_READBACK ||
+                          (heap.Type == D3D12_HEAP_TYPE_CUSTOM &&
+                           heap.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE &&
+                           heap.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_UNKNOWN));
+  if (readable) {
+    const D3D12_RESOURCE_DESC desc = r->GetDesc();
+    readable = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER &&
+               range.offset + FF7RT_VIEW_STATE_FRAME_INDEX + 4 <= desc.Width;
+  }
+  void* p = nullptr;
+  if (!readable || FAILED(r->Map(0, nullptr, &p)) || p == nullptr) {
+    ++g_view_frames_unread;
+    return;
+  }
+  const uint8_t* view = static_cast<const uint8_t*>(p) + range.offset;
+  uint32_t frame = 0;
+  float translation[3] = {};
+  memcpy(&frame, view + FF7RT_VIEW_STATE_FRAME_INDEX, 4);
+  memcpy(translation, view + FF7RT_VIEW_PRE_VIEW_TRANSLATION, 12);
+  const D3D12_RANGE written = {0, 0};
+  r->Unmap(0, &written);
+  data.view_frame = frame;
+  data.view_key = ff7rt::capture::ViewKey(frame, translation);
+}
+
+// A base pass dispatch: its bindings, for the survey at the list's close.
+void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
+  ++g_runs[static_cast<int>(ff7rt::PassKind::kBase)];
+  if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kBase)) return;
+  device* dev = cmd_list->get_device();
+  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  if (descriptors == nullptr) return;
+  ff7rt::survey::GameBindings game;
+  ID3D12DescriptorHeap* heap = nullptr;
+  std::string why;
+  if (!MakeBindings(dev, *descriptors, data.graphics, ff7rt::PassKind::kBase, shader_stage::mesh, &game, &heap, &why)) {
+    NoteSkip(g_skipped_bindings, why);
+    return;
+  }
+  // The scene depth and the View for the check: the depth plane is read through an SRV of the view's format.
+  ff7rt::capture::DepthInfo depth;
+  if (data.dsv != 0) {
+    const resource r = dev->get_resource_from_view(resource_view{data.dsv});
+    const auto format = static_cast<DXGI_FORMAT>(dev->get_resource_view_desc(resource_view{data.dsv}).format);
+    const DXGI_FORMAT srv = format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS
+                            : format == DXGI_FORMAT_D32_FLOAT         ? DXGI_FORMAT_R32_FLOAT
+                            : format == DXGI_FORMAT_D24_UNORM_S8_UINT ? DXGI_FORMAT_R24_UNORM_X8_TYPELESS
+                            : format == DXGI_FORMAT_D16_UNORM         ? DXGI_FORMAT_R16_UNORM
+                                                                      : DXGI_FORMAT_UNKNOWN;
+    uint32_t param = 0;
+    if (r.handle != 0 && srv != DXGI_FORMAT_UNKNOWN &&
+        descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::mesh, 1, 0, &param) &&
+        param < data.graphics.buffers.size() && data.graphics.buffers[param].type == descriptor_type::constant_buffer) {
+      depth.depth = reinterpret_cast<ID3D12Resource*>(r.handle);
+      depth.srv_format = srv;
+      depth.view = Address(data.graphics.buffers[param].range);
+      depth.globals = game.globals;
+      ViewIdentityOf(data, data.graphics.buffers[param].range);
+      depth.view_key = data.view_key;
+      depth.view_frame = data.view_frame;
+    }
+  }
+  g_manager.AtBaseDispatch(&data.work, game, heap, depth);
+}
+
+// A masked prepass dispatch: its bindings, for the masks at the list's close.
+void AtMaskedDispatch(command_list* cmd_list, CommandListData& data) {
+  ++g_runs[static_cast<int>(ff7rt::PassKind::kMasked)];
+  if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kMasked)) return;
+  device* dev = cmd_list->get_device();
+  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  if (descriptors == nullptr) return;
+  ff7rt::survey::GameBindings game;
+  ID3D12DescriptorHeap* heap = nullptr;
+  std::string why;
+  if (!MakeBindings(dev, *descriptors, data.graphics, ff7rt::PassKind::kMasked, shader_stage::mesh, &game, &heap,
+                    &why)) {
+    NoteSkip(g_skipped_bindings, why);
+    return;
+  }
+  g_manager.AtMaskedDispatch(&data.work, game, heap);
+}
+
+bool IsChain(ff7rt::PassKind kind) {
+  return kind == ff7rt::PassKind::kCulling || kind == ff7rt::PassKind::kLod || kind == ff7rt::PassKind::kMeshlet;
+}
+
+}  // namespace
+
+bool OnDispatch(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr || !IsChain(data->current.pass)) return false;
+  const Timer timer(kCbChain);
+  AtChainDispatch(cmd_list, *data);
+  return false;
+}
+
+bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return false;
+  if (data->current.pass == ff7rt::PassKind::kBase) {
+    const Timer timer(kCbEnvironment);
+    AtBaseDispatch(cmd_list, *data);
+  } else if (data->current.pass == ff7rt::PassKind::kMasked) {
+    const Timer timer(kCbEnvironment);
+    AtMaskedDispatch(cmd_list, *data);
+  }
+  return false;
+}
+
+bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource, uint64_t, uint32_t, uint32_t) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return false;
+  const Timer timer(kCbEnvironment);
+  const ff7rt::PassKind kind = data->current.pass;
+  if (IsChain(kind) && (type == indirect_command::dispatch || type == indirect_command::unknown))
+    AtChainDispatch(cmd_list, *data);
+  else if (kind == ff7rt::PassKind::kBase &&
+           (type == indirect_command::dispatch_mesh || type == indirect_command::unknown))
+    AtBaseDispatch(cmd_list, *data);
+  else if (kind == ff7rt::PassKind::kMasked &&
+           (type == indirect_command::dispatch_mesh || type == indirect_command::unknown))
+    AtMaskedDispatch(cmd_list, *data);
+  return false;
+}
+
+namespace {
+
+constexpr uint8_t kCastsBit = 1, kMaskedBit = 2;  // a section's flags: drawn into a shadow map, cut out there by a mask
+
+uint64_t SectionKey(uint64_t index_buffer, uint64_t first_byte, uint32_t index_count) {
+  uint64_t h = index_buffer * 0x9E3779B97F4A7C15ull;
+  h ^= first_byte + 0x632BE59BD9B4E019ull + (h << 6) + (h >> 2);
+  h ^= uint64_t{index_count} + 0x85EBCA77C2B2AE63ull + (h << 6) + (h >> 2);
+  return h;
+}
+
+void NoteCaster(const CommandListData& data, uint32_t first_index, uint32_t index_count) {
+  const CommandListData::VertexBuffer& ib = data.index_buffer;
+  if (ib.buffer == 0) return;
+  const uint64_t key = SectionKey(ib.buffer, ib.offset + uint64_t{first_index} * ib.stride, index_count);
+  ++g_caster_draws;
+  std::lock_guard lock(g_casters_mutex);
+  g_casters[key] |= kCastsBit | (data.current.shadow_masked ? kMaskedBit : 0);
+}
+
+// A section's flags; before the first shadow pass everything casts.
+uint8_t CasterFlags(uint64_t key) {
+  std::lock_guard lock(g_casters_mutex);
+  if (g_casters.empty()) return kCastsBit;
+  const auto it = g_casters.find(key);
+  return it != g_casters.end() ? it->second : 0;
+}
+
+void SkipDraw(const char* why) {
+  ++g_draws_skipped;
+  std::lock_guard lock(g_draw_skip_mutex);
+  g_draw_skip_why = why;
+}
+
+// A skinned or GPU scene draw of the base pass in the frame a check samples: what our passes need, all of it checked
+// against the buffers' sizes (our root views have no bounds checks).
+void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_count, uint32_t instance_count,
+                uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) {
+  const Timer timer(kCbDraw);
+  const DrawLayout& l = data.current.layout;
+  if (!l.ok) return SkipDraw("its pipeline's inputs are not the known ones");
+  device* dev = cmd_list->get_device();
+  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  if (descriptors == nullptr) return;
+  const auto size_of = [&](uint64_t buffer) {
+    return buffer != 0 ? dev->get_resource_desc(resource{buffer}).buffer.size : 0;
+  };
+  const auto address = [](uint64_t buffer, uint64_t offset) {
+    return reinterpret_cast<ID3D12Resource*>(buffer)->GetGPUVirtualAddress() + offset;
+  };
+  ff7rt::capture::DrawRecord r;
+  r.skinned = data.current.draw == Draw::skinned;
+  ff7rt::draws::Geometry& g = r.geometry;
+  // Positions: float3, a stream of their own.
+  const CommandListData::VertexBuffer& pos = data.vertex_buffers[l.pos_slot];
+  const uint64_t pos_size = size_of(pos.buffer);
+  if (pos.buffer == 0 || pos.stride != 12 || pos.offset % 4 != 0 || pos.offset >= pos_size)
+    return SkipDraw("no float3 position stream");
+  g.positions = address(pos.buffer, pos.offset);
+  g.vertex_count = static_cast<uint32_t>(std::min<uint64_t>((pos_size - pos.offset) / 12, 0xFFFFFFFFu));
+  // Indices: 16 or 32 bits, from a 4-byte aligned address.
+  const CommandListData::VertexBuffer& ib = data.index_buffer;
+  const uint64_t ib_size = size_of(ib.buffer), first = ib.offset + uint64_t{first_index} * ib.stride;
+  if (ib.buffer == 0 || (ib.stride != 2 && ib.stride != 4) || first + uint64_t{index_count} * ib.stride > ib_size ||
+      ib_size - (first & ~uint64_t{3}) > 0xFFFFFFFFu)
+    return SkipDraw("no index buffer in range");
+  r.section = SectionKey(ib.buffer, first, index_count);
+  const uint8_t caster = CasterFlags(r.section);
+  r.casts = (caster & kCastsBit) != 0;
+  g.indices = address(ib.buffer, first & ~uint64_t{3});
+  g.index_byte_offset = static_cast<uint32_t>(first & 3);
+  g.index_bytes = static_cast<uint32_t>(ib_size - (first & ~uint64_t{3}));
+  g.index_count = index_count;
+  g.index_size = ib.stride;
+  g.base_vertex = vertex_offset;
+  ff7rt::Descriptors::Slot slot;
+  if (!descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::vertex, l.srv.reg,
+                                         l.srv.space, &slot) ||
+      slot.param >= data.graphics.tables.size() || data.graphics.tables[slot.param].handle == 0)
+    return SkipDraw("its BoneMatrices or GPU scene is in no bound table");
+  const D3D12_GPU_DESCRIPTOR_HANDLE srv = {data.graphics.tables[slot.param].handle +
+                                           uint64_t{slot.binding} * g_srv_increment};
+  r.heap = HeapOf(dev, srv.ptr);
+  if (r.heap == nullptr) return SkipDraw("its descriptor is in no known heap");
+  const auto root_range = [&](const ff7rt::Binding& b) -> const buffer_range* {
+    uint32_t param = 0;
+    if (!descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::vertex, b.reg, b.space, &param) ||
+        param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
+      return nullptr;
+    return &data.graphics.buffers[param].range;
+  };
+  const auto root_cbv = [&](const ff7rt::Binding& b) -> D3D12_GPU_VIRTUAL_ADDRESS {
+    const buffer_range* range = root_range(b);
+    return range != nullptr ? Address(*range) : 0;
+  };
+  const buffer_range* view = root_range(l.view);
+  r.view = view != nullptr ? Address(*view) : 0;
+  if (r.view == 0) return SkipDraw("no View constant buffer");
+  ViewIdentityOf(data, *view);
+  r.view_key = data.view_key;
+  r.view_frame = data.view_frame;
+  if (r.skinned) {
+    const CommandListData::VertexBuffer& skin = data.vertex_buffers[l.skin_slot];
+    const uint64_t skin_size = size_of(skin.buffer);
+    if (skin.buffer == 0 || skin.stride == 0 || skin.stride % 4 != 0 || skin.offset % 4 != 0 ||
+        skin.offset >= skin_size || skin_size - skin.offset > 0xFFFFFFFFu)
+      return SkipDraw("no skin stream");
+    g.skin = address(skin.buffer, skin.offset);
+    g.skin_stride = skin.stride;
+    g.skin_bytes = static_cast<uint32_t>(skin_size - skin.offset);
+    g.index_at = l.index_at;
+    g.weight_at = l.weight_at;
+    g.extra_index_at = l.extra_index_at;
+    g.extra_weight_at = l.extra_weight_at;
+    g.bones = srv;
+    r.primitive = root_cbv(l.primitive);
+    if (r.primitive == 0) return SkipDraw("no Primitive constant buffer");
+  } else {
+    const CommandListData::VertexBuffer& ids = data.vertex_buffers[l.id_slot];
+    const uint64_t ids_size = size_of(ids.buffer),
+                   at = ids.offset + uint64_t{first_instance} * ids.stride + l.id_offset;
+    if (ids.buffer == 0 || ids.stride < 4 || at % 4 != 0 || instance_count == 0 ||
+        at + uint64_t{instance_count - 1} * ids.stride + 4 > ids_size || ids_size - at > 0xFFFFFFFFu)
+      return SkipDraw("no primitive ID stream in range");
+    r.ids = address(ids.buffer, at);
+    r.id_stride = ids.stride;
+    r.id_bytes = static_cast<uint32_t>(ids_size - at);
+    r.instance_count = instance_count;
+    r.scene = srv;
+  }
+  // A section the game's shadow pass cuts out by its mask: the base pass's descriptor of the mask and its UVs.
+  if ((caster & kMaskedBit) != 0 && l.uv_slot != 0xFF && l.mask.reg != 0xFF) {
+    const CommandListData::VertexBuffer& uv = data.vertex_buffers[l.uv_slot];
+    const uint64_t uv_size = size_of(uv.buffer), uv_from = uv.offset + l.uv_at;
+    ff7rt::Descriptors::Slot mask_slot;
+    if (uv.buffer != 0 && uv.stride >= 4 && uv_from % 4 == 0 && uv_from + 4 <= uv_size &&
+        descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::pixel,
+                                          l.mask.reg, l.mask.space, &mask_slot) &&
+        mask_slot.param < data.graphics.tables.size() && data.graphics.tables[mask_slot.param].handle != 0) {
+      r.mask = {data.graphics.tables[mask_slot.param].handle + uint64_t{mask_slot.binding} * g_srv_increment};
+      if (HeapOf(dev, r.mask.ptr) == r.heap) {
+        g.uvs = address(uv.buffer, uv_from);
+        g.uv_stride = uv.stride;
+        g.uv_bytes = static_cast<uint32_t>(std::min<uint64_t>(uv_size - uv_from, 0xFFFFFFFFu));
+        r.masked = true;
+      }
+    }
+  }
+  g_manager.AtDraw(&data.work, r);
+  ++g_draws_recorded;
+  if (!r.casts) ++g_draws_not_casting;
+  if (r.masked) ++g_draws_masked;
+}
+
+void SkipSun(const std::string& why) {
+  ++g_sun_skipped;
+  std::lock_guard lock(g_sun_skip_mutex);
+  g_sun_skip_why = why;
+}
+
+// A sun shadow projection draw: its render target is the light attenuation texture (B8G8R8A8 in Kalm; any single-sample
+// 2D format is taken, in case another add-on such as RenoDX upgraded it: the pass makes a pipeline per format), in
+// RENDER_TARGET now.
+void NoteAttenuation(command_list* cmd_list, CommandListData& data) {
+  ++g_sun_projection_draws;
+  if (data.rtv_count == 0 || data.rtvs[0] == 0) return;
+  device* dev = cmd_list->get_device();
+  const resource r = dev->get_resource_from_view(resource_view{data.rtvs[0]});
+  if (r.handle == 0) return;
+  auto* texture = reinterpret_cast<ID3D12Resource*>(r.handle);
+  const D3D12_RESOURCE_DESC desc = texture->GetDesc();
+  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
+      desc.DepthOrArraySize != 1)
+    return;
+  data.attenuation = texture;
+  data.attenuation_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+}
+
+// The sun's light draw: its view's TLAS, then our visibility into the light attenuation texture, then the game's
+// state back for its draw.
+void AtSunDraw(command_list* cmd_list, CommandListData& data) {
+  ++g_sun_draws;
+  if (!g_sun_enabled || !g_sun_ready || !g_manager_ready || !data.usable) return;
+  const Timer timer(kCbSun);
+  if (data.attenuation == nullptr) return SkipSun("no sun shadow projection before it in its command list");
+  if (data.in_render_pass) return SkipSun("drawn inside a render pass");
+  if (data.rtv_count == 0) return SkipSun("no render targets known");
+  device* dev = cmd_list->get_device();
+  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  if (descriptors == nullptr) return;
+  std::string why;
+  if (!CanRestore(*descriptors, data.graphics, &why, "graphics")) return SkipSun(why);
+  const SunLayout& l = data.current.sun;
+  // The game's descriptors of the scene depth and G-buffers A and B in its pixel shader's table.
+  const auto table_entry = [&](const ff7rt::Binding& b, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
+    ff7rt::Descriptors::Slot slot;
+    if (!descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::pixel, b.reg,
+                                           b.space, &slot) ||
+        slot.param >= data.graphics.tables.size() || data.graphics.tables[slot.param].handle == 0)
+      return false;
+    handle->ptr = data.graphics.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
+    return true;
+  };
+  const auto root_range = [&](const ff7rt::Binding& b) -> const buffer_range* {
+    uint32_t param = 0;
+    if (!descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, b.reg, b.space, &param) ||
+        param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
+      return nullptr;
+    return &data.graphics.buffers[param].range;
+  };
+  ff7rt::sun::Inputs in;
+  if (!table_entry(l.depth, &in.depth) || !table_entry(l.gbuffer_a, &in.gbuffer_a) ||
+      !table_entry(l.gbuffer_b, &in.gbuffer_b))
+    return SkipSun("the scene depth or G-buffers are in no bound table (" + descriptors->Describe(data.graphics.layout) +
+                   ")");
+  const buffer_range* view = root_range(l.view);
+  const buffer_range* light = root_range(l.light);
+  in.view = view != nullptr ? Address(*view) : 0;
+  in.light = light != nullptr ? Address(*light) : 0;
+  if (in.view == 0 || in.light == 0) return SkipSun("no View or DeferredLightUniforms constant buffer");
+  ViewIdentityOf(data, *view);  // the view whose scene the rays trace
+  const uint64_t view_key = data.view_key;
+  in.attenuation = data.attenuation;
+  in.attenuation_state = data.attenuation_state;
+  in.normal_bias = g_normal_bias;
+  in.normal_scale = g_normal_scale;
+  in.light_bias = g_light_bias;
+  in.hair_bias = g_hair_bias;
+  // The game's state as it set it in this list.
+  ff7rt::sun::GameState game;
+  game.root_signature = reinterpret_cast<ID3D12RootSignature*>(data.graphics.layout.handle);
+  const size_t params = std::max({data.graphics.tables.size(), data.graphics.buffers.size(),
+                                  data.graphics.constants.size()});
+  game.args.resize(params);
+  for (size_t i = 0; i < params; ++i) {
+    ff7rt::sun::GameState::RootArg& a = game.args[i];
+    if (i < data.graphics.tables.size() && data.graphics.tables[i].handle != 0) {
+      a.kind = ff7rt::sun::GameState::RootArg::Kind::kTable;
+      a.value = data.graphics.tables[i].handle;
+    } else if (i < data.graphics.buffers.size() && Address(data.graphics.buffers[i].range) != 0) {
+      const descriptor_type type = data.graphics.buffers[i].type;
+      a.kind = type == descriptor_type::constant_buffer               ? ff7rt::sun::GameState::RootArg::Kind::kCbv
+               : type == descriptor_type::buffer_shader_resource_view ? ff7rt::sun::GameState::RootArg::Kind::kSrv
+               : type == descriptor_type::buffer_unordered_access_view ? ff7rt::sun::GameState::RootArg::Kind::kUav
+                                                                       : ff7rt::sun::GameState::RootArg::Kind::kNone;
+      a.value = Address(data.graphics.buffers[i].range);
+    } else if (i < data.graphics.constants.size() && !data.graphics.constants[i].empty()) {
+      a.kind = ff7rt::sun::GameState::RootArg::Kind::kConstants;
+      a.constants = data.graphics.constants[i];
+    }
+  }
+  game.pipeline = reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline);
+  game.topology = data.topology;
+  game.render_target_count = data.rtv_count;
+  for (uint32_t i = 0; i < data.rtv_count; ++i) game.render_targets[i].ptr = static_cast<SIZE_T>(data.rtvs[i]);
+  game.depth_stencil.ptr = static_cast<SIZE_T>(data.dsv);
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  // The view's scene is built here (a compute pass and the TLAS, at its first sun's draw): the game's compute state,
+  // when it set one in this list, goes back after it (none before the sun's draw in Kalm's lighting list).
+  const bool compute_set = data.compute.layout != 0;
+  if (compute_set && !CanRestore(*descriptors, data.compute, &why)) return SkipSun(why);
+  ff7rt::capture::Manager::SceneView scene;
+  if (!g_manager.AtSunDraw(list, &data.work, in.view, view_key, &scene, &why)) return SkipSun(why);
+  if (compute_set) RestoreCompute(list, data.compute);
+  in.tlas = scene.tlas;
+  in.records = scene.records;
+  in.uv_soup = scene.uv_soup;
+  in.masks = scene.masks;
+  bool recorded = false;
+  {
+    std::lock_guard lock(g_sun_mutex);
+    recorded = g_sun_pass.Record(list, in, game, &why);
+  }
+  g_manager.AtSunPassDone(list, &data.work);
+  if (recorded) {
+    ++g_sun_passes;
+  } else {
+    if (game.pipeline != nullptr) list->SetPipelineState(game.pipeline);  // the scene's compute pass changed it
+    SkipSun(why);
+  }
+}
+
+}  // namespace
+
+bool OnDraw(command_list* cmd_list, uint32_t, uint32_t, uint32_t, uint32_t) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return false;
+  if (data->current.sun_projection)
+    NoteAttenuation(cmd_list, *data);
+  else if (data->current.sun_light)
+    AtSunDraw(cmd_list, *data);
+  return false;
+}
+
+bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index,
+                   int32_t vertex_offset, uint32_t first_instance) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return false;
+  if (data->current.sun_projection) {
+    NoteAttenuation(cmd_list, *data);
+    return false;
+  }
+  if (data->current.sun_light) {
+    AtSunDraw(cmd_list, *data);
+    return false;
+  }
+  if (data->current.shadow_depth) NoteCaster(*data, first_index, index_count);
+  if (data->current.draw == Draw::none) return false;
+  ++g_draws[static_cast<int>(data->current.draw)];
+  // The base pass draws into the G-buffer (seven targets); prepass, shadow and velocity draws bind at most one.
+  if (g_manager_ready && data->usable && data->render_targets >= 4 && g_manager.WantsDraws())
+    RecordDraw(cmd_list, *data, index_count, instance_count, first_index, vertex_offset, first_instance);
+  return false;
+}
+
+// Just before the game closes the command list: the base pass surveys, cuts and readback copies. Nothing of the
+// game's follows in this list, so nothing needs putting back.
+void OnCloseCommandList(command_list* cmd_list) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  // Lists with our work: readbacks, base pass or masked prepass dispatches (the masked prepass runs in lists of its
+  // own, with no base pass), or the check frame's draws.
+  if (data == nullptr || !data->usable ||
+      (data->work.records.empty() && data->work.bases.empty() && data->work.masked.empty() &&
+       data->work.draws.empty()))
+    return;
+  const Timer timer(kCbClose);
+  g_manager.AtClose(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), &data->work);
+}
+
+void OnExecuteCommandList(command_queue* queue, command_list* cmd_list) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr || !data->work.HasWork()) return;
+  const Timer timer(kCbSubmit);
+  g_manager.AtExecute(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()), &data->work);
+}
+
+}  // namespace ff7rt::addon
