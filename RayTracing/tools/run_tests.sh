@@ -2,11 +2,11 @@
 # Runs every offline test (docs/plan.md says what each one checks) on the Kalm capture's dumps in captures/, after
 # build.ps1. Each test's whole output goes to build/test_output/<name>.txt and its last line is printed here with its
 # exit code. Extra arguments go to the manager, masked scene and sun tests (--gbv: GPU-based validation, as before a
-# commit). The reflection tests use the Windows SDK's dxcompiler.dll, next to the dxc that CMake found.
+# commit). The reflection tests use the dxcompiler.dll next to the dxc that CMake found (DXC_EXE).
 cd "$(dirname "$0")/.." || exit 2
 C=captures
 O=build/test_output
-D=$(dirname "$(grep '^DXC:FILEPATH=' build/CMakeCache.txt | cut -d= -f2)")
+D=$(dirname "$(grep '^DXC_EXE:FILEPATH=' build/CMakeCache.txt | cut -d= -f2)")
 mkdir -p $O
 failed=0
 r() {

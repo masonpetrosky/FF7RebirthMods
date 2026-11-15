@@ -8,12 +8,12 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>")
 
-# Our compute shaders, compiled to DXIL headers with the Windows SDK's dxc (which signs them with the dxil.dll next to
-# it): shader(<symbol> <file> <profile> <entry> [<NAME=value> ...]) writes ${SHADER_DIR}/<symbol>.h, compiled with those
-# defines. (NPC Motion's rule.)
-find_program(FXC fxc REQUIRED)
-get_filename_component(SDK_BIN_DIR ${FXC} DIRECTORY)
-find_program(DXC dxc HINTS ${SDK_BIN_DIR} NO_DEFAULT_PATH REQUIRED)
+# Our compute shaders, compiled to DXIL headers with the DirectX Shader Compiler release our add-ons ship (v1.9.2609,
+# the latest; its dxil.dll next to it signs them), the shared copy in Documents\Tools\DXC unless DXC_DIR names another
+# bin\x64: shader(<symbol> <file> <profile> <entry> [<NAME=value> ...]) writes ${SHADER_DIR}/<symbol>.h, compiled with
+# those defines. (NPC Motion's rule, which takes the Windows SDK's older dxc.)
+set(DXC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../Tools/DXC/v1.9.2609/bin/x64" CACHE PATH "A DXC release's bin\\x64")
+find_program(DXC_EXE dxc HINTS ${DXC_DIR} NO_DEFAULT_PATH REQUIRED)
 set(SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 set(SHADER_HEADERS)
 function(shader symbol file profile entry)
@@ -25,7 +25,7 @@ function(shader symbol file profile entry)
   add_custom_command(
     OUTPUT ${header}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
-    COMMAND ${DXC} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -I ${CMAKE_CURRENT_SOURCE_DIR}/src ${defines} -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
+    COMMAND ${DXC_EXE} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -I ${CMAKE_CURRENT_SOURCE_DIR}/src ${defines} -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
     DEPENDS src/${file} src/decode_core.hlsli src/alpha.hlsli src/view_layout.h
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)

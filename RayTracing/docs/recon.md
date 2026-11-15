@@ -370,6 +370,29 @@ with `tools/shadow_draws_report.py`.
   cascade's characters about half are out of view (54 Primitive buffers to the 59 also in the base pass).
 - Order: the cascades' lists run (11119) before the base pass's lists and the lighting (14481).
 
+## The cruise ship's deck: two captures (2026-11-15)
+
+Sessions 14 and 15 were on the cruise ship's deck (not a town square). The user took two captures there under
+RenderDoc 1.47 (`..\FF7RebirthMods\captures\ff7r_frame7739.rdc` by the Midship Market and its crowd,
+`ff7r_frame10115.rdc` on the upper deck with the yoga class and its mats), rendered at 1920 x 1080 (no DLSS under
+RenderDoc). `tools/rdc_shadow_draws.py` over every draw, read with `tools/shadow_draws_report.py`:
+- As in Kalm, every shadow draw's View has the base pass's frame index and translation (four View buffers at the
+  market), and a character drawn in both passes has the same Primitive buffer, bones and LocalToWorld (171 of 171
+  draws at the market, 183 of 183 on the upper deck). At the market a third viewport, 504 x 504 (115 draws), beside
+  the two 2040 x 2040 cascades.
+- At the market 116 of the 211 characters' Primitive buffers the shadow passes draw are not in the base pass, nor
+  are 84 props' primitive IDs (98 instances): over half the casters near enough to cast are out of view. 52
+  characters drawn only in the base pass, 37-84 m away (beyond the cascades), cast nothing in the game. On the upper
+  deck, looking down, every caster is in view.
+- The flat shapes on the ground (session 14's misses): the pixel history of the scene depth at four points on the
+  yoga mats (`tools/rdc_pixel_history.py`) has their depth written by mesh-shader dispatches of another kind: one
+  `IndirectDispatchMesh(1, 1, 1)` per mesh, binding `View_PrimitiveSceneData`, `MeshShaderParameters_Meshlets`,
+  `MeshShaderParameters_UniqueVertexIndices`, `MeshShaderParameters_PrimitiveIndices`,
+  `LocalVF_VertexFetch_PositionBuffer` and `MeshletIndicesSRV` (mesh shader 80541, depth only, in the prepass), and
+  again in the base pass with seven targets and the UVs (80736): GPU scene meshes drawn by mesh shaders, neither the
+  environment's chains nor a vertex shader draw. That is the draw kind the capture lacks. The dark panels and the
+  planks around them are the environment's.
+
 ## Our sun shadows against the game's (2026-11-08, offline)
 
 `tests/sun_shadow_test.cpp` on Kalm: one ray per pixel (`src/sun_shadow.hlsl`) from the scene depth's surface, offset
@@ -680,7 +703,7 @@ game; clean under GPU-based validation.
 ## Session 14 (2026-11-15 00:28-00:35, stage 2 build 1, 9ba30e2): our sun shadows in game
 
 The first session with our shadows on screen (`captures/session14`: the check images; the log read with the session
-summary script, one line per 10-second window). Daylight in a town square with palms and a crowd; standing still about
+summary script, one line per 10-second window). Daylight on the cruise ship's deck, with palms and a crowd; standing still about
 three minutes with ours, 24 seconds with the game's (M4), then ours and walking for a minute. Frame generation was off
 (one present per sun draw).
 - Our pass ran on every one of the game's sun draws (447-1,073 a window, none skipped); one sun light pipeline, two
@@ -710,7 +733,7 @@ three minutes with ours, 24 seconds with the game's (M4), then ours and walking 
 ## Session 15 (2026-11-15 11:01-11:07, stage 2 build 2, ed0552b): switching kept, frame generation, casters lost
 
 `captures/session15`: the check images and the log (`ReShade.log`, read with `tools/session_summary.py`). Session
-14's town square (daylight, palms, the crowd). Standing about 90 seconds with ours, 26 seconds with the game's (M4,
+14's spot on the cruise ship's deck (daylight, palms, the crowd). Standing about 90 seconds with ours, 26 seconds with the game's (M4,
 11:03:47-11:04:13), ours again 50 seconds, a minute walking through the crowd, the options menu, frame generation on
 (one sun draw per two presents) standing 30 seconds and walking 30 seconds, the menu again, quit. A clean exit
 (ReShade's warning about a command queue's reference count, as in session 14: not ours).

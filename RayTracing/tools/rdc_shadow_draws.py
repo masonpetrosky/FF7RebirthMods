@@ -4,8 +4,10 @@ view): per indexed skinned or GPU scene draw, what our passes would take from it
 Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_shadow_draws.py and:
   RDC_FILE    path to the .rdc capture
   RDC_OUT     output directory (created)
-  RDC_RANGES  comma-separated event ranges first-last (Kalm: the cascades 8912-11031, the base pass 12323-13958)
-Writes draws.json: per draw its event, vertex shader, viewport, counts, the vertex shader's constant buffers (name:
+  RDC_RANGES  optional: comma-separated event ranges first-last (Kalm: the cascades 8912-11031, the base pass
+              12323-13958); every indexed draw when not set
+Writes draws.json: per draw its event, vertex shader, viewport, colour targets bound (the base pass: four or more),
+counts, the vertex shader's constant buffers (name:
 resource, offset, size) and read-only resources (name: resource, offset, size), its vertex inputs (name, slot,
 format, offset) and the vertex buffers bound (resource, offset, stride, size), the index buffer; read from the
 buffers: the View's PreViewTranslation (+1248) and StateFrameIndex (+2800), the Primitive's LocalToWorld (skinned),
@@ -21,7 +23,7 @@ import renderdoc as rd
 
 CAPTURE = os.environ["RDC_FILE"]
 OUT_DIR = os.environ["RDC_OUT"]
-RANGES = [tuple(int(x) for x in r.split("-")) for r in os.environ["RDC_RANGES"].split(",") if r.strip()]
+RANGES = [tuple(int(x) for x in r.split("-")) for r in os.environ.get("RDC_RANGES", "").split(",") if r.strip()]
 os.makedirs(OUT_DIR, exist_ok=True)
 
 
@@ -37,7 +39,7 @@ def all_actions(actions, out):
 
 
 def in_ranges(eid):
-    return any(first <= eid <= last for first, last in RANGES)
+    return not RANGES or any(first <= eid <= last for first, last in RANGES)
 
 
 def floats(controller, resource, offset, count):
@@ -68,7 +70,9 @@ def describe(controller, a):
         cbs[block.name] = {"resource": int(d.resource), "offset": int(d.byteOffset), "size": int(d.byteSize)}
         cb_ids[block.name] = d.resource
     v = pipe.GetViewport(0)
+    targets = sum(1 for t in pipe.GetOutputTargets() if t.resource != rd.ResourceId.Null())
     record = {"eid": a.eventId, "vs": int(refl.resourceId), "viewport": [v.x, v.y, v.width, v.height],
+              "targets": targets,
               "instances": int(a.numInstances), "indices": int(a.numIndices), "indexOffset": int(a.indexOffset),
               "baseVertex": int(a.baseVertex), "instanceOffset": int(getattr(a, "instanceOffset", 0)),
               "cbs": cbs, "srvs": srvs}

@@ -2,7 +2,8 @@
 tools/rdc_shadow_draws.py's draws.json: the Views each binds, the characters (Primitive buffers) and props
 (primitive IDs) drawn in one and not the other, where the shadow-only ones are, the vertex inputs and bindings.
 
-python tools/shadow_draws_report.py <draws.json> <first base pass event>
+python tools/shadow_draws_report.py <draws.json>
+A shadow draw binds ShadowDepthPass; a base pass draw has four or more colour targets (the G-buffer).
 """
 import collections
 import json
@@ -10,9 +11,8 @@ import math
 import sys
 
 draws = json.load(open(sys.argv[1]))
-first_base = int(sys.argv[2])
-shadow = [d for d in draws if d['eid'] < first_base and 'ShadowDepthPass' in d['cbs']]
-base = [d for d in draws if d['eid'] >= first_base and 'ShadowDepthPass' not in d['cbs']]
+shadow = [d for d in draws if 'ShadowDepthPass' in d['cbs']]
+base = [d for d in draws if 'ShadowDepthPass' not in d['cbs'] and d.get('targets', 0) >= 4]
 print('draws: %d shadow, %d base pass (of %d)' % (len(shadow), len(base), len(draws)))
 
 

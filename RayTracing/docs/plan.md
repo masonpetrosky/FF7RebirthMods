@@ -329,7 +329,7 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
       every one of the game's sun draws).
 - [ ] Checks at three spots (Costa del Sol bar, a Kalm street, the Grasslands): no light leaks and no shadow acne
       where the game's shadows are right; contact shadows under feet and props; leaves cast leaf-shaped shadows.
-      Session 14 at one spot (a town square with palms): "it looked good", more defined and higher resolution than
+      Session 14 at one spot (the cruise ship's deck, palms): "it looked good", more defined and higher resolution than
       the game's shadows.
 - [ ] Flicker A/B (`noise_session.py`) and cost (`perf_session.py`): at most 1.5 ms at 4K with DLSS Performance.
       Session 14: our GPU work 1.6 ms a frame there (96.5 against 112.0 fps with the game's), 1 ms of it the
@@ -479,6 +479,10 @@ compute work comes before it in that list.
 **Open in stage 2:**
 - *Casters off screen:* our characters and props come from the base pass, so one outside the view casts no shadow
   into it; the shadow depth passes draw them (with their bones and transforms), to take from there: build 3 (1).
+- *The flat shapes on the ground* (the yoga mats on the ship's deck; `docs/recon.md`, "The cruise ship's deck"):
+  GPU scene meshes drawn by mesh shaders, one dispatch a mesh (`MeshShaderParameters_*`), a third draw kind beside
+  the environment's chains and the vertex shader draws; to capture like the props (their primitive IDs and the
+  GPU scene), with the frame 10115 capture to test on.
 - *Penumbra:* the sun's disk (`SourceRadius`, 0.0047) by one jittered ray a pixel a frame, blue noise over frames, left
   to the game's temporal upscaler (and Ray Reconstruction later): physically about 1 cm per metre, much sharper than
   the game's blurred cascades.
