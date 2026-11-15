@@ -30,6 +30,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -103,10 +104,15 @@ struct PixelPassResult {
   uint64_t xy_differ = 0, zw_changed = 0, draw_differs = 0;
 };
 
+// `prepare` (when given) runs in the "ours" run's list just before our pass and may fill in the scene's addresses (the
+// manager's AtSunDraw); `finish` runs after the game's draw in that list.
+using PassHook = std::function<bool(ID3D12GraphicsCommandList*, ff7rt::sun::Inputs*)>;
+
 PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::sun::Inputs& given, ID3D12Resource* depth,
                                ID3D12Resource* gbuffer_a, ID3D12Resource* gbuffer_b,
                                const std::vector<uint8_t>& attenuation, const std::vector<uint32_t>& expected,
-                               uint32_t width, uint32_t height, std::string* why) {
+                               uint32_t width, uint32_t height, std::string* why, const PassHook& prepare = nullptr,
+                               const PassHook& finish = nullptr) {
   PixelPassResult result;
   ID3D12Device* device = gpu.device;
   // The game's textures: the attenuation texture (a render target, in ALL_SHADER_RESOURCE at the draw, as in game),
@@ -284,8 +290,13 @@ PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::sun::Inputs& 
         list->RSSetViewports(1, &viewport);
         list->RSSetScissorRects(1, &scissor);
         list->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
-        if (ours) result.ran = pass.Record(list, in, game, why);
+        if (ours) {
+          ff7rt::sun::Inputs here = in;
+          result.ran = (!prepare || prepare(list, &here)) && pass.Record(list, here, game, why);
+          if (!result.ran && why->empty()) *why = "the scene was not there at the sun's draw";
+        }
         list->DrawInstanced(4, 1, 0, 0);
+        if (ours && finish) finish(list, nullptr);
         for (ID3D12Resource* r : {depth, gbuffer_a, gbuffer_b})
           ff7rt::compute::Transition(list, r, kShaderResource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         ff7rt::compute::Transition(list, atten, kShaderResource, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -410,6 +421,7 @@ int main(int argc, char** argv) {
   ff7rt::capture::ListWork work;
   int frame = 0;
   std::vector<ff7rt::capture::CheckResult> checks;
+  std::function<void()> lighting;  // when set, runs after the frame's lists and before its present
   const auto run_frame = [&]() {
     ID3D12CommandAllocator* allocator = nullptr;
     gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
@@ -426,6 +438,7 @@ int main(int argc, char** argv) {
     manager.AtExecute(gpu.queue(), &work);
     ID3D12CommandList* lists[] = {list};
     gpu.queue()->ExecuteCommandLists(1, lists);
+    if (lighting) lighting();
     manager.AtPresent(gpu.queue());
     gpu.queue()->Signal(idle, frame + 1);
     idle->SetEventOnCompletion(frame + 1, event);
@@ -610,6 +623,54 @@ int main(int argc, char** argv) {
     check(r.xy_differ == 0, "the pass in game form differs from the compute form");
     check(r.zw_changed == 0, "the pass changed the game's .z or .w");
     check(r.draw_differs == 0, "the game's draw after our pass is not the one over the expected texture");
+
+    // The same in a frame of its own, as in game: the frame's environment instances at its base pass close, its
+    // characters and props at their list's close, then in a "lighting" list the frame's TLAS at the sun's draw
+    // (AtSunDraw) and our pass with it.
+    ff7rt::capture::ListWork sun_work;
+    ff7rt::capture::Manager::SceneView scene;
+    PixelPassResult framed;
+    std::string framed_why;
+    lighting = [&]() {
+      framed = CheckPixelPass(
+          gpu, in, depth, gbuffer, gbuffer_b, attenuation, ours, width, height, &framed_why,
+          [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs* pass_in) {
+            if (!manager.AtSunDraw(list, &sun_work, &scene, &framed_why)) return false;
+            pass_in->tlas = scene.tlas;
+            pass_in->records = scene.records;
+            pass_in->uv_soup = scene.uv_soup;
+            pass_in->masks = scene.masks;
+            return true;
+          },
+          [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs*) {
+            manager.AtSunPassDone(list, &sun_work);
+            manager.AtClose(list, &sun_work);
+            return true;
+          });
+      manager.AtExecute(gpu.queue(), &sun_work);
+    };
+    run_frame();
+    lighting = nullptr;
+    for (int i = 0; i < 4; ++i) run_frame();  // the timings read back
+    const ff7rt::capture::Manager::Stats st = manager.stats();
+    std::printf("pass in a frame of its own: %s; the frame's TLAS %u instances; .x and .y differ from the compute form "
+                "on %llu pixels, .z and .w changed on %llu; the game's draw after it differs on %llu pixels. Scene: "
+                "sections built %llu, refit %llu, kept %llu, waiting %llu; environment instances %llu, TLASes %llu; "
+                "GPU: characters and props %.3f ms, scene %.3f ms, sun pass %.3f ms (whole run)\n",
+                framed.ran ? "ran" : framed_why.c_str(), scene.instances,
+                static_cast<unsigned long long>(framed.xy_differ), static_cast<unsigned long long>(framed.zw_changed),
+                static_cast<unsigned long long>(framed.draw_differs), static_cast<unsigned long long>(st.sections_built),
+                static_cast<unsigned long long>(st.sections_refit), static_cast<unsigned long long>(st.sections_kept),
+                static_cast<unsigned long long>(st.sections_waiting),
+                static_cast<unsigned long long>(st.scene_environments), static_cast<unsigned long long>(st.scene_tlases),
+                st.gpu_ns[ff7rt::capture::Manager::kDraws] / 1e6, st.gpu_ns[ff7rt::capture::Manager::kScene] / 1e6,
+                st.gpu_ns[ff7rt::capture::Manager::kSunPass] / 1e6);
+    check(framed.ran, "the pass in a frame of its own did not run: " + framed_why);
+    check(framed.xy_differ == 0, "the frame's TLAS gives other shadows than the check's");
+    check(framed.zw_changed == 0 && framed.draw_differs == 0, "the game's state or texture after the framed pass");
+    check(st.sections_refit != 0, "no character was refit");
+    check(st.gpu_ns[ff7rt::capture::Manager::kSunPass] != 0 && st.gpu_ns[ff7rt::capture::Manager::kScene] != 0,
+          "the scene's or the pass's timings were not read back");
   }
 
   // Against the game's .x (byte 2 of B8G8R8A8). Where the game has a shadow within 6 pixels (a box filter of its

@@ -13,7 +13,10 @@
 //   4. Every bone moved by (0, 0, 25) cm, the characters skinned again into the same soup and their BLASes refit in
 //      place: their triangles equal a CPU skinning with the moved bones, and rays through the moved centroids hit.
 //   5. The fingerprints are the same after the refit (they hash the unskinned data).
-// draws_test <draws reference folder> [--gbv]
+// With --timing (no debug layer, as in the game) it also times, by GPU timestamps over 20 runs, what stage 2 does every
+// frame: the characters skinned again and refit, all of them and those that cast only; against building every section
+// from scratch (the check's way until now).
+// draws_test <draws reference folder> [--gbv | --timing]
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -22,6 +25,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -118,8 +122,9 @@ int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);
   const std::filesystem::path root = argv[1];
   const bool gbv = argc > 2 && std::string(argv[2]) == "--gbv";
+  const bool timing = argc > 2 && std::string(argv[2]) == "--timing";
   ff7rt::test::Gpu gpu;
-  if (!gpu.Init(gbv)) return 2;
+  if (!gpu.Init(gbv, !timing)) return 2;
   ID3D12Device5* device5 = nullptr;
   std::string error;
   if (FAILED(gpu.device->QueryInterface(IID_PPV_ARGS(&device5))) || !ff7rt::draws::Initialize(gpu.device, &error) ||
@@ -166,6 +171,7 @@ int main(int argc, char** argv) {
 
   // BLASes: one per section in one buffer, scratch for a build or an update each.
   uint64_t blas_bytes = 0, scratch_bytes = 0;
+  uint64_t build_scratch_skinned = 0, update_scratch_skinned = 0, blas_skinned = 0;
   const auto align = [](uint64_t v) { return (v + 255) & ~uint64_t{255}; };
   for (size_t i = 0; i < draws.size(); ++i) {
     const Draw& d = draws[i];
@@ -182,7 +188,14 @@ int main(int argc, char** argv) {
     b.scratch_offset = scratch_bytes;
     blas_bytes += align(info.ResultDataMaxSizeInBytes);
     scratch_bytes += align(std::max(info.ScratchDataSizeInBytes, info.UpdateScratchDataSizeInBytes));
+    if (d.skinned()) {
+      build_scratch_skinned += align(info.ScratchDataSizeInBytes);
+      update_scratch_skinned += align(info.UpdateScratchDataSizeInBytes);
+      blas_skinned += align(info.ResultDataMaxSizeInBytes);
+    }
   }
+  std::printf("characters' BLASes %.1f MB; scratch to build them all %.1f MB, to refit them all %.2f MB\n",
+              blas_skinned / 1048576.0, build_scratch_skinned / 1048576.0, update_scratch_skinned / 1048576.0);
   for (Built& b : built) b.inputs.pGeometryDescs = b.descs.data();
   ID3D12Resource* blas = gpu.Accel(blas_bytes);
   ID3D12Resource* scratch = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, scratch_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -492,6 +505,79 @@ int main(int argc, char** argv) {
       if (draws[i].skinned()) changed += counters_1[4 * i] != counters_2[4 * i] || counters_1[4 * i + 1] != counters_2[4 * i + 1];
     check(changed == 0, std::to_string(changed) + " characters' fingerprints changed with the pose");
     std::printf("fingerprints: %d of %u characters' changed with the pose\n", changed, skinned);
+  }
+
+  if (timing) {
+    // What stage 2 pays every frame: skin and refit (all characters; the casters only), against building everything.
+    ID3D12QueryHeap* queries = nullptr;
+    D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 8, 0};
+    gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+    ID3D12Resource* stamps = gpu.Buffer(D3D12_HEAP_TYPE_READBACK, 64, D3D12_RESOURCE_FLAG_NONE);
+    UINT64 frequency = 1;
+    gpu.queue()->GetTimestampFrequency(&frequency);
+    const auto timed = [&](const std::function<bool(const Draw&)>& which, bool update) {
+      double total = 0;
+      constexpr int kRuns = 20;
+      for (int run = 0; run < kRuns; ++run) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          ID3D12DescriptorHeap* heaps[] = {heap};
+          list->SetDescriptorHeaps(1, heaps);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+          for (size_t i = 0; i < draws.size(); ++i) {
+            if (!which(draws[i])) continue;
+            ff7rt::draws::Outputs out;
+            out.soup = soup->GetGPUVirtualAddress();
+            out.soup_first = built[i].soup_first;
+            out.soup_triangles = total_triangles;
+            out.counters = counters->GetGPUVirtualAddress();
+            out.counters_offset = static_cast<uint32_t>(i * 16);
+            ff7rt::draws::RecordGeometry(list, fake.Geometry(draws[i]), out);
+          }
+          ff7rt::compute::Transition(list, soup, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          ID3D12GraphicsCommandList4* list4 = nullptr;
+          list->QueryInterface(IID_PPV_ARGS(&list4));
+          for (size_t i = 0; i < draws.size(); ++i) {
+            if (!which(draws[i])) continue;
+            const Built& b = built[i];
+            D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
+            desc.DestAccelerationStructureData = blas->GetGPUVirtualAddress() + b.blas_offset;
+            desc.Inputs = b.inputs;
+            if (update && draws[i].skinned()) {
+              desc.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+              desc.SourceAccelerationStructureData = desc.DestAccelerationStructureData;
+            }
+            desc.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress() + b.scratch_offset;
+            list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+          }
+          list4->Release();
+          ff7rt::compute::UavBarrier(list);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+        });
+        uint64_t* t = nullptr;
+        stamps->Map(0, nullptr, reinterpret_cast<void**>(&t));
+        if (run > 0) total += double(t[1] - t[0]) / double(frequency) * 1000.0;  // the first run warms up
+        stamps->Unmap(0, nullptr);
+      }
+      return total / (kRuns - 1);
+    };
+    uint64_t all_tris = 0, caster_tris = 0;
+    uint32_t casters = 0;
+    for (const Draw& d : draws)
+      if (d.skinned()) {
+        all_tris += d.triangles();
+        if (d.casts) caster_tris += d.triangles(), ++casters;
+      }
+    const double refit_all = timed([](const Draw& d) { return d.skinned(); }, true);
+    const double refit_casters = timed([](const Draw& d) { return d.skinned() && d.casts; }, true);
+    const double build_all = timed([](const Draw&) { return true; }, false);
+    std::printf("timing (GPU, per frame): characters skinned and refit %.3f ms (%u sections, %llu triangles); casters "
+                "only %.3f ms (%u sections, %llu triangles); every section built from scratch %.3f ms\n",
+                refit_all, skinned, static_cast<unsigned long long>(all_tris), refit_casters, casters,
+                static_cast<unsigned long long>(caster_tris), build_all);
+    stamps->Release();
+    queries->Release();
   }
 
   const UINT64 errors = gpu.DebugErrors();

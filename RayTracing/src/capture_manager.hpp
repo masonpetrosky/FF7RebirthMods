@@ -57,6 +57,11 @@ struct Settings {
   uint32_t blas_builds_per_frame = 64, blas_triangles_per_frame = 1u << 19;  // ~1.5 ms of CPU at 64 builds
   // Masks of the environment's masked materials: slots of 32 KB in the pool (survey::kMaskSlotBytes).
   uint32_t mask_slots = 1024;
+  // Stage 2, the scene every frame: the characters' and props' sections are kept with their BLASes (a character is
+  // skinned again and its BLAS refit every frame, built again every character_rebuild_frames), the environment's
+  // instances are written at each frame's first base pass close, and the frame's TLAS is built at the sun's draw.
+  bool frame_scene = true;
+  uint32_t character_rebuild_frames = 64;
 };
 
 // The base pass's scene depth and constant buffers, for the check.
@@ -92,16 +97,20 @@ struct ListWork {
     survey::GameBindings game;
     ID3D12DescriptorHeap* heap = nullptr;
   };
-  enum class State : uint8_t { kCommon, kUav, kRead, kCopySource, kCopyDest };
+  // kReadPixel: read by pixel shaders too (the sun's pass).
+  enum class State : uint8_t { kCommon, kUav, kRead, kReadPixel, kCopySource, kCopyDest };
   std::vector<uint32_t> records;  // record slots written in this list
   std::vector<std::pair<uint32_t, uint8_t>> timings;  // timestamp pairs in this list: first query, block kind
   std::vector<Base> bases;        // base pass dispatches, surveyed at the close
   std::vector<Base> masked;       // masked prepass dispatches: their masks at the close
-  std::vector<DrawRecord> draws;  // the check's frame: characters and props drawn, built at the close
-  DepthInfo depth;                // the last base pass dispatch's, for the check
+  std::vector<DrawRecord> draws;  // characters and props drawn, processed at the close
+  DepthInfo depth;                // the last base pass dispatch's, for the check and the frame's scene
   bool depth_touched = false;     // a barrier on the depth came after it: no check in this list
+  bool scene_environment = false;  // this list writes its frame's environment instances
+  uint32_t sun_timing = 0xFFFFFFFFu;  // the sun pass's open timestamp pair (AtSunDraw to AtSunPassDone)
   State survey = State::kCommon, copies = State::kCommon, work = State::kCommon, soup = State::kCommon,
-        soup_uv = State::kCommon, instances = State::kCommon, masks = State::kCommon, mesh_records = State::kCommon;
+        soup_uv = State::kCommon, instances = State::kCommon, masks = State::kCommon, mesh_records = State::kCommon,
+        scene_instances = State::kCommon, draw_instances = State::kCommon;
   void Clear() { *this = ListWork{}; }
 };
 
@@ -120,12 +129,19 @@ class Manager {
  public:
   // Our GPU work, timed per kind of block.
   // kCheck: the check's depth sample and its rays; kTlas: its instances and TLAS build (both once per check).
-  enum TimingKind : uint8_t { kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kTimingKinds };
+  // kDraws: the characters and props every frame; kScene: the frame's environment instances and its TLAS; kSunPass:
+  // the sun's pass in game (both every frame).
+  enum TimingKind : uint8_t {
+    kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kScene, kSunPass, kTimingKinds
+  };
   bool Initialize(ID3D12Device* device, const Settings& settings, std::string* error);
   void Shutdown();
 
-  // Cheap: whether this kind of dispatch should be surveyed now.
+  // Cheap: whether this kind of dispatch should be surveyed now (the base pass: or its close is needed, every frame
+  // with the scene every frame).
   bool Wants(PassKind kind) const { return wants_[static_cast<int>(kind)].load(std::memory_order_relaxed); }
+  // For tests (between frames): whether the next base pass closes survey their dispatches.
+  bool base_surveys_wanted() const { return base_surveys_; }
 
   // A culling-chain dispatch is about to run with the game's state set (its descriptor heap bound): records our
   // survey and the pending copies. True when it recorded something; the caller then puts the game's compute root
@@ -163,6 +179,19 @@ class Manager {
   // The check runs at the next base pass close with depth information and complete groups.
   void RequestCheck() { check_wanted_ = true; }
 
+  // Stage 2. What the sun's pass reads: this frame's TLAS and the masks' buffers, all readable by pixel shaders in the
+  // list given to AtSunDraw.
+  struct SceneView {
+    D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;
+    uint32_t instances = 0;
+  };
+  // At the sun's draw, in the game's list, before our pass: this frame's TLAS (the environment's instances written at
+  // this frame's first base pass close, then this frame's characters and props), built the first time it is asked for
+  // in the frame (copies and the build use no pipeline state). False, with why, when the frame has no scene; true
+  // starts the timing of the pass, which AtSunPassDone ends.
+  bool AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, SceneView* scene, std::string* why);
+  void AtSunPassDone(ID3D12GraphicsCommandList* list, ListWork* work);
+
   // Log lines since the last call, and the checks done since (taken).
   std::vector<std::string> Report();
   std::vector<CheckResult> TakeChecks();
@@ -178,7 +207,8 @@ class Manager {
     uint64_t meshes_finer = 0, meshes_coarser = 0, meshes_unexpected = 0, prefabs_rebuilt = 0, prefabs_reused = 0;
     uint64_t gpu_ns[kTimingKinds] = {}, gpu_blocks = 0;  // our GPU work by timestamps, per TimingKind
     uint64_t draws = 0, draw_triangles = 0, draws_no_room = 0, draw_inactive = 0, draw_bones_out = 0;
-    uint64_t draw_counters_read = 0;  // sections whose counters were read back: equals draws once all are back
+    uint64_t draw_geometry = 0;       // sections whose geometry ran (built or refit; a kept prop's does not)
+    uint64_t draw_counters_read = 0;  // their counters read back: equals draw_geometry once all are back
     // Masks: rounds read back (those that claimed a material), materials captured by kind, rounds not planned for
     // want of pool slots or arena.
     uint64_t mask_rounds = 0, mask_rounds_claimed = 0, masks_masked = 0, masks_opaque = 0, masks_transparent = 0;
@@ -186,6 +216,12 @@ class Manager {
     // Masked characters and props: sections drawn with their mask, masks copied, sections left opaque for want of a
     // pool slot or record.
     uint64_t draws_masked = 0, draw_masks_copied = 0, draw_masks_no_room = 0;
+    // Sections kept across frames: built (new, rebuilt), refit, kept as they were, left out this frame for want of
+    // the frame's build budget, dropped (not drawn for a while).
+    uint64_t sections_built = 0, sections_refit = 0, sections_kept = 0, sections_waiting = 0, sections_dropped = 0;
+    // The frame's scene: environment instances written, TLASes built; frames whose scene was asked for with no
+    // environment instances of that frame, or whose table region the GPU still used.
+    uint64_t scene_environments = 0, scene_tlases = 0, scene_no_environment = 0, scene_ring_busy = 0;
   };
   Stats stats();
 
@@ -364,7 +400,7 @@ class Manager {
     } mask_round;
   };
   enum class SlotState : uint8_t { kFree, kRecorded, kSubmitted, kInFlight };
-  enum class Purpose : uint8_t { kSurvey, kCut, kBlas, kCheck, kDraws };
+  enum class Purpose : uint8_t { kSurvey, kCut, kBlas, kCheck, kDraws, kScene };  // kScene: only its timings
   struct Bulk {
     enum class What : uint8_t { kPrefabs, kTriangles, kRuns, kImage, kDrawCounters, kMaskList } what = What::kPrefabs;
     uint64_t fingerprint = 0;
@@ -388,6 +424,7 @@ class Manager {
     std::vector<Bulk> bulk;
     std::vector<BlasBuild> builds;  // BLAS slots
     std::vector<Range> scratch;     // BLAS slots: given back once the builds are done
+    std::vector<uint64_t> sections;  // draw slots: the sections whose BLASes the list builds
     uint32_t check_groups = 0, check_instances = 0, check_draw_instances = 0, samples_x = 0, samples_y = 0;
     std::vector<uint8_t> timing_kinds;  // the list's timestamp pairs resolved into this record (its first)
     uint64_t frame = 0;
@@ -429,6 +466,10 @@ class Manager {
   void RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordSample(ID3D12GraphicsCommandList* list, ListWork* work);
   void ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work);
+  // Stage 2: the frame's environment instances (the check's instance pass over every complete group, with this list's
+  // base pass View and $Globals) into the frame's scene region.
+  void RecordSceneEnvironment(ID3D12GraphicsCommandList* list, ListWork* work);
+  void DropSections();  // sections not drawn for kSectionUnseenFrames
   void RecordMasks(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work);  // the generations in use whose records are due
   // A round's list read back (`list` its bytes) or dropped (null): the slots of masked materials stay the group's.
@@ -494,6 +535,43 @@ class Manager {
   std::unordered_map<uint64_t, DrawMask> draw_masks_;
   static constexpr uint64_t kDrawMaskRefresh = 600;
   static constexpr uint32_t kMaxDrawMasks = 512, kDrawMaskCopiesPerList = 8;
+  // A character's or prop's section kept across frames (stage 2): its triangles in our soup and its BLAS. A prop's are
+  // built once, and again every kPropRefreshFrames (the game's buffer range may come to hold another mesh); a
+  // character is skinned again and its BLAS refit every frame, built again every character_rebuild_frames. Keyed by
+  // the draw's section (its index range), for a character also by how many times that range was drawn before it in
+  // the frame (two characters of one mesh, each in its own pose).
+  struct Section {
+    bool skinned = false;
+    bool opaque = true;     // its BLAS was built opaque (no mask then)
+    uint32_t triangles = 0;
+    Range soup, blas;       // soup in triangles
+    Range record;           // a masked section's mesh record (a 256-byte piece of records_)
+    uint64_t built = 0;     // the frame it was last built (0: never)
+    uint64_t rebuild = 0;   // the frame from which it is due to be built again
+    uint64_t last = 0;      // the frame it was last drawn
+  };
+  std::unordered_map<uint64_t, Section> sections_;
+  std::unordered_map<uint64_t, uint32_t> occurrences_;  // this frame's draws per section range so far (characters)
+  uint64_t occurrences_frame_ = ~0ull;
+  static constexpr uint64_t kPropRefreshFrames = 600, kSectionUnseenFrames = 120;
+  // The frame's scene: per frame the environment's instances (written at its first base pass close) and then its
+  // characters' and props' (copied after them at the sun's draw) in a region of scene_instances_, its TLAS in
+  // scene_tlas_; the BLAS tables the CPU writes for the instance pass in a region of scene_tables_, reused only once
+  // scene_fence_ (signalled with the frame + 1 at each present) says the GPU is done with the frame that wrote it.
+  static constexpr uint32_t kSceneRegions = 2, kSceneTableRegions = 6;
+  ID3D12Resource* scene_instances_ = nullptr;
+  ID3D12Resource* scene_tables_ = nullptr;
+  uint8_t* scene_tables_bytes_ = nullptr;
+  ID3D12Resource* scene_tlas_[kSceneRegions] = {};
+  ID3D12Resource* scene_tlas_scratch_ = nullptr;
+  ID3D12Fence* scene_fence_ = nullptr;
+  uint64_t scene_table_done_[kSceneTableRegions] = {};  // the fence value that frees the region (0: free)
+  uint32_t scene_capacity_ = 0;                         // instances per scene region
+  struct SceneFrame {
+    uint64_t frame = ~0ull;  // the frame whose environment instances are in its region
+    uint32_t environment = 0, groups = 0, total = 0;
+    bool tlas = false;       // its TLAS is built (in a list recorded this frame)
+  } scene_;
   struct PendingCheck {
     bool sampled = false;
     uint64_t frame = 0;

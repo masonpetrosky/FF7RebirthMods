@@ -361,6 +361,10 @@ int main(int argc, char** argv) {
   QueryPerformanceFrequency(&frequency);
   double cpu_total = 0, cpu_most = 0;
   int cpu_frames = 0;
+  // The characters and props are drawn in every frame the manager wants them, except while the memory settles: their
+  // sections are kept (they are dropped only after 120 frames unseen) and the scratch of their per-frame refits
+  // leaves its quarantine.
+  bool draw_characters = true;
   const auto run_frame = [&]() {
     ID3D12CommandAllocator* allocator = nullptr;
     gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
@@ -373,7 +377,7 @@ int main(int argc, char** argv) {
       if (manager.Wants(kind)) manager.AtChainDispatch(list, &work, game.bindings[static_cast<int>(kind)]);
     if (draw_base && manager.Wants(PassKind::kBase))
       manager.AtBaseDispatch(&work, game.bindings[static_cast<int>(PassKind::kBase)], game.heap, depth_info);
-    if (!fake_draws.draws.empty() && manager.WantsDraws())
+    if (draw_characters && !fake_draws.draws.empty() && manager.WantsDraws())
       for (const ff7rt::test::FakeDraw& f : fake_draws.draws) manager.AtDraw(&work, fake_draws.Record(f));
     manager.AtClose(list, &work);
     QueryPerformanceCounter(&t1);
@@ -594,14 +598,18 @@ int main(int argc, char** argv) {
                 ms(M::kTlas), check_a.instances + check_a.draw_instances, ms(M::kCheck), ms(M::kDraws));
   }
   if (!fake_draws.draws.empty()) {
+    // Two frames with no draws first: the last frames' counters are still on their way back.
+    draw_characters = false;
+    for (int i = 0; i < 2; ++i) run_frame();
+    draw_characters = true;
     const ff7rt::capture::Manager::Stats st = manager.stats();
     check(check_a.draw_instances == fake_draws.draws.size(),
           "A: " + std::to_string(check_a.draw_instances) + " character and prop instances in the check, not " +
               std::to_string(fake_draws.draws.size()));
     // Session 11 (2026-11-08) read 256-byte rounded counter ranges and summed the stale words past them.
-    check(st.draw_counters_read == st.draws,
+    check(st.draw_counters_read == st.draw_geometry,
           "A: counters of " + std::to_string(st.draw_counters_read) + " sections read back, not " +
-              std::to_string(st.draws));
+              std::to_string(st.draw_geometry));
     check(st.draw_inactive == 0 && st.draw_bones_out == 0 && st.draws_no_room == 0,
           "A: draws with inactive triangles " + std::to_string(st.draw_inactive) + ", bone rows out of range " +
               std::to_string(st.draw_bones_out) + ", no room " + std::to_string(st.draws_no_room));
@@ -630,7 +638,9 @@ int main(int argc, char** argv) {
     std::printf("check image: %u x %u samples -> %s\n", header[0], header[1], image_path.c_str());
   }
   // Settle (every quarantine over), then what is in use.
+  draw_characters = false;
   for (int i = 0; i < 40; ++i) run_frame();
+  draw_characters = true;
   uint64_t in_use_a[5];
   manager.InUse(in_use_a);
   const uint32_t words_a = manager.status_words_in_use();
@@ -785,7 +795,9 @@ int main(int argc, char** argv) {
   }
   verify(g13, cut_a13, &stored, "D");
   check(serial(g13) == serial_a13 && blas_of(g13) == blas_a13, "D: group 13 was rebuilt");
+  draw_characters = false;
   for (int i = 0; i < 40; ++i) run_frame();
+  draw_characters = true;
   uint64_t in_use_d[5];
   manager.InUse(in_use_d);
   const char* buffers[5] = {"copies", "work", "soup", "BLAS", "scratch"};
@@ -834,18 +846,19 @@ int main(int argc, char** argv) {
     int wanted = 0;
     for (int i = 0; i < 20; ++i) {
       run_frame();
-      wanted += manager.Wants(PassKind::kBase);
+      wanted += manager.base_surveys_wanted();  // (its close is wanted every frame for the scene)
     }
     check(serial(g12) == before12 && serial(g13) == before13 && all_ready(),
           "E: a generation changed while the base pass was not drawn");
-    check(wanted <= 10, "E: the base pass wanted in " + std::to_string(wanted) +
+    check(wanted <= 10, "E: the base pass's surveys wanted in " + std::to_string(wanted) +
                             " of 20 frames with only requests waiting longer than stuck_frames");
     draw_base = true;
     const int back = frame;
     run_until([&]() { return serial(g12) != before12 && serial(g13) != before13; }, 200, true,
               "E: both rebuilds finishing once the base pass is drawn again");
     std::printf("E: the second rebuild began %d frames after the first, while it waited (stuck after %u frames); "
-                "the base pass then wanted in %d of 20 frames; both done %d frames after it was drawn again\n",
+                "the base pass's surveys then wanted in %d of 20 frames; both done %d frames after it was drawn "
+                "again\n",
                 second - began, settings.stuck_frames, wanted, frame - back);
     verify(g12, cut_b, &stored, "E");
     verify(g13, CpuCut(g13), &stored, "E");
@@ -861,7 +874,9 @@ int main(int argc, char** argv) {
   check(stored == stored_a[g12.element], "E: group 12's triangles are not stored as in A");
   verify(g13, cut_a13, &stored, "E (back)");
   check(stored == stored_a[g13.element], "E: group 13's triangles are not stored as in A");
+  draw_characters = false;
   for (int i = 0; i < 40; ++i) run_frame();
+  draw_characters = true;
   uint64_t in_use_e[5];
   manager.InUse(in_use_e);
   for (int b = 0; b < 5; ++b)
