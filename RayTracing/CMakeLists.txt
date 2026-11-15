@@ -30,6 +30,10 @@ function(shader symbol file profile entry)
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
 endfunction()
+# The capture manager's sources (capture_manager.hpp): its bookkeeping, the environment, the characters and props, the
+# scenes and the depth check.
+set(CAPTURE_MANAGER_SOURCES src/capture_manager.cpp src/capture_environment.cpp src/capture_draws.cpp
+    src/capture_scene.cpp)
 shader(kCaptureClearCounters capture_cut.hlsl cs_6_0 ClearCounters)
 shader(kCaptureCut capture_cut.hlsl cs_6_0 Cut)
 shader(kCaptureDecodeClear capture_decode.hlsl cs_6_0 ClearCounters)
@@ -82,7 +86,7 @@ shader(kDrawClearCounters draw_geometry.hlsl cs_6_0 ClearCounters)
 # The ReShade add-on (stage 1 capture build), with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing SHARED src/addon.cpp src/descriptors.cpp src/dxil_names.cpp src/shader_reflection.cpp
-            src/game_passes.cpp src/survey.cpp src/capture.cpp src/capture_manager.cpp src/compute.cpp src/accel.cpp
+            src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/sun_pass.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc ${SHADER_HEADERS})
 target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} third_party/reshade third_party/imgui)
 target_link_libraries(FF7RebirthRayTracing PRIVATE d3d12)
@@ -142,7 +146,7 @@ target_link_libraries(draws_test PRIVATE d3d12)
 
 # Offline check of the capture manager over simulated frames on fake game tables (tests/manager_test.cpp): surveys,
 # copies, cuts and readbacks through its own fences, against the game's views and the Python cut.
-add_executable(manager_test tests/manager_test.cpp src/capture_manager.cpp src/capture.cpp src/survey.cpp
+add_executable(manager_test tests/manager_test.cpp ${CAPTURE_MANAGER_SOURCES} src/capture.cpp src/survey.cpp
                src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp src/draws.cpp
                ${SHADER_HEADERS})
 target_include_directories(manager_test PRIVATE src tests ${SHADER_DIR})
@@ -150,7 +154,7 @@ target_link_libraries(manager_test PRIVATE d3d12)
 
 # Offline check of the masked surfaces end to end on the Kalm frame's masked group (tests/masked_scene_test.cpp): its
 # masks captured at its masked prepass, and the check against the frame's depth with and without them.
-add_executable(masked_scene_test tests/masked_scene_test.cpp src/capture_manager.cpp src/capture.cpp src/survey.cpp
+add_executable(masked_scene_test tests/masked_scene_test.cpp ${CAPTURE_MANAGER_SOURCES} src/capture.cpp src/survey.cpp
                src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp src/draws.cpp
                ${SHADER_HEADERS})
 target_include_directories(masked_scene_test PRIVATE src tests ${SHADER_DIR})
@@ -158,7 +162,7 @@ target_link_libraries(masked_scene_test PRIVATE d3d12)
 
 # Offline check of the sun's visibility by ray tracing on the Kalm frame against the game's shadows
 # (tests/sun_shadow_test.cpp): no false shadows where we find an occluder, no acne where the game is lit.
-add_executable(sun_shadow_test tests/sun_shadow_test.cpp src/capture_manager.cpp src/capture.cpp src/survey.cpp
+add_executable(sun_shadow_test tests/sun_shadow_test.cpp ${CAPTURE_MANAGER_SOURCES} src/capture.cpp src/survey.cpp
                src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp src/draws.cpp
                src/sun_pass.cpp ${SHADER_HEADERS})
 target_include_directories(sun_shadow_test PRIVATE src tests ${SHADER_DIR})
