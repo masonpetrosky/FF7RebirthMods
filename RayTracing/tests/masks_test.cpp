@@ -59,10 +59,7 @@ int main(int argc, char** argv) {
     std::printf("survey: %s\n", error.c_str());
     return 2;
   }
-  int wrong = 0;
-  const auto check = [&](bool ok, const std::string& what) {
-    if (!ok && ++wrong <= 40) std::printf("  FAIL: %s\n", what.c_str());
-  };
+  ff7rt::test::Checks check;
 
   // The reference.
   std::vector<View> views;
@@ -289,6 +286,6 @@ int main(int argc, char** argv) {
   ff7rt::survey::Shutdown();
   const UINT64 errors = gpu.DebugErrors();
   std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),
-              gbv ? " (GPU-based validation on)" : "", wrong == 0 && errors == 0 ? "PASS" : "FAIL");
-  return wrong == 0 && errors == 0 ? 0 : 1;
+              gbv ? " (GPU-based validation on)" : "", check.wrong == 0 && errors == 0 ? "PASS" : "FAIL");
+  return check.wrong == 0 && errors == 0 ? 0 : 1;
 }

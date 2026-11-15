@@ -38,13 +38,13 @@
 #include "capture_manager.hpp"
 #include "compute.hpp"
 #include "fake_draws.hpp"
+#include "fake_frames.hpp"
 #include "fake_game.hpp"
 #include "gpu.hpp"
 #include "kFakeSunPS.h"
 #include "kFakeSunVS.h"
 #include "kSunVisibility.h"
 #include "kSunVisibilityDetail.h"
-#include "scene.hpp"
 #include "sun_pass.hpp"
 #include "textures.hpp"
 #include "view_layout.h"
@@ -52,47 +52,6 @@
 namespace {
 
 using ff7rt::PassKind;
-
-// A texture of `format` (4 bytes a pixel) from tightly packed rows, in NON_PIXEL_SHADER_RESOURCE.
-ID3D12Resource* Texture4(ff7rt::test::Gpu& gpu, const std::vector<uint8_t>& raw, uint32_t width, uint32_t height,
-                         DXGI_FORMAT format) {
-  if (raw.size() < size_t{width} * height * 4) return nullptr;
-  D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
-  D3D12_RESOURCE_DESC desc = {};
-  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-  desc.Width = width;
-  desc.Height = height;
-  desc.DepthOrArraySize = 1;
-  desc.MipLevels = 1;
-  desc.Format = format;
-  desc.SampleDesc.Count = 1;
-  ID3D12Resource* texture = nullptr;
-  if (FAILED(gpu.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
-                                                 nullptr, IID_PPV_ARGS(&texture))))
-    return nullptr;
-  D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
-  UINT64 total = 0;
-  gpu.device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
-  std::vector<uint8_t> pixels(static_cast<size_t>(total));
-  for (uint32_t y = 0; y < height; ++y)
-    memcpy(pixels.data() + size_t{y} * footprint.Footprint.RowPitch, raw.data() + size_t{y} * width * 4, width * 4);
-  ID3D12Resource* upload = gpu.Upload(pixels);
-  gpu.Run([&](ID3D12GraphicsCommandList* list) {
-    D3D12_TEXTURE_COPY_LOCATION dst = {texture, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
-    D3D12_TEXTURE_COPY_LOCATION src = {upload, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-    src.PlacedFootprint = footprint;
-    list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    D3D12_RESOURCE_BARRIER b = {};
-    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b.Transition.pResource = texture;
-    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-    b.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    list->ResourceBarrier(1, &b);
-  });
-  upload->Release();
-  return texture;
-}
 
 // The pass in game form against the compute form (`expected`: 255 lit, 0 shadowed, 2 facing away, 3 sky per pixel), and
 // the game's draw after it. Two runs of the same command list, each with the stand-in for the game's sun draw
@@ -370,99 +329,40 @@ int main(int argc, char** argv) {
     return 2;
   }
   const int kB = static_cast<int>(PassKind::kBase);
-  uint32_t width = 0, height = 0;
-  ID3D12Resource* depth = ff7rt::test::DepthTexture(gpu, argv[2], &width, &height);
-  const std::vector<uint8_t> view_bytes = ff7rt::test::ReadFile(argv[3]);
-  ID3D12Resource* view = gpu.Upload(view_bytes);
-  ID3D12Resource* gbuffer = Texture4(gpu, ff7rt::test::ReadFile(argv[5]), width, height, DXGI_FORMAT_R10G10B10A2_UNORM);
+  // The scene: Kalm's groups and its characters and props (in frames as the game draws them: tests/fake_frames.hpp),
+  // in the check's TLAS.
+  ff7rt::test::Checks check;
+  ff7rt::capture::Manager manager;
+  ff7rt::test::FakeFrames frames(gpu, game, manager, check, &draws);
+  const bool loaded = frames.Load(argv[2], argv[3]);
+  const uint32_t width = frames.width, height = frames.height;
+  ID3D12Resource* const depth = frames.depth;
+  ID3D12Resource* const view = frames.view;
+  const std::vector<uint8_t>& view_bytes = frames.view_bytes;
+  ID3D12Resource* gbuffer =
+      ff7rt::test::PixelTexture(gpu, ff7rt::test::ReadFile(argv[5]), width, height, DXGI_FORMAT_R10G10B10A2_UNORM);
   const std::vector<uint8_t> gbuffer_b_raw = ff7rt::test::ReadFile(argv[6]);
-  ID3D12Resource* gbuffer_b = Texture4(gpu, gbuffer_b_raw, width, height, DXGI_FORMAT_B8G8R8A8_UNORM);
+  ID3D12Resource* gbuffer_b = ff7rt::test::PixelTexture(gpu, gbuffer_b_raw, width, height, DXGI_FORMAT_B8G8R8A8_UNORM);
   const std::vector<uint8_t> attenuation = ff7rt::test::ReadFile(argv[7]);
   const std::vector<uint8_t> light = ff7rt::test::ReadFile(argv[8]);
-  if (depth == nullptr || gbuffer == nullptr || gbuffer_b == nullptr || attenuation.size() < size_t{width} * height * 4 ||
+  if (!loaded || gbuffer == nullptr || gbuffer_b == nullptr || attenuation.size() < size_t{width} * height * 4 ||
       light.size() < 64) {
     std::printf("missing inputs\n");
     return 2;
   }
   float to_sun[3];
   memcpy(to_sun, light.data() + 48, 12);  // DeferredLightUniforms_Direction
-
-  // The scene: Kalm's groups and its characters and props, in the check's TLAS.
-  ff7rt::capture::DepthInfo depth_info;
-  depth_info.depth = depth;
-  depth_info.srv_format = DXGI_FORMAT_R32_FLOAT;
-  depth_info.view = view->GetGPUVirtualAddress();
-  depth_info.globals = game.bindings[kB].globals;
-  ff7rt::capture::Settings settings;
-  settings.copies_mb = 64;
-  settings.work_mb = 64;
-  settings.soup_mb = 128;
-  settings.blas_mb = 256;
-  settings.scratch_mb = 128;
-  settings.survey_every = 2;
-  settings.max_instances = 1 << 16;
-  ff7rt::capture::Manager manager;
-  if (!manager.Initialize(gpu.device, settings, &error)) {
+  if (!manager.Initialize(gpu.device, ff7rt::test::FakeSettings(), &error)) {
     std::printf("manager: %s\n", error.c_str());
     return 2;
   }
-  ID3D12Fence* idle = nullptr;
-  gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&idle));
-  HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  ff7rt::capture::ListWork work;
-  int frame = 0;
-  std::vector<ff7rt::capture::CheckResult> checks;
-  std::function<void()> lighting;  // when set, runs after the frame's lists and before its present
-  uint32_t game_frame = 0;         // the game's frame index (View_StateFrameIndex), one per frame
-  uint32_t frame_index = 0;        // the frame's in the frame loop (for its lighting)
-  bool draws_on = true;            // the characters and props drawn in the frame loop
-  const auto run_frame = [&]() {
-    ID3D12CommandAllocator* allocator = nullptr;
-    gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
-    ID3D12GraphicsCommandList* list = nullptr;
-    gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&list));
-    list->SetDescriptorHeaps(1, &game.heap);
-    // The frame's View as the add-on reads it: its own frame index (View_StateFrameIndex) and so its own ViewKey.
-    frame_index = game_frame++;
-    depth_info.view_frame = frame_index;
-    depth_info.view_key = ff7rt::test::FakeViewKey(view_bytes, depth_info.view_frame);
-    for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
-      if (manager.Wants(kind)) manager.AtChainDispatch(list, &work, game.bindings[static_cast<int>(kind)]);
-    if (manager.Wants(PassKind::kBase)) manager.AtBaseDispatch(&work, game.bindings[kB], game.heap, depth_info);
-    if (draws_on && manager.WantsDraws())
-      for (const ff7rt::test::FakeDraw& f : draws.draws) {
-        ff7rt::capture::DrawRecord r = draws.Record(f);
-        r.view_frame = depth_info.view_frame;
-        r.view_key = depth_info.view_key;
-        manager.AtDraw(&work, r);
-      }
-    manager.AtClose(list, &work);
-    list->Close();
-    manager.AtExecute(gpu.queue(), &work);
-    ID3D12CommandList* lists[] = {list};
-    gpu.queue()->ExecuteCommandLists(1, lists);
-    if (lighting) lighting();
-    manager.AtPresent();
-    gpu.queue()->Signal(idle, frame + 1);
-    idle->SetEventOnCompletion(frame + 1, event);
-    WaitForSingleObject(event, 60000);
-    list->Release();
-    allocator->Release();
-    for (auto& c : manager.TakeChecks()) checks.push_back(std::move(c));
-    ++frame;
-  };
-  int wrong = 0;
-  const auto check = [&](bool ok, const std::string& what) {
-    if (!ok && ++wrong <= 40) std::printf("  FAIL: %s\n", what.c_str());
-  };
   const auto& elements = game.expected[static_cast<int>(PassKind::kCulling)].elements;
   const auto all_ready = [&]() {
     for (const auto& [e, x] : elements)
       if (!manager.Ready(x.fingerprint)) return false;
     return true;
   };
-  for (int i = 0; i < 300 && !all_ready(); ++i) run_frame();
-  check(all_ready(), "the groups not built");
+  frames.RunUntil(all_ready, 300, "the groups built");
   // Checks until every masked draw's mask is in (the add-on copies a few a list, and draws are taken in a check's
   // frame): the rays use the last check's TLAS.
   const auto masks_in = [&]() {
@@ -471,11 +371,11 @@ int main(int argc, char** argv) {
     return true;
   };
   for (int round = 0; round < 8; ++round) {
-    const size_t before = checks.size();
-    manager.RequestCheck();
-    for (int i = 0; i < 20 && checks.size() == before; ++i) run_frame();
-    if (masks_in() && checks.size() > before) break;
+    const size_t before = frames.checks.size();
+    frames.Check("a check with the characters and props");
+    if (masks_in() && frames.checks.size() > before) break;
   }
+  std::vector<ff7rt::capture::CheckResult>& checks = frames.checks;
   check(!checks.empty() && checks.back().draw_instances != 0, "no check with the characters and props");
 
   // The masked draws' masks: each cell against the spec's decode of the mip, sampled bilinearly (wrapping) at the
@@ -631,12 +531,12 @@ int main(int argc, char** argv) {
     ff7rt::capture::Manager::SceneView scene;
     PixelPassResult framed;
     std::string framed_why;
-    lighting = [&]() {
+    frames.lighting = [&]() {
       framed = CheckPixelPass(
           gpu, in, depth, gbuffer, gbuffer_b, attenuation, ours, width, height, &framed_why,
           [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs* pass_in) {
-            if (!manager.AtSunDraw(list, &sun_work, in.view, ff7rt::test::FakeViewKey(view_bytes, frame_index), &scene,
-                                   &framed_why))
+            if (!manager.AtSunDraw(list, &sun_work, in.view, ff7rt::test::FakeViewKey(view_bytes, frames.frame_index),
+                                   &scene, &framed_why))
               return false;
             pass_in->tlas = scene.tlas;
             pass_in->records = scene.records;
@@ -651,9 +551,9 @@ int main(int argc, char** argv) {
           });
       manager.AtExecute(gpu.queue(), &sun_work);
     };
-    run_frame();
-    lighting = nullptr;
-    for (int i = 0; i < 4; ++i) run_frame();  // the timings read back
+    frames.Run();
+    frames.lighting = nullptr;
+    for (int i = 0; i < 4; ++i) frames.Run();  // the timings read back
     const ff7rt::capture::Manager::Stats st = manager.stats();
     std::printf("pass in a frame of its own: %s; the frame's TLAS %u instances; .x and .y differ from the compute form "
                 "on %llu pixels, .z and .w changed on %llu; the game's draw after it differs on %llu pixels. Scene: "
@@ -692,11 +592,9 @@ int main(int argc, char** argv) {
       // view, then the first `others` draws drawn in view `o` (left out: a list is a pass of one view).
       const auto record = [&](bool base, size_t count, uint32_t view_frame, Recorded* r, ViewOf v, size_t others = 0,
                               ViewOf o = {}) {
-        gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&r->allocator));
-        gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, r->allocator, nullptr,
-                                      IID_PPV_ARGS(&r->list));
+        gpu.NewList(&r->allocator, &r->list);
         r->list->SetDescriptorHeaps(1, &game.heap);
-        ff7rt::capture::DepthInfo d_info = depth_info;
+        ff7rt::capture::DepthInfo d_info = frames.depth_info;
         d_info.view = v.buffer->GetGPUVirtualAddress();
         d_info.view_frame = view_frame;
         d_info.view_key = ff7rt::test::FakeViewKey(*v.bytes, view_frame);
@@ -759,9 +657,7 @@ int main(int argc, char** argv) {
       const auto scene_only = [&](ID3D12Resource* sun_view, uint64_t key) {
         made.push_back(std::make_unique<Recorded>());
         Recorded* r = made.back().get();
-        gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&r->allocator));
-        gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, r->allocator, nullptr,
-                                      IID_PPV_ARGS(&r->list));
+        gpu.NewList(&r->allocator, &r->list);
         ff7rt::capture::Manager::SceneView sv;
         uint32_t n = ~0u;
         if (manager.AtSunDraw(r->list, &r->work, sun_view->GetGPUVirtualAddress(), key, &sv, &frames_why))
@@ -773,11 +669,7 @@ int main(int argc, char** argv) {
         return n;
       };
       const auto present = [&]() {
-        manager.AtPresent();
-        gpu.queue()->Signal(idle, frame + 1);
-        idle->SetEventOnCompletion(frame + 1, event);
-        WaitForSingleObject(event, 60000);
-        ++frame;
+        frames.Present();
         for (Recorded* r : recorded) {
           r->list->Release();
           r->allocator->Release();
@@ -803,8 +695,8 @@ int main(int argc, char** argv) {
         const ff7rt::capture::Manager::Stats before = stats();
         manager.RequestCheck();
         Recorded a, b, c;
-        const uint32_t f0 = game_frame;
-        game_frame += 2;
+        const uint32_t f0 = frames.game_frame;
+        frames.game_frame += 2;
         record(true, ~size_t{0}, f0, &a, view_a);       // frame F: its base pass (the check's sample), characters
         record(false, ~size_t{0}, f0 + 1, &b, view_a);  // frame F+1's characters and props, closed early
         submit({&a});
@@ -816,7 +708,7 @@ int main(int argc, char** argv) {
         submit({&c, &b});
         light_frame(1, f0 + 1);                         // F+1's lighting
         present();
-        for (int i = 0; i < 4; ++i) run_frame();  // the check read back
+        for (int i = 0; i < 4; ++i) frames.Run();  // the check read back
         const ff7rt::capture::Manager::Stats after = stats();
         const uint64_t late = after.late_draw_lists - before.late_draw_lists;
         const ff7rt::capture::CheckResult traced = checks.empty() ? ff7rt::capture::CheckResult{} : checks.back();
@@ -851,7 +743,7 @@ int main(int argc, char** argv) {
         ID3D12Resource* b_view = gpu.Upload(b_bytes);
         const ViewOf view_b = {b_view, &b_bytes};
         const ff7rt::capture::Manager::Stats before = stats();
-        const uint32_t f2 = game_frame++;
+        const uint32_t f2 = frames.game_frame++;
         Recorded a, b;
         record(true, ~size_t{0}, f2, &a, view_a, 1, view_b);  // view A's list, with one draw of view B in it
         record(false, 10, f2, &b, view_b);                    // view B's list: ten draws
@@ -875,12 +767,12 @@ int main(int argc, char** argv) {
       // and builds the sections anew (dropped while not drawn), then frame F's: F's list may not place or refit those
       // (F+1's list runs after F's lighting on the GPU), so F's scene has none of them, and F+1's has them.
       {
-        draws_on = false;
-        for (int i = 0; i < 125; ++i) run_frame();  // not drawn for longer than kSectionUnseenFrames: dropped
-        draws_on = true;
+        frames.draws = false;
+        for (int i = 0; i < 125; ++i) frames.Run();  // not drawn for longer than kSectionUnseenFrames: dropped
+        frames.draws = true;
         const ff7rt::capture::Manager::Stats before = stats();
-        const uint32_t f3 = game_frame;
-        game_frame += 2;
+        const uint32_t f3 = frames.game_frame;
+        frames.game_frame += 2;
         Recorded a, b, c;
         record(false, ~size_t{0}, f3 + 1, &b, view_a);  // F+1's characters and props, closed first: built
         const ff7rt::capture::Manager::Stats built = stats();
@@ -903,7 +795,7 @@ int main(int argc, char** argv) {
               "a later frame's BLAS builds: F's list did not wait for each section F+1's list builds");
         check(in_f == environment + a.placed && in_f1 == environment + b.placed && b.placed != 0,
               "a later frame's BLAS builds: a scene holds a BLAS built after it");
-        for (int i = 0; i < 8; ++i) run_frame();  // everything built again
+        for (int i = 0; i < 8; ++i) frames.Run();  // everything built again
       }
 
       // 4. Sections built AGAIN by a list of a later frame before it is submitted (each character every 64 frames):
@@ -913,8 +805,8 @@ int main(int argc, char** argv) {
         bool seen = false;
         for (int attempt = 0; attempt < 80 && !seen; ++attempt) {
           const ff7rt::capture::Manager::Stats before = stats();
-          const uint32_t f4 = game_frame;
-          game_frame += 2;
+          const uint32_t f4 = frames.game_frame;
+          frames.game_frame += 2;
           Recorded a, b, c;
           record(false, ~size_t{0}, f4 + 1, &b, view_a);  // F+1's characters and props, closed first: the due rebuilt
           const ff7rt::capture::Manager::Stats built = stats();
@@ -1103,12 +995,8 @@ int main(int argc, char** argv) {
   gbuffer->Release();
   gbuffer_b->Release();
   manager.Shutdown();
-  idle->Release();
-  CloseHandle(event);
-  depth->Release();
-  view->Release();
   const UINT64 errors = gpu.DebugErrors();
   std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),
-              gbv ? " (GPU-based validation on)" : "", wrong == 0 && errors == 0 ? "PASS" : "FAIL");
-  return wrong == 0 && errors == 0 ? 0 : 1;
+              gbv ? " (GPU-based validation on)" : "", check.wrong == 0 && errors == 0 ? "PASS" : "FAIL");
+  return check.wrong == 0 && errors == 0 ? 0 : 1;
 }

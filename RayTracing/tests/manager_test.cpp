@@ -40,7 +40,7 @@
 
 #include "capture_manager.hpp"
 #include "fake_draws.hpp"
-#include "scene.hpp"
+#include "fake_frames.hpp"
 #include "fake_game.hpp"
 
 namespace {
@@ -239,29 +239,15 @@ int main(int argc, char** argv) {
     std::printf("fake draws: %s\n", error.c_str());
     return 2;
   }
-  uint32_t width = 0, height = 0;
-  ID3D12Resource* depth = ff7rt::test::DepthTexture(gpu, argv[4], &width, &height);
-  const std::vector<uint8_t> view_file = ff7rt::test::ReadFile(argv[5]);
-  ID3D12Resource* view = gpu.Upload(view_file);
-  if (depth == nullptr) {
+  ff7rt::test::Checks check;
+  ff7rt::capture::Manager manager;
+  ff7rt::test::FakeFrames frames(gpu, game, manager, check, &fake_draws);
+  if (!frames.Load(argv[4], argv[5])) {
     std::printf("no depth in %s\n", argv[4]);
     return 2;
   }
-  ff7rt::capture::DepthInfo depth_info;
-  depth_info.depth = depth;
-  depth_info.srv_format = DXGI_FORMAT_R32_FLOAT;
-  depth_info.view = view->GetGPUVirtualAddress();
-  depth_info.globals = game.bindings[static_cast<int>(PassKind::kBase)].globals;
 
-  ff7rt::capture::Manager manager;
-  ff7rt::capture::Settings settings;
-  settings.copies_mb = 64;
-  settings.work_mb = 64;
-  settings.soup_mb = 128;
-  settings.blas_mb = 256;
-  settings.scratch_mb = 128;
-  settings.survey_every = 2;
-  settings.max_instances = 1 << 16;
+  ff7rt::capture::Settings settings = ff7rt::test::FakeSettings();
   settings.check_image = !image_path.empty();
   settings.rebuild_frames = 30;
   settings.stuck_frames = 40;
@@ -272,15 +258,7 @@ int main(int argc, char** argv) {
     std::printf("manager: %s\n", error.c_str());
     return 1;
   }
-  ID3D12Fence* idle = nullptr;
-  gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&idle));
-  HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   const auto& elements = game.expected[static_cast<int>(PassKind::kCulling)].elements;
-
-  int wrong = 0;
-  const auto check = [&](bool ok, const std::string& what) {
-    if (!ok && ++wrong <= 40) std::printf("  FAIL: %s\n", what.c_str());
-  };
 
   // The groups' arrays, from the fake game's views.
   const auto view_bytes = [&](PassKind kind, uint32_t array, uint32_t element) {
@@ -350,99 +328,29 @@ int main(int argc, char** argv) {
                 e, cut.size(), cut_wrong, decode_wrong);
   }
 
-  // One frame: one list with each pass kind's dispatch (the base pass's while draw_base), submitted, presented, and
-  // waited for.
-  ff7rt::capture::ListWork work;
-  int frame = 0;
-  bool draw_base = true;
-  std::vector<ff7rt::capture::CheckResult> checks;
+  // The frames (tests/fake_frames.hpp): the base pass's dispatch while frames.base. The characters and props are
+  // drawn in every frame the manager wants them, except while the memory settles (frames.draws off): their sections
+  // are kept (they are dropped only after 120 frames unseen) and the scratch of their per-frame refits leaves its
+  // quarantine. After each one: the manager's CPU time, its log lines (but the window's summaries) and its BLAS builds.
   uint64_t last_built = 0;
   uint32_t most_builds = 0;
-  LARGE_INTEGER frequency;
-  QueryPerformanceFrequency(&frequency);
   double cpu_total = 0, cpu_most = 0;
   int cpu_frames = 0;
-  // The characters and props are drawn in every frame the manager wants them, except while the memory settles: their
-  // sections are kept (they are dropped only after 120 frames unseen) and the scratch of their per-frame refits
-  // leaves its quarantine.
-  bool draw_characters = true;
-  bool lighting = false;  // a lighting list after the frame's (the sun's draw builds the view's scene)
-  uint32_t scene_instances = 0;
-  const auto run_frame = [&]() {
-    ID3D12CommandAllocator* allocator = nullptr;
-    gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
-    ID3D12GraphicsCommandList* list = nullptr;
-    gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&list));
-    list->SetDescriptorHeaps(1, &game.heap);
-    LARGE_INTEGER t0, t1, t2, t3;
-    QueryPerformanceCounter(&t0);
-    // The frame's View as the add-on reads it: its own frame index (View_StateFrameIndex) and so its own ViewKey.
-    depth_info.view_frame = static_cast<uint32_t>(frame);
-    depth_info.view_key = ff7rt::test::FakeViewKey(view_file, depth_info.view_frame);
-    for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
-      if (manager.Wants(kind)) manager.AtChainDispatch(list, &work, game.bindings[static_cast<int>(kind)]);
-    if (draw_base && manager.Wants(PassKind::kBase))
-      manager.AtBaseDispatch(&work, game.bindings[static_cast<int>(PassKind::kBase)], game.heap, depth_info);
-    if (draw_characters && !fake_draws.draws.empty() && manager.WantsDraws())
-      for (const ff7rt::test::FakeDraw& f : fake_draws.draws) {
-        ff7rt::capture::DrawRecord r = fake_draws.Record(f);
-        r.view_frame = depth_info.view_frame;
-        r.view_key = depth_info.view_key;
-        manager.AtDraw(&work, r);
-      }
-    manager.AtClose(list, &work);
-    QueryPerformanceCounter(&t1);
-    list->Close();
-    QueryPerformanceCounter(&t2);
-    manager.AtExecute(gpu.queue(), &work);
-    ID3D12CommandList* lists[] = {list};
-    gpu.queue()->ExecuteCommandLists(1, lists);
-    ID3D12CommandAllocator* sun_allocator = nullptr;
-    ID3D12GraphicsCommandList* sun_list = nullptr;
-    if (lighting) {  // the frame's lighting list: its view's scene at the sun's draw, as in game (no pass here)
-      gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&sun_allocator));
-      gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, sun_allocator, nullptr, IID_PPV_ARGS(&sun_list));
-      ff7rt::capture::ListWork sun_work;
-      ff7rt::capture::Manager::SceneView scene;
-      std::string why;
-      check(manager.AtSunDraw(sun_list, &sun_work, view->GetGPUVirtualAddress(), depth_info.view_key, &scene, &why),
-            "the sun's draw has no scene: " + why);
-      manager.AtSunPassDone(sun_list, &sun_work);
-      manager.AtClose(sun_list, &sun_work);
-      sun_list->Close();
-      manager.AtExecute(gpu.queue(), &sun_work);
-      ID3D12CommandList* sun_lists[] = {sun_list};
-      gpu.queue()->ExecuteCommandLists(1, sun_lists);
-      scene_instances = scene.instances;
-    }
-    manager.AtPresent();
-    QueryPerformanceCounter(&t3);
-    const double ms = 1e3 * ((t1.QuadPart - t0.QuadPart) + (t3.QuadPart - t2.QuadPart)) / frequency.QuadPart;
+  frames.after_frame = [&]() {
+    const double ms = frames.close_ms + frames.present_ms;
     cpu_total += ms;
     cpu_most = std::max(cpu_most, ms);
     if (timing && ms > 1.0)
-      std::printf("frame %d: the manager's calls took %.3f ms (close %.3f, present %.3f)\n", frame, ms,
-                  1e3 * (t1.QuadPart - t0.QuadPart) / frequency.QuadPart,
-                  1e3 * (t3.QuadPart - t2.QuadPart) / frequency.QuadPart);
+      std::printf("frame %d: the manager's calls took %.3f ms (close %.3f, present %.3f)\n", frames.frame, ms,
+                  frames.close_ms, frames.present_ms);
     ++cpu_frames;
-    gpu.queue()->Signal(idle, frame + 1);
-    idle->SetEventOnCompletion(frame + 1, event);
-    WaitForSingleObject(event, 60000);
-    list->Release();
-    allocator->Release();
-    if (sun_list != nullptr) {
-      sun_list->Release();
-      sun_allocator->Release();
-    }
     for (const std::string& line : manager.Report())
       if (line.rfind("Capture:", 0) != 0 && line.rfind("Streaming", 0) != 0 && line.rfind("GPU time", 0) != 0 &&
           line.rfind("Characters and props kept:", 0) != 0 && line.rfind("Masks this window", 0) != 0)
-        std::printf("frame %d: %s\n", frame, line.c_str());
-    for (auto& c : manager.TakeChecks()) checks.push_back(std::move(c));
+        std::printf("frame %d: %s\n", frames.frame, line.c_str());
     const uint64_t built = manager.stats().blas_built;
     most_builds = std::max<uint32_t>(most_builds, static_cast<uint32_t>(built - last_built));
     last_built = built;
-    ++frame;
   };
   const auto all_ready = [&]() {
     for (const auto& [e, d] : data)
@@ -465,22 +373,20 @@ int main(int argc, char** argv) {
   // Runs frames until `done` (at most `limit`); with `keep_ready` every frame must have both groups ready.
   const auto run_until = [&](const std::function<bool()>& done, int limit, bool keep_ready, const std::string& what) {
     int gaps = 0;
-    for (int i = 0; i < limit; ++i) {
-      run_frame();
-      if (keep_ready && !all_ready()) ++gaps;
-      if (done()) {
-        check(gaps == 0, what + ": a group was not ready in " + std::to_string(gaps) + " frames");
-        return true;
-      }
-    }
-    check(false, what + ": not within " + std::to_string(limit) + " frames");
-    return false;
+    const bool reached = frames.RunUntil(
+        [&]() {
+          gaps += keep_ready && !all_ready();
+          return done();
+        },
+        limit, what);
+    if (reached) check(gaps == 0, what + ": a group was not ready in " + std::to_string(gaps) + " frames");
+    return reached;
   };
   const auto run_check = [&](const std::string& what) {
-    const size_t before = checks.size();
+    const size_t before = frames.checks.size();
     manager.RequestCheck();
-    run_until([&]() { return checks.size() > before; }, 20, true, what + " check");
-    return checks.size() > before ? checks.back() : ff7rt::capture::CheckResult{};
+    run_until([&]() { return frames.checks.size() > before; }, 20, true, what + " check");
+    return frames.checks.size() > before ? frames.checks.back() : ff7rt::capture::CheckResult{};
   };
 
   // The generation in use of a group against the references for its mips now; per mesh the hash of its stored
@@ -607,7 +513,7 @@ int main(int argc, char** argv) {
 
   // A. The first build.
   run_until(all_ready, 200, false, "A: the first build");
-  const int first_build_frames = frame;
+  const int first_build_frames = frames.frame;
   check(most_builds <= settings.blas_builds_per_frame,
         "A: " + std::to_string(most_builds) + " BLAS builds in one frame, over the budget");
   // The masked characters' masks are copied a few a list, in check frames: checks until they are all in, so A and the
@@ -633,9 +539,9 @@ int main(int argc, char** argv) {
   }
   if (!fake_draws.draws.empty()) {
     // Two frames with no draws first: the last frames' counters are still on their way back.
-    draw_characters = false;
-    for (int i = 0; i < 2; ++i) run_frame();
-    draw_characters = true;
+    frames.draws = false;
+    for (int i = 0; i < 2; ++i) frames.Run();
+    frames.draws = true;
     const ff7rt::capture::Manager::Stats st = manager.stats();
     check(check_a.draw_instances == fake_draws.draws.size(),
           "A: " + std::to_string(check_a.draw_instances) + " character and prop instances in the check, not " +
@@ -661,9 +567,9 @@ int main(int argc, char** argv) {
   // check's own scene with its copies of them): the same instances, so the same numbers.
   {
     const ff7rt::capture::Manager::Stats before = manager.stats();
-    lighting = true;
+    frames.sun_scene = true;
     const ff7rt::capture::CheckResult sun_check = run_check("A against the sun's scene");
-    lighting = false;
+    frames.sun_scene = false;
     const ff7rt::capture::Manager::Stats after = manager.stats();
     check(after.checks_sun_scene == before.checks_sun_scene + 1 && after.checks_own_scene == before.checks_own_scene,
           "A: the check did not trace the sun's scene");
@@ -674,12 +580,12 @@ int main(int argc, char** argv) {
               sun_check.instances == check_a.instances && sun_check.draw_instances == check_a.draw_instances &&
               sun_check.image == check_a.image,
           "A: the check against the sun's scene differs from the one against its own");
-    check(scene_instances == check_a.instances + check_a.draw_instances,
-          "A: the sun's scene has " + std::to_string(scene_instances) + " instances, the check's own " +
+    check(frames.scene_instances == check_a.instances + check_a.draw_instances,
+          "A: the sun's scene has " + std::to_string(frames.scene_instances) + " instances, the check's own " +
               std::to_string(check_a.instances + check_a.draw_instances));
     std::printf("A: against the sun's scene (%u instances) the check has %u samples within 1%%, %u farther, %u nearer: "
                 "%s\n",
-                scene_instances, sun_check.within, sun_check.farther, sun_check.nearer,
+                frames.scene_instances, sun_check.within, sun_check.farther, sun_check.nearer,
                 sun_check.within == check_a.within && sun_check.nearer == check_a.nearer ? "as against its own"
                                                                                        : "NOT as against its own");
   }
@@ -689,7 +595,7 @@ int main(int argc, char** argv) {
   // about 650, then a rebuild of 2,663 at 64 a frame).
   if (!fake_draws.draws.empty()) {
     manager.SetSceneOn(false);
-    for (int i = 0; i < 150; ++i) run_frame();  // more presents than kSectionUnseenFrames
+    for (int i = 0; i < 150; ++i) frames.Run();  // more presents than kSectionUnseenFrames
     const ff7rt::capture::Manager::Stats before = manager.stats();
     const ff7rt::capture::CheckResult off = run_check("A with ours off");
     const ff7rt::capture::Manager::Stats after = manager.stats();
@@ -700,18 +606,18 @@ int main(int argc, char** argv) {
           "A with ours off: sections dropped " + std::to_string(after.sections_dropped - before.sections_dropped) +
               ", waiting for the build budget " + std::to_string(after.sections_waiting - before.sections_waiting));
     manager.SetSceneOn(true);
-    run_frame();  // the switch's frame: draws wanted from its present on (the add-on takes the key before it)
+    frames.Run();  // the switch's frame: draws wanted from its present on (the add-on takes the key before it)
     const ff7rt::capture::Manager::Stats on = manager.stats();
-    lighting = true;
-    run_frame();
-    lighting = false;
-    check(scene_instances == check_a.instances + check_a.draw_instances,
-          "A with ours back on: the first scene has " + std::to_string(scene_instances) + " instances, not " +
+    frames.sun_scene = true;
+    frames.Run();
+    frames.sun_scene = false;
+    check(frames.scene_instances == check_a.instances + check_a.draw_instances,
+          "A with ours back on: the first scene has " + std::to_string(frames.scene_instances) + " instances, not " +
               std::to_string(check_a.instances + check_a.draw_instances));
     check(manager.stats().sections_waiting == on.sections_waiting, "A with ours back on: sections waited for builds");
     std::printf("A with ours off for 150 frames: the check has %u character and prop instances (with ours on %u), "
                 "within 1%% %u; back on, the first scene %u instances\n",
-                off.draw_instances, check_a.draw_instances, off.within, scene_instances);
+                off.draw_instances, check_a.draw_instances, off.within, frames.scene_instances);
   }
   verify(g12, cut_a, &stored_a[g12.element], "A");
   verify(g13, cut_a13, &stored_a[g13.element], "A");
@@ -720,17 +626,17 @@ int main(int argc, char** argv) {
   std::printf("A: ready after %d frames, %llu BLAS builds\n", first_build_frames,
               static_cast<unsigned long long>(manager.stats().blas_built));
   print_cpu("A");
-  if (!checks.empty() && !image_path.empty() && !checks[0].image.empty()) {
+  if (!frames.checks.empty() && !image_path.empty() && !frames.checks[0].image.empty()) {
     std::ofstream out(image_path, std::ios::binary);
-    const uint32_t header[2] = {checks[0].samples_x, checks[0].samples_y};
+    const uint32_t header[2] = {frames.checks[0].samples_x, frames.checks[0].samples_y};
     out.write(reinterpret_cast<const char*>(header), sizeof(header));
-    out.write(reinterpret_cast<const char*>(checks[0].image.data()), checks[0].image.size() * 4);
+    out.write(reinterpret_cast<const char*>(frames.checks[0].image.data()), frames.checks[0].image.size() * 4);
     std::printf("check image: %u x %u samples -> %s\n", header[0], header[1], image_path.c_str());
   }
   // Settle (every quarantine over), then what is in use.
-  draw_characters = false;
-  for (int i = 0; i < 40; ++i) run_frame();
-  draw_characters = true;
+  frames.draws = false;
+  for (int i = 0; i < 40; ++i) frames.Run();
+  frames.draws = true;
   uint64_t in_use_a[5];
   manager.InUse(in_use_a);
   const uint32_t words_a = manager.status_words_in_use();
@@ -762,7 +668,7 @@ int main(int argc, char** argv) {
   int start_b = -1;
   run_until(
       [&]() {
-        if (start_b < 0 && manager.stats().rebuilds > before_b.rebuilds) start_b = frame;
+        if (start_b < 0 && manager.stats().rebuilds > before_b.rebuilds) start_b = frames.frame;
         return serial(g12) != serial_a;
       },
       200, true, "B: the rebuild");
@@ -797,7 +703,7 @@ int main(int argc, char** argv) {
             std::to_string(after_b.prefabs_reused - before_b.prefabs_reused) + " kept");
   check(serial(g13) == serial_a13 && blas_of(g13) == blas_a13, "B: group 13 was rebuilt");
   std::printf("B: rebuilt in %d frames, %llu prefabs rebuilt, %llu kept; meshes finer %llu, coarser %llu\n",
-              frame - start_b, static_cast<unsigned long long>(after_b.prefabs_rebuilt - before_b.prefabs_rebuilt),
+              frames.frame - start_b, static_cast<unsigned long long>(after_b.prefabs_rebuilt - before_b.prefabs_rebuilt),
               static_cast<unsigned long long>(after_b.prefabs_reused - before_b.prefabs_reused),
               static_cast<unsigned long long>(after_b.meshes_finer - before_b.meshes_finer),
               static_cast<unsigned long long>(after_b.meshes_coarser - before_b.meshes_coarser));
@@ -810,7 +716,7 @@ int main(int argc, char** argv) {
   int start_c = -1;
   run_until(
       [&]() {
-        if (start_c < 0 && manager.stats().rebuilds > before_c.rebuilds) start_c = frame;
+        if (start_c < 0 && manager.stats().rebuilds > before_c.rebuilds) start_c = frames.frame;
         return serial(g12) != serial_b;
       },
       200, true, "C: the rebuild");
@@ -885,9 +791,9 @@ int main(int argc, char** argv) {
   }
   verify(g13, cut_a13, &stored, "D");
   check(serial(g13) == serial_a13 && blas_of(g13) == blas_a13, "D: group 13 was rebuilt");
-  draw_characters = false;
-  for (int i = 0; i < 40; ++i) run_frame();
-  draw_characters = true;
+  frames.draws = false;
+  for (int i = 0; i < 40; ++i) frames.Run();
+  frames.draws = true;
   uint64_t in_use_d[5];
   manager.InUse(in_use_d);
   const char* buffers[5] = {"copies", "work", "soup", "BLAS", "scratch"};
@@ -921,35 +827,35 @@ int main(int argc, char** argv) {
   {
     const uint32_t before12 = serial(g12), before13 = serial(g13);
     const ff7rt::capture::Manager::Stats s0 = manager.stats();
-    draw_base = false;
+    frames.base = false;
     set_mips(g12, mips_b);
     set_mips(g13, mips_e13);
     int began = -1;
     run_until(
         [&]() {
-          if (began < 0 && manager.stats().rebuilds - s0.rebuilds >= 1) began = frame;
+          if (began < 0 && manager.stats().rebuilds - s0.rebuilds >= 1) began = frames.frame;
           return manager.stats().rebuilds - s0.rebuilds >= 2;
         },
         400, true, "E: both rebuilds beginning while the base pass is not drawn");
-    const int second = frame;
-    for (uint32_t i = 0; i < settings.stuck_frames + 10; ++i) run_frame();  // both waiting longer than stuck_frames
+    const int second = frames.frame;
+    for (uint32_t i = 0; i < settings.stuck_frames + 10; ++i) frames.Run();  // both waiting longer than stuck_frames
     int wanted = 0;
     for (int i = 0; i < 20; ++i) {
-      run_frame();
+      frames.Run();
       wanted += manager.base_surveys_wanted();  // (its close is wanted every frame for the scene)
     }
     check(serial(g12) == before12 && serial(g13) == before13 && all_ready(),
           "E: a generation changed while the base pass was not drawn");
     check(wanted <= 10, "E: the base pass's surveys wanted in " + std::to_string(wanted) +
                             " of 20 frames with only requests waiting longer than stuck_frames");
-    draw_base = true;
-    const int back = frame;
+    frames.base = true;
+    const int back = frames.frame;
     run_until([&]() { return serial(g12) != before12 && serial(g13) != before13; }, 200, true,
               "E: both rebuilds finishing once the base pass is drawn again");
     std::printf("E: the second rebuild began %d frames after the first, while it waited (stuck after %u frames); "
                 "the base pass's surveys then wanted in %d of 20 frames; both done %d frames after it was drawn "
                 "again\n",
-                second - began, settings.stuck_frames, wanted, frame - back);
+                second - began, settings.stuck_frames, wanted, frames.frame - back);
     verify(g12, cut_b, &stored, "E");
     verify(g13, CpuCut(g13), &stored, "E");
   }
@@ -964,9 +870,9 @@ int main(int argc, char** argv) {
   check(stored == stored_a[g12.element], "E: group 12's triangles are not stored as in A");
   verify(g13, cut_a13, &stored, "E (back)");
   check(stored == stored_a[g13.element], "E: group 13's triangles are not stored as in A");
-  draw_characters = false;
-  for (int i = 0; i < 40; ++i) run_frame();
-  draw_characters = true;
+  frames.draws = false;
+  for (int i = 0; i < 40; ++i) frames.Run();
+  frames.draws = true;
   uint64_t in_use_e[5];
   manager.InUse(in_use_e);
   for (int b = 0; b < 5; ++b)
@@ -985,13 +891,9 @@ int main(int argc, char** argv) {
   for (const std::string& line : last)
     if (line.rfind("Capture:", 0) == 0 || line.rfind("GPU time", 0) == 0) std::printf("%s\n", line.c_str());
   const UINT64 errors = gpu.DebugErrors();
-  const bool pass = wrong == 0 && errors == 0;
-  std::printf("%d frames; debug layer errors: %llu%s\n%s\n", frame, static_cast<unsigned long long>(errors),
+  const bool pass = check.wrong == 0 && errors == 0;
+  std::printf("%d frames; debug layer errors: %llu%s\n%s\n", frames.frame, static_cast<unsigned long long>(errors),
               gbv ? " (GPU-based validation on)" : "", pass ? "PASS" : "FAIL");
   manager.Shutdown();
-  depth->Release();
-  view->Release();
-  idle->Release();
-  CloseHandle(event);
   return pass ? 0 : 1;
 }

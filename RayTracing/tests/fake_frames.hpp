@@ -1,0 +1,204 @@
+// Frames as the game draws them, for the offline tests of the whole capture (tests/manager_test.cpp,
+// masked_scene_test.cpp and sun_shadow_test.cpp): each frame one command list with a dispatch of each environment pass
+// kind the manager wants, as the fake game's tables left them (tests/fake_game.hpp), the masked prepass and the base
+// pass while they are drawn, and the characters and props (tests/fake_draws.hpp) while they are drawn and wanted; then
+// its submission, a lighting list when asked for, its present, and the GPU waited for. Each frame has a View of its
+// own (its own View_StateFrameIndex, so its own ViewKey), as in game; the base pass's scene depth and View are the
+// Kalm frame's.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <filesystem>
+#include <functional>
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+#include "capture_manager.hpp"
+#include "compute.hpp"
+#include "fake_draws.hpp"
+#include "fake_game.hpp"
+#include "gpu.hpp"
+#include "textures.hpp"
+#include "view_layout.h"
+
+namespace ff7rt::test {
+
+// A captured View as the add-on reads it (capture::ViewKey) in a frame of ours: its translation as captured, the frame
+// index ours, so that each simulated frame is a frame and view of its own.
+inline uint64_t FakeViewKey(const std::vector<uint8_t>& view, uint32_t frame) {
+  float translation[3] = {};
+  if (view.size() >= FF7RT_VIEW_PRE_VIEW_TRANSLATION + 12)
+    memcpy(translation, view.data() + FF7RT_VIEW_PRE_VIEW_TRANSLATION, 12);
+  return capture::ViewKey(frame, translation);
+}
+
+// The capture's settings for the tests on the Kalm frame: room for its groups and its characters and props, a survey
+// every second frame.
+inline capture::Settings FakeSettings() {
+  capture::Settings settings;
+  settings.copies_mb = 64;
+  settings.work_mb = 64;
+  settings.soup_mb = 128;
+  settings.blas_mb = 256;
+  settings.scratch_mb = 128;
+  settings.survey_every = 2;
+  settings.max_instances = 1 << 16;
+  return settings;
+}
+
+class FakeFrames {
+ public:
+  // `draws`, when given, are drawn in the frames that want them; `check` gets the frames' own failures.
+  FakeFrames(Gpu& gpu, FakeGame& game, capture::Manager& manager, Checks& check, const FakeDraws* draws = nullptr)
+      : gpu_(gpu), game_(game), manager_(manager), check_(check), draws_(draws) {
+    QueryPerformanceFrequency(&frequency_);
+  }
+  ~FakeFrames() {
+    compute::Release(depth);
+    compute::Release(view);
+  }
+  FakeFrames(const FakeFrames&) = delete;
+  FakeFrames& operator=(const FakeFrames&) = delete;
+
+  // The base pass's scene depth (a depth dump folder) and View (its constant buffer, a file); false without them.
+  bool Load(const std::filesystem::path& depth_folder, const std::filesystem::path& view_file) {
+    depth = DepthTexture(gpu_, depth_folder, &width, &height);
+    view_bytes = ReadFile(view_file);
+    view = gpu_.Upload(view_bytes);
+    if (depth == nullptr || view == nullptr) return false;
+    depth_info.depth = depth;
+    depth_info.srv_format = DXGI_FORMAT_R32_FLOAT;
+    depth_info.view = view->GetGPUVirtualAddress();
+    depth_info.globals = game_.bindings[static_cast<int>(PassKind::kBase)].globals;
+    return true;
+  }
+
+  // The base pass's scene depth and View, and what the manager is given at it (the frame index and key the last
+  // frame's).
+  ID3D12Resource* depth = nullptr;
+  ID3D12Resource* view = nullptr;
+  uint32_t width = 0, height = 0;
+  std::vector<uint8_t> view_bytes;
+  capture::DepthInfo depth_info;
+
+  // What a frame draws, each only while the manager wants it: the base pass, the masked prepass, the characters and
+  // props.
+  bool base = true, masked = false, draws = true;
+  // A lighting list after the frame's list: the scene of the frame's view at the sun's draw, as in game (no pass).
+  bool sun_scene = false;
+  std::function<void()> lighting;     // when set, runs after the frame's lists and before its present
+  std::function<void()> after_frame;  // when set, runs once the GPU is done with a frame, before its checks are taken
+
+  int frame = 0;                         // frames presented
+  uint32_t game_frame = 0;               // the next frame's View_StateFrameIndex
+  uint32_t frame_index = 0;              // the last frame's
+  uint32_t scene_instances = 0;          // in the last frame's sun_scene
+  double close_ms = 0, present_ms = 0;   // the manager's calls in the last frame: to its list's close, after it
+  std::vector<capture::CheckResult> checks;  // every check back so far
+
+  // One frame.
+  void Run() {
+    ID3D12CommandAllocator* allocator = nullptr;
+    ID3D12GraphicsCommandList* list = nullptr;
+    gpu_.NewList(&allocator, &list);
+    list->SetDescriptorHeaps(1, &game_.heap);
+    LARGE_INTEGER t0, t1, t2, t3;
+    QueryPerformanceCounter(&t0);
+    frame_index = game_frame++;
+    depth_info.view_frame = frame_index;
+    depth_info.view_key = FakeViewKey(view_bytes, frame_index);
+    for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
+      if (manager_.Wants(kind)) manager_.AtChainDispatch(list, &work_, game_.bindings[static_cast<int>(kind)]);
+    if (masked && manager_.Wants(PassKind::kMasked))
+      manager_.AtMaskedDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kMasked)], game_.heap);
+    if (base && manager_.Wants(PassKind::kBase))
+      manager_.AtBaseDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kBase)], game_.heap, depth_info);
+    if (draws && draws_ != nullptr && !draws_->draws.empty() && manager_.WantsDraws())
+      for (const FakeDraw& f : draws_->draws) {
+        capture::DrawRecord r = draws_->Record(f);
+        r.view_frame = depth_info.view_frame;
+        r.view_key = depth_info.view_key;
+        manager_.AtDraw(&work_, r);
+      }
+    manager_.AtClose(list, &work_);
+    QueryPerformanceCounter(&t1);
+    list->Close();
+    QueryPerformanceCounter(&t2);
+    manager_.AtExecute(gpu_.queue(), &work_);
+    ID3D12CommandList* lists[] = {list};
+    gpu_.queue()->ExecuteCommandLists(1, lists);
+    ID3D12CommandAllocator* sun_allocator = nullptr;
+    ID3D12GraphicsCommandList* sun_list = nullptr;
+    if (sun_scene) SunScene(&sun_allocator, &sun_list);
+    if (lighting) lighting();
+    manager_.AtPresent();
+    QueryPerformanceCounter(&t3);
+    close_ms = 1e3 * (t1.QuadPart - t0.QuadPart) / frequency_.QuadPart;
+    present_ms = 1e3 * (t3.QuadPart - t2.QuadPart) / frequency_.QuadPart;
+    gpu_.WaitIdle();
+    for (IUnknown* u : std::initializer_list<IUnknown*>{list, allocator, sun_list, sun_allocator}) compute::Release(u);
+    EndFrame();
+  }
+
+  // A present after lists the test recorded and submitted itself: the GPU waited for, as at the end of Run.
+  void Present() {
+    manager_.AtPresent();
+    gpu_.WaitIdle();
+    EndFrame();
+  }
+
+  // Frames until `done` holds after one, at most `most`; when it never does, a failed check naming `what`.
+  bool RunUntil(const std::function<bool()>& done, int most, const std::string& what) {
+    for (int i = 0; i < most; ++i) {
+      Run();
+      if (done()) return true;
+    }
+    check_(false, what + ": not within " + std::to_string(most) + " frames");
+    return false;
+  }
+
+  // A check asked for and frames until it is back (at most 20): the check, or an empty one.
+  capture::CheckResult Check(const std::string& what) {
+    const size_t before = checks.size();
+    manager_.RequestCheck();
+    RunUntil([&]() { return checks.size() > before; }, 20, what);
+    return checks.size() > before ? checks.back() : capture::CheckResult{};
+  }
+
+ private:
+  // The frame's lighting list: the scene of its view at the sun's draw.
+  void SunScene(ID3D12CommandAllocator** allocator, ID3D12GraphicsCommandList** list) {
+    gpu_.NewList(allocator, list);
+    capture::ListWork work;
+    capture::Manager::SceneView scene;
+    std::string why;
+    const bool built =
+        manager_.AtSunDraw(*list, &work, view->GetGPUVirtualAddress(), depth_info.view_key, &scene, &why);
+    check_(built, "the sun's draw has no scene: " + why);
+    manager_.AtSunPassDone(*list, &work);
+    manager_.AtClose(*list, &work);
+    (*list)->Close();
+    manager_.AtExecute(gpu_.queue(), &work);
+    ID3D12CommandList* lists[] = {*list};
+    gpu_.queue()->ExecuteCommandLists(1, lists);
+    scene_instances = scene.instances;
+  }
+
+  void EndFrame() {
+    if (after_frame) after_frame();
+    for (capture::CheckResult& c : manager_.TakeChecks()) checks.push_back(std::move(c));
+    ++frame;
+  }
+
+  Gpu& gpu_;
+  FakeGame& game_;
+  capture::Manager& manager_;
+  Checks& check_;
+  const FakeDraws* draws_;
+  capture::ListWork work_;  // for every frame's list in turn
+  LARGE_INTEGER frequency_ = {};
+};
+
+}  // namespace ff7rt::test

@@ -467,7 +467,12 @@ and the drifted comments, went in with the review fixes of 2026-11-15):
 - (5) One root-signature helper for the five hand-written builders. Done 2026-11-15: `compute::MakeRootSignature`
   with `RootView`, `RootConstants`, `RootTable`, and `compute::MakeBuffer`, for every pass and the sun test.
 - (6) Tests: the three near-identical frame loops and the two texture uploads shared, the older test on the shared
-  setup.
+  setup. Done 2026-11-15: `tests/fake_frames.hpp` runs the frames of the manager, masked scene and sun tests (their
+  one frame loop, its waits and checks, the Kalm frame's depth and View, the capture's settings); every texture goes
+  through `textures.hpp`'s `UploadTexture` (the scene depth, raw G-buffers and masks; `scene.hpp` folded in);
+  `gpu.hpp` holds the failed checks, lists and waits the tests share; `cut_test.cpp` is on `gpu.hpp`; the GPU tests'
+  targets go through one CMake function. 281 lines fewer; every test's output as before, line for line but the
+  measured times (checked by script).
 - (7) This plan without the superseded drafts kept inline (the history is in `docs/recon.md` and git). Done 2026-11-15:
   each stage's checklist with its status, then its design as built, its offline checks and what is open; the drafts,
   replaced lines and finished status notes moved verbatim to `docs/recon.md` ("The plan's first designs, as they

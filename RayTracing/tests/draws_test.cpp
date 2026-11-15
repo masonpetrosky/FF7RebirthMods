@@ -133,10 +133,7 @@ int main(int argc, char** argv) {
     std::printf("initialize: %s\n", error.c_str());
     return 2;
   }
-  int wrong = 0;
-  const auto check = [&](bool ok, const std::string& what) {
-    if (!ok && ++wrong <= 30) std::printf("  FAIL: %s\n", what.c_str());
-  };
+  ff7rt::test::Checks check(30);
 
   // The draws, placed as the game had them.
   ff7rt::test::FakeDraws fake;
@@ -582,7 +579,7 @@ int main(int argc, char** argv) {
   }
 
   const UINT64 errors = gpu.DebugErrors();
-  const bool pass = wrong == 0 && errors == 0;
+  const bool pass = check.wrong == 0 && errors == 0;
   std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),
               gbv ? " (GPU-based validation on)" : "", pass ? "PASS" : "FAIL");
   for (ID3D12Resource* r : {soup, instances, counters, blas, scratch, tlas, tlas_scratch, ray_buf, hits, moved_ray_buf,

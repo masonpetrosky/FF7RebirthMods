@@ -16,7 +16,7 @@ from NPC Motion's development build there and moves here.
 | Folder | What it is |
 |---|---|
 | `src/` | the add-on: `addon*.cpp` (ReShade events: `addon.cpp` the registration, settings, device, present and log; `addon_pipelines`, `addon_lists`, `addon_passes`; `addon_state.hpp` what they share), `capture_*.cpp` (the capture manager, `capture_manager.hpp`: its bookkeeping, the environment, the characters and props, the scenes and the check), the passes and their HLSL; `view_layout.h` holds the View offsets C++ and HLSL share |
-| `tests/` | offline tests on the Kalm capture's dumps, one executable each (fake game tables, simulated frames) |
+| `tests/` | offline tests on the Kalm capture's dumps, one executable each; what they share: `gpu.hpp` (device, buffers, submissions, the failed checks), `textures.hpp` (every texture through one upload), the fake game's tables, draws and frames (`fake_game.hpp`, `fake_draws.hpp`, `fake_frames.hpp`: the frame loop of the tests of the whole capture) |
 | `docs/` | plan and findings |
 | `tools/` | this project's recon and analysis scripts (RenderDoc scripts run with `..\FF7RebirthMods\tools\rdc.sh`), `run_tests.sh` |
 | `third_party/` | ReShade and Dear ImGui headers, DXC |

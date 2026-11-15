@@ -103,24 +103,24 @@ set_target_properties(FF7RebirthRayTracing PROPERTIES SUFFIX ".addon64")
 add_executable(reflect_test tests/reflect_test.cpp src/dxil_names.cpp src/shader_reflection.cpp)
 target_include_directories(reflect_test PRIVATE src)
 
+# An offline test on the GPU: its sources and the compiled shaders, our src/ and tests/ headers, Direct3D 12.
+function(gpu_test name)
+  add_executable(${name} ${ARGN} ${SHADER_HEADERS})
+  target_include_directories(${name} PRIVATE src tests ${SHADER_DIR})
+  target_link_libraries(${name} PRIVATE d3d12)
+endfunction()
+
 # Offline check of the environment capture's cut on real game data (tests/cut_test.cpp, the folder from
 # tools/export_cut_reference.py).
-add_executable(cut_test tests/cut_test.cpp src/capture.cpp src/compute.cpp ${SHADER_HEADERS})
-target_include_directories(cut_test PRIVATE src ${SHADER_DIR})
-target_link_libraries(cut_test PRIVATE d3d12)
+gpu_test(cut_test tests/cut_test.cpp src/capture.cpp src/compute.cpp)
 
 # Offline check of the environment capture's decode on real game data and on corrupted data (tests/decode_test.cpp,
 # the folder from tools/export_decode_reference.py).
-add_executable(decode_test tests/decode_test.cpp src/capture.cpp src/compute.cpp ${SHADER_HEADERS})
-target_include_directories(decode_test PRIVATE src tests ${SHADER_DIR})
-target_link_libraries(decode_test PRIVATE d3d12)
+gpu_test(decode_test tests/decode_test.cpp src/capture.cpp src/compute.cpp)
 
 # Offline check of the acceleration structures over the capture: one dispatch's BLASes, instances and TLAS, rays
 # against two CPU references (tests/rt_test.cpp, the folder from tools/export_rt_reference.py).
-add_executable(rt_test tests/rt_test.cpp tests/ray_passes.cpp src/capture.cpp src/accel.cpp src/compute.cpp
-               ${SHADER_HEADERS})
-target_include_directories(rt_test PRIVATE src tests ${SHADER_DIR})
-target_link_libraries(rt_test PRIVATE d3d12)
+gpu_test(rt_test tests/rt_test.cpp tests/ray_passes.cpp src/capture.cpp src/accel.cpp src/compute.cpp)
 
 # Offline check of which pipelines are the game's culling, LOD, meshlet and base passes (tests/pass_test.cpp).
 add_executable(pass_test tests/pass_test.cpp src/game_passes.cpp src/shader_reflection.cpp)
@@ -133,44 +133,27 @@ target_include_directories(view_layout_test PRIVATE src)
 
 # Offline check of our passes at the game's environment passes on fake game tables built from the Kalm capture's
 # buffers (tests/survey_test.cpp), with GPU-based validation: referenced groups, fingerprints, sizes and copies.
-add_executable(survey_test tests/survey_test.cpp src/survey.cpp src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp
-               ${SHADER_HEADERS})
-target_include_directories(survey_test PRIVATE src tests ${SHADER_DIR})
-target_link_libraries(survey_test PRIVATE d3d12)
+gpu_test(survey_test tests/survey_test.cpp src/survey.cpp src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp)
 
 # Offline check of the masks on the Kalm capture's masked prepass dispatch 4564 and its masks (tests/masks_test.cpp):
 # the claims its batch makes and every mask's bits against the BC4 data decoded in Python.
-add_executable(masks_test tests/masks_test.cpp src/survey.cpp src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp
-               ${SHADER_HEADERS})
-target_include_directories(masks_test PRIVATE src tests ${SHADER_DIR})
-target_link_libraries(masks_test PRIVATE d3d12)
+gpu_test(masks_test tests/masks_test.cpp src/survey.cpp src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp)
 
 # Offline check of the character and prop passes on Kalm's base pass draws (tests/draws_test.cpp).
-add_executable(draws_test tests/draws_test.cpp tests/ray_passes.cpp src/draws.cpp src/accel.cpp src/compute.cpp
-               ${SHADER_HEADERS})
-target_include_directories(draws_test PRIVATE src tests ${SHADER_DIR})
-target_link_libraries(draws_test PRIVATE d3d12)
+gpu_test(draws_test tests/draws_test.cpp tests/ray_passes.cpp src/draws.cpp src/accel.cpp src/compute.cpp)
+
+# The tests of the whole capture, over simulated frames (tests/fake_frames.hpp), build on all of it.
+set(MANAGER_TEST_SOURCES ${CAPTURE_MANAGER_SOURCES} src/capture.cpp src/survey.cpp src/game_passes.cpp
+    src/shader_reflection.cpp src/compute.cpp src/accel.cpp src/draws.cpp)
 
 # Offline check of the capture manager over simulated frames on fake game tables (tests/manager_test.cpp): surveys,
 # copies, cuts and readbacks through its own fences, against the game's views and the Python cut.
-add_executable(manager_test tests/manager_test.cpp ${CAPTURE_MANAGER_SOURCES} src/capture.cpp src/survey.cpp
-               src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp src/draws.cpp
-               ${SHADER_HEADERS})
-target_include_directories(manager_test PRIVATE src tests ${SHADER_DIR})
-target_link_libraries(manager_test PRIVATE d3d12)
+gpu_test(manager_test tests/manager_test.cpp ${MANAGER_TEST_SOURCES})
 
 # Offline check of the masked surfaces end to end on the Kalm frame's masked group (tests/masked_scene_test.cpp): its
 # masks captured at its masked prepass, and the check against the frame's depth with and without them.
-add_executable(masked_scene_test tests/masked_scene_test.cpp ${CAPTURE_MANAGER_SOURCES} src/capture.cpp src/survey.cpp
-               src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp src/draws.cpp
-               ${SHADER_HEADERS})
-target_include_directories(masked_scene_test PRIVATE src tests ${SHADER_DIR})
-target_link_libraries(masked_scene_test PRIVATE d3d12)
+gpu_test(masked_scene_test tests/masked_scene_test.cpp ${MANAGER_TEST_SOURCES})
 
 # Offline check of the sun's visibility by ray tracing on the Kalm frame against the game's shadows
 # (tests/sun_shadow_test.cpp): no false shadows where we find an occluder, no acne where the game is lit.
-add_executable(sun_shadow_test tests/sun_shadow_test.cpp ${CAPTURE_MANAGER_SOURCES} src/capture.cpp src/survey.cpp
-               src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp src/draws.cpp
-               src/sun_pass.cpp ${SHADER_HEADERS})
-target_include_directories(sun_shadow_test PRIVATE src tests ${SHADER_DIR})
-target_link_libraries(sun_shadow_test PRIVATE d3d12)
+gpu_test(sun_shadow_test tests/sun_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/sun_pass.cpp)

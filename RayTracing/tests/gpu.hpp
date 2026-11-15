@@ -1,5 +1,6 @@
 // Shared Direct3D 12 plumbing for the offline tests: a device with the debug layer (and optionally GPU-based
-// validation), buffers, one-shot submissions, readbacks, and the debug layer's error count.
+// validation), buffers, one-shot submissions, readbacks, and the debug layer's error count; and the tests' failed
+// checks.
 // Default-heap buffers are created in COMMON state and every submission is its own ExecuteCommandLists, so buffers
 // are promoted implicitly to their first use in a list and decay back to COMMON after it.
 // SPDX-License-Identifier: MIT
@@ -18,9 +19,23 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <string>
 #include <vector>
 
 namespace ff7rt::test {
+
+// A test's checks: check(ok, what) counts a failed one in `wrong` and prints the first `shown` of them.
+class Checks {
+ public:
+  explicit Checks(int shown = 40) : shown_(shown) {}
+  void operator()(bool ok, const std::string& what) {
+    if (!ok && ++wrong <= shown_) std::printf("  FAIL: %s\n", what.c_str());
+  }
+  int wrong = 0;
+
+ private:
+  int shown_;
+};
 
 inline std::vector<uint8_t> ReadFile(const std::filesystem::path& path) {
   std::ifstream file(path, std::ios::binary);
@@ -142,21 +157,31 @@ class Gpu {
     return r;
   }
 
+  // A fresh direct command list and its allocator, the list open for recording.
+  void NewList(ID3D12CommandAllocator** allocator, ID3D12GraphicsCommandList** list) const {
+    device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(allocator));
+    device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, *allocator, nullptr, IID_PPV_ARGS(list));
+  }
+
   // Records with `record` into a fresh command list, runs it and waits for it.
   void Run(const std::function<void(ID3D12GraphicsCommandList*)>& record) {
     ID3D12CommandAllocator* allocator = nullptr;
-    device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
     ID3D12GraphicsCommandList* list = nullptr;
-    device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&list));
+    NewList(&allocator, &list);
     record(list);
     list->Close();
     ID3D12CommandList* lists[] = {list};
     queue_->ExecuteCommandLists(1, lists);
+    WaitIdle();
+    list->Release();
+    allocator->Release();
+  }
+
+  // Waits for everything submitted to the queue so far.
+  void WaitIdle() {
     queue_->Signal(fence_, ++fence_value_);
     fence_->SetEventOnCompletion(fence_value_, event_);
     WaitForSingleObject(event_, 60000);
-    list->Release();
-    allocator->Release();
   }
 
   // The first `size` bytes of a default-heap buffer (zeros past its end or when the readback fails).
