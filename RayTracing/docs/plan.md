@@ -446,10 +446,39 @@ compute work comes before it in that list.
 - *Session 15 pass* (build 2): what session 14 passed holds; with ours off and back on (M4) every character is in
   the check and in the first scene back; no section left out for a build in another list; the late lists' notes say
   what they are; the CPU time by kind is read, to batch the per-section passes where it goes.
+- *Session 15 (2026-11-15, `docs/recon.md` "Session 15"):* passed: our pass on every sun draw, with frame generation
+  too (one sun draw per two presents); the check against the sun's scene 99.2% standing, 99.3-99.4% with frame
+  generation; with the game's shadows the checks kept 435 and 445 of about 490 character and prop instances (session
+  14: 65 and 126) and switching back 34 sections waited (2,663); a clean exit. Failed or open: a character or prop out
+  of the view casts no shadow (the user: shadows that "turn off", most with the caster near the bottom of the
+  screen); in bursts (loading in, moments while walking, menus) the sun's draw is recorded before the frame's
+  character lists are submitted, so the scene has none of them; 0.04-0.11 sections a frame left out for a first
+  build in another list; the rebuild period counts presents, so frame generation builds twice as often and a check
+  with ours off finds every section due; 43% of the character and prop draws cast nothing in the game yet are skinned
+  and refit every frame; our callbacks 4.0-4.8 ms of CPU a frame, about 2.1 of it the game's threads waiting for the
+  capture's lock; 112 against 128 fps (our GPU work 1.24 ms a present).
+- *Stage 2 build 3* (each with its offline check before the next):
+  (1) Casters out of view, from the sun's shadow passes: every character and prop the cascades draw goes into its
+  frame's scene once (the base pass's draws and the cascades' merged), skinned with its own bones and placed by its
+  own transform. First the shadow draws' bindings and their order against the lighting, in Kalm's capture. Check: a
+  caster the base pass does not draw is in the scene, its shadow on screen the game's.
+  (2) A scene's characters and props chosen when its list is submitted, not when its sun's draw is recorded (the
+  TLAS over a fixed number of character instances, those not taken inactive). Check: a frame whose sun's draw is
+  recorded before its character lists are submitted has all of them, with the shadows of the frame in order.
+  (3) Sections that cast nothing are skinned and refit only in a check's frame. Check: the same shadows; the
+  characters' GPU and CPU time down by about 40% in the test's frames.
+  (4) A section built again after a number of its refits, not of presents. Check: with two presents a frame the
+  builds a frame are those of one; a check with ours off finds no section due.
+  (5) The per-section passes batched, and recorded outside the capture's lock. Check: every test's output
+  unchanged; the callbacks' CPU time in session 16.
+  (6) Each late list's note says whether its scene's list was submitted before it.
+  *Session 16 pass:* a character's or prop's shadow stays as it leaves the view (the user's eye, at the bottom of
+  the screen); no late list submitted before its scene's list; with frame generation as many builds a game frame as
+  without; the callbacks' CPU time and our GPU time down; what session 15 passed holds.
 
 **Open in stage 2:**
 - *Casters off screen:* our characters and props come from the base pass, so one outside the view casts no shadow
-  into it; the shadow depth passes draw them (with their bones and transforms), to take from there.
+  into it; the shadow depth passes draw them (with their bones and transforms), to take from there: build 3 (1).
 - *Penumbra:* the sun's disk (`SourceRadius`, 0.0047) by one jittered ray a pixel a frame, blue noise over frames, left
   to the game's temporal upscaler (and Ray Reconstruction later): physically about 1 cm per metre, much sharper than
   the game's blurred cascades.

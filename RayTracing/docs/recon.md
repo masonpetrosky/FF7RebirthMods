@@ -680,6 +680,52 @@ three minutes with ours, 24 seconds with the game's (M4), then ours and walking 
   - In three windows while walking, 103, 139 and 349 lists with characters were submitted after their view's scene
     was built (left out of that frame's shadows); not yet understood.
 
+## Session 15 (2026-11-15 11:01-11:07, stage 2 build 2, ed0552b): switching kept, frame generation, casters lost
+
+`captures/session15`: the check images and the log (`ReShade.log`, read with `tools/session_summary.py`). Session
+14's town square (daylight, palms, the crowd). Standing about 90 seconds with ours, 26 seconds with the game's (M4,
+11:03:47-11:04:13), ours again 50 seconds, a minute walking through the crowd, the options menu, frame generation on
+(one sun draw per two presents) standing 30 seconds and walking 30 seconds, the menu again, quit. A clean exit
+(ReShade's warning about a command queue's reference count, as in session 14: not ours).
+- Our pass on every sun draw in every window, none skipped: 1,103-1,215 a window, 819-870 with frame generation.
+- The check against the sun's scene: 99.2% of surface samples within 1% standing (473-508 character and prop
+  instances), 98.3-98.5% walking, 99.3-99.4% standing with frame generation, 96.0-97.1% walking with it. In the menus
+  and while loading 17.8-29.8%, with no character in the check: the game's depth there is not the world's view.
+- Ours off and back on: the two checks with the game's shadows had 435 and 445 instances (ours on: 473-508; session
+  14: 65 and 126 of about 650), within 1% 98.9% and 99.2%; the window switching back on had 34 sections waiting for
+  the build budget (session 14: 2,663). Left out of the first check with the game's: 11 waiting for the build budget
+  (in a check's frame with ours off every section is due for its rebuild, as the period counts presents) and 33
+  waiting for an unsubmitted list that builds them.
+- Sections left out for a build in another list: 44-129 a window standing (0.04-0.11 a frame), and only 1-8 of
+  them had a BLAS from before: the rest are first builds (a rebuild keeps its prior BLAS since build 2).
+- Late lists, in bursts only (none in the standing windows without frame generation): 16 and 132 a window just
+  after loading in (45-70 instances each, one present after a scene with 480-516 of them); 240 and 143 at moments
+  while walking, and 869 and 284 in the options menu, where the notes show one list a frame (48-58 instances
+  walking, 52 and 30 in the menu) submitted before the frame's present but after a scene built with no character at
+  all; 5 and 11 standing with frame generation (two presents after: the next game frame); 170 walking with it, 101
+  in the menu, 809 while quitting. So in those frames the sun's draw is recorded, and with it the scene, before the
+  frame's character lists are submitted: the scene's premise (Unreal's RHI thread submits the base pass lists before
+  it records the lighting) does not hold there. None of the notes say whether the scene's list was already submitted.
+- Cost at the same spot, standing: 112.0-112.4 fps with ours against 127.7 with the game's (8.90 against 7.83 ms);
+  our GPU work 1.24-1.25 ms a present (characters and props 0.79, the scene 0.20, the pass 0.25); later at a
+  slightly different view 114.5-115.2 fps and 0.97-0.99 ms (characters 0.52). With frame generation 0.85 ms a
+  present, 1.7 ms a game frame (characters 1.2: twice the builds, below).
+- The characters and props a frame: about 391 skinned and 137 GPU scene draws; 380 sections refit, 106 kept, 6
+  built. 43% of the draws (235,963 of 553,768 in a window) draw sections that the game's shadow passes never draw,
+  so they cast nothing, yet each is skinned and refit every frame for the check. The shadow passes draw about 297
+  times a frame; 1,322 sections cast.
+- CPU: our callbacks 4.0-4.8 ms a frame with ours (45-71 us with the game's): list closes 3.3-3.9 ms, of which the
+  capture's work under its lock 1.2-1.4 (the characters' and props' sections 1.2) and the rest, about 2.1 ms, the
+  game's threads waiting for that lock (the callback's timer starts before it is taken); the character and prop
+  draws 0.49-0.67, the sun's draw 0.07, presents 0.06.
+- With frame generation the rebuild period, which counts presents, halves: 11,317-11,426 sections built a window
+  (13.9 a game frame against 6.1), 375-1,359 waiting for the build budget.
+- The user: "I wouldn't really call it flickering but it seems like sometimes the shadows come out of view like
+  they turn off. I noticed it most when the shadow casting object is close to the bottom of my screen." That is a
+  character or prop leaving the view: our characters and props come from the base pass, which draws only what is in
+  view, so its shadow goes with it while the game's shadow passes still draw it. The environment keeps its casters
+  out of view (a group is dropped only once the game has replaced it and it has been unseen for 120 frames).
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).
