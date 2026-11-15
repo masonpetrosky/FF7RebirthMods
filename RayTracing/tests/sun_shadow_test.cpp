@@ -1,7 +1,8 @@
 // Offline test of the sun's visibility by ray tracing (src/sun_shadow.hlsl; docs/plan.md, "Stage 2 design") on the
 // Kalm frame: the capture builds Kalm's groups 12-13 and its characters and props (as tests/manager_test.cpp does), the
 // check's TLAS holds them, and one ray per pixel goes toward the sun (DeferredLightUniforms_Direction of the sun's
-// draw 14481) from the scene depth, with G-buffer A's normals. Against the game's shadows (LightAttenuationTexture .x
+// draw 14481) from the scene depth, with G-buffer A's normals and G-buffer B's shading models (src/sun_shadow.hlsl: hair,
+// skin and foliage get their own rays). Against the game's shadows (LightAttenuationTexture .x
 // just before 14481: its static shadow map and cascades, docs/recon.md "The sun's shadow texture"): our scene is only
 // part of Kalm's, so a shadow the game has and we lack says nothing here. What we check (docs/recon.md, "Our sun
 // shadows against the game's"):
@@ -12,9 +13,13 @@
 //    blurred over several pixels and ours are sharp, so thin occluders and shadow edges differ by that much.
 // The sections the game does not cast with (casters.txt in the draws reference, tools/export_casters.py) are left out
 // of the sun's rays as the add-on leaves them out.
+// The same counts per shading model (Kalm: default lit, preintegrated skin, hair, cloth, eye) are printed, and for hair
+// and skin, which get a ray whatever they face, the counts of those facing away.
 // sun_shadow_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw>
-//                 <light attenuation raw> <DeferredLightUniforms cbuffer> [--gbv] [--image <file>] [--detail <file>]
-//   The raws are tools/rdc_textures.py's mip 0 of G-buffer A (R10G10B10A2) and of LightAttenuationTexture (B8G8R8A8).
+//                 <G-buffer B raw> <light attenuation raw> <DeferredLightUniforms cbuffer> [--gbv] [--image <file>]
+//                 [--detail <file>] [--hair-bias <cm>]
+//   The raws are tools/rdc_textures.py's mip 0 of G-buffer A (R10G10B10A2), G-buffer B (B8G8R8A8) and
+//   LightAttenuationTexture (B8G8R8A8).
 //   --image: the game's .x, ours and where they differ, side by side (grayscale).
 // The masked characters' and props' masks (draws reference: casters.txt, masks.txt) are checked against a decode of
 // their BC4 mip: the copy keeps a cell where the mip sampled bilinearly at its centre is at least one half.
@@ -23,6 +28,7 @@
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -85,18 +91,20 @@ ID3D12Resource* Texture4(ff7rt::test::Gpu& gpu, const std::vector<uint8_t>& raw,
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 8) {
+  if (argc < 9) {
     std::printf("usage: sun_shadow_test <survey reference> <depth folder> <View cbuffer> <draws reference> "
-                "<G-buffer A raw> <light attenuation raw> <DeferredLightUniforms cbuffer> [--gbv] [--image <file>] "
-                "[--detail <file>]\n");
+                "<G-buffer A raw> <G-buffer B raw> <light attenuation raw> <DeferredLightUniforms cbuffer> [--gbv] "
+                "[--image <file>] [--detail <file>] [--hair-bias <cm>]\n");
     return 2;
   }
   bool gbv = false;
   std::string image, detail;
-  for (int i = 8; i < argc; ++i) {
+  float hair_bias = 8.0f;
+  for (int i = 9; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image = argv[++i];
     if (std::string(argv[i]) == "--detail" && i + 1 < argc) detail = argv[++i];
+    if (std::string(argv[i]) == "--hair-bias" && i + 1 < argc) hair_bias = std::stof(argv[++i]);
   }
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(gbv)) {
@@ -116,9 +124,12 @@ int main(int argc, char** argv) {
   const std::vector<uint8_t> view_bytes = ff7rt::test::ReadFile(argv[3]);
   ID3D12Resource* view = gpu.Upload(view_bytes);
   ID3D12Resource* gbuffer = Texture4(gpu, ff7rt::test::ReadFile(argv[5]), width, height, DXGI_FORMAT_R10G10B10A2_UNORM);
-  const std::vector<uint8_t> attenuation = ff7rt::test::ReadFile(argv[6]);
-  const std::vector<uint8_t> light = ff7rt::test::ReadFile(argv[7]);
-  if (depth == nullptr || gbuffer == nullptr || attenuation.size() < size_t{width} * height * 4 || light.size() < 64) {
+  const std::vector<uint8_t> gbuffer_b_raw = ff7rt::test::ReadFile(argv[6]);
+  ID3D12Resource* gbuffer_b = Texture4(gpu, gbuffer_b_raw, width, height, DXGI_FORMAT_B8G8R8A8_UNORM);
+  const std::vector<uint8_t> attenuation = ff7rt::test::ReadFile(argv[7]);
+  const std::vector<uint8_t> light = ff7rt::test::ReadFile(argv[8]);
+  if (depth == nullptr || gbuffer == nullptr || gbuffer_b == nullptr || attenuation.size() < size_t{width} * height * 4 ||
+      light.size() < 64) {
     std::printf("missing inputs\n");
     return 2;
   }
@@ -248,14 +259,14 @@ int main(int argc, char** argv) {
   }
 
   // The rays: right after the check, while its characters' BLASes are still in their quarantine.
-  D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0,
+  D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0,
                                    D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
   D3D12_ROOT_PARAMETER1 params[9] = {};
   params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
   params[0].DescriptorTable = {1, &range};
   for (UINT i = 1; i <= 4; ++i) {
     params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    params[i].Descriptor = {i + 1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};  // t2-t5
+    params[i].Descriptor = {i + 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};  // t3-t6
   }
   params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
   params[5].Descriptor = {0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
@@ -289,17 +300,19 @@ int main(int argc, char** argv) {
     return 2;
   }
   ID3D12DescriptorHeap* heap = nullptr;
-  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
   gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap));
   const UINT increment = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
   gpu.device->CreateShaderResourceView(depth, nullptr, cpu);
   cpu.ptr += increment;
   gpu.device->CreateShaderResourceView(gbuffer, nullptr, cpu);
+  cpu.ptr += increment;
+  gpu.device->CreateShaderResourceView(gbuffer_b, nullptr, cpu);
   ID3D12Resource* out = gpu.Uav(size_t{width} * height * 4);
   ID3D12Resource* hits = gpu.Uav(detail.empty() ? 256 : size_t{width} * height * 32);
-  // Biases: along the normal 2 cm + 0.002 per cm of distance, toward the sun 1 cm.
-  const float biases[3] = {2.0f, 0.002f, 1.0f};
+  // Biases: along the normal 2 cm + 0.002 per cm of distance, toward the sun 1 cm; hair toward the sun only.
+  const float biases[4] = {2.0f, 0.002f, 1.0f, hair_bias};
   gpu.Run([&](ID3D12GraphicsCommandList* list) {
     list->SetDescriptorHeaps(1, &heap);
     list->SetComputeRootSignature(root);
@@ -314,9 +327,8 @@ int main(int argc, char** argv) {
     list->SetComputeRootConstantBufferView(6, view->GetGPUVirtualAddress());
     uint32_t constants[8];
     memcpy(constants, to_sun, 12);
-    memcpy(constants + 3, biases, 12);
-    constants[6] = width;
-    constants[7] = 0;
+    memcpy(constants + 3, biases, 16);
+    constants[7] = width;
     list->SetComputeRoot32BitConstants(7, 8, constants, 0);
     list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
   });
@@ -373,6 +385,73 @@ int main(int argc, char** argv) {
       }
       picture[size_t{y} * width * 3 + 2 * width + x] = diff;
     }
+  // Per shading model (G-buffer B alpha's low four bits).
+  {
+    struct Counts {
+      uint64_t pixels = 0, traced = 0, away = 0, ours_shadowed = 0, false_shadow = 0, clean = 0, clean_shadowed = 0;
+      uint64_t away_traced = 0, away_ours_lit = 0, away_game_lit = 0, away_both_lit = 0;
+    } per[16];
+    const std::vector<uint8_t> gbuffer_a_raw = ff7rt::test::ReadFile(argv[5]);
+    for (uint32_t y = 0; y < height; ++y)
+      for (uint32_t x = 0; x < width; ++x) {
+        const size_t i = size_t{y} * width + x;
+        const uint32_t v = ours[i];
+        if (v == 3) continue;  // the sky
+        const uint32_t model = gbuffer_b_raw[i * 4 + 3] & 15u;
+        Counts& c = per[model];
+        ++c.pixels;
+        uint32_t packed = 0;
+        memcpy(&packed, gbuffer_a_raw.data() + i * 4, 4);
+        float n[3] = {(packed & 1023) / 1023.0f * 2 - 1, ((packed >> 10) & 1023) / 1023.0f * 2 - 1,
+                      ((packed >> 20) & 1023) / 1023.0f * 2 - 1};
+        const float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        const float ndl = length > 0 ? (n[0] * to_sun[0] + n[1] * to_sun[1] + n[2] * to_sun[2]) / length : 0;
+        const uint8_t value = attenuation[i * 4 + 2];
+        const bool lit = value >= 128;
+        if (v == 2) {
+          ++c.away;
+          continue;
+        }
+        ++c.traced;
+        c.ours_shadowed += v == 0;
+        c.false_shadow += v == 0 && lit;
+        if (value >= 250 && near_shadow[i] == 0) {
+          ++c.clean;
+          c.clean_shadowed += v == 0;
+        }
+        if (ndl <= 0) {
+          ++c.away_traced;
+          c.away_ours_lit += v == 255;
+          c.away_game_lit += lit;
+          c.away_both_lit += v == 255 && lit;
+        }
+      }
+    for (uint32_t m = 0; m < 16; ++m) {
+      const Counts& c = per[m];
+      if (c.pixels == 0) continue;
+      std::printf("  shading model %u: %llu pixels, %llu traced (%llu facing away, no ray); we shadow %llu, %llu of "
+                  "them lit in the game; fully lit in the game away from its shadows %llu, %llu of them shadowed by "
+                  "us",
+                  m, static_cast<unsigned long long>(c.pixels), static_cast<unsigned long long>(c.traced),
+                  static_cast<unsigned long long>(c.away), static_cast<unsigned long long>(c.ours_shadowed),
+                  static_cast<unsigned long long>(c.false_shadow), static_cast<unsigned long long>(c.clean),
+                  static_cast<unsigned long long>(c.clean_shadowed));
+      if (c.away_traced != 0)
+        std::printf("; traced facing away %llu: lit by us %llu, in the game %llu, both %llu",
+                    static_cast<unsigned long long>(c.away_traced), static_cast<unsigned long long>(c.away_ours_lit),
+                    static_cast<unsigned long long>(c.away_game_lit), static_cast<unsigned long long>(c.away_both_lit));
+      std::printf("\n");
+    }
+    // Hair (7) no longer shadows itself (session of 2026-11-14: 281 pixels with the normal offset on its tangent,
+    // 35 now), and skin (3) facing away is lit where the game lights it (0 of 699 before, 633 now).
+    const Counts &hair = per[7], &skin = per[3];
+    check(hair.pixels == 0 || hair.false_shadow * 100 <= hair.pixels,
+          "hair we shadow and the game lights: " + std::to_string(hair.false_shadow) + " of " +
+              std::to_string(hair.pixels) + " pixels");
+    check(skin.away_game_lit == 0 || skin.away_both_lit * 10 >= skin.away_game_lit * 8,
+          "skin facing away that the game lights, lit by us: " + std::to_string(skin.away_both_lit) + " of " +
+              std::to_string(skin.away_game_lit));
+  }
   const double false_rate = ours_shadowed ? double(false_shadow) / ours_shadowed : 0;
   const double clean_rate = clean ? double(clean_shadowed) / clean : 1;
   check(ours_shadowed != 0, "no pixel shadowed by our scene");
@@ -415,6 +494,7 @@ int main(int argc, char** argv) {
   pso->Release();
   root->Release();
   gbuffer->Release();
+  gbuffer_b->Release();
   manager.Shutdown();
   idle->Release();
   CloseHandle(event);

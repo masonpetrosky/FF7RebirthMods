@@ -338,6 +338,40 @@ shadow passes' pixel shaders (`tools/rdc_draw_ps.py` with `RDC_MIN_TARGETS=0`, `
   sun only (a few cm), and skin, foliage, hair and eyes traced also when facing away (offset to the sun's side), as the
   game lights their transmission from `.y` of the same texture.
 
+**By shading model (2026-11-14).** What the game does with the texture, first (Kalm, `captures/lightatten_f8775`,
+`captures/lighting_f8775/eid_14481/shader_Pixel.txt`):
+- `.y` equals `.x` on every pixel of every shading model (2,073,600 pixels): this game's projections write one value
+  to both. And the sun's pixel shader reads only `.x * .z`: it fades that with distance (`DistanceFadeMAD` 10,000 and
+  -1.8e9: no fade nearer than 1.8 km), skips the lighting where it is 0, and otherwise branches on the shading model
+  (1 default lit, 5 subsurface profile, 3 preintegrated skin, 9 eye, 7 hair, 8 cloth) with that one shadow value for
+  all of each model's light. So there is no separate transmission shadow to compute: ours goes into `.x` (and `.y`,
+  as the game's does), and only which pixels get a ray, and from where, depends on the model.
+- Default lit facing away from the sun gets no light from it (its N.L is clamped; the sphere light's horizon term
+  reaches only 0.0047 below 0), so 0 there is exact. Skin's wrap term and hair's lobes light past the terminator:
+  of the 983 skin pixels facing away the game lights 699 (its shadow map's bias and blur); hair is lit from every
+  side (5,873 pixels, 1.6% "facing away" by its tangent).
+
+`src/sun_shadow.hlsl` now reads G-buffer B: hair (7) starts its ray `hair_bias` + 0.002 per cm of distance toward the
+sun with no normal offset or facing test; skin (3), subsurface (2, 5) and eyes (9) are traced when facing away too,
+with their normal offset (just past the terminator it carries the ray clear of the surface, as the game's bias does);
+two-sided foliage (6, none in Kalm) facing away starts on its sun side. Against the game (`tests/sun_shadow_test.cpp`,
+per shading model; agreement = lit/shadowed the same as the game's `.x`, our scene being part of Kalm's):
+
+| | Before | Now (hair 8 cm) |
+|---|---|---|
+| Hair: agreement; ours shadowed, the game's lit | 89.24%; 281 | 93.38%; 35 |
+| Skin: agreement; ours shadowed, the game's lit | 83.84%; 788 | 91.74%; 155 |
+| Skin facing away lit (the game: 699 of 983) | 0 | 731, 633 of them where the game lights |
+| Default lit, cloth | | unchanged |
+
+Hair against its offset toward the sun: 0 cm 484 pixels shadowed where the game lights them, 1 cm 284, 3 cm 144, 6 cm
+70, 8 cm 35, 10 cm 24; what is left at 3 cm hits other strands 0.2-4 cm past the start (Cloud's spikes are stacked
+cards). 8 cm is the default (ini `HairBias`). The skin pixels left are other sections' contact shadows 0.1-9 cm away
+(hair on the face, an arm), sharper than the game's blurred cascades. The test now fails if more than 1% of the hair
+is shadowed where the game lights it, or if fewer than 80% of the skin pixels facing away that the game lights are lit.
+Whole frame unchanged: 0.080% shadowed where the game is fully lit away from its shadows, 1.74% of ours lit in the
+game; clean under GPU-based validation.
+
 ## Probe session 1 (2026-11-08 15:17-15:19, build 272081d)
 
 - Ray tracing tier 1.2, mesh shader tier 1.0 (RTX 5070 Ti, 15,995 MB). Video memory budget 15,227 MB; the game

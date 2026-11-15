@@ -1,25 +1,45 @@
 // Stage 2: the sun's visibility per pixel by ray tracing (docs/plan.md, "Stage 2 design"). From the scene depth's
 // surface point (the pixel's centre at its device depth, taken back to translated world with View_ClipToTranslatedWorld,
 // as the depth check does), one ray toward the sun (DeferredLightUniforms_Direction, toward the light) against our TLAS:
-// visible when nothing is hit, masked surfaces tested as in the check (alpha.hlsli). The ray starts off the surface:
-// along the G-buffer normal (GBufferA: rgb * 2 - 1) by normal_bias + normal_scale * distance from the camera, and
-// toward the sun by light_bias, because our triangles are the finest LOD resident while the game draws distant meshes
-// coarser (docs/recon.md, capture session 3), and the depth is quantized. A surface facing away from the sun gets no
-// ray (the game's lighting multiplies by N.L anyway), nor does the sky.
-//   Visibility (8, 8): per pixel of the view rect, a uint into Out: 255 visible, 0 shadowed (a ray hit), 2 facing away
-//                      from the sun, 3 the sky (the offline test's form; in game the same function feeds the light
-//                      attenuation texture's .x and .y).
+// visible when nothing is hit, masked surfaces tested as in the check (alpha.hlsli), only what the game casts shadows
+// with (the instance mask's casters bit, draws.hpp).
+// The ray starts off the surface because our triangles are the finest LOD resident while the game draws distant meshes
+// coarser (docs/recon.md, capture session 3), and the depth is quantized. How, by the pixel's shading model (G-buffer B
+// alpha's low four bits, Unreal's numbering; docs/recon.md "Our sun shadows against the game's"):
+//   - most models (default lit, cloth, ...): along the G-buffer A normal by normal_bias + normal_scale * distance from
+//     the camera, and toward the sun by light_bias. Facing away from the sun they get no ray: the game's lighting
+//     multiplies them by N.L, clamped at 0, so the sun does not light them (kFacingAway);
+//   - hair (7): G-buffer A holds the strand's tangent, not a normal, and Unreal lights hair from every side (its whole
+//     sun term is "transmission", scaled by .y), so hair gets a ray whatever it faces, starting hair_bias +
+//     normal_scale * distance toward the sun: strands within that distance of each other do not shadow each other
+//     (the game's shadow map bias does the same), the rest of the scene does;
+//   - preintegrated skin (3), subsurface (2), subsurface profile (5) and eye (9): lit past the terminator too (the
+//     skin's wrap term at dot(N, L) * 0.5 + 0.5, scaled by .y), so they get a ray when facing away as well, offset
+//     along their normal as above: just past the terminator the offset carries the ray clear of its own surface (the
+//     lit band the game's shadow map bias gives), further around it crosses it;
+//   - two-sided foliage (6): lit through the leaf from behind, so a leaf facing away starts on its sun side (the normal
+//     offset reversed) and does not shadow itself.
+// The game writes the same visibility into the light attenuation texture's .x and .y (Kalm: identical on every pixel
+// of every shading model), so ours is one value for both.
+//   Visibility (8, 8): the offline test's form: per pixel of the view rect, a uint into Out: 255 visible, 0 shadowed
+//                      (a ray hit), 2 facing away from the sun with no ray, 3 the sky.
+//   SunVS / SunPS:     the game's form (PIXEL=1): a full-screen triangle over the view rect (the game's viewport and
+//                      scissor) writing the visibility into .x and .y of the light attenuation texture (the pipeline's
+//                      write mask), 0 where facing away, 1 for the sky.
 // SPDX-License-Identifier: MIT
 
 Texture2D<float> Depth : register(t0);        // the scene depth's depth plane
-Texture2D<float4> GBufferA : register(t1);    // world normal * 0.5 + 0.5
-RaytracingAccelerationStructure Scene : register(t2);
-ByteAddressBuffer Records : register(t3);     // alpha.hlsli
-ByteAddressBuffer UvSoup : register(t4);
-ByteAddressBuffer Masks : register(t5);
+Texture2D<float4> GBufferA : register(t1);    // world normal * 0.5 + 0.5 (hair: its tangent)
+Texture2D<float4> GBufferB : register(t2);    // alpha: the shading model in its low four bits (of 255)
+RaytracingAccelerationStructure Scene : register(t3);
+ByteAddressBuffer Records : register(t4);     // alpha.hlsli
+ByteAddressBuffer UvSoup : register(t5);
+ByteAddressBuffer Masks : register(t6);
+#if !PIXEL
 RWByteAddressBuffer Out : register(u0);
 #if DETAIL
 RWByteAddressBuffer Detail : register(u1);  // the test's diagnosis: 32 bytes a pixel, the ray's committed hit
+#endif
 #endif
 
 cbuffer View : register(b1) {
@@ -30,8 +50,8 @@ cbuffer Constants : register(b0, space99) {
   float normal_bias;    // cm
   float normal_scale;   // per cm of distance from the camera
   float light_bias;     // cm
-  uint out_pitch;       // pixels per row in Out
-  uint shadow_unused0;
+  float hair_bias;      // cm, toward the sun
+  uint out_pitch;       // pixels per row in Out (the offline form)
 };
 
 #include "alpha.hlsli"
@@ -44,6 +64,14 @@ float3 Unproject(float2 ndc, float device_z) {
 static const uint kVisible = 255, kShadowed = 0, kFacingAway = 2, kSky = 3;
 static const uint kCasters = 0x01;  // InstanceMask bit of what casts shadows (draws.hpp)
 
+// Unreal's shading models (G-buffer B), those with their own ray here.
+static const uint kSubsurface = 2, kPreintegratedSkin = 3, kSubsurfaceProfile = 5, kTwoSidedFoliage = 6, kHair = 7,
+                  kEye = 9;
+
+uint ShadingModel(uint2 pixel) {
+  return uint(round(GBufferB.Load(int3(pixel, 0)).a * 255)) & 15u;
+}
+
 // The sun's visibility at a pixel of the view rect: kVisible, kShadowed, kFacingAway or kSky. DETAIL: `detail` gets
 // the hit's instance index, instance ID, geometry index, primitive index, distance and translated world position.
 uint SunVisibility(uint2 pixel, out uint4 detail0, out uint4 detail1) {
@@ -54,11 +82,23 @@ uint SunVisibility(uint2 pixel, out uint4 detail0, out uint4 detail1) {
   const float2 rect_min = ViewRows[158].xy, rect_size = ViewRows[159].xy;
   const float2 uv = (float2(pixel) + 0.5 - rect_min) / rect_size;
   const float3 surface = Unproject(float2(uv.x * 2 - 1, 1 - uv.y * 2), device_z);
-  const float3 normal = normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
-  if (dot(normal, to_sun) <= 0) return kFacingAway;
   const float distance = length(surface - ViewRows[76].xyz);
+  const uint model = ShadingModel(pixel);
+  float3 origin;
+  if (model == kHair) {
+    origin = surface + to_sun * (hair_bias + normal_scale * distance);
+  } else {
+    const float3 normal = normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
+    const float facing = dot(normal, to_sun);
+    const bool lit_behind = model == kSubsurface || model == kPreintegratedSkin || model == kSubsurfaceProfile ||
+                            model == kEye || model == kTwoSidedFoliage;
+    if (facing <= 0 && !lit_behind) return kFacingAway;
+    // A leaf facing away starts on its sun side; everything else on the side its normal points to.
+    const float side = model == kTwoSidedFoliage && facing < 0 ? -1 : 1;
+    origin = surface + normal * (side * (normal_bias + normal_scale * distance)) + to_sun * light_bias;
+  }
   RayDesc ray;
-  ray.Origin = surface + normal * (normal_bias + normal_scale * distance) + to_sun * light_bias;
+  ray.Origin = origin;
   ray.Direction = to_sun;
   ray.TMin = 0;
   ray.TMax = 1e7;  // 100 km
@@ -78,6 +118,23 @@ uint SunVisibility(uint2 pixel, out uint4 detail0, out uint4 detail1) {
   return kShadowed;
 }
 
+#if PIXEL
+
+// A full-screen triangle (no vertex buffers): the rasterizer clips it to the game's viewport and scissor.
+float4 SunVS(uint id : SV_VertexID) : SV_Position {
+  const float2 p = float2((id << 1) & 2, id & 2);
+  return float4(p * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+
+float4 SunPS(float4 position : SV_Position) : SV_Target {
+  uint4 detail0, detail1;
+  const uint v = SunVisibility(uint2(position.xy), detail0, detail1);
+  const float visibility = v == kVisible || v == kSky ? 1 : 0;
+  return float4(visibility, visibility, 1, 1);  // the pipeline writes .x and .y only
+}
+
+#else
+
 [numthreads(8, 8, 1)] void Visibility(uint3 id : SV_DispatchThreadID) {
   const uint2 rect_size = uint2(ViewRows[159].xy);
   if (id.x >= rect_size.x || id.y >= rect_size.y) return;
@@ -89,3 +146,5 @@ uint SunVisibility(uint2 pixel, out uint4 detail0, out uint4 detail1) {
   Detail.Store4((id.y * out_pitch + id.x) * 32 + 16, detail1);
 #endif
 }
+
+#endif

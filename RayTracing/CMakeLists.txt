@@ -64,6 +64,8 @@ shader(kMeshRecords mesh_records.hlsl cs_6_0 Main)
 # Stage 2: the sun's visibility by ray tracing (offline form).
 shader(kSunVisibility sun_shadow.hlsl cs_6_5 Visibility)
 shader(kSunVisibilityDetail sun_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis
+shader(kSunVS sun_shadow.hlsl vs_6_5 SunVS PIXEL=1)  # the game's form: into the light attenuation texture
+shader(kSunPS sun_shadow.hlsl ps_6_5 SunPS PIXEL=1)
 shader(kDepthCheckClear depth_check.hlsl cs_6_5 Clear)
 shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
 shader(kDepthCheckSample depth_check.hlsl cs_6_5 Sample)

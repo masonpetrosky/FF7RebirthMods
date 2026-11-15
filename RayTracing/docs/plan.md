@@ -499,9 +499,11 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
   pass does; without it hair cards shadow solid. Built 2026-11-08 (offline: every mask copied exactly; recon "Our sun
   shadows against the game's"). Left: `Primitive_DynamicCoverage` (a fading character casts until it is gone), masked
   GPU scene props (their UVs come from `LocalVF_VertexFetch_TexCoordBuffer`, none cast in Kalm's base pass).
-- *By shading model* (G-buffer B, next before the pass in game): hair (7) holds its tangent in G-buffer A, so its
-  rays start toward the sun only; subsurface, skin, foliage, hair and eyes are traced when facing away too, from their
-  sun side, for the transmission the game reads from `.y`.
+- *By shading model* (G-buffer B): hair (7) holds its tangent in G-buffer A, so its rays start toward the sun only;
+  subsurface, skin, foliage, hair and eyes are traced when facing away too. Built 2026-11-14 (`docs/recon.md`, "By
+  shading model"): the game's sun reads only `.x * .z` (`.y` equals `.x` everywhere), so one visibility goes into both;
+  hair 8 cm toward the sun (false shadows on hair 281 -> 35 pixels), skin facing away traced with its normal offset
+  (lit where the game lights it: 0 -> 633 of 699).
 - *Casters off screen:* our characters and props come from the base pass, so one outside the view casts no shadow
   into it; the shadow depth passes draw them (with their bones and transforms), to take from there.
 - *Penumbra:* the sun's disk (`SourceRadius`, 0.0047) by one jittered ray a pixel a frame, blue noise over frames, left
