@@ -207,10 +207,10 @@ class FakeFrames {
     manager_.AtSunPassDone(*list, &work);
     manager_.AtClose(*list, &work);
     (*list)->Close();
-    manager_.AtExecute(gpu_.queue(), &work);
+    manager_.AtExecute(gpu_.queue(), &work);  // its characters and props chosen (build 3 (2))
     ID3D12CommandList* lists[] = {*list};
     gpu_.queue()->ExecuteCommandLists(1, lists);
-    scene_instances = scene.instances;
+    scene_instances = built ? manager_.SceneInstances(depth_info.view_key) : 0;
   }
 
   void EndFrame() {

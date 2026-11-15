@@ -227,13 +227,13 @@ class Manager {
   // list given to AtSunDraw.
   struct SceneView {
     D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;
-    uint32_t instances = 0;
   };
   // At the sun's draw, in the game's list, before our pass: the scene of the draw's view (`view_key`, the ViewKey of
   // `view`, the sun's View constant buffer), recorded the first time it is asked for: the environment's instances by
-  // a compute pass with `view`, the character and prop instances of the lists submitted with that view, the TLAS. The
-  // caller puts the game's compute state and pipeline back. False, with why, when there is no scene (nothing is
-  // recorded then); true starts the timing of the pass, which AtSunPassDone ends.
+  // a compute pass with `view`, the character and prop instances of the lists of that view submitted before this one
+  // (chosen when this list is submitted: SceneInstances), the TLAS. The caller puts the game's compute state and
+  // pipeline back. False, with why, when there is no scene (nothing is recorded then); true starts the timing of the
+  // pass, which AtSunPassDone ends.
   bool AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, uint64_t view_key,
                  SceneView* scene, std::string* why);
   void AtSunPassDone(ID3D12GraphicsCommandList* list, ListWork* work);
@@ -276,6 +276,7 @@ class Manager {
     // traced against the sun's scene of their view, against one of their own (none came), or dropped (their sample's
     // list never submitted, or no scene could be built).
     uint64_t scene_environments = 0, scene_tlases = 0, scene_no_globals = 0, scene_no_tables = 0, late_draw_lists = 0;
+    uint64_t scene_draws_over = 0;  // scenes with more character and prop instances submitted than kSceneDrawSlots
     uint64_t draws_other_view = 0, sections_pending = 0, sections_prior = 0, checks_sun_scene = 0, checks_own_scene = 0;
     uint64_t checks_no_scene = 0;
     // Draws of the shadow passes processed; draws of a character already taken in their frame (the shadow passes and
@@ -315,6 +316,33 @@ class Manager {
   ID3D12Resource* tlas() const { return check_region_ < kSceneRegions ? scene_tlas_[check_region_] : nullptr; }
   ID3D12Resource* instances() const { return scene_instances_; }
   uint64_t instances_offset() const { return uint64_t{check_region_ % kSceneRegions} * scene_capacity_ * 64; }
+  // A scene's slots for characters and props, after its environment's instances: those of the lists of its view
+  // submitted before its own list is, the rest inactive.
+  static constexpr uint32_t kSceneDrawSlots = 4096;
+  // For tests: the newest scene of a view whose list is submitted (its characters and props are chosen then, build 3
+  // (2)): its first instance in instances(), its environment's instances, its characters' and props' (kSceneDrawSlots
+  // after the environment's); false when there is none. SceneInstances: the environment's and the others', ~0 with none.
+  struct SceneCounts {
+    uint32_t first = 0, environment = 0, draws = 0;
+  };
+  bool SceneOf(uint64_t view_key, SceneCounts* counts) {
+    std::lock_guard lock(mutex_);
+    bool found = false;
+    uint64_t newest = 0;
+    for (uint32_t r = 0; r < kSceneRegions; ++r) {
+      const Scene& sc = scenes_[r];
+      if (sc.view_key != view_key || !sc.filled || (found && sc.built < newest)) continue;
+      *counts = {r * scene_capacity_, sc.environment, sc.draws};
+      newest = sc.built;
+      found = true;
+    }
+    return found;
+  }
+  uint32_t SceneInstances(uint64_t view_key) {
+    SceneCounts c;
+    return SceneOf(view_key, &c) ? c.environment + c.draws : ~0u;
+  }
+  ID3D12Resource* draw_ring() const { return draw_instances_; }  // the lists' character and prop instances, 64 bytes each
   // The pool slot of a masked character's or prop's mask (DrawRecord::section), ~0 when it has none.
   uint32_t DrawMaskSlot(uint64_t section) const {
     const auto it = draw_masks_.find(section);
@@ -570,6 +598,8 @@ class Manager {
   UINT heap_increment_ = 0;
   ID3D12RootSignature* instance_root_ = nullptr;
   ID3D12PipelineState* instance_pso_ = nullptr;
+  ID3D12RootSignature* gather_root_ = nullptr;  // a scene's characters and props (scene_gather.hlsl)
+  ID3D12PipelineState* gather_pso_ = nullptr;
   ID3D12RootSignature* check_root_ = nullptr;
   ID3D12PipelineState* check_clear_ = nullptr;
   ID3D12PipelineState* check_pso_ = nullptr;
@@ -661,11 +691,20 @@ class Manager {
   std::vector<Occurrences> occurrence_views_;
   static constexpr uint64_t kPropRefreshFrames = 600, kSectionUnseenFrames = 120;
   // The scenes (stage 2), built at the sun's draws, one per view of a frame: the environment's instances and then
-  // the characters' and props' of the lists submitted with that view (copied after them) in a region of
-  // scene_instances_, the TLAS in scene_tlas_ of the same region; the BLAS tables the CPU writes for the instance pass
-  // in a region of scene_tables_, taken from free_table_regions_ and given back once the GPU is done with the list the
-  // scene was built in (its scene slot read back).
+  // kSceneDrawSlots of characters and props in a region of scene_instances_, the TLAS over all of them in scene_tlas_
+  // of the same region; the BLAS tables the CPU writes for the instance pass in a region of scene_tables_, taken from
+  // free_table_regions_ and given back once the GPU is done with the list the scene was built in (its scene slot read
+  // back). The characters and props are those of the lists submitted with the scene's view before the scene's own
+  // list is (build 3 (2): Unreal may record the lighting before it submits a frame's character lists, session 15):
+  // gathered (scene_gather.hlsl) from the draw ring by a table at kBlockTableAt in the scene's table region that
+  // FillScene writes at that submission; the slots it does not fill hold inactive instances.
   static constexpr uint32_t kSceneRegions = 2, kSceneTableRegions = 6;
+  static_assert(kSceneDrawSlots <= kMaxDrawInstances, "a scene region holds the environment and kMaxDrawInstances");
+  static constexpr uint32_t kBlockTableBytes = static_cast<uint32_t>(16 + 16 * kMaxDrawBlocks);  // header, entries
+  static constexpr uint32_t kBlockTableAt = (1u << 20) - ((kBlockTableBytes + 255) & ~255u);  // in kTableHalf
+  // A scene's table filled now (its list being submitted, or ours about to be): the blocks of its view submitted so
+  // far, its draws and total set.
+  void FillScene(uint32_t region);
   ID3D12Resource* scene_instances_ = nullptr;
   ID3D12Resource* scene_tables_ = nullptr;
   uint8_t* scene_tables_bytes_ = nullptr;
@@ -677,10 +716,12 @@ class Manager {
   // GPU is done with its table region (given back then).
   struct Scene {
     uint64_t view_key = 0;
-    uint32_t environment = 0, draws = 0, total = 0, groups = 0;
+    uint32_t environment = 0, draws = 0, total = 0, groups = 0;  // draws, total: once filled
     uint32_t record = 0xFFFFFFFFu;
     uint64_t record_use = 0;
     uint64_t built = 0;  // our frame it was built in
+    uint32_t table_region = 0xFFFFFFFFu;  // its region of scene_tables_ (the block table at kBlockTableAt)
+    bool filled = false;                  // its characters and props chosen (FillScene)
   };
   uint32_t late_notes_ = 0;  // late lists noted in this log window
   static constexpr uint32_t kLateNotesPerWindow = 4;

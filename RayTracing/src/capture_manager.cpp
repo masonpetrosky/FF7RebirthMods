@@ -22,6 +22,7 @@
 #include "kDepthCheckSample.h"
 #include "kGroupInstances.h"
 #include "kMeshRecords.h"
+#include "kSceneGather.h"
 
 namespace ff7rt::capture {
 using namespace internal;
@@ -248,6 +249,15 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 4, 0, volatile_data),
                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5, 0, volatile_data)},
                                   "check", error);
+  // The scene's characters and props (scene_gather.hlsl): its block table (written at its list's submission), the
+  // draw ring, the scenes' instances; the first slot and the slots.
+  gather_root_ = compute::MakeRootSignature(device,
+                                   {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
+                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, volatile_data),
+                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
+                                    compute::RootConstants(0, 0, 2)},
+                                   "gather", error);
+  gather_pso_ = compute::MakePipeline(device, gather_root_, kSceneGather, sizeof(kSceneGather), "gather", error);
   instance_pso_ =
       compute::MakePipeline(device, instance_root_, kGroupInstances, sizeof(kGroupInstances), "instances", error);
   records_pso_ = records_root_ == nullptr ? nullptr
@@ -258,7 +268,8 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   check_pso_ = compute::MakePipeline(device, check_root_, kDepthCheck, sizeof(kDepthCheck), "check", error);
   check_sample_ =
       compute::MakePipeline(device, check_root_, kDepthCheckSample, sizeof(kDepthCheckSample), "check sample", error);
-  if (instance_pso_ == nullptr || check_clear_ == nullptr || check_pso_ == nullptr || check_sample_ == nullptr)
+  if (instance_pso_ == nullptr || check_clear_ == nullptr || check_pso_ == nullptr || check_sample_ == nullptr ||
+      gather_pso_ == nullptr)
     return false;
   // Our own command list for the check at the present, with a few allocators.
   for (ID3D12CommandAllocator*& allocator : check_allocators_)
@@ -302,6 +313,7 @@ void Manager::Shutdown() {
                       static_cast<IUnknown*>(survey_), static_cast<IUnknown*>(readback_),
                       static_cast<IUnknown*>(bulk_), static_cast<IUnknown*>(upload_), static_cast<IUnknown*>(heap_),
                       static_cast<IUnknown*>(instance_pso_), static_cast<IUnknown*>(instance_root_),
+                      static_cast<IUnknown*>(gather_pso_), static_cast<IUnknown*>(gather_root_),
                       static_cast<IUnknown*>(check_pso_), static_cast<IUnknown*>(check_clear_),
                       static_cast<IUnknown*>(check_root_), static_cast<IUnknown*>(timestamps_),
                       static_cast<IUnknown*>(check_sample_), static_cast<IUnknown*>(check_frame_),
@@ -334,8 +346,8 @@ void Manager::Shutdown() {
   records_pso_ = nullptr;
   records_root_ = nullptr;
   heap_ = nullptr;
-  instance_pso_ = check_pso_ = check_clear_ = nullptr;
-  instance_root_ = check_root_ = nullptr;
+  instance_pso_ = check_pso_ = check_clear_ = gather_pso_ = nullptr;
+  instance_root_ = check_root_ = gather_root_ = nullptr;
   timestamps_ = nullptr;
   check_sample_ = nullptr;
   check_frame_ = nullptr;
@@ -583,10 +595,19 @@ void Manager::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work) {
 void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
   std::lock_guard lock(mutex_);
   const CpuTimer cpu(&stats_.cpu_ns[kCpuSubmit]);
-  // Stage 2, frames and views by the View's contents: this list's characters and props with their view, for that
-  // view's scene (built at a sun's draw recorded after this submission, or by the check); the newest View frame index
-  // submitted (the check's: is its frame's sun's draw past?); the base pass's $Globals (the environment's origin); the
-  // queue of the check's sample.
+  // Stage 2, frames and views by the View's contents: the scenes recorded in this list take their characters and props
+  // now (build 3 (2)), before the GPU runs it: those of the lists of their view submitted so far, which run before it
+  // on the queue, whenever they were recorded (Unreal may record the lighting before it submits a frame's character
+  // lists, session 15); not this list's own, whose instances are written at its close, after its sun's draw.
+  for (uint32_t r = 0; r < kSceneRegions; ++r) {
+    const Scene& sc = scenes_[r];
+    if (!sc.filled && sc.record < kSlots && slots_[sc.record].use == sc.record_use &&
+        std::find(work->records.begin(), work->records.end(), sc.record) != work->records.end())
+      FillScene(r);
+  }
+  // Then this list's characters and props with their view, for the scenes of that view submitted later (built at a
+  // sun's draw, or by the check); the newest View frame index submitted (the check's: is its frame's sun's draw past?);
+  // the base pass's $Globals (the environment's origin); the queue of the check's sample.
   const auto newer = [&](uint32_t f) {
     if (f == kNoWord) return;
     if (!view_frame_known_ || static_cast<int32_t>(f - newest_view_frame_) > 0) newest_view_frame_ = f;
@@ -596,22 +617,18 @@ void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
   if (work->draw_count != 0 && work->draw_view_key != 0) {
     newer(work->draw_view_frame);
     for (const Scene& sc : scenes_) {
-      if (sc.view_key != work->draw_view_key) continue;
-      ++stats_.late_draw_lists;  // its scene is built: not in it
+      if (sc.view_key != work->draw_view_key || !sc.filled) continue;
+      ++stats_.late_draw_lists;  // its scene's list is submitted: this one runs after it, not in it
       if (late_notes_ < kLateNotesPerWindow) {  // what it is, to find why
         ++late_notes_;
-        // Whether the scene's own list (the lighting list with the sun's draw) was submitted before this one: if not,
-        // this list runs before it on the queue and a scene chosen at that submission could take it (build 3 (2)).
-        char line[480];
+        char line[400];
         snprintf(line, sizeof(line),
-                 "Late list: %u character and prop instances of frame %u (%s), submitted %llu presents after its "
-                 "view's scene was built with %u of them, %s; the newest frame index submitted %u.",
+                 "Late list: %u character and prop instances of frame %u (%s), submitted after its view's scene's "
+                 "list (%llu presents after the scene was recorded, with %u of them); the newest frame index "
+                 "submitted %u.",
                  work->draw_count, work->draw_view_frame,
                  work->depth.globals != 0 ? "with a base pass dispatch" : "no base pass dispatch",
-                 static_cast<unsigned long long>(frame_ - sc.built), sc.draws,
-                 Submitted(sc.record, sc.record_use) ? "the scene's list already submitted"
-                                                     : "before the scene's list is submitted",
-                 newest_view_frame_);
+                 static_cast<unsigned long long>(frame_ - sc.built), sc.draws, newest_view_frame_);
         Note(line);
       }
     }
@@ -1056,7 +1073,11 @@ std::vector<std::string> Manager::Report() {
       section_triangles += sec.triangles;
       section_blas += sec.blas.bytes;
     }
-    const Scene& last = scenes_[(scene_next_ + kSceneRegions - 1) % kSceneRegions];
+    // The newest scene whose characters and props are chosen (its list submitted).
+    const Scene* filled = nullptr;
+    for (const Scene& sc : scenes_)
+      if (sc.filled && (filled == nullptr || sc.built > filled->built)) filled = &sc;
+    const Scene last = filled != nullptr ? *filled : Scene{};
     snprintf(line, sizeof(line),
              "Characters and props kept: sections built %llu, refit %llu, kept %llu, waiting for the build budget %llu, "
              "waiting for an unsubmitted list that builds them %llu (with the BLAS before %llu), dropped %llu; %zu kept "
@@ -1064,7 +1085,8 @@ std::vector<std::string> Manager::Report() {
              "BLASes %.0f MB); draws of another view than their list's %llu; draws of the shadow passes %llu, of a "
              "character already taken in its frame %llu, of non-casters with no check wanted %llu. Scenes: "
              "environment instances written "
-             "%llu, TLASes built %llu (the last: %u environment and %u character and prop instances); with no base "
+             "%llu, TLASes built %llu (the last: %u environment and %u character and prop instances), with more "
+             "character and prop instances than their %u slots %llu; with no base "
              "pass $Globals yet %llu, no free table region %llu; character and prop lists submitted after their view's "
              "scene %llu. Checks against the sun's scene %llu, against their own %llu, dropped %llu.",
              d(n.sections_built, o.sections_built), d(n.sections_refit, o.sections_refit),
@@ -1075,7 +1097,8 @@ std::vector<std::string> Manager::Report() {
              d(n.draws_shadow, o.draws_shadow), d(n.draws_repeated, o.draws_repeated),
              d(n.draws_noncasting_left_out, o.draws_noncasting_left_out),
              d(n.scene_environments, o.scene_environments), d(n.scene_tlases, o.scene_tlases), last.environment,
-             last.draws, d(n.scene_no_globals, o.scene_no_globals), d(n.scene_no_tables, o.scene_no_tables),
+             last.draws, kSceneDrawSlots, d(n.scene_draws_over, o.scene_draws_over),
+             d(n.scene_no_globals, o.scene_no_globals), d(n.scene_no_tables, o.scene_no_tables),
              d(n.late_draw_lists, o.late_draw_lists), d(n.checks_sun_scene, o.checks_sun_scene),
              d(n.checks_own_scene, o.checks_own_scene), d(n.checks_no_scene, o.checks_no_scene));
     lines.push_back(line);

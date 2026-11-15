@@ -63,6 +63,7 @@ shader(kSurveyMaskedCopyMasks game_survey.hlsl cs_6_0 CopyMasks KIND=5)
 shader(kSurveyMaskedMasksFinish game_survey.hlsl cs_6_0 MasksFinish KIND=5)
 # The check in game: one group's TLAS instances, then rays through the game's depth samples.
 shader(kGroupInstances group_instances.hlsl cs_6_0 Main)
+shader(kSceneGather scene_gather.hlsl cs_6_0 Gather)
 shader(kMeshRecords mesh_records.hlsl cs_6_0 Main)
 # Stage 2: the sun's visibility by ray tracing (offline form).
 shader(kSunVisibility sun_shadow.hlsl cs_6_5 Visibility)

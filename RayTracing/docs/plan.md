@@ -486,13 +486,30 @@ compute work comes before it in that list.
   Built 2026-11-15, (4): a section is built again after a number of the frames it is taken in (CharacterRebuildFrames,
   kPropRefreshFrames), not of presents: over 128 frames 195 sections built with one present a frame and 195 with
   two (frame generation's); counting presents, as before, 198 and 396 (a mutation check of `manager_test`).
+  Built 2026-11-15, (6): a late list's note says whether its scene's list was submitted before it. A sun test frame
+  whose sun's draw is recorded before its character list is submitted showed the gap (2) closes: its scene had none of
+  the list's 104 instances (45,158, the environment alone), and the list was counted late, noted as submitted before
+  the scene's list.
+  Built 2026-11-15, (2): a scene's characters and props are chosen as its list is submitted (`AtExecute`, which
+  ReShade calls before `ExecuteCommandLists`): the blocks of the draw ring of the lists of its view submitted by then,
+  in a table the CPU writes then into the scene's upload region. In the list, a gather (`src/scene_gather.hlsl`)
+  copies them into kSceneDrawSlots (4,096) slots after the environment's instances and writes the rest inactive (no
+  BLAS); the TLAS is built over all of them. Only a list submitted after its scene's list is late. Offline
+  (`sun_shadow_test`): that frame's scene has the list's 104 instances (45,262) and the compute form's shadows on
+  every pixel, nothing late; a character list submitted after its frame's lighting is left out, counted late and
+  noted; two lists of one view are gathered byte for byte as their blocks of the draw ring, in their order on the
+  queue, and the 3,992 slots after them are inactive. Mutation checks, each failing: the characters chosen at the
+  sun's draw (47,759 pixels differ), a gather that copies nothing (104 of 104 slots wrong) or that ignores a block's
+  slot offset (95 wrong), late lists counted against scenes not yet chosen. Every other line as before, all under
+  GPU-based validation.
   *Session 16 pass:* a character's or prop's shadow stays as it leaves the view (the user's eye, at the bottom of
   the screen); no late list submitted before its scene's list; with frame generation as many builds a game frame as
   without; the callbacks' CPU time and our GPU time down; what session 15 passed holds.
 
 **Open in stage 2:**
-- *Casters off screen:* our characters and props come from the base pass, so one outside the view casts no shadow
-  into it; the shadow depth passes draw them (with their bones and transforms), to take from there: build 3 (1).
+- *Casters off screen:* our characters and props came from the base pass, so one outside the view cast no shadow
+  into it; the shadow depth passes draw them (with their bones and transforms), taken from there since build 3 (1)
+  (offline; in game with session 16).
 - *The flat shapes on the ground* (the yoga mats on the ship's deck; `docs/recon.md`, "The cruise ship's deck"):
   GPU scene meshes drawn by mesh shaders, one dispatch a mesh (`MeshShaderParameters_*`), a third draw kind beside
   the environment's chains and the vertex shader draws; to capture like the props (their primitive IDs and the

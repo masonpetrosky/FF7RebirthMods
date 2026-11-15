@@ -28,9 +28,10 @@ using namespace internal;
 //     translated world they are in), and `globals`, a base pass $Globals (MassiveEnvironmentOrigin); the BLAS tables
 //     the CPU writes for them in a region of scene_tables_, given back once the GPU is done with the list (its scene
 //     slot read back) or when the list never runs;
-//   - then the character and prop instances of the lists submitted with this view (their blocks of the draw ring,
-//     written in those lists), copied after them;
-//   - then the TLAS.
+//   - then kSceneDrawSlots of character and prop instances (scene_gather.hlsl): those of the lists of this view
+//     submitted before `list` is (their blocks of the draw ring, written in those lists), chosen when it is
+//     (FillScene, build 3 (2)); the slots left over hold inactive instances;
+//   - then the TLAS over both.
 // What it reads must be done on the GPU before `list` runs: the view's lists are submitted to the queue `list` goes to.
 // The scene's slot goes into work->records. Its region; kSceneRegions, with why, when nothing was recorded.
 uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
@@ -78,7 +79,7 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
         continue;
       const uint32_t cps = g.counts[kC][0];
       const uint32_t table = static_cast<uint32_t>(a.blas_addresses.size() * 16);
-      if (environment + cps > settings_.max_instances || table_bytes + table > kTableHalf) continue;
+      if (environment + cps > settings_.max_instances || table_bytes + table > kBlockTableAt) continue;
       items.push_back({&g, environment, table_bytes});
       environment += cps;
       table_bytes += (table + 255) & ~255u;
@@ -124,18 +125,23 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
     }
     ++stats_.scene_environments;
   }
-  // The characters and props of the lists submitted with this view (blocks still alive: not yet written over).
-  uint32_t total = environment;
-  for (const DrawBlock& b : draw_blocks_) {
-    if (b.view_key != view_key || b.count == 0 || total + b.count > scene_capacity_ ||
-        frame_ - b.submitted >= kDrawBlockPresents)
-      continue;
-    Use(list, scene_instances_, &work->scene_instances, ListWork::State::kCopyDest);
-    Use(list, draw_instances_, &work->draw_instances, ListWork::State::kCopySource);
-    list->CopyBufferRegion(scene_instances_, (uint64_t{first} + total) * 64, draw_instances_, uint64_t{b.first} * 64,
-                           uint64_t{b.count} * 64);
-    total += b.count;
-  }
+  // The characters and props: kSceneDrawSlots after the environment, gathered from the draw ring by the table that
+  // FillScene writes when this list is submitted (the lists of this view submitted before it); until then the table
+  // has no block, so a list that never runs leaves only inactive slots.
+  const uint64_t table_at = uint64_t{tr} * kTableHalf + kBlockTableAt;
+  memset(scene_tables_bytes_ + table_at, 0, 16);
+  Use(list, draw_instances_, &work->draw_instances, ListWork::State::kRead);
+  Use(list, scene_instances_, &work->scene_instances, ListWork::State::kUav);
+  list->SetComputeRootSignature(gather_root_);
+  list->SetPipelineState(gather_pso_);
+  list->SetComputeRootShaderResourceView(0, scene_tables_->GetGPUVirtualAddress() + table_at);
+  list->SetComputeRootShaderResourceView(1, draw_instances_->GetGPUVirtualAddress());
+  list->SetComputeRootUnorderedAccessView(2, scene_instances_->GetGPUVirtualAddress());
+  const uint32_t gather[2] = {first + environment, kSceneDrawSlots};
+  list->SetComputeRoot32BitConstants(3, 2, gather, 0);
+  list->Dispatch((kSceneDrawSlots + 63) / 64, 1, 1);
+  compute::UavBarrier(list);
+  const uint32_t total = environment + kSceneDrawSlots;  // the TLAS's instances, the unfilled slots inactive
   Use(list, scene_instances_, &work->scene_instances, ListWork::State::kRead);
   D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
   desc.DestAccelerationStructureData = scene_tlas_[region]->GetGPUVirtualAddress();
@@ -145,10 +151,39 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
   list4->Release();
   compute::UavBarrier(list);  // the TLAS, before the rays
   EndTiming(list, work, timing, timing_kind);
-  scenes_[region] = {view_key, environment, total - environment, total, static_cast<uint32_t>(items.size()), slot,
-                     slots_[slot].use, frame_};
+  scenes_[region] = {view_key, environment, 0, environment, static_cast<uint32_t>(items.size()), slot,
+                     slots_[slot].use, frame_, tr, false};
   ++stats_.scene_tlases;
   return region;
+}
+
+// The characters and props of a scene (build 3 (2)): the blocks of the draw ring of the lists submitted with its view
+// so far (still alive), in its table for the gather (scene_gather.hlsl) to copy before its TLAS is built. Called as
+// the scene's list is submitted (AtExecute, before the GPU runs it), or just before our own list with the check's own
+// scene goes. Blocks past kSceneDrawSlots (or the table's entries) are left out and counted.
+void Manager::FillScene(uint32_t region) {
+  Scene& sc = scenes_[region];
+  if (sc.filled || sc.table_region >= kSceneTableRegions) return;
+  uint8_t* table = scene_tables_bytes_ + size_t{sc.table_region} * kTableHalf + kBlockTableAt;
+  uint32_t blocks = 0, instances = 0;
+  bool over = false;
+  for (const DrawBlock& b : draw_blocks_) {
+    if (b.view_key != sc.view_key || b.count == 0 || frame_ - b.submitted >= kDrawBlockPresents) continue;
+    if (instances + b.count > kSceneDrawSlots || blocks == kMaxDrawBlocks) {
+      over = true;
+      continue;
+    }
+    const uint32_t entry[4] = {b.first, b.count, instances, 0};
+    memcpy(table + 16 + 16 * size_t{blocks}, entry, 16);
+    ++blocks;
+    instances += b.count;
+  }
+  const uint32_t head[4] = {blocks, instances, 0, 0};
+  memcpy(table, head, 16);
+  stats_.scene_draws_over += over;
+  sc.draws = instances;
+  sc.total = sc.environment + instances;
+  sc.filled = true;
 }
 
 // At the sun's draw (stage 2), in the game's lighting list, before our pass: the scene of the draw's view, built here
@@ -189,7 +224,6 @@ bool Manager::AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_G
   scene->records = records_->GetGPUVirtualAddress();
   scene->uv_soup = soup_uv_->GetGPUVirtualAddress();
   scene->masks = masks_->GetGPUVirtualAddress();
-  scene->instances = scenes_[region].total;
   // The pass's timing (ended in AtSunPassDone), in a record of this list.
   if (work->records.empty()) {
     const uint32_t slot = AllocateSlot(Purpose::kScene);
@@ -309,6 +343,7 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
   if (own) {
     std::string why;
     region = RecordScene(list, &work, frame, frame + 4096, pc.view_key, kTlas, &why);
+    if (region < kSceneRegions) FillScene(region);  // our list goes below, after every list of the view so far
   }
   if (region >= kSceneRegions) {  // no scene to trace
     list->Close();
