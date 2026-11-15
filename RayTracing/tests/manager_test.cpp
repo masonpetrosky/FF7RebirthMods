@@ -219,10 +219,12 @@ int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);
   const std::filesystem::path cut_root = argv[2];
   bool gbv = false, timing = false;  // --timing: no debug layer, for the manager's CPU times as in the game
+  bool lists_bench = false;          // --lists-bench (with --draws): build 3's (5a), then exit
   std::string image_path, draws_path;
   for (int i = 6; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--timing") timing = true;
+    if (std::string(argv[i]) == "--lists-bench") lists_bench = timing = true;
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image_path = argv[++i];
     if (std::string(argv[i]) == "--draws" && i + 1 < argc) draws_path = argv[++i];
   }
@@ -257,6 +259,28 @@ int main(int argc, char** argv) {
   if (!manager.Initialize(gpu.device, settings, &error)) {
     std::printf("manager: %s\n", error.c_str());
     return 1;
+  }
+  // --lists-bench: Kalm's characters and props in 1, 4 and 16 lists a frame (and 1 again, for the drift), as
+  // Unreal's worker threads record a pass in several lists: our GPU time for them a frame and our CPU time for them
+  // under the capture's lock (build 3's (5a): whether the lists' count costs time).
+  if (lists_bench) {
+    using M = ff7rt::capture::Manager;
+    for (const uint32_t k : {1u, 4u, 16u, 1u}) {
+      frames.draw_lists = k;
+      for (int i = 0; i < 40; ++i) frames.Run();  // its sections built, the timings of the change read back
+      const M::Stats a = manager.stats();
+      const int f0 = frames.frame;
+      for (int i = 0; i < 200; ++i) frames.Run();
+      const M::Stats b = manager.stats();
+      const double n = frames.frame - f0;
+      std::printf("%2u lists a frame: GPU %.3f ms a frame for the characters and props (%.1f sections taken, %.1f "
+                  "refit, %.1f built); under the lock %.3f ms for them, %.3f ms for the closes\n",
+                  k, double(b.gpu_ns[M::kDraws] - a.gpu_ns[M::kDraws]) / 1e6 / n, double(b.draws - a.draws) / n,
+                  double(b.sections_refit - a.sections_refit) / n, double(b.sections_built - a.sections_built) / n,
+                  double(b.cpu_ns[M::kCpuDraws] - a.cpu_ns[M::kCpuDraws]) / 1e6 / n,
+                  double(b.cpu_ns[M::kCpuClose] - a.cpu_ns[M::kCpuClose]) / 1e6 / n);
+    }
+    return 0;
   }
   const auto& elements = game.expected[static_cast<int>(PassKind::kCulling)].elements;
 

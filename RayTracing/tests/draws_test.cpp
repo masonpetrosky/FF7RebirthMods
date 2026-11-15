@@ -513,8 +513,12 @@ int main(int argc, char** argv) {
     ID3D12Resource* stamps = gpu.Buffer(D3D12_HEAP_TYPE_READBACK, 64, D3D12_RESOURCE_FLAG_NONE);
     UINT64 frequency = 1;
     gpu.queue()->GetTimestampFrequency(&frequency);
+    // The geometry passes and the BLAS builds or refits (the result), then every draw's instance pass, as a list of the
+    // add-on records them; geometry_ms and instances_ms: those parts.
+    double geometry_ms = 0, instances_ms = 0;
     const auto timed = [&](const std::function<bool(const Draw&)>& which, bool update) {
       double total = 0;
+      geometry_ms = instances_ms = 0;
       constexpr int kRuns = 20;
       for (int run = 0; run < kRuns; ++run) {
         gpu.Run([&](ID3D12GraphicsCommandList* list) {
@@ -533,6 +537,7 @@ int main(int argc, char** argv) {
           }
           ff7rt::compute::Transition(list, soup, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                                      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 2);
           ID3D12GraphicsCommandList4* list4 = nullptr;
           list->QueryInterface(IID_PPV_ARGS(&list4));
           for (size_t i = 0; i < draws.size(); ++i) {
@@ -551,13 +556,23 @@ int main(int argc, char** argv) {
           list4->Release();
           ff7rt::compute::UavBarrier(list);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+          ff7rt::compute::Transition(list, instances, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          place(list);  // back to NON_PIXEL_SHADER_RESOURCE at its end
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 3);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 4, stamps, 0);
         });
         uint64_t* t = nullptr;
         stamps->Map(0, nullptr, reinterpret_cast<void**>(&t));
-        if (run > 0) total += double(t[1] - t[0]) / double(frequency) * 1000.0;  // the first run warms up
+        if (run > 0) {  // the first run warms up
+          total += double(t[1] - t[0]) / double(frequency) * 1000.0;
+          geometry_ms += double(t[2] - t[0]) / double(frequency) * 1000.0;
+          instances_ms += double(t[3] - t[1]) / double(frequency) * 1000.0;
+        }
         stamps->Unmap(0, nullptr);
       }
+      geometry_ms /= kRuns - 1;
+      instances_ms /= kRuns - 1;
       return total / (kRuns - 1);
     };
     uint64_t all_tris = 0, caster_tris = 0;
@@ -568,12 +583,15 @@ int main(int argc, char** argv) {
         if (d.casts) caster_tris += d.triangles(), ++casters;
       }
     const double refit_all = timed([](const Draw& d) { return d.skinned(); }, true);
+    const double refit_all_geometry = geometry_ms, every_instance = instances_ms;
     const double refit_casters = timed([](const Draw& d) { return d.skinned() && d.casts; }, true);
     const double build_all = timed([](const Draw&) { return true; }, false);
-    std::printf("timing (GPU, per frame): characters skinned and refit %.3f ms (%u sections, %llu triangles); casters "
-                "only %.3f ms (%u sections, %llu triangles); every section built from scratch %.3f ms\n",
-                refit_all, skinned, static_cast<unsigned long long>(all_tris), refit_casters, casters,
-                static_cast<unsigned long long>(caster_tris), build_all);
+    std::printf("timing (GPU, per frame): characters skinned and refit %.3f ms (%u sections, %llu triangles: the "
+                "geometry passes %.3f, the refits %.3f); casters only %.3f ms (%u sections, %llu triangles); every "
+                "section built from scratch %.3f ms; the instance passes of all %zu draws %.3f ms\n",
+                refit_all, skinned, static_cast<unsigned long long>(all_tris), refit_all_geometry,
+                refit_all - refit_all_geometry, refit_casters, casters, static_cast<unsigned long long>(caster_tris),
+                build_all, draws.size(), every_instance);
     stamps->Release();
     queries->Release();
   }

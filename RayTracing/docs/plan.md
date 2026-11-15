@@ -471,6 +471,28 @@ compute work comes before it in that list.
   builds a frame are those of one; a check with ours off finds no section due.
   (5) The per-section passes batched, and recorded outside the capture's lock. Check: every test's output
   unchanged; the callbacks' CPU time in session 16.
+  The brief for (5), from session 17 (2026-11-15): at the busier place on the deck about 556 character sections are
+  refit and 10 built a frame, our GPU work for them 1.57 ms a present, our callbacks 6.3 ms of CPU a frame (2.9 of it
+  the game's threads waiting for the capture's lock). Offline (`draws_test --timing`, Kalm's 159 character
+  sections): skinning 0.08-0.10 ms, refits 0.15-0.21, every draw's instance pass 0.03 for all 177; scaled to the
+  deck that is about 1.0 ms, not 1.57. The likely rest: each of the frame's lists with characters pays its own
+  barriers and timing (counters cleared, the soup's transition, the builds' barrier) where one batch a frame would
+  pay them once. In order:
+  (5a) Measure it offline: the same draws in 1, 4 and 16 lists a frame, our GPU and CPU time for them. Check: the
+  numbers say whether the lists' count costs GPU time (per list) and lock time.
+  (5b) If it does: a frame's characters and props processed once, at its sun's draw (the lighting list, after every
+  list of the frame on the queue), from the draws recorded at the lists' closes; the lists' closes then only record
+  the draws. Also ends the races of the draw ring (a later frame's list building first). If it does not: the lists'
+  work planned under the lock and recorded after it. Check: every test's output unchanged (the same shadows, sample
+  for sample); our GPU time for characters and the lock time down in session 18.
+  (5c) Then fewer refits: a character's sections in one BLAS (one refit a character), measured the same way.
+  Built 2026-11-15, (5a): `manager_test --lists-bench` runs Kalm's draws in 1, 4 and 16 lists a frame
+  (`FakeFrames::draw_lists`): the same 104 sections taken (97.5 refit, 1.5 built a frame) cost 0.411, 0.797 and
+  1.989 ms of GPU a frame, and 0.135, 0.197 and 0.432 ms under the lock (1 again: 0.413 and 0.139). So each list
+  adds about 105 us of GPU for its own clears, barriers and timing around a few tiny dispatches, whatever it holds;
+  in game a frame's characters come in many lists. `draws_test --timing` splits a frame's work on Kalm's 159
+  character sections: skinning 0.08-0.10 ms, refits 0.15-0.21, the instance passes of all 177 draws 0.03. So (5b)
+  goes the first way: one batch a frame, at the sun's draw.
   (6) Each late list's note says whether its scene's list was submitted before it.
   Built 2026-11-15, (1) and (3): the add-on records the shadow passes' skinned and GPU scene draws as it does the
   base pass's (casters; a prop's primitive IDs also at the cascades' `ATTRIBUTE1`), and a character drawn more than

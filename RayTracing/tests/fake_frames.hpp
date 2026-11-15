@@ -92,6 +92,10 @@ class FakeFrames {
   // pass (docs/recon.md, "The sun's shadow passes' draws").
   const FakeDraws* shadow_draws = nullptr;
   uint32_t shadow_records = 0;  // the last frame's shadow draws handed to the manager
+  // When not 0, the frame's characters and props go into this many lists of their own (consecutive shares of the
+  // draws), each closed and submitted before the frame's list, as Unreal's worker threads record a pass in several
+  // lists; 0: in the frame's list.
+  uint32_t draw_lists = 0;
   // A lighting list after the frame's list: the scene of the frame's view at the sun's draw, as in game (no pass).
   bool sun_scene = false;
   std::function<void()> lighting;     // when set, runs after the frame's lists and before its present
@@ -134,13 +138,37 @@ class FakeFrames {
       ID3D12CommandList* shadow_lists[] = {shadow_list};
       gpu_.queue()->ExecuteCommandLists(1, shadow_lists);
     }
+    std::vector<std::pair<ID3D12CommandAllocator*, ID3D12GraphicsCommandList*>> draw_lists_made;
+    if (draws && draw_lists != 0 && draws_ != nullptr && !draws_->draws.empty() && manager_.WantsDraws()) {
+      const size_t n = draws_->draws.size();
+      for (uint32_t k = 0; k < draw_lists; ++k) {
+        const size_t first = n * k / draw_lists, last = n * (k + 1) / draw_lists;
+        if (first == last) continue;
+        ID3D12CommandAllocator* a = nullptr;
+        ID3D12GraphicsCommandList* l = nullptr;
+        gpu_.NewList(&a, &l);
+        capture::ListWork w;
+        for (size_t i = first; i < last; ++i) {
+          capture::DrawRecord r = draws_->Record(draws_->draws[i]);
+          r.view_frame = depth_info.view_frame;
+          r.view_key = depth_info.view_key;
+          manager_.AtDraw(&w, r);
+        }
+        manager_.AtClose(l, &w);
+        l->Close();
+        manager_.AtExecute(gpu_.queue(), &w);
+        ID3D12CommandList* ls[] = {l};
+        gpu_.queue()->ExecuteCommandLists(1, ls);
+        draw_lists_made.push_back({a, l});
+      }
+    }
     for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
       if (manager_.Wants(kind)) manager_.AtChainDispatch(list, &work_, game_.bindings[static_cast<int>(kind)]);
     if (masked && manager_.Wants(PassKind::kMasked))
       manager_.AtMaskedDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kMasked)], game_.heap);
     if (base && manager_.Wants(PassKind::kBase))
       manager_.AtBaseDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kBase)], game_.heap, depth_info);
-    if (draws && draws_ != nullptr && !draws_->draws.empty() && manager_.WantsDraws())
+    if (draws && draw_lists == 0 && draws_ != nullptr && !draws_->draws.empty() && manager_.WantsDraws())
       for (const FakeDraw& f : draws_->draws) {
         capture::DrawRecord r = draws_->Record(f);
         r.view_frame = depth_info.view_frame;
@@ -166,6 +194,10 @@ class FakeFrames {
     for (IUnknown* u :
          std::initializer_list<IUnknown*>{list, allocator, sun_list, sun_allocator, shadow_list, shadow_allocator})
       compute::Release(u);
+    for (auto& [a, l] : draw_lists_made) {
+      compute::Release(l);
+      compute::Release(a);
+    }
     EndFrame();
   }
 
