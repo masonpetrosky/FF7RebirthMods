@@ -578,6 +578,11 @@ compute work comes before it in that list.
   Mutation checks, each failing: no stamp check (the late list's NaN builds leave the next frame's shadows wrong), no
   heap bound at the staging (the GPU reads another heap: the test crashes), no bone rows learned, no mask copied, and
   (5b)'s seven again. Every other line as before, all under GPU-based validation.
+  *Session 19 (2026-11-15, `docs/recon.md` "Session 19"):* passed: no shadow missing or popping (the user), no draw
+  left out unstaged, the scenes' 703-762 character and prop instances as session 17's, the checks 98.2-99.2%. Our GPU
+  work 1.07 ms a present (characters and props 0.54; session 17: 2.11 and 1.57) and our CPU 3.6 ms a frame (6.4), yet
+  the same 80 fps against the game's 93: our timed work is not what holds the frame. Next, before more of (5): where
+  the frame goes (a perf session at the deck: PresentMon's GPU busy, the game's CPU threads with ours on and off).
   (6) Each late list's note says whether its scene's list was submitted before it.
   Built 2026-11-15, (1) and (3): the add-on records the shadow passes' skinned and GPU scene draws as it does the
   base pass's (casters; a prop's primitive IDs also at the cascades' `ATTRIBUTE1`), and a character drawn more than

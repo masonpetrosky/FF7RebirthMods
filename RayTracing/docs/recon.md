@@ -849,6 +849,31 @@ them are flickering"; then quit, a clean exit. Build 3b went back into the game 
   1.2-2.0) and 0.33 at the sun's draws (the batch 0.28); our callbacks 1.85 ms of CPU a frame; 90.7-91.2 fps with ours
   against 101-102 with the game's.
 
+## Session 19 (2026-11-15 17:48-17:52, stage 2 build 3 (5b) staged, 00eb521): every character back, the cost unchanged
+
+`captures/session19`: the check images and the log. Loaded in at session 17's place on the deck: about 40 s with
+ours, M4 to the game's shadows for about 34 s and back, again for about 7 s, then a short walk (scenes of 47-1,306
+character and prop instances) and quit; a clean exit, no error in the log.
+- The user: "I didn't notice any popping shadows. Seemed to be working correctly."
+- No draw left out unstaged; 874,560 draws a window staged at the closes (2.0 GB a window, about 2.5 MB a frame), the
+  bone rows of all 928 character sections learned; one batch a frame at the sun's draw; 0-0.12 lists a frame
+  processed in themselves (closed after their view's scene); one window with late lists (four, 49 instances, no base
+  pass dispatch, a present after the scene, as in session 17).
+- The scenes: 703-762 character and prop instances standing (session 17: 742-807; session 18: 184-217). The checks:
+  98.2-99.2% of surface samples within 1% (1,154-1,364 character and prop instances).
+- Cost there, standing, no frame generation: 77.6-82.6 fps with ours against 93.0 with the game's (about 1.8 ms a
+  frame, as in session 17). Our GPU work 1.06-1.10 ms a present (characters and props 0.54, the scene 0.21, the sun's
+  pass 0.30; session 17: 2.11, 1.57, 0.21, 0.32). Our callbacks 3.4-3.7 ms of CPU a frame (session 17: 6.3-6.5): the
+  draws 1.24-1.38 ms, the sun's draw 0.82-0.96, the list closes 1.06-1.34; under the capture's lock 0.62-0.75 ms a
+  present at the closes and 0.82-0.96 at the sun's draws (session 17: about 1.9 and 0.04).
+- So our GPU work halved and our CPU fell by 40%, and the frame costs the same: what holds the frame with ours on is
+  not our timed work. Session 17's reading (the frame waits on the GPU) came from the GPU time alone; FF7RebirthMods'
+  perf run at the Costa bar (2026-11-08) had the GPU busy 77% of the frame. Next: where the frame goes, by
+  FF7RebirthMods' `tools/perf_session.py --only 6 --profile-off` (PresentMon's GPU busy against the frame time, the
+  game's CPU threads sampled with ours on and off).
+- Of the staged draws, 298,639 a window (34%) are a character's second or third draw in its frame (the cascades and
+  the base pass), which the batch leaves out.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).
