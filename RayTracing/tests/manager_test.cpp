@@ -378,7 +378,11 @@ int main(int argc, char** argv) {
     if (draw_base && manager.Wants(PassKind::kBase))
       manager.AtBaseDispatch(&work, game.bindings[static_cast<int>(PassKind::kBase)], game.heap, depth_info);
     if (draw_characters && !fake_draws.draws.empty() && manager.WantsDraws())
-      for (const ff7rt::test::FakeDraw& f : fake_draws.draws) manager.AtDraw(&work, fake_draws.Record(f));
+      for (const ff7rt::test::FakeDraw& f : fake_draws.draws) {
+        ff7rt::capture::DrawRecord r = fake_draws.Record(f);
+        r.view_frame = static_cast<uint32_t>(frame);  // as the game's View_StateFrameIndex
+        manager.AtDraw(&work, r);
+      }
     manager.AtClose(list, &work);
     QueryPerformanceCounter(&t1);
     list->Close();

@@ -1,5 +1,14 @@
-// FF7 Rebirth Ray Tracing, stage 1 capture build 2 (docs/plan.md, "Stage 1 in game: the capture"). The environment
-// capture runs inside the game's command lists (capture_manager.hpp) and logs to ReShade.log every LogSeconds:
+// FF7 Rebirth Ray Tracing, stage 2 build 1 (docs/plan.md, "Stage 2 in game"): ray-traced sun shadows in the game's
+// picture, on top of stage 1's capture of the scene:
+// - every frame the characters and props are kept and refit, the environment's instances written at the first base
+//   pass close, and at the sun's draw (the directional light's deferred pixel shader over the screen) the frame's TLAS
+//   is built and our pass (sun_pass.hpp) writes our visibility into the light attenuation texture's .x and .y, which
+//   the sun's draw reads, after which the game's state is put back. The texture is the render target of the sun's
+//   shadow projections (pixel shaders with ShadowDepthTexture or StaticShadowDepthTileData writing .x and .y), its
+//   state followed through the list's barriers. SunShadowsKey (Delete, M4 on the user's keyboard) switches between
+//   ours and the game's;
+// The environment capture runs inside the game's command lists (capture_manager.hpp) and logs to ReShade.log every
+// LogSeconds:
 // - the game's environment passes, recognized by reflection (game_passes.hpp): the culling, LOD and meshlet passes of
 //   each view's culling chain and the base pass's mesh shaders; skinned and GPU-scene draws by name, for the counts;
 // - at a culling-chain dispatch (every SurveyEvery frames, and while copies are pending) our survey and copies are
@@ -11,7 +20,6 @@
 //   per window the check: the TLAS over every captured group, and rays through the game's depth samples against it
 //   (the depth plane is read in the state the base pass keeps it in; a barrier on it after the dispatch skips it);
 // - readbacks through fences we signal at present on the queues that ran our lists.
-// Nothing is drawn or changed in the game's picture yet.
 // SPDX-License-Identifier: MIT
 
 #include <reshade.hpp>
@@ -35,6 +43,7 @@
 #include "dxil_names.hpp"
 #include "game_passes.hpp"
 #include "shader_reflection.hpp"
+#include "sun_pass.hpp"
 
 using namespace reshade::api;
 
@@ -52,6 +61,12 @@ fs::path g_dump_folder;  // DumpFolder: the check's distances are written there 
 UINT g_srv_increment = 0;
 ff7rt::capture::Manager g_manager;
 std::atomic<bool> g_manager_ready{false};
+// Stage 2: our sun shadows (SunShadows in the ini: on at the start), switched by SunShadowsKey.
+ff7rt::sun::Pass g_sun_pass;
+std::mutex g_sun_mutex;  // the pass's pipelines and render target views
+std::atomic<bool> g_sun_ready{false}, g_sun_enabled{true};
+int g_sun_key = VK_DELETE;
+float g_normal_bias = 2.0f, g_normal_scale = 0.002f, g_light_bias = 1.0f, g_hair_bias = 8.0f;
 
 void Log(reshade::log::level level, const std::string& message) {
   reshade::log::message(level, ("FF7 Rebirth Ray Tracing: " + message).c_str());
@@ -59,6 +74,14 @@ void Log(reshade::log::level level, const std::string& message) {
 
 int ReadIniInt(const wchar_t* key, int fallback) {
   return static_cast<int>(GetPrivateProfileIntW(L"FF7RebirthRayTracing", key, fallback, g_ini_path.c_str()));
+}
+
+float ReadIniFloat(const wchar_t* key, float fallback) {
+  wchar_t text[64] = {};
+  GetPrivateProfileStringW(L"FF7RebirthRayTracing", key, L"", text, 64, g_ini_path.c_str());
+  wchar_t* end = nullptr;
+  const float value = wcstof(text, &end);
+  return end != text ? value : fallback;
 }
 
 uint64_t Now() {
@@ -99,12 +122,21 @@ struct DrawLayout {
   ff7rt::Binding mask{0xFF, 0};                 // the pixel shader's Material_Texture2D_5 (a masked material's mask)
 };
 
+// Where our sun pass reads the game's bindings at the sun's draw: its pixel shader's scene depth, G-buffers A and B,
+// View and DeferredLightUniforms.
+struct SunLayout {
+  ff7rt::Binding depth{0xFF, 0}, gbuffer_a{0xFF, 0}, gbuffer_b{0xFF, 0}, view{0xFF, 0}, light{0xFF, 0};
+};
+
 struct PipelineInfo {
   ff7rt::PassKind pass = ff7rt::PassKind::kNone;
   Draw draw = Draw::none;
   bool shadow_depth = false;   // a shadow depth pass's vertex shader (binds ShadowDepthPass)
   bool shadow_masked = false;  // ... with a pixel shader that cuts it out by Material_Texture2D_5
+  bool sun_projection = false;  // projects the sun's shadow maps into the light attenuation texture's .x and .y
+  bool sun_light = false;       // the sun's light draw: a full-screen rectangle with the deferred light pixel shader
   DrawLayout layout;
+  SunLayout sun;
 };
 
 std::shared_mutex g_pipelines_mutex;
@@ -112,6 +144,7 @@ std::unordered_map<uint64_t, PipelineInfo> g_pipelines;
 std::atomic<uint32_t> g_known_passes[ff7rt::kPassKinds];
 std::atomic<uint32_t> g_known_draws[3];
 std::atomic<uint32_t> g_known_shadow_depth{0};
+std::atomic<uint32_t> g_known_sun_projections{0}, g_known_sun_lights{0}, g_sun_layouts_unknown{0};
 std::atomic<uint32_t> g_unmatched{0};  // shaders with an environment pass's names whose declarations differ
 std::mutex g_unmatched_mutex;
 std::string g_unmatched_why;
@@ -255,7 +288,43 @@ void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_sub
     if (ps == nullptr || !ff7rt::MatchesPixelShader(g_reflection, info.pass, ps->code, ps->code_size, &why))
       info.pass = ff7rt::PassKind::kNone;
   }
-  if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.shadow_depth) return;
+  // The sun's shadow projections and its light draw (stage 2): by their shaders' names, and the projections by their
+  // blend state too (the sun's write .x and .y; local lights' shadows .z and .w).
+  {
+    const shader_desc* vs = nullptr;
+    const shader_desc* ps = nullptr;
+    const blend_desc* blend = nullptr;
+    for (uint32_t i = 0; i < count; ++i) {
+      if (subobjects[i].type == pipeline_subobject_type::vertex_shader) vs = Shader(subobjects[i]);
+      if (subobjects[i].type == pipeline_subobject_type::pixel_shader) ps = Shader(subobjects[i]);
+      if (subobjects[i].type == pipeline_subobject_type::blend_state && subobjects[i].data != nullptr)
+        blend = static_cast<const blend_desc*>(subobjects[i].data);
+    }
+    if (ps != nullptr) {
+      const auto ps_has = [&](const char* name) { return ff7rt::ContainsName(ps->code, ps->code_size, name); };
+      const uint8_t mask = blend != nullptr ? blend->render_target_write_mask[0] : 0xF;
+      if ((mask & 0xF) == 0x3 && (ps_has("ShadowDepthTexture") || ps_has("StaticShadowDepthTileData"))) {
+        info.sun_projection = true;
+        ++g_known_sun_projections;
+      } else if (vs != nullptr && ff7rt::ContainsName(vs->code, vs->code_size, "DrawRectangleParameters") &&
+                 ps_has("LightAttenuationTexture") && ps_has("DeferredLightUniforms") &&
+                 ps_has("SceneTexturesStruct_GBufferBTexture")) {
+        const char* names[5] = {"SceneTexturesStruct_SceneDepthTexture", "SceneTexturesStruct_GBufferATexture",
+                                "SceneTexturesStruct_GBufferBTexture", "View", "DeferredLightUniforms"};
+        ff7rt::ResourceInfo infos[5];
+        if (g_reflection.DescribeResources(ps->code, ps->code_size, names, 5, infos)) {
+          info.sun_light = true;
+          info.sun = {infos[0].binding, infos[1].binding, infos[2].binding, infos[3].binding, infos[4].binding};
+          ++g_known_sun_lights;
+        } else {
+          ++g_sun_layouts_unknown;
+        }
+      }
+    }
+  }
+  if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.shadow_depth && !info.sun_projection &&
+      !info.sun_light)
+    return;
   if (info.shadow_depth) ++g_known_shadow_depth;
   if (info.draw != Draw::none) {
     info.layout = DrawLayoutOf(info.draw, count, subobjects);
@@ -304,6 +373,17 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   Bound compute;
   uint64_t dsv = 0;  // the depth-stencil view bound for drawing
   uint32_t render_targets = 0;  // bound for drawing (the base pass binds the G-buffer: seven)
+  uint32_t rtv_count = 0;       // the render target views as bound (CPU descriptor handles), for our sun pass
+  uint64_t rtvs[8] = {};
+  bool in_render_pass = false;
+  D3D12_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;  // as set in this list
+  // The light attenuation texture: the render target of the sun's shadow projections in this list, its state
+  // followed through the list's barriers from there.
+  ID3D12Resource* attenuation = nullptr;
+  D3D12_RESOURCE_STATES attenuation_state = D3D12_RESOURCE_STATE_COMMON;
+  // The last View constant buffer of a character or prop draw in this list and its frame index (read once).
+  uint64_t view_address = 0;
+  uint32_t view_frame = 0xFFFFFFFFu;
   struct VertexBuffer {
     uint64_t buffer = 0, offset = 0;
     uint32_t stride = 0;
@@ -335,6 +415,13 @@ void OnResetCommandList(command_list* cmd_list) {
   data->compute = {};
   data->dsv = 0;
   data->render_targets = 0;
+  data->rtv_count = 0;
+  data->in_render_pass = false;
+  data->topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  data->attenuation = nullptr;
+  data->attenuation_state = D3D12_RESOURCE_STATE_COMMON;
+  data->view_address = 0;
+  data->view_frame = 0xFFFFFFFFu;
   for (CommandListData::VertexBuffer& vb : data->vertex_buffers) vb = {};
   data->index_buffer = {};
 }
@@ -346,6 +433,15 @@ void OnBindRenderTargetsAndDepthStencil(command_list* cmd_list, uint32_t count, 
   data->dsv = dsv.handle;
   data->render_targets = 0;
   for (uint32_t i = 0; i < count && rtvs != nullptr; ++i) data->render_targets += rtvs[i].handle != 0;
+  data->rtv_count = rtvs != nullptr ? std::min<uint32_t>(count, 8) : 0;
+  for (uint32_t i = 0; i < data->rtv_count; ++i) data->rtvs[i] = rtvs[i].handle;
+}
+
+void OnBindPipelineStates(command_list* cmd_list, uint32_t count, const dynamic_state* states, const uint32_t* values) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return;
+  for (uint32_t i = 0; i < count; ++i)
+    if (states[i] == dynamic_state::primitive_topology) data->topology = static_cast<D3D12_PRIMITIVE_TOPOLOGY>(values[i]);
 }
 
 void OnBindVertexBuffers(command_list* cmd_list, uint32_t first, uint32_t count, const resource* buffers,
@@ -369,17 +465,35 @@ bool OnBeginRenderPass(command_list* cmd_list, uint32_t count, const render_pass
   data->dsv = ds != nullptr ? ds->view.handle : 0;
   data->render_targets = 0;
   for (uint32_t i = 0; i < count && rts != nullptr; ++i) data->render_targets += rts[i].view.handle != 0;
+  data->rtv_count = 0;
+  data->in_render_pass = true;  // our sun pass cannot set render targets inside one
+  return false;
+}
+
+bool OnEndRenderPass(command_list* cmd_list) {
+  if (auto* data = cmd_list->get_private_data<CommandListData>()) data->in_render_pass = false;
   return false;
 }
 
 // A barrier on the scene depth after the base pass dispatch we took it from: its state is no longer the one the check
 // relies on (the depth plane in DEPTH_READ | NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE).
+// ReShade's resource usage values are Direct3D 12's states (general: COMMON).
+D3D12_RESOURCE_STATES StatesOf(resource_usage usage) {
+  const uint32_t v = static_cast<uint32_t>(usage);
+  return (v & 0x80000000u) != 0 ? D3D12_RESOURCE_STATE_COMMON : static_cast<D3D12_RESOURCE_STATES>(v);
+}
+
+// Also: the light attenuation texture's state after the game's barriers on it.
 void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage*,
-               const resource_usage*) {
+               const resource_usage* new_states) {
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr || data->work.depth.depth == nullptr) return;
-  for (uint32_t i = 0; i < count; ++i)
-    if (reinterpret_cast<ID3D12Resource*>(resources[i].handle) == data->work.depth.depth) data->work.depth_touched = true;
+  if (data == nullptr) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto* r = reinterpret_cast<ID3D12Resource*>(resources[i].handle);
+    if (r == nullptr) continue;
+    if (data->work.depth.depth != nullptr && r == data->work.depth.depth) data->work.depth_touched = true;
+    if (r == data->attenuation && new_states != nullptr) data->attenuation_state = StatesOf(new_states[i]);
+  }
 }
 
 void OnBindPipeline(command_list* cmd_list, pipeline_stage, pipeline pipeline) {
@@ -450,14 +564,15 @@ bool IsTable(pipeline_layout_param_type type) {
 // constants the game never set are undefined before our pass and stay undefined after it (the game sets them before a
 // shader of its own reads them), so they need nothing. A root buffer that was not seen may have been set after all
 // (ReShade reports one only when it can resolve its address), so an unseen root buffer blocks.
-bool CanRestore(const ff7rt::Descriptors& descriptors, const Bound& bound, std::string* why) {
+bool CanRestore(const ff7rt::Descriptors& descriptors, const Bound& bound, std::string* why,
+                const char* stage = "compute") {
   if (bound.layout == 0) {
-    *why = "no compute layout";
+    *why = std::string("no ") + stage + " layout";
     return false;
   }
   const std::vector<pipeline_layout_param_type> types = descriptors.ParamTypes(bound.layout);
   if (types.empty()) {
-    *why = "unknown compute layout";
+    *why = std::string("unknown ") + stage + " layout";
     return false;
   }
   for (size_t i = 0; i < types.size(); ++i) {
@@ -465,7 +580,8 @@ bool CanRestore(const ff7rt::Descriptors& descriptors, const Bound& bound, std::
     if (IsTable(types[i]) || types[i] == pipeline_layout_param_type::push_constants) continue;
     if (i >= bound.buffers.size() || bound.buffers[i].type == descriptor_type::sampler ||
         bound.buffers[i].range.buffer.handle == 0) {
-      *why = "compute root buffer " + std::to_string(i) + " not seen (" + descriptors.Describe(bound.layout) + ")";
+      *why = std::string(stage) + " root buffer " + std::to_string(i) + " not seen (" +
+             descriptors.Describe(bound.layout) + ")";
       return false;
     }
   }
@@ -721,6 +837,32 @@ uint8_t CasterFlags(uint64_t key) {
 std::mutex g_draw_skip_mutex;
 std::string g_draw_skip_why;
 
+// The frame a View constant buffer belongs to: its View_StateFrameIndex (byte 2800 of the View uniform buffer in every
+// shader of this game), read from the game's upload buffer, where single-frame uniform buffers live. ~0 when the
+// buffer is not CPU-readable.
+std::atomic<uint64_t> g_view_frames_unread{0};
+uint32_t ViewFrameIndex(const buffer_range& range) {
+  auto* r = reinterpret_cast<ID3D12Resource*>(range.buffer.handle);
+  if (r == nullptr) return 0xFFFFFFFFu;
+  D3D12_HEAP_PROPERTIES heap = {};
+  D3D12_HEAP_FLAGS flags = {};
+  if (FAILED(r->GetHeapProperties(&heap, &flags))) return 0xFFFFFFFFu;
+  const bool readable = heap.Type == D3D12_HEAP_TYPE_UPLOAD || heap.Type == D3D12_HEAP_TYPE_READBACK ||
+                        (heap.Type == D3D12_HEAP_TYPE_CUSTOM &&
+                         heap.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE &&
+                         heap.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_UNKNOWN);
+  const D3D12_RESOURCE_DESC desc = r->GetDesc();
+  if (!readable || desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || range.offset + 2804 > desc.Width)
+    return 0xFFFFFFFFu;
+  void* p = nullptr;
+  if (FAILED(r->Map(0, nullptr, &p)) || p == nullptr) return 0xFFFFFFFFu;
+  uint32_t v = 0;
+  memcpy(&v, static_cast<const uint8_t*>(p) + range.offset + 2800, 4);
+  const D3D12_RANGE written = {0, 0};
+  r->Unmap(0, &written);
+  return v;
+}
+
 void SkipDraw(const char* why) {
   ++g_draws_skipped;
   std::lock_guard lock(g_draw_skip_mutex);
@@ -786,6 +928,17 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
   };
   r.view = root_cbv(l.view);
   if (r.view == 0) return SkipDraw("no View constant buffer");
+  // Its frame (once a list: its draws share their View).
+  if (r.view != data.view_address) {
+    data.view_address = r.view;
+    uint32_t param = 0;
+    data.view_frame = descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::vertex, l.view.reg,
+                                                            l.view.space, &param)
+                          ? ViewFrameIndex(data.graphics.buffers[param].range)
+                          : 0xFFFFFFFFu;
+    if (data.view_frame == 0xFFFFFFFFu) ++g_view_frames_unread;
+  }
+  r.view_frame = data.view_frame;
   if (r.skinned) {
     const CommandListData::VertexBuffer& skin = data.vertex_buffers[l.skin_slot];
     const uint64_t skin_size = size_of(skin.buffer);
@@ -839,10 +992,159 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
   if (r.masked) ++g_draws_masked;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Stage 2: the sun's shadows
+
+std::atomic<uint64_t> g_sun_projection_draws{0}, g_sun_draws{0}, g_sun_passes{0}, g_sun_skipped{0};
+std::mutex g_sun_skip_mutex;
+std::string g_sun_skip_why;
+
+void SkipSun(const std::string& why) {
+  ++g_sun_skipped;
+  std::lock_guard lock(g_sun_skip_mutex);
+  g_sun_skip_why = why;
+}
+
+// A sun shadow projection draw: its render target is the light attenuation texture (a 2D B8G8R8A8 texture), in
+// RENDER_TARGET now.
+void NoteAttenuation(command_list* cmd_list, CommandListData& data) {
+  ++g_sun_projection_draws;
+  if (data.rtv_count == 0 || data.rtvs[0] == 0) return;
+  device* dev = cmd_list->get_device();
+  const resource r = dev->get_resource_from_view(resource_view{data.rtvs[0]});
+  if (r.handle == 0) return;
+  auto* texture = reinterpret_cast<ID3D12Resource*>(r.handle);
+  const D3D12_RESOURCE_DESC desc = texture->GetDesc();
+  const DXGI_FORMAT format = ff7rt::sun::TargetFormat(desc.Format);
+  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+      (format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_R8G8B8A8_UNORM))
+    return;
+  data.attenuation = texture;
+  data.attenuation_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+}
+
+// The sun's light draw: the frame's TLAS, then our visibility into the light attenuation texture, then the game's
+// state back for its draw.
+void AtSunDraw(command_list* cmd_list, CommandListData& data) {
+  ++g_sun_draws;
+  if (!g_sun_enabled || !g_sun_ready || !g_manager_ready || !data.usable) return;
+  const Timer timer;
+  if (data.attenuation == nullptr) return SkipSun("no sun shadow projection before it in its command list");
+  if (data.in_render_pass) return SkipSun("drawn inside a render pass");
+  if (data.rtv_count == 0) return SkipSun("no render targets known");
+  device* dev = cmd_list->get_device();
+  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  if (descriptors == nullptr) return;
+  std::string why;
+  if (!CanRestore(*descriptors, data.graphics, &why, "graphics")) return SkipSun(why);
+  const SunLayout& l = data.current.sun;
+  // The game's descriptors of the scene depth and G-buffers A and B in its pixel shader's table.
+  const auto table_entry = [&](const ff7rt::Binding& b, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
+    ff7rt::Descriptors::Slot slot;
+    if (!descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::pixel, b.reg,
+                                           b.space, &slot) ||
+        slot.param >= data.graphics.tables.size() || data.graphics.tables[slot.param].handle == 0)
+      return false;
+    handle->ptr = data.graphics.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
+    return true;
+  };
+  const auto root_cbv = [&](const ff7rt::Binding& b) -> D3D12_GPU_VIRTUAL_ADDRESS {
+    uint32_t param = 0;
+    if (!descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, b.reg, b.space, &param) ||
+        param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
+      return 0;
+    return Address(data.graphics.buffers[param].range);
+  };
+  ff7rt::sun::Inputs in;
+  if (!table_entry(l.depth, &in.depth) || !table_entry(l.gbuffer_a, &in.gbuffer_a) ||
+      !table_entry(l.gbuffer_b, &in.gbuffer_b))
+    return SkipSun("the scene depth or G-buffers are in no bound table (" + descriptors->Describe(data.graphics.layout) +
+                   ")");
+  in.view = root_cbv(l.view);
+  in.light = root_cbv(l.light);
+  if (in.view == 0 || in.light == 0) return SkipSun("no View or DeferredLightUniforms constant buffer");
+  in.attenuation = data.attenuation;
+  in.attenuation_state = data.attenuation_state;
+  in.normal_bias = g_normal_bias;
+  in.normal_scale = g_normal_scale;
+  in.light_bias = g_light_bias;
+  in.hair_bias = g_hair_bias;
+  // The game's state as it set it in this list.
+  ff7rt::sun::GameState game;
+  game.root_signature = reinterpret_cast<ID3D12RootSignature*>(data.graphics.layout.handle);
+  const size_t params = std::max({data.graphics.tables.size(), data.graphics.buffers.size(),
+                                  data.graphics.constants.size()});
+  game.args.resize(params);
+  for (size_t i = 0; i < params; ++i) {
+    ff7rt::sun::GameState::RootArg& a = game.args[i];
+    if (i < data.graphics.tables.size() && data.graphics.tables[i].handle != 0) {
+      a.kind = ff7rt::sun::GameState::RootArg::Kind::kTable;
+      a.value = data.graphics.tables[i].handle;
+    } else if (i < data.graphics.buffers.size() && Address(data.graphics.buffers[i].range) != 0) {
+      const descriptor_type type = data.graphics.buffers[i].type;
+      a.kind = type == descriptor_type::constant_buffer               ? ff7rt::sun::GameState::RootArg::Kind::kCbv
+               : type == descriptor_type::buffer_shader_resource_view ? ff7rt::sun::GameState::RootArg::Kind::kSrv
+               : type == descriptor_type::buffer_unordered_access_view ? ff7rt::sun::GameState::RootArg::Kind::kUav
+                                                                       : ff7rt::sun::GameState::RootArg::Kind::kNone;
+      a.value = Address(data.graphics.buffers[i].range);
+    } else if (i < data.graphics.constants.size() && !data.graphics.constants[i].empty()) {
+      a.kind = ff7rt::sun::GameState::RootArg::Kind::kConstants;
+      a.constants = data.graphics.constants[i];
+    }
+  }
+  game.pipeline = reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline);
+  game.topology = data.topology;
+  game.render_target_count = data.rtv_count;
+  for (uint32_t i = 0; i < data.rtv_count; ++i) game.render_targets[i].ptr = static_cast<SIZE_T>(data.rtvs[i]);
+  game.depth_stencil.ptr = static_cast<SIZE_T>(data.dsv);
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  // The frame's scene is built here (a compute pass and the TLAS, the first time in the frame): the game's compute
+  // state, when it set one in this list, goes back after it (none before the sun's draw in Kalm's lighting list).
+  const bool compute_set = data.compute.layout != 0;
+  if (compute_set && !CanRestore(*descriptors, data.compute, &why)) return SkipSun(why);
+  ff7rt::capture::Manager::SceneView scene;
+  if (!g_manager.AtSunDraw(list, &data.work, in.view, &scene, &why)) return SkipSun(why);
+  if (compute_set) RestoreCompute(list, data.compute);
+  in.tlas = scene.tlas;
+  in.records = scene.records;
+  in.uv_soup = scene.uv_soup;
+  in.masks = scene.masks;
+  bool recorded = false;
+  {
+    std::lock_guard lock(g_sun_mutex);
+    recorded = g_sun_pass.Record(list, in, game, &why);
+  }
+  g_manager.AtSunPassDone(list, &data.work);
+  if (recorded) {
+    ++g_sun_passes;
+  } else {
+    if (game.pipeline != nullptr) list->SetPipelineState(game.pipeline);  // the scene's compute pass changed it
+    SkipSun(why);
+  }
+}
+
+bool OnDraw(command_list* cmd_list, uint32_t, uint32_t, uint32_t, uint32_t) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr) return false;
+  if (data->current.sun_projection)
+    NoteAttenuation(cmd_list, *data);
+  else if (data->current.sun_light)
+    AtSunDraw(cmd_list, *data);
+  return false;
+}
+
 bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index,
                    int32_t vertex_offset, uint32_t first_instance) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
+  if (data->current.sun_projection) {
+    NoteAttenuation(cmd_list, *data);
+    return false;
+  }
+  if (data->current.sun_light) {
+    AtSunDraw(cmd_list, *data);
+    return false;
+  }
   if (data->current.shadow_depth) NoteCaster(*data, first_index, index_count);
   if (data->current.draw == Draw::none) return false;
   ++g_draws[static_cast<int>(data->current.draw)];
@@ -904,6 +1206,14 @@ void OnInitDevice(device* dev) {
     std::string error;
     if (g_manager.Initialize(native, g_settings, &error)) {
       g_manager_ready = true;
+      if (g_settings.frame_scene) {
+        std::string sun_error;
+        std::lock_guard lock(g_sun_mutex);
+        if (g_sun_pass.Initialize(native, &sun_error))
+          g_sun_ready = true;
+        else
+          text += "; sun pass not available: " + sun_error;
+      }
       text += "; capture ready (copies " + std::to_string(g_settings.copies_mb) + " MB, soup " +
               std::to_string(g_settings.soup_mb) + " MB and its UVs " + std::to_string(g_settings.soup_mb / 3) +
               " MB, BLASes " + std::to_string(g_settings.blas_mb) + " MB)";
@@ -916,6 +1226,11 @@ void OnInitDevice(device* dev) {
 
 void OnDestroyDevice(device*) {
   g_manager_ready = false;
+  g_sun_ready = false;
+  {
+    std::lock_guard lock(g_sun_mutex);
+    g_sun_pass.Shutdown();
+  }
   g_manager.Shutdown();
   ff7rt::survey::Shutdown();
 }
@@ -933,10 +1248,28 @@ std::string VideoMemory() {
 // ---------------------------------------------------------------------------------------------
 // Present: the capture's fences and readbacks; the log lines once per window
 
+// A key counts only while the game's window is in front and neither Alt nor Ctrl is held (Alt+F4 closes the game).
+bool KeyPressed(int vk, bool& was_down) {
+  if (vk == 0) return false;
+  const bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
+  const bool pressed = down && !was_down;
+  was_down = down;
+  if (!pressed || (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 || (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0)
+    return false;
+  DWORD process = 0;
+  GetWindowThreadProcessId(GetForegroundWindow(), &process);
+  return process == GetCurrentProcessId();
+}
+
 void OnPresent(command_queue* queue, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
   {
     const Timer timer;
     if (g_manager_ready) g_manager.AtPresent(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()));
+  }
+  static bool sun_key_down = false;
+  if (KeyPressed(g_sun_key, sun_key_down)) {
+    g_sun_enabled = !g_sun_enabled;
+    Log(reshade::log::level::info, g_sun_enabled ? "Sun shadows: ours (ray traced)." : "Sun shadows: the game's.");
   }
   static uint64_t window_start = Now();
   static uint64_t frames = 0, last_frames = 0;
@@ -1025,6 +1358,33 @@ void OnPresent(command_queue* queue, swapchain*, const rect*, const rect*, uint3
       last_caster_draws = caster_draws;
       last_masked = masked;
     }
+    {
+      static uint64_t last_projections = 0, last_sun_draws = 0, last_passes = 0, last_skipped = 0;
+      std::string sun_why;
+      {
+        std::lock_guard lock(g_sun_skip_mutex);
+        sun_why = g_sun_skip_why;
+      }
+      const uint64_t projections = g_sun_projection_draws.load(), sun_draws = g_sun_draws.load(),
+                     passes = g_sun_passes.load(), skipped = g_sun_skipped.load();
+      snprintf(line, sizeof(line),
+               "Sun shadows %s: sun draws %llu, our passes %llu, skipped %llu%s%s; shadow projection draws %llu. "
+               "Pipelines: sun light %u, sun projections %u, sun light layouts not understood %u. Views whose frame "
+               "index could not be read %llu.",
+               !g_sun_ready ? "not available" : g_sun_enabled ? "ours" : "the game's",
+               static_cast<unsigned long long>(sun_draws - last_sun_draws),
+               static_cast<unsigned long long>(passes - last_passes),
+               static_cast<unsigned long long>(skipped - last_skipped), sun_why.empty() ? "" : " (last: ",
+               sun_why.empty() ? "" : (sun_why + ")").c_str(),
+               static_cast<unsigned long long>(projections - last_projections), g_known_sun_lights.load(),
+               g_known_sun_projections.load(), g_sun_layouts_unknown.load(),
+               static_cast<unsigned long long>(g_view_frames_unread.load()));
+      Log(reshade::log::level::info, line);
+      last_projections = projections;
+      last_sun_draws = sun_draws;
+      last_passes = passes;
+      last_skipped = skipped;
+    }
     for (const std::string& report : g_manager.Report()) Log(reshade::log::level::info, report);
     // The check's distances, for an image (tools/check_image.py), when a dump folder is set.
     static int dump_number = 0;
@@ -1079,11 +1439,25 @@ void Initialize(HMODULE module) {
   g_settings.blas_triangles_per_frame =
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"BlasTrianglesPerFrame", 1 << 19), 1024, 1 << 28));
   g_settings.mask_slots = static_cast<uint32_t>(std::clamp(ReadIniInt(L"MaskSlots", 1024), 64, 4096));
+  // Stage 2: the scene every frame and our sun shadows.
+  g_settings.frame_scene = ReadIniInt(L"SunShadows", 1) != 0;
+  g_settings.character_rebuild_frames =
+      static_cast<uint32_t>(std::clamp(ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
+  g_sun_enabled = g_settings.frame_scene;
+  g_sun_key = std::clamp(ReadIniInt(L"SunShadowsKey", VK_DELETE), 0, 255);
+  g_normal_bias = std::clamp(ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
+  g_normal_scale = std::clamp(ReadIniFloat(L"NormalScale", 0.002f), 0.0f, 0.1f);
+  g_light_bias = std::clamp(ReadIniFloat(L"LightBias", 1.0f), 0.0f, 50.0f);
+  g_hair_bias = std::clamp(ReadIniFloat(L"HairBias", 8.0f), 0.0f, 100.0f);
   // NPC Motion and the Vegetation and Hair Fix ship dxcompiler.dll in their folders.
   const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error)) {
-    Log(reshade::log::level::info, std::string("Capture build 6 loaded; capture ") +
+    char sun[160];
+    snprintf(sun, sizeof(sun), "sun shadows %s (key %d), biases normal %.2f cm + %.4f/cm, light %.2f cm, hair %.2f cm",
+             g_settings.frame_scene ? "on" : "off", g_sun_key, g_normal_bias, g_normal_scale, g_light_bias,
+             g_hair_bias);
+    Log(reshade::log::level::info, std::string("Stage 2 build 1 loaded; ") + sun + "; capture " +
                                        (g_capture_enabled ? "on" : "off") + ", survey every " +
                                        std::to_string(g_settings.survey_every) + " frames, rebuilds at most every " +
                                        std::to_string(g_settings.rebuild_frames) + " frames (" +
@@ -1123,6 +1497,9 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       reshade::register_event<reshade::addon_event::dispatch_mesh>(OnDispatchMesh);
       reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(OnDrawOrDispatchIndirect);
       reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
+      reshade::register_event<reshade::addon_event::draw>(OnDraw);
+      reshade::register_event<reshade::addon_event::bind_pipeline_states>(OnBindPipelineStates);
+      reshade::register_event<reshade::addon_event::end_render_pass>(OnEndRenderPass);
       reshade::register_event<reshade::addon_event::bind_vertex_buffers>(OnBindVertexBuffers);
       reshade::register_event<reshade::addon_event::bind_index_buffer>(OnBindIndexBuffer);
       reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(

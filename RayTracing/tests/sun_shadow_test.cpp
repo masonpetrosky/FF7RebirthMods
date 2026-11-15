@@ -432,7 +432,11 @@ int main(int argc, char** argv) {
       if (manager.Wants(kind)) manager.AtChainDispatch(list, &work, game.bindings[static_cast<int>(kind)]);
     if (manager.Wants(PassKind::kBase)) manager.AtBaseDispatch(&work, game.bindings[kB], game.heap, depth_info);
     if (manager.WantsDraws())
-      for (const ff7rt::test::FakeDraw& f : draws.draws) manager.AtDraw(&work, draws.Record(f));
+      for (const ff7rt::test::FakeDraw& f : draws.draws) {
+        ff7rt::capture::DrawRecord r = draws.Record(f);
+        r.view_frame = static_cast<uint32_t>(frame);  // as the game's View_StateFrameIndex
+        manager.AtDraw(&work, r);
+      }
     manager.AtClose(list, &work);
     list->Close();
     manager.AtExecute(gpu.queue(), &work);
@@ -635,7 +639,7 @@ int main(int argc, char** argv) {
       framed = CheckPixelPass(
           gpu, in, depth, gbuffer, gbuffer_b, attenuation, ours, width, height, &framed_why,
           [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs* pass_in) {
-            if (!manager.AtSunDraw(list, &sun_work, &scene, &framed_why)) return false;
+            if (!manager.AtSunDraw(list, &sun_work, in.view, &scene, &framed_why)) return false;
             pass_in->tlas = scene.tlas;
             pass_in->records = scene.records;
             pass_in->uv_soup = scene.uv_soup;
@@ -671,6 +675,98 @@ int main(int argc, char** argv) {
     check(st.sections_refit != 0, "no character was refit");
     check(st.gpu_ns[ff7rt::capture::Manager::kSunPass] != 0 && st.gpu_ns[ff7rt::capture::Manager::kScene] != 0,
           "the scene's or the pass's timings were not read back");
+
+    // Frames that overlap, as Unreal's worker threads record them: frame F's list closes, then frame F+1's character
+    // list closes before F's lighting is recorded and F is presented. F's scene must hold F's characters and props only
+    // (F+1's list is not submitted yet), and F+1's scene its own, from the list closed early, once it is submitted.
+    {
+      struct Recorded {
+        ID3D12CommandAllocator* allocator = nullptr;
+        ID3D12GraphicsCommandList* list = nullptr;
+        ff7rt::capture::ListWork work;
+      };
+      const auto record = [&](bool base, bool characters, uint32_t view_frame, Recorded* r) {
+        gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&r->allocator));
+        gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, r->allocator, nullptr,
+                                      IID_PPV_ARGS(&r->list));
+        r->list->SetDescriptorHeaps(1, &game.heap);
+        if (base) manager.AtBaseDispatch(&r->work, game.bindings[kB], game.heap, depth_info);
+        if (characters)
+          for (const ff7rt::test::FakeDraw& f : draws.draws) {
+            ff7rt::capture::DrawRecord d = draws.Record(f);
+            d.view_frame = view_frame;
+            manager.AtDraw(&r->work, d);
+          }
+        manager.AtClose(r->list, &r->work);
+        r->list->Close();
+      };
+      const auto submit = [&](Recorded* r) {
+        manager.AtExecute(gpu.queue(), &r->work);
+        ID3D12CommandList* lists[] = {r->list};
+        gpu.queue()->ExecuteCommandLists(1, lists);
+      };
+      uint32_t instances[2] = {};
+      uint64_t differ[2] = {};
+      bool ran[2] = {};
+      std::string overlap_why;
+      const auto light_frame = [&](int i) {
+        ff7rt::capture::ListWork w;
+        ff7rt::capture::Manager::SceneView sv;
+        const PixelPassResult r = CheckPixelPass(
+            gpu, in, depth, gbuffer, gbuffer_b, attenuation, ours, width, height, &overlap_why,
+            [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs* pass_in) {
+              if (!manager.AtSunDraw(list, &w, in.view, &sv, &overlap_why)) return false;
+              pass_in->tlas = sv.tlas;
+              pass_in->records = sv.records;
+              pass_in->uv_soup = sv.uv_soup;
+              pass_in->masks = sv.masks;
+              instances[i] = sv.instances;
+              return true;
+            },
+            [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs*) {
+              manager.AtSunPassDone(list, &w);
+              manager.AtClose(list, &w);
+              return true;
+            });
+        manager.AtExecute(gpu.queue(), &w);
+        ran[i] = r.ran;
+        differ[i] = r.xy_differ + r.draw_differs;
+      };
+      const auto present = [&]() {
+        manager.AtPresent(gpu.queue());
+        gpu.queue()->Signal(idle, frame + 1);
+        idle->SetEventOnCompletion(frame + 1, event);
+        WaitForSingleObject(event, 60000);
+        ++frame;
+      };
+      const uint64_t late_before = manager.stats().late_draw_lists;
+      Recorded a, b, c;
+      const uint32_t f0 = 1000000u + static_cast<uint32_t>(frame);
+      record(true, true, f0, &a);       // frame F: its base pass, characters and props
+      record(false, true, f0 + 1, &b);  // frame F+1's characters and props, closed early
+      submit(&a);
+      light_frame(0);                   // F's lighting
+      present();
+      record(true, false, f0 + 1, &c);  // frame F+1's base pass
+      submit(&c);
+      submit(&b);
+      light_frame(1);                   // F+1's lighting
+      present();
+      for (Recorded* rec : {&a, &b, &c}) {
+        rec->list->Release();
+        rec->allocator->Release();
+      }
+      const uint64_t late = manager.stats().late_draw_lists - late_before;
+      std::printf("overlapping frames: frame F's scene %u instances, F+1's %u (a frame's: %u); they differ from the "
+                  "compute form on %llu and %llu pixels; lists submitted after their frame's sun's draw %llu\n",
+                  instances[0], instances[1], scene.instances, static_cast<unsigned long long>(differ[0]),
+                  static_cast<unsigned long long>(differ[1]), static_cast<unsigned long long>(late));
+      check(ran[0] && ran[1], "overlapping frames: a pass did not run: " + overlap_why);
+      check(instances[0] == scene.instances && instances[1] == scene.instances,
+            "overlapping frames: a frame's scene holds another frame's characters, or misses its own");
+      check(differ[0] == 0 && differ[1] == 0, "overlapping frames: the shadows differ");
+      check(late == 0, "overlapping frames: lists counted late");
+    }
   }
 
   // Against the game's .x (byte 2 of B8G8R8A8). Where the game has a shadow within 6 pixels (a box filter of its

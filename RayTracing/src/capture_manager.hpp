@@ -78,6 +78,9 @@ struct DrawRecord {
   bool skinned = false;
   draws::Geometry geometry;
   D3D12_GPU_VIRTUAL_ADDRESS view = 0, primitive = 0;  // View; characters: Primitive
+  // The frame it belongs to: its View's View_StateFrameIndex, read by the CPU from the game's upload buffer (a frame's
+  // lists may close while the next frame's close: its View tells them apart). ~0: not read.
+  uint32_t view_frame = 0xFFFFFFFFu;
   D3D12_GPU_VIRTUAL_ADDRESS ids = 0;                  // props: the first drawn instance's primitive ID
   uint32_t id_stride = 4, id_bytes = 0, instance_count = 1;
   D3D12_GPU_DESCRIPTOR_HANDLE scene = {};
@@ -106,7 +109,8 @@ struct ListWork {
   std::vector<DrawRecord> draws;  // characters and props drawn, processed at the close
   DepthInfo depth;                // the last base pass dispatch's, for the check and the frame's scene
   bool depth_touched = false;     // a barrier on the depth came after it: no check in this list
-  bool scene_environment = false;  // this list writes its frame's environment instances
+  uint32_t draw_first = 0, draw_count = 0;  // this list's character and prop instances, a block of the draw ring
+  bool check_sampled = false;               // this list samples the check (attributed to a frame when submitted)
   uint32_t sun_timing = 0xFFFFFFFFu;  // the sun pass's open timestamp pair (AtSunDraw to AtSunPassDone)
   State survey = State::kCommon, copies = State::kCommon, work = State::kCommon, soup = State::kCommon,
         soup_uv = State::kCommon, instances = State::kCommon, masks = State::kCommon, mesh_records = State::kCommon,
@@ -185,11 +189,13 @@ class Manager {
     D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;
     uint32_t instances = 0;
   };
-  // At the sun's draw, in the game's list, before our pass: this frame's TLAS (the environment's instances written at
-  // this frame's first base pass close, then this frame's characters and props), built the first time it is asked for
-  // in the frame (copies and the build use no pipeline state). False, with why, when the frame has no scene; true
-  // starts the timing of the pass, which AtSunPassDone ends.
-  bool AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, SceneView* scene, std::string* why);
+  // At the sun's draw, in the game's list, before our pass: this frame's scene and TLAS, recorded the first time it is
+  // asked for in the frame: the environment's instances by a compute pass with `view` (the sun's View constant
+  // buffer), the characters and props of the lists submitted since the last present, the TLAS. The caller puts the
+  // game's compute state and pipeline back. False, with why, when there is no scene; true starts the timing of the
+  // pass, which AtSunPassDone ends.
+  bool AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, SceneView* scene,
+                 std::string* why);
   void AtSunPassDone(ID3D12GraphicsCommandList* list, ListWork* work);
 
   // Log lines since the last call, and the checks done since (taken).
@@ -221,7 +227,8 @@ class Manager {
     uint64_t sections_built = 0, sections_refit = 0, sections_kept = 0, sections_waiting = 0, sections_dropped = 0;
     // The frame's scene: environment instances written, TLASes built; frames whose scene was asked for with no
     // environment instances of that frame, or whose table region the GPU still used.
-    uint64_t scene_environments = 0, scene_tlases = 0, scene_no_environment = 0, scene_ring_busy = 0;
+    // Lists with characters or props submitted after their frame's sun's draw was recorded (left out of its scene).
+    uint64_t scene_environments = 0, scene_tlases = 0, scene_no_globals = 0, scene_ring_busy = 0, late_draw_lists = 0;
   };
   Stats stats();
 
@@ -466,9 +473,6 @@ class Manager {
   void RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordSample(ID3D12GraphicsCommandList* list, ListWork* work);
   void ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work);
-  // Stage 2: the frame's environment instances (the check's instance pass over every complete group, with this list's
-  // base pass View and $Globals) into the frame's scene region.
-  void RecordSceneEnvironment(ID3D12GraphicsCommandList* list, ListWork* work);
   void DropSections();  // sections not drawn for kSectionUnseenFrames
   void RecordMasks(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work);  // the generations in use whose records are due
@@ -519,11 +523,16 @@ class Manager {
   // The check: its samples, View rows and origin (written at a base pass close, read at the present), our own list.
   static constexpr uint32_t kFrameViewBytes = 4352;  // View rows 0-159 at 0, the origin at 4096, then the samples
   static constexpr uint32_t kCheckAllocators = 3;
-  // Characters' and props' instances, per frame: a region each of the last kDrawRegions frames.
-  static constexpr uint32_t kMaxDrawsPerList = 4096, kMaxDrawInstances = 8192, kDrawRegions = 3;
+  // Characters' and props' instances: each list's in a block of a ring (kMaxDrawInstances at most a list), taken by
+  // its frame's scene and check once the list is submitted (docs/plan.md, "Stage 2 in game": frames by submission).
+  static constexpr uint32_t kMaxDrawsPerList = 4096, kMaxDrawInstances = 8192, kDrawRing = 8 * kMaxDrawInstances;
   ID3D12Resource* draw_instances_ = nullptr;
-  uint64_t draw_instance_frame_ = 0;
-  uint32_t draw_instance_count_ = 0;  // in that frame's region
+  uint32_t draw_ring_next_ = 0;
+  uint64_t draw_ring_lap_ = 0;  // the frame the ring last wrapped in
+  struct DrawBlock {
+    uint32_t first = 0, count = 0;
+  };
+  std::vector<DrawBlock> frame_draws_;  // the blocks of the lists submitted since the last present
   uint32_t last_check_instances_ = 0;  // in the last check's TLAS (for the log)
   std::unordered_map<uint64_t, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO> draw_prebuilds_;  // by triangles
   // Masked sections' masks in the pool: per section its slot and the frame it was last copied (copied again every
@@ -551,8 +560,15 @@ class Manager {
     uint64_t last = 0;      // the frame it was last drawn
   };
   std::unordered_map<uint64_t, Section> sections_;
-  std::unordered_map<uint64_t, uint32_t> occurrences_;  // this frame's draws per section range so far (characters)
-  uint64_t occurrences_frame_ = ~0ull;
+  // Per frame (its View constant buffer and that View's frame index: an upload ring's address comes back in later
+  // frames): how many times each section range was drawn so far, a character's occurrence. The last few frames (lists
+  // of two frames may close interleaved).
+  struct Occurrences {
+    D3D12_GPU_VIRTUAL_ADDRESS view = 0;
+    uint64_t frame = 0;  // the View's StateFrameIndex; when it was not read, our frame with the top bit set
+    std::unordered_map<uint64_t, uint32_t> counts;
+  };
+  std::vector<Occurrences> occurrence_views_;
   static constexpr uint64_t kPropRefreshFrames = 600, kSectionUnseenFrames = 120;
   // The frame's scene: per frame the environment's instances (written at its first base pass close) and then its
   // characters' and props' (copied after them at the sun's draw) in a region of scene_instances_, its TLAS in
@@ -567,11 +583,9 @@ class Manager {
   ID3D12Fence* scene_fence_ = nullptr;
   uint64_t scene_table_done_[kSceneTableRegions] = {};  // the fence value that frees the region (0: free)
   uint32_t scene_capacity_ = 0;                         // instances per scene region
-  struct SceneFrame {
-    uint64_t frame = ~0ull;  // the frame whose environment instances are in its region
-    uint32_t environment = 0, groups = 0, total = 0;
-    bool tlas = false;       // its TLAS is built (in a list recorded this frame)
-  } scene_;
+  uint64_t sun_frame_ = ~0ull;  // the frame whose scene was last built (at its sun's draw)
+  uint32_t sun_slot_ = 0, sun_total_ = 0;  // its region and TLAS, its instances
+  D3D12_GPU_VIRTUAL_ADDRESS env_globals_ = 0;  // the $Globals of the last base pass list submitted
   struct PendingCheck {
     bool sampled = false;
     uint64_t frame = 0;
