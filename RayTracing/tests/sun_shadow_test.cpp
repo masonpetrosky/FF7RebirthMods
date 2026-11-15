@@ -1238,17 +1238,34 @@ int main(int argc, char** argv) {
         a.Closed();
         a.list->Close();
         submit({&a});
+        // First a sun's draw whose bound heap is not known (the add-on could not resolve it): no scene, nothing
+        // recorded, the draws still kept; then the frame's lighting with the game's heap.
+        std::string unknown_why;
+        ff7rt::capture::ListWork unknown_work;
+        ff7rt::capture::Manager::SceneView unknown_scene;
+        ID3D12CommandAllocator* unknown_allocator = nullptr;
+        ID3D12GraphicsCommandList* unknown_list = nullptr;
+        gpu.NewList(&unknown_allocator, &unknown_list);
+        unknown_list->SetDescriptorHeaps(1, &game.heap);
+        const bool unknown_built = manager.AtSunDraw(unknown_list, &unknown_work, view->GetGPUVirtualAddress(), key,
+                                                     nullptr, &unknown_scene, &unknown_why);
+        const bool unknown_empty = unknown_work.records.empty();
+        unknown_list->Close();
+        unknown_list->Release();
+        unknown_allocator->Release();
         const uint32_t in_f = scene_only(view, key);
         present();
         other->Release();
         const ff7rt::capture::Manager::Stats after = stats();
         std::printf("a draw with its descriptors in another heap: left out of the batch %llu; the scene %u instances "
-                    "(a frame's %u less its %u)\n",
+                    "(a frame's %u less its %u); a sun's draw with no heap known before it: %s (%s)\n",
                     static_cast<unsigned long long>(after.draws_other_heap - before.draws_other_heap), in_f, a_frame,
-                    odd_instances);
+                    odd_instances, unknown_built ? "a scene" : "no scene", unknown_why.c_str());
         check(odd_instances != 0 && after.draws_other_heap == before.draws_other_heap + 1 &&
                   in_f == a_frame - odd_instances,
               "a draw of another heap: not left out of the batch and counted");
+        check(!unknown_built && unknown_empty && !unknown_why.empty(),
+              "a sun's draw with no heap known: a scene, or work recorded");
       }
       b_view->Release();
     }

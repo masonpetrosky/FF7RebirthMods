@@ -524,7 +524,8 @@ compute work comes before it in that list.
   shadows; a list closed after the sun's draw and submitted before the lighting, processed in itself and in the scene
   (the batch's 9 instances and its 95); two lists closed before the sun's draw, one submitted after the lighting: each
   character from the one submitted before (104 instances), the other's block (its 5 props again) left out, counted
-  late and noted; a draw of another descriptor heap left out of the batch and counted. What the design changes:
+  late and noted; a draw of another descriptor heap left out of the batch and counted, and a sun's draw whose bound
+  heap the add-on could not resolve builds no scene (the game's shadows, with the reason). What the design changes:
   frames that overlap no longer race (a later frame's early list builds nothing; no list of the view waits for
   another's builds or keeps to a BLAS before), so scenarios 3 and 4 race a second view's lighting instead, recorded
   after the sun's draw and submitted before it: its batch leaves out the 64 sections the first view's batch builds new

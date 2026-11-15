@@ -240,9 +240,9 @@ class Manager {
   // kept at their lists' closes, in one batch (build 3 (5b)); the environment's instances by a compute pass with
   // `view`; the character and prop instances of the lists of that view submitted before this one (chosen when this
   // list is submitted: SceneInstances); the TLAS. `heap`: the descriptor heap bound in `list`, which stays bound (the
-  // batch leaves out draws whose descriptors are in another). The caller puts the game's compute state and pipeline
-  // back. False, with why, when there is no scene (nothing is recorded then); true starts the timing of the pass, which
-  // AtSunPassDone ends.
+  // batch leaves out draws whose descriptors are in another; with none known there is no scene). The caller puts the
+  // game's compute state and pipeline back. False, with why, when there is no scene (nothing is recorded then); true
+  // starts the timing of the pass, which AtSunPassDone ends.
   bool AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, uint64_t view_key,
                  ID3D12DescriptorHeap* heap, SceneView* scene, std::string* why);
   void AtSunPassDone(ID3D12GraphicsCommandList* list, ListWork* work);

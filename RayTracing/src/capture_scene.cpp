@@ -207,6 +207,10 @@ bool Manager::AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_G
     *why = "its View could not be read";
     return false;
   }
+  if (heap == nullptr) {  // the batch could not tell which draws it may run without binding a heap of its own
+    *why = "the descriptor heap bound for it is not known";
+    return false;
+  }
   // The view's scene when an earlier sun's draw built it (another directional light of the view) in this list or in a
   // list already submitted (which runs before this one); else a new one.
   uint32_t region = kSceneRegions;
