@@ -572,6 +572,15 @@ compute work comes before it in that list.
   keeps them out of the earlier frame's scene (that list waits for all 64); every dumped game shader with a View has
   the six members we read at our offsets (`tests/view_layout_test.cpp`). All clean under GPU-based validation; it
   found the in-place opacity rebuild above.
+- *Session 14 (2026-11-15, `docs/recon.md` "Session 14"):* our pass on every sun draw, the check against the sun's
+  scene 99.4% within 1% standing, every character in it; 96.5 against 112.0 fps (GPU-bound: our 1.6 ms); a clean exit.
+  Failed: no characters in the check while ours is off, nor at once when switching back; sections left out for a frame
+  while a pending list builds them; late character lists while walking; 6.5 ms of CPU a frame in our callbacks.
+- *Stage 2 build 2:* (1) sections kept while ours is off (unseen counted in frames whose draws are processed, not in
+  presents); (2) a section being built again keeps its last BLAS for the other lists until the build's list is
+  submitted (no frame without it); (3) the late lists logged in detail (their frame and view against the scene's, the
+  time), then fixed; (4) our callbacks' CPU time per kind in the log, then the per-section passes batched; (5) the flat
+  shapes on the ground: which draws they are. Then session 15.
 - *Session 14 pass:* the log shows our pass on every sun draw in the open world (sun draws = our passes, skips with
   understood reasons only), no character lists late and no sections waiting for an unsubmitted list in steady play,
   the views' frame index read, no pipeline left alone for its View layout, the checks against the sun's scene (none

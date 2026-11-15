@@ -649,3 +649,31 @@ game; clean under GPU-based validation.
 - Costs: our GPU work 0.004-0.071 ms a frame; per check the instances and TLAS 0.21-0.38 ms, the rays (now with the
   alpha test) 0.04-0.11 ms, the characters and props 1.1-4.7 ms. Callbacks 43-534 us a frame per window, 147 us on
   average.
+
+## Session 14 (2026-11-15 00:28-00:35, stage 2 build 1, 9ba30e2): our sun shadows in game
+
+The first session with our shadows on screen (`captures/session14`: the check images; the log read with the session
+summary script, one line per 10-second window). Daylight in a town square with palms and a crowd; standing still about
+three minutes with ours, 24 seconds with the game's (M4), then ours and walking for a minute. Frame generation was off
+(one present per sun draw).
+- Our pass ran on every one of the game's sun draws (447-1,073 a window, none skipped); one sun light pipeline, two
+  sun projection pipelines, no layout left alone; every View's frame index read. Device: ray tracing tier 1.2. Clean
+  exit (ReShade warned about a command queue's reference count at exit: not ours, we hold none).
+- The check against the sun's scene (the TLAS the pass traces: 16,289 environment and about 650 character and prop
+  instances): 99.4% of surface samples within 1% in every standing window; 92.5-97.4% while walking, the misses flat
+  rectangles on the ground (a draw kind we do not capture yet) and palm crown edges. Every character is in it (white
+  in the agreement images). Before the first sun draw the check built its own scene (98.6%), as designed.
+- At the same spot, standing: 96.5 fps with ours (94.6-99.5) against 112.0 with the game's (111.7-112.2): 1.43 ms a
+  frame, our GPU work being 1.62-1.65 ms (characters and props 0.95-0.99, the scene 0.21, the pass 0.46-0.47); the
+  game is GPU-bound there. About 560 skinned and 150 GPU scene draws a frame (Kalm's capture: 177): about 545 refits,
+  110 kept and 9 builds a frame. Our callbacks took 6.2-6.7 ms of CPU a frame with ours (45-49 us with the game's),
+  spread over the game's worker threads.
+- Wrong or missing:
+  - With the game's shadows on, the check frames had 65 and 126 of about 650 character instances (85-87% within 1%):
+    a section not drawn for 120 presents is dropped, and with ours off draws are processed only in check frames,
+    10 seconds apart, so every check rebuilt them all at 64 a frame. Switching ours back on, 2,663 sections waited
+    for the build budget in that window: the characters' shadows came back over several frames.
+  - 19-148 sections a window were left out for a frame because a list not yet submitted was building their BLAS
+    (each character is built again every 64 frames).
+  - In three windows while walking, 103, 139 and 349 lists with characters were submitted after their view's scene
+    was built (left out of that frame's shadows); not yet understood.
