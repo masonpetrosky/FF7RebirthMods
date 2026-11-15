@@ -1,9 +1,11 @@
 """A game session's FF7RebirthRayTracing lines in ReShade.log, one line per log window.
 
 python tools/session_summary.py [<ReShade.log>] [--since HH:MM:SS]
-Per window: presents a second; sun draws, our passes, skipped (and the last reason); scenes built; character lists
-late; sections left out for a pending build; checks against the sun's scene, their own, dropped, and their share
-within 1%; our GPU time a present (the scene, the pass); our callbacks' CPU time a frame (the character and prop
+Per window: presents a second, and sun draws a present (0.5 with frame generation's presents); sun draws, our
+passes, skipped (and the last reason); scenes built, and the character and prop instances in the last; character and
+prop sections built, waiting for the build budget, dropped; character lists late; sections left out for a pending
+build; checks against the sun's scene, their own, dropped, their share within 1% and their character and prop
+instances; our GPU time a present (the scene, the pass); our callbacks' CPU time a frame (the character and prop
 draws, the list closes, and of those the capture's own work under its lock); which shadows. Then our warnings and
 notes about late lists. The default log is the game's (Win64).
 """
@@ -45,6 +47,10 @@ for line in open(path, encoding='utf-8', errors='replace').read().splitlines():
         window['state'] = re.search(r'Sun shadows ([^:]+):', line).group(1)
     elif 'Characters and props kept:' in line:
         window['tlases'] = num(r'TLASes built (\d+)', line, int)
+        window['scene_chars'] = num(r'the last: \d+ environment and (\d+) character and prop', line, int)
+        window['built'] = num(r'sections built (\d+)', line, int)
+        window['waiting'] = num(r'waiting for the build budget (\d+)', line, int)
+        window['dropped'] = num(r'with the BLAS before \d+\), dropped (\d+)', line, int)
         window['late'] = num(r"after their view's scene (\d+)", line, int)
         window['pending'] = num(r'unsubmitted list that builds them (\d+)', line, int)
         window['checks'] = tuple(num(p, line, int) for p in (
@@ -57,21 +63,27 @@ for line in open(path, encoding='utf-8', errors='replace').read().splitlines():
         window['lock_closes'] = num(r'lock, us a present: list closes ([\d.]+)', line)
     elif 'Check: ' in line:
         window.setdefault('within', []).append(num(r'within 1% \d+ \(([\d.]+)%\)', line))
+        window.setdefault('check_chars', []).append(num(r'(\d+) character and prop instances; \d+ samples', line, int))
     elif 'Late list:' in line or 'left alone' in line or '| ERROR' in line or '| WARN' in line:
         notes.append(line[:300])
 if window:
     rows.append(window)
 
-print('time      fps    sun draws/passes/skip  TLASes late pend  checks sun/own/drop  within1%  GPU ms (scene, pass)  '
-      'CPU us a frame: all, draws, closes (in lock)')
+print('time      fps  sun/pr  sun draws/passes/skip  TLASes chars  sections built/wait/drop  late pend  '
+      'checks sun/own/drop  within1% (chars)  GPU ms (scene, pass)  CPU us a frame: all, draws, closes (in lock)')
 for w in rows:
     fps = w['frames'] / w['seconds'] if w.get('frames') and w.get('seconds') else 0
     sun = w.get('sun', (0, 0, 0))
+    per_present = (sun[0] or 0) / w['frames'] if w.get('frames') else 0
     ch = w.get('checks', (0, 0, 0))
     within = ' '.join(f'{x:.1f}' for x in w.get('within', []) if x is not None)
-    print(f"{w['t']}  {fps:5.1f}  {sun[0] or 0:6}/{sun[1] or 0:6}/{sun[2] or 0:4}  {w.get('tlases') or 0:6} "
-          f"{w.get('late') or 0:4} {w.get('pending') or 0:4}  {ch[0] or 0:3}/{ch[1] or 0:3}/{ch[2] or 0:3}         "
-          f"{within:8}  {w.get('gpu') or 0:.3f} ({w.get('gpu_scene') or 0:.3f}, {w.get('gpu_pass') or 0:.3f})  "
+    chars = ' '.join(str(x) for x in w.get('check_chars', []) if x is not None)
+    within = f'{within} ({chars})' if within else ''
+    print(f"{w['t']}  {fps:5.1f}  {per_present:4.2f}  {sun[0] or 0:6}/{sun[1] or 0:6}/{sun[2] or 0:4}  "
+          f"{w.get('tlases') or 0:6} {w.get('scene_chars') or 0:5}  {w.get('built') or 0:7}/{w.get('waiting') or 0:5}/"
+          f"{w.get('dropped') or 0:5}       {w.get('late') or 0:4} {w.get('pending') or 0:4}  "
+          f"{ch[0] or 0:3}/{ch[1] or 0:3}/{ch[2] or 0:3}         "
+          f"{within:16}  {w.get('gpu') or 0:.3f} ({w.get('gpu_scene') or 0:.3f}, {w.get('gpu_pass') or 0:.3f})  "
           f"{w.get('cb') or 0:.0f}, {w.get('cb_draws') or 0:.0f}, {w.get('cb_closes') or 0:.0f} "
           f"({w.get('lock_closes') or 0:.0f})  {w.get('state', '')}"
           f"{(' skip: ' + w['why']) if w.get('why') else ''}")
