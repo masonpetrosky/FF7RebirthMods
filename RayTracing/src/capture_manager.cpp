@@ -36,67 +36,6 @@ uint32_t CopyMask(PassKind kind) {
 }
 constexpr uint32_t kMipsMask = 0b1000;
 
-ID3D12Resource* MakeBuffer(ID3D12Device* device, D3D12_HEAP_TYPE type, uint64_t bytes, D3D12_RESOURCE_FLAGS flags,
-                           D3D12_RESOURCE_STATES state) {
-  D3D12_HEAP_PROPERTIES heap = {};
-  heap.Type = type;
-  D3D12_RESOURCE_DESC desc = {};
-  desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-  desc.Width = std::max<uint64_t>(bytes, 256);
-  desc.Height = 1;
-  desc.DepthOrArraySize = 1;
-  desc.MipLevels = 1;
-  desc.SampleDesc.Count = 1;
-  desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-  desc.Flags = flags;
-  ID3D12Resource* r = nullptr;
-  if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&r))))
-    return nullptr;
-  return r;
-}
-
-ID3D12RootSignature* MakeRootSignature(ID3D12Device* device, const std::vector<D3D12_ROOT_PARAMETER1>& params,
-                                       const char* name, std::string* error) {
-  D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc = {};
-  desc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-  desc.Desc_1_1.NumParameters = static_cast<UINT>(params.size());
-  desc.Desc_1_1.pParameters = params.data();
-  ID3DBlob* blob = nullptr;
-  ID3DBlob* message = nullptr;
-  if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, &message))) {
-    *error = std::string(name) + " root signature: " +
-             (message != nullptr ? static_cast<const char*>(message->GetBufferPointer()) : "serialize failed");
-    compute::Release(message);
-    return nullptr;
-  }
-  ID3D12RootSignature* root = nullptr;
-  if (FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root))))
-    *error = std::string("CreateRootSignature (") + name + ") failed";
-  blob->Release();
-  return root;
-}
-
-D3D12_ROOT_PARAMETER1 RootBuffer(D3D12_ROOT_PARAMETER_TYPE type, UINT reg, UINT space,
-                                 D3D12_ROOT_DESCRIPTOR_FLAGS flags) {
-  D3D12_ROOT_PARAMETER1 p = {};
-  p.ParameterType = type;
-  p.Descriptor.ShaderRegister = reg;
-  p.Descriptor.RegisterSpace = space;
-  p.Descriptor.Flags = flags;
-  p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-  return p;
-}
-
-D3D12_ROOT_PARAMETER1 RootConstants(UINT reg, UINT space, UINT count) {
-  D3D12_ROOT_PARAMETER1 p = {};
-  p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-  p.Constants.ShaderRegister = reg;
-  p.Constants.RegisterSpace = space;
-  p.Constants.Num32BitValues = count;
-  p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-  return p;
-}
-
 D3D12_RESOURCE_STATES Native(ListWork::State s) {
   switch (s) {
     case ListWork::State::kUav: return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -248,28 +187,28 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   blas_bytes_ = mb(settings.blas_mb);
   scratch_bytes_ = mb(settings.scratch_mb);
   const auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-  copies_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, copies_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
-  work_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, work_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
-  soup_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, soup_bytes, uav, D3D12_RESOURCE_STATE_COMMON);
-  soup_uv_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{soup_triangles_} * 12, uav,
+  copies_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, copies_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
+  work_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, work_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
+  soup_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, soup_bytes, uav, D3D12_RESOURCE_STATE_COMMON);
+  soup_uv_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{soup_triangles_} * 12, uav,
                         D3D12_RESOURCE_STATE_COMMON);
-  masks_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{settings.mask_slots} * survey::kMaskSlotBytes, uav,
+  masks_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{settings.mask_slots} * survey::kMaskSlotBytes, uav,
                       D3D12_RESOURCE_STATE_COMMON);
-  records_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kRecords} * 8, uav, D3D12_RESOURCE_STATE_COMMON);
+  records_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kRecords} * 8, uav, D3D12_RESOURCE_STATE_COMMON);
   records_alloc_.Reset(0, kRecords * 8);
   mask_alloc_.Reset(0, std::min<uint32_t>(settings.mask_slots, 4096) * 256);
-  blas_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, blas_bytes_, uav,
+  blas_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, blas_bytes_, uav,
                      D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-  scratch_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scratch_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
-  survey_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kSlots} * survey::kRecordStride, uav,
+  scratch_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scratch_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
+  survey_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kSlots} * survey::kRecordStride, uav,
                        D3D12_RESOURCE_STATE_COMMON);
-  readback_ = MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, uint64_t{kSlots} * survey::kRecordStride,
+  readback_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, uint64_t{kSlots} * survey::kRecordStride,
                          D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-  bulk_ = MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, kBulkBytes, D3D12_RESOURCE_FLAG_NONE,
+  bulk_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, kBulkBytes, D3D12_RESOURCE_FLAG_NONE,
                      D3D12_RESOURCE_STATE_COPY_DEST);
-  upload_ = MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kSlots} * kRequestRegion, D3D12_RESOURCE_FLAG_NONE,
+  upload_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kSlots} * kRequestRegion, D3D12_RESOURCE_FLAG_NONE,
                        D3D12_RESOURCE_STATE_GENERIC_READ);
-  draw_instances_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kDrawRing} * 64, uav,
+  draw_instances_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kDrawRing} * 64, uav,
                                D3D12_RESOURCE_STATE_COMMON);
   if (copies_ == nullptr || work_ == nullptr || soup_ == nullptr || soup_uv_ == nullptr || masks_ == nullptr ||
       records_ == nullptr || blas_ == nullptr ||
@@ -294,9 +233,9 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   // The scenes (stage 2's at the sun's draw, and the check's: it traces one also when stage 2 is off): instance
   // regions, BLAS table regions, TLASes.
   scene_capacity_ = settings.max_instances + kMaxDrawInstances;
-  scene_instances_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kSceneRegions} * scene_capacity_ * 64, uav,
+  scene_instances_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kSceneRegions} * scene_capacity_ * 64, uav,
                                 D3D12_RESOURCE_STATE_COMMON);
-  scene_tables_ = MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kSceneTableRegions} * kTableHalf,
+  scene_tables_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kSceneTableRegions} * kTableHalf,
                              D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
   D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO scene_info = {};
   if (scene_instances_ != nullptr) {
@@ -305,9 +244,9 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
     device5_->GetRaytracingAccelerationStructurePrebuildInfo(&scene_inputs, &scene_info);
   }
   for (ID3D12Resource*& t : scene_tlas_)
-    t = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scene_info.ResultDataMaxSizeInBytes, uav,
+    t = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scene_info.ResultDataMaxSizeInBytes, uav,
                    D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-  scene_tlas_scratch_ = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scene_info.ScratchDataSizeInBytes, uav,
+  scene_tlas_scratch_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scene_info.ScratchDataSizeInBytes, uav,
                                    D3D12_RESOURCE_STATE_COMMON);
   bool tlases = true;
   for (ID3D12Resource* t : scene_tlas_) tlases = tlases && t != nullptr;
@@ -323,41 +262,37 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   // The instance pass (group_instances.hlsl) and the check (depth_check.hlsl).
   const auto srv_static = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
   const auto volatile_data = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE;
-  instance_root_ = MakeRootSignature(device,
-                                     {RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, srv_static),
-                                      RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, srv_static),
-                                      RootBuffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
-                                      RootBuffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
-                                      RootBuffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data),
-                                      RootConstants(2, 0, 8),
-                                      RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data)},
+  instance_root_ = compute::MakeRootSignature(device,
+                                     {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, srv_static),
+                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, srv_static),
+                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
+                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
+                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data),
+                                      compute::RootConstants(2, 0, 8),
+                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data)},
                                      "instances", error);
-  records_root_ = MakeRootSignature(device,
-                                    {RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
-                                     RootBuffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
-                                     RootBuffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
-                                     RootConstants(0, 0, 8)},
+  records_root_ = compute::MakeRootSignature(device,
+                                    {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
+                                     compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
+                                     compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
+                                     compute::RootConstants(0, 0, 8)},
                                     "records", error);
   D3D12_DESCRIPTOR_RANGE1 depth_range = {
       D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0,
       D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
-  D3D12_ROOT_PARAMETER1 depth_table = {};
-  depth_table.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-  depth_table.DescriptorTable.NumDescriptorRanges = 1;
-  depth_table.DescriptorTable.pDescriptorRanges = &depth_range;
-  depth_table.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-  check_root_ = MakeRootSignature(device,
-                                  {depth_table, RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, srv_static),
-                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
-                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
-                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data),
-                                   RootConstants(0, 99, 8),
-                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data),
-                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
-                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
-                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 3, 0, volatile_data),
-                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 4, 0, volatile_data),
-                                   RootBuffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 5, 0, volatile_data)},
+  const D3D12_ROOT_PARAMETER1 depth_table = compute::RootTable(&depth_range);
+  check_root_ = compute::MakeRootSignature(device,
+                                  {depth_table, compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, srv_static),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data),
+                                   compute::RootConstants(0, 99, 8),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 3, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 4, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5, 0, volatile_data)},
                                   "check", error);
   instance_pso_ =
       compute::MakePipeline(device, instance_root_, kGroupInstances, sizeof(kGroupInstances), "instances", error);
@@ -1233,7 +1168,7 @@ void Manager::RecordSample(ID3D12GraphicsCommandList* list, ListWork* work) {
   if (bytes > check_frame_bytes_) {  // no check is in flight here (check_recorded_), so the old one is free
     compute::Release(check_frame_);
     check_frame_bytes_ = static_cast<uint32_t>((bytes + (1u << 20) - 1) & ~uint64_t{(1u << 20) - 1});
-    check_frame_ = MakeBuffer(device_, D3D12_HEAP_TYPE_DEFAULT, check_frame_bytes_,
+    check_frame_ = compute::MakeBuffer(device_, D3D12_HEAP_TYPE_DEFAULT, check_frame_bytes_,
                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     if (check_frame_ == nullptr) {
       check_frame_bytes_ = 0;

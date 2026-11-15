@@ -597,6 +597,20 @@ compute work comes before it in that list.
   speckled, characters' shadows moving with them; the GPU time of the scene and pass in the log, and the frame rate
   with ours against the game's at the same spot; no hang, no flicker between ours and the game's, a clean exit.
 
+**Code health before stage 3** (the survey of 2026-11-14; its items 1-3, the copied instance pass, the View layout
+and the drifted comments, went in with the review fixes of 2026-11-15):
+- (4) `capture_manager.cpp` and `addon.cpp` split by concern: the capture's bookkeeping, the environment, the
+  characters and props, the scenes and the check; the add-on's pipelines, command list state, the passes it hooks,
+  and the device, present and log.
+- (5) One root-signature helper for the five hand-written builders.
+- (6) Tests: the three near-identical frame loops and the two texture uploads shared, the older test on the shared
+  setup.
+- (7) This plan without the superseded drafts kept inline (the history is in `docs/recon.md` and git).
+- (8) In FF7RebirthMods: one shared header for the helpers each add-on copies (logging, ini reads and writes, the key
+  check; the code-patching helper of Frame Limit and NPC Motion).
+Checks: every move is verbatim (the old files' code lines all in the new ones), every offline test passes under
+GPU-based validation, and the add-on's log in game reads as before.
+
 **Stage 3: ray-traced ambient occlusion, then local-light shadows**, with the same kinds of checks.
 
 **Stage 4: materials at hit points** (needed for GI and reflections). Decide from stage 0 and 1 facts between:

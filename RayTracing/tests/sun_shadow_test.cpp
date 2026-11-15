@@ -167,27 +167,14 @@ PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::sun::Inputs& 
   // Its root signature: the table (t0-t3), a root SRV (t4), a root CBV (b0), root constants (b1).
   D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 0,
                                    D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
-  D3D12_ROOT_PARAMETER1 params[4] = {};
-  params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-  params[0].DescriptorTable = {1, &range};
-  params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-  params[1].Descriptor = {4, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
-  params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-  params[2].Descriptor = {0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
-  params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-  params[3].Constants = {1, 0, 2};
-  D3D12_VERSIONED_ROOT_SIGNATURE_DESC rs = {};
-  rs.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-  rs.Desc_1_1.NumParameters = 4;
-  rs.Desc_1_1.pParameters = params;
-  rs.Desc_1_1.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
-  ID3DBlob* blob = nullptr;
-  ID3DBlob* message = nullptr;
-  ID3D12RootSignature* game_root = nullptr;
-  if (SUCCEEDED(D3D12SerializeVersionedRootSignature(&rs, &blob, &message))) {
-    device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&game_root));
-    blob->Release();
-  }
+  namespace compute = ff7rt::compute;
+  const auto none = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
+  std::string root_error;
+  ID3D12RootSignature* game_root = compute::MakeRootSignature(
+      device,
+      {compute::RootTable(&range), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 4, 0, none),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, none), compute::RootConstants(1, 0, 2)},
+      "the stand-in sun draw", &root_error);
   D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = {};
   pso.pRootSignature = game_root;
   pso.VS = {kFakeSunVS, sizeof(kFakeSunVS)};
@@ -539,36 +526,19 @@ int main(int argc, char** argv) {
   // The rays: right after the check, while its characters' BLASes are still in their quarantine.
   D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0,
                                    D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
-  D3D12_ROOT_PARAMETER1 params[10] = {};
-  params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-  params[0].DescriptorTable = {1, &range};
-  for (UINT i = 1; i <= 4; ++i) {
-    params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    params[i].Descriptor = {i + 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};  // t3-t6
-  }
-  params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-  params[5].Descriptor = {0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
-  params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-  params[6].Descriptor = {1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
-  params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-  params[7].Constants = {0, 99, 8};
-  params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;  // DETAIL's u1
-  params[8].Descriptor = {1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
-  params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;  // the game's DeferredLightUniforms
-  params[9].Descriptor = {2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
-  D3D12_VERSIONED_ROOT_SIGNATURE_DESC rs = {};
-  rs.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-  rs.Desc_1_1.NumParameters = 10;
-  rs.Desc_1_1.pParameters = params;
-  ID3DBlob* blob = nullptr;
-  ID3DBlob* message = nullptr;
-  ID3D12RootSignature* root = nullptr;
-  if (FAILED(D3D12SerializeVersionedRootSignature(&rs, &blob, &message)) ||
-      FAILED(gpu.device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)))) {
-    std::printf("root signature\n");
+  const auto none = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
+  std::vector<D3D12_ROOT_PARAMETER1> params = {ff7rt::compute::RootTable(&range)};
+  for (UINT i = 1; i <= 4; ++i) params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i + 2, 0, none));
+  params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, none));
+  params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, none));
+  params.push_back(ff7rt::compute::RootConstants(0, 99, 8));
+  params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, none));  // DETAIL's u1
+  params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, none));  // DeferredLightUniforms
+  ID3D12RootSignature* root = ff7rt::compute::MakeRootSignature(gpu.device, params, "sun visibility", &error);
+  if (root == nullptr) {
+    std::printf("%s\n", error.c_str());
     return 2;
   }
-  blob->Release();
   ID3D12PipelineState* pso =
       detail.empty()
           ? ff7rt::compute::MakePipeline(gpu.device, root, kSunVisibility, sizeof(kSunVisibility), "sun visibility",

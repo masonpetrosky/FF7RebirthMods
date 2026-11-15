@@ -1,14 +1,37 @@
-// Plumbing shared by our native Direct3D 12 compute passes: root signatures of root descriptors and constants,
-// pipelines, barriers.
+// Plumbing shared by our native Direct3D 12 passes: buffers, root signatures and their parameters, pipelines,
+// barriers.
 // SPDX-License-Identifier: MIT
 
 #pragma once
 
 #include <d3d12.h>
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 namespace ff7rt::compute {
+
+// A committed buffer of at least 256 bytes. Null on failure.
+ID3D12Resource* MakeBuffer(ID3D12Device* device, D3D12_HEAP_TYPE type, uint64_t bytes, D3D12_RESOURCE_FLAGS flags,
+                           D3D12_RESOURCE_STATES state);
+
+// Root parameters, visible to every stage unless given: a root CBV, SRV or UAV; 32-bit constants; a descriptor table
+// of one range (which must outlive MakeRootSignature).
+D3D12_ROOT_PARAMETER1 RootView(D3D12_ROOT_PARAMETER_TYPE type, UINT reg, UINT space = 0,
+                               D3D12_ROOT_DESCRIPTOR_FLAGS flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                               D3D12_SHADER_VISIBILITY visibility = D3D12_SHADER_VISIBILITY_ALL);
+D3D12_ROOT_PARAMETER1 RootConstants(UINT reg, UINT space, UINT count,
+                                    D3D12_SHADER_VISIBILITY visibility = D3D12_SHADER_VISIBILITY_ALL);
+D3D12_ROOT_PARAMETER1 RootTable(const D3D12_DESCRIPTOR_RANGE1* range,
+                                D3D12_SHADER_VISIBILITY visibility = D3D12_SHADER_VISIBILITY_ALL);
+
+// A version 1.1 root signature of `params` (and one static sampler, when given). Null, with why in *error, on
+// failure; `name` says whose.
+ID3D12RootSignature* MakeRootSignature(ID3D12Device* device, const std::vector<D3D12_ROOT_PARAMETER1>& params,
+                                       const char* name, std::string* error,
+                                       D3D12_ROOT_SIGNATURE_FLAGS flags = D3D12_ROOT_SIGNATURE_FLAG_NONE,
+                                       const D3D12_STATIC_SAMPLER_DESC* sampler = nullptr);
 
 // A root signature of `srvs` root SRVs (t0.., data static while set), `uavs` root UAVs (u0.., volatile) and
 // `constants` 32-bit root constants at b0, in that parameter order. Null (and *error set) on failure.

@@ -30,15 +30,6 @@ enum : UINT {
   kUvs, kMaskTexture, kSoupUv, kMasks, kRecords, kParams
 };
 
-D3D12_ROOT_PARAMETER1 RootView(D3D12_ROOT_PARAMETER_TYPE type, UINT reg) {
-  D3D12_ROOT_PARAMETER1 p = {};
-  p.ParameterType = type;
-  p.Descriptor.ShaderRegister = reg;
-  p.Descriptor.Flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE;
-  p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-  return p;
-}
-
 uint32_t Layout(uint32_t index_at, uint32_t weight_at, uint32_t extra_index_at, uint32_t extra_weight_at) {
   return (index_at & 0xFF) | (weight_at & 0xFF) << 8 | (extra_index_at & 0xFF) << 16 | (extra_weight_at & 0xFF) << 24;
 }
@@ -55,33 +46,21 @@ bool Initialize(ID3D12Device* device, std::string* error) {
       {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 6, 0,
        D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0}};
   std::vector<D3D12_ROOT_PARAMETER1> params(kParams);
-  params[kIndices] = RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0);
-  params[kPositions] = RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1);
-  params[kSkin] = RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2);
-  for (UINT t = 0; t < 2; ++t) {
-    D3D12_ROOT_PARAMETER1& p = params[kBones + t];
-    p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    p.DescriptorTable.NumDescriptorRanges = 1;
-    p.DescriptorTable.pDescriptorRanges = &ranges[t];
-    p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-  }
-  params[kPrimitive] = RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0);
-  params[kView] = RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1);
-  params[kSoup] = RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0);
-  params[kInstances] = RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1);
-  params[kCounters] = RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2);
-  params[kConsts].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-  params[kConsts].Constants.ShaderRegister = 2;
-  params[kConsts].Constants.Num32BitValues = kConstants;
-  params[kConsts].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-  params[kUvs] = RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5);
-  params[kMaskTexture].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-  params[kMaskTexture].DescriptorTable.NumDescriptorRanges = 1;
-  params[kMaskTexture].DescriptorTable.pDescriptorRanges = &ranges[2];
-  params[kMaskTexture].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-  params[kSoupUv] = RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 3);
-  params[kMasks] = RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 4);
-  params[kRecords] = RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 5);
+  params[kIndices] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0);
+  params[kPositions] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1);
+  params[kSkin] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2);
+  for (UINT t = 0; t < 2; ++t) params[kBones + t] = compute::RootTable(&ranges[t]);
+  params[kPrimitive] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0);
+  params[kView] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1);
+  params[kSoup] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0);
+  params[kInstances] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1);
+  params[kCounters] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2);
+  params[kConsts] = compute::RootConstants(2, 0, kConstants);
+  params[kUvs] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5);
+  params[kMaskTexture] = compute::RootTable(&ranges[2]);
+  params[kSoupUv] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 3);
+  params[kMasks] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 4);
+  params[kRecords] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 5);
   // The masks are sampled bilinearly with wrapping, as the game's View_SharedAnisotropic4XWrappedSampler wraps.
   D3D12_STATIC_SAMPLER_DESC sampler = {};
   sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -89,27 +68,8 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   sampler.MaxLOD = D3D12_FLOAT32_MAX;
   sampler.ShaderRegister = 0;
   sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-  D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc = {};
-  desc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-  desc.Desc_1_1.NumParameters = static_cast<UINT>(params.size());
-  desc.Desc_1_1.pParameters = params.data();
-  desc.Desc_1_1.NumStaticSamplers = 1;
-  desc.Desc_1_1.pStaticSamplers = &sampler;
-  ID3DBlob* blob = nullptr;
-  ID3DBlob* message = nullptr;
-  if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, &message))) {
-    *error = std::string("draws root signature: ") +
-             (message != nullptr ? static_cast<const char*>(message->GetBufferPointer()) : "serialize failed");
-    compute::Release(message);
-    return false;
-  }
-  const HRESULT hr =
-      device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_root));
-  blob->Release();
-  if (FAILED(hr)) {
-    *error = "CreateRootSignature (draws) failed";
-    return false;
-  }
+  g_root = compute::MakeRootSignature(device, params, "draws", error, D3D12_ROOT_SIGNATURE_FLAG_NONE, &sampler);
+  if (g_root == nullptr) return false;
   g_geometry = compute::MakePipeline(device, g_root, kDrawGeometry, sizeof(kDrawGeometry), "draw geometry", error);
   g_skinned = compute::MakePipeline(device, g_root, kDrawGeometrySkinned, sizeof(kDrawGeometrySkinned),
                                     "skinned geometry", error);

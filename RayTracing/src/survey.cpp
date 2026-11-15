@@ -93,21 +93,10 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, PassKind kind, std::string* 
     r.RegisterSpace = resources[i].space;
     r.Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
     r.OffsetInDescriptorsFromTableStart = 0;
-    D3D12_ROOT_PARAMETER1 p = {};
-    p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    p.DescriptorTable.NumDescriptorRanges = 1;
-    p.DescriptorTable.pDescriptorRanges = &ranges[i];
-    p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    params.push_back(p);
+    params.push_back(compute::RootTable(&ranges[i]));
   }
   const auto root_buffer = [&](D3D12_ROOT_PARAMETER_TYPE type, UINT reg, UINT space, D3D12_ROOT_DESCRIPTOR_FLAGS flags) {
-    D3D12_ROOT_PARAMETER1 p = {};
-    p.ParameterType = type;
-    p.Descriptor.ShaderRegister = reg;
-    p.Descriptor.RegisterSpace = space;
-    p.Descriptor.Flags = flags;
-    p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    params.push_back(p);
+    params.push_back(compute::RootView(type, reg, space, flags));
   };
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // the game's $Globals
   if (kind == PassKind::kBase || kind == PassKind::kMasked)
@@ -119,31 +108,8 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, PassKind kind, std::string* 
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Soup or Masks
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 3, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // UvSoup (base pass)
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE);
-  D3D12_ROOT_PARAMETER1 constants = {};
-  constants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-  constants.Constants.ShaderRegister = 0;
-  constants.Constants.RegisterSpace = 99;
-  constants.Constants.Num32BitValues = 8;
-  constants.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-  params.push_back(constants);
-
-  D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc = {};
-  desc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-  desc.Desc_1_1.NumParameters = static_cast<UINT>(params.size());
-  desc.Desc_1_1.pParameters = params.data();
-  ID3DBlob* blob = nullptr;
-  ID3DBlob* message = nullptr;
-  if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, &message))) {
-    *error = std::string("survey root signature (") + PassName(kind) + "): " +
-             (message != nullptr ? static_cast<const char*>(message->GetBufferPointer()) : "serialize failed");
-    compute::Release(message);
-    return nullptr;
-  }
-  ID3D12RootSignature* root = nullptr;
-  if (FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root))))
-    *error = std::string("CreateRootSignature (survey, ") + PassName(kind) + ") failed";
-  blob->Release();
-  return root;
+  params.push_back(compute::RootConstants(0, 99, 8));
+  return compute::MakeRootSignature(device, params, (std::string("survey, ") + PassName(kind)).c_str(), error);
 }
 
 }  // namespace

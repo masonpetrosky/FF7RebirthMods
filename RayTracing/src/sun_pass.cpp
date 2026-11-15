@@ -2,6 +2,8 @@
 
 #include "sun_pass.hpp"
 
+#include <vector>
+
 #include "compute.hpp"
 #include "kSunPS.h"
 #include "kSunVS.h"
@@ -30,48 +32,20 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
   for (UINT i = 0; i < 3; ++i)
     ranges[i] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, i, 0,
                  D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
-  D3D12_ROOT_PARAMETER1 params[10] = {};
-  for (UINT i = 0; i < 3; ++i) {
-    params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[i].DescriptorTable = {1, &ranges[i]};
-    params[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-  }
-  for (UINT i = 3; i < 7; ++i) {
-    params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    params[i].Descriptor = {i, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE};
-    params[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-  }
-  params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-  params[7].Descriptor = {1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
-  params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-  params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-  params[8].Descriptor = {2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
-  params[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-  params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-  params[9].Constants = {0, 99, 8};
-  params[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-  D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc = {};
-  desc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-  desc.Desc_1_1.NumParameters = 10;
-  desc.Desc_1_1.pParameters = params;
-  desc.Desc_1_1.Flags = D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS |
-                        D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS |
-                        D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS;
-  ID3DBlob* blob = nullptr;
-  ID3DBlob* message = nullptr;
-  if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, &message))) {
-    *error = std::string("sun pass root signature: ") +
-             (message != nullptr ? static_cast<const char*>(message->GetBufferPointer()) : "serialize failed");
-    compute::Release(message);
-    return false;
-  }
-  const HRESULT hr =
-      device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_));
-  blob->Release();
-  if (FAILED(hr)) {
-    *error = "the sun pass root signature failed";
-    return false;
-  }
+  const auto pixel = D3D12_SHADER_VISIBILITY_PIXEL;
+  std::vector<D3D12_ROOT_PARAMETER1> params;
+  for (UINT i = 0; i < 3; ++i) params.push_back(compute::RootTable(&ranges[i], pixel));
+  for (UINT i = 3; i < 7; ++i)
+    params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i, 0,
+                                       D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, pixel));
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
+  params.push_back(compute::RootConstants(0, 99, 8, pixel));
+  root_ = compute::MakeRootSignature(device, params, "sun pass", error,
+                                     D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS |
+                                         D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS |
+                                         D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS);
+  if (root_ == nullptr) return false;
   const D3D12_DESCRIPTOR_HEAP_DESC heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kTargets, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
   if (FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&targets_)))) {
     *error = "the sun pass render target heap failed";
