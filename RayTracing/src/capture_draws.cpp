@@ -34,6 +34,81 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   work->draw_view_frame = records.front().view_frame;
 }
 
+// Build 3 (5b): a view's draws kept at their lists' closes, in one batch in `list`: at the view's sun's draw (the
+// lighting list, which runs after every list of the frame submitted before it), for a check's own scene, or at a
+// present. Each source list's instances form a block of their own, which joins a scene (FillScene) only once that list
+// is submitted: what (2) asks. The records of lists already submitted go first, so a character drawn in several lists
+// is taken from one that runs before `list`.
+void Manager::RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, uint64_t view_key,
+                              ID3D12DescriptorHeap* heap, bool submitted_only, uint64_t* kind) {
+  const auto k = std::find_if(kept_.begin(), kept_.end(), [&](const KeptDraws& x) { return x.view_key == view_key; });
+  if (k == kept_.end()) return;
+  const auto submitted = [&](uint64_t serial) {
+    const auto kl = kept_lists_.find(serial);
+    return kl != kept_lists_.end() && kl->second.submitted != kNoFrame;
+  };
+  std::vector<size_t> order(k->draws.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::stable_partition(order.begin(), order.end(), [&](size_t i) { return submitted(k->serials[i]); });
+  std::vector<DrawRecord> records;
+  std::vector<uint64_t> serials;
+  records.reserve(order.size());
+  serials.reserve(order.size());
+  for (const size_t i : order) {
+    if (submitted_only && !submitted(k->serials[i])) {  // a list not run before ours: its data may not be there
+      ++stats_.draws_kept_dropped;
+      continue;
+    }
+    records.push_back(std::move(k->draws[i]));
+    serials.push_back(k->serials[i]);
+  }
+  kept_.erase(k);
+  uint32_t block = 0;
+  std::vector<DrawGroup> groups;
+  if (!RecordDraws(list, work, records, serials, heap, &block, &groups)) return;
+  ++*kind;
+  for (const DrawGroup& g : groups) {
+    const auto kl = kept_lists_.find(g.serial);
+    draw_blocks_.push_back(
+        {block + g.first, g.count, view_key, kl != kept_lists_.end() ? kl->second.submitted : kNoFrame, g.serial, frame_});
+  }
+  if (draw_blocks_.size() > kMaxDrawBlocks)
+    draw_blocks_.erase(draw_blocks_.begin(), draw_blocks_.begin() + (draw_blocks_.size() - kMaxDrawBlocks));
+}
+
+// At a present: the kept draws of each view whose frame is past (a list of a later frame was submitted, or
+// kCheckOwnScenePresents went by) with no scene to take them, in a batch of ours on the queue their lists went to
+// (their sections then stay as every frame keeps them, and a check's own scene takes their blocks). A view whose lists
+// are not on a queue yet, or whose batch finds our lists still on the GPU, waits for a later present.
+void Manager::RecordPresentBatches() {
+  for (size_t i = 0; i < kept_.size();) {
+    const KeptDraws& k = kept_[i];
+    const bool past = (view_frame_known_ && k.view_frame != kNoWord &&
+                       static_cast<int32_t>(newest_view_frame_ - k.view_frame) > 0) ||
+                      frame_ - k.kept >= kCheckOwnScenePresents;
+    ID3D12CommandQueue* queue = nullptr;
+    for (const uint64_t s : k.serials) {
+      const auto kl = kept_lists_.find(s);
+      if (kl != kept_lists_.end() && kl->second.queue != nullptr) {
+        queue = kl->second.queue;
+        break;
+      }
+    }
+    ID3D12GraphicsCommandList4* list = past && queue != nullptr ? OpenOwnList(&batch_own_, queue) : nullptr;
+    if (list == nullptr) {
+      ++i;
+      continue;
+    }
+    ListWork work;
+    const uint64_t view_key = k.view_key;
+    RecordKeptDraws(list, &work, view_key, nullptr, true, &stats_.batches_present);  // takes kept_[i] out
+    if (work.records.empty())
+      list->Close();  // nothing recorded
+    else
+      SubmitOwnList(&batch_own_, queue, &work);
+  }
+}
+
 // Every frame (stage 2; until then only the check's frame): every character and prop of `records` gets its instances
 // in a block of the draw ring, from its section kept across frames (Section): a new one, or one due to be built again,
 // gets its geometry (draw_geometry.hlsl, skinned for a character) and a BLAS built now; a character's other frames skin

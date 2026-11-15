@@ -237,7 +237,7 @@ int main(int argc, char** argv) {
     std::printf("fake game: %s\n", error.c_str());
     return 2;
   }
-  if (!draws_path.empty() && !fake_draws.Load(gpu, draws_path, &error)) {
+  if (!draws_path.empty() && !fake_draws.Load(gpu, draws_path, &error, nullptr, false, &game.arena)) {
     std::printf("fake draws: %s\n", error.c_str());
     return 2;
   }
@@ -261,10 +261,12 @@ int main(int argc, char** argv) {
     return 1;
   }
   // --lists-bench: Kalm's characters and props in 1, 4 and 16 lists a frame (and 1 again, for the drift), as
-  // Unreal's worker threads record a pass in several lists: our GPU time for them a frame and our CPU time for them
-  // under the capture's lock (build 3's (5a): whether the lists' count costs time).
+  // Unreal's worker threads record a pass in several lists, with the frame's sun's draw in a lighting list after them:
+  // our GPU time for them a frame and our CPU time for them under the capture's lock (build 3's (5a): whether the lists'
+  // count costs time; (5b): one batch a frame at the sun's draw, so it should not).
   if (lists_bench) {
     using M = ff7rt::capture::Manager;
+    frames.sun_scene = true;
     for (const uint32_t k : {1u, 4u, 16u, 1u}) {
       frames.draw_lists = k;
       for (int i = 0; i < 40; ++i) frames.Run();  // its sections built, the timings of the change read back
@@ -274,11 +276,15 @@ int main(int argc, char** argv) {
       const M::Stats b = manager.stats();
       const double n = frames.frame - f0;
       std::printf("%2u lists a frame: GPU %.3f ms a frame for the characters and props (%.1f sections taken, %.1f "
-                  "refit, %.1f built); under the lock %.3f ms for them, %.3f ms for the closes\n",
+                  "refit, %.1f built; %.2f batches at the sun's draw, %.2f lists processed in themselves; the scene %u "
+                  "instances); under the lock %.3f ms for them, %.3f ms for the closes, %.3f ms at the sun's draw\n",
                   k, double(b.gpu_ns[M::kDraws] - a.gpu_ns[M::kDraws]) / 1e6 / n, double(b.draws - a.draws) / n,
                   double(b.sections_refit - a.sections_refit) / n, double(b.sections_built - a.sections_built) / n,
+                  double(b.batches_sun - a.batches_sun) / n,
+                  double(b.draw_lists_in_place - a.draw_lists_in_place) / n, frames.scene_instances,
                   double(b.cpu_ns[M::kCpuDraws] - a.cpu_ns[M::kCpuDraws]) / 1e6 / n,
-                  double(b.cpu_ns[M::kCpuClose] - a.cpu_ns[M::kCpuClose]) / 1e6 / n);
+                  double(b.cpu_ns[M::kCpuClose] - a.cpu_ns[M::kCpuClose]) / 1e6 / n,
+                  double(b.cpu_ns[M::kCpuSun] - a.cpu_ns[M::kCpuSun]) / 1e6 / n);
     }
     return 0;
   }

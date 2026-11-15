@@ -230,11 +230,12 @@ class FakeFrames {
   // The frame's lighting list: the scene of its view at the sun's draw.
   void SunScene(ID3D12CommandAllocator** allocator, ID3D12GraphicsCommandList** list) {
     gpu_.NewList(allocator, list);
+    (*list)->SetDescriptorHeaps(1, &game_.heap);  // the game's heap, bound as in its lighting list
     capture::ListWork work;
     capture::Manager::SceneView scene;
     std::string why;
-    const bool built =
-        manager_.AtSunDraw(*list, &work, view->GetGPUVirtualAddress(), depth_info.view_key, &scene, &why);
+    const bool built = manager_.AtSunDraw(*list, &work, view->GetGPUVirtualAddress(), depth_info.view_key, game_.heap,
+                                          &scene, &why);
     check_(built, "the sun's draw has no scene: " + why);
     manager_.AtSunPassDone(*list, &work);
     manager_.AtClose(*list, &work);

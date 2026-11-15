@@ -71,9 +71,10 @@ class FakeDraws {
   uint32_t skinned = 0;
 
   // `shadow`: the reference is of the shadow passes (every draw a caster, recorded as the add-on records those);
-  // `shared`: the Primitive buffers shared with another reference's draws of the same characters (by identity.txt).
+  // `shared`: the Primitive buffers shared with another reference's draws of the same characters (by identity.txt);
+  // `arena`: the descriptors in that shared heap, as the game's are in its one online heap (else a heap of their own).
   bool Load(Gpu& gpu, const std::filesystem::path& root, std::string* error, SharedPrimitives* shared = nullptr,
-            bool shadow = false) {
+            bool shadow = false, DescriptorArena* arena = nullptr) {
     shadow_ = shadow;
     std::ifstream manifest(root / "manifest.txt");
     FakeDraw d;
@@ -130,13 +131,23 @@ class FakeDraws {
         f.ids = ReadFile(file("ids"));
       }
     }
-    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, skinned + 1 + mask_count,
-                                                  D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    if (FAILED(gpu.device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)))) {
-      *error = "no descriptor heap";
-      return false;
-    }
+    const uint32_t descriptors = skinned + 1 + mask_count;
     increment_ = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    if (arena != nullptr) {
+      if (!arena->Take(descriptors, &next_)) {
+        *error = "no room for " + std::to_string(descriptors) + " descriptors in the shared heap";
+        return false;
+      }
+      heap = arena->heap;
+      owns_heap_ = false;
+    } else {
+      const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, descriptors,
+                                                    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+      if (FAILED(gpu.device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)))) {
+        *error = "no descriptor heap";
+        return false;
+      }
+    }
     view_buf = gpu.Upload(ReadFile(root / "view.bin"));
     scene_buf = gpu.Default(scene.data(), scene.size() * 4);
     scene_srv = Srv(gpu, scene_buf, DXGI_FORMAT_UNKNOWN, static_cast<uint32_t>(scene.size() / 4), 16);
@@ -236,7 +247,7 @@ class FakeDraws {
         if (r != nullptr) r->Release();
     for (ID3D12Resource* r : {view_buf, scene_buf})
       if (r != nullptr) r->Release();
-    if (heap != nullptr) heap->Release();
+    if (heap != nullptr && owns_heap_) heap->Release();
   }
 
  private:
@@ -267,6 +278,7 @@ class FakeDraws {
   }
   UINT increment_ = 0;
   uint32_t next_ = 0;
+  bool owns_heap_ = true;
   bool shadow_ = false;  // the shadow passes' draws (Load)
 };
 

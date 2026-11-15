@@ -271,22 +271,8 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   if (instance_pso_ == nullptr || check_clear_ == nullptr || check_pso_ == nullptr || check_sample_ == nullptr ||
       gather_pso_ == nullptr)
     return false;
-  // Our own command list for the check at the present, with a few allocators.
-  for (ID3D12CommandAllocator*& allocator : check_allocators_)
-    if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))) {
-      *error = "the check's command allocators could not be created";
-      return false;
-    }
-  ID3D12GraphicsCommandList* check_list = nullptr;
-  if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, check_allocators_[0], nullptr,
-                                       IID_PPV_ARGS(&check_list))) ||
-      FAILED(check_list->QueryInterface(IID_PPV_ARGS(&check_list_)))) {
-    compute::Release(check_list);
-    *error = "the check's command list could not be created";
-    return false;
-  }
-  check_list->Release();
-  check_list_->Close();
+  // Our own command lists at the present: the check's, and the batches of kept draws no scene took.
+  if (!CreateOwnList(&check_own_, error) || !CreateOwnList(&batch_own_, error)) return false;
   copies_alloc_.Reset(kStatusBytes, copies_bytes_ - kStatusBytes);
   work_alloc_.Reset(kStatusBytes, work_bytes_ - kStatusBytes);
   soup_alloc_.Reset(0, soup_triangles_);
@@ -317,7 +303,7 @@ void Manager::Shutdown() {
                       static_cast<IUnknown*>(check_pso_), static_cast<IUnknown*>(check_clear_),
                       static_cast<IUnknown*>(check_root_), static_cast<IUnknown*>(timestamps_),
                       static_cast<IUnknown*>(check_sample_), static_cast<IUnknown*>(check_frame_),
-                      static_cast<IUnknown*>(check_list_), static_cast<IUnknown*>(draw_instances_),
+                      static_cast<IUnknown*>(draw_instances_),
                       static_cast<IUnknown*>(scene_instances_), static_cast<IUnknown*>(scene_tables_),
                       static_cast<IUnknown*>(scene_tlas_scratch_), static_cast<IUnknown*>(device5_)})
     compute::Release(p);
@@ -334,6 +320,8 @@ void Manager::Shutdown() {
   pending_check_ = PendingCheck{};
   env_globals_ = 0;
   draw_blocks_.clear();
+  kept_.clear();
+  kept_lists_.clear();
   newest_view_frame_ = 0;
   view_frame_known_ = false;
   draw_ring_next_ = 0;
@@ -351,13 +339,10 @@ void Manager::Shutdown() {
   timestamps_ = nullptr;
   check_sample_ = nullptr;
   check_frame_ = nullptr;
-  check_list_ = nullptr;
   draw_instances_ = nullptr;
   draws::Shutdown();
-  for (ID3D12CommandAllocator*& allocator : check_allocators_) {
-    compute::Release(allocator);
-    allocator = nullptr;
-  }
+  ReleaseOwnList(&check_own_);
+  ReleaseOwnList(&batch_own_);
   device5_ = nullptr;
   readback_bytes_ = bulk_bytes_ = upload_bytes_ = nullptr;
   groups_.clear();
@@ -416,6 +401,93 @@ void Manager::Note(const std::string& line) {
     notes_.push_back(line);
   else
     ++notes_dropped_;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Our own command lists at a present, and a list's readbacks
+
+bool Manager::CreateOwnList(OwnList* own, std::string* error) {
+  for (ID3D12CommandAllocator*& allocator : own->allocators)
+    if (FAILED(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))) {
+      *error = "our command allocators could not be created";
+      return false;
+    }
+  ID3D12GraphicsCommandList* list = nullptr;
+  if (FAILED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, own->allocators[0], nullptr,
+                                        IID_PPV_ARGS(&list))) ||
+      FAILED(list->QueryInterface(IID_PPV_ARGS(&own->list)))) {
+    compute::Release(list);
+    *error = "our command list could not be created";
+    return false;
+  }
+  list->Release();
+  own->list->Close();
+  return true;
+}
+
+void Manager::ReleaseOwnList(OwnList* own) {
+  compute::Release(own->list);
+  for (ID3D12CommandAllocator* allocator : own->allocators) compute::Release(allocator);
+  *own = OwnList{};
+}
+
+ID3D12GraphicsCommandList4* Manager::OpenOwnList(OwnList* own, ID3D12CommandQueue* queue) {
+  if (own->list == nullptr || queue == nullptr) return nullptr;
+  const uint32_t a = own->next;
+  if (own->queues[a] != nullptr) {  // its last list still on the GPU
+    const auto q = queues_.find(own->queues[a]);
+    if (q != queues_.end() && q->second.fence->GetCompletedValue() < own->values[a]) return nullptr;
+  }
+  Queue& q = queues_[queue];
+  if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
+  if (q.fence == nullptr && FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence))))
+    return nullptr;
+  if (FAILED(own->allocators[a]->Reset()) || FAILED(own->list->Reset(own->allocators[a], nullptr))) return nullptr;
+  return own->list;
+}
+
+bool Manager::SubmitOwnList(OwnList* own, ID3D12CommandQueue* queue, ListWork* work) {
+  RecordReadbacks(own->list, work);
+  ReturnToCommon(own->list, work);
+  if (FAILED(own->list->Close())) {
+    ResetLocked(work);  // the slots, their readbacks, a scene's table region
+    return false;
+  }
+  ID3D12CommandList* lists[] = {own->list};
+  queue->ExecuteCommandLists(1, lists);
+  Queue& q = queues_[queue];
+  for (const uint32_t r : work->records) {
+    slots_[r].state = SlotState::kSubmitted;
+    slots_[r].queue = queue;
+    q.submitted.push_back(r);
+  }
+  const uint32_t a = own->next;
+  own->queues[a] = queue;
+  own->values[a] = q.value + 1;  // signalled at this present
+  own->next = (a + 1) % kOwnAllocators;
+  return true;
+}
+
+void Manager::RecordReadbacks(ID3D12GraphicsCommandList* list, ListWork* work) {
+  if (work->records.empty()) return;
+  Slot& first = slots_[work->records[0]];
+  for (size_t i = 0; i < work->timings.size() && i < kMaxTimings; ++i) {
+    list->ResolveQueryData(timestamps_, D3D12_QUERY_TYPE_TIMESTAMP, work->timings[i].first, 2, readback_,
+                           uint64_t{work->records[0]} * survey::kRecordStride + kTimingOffset + 16 * i);
+    first.timing_kinds.push_back(work->timings[i].second);
+  }
+  Use(list, survey_, &work->survey, ListWork::State::kCopySource);
+  for (const uint32_t slot : work->records)
+    list->CopyBufferRegion(readback_, uint64_t{slot} * survey::kRecordStride, survey_,
+                           uint64_t{slot} * survey::kRecordStride, survey::kRecordBytes);
+  for (const uint32_t slot : work->records) {
+    for (const Bulk& b : slots_[slot].bulk) {
+      const bool from_copies = b.what == Bulk::What::kPrefabs;
+      ID3D12Resource* source = from_copies ? copies_ : work_;
+      Use(list, source, from_copies ? &work->copies : &work->work, ListWork::State::kCopySource);
+      list->CopyBufferRegion(bulk_, b.readback.offset, source, b.source_offset, b.readback.bytes);
+    }
+  }
 }
 
 bool Manager::AddBulk(uint32_t slot, Bulk::What what, uint64_t fingerprint, uint32_t serial, const Range& source) {
@@ -525,9 +597,21 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
       g.prefabs_requested = true;
   }
   EndTiming(list, work, timing, kCuts);
-  // 3. BLAS builds due; the characters and props of the check's frame; 4. the check's sample.
+  // 3. BLAS builds due; the characters and props: kept for their view's batch while no scene of the view is recorded
+  // (build 3 (5b): one batch a frame, at its sun's draw), else (the list closed after its view's sun's draw, or their
+  // view is not known) processed here; 4. the check's sample.
   RecordBlas(list, work);
-  ProcessDraws(list, work);
+  if (!work->draws.empty()) {
+    const uint64_t key = work->draws.front().view_key;
+    bool recorded = key == 0;
+    for (const Scene& sc : scenes_) recorded = recorded || sc.view_key == key;
+    if (recorded) {
+      ++stats_.draw_lists_in_place;
+      ProcessDraws(list, work);
+    } else {
+      KeepDraws(work);
+    }
+  }
   // The sample only in a frame whose characters and props are being recorded, the non-casters too, in every list of
   // it: wanted since a present (the check is asked for between presents) and of a frame index at least
   // check_first_frame_ (lists of the frames before may have closed before the request). Frames not known: as soon as
@@ -544,30 +628,34 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
       RecordSample(list, work);
   }
   work->bases.clear();
-  if (work->records.empty()) {
-    ReturnToCommon(list, work);
-    return;
-  }
   // 5. Readbacks: the timings into the list's first record, the records, then the range reads.
-  Slot& first = slots_[work->records[0]];
-  for (size_t i = 0; i < work->timings.size() && i < kMaxTimings; ++i) {
-    list->ResolveQueryData(timestamps_, D3D12_QUERY_TYPE_TIMESTAMP, work->timings[i].first, 2, readback_,
-                           uint64_t{work->records[0]} * survey::kRecordStride + kTimingOffset + 16 * i);
-    first.timing_kinds.push_back(work->timings[i].second);
-  }
-  Use(list, survey_, &work->survey, ListWork::State::kCopySource);
-  for (const uint32_t slot : work->records)
-    list->CopyBufferRegion(readback_, uint64_t{slot} * survey::kRecordStride, survey_,
-                           uint64_t{slot} * survey::kRecordStride, survey::kRecordBytes);
-  for (const uint32_t slot : work->records) {
-    for (const Bulk& b : slots_[slot].bulk) {
-      const bool from_copies = b.what == Bulk::What::kPrefabs;
-      ID3D12Resource* source = from_copies ? copies_ : work_;
-      Use(list, source, from_copies ? &work->copies : &work->work, ListWork::State::kCopySource);
-      list->CopyBufferRegion(bulk_, b.readback.offset, source, b.source_offset, b.readback.bytes);
-    }
-  }
+  RecordReadbacks(list, work);
   ReturnToCommon(list, work);
+}
+
+// Build 3 (5b): the list's draws kept for its view's batch, under a serial of the list's own.
+void Manager::KeepDraws(ListWork* work) {
+  const uint64_t key = work->draws.front().view_key;
+  auto k = std::find_if(kept_.begin(), kept_.end(), [&](const KeptDraws& x) { return x.view_key == key; });
+  if (k == kept_.end()) {
+    if (kept_.size() >= kMaxKeptViews) {  // the oldest view's never taken
+      stats_.draws_kept_dropped += kept_.front().draws.size();
+      kept_.erase(kept_.begin());
+    }
+    kept_.push_back({key, work->draws.front().view_frame, frame_, {}, {}});
+    k = kept_.end() - 1;
+  }
+  const uint64_t serial = ++list_serial_;
+  work->kept_serial = serial;
+  work->draw_view_key = key;
+  work->draw_view_frame = work->draws.front().view_frame;
+  kept_lists_[serial] = {frame_, kNoFrame, static_cast<uint32_t>(work->draws.size()), nullptr};
+  for (DrawRecord& r : work->draws) {
+    k->draws.push_back(std::move(r));
+    k->serials.push_back(serial);
+  }
+  stats_.draws_kept += work->draws.size();
+  work->draws.clear();
 }
 
 void Manager::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work) {
@@ -598,7 +686,8 @@ void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
   // Stage 2, frames and views by the View's contents: the scenes recorded in this list take their characters and props
   // now (build 3 (2)), before the GPU runs it: those of the lists of their view submitted so far, which run before it
   // on the queue, whenever they were recorded (Unreal may record the lighting before it submits a frame's character
-  // lists, session 15); not this list's own, whose instances are written at its close, after its sun's draw.
+  // lists, session 15), in this list's own batch at the sun's draw (build 3 (5b)) or in themselves; not this list's
+  // own draws, whose instances are written at its close, after its sun's draw.
   for (uint32_t r = 0; r < kSceneRegions; ++r) {
     const Scene& sc = scenes_[r];
     if (!sc.filled && sc.record < kSlots && slots_[sc.record].use == sc.record_use &&
@@ -614,29 +703,43 @@ void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
     view_frame_known_ = true;
   };
   newer(work->depth.view_frame);
-  if (work->draw_count != 0 && work->draw_view_key != 0) {
-    newer(work->draw_view_frame);
+  // A list of the view of a scene whose list is submitted already runs after it, not in it: late, noted.
+  const auto late = [&](uint32_t count, const char* what) {
     for (const Scene& sc : scenes_) {
       if (sc.view_key != work->draw_view_key || !sc.filled) continue;
-      ++stats_.late_draw_lists;  // its scene's list is submitted: this one runs after it, not in it
+      ++stats_.late_draw_lists;
       if (late_notes_ < kLateNotesPerWindow) {  // what it is, to find why
         ++late_notes_;
         char line[400];
         snprintf(line, sizeof(line),
-                 "Late list: %u character and prop instances of frame %u (%s), submitted after its view's scene's "
-                 "list (%llu presents after the scene was recorded, with %u of them); the newest frame index "
-                 "submitted %u.",
-                 work->draw_count, work->draw_view_frame,
+                 "Late list: %u character and prop %s of frame %u (%s), submitted after its view's scene's list "
+                 "(%llu presents after the scene was recorded, with %u of them); the newest frame index submitted %u.",
+                 count, what, work->draw_view_frame,
                  work->depth.globals != 0 ? "with a base pass dispatch" : "no base pass dispatch",
                  static_cast<unsigned long long>(frame_ - sc.built), sc.draws, newest_view_frame_);
         Note(line);
       }
     }
-    draw_blocks_.push_back({work->draw_first, work->draw_count, work->draw_view_key, frame_});
-    std::erase_if(draw_blocks_, [&](const DrawBlock& b) { return frame_ - b.submitted >= kDrawBlockPresents; });
-    if (draw_blocks_.size() > kMaxDrawBlocks)
-      draw_blocks_.erase(draw_blocks_.begin(), draw_blocks_.begin() + (draw_blocks_.size() - kMaxDrawBlocks));
+  };
+  if (work->draw_count != 0 && work->draw_view_key != 0) {  // processed in itself: its block, now submitted
+    newer(work->draw_view_frame);
+    late(work->draw_count, "instances");
+    draw_blocks_.push_back({work->draw_first, work->draw_count, work->draw_view_key, frame_, 0, frame_});
   }
+  if (work->kept_serial != 0) {  // kept for its view's batch (build 3 (5b)): its batch's blocks join scenes from now
+    newer(work->draw_view_frame);
+    const auto kl = kept_lists_.find(work->kept_serial);
+    if (kl != kept_lists_.end()) {
+      kl->second.submitted = frame_;
+      kl->second.queue = queue;
+      late(kl->second.draws, "draws (kept for the batch)");
+    }
+    for (DrawBlock& b : draw_blocks_)
+      if (b.serial == work->kept_serial && b.submitted == kNoFrame) b.submitted = frame_;
+  }
+  std::erase_if(draw_blocks_, [&](const DrawBlock& b) { return frame_ - b.made >= kDrawBlockPresents; });
+  if (draw_blocks_.size() > kMaxDrawBlocks)
+    draw_blocks_.erase(draw_blocks_.begin(), draw_blocks_.begin() + (draw_blocks_.size() - kMaxDrawBlocks));
   if (work->depth.globals != 0) env_globals_ = work->depth.globals;
   if (work->check_sampled && pending_check_.sampled) {
     pending_check_.queue = queue;
@@ -669,6 +772,25 @@ void Manager::ResetLocked(ListWork* work) {
   if (work->check_sampled && pending_check_.sampled) {  // its sample never runs
     pending_check_ = PendingCheck{};
     check_recorded_ = false;
+  }
+  if (work->kept_serial != 0) {  // its kept draws are of no frame now (blocks a batch made of them never join a scene)
+    for (KeptDraws& k : kept_) {
+      size_t out = 0;
+      for (size_t i = 0; i < k.draws.size(); ++i) {
+        if (k.serials[i] == work->kept_serial) {
+          ++stats_.draws_kept_dropped;
+          continue;
+        }
+        if (out != i) {
+          k.draws[out] = std::move(k.draws[i]);
+          k.serials[out] = k.serials[i];
+        }
+        ++out;
+      }
+      k.draws.resize(out);
+      k.serials.resize(out);
+    }
+    kept_lists_.erase(work->kept_serial);
   }
   for (const uint32_t slot : work->records) {
     Slot& s = slots_[slot];
@@ -930,6 +1052,18 @@ void Manager::AtPresent() {
       check_recorded_ = false;
     }
   }
+  // Build 3 (5b): the kept draws of views no scene took (no sun's draw came for them), in a batch of ours; and what is
+  // too old to be taken any more.
+  RecordPresentBatches();
+  for (auto k = kept_.begin(); k != kept_.end();) {
+    if (frame_ - k->kept < kDrawBlockPresents) {
+      ++k;
+      continue;
+    }
+    stats_.draws_kept_dropped += k->draws.size();
+    k = kept_.erase(k);
+  }
+  std::erase_if(kept_lists_, [&](const auto& kl) { return frame_ - kl.second.kept >= 2 * kDrawBlockPresents; });
   if (draws_wanted_) ++draw_frames_;
   ++frame_;
   most_builds_ = std::max(most_builds_, builds_this_frame_);
@@ -1047,11 +1181,12 @@ std::vector<std::string> Manager::Report() {
            "%.3f, cuts %.3f, BLAS builds %.3f, characters and props %.3f, scenes at the sun's draw %.3f, the sun's "
            "pass %.3f); per check (%llu this window): depth sample and rays %.3f ms against %u instances, a scene of "
            "its own %.3f ms (%llu checks built one); %llu blocks timed. CPU under the capture's lock, us a present: "
-           "list closes %.1f (characters' and props' sections %.1f), sun draws %.1f, submissions %.1f, presents %.1f.",
+           "list closes %.1f, sun draws %.1f, submissions %.1f, presents %.1f; of them the characters' and props' "
+           "sections %.1f (in their batches at the sun's draws and presents, or in lists processed in themselves).",
            gpu_total, gpu_ms[kChainSurveys], gpu_ms[kBaseSurveys], gpu_ms[kCuts], gpu_ms[kBlasBuilds], gpu_ms[kDraws],
            gpu_ms[kScene], gpu_ms[kSunPass], checks, gpu_ms[kCheck], last_check_instances_, gpu_ms[kTlas],
            static_cast<unsigned long long>(own_scenes), d(n.gpu_blocks, o.gpu_blocks), cpu_us[kCpuClose],
-           cpu_us[kCpuDraws], cpu_us[kCpuSun], cpu_us[kCpuSubmit], cpu_us[kCpuPresent]);
+           cpu_us[kCpuSun], cpu_us[kCpuSubmit], cpu_us[kCpuPresent], cpu_us[kCpuDraws]);
   lines.push_back(line);
   snprintf(line, sizeof(line),
            "Streaming this window: first builds %llu; rebuilds started %llu, done %llu, nothing to rebuild %llu; "
@@ -1101,6 +1236,14 @@ std::vector<std::string> Manager::Report() {
              d(n.scene_no_globals, o.scene_no_globals), d(n.scene_no_tables, o.scene_no_tables),
              d(n.late_draw_lists, o.late_draw_lists), d(n.checks_sun_scene, o.checks_sun_scene),
              d(n.checks_own_scene, o.checks_own_scene), d(n.checks_no_scene, o.checks_no_scene));
+    lines.push_back(line);
+    snprintf(line, sizeof(line),
+             "Batches: character and prop draws kept for their view's batch %llu; batches at a sun's draw %llu, at a "
+             "present %llu, for a check's own scene %llu; lists processed in themselves %llu; kept draws dropped %llu; "
+             "draws left out of a batch for their descriptors in another heap %llu.",
+             d(n.draws_kept, o.draws_kept), d(n.batches_sun, o.batches_sun), d(n.batches_present, o.batches_present),
+             d(n.batches_check, o.batches_check), d(n.draw_lists_in_place, o.draw_lists_in_place),
+             d(n.draws_kept_dropped, o.draws_kept_dropped), d(n.draws_other_heap, o.draws_other_heap));
     lines.push_back(line);
   }
   uint32_t masked_groups = 0;

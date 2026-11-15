@@ -62,6 +62,9 @@ struct FakeTexture {
 class FakeGame {
  public:
   ID3D12DescriptorHeap* heap = nullptr;
+  // The heap's descriptors after the game's tables, for the tests' other descriptors (the characters' and props', the
+  // stand-in sun draw's): in game they are all in its one online heap.
+  DescriptorArena arena;
   survey::GameBindings bindings[kPassKinds];
   std::vector<FakeView> views[kPassKinds];
   FakeExpected expected[kPassKinds];
@@ -72,7 +75,7 @@ class FakeGame {
   // `skip` leaves one view's descriptor uninitialized (kind, resource, element), for the poison check.
   bool Build(Gpu& gpu, const std::filesystem::path& root, std::string* error, int skip_kind = -1,
              uint32_t skip_resource = 0, uint32_t skip_element = 0) {
-    D3D12_DESCRIPTOR_HEAP_DESC desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4096,
+    D3D12_DESCRIPTOR_HEAP_DESC desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8192,
                                        D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     if (FAILED(gpu.device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap)))) return false;
     const UINT increment = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -143,6 +146,7 @@ class FakeGame {
         game.pixel_globals = pixel->GetGPUVirtualAddress();
       }
     }
+    arena = {heap, increment, next, desc.NumDescriptors};
     return true;
   }
 

@@ -493,6 +493,55 @@ compute work comes before it in that list.
   in game a frame's characters come in many lists. `draws_test --timing` splits a frame's work on Kalm's 159
   character sections: skinning 0.08-0.10 ms, refits 0.15-0.21, the instance passes of all 177 draws 0.03. So (5b)
   goes the first way: one batch a frame, at the sun's draw.
+  The design of (5b):
+  - A list's close keeps its draws (no GPU work) when no scene of their view is recorded yet, with a serial of the
+    list; its submission marks that serial submitted. A list that closes after its view's scene was recorded is
+    processed in itself as before (the fallback: its own block of the draw ring), and counted.
+  - At the sun's draw, before the scene: the view's kept draws in one batch in the lighting list (skinning, builds
+    and refits, instances into the draw ring, a block per source list): the draws of lists submitted first, so that a
+    character drawn in several lists is taken from one already on the queue. Its instances join the scene as the
+    blocks do now: at the lighting list's submission, those of source lists submitted by then ((2) holds).
+  - The batch binds no descriptor heap: it reads the bones, the GPU scene and the masks through the game's own tables,
+    in the game's online heap, which the lighting list has bound (a draw of another heap is left out, and counted). The
+    game's compute state is put back after it, as after the scene now.
+  - Draws of a view no scene takes by its present (no sun's draw: menus, the tests without one) go in one batch at the
+    present in a list of ours, so their sections stay as they are now; the check's own scene takes their blocks.
+  Check: every test's output unchanged but what the design changes (a later frame's builds then race only between
+  lighting lists); new tests: Kalm's draws in 16 lists cost what they cost in one, the same shadows; a list closed
+  after the sun's draw (the fallback), and one closed before it and submitted after the lighting (left out), as
+  scenarios of the sun test; in session 18 our GPU time for the characters and the lock time down at the deck.
+  Built 2026-11-15, (5b), as designed: a list's close keeps its draws while no scene of their view is recorded
+  (`KeepDraws`); the sun's draw batches the view's kept draws in the lighting list before the scene, through the
+  game's heap (`RecordKeptDraws`); a list closed after its view's scene is processed in itself; the draws of a view no
+  scene took are batched at a present once a later frame is submitted or four presents passed (`RecordPresentBatches`,
+  in a list of ours: `OwnList`, which the check's list now uses too). The log's new `Batches:` line counts the
+  batches, the lists processed in themselves, the kept draws dropped and the draws of another heap;
+  `tools/session_summary.py` shows them a frame, with our GPU time for the characters and props and the lock time at
+  the sun's draws. Offline: Kalm's draws in 1, 4 and 16 lists a frame cost 0.31-0.33, 0.34 and 0.34 ms of GPU a frame
+  (before: 0.41, 0.80 and 1.99), their sections 0.12-0.14 ms under the lock (0.14, 0.20 and 0.43) and the closes
+  0.03 (0.16 to 0.57), one batch a frame, the same scene of 45,262 instances (`manager_test --lists-bench`, now with a
+  sun's draw a frame). New scenarios of the sun test: 16 lists, one batch, 16 consecutive blocks, one list's scene and
+  shadows; a list closed after the sun's draw and submitted before the lighting, processed in itself and in the scene
+  (the batch's 9 instances and its 95); two lists closed before the sun's draw, one submitted after the lighting: each
+  character from the one submitted before (104 instances), the other's block (its 5 props again) left out, counted
+  late and noted; a draw of another descriptor heap left out of the batch and counted. What the design changes:
+  frames that overlap no longer race (a later frame's early list builds nothing; no list of the view waits for
+  another's builds or keeps to a BLAS before), so scenarios 3 and 4 race a second view's lighting instead, recorded
+  after the sun's draw and submitted before it: its batch leaves out the 64 sections the first view's batch builds new
+  and keeps to the BLAS before for the 2 it builds again; a frame recorded while a check is wanted but batched after
+  it is traced (scenario 1's F+1) has the casters only, 45,262, as any frame; in the manager test the frames without a
+  sun's draw are batched a present later (one build and one timed block move across its windows, and the check list's
+  start-up time from its TLAS to its characters: 13.315 ms both). Mutation checks, each failing: a batch's block in a
+  scene before its list is submitted (the late list's props in the scene), every list processed at its close (eight
+  scenarios, and the debug layer), no fallback (scenarios 6 and 8), the batch in the lists' order of closing (the
+  characters from the late list), the game's heap not kept bound (the other heap's draw, and the debug layer), a kept
+  list not counted late, no wait for another list's builds (the second view's batch refits BLASes not built yet: the
+  GPU faults and the test crashes), no batch at a present (`manager_test`), and (2)'s four again. Every other line as
+  before, all under GPU-based validation.
+  *Session 18 pass:* at session 17's place on the deck our GPU time for the characters and props and the capture's
+  lock time down (session 17: 1.57 ms a present, about 1.2-2.0 ms a present under the lock at list closes); about one
+  batch at the sun's draw a frame, few lists processed in themselves, no draw left out for another heap; the shadow at
+  session 16's spot stays; what session 17 passed holds.
   (6) Each late list's note says whether its scene's list was submitted before it.
   Built 2026-11-15, (1) and (3): the add-on records the shadow passes' skinned and GPU scene draws as it does the
   base pass's (casters; a prop's primitive IDs also at the cascades' `ATTRIBUTE1`), and a character drawn more than

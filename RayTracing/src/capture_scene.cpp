@@ -168,7 +168,9 @@ void Manager::FillScene(uint32_t region) {
   uint32_t blocks = 0, instances = 0;
   bool over = false;
   for (const DrawBlock& b : draw_blocks_) {
-    if (b.view_key != sc.view_key || b.count == 0 || frame_ - b.submitted >= kDrawBlockPresents) continue;
+    // Of its view, its instances recorded lately, its list submitted (a batch's block waits for its source list).
+    if (b.view_key != sc.view_key || b.count == 0 || b.submitted == kNoFrame || frame_ - b.made >= kDrawBlockPresents)
+      continue;
     if (instances + b.count > kSceneDrawSlots || blocks == kMaxDrawBlocks) {
       over = true;
       continue;
@@ -190,9 +192,11 @@ void Manager::FillScene(uint32_t region) {
 // (RecordScene, with the sun's own View and the $Globals of the last base pass list submitted) the first time it is
 // asked for, because everything it reads is done by then on the GPU: every list submitted before this one (the frame's
 // base pass lists, environment and characters; Unreal's RHI thread submits them before it records the lighting) runs
-// first on the queue. A compute pass in the game's list: the caller puts the game's compute state and pipeline back.
+// first on the queue. Before it, the view's characters and props kept at their lists' closes, in one batch (build 3
+// (5b)), through the game's descriptors in `heap`, which stays bound. Compute passes in the game's list: the caller puts
+// the game's compute state and pipeline back.
 bool Manager::AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
-                        uint64_t view_key, SceneView* scene, std::string* why) {
+                        uint64_t view_key, ID3D12DescriptorHeap* heap, SceneView* scene, std::string* why) {
   std::lock_guard lock(mutex_);
   const CpuTimer cpu(&stats_.cpu_ns[kCpuSun]);
   if (readback_bytes_ == nullptr || !settings_.frame_scene || !scene_on_ || scene_instances_ == nullptr) {
@@ -214,6 +218,7 @@ bool Manager::AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_G
     if (here || Submitted(sc.record, sc.record_use)) region = r;
   }
   if (region == kSceneRegions) {
+    RecordKeptDraws(list, work, view_key, heap, false, &stats_.batches_sun);
     region = RecordScene(list, work, view, env_globals_, view_key, kScene, why);
     if (region == kSceneRegions) return false;
   }
@@ -307,41 +312,29 @@ void Manager::RecordSample(ID3D12GraphicsCommandList* list, ListWork* work) {
 // scene is `region` when a sun's draw built it (its list submitted to the same queue, so it is built before ours runs:
 // the check measures the very TLAS the sun's pass traces); kSceneRegions when none came (the scene is off, or there was
 // no sun's draw for that view), and it is then built first in this list (RecordScene, with the sample's own copy of
-// the View rows and the origin).
+// the View rows and the origin), after the view's kept characters and props in a batch (build 3 (5b)).
 void Manager::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
   const PendingCheck pc = pending_check_;
   pending_check_ = PendingCheck{};
   check_recorded_ = false;  // unless recorded below
-  if (check_list_ == nullptr || check_frame_ == nullptr || queue == nullptr) return;
-  // Our allocator, once the GPU is done with its last list.
-  const uint32_t a = check_allocator_next_;
-  if (check_allocator_queues_[a] != nullptr) {
-    const auto q = queues_.find(check_allocator_queues_[a]);
-    if (q != queues_.end() && q->second.fence->GetCompletedValue() < check_allocator_values_[a]) return;
-  }
-  Queue& q = queues_[queue];
-  if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
-  if (q.fence == nullptr && FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence)))) return;
+  if (check_frame_ == nullptr || queue == nullptr) return;
+  ID3D12GraphicsCommandList* list = OpenOwnList(&check_own_, queue);  // once the GPU is done with its last list
+  if (list == nullptr) return;
   Range image;
   if (settings_.check_image && !work_alloc_.Allocate(pc.samples_x * pc.samples_y * 8, &image)) image = Range{};
   const uint32_t slot = AllocateSlot(Purpose::kCheck);
   if (slot == kSlots) {
+    list->Close();
     work_alloc_.FreeNow(image);
     return;
   }
-  if (FAILED(check_allocators_[a]->Reset()) || FAILED(check_list_->Reset(check_allocators_[a], nullptr))) {
-    work_alloc_.FreeNow(image);
-    slots_[slot].state = SlotState::kFree;
-    return;
-  }
-  check_allocator_next_ = (a + 1) % kCheckAllocators;
-  ID3D12GraphicsCommandList* list = check_list_;
   ListWork work;
   work.records.push_back(slot);  // first: the list's timings go into its record
   const D3D12_GPU_VIRTUAL_ADDRESS frame = check_frame_->GetGPUVirtualAddress();
   const bool own = region >= kSceneRegions;
   if (own) {
     std::string why;
+    RecordKeptDraws(list, &work, pc.view_key, nullptr, true, &stats_.batches_check);
     region = RecordScene(list, &work, frame, frame + 4096, pc.view_key, kTlas, &why);
     if (region < kSceneRegions) FillScene(region);  // our list goes below, after every list of the view so far
   }
@@ -396,33 +389,9 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
     AddBulk(slot, Bulk::What::kImage, 0, 0, {image.offset, pc.samples_x * pc.samples_y * 8});
     work_alloc_.Free(image, frame_);
   }
-  // Readbacks: the timings, the record, the image.
-  for (size_t i = 0; i < work.timings.size() && i < kMaxTimings; ++i) {
-    list->ResolveQueryData(timestamps_, D3D12_QUERY_TYPE_TIMESTAMP, work.timings[i].first, 2, readback_,
-                           uint64_t{slot} * survey::kRecordStride + kTimingOffset + 16 * i);
-    s.timing_kinds.push_back(work.timings[i].second);
-  }
-  Use(list, survey_, &work.survey, ListWork::State::kCopySource);
-  list->CopyBufferRegion(readback_, uint64_t{slot} * survey::kRecordStride, survey_,
-                         uint64_t{slot} * survey::kRecordStride, survey::kRecordBytes);
-  for (const Bulk& b : s.bulk) {
-    Use(list, work_, &work.work, ListWork::State::kCopySource);
-    list->CopyBufferRegion(bulk_, b.readback.offset, work_, b.source_offset, b.readback.bytes);
-  }
-  ReturnToCommon(list, &work);
-  if (FAILED(list->Close())) {
-    ResetLocked(&work);  // the slots, their readbacks and the scene's table region
-    return;
-  }
-  ID3D12CommandList* lists[] = {list};
-  queue->ExecuteCommandLists(1, lists);
-  for (const uint32_t r : work.records) {  // the check's, and the scene's when it built one
-    slots_[r].state = SlotState::kSubmitted;
-    slots_[r].queue = queue;
-    q.submitted.push_back(r);
-  }
-  check_allocator_queues_[a] = queue;
-  check_allocator_values_[a] = q.value + 1;  // signalled below, at this present
+  // Readbacks (the timings, the records, the image, a batch's counters), then the list submitted with its records
+  // (the check's, the scene's and the batch's when it made them).
+  if (!SubmitOwnList(&check_own_, queue, &work)) return;
   check_recorded_ = true;
   ++(own ? stats_.checks_own_scene : stats_.checks_sun_scene);
 }

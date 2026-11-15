@@ -50,6 +50,31 @@ std::vector<T> ReadArray(const std::filesystem::path& path) {
   return values;
 }
 
+// A shader-visible descriptor heap that a test's descriptors share, as the game's are all in its one online heap (the
+// add-on batches a frame's characters and props through their descriptors at the sun's draw, where that heap stays
+// bound): Take hands out consecutive descriptors.
+struct DescriptorArena {
+  ID3D12DescriptorHeap* heap = nullptr;
+  UINT increment = 0;
+  uint32_t next = 0, capacity = 0;
+  bool Take(uint32_t count, uint32_t* first) {
+    if (heap == nullptr || next + count > capacity) return false;
+    *first = next;
+    next += count;
+    return true;
+  }
+  D3D12_CPU_DESCRIPTOR_HANDLE Cpu(uint32_t i) const {
+    D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
+    h.ptr += size_t{i} * increment;
+    return h;
+  }
+  D3D12_GPU_DESCRIPTOR_HANDLE Gpu(uint32_t i) const {
+    D3D12_GPU_DESCRIPTOR_HANDLE h = heap->GetGPUDescriptorHandleForHeapStart();
+    h.ptr += uint64_t{i} * increment;
+    return h;
+  }
+};
+
 class Gpu {
  public:
   ID3D12Device* device = nullptr;

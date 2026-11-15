@@ -95,7 +95,8 @@ struct DepthInfo {
 
 // A skinned or GPU scene draw of the base pass as the add-on finds it at the draw (docs/plan.md, "Stage 1 in game:
 // characters and props"): its section's geometry in the game's buffers, its instances' placement, and the descriptor
-// heap its BoneMatrices or GPU scene descriptor lives in (bound at the close for our passes).
+// heap its BoneMatrices or GPU scene descriptor lives in (bound for our passes in a list processed in itself and in our
+// own lists; the batch at the sun's draw keeps the game's bound and leaves out a draw of another).
 struct DrawRecord {
   bool skinned = false;
   draws::Geometry geometry;
@@ -130,21 +131,25 @@ struct ListWork {
   std::vector<std::pair<uint32_t, uint8_t>> timings;  // timestamp pairs in this list: first query, block kind
   std::vector<Base> bases;        // base pass dispatches, surveyed at the close
   std::vector<Base> masked;       // masked prepass dispatches: their masks at the close
-  std::vector<DrawRecord> draws;  // characters and props drawn, processed at the close
+  std::vector<DrawRecord> draws;  // characters and props drawn: kept at the close for their view's batch, or processed
   DepthInfo depth;                // the last base pass dispatch's: the check's sample, its view, the $Globals
   bool depth_touched = false;     // a barrier on the depth came after it: no check in this list
-  // This list's character and prop instances, a block of the draw ring, and the view they were drawn in.
+  // This list's character and prop instances, a block of the draw ring, and the view they were drawn in (processed
+  // in the list itself); or, kept for their view's batch, the list's serial (build 3 (5b)) with the view.
   uint32_t draw_first = 0, draw_count = 0, draw_view_frame = 0xFFFFFFFFu;
   uint64_t draw_view_key = 0;
+  uint64_t kept_serial = 0;
   bool check_sampled = false;  // this list samples the check (dropped when the list never runs)
   uint32_t sun_timing = 0xFFFFFFFFu;  // the sun pass's open timestamp pair (AtSunDraw to AtSunPassDone)
   State survey = State::kCommon, copies = State::kCommon, work = State::kCommon, soup = State::kCommon,
         soup_uv = State::kCommon, masks = State::kCommon, mesh_records = State::kCommon,
         scene_instances = State::kCommon, draw_instances = State::kCommon;
   void Clear() { *this = ListWork{}; }
-  // Whether the manager follows this list at its submission (AtExecute): readbacks, character and prop instances, a
-  // base pass's $Globals and frame index, the check's sample. Lists without any skip the call.
-  bool HasWork() const { return !records.empty() || draw_count != 0 || depth.globals != 0 || check_sampled; }
+  // Whether the manager follows this list at its submission (AtExecute): readbacks, character and prop instances
+  // (processed or kept), a base pass's $Globals and frame index, the check's sample. Lists without any skip the call.
+  bool HasWork() const {
+    return !records.empty() || draw_count != 0 || kept_serial != 0 || depth.globals != 0 || check_sampled;
+  }
 };
 
 // One window's check (counters as depth_check.hlsl writes them).
@@ -167,8 +172,9 @@ class Manager {
   enum TimingKind : uint8_t {
     kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kScene, kSunPass, kTimingKinds
   };
-  // Our CPU work by kind, timed under the lock (the add-on's own times include waiting for it): a list's close (of it
-  // the characters' and props' sections), the sun's draw, a list's submission, a present.
+  // Our CPU work by kind, timed under the lock (the add-on's own times include waiting for it): a list's close, the
+  // sun's draw, a list's submission, a present; and of them the characters' and props' sections (their batches at the
+  // sun's draws and presents, build 3 (5b), or a list processed in itself at its close).
   enum CpuKind : uint8_t { kCpuClose, kCpuDraws, kCpuSun, kCpuSubmit, kCpuPresent, kCpuKinds };
   bool Initialize(ID3D12Device* device, const Settings& settings, std::string* error);
   void Shutdown();
@@ -190,7 +196,8 @@ class Manager {
   // Cheap: whether the base pass's draws of sections that cast nothing in the game are wanted now: only for a check
   // (its depth sees them, the sun's rays do not), from its request until it is traced.
   bool WantsNonCasters() const { return noncasters_wanted_.load(std::memory_order_relaxed); }
-  // Such a draw, processed at the list's close: its geometry, a BLAS, its instances for the frame's check.
+  // Such a draw, for its geometry, a BLAS and its instances: kept at the list's close for its view's batch (build 3
+  // (5b)), or processed then when its view's scene is already recorded.
   void AtDraw(ListWork* work, const DrawRecord& record) {
     if (work->draws.size() < kMaxDrawsPerList) work->draws.push_back(record);
   }
@@ -229,13 +236,15 @@ class Manager {
     D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;
   };
   // At the sun's draw, in the game's list, before our pass: the scene of the draw's view (`view_key`, the ViewKey of
-  // `view`, the sun's View constant buffer), recorded the first time it is asked for: the environment's instances by
-  // a compute pass with `view`, the character and prop instances of the lists of that view submitted before this one
-  // (chosen when this list is submitted: SceneInstances), the TLAS. The caller puts the game's compute state and
-  // pipeline back. False, with why, when there is no scene (nothing is recorded then); true starts the timing of the
-  // pass, which AtSunPassDone ends.
+  // `view`, the sun's View constant buffer), recorded the first time it is asked for: the view's characters and props
+  // kept at their lists' closes, in one batch (build 3 (5b)); the environment's instances by a compute pass with
+  // `view`; the character and prop instances of the lists of that view submitted before this one (chosen when this
+  // list is submitted: SceneInstances); the TLAS. `heap`: the descriptor heap bound in `list`, which stays bound (the
+  // batch leaves out draws whose descriptors are in another). The caller puts the game's compute state and pipeline
+  // back. False, with why, when there is no scene (nothing is recorded then); true starts the timing of the pass, which
+  // AtSunPassDone ends.
   bool AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, uint64_t view_key,
-                 SceneView* scene, std::string* why);
+                 ID3D12DescriptorHeap* heap, SceneView* scene, std::string* why);
   void AtSunPassDone(ID3D12GraphicsCommandList* list, ListWork* work);
   // Stage 2 switched on and off (the add-on's key): off, the characters and props are no longer processed every frame
   // (only in a check's frame) and no scene is built, so the switch compares the cost too.
@@ -284,6 +293,11 @@ class Manager {
     uint64_t draws_shadow = 0, draws_repeated = 0, draws_noncasting_left_out = 0;
     // Draws left out of a batch in a game's list for their descriptors in another heap than the one it has bound.
     uint64_t draws_other_heap = 0;
+    // Build 3 (5b): draws kept at their lists' closes for their view's batch; batches at a sun's draw, at a present (a
+    // view no scene took) and for a check's own scene; lists processed in themselves (closed after their view's scene
+    // was recorded, or of no known view); kept draws dropped (never taken, or their list never submitted).
+    uint64_t draws_kept = 0, batches_sun = 0, batches_present = 0, batches_check = 0, draw_lists_in_place = 0;
+    uint64_t draws_kept_dropped = 0;
   };
   Stats stats();
 
@@ -345,6 +359,20 @@ class Manager {
     return SceneOf(view_key, &c) ? c.environment + c.draws : ~0u;
   }
   ID3D12Resource* draw_ring() const { return draw_instances_; }  // the lists' character and prop instances, 64 bytes each
+  // For tests: a list's character and prop instances in draw_ring() when its draws were kept at its close for its
+  // view's batch (build 3 (5b)): its share of the batch, by the list's serial (ListWork::kept_serial after the close);
+  // count 0 until the batch, or when it placed none. (A list processed in itself has its own block in its ListWork,
+  // draw_first and draw_count, from its close until its submission clears it.)
+  struct ListBlock {
+    uint32_t first = 0, count = 0;
+  };
+  ListBlock KeptBlock(uint64_t serial) {
+    std::lock_guard lock(mutex_);
+    ListBlock found;
+    for (const DrawBlock& b : draw_blocks_)
+      if (serial != 0 && b.serial == serial) found = {b.first, b.count};
+    return found;
+  }
   // The pool slot of a masked character's or prop's mask (DrawRecord::section), ~0 when it has none.
   uint32_t DrawMaskSlot(uint64_t section) const {
     const auto it = draw_masks_.find(section);
@@ -578,6 +606,34 @@ class Manager {
   void RecordCheckList(ID3D12CommandQueue* queue, uint32_t region);  // kSceneRegions: the check builds its own scene
   uint32_t RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
                        D3D12_GPU_VIRTUAL_ADDRESS globals, uint64_t view_key, uint8_t timing_kind, std::string* why);
+  // Build 3 (5b): a list's draws kept at its close for its view's batch (its serial in work->kept_serial).
+  void KeepDraws(ListWork* work);
+  // A view's kept draws in one batch in `list` (heap: as RecordDraws): those of lists already submitted first, then,
+  // unless `submitted_only`, those of lists not yet submitted; a block per source list, which joins a scene only once
+  // that list is submitted. `kind` counts it (stats).
+  void RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, uint64_t view_key, ID3D12DescriptorHeap* heap,
+                       bool submitted_only, uint64_t* kind);
+  void RecordPresentBatches();  // at a present: the kept draws of views no scene took, in a list of ours
+  // A list's readbacks before its close: its timings into its first record, its records, their range reads.
+  void RecordReadbacks(ID3D12GraphicsCommandList* list, ListWork* work);
+  // A command list of ours, recorded at a present and submitted to a queue the game's lists went to (the check's,
+  // the kept draws' batch): kOwnAllocators allocators in turn, each reused once the GPU is done with its last list.
+  static constexpr uint32_t kOwnAllocators = 3;
+  struct OwnList {
+    ID3D12CommandAllocator* allocators[kOwnAllocators] = {};
+    ID3D12CommandQueue* queues[kOwnAllocators] = {};
+    uint64_t values[kOwnAllocators] = {};
+    uint32_t next = 0;
+    ID3D12GraphicsCommandList4* list = nullptr;
+  };
+  bool CreateOwnList(OwnList* own, std::string* error);
+  void ReleaseOwnList(OwnList* own);
+  // The list open on its next allocator for `queue`; null when that allocator's last list is still on the GPU (or on
+  // a failure).
+  ID3D12GraphicsCommandList4* OpenOwnList(OwnList* own, ID3D12CommandQueue* queue);
+  // Its readbacks recorded, closed and submitted to `queue`, its records followed as a game list's are; false (its
+  // work undone) when it could not be closed.
+  bool SubmitOwnList(OwnList* own, ID3D12CommandQueue* queue, ListWork* work);
   void ResetLocked(ListWork* work);  // AtReset's work, under mutex_
   bool AddBulk(uint32_t slot, Bulk::What what, uint64_t fingerprint, uint32_t serial, const Range& source);
   void UpdateWants();
@@ -617,7 +673,6 @@ class Manager {
   ID3D12PipelineState* check_sample_ = nullptr;
   // The check: its samples, View rows and origin (written at a base pass close, read at the present), our own list.
   static constexpr uint32_t kFrameViewBytes = 4352;  // View rows 0-159 at 0, the origin at 4096, then the samples
-  static constexpr uint32_t kCheckAllocators = 3;
   // Characters' and props' instances: each list's in a block of a ring (kMaxDrawInstances at most a list), taken by
   // its view's scene once the list is submitted (docs/plan.md, "Stage 2 in game": frames by the View's contents).
   static constexpr uint32_t kMaxDrawsPerList = 4096, kMaxDrawInstances = 8192, kDrawRing = 8 * kMaxDrawInstances;
@@ -628,11 +683,34 @@ class Manager {
   ID3D12Resource* draw_instances_ = nullptr;
   uint32_t draw_ring_next_ = 0;
   uint64_t draw_ring_lap_ = 0;  // the frame the ring last wrapped in
+  static constexpr uint64_t kNoFrame = ~0ull;
   struct DrawBlock {
     uint32_t first = 0, count = 0;
-    uint64_t view_key = 0, submitted = 0;  // its list's view, and our frame it was submitted in
+    uint64_t view_key = 0;
+    uint64_t submitted = 0;  // our frame its list was submitted in (kNoFrame: a batch's block whose list is not yet)
+    uint64_t serial = 0;     // a batch's block: its source list's serial (0: a list processed in itself)
+    uint64_t made = 0;       // our frame its instances were recorded in: blocks live kDrawBlockPresents from it
   };
-  std::vector<DrawBlock> draw_blocks_;  // of the lists submitted lately, oldest first (pruned by their frame index)
+  std::vector<DrawBlock> draw_blocks_;  // recorded lately, oldest first
+  // Build 3 (5b): the draws of lists closed while no scene of their view was recorded, kept for its batch, by view;
+  // and each such list by its serial: our frames it was kept and submitted in (kNoFrame: not yet), the queue.
+  struct KeptDraws {
+    uint64_t view_key = 0;
+    uint32_t view_frame = 0xFFFFFFFFu;
+    uint64_t kept = 0;  // our frame the first was kept
+    std::vector<DrawRecord> draws;
+    std::vector<uint64_t> serials;  // per draw: its list's
+  };
+  std::vector<KeptDraws> kept_;
+  static constexpr size_t kMaxKeptViews = 8;
+  struct KeptList {
+    uint64_t kept = 0, submitted = kNoFrame;
+    uint32_t draws = 0;
+    ID3D12CommandQueue* queue = nullptr;
+  };
+  std::unordered_map<uint64_t, KeptList> kept_lists_;
+  uint64_t list_serial_ = 0;
+  OwnList batch_own_;  // the present's batches
   // The newest View frame index of a list submitted (a base pass, characters and props), once one was read.
   uint32_t newest_view_frame_ = 0;
   bool view_frame_known_ = false;
@@ -769,11 +847,7 @@ class Manager {
   ID3D12Resource* check_frame_ = nullptr;
   uint32_t check_frame_bytes_ = 0;
   PendingCheck pending_check_;
-  ID3D12CommandAllocator* check_allocators_[kCheckAllocators] = {};
-  ID3D12GraphicsCommandList4* check_list_ = nullptr;
-  ID3D12CommandQueue* check_allocator_queues_[kCheckAllocators] = {};
-  uint64_t check_allocator_values_[kCheckAllocators] = {};
-  uint32_t check_allocator_next_ = 0;
+  OwnList check_own_;  // the check's list
   uint32_t copies_bytes_ = 0, work_bytes_ = 0, soup_triangles_ = 0;
   uint64_t blas_bytes_ = 0, scratch_bytes_ = 0;
   Allocator copies_alloc_, work_alloc_, soup_alloc_, blas_alloc_, scratch_alloc_, bulk_alloc_;
