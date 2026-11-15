@@ -505,11 +505,36 @@ compute work comes before it in that list.
   *Session 16 pass:* a character's or prop's shadow stays as it leaves the view (the user's eye, at the bottom of
   the screen); no late list submitted before its scene's list; with frame generation as many builds a game frame as
   without; the callbacks' CPU time and our GPU time down; what session 15 passed holds.
+- *Session 16 (2026-11-15, `docs/recon.md` "Session 16"):* passed: our pass on every sun draw, with frame generation
+  too; the check 99.2-99.4% standing; no late list before its scene's list; 2.27 builds a game frame without frame
+  generation and 2.28 with it; the callbacks' CPU 1.9-2.3 ms a frame (4.0-4.8) and our GPU work 1.0-1.1 ms a present
+  (1.24). Failed: a character's shadow still goes when it leaves the view (the user: a shadow at the bottom left
+  popping out for stretches, steady with the game's): no character pipeline of the shadow passes was known in game,
+  so their draws were never taken; so the cost above lacks those draws too.
+- *Stage 2 build 3b:* the characters' shadow pass pipelines known (by `BoneMatrices`, which every character's vertex
+  shader binds, and no longer `PreviousBoneMatrices`, the base pass's alone), the recognition in a module of its own
+  (`src/draw_pipelines.cpp`) under a test on the captures' own shaders; the log counts the shadow depth draws of no
+  character's or prop's pipeline. Check: every base and shadow pass pipeline of the three captures known for what it
+  draws, reading the streams RenderDoc reads; with the old rule the test fails.
+  Built 2026-11-15: `tools/rdc_draw_pipelines.py` takes each capture's pipelines (one per vertex shader, pass and
+  vertex inputs among its skinned and GPU scene draws: Kalm 37, the market 54, the upper deck 43) with their shaders
+  and input layouts as created; `tests/draw_pipelines_test.cpp` runs the add-on's `ClassifyDrawShader` and
+  `DrawLayoutOf` on them: all 103 base and shadow pass pipelines (1,900 draws) known, the shadow flag right, the
+  layout's streams those of RenderDoc's reading, eight bone influences included; the 31 depth prepass pipelines known
+  too (never taken). With `PreviousBoneMatrices` again: 41 wrong, exactly the shadow passes' character pipelines.
+  Every other test's output as before, all under GPU-based validation.
+  *Session 17 pass:* a character's shadow stays as it leaves the view (session 16's spot at the bottom left); the
+  log's shadow depth draws of no character's or prop's pipeline near 0; characters taken twice in a frame counted
+  (the cascades and the base pass draw the same ones); then the cost with the characters' shadow draws in; what
+  session 16 passed holds.
 
 **Open in stage 2:**
 - *Casters off screen:* our characters and props came from the base pass, so one outside the view cast no shadow
-  into it; the shadow depth passes draw them (with their bones and transforms), taken from there since build 3 (1)
-  (offline; in game with session 16).
+  into it; the shadow depth passes draw them (with their bones and transforms), taken from there since build 3 (1):
+  the props' in game since session 16, the characters' since build 3b (session 17).
+- *Late props:* in a busier place on the deck, with frame generation, a list of 12-41 prop instances of the frame's
+  view came after its lighting nearly every frame (session 16): which pass draws them, and whether they are props
+  the cascades already gave (GPU scene draws are not deduplicated, only characters).
 - *The flat shapes on the ground* (the yoga mats on the ship's deck; `docs/recon.md`, "The cruise ship's deck"):
   GPU scene meshes drawn by mesh shaders, one dispatch a mesh (`MeshShaderParameters_*`), a third draw kind beside
   the environment's chains and the vertex shader draws; to capture like the props (their primitive IDs and the

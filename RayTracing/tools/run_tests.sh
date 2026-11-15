@@ -33,6 +33,9 @@ r masks ./build/masks_test.exe $C/masks_reference_f8775
 r cut ./build/cut_test.exe $C/cut_reference_f8775
 r decode ./build/decode_test.exe $C/decode_reference_f8775
 r view_layout ./build/view_layout_test.exe "$D" $C
+# Every character and prop pipeline of Kalm and the cruise ship's two captures, recognized as the add-on does in game.
+r draw_pipelines ./build/draw_pipelines_test.exe "$D" $C/draw_pipelines_f8775 $C/draw_pipelines_f7739 \
+  $C/draw_pipelines_f10115
 # Every dumped environment shader and what it is (the main view's chains, the four base pass variants, the masked
 # prepass; none of the others).
 r pass ./build/pass_test.exe "$D" \

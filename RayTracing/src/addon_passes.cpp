@@ -495,7 +495,10 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instan
     return false;
   }
   const bool shadow = data->current.shadow_depth;
-  if (shadow) NoteCaster(*data, first_index, index_count);
+  if (shadow) {
+    NoteCaster(*data, first_index, index_count);
+    if (data->current.draw == Draw::none) ++g_shadow_draws_other;
+  }
   if (data->current.draw == Draw::none) return false;
   ++g_draws[static_cast<int>(data->current.draw)];
   // The base pass draws into the G-buffer (seven targets); the shadow passes (ShadowDepthPass) draw every caster near

@@ -89,7 +89,7 @@ shader(kDrawClearCounters draw_geometry.hlsl cs_6_0 ClearCounters)
 # never be written and every build would link it again.
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
-            src/descriptors.cpp src/dxil_names.cpp src/shader_reflection.cpp
+            src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/shader_reflection.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/sun_pass.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc ${SHADER_HEADERS})
 target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR} third_party/reshade third_party/imgui)
@@ -133,6 +133,12 @@ target_include_directories(pass_test PRIVATE src)
 add_executable(view_layout_test tests/view_layout_test.cpp src/dxil_names.cpp src/game_passes.cpp
                src/shader_reflection.cpp)
 target_include_directories(view_layout_test PRIVATE src)
+
+# Offline check of the add-on's recognition of the game's character and prop draw pipelines on the captures' own
+# shaders and input layouts (tests/draw_pipelines_test.cpp, the folders from tools/rdc_draw_pipelines.py).
+add_executable(draw_pipelines_test tests/draw_pipelines_test.cpp src/draw_pipelines.cpp src/dxil_names.cpp
+               src/game_passes.cpp src/shader_reflection.cpp)
+target_include_directories(draw_pipelines_test PRIVATE src third_party/reshade)
 
 # Offline check of our passes at the game's environment passes on fake game tables built from the Kalm capture's
 # buffers (tests/survey_test.cpp), with GPU-based validation: referenced groups, fingerprints, sizes and copies.

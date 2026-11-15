@@ -206,7 +206,7 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     Log(reshade::log::level::info, text + ".");
     {
       static uint64_t last_recorded = 0, last_skipped = 0, last_not_casting = 0, last_caster_draws = 0,
-                      last_masked = 0, last_shadow = 0, last_left_out = 0;
+                      last_masked = 0, last_shadow = 0, last_left_out = 0, last_shadow_other = 0;
       std::string draw_why;
       {
         std::lock_guard lock(g_draw_skip_mutex);
@@ -215,7 +215,7 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
       const uint64_t recorded = g_draws_recorded.load(), skipped = g_draws_skipped.load(),
                      not_casting = g_draws_not_casting.load(), caster_draws = g_caster_draws.load(),
                      masked = g_draws_masked.load(), shadow = g_draws_shadow.load(),
-                     left_out = g_draws_noncasting_left_out.load();
+                     left_out = g_draws_noncasting_left_out.load(), shadow_other = g_shadow_draws_other.load();
       size_t casters = 0;
       {
         std::lock_guard lock(g_casters_mutex);
@@ -224,8 +224,8 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
       snprintf(line, sizeof(line),
                "Character and prop draws recorded: %llu (of the shadow passes %llu; casting no shadow in the game, "
                "for a check %llu, left out with none wanted %llu; with their mask %llu); skipped %llu%s%s. Skinned "
-               "and GPU scene pipelines whose inputs are not the known ones: %u. Shadow depth draws %llu, pipelines "
-               "%u; sections that cast %zu.",
+               "and GPU scene pipelines whose inputs are not the known ones: %u. Shadow depth draws %llu (no "
+               "character's or prop's %llu), pipelines %u; sections that cast %zu.",
                static_cast<unsigned long long>(recorded - last_recorded),
                static_cast<unsigned long long>(shadow - last_shadow),
                static_cast<unsigned long long>(not_casting - last_not_casting),
@@ -233,9 +233,11 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
                static_cast<unsigned long long>(masked - last_masked),
                static_cast<unsigned long long>(skipped - last_skipped), draw_why.empty() ? "" : " (last: ",
                draw_why.empty() ? "" : (draw_why + ")").c_str(), g_draw_layouts_unknown.load(),
-               static_cast<unsigned long long>(caster_draws - last_caster_draws), g_known_shadow_depth.load(),
+               static_cast<unsigned long long>(caster_draws - last_caster_draws),
+               static_cast<unsigned long long>(shadow_other - last_shadow_other), g_known_shadow_depth.load(),
                casters);
       Log(reshade::log::level::info, line);
+      last_shadow_other = shadow_other;
       last_recorded = recorded;
       last_skipped = skipped;
       last_not_casting = not_casting;

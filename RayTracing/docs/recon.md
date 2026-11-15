@@ -776,6 +776,40 @@ three minutes with ours, 24 seconds with the game's (M4), then ours and walking 
   view, so its shadow goes with it while the game's shadow passes still draw it. The environment keeps its casters
   out of view (a group is dropped only once the game has replaced it and it has been unseen for 120 frames).
 
+## Session 16 (2026-11-15 13:27-13:48, stage 2 build 3, 7446ba3): characters out of view still lost
+
+`captures/session16`: the check images and the log. The cruise ship's deck again: standing, then a spot where the
+user saw a shadow at the bottom left of the screen pop out for stretches, M4 to the game's shadows and back, frame
+generation on for about a minute and a half (the options menu on the way), quit. A clean exit.
+- Our pass on every sun draw in every window, none skipped: 1,094-1,137 a window, 768-944 with frame generation.
+- The check against the sun's scene: 99.2-99.4% of surface samples within 1% standing (216-256 character and prop
+  instances in the scenes, 317-428 in the checks, which take the non-casters too), 96.8-97.9% loading in; in the
+  menu and at moments in a busier place with frame generation 12.9-70.5%.
+- Cost at the first spot, standing, no frame generation: 109.8-112.3 fps (session 15: 112.0-112.4); our GPU work
+  0.99-1.08 ms a present (1.24); our callbacks 1.9-2.3 ms of CPU a frame (4.0-4.8), list closes 1.4-1.5 ms of it,
+  0.74 under the capture's lock. A window: 2,500-2,600 sections built (6,800), about 156,000 refit and 69,000 kept.
+- Build 3 (4) holds in game: at the same spot 2.27 sections built a game frame without frame generation (2,540 over
+  1,118 sun draws) and 2.28 with it (2,013 over 881); session 15: 6.1 and 13.9.
+- Build 3 (2) holds: no list late before its scene's list. Late after it: 2-10 instances at moments standing; in the
+  busier place with frame generation 12-41 instances nearly every frame (44 notes, all without a base pass dispatch),
+  props drawn again after the lighting, not yet known by which pass.
+- The user: "right where I'm standing there is a shadow down at the bottom left of the screen that pops in and out.
+  Guessing it depends on the movement of an NPC"; with the game's shadows (M4) it does not pop, and ours is gone "for
+  a longer stretch".
+- Why: the add-on knew a character's vertex shader by `PreviousBoneMatrices`, which only the base pass's binds (for
+  its motion vectors). No character pipeline of the shadow passes was known, so their draws were never taken, and
+  never counted either (an unknown pipeline's draws are passed over). The shadow draws taken were the props' alone,
+  about 57 a frame of about 367 shadow depth draws; the characters still came from the base pass alone, as in
+  session 15, so one out of view cast nothing. The sign was in the log: no character was ever taken twice in a frame,
+  where offline every character in view is in both passes.
+- In the three captures (`tools/rdc_shadow_draws.py`'s `draws.json`, Kalm's taken again with the colour targets
+  counted): every skinned shadow draw binds `BoneMatrices` and no `PreviousBoneMatrices` (Kalm 183 draws in 8 vertex
+  shaders, the market 373 in 11, the upper deck 183 in 8); every base pass one binds both; the depth prepass's (no
+  colour target, never taken) bind `BoneMatrices` alone. The first stage 1 design keyed on `BoneMatrices`.
+- The capture's offline tests could not see it: they take each draw from RenderDoc's reading of its bindings, never
+  through the add-on's recognition of pipelines. Fixed with a test of that recognition on the captures' own shaders
+  and input layouts (`docs/plan.md`, build 3b).
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).

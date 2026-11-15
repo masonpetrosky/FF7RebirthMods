@@ -24,6 +24,7 @@
 
 #include "capture_manager.hpp"
 #include "descriptors.hpp"
+#include "draw_pipelines.hpp"
 #include "dxil_names.hpp"
 #include "game_passes.hpp"
 #include "shader_reflection.hpp"
@@ -77,20 +78,9 @@ struct Timer {
   uint64_t start;
 };
 
-enum class Draw : uint8_t { none, skinned, gpu_scene };
-
-// Where a skinned or GPU scene pipeline's vertex shader finds what our passes read (docs/recon.md, "Characters and
-// other vertex-shader draws"): the vertex streams' slots and offsets from its input layout, the registers of its
-// BoneMatrices or View_PrimitiveSceneData and of its View and Primitive constant buffers from reflection.
-struct DrawLayout {
-  bool ok = false;
-  uint32_t pos_slot = 0xFF;                     // ATTRIBUTE0: float3 positions at offset 0 of their own stream
-  uint32_t skin_slot = 0xFF, index_at = 0xFF, weight_at = 0xFF, extra_index_at = 0xFF, extra_weight_at = 0xFF;
-  uint32_t id_slot = 0xFF, id_offset = 0;       // ATTRIBUTE13: the primitive ID per instance
-  uint32_t uv_slot = 0xFF, uv_at = 0;           // ATTRIBUTE5: the first UV channel, R16G16_FLOAT
-  ff7rt::Binding srv, view, primitive{0xFF, 0};
-  ff7rt::Binding mask{0xFF, 0};                 // the pixel shader's Material_Texture2D_5 (a masked material's mask)
-};
+// The character and GPU scene draws' kinds and layouts (Draw, DrawLayout) are draw_pipelines.hpp's.
+using ff7rt::Draw;
+using ff7rt::DrawLayout;
 
 // Where our sun pass reads the game's bindings at the sun's draw: its pixel shader's scene depth, G-buffers A and B,
 // View and DeferredLightUniforms.
@@ -213,6 +203,10 @@ inline std::mutex g_casters_mutex;
 inline std::unordered_map<uint64_t, uint8_t> g_casters;
 
 inline std::atomic<uint64_t> g_caster_draws{0};
+
+// Shadow depth draws whose pipeline is no character's or prop's (draw_pipelines.hpp), so not taken: in the log, to show
+// a kind of caster we do not take (session 16: every character's, until their shaders were known by BoneMatrices).
+inline std::atomic<uint64_t> g_shadow_draws_other{0};
 
 inline std::atomic<uint64_t> g_draws_masked{0};  // recorded draws given their mask
 
