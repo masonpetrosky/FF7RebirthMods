@@ -4,10 +4,12 @@ python tools/session_summary.py [<ReShade.log>] [--since HH:MM:SS]
 Per window: presents a second, and sun draws a present (0.5 with frame generation's presents); sun draws, our
 passes, skipped (and the last reason); scenes built, and the character and prop instances in the last; character and
 prop sections built, waiting for the build budget, dropped; character lists late; sections left out for a pending
-build; checks against the sun's scene, their own, dropped, their share within 1% and their character and prop
-instances; our GPU time a present (the scene, the pass); our callbacks' CPU time a frame (the character and prop
-draws, the list closes, and of those the capture's own work under its lock); which shadows. Then our warnings and
-notes about late lists. The default log is the game's (Win64).
+build; the draws of the sun's shadow passes taken, of characters already taken in their frame, of non-casters left
+out (build 3); checks against the sun's scene, their own, dropped, their share within 1% and their character and
+prop instances; our GPU time a present (the scene, the pass); our callbacks' CPU time a frame (the character and prop
+draws, the list closes, and of those the capture's own work under its lock); which shadows, and scenes with more
+character and prop instances than their slots when there were any. Then our warnings and notes about late lists. The
+default log is the game's (Win64).
 """
 import re
 import sys
@@ -53,6 +55,10 @@ for line in open(path, encoding='utf-8', errors='replace').read().splitlines():
         window['dropped'] = num(r'with the BLAS before \d+\), dropped (\d+)', line, int)
         window['late'] = num(r"after their view's scene (\d+)", line, int)
         window['pending'] = num(r'unsubmitted list that builds them (\d+)', line, int)
+        window['shadow'] = num(r'draws of the shadow passes (\d+)', line, int)
+        window['repeated'] = num(r'of a character already taken in its frame (\d+)', line, int)
+        window['nc_out'] = num(r'of non-casters with no check wanted (\d+)', line, int)
+        window['over'] = num(r'than their \d+ slots (\d+)', line, int)
         window['checks'] = tuple(num(p, line, int) for p in (
             r"Checks against the sun's scene (\d+)", r"Checks against the sun's scene \d+, against their own (\d+)",
             r"against their own \d+, dropped (\d+)"))
@@ -70,7 +76,8 @@ if window:
     rows.append(window)
 
 print('time      fps  sun/pr  sun draws/passes/skip  TLASes chars  sections built/wait/drop  late pend  '
-      'checks sun/own/drop  within1% (chars)  GPU ms (scene, pass)  CPU us a frame: all, draws, closes (in lock)')
+      'draws shadow/repeated/non-casters out  checks sun/own/drop  within1% (chars)  GPU ms (scene, pass)  '
+      'CPU us a frame: all, draws, closes (in lock)')
 for w in rows:
     fps = w['frames'] / w['seconds'] if w.get('frames') and w.get('seconds') else 0
     sun = w.get('sun', (0, 0, 0))
@@ -82,10 +89,12 @@ for w in rows:
     print(f"{w['t']}  {fps:5.1f}  {per_present:4.2f}  {sun[0] or 0:6}/{sun[1] or 0:6}/{sun[2] or 0:4}  "
           f"{w.get('tlases') or 0:6} {w.get('scene_chars') or 0:5}  {w.get('built') or 0:7}/{w.get('waiting') or 0:5}/"
           f"{w.get('dropped') or 0:5}       {w.get('late') or 0:4} {w.get('pending') or 0:4}  "
+          f"{w.get('shadow') or 0:12}/{w.get('repeated') or 0:8}/{w.get('nc_out') or 0:15}  "
           f"{ch[0] or 0:3}/{ch[1] or 0:3}/{ch[2] or 0:3}         "
           f"{within:16}  {w.get('gpu') or 0:.3f} ({w.get('gpu_scene') or 0:.3f}, {w.get('gpu_pass') or 0:.3f})  "
           f"{w.get('cb') or 0:.0f}, {w.get('cb_draws') or 0:.0f}, {w.get('cb_closes') or 0:.0f} "
           f"({w.get('lock_closes') or 0:.0f})  {w.get('state', '')}"
-          f"{(' skip: ' + w['why']) if w.get('why') else ''}")
+          f"{(' skip: ' + w['why']) if w.get('why') else ''}"
+          f"{(' scenes over their slots: ' + str(w['over'])) if w.get('over') else ''}")
 for n in notes:
     print('NOTE', n)
