@@ -1,6 +1,7 @@
 // Stage 2: the sun's visibility per pixel by ray tracing (docs/plan.md, "Stage 2 design"). From the scene depth's
 // surface point (the pixel's centre at its device depth, taken back to translated world with View_ClipToTranslatedWorld,
-// as the depth check does), one ray toward the sun (DeferredLightUniforms_Direction, toward the light) against our TLAS:
+// as the depth check does), one ray toward the sun (the game's DeferredLightUniforms_Direction, toward the light, read
+// from its own constant buffer of the sun's draw) against our TLAS:
 // visible when nothing is hit, masked surfaces tested as in the check (alpha.hlsli), only what the game casts shadows
 // with (the instance mask's casters bit, draws.hpp).
 // The ray starts off the surface because our triangles are the finest LOD resident while the game draws distant meshes
@@ -45,13 +46,16 @@ RWByteAddressBuffer Detail : register(u1);  // the test's diagnosis: 32 bytes a 
 cbuffer View : register(b1) {
   float4 ViewRows[160];  // ClipToTranslatedWorld rows 48-51, TranslatedWorldCameraOrigin 76, ViewRectMin 158, size 159
 };
+cbuffer Light : register(b2) {  // the game's DeferredLightUniforms of the sun's draw
+  float4 LightRows[7];  // Direction (toward the light) in row 3
+};
 cbuffer Constants : register(b0, space99) {
-  float3 to_sun;        // DeferredLightUniforms_Direction: toward the light, unit length
   float normal_bias;    // cm
   float normal_scale;   // per cm of distance from the camera
   float light_bias;     // cm
   float hair_bias;      // cm, toward the sun
   uint out_pitch;       // pixels per row in Out (the offline form)
+  uint3 constants_unused;
 };
 
 #include "alpha.hlsli"
@@ -84,6 +88,7 @@ uint SunVisibility(uint2 pixel, out uint4 detail0, out uint4 detail1) {
   const float3 surface = Unproject(float2(uv.x * 2 - 1, 1 - uv.y * 2), device_z);
   const float distance = length(surface - ViewRows[76].xyz);
   const uint model = ShadingModel(pixel);
+  const float3 to_sun = normalize(LightRows[3].xyz);
   float3 origin;
   if (model == kHair) {
     origin = surface + to_sun * (hair_bias + normal_scale * distance);

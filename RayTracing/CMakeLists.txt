@@ -66,6 +66,9 @@ shader(kSunVisibility sun_shadow.hlsl cs_6_5 Visibility)
 shader(kSunVisibilityDetail sun_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis
 shader(kSunVS sun_shadow.hlsl vs_6_5 SunVS PIXEL=1)  # the game's form: into the light attenuation texture
 shader(kSunPS sun_shadow.hlsl ps_6_5 SunPS PIXEL=1)
+# The offline test's stand-in for the game's sun draw (tests/fake_sun.hlsl).
+shader(kFakeSunVS ../tests/fake_sun.hlsl vs_6_0 FakeVS)
+shader(kFakeSunPS ../tests/fake_sun.hlsl ps_6_0 FakePS)
 shader(kDepthCheckClear depth_check.hlsl cs_6_5 Clear)
 shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
 shader(kDepthCheckSample depth_check.hlsl cs_6_5 Sample)
@@ -81,7 +84,7 @@ shader(kDrawClearCounters draw_geometry.hlsl cs_6_0 ClearCounters)
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing SHARED src/addon.cpp src/descriptors.cpp src/dxil_names.cpp src/shader_reflection.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp src/capture_manager.cpp src/compute.cpp src/accel.cpp
-            src/draws.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc ${SHADER_HEADERS})
+            src/draws.cpp src/sun_pass.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc ${SHADER_HEADERS})
 target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} third_party/reshade third_party/imgui)
 target_link_libraries(FF7RebirthRayTracing PRIVATE d3d12)
 set_target_properties(FF7RebirthRayTracing PROPERTIES SUFFIX ".addon64")
@@ -161,6 +164,6 @@ target_link_libraries(masked_scene_test PRIVATE d3d12)
 # (tests/sun_shadow_test.cpp): no false shadows where we find an occluder, no acne where the game is lit.
 add_executable(sun_shadow_test tests/sun_shadow_test.cpp src/capture_manager.cpp src/capture.cpp src/survey.cpp
                src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp src/accel.cpp src/draws.cpp
-               ${SHADER_HEADERS})
+               src/sun_pass.cpp ${SHADER_HEADERS})
 target_include_directories(sun_shadow_test PRIVATE src tests ${SHADER_DIR})
 target_link_libraries(sun_shadow_test PRIVATE d3d12)

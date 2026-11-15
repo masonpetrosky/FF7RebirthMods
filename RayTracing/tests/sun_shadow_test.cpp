@@ -38,9 +38,12 @@
 #include "fake_draws.hpp"
 #include "fake_game.hpp"
 #include "gpu.hpp"
+#include "kFakeSunPS.h"
+#include "kFakeSunVS.h"
 #include "kSunVisibility.h"
 #include "kSunVisibilityDetail.h"
 #include "scene.hpp"
+#include "sun_pass.hpp"
 #include "textures.hpp"
 
 namespace {
@@ -86,6 +89,252 @@ ID3D12Resource* Texture4(ff7rt::test::Gpu& gpu, const std::vector<uint8_t>& raw,
   });
   upload->Release();
   return texture;
+}
+
+// The pass in game form against the compute form (`expected`: 255 lit, 0 shadowed, 2 facing away, 3 sky per pixel), and
+// the game's draw after it. Two runs of the same command list, each with the stand-in for the game's sun draw
+// (tests/fake_sun.hlsl) set up as the game sets up its own (its root signature and every root argument, pipeline,
+// topology, render target and depth), then its draw:
+//   ours:      the game's light attenuation texture as the game left it, our pass (src/sun_pass.cpp), the draw;
+//   reference: the texture already holding what our pass should write (.x and .y ours, .z and .w the game's), the draw.
+// Both pictures must be equal bit for bit, and the texture after our pass equal to the reference's.
+struct PixelPassResult {
+  bool ran = false;
+  uint64_t xy_differ = 0, zw_changed = 0, draw_differs = 0;
+};
+
+PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::sun::Inputs& given, ID3D12Resource* depth,
+                               ID3D12Resource* gbuffer_a, ID3D12Resource* gbuffer_b,
+                               const std::vector<uint8_t>& attenuation, const std::vector<uint32_t>& expected,
+                               uint32_t width, uint32_t height, std::string* why) {
+  PixelPassResult result;
+  ID3D12Device* device = gpu.device;
+  // The game's textures: the attenuation texture (a render target, in ALL_SHADER_RESOURCE at the draw, as in game),
+  // its scene colour (R32G32B32A32_FLOAT) and its depth buffer (D32: 0 on the left half, 1 on the right).
+  const auto texture = [&](DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state,
+                           const D3D12_CLEAR_VALUE* clear) {
+    D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC desc = {};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = width;
+    desc.Height = height;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.Flags = flags;
+    ID3D12Resource* t = nullptr;
+    device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, clear, IID_PPV_ARGS(&t));
+    return t;
+  };
+  const D3D12_RESOURCE_STATES kShaderResource =
+      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  ID3D12Resource* atten = texture(DXGI_FORMAT_B8G8R8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                  D3D12_RESOURCE_STATE_COPY_DEST, nullptr);
+  ID3D12Resource* color = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                  D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr);
+  D3D12_CLEAR_VALUE depth_clear = {DXGI_FORMAT_D32_FLOAT, {}};
+  ID3D12Resource* zbuffer = texture(DXGI_FORMAT_D32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+                                    D3D12_RESOURCE_STATE_DEPTH_WRITE, &depth_clear);
+  // The game's descriptors: one table of the scene depth, G-buffers A and B and the attenuation texture.
+  ID3D12DescriptorHeap* heap = nullptr;
+  ID3D12DescriptorHeap* rtvs = nullptr;
+  ID3D12DescriptorHeap* dsvs = nullptr;
+  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+  device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap));
+  hd = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+  device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&rtvs));
+  hd = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+  device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&dsvs));
+  const UINT increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+  D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
+  for (ID3D12Resource* r : {depth, gbuffer_a, gbuffer_b, atten}) {
+    device->CreateShaderResourceView(r, nullptr, cpu);
+    cpu.ptr += increment;
+  }
+  const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvs->GetCPUDescriptorHandleForHeapStart();
+  device->CreateRenderTargetView(color, nullptr, rtv);
+  const D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsvs->GetCPUDescriptorHandleForHeapStart();
+  device->CreateDepthStencilView(zbuffer, nullptr, dsv);
+  // Its root signature: the table (t0-t3), a root SRV (t4), a root CBV (b0), root constants (b1).
+  D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 0,
+                                   D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
+  D3D12_ROOT_PARAMETER1 params[4] = {};
+  params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+  params[0].DescriptorTable = {1, &range};
+  params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+  params[1].Descriptor = {4, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
+  params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+  params[2].Descriptor = {0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
+  params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+  params[3].Constants = {1, 0, 2};
+  D3D12_VERSIONED_ROOT_SIGNATURE_DESC rs = {};
+  rs.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+  rs.Desc_1_1.NumParameters = 4;
+  rs.Desc_1_1.pParameters = params;
+  rs.Desc_1_1.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+  ID3DBlob* blob = nullptr;
+  ID3DBlob* message = nullptr;
+  ID3D12RootSignature* game_root = nullptr;
+  if (SUCCEEDED(D3D12SerializeVersionedRootSignature(&rs, &blob, &message))) {
+    device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&game_root));
+    blob->Release();
+  }
+  D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = {};
+  pso.pRootSignature = game_root;
+  pso.VS = {kFakeSunVS, sizeof(kFakeSunVS)};
+  pso.PS = {kFakeSunPS, sizeof(kFakeSunPS)};
+  pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+  pso.SampleMask = 0xFFFFFFFFu;
+  pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+  pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+  pso.RasterizerState.DepthClipEnable = TRUE;
+  pso.DepthStencilState.DepthEnable = TRUE;
+  pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+  pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+  pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+  pso.NumRenderTargets = 1;
+  pso.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+  pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+  pso.SampleDesc.Count = 1;
+  ID3D12PipelineState* game_pso = nullptr;
+  if (game_root != nullptr) device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&game_pso));
+  const float light0[64] = {1.5f, 2.25f};
+  ID3D12Resource* light = gpu.Upload(light0, sizeof(light0));
+  const float extra_value = 0.125f;
+  ID3D12Resource* extra = gpu.Upload(&extra_value, 4);
+  ff7rt::sun::Pass pass;
+  if (game_pso == nullptr || atten == nullptr || color == nullptr || zbuffer == nullptr || extra == nullptr ||
+      !pass.Initialize(device, why)) {
+    if (why->empty()) *why = "the stand-in for the game's draw could not be made";
+  } else {
+    // The game's state as it sets it before its draw.
+    ff7rt::sun::GameState game;
+    game.root_signature = game_root;
+    game.args.resize(4);
+    game.args[0] = {ff7rt::sun::GameState::RootArg::Kind::kTable, heap->GetGPUDescriptorHandleForHeapStart().ptr, {}};
+    game.args[1] = {ff7rt::sun::GameState::RootArg::Kind::kSrv, extra->GetGPUVirtualAddress(), {}};
+    game.args[2] = {ff7rt::sun::GameState::RootArg::Kind::kCbv, light->GetGPUVirtualAddress(), {}};
+    float k[2] = {0.75f, 0.0625f};
+    uint32_t k_bits[2];
+    memcpy(k_bits, k, 8);
+    game.args[3] = {ff7rt::sun::GameState::RootArg::Kind::kConstants, 0, {k_bits[0], k_bits[1]}};
+    game.pipeline = game_pso;
+    game.topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
+    game.render_target_count = 1;
+    game.render_targets[0] = rtv;
+    game.depth_stencil = dsv;
+    ff7rt::sun::Inputs in = given;
+    in.attenuation = atten;
+    in.attenuation_state = kShaderResource;
+    in.depth = heap->GetGPUDescriptorHandleForHeapStart();
+    in.gbuffer_a = {in.depth.ptr + increment};
+    in.gbuffer_b = {in.depth.ptr + 2 * increment};
+    // The reference texture: .x and .y what the pass should write, .z and .w the game's.
+    std::vector<uint8_t> reference = attenuation;
+    for (size_t i = 0; i < size_t{width} * height; ++i) {
+      const uint8_t v = expected[i] == 255 || expected[i] == 3 ? 255 : 0;
+      reference[i * 4 + 2] = v;  // R (.x)
+      reference[i * 4 + 1] = v;  // G (.y)
+    }
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
+    UINT64 total = 0;
+    const D3D12_RESOURCE_DESC desc = atten->GetDesc();
+    device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+    const auto run = [&](const std::vector<uint8_t>& start, bool ours, std::vector<uint8_t>* texture_after,
+                         std::vector<float>* picture) {
+      std::vector<uint8_t> pixels(static_cast<size_t>(total));
+      for (uint32_t y = 0; y < height; ++y)
+        memcpy(pixels.data() + size_t{y} * footprint.Footprint.RowPitch, start.data() + size_t{y} * width * 4,
+               width * 4);
+      ID3D12Resource* upload = gpu.Upload(pixels);
+      ID3D12Resource* back = gpu.Buffer(D3D12_HEAP_TYPE_READBACK, static_cast<size_t>(total), D3D12_RESOURCE_FLAG_NONE);
+      D3D12_RESOURCE_DESC color_desc = color->GetDesc();
+      D3D12_PLACED_SUBRESOURCE_FOOTPRINT color_footprint = {};
+      UINT64 color_total = 0;
+      device->GetCopyableFootprints(&color_desc, 0, 1, 0, &color_footprint, nullptr, nullptr, &color_total);
+      ID3D12Resource* color_back =
+          gpu.Buffer(D3D12_HEAP_TYPE_READBACK, static_cast<size_t>(color_total), D3D12_RESOURCE_FLAG_NONE);
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        D3D12_TEXTURE_COPY_LOCATION dst = {atten, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
+        D3D12_TEXTURE_COPY_LOCATION src = {upload, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
+        src.PlacedFootprint = footprint;
+        list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        ff7rt::compute::Transition(list, atten, D3D12_RESOURCE_STATE_COPY_DEST, kShaderResource);
+        // In game the scene depth and G-buffers are readable by pixel shaders at the sun's draw.
+        for (ID3D12Resource* r : {depth, gbuffer_a, gbuffer_b})
+          ff7rt::compute::Transition(list, r, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, kShaderResource);
+        const float clear[4] = {-1, -1, -1, -1};
+        list->ClearRenderTargetView(rtv, clear, 0, nullptr);
+        const D3D12_RECT left = {0, 0, static_cast<LONG>(width / 2), static_cast<LONG>(height)};
+        const D3D12_RECT right = {static_cast<LONG>(width / 2), 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+        list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 1, &left);
+        list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 1, &right);
+        // The game sets its state, then (ours) our pass runs at its draw, then its draw.
+        list->SetDescriptorHeaps(1, &heap);
+        list->SetGraphicsRootSignature(game_root);
+        list->SetGraphicsRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
+        list->SetGraphicsRootShaderResourceView(1, extra->GetGPUVirtualAddress());
+        list->SetGraphicsRootConstantBufferView(2, light->GetGPUVirtualAddress());
+        list->SetGraphicsRoot32BitConstants(3, 2, k_bits, 0);
+        list->SetPipelineState(game_pso);
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        const D3D12_VIEWPORT viewport = {0, 0, float(width), float(height), 0, 1};
+        const D3D12_RECT scissor = {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+        list->RSSetViewports(1, &viewport);
+        list->RSSetScissorRects(1, &scissor);
+        list->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+        if (ours) result.ran = pass.Record(list, in, game, why);
+        list->DrawInstanced(4, 1, 0, 0);
+        for (ID3D12Resource* r : {depth, gbuffer_a, gbuffer_b})
+          ff7rt::compute::Transition(list, r, kShaderResource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        ff7rt::compute::Transition(list, atten, kShaderResource, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION from = {atten, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
+        D3D12_TEXTURE_COPY_LOCATION to = {back, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
+        to.PlacedFootprint = footprint;
+        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        ff7rt::compute::Transition(list, atten, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        ff7rt::compute::Transition(list, color, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION color_from = {color, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
+        D3D12_TEXTURE_COPY_LOCATION color_to = {color_back, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
+        color_to.PlacedFootprint = color_footprint;
+        list->CopyTextureRegion(&color_to, 0, 0, 0, &color_from, nullptr);
+        ff7rt::compute::Transition(list, color, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      });
+      uint8_t* mapped = nullptr;
+      texture_after->assign(size_t{width} * height * 4, 0);
+      if (SUCCEEDED(back->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
+        for (uint32_t y = 0; y < height; ++y)
+          memcpy(texture_after->data() + size_t{y} * width * 4, mapped + size_t{y} * footprint.Footprint.RowPitch,
+                 width * 4);
+        back->Unmap(0, nullptr);
+      }
+      picture->assign(size_t{width} * height * 4, 0);
+      if (SUCCEEDED(color_back->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
+        for (uint32_t y = 0; y < height; ++y)
+          memcpy(picture->data() + size_t{y} * width * 4, mapped + size_t{y} * color_footprint.Footprint.RowPitch,
+                 width * 16);
+        color_back->Unmap(0, nullptr);
+      }
+      upload->Release();
+      back->Release();
+      color_back->Release();
+    };
+    std::vector<uint8_t> ours_texture, reference_texture;
+    std::vector<float> ours_picture, reference_picture;
+    run(attenuation, true, &ours_texture, &ours_picture);
+    run(reference, false, &reference_texture, &reference_picture);
+    for (size_t i = 0; i < size_t{width} * height; ++i) {
+      result.xy_differ += ours_texture[i * 4 + 2] != reference[i * 4 + 2] || ours_texture[i * 4 + 1] != reference[i * 4 + 1];
+      result.zw_changed += ours_texture[i * 4 + 0] != attenuation[i * 4 + 0] || ours_texture[i * 4 + 3] != attenuation[i * 4 + 3];
+      result.draw_differs += memcmp(&ours_picture[i * 4], &reference_picture[i * 4], 16) != 0;
+    }
+  }
+  pass.Shutdown();
+  for (IUnknown* u : std::initializer_list<IUnknown*>{atten, color, zbuffer, heap, rtvs, dsvs, game_root, game_pso,
+                                                      light, extra})
+    ff7rt::compute::Release(u);
+  return result;
 }
 
 }  // namespace
@@ -261,7 +510,7 @@ int main(int argc, char** argv) {
   // The rays: right after the check, while its characters' BLASes are still in their quarantine.
   D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0,
                                    D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
-  D3D12_ROOT_PARAMETER1 params[9] = {};
+  D3D12_ROOT_PARAMETER1 params[10] = {};
   params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
   params[0].DescriptorTable = {1, &range};
   for (UINT i = 1; i <= 4; ++i) {
@@ -276,9 +525,11 @@ int main(int argc, char** argv) {
   params[7].Constants = {0, 99, 8};
   params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;  // DETAIL's u1
   params[8].Descriptor = {1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
+  params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;  // the game's DeferredLightUniforms
+  params[9].Descriptor = {2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
   D3D12_VERSIONED_ROOT_SIGNATURE_DESC rs = {};
   rs.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-  rs.Desc_1_1.NumParameters = 9;
+  rs.Desc_1_1.NumParameters = 10;
   rs.Desc_1_1.pParameters = params;
   ID3DBlob* blob = nullptr;
   ID3DBlob* message = nullptr;
@@ -313,6 +564,7 @@ int main(int argc, char** argv) {
   ID3D12Resource* hits = gpu.Uav(detail.empty() ? 256 : size_t{width} * height * 32);
   // Biases: along the normal 2 cm + 0.002 per cm of distance, toward the sun 1 cm; hair toward the sun only.
   const float biases[4] = {2.0f, 0.002f, 1.0f, hair_bias};
+  ID3D12Resource* light_cb = gpu.Upload(light);
   gpu.Run([&](ID3D12GraphicsCommandList* list) {
     list->SetDescriptorHeaps(1, &heap);
     list->SetComputeRootSignature(root);
@@ -325,14 +577,40 @@ int main(int argc, char** argv) {
     list->SetComputeRootUnorderedAccessView(5, out->GetGPUVirtualAddress());
     list->SetComputeRootUnorderedAccessView(8, hits->GetGPUVirtualAddress());
     list->SetComputeRootConstantBufferView(6, view->GetGPUVirtualAddress());
-    uint32_t constants[8];
-    memcpy(constants, to_sun, 12);
-    memcpy(constants + 3, biases, 16);
-    constants[7] = width;
+    list->SetComputeRootConstantBufferView(9, light_cb->GetGPUVirtualAddress());
+    uint32_t constants[8] = {};
+    memcpy(constants, biases, 16);
+    constants[4] = width;
     list->SetComputeRoot32BitConstants(7, 8, constants, 0);
     list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
   });
   const std::vector<uint32_t> ours = gpu.ReadArray<uint32_t>(out, size_t{width} * height);
+
+  // The pass in game form (src/sun_pass.cpp) against the compute form, inside a stand-in for the game's sun draw.
+  {
+    ff7rt::sun::Inputs in;
+    in.depth = heap->GetGPUDescriptorHandleForHeapStart();
+    in.gbuffer_a = {in.depth.ptr + increment};
+    in.gbuffer_b = {in.depth.ptr + 2 * increment};
+    in.view = view->GetGPUVirtualAddress();
+    in.light = light_cb->GetGPUVirtualAddress();
+    in.tlas = manager.tlas()->GetGPUVirtualAddress();
+    in.records = manager.records()->GetGPUVirtualAddress();
+    in.uv_soup = manager.soup_uv()->GetGPUVirtualAddress();
+    in.masks = manager.masks()->GetGPUVirtualAddress();
+    in.hair_bias = hair_bias;
+    std::string why;
+    const PixelPassResult r = CheckPixelPass(gpu, in, depth, gbuffer, gbuffer_b, attenuation, ours, width, height,
+                                             &why);
+    std::printf("pass in game form: %s; .x and .y differ from the compute form on %llu pixels, .z and .w changed on "
+                "%llu; the game's draw after it differs from its draw over the expected texture on %llu pixels\n",
+                r.ran ? "ran" : why.c_str(), static_cast<unsigned long long>(r.xy_differ),
+                static_cast<unsigned long long>(r.zw_changed), static_cast<unsigned long long>(r.draw_differs));
+    check(r.ran, "the pass in game form did not run: " + why);
+    check(r.xy_differ == 0, "the pass in game form differs from the compute form");
+    check(r.zw_changed == 0, "the pass changed the game's .z or .w");
+    check(r.draw_differs == 0, "the game's draw after our pass is not the one over the expected texture");
+  }
 
   // Against the game's .x (byte 2 of B8G8R8A8). Where the game has a shadow within 6 pixels (a box filter of its
   // shadowed pixels, rows then columns).
@@ -488,6 +766,7 @@ int main(int argc, char** argv) {
     file.write(reinterpret_cast<const char*>(descs.data()), descs.size());
   }
 
+  light_cb->Release();
   hits->Release();
   out->Release();
   heap->Release();
