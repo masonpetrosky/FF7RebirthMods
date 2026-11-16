@@ -108,6 +108,8 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, PassKind kind, std::string* 
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Soup or Masks
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 3, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // UvSoup (base pass)
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE);
+  if (kind == PassKind::kBase)  // Copies: the decode requests' cull data (build 3 (7c))
+    root_buffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE);
   params.push_back(compute::RootConstants(0, 99, 8));
   return compute::MakeRootSignature(device, params, (std::string("survey, ") + PassName(kind)).c_str(), error);
 }
@@ -214,10 +216,15 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   ++param;
   if (out.requests != 0) list->SetComputeRootShaderResourceView(param, out.requests);
   ++param;
+  const bool copies = game.kind == PassKind::kBase && out.soup != 0 && out.copies != 0;
+  if (game.kind == PassKind::kBase) {
+    if (copies) list->SetComputeRootShaderResourceView(param, out.copies);
+    ++param;
+  }
   const uint32_t request_count = out.requests != 0 ? out.request_count : 0;
   const uint32_t groups_x = std::max<uint32_t>(1, std::min<uint32_t>(out.max_entries, 65535));
   const uint32_t constants[8] = {out.survey_offset, request_count, out.arena_bytes, out.list_capacity,
-                                 out.soup != 0 ? out.soup_triangles : 0, groups_x, 0, 0};
+                                 out.soup != 0 ? out.soup_triangles : 0, groups_x, copies ? out.copies_bytes : 0, 0};
   list->SetComputeRoot32BitConstants(param, 8, constants, 0);
   list->SetPipelineState(k.clear);
   list->Dispatch((kRecordBytes / 4 + 63) / 64, 1, 1);
@@ -273,7 +280,8 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
 void WriteDecodeRequest(void* destination, const DecodeRequest& r) {
   const uint32_t words[16] = {static_cast<uint32_t>(r.fingerprint), static_cast<uint32_t>(r.fingerprint >> 32),
                               r.mode, r.status_word, r.runs, r.entries, r.mesh_triangles, r.entry_offsets, r.mesh_base,
-                              r.soup_first, r.soup_triangles, r.mesh_count, r.entry_count, 0, 0, r.ticket};
+                              r.soup_first, r.soup_triangles, r.mesh_count, r.entry_count, r.cull_data, r.cull_count,
+                              r.ticket};
   memcpy(destination, words, sizeof(words));
 }
 
@@ -325,7 +333,7 @@ bool Parse(const void* bytes, uint32_t request_count, SurveyRecord* record) {
     const uint32_t* r = w + (64 + kElements * 64 + i * 32) / 4;
     record->request_element[i] = r[0];
     record->request_status[i] = r[1];
-    memcpy(record->request_counters[i], r + 2, 16);
+    memcpy(record->request_counters[i], r + 2, 20);
   }
   return true;
 }

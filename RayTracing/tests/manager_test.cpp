@@ -387,7 +387,8 @@ int main(int argc, char** argv) {
       if (line.rfind("Guard:", 0) == 0) guard_lines.push_back(line);
       if (line.rfind("Capture:", 0) != 0 && line.rfind("Streaming", 0) != 0 && line.rfind("GPU time", 0) != 0 &&
           line.rfind("Characters and props kept:", 0) != 0 && line.rfind("Masks this window", 0) != 0 &&
-          line.rfind("Guards", 0) != 0 && line.rfind("The sun's pass this window", 0) != 0)
+          line.rfind("Guards", 0) != 0 && line.rfind("The sun's pass this window", 0) != 0 &&
+          line.rfind("Stale decodes", 0) != 0)
         std::printf("frame %d: %s\n", frames.frame, line.c_str());
     }
     const uint64_t built = manager.stats().blas_built;
@@ -1061,11 +1062,106 @@ int main(int argc, char** argv) {
                 std::to_string(settled) + " then " + std::to_string(later) + " after it was put back, group 12 " +
                 (named ? "named" : "not named"));
       std::printf("a control point of group 12 given a quaternion of length 10: placed nowhere and counted in %llu "
-                  "scenes, its group named; put back, the count stayed at %llu\n",
-                  static_cast<unsigned long long>(while_bad), static_cast<unsigned long long>(later));
+                  "scenes, its group %s; put back, the count stayed at %llu\n",
+                  static_cast<unsigned long long>(while_bad), named ? "named" : "NOT named",
+                  static_cast<unsigned long long>(later));
       bad->Release();
       good->Release();
     }
+  }
+
+  // Build 3 (7c), after session 21's spike: B's mips for group 12 again, but the game's pool changes after the cut (a
+  // vertex of a meshlet the new cut takes moved 1 km, as a slot the game gave to another mesh would hold it). Each
+  // decode of the rebuild finds it stale and is dropped (counted, the group named): no BLAS is built from it and the
+  // generation in use stays. The vertex put back, the rebuild ends with B's references; A's mips back, with A's. Run
+  // twice: with the frame's one list, then with the base pass also in a list closed after it but submitted before it
+  // (fake_frames.hpp late_base_list), where a decode's counters come from that list's record, read first because the
+  // records are read in submission order (in slot order the frame's list's record, with none, would come first).
+  {
+    const ff7rt::capture::Manager::Stats start = manager.stats();
+    check(start.stale_decodes == 0 && start.decodes_unchecked == 0,
+          "(7c): Kalm's decodes: " + std::to_string(start.stale_decodes) + " dropped as stale, " +
+              std::to_string(start.decodes_unchecked) + " taken without their counters");
+  }
+  // A meshlet of a mesh whose cut B changes, in B's cut: its first triangle's first vertex.
+  uint32_t vertex_7c = ~0u;
+  for (size_t m = 0; m < cut_b.size() && vertex_7c == ~0u; ++m) {
+    if (!changed_b[m] || cut_b[m].meshlets.empty()) continue;
+    const uint32_t k = cut_b[m].meshlets.front();
+    if (size_t{k} * 4 + 4 > g12.meshlets.size() || g12.meshlets[k * 4 + 2] == 0) continue;
+    const uint32_t local = g12.prims[g12.meshlets[k * 4 + 3]] & 1023u;
+    vertex_7c = g12.uvi[g12.meshlets[k * 4 + 1] + local];
+  }
+  const bool movable = vertex_7c != ~0u && size_t{vertex_7c} * 12 + 12 <= g12.positions.size();
+  check(movable, "(7c): no vertex of B's cut to move");
+  const auto stale_rebuild = [&](const std::string& label) {
+    const int wrong_before = check.wrong;
+    const ff7rt::capture::Manager::Stats start = manager.stats();
+    std::vector<uint32_t> words(g12.positions.size() / 4), moved;
+    memcpy(words.data(), g12.positions.data(), words.size() * 4);
+    moved = words;
+    float x;
+    memcpy(&x, &moved[size_t{vertex_7c} * 3], 4);
+    x += 1e5f;
+    memcpy(&moved[size_t{vertex_7c} * 3], &x, 4);
+    const uint32_t positions = FirstArray(PassKind::kBase) + 4;
+    check(game.WriteWords(PassKind::kBase, positions, g12.element, moved), label + ": the vertex could not be moved");
+    const uint32_t serial_before = serial(g12);
+    const std::vector<uint64_t> blas_before = blas_of(g12);
+    const size_t lines_before = guard_lines.size();
+    set_mips(g12, mips_b);
+    // Two rebuilds dropped (the second rebuild_frames after the first began); the generation in use kept throughout.
+    run_until([&]() { return manager.stats().stale_decodes >= start.stale_decodes + 2; }, 300, true,
+              label + ": the stale rebuilds");
+    const ff7rt::capture::Manager::Stats dropped = manager.stats();
+    char group[24];
+    snprintf(group, sizeof(group), "%016llx", static_cast<unsigned long long>(g12.fingerprint));
+    bool named = false;
+    for (size_t i = lines_before; i < guard_lines.size(); ++i)
+      named |= guard_lines[i].find(std::string("group ") + group + "'s decode found") != std::string::npos;
+    const bool kept = serial(g12) == serial_before && blas_of(g12) == blas_before;
+    check(kept && dropped.rebuilds_done == start.rebuilds_done && dropped.prefabs_rebuilt == start.prefabs_rebuilt &&
+              named,
+          label + ": while the vertex was moved, the generation in use " + std::string(kept ? "kept" : "replaced") +
+              ", " + std::to_string(dropped.rebuilds_done - start.rebuilds_done) + " rebuilds done, " +
+              std::to_string(dropped.prefabs_rebuilt - start.prefabs_rebuilt) + " prefabs rebuilt, group 12 " +
+              (named ? "named" : "not named"));
+    // The vertex back: the next rebuild (a decode recorded before may still come back stale) ends with B's cut.
+    check(game.WriteWords(PassKind::kBase, positions, g12.element, words),
+          label + ": the vertex could not be put back");
+    run_until([&]() { return serial(g12) != serial_before; }, 300, true,
+              label + ": the rebuild once the vertex is back");
+    const ff7rt::capture::Manager::Stats rebuilt = manager.stats();
+    verify(g12, cut_b, &stored, label);
+    for (int i = 0; i < 40; ++i) frames.Run();
+    check(manager.stats().stale_decodes == rebuilt.stale_decodes, label + ": stale decodes after the clean rebuild");
+    // A's mips back.
+    const uint32_t serial_b7c = serial(g12);
+    set_mips(g12, original_mips_first);
+    run_until([&]() { return serial(g12) != serial_b7c; }, 300, true, label + ": A's mips back");
+    verify(g12, cut_a, &stored, label + " A");
+    check(stored == stored_a[g12.element], label + ": group 12's triangles are not stored as in A");
+    const ff7rt::capture::Manager::Stats finish = manager.stats();
+    check(finish.decodes_unchecked == start.decodes_unchecked,
+          label + ": " + std::to_string(finish.decodes_unchecked - start.decodes_unchecked) +
+              " decodes taken as done without their counters");
+    if (check.wrong != wrong_before) {
+      std::printf("%s: FAILED (above)\n", label.c_str());
+      return;
+    }
+    std::printf("%s: a vertex of B's cut of group 12 moved 1 km: %llu rebuilds dropped as stale (%llu triangles), the "
+                "generation in use kept and no BLAS built from them, the group named; put back, rebuilt with B's "
+                "references (%llu dropped in all), then A's mips back with A's triangles; no decode without its "
+                "counters\n",
+                label.c_str(), static_cast<unsigned long long>(dropped.stale_decodes - start.stale_decodes),
+                static_cast<unsigned long long>(dropped.stale_triangles - start.stale_triangles),
+                static_cast<unsigned long long>(rebuilt.stale_decodes - start.stale_decodes));
+  };
+  if (movable) {
+    stale_rebuild("(7c) one list");
+    frames.late_base_list = true;
+    stale_rebuild("(7c) a base list submitted first");
+    frames.late_base_list = false;
   }
 
   manager.AtPresent();

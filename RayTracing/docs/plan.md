@@ -714,6 +714,25 @@ compute work comes before it in that list.
   once the data is back, and ends with the references' triangles. In session 23 the party goes from the load spot
   to session 17's place as in session 21: the stale count says whether streaming fed our decodes stale data, and
   the sun's pass, timed each present, whether the spike is gone.
+  Built 2026-11-15, (7c): `decode_core.hlsli` checks each entry against what Size gave it (the run's next placed
+  entry's offset, or the mesh's total) and each vertex against the meshlet's culling sphere, read from our copy of
+  the group's cull data (the in-game decode binds our copies as a second root SRV of the base pass survey and finds
+  the copy in its request's two free words; `capture_decode.hlsl` gets it as t7); stale triangles go to a fifth
+  counter. A decode with any is freed before its BLASes (the note: `Guard: group ... decode found N of its
+  triangles stale`; the log's new `Stale decodes` line a window), and the group is marked to copy its mips again:
+  a rebuild after rebuild_frames as any, a first generation no sooner than 30 frames after the dropped one began.
+  Readbacks are read in the order their lists were submitted (each slot numbered at `AtExecute`). Offline:
+  decode_test with Kalm's cull data: both groups decode with nothing stale; a vertex moved 1 km: exactly the 4 and
+  5 triangles using it stale and inactive, every other triangle bit for bit; a meshlet with one triangle fewer at
+  the Decode: its entries' 33 and 63 sized triangles stale, nothing else written. manager_test: Kalm's decodes never
+  stale; group 12's rebuild to B's mips with a vertex of B's cut moved 1 km: two rebuilds dropped (30 frames apart),
+  the generation in use and its BLASes kept, the group named; the vertex back, rebuilt with B's references, then
+  A's mips with A's triangles; the same with the base pass also in a list closed after the frame's but submitted
+  before it (`fake_frames.hpp` late_base_list), no decode taken without its counters. Mutation checks, each
+  failing a test: the bounds never failing (decode_test, manager_test), the sized count unchecked (decode_test), a
+  stale decode built anyway (manager_test), the readbacks in slot order (manager_test's late list: two decodes
+  without counters, 13 prefabs rebuilt from the stale one). Every other test line as before, all under GPU-based
+  validation.
   (6) Each late list's note says whether its scene's list was submitted before it.
   Built 2026-11-15, (1) and (3): the add-on records the shadow passes' skinned and GPU scene draws as it does the
   base pass's (casters; a prop's primitive IDs also at the cascades' `ATTRIBUTE1`), and a character drawn more than

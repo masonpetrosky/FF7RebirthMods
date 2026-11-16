@@ -31,7 +31,7 @@ r draws ./build/draws_test.exe $C/draws_f8775
 r survey ./build/survey_test.exe $C/survey_reference_f8775
 r masks ./build/masks_test.exe $C/masks_reference_f8775
 r cut ./build/cut_test.exe $C/cut_reference_f8775
-r decode ./build/decode_test.exe $C/decode_reference_f8775
+r decode ./build/decode_test.exe $C/decode_reference_f8775 --cull $C/cut_reference_chain12
 r flat_table ./build/flat_table_test.exe
 r pass_times ./build/pass_times_test.exe
 r view_layout ./build/view_layout_test.exe "$D" $C

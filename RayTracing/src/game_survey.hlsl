@@ -123,7 +123,7 @@ cbuffer Ours : register(b0, space99) {
   uint list_capacity;   // most work entries scanned
   uint soup_total;      // base pass: the soup buffer's size in triangles: every write is checked against it
   uint groups_x;        // base pass: groups per row of the decode dispatch
-  uint ours_unused0;
+  uint copies_bytes;    // base pass decode: our copies' size (Copies): every read is checked against it
   uint ours_unused1;
 };
 
@@ -143,7 +143,7 @@ static const uint kNotFound = 0xFFFFFFFFu;
 //           count and stride (structured; typed buffers: stride 0); culling pass: +40 a hash of the resident mips;
 //           base pass: +48 the group's origin (three floats)
 //   request r at +64 + 64 * 64 + 32 r: element found (or ~0), status (0 not here, 1 copied or done, 2 sizes differ,
-//           3 already done, 4 destination out of the arena), then (base pass decode requests) +8 four counters
+//           3 already done, 4 destination out of the arena), then (base pass decode requests) +8 five counters
 uint ElementAt(uint e) { return survey_offset + kHeader + e * kElementRecord; }
 uint RequestStatusAt(uint r) { return survey_offset + kHeader + kElements * kElementRecord + r * kRequestStatus; }
 
@@ -434,7 +434,8 @@ uint2 RequestState(uint r) {
 // references. Decode requests (Requests, 64 bytes each): fingerprint (two words), mode (1 size, 2 decode), status word
 // (in the arena: done when it holds the ticket, +60), then arena offsets: runs (16 bytes a mesh), entries (8 an entry),
 // mesh triangles (4 a mesh), entry offsets (4 an entry), mesh bases (4 a mesh); the group's first triangle in the soup
-// and its triangle count there; mesh count; entry count. The counters go to the request's status block (+8).
+// and its triangle count there; mesh count; entry count; then (+52) our copy of the group's cull data in Copies and
+// its meshlet count (0: no bounds; build 3 (7c)). The counters go to the request's status block (+8).
 //   SizeFromGame   (meshes / 64, requests): Size for mode 1 requests.
 //   PlaceFromGame  (requests): mode 2: each mesh's first triangle within the group's soup (the sizes' prefix sum).
 //   DecodeFromGame (groups_x, rows, requests): mode 2: Decode, one group per entry.
@@ -442,8 +443,10 @@ uint2 RequestState(uint r) {
 #if KIND == KIND_BASE
 RWByteAddressBuffer Soup : register(u2, space99);
 RWByteAddressBuffer UvSoup : register(u3, space99);  // 12 bytes per soup slot: three half2 UVs
+ByteAddressBuffer Copies : register(t1, space99);    // our copies: the requests' cull data (68 bytes a meshlet)
 
 static uint s_element, s_runs, s_entries, s_mesh_triangles, s_entry_offsets, s_mesh_base, s_soup_first, s_counters;
+static uint s_cull, s_cull_count;
 
 struct DecodeSizes {
   uint entry_count, meshlet_count, uvi_count, prim_count, vertex_count, mesh_count, soup_triangles, texcoord_count;
@@ -471,6 +474,10 @@ uint LoadEntryOffset(uint entry) { return Arena.Load(s_entry_offsets + entry * 4
 void StoreEntryOffset(uint entry, uint value) { Arena.Store(s_entry_offsets + entry * 4, value); }
 uint LoadMeshBase(uint mesh) { return Arena.Load(s_mesh_base + mesh * 4); }
 void StoreMeshTriangles(uint mesh, uint value) { Arena.Store(s_mesh_triangles + mesh * 4, value); }
+uint LoadMeshTriangles(uint mesh) { return Arena.Load(s_mesh_triangles + mesh * 4); }
+float4 LoadMeshletBounds(uint meshlet) {
+  return meshlet < s_cull_count ? asfloat(Copies.Load4(s_cull + meshlet * 68)) : float4(0, 0, 0, -1);
+}
 void StoreTriangle(uint slot, uint3 a, uint3 b, uint3 c) {
   const uint at = (s_soup_first + slot) * 36;
   Soup.Store3(at, a);
@@ -503,9 +510,11 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
   const uint4 offsets = Requests.Load4(at + 16);  // runs, entries, mesh triangles, entry offsets
   const uint mesh_base = Requests.Load(at + 32);
   const uint4 rest = Requests.Load4(at + 36);  // soup first, soup triangles, mesh count, entry count
+  const uint2 cull = Requests.Load2(at + 52);  // our copy of the cull data, its meshlet count
   if (!Fits(offsets.x, rest.z, 16) || !Fits(offsets.y, rest.w, 8) || !Fits(offsets.z, rest.z, 4) ||
       !Fits(offsets.w, rest.w, 4) || !Fits(mesh_base, rest.z, 4) || rest.x > soup_total ||
-      rest.y > soup_total - rest.x)
+      rest.y > soup_total - rest.x ||
+      (cull.y != 0 && (cull.x > copies_bytes || cull.y > (copies_bytes - cull.x) / 68)))
     return 4;
   s_element = element;
   s_runs = offsets.x;
@@ -514,6 +523,8 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
   s_entry_offsets = offsets.w;
   s_mesh_base = mesh_base;
   s_soup_first = rest.x;
+  s_cull = cull.x;
+  s_cull_count = cull.y;
   s_counters = RequestStatusAt(r) + 8;
   s.entry_count = rest.w;
   s.meshlet_count = ArraySize(1, element).x;

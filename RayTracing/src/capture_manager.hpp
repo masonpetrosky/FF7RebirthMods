@@ -312,6 +312,10 @@ class Manager {
     // Build 3 (7b): the environment's control points placed nowhere for not being a rigid placement; the sun's pass's
     // spikes (a pass several times its recent median) and the checks they started.
     uint64_t guarded_control_points = 0, pass_spikes = 0, spike_checks = 0;
+    // Build 3 (7c): decodes dropped as stale (a meshlet not what their cut and sizes saw: the game's mesh pool changed
+    // as it streamed) and their stale triangles; decodes taken as done with no counters (the record of the dispatch
+    // that ran one was not read first).
+    uint64_t stale_decodes = 0, stale_triangles = 0, decodes_unchecked = 0;
   };
   Stats stats();
 
@@ -496,7 +500,7 @@ class Manager {
     Range mesh_triangles, entry_offsets, mesh_base;  // in work_
     std::vector<uint32_t> triangles, bases;          // per mesh (read back) and their prefix sums
     Range soup;                                      // in soup_, in triangles
-    uint32_t decode_counters[4] = {};
+    uint32_t decode_counters[5] = {};  // decode_core.hlsli's, of the dispatch that ran the decode
     bool planned = false;  // the prefab states below are set
     std::vector<PrefabState> prefabs;
     std::vector<Range> blas;               // per prefab, its own (a reused one is the other generation's)
@@ -520,6 +524,7 @@ class Manager {
     uint64_t copied_mips_hash = 0;    // the mips the latest copy holds
     uint64_t mips_changed_frame = 0;  // when they first differed (0: they do not)
     uint64_t rebuild_frame = 0;       // when the last generation started
+    bool redo_copy = false;  // build 3 (7c): a decode was dropped as stale: the mips are copied again before the next
     CopyRequest copy[kPassKinds];     // culling, LOD, meshlet
     Range copies[kPassKinds][5];      // in copies_ (array 0 = control points)
     // Prefabs (PrimitiveInfos +0 first mesh, +4 last mesh), read back once.
@@ -598,6 +603,7 @@ class Manager {
     uint64_t frame = 0;
     ID3D12CommandQueue* queue = nullptr;
     uint64_t fence_value = 0;
+    uint64_t submit_order = 0;  // its list's submission (build 3 (7c): the slots are read in that order)
   };
   struct Queue {
     ID3D12Fence* fence = nullptr;
@@ -751,6 +757,8 @@ class Manager {
   PassTimes pass_times_;
   uint64_t last_spike_check_ = 0;  // our frame the last spike started a check in (0: never)
   static constexpr uint64_t kSpikeCheckFrames = 600;
+  // Build 3 (7c): a first generation dropped as stale starts again no sooner than this many frames after it began.
+  static constexpr uint64_t kStaleRetryFrames = 30;
   void SunPassTimed(double ms, uint64_t frame);
   static constexpr uint64_t kNoFrame = ~0ull;
   struct DrawBlock {
@@ -962,6 +970,8 @@ class Manager {
   static constexpr uint64_t kMaskIdleFrames = 120;   // after one that claimed nothing
   StatusWords copy_words_, work_words_;
   uint32_t next_ticket_ = 1, next_serial_ = 1;
+  uint64_t next_submit_order_ = 0;
+  std::vector<uint32_t> ready_slots_;  // at a present: the slots whose fences passed, in submission order
   std::vector<Slot> slots_;
   uint32_t next_slot_ = 0;
   std::unordered_map<ID3D12CommandQueue*, Queue> queues_;

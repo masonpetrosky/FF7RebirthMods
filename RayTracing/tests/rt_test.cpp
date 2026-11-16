@@ -165,7 +165,7 @@ bool Decode(Gpu& gpu, Group& g) {
   in.mesh_count = static_cast<uint32_t>(g.runs.size() / 4);
   ID3D12Resource* mesh_triangles = gpu.Uav(size_t{in.mesh_count} * 4);
   ID3D12Resource* entry_offsets = gpu.Uav(size_t{in.entry_count} * 4);
-  ID3D12Resource* counters = gpu.Uav(16);
+  ID3D12Resource* counters = gpu.Uav(32);
   keep.insert(keep.end(), {mesh_triangles, entry_offsets, counters});
   ff7rt::capture::DecodeOutputs out;
   out.mesh_triangles = mesh_triangles->GetGPUVirtualAddress();

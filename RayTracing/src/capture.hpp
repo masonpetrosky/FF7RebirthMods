@@ -48,15 +48,17 @@ struct DecodeInputs {
   D3D12_GPU_VIRTUAL_ADDRESS entries = 0;                // the cut's entries
   D3D12_GPU_VIRTUAL_ADDRESS runs = 0;                   // the cut's 16 bytes per mesh
   D3D12_GPU_VIRTUAL_ADDRESS mesh_base = 0;              // RecordDecode: uint per mesh, its first triangle in the soup
+  D3D12_GPU_VIRTUAL_ADDRESS cull_data = 0;  // 68 bytes per meshlet, +0 its culling sphere (build 3 (7c); 0: none)
   uint32_t meshlet_count = 0, uvi_count = 0, prim_count = 0;
   uint32_t vertex_count = 0;  // whole float3s in the positions copy
   uint32_t entry_count = 0, mesh_count = 0;
+  uint32_t cull_count = 0;  // meshlets with a record in cull_data
 };
 
 // Where the decode goes, all in UNORDERED_ACCESS state: per mesh its triangle count (uint), per entry its first
-// triangle within its mesh (uint, ~0 when skipped), the soup (36 bytes per triangle, `soup_triangles` of them) and 16
+// triangle within its mesh (uint, ~0 when skipped), the soup (36 bytes per triangle, `soup_triangles` of them) and 32
 // bytes of counters (entries skipped, triangles stored inactive or dropped for want of room, triangles stored, meshes
-// skipped).
+// skipped, triangles stale: decode_core.hlsli).
 struct DecodeOutputs {
   D3D12_GPU_VIRTUAL_ADDRESS mesh_triangles = 0;
   D3D12_GPU_VIRTUAL_ADDRESS entry_offsets = 0;

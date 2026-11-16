@@ -1,18 +1,26 @@
 // Offline test of the environment capture's decode (src/capture_decode.hlsl) on real game data: the mesh arrays of the
 // rendering groups one Kalm base-pass dispatch references and the triangles Python decodes from them
 // (tools/export_decode_reference.py writes both into one folder).
-// decode_test <folder> [--gbv]: for each group g<g>_*.bin found,
+// decode_test <folder> [--cull <folder>] [--gbv]: for each group g<g>_*.bin found (with --cull, its meshlets' cull
+// data g<g>_cull_data.bin from that folder, the cut reference's: their culling spheres bound the decode),
 //   1. the work list as cut-style runs (entries grouped by mesh) is sized, placed and decoded: every entry's offset,
-//      every mesh's triangle count and every triangle (bit for bit) must be the expected one, and nothing may be
-//      written past the soup;
+//      every mesh's triangle count and every triangle (bit for bit) must be the expected one, nothing stale, and
+//      nothing may be written past the soup;
 //   2. the same with corrupted data appended (meshlets past the game's limits or the copies' ends, wrapping ranges,
 //      vertex references out of range, an entry of another mesh, runs out of range, an empty run): each must be
 //      skipped or stored inactive, and counted exactly;
-//   3. case 2 with the soup five triangles short: those triangles dropped and counted, nothing written past the end.
+//   3. case 2 with the soup five triangles short: those triangles dropped and counted, nothing written past the end;
+//   4. (build 3 (7c)) one vertex moved 1 km, as a pool slot the game gave to another mesh would hold it: every
+//      triangle using it stored inactive and counted stale, every other one as in case 1;
+//   5. (build 3 (7c)) a meshlet's triangle count lowered between the Size and the Decode: the sized ranges of the
+//      entries of that meshlet stored inactive and counted stale, every other triangle as in case 1.
 // The Direct3D 12 debug layer is on (--gbv: GPU-based validation too). Exit code 0 when everything matches.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -38,6 +46,9 @@ struct Case {
   std::vector<bool> run_bad;                             // per mesh: the run lies outside the entries
   std::vector<bool> entry_skipped;                       // per entry
   std::vector<std::vector<Triangle>> triangles;          // per entry: its triangles, inactive ones all NaN
+  std::vector<uint32_t> cull;                            // 17 words per meshlet, its culling sphere first (or none)
+  std::vector<uint32_t> meshlets_at_decode;              // the meshlets as the Decode finds them (empty: as Size)
+  std::vector<std::vector<bool>> stale;                  // per entry, per triangle: stale (empty: none)
   uint32_t mesh_count() const { return static_cast<uint32_t>(runs.size() / 4); }
   uint32_t entry_count() const { return static_cast<uint32_t>(entries.size() / 2); }
 };
@@ -52,9 +63,11 @@ Triangle Vertex3(const Case& c, uint32_t v) {
 }
 
 // The real group: the exported work list (mesh = i % 7) regrouped into runs, its triangles from the reference.
-bool LoadCase(const std::filesystem::path& folder, int g, Case* c) {
+bool LoadCase(const std::filesystem::path& folder, const std::filesystem::path& cull_folder, int g, Case* c) {
   const auto file = [&](const char* name) { return folder / ("g" + std::to_string(g) + "_" + name + ".bin"); };
   if (!std::filesystem::exists(file("expected"))) return false;
+  const std::filesystem::path cull = cull_folder / ("g" + std::to_string(g) + "_cull_data.bin");
+  if (!cull_folder.empty() && std::filesystem::exists(cull)) c->cull = ff7rt::test::ReadArray<uint32_t>(cull);
   c->meshlets = ff7rt::test::ReadArray<uint32_t>(file("meshlets"));
   c->uvi = ff7rt::test::ReadArray<uint32_t>(file("uvi"));
   c->prim = ff7rt::test::ReadArray<uint32_t>(file("prim"));
@@ -131,8 +144,74 @@ Case Corrupt(const Case& real) {
   return c;
 }
 
+// The vertices (indices into the positions) of triangle t of meshlet k, as the arrays hold them.
+std::vector<uint32_t> TriangleVertices(const Case& c, const std::vector<uint32_t>& meshlets, uint32_t k, uint32_t t) {
+  const uint32_t vertex_offset = meshlets[k * 4 + 1], triangle_offset = meshlets[k * 4 + 3];
+  const uint32_t packed = c.prim[triangle_offset + t];
+  std::vector<uint32_t> v;
+  for (int j = 0; j < 3; ++j) v.push_back(c.uvi[vertex_offset + ((packed >> (10 * j)) & 1023u)]);
+  return v;
+}
+
+uint32_t CullCount(const Case& c) { return static_cast<uint32_t>(c.cull.size() / 17); }
+
+// Case 4: the first vertex of the first triangle of the first entry with bounds moved 1 km along x.
+Case MoveVertex(const Case& real, uint32_t* moved_vertex) {
+  Case c = real;
+  c.stale.assign(c.entry_count(), {});
+  uint32_t v = ~0u;
+  for (uint32_t e = 0; e < c.entry_count() && v == ~0u; ++e) {
+    const uint32_t k = c.entries[e * 2 + 1];
+    if (!c.entry_skipped[e] && k < CullCount(c) && !c.triangles[e].empty())
+      v = TriangleVertices(c, c.meshlets, k, 0)[0];
+  }
+  *moved_vertex = v;
+  if (v == ~0u) return c;
+  float x;
+  memcpy(&x, &c.positions[size_t{v} * 3], 4);
+  x += 1e5f;
+  memcpy(&c.positions[size_t{v} * 3], &x, 4);
+  for (uint32_t e = 0; e < c.entry_count(); ++e) {
+    c.stale[e].assign(c.triangles[e].size(), false);
+    const uint32_t k = c.entries[e * 2 + 1];
+    if (c.entry_skipped[e]) continue;
+    for (uint32_t t = 0; t < c.triangles[e].size(); ++t) {
+      const std::vector<uint32_t> vs = TriangleVertices(c, c.meshlets, k, t);
+      if (std::find(vs.begin(), vs.end(), v) == vs.end()) continue;
+      if (k < CullCount(c)) {
+        c.stale[e][t] = true;
+        c.triangles[e][t] = Triangle(9, kNaN);
+      } else {
+        for (int j = 0; j < 3; ++j)
+          if (vs[j] == v) c.triangles[e][t][j * 3] = c.positions[size_t{v} * 3];
+      }
+    }
+  }
+  return c;
+}
+
+// Case 5: the meshlet of the first entry with at least two triangles has one triangle fewer when the Decode reads it.
+Case LowerCount(const Case& real, uint32_t* lowered_meshlet) {
+  Case c = real;
+  c.stale.assign(c.entry_count(), {});
+  uint32_t k = ~0u;
+  for (uint32_t e = 0; e < c.entry_count() && k == ~0u; ++e)
+    if (!c.entry_skipped[e] && c.triangles[e].size() >= 2) k = c.entries[e * 2 + 1];
+  *lowered_meshlet = k;
+  if (k == ~0u) return c;
+  c.meshlets_at_decode = c.meshlets;
+  --c.meshlets_at_decode[k * 4 + 2];
+  for (uint32_t e = 0; e < c.entry_count(); ++e) {
+    c.stale[e].assign(c.triangles[e].size(), false);
+    if (c.entry_skipped[e] || c.entries[e * 2 + 1] != k) continue;
+    c.stale[e].assign(c.triangles[e].size(), true);
+    c.triangles[e].assign(c.triangles[e].size(), Triangle(9, kNaN));
+  }
+  return c;
+}
+
 struct Counts {
-  uint32_t skipped_entries = 0, inactive = 0, stored = 0, skipped_meshes = 0;
+  uint32_t skipped_entries = 0, inactive = 0, stored = 0, skipped_meshes = 0, stale = 0;
   bool operator==(const Counts&) const = default;
 };
 
@@ -153,11 +232,16 @@ bool RunCase(Gpu& gpu, const Case& c, uint32_t short_by, const char* label) {
   in.vertex_count = static_cast<uint32_t>(c.positions.size() / 3);
   in.entry_count = c.entry_count();
   in.mesh_count = c.mesh_count();
+  ID3D12Resource* cull = c.cull.empty() ? nullptr : gpu.Upload(c.cull);
+  if (cull != nullptr) {
+    in.cull_data = cull->GetGPUVirtualAddress();
+    in.cull_count = CullCount(c);
+  }
   const uint32_t meshes = c.mesh_count(), entries = c.entry_count();
 
   ID3D12Resource* mesh_triangles = gpu.Uav(size_t{meshes} * 4, kFill);
   ID3D12Resource* entry_offsets = gpu.Uav(size_t{entries} * 4, kFill);
-  ID3D12Resource* counters = gpu.Uav(16, kFill);
+  ID3D12Resource* counters = gpu.Uav(32, kFill);
   ff7rt::capture::DecodeOutputs out;
   out.mesh_triangles = mesh_triangles->GetGPUVirtualAddress();
   out.entry_offsets = entry_offsets->GetGPUVirtualAddress();
@@ -195,11 +279,13 @@ bool RunCase(Gpu& gpu, const Case& c, uint32_t short_by, const char* label) {
   ID3D12Resource* base_buffer = gpu.Upload(mesh_base);
   ID3D12Resource* soup = gpu.Uav((size_t{total} + kGuard) * 36, kFill);
   in.mesh_base = base_buffer->GetGPUVirtualAddress();
+  ID3D12Resource* meshlets_at_decode = c.meshlets_at_decode.empty() ? nullptr : gpu.Upload(c.meshlets_at_decode);
+  if (meshlets_at_decode != nullptr) in.meshlets = meshlets_at_decode->GetGPUVirtualAddress();
   out.soup = soup->GetGPUVirtualAddress();
   out.soup_triangles = total - short_by;
   gpu.Run([&](ID3D12GraphicsCommandList* list) { ff7rt::capture::RecordDecode(list, in, out); });
   const std::vector<uint32_t> got_soup = gpu.ReadArray<uint32_t>(soup, (size_t{total} + kGuard) * 9);
-  const std::vector<uint32_t> got_counters = gpu.ReadArray<uint32_t>(counters, 4);
+  const std::vector<uint32_t> got_counters = gpu.ReadArray<uint32_t>(counters, 5);
 
   // Every triangle in its place (or untouched past the end), nothing else written past the end, exact counts.
   Counts want;
@@ -219,7 +305,8 @@ bool RunCase(Gpu& gpu, const Case& c, uint32_t short_by, const char* label) {
         const size_t slot = size_t{mesh_base[mesh]} + want_offsets[e] + t;
         const Triangle& tri = c.triangles[e][t];
         const bool dropped = slot >= out.soup_triangles, inactive = tri[0] == kNaN;
-        dropped || inactive ? ++want.inactive : ++want.stored;
+        const bool stale = e < c.stale.size() && t < c.stale[e].size() && c.stale[e][t];
+        dropped || (inactive && !stale) ? ++want.inactive : stale ? ++want.stale : ++want.stored;
         if (dropped) continue;
         covered[slot] = true;
         if (!std::equal(tri.begin(), tri.end(), got_soup.begin() + slot * 9) && ++wrong <= 3)
@@ -233,15 +320,18 @@ bool RunCase(Gpu& gpu, const Case& c, uint32_t short_by, const char* label) {
     if (covered[slot]) continue;
     for (int i = 0; i < 9; ++i) stray += got_soup[slot * 9 + i] != 0xCDCDCDCDu;
   }
-  const Counts got = {got_counters[0], got_counters[1], got_counters[2], got_counters[3]};
+  const Counts got = {got_counters[0], got_counters[1], got_counters[2], got_counters[3], got_counters[4]};
   const bool pass = wrong == 0 && stray == 0 && got == want;
   std::printf("%s: %u meshes, %u entries, %u triangles in the soup of %u: counters (skipped entries %u, inactive or "
-              "dropped %u, stored %u, skipped meshes %u), expected (%u, %u, %u, %u); %d wrong, %zu stray words: %s\n",
+              "dropped %u, stored %u, skipped meshes %u, stale %u), expected (%u, %u, %u, %u, %u); %d wrong, %zu stray "
+              "words: %s\n",
               label, meshes, entries, total, out.soup_triangles, got.skipped_entries, got.inactive, got.stored,
-              got.skipped_meshes, want.skipped_entries, want.inactive, want.stored, want.skipped_meshes, wrong, stray,
-              pass ? "ok" : "WRONG");
+              got.skipped_meshes, got.stale, want.skipped_entries, want.inactive, want.stored, want.skipped_meshes,
+              want.stale, wrong, stray, pass ? "ok" : "WRONG");
   for (ID3D12Resource* r : inputs) r->Release();
   for (ID3D12Resource* r : {mesh_triangles, entry_offsets, counters, base_buffer, soup}) r->Release();
+  for (ID3D12Resource* r : {cull, meshlets_at_decode})
+    if (r != nullptr) r->Release();
   return pass;
 }
 
@@ -249,10 +339,16 @@ bool RunCase(Gpu& gpu, const Case& c, uint32_t short_by, const char* label) {
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::printf("usage: decode_test <folder written by export_decode_reference.py> [--gbv]\n");
+    std::printf("usage: decode_test <folder written by export_decode_reference.py> [--cull <cut reference folder>] "
+                "[--gbv]\n");
     return 2;
   }
-  const bool gbv = argc > 2 && std::string(argv[2]) == "--gbv";
+  bool gbv = false;
+  std::filesystem::path cull_folder;
+  for (int i = 2; i < argc; ++i) {
+    if (std::string(argv[i]) == "--gbv") gbv = true;
+    if (std::string(argv[i]) == "--cull" && i + 1 < argc) cull_folder = argv[++i];
+  }
   Gpu gpu;
   if (!gpu.Init(gbv)) return 2;
   std::string error;
@@ -263,13 +359,27 @@ int main(int argc, char** argv) {
   int groups = 0, failed = 0;
   for (int g = 0; g < 256; ++g) {
     Case real;
-    if (!LoadCase(argv[1], g, &real)) continue;
+    if (!LoadCase(argv[1], cull_folder, g, &real)) continue;
     ++groups;
     const std::string name = "group " + std::to_string(g);
     const Case bad = Corrupt(real);
-    failed += !RunCase(gpu, real, 0, name.c_str());
+    failed += !RunCase(gpu, real, 0, (name + (real.cull.empty() ? "" : ", bounded by its cull data")).c_str());
     failed += !RunCase(gpu, bad, 0, (name + " corrupted").c_str());
     failed += !RunCase(gpu, bad, 5, (name + " corrupted, soup 5 short").c_str());
+    if (real.cull.empty()) continue;
+    uint32_t vertex = 0, meshlet = 0;
+    const Case moved = MoveVertex(real, &vertex);
+    const Case lowered = LowerCount(real, &meshlet);
+    if (vertex == ~0u || meshlet == ~0u) {
+      std::printf("%s: no vertex to move or meshlet to lower\n", name.c_str());
+      ++failed;
+      continue;
+    }
+    const std::string moved_name = name + ", vertex " + std::to_string(vertex) + " moved 1 km";
+    const std::string lowered_name =
+        name + ", meshlet " + std::to_string(meshlet) + " one triangle fewer at the Decode";
+    failed += !RunCase(gpu, moved, 0, moved_name.c_str());
+    failed += !RunCase(gpu, lowered, 0, lowered_name.c_str());
   }
   const UINT64 errors = gpu.DebugErrors();
   const bool pass = groups > 0 && failed == 0 && errors == 0;

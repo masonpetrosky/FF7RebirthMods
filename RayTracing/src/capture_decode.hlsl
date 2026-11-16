@@ -17,11 +17,13 @@ ByteAddressBuffer Positions : register(t3);            // float3 per vertex
 ByteAddressBuffer Entries : register(t4);              // the cut's uint2 (mesh, meshlet) per entry
 ByteAddressBuffer Runs : register(t5);                 // the cut's 16 bytes per mesh: entry count, first entry, ...
 ByteAddressBuffer MeshBase : register(t6);             // Decode: uint per mesh, its first triangle in the soup
+ByteAddressBuffer CullData : register(t7);             // 68 bytes per meshlet: +0 its culling sphere (build 3 (7c))
 
 RWByteAddressBuffer MeshTriangles : register(u0);  // Size: uint per mesh
 RWByteAddressBuffer EntryOffsets : register(u1);   // Size: uint per entry, first triangle within its mesh (~0: skipped)
 RWByteAddressBuffer Soup : register(u2);           // Decode: 36 bytes per triangle
-// 0 entries skipped, 4 triangles stored inactive or dropped (no room), 8 triangles stored, 12 meshes skipped.
+// 0 entries skipped, 4 triangles stored inactive or dropped (no room), 8 triangles stored, 12 meshes skipped, 16
+// triangles stale (decode_core.hlsli); 32 bytes.
 RWByteAddressBuffer Counters : register(u3);
 
 cbuffer Constants : register(b0) {
@@ -33,6 +35,7 @@ cbuffer Constants : register(b0) {
   uint mesh_count;
   uint soup_triangles;  // Decode: the soup's size
   uint groups_x;        // Decode: groups per row of the dispatch
+  uint cull_count;      // meshlets with a record in CullData (0: no bounds)
 };
 
 struct DecodeSizes {
@@ -63,6 +66,10 @@ uint LoadEntryOffset(uint entry) { return EntryOffsets.Load(entry * 4); }
 void StoreEntryOffset(uint entry, uint value) { EntryOffsets.Store(entry * 4, value); }
 uint LoadMeshBase(uint mesh) { return MeshBase.Load(mesh * 4); }
 void StoreMeshTriangles(uint mesh, uint value) { MeshTriangles.Store(mesh * 4, value); }
+uint LoadMeshTriangles(uint mesh) { return MeshTriangles.Load(mesh * 4); }
+float4 LoadMeshletBounds(uint meshlet) {
+  return meshlet < cull_count ? asfloat(CullData.Load4(meshlet * 68)) : float4(0, 0, 0, -1);
+}
 void StoreTriangle(uint slot, uint3 a, uint3 b, uint3 c) {
   const uint at = slot * 36;
   Soup.Store3(at, a);
@@ -77,7 +84,10 @@ void AddCounter(uint which, uint value) {
 
 #include "decode_core.hlsli"
 
-[numthreads(1, 1, 1)] void ClearCounters() { Counters.Store4(0, uint4(0, 0, 0, 0)); }
+[numthreads(1, 1, 1)] void ClearCounters() {
+  Counters.Store4(0, uint4(0, 0, 0, 0));
+  Counters.Store4(16, uint4(0, 0, 0, 0));
+}
 
 [numthreads(64, 1, 1)] void Size(uint3 thread : SV_DispatchThreadID) {
   if (thread.x < mesh_count) SizeMesh(Sizes(), thread.x);

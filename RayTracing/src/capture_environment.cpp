@@ -184,6 +184,10 @@ void Manager::Advance(Group& g) {
       r.entry_offsets = offsets.offset;
       r.mesh_count = meshes;
       r.entry_count = n.cut_counters[0];
+      if (g.copies[kM][1].bytes != 0) {  // the meshlets' bounds the decode checks each vertex against (build 3 (7c))
+        r.cull_data = g.copies[kM][1].offset;
+        r.cull_count = g.counts[kM][1];
+      }
     }
   }
   if (n.stage == Stage::kDecode && n.decode.mode == 0) {
@@ -271,6 +275,12 @@ void Manager::PlanRebuilds() {
   std::vector<Group*> waiting;
   for (auto& [fp, g] : groups_) {
     if (g.active.stage == Stage::kNone && g.next.stage == Stage::kNone) {
+      if (g.redo_copy) {  // build 3 (7c): a first generation dropped as stale: its mips copied again first
+        if (frame_ - g.rebuild_frame < kStaleRetryFrames || !PlanCopy(g, PassKind::kCulling, kMipsMask)) continue;
+        g.copied_mips_hash = g.mips_hash;
+        g.mips_changed_frame = 0;
+        g.redo_copy = false;
+      }
       StartGeneration(g);
       continue;
     }
@@ -280,7 +290,8 @@ void Manager::PlanRebuilds() {
       if (g.next.stage == Stage::kBuild || frame_ - g.next.since < settings_.stuck_frames) ++rebuilding;
       continue;
     }
-    if (g.copy[kC].done && g.mips_hash != g.copied_mips_hash && frame_ - g.rebuild_frame >= settings_.rebuild_frames)
+    if (g.copy[kC].done && (g.mips_hash != g.copied_mips_hash || g.redo_copy) &&
+        frame_ - g.rebuild_frame >= settings_.rebuild_frames)
       waiting.push_back(&g);
   }
   std::sort(waiting.begin(), waiting.end(),
@@ -290,6 +301,7 @@ void Manager::PlanRebuilds() {
     if (!PlanCopy(*g, PassKind::kCulling, kMipsMask)) break;  // no room: later
     g->copied_mips_hash = g->mips_hash;
     g->mips_changed_frame = 0;
+    g->redo_copy = false;
     StartGeneration(*g);
     ++rebuilding;
     ++stats_.rebuilds;
@@ -799,10 +811,33 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     if (n.stage != Stage::kDecode || n.decode.mode != 2 || n.decode.ticket != s.requests[i].second ||
         (status != 1 && status != 3))
       continue;
-    if (status == 1) memcpy(n.decode_counters, record.request_counters[i], sizeof(n.decode_counters));
+    if (status == 1)
+      memcpy(n.decode_counters, record.request_counters[i], sizeof(n.decode_counters));
+    else
+      ++stats_.decodes_unchecked;  // the record of the dispatch that ran it was not read before this one
     work_words_.Give(n.decode.status_word, frame_);
     n.decode.status_word = kNoWord;
     ++stats_.decodes_done;
+    if (n.decode_counters[4] != 0) {
+      // Build 3 (7c): stale, so dropped before any BLAS is built from it; the group is copied and cut again (the
+      // generation in use, if any, stays).
+      ++stats_.stale_decodes;
+      stats_.stale_triangles += n.decode_counters[4];
+      if (guard_notes_ < kGuardNotesPerWindow) {
+        ++guard_notes_;
+        char line[400];
+        snprintf(line, sizeof(line),
+                 "Guard: group %s's decode found %u of its triangles stale (a meshlet whose triangle count or vertices "
+                 "are not what its cut and sizes saw: the game's mesh pool changed as it streamed); that %s is "
+                 "dropped, the group copied and cut again.",
+                 Hex(g.fingerprint).c_str(), n.decode_counters[4],
+                 g.active.stage == Stage::kComplete ? "rebuild" : "first generation");
+        Note(line);
+      }
+      FreeGeneration(n);
+      g.redo_copy = true;
+      continue;
+    }
     if (g.active.stage != Stage::kComplete) {
       char line[256];
       snprintf(line, sizeof(line),

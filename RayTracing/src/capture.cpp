@@ -26,30 +26,38 @@ ID3D12PipelineState* g_decode_clear = nullptr;
 ID3D12PipelineState* g_size = nullptr;
 ID3D12PipelineState* g_decode = nullptr;
 
-// Eight root constants at b0 for both root signatures.
-constexpr UINT kConstants = 8;
+// Root constants at b0: the cut's eight, the decode's nine.
+constexpr UINT kConstants = 8, kDecodeConstants = 9;
 
 // Binds the decode root signature's arguments. Size does not read mesh_base or write the soup; those slots get
 // another valid address of the same call when they are not set yet.
 void BindDecode(ID3D12GraphicsCommandList* list, const DecodeInputs& in, const DecodeOutputs& out, uint32_t groups_x) {
   list->SetComputeRootSignature(g_decode_root);
-  const D3D12_GPU_VIRTUAL_ADDRESS srvs[7] = {in.meshlets, in.unique_vertex_indices, in.primitive_indices, in.positions,
-                                             in.entries,  in.runs, in.mesh_base != 0 ? in.mesh_base : in.runs};
-  for (UINT i = 0; i < 7; ++i) list->SetComputeRootShaderResourceView(i, srvs[i]);
-  list->SetComputeRootUnorderedAccessView(7, out.mesh_triangles);
-  list->SetComputeRootUnorderedAccessView(8, out.entry_offsets);
-  list->SetComputeRootUnorderedAccessView(9, out.soup != 0 ? out.soup : out.mesh_triangles);
-  list->SetComputeRootUnorderedAccessView(10, out.counters);
-  const uint32_t constants[kConstants] = {in.entry_count,  in.meshlet_count, in.uvi_count,        in.prim_count,
-                                          in.vertex_count, in.mesh_count,    out.soup_triangles, groups_x};
-  list->SetComputeRoot32BitConstants(11, kConstants, constants, 0);
+  const D3D12_GPU_VIRTUAL_ADDRESS srvs[8] = {in.meshlets,
+                                             in.unique_vertex_indices,
+                                             in.primitive_indices,
+                                             in.positions,
+                                             in.entries,
+                                             in.runs,
+                                             in.mesh_base != 0 ? in.mesh_base : in.runs,
+                                             in.cull_data != 0 ? in.cull_data : in.runs};
+  for (UINT i = 0; i < 8; ++i) list->SetComputeRootShaderResourceView(i, srvs[i]);
+  list->SetComputeRootUnorderedAccessView(8, out.mesh_triangles);
+  list->SetComputeRootUnorderedAccessView(9, out.entry_offsets);
+  list->SetComputeRootUnorderedAccessView(10, out.soup != 0 ? out.soup : out.mesh_triangles);
+  list->SetComputeRootUnorderedAccessView(11, out.counters);
+  const uint32_t cull_count = in.cull_data != 0 ? in.cull_count : 0;
+  const uint32_t constants[kDecodeConstants] = {in.entry_count,  in.meshlet_count, in.uvi_count,
+                                                in.prim_count,   in.vertex_count,  in.mesh_count,
+                                                out.soup_triangles, groups_x,     cull_count};
+  list->SetComputeRoot32BitConstants(12, kDecodeConstants, constants, 0);
 }
 
 }  // namespace
 
 bool Initialize(ID3D12Device* device, std::string* error) {
   g_cut_root = compute::MakeRoot(device, 6, 3, kConstants, "cut", error);
-  g_decode_root = g_cut_root != nullptr ? compute::MakeRoot(device, 7, 4, kConstants, "decode", error) : nullptr;
+  g_decode_root = g_cut_root != nullptr ? compute::MakeRoot(device, 8, 4, kDecodeConstants, "decode", error) : nullptr;
   if (g_decode_root == nullptr) return false;
   g_clear = MakePipeline(device, g_cut_root, kCaptureClearCounters, sizeof(kCaptureClearCounters), "cut clear", error);
   g_cut = MakePipeline(device, g_cut_root, kCaptureCut, sizeof(kCaptureCut), "cut", error);

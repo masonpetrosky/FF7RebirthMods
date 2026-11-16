@@ -51,6 +51,9 @@ struct Outputs {
   D3D12_GPU_VIRTUAL_ADDRESS masks = 0;       // masked prepass: the mask pool (kMaskSlotBytes a slot)
   uint32_t soup_triangles = 0;               // their size
   uint32_t max_meshes = 0, max_entries = 0;  // base pass: the largest mesh and entry counts among the requests
+  // Base pass decode (build 3 (7c)): our copies, read for the requests' cull data (a root SRV: set with the soup).
+  D3D12_GPU_VIRTUAL_ADDRESS copies = 0;
+  uint32_t copies_bytes = 0;
 };
 
 bool Initialize(ID3D12Device* device, std::string* error);
@@ -70,12 +73,14 @@ void WriteRequest(void* destination, uint64_t fingerprint, uint32_t mask, uint32
 
 // A base pass decode request (game_survey.hlsl, "Base pass only"): mode 1 sizes the group's meshes (mesh triangles
 // and entry offsets), mode 2 places them (mesh bases) and decodes them into the soup from soup_first on. Arena
-// offsets of the cut's runs and entries and of the decode's own arrays.
+// offsets of the cut's runs and entries and of the decode's own arrays; and our copy of the group's cull data (build 3
+// (7c): the meshlets' bounds the decode checks each vertex against; cull_count 0: none).
 struct DecodeRequest {
   uint64_t fingerprint = 0;
   uint32_t mode = 0, status_word = 0, ticket = 0;  // the status word and ticket as for copy requests
   uint32_t runs = 0, entries = 0, mesh_triangles = 0, entry_offsets = 0, mesh_base = 0;
   uint32_t soup_first = 0, soup_triangles = 0, mesh_count = 0, entry_count = 0;
+  uint32_t cull_data = 0, cull_count = 0;  // in our copies: offset, meshlets
 };
 void WriteDecodeRequest(void* destination, const DecodeRequest& request);
 
@@ -109,7 +114,7 @@ struct SurveyRecord {
   uint32_t work_count = 0, scanned = 0, past_elements = 0, group_base = 0, count_index = 0;
   ElementInfo elements[kElements];
   uint32_t request_element[kMaxRequests] = {}, request_status[kMaxRequests] = {};
-  uint32_t request_counters[kMaxRequests][4] = {};  // base pass decode requests: decode_core.hlsli's counters
+  uint32_t request_counters[kMaxRequests][5] = {};  // base pass decode requests: decode_core.hlsli's counters
 };
 
 // Request status codes.

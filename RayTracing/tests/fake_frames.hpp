@@ -98,6 +98,10 @@ class FakeFrames {
   // draws), each closed and submitted before the frame's list, as Unreal's worker threads record a pass in several
   // lists; 0: in the frame's list.
   uint32_t draw_lists = 0;
+  // Build 3 (7c): when set, the base pass is also drawn in a list of its own closed after the frame's list but
+  // submitted before it (the game records lists on several threads and closes them in another order than it submits
+  // them): the frame's list's base pass survey then finds each decode request done by that one.
+  bool late_base_list = false;
   // A lighting list after the frame's list: the scene of the frame's view at the sun's draw, as in game (no pass).
   bool sun_scene = false;
   std::function<void()> lighting;     // when set, runs after the frame's lists and before its present
@@ -199,6 +203,20 @@ class FakeFrames {
     QueryPerformanceCounter(&t1);
     list->Close();
     QueryPerformanceCounter(&t2);
+    ID3D12CommandAllocator* base_allocator = nullptr;
+    ID3D12GraphicsCommandList* base_list = nullptr;
+    if (late_base_list && base && manager_.Wants(PassKind::kBase)) {
+      gpu_.NewList(&base_allocator, &base_list);
+      base_list->SetDescriptorHeaps(1, &game_.heap);
+      capture::ListWork base_work;
+      manager_.AtBaseDispatch(&base_work, game_.bindings[static_cast<int>(PassKind::kBase)], game_.heap,
+                              capture::DepthInfo{});
+      manager_.AtClose(base_list, &base_work);
+      base_list->Close();
+      manager_.AtExecute(gpu_.queue(), &base_work);
+      ID3D12CommandList* base_lists[] = {base_list};
+      gpu_.queue()->ExecuteCommandLists(1, base_lists);
+    }
     manager_.AtExecute(gpu_.queue(), &work_);
     ID3D12CommandList* lists[] = {list};
     gpu_.queue()->ExecuteCommandLists(1, lists);
@@ -223,7 +241,8 @@ class FakeFrames {
       }
     }
     for (IUnknown* u :
-         std::initializer_list<IUnknown*>{list, allocator, sun_list, sun_allocator, shadow_list, shadow_allocator})
+         std::initializer_list<IUnknown*>{list, allocator, sun_list, sun_allocator, shadow_list, shadow_allocator,
+                                          base_list, base_allocator})
       compute::Release(u);
     for (auto& [a, l] : draw_lists_made) {
       compute::Release(l);

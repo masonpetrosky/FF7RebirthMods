@@ -339,6 +339,8 @@ void Manager::Shutdown() {
   ring_info_.clear();
   pass_times_.Clear();
   last_spike_check_ = 0;
+  next_submit_order_ = 0;
+  ready_slots_.clear();
   bone_rows_.clear();
   sections_.clear();
   draw_frames_ = 0;
@@ -636,6 +638,9 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
       out.soup_triangles = soup_triangles_;
       out.max_meshes = max_meshes;
       out.max_entries = max_entries;
+      Use(list, copies_, &work->copies, ListWork::State::kRead);  // the requests' cull data (build 3 (7c))
+      out.copies = copies_->GetGPUVirtualAddress();
+      out.copies_bytes = copies_bytes_;
     }
     survey::Record(list, base.game, out);
     work->records.push_back(slot);
@@ -828,6 +833,7 @@ void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
       for (const uint32_t slot : work->records) {
         slots_[slot].state = SlotState::kSubmitted;
         slots_[slot].queue = queue;
+        slots_[slot].submit_order = next_submit_order_++;
         q.submitted.push_back(slot);
       }
     }
@@ -1212,16 +1218,24 @@ void Manager::AtPresent() {
     q.submitted.clear();
   }
   std::vector<uint32_t> lost;
+  ready_slots_.clear();
   for (uint32_t i = 0; i < kSlots; ++i) {
     Slot& s = slots_[i];
     if (s.state == SlotState::kInFlight) {
       const auto q = queues_.find(s.queue);
       if (q == queues_.end() || q->second.fence->GetCompletedValue() < s.fence_value) continue;
-      Process(i);
-      s.state = SlotState::kFree;
+      ready_slots_.push_back(i);
     } else if (s.state == SlotState::kRecorded && frame_ - s.frame > 600) {
       lost.push_back(i);  // recorded but never submitted
     }
+  }
+  // Read in the order their lists were submitted, the order the GPU ran them in (build 3 (7c): a decode's counters
+  // come from the dispatch that ran it, read before those that found it done).
+  std::sort(ready_slots_.begin(), ready_slots_.end(),
+            [&](uint32_t a, uint32_t b) { return slots_[a].submit_order < slots_[b].submit_order; });
+  for (const uint32_t i : ready_slots_) {
+    Process(i);
+    slots_[i].state = SlotState::kFree;
   }
   if (!lost.empty()) {
     stats_.dropped_slots += lost.size();
@@ -1387,6 +1401,14 @@ std::vector<std::string> Manager::Report() {
              d(n.guarded_character_triangles, o.guarded_character_triangles),
              d(n.guarded_prop_triangles, o.guarded_prop_triangles), d(n.guarded_instances, o.guarded_instances),
              d(n.guarded_control_points, o.guarded_control_points), d(n.checks_named, o.checks_named));
+    lines.push_back(line);
+  }
+  {
+    snprintf(line, sizeof(line),
+             "Stale decodes (build 3 (7c)): dropped %llu (%llu triangles of meshlets not what their cut and sizes "
+             "saw); decodes taken as done without their counters %llu.",
+             d(n.stale_decodes, o.stale_decodes), d(n.stale_triangles, o.stale_triangles),
+             d(n.decodes_unchecked, o.decodes_unchecked));
     lines.push_back(line);
   }
   {
