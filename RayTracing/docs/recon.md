@@ -1008,7 +1008,8 @@ before it the user saw "a lot of shadow flickering", so the game was quit and se
 
 ## Session 25 (2026-11-15 22:48-22:54, build 3 (5f) and (5d) fixed, 30e3ef3): the deck's cost with one BLAS a character
 
-`captures/session25`: the log, the check images, the build's add-on and PDB. FF7RebirthMods'
+`captures/session25`: the check images, the build's add-on and PDB (its log was not kept: the next game start
+wrote ReShade.log anew; the numbers below are from it as it was). FF7RebirthMods'
 `captures/perf/2026-11-15-deck-raytracing-5d`. At session 17's place on the deck the perf run as session 21's
 (`perf_session.py --only 6 --profile-off`). No flicker.
 - The deck was busier than in session 21: 1,640 skinned draws a frame (124 pipelines; session 21: 1,295 and 104),
@@ -1023,6 +1024,31 @@ before it the user saw "a lot of shadow flickering", so the game was quit and se
   section and now every character each present), the allocators' `Tick` 0.36%; malloc and free still 0.81%.
 - Next for the cost: the present's work (the unseen sections and characters swept once in a while, not every
   present), then (5g) for the GPU.
+
+## Session 26 (2026-11-15 23:18-23:31, build 3 (5g), 2b19887): the deck under 1.5 ms; (5g) flickers and is removed
+
+`captures/session26` (the log, the check images, the build's add-on and PDB) and `captures/session26b` (the same
+build with `FarCharacterCm=0`: its log and check images); FF7RebirthMods' `captures/perf/2026-11-15-deck-raytracing-5g`
+and `...-5g-off`. At session 17's place on the deck, the perf run as session 25's (`perf_session.py --only 6
+--profile-off`), twice.
+- With (5g): about 396 characters taken a frame (476-500 in a BLAS each; session 25: 429-430), the game's own frame
+  11.26-11.38 ms (session 25: 10.11-10.14). Ours 79.3-81.9 fps (12.16-12.51 ms), the game's 87.3-88.3: 1.07-1.12 ms
+  a frame (session 25: 1.39-1.56), GPU busy 1.17-1.18 ms more. Each 10 s about 186,000 character refits, 131,000 kept
+  (far ones on one frame in two: about 82% of the characters were past 20 m) and 5,000 builds. Our GPU work 1.04 ms
+  a present: the characters and props 0.48 (session 25: 0.54), the scene 0.21, the pass 0.33. The check 98.7% within
+  1%, no guard.
+- The user: "a few further away shadows on characters are flickering", with ours only ("not the base shadows"). The
+  game shades this frame's pose, and a far character's kept BLAS holds the last frame's on every other frame, so its
+  shadows, those on itself most of all, change at half the frame rate.
+- Session 26b, the same build with `FarCharacterCm=0` (every character refit every frame): "It's fixed now". About
+  318 characters a frame then (fewer on the deck than in the first run): ours 81.2-83.0 fps, the game's 88.4-89.4:
+  0.78-0.97 ms a frame, GPU busy 1.14-1.15 ms more; our GPU work 1.02 ms a present (the characters and props 0.485,
+  the scene 0.21, the pass 0.32).
+- So per character taken (5g) cut the characters' GPU time by about a fifth (1.21 against 1.53 us), about 0.12 ms at
+  the busier crowd, which leaves ours at about 1.0-1.1 ms a frame there without it. (5g) removed; the cost check of
+  stage 2 passes at the deck. Most of the gain since session 25 is the present's work (bbc9866).
+- On the RHI thread in session 26b (`cpu_symbols.py`, the build's PDB) our add-on is 6.2% of its samples (session
+  25: 10.4%): the batch 3.53% (3.83), its BLAS calls 1.67% (1.58), the present 0.45-0.49% (1.32).
 
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 

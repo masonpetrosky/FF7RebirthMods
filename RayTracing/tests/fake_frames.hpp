@@ -46,7 +46,6 @@ inline capture::Settings FakeSettings() {
   settings.scratch_mb = 128;
   settings.survey_every = 2;
   settings.max_instances = 1 << 16;
-  settings.character_half_rate_cm = 0;  // every character refit every frame (build 3 (5g) has its own scenario)
   return settings;
 }
 

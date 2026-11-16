@@ -113,7 +113,6 @@ static const uint kMaxCharacterRecords = 256;  // a character's sections in one 
 static const float kMaxSkinMove = 1e4, kMaxStretch = 10, kPropReach = 1e6, kPropEdge = 1e5;
 static const float kMinScale = 1e-3, kMaxScale = 1e3, kMaxTranslation = 1e8;
 static const uint kGuardEntries = 15;
-static const uint kGuardBytes = 4 + 4 * kGuardEntries;  // draws.hpp; each item's distance follows (build 3 (5g))
 
 float Square(float x) { return x * x; }
 
@@ -318,10 +317,6 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
   Instances.Store2(index * 64 + 56, a.zw);             // the BLAS
   // A masked section's mesh record, at its InstanceID: its first triangle's UV soup slot and its mask's record.
   if (i == 0 && item_record != 0) Records.Store2((id_mask & 0xFFFFFFu) * 8, uint2(item_soup_first, item_record));
-  // Build 3 (5g): the item's distance from the camera (its instance's translation in translated world space), for the
-  // CPU's choice of a far character's refits (-1: placed nowhere).
-  if (i == 0)
-    Counters.Store(counters_offset + kGuardBytes + 4 * lo, asuint(ok ? length(rows[3].xyz + translation) : -1.0));
   // Build 3 (5d): a character's, one a geometry from its InstanceID on, from the table the CPU wrote after the items.
   if (i == 0 && ok)
     for (uint k = 0; k < c.w && k < kMaxCharacterRecords; ++k)

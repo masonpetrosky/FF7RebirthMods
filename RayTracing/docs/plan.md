@@ -333,7 +333,9 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
       the game's shadows.
 - [ ] Flicker A/B (`noise_session.py`) and cost (`perf_session.py`): at most 1.5 ms at 4K with DLSS Performance.
       Session 14: our GPU work 1.6 ms a frame there (96.5 against 112.0 fps with the game's), 1 ms of it the
-      characters and props.
+      characters and props. The cost passed at the deck in session 26 (every character refit every frame: 0.78-0.97
+      ms a frame with about 318 characters taken a frame, about 1.0-1.1 estimated with session 26's busier 396; our
+      GPU work 1.02 ms a present); the flicker A/B is still to run.
 - [x] The user's eye, switching it by key (session 14).
 
 **Stage 2's design.**
@@ -714,6 +716,14 @@ compute work comes before it in that list.
   Mutation checks, each failing the manager test: the distances read back an item off (76 not their own), the
   near ones kept too (2), a far one kept every frame (0 of 54 kept one frame in two). Every other test's output
   line for line as before but the timings, all under GPU-based validation.
+  *Session 26 (2026-11-15, `docs/recon.md` "Session 26"):* the deck's cost 1.07-1.12 ms a frame (session 25:
+  1.39-1.56) with more characters, but far characters' shadows flickered with ours, not with the game's: the game
+  shades this frame's pose and a kept BLAS holds the last frame's, so on every other frame the shadows (on the
+  character itself most of all) are cast by another pose. With `FarCharacterCm=0` in the same build no flicker,
+  and 0.78-0.97 ms a frame with fewer characters on the deck (about 1.0-1.1 estimated at the busier crowd: (5g)
+  saved about a fifth of the characters' GPU time a character). Removed: every character taken is refit every
+  frame. A BLAS a frame behind the game's pose is seen however far the character is, so a skipped frame is not a
+  saving to look for again; the gain since session 25 is the present's work.
   (5e) The translate workers' share (3-5% of each): the closes' staging in one dispatch a list (the game's heap
   indexed by descriptor, shader model 6.6) instead of one a draw; the draws' recording without the global lock.
   (7) Session 20's fault: huge slivers in our scene for about 20 s after the game lost focus (its sun's pass 3.6 ms,

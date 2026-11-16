@@ -1102,14 +1102,6 @@ void Manager::Process(uint32_t slot) {
                  ".");
           }
         }
-        // Build 3 (5g): each character's distance from the camera, after the guard list.
-        const uint64_t distances_at = uint64_t{passes} * draws::kCounterBytes + draws::kGuardBytes;
-        if (distances_at + 4 * uint64_t{s.item_characters.size()} <= b.readback.bytes)
-          for (size_t k = 0; k < s.item_characters.size(); ++k) {
-            if (s.item_characters[k] == 0) continue;
-            const auto c = characters_.find(s.item_characters[k]);
-            if (c != characters_.end()) memcpy(&c->second.distance, counters + distances_at + 4 * k, 4);
-          }
       }
       break;
   }
@@ -1442,8 +1434,8 @@ std::vector<std::string> Manager::Report() {
              "Characters and props kept: sections built %llu, refit %llu, kept %llu, waiting for the build budget %llu, "
              "waiting for an unsubmitted list that builds them %llu (with the BLAS before %llu), dropped %llu; %zu kept "
              "now (%.2f M triangles, "
-             "BLASes %.0f MB; characters in a BLAS each %zu, built %llu, refit %llu, far ones kept a frame %llu, "
-             "dropped %llu); draws of another view than their list's %llu; draws of the shadow passes %llu, of a "
+             "BLASes %.0f MB; characters in a BLAS each %zu, built %llu, refit %llu, dropped %llu); draws of another "
+             "view than their list's %llu; draws of the shadow passes %llu, of a "
              "character already taken in its frame %llu, of non-casters with no check wanted %llu. Scenes: "
              "environment instances written "
              "%llu, TLASes built %llu (the last: %u environment and %u character and prop instances), with more "
@@ -1456,8 +1448,7 @@ std::vector<std::string> Manager::Report() {
              d(n.sections_dropped, o.sections_dropped), sections_.size(),
              section_triangles / 1e6, section_blas / 1048576.0, characters_.size(),
              d(n.characters_built, o.characters_built), d(n.characters_refit, o.characters_refit),
-             d(n.characters_kept_far, o.characters_kept_far), d(n.characters_dropped, o.characters_dropped),
-             d(n.draws_other_view, o.draws_other_view),
+             d(n.characters_dropped, o.characters_dropped), d(n.draws_other_view, o.draws_other_view),
              d(n.draws_shadow, o.draws_shadow), d(n.draws_repeated, o.draws_repeated),
              d(n.draws_noncasting_left_out, o.draws_noncasting_left_out),
              d(n.scene_environments, o.scene_environments), d(n.scene_tlases, o.scene_tlases), last.environment,
