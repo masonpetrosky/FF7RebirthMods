@@ -650,6 +650,12 @@ compute work comes before it in that list.
   guard list's one entry (`draws_test`); a character section of 72,435 triangles grown 50 times at the camera: ours
   nearer on 29% of the check's samples, and the log names it, all 48 suspects (`manager_test`, at its end, so that its
   earlier lines are as before). Every test's output as before but these lines, all under GPU-based validation.
+  *Session 21 pass* ((5c) and (7), a5e4e5b): at session 17's place on the deck the perf run as session 20's
+  (`perf_session.py --only 6 --profile-off`): ours nearer the game's by about 0.3 ms a frame (session 20: 1.1-1.5
+  ms behind), the RHI thread's samples in our add-on down from 13% and the batch's from 8.1% (`cpu_symbols.py` with
+  the build's PDB, kept in `captures/session21`); the shadows as before (the user: none missing or popping); the
+  checks 98-99%; the `Guards` line at 0, or each section it names understood. Then a few switches to another window
+  and back: should the slivers come again, the log names them.
   (6) Each late list's note says whether its scene's list was submitted before it.
   Built 2026-11-15, (1) and (3): the add-on records the shadow passes' skinned and GPU scene draws as it does the
   base pass's (casters; a prop's primitive IDs also at the cascades' `ATTRIBUTE1`), and a character drawn more than
