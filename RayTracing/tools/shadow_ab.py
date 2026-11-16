@@ -61,7 +61,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dir")
     parser.add_argument("--ours", default="all-on", help="the states with our shadows (default all-on)")
-    parser.add_argument("--theirs", default="raytracing-off", help="the states with the game's (default raytracing-off)")
+    parser.add_argument("--theirs", default="raytracing-off",
+                        help="the states with the game's shadows (default raytracing-off)")
     parser.add_argument("--threshold", type=float, default=0.05, help="PQ difference that counts (default 0.05)")
     parser.add_argument("--crops", type=int, default=6, help="crops each way (default 6)")
     parser.add_argument("--out", default="", help="output folder (default RUN_DIR/ab)")
