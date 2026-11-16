@@ -248,12 +248,15 @@ int main(int argc, char** argv) {
   if (!gpu.Init(gbv, !timing)) return 2;
   std::string error;
   ff7rt::test::FakeGame game;
+  // A character's draws share one Primitive buffer, as in game (identity.txt): build 3 (5d) puts its sections in one
+  // BLAS.
+  ff7rt::test::SharedPrimitives shared_primitives;
   ff7rt::test::FakeDraws fake_draws;
   if (!game.Build(gpu, argv[1], &error)) {
     std::printf("fake game: %s\n", error.c_str());
     return 2;
   }
-  if (!draws_path.empty() && !fake_draws.Load(gpu, draws_path, &error, nullptr, false, &game.arena)) {
+  if (!draws_path.empty() && !fake_draws.Load(gpu, draws_path, &error, &shared_primitives, false, &game.arena)) {
     std::printf("fake draws: %s\n", error.c_str());
     return 2;
   }
@@ -605,9 +608,11 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 2; ++i) frames.Run();
     frames.draws = true;
     const ff7rt::capture::Manager::Stats st = manager.stats();
-    check(check_a.draw_instances == fake_draws.draws.size(),
+    // Every draw in a check's frame, a character's sections one instance (build 3 (5d)).
+    const uint32_t check_draws = fake_draws.BatchInstances(true);
+    check(check_a.draw_instances == check_draws,
           "A: " + std::to_string(check_a.draw_instances) + " character and prop instances in the check, not " +
-              std::to_string(fake_draws.draws.size()));
+              std::to_string(check_draws));
     // Session 11 (2026-11-08) read 256-byte rounded counter ranges and summed the stale words past them.
     check(st.draw_counters_read == st.draw_geometry,
           "A: counters of " + std::to_string(st.draw_counters_read) + " sections read back, not " +
@@ -656,9 +661,7 @@ int main(int argc, char** argv) {
   // about 650, then a rebuild of 2,663 at 64 a frame): its casters, as a frame without a check takes no section the
   // game does not cast with (build 3).
   if (!fake_draws.draws.empty()) {
-    uint32_t casting = 0;  // the instances of the draws the game casts with
-    for (const ff7rt::test::FakeDraw& f : fake_draws.draws)
-      if (f.casts) casting += f.skinned() ? 1 : f.instance_count;
+    const uint32_t casting = fake_draws.BatchInstances(false);  // the instances of the draws the game casts with
     manager.SetSceneOn(false);
     for (int i = 0; i < 150; ++i) frames.Run();  // more presents than kSectionUnseenFrames
     const ff7rt::capture::Manager::Stats before = manager.stats();
@@ -1012,14 +1015,15 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 2; ++i) frames.Run();  // its notes reported
     scale(1.0f);
     const ff7rt::capture::CheckResult back = run_check("the character as it was");
+    // Build 3 (5d): the character's sections are one instance, named by its Primitive buffer.
     const bool named = named_checks.size() == named_before + 1 &&
                        named_checks.back().find(" at instance ") != std::string::npos &&
-                       named_checks.back().find("a character's section") != std::string::npos;
+                       named_checks.back().find("a character (Primitive buffer") != std::string::npos;
     // The most of the suspects first: their count comes right after the colon that ends the note's head.
     const size_t head = named_checks.empty() ? std::string::npos : named_checks.back().find("in all): ");
     const bool first_is_character =
         named && head != std::string::npos &&
-        named_checks.back().find("a character's section", head) < named_checks.back().find(';', head);
+        named_checks.back().find("a character (Primitive buffer", head) < named_checks.back().find(';', head);
     check(grown_check.nearer + grown_check.sky_ours_hit > grown_check.samples / 20 && named && first_is_character &&
               manager.stats().guarded_instances == guarded_before && back.nearer == before_grown.nearer &&
               back.within == before_grown.within,

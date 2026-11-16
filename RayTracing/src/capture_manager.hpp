@@ -316,6 +316,9 @@ class Manager {
     // as it streamed) and their stale triangles; decodes taken as done with no counters (the record of the dispatch
     // that ran one was not read first).
     uint64_t stale_decodes = 0, stale_triangles = 0, decodes_unchecked = 0;
+    // Build 3 (5d): characters' BLASes built and refit (their sections count in sections_built and sections_refit),
+    // and characters dropped unseen.
+    uint64_t characters_built = 0, characters_refit = 0, characters_dropped = 0;
   };
   Stats stats();
 
@@ -569,7 +572,9 @@ class Manager {
     uint64_t serial = 0;  // its source list's serial (0: a list processed in itself)
     uint64_t frame = 0;   // our frame the batch was recorded in
     uint32_t triangles = 0;
-    uint8_t character = 0, work = 0, path = 0;  // work: 0 kept, 1 refit, 2 built; path: a DrawPath
+    // character: 0 a prop's section, 1 a character's section of its own, 2 a character (build 3 (5d): `key` its
+    // Primitive buffer in characters_); work: 0 kept, 1 refit, 2 built; path: a DrawPath
+    uint8_t character = 0, work = 0, path = 0;
   };
   struct Slot {
     SlotState state = SlotState::kFree;
@@ -584,6 +589,7 @@ class Manager {
     std::vector<BlasBuild> builds;  // BLAS slots
     std::vector<Range> scratch;     // BLAS slots: given back once the builds are done
     std::vector<uint64_t> sections;  // draw slots: the sections whose BLASes the list builds
+    std::vector<uint64_t> characters;  // and the characters (build 3 (5d))
     // Draw slots: per geometry pass, in the order of its counters, the mesh section (DrawRecord::section) of a
     // character's (its bone rows are learned from them), 0 for a prop's; and its section's key (build 3 (7): the
     // guard's notes name it). The batch's kind (DrawPath) for those notes.
@@ -617,6 +623,7 @@ class Manager {
       keep(fresh.builds, builds);
       keep(fresh.scratch, scratch);
       keep(fresh.sections, sections);
+      keep(fresh.characters, characters);
       keep(fresh.bone_sections, bone_sections);
       keep(fresh.geometry_keys, geometry_keys);
       keep(fresh.guard_groups, guard_groups);
@@ -880,6 +887,25 @@ class Manager {
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild = {};
   };
   std::unordered_map<uint64_t, Section> sections_;
+  // Build 3 (5d): a character's BLAS, by its Primitive buffer: the sections a batch takes from one list with that
+  // buffer, as casters (each a section in sections_ for its triangles, by Primitive buffer and section), a geometry a
+  // section in the order of their keys, built with updates allowed and refit once a frame; one instance. Its signature
+  // (the sections' keys, triangle counts and opacities) changes when a section comes, goes or changes: built again.
+  struct Character {
+    Range blas, prior;  // as a section's: the prior while a list not yet submitted builds `blas`
+    uint64_t signature = 0, prior_signature = 0;
+    uint32_t triangles = 0, sections = 0;
+    uint64_t built = 0;  // our frame of its last build (0: never or undone)
+    uint32_t uses = 0, rebuild_after = 0;
+    uint32_t build_slot = kNoWord;
+    uint64_t build_use = 0;
+    uint64_t last = 0;  // draw_frames_ it was last taken in
+    Range records;      // 8 bytes a geometry when any of its sections is masked (alpha.hlsli)
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild = {};  // for prebuild_signature
+    uint64_t prebuild_signature = 0;
+  };
+  std::unordered_map<uint64_t, Character> characters_;
+  void UndoCharacterBuild(Character& c, bool fresh);
   // Presents whose frame's draws were wanted: sections age in these, so they are kept while ours is off (draws are
   // then processed in a check's frame alone) and are all there when it is switched back on. Sections the game does not
   // cast with age in checks instead (check_serial_: a check's period of wanted non-casters, counted at its start):
@@ -904,10 +930,14 @@ class Manager {
   // Build 3 (5f): the batches' working vectors, kept between calls (under mutex_, one batch at a time), so that a
   // steady frame allocates nothing for them (session 21: allocations were about 1% of the RHI thread's samples).
   enum class DrawWork : uint8_t { kKeep, kBuild, kRefit };
-  struct DrawItem {  // RecordDraws: a record taken, with its section and what its BLAS gets
+  struct DrawItem {  // RecordDraws: a record taken (or a character's first), with its section and what its BLAS gets
     const DrawRecord* d = nullptr;
     Section* s = nullptr;
-    uint64_t key = 0;
+    Character* c = nullptr;  // build 3 (5d): a character's item (its sections are draw_members_)
+    uint64_t key = 0;        // its section's, or a character's Primitive buffer
+    uint64_t serial = 0;     // its record's list
+    uint32_t member_first = 0, member_count = 0, geometry_first = 0;  // a character's members and BLAS geometries
+    bool skip = false;       // a character left out of this frame (decided after its members are known)
     DrawWork work = DrawWork::kKeep;
     uint32_t triangles = 0, instance_first = 0;
     uint32_t mask_record = 0;  // masked: its mask's record (its mask copied at a list's close: StageDraws)
@@ -920,6 +950,16 @@ class Manager {
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
   };
   std::vector<DrawItem> draw_items_;
+  struct DrawMember {  // RecordDraws (build 3 (5d)): a character's section: its geometry pass and its BLAS geometry
+    const DrawRecord* d = nullptr;
+    Section* s = nullptr;
+    uint64_t key = 0, taken = 0;
+    uint32_t item = 0, triangles = 0, mask_record = 0;
+    bool opaque = true;
+  };
+  std::vector<DrawMember> draw_members_;
+  std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> draw_geometries_;  // the characters' BLASes' geometries
+  FlatTable draw_character_items_;  // a batch's characters: Primitive buffer -> its item + 1
   std::vector<size_t> batch_order_;           // RecordKeptDraws: the kept draws, the submitted lists' first
   std::vector<DrawRecord> batch_records_;     // and those taken, in that order
   std::vector<uint64_t> batch_serials_;

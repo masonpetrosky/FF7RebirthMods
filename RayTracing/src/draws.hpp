@@ -96,7 +96,9 @@ struct InstanceItem {
   uint32_t stage_offset = 0, stage_stamp = 0;
   uint32_t flags = 0;  // kItemCharacter
   uint32_t mask_record = 0, soup_first = 0;
-  uint32_t unused[2] = {};
+  // Build 3 (5d): a character's mesh records, a geometry each from its InstanceID on: record_count (soup first, mask
+  // record) pairs at byte record_table of the items' buffer.
+  uint32_t record_table = 0, record_count = 0;
 };
 static_assert(sizeof(InstanceItem) == 48, "draw_geometry.hlsl kItemBytes");
 constexpr uint32_t kItemCharacter = 1;

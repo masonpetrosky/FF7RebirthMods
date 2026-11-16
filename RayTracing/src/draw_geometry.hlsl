@@ -103,6 +103,7 @@ static const uint kSlotTranslation = 16, kSlotLocalToWorld = 32, kSlotBones = 96
 // An item of Instances (draws.hpp InstanceItem): its first instance in the block, its instances, BLAS (low, high),
 // InstanceID and mask, staging slot and stamp, flags (kItemCharacter), mask record, first soup triangle.
 static const uint kItemBytes = 48, kItemCharacter = 1;
+static const uint kMaxCharacterRecords = 256;  // a character's sections in one BLAS, at most (its records)
 // Build 3 (7), after session 20's fault: what no character or prop has. Geometry (mesh space, cm): a character's
 // vertex skinned more than kMaxSkinMove (100 m) from its bind pose, or an edge stretched past kMaxStretch times its
 // bind pose's; a prop's vertex past kPropReach (10 km) from its origin, or an edge past kPropEdge (1 km).
@@ -316,6 +317,10 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
   Instances.Store2(index * 64 + 56, a.zw);             // the BLAS
   // A masked section's mesh record, at its InstanceID: its first triangle's UV soup slot and its mask's record.
   if (i == 0 && item_record != 0) Records.Store2((id_mask & 0xFFFFFFu) * 8, uint2(item_soup_first, item_record));
+  // Build 3 (5d): a character's, one a geometry from its InstanceID on, from the table the CPU wrote after the items.
+  if (i == 0 && ok)
+    for (uint k = 0; k < c.w && k < kMaxCharacterRecords; ++k)
+      Records.Store2(((id_mask & 0xFFFFFFu) + k) * 8, Items.Load2(c.z + 8 * k));
 }
 
 [numthreads(64, 1, 1)] void StageBones(uint3 thread : SV_DispatchThreadID) {

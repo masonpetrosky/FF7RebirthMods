@@ -780,13 +780,12 @@ int main(int argc, char** argv) {
       const auto stats = [&]() { return manager.stats(); };
       const uint32_t environment = checks.empty() ? 0 : checks.back().instances;
       // A frame's scene in these scenarios (the base pass's draws only, and no check: the sections that cast nothing
-      // in the game are left out, build 3): the environment and the casting draws' instances.
-      uint32_t casting = 0, all = 0;
-      for (const ff7rt::test::FakeDraw& f : draws.draws) {
-        const uint32_t n = f.skinned() ? 1 : f.instance_count;
-        all += n;
-        if (f.casts) casting += n;
-      }
+      // in the game are left out, build 3): the environment and the casting draws' instances, from one list (build 3
+      // (5d): a character's sections one instance, FakeDraws::BatchInstances).
+      const auto batch_instances = [&](const std::vector<std::pair<size_t, size_t>>& lists, bool noncasters) {
+        return draws.BatchInstances(lists, noncasters);
+      };
+      const uint32_t casting = draws.BatchInstances(false), all = draws.BatchInstances(true);
       const uint32_t a_frame = environment + casting;
       const uint32_t a_check_frame = environment + all;  // a frame recorded while a check is wanted: every draw
 
@@ -1196,16 +1195,21 @@ int main(int argc, char** argv) {
           sum += block.count;
           ++blocks;
         }
+        std::vector<std::pair<size_t, size_t>> share_draws;
+        for (size_t k = 0; k < kLists; ++k)
+          share_draws.push_back({n * k / kLists, n * (k + 1) / kLists - n * k / kLists});
+        const uint32_t shares_frame = environment + batch_instances(share_draws, false);
         std::printf("a frame's characters and props in %zu lists: batches at the sun's draw %llu, lists processed in "
-                    "themselves %llu; %u blocks, %u instances (consecutive, in the lists' order: %s); the scene %u (a "
-                    "frame's %u); it differs from the compute form on %llu pixels\n",
+                    "themselves %llu; %u blocks, %u instances (consecutive, in the lists' order: %s); the scene %u "
+                    "(these lists' %u, a frame's in one list %u); it differs from the compute form on %llu pixels\n",
                     kLists, static_cast<unsigned long long>(after.batches_sun - before.batches_sun),
                     static_cast<unsigned long long>(after.draw_lists_in_place - before.draw_lists_in_place), blocks, sum,
-                    consecutive ? "yes" : "no", instances[0], a_frame, static_cast<unsigned long long>(differ[0]));
+                    consecutive ? "yes" : "no", instances[0], shares_frame, a_frame,
+                    static_cast<unsigned long long>(differ[0]));
         check(after.batches_sun == before.batches_sun + 1 && after.draw_lists_in_place == before.draw_lists_in_place,
               "16 lists: not one batch at the sun's draw");
-        check(ran[0] && blocks > 1 && consecutive && sum == a_frame - environment && instances[0] == a_frame &&
-                  differ[0] == 0,
+        check(ran[0] && blocks > 1 && consecutive && sum == shares_frame - environment &&
+                  instances[0] == shares_frame && differ[0] == 0,
               "16 lists: the scene or the shadows are not one list's: " + frames_why);
       }
 
@@ -1255,14 +1259,18 @@ int main(int argc, char** argv) {
           ++sections;
           learned += manager.BoneRowsOf(ff7rt::test::FakeDraws::Section(f)) == f.bones.size() / 4;
         }
-        std::printf("a frame's characters and props in three lists, each in a descriptor heap of its own: they placed "
-                    "%u instances, the scene %u (a frame's %u); it differs from the compute form on %llu pixels; draws "
-                    "staged %llu, left out unstaged %llu; bone rows as their views hold them for %u of %u character "
-                    "draws\n",
-                    sum, instances[0], a_frame, static_cast<unsigned long long>(differ[0]),
+        const size_t n_all = draws.draws.size();
+        std::vector<std::pair<size_t, size_t>> third_draws;
+        for (size_t k = 0; k < 3; ++k) third_draws.push_back({n_all * k / 3, n_all * (k + 1) / 3 - n_all * k / 3});
+        const uint32_t thirds_frame = environment + batch_instances(third_draws, false);
+        std::printf("a frame's characters and props in three lists, each in a descriptor heap of its own: they "
+                    "placed %u instances, the scene %u (these lists' %u, a frame's in one list %u); it differs from "
+                    "the compute form on %llu pixels; draws staged %llu, left out unstaged %llu; bone rows as their "
+                    "views hold them for %u of %u character draws\n",
+                    sum, instances[0], thirds_frame, a_frame, static_cast<unsigned long long>(differ[0]),
                     static_cast<unsigned long long>(after.draws_staged - before.draws_staged),
                     static_cast<unsigned long long>(after.draws_unstaged - before.draws_unstaged), learned, sections);
-        check(ran[0] && sum == a_frame - environment && instances[0] == a_frame && differ[0] == 0 &&
+        check(ran[0] && sum == thirds_frame - environment && instances[0] == thirds_frame && differ[0] == 0 &&
                   after.draws_unstaged == before.draws_unstaged,
               "lists in three heaps: the scene or the shadows are not one heap's: " + frames_why);
         check(sections != 0 && learned == sections, "lists in three heaps: bone rows not learned as their views hold them");

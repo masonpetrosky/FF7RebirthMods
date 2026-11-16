@@ -655,6 +655,24 @@ compute work comes before it in that list.
   shadows, the checks' distances, the draws test's rays) but the BLAS and instance counts; Kalm's 159 sections in
   77 BLASes; a character whose sections change is built again; a masked section in a character keeps its mask's
   holes (the masked tests).
+  Built 2026-11-15, (5d): `RecordDraws` gathers a character's sections (skinned, drawn with a Primitive buffer, casting)
+  under one item and decides its BLAS after them: `Character` in `characters_`, by Primitive buffer, its sections
+  keeping their own triangles in `sections_` (by Primitive buffer and section: the same character's every frame); a
+  geometry a section in key order (opaque unless masked), built, refit or left out for the frame as one, with a
+  section's prior, budget and rebuild period; one instance, placed from its first section's staging slot; a masked
+  section's mesh record at the instance's ID plus its geometry index (as the environment's), written by the instance
+  pass from a table after the items (`InstanceItem::record_table`). Only the sections from the list of its first in the
+  batch join a character: another list may run after the scene's, so its sections stay a BLAS each. The ring names a
+  character by its Primitive buffer; undone builds, priors and aging as a section's. The manager test now shares a
+  character's Primitive buffer between its draws (as the sun test and the game do), and both count the instances they
+  expect with `FakeDraws::BatchInstances`. Offline: Kalm's 104 caster sections are 64 instances (the scene 45,222 with
+  the environment), 74 and 76 with the draws in 4 and 16 lists; every check's result as before but the grown character's
+  (the whole character grows now, not one section); the sun test's shadows against the game identical, line for line
+  (the masked hair included), and every pass the compute form's; the characters' GPU time 0.351-0.379 ms a frame against
+  0.376-0.421 with a BLAS a section (the lists bench, the same build with the Primitive buffers not shared). Mutation
+  checks: the character records never written (the sun test: three scenarios' scenes and shadows), the sections grouped
+  across lists (16 lists and three heaps); leaving the triangle counts out of the signature changes nothing (a section's
+  key holds its index count, SectionKey). Every test passes under GPU-based validation.
   (5g) A distant character refit every other frame: its BLAS keeps last frame's pose (its placement is this
   frame's), half its geometry passes and refits gone; the distance from the camera read back with the batch's
   counters (the staged placement's translation), a frame or two late. Check: offline the skipped frames' BLASes are

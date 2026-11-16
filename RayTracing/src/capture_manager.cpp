@@ -350,6 +350,7 @@ void Manager::Shutdown() {
   ready_slots_.clear();
   bone_rows_.clear();
   sections_.clear();
+  characters_.clear();
   draw_frames_ = 0;
   occurrence_views_.clear();
   draw_masks_.clear();
@@ -473,8 +474,21 @@ const char* Manager::PathName(uint8_t path) {
 // A draw ring instance as its batch wrote it (build 3 (7)), and its section now.
 std::string Manager::DescribeRing(const RingInfo& r) const {
   if (r.key == 0) return "an instance no batch wrote";
-  const auto s = sections_.find(r.key);
   char line[320];
+  if (r.character == 2) {  // build 3 (5d): a character's BLAS
+    const auto c = characters_.find(r.key);
+    snprintf(line, sizeof(line),
+             "a character (Primitive buffer %016llx) of %u section%s and %u triangles, %s %s, our frame %llu, from "
+             "list %llu (%s)",
+             static_cast<unsigned long long>(r.key), c != characters_.end() ? c->second.sections : 0u,
+             c != characters_.end() && c->second.sections == 1 ? "" : "s", r.triangles,
+             r.work == 0 ? "kept" : r.work == 1 ? "refit" : "built", PathName(r.path),
+             static_cast<unsigned long long>(r.frame), static_cast<unsigned long long>(r.serial),
+             c == characters_.end() ? "dropped since"
+                                    : ("built in our frame " + std::to_string(c->second.built)).c_str());
+    return line;
+  }
+  const auto s = sections_.find(r.key);
   snprintf(line, sizeof(line), "a %s's section %016llx of %u triangles, %s %s, our frame %llu, from list %llu (%s)",
            r.character ? "character" : "prop", static_cast<unsigned long long>(r.key), r.triangles,
            r.work == 0 ? "kept" : r.work == 1 ? "refit" : "built", PathName(r.path),
@@ -943,6 +957,21 @@ void Manager::ResetLocked(ListWork* work) {
         }
         sec.build_slot = kNoWord;
       }
+      for (const uint64_t key : s.characters) {  // build 3 (5d): as the sections'
+        const auto it = characters_.find(key);
+        if (it == characters_.end() || it->second.build_slot != slot || it->second.build_use != s.use) continue;
+        Character& c = it->second;
+        if (c.prior.bytes != 0) {
+          blas_alloc_.FreeNow(c.blas);
+          c.blas = c.prior;
+          c.prior = Range{};
+          c.signature = c.prior_signature;
+          c.prebuild_signature = 0;  // asked again for the shape it has
+        } else {
+          c.built = 0;
+        }
+        c.build_slot = kNoWord;
+      }
     } else if (s.purpose == Purpose::kScene) {
       if (s.table_region != kNoWord) free_table_regions_.push_back(s.table_region);  // the GPU never read it
       for (Scene& sc : scenes_)
@@ -1009,6 +1038,14 @@ void Manager::Process(uint32_t slot) {
       for (const uint64_t key : s.sections) {  // the lists that took the priors ran before this one
         const auto it = sections_.find(key);
         if (it != sections_.end() && it->second.build_slot == slot && it->second.build_use == s.use &&
+            it->second.prior.bytes != 0) {
+          blas_alloc_.Free(it->second.prior, frame_);
+          it->second.prior = Range{};
+        }
+      }
+      for (const uint64_t key : s.characters) {  // build 3 (5d): as the sections'
+        const auto it = characters_.find(key);
+        if (it != characters_.end() && it->second.build_slot == slot && it->second.build_use == s.use &&
             it->second.prior.bytes != 0) {
           blas_alloc_.Free(it->second.prior, frame_);
           it->second.prior = Range{};
@@ -1383,6 +1420,7 @@ std::vector<std::string> Manager::Report() {
       section_triangles += sec.triangles;
       section_blas += sec.blas.bytes;
     }
+    for (const auto& [key, c] : characters_) section_blas += c.blas.bytes;  // build 3 (5d)
     // The newest scene whose characters and props are chosen (its list submitted).
     const Scene* filled = nullptr;
     for (const Scene& sc : scenes_)
@@ -1392,7 +1430,8 @@ std::vector<std::string> Manager::Report() {
              "Characters and props kept: sections built %llu, refit %llu, kept %llu, waiting for the build budget %llu, "
              "waiting for an unsubmitted list that builds them %llu (with the BLAS before %llu), dropped %llu; %zu kept "
              "now (%.2f M triangles, "
-             "BLASes %.0f MB); draws of another view than their list's %llu; draws of the shadow passes %llu, of a "
+             "BLASes %.0f MB; characters in a BLAS each %zu, built %llu, refit %llu, dropped %llu); draws of another "
+             "view than their list's %llu; draws of the shadow passes %llu, of a "
              "character already taken in its frame %llu, of non-casters with no check wanted %llu. Scenes: "
              "environment instances written "
              "%llu, TLASes built %llu (the last: %u environment and %u character and prop instances), with more "
@@ -1403,7 +1442,9 @@ std::vector<std::string> Manager::Report() {
              d(n.sections_kept, o.sections_kept), d(n.sections_waiting, o.sections_waiting),
              d(n.sections_pending, o.sections_pending), d(n.sections_prior, o.sections_prior),
              d(n.sections_dropped, o.sections_dropped), sections_.size(),
-             section_triangles / 1e6, section_blas / 1048576.0, d(n.draws_other_view, o.draws_other_view),
+             section_triangles / 1e6, section_blas / 1048576.0, characters_.size(),
+             d(n.characters_built, o.characters_built), d(n.characters_refit, o.characters_refit),
+             d(n.characters_dropped, o.characters_dropped), d(n.draws_other_view, o.draws_other_view),
              d(n.draws_shadow, o.draws_shadow), d(n.draws_repeated, o.draws_repeated),
              d(n.draws_noncasting_left_out, o.draws_noncasting_left_out),
              d(n.scene_environments, o.scene_environments), d(n.scene_tlases, o.scene_tlases), last.environment,
