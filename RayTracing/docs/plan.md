@@ -656,6 +656,17 @@ compute work comes before it in that list.
   the build's PDB, kept in `captures/session21`); the shadows as before (the user: none missing or popping); the
   checks 98-99%; the `Guards` line at 0, or each section it names understood. Then a few switches to another window
   and back: should the slivers come again, the log names them.
+  *Session 21 (2026-11-15, `docs/recon.md` "Session 21"):* passed what it could: the shadows as before (the user), no
+  guard tripped, the checks 96-98.6%; on the RHI thread our add-on 9.5% of its samples (13.2%) and the batch 3.9%
+  (8.1%). The frame rates do not compare with session 20's (the game's own frame 9.0 ms against 10.7, near GPU-bound):
+  ours cost 1.6-1.8 ms there, our GPU work ~1.0 ms of it. Window switches: no spike. The spike came again in the first
+  minute, as the deck streamed in after the load, with a clean check.
+  (7b) The spike and the slivers, next: the environment's instances guarded as the characters' (`group_instances.hlsl`
+  makes its rotation from the copied quaternion as it is: one not of unit length, or a position not finite or past
+  1,000 km, places nothing, counted and the group named); the sun's pass timed a present (the log: median, slowest,
+  passes over 1 ms a window); a pass several times its recent median starts a check at once (noted with the scene's
+  state), so the check samples the spike. Check offline: a control point of a group's copy given a garbage quaternion
+  places nothing and is named, every other output as before; the spike's rule on given times.
   (6) Each late list's note says whether its scene's list was submitted before it.
   Built 2026-11-15, (1) and (3): the add-on records the shadow passes' skinned and GPU scene draws as it does the
   base pass's (casters; a prop's primitive IDs also at the cascades' `ATTRIBUTE1`), and a character drawn more than

@@ -918,6 +918,32 @@ of each left out; then the game's 16 busiest threads sampled 15 s with ours on a
   the game drew no world that frame); the run's screenshot at 19:24:12 shows the ordinary view; gone by the first
   measured segment (`check_8` 98.2%). Which instances: not known yet (the check records distances only).
 
+## Session 21 (2026-11-15 20:37-20:44, build 3 (5c) with (7), a5e4e5b): the batch halved on the RHI thread
+
+`captures/session21`: the log, the check images, the build's add-on and PDB. FF7RebirthMods'
+`captures/perf/2026-11-15-deck-raytracing-5c`. Loaded in, at session 17's place on the deck the perf run as session
+20's, then three switches to another window and back (about 10 s each), then quit; a clean exit.
+- The user: "the shadows didn't look different".
+- Frame rate (standing, no frame generation): ours 90.1-94.5 fps (10.57-11.06 ms), the game's 109.8-110.6 (9.00-9.04
+  ms): 1.6-1.8 ms a frame. The game's own frame was much lighter than in session 20 (9.0 ms against 10.7, the GPU busy
+  86% of it against 75-77%), so the two sessions' frame rates do not compare: here our ~1.0 ms of GPU work weighs more.
+- Our CPU on the game's RHI thread (FF7RebirthMods' `tools/cpu_symbols.py` with the build's PDB): 9.5% of its samples
+  (session 20: 13.2%), the batch at the sun's draw 3.9% (8.1%): its BLAS calls 1.9%, its geometry passes 0.6%, its
+  instance pass next to nothing. The log, standing: the sun's draw 510-560 us a frame (850-1,000) for about 612
+  sections (684): about 0.85 us a section (1.3); the closes 1.06-1.24 ms (0.94-1.08: the slots' placement); our GPU
+  0.99-1.01 ms a present (the characters and props 0.47, the scene 0.21, the pass 0.32).
+- Guards: none tripped in any window; no check named one; the checks 96-98.6%.
+- The spike again in the first minute: 20:38:14-20:38:24, as the deck streamed in after the load (12 new groups,
+  19-20 rebuilds a window, 251-487 prefabs rebuilt, 142 lists processed in themselves, fewer character draws), our
+  sun's pass averaged 2.74 ms a present (0.32 otherwise); that window's check (`check_4`, the camera looking down at
+  the deck, as after a load) found nothing wrong (within 1% everywhere). Session 20's came in its first minute too.
+  The three window switches later (about 20:42:50-20:43:20): 73-84 fps and our GPU 1.1-1.3 ms for a while, no spike,
+  no guard, the checks as before: losing focus alone is not the trigger.
+- Open: whether the spike is a few very slow frames or all of them (the log has window averages only), and whether
+  session 20's slivers were the environment's. Its instance pass (`group_instances.hlsl`) makes the rotation from the
+  copied control point's quaternion without normalizing it: a garbage one, from a copy caught as the group streams,
+  makes a scaled and sheared instance, slivers that build 3 (7)'s guards (characters and props only) do not see.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).
