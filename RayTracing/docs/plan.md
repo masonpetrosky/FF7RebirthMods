@@ -583,6 +583,43 @@ compute work comes before it in that list.
   work 1.07 ms a present (characters and props 0.54; session 17: 2.11 and 1.57) and our CPU 3.6 ms a frame (6.4), yet
   the same 80 fps against the game's 93: our timed work is not what holds the frame. Next, before more of (5): where
   the frame goes (a perf session at the deck: PresentMon's GPU busy, the game's CPU threads with ours on and off).
+  *Session 20 (2026-11-15, the perf session; `docs/recon.md` "Session 20"):* the game's RHI thread holds the frame (the
+  GPU busy 77% of it with ours and without, idle 2.6-2.9 ms inside each frame); ours costs 1.1-1.5 ms a frame (82-84
+  against 92-95 fps). On the RHI thread our add-on is 13% of its samples (2% off), the batch at the sun's draw 8.1%
+  (about 0.75 ms): the BLAS calls 2.3%, the geometry dispatches 1.4%, the instance dispatches 1.15%, the bookkeeping
+  2.4% (hash maps, two vectors an item, an occurrence table a frame). Our lock is not it (0.2%); the GPU's extra
+  1.1 ms is our timed work. So (5c) comes before the one-BLAS-a-character change, which is only a third of the batch.
+  (5c) The batch in a few commands, from our buffers alone. The batch's cost is per section and on the RHI thread:
+  - A character's placement staged with its bones: at the list's close `StageBones` also copies the draw's `Primitive`
+    LocalToWorld (four rows, through the root view the game bound for the draw) into the slot after its header, so the
+    batch reads nothing of the game's but the meshes' buffers (vertex, index, skin, UVs: resources that live as long
+    as their mesh). Today the instance pass reads the game's `Primitive` buffer when the batch runs.
+  - One instance pass a batch: the CPU writes a record an item (first instance and count, BLAS, ID and mask, kind,
+    staging slot and stamp, mesh record) into an upload ring; a thread an instance finds its item (a binary search over
+    the items' first instances) and writes it from the staged rows. It replaces a dispatch an item.
+  - The geometry passes in one `ExecuteIndirect` a pipeline (characters, props): a command a section (its constants,
+    its four root views, its dispatch) written by the CPU into the upload ring. It replaces about 600 dispatches and
+    3,000 root argument calls a frame with two calls.
+  - The bookkeeping without allocations: an item's geometry description inline (no vectors), the prebuild sizes kept
+    in the section (asked when its shape changes), the occurrence tables reused, the sections in an open-addressing
+    table.
+  Left as they are: one BLAS call a section ((5d)), the closes' staging and the draws' recording ((5e)).
+  Check: every test's output unchanged (the same scenes and shadows, sample for sample); offline, the batch's CPU time
+  for a deck-sized frame (about 700 sections) under 0.3 ms, and our GPU time not up; in session 21 at the deck the RHI
+  thread's samples in our add-on down from 13% to about 7% and the frame 0.3-0.5 ms nearer the game's, the shadows as
+  before.
+  (5d) Fewer BLAS calls (2.3% of the RHI thread, about 0.2 ms a frame): a character's sections in one BLAS, a geometry
+  a section, one refit a character. It needs a character's identity across frames (its `Primitive` buffer may move)
+  and the masked sections' records by geometry index.
+  (5e) The translate workers' share (3-5% of each): the closes' staging in one dispatch a list (the game's heap
+  indexed by descriptor, shader model 6.6) instead of one a draw; the draws' recording without the global lock.
+  (7) Session 20's fault: huge slivers in our scene for about 20 s after the game lost focus (its sun's pass 3.6 ms,
+  the check ours nearer everywhere). The check records the instance each sample hits; when ours is nearer on more than
+  5% of the surface samples the log names the instances behind them (the environment's group and prefab, or the
+  character's or prop's section, its list and staging slot); the batch's passes count instances whose transform is
+  far from rigid (a scale past 10, or NaN) and triangles longer than 100 m. Check offline: a section given a garbage
+  transform, or garbage bones, is named by the check and counted. In session 21 the user switches to another window
+  and back a few times: if the fault returns, the log names its source.
   (6) Each late list's note says whether its scene's list was submitted before it.
   Built 2026-11-15, (1) and (3): the add-on records the shadow passes' skinned and GPU scene draws as it does the
   base pass's (casters; a prop's primitive IDs also at the cascades' `ATTRIBUTE1`), and a character drawn more than

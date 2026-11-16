@@ -874,6 +874,50 @@ character and prop instances) and quit; a clean exit, no error in the log.
 - Of the staged draws, 298,639 a window (34%) are a character's second or third draw in its frame (the cascades and
   the base pass), which the batch leaves out.
 
+## Session 20 (2026-11-15 19:22-19:27, a perf session with session 19's build): the game's RHI thread holds the frame
+
+`captures/session20`: the log as it was after the run (`ReShade_after_perf.log`) and the check images. FF7RebirthMods'
+`captures/perf/2026-11-15-deck-raytracing`: PresentMon, nvidia-smi, the CPU samples. Session 19's build and settings
+(only `DumpFolder` moved), at session 17's place on the deck, standing, no frame generation, the game in front:
+`tools/perf_session.py --only 6 --profile-off` (a ReShade screenshot; ours off and on twice, 10 s each, the first 2 s
+of each left out; then the game's 16 busiest threads sampled 15 s with ours on and 15 s with ours off).
+- Frame rate: ours 82.0-84.0 fps (frame 11.86-12.10 ms), the game's 91.6-94.5 (10.54-10.85 ms): 1.1-1.5 ms a frame.
+  With ours switched off (M4) our callbacks take 0.1 ms of CPU a frame and our GPU 0.01 ms, so the switch compares
+  the whole cost. Present mode: Hardware Composed: Independent Flip throughout (4,618 presents).
+- The GPU does not hold the frame: busy 77-78% of it with ours, 75-77% with the game's (`MsGPUBusy` 9.26-9.31 ms
+  against 8.14-8.16: 1.12-1.17 ms more, our timed GPU work 1.06 plus about 0.1, so the lists' end barriers
+  (`ReturnToCommon`) cost little or nothing). It idles 2.6-2.9 ms inside each frame (`MsGPUWait`) and starts each
+  frame 0.95 ms later with ours (`MsGPULatency` 4.43-4.49 ms against 3.45-3.53): it waits for work.
+- The CPU: the RHI thread is the busiest (77-79%); the render thread 50% with ours against 66% with the game's (it
+  waits for the RHI thread), the task threads 21-28%. The waits are the game's own (`WaitForSingleObjectEx`): our lock
+  is 0.2% of the RHI thread's samples and 0.5-1.1% of the translate workers' (plus 1-1.5% spinning in `_Mtx_lock`).
+- Our code on the RHI thread: 13.2% of its samples with ours on (about 1.2 ms a frame), 2.3% off. Names and lines from
+  00eb521 relinked with `/MAP` (its code identical to the installed build's) and built again with `/Z7` (every
+  function's instructions at the same offsets): the batch at the sun's draw (`AtSunDraw` → `RecordKeptDraws` →
+  `RecordDraws`) 8.1% (about 0.75 ms; the log's "the sun's draw" 0.85-1.0 ms a frame), of it:
+  - the BLAS builds and refits, one `BuildRaytracingAccelerationStructure` a section: 2.3%;
+  - the geometry passes (`RecordGeometry`: a dispatch a section with its constants and four root views): 1.4%;
+  - the instance passes (`RecordCharacterInstance`, `RecordPropInstances`, a dispatch an item): 1.15%;
+  - the bookkeeping, about 2.4%: `sections_[key]` 0.6%, the prebuild sizes' map 0.4%, the items' two vectors each
+    (`BlasInputs`, the heap) 0.5%, a new occurrence table a frame 0.4%, the taken set 0.25%.
+  `AtPresent` 0.9%. On the translate workers 3-5% of each one's samples: the draws' `RecordDraw` 1-2%, the closes'
+  `AtClose` 1.2-1.9% (the staging dispatches 0.3-0.9%), the lock 1-1.5%.
+- The batch a frame (the log, per batch): about 1,020 records, 336 of them a character's repeat, then about 574
+  refits, 101 props kept and 9 builds; each section gets its geometry dispatch, its BLAS call and its instance
+  dispatch with their root arguments, about 2,000 commands a frame, all on the game's RHI thread.
+- So the frame is held by the game's RHI thread (the GPU waits on its submissions). The batch adds about 0.8 ms to it
+  directly; the RHI thread also waits about 0.5 ms longer a frame, on the game's own events (likely the translate
+  tasks, which run our draws' and closes' work). Our 1.1 ms of GPU work is not on the frame's path here (it would be
+  where the game is GPU-bound). Stage 2's cost line (at most 1.5 ms at 4K with DLSS Performance) is met at this busy
+  place, at its edge.
+- A fault before the run (19:23:59-19:24:19, while the user went to the chat window and back): our sun's pass took
+  2.47 and 3.64 ms a present (0.31 otherwise), 65-70 fps; that window's check (`check_7`) found ours nearer at every
+  sample, the sky included (our distances' median 18.5 cm against the game's 15.9 m): its image is a fan of huge
+  slivers converging on a point, triangles in our scene that the game does not have. The window before it had 36
+  lists processed in themselves (0-0.12 a frame otherwise) and four late lists of frame 7177 (no base pass dispatch:
+  the game drew no world that frame); the run's screenshot at 19:24:12 shows the ordinary view; gone by the first
+  measured segment (`check_8` 98.2%). Which instances: not known yet (the check records distances only).
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).
