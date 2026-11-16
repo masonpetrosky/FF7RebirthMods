@@ -343,7 +343,9 @@ deck if one of them cannot be reached from the user's saves), the party and the 
 off: FF7RebirthMods' `noise_session.py captures/noise/<date>-raytracing-<spot> --only raytracing --rounds 2`, about a
 minute: all on, the game's shadows, all on, the game's shadows, all on, 16 HDR frames each (about 5 GB of raw frames a
 spot, deleted after the crops). From its frames, judged at full size in grayscale crops, the A/A pair (two all-on
-states) looked at first so a difference is known to be more than the run's own:
+states) looked at first so a difference is known to be more than the run's own; `tools/shadow_ab.py` writes ours
+against the game's (where ours is brighter or darker by more than 0.05 PQ beyond that scatter, and crops of the
+places at full size: ours, the game's, the difference):
 - *Flicker:* ours adds none that the game's shadows lack: the flicker only in the all-on states (`-share.png`) at most
   the A/A floor on average, and every 120 px tile above the floor's largest tile explained by something moving in it
   in both states (a character, a prop, water), not by our shadows.
