@@ -137,6 +137,14 @@ struct Bound {
     buffers.clear();
     constants.clear();
   }
+  // At a list's reset: nothing bound, the vectors' storage kept (session 25: made anew at every reset, they were
+  // regrown on the RHI thread every frame).
+  void Reset() {
+    layout = {0};
+    tables.clear();
+    buffers.clear();
+    constants.clear();
+  }
 };
 
 struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData {

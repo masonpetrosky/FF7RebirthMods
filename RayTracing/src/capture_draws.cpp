@@ -474,12 +474,12 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
         }
       }
       const uint64_t scratch = it.work == Work::kBuild ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
-      if (scratch > scratch_bytes_ || !scratch_alloc_.Allocate(static_cast<uint32_t>(std::max<uint64_t>(scratch, 256)),
-                                                               &it.scratch)) {
+      if (scratch > scratch_bytes_) {
         ++stats_.draws_no_room;
         if (it.work == Work::kBuild) UndoBuild(s, it.fresh);  // built when there is room
         continue;
       }
+      it.scratch.bytes = static_cast<uint32_t>((std::max<uint64_t>(scratch, 256) + 255) & ~uint64_t{255});
       if (it.work == Work::kBuild) {
         ++builds_this_frame_;
         triangles_this_frame_ += triangles;
@@ -634,13 +634,13 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       }
     }
     const uint64_t scratch = it.work == Work::kBuild ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
-    if (scratch > scratch_bytes_ ||
-        !scratch_alloc_.Allocate(static_cast<uint32_t>(std::max<uint64_t>(scratch, 256)), &it.scratch)) {
+    if (scratch > scratch_bytes_) {
       ++stats_.draws_no_room;
       if (it.work == Work::kBuild) UndoCharacterBuild(c, it.fresh);
       it.skip = true;
       continue;
     }
+    it.scratch.bytes = static_cast<uint32_t>((std::max<uint64_t>(scratch, 256) + 255) & ~uint64_t{255});
     if (it.work == Work::kBuild) {
       ++builds_this_frame_;
       triangles_this_frame_ += triangles;
@@ -713,13 +713,18 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
   const uint32_t counter_bytes = draws::kCounterBytes * geometry_items + draws::kGuardBytes;
   const uint32_t items_bytes = static_cast<uint32_t>(items.size() * sizeof(draws::InstanceItem));
   const uint32_t upload_bytes = items_bytes + 8 * record_entries;
-  Range counters;
+  // The BLASes' scratch: one range for the batch, each its 256-byte aligned share (build 3 (5f): a range a BLAS kept
+  // the allocator's quarantine at hundreds of ranges, swept every present).
+  uint64_t scratch_total = 0;
+  for (const Item& it : items)
+    if (it.work != Work::kKeep) scratch_total += it.scratch.bytes;
+  Range counters, batch_scratch;
   uint32_t upload = 0;
-  if (items.empty() || ring_full || !work_alloc_.Allocate(counter_bytes, &counters) ||
-      !AllocateBatchUpload(upload_bytes, &upload)) {
+  if (items.empty() || ring_full || scratch_total > scratch_bytes_ ||
+      !work_alloc_.Allocate(counter_bytes, &counters) || !AllocateBatchUpload(upload_bytes, &upload) ||
+      (scratch_total != 0 && !scratch_alloc_.Allocate(static_cast<uint32_t>(scratch_total), &batch_scratch))) {
     if (counters.bytes != 0) work_alloc_.FreeNow(counters);
     for (Item& it : items) {
-      scratch_alloc_.FreeNow(it.scratch);
       if (it.work == Work::kBuild) {  // its BLAS was not built: built again next time
         if (it.c != nullptr)
           UndoCharacterBuild(*it.c, it.fresh);
@@ -734,6 +739,12 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     stats_.draws_no_room += items.size();
     list4->Release();
     return false;
+  }
+  uint32_t scratch_at = batch_scratch.offset;
+  for (Item& it : items) {  // each BLAS its share of the batch's scratch
+    if (it.work == Work::kKeep) continue;
+    it.scratch.offset = scratch_at;
+    scratch_at += it.scratch.bytes;
   }
   const uint32_t timing = BeginTiming(list);
   // The geometry: counters cleared, then a pass a section, the characters' (from their staged bones) and then the
@@ -887,7 +898,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
                          list_instances, stage_va, any_record ? records_->GetGPUVirtualAddress() : 0, work_va,
                          counters.offset + draws::kCounterBytes * geometry_items);
   EndTiming(list, work, timing, kDraws);
-  for (const Item& it : items) scratch_alloc_.Free(it.scratch, frame_);
+  scratch_alloc_.Free(batch_scratch, frame_);
   // Exactly the counters and the guard list: the allocation is rounded up to 256 bytes, and what lies past is stale.
   AddBulk(slot, Bulk::What::kDrawCounters, 0, 0, {counters.offset, counter_bytes});
   work_alloc_.Free(counters, frame_);

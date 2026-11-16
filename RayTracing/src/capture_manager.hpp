@@ -150,7 +150,21 @@ struct ListWork {
   State survey = State::kCommon, copies = State::kCommon, work = State::kCommon, soup = State::kCommon,
         soup_uv = State::kCommon, masks = State::kCommon, mesh_records = State::kCommon,
         scene_instances = State::kCommon, draw_instances = State::kCommon, stage = State::kCommon;
-  void Clear() { *this = ListWork{}; }
+  // As a new one, but its vectors keep their storage (a list's work is cleared at every submission and reset: session
+  // 25 found the draws and the rest regrown every frame on the RHI thread). A vector not named here is made anew.
+  void Clear() {
+    ListWork fresh;
+    const auto keep = [](auto& to, auto& from) {
+      from.clear();
+      to.swap(from);
+    };
+    keep(fresh.records, records);
+    keep(fresh.timings, timings);
+    keep(fresh.bases, bases);
+    keep(fresh.masked, masked);
+    keep(fresh.draws, draws);
+    *this = std::move(fresh);
+  }
   // Whether the manager follows this list at its submission (AtExecute): readbacks, character and prop instances
   // (processed or kept), a base pass's $Globals and frame index, the check's sample. Lists without any skip the call.
   bool HasWork() const {
@@ -974,6 +988,10 @@ class Manager {
   };
   std::vector<SceneItem> scene_items_;
   static constexpr uint64_t kPropRefreshFrames = 600, kSectionUnseenFrames = 120;
+  // DropSections walks every section and character: once in kSectionSweepPresents presents (session 25: every present
+  // it was 0.5% of the RHI thread's samples), a section then dropped that many presents late at most.
+  static constexpr uint32_t kSectionSweepPresents = 32;
+  uint32_t presents_since_sweep_ = 0;
   // The scenes (stage 2), built at the sun's draws, one per view of a frame: the environment's instances and then
   // kSceneDrawSlots of characters and props in a region of scene_instances_, the TLAS over all of them in scene_tlas_
   // of the same region; the BLAS tables the CPU writes for the instance pass in a region of scene_tables_, taken from

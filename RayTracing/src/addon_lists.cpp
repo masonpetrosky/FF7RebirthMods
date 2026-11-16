@@ -26,8 +26,8 @@ void OnResetCommandList(command_list* cmd_list) {
   g_manager.AtReset(&data->work);
   data->current = {};
   data->current_pipeline = 0;
-  data->graphics = {};
-  data->compute = {};
+  data->graphics.Reset();
+  data->compute.Reset();
   data->dsv = 0;
   data->render_targets = 0;
   data->rtv_count = 0;

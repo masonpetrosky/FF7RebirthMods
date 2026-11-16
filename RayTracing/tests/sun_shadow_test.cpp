@@ -875,7 +875,7 @@ int main(int argc, char** argv) {
       // new one it leaves each of them out.
       {
         frames.draws = false;
-        for (int i = 0; i < 125; ++i) frames.Run();  // not drawn for longer than kSectionUnseenFrames: dropped
+        for (int i = 0; i < 160; ++i) frames.Run();  // not drawn for kSectionUnseenFrames and a sweep after: dropped
         frames.draws = true;
         const ff7rt::capture::Manager::Stats before = stats();
         const uint32_t f3 = frames.game_frame;
@@ -1284,7 +1284,7 @@ int main(int argc, char** argv) {
       // refit), so the next frame, its list in order, has the compute form's shadows.
       {
         frames.draws = false;
-        for (int i = 0; i < 125; ++i) frames.Run();  // not drawn for longer than kSectionUnseenFrames: dropped
+        for (int i = 0; i < 160; ++i) frames.Run();  // not drawn for kSectionUnseenFrames and a sweep after: dropped
         frames.draws = true;
         {
           const uint64_t bytes = manager.stage_ring()->GetDesc().Width;

@@ -351,6 +351,7 @@ void Manager::Shutdown() {
   bone_rows_.clear();
   sections_.clear();
   characters_.clear();
+  presents_since_sweep_ = 0;
   draw_frames_ = 0;
   occurrence_views_.clear();
   draw_masks_.clear();
@@ -1326,7 +1327,10 @@ void Manager::AtPresent() {
   }
   for (auto& [fp, g] : groups_) Advance(g);
   PlanRebuilds();
-  DropSections();
+  if (++presents_since_sweep_ >= kSectionSweepPresents) {
+    presents_since_sweep_ = 0;
+    DropSections();
+  }
   UpdateWants();
 }
 

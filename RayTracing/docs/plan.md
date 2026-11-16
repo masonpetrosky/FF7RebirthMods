@@ -644,6 +644,15 @@ compute work comes before it in that list.
   what is left is mostly the fake game's (its lists' work is made anew each frame, the game's is kept). The CPU
   times under the lock alike within their noise (the test's allocator has no other threads). Every test's output
   line for line as before but the timings, all under GPU-based validation.
+  Built 2026-11-15, the present (after session 25, whose RHI thread spent 1.32% of its samples at the present, 0.73
+  in session 21): `DropSections`, which walks every section and character, runs once in kSectionSweepPresents (32)
+  presents instead of every one (0.50% of the samples); the BLASes of a batch share one scratch range, each its
+  256-byte aligned part, instead of a range each (about 400 a frame, then each kept in the allocator's 32-frame
+  quarantine and swept every present: `Allocator::Tick` 0.36%); a list's `ListWork` and its bound state (`Bound`)
+  are cleared keeping their vectors' storage at each submission and reset (`cpu_symbols.py --callers _malloc_base`,
+  new: their draws, descriptor tables and root views were regrown every frame, most of the 0.81% in malloc and
+  free). The sun test waits 160 frames, not 125, for sections to be dropped (an unseen section now goes at the
+  next sweep). Every test's output line for line as before but the timings, all under GPU-based validation.
   (5d) One BLAS a character: the sections a batch takes with the same Primitive buffer and caster flag in one BLAS,
   a geometry a section (in the order of their keys), refit once and placed once: about half the BLAS calls and
   TLAS instances (Kalm: 77 for 159), about 0.1 ms of the RHI thread and 0.02 ms of GPU at the deck. Its key across
