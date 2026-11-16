@@ -338,6 +338,25 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
       GPU work 1.02 ms a present); the flicker A/B is still to run.
 - [x] The user's eye, switching it by key (session 14).
 
+*How the last two are checked (session 27, written before it).* At each of the three spots (and at the cruise ship's
+deck if one of them cannot be reached from the user's saves), the party and the camera still, the game in front, hands
+off: FF7RebirthMods' `noise_session.py captures/noise/<date>-raytracing-<spot> --only raytracing --rounds 2`, about a
+minute: all on, the game's shadows, all on, the game's shadows, all on, 16 HDR frames each (about 5 GB of raw frames a
+spot, deleted after the crops). From its frames, judged at full size in grayscale crops, the A/A pair (two all-on
+states) looked at first so a difference is known to be more than the run's own:
+- *Flicker:* ours adds none that the game's shadows lack: the flicker only in the all-on states (`-share.png`) at most
+  the A/A floor on average, and every 120 px tile above the floor's largest tile explained by something moving in it
+  in both states (a character, a prop, water), not by our shadows.
+- *Light leaks:* none where the game's shadow is right: no surface bright in ours that the game shows shadowed while
+  its occluder is in the scene (a roof, a wall, an awning, the bar's ceiling); where ours is brighter than the game's
+  the crop names what casts there.
+- *Acne:* none: no speckle, bands or moire on lit surfaces in ours that the game's lack (crops of floors, walls and
+  skin in sun).
+- *Contact and leaves:* shadows under feet and props touch them; foliage casts leaf-shaped shadows (the Grasslands'
+  trees, the plants at the bar), not blobs.
+A spot fails on any of these; the record names the tile, the crop and what is in it. Our check images
+(`DumpFolder`) and the log of the session go with the noise runs.
+
 **Stage 2's design.**
 - *What the game's sun reads:* its full-screen draw (`DirectionalLight` pixel shader, Kalm 14481) reads
   `LightAttenuationTexture` at the pixel and lights with `.x * .z`, then fades that toward 1 with distance and adds
