@@ -42,6 +42,7 @@
 
 #include "draws.hpp"
 #include "flat_table.hpp"
+#include "pass_times.hpp"
 #include "survey.hpp"
 
 namespace ff7rt::capture {
@@ -308,6 +309,9 @@ class Manager {
     // prop's), instances placed nowhere for a transform far from a rigid one; checks that named the instances behind
     // ours nearer (or hitting the sky) on more than kCheckSuspectShare of their samples.
     uint64_t guarded_character_triangles = 0, guarded_prop_triangles = 0, guarded_instances = 0, checks_named = 0;
+    // Build 3 (7b): the environment's control points placed nowhere for not being a rigid placement; the sun's pass's
+    // spikes (a pass several times its recent median) and the checks they started.
+    uint64_t guarded_control_points = 0, pass_spikes = 0, spike_checks = 0;
   };
   Stats stats();
 
@@ -539,7 +543,9 @@ class Manager {
   enum class SlotState : uint8_t { kFree, kRecorded, kSubmitted, kInFlight };
   enum class Purpose : uint8_t { kSurvey, kCut, kBlas, kCheck, kDraws, kScene };  // kScene: only its timings
   struct Bulk {
-    enum class What : uint8_t { kPrefabs, kTriangles, kRuns, kImage, kDrawCounters, kMaskList } what = What::kPrefabs;
+    enum class What : uint8_t {
+      kPrefabs, kTriangles, kRuns, kImage, kDrawCounters, kMaskList, kGroupGuards
+    } what = What::kPrefabs;
     uint64_t fingerprint = 0;
     uint32_t serial = 0;         // triangles and runs: the generation
     uint32_t source_offset = 0;  // the source range's offset when recorded (it must still be the group's)
@@ -579,6 +585,8 @@ class Manager {
     std::vector<uint64_t> bone_sections;
     std::vector<uint64_t> geometry_keys;
     uint8_t draw_path = 0;
+    // Scene slots (build 3 (7b)): per guard counter of its environment's instance pass, the group's fingerprint.
+    std::vector<uint64_t> guard_groups;
     // Check slots (build 3 (7)): what the scene it traced holds, to name the instances behind a failed check: the
     // environment's groups by their first instance, then per character and prop slot what the draw ring held.
     std::vector<std::pair<uint32_t, uint64_t>> check_groups_at;  // first instance, group fingerprint
@@ -730,12 +738,20 @@ class Manager {
   // Notes of build 3 (7)'s guards and named checks in this log window, at most kGuardNotesPerWindow.
   uint32_t guard_notes_ = 0;
   static constexpr uint32_t kGuardNotesPerWindow = 6;
+  // Notes of build 3 (7b)'s spikes of the sun's pass in this log window, at most kSpikeNotesPerWindow.
+  uint32_t spike_notes_ = 0;
+  static constexpr uint32_t kSpikeNotesPerWindow = 4;
   static constexpr double kCheckSuspectShare = 0.05;
   // The check's suspects in its record (depth_check.hlsl): their count at kSuspectsAt past its counters, then up to
   // kSuspects TLAS instance indices.
   static constexpr uint32_t kSuspectsAt = 384, kSuspects = 255;
   std::string DescribeRing(const RingInfo& r) const;
   static const char* PathName(uint8_t path);
+  // Build 3 (7b): the sun's pass's times a present, a check started at a spike (SunPassTimed).
+  PassTimes pass_times_;
+  uint64_t last_spike_check_ = 0;  // our frame the last spike started a check in (0: never)
+  static constexpr uint64_t kSpikeCheckFrames = 600;
+  void SunPassTimed(double ms, uint64_t frame);
   static constexpr uint64_t kNoFrame = ~0ull;
   struct DrawBlock {
     uint32_t first = 0, count = 0;

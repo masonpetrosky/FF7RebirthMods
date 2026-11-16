@@ -373,6 +373,7 @@ int main(int argc, char** argv) {
   double cpu_total = 0, cpu_most = 0;
   int cpu_frames = 0;
   std::vector<std::string> named_checks;  // the log's "Check named:" notes (build 3 (7))
+  std::vector<std::string> guard_lines;   // and its "Guard:" notes
   frames.after_frame = [&]() {
     const double ms = frames.close_ms + frames.present_ms;
     cpu_total += ms;
@@ -383,9 +384,10 @@ int main(int argc, char** argv) {
     ++cpu_frames;
     for (const std::string& line : manager.Report()) {
       if (line.rfind("Check named:", 0) == 0) named_checks.push_back(line);
+      if (line.rfind("Guard:", 0) == 0) guard_lines.push_back(line);
       if (line.rfind("Capture:", 0) != 0 && line.rfind("Streaming", 0) != 0 && line.rfind("GPU time", 0) != 0 &&
           line.rfind("Characters and props kept:", 0) != 0 && line.rfind("Masks this window", 0) != 0 &&
-          line.rfind("Guards", 0) != 0)
+          line.rfind("Guards", 0) != 0 && line.rfind("The sun's pass this window", 0) != 0)
         std::printf("frame %d: %s\n", frames.frame, line.c_str());
     }
     const uint64_t built = manager.stats().blas_built;
@@ -1010,6 +1012,60 @@ int main(int argc, char** argv) {
                 grown->eid, grown_check.nearer, grown_check.sky_ours_hit, grown_check.samples, grown_check.within,
                 grown_check.farther, before_grown.within, before_grown.farther,
                 named ? named_checks.back().c_str() : "no check named");
+  }
+  // Build 3 (7b), after session 20's slivers: a control point of group 12's copy that has a BLAS given a quaternion of
+  // length 10 (as a copy caught while its group streams might hold): the sun's scenes place nothing for it, count it
+  // and name the group; put back, nothing more is counted.
+  {
+    uint32_t offset = 0, bytes = 0;
+    ff7rt::capture::Manager::GroupView view;
+    const bool known = manager.CopyOf(g12.fingerprint, PassKind::kCulling, 0, &offset, &bytes) &&
+                       manager.GroupOf(g12.fingerprint, &view);
+    const std::vector<uint8_t> points =
+        known ? gpu.Read(manager.copies(), size_t{offset} + bytes) : std::vector<uint8_t>();
+    uint32_t pick = ~0u;
+    for (uint32_t k = 0; known && size_t{k} * 32 + 32 <= bytes && pick == ~0u; ++k) {
+      uint32_t head = 0;
+      memcpy(&head, points.data() + offset + size_t{k} * 32, 4);
+      const uint32_t prefab = head & 0x3FFFFFFFu;
+      if (prefab < view.blas.size() && view.blas[prefab] != 0) pick = k;
+    }
+    check(pick != ~0u, "group 12: no control point with a BLAS in our copy");
+    if (pick != ~0u) {
+      const uint64_t at = uint64_t{offset} + uint64_t{pick} * 32 + 16;  // its quaternion
+      const float garbage[4] = {10, 0, 0, 0};
+      ID3D12Resource* bad = gpu.Upload(garbage, 16);
+      ID3D12Resource* good = gpu.Upload(points.data() + at, 16);
+      const auto put = [&](ID3D12Resource* from) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) { list->CopyBufferRegion(manager.copies(), at, from, 0, 16); });
+      };
+      const uint64_t before = manager.stats().guarded_control_points;
+      const size_t lines_before = guard_lines.size();
+      frames.sun_scene = true;
+      put(bad);
+      for (int i = 0; i < 8; ++i) frames.Run();  // its scenes built and read back
+      const uint64_t while_bad = manager.stats().guarded_control_points - before;
+      put(good);
+      for (int i = 0; i < 8; ++i) frames.Run();  // the last scenes with it read back
+      const uint64_t settled = manager.stats().guarded_control_points - before;
+      for (int i = 0; i < 8; ++i) frames.Run();
+      const uint64_t later = manager.stats().guarded_control_points - before;
+      frames.sun_scene = false;
+      char group[24];
+      snprintf(group, sizeof(group), "%016llx", static_cast<unsigned long long>(g12.fingerprint));
+      bool named = false;
+      for (size_t i = lines_before; i < guard_lines.size(); ++i)
+        named |= guard_lines[i].find(std::string("the environment's group ") + group) != std::string::npos;
+      check(while_bad >= 1 && later == settled && named,
+            "a garbage quaternion: " + std::to_string(while_bad) + " placements guarded while it was there, " +
+                std::to_string(settled) + " then " + std::to_string(later) + " after it was put back, group 12 " +
+                (named ? "named" : "not named"));
+      std::printf("a control point of group 12 given a quaternion of length 10: placed nowhere and counted in %llu "
+                  "scenes, its group named; put back, the count stayed at %llu\n",
+                  static_cast<unsigned long long>(while_bad), static_cast<unsigned long long>(later));
+      bad->Release();
+      good->Release();
+    }
   }
 
   manager.AtPresent();

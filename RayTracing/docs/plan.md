@@ -667,6 +667,27 @@ compute work comes before it in that list.
   passes over 1 ms a window); a pass several times its recent median starts a check at once (noted with the scene's
   state), so the check samples the spike. Check offline: a control point of a group's copy given a garbage quaternion
   places nothing and is named, every other output as before; the spike's rule on given times.
+  Built 2026-11-15, (7b): the environment's instance pass places nothing for a control point whose quaternion's
+  squared length is outside 0.9-1.1 or whose position or translation is not finite or past 1,000 km: an inactive
+  instance (no BLAS, mask 0, a zero transform, so not in the TLAS's bounds either). A counter a group of the scene
+  (in our work buffer, cleared before the pass, read back with the scene's slot) counts those that had a BLAS; the
+  log names the group (a `Guard:` note) and the `Guards` line counts them a window. The sun's pass is timed a
+  present (`src/pass_times.hpp`; the log's new line a window: passes timed, median, slowest, over 1 ms); a pass over
+  1 ms and four times the median of the 64 before it is a spike: noted (`Spike:`, at most four a window) with the
+  capture's state then (groups in use and building, the last scene's instances), and it starts a check at once
+  unless one is wanted or in flight or a spike started one in the last 600 frames. The timing comes back a few frames
+  after its pass, so the check samples a spike that lasts (session 21's lasted about 10 s). Offline: a control
+  point of group 12's copy given a quaternion of length 10: placed nowhere and counted in 8 scenes, its group named;
+  put back, the count stayed at 8 (`manager_test`, at its end); the spike's rule on given times: steady passes of
+  0.32 ms (+-20%) no spike, a 2.7 ms stretch after them a spike from its first pass (32 in all), a single slow pass
+  one, under the floor or before 64 passes none, a window of more passes than it keeps counts them all
+  (`pass_times_test`). Every test's output as before but these lines, all under GPU-based validation.
+  *Session 22 pass* ((7b)): loaded in at session 17's place on the deck, standing still a minute or two as it
+  streams, then quit. The log answers session 21's open question: either a `Guard:` note names an environment
+  group in the spike's windows (the slivers were the environment's, and the guard now keeps them out: the sun's
+  pass near its median from then on), or the spikes are noted with no guard tripped and their check clean (then
+  the spike is our pass's own cost while the deck streams, and the notes' state says what grows). The sun's pass
+  line shows whether a spike is a few slow frames or every frame of a stretch. The shadows as before.
   (6) Each late list's note says whether its scene's list was submitted before it.
   Built 2026-11-15, (1) and (3): the add-on records the shadow passes' skinned and GPU scene draws as it does the
   base pass's (casters; a prop's primitive IDs also at the cascades' `ATTRIBUTE1`), and a character drawn more than

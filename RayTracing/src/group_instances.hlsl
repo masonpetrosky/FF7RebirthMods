@@ -6,6 +6,10 @@
 // the game's own constant buffers of that dispatch. The instance's ID is its prefab's first mesh record (alpha.hlsli),
 // and an instance whose prefab has no mesh with a mask that can drop a texel is forced opaque (its BLAS geometries are
 // all built non-opaque: masks may come after the BLAS).
+// Build 3 (7b), after session 20's slivers: the rotation is made from the quaternion as it is, so a control point that
+// is not a rigid placement (a quaternion not of unit length, a position not finite or past kMaxPosition: a copy caught
+// as its group streams) would be a scaled and sheared instance; it places nothing instead, and its group's counter in
+// Guards counts it (guard_offset ~0: none).
 // SPDX-License-Identifier: MIT
 
 #include "view_layout.h"
@@ -14,6 +18,7 @@ ByteAddressBuffer ControlPoints : register(t0);  // our copy: 32 bytes each
 ByteAddressBuffer Blases : register(t1);   // per prefab 16 bytes: its BLAS address (0: none yet), first record, meshes
 ByteAddressBuffer Records : register(t2);  // uint2 per mesh (mesh_records.hlsl)
 RWByteAddressBuffer Descs : register(u0);        // 64 bytes per instance
+RWByteAddressBuffer Guards : register(u1);       // per group of the scene: its control points placed nowhere
 
 cbuffer Globals : register(b0) {  // the game's $Globals at the base pass
   float4 MassiveEnvironmentOrigin;
@@ -28,10 +33,12 @@ cbuffer Constants : register(b2) {
   uint instance_capacity;
   float3 group_origin;  // RenderDataPositions of the group
   uint records_count;  // Records' size in records
+  uint guard_offset;   // its counter in Guards (~0: none)
 };
 
 static const uint kForceOpaque = 0x4;  // D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE
 static const uint kMostMeshes = 256;   // a prefab with more is never forced opaque
+static const float kMaxPosition = 1e8;  // cm: 1,000 km
 
 [numthreads(64, 1, 1)] void Main(uint3 thread : SV_DispatchThreadID) {
   const uint i = thread.x;
@@ -52,10 +59,23 @@ static const uint kMostMeshes = 256;   // a prefab with more is never forced opa
   }
   precise const float3 t =
       ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz + ((position + group_origin) + MassiveEnvironmentOrigin.xyz);
+  const uint at = (first_instance + i) * 64;
+  // A placement that is not a rigid one (NaN fails every comparison) places nothing, counted for its group when it had
+  // a BLAS: an inactive instance (no BLAS, mask 0, a zero transform), so that it is not in the TLAS's bounds either.
+  const float qq = dot(q, q);
+  const bool rigid = qq >= 0.9 && qq <= 1.1 && all(abs(position) <= kMaxPosition) && all(abs(t) <= kMaxPosition);
+  if (!rigid) {
+    uint previous;
+    if (mask != 0 && guard_offset != 0xFFFFFFFFu) Guards.InterlockedAdd(guard_offset, 1, previous);
+    Descs.Store4(at, uint4(0, 0, 0, 0));
+    Descs.Store4(at + 16, uint4(0, 0, 0, 0));
+    Descs.Store4(at + 32, uint4(0, 0, 0, 0));
+    Descs.Store4(at + 48, uint4(0, 0, 0, 0));
+    return;
+  }
   const float xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;
   const float xy = q.x * q.y, xz = q.x * q.z, yz = q.y * q.z;
   const float wx = q.w * q.x, wy = q.w * q.y, wz = q.w * q.z;
-  const uint at = (first_instance + i) * 64;
   Descs.Store4(at, asuint(float4(1 - 2 * (yy + zz), 2 * (xy - wz), 2 * (xz + wy), t.x)));
   Descs.Store4(at + 16, asuint(float4(2 * (xy + wz), 1 - 2 * (xx + zz), 2 * (yz - wx), t.y)));
   Descs.Store4(at + 32, asuint(float4(2 * (xz - wy), 2 * (yz + wx), 1 - 2 * (xx + yy), t.z)));

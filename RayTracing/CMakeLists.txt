@@ -113,6 +113,10 @@ target_link_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBU
 add_executable(flat_table_test tests/flat_table_test.cpp)
 target_include_directories(flat_table_test PRIVATE src)
 
+# The sun's pass's times and spikes on given times (tests/pass_times_test.cpp).
+add_executable(pass_times_test tests/pass_times_test.cpp)
+target_include_directories(pass_times_test PRIVATE src)
+
 # Offline check of the pipeline recognition on shader containers dumped from captures (tests/reflect_test.cpp).
 add_executable(reflect_test tests/reflect_test.cpp src/dxil_names.cpp src/shader_reflection.cpp)
 target_include_directories(reflect_test PRIVATE src)

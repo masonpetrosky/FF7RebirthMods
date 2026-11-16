@@ -103,6 +103,16 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
       }
     }
     const D3D12_GPU_VIRTUAL_ADDRESS tables_va = scene_tables_->GetGPUVirtualAddress() + uint64_t{tr} * kTableHalf;
+    // Build 3 (7b): a counter a group, of its control points placed nowhere for not being a rigid placement, read back
+    // with the scene's slot and named then.
+    Range guards;
+    const D3D12_GPU_VIRTUAL_ADDRESS work_va = work_->GetGPUVirtualAddress();
+    if (!work_alloc_.Allocate(static_cast<uint32_t>(items.size() * 4), &guards)) guards = Range{};
+    if (guards.bytes != 0) {
+      Use(list, work_, &work->work, ListWork::State::kUav);
+      draws::RecordClearCounters(list, work_va, guards.offset, static_cast<uint32_t>(items.size()));
+      compute::UavBarrier(list);
+    }
     Use(list, copies_, &work->copies, ListWork::State::kRead);
     Use(list, scene_instances_, &work->scene_instances, ListWork::State::kUav);
     Use(list, records_, &work->mesh_records, ListWork::State::kRead);
@@ -110,18 +120,30 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
     list->SetPipelineState(instance_pso_);
     list->SetComputeRootUnorderedAccessView(2, scene_instances_->GetGPUVirtualAddress());
     list->SetComputeRootShaderResourceView(6, records_->GetGPUVirtualAddress());
+    list->SetComputeRootUnorderedAccessView(7, work_va);
     list->SetComputeRootConstantBufferView(3, globals);
     list->SetComputeRootConstantBufferView(4, view);
-    for (const Item& it : items) {
-      const Group& g = *it.g;
+    slots_[slot].guard_groups.clear();
+    for (size_t k = 0; k < items.size(); ++k) {
+      const Group& g = *items[k].g;
       list->SetComputeRootShaderResourceView(0, copies_->GetGPUVirtualAddress() + g.copies[kC][0].offset);
-      list->SetComputeRootShaderResourceView(1, tables_va + it.table_offset);
-      const uint32_t constants[8] = {g.counts[kC][0],          static_cast<uint32_t>(g.active.blas_addresses.size()),
-                                     first + it.first_instance, first + settings_.max_instances,
-                                     Bits(g.origin[0]),         Bits(g.origin[1]),
-                                     Bits(g.origin[2]),         kRecords};
-      list->SetComputeRoot32BitConstants(5, 8, constants, 0);
+      list->SetComputeRootShaderResourceView(1, tables_va + items[k].table_offset);
+      const uint32_t constants[9] = {g.counts[kC][0],
+                                     static_cast<uint32_t>(g.active.blas_addresses.size()),
+                                     first + items[k].first_instance,
+                                     first + settings_.max_instances,
+                                     Bits(g.origin[0]),
+                                     Bits(g.origin[1]),
+                                     Bits(g.origin[2]),
+                                     kRecords,
+                                     guards.bytes != 0 ? guards.offset + static_cast<uint32_t>(4 * k) : kNoWord};
+      list->SetComputeRoot32BitConstants(5, 9, constants, 0);
       list->Dispatch((g.counts[kC][0] + 63) / 64, 1, 1);
+      slots_[slot].guard_groups.push_back(g.fingerprint);
+    }
+    if (guards.bytes != 0) {
+      AddBulk(slot, Bulk::What::kGroupGuards, 0, 0, {guards.offset, static_cast<uint32_t>(items.size() * 4)});
+      work_alloc_.Free(guards, frame_);
     }
     ++stats_.scene_environments;
   }

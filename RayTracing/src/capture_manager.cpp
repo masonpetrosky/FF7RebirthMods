@@ -228,8 +228,9 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                                       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
                                       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
                                       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data),
-                                      compute::RootConstants(2, 0, 8),
-                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data)},
+                                      compute::RootConstants(2, 0, 9),
+                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data),
+                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data)},
                                      "instances", error);
   records_root_ = compute::MakeRootSignature(device,
                                     {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
@@ -336,6 +337,8 @@ void Manager::Shutdown() {
   batch_upload_next_ = 0;
   batch_upload_lap_ = 0;
   ring_info_.clear();
+  pass_times_.Clear();
+  last_spike_check_ = 0;
   bone_rows_.clear();
   sections_.clear();
   draw_frames_ = 0;
@@ -416,6 +419,37 @@ void Manager::Note(const std::string& line) {
     notes_.push_back(line);
   else
     ++notes_dropped_;
+}
+
+// Build 3 (7b): a sun's pass's GPU time as its record comes back. A spike (PassTimes) is noted with the capture's state
+// and starts a check now (at most one in kSpikeCheckFrames), so that the check samples the frames of the spike.
+void Manager::SunPassTimed(double ms, uint64_t frame) {
+  if (!pass_times_.Add(ms)) return;
+  ++stats_.pass_spikes;
+  const bool start = !check_wanted_ && !check_recorded_ && !pending_check_.sampled &&
+                     (last_spike_check_ == 0 || frame_ - last_spike_check_ >= kSpikeCheckFrames);
+  if (start) {
+    check_wanted_ = true;
+    last_spike_check_ = frame_;
+    ++stats_.spike_checks;
+  }
+  if (spike_notes_ >= kSpikeNotesPerWindow) return;
+  ++spike_notes_;
+  uint32_t in_use = 0, building = 0;
+  for (const auto& [fp, g] : groups_) {
+    in_use += g.active.stage == Stage::kComplete;
+    building += g.next.stage != Stage::kNone;
+  }
+  const Scene& last = scenes_[(scene_next_ + kSceneRegions - 1) % kSceneRegions];
+  char line[400];
+  snprintf(line, sizeof(line),
+           "Spike: the sun's pass took %.2f ms in our frame %llu, the recent passes' median %.2f ms; %s. The capture "
+           "then: %zu groups (%u in use, %u building), the last scene %u environment and %u character and prop "
+           "instances.",
+           ms, static_cast<unsigned long long>(frame), pass_times_.median(),
+           start ? "a check started" : "no check (one in flight or lately)", groups_.size(), in_use, building,
+           last.environment, last.draws);
+  Note(line);
 }
 
 const char* Manager::PathName(uint8_t path) {
@@ -920,6 +954,22 @@ void Manager::Process(uint32_t slot) {
     case Purpose::kCheck: ProcessCheck(slot, s, bytes); break;
     case Purpose::kScene:
       if (s.table_region != kNoWord) free_table_regions_.push_back(s.table_region);
+      // Build 3 (7b): per group, its control points placed nowhere for not being a rigid placement; named.
+      for (const Bulk& b : s.bulk) {
+        if (b.what != Bulk::What::kGroupGuards) continue;
+        for (size_t k = 0; k < s.guard_groups.size() && (k + 1) * 4 <= b.readback.bytes; ++k) {
+          uint32_t count = 0;
+          memcpy(&count, bulk_bytes_ + b.readback.offset + 4 * k, 4);
+          if (count == 0) continue;
+          stats_.guarded_control_points += count;
+          if (guard_notes_ < kGuardNotesPerWindow) {
+            ++guard_notes_;
+            Note("Guard: " + std::to_string(count) + " of the environment's group " + Hex(s.guard_groups[k]) +
+                 "'s control points were no rigid placement (a quaternion not of unit length, or a position past any "
+                 "place) and were placed nowhere; the scene of our frame " + std::to_string(s.frame) + ".");
+          }
+        }
+      }
       break;
     case Purpose::kDraws:
       for (const uint64_t key : s.sections) {  // the lists that took the priors ran before this one
@@ -993,6 +1043,7 @@ void Manager::Process(uint32_t slot) {
     if (t[1] <= t[0] || t[1] - t[0] > frequency) continue;  // not written, or over a second: not ours to count
     if (s.timing_kinds[i] < kTimingKinds) stats_.gpu_ns[s.timing_kinds[i]] += (t[1] - t[0]) * 1000000000ull / frequency;
     ++stats_.gpu_blocks;
+    if (s.timing_kinds[i] == kSunPass) SunPassTimed(double(t[1] - t[0]) * 1000.0 / double(frequency), s.frame);
   }
 }
 
@@ -1331,11 +1382,20 @@ std::vector<std::string> Manager::Report() {
     lines.push_back(line);
     snprintf(line, sizeof(line),
              "Guards (build 3 (7)): triangles none of their mesh's, left out: characters' %llu, props' %llu; "
-             "instances with a transform far from a rigid one, placed nowhere: %llu; checks that named the instances "
-             "behind ours nearer: %llu.",
+             "instances with a transform far from a rigid one, placed nowhere: %llu; the environment's control points "
+             "no rigid placement, placed nowhere: %llu; checks that named the instances behind ours nearer: %llu.",
              d(n.guarded_character_triangles, o.guarded_character_triangles),
              d(n.guarded_prop_triangles, o.guarded_prop_triangles), d(n.guarded_instances, o.guarded_instances),
-             d(n.checks_named, o.checks_named));
+             d(n.guarded_control_points, o.guarded_control_points), d(n.checks_named, o.checks_named));
+    lines.push_back(line);
+  }
+  {
+    const PassTimes::Window w = pass_times_.TakeWindow();
+    snprintf(line, sizeof(line),
+             "The sun's pass this window (build 3 (7b)): %zu timed, median %.3f ms, the slowest %.3f ms, over 1 ms "
+             "%zu; spikes %llu, checks they started %llu.",
+             w.count, w.median, w.slowest, w.over_1ms, d(n.pass_spikes, o.pass_spikes),
+             d(n.spike_checks, o.spike_checks));
     lines.push_back(line);
   }
   uint32_t masked_groups = 0;
@@ -1367,6 +1427,7 @@ std::vector<std::string> Manager::Report() {
   most_builds_ = 0;
   late_notes_ = 0;
   guard_notes_ = 0;
+  spike_notes_ = 0;
   reported_ = stats_;
   reported_frame_ = frame_;
   return lines;
