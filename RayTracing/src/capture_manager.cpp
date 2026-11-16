@@ -329,6 +329,13 @@ void Manager::Shutdown() {
   draw_blocks_.clear();
   kept_.clear();
   kept_lists_.clear();
+  kept_spare_ = {};
+  draw_items_ = {};
+  batch_order_ = {};
+  batch_records_ = {};
+  batch_serials_ = {};
+  batch_groups_ = {};
+  scene_items_ = {};
   newest_view_frame_ = 0;
   view_frame_known_ = false;
   draw_ring_next_ = 0;
@@ -377,7 +384,7 @@ uint32_t Manager::AllocateSlot(Purpose purpose) {
     const uint32_t slot = (next_slot_ + i) % kSlots;
     if (slots_[slot].state != SlotState::kFree) continue;
     next_slot_ = (slot + 1) % kSlots;
-    slots_[slot] = Slot{};
+    slots_[slot].Reset();
     slots_[slot].use = ++slot_uses_;
     slots_[slot].state = SlotState::kRecorded;
     slots_[slot].purpose = purpose;
@@ -718,9 +725,19 @@ void Manager::KeepDraws(ListWork* work) {
   if (k == kept_.end()) {
     if (kept_.size() >= kMaxKeptViews) {  // the oldest view's never taken
       stats_.draws_kept_dropped += kept_.front().draws.size();
+      RecycleKept(kept_.front());
       kept_.erase(kept_.begin());
     }
-    kept_.push_back({key, work->draws.front().view_frame, frame_, {}, {}});
+    KeptDraws fresh;
+    fresh.view_key = key;
+    fresh.view_frame = work->draws.front().view_frame;
+    fresh.kept = frame_;
+    if (!kept_spare_.empty()) {  // a view's vectors from before, with their storage (build 3 (5f))
+      fresh.draws.swap(kept_spare_.back().draws);
+      fresh.serials.swap(kept_spare_.back().serials);
+      kept_spare_.pop_back();
+    }
+    kept_.push_back(std::move(fresh));
     k = kept_.end() - 1;
   }
   const uint64_t serial = ++list_serial_;
@@ -734,6 +751,17 @@ void Manager::KeepDraws(ListWork* work) {
   }
   stats_.draws_kept += work->draws.size();
   work->draws.clear();
+}
+
+// Build 3 (5f): a view's kept draws taken or dropped: its vectors, emptied, go to the spares (a few at most).
+void Manager::RecycleKept(KeptDraws& k) {
+  if (kept_spare_.size() >= kMaxKeptViews) return;
+  KeptDraws spare;
+  k.draws.clear();
+  k.serials.clear();
+  spare.draws.swap(k.draws);
+  spare.serials.swap(k.serials);
+  kept_spare_.push_back(std::move(spare));
 }
 
 void Manager::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work) {
@@ -931,7 +959,7 @@ void Manager::ResetLocked(ListWork* work) {
         if (it != groups_.end() && !it->second.prefabs_known) it->second.prefabs_requested = false;
       }
     }
-    s = Slot{};
+    s.Reset();
   }
   work->Clear();
 }
@@ -1199,6 +1227,7 @@ void Manager::AtPresent() {
       continue;
     }
     stats_.draws_kept_dropped += k->draws.size();
+    RecycleKept(*k);
     k = kept_.erase(k);
   }
   std::erase_if(kept_lists_, [&](const auto& kl) { return frame_ - kl.second.kept >= 2 * kDrawBlockPresents; });

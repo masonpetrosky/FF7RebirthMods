@@ -623,9 +623,43 @@ compute work comes before it in that list.
   way. Every test's output line for line as before but the staging's size (335.1 KB for Kalm's 177 draws, now 347.8),
   all under GPU-based validation. Per section about 0.9 us against 1.4: the deck's 700 should take about 0.6 ms, not
   under 0.3: the BLAS call a section remains, (5d)'s.
-  (5d) Fewer BLAS calls (2.3% of the RHI thread, about 0.2 ms a frame): a character's sections in one BLAS, a geometry
-  a section, one refit a character. It needs a character's identity across frames (its `Primitive` buffer may move)
-  and the masked sections' records by geometry index.
+  The cost at the deck after session 23 (stage 2's check: at most 1.5 ms; session 21: 1.6-1.8 ms a frame, the game's
+  own frame near GPU-bound). Measured (2026-11-15): on the RHI thread (session 21's samples, `cpu_symbols.py` with
+  a5e4e5b's PDB) our add-on is 9.5% of its samples, about 1 ms a frame: the batch at the sun's draw 3.9% (its
+  `BuildRaytracingAccelerationStructure` calls 1.89%, about 265 a frame, about 0.75 us each; its geometry passes
+  0.61%; its own bookkeeping 0.62%), allocations about 1% (`malloc`, `free`, the sections' hash map), the draws'
+  hooks 1.1%, the closes 1.1%, the present 0.7%. On the GPU (draws_test --timing, Kalm's 159 character sections,
+  479k triangles) the characters take 0.257 ms: the geometry passes 0.078, the refits 0.180, nearly all per triangle
+  (about 0.17 us a section beside it); at the deck about 868k triangles a frame: 0.47 ms. Kalm's 159 sections are
+  77 characters (by Primitive buffer): 35 of one section, 21 of two, 19 of three, two of 11 and 14. So:
+  (5f) The slots keep their vectors' capacity (a slot taken again clears them instead of making new ones): the
+  draw slots' per-section lists and the survey slots' requests stop reallocating every frame. Check: every test's
+  output as before; `RecordDraws` and the slots allocate nothing in a steady frame (counted in the manager test).
+  Built 2026-11-15, (5f): `Slot::Reset` (a slot taken again keeps its eleven vectors' storage); the batch's working
+  vectors (`RecordKeptDraws`' order, records, serials and groups, `RecordDraws`' items) and the scene's group list
+  are members, cleared each call; the kept views' vectors go to a few spares (`RecycleKept`) for the next view the
+  closes keep; the kept draws' order is two passes (std::stable_partition took a buffer every call). Offline
+  (`manager_test --lists-bench`, the test's whole process counted by its own operator new): Kalm's frame 101.5
+  allocations with one list (30.3 once every slot has been used), 143.6 with 4 lists (69.9), 235.5 with 16 (157.5);
+  what is left is mostly the fake game's (its lists' work is made anew each frame, the game's is kept). The CPU
+  times under the lock alike within their noise (the test's allocator has no other threads). Every test's output
+  line for line as before but the timings, all under GPU-based validation.
+  (5d) One BLAS a character: the sections a batch takes with the same Primitive buffer and caster flag in one BLAS,
+  a geometry a section (in the order of their keys), refit once and placed once: about half the BLAS calls and
+  TLAS instances (Kalm: 77 for 159), about 0.1 ms of the RHI thread and 0.02 ms of GPU at the deck. Its key across
+  frames: the Primitive buffer and its sections' keys; another set of sections (a section comes or goes, a LOD
+  switch) builds it again, as a changed triangle count does today. A masked section's geometry is not opaque, the
+  others are; the instance's ID names the character's first mesh record, a record a geometry (as the environment's
+  prefabs, `alpha.hlsli`), when any of its sections is masked. Non-casters (taken for checks only) stay a BLAS a
+  section. Check: every test's output as before sample for sample (the same triangles in the TLAS: the sun test's
+  shadows, the checks' distances, the draws test's rays) but the BLAS and instance counts; Kalm's 159 sections in
+  77 BLASes; a character whose sections change is built again; a masked section in a character keeps its mask's
+  holes (the masked tests).
+  (5g) A distant character refit every other frame: its BLAS keeps last frame's pose (its placement is this
+  frame's), half its geometry passes and refits gone; the distance from the camera read back with the batch's
+  counters (the staged placement's translation), a frame or two late. Check: offline the skipped frames' BLASes are
+  the frame before's (bit for bit) and the near characters refit every frame; the GPU time of the deck's mix down
+  by about the far triangles' share; in game the shadows of far characters as before (the user).
   (5e) The translate workers' share (3-5% of each): the closes' staging in one dispatch a list (the game's heap
   indexed by descriptor, shader model 6.6) instead of one a draw; the draws' recording without the global lock.
   (7) Session 20's fault: huge slivers in our scene for about 20 s after the game lost focus (its sun's pass 3.6 ms,

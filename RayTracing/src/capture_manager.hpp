@@ -604,6 +604,27 @@ class Manager {
     ID3D12CommandQueue* queue = nullptr;
     uint64_t fence_value = 0;
     uint64_t submit_order = 0;  // its list's submission (build 3 (7c): the slots are read in that order)
+    // Taken again: as a new slot, but its vectors keep their storage (build 3 (5f): a draw slot's per-section lists
+    // and a survey slot's requests stop reallocating every frame). A vector not named here is simply made anew.
+    void Reset() {
+      Slot fresh;
+      const auto keep = [](auto& to, auto& from) {
+        from.clear();
+        to.swap(from);
+      };
+      keep(fresh.requests, requests);
+      keep(fresh.bulk, bulk);
+      keep(fresh.builds, builds);
+      keep(fresh.scratch, scratch);
+      keep(fresh.sections, sections);
+      keep(fresh.bone_sections, bone_sections);
+      keep(fresh.geometry_keys, geometry_keys);
+      keep(fresh.guard_groups, guard_groups);
+      keep(fresh.check_groups_at, check_groups_at);
+      keep(fresh.check_ring, check_ring);
+      keep(fresh.timing_kinds, timing_kinds);
+      *this = std::move(fresh);
+    }
   };
   struct Queue {
     ID3D12Fence* fence = nullptr;
@@ -880,6 +901,36 @@ class Manager {
   };
   static constexpr size_t kOccurrenceViews = 4;
   std::vector<Occurrences> occurrence_views_;
+  // Build 3 (5f): the batches' working vectors, kept between calls (under mutex_, one batch at a time), so that a
+  // steady frame allocates nothing for them (session 21: allocations were about 1% of the RHI thread's samples).
+  enum class DrawWork : uint8_t { kKeep, kBuild, kRefit };
+  struct DrawItem {  // RecordDraws: a record taken, with its section and what its BLAS gets
+    const DrawRecord* d = nullptr;
+    Section* s = nullptr;
+    uint64_t key = 0;
+    DrawWork work = DrawWork::kKeep;
+    uint32_t triangles = 0, instance_first = 0;
+    uint32_t mask_record = 0;  // masked: its mask's record (its mask copied at a list's close: StageDraws)
+    bool prior = false;   // refits or places the section's prior BLAS (its last build's list is not submitted)
+    bool opaque = true;   // its BLAS's opacity: its instance's ID names a mesh record when it is not
+    bool fresh = false;   // its BLAS range was allocated in this list (never used by the GPU yet)
+    uint64_t taken = 0;   // a character: its identity in the frame's taken set
+    Range scratch;
+    D3D12_RAYTRACING_GEOMETRY_DESC desc = {};  // its one geometry (`inputs` points at it once the items stay put)
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
+  };
+  std::vector<DrawItem> draw_items_;
+  std::vector<size_t> batch_order_;           // RecordKeptDraws: the kept draws, the submitted lists' first
+  std::vector<DrawRecord> batch_records_;     // and those taken, in that order
+  std::vector<uint64_t> batch_serials_;
+  std::vector<DrawGroup> batch_groups_;
+  std::vector<KeptDraws> kept_spare_;         // the vectors of views taken or dropped, emptied, for the next one kept
+  void RecycleKept(KeptDraws& k);
+  struct SceneItem {  // RecordScene: an environment group with its first instance and its table's offset
+    const Group* g = nullptr;
+    uint32_t first_instance = 0, table_offset = 0;
+  };
+  std::vector<SceneItem> scene_items_;
   static constexpr uint64_t kPropRefreshFrames = 600, kSectionUnseenFrames = 120;
   // The scenes (stage 2), built at the sun's draws, one per view of a frame: the environment's instances and then
   // kSceneDrawSlots of characters and props in a region of scene_instances_, the TLAS over all of them in scene_tlas_

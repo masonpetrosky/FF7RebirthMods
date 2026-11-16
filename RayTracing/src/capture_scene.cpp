@@ -66,11 +66,9 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
   const uint32_t timing = BeginTiming(list);
   const uint32_t first = region * scene_capacity_;
   // The environment's instances: every group with a complete generation, an origin and its control points.
-  struct Item {
-    const Group* g;
-    uint32_t first_instance, table_offset;
-  };
-  std::vector<Item> items;
+  using Item = SceneItem;
+  std::vector<Item>& items = scene_items_;  // build 3 (5f): its storage kept between scenes
+  items.clear();
   uint32_t environment = 0, table_bytes = 0;
   if (globals != 0) {
     for (auto& [fp, g] : groups_) {

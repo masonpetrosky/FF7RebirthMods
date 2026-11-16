@@ -171,11 +171,18 @@ void Manager::RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, u
     }
     return last_submitted;
   };
-  std::vector<size_t> order(k->draws.size());
-  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-  std::stable_partition(order.begin(), order.end(), [&](size_t i) { return submitted(k->serials[i]); });
-  std::vector<DrawRecord> records;
-  std::vector<uint64_t> serials;
+  // The submitted lists' draws first, each part in its order (build 3 (5f): two passes over kept vectors, where
+  // std::stable_partition took a buffer every call).
+  std::vector<size_t>& order = batch_order_;
+  order.clear();
+  for (size_t i = 0; i < k->draws.size(); ++i)
+    if (submitted(k->serials[i])) order.push_back(i);
+  for (size_t i = 0; i < k->draws.size(); ++i)
+    if (!submitted(k->serials[i])) order.push_back(i);
+  std::vector<DrawRecord>& records = batch_records_;
+  std::vector<uint64_t>& serials = batch_serials_;
+  records.clear();
+  serials.clear();
   records.reserve(order.size());
   serials.reserve(order.size());
   for (const size_t i : order) {
@@ -186,9 +193,10 @@ void Manager::RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, u
     records.push_back(std::move(k->draws[i]));
     serials.push_back(k->serials[i]);
   }
+  RecycleKept(*k);
   kept_.erase(k);
   uint32_t block = 0;
-  std::vector<DrawGroup> groups;
+  std::vector<DrawGroup>& groups = batch_groups_;
   const DrawPath path = kind == &stats_.batches_sun       ? kPathSun
                         : kind == &stats_.batches_present ? kPathPresent
                                                           : kPathCheck;
@@ -281,23 +289,10 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
   }
   // The view of the records (the first's: a pass, or a batch, of one view); records of another view are left out.
   const uint64_t list_view_key = records.front().view_key;
-  enum class Work : uint8_t { kKeep, kBuild, kRefit };
-  struct Item {
-    const DrawRecord* d;
-    Section* s;
-    uint64_t key = 0;
-    Work work = Work::kKeep;
-    uint32_t triangles = 0, instance_first = 0;
-    uint32_t mask_record = 0;  // masked: its mask's record (its mask copied at a list's close: StageDraws)
-    bool prior = false;   // refits or places the section's prior BLAS (its last build's list is not submitted)
-    bool opaque = true;   // its BLAS's opacity: its instance's ID names a mesh record when it is not
-    bool fresh = false;   // its BLAS range was allocated in this list (never used by the GPU yet)
-    uint64_t taken = 0;   // a character: its identity in the frame's taken set (character())
-    Range scratch;
-    D3D12_RAYTRACING_GEOMETRY_DESC desc = {};  // its one geometry (`inputs` points at it once the items stay put)
-    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
-  };
-  std::vector<Item> items;
+  using Work = DrawWork;
+  using Item = DrawItem;  // its `taken`: character()
+  std::vector<Item>& items = draw_items_;  // build 3 (5f): its storage kept between calls
+  items.clear();
   items.reserve(records.size());
   const D3D12_GPU_VIRTUAL_ADDRESS soup_va = soup_->GetGPUVirtualAddress(), blas_va = blas_->GetGPUVirtualAddress();
   for (const DrawRecord& d : records) {
