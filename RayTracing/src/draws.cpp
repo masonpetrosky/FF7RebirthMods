@@ -3,15 +3,15 @@
 #include "draws.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 #include "compute.hpp"
-#include "kDrawCharacterInstance.h"
+#include "kDrawBatchInstances.h"
 #include "kDrawClearCounters.h"
 #include "kDrawCopyMask.h"
 #include "kDrawGeometry.h"
 #include "kDrawGeometrySkinned.h"
-#include "kDrawPropInstances.h"
 #include "kDrawStageBones.h"
 #include "kDrawStageScene.h"
 
@@ -21,8 +21,7 @@ namespace {
 ID3D12RootSignature* g_root = nullptr;
 ID3D12PipelineState* g_geometry = nullptr;  // props
 ID3D12PipelineState* g_skinned = nullptr;   // characters
-ID3D12PipelineState* g_character = nullptr;
-ID3D12PipelineState* g_props = nullptr;
+ID3D12PipelineState* g_instances = nullptr;
 ID3D12PipelineState* g_clear = nullptr;
 ID3D12PipelineState* g_copy_mask = nullptr;
 ID3D12PipelineState* g_stage_bones = nullptr;
@@ -32,14 +31,14 @@ constexpr UINT kConstants = 26;
 // Root parameters (draw_geometry.hlsl's registers).
 enum : UINT {
   kIndices, kPositions, kSkin, kBones, kScene, kPrimitive, kView, kSoup, kInstances, kCounters, kConsts,
-  kUvs, kMaskTexture, kSoupUv, kMasks, kRecords, kStageOut, kStaged, kParams
+  kUvs, kMaskTexture, kSoupUv, kMasks, kRecords, kStageOut, kStaged, kItems, kParams
 };
 // Constants (draw_geometry.hlsl's Constants), by index.
 enum : uint32_t {
-  kIdStride = 14, kInstanceCount = 15, kSkinBytes = 17, kMaskSlot = 20, kStageOffset = 22, kStageStamp = 23,
-  kStageRows = 24, kStageFlags = 25
+  kIndexCount = 1, kInstanceFirst = 10, kIdStride = 14, kInstanceCount = 15, kSkinBytes = 17, kMaskSlot = 20,
+  kStageOffset = 22, kStageStamp = 23, kStageRows = 24, kStageFlags = 25
 };
-constexpr uint32_t kFresh = 1;  // draw_geometry.hlsl
+constexpr uint32_t kFresh = 1, kNoPrimitive = 1;  // draw_geometry.hlsl
 
 uint32_t Layout(uint32_t index_at, uint32_t weight_at, uint32_t extra_index_at, uint32_t extra_weight_at) {
   return (index_at & 0xFF) | (weight_at & 0xFF) << 8 | (extra_index_at & 0xFF) << 16 | (extra_weight_at & 0xFF) << 24;
@@ -75,6 +74,7 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   params[kRecords] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 5);
   params[kStageOut] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 6);
   params[kStaged] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 7);
+  params[kItems] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 8);
   // The masks are sampled bilinearly with wrapping, as the game's View_SharedAnisotropic4XWrappedSampler wraps.
   D3D12_STATIC_SAMPLER_DESC sampler = {};
   sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -87,10 +87,8 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   g_geometry = compute::MakePipeline(device, g_root, kDrawGeometry, sizeof(kDrawGeometry), "draw geometry", error);
   g_skinned = compute::MakePipeline(device, g_root, kDrawGeometrySkinned, sizeof(kDrawGeometrySkinned),
                                     "skinned geometry", error);
-  g_character = compute::MakePipeline(device, g_root, kDrawCharacterInstance, sizeof(kDrawCharacterInstance),
-                                      "character instance", error);
-  g_props = compute::MakePipeline(device, g_root, kDrawPropInstances, sizeof(kDrawPropInstances), "prop instances",
-                                  error);
+  g_instances = compute::MakePipeline(device, g_root, kDrawBatchInstances, sizeof(kDrawBatchInstances),
+                                      "batch instances", error);
   g_clear = compute::MakePipeline(device, g_root, kDrawClearCounters, sizeof(kDrawClearCounters), "draw counters clear",
                                   error);
   g_copy_mask = compute::MakePipeline(device, g_root, kDrawCopyMask, sizeof(kDrawCopyMask), "draw mask copy", error);
@@ -102,18 +100,17 @@ bool Initialize(ID3D12Device* device, std::string* error) {
 }
 
 bool ready() {
-  return g_geometry != nullptr && g_skinned != nullptr && g_character != nullptr && g_props != nullptr &&
-         g_clear != nullptr && g_copy_mask != nullptr && g_stage_bones != nullptr && g_stage_scene != nullptr;
+  return g_geometry != nullptr && g_skinned != nullptr && g_instances != nullptr && g_clear != nullptr &&
+         g_copy_mask != nullptr && g_stage_bones != nullptr && g_stage_scene != nullptr;
 }
 
 void Shutdown() {
   for (IUnknown* p : {static_cast<IUnknown*>(g_geometry), static_cast<IUnknown*>(g_skinned),
-                      static_cast<IUnknown*>(g_character), static_cast<IUnknown*>(g_props),
-                      static_cast<IUnknown*>(g_clear), static_cast<IUnknown*>(g_copy_mask),
-                      static_cast<IUnknown*>(g_stage_bones), static_cast<IUnknown*>(g_stage_scene),
-                      static_cast<IUnknown*>(g_root)})
+                      static_cast<IUnknown*>(g_instances), static_cast<IUnknown*>(g_clear),
+                      static_cast<IUnknown*>(g_copy_mask), static_cast<IUnknown*>(g_stage_bones),
+                      static_cast<IUnknown*>(g_stage_scene), static_cast<IUnknown*>(g_root)})
     compute::Release(p);
-  g_geometry = g_skinned = g_character = g_props = g_clear = g_copy_mask = g_stage_bones = g_stage_scene = nullptr;
+  g_geometry = g_skinned = g_instances = g_clear = g_copy_mask = g_stage_bones = g_stage_scene = nullptr;
   g_root = nullptr;
 }
 
@@ -130,39 +127,65 @@ void RecordClearCounters(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDR
   list->Dispatch((dwords + 63) / 64, 1, 1);
 }
 
-void RecordStageBones(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE bones, const Stage& stage) {
-  if (stage.rows == 0) return;
+void RecordStageBones(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE bones,
+                      D3D12_GPU_VIRTUAL_ADDRESS primitive, D3D12_GPU_VIRTUAL_ADDRESS view, const Stage& stage) {
+  if (stage.rows == 0) return;  // nothing staged: the slot keeps no stamp (a refit keeps the pose, an instance unhit)
   list->SetComputeRootSignature(g_root);
   list->SetPipelineState(g_stage_bones);
   list->SetComputeRootDescriptorTable(kBones, bones);
+  if (primitive != 0) list->SetComputeRootConstantBufferView(kPrimitive, primitive);
+  list->SetComputeRootConstantBufferView(kView, view);
   list->SetComputeRootUnorderedAccessView(kStageOut, stage.buffer);
   uint32_t constants[kConstants] = {};
   constants[kStageOffset] = stage.offset;
   constants[kStageStamp] = stage.stamp;
   constants[kStageRows] = stage.rows;
+  constants[kStageFlags] = primitive == 0 ? kNoPrimitive : 0;
   list->SetComputeRoot32BitConstants(kConsts, kConstants, constants, 0);
   list->Dispatch((stage.rows + 63) / 64, 1, 1);
 }
 
-void RecordStageScene(ID3D12GraphicsCommandList* list, const Instances& in, const Stage& stage) {
+void RecordStageScene(ID3D12GraphicsCommandList* list, const SceneDraw& draw, const Stage& stage) {
   list->SetComputeRootSignature(g_root);
   list->SetPipelineState(g_stage_scene);
-  list->SetComputeRootShaderResourceView(kSkin, in.ids);
-  list->SetComputeRootDescriptorTable(kScene, in.scene);
+  list->SetComputeRootShaderResourceView(kSkin, draw.ids);
+  list->SetComputeRootDescriptorTable(kScene, draw.scene);
+  list->SetComputeRootConstantBufferView(kView, draw.view);
   list->SetComputeRootUnorderedAccessView(kStageOut, stage.buffer);
   uint32_t constants[kConstants] = {};
-  constants[kIdStride] = in.id_stride;
-  constants[kInstanceCount] = in.count;
-  constants[kSkinBytes] = in.id_bytes;
+  constants[kIdStride] = draw.id_stride;
+  constants[kInstanceCount] = draw.count;
+  constants[kSkinBytes] = draw.id_bytes;
   constants[kStageOffset] = stage.offset;
   constants[kStageStamp] = stage.stamp;
   list->SetComputeRoot32BitConstants(kConsts, kConstants, constants, 0);
-  list->Dispatch((std::max(in.count, 1u) + 63) / 64, 1, 1);  // one thread at least: the header
+  list->Dispatch((std::max(draw.count, 1u) + 63) / 64, 1, 1);  // one thread at least: the header
 }
+
+namespace {
+
+// A geometry pass's constants (draw_geometry.hlsl's Constants), whether it reads UVs, and its thread groups.
+bool GeometryConstants(const Geometry& g, const Outputs& out, const Stage& staged, bool fresh,
+                       uint32_t (&constants)[kConstants]) {
+  const bool skinned = g.skin_stride != 0;
+  const bool uvs = g.uvs != 0 && g.uv_stride != 0 && out.soup_uv != 0;
+  const uint32_t c[kConstants] = {
+      g.index_byte_offset, g.index_count, g.index_size, static_cast<uint32_t>(g.base_vertex), g.vertex_count,
+      g.skin_stride, Layout(g.index_at, g.weight_at, g.extra_index_at, g.extra_weight_at), out.soup_first,
+      out.soup_triangles, out.counters_offset, 0, 0, 0, 0, 0, 0, g.index_bytes, skinned ? g.skin_bytes : 0,
+      uvs ? g.uv_stride : 0, uvs ? g.uv_bytes : 0, 0, 0, staged.offset, staged.stamp, staged.rows,
+      fresh ? kFresh : 0};
+  memcpy(constants, c, sizeof(c));
+  return uvs;
+}
+
+}  // namespace
 
 void RecordGeometry(ID3D12GraphicsCommandList* list, const Geometry& g, const Outputs& out, const Stage& staged,
                     bool fresh) {
   const bool skinned = g.skin_stride != 0;
+  uint32_t constants[kConstants];
+  const bool uvs = GeometryConstants(g, out, staged, fresh, constants);
   list->SetComputeRootSignature(g_root);
   list->SetPipelineState(skinned ? g_skinned : g_geometry);
   list->SetComputeRootShaderResourceView(kIndices, g.indices);
@@ -173,45 +196,54 @@ void RecordGeometry(ID3D12GraphicsCommandList* list, const Geometry& g, const Ou
   }
   list->SetComputeRootUnorderedAccessView(kSoup, out.soup);
   list->SetComputeRootUnorderedAccessView(kCounters, out.counters);
-  const bool uvs = g.uvs != 0 && g.uv_stride != 0 && out.soup_uv != 0;
   if (uvs) {
     list->SetComputeRootShaderResourceView(kUvs, g.uvs);
     list->SetComputeRootUnorderedAccessView(kSoupUv, out.soup_uv);
   }
-  const uint32_t constants[kConstants] = {
-      g.index_byte_offset, g.index_count, g.index_size, static_cast<uint32_t>(g.base_vertex), g.vertex_count,
-      g.skin_stride, Layout(g.index_at, g.weight_at, g.extra_index_at, g.extra_weight_at), out.soup_first,
-      out.soup_triangles, out.counters_offset, 0, 0, 0, 0, 0, 0, g.index_bytes, skinned ? g.skin_bytes : 0,
-      uvs ? g.uv_stride : 0, uvs ? g.uv_bytes : 0, 0, 0, staged.offset, staged.stamp, staged.rows,
-      fresh ? kFresh : 0};
   list->SetComputeRoot32BitConstants(kConsts, kConstants, constants, 0);
   list->Dispatch((g.index_count / 3 + 63) / 64, 1, 1);
 }
 
-namespace {
-
-void InstanceConstants(ID3D12GraphicsCommandList* list, const Instances& in, const Stage* staged) {
-  // A masked section's record goes with its instances (mask_record 0: none written).
-  const bool record = in.records != 0 && in.mask_record != 0;
-  if (record) list->SetComputeRootUnorderedAccessView(kRecords, in.records);
-  const uint32_t constants[kConstants] = {0, 0, 0, 0, 0, 0, 0, record ? in.soup_first : 0, 0, 0, in.first,
-                                          static_cast<uint32_t>(in.blas), static_cast<uint32_t>(in.blas >> 32),
-                                          (in.id & 0xFFFFFFu) | (in.mask << 24), in.id_stride, in.count, 0, 0, 0, 0,
-                                          0, record ? in.mask_record : 0, staged != nullptr ? staged->offset : 0,
-                                          staged != nullptr ? staged->stamp : 0, 0, 0};
-  list->SetComputeRoot32BitConstants(kConsts, kConstants, constants, 0);
+void BeginGeometryBatch(ID3D12GraphicsCommandList* list, const Outputs& shared, D3D12_GPU_VIRTUAL_ADDRESS staged) {
+  list->SetComputeRootSignature(g_root);
+  list->SetComputeRootShaderResourceView(kStaged, staged);
+  list->SetComputeRootUnorderedAccessView(kSoup, shared.soup);
+  list->SetComputeRootUnorderedAccessView(kCounters, shared.counters);
+  list->SetComputeRootUnorderedAccessView(kSoupUv, shared.soup_uv);
 }
 
-}  // namespace
+void SetGeometryKind(ID3D12GraphicsCommandList* list, bool skinned) {
+  list->SetPipelineState(skinned ? g_skinned : g_geometry);
+}
 
-void RecordCharacterInstance(ID3D12GraphicsCommandList* list, const Instances& in) {
+void RecordBatchGeometry(ID3D12GraphicsCommandList* list, const Geometry& g, const Outputs& out, const Stage& staged,
+                         bool fresh) {
+  uint32_t constants[kConstants];
+  const bool uvs = GeometryConstants(g, out, staged, fresh, constants);
+  list->SetComputeRootShaderResourceView(kIndices, g.indices);
+  list->SetComputeRootShaderResourceView(kPositions, g.positions);
+  if (g.skin_stride != 0) list->SetComputeRootShaderResourceView(kSkin, g.skin);
+  if (uvs) list->SetComputeRootShaderResourceView(kUvs, g.uvs);
+  list->SetComputeRoot32BitConstants(kConsts, kConstants, constants, 0);
+  list->Dispatch((g.index_count / 3 + 63) / 64, 1, 1);
+}
+
+void RecordInstances(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS items, uint32_t item_count,
+                     D3D12_GPU_VIRTUAL_ADDRESS instances, uint32_t first, uint32_t instance_count,
+                     D3D12_GPU_VIRTUAL_ADDRESS staged, D3D12_GPU_VIRTUAL_ADDRESS records) {
+  if (item_count == 0 || instance_count == 0) return;
   list->SetComputeRootSignature(g_root);
-  list->SetPipelineState(g_character);
-  list->SetComputeRootConstantBufferView(kPrimitive, in.primitive);
-  list->SetComputeRootConstantBufferView(kView, in.view);
-  list->SetComputeRootUnorderedAccessView(kInstances, in.instances);
-  InstanceConstants(list, in, nullptr);
-  list->Dispatch(1, 1, 1);
+  list->SetPipelineState(g_instances);
+  list->SetComputeRootShaderResourceView(kItems, items);
+  list->SetComputeRootShaderResourceView(kStaged, staged);
+  list->SetComputeRootUnorderedAccessView(kInstances, instances);
+  if (records != 0) list->SetComputeRootUnorderedAccessView(kRecords, records);
+  uint32_t constants[kConstants] = {};
+  constants[kIndexCount] = item_count;
+  constants[kInstanceFirst] = first;
+  constants[kInstanceCount] = instance_count;
+  list->SetComputeRoot32BitConstants(kConsts, kConstants, constants, 0);
+  list->Dispatch((instance_count + 63) / 64, 1, 1);
 }
 
 uint32_t RecordCopyMask(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE mask,
@@ -225,17 +257,6 @@ uint32_t RecordCopyMask(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HA
   list->SetComputeRoot32BitConstants(kConsts, kConstants, constants, 0);
   list->Dispatch(kMaskGrid * kMaskGrid / 32 / 64, 1, 1);
   return 0xC0000000u | (kMaskGrid - 1) << 21 | (kMaskGrid - 1) << 12 | (slot & 0xFFFu);
-}
-
-void RecordPropInstances(ID3D12GraphicsCommandList* list, const Instances& in, const Stage& staged) {
-  if (in.count == 0) return;
-  list->SetComputeRootSignature(g_root);
-  list->SetPipelineState(g_props);
-  list->SetComputeRootShaderResourceView(kStaged, staged.buffer);
-  list->SetComputeRootConstantBufferView(kView, in.view);
-  list->SetComputeRootUnorderedAccessView(kInstances, in.instances);
-  InstanceConstants(list, in, &staged);
-  list->Dispatch((in.count + 63) / 64, 1, 1);
 }
 
 }  // namespace ff7rt::draws

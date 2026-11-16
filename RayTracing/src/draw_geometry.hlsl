@@ -1,12 +1,17 @@
 // Characters and props (docs/plan.md, "Stage 1 in game: characters and props"): the geometry of one section of a
 // skinned or GPU scene draw, read from the game's own buffers, and its TLAS instances. What the game's descriptors
-// hold is copied first, at the close of the list that drew it, into a staging slot of ours (build 3 (5b): another
-// list's descriptors may be handed out again by the time a later list runs), and read from there:
+// and constant buffers hold is copied first, at the close of the list that drew it, into a staging slot of ours
+// (build 3 (5b): another list's descriptors may be handed out again by the time a later list runs; build 3 (5c): its
+// constant buffers' memory too), and read from there. A slot: a 16-byte header {stamp, the rows or instances there},
+// the draw's View_PreViewTranslation (16 bytes), then a character's Primitive LocalToWorld (64) and bone rows (16
+// each), or a prop's instances' LocalToWorld rows (64 each):
 //   StageBones        a thread per row: a character's BoneMatrices (through the game's descriptor), as many rows as its
-//                     view holds up to stage_rows, after a 16-byte header {stamp, the view's rows}.
+//                     view holds up to stage_rows; the first thread the header, the translation (View) and the
+//                     LocalToWorld (Primitive; NaN rows when the draw has none: stage_flags kNoPrimitive).
 //   StageScene        a thread per instance of a GPU scene draw: its primitive ID (InstanceData, uint32 apart by
 //                     id_stride) and that primitive's LocalToWorld from the GPU scene (rows 28 id .. 28 id + 3, through
-//                     the game's descriptor; NaN rows for an ID out of range), after a header {stamp, instances}.
+//                     the game's descriptor; NaN rows for an ID out of range); the first thread the header and the
+//                     translation.
 //   Geometry          a thread per triangle: the section's three indices (16 or 32 bits, from IndexData at
 //                     index_byte_offset) and their positions (float3, PositionData) plus base_vertex; for a character
 //                     skinned with its staged bones (four or eight influences: Unreal 4.26's GPU skin vertex factory,
@@ -21,11 +26,11 @@
 //                     first UV channel (half2, from Uvs) in SoupUv at the same slot (12 bytes), for the alpha test.
 //   ClearCounters     index_count dwords of Counters from counters_offset to 0 (the counters accumulate with atomics, so
 //                     a section's are cleared before its geometry pass runs again).
-//   CharacterInstance one thread: the instance of a skinned section: Primitive's LocalToWorld (rows 0-3 at 0) and
-//                     View_PreViewTranslation (View +1248), as the game's vertex shader places it.
-//   PropInstances     a thread per instance of a GPU scene draw: its staged LocalToWorld and the same translation; an
-//                     instance whose rows are NaN or whose slot lacks its stamp is never hit (mask 0).
-//                     Both also write a masked section's mesh record (mask_record not 0) at its InstanceID.
+//   BatchInstances    a batch's instances (build 3 (5c)), one thread an instance: its item (Items, kItemBytes each, by a
+//                     binary search over their first instances), then a character's instance from its slot's
+//                     LocalToWorld and translation, as the game's vertex shader places it, or a prop's from its
+//                     instance's rows and the translation; an item whose slot lacks its stamp, or a NaN row, is never
+//                     hit (mask 0). An item's first thread writes a masked section's mesh record at its InstanceID.
 //   CopyMask          a thread per word of a mask slot: the section's mask (Material_Texture2D_5, through the game's
 //                     descriptor, at its list's close) on a kMaskGrid x kMaskGrid grid, a texel kept where the red
 //                     sampled bilinearly at the cell's centre, at the mip nearest kMaskGrid texels across, is at least
@@ -44,12 +49,13 @@ StructuredBuffer<float4> Scene : register(t4);  // props: View_PrimitiveSceneDat
 ByteAddressBuffer Uvs : register(t5);           // masked sections: the first UV channel (half2, uv_stride apart)
 Texture2D<float4> MaskTexture : register(t6);   // CopyMask: the section's mask, through the game's own descriptor
 ByteAddressBuffer Staged : register(t7);        // our staging ring, as StageBones and StageScene wrote it
+ByteAddressBuffer Items : register(t8);         // Instances: the batch's items (kItemBytes each), written by the CPU
 SamplerState MaskSampler : register(s0);        // bilinear, wrapping
 
-cbuffer Primitive : register(b0) {
+cbuffer Primitive : register(b0) {  // StageBones: the draw's Primitive
   float4 LocalToWorld[4];  // rows: x, y, z, translation
 };
-cbuffer View : register(b1) {
+cbuffer View : register(b1) {  // StageBones, StageScene: the draw's View
   float4 ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION + 1];  // up to View_PreViewTranslation (view_layout.h)
 };
 
@@ -63,7 +69,7 @@ RWByteAddressBuffer StageOut : register(u6);   // our staging ring, written at a
 
 cbuffer Constants : register(b2) {
   uint index_byte_offset;  // the section's first index within IndexData
-  uint index_count;
+  uint index_count;        // Instances: the items
   uint index_size;         // 2 or 4
   int base_vertex;
   uint vertex_count;       // vertices in PositionData (its view's size / 12)
@@ -72,25 +78,31 @@ cbuffer Constants : register(b2) {
   uint soup_first;         // the section's first triangle in the soup
   uint soup_triangles;     // the soup's size in triangles
   uint counters_offset;
-  uint instance_first;
-  uint blas_low, blas_high;
-  uint instance_id;        // InstanceID (bits 0-23) and InstanceMask (bits 24-31)
+  uint instance_first;     // Instances: the batch's block in Instances
+  uint blas_low, blas_high;  // unused since build 3 (5c): an item's are in Items
+  uint instance_id;          // unused since build 3 (5c)
   uint id_stride;          // props: bytes between primitive IDs
-  uint instance_count;     // props
+  uint instance_count;     // props; Instances: the batch's instances
   uint index_bytes;        // bytes readable in IndexData (root views have no bounds checks: every read is checked)
   uint skin_bytes;         // bytes readable in SkinData
   uint uv_stride;          // masked sections: bytes between a vertex's UVs in Uvs (0: no UVs)
   uint uv_bytes;           // bytes readable in Uvs
   uint mask_slot;          // CopyMask: the pool slot
-  uint mask_record;        // instances of a masked section: its mask's record (0: no record to write)
+  uint mask_record;        // unused since build 3 (5c): an item's is in Items
   uint stage_offset;       // the draw's staging slot in Staged / StageOut (16-byte aligned: the header, then its rows)
   uint stage_stamp;        // its list's stamp
   uint stage_rows;         // the bone rows the slot holds (StageBones copies at most these)
-  uint stage_flags;        // Geometry: kFresh when the section's BLAS is built from this pass (not refit)
+  uint stage_flags;        // Geometry: kFresh when the section's BLAS is built from this pass (not refit);
+                           // StageBones: kNoPrimitive when the draw has no Primitive buffer
 };
 
 static const uint kMaskGrid = 512, kMaskSlotBytes = 32768;  // draws.hpp, survey.hpp
-static const uint kFresh = 1;
+static const uint kFresh = 1, kNoPrimitive = 1;
+// A slot's parts (draws.hpp): the header, the translation, then a character's LocalToWorld and bones or a prop's rows.
+static const uint kSlotTranslation = 16, kSlotLocalToWorld = 32, kSlotBones = 96, kSlotPropRows = 32;
+// An item of Instances (draws.hpp InstanceItem): its first instance in the block, its instances, BLAS (low, high),
+// InstanceID and mask, staging slot and stamp, flags (kItemCharacter), mask record, first soup triangle.
+static const uint kItemBytes = 48, kItemCharacter = 1;
 
 static const uint kNaN = 0x7FC00000u;
 
@@ -117,8 +129,8 @@ uint Byte(uint word, uint k) { return (word >> (8 * k)) & 0xFFu; }
 #define SKINNED 0
 #endif
 
-// Row r of the draw's staged bones (.xyz), after its slot's header.
-float3 BoneRow(uint r) { return asfloat(Staged.Load3(stage_offset + 16 + 16 * r)); }
+// Row r of the draw's staged bones (.xyz).
+float3 BoneRow(uint r) { return asfloat(Staged.Load3(stage_offset + kSlotBones + 16 * r)); }
 
 // The vertex skinned in mesh space with the `bone_count` rows staged (a character), or as it is (a prop). Counts bone
 // rows out of range.
@@ -217,63 +229,76 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
   if (thread.x < index_count) Counters.Store(counters_offset + 4 * thread.x, 0);
 }
 
-// One D3D12_RAYTRACING_INSTANCE_DESC: the mesh-to-translated-world transform from LocalToWorld's rows and the
-// translation (row vectors: t = p.x row0 + p.y row1 + p.z row2 + row3 + translation; DXR's 3x4 is for columns).
-void WriteInstance(uint index, float4 rows[4], float3 translation) {
-  const uint at = index * 64;
-  [unroll] for (uint r = 0; r < 3; ++r)
-    Instances.Store4(at + 16 * r, asuint(float4(rows[0][r], rows[1][r], rows[2][r], rows[3][r] + translation[r])));
-  Instances.Store(at + 48, instance_id);  // InstanceID, InstanceMask
-  Instances.Store(at + 52, 0);                                           // contribution 0, no flags
-  Instances.Store2(at + 56, uint2(blas_low, blas_high));
-}
-
-// A masked section's mesh record, at its InstanceID: its first triangle's UV soup slot and its mask's record.
-void WriteRecord() {
-  if (mask_record != 0) Records.Store2((instance_id & 0xFFFFFFu) * 8, uint2(soup_first, mask_record));
-}
-
-[numthreads(1, 1, 1)] void CharacterInstance() {
-  float4 rows[4] = {LocalToWorld[0], LocalToWorld[1], LocalToWorld[2], LocalToWorld[3]};
-  WriteInstance(instance_first, rows, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz);
-  WriteRecord();
-}
-
-[numthreads(64, 1, 1)] void PropInstances(uint3 thread : SV_DispatchThreadID) {
-  const uint i = thread.x;
-  if (i >= instance_count) return;
-  // The instance's staged LocalToWorld, if its list has run (the stamp) and its primitive ID was in range.
-  const uint2 header = Staged.Load2(stage_offset);
+// The batch's instances (build 3 (5c)): instance_count of them at instance_first, index_count items in Items. Each is a
+// D3D12_RAYTRACING_INSTANCE_DESC: the mesh-to-translated-world transform from LocalToWorld's rows and the translation
+// (row vectors: t = p.x row0 + p.y row1 + p.z row2 + row3 + translation; DXR's 3x4 is for columns).
+[numthreads(64, 1, 1)] void BatchInstances(uint3 thread : SV_DispatchThreadID) {
+  const uint t = thread.x;
+  if (t >= instance_count || index_count == 0) return;
+  // The last item whose first instance is at or before t (the items' first instances rise).
+  uint lo = 0, hi = index_count - 1;
+  while (lo < hi) {
+    const uint mid = (lo + hi + 1) / 2;
+    if (Items.Load(mid * kItemBytes) <= t) lo = mid; else hi = mid - 1;
+  }
+  const uint at = lo * kItemBytes;
+  const uint4 a = Items.Load4(at), b = Items.Load4(at + 16), c = Items.Load4(at + 32);
+  const uint first = a.x, count = a.y, id_mask = b.x, slot = b.y, stamp = b.z, flags = b.w;
+  const uint item_record = c.x, item_soup_first = c.y;
+  const uint i = t - first;
+  if (i >= count) return;  // past the item's instances (not written: the CPU counts exactly)
+  // Its staged placement, if its list has run (the stamp): a character's LocalToWorld, or the prop instance's rows (its
+  // primitive ID in range), and the draw's translation.
+  const uint2 header = Staged.Load2(slot);
+  const bool character = (flags & kItemCharacter) != 0;
   float4 rows[4] = {float4(0, 0, 0, 0), float4(0, 0, 0, 0), float4(0, 0, 0, 0), float4(0, 0, 0, 0)};
-  bool ok = header.x == stage_stamp && i < header.y;
+  bool ok = header.x == stamp && (character || i < header.y);
   if (ok) {
-    [unroll] for (uint r = 0; r < 4; ++r) rows[r] = asfloat(Staged.Load4(stage_offset + 16 + 64 * i + 16 * r));
+    const uint from = slot + (character ? kSlotLocalToWorld : kSlotPropRows + 64 * i);
+    [unroll] for (uint r = 0; r < 4; ++r) rows[r] = asfloat(Staged.Load4(from + 16 * r));
     ok = !isnan(rows[0].x);
     if (!ok) rows[0] = float4(0, 0, 0, 0);
   }
   if (!ok) rows[1] = rows[2] = rows[3] = float4(0, 0, 0, 0);
-  WriteInstance(instance_first + i, rows, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz);
-  if (!ok) Instances.Store(instance_first * 64 + i * 64 + 48, 0);  // mask 0: never hit
-  if (i == 0) WriteRecord();
+  const float3 translation = ok ? asfloat(Staged.Load3(slot + kSlotTranslation)) : float3(0, 0, 0);
+  const uint index = instance_first + t;
+  [unroll] for (uint r = 0; r < 3; ++r)
+    Instances.Store4(index * 64 + 16 * r,
+                     asuint(float4(rows[0][r], rows[1][r], rows[2][r], rows[3][r] + translation[r])));
+  Instances.Store(index * 64 + 48, ok ? id_mask : 0);  // InstanceID, InstanceMask (0: never hit)
+  Instances.Store(index * 64 + 52, 0);                 // contribution 0, no flags
+  Instances.Store2(index * 64 + 56, a.zw);             // the BLAS
+  // A masked section's mesh record, at its InstanceID: its first triangle's UV soup slot and its mask's record.
+  if (i == 0 && item_record != 0) Records.Store2((id_mask & 0xFFFFFFu) * 8, uint2(item_soup_first, item_record));
 }
 
 [numthreads(64, 1, 1)] void StageBones(uint3 thread : SV_DispatchThreadID) {
   uint rows;
   BoneMatrices.GetDimensions(rows);
   const uint t = thread.x;
-  if (t == 0) StageOut.Store2(stage_offset, uint2(stage_stamp, rows));
-  if (t < min(rows, stage_rows)) StageOut.Store4(stage_offset + 16 + 16 * t, asuint(BoneMatrices[t]));
+  if (t == 0) {
+    StageOut.Store2(stage_offset, uint2(stage_stamp, rows));
+    StageOut.Store4(stage_offset + kSlotTranslation, asuint(float4(ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, 0)));
+    const bool none = (stage_flags & kNoPrimitive) != 0;
+    [unroll] for (uint r = 0; r < 4; ++r)
+      StageOut.Store4(stage_offset + kSlotLocalToWorld + 16 * r,
+                      none ? uint4(kNaN, kNaN, kNaN, kNaN) : asuint(LocalToWorld[r]));
+  }
+  if (t < min(rows, stage_rows)) StageOut.Store4(stage_offset + kSlotBones + 16 * t, asuint(BoneMatrices[t]));
 }
 
 [numthreads(64, 1, 1)] void StageScene(uint3 thread : SV_DispatchThreadID) {
   const uint i = thread.x;
-  if (i == 0) StageOut.Store2(stage_offset, uint2(stage_stamp, instance_count));
+  if (i == 0) {
+    StageOut.Store2(stage_offset, uint2(stage_stamp, instance_count));
+    StageOut.Store4(stage_offset + kSlotTranslation, asuint(float4(ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, 0)));
+  }
   if (i >= instance_count) return;
   uint scene_rows, stride;
   Scene.GetDimensions(scene_rows, stride);
   const uint at = i * id_stride;
   const uint id = skin_bytes >= 4 && at <= skin_bytes - 4 ? SkinData.Load(at) : 0xFFFFFFFFu;
-  const uint to = stage_offset + 16 + 64 * i;
+  const uint to = stage_offset + kSlotPropRows + 64 * i;
   if (id < scene_rows / 28) {
     [unroll] for (uint r = 0; r < 4; ++r) StageOut.Store4(to + 16 * r, asuint(Scene[28 * id + r]));
   } else {

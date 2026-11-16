@@ -83,8 +83,7 @@ shader(kDrawStageScene draw_geometry.hlsl cs_6_0 StageScene)
 shader(kDrawGeometry draw_geometry.hlsl cs_6_0 Geometry SKINNED=0)
 shader(kDrawCopyMask draw_geometry.hlsl cs_6_0 CopyMask)
 shader(kDrawGeometrySkinned draw_geometry.hlsl cs_6_0 Geometry SKINNED=1)
-shader(kDrawCharacterInstance draw_geometry.hlsl cs_6_0 CharacterInstance)
-shader(kDrawPropInstances draw_geometry.hlsl cs_6_0 PropInstances)
+shader(kDrawBatchInstances draw_geometry.hlsl cs_6_0 BatchInstances)
 shader(kDrawClearCounters draw_geometry.hlsl cs_6_0 ClearCounters)
 
 # The ReShade add-on (stage 2: ray-traced sun shadows), with a version resource for ReShade's add-on list. A module
@@ -109,6 +108,10 @@ set_target_properties(FF7RebirthRayTracing PROPERTIES SUFFIX ".addon64")
 # the PDB without its folder.
 target_compile_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
 target_link_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBUG;/PDBALTPATH:%_PDB%;/OPT:REF;/OPT:ICF>")
+
+# The batch's per-frame hash table against std::unordered_map (tests/flat_table_test.cpp).
+add_executable(flat_table_test tests/flat_table_test.cpp)
+target_include_directories(flat_table_test PRIVATE src)
 
 # Offline check of the pipeline recognition on shader containers dumped from captures (tests/reflect_test.cpp).
 add_executable(reflect_test tests/reflect_test.cpp src/dxil_names.cpp src/shader_reflection.cpp)

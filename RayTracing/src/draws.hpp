@@ -54,60 +54,88 @@ struct Outputs {
   uint32_t counters_offset = 0;
 };
 
-// A section's TLAS instances, written at `first` in `instances` (64 bytes each).
-struct Instances {
-  D3D12_GPU_VIRTUAL_ADDRESS instances = 0;
-  uint32_t first = 0;
-  uint64_t blas = 0;
-  uint32_t id = 0;                          // InstanceID (24 bits)
-  uint32_t mask = kAllInstances;            // InstanceMask
-  D3D12_GPU_VIRTUAL_ADDRESS view = 0;       // the draw's View constant buffer
-  D3D12_GPU_VIRTUAL_ADDRESS primitive = 0;  // characters: its Primitive constant buffer
-  // Props: the instances' primitive IDs (uint32, `id_stride` apart) and View_PrimitiveSceneData's descriptor.
+// What a prop's staging reads (RecordStageScene): its instances' primitive IDs (uint32, `id_stride` apart) and
+// View_PrimitiveSceneData's descriptor, and its View for the translation.
+struct SceneDraw {
+  D3D12_GPU_VIRTUAL_ADDRESS view = 0;
   D3D12_GPU_VIRTUAL_ADDRESS ids = 0;
   uint32_t id_stride = 4, id_bytes = 0, count = 0;
   D3D12_GPU_DESCRIPTOR_HANDLE scene = {};
-  // A masked section: its mesh record (alpha.hlsli: its first triangle's UV soup slot and its mask record), written
-  // at `records` + 8 `id` by the same pass; its BLAS's geometry is not opaque, so rays test the mask.
-  D3D12_GPU_VIRTUAL_ADDRESS records = 0;
-  uint32_t soup_first = 0, mask_record = 0;
 };
 
-// A draw's staging slot (build 3 (5b)): what the game's descriptors held at its list's close, copied there by
-// RecordStageBones or RecordStageScene and read from there by the batch, wherever it runs: `buffer` our staging ring,
-// `offset` the slot (16-byte aligned: a header {stamp, the rows or instances there}, then 16-byte rows), `rows` the
-// bone rows it holds, `stamp` its list's.
+// A draw's staging slot (build 3 (5b)): what the game's descriptors and constant buffers held at its list's close,
+// copied there by RecordStageBones or RecordStageScene and read from there by the batch, wherever it runs: `buffer`
+// our staging ring, `offset` the slot (16-byte aligned), `rows` the bone rows it holds, `stamp` its list's. A slot:
+// a header {stamp, the rows or instances there, 0, 0}, the draw's View_PreViewTranslation (float4), then a
+// character's Primitive LocalToWorld (four rows) and its bone rows, or a prop's instances' LocalToWorld (four rows
+// each). Build 3 (5c) put the translation and the LocalToWorld there: the game's constant buffers are read only in
+// their own lists too.
 struct Stage {
   D3D12_GPU_VIRTUAL_ADDRESS buffer = 0;
   uint32_t offset = 0, rows = 0, stamp = 0;
 };
+constexpr uint32_t kSlotTranslation = 16, kSlotLocalToWorld = 32, kSlotBones = 96, kSlotPropRows = 32;
+constexpr uint32_t CharacterSlotBytes(uint32_t rows) { return kSlotBones + 16 * rows; }
+constexpr uint32_t PropSlotBytes(uint32_t instances) { return kSlotPropRows + 64 * instances; }
 // The bone rows a character's slot can need: an 8-bit bone index reaches row 4 * 255 + 3.
 constexpr uint32_t kMaxBoneRows = 1024;
+
+// A batch's item for RecordInstances (draw_geometry.hlsl BatchInstances): `count` instances (a character's one, a
+// prop's instances) from `first` in the batch's block, of the BLAS `blas`, InstanceID `id` and InstanceMask `mask`,
+// placed from the staging slot `stage_offset` (stamp `stage_stamp`); a masked section's mesh record (alpha.hlsli:
+// its first UV soup triangle `soup_first` and `mask_record`) written at its InstanceID. The items' `first`s rise.
+struct InstanceItem {
+  uint32_t first = 0, count = 0;
+  uint32_t blas_low = 0, blas_high = 0;
+  uint32_t id_mask = 0;  // InstanceID (bits 0-23), InstanceMask (bits 24-31)
+  uint32_t stage_offset = 0, stage_stamp = 0;
+  uint32_t flags = 0;  // kItemCharacter
+  uint32_t mask_record = 0, soup_first = 0;
+  uint32_t unused[2] = {};
+};
+static_assert(sizeof(InstanceItem) == 48, "draw_geometry.hlsl kItemBytes");
+constexpr uint32_t kItemCharacter = 1;
 
 bool Initialize(ID3D12Device* device, std::string* error);
 bool ready();
 void Shutdown();
 
-// Each sets our root signature and pipeline. Only the stage passes and CopyMask read the game's descriptors: the
-// descriptor heap holding `bones`, `scene` or `mask` must be bound for them, at the close of the list that drew it.
+// Each sets our root signature and pipeline. Only the stage passes and CopyMask read the game's descriptors and
+// constant buffers: the descriptor heap holding `bones`, `scene` or `mask` must be bound for them, at the close of the
+// list that drew it.
 // Clears `dwords` counters from `counters` + `offset` (a UAV barrier must follow before the geometry passes).
 void RecordClearCounters(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS counters, uint32_t offset,
                          uint32_t dwords);
-// A character's bones (BoneMatrices' descriptor), as many rows as its view holds up to `stage.rows`, into its slot.
-void RecordStageBones(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE bones, const Stage& stage);
-// A prop's instances' LocalToWorld rows (by `in`'s ids, id_stride, id_bytes, count and scene), into its slot.
-void RecordStageScene(ID3D12GraphicsCommandList* list, const Instances& in, const Stage& stage);
+// A character's slot: its bones (BoneMatrices' descriptor), as many rows as its view holds up to `stage.rows`, its
+// Primitive's LocalToWorld (0: none, NaN rows: never hit) and its View's translation.
+void RecordStageBones(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE bones,
+                      D3D12_GPU_VIRTUAL_ADDRESS primitive, D3D12_GPU_VIRTUAL_ADDRESS view, const Stage& stage);
+// A prop's slot: its instances' LocalToWorld rows and its View's translation.
+void RecordStageScene(ID3D12GraphicsCommandList* list, const SceneDraw& draw, const Stage& stage);
 // A section's triangles, a character's skinned with its staged bones (`fresh`: its BLAS is built from them, not
 // refit, so a slot whose list has not run gives the bind pose instead of leaving the soup as it was).
 void RecordGeometry(ID3D12GraphicsCommandList* list, const Geometry& g, const Outputs& out, const Stage& staged,
                     bool fresh);
+// A batch's geometry passes (build 3 (5c)), with what they share set once: BeginGeometryBatch binds our root signature
+// and the views every pass of the batch writes or reads (`shared`'s soup, UV soup and counters, all three set, and
+// the staging ring `staged`); then for each kind in turn SetGeometryKind (`skinned`: the characters' pipeline, else
+// the props') and RecordBatchGeometry for each of its sections (`out` as for RecordGeometry, its views the shared ones).
+// One pass a section still: one ExecuteIndirect for all costs the GPU about 0.25 us more a section (draws_test
+// --timing), the passes no longer overlapping.
+void BeginGeometryBatch(ID3D12GraphicsCommandList* list, const Outputs& shared, D3D12_GPU_VIRTUAL_ADDRESS staged);
+void SetGeometryKind(ID3D12GraphicsCommandList* list, bool skinned);
+void RecordBatchGeometry(ID3D12GraphicsCommandList* list, const Geometry& g, const Outputs& out, const Stage& staged,
+                         bool fresh);
 // Copies a masked section's mask (the game's descriptor of its Material_Texture2D_5) into pool slot `slot` of
 // `masks`: kMaskGrid x kMaskGrid bits, a texel kept where the texture's red, sampled bilinearly at the mip nearest
 // kMaskGrid texels across, is at least one half (the game's shadow pass's test). Returns the slot's mask record.
 uint32_t RecordCopyMask(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE mask,
                         D3D12_GPU_VIRTUAL_ADDRESS masks, uint32_t slot);
-void RecordCharacterInstance(ID3D12GraphicsCommandList* list, const Instances& in);
-// A prop's instances, from its staged LocalToWorld rows (an instance whose slot lacks its stamp is never hit).
-void RecordPropInstances(ID3D12GraphicsCommandList* list, const Instances& in, const Stage& staged);
+// A batch's `instance_count` instances at `first` in `instances` (64 bytes each) from its `item_count` items at
+// `items` (InstanceItem, readable), placed from their slots in the staging ring `staged`; masked sections' mesh records
+// into `records` (0 when no item has one).
+void RecordInstances(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS items, uint32_t item_count,
+                     D3D12_GPU_VIRTUAL_ADDRESS instances, uint32_t first, uint32_t instance_count,
+                     D3D12_GPU_VIRTUAL_ADDRESS staged, D3D12_GPU_VIRTUAL_ADDRESS records);
 
 }  // namespace ff7rt::draws

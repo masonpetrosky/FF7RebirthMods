@@ -166,16 +166,19 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   draw_instances_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kDrawRing} * 64, uav,
                                D3D12_RESOURCE_STATE_COMMON);
   stage_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kStageBytes, uav, D3D12_RESOURCE_STATE_COMMON);
+  batch_upload_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, kBatchUploadBytes, D3D12_RESOURCE_FLAG_NONE,
+                                      D3D12_RESOURCE_STATE_GENERIC_READ);
   if (copies_ == nullptr || work_ == nullptr || soup_ == nullptr || soup_uv_ == nullptr || masks_ == nullptr ||
       records_ == nullptr || blas_ == nullptr ||
       scratch_ == nullptr || survey_ == nullptr || readback_ == nullptr || bulk_ == nullptr || upload_ == nullptr ||
-      draw_instances_ == nullptr || stage_ == nullptr) {
+      draw_instances_ == nullptr || stage_ == nullptr || batch_upload_ == nullptr) {
     *error = "the capture's buffers could not be created";
     return false;
   }
   if (FAILED(readback_->Map(0, nullptr, reinterpret_cast<void**>(&readback_bytes_))) ||
       FAILED(bulk_->Map(0, nullptr, reinterpret_cast<void**>(&bulk_bytes_))) ||
-      FAILED(upload_->Map(0, nullptr, reinterpret_cast<void**>(&upload_bytes_)))) {
+      FAILED(upload_->Map(0, nullptr, reinterpret_cast<void**>(&upload_bytes_))) ||
+      FAILED(batch_upload_->Map(0, nullptr, reinterpret_cast<void**>(&batch_upload_bytes_)))) {
     *error = "the capture's readback or upload buffers could not be mapped";
     return false;
   }
@@ -305,6 +308,7 @@ void Manager::Shutdown() {
                       static_cast<IUnknown*>(check_root_), static_cast<IUnknown*>(timestamps_),
                       static_cast<IUnknown*>(check_sample_), static_cast<IUnknown*>(check_frame_),
                       static_cast<IUnknown*>(draw_instances_), static_cast<IUnknown*>(stage_),
+                      static_cast<IUnknown*>(batch_upload_),
                       static_cast<IUnknown*>(scene_instances_), static_cast<IUnknown*>(scene_tables_),
                       static_cast<IUnknown*>(scene_tlas_scratch_), static_cast<IUnknown*>(device5_)})
     compute::Release(p);
@@ -328,6 +332,8 @@ void Manager::Shutdown() {
   draw_ring_next_ = 0;
   stage_next_ = 0;
   stage_lap_ = 0;
+  batch_upload_next_ = 0;
+  batch_upload_lap_ = 0;
   bone_rows_.clear();
   sections_.clear();
   draw_frames_ = 0;
@@ -345,6 +351,8 @@ void Manager::Shutdown() {
   check_frame_ = nullptr;
   draw_instances_ = nullptr;
   stage_ = nullptr;
+  batch_upload_ = nullptr;
+  batch_upload_bytes_ = nullptr;
   draws::Shutdown();
   ReleaseOwnList(&check_own_);
   ReleaseOwnList(&batch_own_);

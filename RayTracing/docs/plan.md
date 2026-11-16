@@ -608,6 +608,21 @@ compute work comes before it in that list.
   for a deck-sized frame (about 700 sections) under 0.3 ms, and our GPU time not up; in session 21 at the deck the RHI
   thread's samples in our add-on down from 13% to about 7% and the frame 0.3-0.5 ms nearer the game's, the shadows as
   before.
+  Built 2026-11-15, (5c): a slot holds the draw's View translation (16 bytes after its header) and a character's
+  Primitive LocalToWorld (64 more) before its bone rows, written by `StageBones` and `StageScene` at the close; one
+  `BatchInstances` pass places all of a batch's instances from their slots and a table of 48-byte items in an upload
+  ring of ours (4 MB, the staging ring's lap rule), replacing `CharacterInstance` and `PropInstances`; the geometry
+  passes are recorded with their root signature, shared views and pipeline set once a kind (`BeginGeometryBatch`,
+  `SetGeometryKind`, `RecordBatchGeometry`); an item's geometry description is inline (`accel::BlasInput`), its
+  prebuild sizes kept in its section, the occurrence tables flat and reused (`src/flat_table.hpp`, its own test
+  against `std::unordered_map`), the kept lists' submission looked up once a list. One `ExecuteIndirect` for the
+  geometry was tried first: no CPU at all, but the passes no longer overlap on the GPU, 0.09-0.12 ms for Kalm's 159
+  character sections against 0.05-0.08 (`draws_test --timing`): about +0.15 ms of GPU at the deck for -0.13 of CPU,
+  so out. Offline (Kalm's 104 sections a frame, old and new alternately, no validation): the batch 0.090-0.116 ms
+  under the lock against 0.129-0.174, the sun's draw 0.107-0.142 against 0.146-0.201, our GPU 0.36-0.41 ms either
+  way. Every test's output line for line as before but the staging's size (335.1 KB for Kalm's 177 draws, now 347.8),
+  all under GPU-based validation. Per section about 0.9 us against 1.4: the deck's 700 should take about 0.6 ms, not
+  under 0.3: the BLAS call a section remains, (5d)'s.
   (5d) Fewer BLAS calls (2.3% of the RHI thread, about 0.2 ms a frame): a character's sections in one BLAS, a geometry
   a section, one refit a character. It needs a character's identity across frames (its `Primitive` buffer may move)
   and the masked sections' records by geometry index.

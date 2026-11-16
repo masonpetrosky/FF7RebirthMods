@@ -131,6 +131,7 @@ int main(int argc, char** argv) {
   if (FAILED(gpu.device->QueryInterface(IID_PPV_ARGS(&device5))) || !ff7rt::draws::Initialize(gpu.device, &error) ||
       !ff7rt::test::InitializeRayPasses(gpu.device, &error)) {
     std::printf("initialize: %s\n", error.c_str());
+    gpu.DebugErrors();  // the debug layer's reason, when it has one
     return 2;
   }
   ff7rt::test::Checks check(30);
@@ -177,7 +178,10 @@ int main(int argc, char** argv) {
     stages[i].stamp = 1;
     stages[i].rows =
         d.skinned() ? std::min(static_cast<uint32_t>(d.bones.size() / 4), ff7rt::draws::kMaxBoneRows) : 0;
-    stage_bytes += ((d.skinned() ? 16 + 16 * stages[i].rows : 16 + 64 * d.instance_count) + 15) & ~15u;
+    stage_bytes += ((d.skinned() ? ff7rt::draws::CharacterSlotBytes(stages[i].rows)
+                                 : ff7rt::draws::PropSlotBytes(d.instance_count)) +
+                    15) &
+                   ~15u;
   }
   ID3D12Resource* staging =
       gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, stage_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -228,9 +232,11 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < draws.size(); ++i) {
       const Draw& d = draws[i];
       if (d.skinned()) {
-        ff7rt::draws::RecordStageBones(list, fake.Geometry(d).bones, stages[i]);
+        ff7rt::draws::RecordStageBones(list, fake.Geometry(d).bones, d.prim_buf->GetGPUVirtualAddress(),
+                                       view_buf->GetGPUVirtualAddress(), stages[i]);
       } else {
-        ff7rt::draws::Instances in;
+        ff7rt::draws::SceneDraw in;
+        in.view = view_buf->GetGPUVirtualAddress();
         in.ids = d.ids_buf->GetGPUVirtualAddress();
         in.id_stride = d.id_stride;
         in.id_bytes = static_cast<uint32_t>(d.ids.size());
@@ -283,23 +289,26 @@ int main(int argc, char** argv) {
     list4->Release();
     ff7rt::compute::UavBarrier(list);  // the BLASes, before the TLAS reads them
   };
+  // Every draw's instances in one pass (build 3 (5c)), from its staged placement.
+  std::vector<ff7rt::draws::InstanceItem> items(draws.size());
+  for (size_t i = 0; i < draws.size(); ++i) {
+    const Draw& d = draws[i];
+    ff7rt::draws::InstanceItem& e = items[i];
+    e.first = built[i].instance_first;
+    e.count = d.skinned() ? 1 : d.instance_count;
+    const uint64_t address = blas->GetGPUVirtualAddress() + built[i].blas_offset;
+    e.blas_low = static_cast<uint32_t>(address);
+    e.blas_high = static_cast<uint32_t>(address >> 32);
+    e.id_mask = (d.eid & 0xFFFFFFu) | ff7rt::draws::kAllInstances << 24;
+    e.stage_offset = stages[i].offset;
+    e.stage_stamp = stages[i].stamp;
+    e.flags = d.skinned() ? ff7rt::draws::kItemCharacter : 0;
+  }
+  ID3D12Resource* items_buf = gpu.Upload(items);
   const auto place = [&](ID3D12GraphicsCommandList* list) {
-    for (size_t i = 0; i < draws.size(); ++i) {
-      const Draw& d = draws[i];
-      ff7rt::draws::Instances in;
-      in.instances = instances->GetGPUVirtualAddress();
-      in.first = built[i].instance_first;
-      in.blas = blas->GetGPUVirtualAddress() + built[i].blas_offset;
-      in.id = d.eid;
-      in.view = view_buf->GetGPUVirtualAddress();
-      if (d.skinned()) {
-        in.primitive = d.prim_buf->GetGPUVirtualAddress();
-        ff7rt::draws::RecordCharacterInstance(list, in);
-      } else {
-        in.count = d.instance_count;
-        ff7rt::draws::RecordPropInstances(list, in, stages[i]);
-      }
-    }
+    ff7rt::draws::RecordInstances(list, items_buf->GetGPUVirtualAddress(), static_cast<uint32_t>(items.size()),
+                                  instances->GetGPUVirtualAddress(), 0, total_instances,
+                                  staging->GetGPUVirtualAddress(), 0);
     ff7rt::compute::Transition(list, instances, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   };
@@ -624,6 +633,37 @@ int main(int argc, char** argv) {
       }
     const double refit_all = timed([](const Draw& d) { return d.skinned(); }, true);
     const double refit_all_geometry = geometry_ms, every_instance = instances_ms;
+    // The characters' geometry passes as the batch records them (build 3 (5c): what they share set once), against the
+    // same passes recorded one by one (the first part of `timed`).
+    double batch_ms = 0;
+    for (int run = 0; run < 20; ++run) {
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+        ff7rt::draws::Outputs out;
+        out.soup = soup->GetGPUVirtualAddress();
+        out.soup_uv = soup->GetGPUVirtualAddress();  // no UVs written: the draws' soup_uv is 0 below
+        out.soup_triangles = total_triangles;
+        out.counters = counters->GetGPUVirtualAddress();
+        ff7rt::draws::BeginGeometryBatch(list, out, staging->GetGPUVirtualAddress());
+        ff7rt::draws::SetGeometryKind(list, true);
+        out.soup_uv = 0;
+        for (size_t i = 0; i < draws.size(); ++i) {
+          if (!draws[i].skinned()) continue;
+          out.soup_first = built[i].soup_first;
+          out.counters_offset = static_cast<uint32_t>(i * ff7rt::draws::kCounterBytes);
+          ff7rt::draws::RecordBatchGeometry(list, fake.Geometry(draws[i]), out, stages[i], false);
+        }
+        ff7rt::compute::Transition(list, soup, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+        list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+      });
+      uint64_t* t = nullptr;
+      stamps->Map(0, nullptr, reinterpret_cast<void**>(&t));
+      if (run > 0) batch_ms += double(t[1] - t[0]) / double(frequency) * 1000.0;
+      stamps->Unmap(0, nullptr);
+    }
+    batch_ms /= 19;
     const double refit_casters = timed([](const Draw& d) { return d.skinned() && d.casts; }, true);
     const double build_all = timed([](const Draw&) { return true; }, false);
     // What the lists' closes pay for the batch (build 3 (5b)): every draw's bones or GPU scene rows staged.
@@ -644,11 +684,11 @@ int main(int argc, char** argv) {
     stage_ms /= kStageRuns - 1;
     std::printf("timing (GPU, per frame): characters skinned and refit %.3f ms (%u sections, %llu triangles: the "
                 "geometry passes %.3f, the refits %.3f); casters only %.3f ms (%u sections, %llu triangles); every "
-                "section built from scratch %.3f ms; the instance passes of all %zu draws %.3f ms; their staging at "
-                "the closes %.3f ms\n",
+                "section built from scratch %.3f ms; the instance pass of all %zu draws %.3f ms; their staging at "
+                "the closes %.3f ms; the characters' geometry passes as the batch records them %.3f ms\n",
                 refit_all, skinned, static_cast<unsigned long long>(all_tris), refit_all_geometry,
                 refit_all - refit_all_geometry, refit_casters, casters, static_cast<unsigned long long>(caster_tris),
-                build_all, draws.size(), every_instance, stage_ms);
+                build_all, draws.size(), every_instance, stage_ms, batch_ms);
     stamps->Release();
     queries->Release();
   }
@@ -657,8 +697,8 @@ int main(int argc, char** argv) {
   const bool pass = check.wrong == 0 && errors == 0;
   std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),
               gbv ? " (GPU-based validation on)" : "", pass ? "PASS" : "FAIL");
-  for (ID3D12Resource* r : {soup, instances, counters, staging, blas, scratch, tlas, tlas_scratch, ray_buf, hits,
-                            moved_ray_buf, moved_hits})
+  for (ID3D12Resource* r : {soup, instances, counters, staging, items_buf, blas, scratch, tlas, tlas_scratch, ray_buf,
+                            hits, moved_ray_buf, moved_hits})
     ff7rt::compute::Release(r);
   device5->Release();
   ff7rt::draws::Shutdown();

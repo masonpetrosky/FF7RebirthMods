@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "draws.hpp"
+#include "flat_table.hpp"
 #include "survey.hpp"
 
 namespace ff7rt::capture {
@@ -741,6 +742,15 @@ class Manager {
   uint32_t stage_next_ = 0;
   uint64_t stage_lap_ = 0;     // the frame the ring last wrapped in
   uint32_t stage_stamp_ = 0;   // the last list's stamp (never 0: a slot never written holds 0)
+  // Build 3 (5c): what the CPU writes for a batch (its instances' items, draws::InstanceItem), in an upload ring read
+  // by the GPU in place, a piece written once in kStageLapPresents presents at most (as the staging ring). The deck's
+  // batch takes about 35 KB.
+  static constexpr uint32_t kBatchUploadBytes = 4u << 20;
+  ID3D12Resource* batch_upload_ = nullptr;
+  uint8_t* batch_upload_bytes_ = nullptr;
+  uint32_t batch_upload_next_ = 0;
+  uint64_t batch_upload_lap_ = 0;  // the frame the ring last wrapped in
+  bool AllocateBatchUpload(uint32_t bytes, uint32_t* offset);  // 256-byte aligned; false when it went round too soon
   std::unordered_map<uint64_t, uint32_t> bone_rows_;  // by mesh section: the rows its bones' view holds
   // The newest View frame index of a list submitted (a base pass, characters and props), once one was read.
   uint32_t newest_view_frame_ = 0;
@@ -787,6 +797,9 @@ class Manager {
     Range prior;
     bool prior_opaque = true;
     uint32_t prior_triangles = 0;
+    // The prebuild sizes of its BLAS's shape (its key in draw_prebuilds_), kept so that a refit asks no map.
+    uint64_t prebuild_key = ~0ull;
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild = {};
   };
   std::unordered_map<uint64_t, Section> sections_;
   // Presents whose frame's draws were wanted: sections age in these, so they are kept while ours is off (draws are
@@ -801,13 +814,14 @@ class Manager {
   void UndoBuild(Section& s, bool fresh);
   // Per frame and view (the draws' ViewKey): how many times each section range was drawn so far, a character's
   // occurrence, and the characters taken (Primitive buffer and section: the shadow passes and the base pass draw each
-  // with the same Primitive buffer, docs/recon.md "The sun's shadow passes' draws"). The last few (lists of two frames
-  // may close interleaved).
+  // with the same Primitive buffer, docs/recon.md "The sun's shadow passes' draws"). The last kOccurrenceViews (lists
+  // of two frames may close interleaved); a new view takes the oldest's tables, emptied (build 3 (5c): no allocation).
   struct Occurrences {
     uint64_t view_key = 0;  // the draws' ViewKey; when it was not read, our frame with the top bit set
-    std::unordered_map<uint64_t, uint32_t> counts;
-    std::unordered_set<uint64_t> taken;
+    FlatTable counts;
+    FlatTable taken;  // keys only
   };
+  static constexpr size_t kOccurrenceViews = 4;
   std::vector<Occurrences> occurrence_views_;
   static constexpr uint64_t kPropRefreshFrames = 600, kSectionUnseenFrames = 120;
   // The scenes (stage 2), built at the sun's draws, one per view of a frame: the environment's instances and then
