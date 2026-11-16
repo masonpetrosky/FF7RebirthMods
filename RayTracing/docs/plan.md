@@ -681,6 +681,10 @@ compute work comes before it in that list.
   through a pool (`FakeDraws::MovePrimitives`: each buffer another character's the next frame): with the address
   as the key, 593 builds and 25 refits in 30 frames and the check changed; now 30 builds (the rebuild period's) and
   1,740 refits, no character or section dropped, the check as before. Every other test line as with (5d).
+  *Session 25 (2026-11-15, `docs/recon.md` "Session 25"):* no flicker; at a busier deck than session 21's (1,640
+  skinned draws a frame against 1,295) ours 1.39-1.56 ms a frame (session 21: 1.6-1.8), the BLAS calls a frame
+  about 386 for 634 sections; on the RHI thread the batch 3.83% of its samples (4.20) but the present 1.32% (0.73):
+  `DropSections` walks every section and character each present. Next: that sweep once in a while, then (5g).
   (5g) A distant character refit every other frame: its BLAS keeps last frame's pose (its placement is this
   frame's), half its geometry passes and refits gone; the distance from the camera read back with the batch's
   counters (the staged placement's translation), a frame or two late. Check: offline the skipped frames' BLASes are

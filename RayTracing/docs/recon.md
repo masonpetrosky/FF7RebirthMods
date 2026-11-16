@@ -1006,6 +1006,24 @@ before it the user saw "a lot of shadow flickering", so the game was quit and se
   30 frames and the check changed (78 character and prop instances against 137); after it 30 builds (the rebuild
   period's) and 1,740 refits, nothing dropped, the check as before.
 
+## Session 25 (2026-11-15 22:48-22:54, build 3 (5f) and (5d) fixed, 30e3ef3): the deck's cost with one BLAS a character
+
+`captures/session25`: the log, the check images, the build's add-on and PDB. FF7RebirthMods'
+`captures/perf/2026-11-15-deck-raytracing-5d`. At session 17's place on the deck the perf run as session 21's
+(`perf_session.py --only 6 --profile-off`). No flicker.
+- The deck was busier than in session 21: 1,640 skinned draws a frame (124 pipelines; session 21: 1,295 and 104),
+  the game's own frame 10.1 ms (9.0).
+- Frame rate (standing, no frame generation): ours 84.4-86.4 fps (11.51-11.81 ms), the game's 98.1-98.8 (10.11-10.14
+  ms): 1.39-1.56 ms a frame (session 21: 1.6-1.8 with fewer characters); its GPU busy 1.19-1.22 ms more.
+- The characters: 429-430 in a BLAS each, about 380 refit and 6 built a frame for about 634 sections (1.64 a
+  character); the sections' BLAS calls a frame down from about 634 to about 386. Our GPU work 1.09 ms a present (the
+  characters and props 0.54, the scene 0.21, the pass 0.34).
+- On the RHI thread (`cpu_symbols.py` with the build's PDB) our add-on is 10.4% of its samples (session 21: 9.5%): the
+  batch 3.83% (4.20), its BLAS calls 1.58% (1.89); but the present 1.32% (0.73): `DropSections` 0.50% (it walks every
+  section and now every character each present), the allocators' `Tick` 0.36%; malloc and free still 0.81%.
+- Next for the cost: the present's work (the unseen sections and characters swept once in a while, not every
+  present), then (5g) for the GPU.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).
