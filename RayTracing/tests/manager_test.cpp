@@ -32,8 +32,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <new>
@@ -1224,6 +1226,85 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(after.characters_dropped - before.characters_dropped),
                 static_cast<unsigned long long>(after.sections_dropped - before.sections_dropped),
                 same ? "as before" : "CHANGED", moving.within, moving.samples, moving.draw_instances);
+  }
+
+  // Build 3 (5g): a character farther than character_half_rate_cm from the camera is refit every other frame, its
+  // placement every frame. At 10 m (Kalm's view has characters on both sides of it): over 40 frames every character
+  // is built, refit or kept each frame; the far ones are kept on half of them (less their builds), the near ones never;
+  // the check as before (the fake game's bones do not move, so a kept BLAS is the refit one). Each character's distance
+  // is its own (its instance's translation in the draw ring: the fake game's characters stand still), and in two frames
+  // in a row a near one is kept in neither, a far one (not built in either) in exactly one.
+  if (!fake_draws.draws.empty()) {
+    const ff7rt::capture::CheckResult every = run_check("every character refit every frame");
+    manager.SetCharacterHalfRate(1000);
+    for (int i = 0; i < 6; ++i) frames.Run();  // the distances read back
+    uint32_t far_count = 0, near_count = 0, unknown = 0;
+    for (const float d : manager.CharacterDistances()) (d < 0 ? unknown : d > 1000 ? far_count : near_count) += 1;
+    const ff7rt::capture::Manager::Stats before = manager.stats();
+    constexpr int kFrames = 40;
+    for (int i = 0; i < kFrames; ++i) frames.Run();
+    const ff7rt::capture::Manager::Stats after = manager.stats();
+    using Placement = ff7rt::capture::Manager::CharacterPlacement;
+    uint32_t own_distance = 0, other_distance = 0;
+    const auto placed = [&] {
+      const std::vector<Placement> p = manager.CharacterPlacements();
+      uint32_t end = 0;
+      for (const Placement& c : p) end = std::max(end, c.instance + 1);
+      const std::vector<uint8_t> ring = gpu.Read(manager.draw_ring(), size_t{end} * 64);
+      for (const Placement& c : p) {
+        float t[3];  // the instance's translation: the 3x4 transform's last column
+        for (int r = 0; r < 3; ++r) memcpy(&t[r], ring.data() + size_t{c.instance} * 64 + 16 * r + 12, 4);
+        const float length = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+        (std::fabs(length - c.distance) <= 1e-3f * std::max(1.0f, length) ? own_distance : other_distance) += 1;
+      }
+      return p;
+    };
+    const std::vector<Placement> first = placed();
+    frames.Run();
+    const std::vector<Placement> second = placed();
+    std::map<uint64_t, const Placement*> before_work;
+    for (const Placement& c : first) before_work[c.key] = &c;
+    uint32_t in_both = 0, near_kept = 0, far_pairs = 0, far_once = 0;
+    for (const Placement& c : second) {
+      const auto f = before_work.find(c.key);
+      if (f == before_work.end()) continue;
+      ++in_both;
+      const int kept_frames = (f->second->work == 0) + (c.work == 0);
+      if (c.distance <= 1000) {
+        near_kept += kept_frames != 0;
+      } else if (f->second->work != 2 && c.work != 2) {
+        ++far_pairs;
+        far_once += kept_frames == 1;
+      }
+    }
+    const ff7rt::capture::CheckResult half = run_check("far characters refit every other frame");
+    manager.SetCharacterHalfRate(0);
+    const uint64_t built = after.characters_built - before.characters_built;
+    const uint64_t refit = after.characters_refit - before.characters_refit;
+    const uint64_t kept = after.characters_kept_far - before.characters_kept_far;
+    const uint64_t per_frame = uint64_t{far_count + near_count} * kFrames;
+    const bool same = half.samples == every.samples && half.within == every.within && half.farther == every.farther &&
+                      half.nearer == every.nearer && memcmp(half.bins, every.bins, sizeof(every.bins)) == 0;
+    const uint32_t characters = far_count + near_count;
+    check(unknown == 0 && far_count != 0 && near_count != 0 && built + refit + kept == per_frame &&
+              kept <= uint64_t{far_count} * kFrames / 2 && kept + built >= uint64_t{far_count} * kFrames / 2 &&
+              refit + built >= uint64_t{near_count} * kFrames && same && first.size() == characters &&
+              second.size() == characters && other_distance == 0 && in_both == characters && near_kept == 0 &&
+              far_pairs != 0 && far_once == far_pairs,
+          "far characters every other frame: " + std::to_string(far_count) + " far, " +
+              std::to_string(near_count) + " near, " + std::to_string(unknown) + " with no distance; in " +
+              std::to_string(kFrames) + " frames built " + std::to_string(built) + ", refit " + std::to_string(refit) +
+              ", kept " + std::to_string(kept) + "; placed " + std::to_string(first.size()) + " and " +
+              std::to_string(second.size()) + " (" + std::to_string(in_both) + " in both), distances not their own " +
+              std::to_string(other_distance) + "; near ones kept " + std::to_string(near_kept) + ", far ones kept in " +
+              "one frame of two " + std::to_string(far_once) + " of " + std::to_string(far_pairs) + "; the check " +
+              (same ? "as before" : "changed"));
+    std::printf("far characters (beyond 10 m) refit every other frame: %u far and %u near; in %d frames %llu "
+                "refits, %llu kept, %llu builds; each its own distance (%u of %u placements); in two frames a near "
+                "one kept %u times, a far one kept in one of them %u of %u; the check %s\n",
+                far_count, near_count, kFrames, static_cast<unsigned long long>(refit),
+                static_cast<unsigned long long>(kept), static_cast<unsigned long long>(built), own_distance,
+                own_distance + other_distance, near_kept, far_once, far_pairs, same ? "as before" : "CHANGED");
   }
 
   manager.AtPresent();

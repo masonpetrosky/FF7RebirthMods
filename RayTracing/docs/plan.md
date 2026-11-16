@@ -699,6 +699,21 @@ compute work comes before it in that list.
   counters (the staged placement's translation), a frame or two late. Check: offline the skipped frames' BLASes are
   the frame before's (bit for bit) and the near characters refit every frame; the GPU time of the deck's mix down
   by about the far triangles' share; in game the shadows of far characters as before (the user).
+  Built 2026-11-15, (5g): the instance pass writes each item's distance from the camera after the batch's guard
+  list (its instance's translation in the translated world, the main view's: the cascades' Views share its
+  `View_PreViewTranslation`), read back with the batch's counters into its character. A character farther than
+  `FarCharacterCm` (the ini, 2,000 cm; 0 every one every frame, as the tests' fake settings) whose sections are
+  unchanged and whose BLAS no list still to be submitted builds is kept, not refit, on one frame in two (by its
+  key's parity: about half the far ones a frame), its placement this frame's; its geometry passes go with the
+  refit. The log's characters count "far ones kept a frame"; the load line names the distance. Offline (the
+  manager test at 10 m, Kalm's characters 57 far and 2 near): in 40 frames every character built, refit or kept
+  each frame (41 builds, 1,197 refits, 1,122 kept); every placement's distance its own instance's (118 of 118,
+  read from the draw ring); in two frames in a row a near one never kept and each far one not built in either
+  kept in exactly one (56 of 56); the check the same sample for sample as with every character refit (the fake
+  game's bones stand still, so a kept BLAS is the refit one: the pose a frame late is for the user's eyes).
+  Mutation checks, each failing the manager test: the distances read back an item off (76 not their own), the
+  near ones kept too (2), a far one kept every frame (0 of 54 kept one frame in two). Every other test's output
+  line for line as before but the timings, all under GPU-based validation.
   (5e) The translate workers' share (3-5% of each): the closes' staging in one dispatch a list (the game's heap
   indexed by descriptor, shader model 6.6) instead of one a draw; the draws' recording without the global lock.
   (7) Session 20's fault: huge slivers in our scene for about 20 s after the game lost focus (its sun's pass 3.6 ms,

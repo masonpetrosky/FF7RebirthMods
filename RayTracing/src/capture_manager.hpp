@@ -67,6 +67,8 @@ struct Settings {
   // the environment's instances and the TLAS of the view are built.
   bool frame_scene = true;
   uint32_t character_rebuild_frames = 64;
+  // Build 3 (5g): a character farther than this from the camera (cm) is refit every other frame (0: every frame).
+  float character_half_rate_cm = 2000;
 };
 
 // Which frame and view a View constant buffer belongs to (docs/plan.md, "Stage 2 in game": frames by the View's
@@ -269,6 +271,41 @@ class Manager {
   // Stage 2 switched on and off (the add-on's key): off, the characters and props are no longer processed every frame
   // (only in a check's frame) and no scene is built, so the switch compares the cost too.
   void SetSceneOn(bool on) { scene_on_ = on; }
+  // For tests (build 3 (5g)): Settings::character_half_rate_cm from now on; the distances from the camera of the
+  // characters taken in the last frame's batches, as read back so far (-1: not yet).
+  void SetCharacterHalfRate(float cm) {
+    std::lock_guard lock(mutex_);
+    settings_.character_half_rate_cm = cm;
+  }
+  std::vector<float> CharacterDistances() {
+    std::lock_guard lock(mutex_);
+    std::vector<float> distances;
+    for (const auto& [key, c] : characters_)
+      if (draw_frames_ - c.last <= 1) distances.push_back(c.distance);
+    return distances;
+  }
+  // ... and the characters the newest batch placed: each its instance in draw_ring(), its key, what its BLAS did in
+  // that batch (RingInfo::work: 0 kept, 1 refit, 2 built) and its distance as read back so far.
+  struct CharacterPlacement {
+    uint32_t instance = 0;
+    uint64_t key = 0;
+    uint8_t work = 0;
+    float distance = -1;
+  };
+  std::vector<CharacterPlacement> CharacterPlacements() {
+    std::lock_guard lock(mutex_);
+    uint64_t newest = 0;
+    for (const RingInfo& r : ring_info_)
+      if (r.character == 2 && r.frame > newest) newest = r.frame;
+    std::vector<CharacterPlacement> placements;
+    for (size_t i = 0; i < ring_info_.size(); ++i) {
+      const RingInfo& r = ring_info_[i];
+      if (r.character != 2 || r.frame != newest) continue;
+      const auto c = characters_.find(r.key);
+      placements.push_back({static_cast<uint32_t>(i), r.key, r.work, c != characters_.end() ? c->second.distance : -1});
+    }
+    return placements;
+  }
 
   // Log lines since the last call, and the checks done since (taken).
   std::vector<std::string> Report();
@@ -333,6 +370,8 @@ class Manager {
     // Build 3 (5d): characters' BLASes built and refit (their sections count in sections_built and sections_refit),
     // and characters dropped unseen.
     uint64_t characters_built = 0, characters_refit = 0, characters_dropped = 0;
+    // Build 3 (5g): frames a far character kept its BLAS (refit every other frame).
+    uint64_t characters_kept_far = 0;
   };
   Stats stats();
 
@@ -604,6 +643,7 @@ class Manager {
     std::vector<Range> scratch;     // BLAS slots: given back once the builds are done
     std::vector<uint64_t> sections;  // draw slots: the sections whose BLASes the list builds
     std::vector<uint64_t> characters;  // and the characters (build 3 (5d))
+    std::vector<uint64_t> item_characters;  // draw slots (build 3 (5g)): per instance item, its character's key or 0
     // Draw slots: per geometry pass, in the order of its counters, the mesh section (DrawRecord::section) of a
     // character's (its bone rows are learned from them), 0 for a prop's; and its section's key (build 3 (7): the
     // guard's notes name it). The batch's kind (DrawPath) for those notes.
@@ -638,6 +678,7 @@ class Manager {
       keep(fresh.scratch, scratch);
       keep(fresh.sections, sections);
       keep(fresh.characters, characters);
+      keep(fresh.item_characters, item_characters);
       keep(fresh.bone_sections, bone_sections);
       keep(fresh.geometry_keys, geometry_keys);
       keep(fresh.guard_groups, guard_groups);
@@ -917,6 +958,7 @@ class Manager {
     uint64_t build_use = 0;
     uint64_t last = 0;  // draw_frames_ it was last taken in
     Range records;      // 8 bytes a geometry when any of its sections is masked (alpha.hlsli)
+    float distance = -1;  // build 3 (5g): from the camera (cm), its instance's as last read back (-1: not yet)
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild = {};  // for prebuild_signature
     uint64_t prebuild_signature = 0;
   };

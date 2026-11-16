@@ -577,7 +577,12 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       it.skip = true;
       continue;
     }
-    it.work = !it.prior && (changed || (due && budget)) ? Work::kBuild : Work::kRefit;
+    // Build 3 (5g): a character farther than character_half_rate_cm (its instance's distance from the camera, read back
+    // a frame or two ago) is refit every other frame; on the others its BLAS keeps the pose before, its placement this
+    // frame's. Never one built, changed, or waiting for a list that builds it.
+    const bool half = settings_.character_half_rate_cm > 0 && c.distance > settings_.character_half_rate_cm &&
+                      !changed && !pending && ((draw_frames_ + (it.key >> 9)) & 1) != 0;
+    it.work = !it.prior && (changed || (due && budget)) ? Work::kBuild : half ? Work::kKeep : Work::kRefit;
     if (it.work == Work::kBuild) {  // its sections' triangles: a build may need more room than the last one had
       bool room = true;
       for (uint32_t k = it.member_first; k < it.member_first + it.member_count && room; ++k) {
@@ -710,7 +715,9 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       skinned_items += (m != nullptr ? m->d : it.d)->geometry.skin_stride != 0;
     }
   }
-  const uint32_t counter_bytes = draws::kCounterBytes * geometry_items + draws::kGuardBytes;
+  // ... and after the guard list each item's distance from the camera (build 3 (5g), a float an item).
+  const uint32_t counter_bytes =
+      draws::kCounterBytes * geometry_items + draws::kGuardBytes + 4 * static_cast<uint32_t>(items.size());
   const uint32_t items_bytes = static_cast<uint32_t>(items.size() * sizeof(draws::InstanceItem));
   const uint32_t upload_bytes = items_bytes + 8 * record_entries;
   // The BLASes' scratch: one range for the batch, each its 256-byte aligned share (build 3 (5f): a range a BLAS kept
@@ -756,6 +763,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
   const D3D12_GPU_VIRTUAL_ADDRESS work_va = work_->GetGPUVirtualAddress(), stage_va = stage_->GetGPUVirtualAddress();
   slots_[slot].bone_sections.clear();
   slots_[slot].geometry_keys.clear();
+  slots_[slot].item_characters.clear();
   slots_[slot].draw_path = path;
   draws::RecordClearCounters(list, work_va, counters.offset, counter_bytes / 4);
   compute::UavBarrier(list);
@@ -890,7 +898,9 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     if (it.c != nullptr) {
       stats_.characters_built += it.work == Work::kBuild;
       stats_.characters_refit += it.work == Work::kRefit;
+      stats_.characters_kept_far += it.work == Work::kKeep;
     }
+    slots_[slot].item_characters.push_back(it.c != nullptr ? it.key : 0);  // its distance read back (build 3 (5g))
   }
   if (any_record) Use(list, records_, &work->mesh_records, ListWork::State::kUav);
   draws::RecordInstances(list, batch_upload_->GetGPUVirtualAddress() + upload,

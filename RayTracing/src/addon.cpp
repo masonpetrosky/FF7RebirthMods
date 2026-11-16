@@ -11,6 +11,8 @@
 // addon_pipelines.cpp, addon_lists.cpp and addon_passes.cpp; addon_state.hpp holds what they share.
 // SPDX-License-Identifier: MIT
 
+#include <cmath>
+
 #include "addon_state.hpp"
 #include "build_info.h"
 
@@ -331,6 +333,7 @@ void Initialize(HMODULE module) {
   g_settings.frame_scene = ReadIniInt(L"SunShadows", 1) != 0;
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
+  g_settings.character_half_rate_cm = std::clamp(ReadIniFloat(L"FarCharacterCm", 2000.0f), 0.0f, 1.0e7f);
   g_sun_enabled = g_settings.frame_scene;
   g_sun_key = std::clamp(ReadIniInt(L"SunShadowsKey", VK_DELETE), 0, 255);
   g_normal_bias = std::clamp(ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
@@ -351,8 +354,13 @@ void Initialize(HMODULE module) {
                                        std::to_string(g_settings.rebuild_frames) + " frames (" +
                                        std::to_string(g_settings.max_rebuilding) + " at a time), BLAS builds at most " +
                                        std::to_string(g_settings.blas_builds_per_frame) + " and " +
-                                       std::to_string(g_settings.blas_triangles_per_frame) +
-                                       " triangles a frame; using " +
+                                       std::to_string(g_settings.blas_triangles_per_frame) + " triangles a frame; " +
+                                       (g_settings.character_half_rate_cm > 0
+                                            ? "characters farther than " +
+                                                  std::to_string(std::lround(g_settings.character_half_rate_cm)) +
+                                                  " cm refit every other frame"
+                                            : std::string("every character refit every frame")) +
+                                       "; using " +
                                        g_reflection.path().string() + ".");
   } else {
     g_capture_enabled = false;  // without reflection no pass is recognized
