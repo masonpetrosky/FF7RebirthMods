@@ -342,10 +342,8 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       if (index == 0 && list_instances + 1 <= kMaxDrawInstances) {
         Item it;
         it.d = &d;
-        it.c = &characters_[d.primitive];
-        it.key = d.primitive;
         it.serial = serial_of(d);
-        it.work = Work::kRefit;  // decided in 2
+        it.work = Work::kRefit;  // decided in 2, with its identity (its BLAS: it.c)
         items.push_back(std::move(it));
         index = static_cast<uint32_t>(items.size());
         list_instances += 1;  // its one instance (the block's room)
@@ -355,20 +353,13 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
         continue;
       }
       if (items[index - 1].serial == serial_of(d)) {
-        Member m;
+        Member m;  // its key and section: in 2, with its character's identity
         m.d = &d;
-        m.key = character(d) * 0xBF58476D1CE4E5B9ull;  // by Primitive buffer and section: this character's, every frame
-        m.s = &sections_[m.key];
         m.item = index - 1;
         m.triangles = triangles;
         m.mask_record = mask_record;
         m.opaque = mask_record == 0;
         m.taken = character(d);
-        m.s->last = draw_frames_;
-        m.s->caster = true;
-        m.s->triangles = triangles;  // for the log and the guards' notes (its BLAS is its character's)
-        m.s->skinned = true;
-        m.s->opaque = m.opaque;
         occurrences(d).taken.Insert(m.taken);
         members.push_back(m);
         continue;
@@ -517,16 +508,37 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     if (it.work != Work::kBuild) ++s.uses;  // a frame it was taken in (refit or placed), toward its next build
     items.push_back(std::move(it));
   }
-  // 2. Each character (build 3 (5d)): its sections in the order of their keys, one BLAS of a geometry each (opaque
-  // unless masked), built, refit or left out for this frame as a section's BLAS is above; one instance.
-  std::sort(members.begin(), members.end(),
-            [](const Member& a, const Member& b) { return a.item != b.item ? a.item < b.item : a.key < b.key; });
+  // 2. Each character (build 3 (5d)): its sections in the order of their mesh sections, one BLAS of a geometry each
+  // (opaque unless masked), built, refit or left out for this frame as a section's BLAS is above; one instance. Its
+  // identity across frames is its sections (DrawRecord::section, in order) and its occurrence among the frame's
+  // characters with the same sections, as a section's own key counts its occurrences: not its Primitive buffer, which
+  // the game gives another address every frame (session 24: built anew every frame, the soup run out).
+  std::sort(members.begin(), members.end(), [](const Member& a, const Member& b) {
+    return a.item != b.item ? a.item < b.item : a.d->section < b.d->section;
+  });
   const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS character_flags =
       D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
       D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
   for (size_t at = 0; at < members.size();) {
     Item& it = items[members[at].item];
     it.member_first = static_cast<uint32_t>(at);
+    size_t end = at;
+    uint64_t identity = 0xCBF29CE484222325ull;  // FNV-1a over its mesh sections, in order
+    for (; end < members.size() && members[end].item == members[at].item; ++end)
+      identity = (identity ^ members[end].d->section) * 0x100000001B3ull;
+    const uint32_t occurrence = occurrences(*it.d).counts[identity ^ 0x6A09E667F3BCC909ull]++;
+    it.key = (identity ^ (0x9E3779B97F4A7C15ull * (uint64_t{occurrence} + 1))) * 0xBF58476D1CE4E5B9ull;
+    it.c = &characters_[it.key];
+    for (size_t k = at; k < end; ++k) {  // its sections, by its key and their mesh section: its own every frame
+      Member& m = members[k];
+      m.key = (it.key ^ (m.d->section * 0x9E3779B97F4A7C15ull)) * 0xBF58476D1CE4E5B9ull;
+      m.s = &sections_[m.key];
+      m.s->last = draw_frames_;
+      m.s->caster = true;
+      m.s->triangles = m.triangles;  // for the log and the guards' notes (its BLAS is its character's)
+      m.s->skinned = true;
+      m.s->opaque = m.opaque;
+    }
     // Its signature: its sections' keys, triangle counts and opacities, in order (FNV-1a over them).
     uint64_t signature = 0xCBF29CE484222325ull;
     uint32_t triangles = 0;

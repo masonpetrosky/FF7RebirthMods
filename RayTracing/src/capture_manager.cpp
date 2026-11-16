@@ -478,8 +478,8 @@ std::string Manager::DescribeRing(const RingInfo& r) const {
   if (r.character == 2) {  // build 3 (5d): a character's BLAS
     const auto c = characters_.find(r.key);
     snprintf(line, sizeof(line),
-             "a character (Primitive buffer %016llx) of %u section%s and %u triangles, %s %s, our frame %llu, from "
-             "list %llu (%s)",
+             "a character (its key %016llx) of %u section%s and %u triangles, %s %s, our frame %llu, from list %llu "
+             "(%s)",
              static_cast<unsigned long long>(r.key), c != characters_.end() ? c->second.sections : 0u,
              c != characters_.end() && c->second.sections == 1 ? "" : "s", r.triangles,
              r.work == 0 ? "kept" : r.work == 1 ? "refit" : "built", PathName(r.path),

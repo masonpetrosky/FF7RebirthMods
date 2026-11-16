@@ -989,6 +989,23 @@ two minutes, then the same save loaded again from the menu (21:05:40-21:05:49) a
   and 21's spikes (and, by the same mechanism, session 20's slivers) as far as one session shows: the same streaming
   with the stale decodes dropped kept the sun's pass at its usual cost.
 
+## Session 24 (2026-11-15 22:38-22:41, build 3 (5f) and (5d), e8b2e46): characters built anew every frame, flicker
+
+`captures/session24`: the log, the check images, the build's add-on and PDB. Loaded in on the deck for a perf run;
+before it the user saw "a lot of shadow flickering", so the game was quit and session 23's build (5984331) put back.
+- The log at the deck, a 10 s window: characters built 11,687 times and refit 1,783 (one BLAS a character, so built
+  nearly every frame), 2,659-2,681 kept and 3,064-3,292 dropped; sections dropped 225,593-232,567 (about every
+  character section every frame) and 32,246 kept (68 M triangles, BLASes 417 MB); waiting for the build budget 844-886.
+- Why: (5d) keyed a character by its Primitive buffer's address, which the game changes every frame (a uniform buffer
+  of the frame's: an address is another character's the next frame). Every character was new every frame, built anew
+  with the budget leaving many out (the flicker), its sections new too (the soup and BLAS memory filling up). The
+  offline tests' Primitive buffers never moved.
+- Fixed: a character's key is its mesh sections and its occurrence among the frame's characters with the same
+  sections, as a section's own key counts its occurrences. The manager test now moves the Primitive buffers every
+  frame through a pool (each buffer another character's the next frame): before the fix 593 builds and 25 refits in
+  30 frames and the check changed (78 character and prop instances against 137); after it 30 builds (the rebuild
+  period's) and 1,740 refits, nothing dropped, the check as before.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).

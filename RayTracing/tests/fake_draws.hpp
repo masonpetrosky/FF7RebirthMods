@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <set>
@@ -266,6 +268,8 @@ class FakeDraws {
     r.view = view_buf->GetGPUVirtualAddress();
     if (f.skinned()) {
       r.primitive = f.prim_buf->GetGPUVirtualAddress();
+      if (move_primitives_ && pool_index_.count(f.prim_buf) != 0)  // this frame's pool buffer holding its data
+        r.primitive = pool_[(pool_index_.at(f.prim_buf) + pool_phase_) % pool_.size()]->GetGPUVirtualAddress();
     } else {
       r.ids = f.ids_buf->GetGPUVirtualAddress();
       r.id_stride = f.id_stride;
@@ -316,7 +320,35 @@ class FakeDraws {
   // The same for every draw in one list.
   uint32_t BatchInstances(bool noncasters) const { return BatchInstances({{0, draws.size()}}, noncasters); }
 
+  // Build 3 (5d), after session 24: the game gives a character's draws a Primitive buffer at another address every
+  // frame, from a uniform buffer of the frame's, so an address is another character's the next frame. With `on`, the
+  // characters' Primitive data goes into a pool of buffers, one a Primitive buffer, each frame (NextPrimitives) into
+  // the next one round, and Record names the pool buffer that holds the draw's this frame; off, the buffers as loaded.
+  bool MovePrimitives(Gpu& gpu, bool on) {
+    move_primitives_ = on;
+    if (!on) return true;
+    if (pool_.empty()) {
+      size_t bytes = 0;
+      for (const FakeDraw& f : draws) {
+        if (!f.skinned() || f.prim_buf == nullptr || pool_index_.count(f.prim_buf) != 0) continue;
+        pool_index_[f.prim_buf] = pool_data_.size();
+        pool_data_.push_back(&f.prim);
+        bytes = std::max(bytes, f.prim.size());
+      }
+      const std::vector<uint8_t> zeros(bytes, 0);
+      for (size_t i = 0; i < pool_data_.size(); ++i) pool_.push_back(gpu.Upload(zeros));
+    }
+    pool_phase_ = 0;
+    return FillPool();
+  }
+  bool NextPrimitives() {
+    ++pool_phase_;
+    return FillPool();
+  }
+
   ~FakeDraws() {
+    for (ID3D12Resource* r : pool_)
+      if (r != nullptr) r->Release();
     for (FakeDraw& f : draws)
       for (ID3D12Resource* r : {f.pos_buf, f.idx_buf, f.skin_buf, f.bones_buf, f.prim_shared ? nullptr : f.prim_buf,
                                 f.ids_buf, f.uv_buf, f.mask_tex})
@@ -329,6 +361,23 @@ class FakeDraws {
   }
 
  private:
+  // MovePrimitives: the pool, each Primitive buffer's place in it and data, and the frame's turn.
+  bool move_primitives_ = false;
+  std::vector<ID3D12Resource*> pool_;
+  std::unordered_map<ID3D12Resource*, size_t> pool_index_;
+  std::vector<const std::vector<uint8_t>*> pool_data_;
+  size_t pool_phase_ = 0;
+  // Primitive buffer i's data into pool buffer (i + phase) % size (the GPU idle: between frames).
+  bool FillPool() {
+    for (size_t i = 0; i < pool_data_.size(); ++i) {
+      ID3D12Resource* buffer = pool_[(i + pool_phase_) % pool_.size()];
+      void* mapped = nullptr;
+      if (FAILED(buffer->Map(0, nullptr, &mapped))) return false;
+      memcpy(mapped, pool_data_[i]->data(), pool_data_[i]->size());
+      buffer->Unmap(0, nullptr);
+    }
+    return true;
+  }
   struct HeapCopy {
     ID3D12DescriptorHeap* heap = nullptr;
     D3D12_GPU_DESCRIPTOR_HANDLE scene = {};

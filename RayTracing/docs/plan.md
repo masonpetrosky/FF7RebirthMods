@@ -673,6 +673,14 @@ compute work comes before it in that list.
   checks: the character records never written (the sun test: three scenarios' scenes and shadows), the sections grouped
   across lists (16 lists and three heaps); leaving the triangle counts out of the signature changes nothing (a section's
   key holds its index count, SectionKey). Every test passes under GPU-based validation.
+  *Session 24 (2026-11-15, `docs/recon.md` "Session 24"):* failed: shadows flickering, the characters built anew
+  every frame (11,687 builds and 1,783 refits in 10 s), because the game gives a character's Primitive buffer
+  another address every frame and (5d) keyed a character by it; session 23's build put back. Fixed (5d): a
+  character's key is its mesh sections (in order) and its occurrence among the frame's characters with the same
+  ones; its sections by that key and their mesh section. The manager test moves the Primitive buffers every frame
+  through a pool (`FakeDraws::MovePrimitives`: each buffer another character's the next frame): with the address
+  as the key, 593 builds and 25 refits in 30 frames and the check changed; now 30 builds (the rebuild period's) and
+  1,740 refits, no character or section dropped, the check as before. Every other test line as with (5d).
   (5g) A distant character refit every other frame: its BLAS keeps last frame's pose (its placement is this
   frame's), half its geometry passes and refits gone; the distance from the camera read back with the batch's
   counters (the staged placement's translation), a frame or two late. Check: offline the skipped frames' BLASes are

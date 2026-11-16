@@ -572,8 +572,8 @@ class Manager {
     uint64_t serial = 0;  // its source list's serial (0: a list processed in itself)
     uint64_t frame = 0;   // our frame the batch was recorded in
     uint32_t triangles = 0;
-    // character: 0 a prop's section, 1 a character's section of its own, 2 a character (build 3 (5d): `key` its
-    // Primitive buffer in characters_); work: 0 kept, 1 refit, 2 built; path: a DrawPath
+    // character: 0 a prop's section, 1 a character's section of its own, 2 a character (build 3 (5d): `key` its key
+    // in characters_); work: 0 kept, 1 refit, 2 built; path: a DrawPath
     uint8_t character = 0, work = 0, path = 0;
   };
   struct Slot {
@@ -887,10 +887,12 @@ class Manager {
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild = {};
   };
   std::unordered_map<uint64_t, Section> sections_;
-  // Build 3 (5d): a character's BLAS, by its Primitive buffer: the sections a batch takes from one list with that
-  // buffer, as casters (each a section in sections_ for its triangles, by Primitive buffer and section), a geometry a
-  // section in the order of their keys, built with updates allowed and refit once a frame; one instance. Its signature
-  // (the sections' keys, triangle counts and opacities) changes when a section comes, goes or changes: built again.
+  // Build 3 (5d): a character's BLAS: the sections a batch takes from one list with one Primitive buffer, as casters
+  // (each a section in sections_ for its triangles, by the character's key and its mesh section), a geometry a section
+  // in the order of their mesh sections, built with updates allowed and refit once a frame; one instance. Its key: its
+  // mesh sections and its occurrence among the frame's characters with the same ones (the game gives a character's
+  // Primitive buffer another address every frame, session 24). Its signature (the sections' keys, triangle counts and
+  // opacities) changes when a section comes, goes or changes: it is built again.
   struct Character {
     Range blas, prior;  // as a section's: the prior while a list not yet submitted builds `blas`
     uint64_t signature = 0, prior_signature = 0;
@@ -934,7 +936,7 @@ class Manager {
     const DrawRecord* d = nullptr;
     Section* s = nullptr;
     Character* c = nullptr;  // build 3 (5d): a character's item (its sections are draw_members_)
-    uint64_t key = 0;        // its section's, or a character's Primitive buffer
+    uint64_t key = 0;        // its section's, or its character's
     uint64_t serial = 0;     // its record's list
     uint32_t member_first = 0, member_count = 0, geometry_first = 0;  // a character's members and BLAS geometries
     bool skip = false;       // a character left out of this frame (decided after its members are known)
@@ -959,7 +961,7 @@ class Manager {
   };
   std::vector<DrawMember> draw_members_;
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> draw_geometries_;  // the characters' BLASes' geometries
-  FlatTable draw_character_items_;  // a batch's characters: Primitive buffer -> its item + 1
+  FlatTable draw_character_items_;  // a batch's characters: Primitive buffer -> its item + 1 (within the batch only)
   std::vector<size_t> batch_order_;           // RecordKeptDraws: the kept draws, the submitted lists' first
   std::vector<DrawRecord> batch_records_;     // and those taken, in that order
   std::vector<uint64_t> batch_serials_;

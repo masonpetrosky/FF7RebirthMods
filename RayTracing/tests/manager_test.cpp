@@ -396,7 +396,9 @@ int main(int argc, char** argv) {
   int cpu_frames = 0;
   std::vector<std::string> named_checks;  // the log's "Check named:" notes (build 3 (7))
   std::vector<std::string> guard_lines;   // and its "Guard:" notes
+  bool primitives_moving = false;         // build 3 (5d): the Primitive buffers move every frame (MovePrimitives)
   frames.after_frame = [&]() {
+    if (primitives_moving) check(fake_draws.NextPrimitives(), "moving Primitive buffers: a pool buffer not written");
     const double ms = frames.close_ms + frames.present_ms;
     cpu_total += ms;
     cpu_most = std::max(cpu_most, ms);
@@ -1015,15 +1017,15 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 2; ++i) frames.Run();  // its notes reported
     scale(1.0f);
     const ff7rt::capture::CheckResult back = run_check("the character as it was");
-    // Build 3 (5d): the character's sections are one instance, named by its Primitive buffer.
+    // Build 3 (5d): the character's sections are one instance, named as a character.
     const bool named = named_checks.size() == named_before + 1 &&
                        named_checks.back().find(" at instance ") != std::string::npos &&
-                       named_checks.back().find("a character (Primitive buffer") != std::string::npos;
+                       named_checks.back().find("a character (its key") != std::string::npos;
     // The most of the suspects first: their count comes right after the colon that ends the note's head.
     const size_t head = named_checks.empty() ? std::string::npos : named_checks.back().find("in all): ");
     const bool first_is_character =
         named && head != std::string::npos &&
-        named_checks.back().find("a character (Primitive buffer", head) < named_checks.back().find(';', head);
+        named_checks.back().find("a character (its key", head) < named_checks.back().find(';', head);
     check(grown_check.nearer + grown_check.sky_ours_hit > grown_check.samples / 20 && named && first_is_character &&
               manager.stats().guarded_instances == guarded_before && back.nearer == before_grown.nearer &&
               back.within == before_grown.within,
@@ -1185,6 +1187,43 @@ int main(int argc, char** argv) {
     frames.late_base_list = true;
     stale_rebuild("(7c) a base list submitted first");
     frames.late_base_list = false;
+  }
+
+  // Build 3 (5d), after session 24: the game gives a character's draws a Primitive buffer at another address every
+  // frame (a uniform buffer of the frame's). A character keeps its BLAS all the same, its identity being its sections:
+  // once the buffers move, its BLAS work is refits (90% at least: a few are due to be built again), no character or
+  // section is dropped, and the check is as before.
+  if (!fake_draws.draws.empty()) {
+    const ff7rt::capture::CheckResult still = run_check("before the Primitive buffers move");
+    check(fake_draws.MovePrimitives(gpu, true), "moving Primitive buffers: no copies");
+    primitives_moving = true;
+    for (int i = 0; i < 4; ++i) frames.Run();
+    const ff7rt::capture::Manager::Stats before = manager.stats();
+    for (int i = 0; i < 30; ++i) frames.Run();
+    const ff7rt::capture::Manager::Stats after = manager.stats();
+    const ff7rt::capture::CheckResult moving = run_check("the Primitive buffers moving");
+    primitives_moving = false;
+    fake_draws.MovePrimitives(gpu, false);
+    const uint64_t built = after.characters_built - before.characters_built;
+    const uint64_t refit = after.characters_refit - before.characters_refit;
+    const bool same = moving.samples == still.samples && moving.within == still.within &&
+                      moving.farther == still.farther && moving.nearer == still.nearer &&
+                      moving.draw_instances == still.draw_instances &&
+                      memcmp(moving.bins, still.bins, sizeof(still.bins)) == 0;
+    check(refit != 0 && built * 10 <= built + refit && after.characters_dropped == before.characters_dropped &&
+              after.sections_dropped == before.sections_dropped && same,
+          "Primitive buffers moving every frame: in 30 frames characters built " + std::to_string(built) +
+              ", refit " + std::to_string(refit) + ", dropped " +
+              std::to_string(after.characters_dropped - before.characters_dropped) + ", sections dropped " +
+              std::to_string(after.sections_dropped - before.sections_dropped) + "; the check " +
+              (same ? "as before" : "changed"));
+    std::printf("Primitive buffers moving every frame (as the game's): in 30 frames characters built %llu and refit "
+                "%llu, dropped %llu, sections dropped %llu; the check %s (within 1%% %u of %u samples, %u character "
+                "and prop instances)\n",
+                static_cast<unsigned long long>(built), static_cast<unsigned long long>(refit),
+                static_cast<unsigned long long>(after.characters_dropped - before.characters_dropped),
+                static_cast<unsigned long long>(after.sections_dropped - before.sections_dropped),
+                same ? "as before" : "CHANGED", moving.within, moving.samples, moving.draw_instances);
   }
 
   manager.AtPresent();
