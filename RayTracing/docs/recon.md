@@ -967,6 +967,28 @@ two minutes, then the same save loaded again from the menu (21:05:40-21:05:49) a
 - On Kalm, every vertex of the cut's meshlets lies within 1.28 radii of its meshlet's culling sphere (CullData +0,
   mesh space; 1.9 M vertex uses) and within 1.17 radii of its mesh's bounding sphere (MeshInfo +32).
 
+## Session 23 (2026-11-15 21:51-21:54, build 3 (7c), 5984331): stale decodes caught as the deck streamed, no spike
+
+`captures/session23`: the log, the check images, the build's add-on and PDB. Loaded in on the deck (in the world at
+21:51:39), walked around the deck for about two minutes, stood still, quit at 21:54:34.
+- The walk brought the deck's streaming, heavier than session 21's: 12-21 groups (up to 13 new and 15 dropped a
+  window), 15-28 rebuilds a window, up to 698 meshes cut finer and 650 coarser and 952 prefabs rebuilt a window.
+- Stale decodes: 8 rebuilds' decodes dropped in six windows (21:52:09-21:53:09), 91,051 triangles of meshlets not what
+  their cut and sizes saw: group 34d27b8aa029f20f three times (13,397, 1,822 and 2,470), 59f12968daa5a21b (3,327),
+  5df071ceb4e3eff7 (452), 683197498cb8b5a5 (4,084), 96198eafb328e925 (20,981), a1e65b08ed4cdc84 (44,518). All were
+  rebuilds, so the generations in use stayed; from 21:53:29 no group waited for a rebuild and none was building one:
+  every dropped rebuild was redone or its group left. No decode was taken without its counters.
+- No spike: the sun's pass, timed every present (883-1,246 a window), took at most 1.03 ms in the whole session (one
+  pass over 1 ms); window medians 0.15-0.34 ms while walking and 0.44-0.49 ms standing at the end (an open part of
+  the deck, 31% sky). Session 21's spike window averaged 2.74 ms a present.
+- The checks 96.0-100% within 1% while walking (`check_10`, from a window with three drops: the bar, no sliver, the
+  masked foliage farther as usual) and 98.4-98.5% standing (`check_15`).
+- Frame rate 88-107 fps while walking, about 107 standing (no frame generation; the game's limit 119.88).
+- So: as the deck streams, the game's mesh pool changes between our cut and our decode, and before build 3 (7c)
+  those decodes went into BLASes, where they stayed until the group's next rebuild. That is the source of sessions 20
+  and 21's spikes (and, by the same mechanism, session 20's slivers) as far as one session shows: the same streaming
+  with the stale decodes dropped kept the sun's pass at its usual cost.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).

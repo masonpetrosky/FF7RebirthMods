@@ -733,6 +733,10 @@ compute work comes before it in that list.
   stale decode built anyway (manager_test), the readbacks in slot order (manager_test's late list: two decodes
   without counters, 13 prefabs rebuilt from the stale one). Every other test line as before, all under GPU-based
   validation.
+  *Session 23 (2026-11-15, `docs/recon.md` "Session 23"):* passed: the walk brought the deck's streaming (15-28
+  rebuilds a window, up to 650 meshes cut coarser); 8 rebuilds' decodes were dropped as stale (91,051 triangles),
+  every one redone; the sun's pass took at most 1.03 ms (session 21: 2.74 ms a present over a window); the checks
+  96-100%. Sessions 20 and 21's spike is closed; the log times the pass every present, so it would show again.
   (6) Each late list's note says whether its scene's list was submitted before it.
   Built 2026-11-15, (1) and (3): the add-on records the shadow passes' skinned and GPU scene draws as it does the
   base pass's (casters; a prop's primitive IDs also at the cascades' `ATTRIBUTE1`), and a character drawn more than
