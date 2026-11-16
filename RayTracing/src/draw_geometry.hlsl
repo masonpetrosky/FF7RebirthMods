@@ -103,6 +103,17 @@ static const uint kSlotTranslation = 16, kSlotLocalToWorld = 32, kSlotBones = 96
 // An item of Instances (draws.hpp InstanceItem): its first instance in the block, its instances, BLAS (low, high),
 // InstanceID and mask, staging slot and stamp, flags (kItemCharacter), mask record, first soup triangle.
 static const uint kItemBytes = 48, kItemCharacter = 1;
+// Build 3 (7), after session 20's fault: what no character or prop has. Geometry (mesh space, cm): a character's
+// vertex skinned more than kMaxSkinMove (100 m) from its bind pose, or an edge stretched past kMaxStretch times its
+// bind pose's; a prop's vertex past kPropReach (10 km) from its origin, or an edge past kPropEdge (1 km).
+// BatchInstances: a basis row of the transform shorter than kMinScale or longer than kMaxScale, or a translation past
+// kMaxTranslation (1,000 km); a batch's guard list (draws.hpp kGuardBytes at counters_offset) counts those and keeps
+// the first kGuardEntries instances' ring indices.
+static const float kMaxSkinMove = 1e4, kMaxStretch = 10, kPropReach = 1e6, kPropEdge = 1e5;
+static const float kMinScale = 1e-3, kMaxScale = 1e3, kMaxTranslation = 1e8;
+static const uint kGuardEntries = 15;
+
+float Square(float x) { return x * x; }
 
 static const uint kNaN = 0x7FC00000u;
 
@@ -191,11 +202,26 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
   uint bones_out = 0;
   float3 p[3] = {float3(0, 0, 0), float3(0, 0, 0), float3(0, 0, 0)};
   uint h = Hash(t * 0x9E3779B9u + 1);
+  bool sane = true;
   if (ok) {  // a vertex is read only when all three are in range
+    float3 raw[3];
     [unroll] for (uint k = 0; k < 3; ++k) {
-      const float3 raw = asfloat(PositionData.Load3(v[k] * 12));
-      h = Hash(h ^ v[k] ^ asuint(raw.x) ^ Hash(asuint(raw.y) + 0x27D4EB2Fu) ^ Hash(asuint(raw.z) + 0x165667B1u));
-      p[k] = stale ? raw : Skin(v[k], raw, bone_count, bones_out);
+      raw[k] = asfloat(PositionData.Load3(v[k] * 12));
+      h = Hash(h ^ v[k] ^ asuint(raw[k].x) ^ Hash(asuint(raw[k].y) + 0x27D4EB2Fu) ^ Hash(asuint(raw[k].z) + 0x165667B1u));
+      p[k] = stale ? raw[k] : Skin(v[k], raw[k], bone_count, bones_out);
+    }
+    // Session 20's fault (docs/plan.md, build 3 (7)): a triangle that is not one of the mesh's is stored inactive, and
+    // counted apart: not finite; a character's skinned far from its bind pose (a vertex moved more than kMaxSkinMove,
+    // or an edge more than kMaxStretch times its bind pose's plus a metre); a prop's past kPropReach from its origin or
+    // with an edge past kPropEdge. (NaN fails every comparison.)
+    [unroll] for (uint k = 0; k < 3; ++k) {
+      const float3 e = p[(k + 1) % 3] - p[k];
+#if SKINNED
+      sane = sane && all(abs(p[k] - raw[k]) <= kMaxSkinMove) &&
+             dot(e, e) <= Square(kMaxStretch * length(raw[(k + 1) % 3] - raw[k]) + 100);
+#else
+      sane = sane && all(abs(p[k]) <= kPropReach) && dot(e, e) <= kPropEdge * kPropEdge;
+#endif
     }
   }
   if (uv_stride != 0) {
@@ -209,7 +235,7 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
     SoupUv.Store3((soup_first + t) * 12, uv);
   }
   const uint at = (soup_first + t) * 36;
-  if (ok) {
+  if (ok && sane) {
     Soup.Store3(at, asuint(p[0]));
     Soup.Store3(at + 12, asuint(p[1]));
     Soup.Store3(at + 24, asuint(p[2]));
@@ -223,6 +249,7 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
   }
   if (!ok) Counters.InterlockedAdd(counters_offset + 8, 1, previous);
   if (bones_out != 0) Counters.InterlockedAdd(counters_offset + 12, bones_out, previous);
+  if (ok && !sane) Counters.InterlockedAdd(counters_offset + 20, 1, previous);
 }
 
 [numthreads(64, 1, 1)] void ClearCounters(uint3 thread : SV_DispatchThreadID) {
@@ -253,15 +280,34 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
   const bool character = (flags & kItemCharacter) != 0;
   float4 rows[4] = {float4(0, 0, 0, 0), float4(0, 0, 0, 0), float4(0, 0, 0, 0), float4(0, 0, 0, 0)};
   bool ok = header.x == stamp && (character || i < header.y);
+  float3 translation = float3(0, 0, 0);
   if (ok) {
     const uint from = slot + (character ? kSlotLocalToWorld : kSlotPropRows + 64 * i);
     [unroll] for (uint r = 0; r < 4; ++r) rows[r] = asfloat(Staged.Load4(from + 16 * r));
-    ok = !isnan(rows[0].x);
-    if (!ok) rows[0] = float4(0, 0, 0, 0);
+    ok = !isnan(rows[0].x);  // NaN rows: a prop's primitive ID out of range, a character without a Primitive
+    translation = asfloat(Staged.Load3(slot + kSlotTranslation));
   }
-  if (!ok) rows[1] = rows[2] = rows[3] = float4(0, 0, 0, 0);
-  const float3 translation = ok ? asfloat(Staged.Load3(slot + kSlotTranslation)) : float3(0, 0, 0);
   const uint index = instance_first + t;
+  if (ok) {
+    // Session 20's fault (build 3 (7)): a transform far from a rigid one (a basis row's length outside [kMinScale,
+    // kMaxScale], a translation past kMaxTranslation, anything not finite: NaN fails every comparison) places
+    // nothing, and goes in the batch's guard list.
+    bool rigid = all(abs(rows[3].xyz) <= kMaxTranslation) && all(abs(translation) <= kMaxTranslation);
+    [unroll] for (uint r = 0; r < 3; ++r) {
+      const float scale = length(rows[r].xyz);
+      rigid = rigid && scale >= kMinScale && scale <= kMaxScale;
+    }
+    if (!rigid) {
+      ok = false;
+      uint n;
+      Counters.InterlockedAdd(counters_offset, 1, n);
+      if (n < kGuardEntries) Counters.Store(counters_offset + 4 + 4 * n, index);
+    }
+  }
+  if (!ok) {
+    rows[0] = rows[1] = rows[2] = rows[3] = float4(0, 0, 0, 0);
+    translation = float3(0, 0, 0);
+  }
   [unroll] for (uint r = 0; r < 3; ++r)
     Instances.Store4(index * 64 + 16 * r,
                      asuint(float4(rows[0][r], rows[1][r], rows[2][r], rows[3][r] + translation[r])));

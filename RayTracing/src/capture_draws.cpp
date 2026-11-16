@@ -144,7 +144,7 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   records.swap(work->draws);
   uint32_t block = 0;
   std::vector<DrawGroup> groups;
-  if (!RecordDraws(list, work, records, {}, &block, &groups) || groups.empty()) return;
+  if (!RecordDraws(list, work, records, {}, &block, &groups, kPathInPlace) || groups.empty()) return;
   work->draw_first = block;
   work->draw_count = groups.front().count;
   work->draw_view_key = records.front().view_key;
@@ -189,7 +189,10 @@ void Manager::RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, u
   kept_.erase(k);
   uint32_t block = 0;
   std::vector<DrawGroup> groups;
-  if (!RecordDraws(list, work, records, serials, &block, &groups)) return;
+  const DrawPath path = kind == &stats_.batches_sun       ? kPathSun
+                        : kind == &stats_.batches_present ? kPathPresent
+                                                          : kPathCheck;
+  if (!RecordDraws(list, work, records, serials, &block, &groups, path)) return;
   ++*kind;
   for (const DrawGroup& g : groups) {
     const auto kl = kept_lists_.find(g.serial);
@@ -243,7 +246,8 @@ void Manager::RecordPresentBatches() {
 // group's share of the block. The scene of a view (RecordScene) takes the blocks of its view. False when nothing was
 // recorded.
 bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const std::vector<DrawRecord>& records,
-                          const std::vector<uint64_t>& serials, uint32_t* block_out, std::vector<DrawGroup>* groups) {
+                          const std::vector<uint64_t>& serials, uint32_t* block_out, std::vector<DrawGroup>* groups,
+                          DrawPath path) {
   groups->clear();
   if (records.empty()) return false;
   const CpuTimer cpu(&stats_.cpu_ns[kCpuDraws]);
@@ -478,18 +482,18 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     }
     block = draw_ring_next_;
   }
-  // The counters of the sections whose geometry runs here, and the instances' items, which the CPU writes for the
-  // GPU (build 3 (5c)).
+  // The counters of the sections whose geometry runs here, then the instances' guard list (build 3 (7)); and the
+  // instances' items, which the CPU writes for the GPU (build 3 (5c)).
   uint32_t geometry_items = 0, skinned_items = 0;  // skinned: the skinning pipeline's, by its skin stream
   for (const Item& it : items) {
     geometry_items += it.work != Work::kKeep;
     skinned_items += it.work != Work::kKeep && it.d->geometry.skin_stride != 0;
   }
+  const uint32_t counter_bytes = draws::kCounterBytes * geometry_items + draws::kGuardBytes;
   const uint32_t items_bytes = static_cast<uint32_t>(items.size() * sizeof(draws::InstanceItem));
   Range counters;
   uint32_t upload = 0;
-  if (items.empty() || ring_full ||
-      (geometry_items != 0 && !work_alloc_.Allocate(draws::kCounterBytes * geometry_items, &counters)) ||
+  if (items.empty() || ring_full || !work_alloc_.Allocate(counter_bytes, &counters) ||
       !AllocateBatchUpload(items_bytes, &upload)) {
     if (counters.bytes != 0) work_alloc_.FreeNow(counters);
     for (Item& it : items) {
@@ -512,10 +516,12 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
   Use(list, stage_, &work->stage, ListWork::State::kRead);
   const D3D12_GPU_VIRTUAL_ADDRESS work_va = work_->GetGPUVirtualAddress(), stage_va = stage_->GetGPUVirtualAddress();
   slots_[slot].bone_sections.clear();
+  slots_[slot].geometry_keys.clear();
+  slots_[slot].draw_path = path;
+  draws::RecordClearCounters(list, work_va, counters.offset, counter_bytes / 4);
+  compute::UavBarrier(list);
   if (geometry_items != 0) {
     Use(list, soup_uv_, &work->soup_uv, ListWork::State::kUav);
-    draws::RecordClearCounters(list, work_va, counters.offset, draws::kCounterBytes / 4 * geometry_items);
-    compute::UavBarrier(list);
     const D3D12_GPU_VIRTUAL_ADDRESS soup_uv_va = soup_uv_->GetGPUVirtualAddress();
     draws::Outputs out;
     out.soup = soup_va;
@@ -539,7 +545,10 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       }
     }
     for (const Item& it : items)
-      if (it.work != Work::kKeep) slots_[slot].bone_sections.push_back(it.d->skinned ? it.d->section : 0);
+      if (it.work != Work::kKeep) {
+        slots_[slot].bone_sections.push_back(it.d->skinned ? it.d->section : 0);
+        slots_[slot].geometry_keys.push_back(it.key);
+      }
   }
   // The BLASes: built, or refit in place.
   Use(list, soup_, &work->soup, ListWork::State::kRead);
@@ -595,6 +604,13 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     e.stage_stamp = d.stage_stamp;
     e.flags = d.skinned ? draws::kItemCharacter : 0;
     table[k] = e;
+    // What each of its instances in the draw ring is (build 3 (7): a guard's note or a failed check names it).
+    const uint64_t serial = serials.empty() ? 0 : serials[static_cast<size_t>(it.d - records.data())];
+    const RingInfo info = {it.key,         serial,       frame_, it.triangles, static_cast<uint8_t>(d.skinned),
+                           static_cast<uint8_t>(it.work == Work::kKeep ? 0 : it.work == Work::kRefit ? 1 : 2),
+                           static_cast<uint8_t>(path)};
+    for (uint32_t i = 0; i < e.count && block + it.instance_first + i < kDrawRing; ++i)
+      ring_info_[block + it.instance_first + i] = info;
     triangles += it.triangles;
     stats_.sections_built += it.work == Work::kBuild;
     stats_.sections_refit += it.work == Work::kRefit;
@@ -603,14 +619,13 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
   if (any_record) Use(list, records_, &work->mesh_records, ListWork::State::kUav);
   draws::RecordInstances(list, batch_upload_->GetGPUVirtualAddress() + upload,
                          static_cast<uint32_t>(items.size()), draw_instances_->GetGPUVirtualAddress(), block,
-                         list_instances, stage_va, any_record ? records_->GetGPUVirtualAddress() : 0);
+                         list_instances, stage_va, any_record ? records_->GetGPUVirtualAddress() : 0, work_va,
+                         counters.offset + draws::kCounterBytes * geometry_items);
   EndTiming(list, work, timing, kDraws);
   for (const Item& it : items) scratch_alloc_.Free(it.scratch, frame_);
-  // Exactly the counters: the allocation is rounded up to 256 bytes, and what lies past them is stale.
-  if (geometry_items != 0) {
-    AddBulk(slot, Bulk::What::kDrawCounters, 0, 0, {counters.offset, draws::kCounterBytes * geometry_items});
-    work_alloc_.Free(counters, frame_);
-  }
+  // Exactly the counters and the guard list: the allocation is rounded up to 256 bytes, and what lies past is stale.
+  AddBulk(slot, Bulk::What::kDrawCounters, 0, 0, {counters.offset, counter_bytes});
+  work_alloc_.Free(counters, frame_);
   slots_[slot].check_groups = static_cast<uint32_t>(items.size());
   for (const Item& it : items)
     if (it.work == Work::kBuild) slots_[slot].sections.push_back(it.key);  // undone if the list never runs

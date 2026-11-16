@@ -304,6 +304,10 @@ class Manager {
     // What the closes staged for the batches (StageDraws): draws staged, their bytes, draws left out for want of room
     // in the staging ring or with no descriptor to stage from; bone rows learned for the sections they belong to.
     uint64_t draws_staged = 0, stage_bytes = 0, draws_unstaged = 0, bone_rows_learned = 0;
+    // Build 3 (7), after session 20's fault: triangles stored inactive as none of their mesh's (a character's, a
+    // prop's), instances placed nowhere for a transform far from a rigid one; checks that named the instances behind
+    // ours nearer (or hitting the sky) on more than kCheckSuspectShare of their samples.
+    uint64_t guarded_character_triangles = 0, guarded_prop_triangles = 0, guarded_instances = 0, checks_named = 0;
   };
   Stats stats();
 
@@ -545,6 +549,17 @@ class Manager {
     uint64_t fingerprint = 0;
     uint32_t serial = 0, prefab = 0;
   };
+  // Who recorded a batch of characters and props (RecordDraws).
+  enum DrawPath : uint8_t { kPathInPlace, kPathSun, kPathPresent, kPathCheck };
+  // What an instance of the draw ring was when its batch wrote it (build 3 (7): a guard's note or a failed check names
+  // it).
+  struct RingInfo {
+    uint64_t key = 0;     // its section's key in sections_
+    uint64_t serial = 0;  // its source list's serial (0: a list processed in itself)
+    uint64_t frame = 0;   // our frame the batch was recorded in
+    uint32_t triangles = 0;
+    uint8_t character = 0, work = 0, path = 0;  // work: 0 kept, 1 refit, 2 built; path: a DrawPath
+  };
   struct Slot {
     SlotState state = SlotState::kFree;
     Purpose purpose = Purpose::kSurvey;
@@ -559,8 +574,15 @@ class Manager {
     std::vector<Range> scratch;     // BLAS slots: given back once the builds are done
     std::vector<uint64_t> sections;  // draw slots: the sections whose BLASes the list builds
     // Draw slots: per geometry pass, in the order of its counters, the mesh section (DrawRecord::section) of a
-    // character's (its bone rows are learned from them), 0 for a prop's.
+    // character's (its bone rows are learned from them), 0 for a prop's; and its section's key (build 3 (7): the
+    // guard's notes name it). The batch's kind (DrawPath) for those notes.
     std::vector<uint64_t> bone_sections;
+    std::vector<uint64_t> geometry_keys;
+    uint8_t draw_path = 0;
+    // Check slots (build 3 (7)): what the scene it traced holds, to name the instances behind a failed check: the
+    // environment's groups by their first instance, then per character and prop slot what the draw ring held.
+    std::vector<std::pair<uint32_t, uint64_t>> check_groups_at;  // first instance, group fingerprint
+    std::vector<RingInfo> check_ring;
     uint64_t use = 0;                     // which allocation of the slot (a slot index alone outlives its use)
     uint32_t table_region = 0xFFFFFFFFu;  // scene slots: the table region its scene's instance pass reads
     uint32_t check_groups = 0, check_instances = 0, check_draw_instances = 0, samples_x = 0, samples_y = 0;
@@ -611,7 +633,8 @@ class Manager {
     uint32_t first = 0, count = 0;
   };
   bool RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const std::vector<DrawRecord>& records,
-                   const std::vector<uint64_t>& serials, uint32_t* block, std::vector<DrawGroup>* groups);
+                   const std::vector<uint64_t>& serials, uint32_t* block, std::vector<DrawGroup>* groups,
+                   DrawPath path);
   // Build 3 (5b): at a list's close, through its draws' descriptors (their heaps bound in it), what the batches read:
   // each draw's bone rows or its instances' LocalToWorld rows into a slot of the staging ring (DrawRecord::stage), and
   // the masks due into the mask pool. Every pass of ours after it reads only our buffers.
@@ -703,6 +726,16 @@ class Manager {
   ID3D12Resource* draw_instances_ = nullptr;
   uint32_t draw_ring_next_ = 0;
   uint64_t draw_ring_lap_ = 0;  // the frame the ring last wrapped in
+  std::vector<RingInfo> ring_info_;  // per instance of the draw ring (kDrawRing)
+  // Notes of build 3 (7)'s guards and named checks in this log window, at most kGuardNotesPerWindow.
+  uint32_t guard_notes_ = 0;
+  static constexpr uint32_t kGuardNotesPerWindow = 6;
+  static constexpr double kCheckSuspectShare = 0.05;
+  // The check's suspects in its record (depth_check.hlsl): their count at kSuspectsAt past its counters, then up to
+  // kSuspects TLAS instance indices.
+  static constexpr uint32_t kSuspectsAt = 384, kSuspects = 255;
+  std::string DescribeRing(const RingInfo& r) const;
+  static const char* PathName(uint8_t path);
   static constexpr uint64_t kNoFrame = ~0ull;
   struct DrawBlock {
     uint32_t first = 0, count = 0;
@@ -856,6 +889,13 @@ class Manager {
     uint64_t built = 0;  // our frame it was built in
     uint32_t table_region = 0xFFFFFFFFu;  // its region of scene_tables_ (the block table at kBlockTableAt)
     bool filled = false;                  // its characters and props chosen (FillScene)
+    // Build 3 (7), to name its instances: each environment group's first instance and fingerprint, and the blocks
+    // of the draw ring gathered (their first ring index, count and first character and prop slot).
+    std::vector<std::pair<uint32_t, uint64_t>> groups_at;
+    struct Gathered {
+      uint32_t first = 0, count = 0, at = 0;
+    };
+    std::vector<Gathered> gathered;
   };
   uint32_t late_notes_ = 0;  // late lists noted in this log window
   static constexpr uint32_t kLateNotesPerWindow = 4;

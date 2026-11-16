@@ -372,6 +372,7 @@ int main(int argc, char** argv) {
   uint32_t most_builds = 0;
   double cpu_total = 0, cpu_most = 0;
   int cpu_frames = 0;
+  std::vector<std::string> named_checks;  // the log's "Check named:" notes (build 3 (7))
   frames.after_frame = [&]() {
     const double ms = frames.close_ms + frames.present_ms;
     cpu_total += ms;
@@ -380,10 +381,13 @@ int main(int argc, char** argv) {
       std::printf("frame %d: the manager's calls took %.3f ms (close %.3f, present %.3f)\n", frames.frame, ms,
                   frames.close_ms, frames.present_ms);
     ++cpu_frames;
-    for (const std::string& line : manager.Report())
+    for (const std::string& line : manager.Report()) {
+      if (line.rfind("Check named:", 0) == 0) named_checks.push_back(line);
       if (line.rfind("Capture:", 0) != 0 && line.rfind("Streaming", 0) != 0 && line.rfind("GPU time", 0) != 0 &&
-          line.rfind("Characters and props kept:", 0) != 0 && line.rfind("Masks this window", 0) != 0)
+          line.rfind("Characters and props kept:", 0) != 0 && line.rfind("Masks this window", 0) != 0 &&
+          line.rfind("Guards", 0) != 0)
         std::printf("frame %d: %s\n", frames.frame, line.c_str());
+    }
     const uint64_t built = manager.stats().blas_built;
     most_builds = std::max<uint32_t>(most_builds, static_cast<uint32_t>(built - last_built));
     last_built = built;
@@ -940,6 +944,73 @@ int main(int argc, char** argv) {
         "E: unexpected triangle counts, no room, no status word or stale records");
   print_cpu("E");
   check(manager.group_count() == elements.size(), "groups found: " + std::to_string(manager.group_count()));
+
+  // Build 3 (7), after session 20's fault: a character 50 times its size at the camera (its Primitive's basis scaled:
+  // within the instance guard's limits) is around much of the view; the check finds ours nearer on more than 5% of its
+  // samples, and its note names a character's section as the most of its suspects. Then the character as it was, and
+  // the check as A's again.
+  if (!fake_draws.draws.empty()) {
+    ff7rt::test::FakeDraw* grown = nullptr;  // the largest character section the game casts with
+    for (ff7rt::test::FakeDraw& f : fake_draws.draws)
+      if (f.skinned() && f.casts && f.prim.size() >= 64 && (grown == nullptr || f.triangles() > grown->triangles()))
+        grown = &f;
+    // Its own centre (its indexed vertices' bounds, in mesh space) at the camera: the camera's translated origin less
+    // the View's translation (the instance adds that back), less the centre's offset. As session 20's check found ours:
+    // hit within centimetres of the camera everywhere.
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    for (uint32_t i = 0; i < grown->index_count; ++i) {
+      uint32_t index = 0;
+      memcpy(&index, grown->idx.data() + size_t{i} * grown->index_stride, grown->index_stride);
+      const int64_t v = int64_t{index} + grown->base_vertex;
+      if (v < 0 || size_t(v + 1) * 12 > grown->pos.size()) continue;
+      float p[3];
+      memcpy(p, grown->pos.data() + size_t(v) * 12, 12);
+      for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], p[a]), hi[a] = std::max(hi[a], p[a]);
+    }
+    const float centre[3] = {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2};
+    const std::vector<float>& view = fake_draws.view;
+    const auto scale = [&](float factor) {
+      std::vector<float> rows(16);
+      memcpy(rows.data(), grown->prim.data(), 64);
+      for (int k = 0; k < 12; ++k) rows[k] *= factor;
+      if (factor != 1.0f)
+        for (int k = 0; k < 3; ++k)
+          rows[12 + k] = view[304 + k] - view[312 + k] -
+                         (centre[0] * rows[k] + centre[1] * rows[4 + k] + centre[2] * rows[8 + k]);
+      void* mapped = nullptr;
+      grown->prim_buf->Map(0, nullptr, &mapped);
+      memcpy(mapped, rows.data(), 64);
+      grown->prim_buf->Unmap(0, nullptr);
+    };
+    const ff7rt::capture::CheckResult before_grown = run_check("before a character grows");
+    const size_t named_before = named_checks.size();
+    const uint64_t guarded_before = manager.stats().guarded_instances;
+    scale(50.0f);
+    const ff7rt::capture::CheckResult grown_check = run_check("a character grown 50 times");
+    for (int i = 0; i < 2; ++i) frames.Run();  // its notes reported
+    scale(1.0f);
+    const ff7rt::capture::CheckResult back = run_check("the character as it was");
+    const bool named = named_checks.size() == named_before + 1 &&
+                       named_checks.back().find(" at instance ") != std::string::npos &&
+                       named_checks.back().find("a character's section") != std::string::npos;
+    // The most of the suspects first: their count comes right after the colon that ends the note's head.
+    const size_t head = named_checks.empty() ? std::string::npos : named_checks.back().find("in all): ");
+    const bool first_is_character =
+        named && head != std::string::npos &&
+        named_checks.back().find("a character's section", head) < named_checks.back().find(';', head);
+    check(grown_check.nearer + grown_check.sky_ours_hit > grown_check.samples / 20 && named && first_is_character &&
+              manager.stats().guarded_instances == guarded_before && back.nearer == before_grown.nearer &&
+              back.within == before_grown.within,
+          "a character grown 50 times: nearer " + std::to_string(grown_check.nearer) + " and sky hit " +
+              std::to_string(grown_check.sky_ours_hit) + " of " + std::to_string(grown_check.samples) + ", named " +
+              (named ? named_checks.back() : std::string("nothing")) + "; back as it was: nearer " +
+              std::to_string(back.nearer) + " (before " + std::to_string(before_grown.nearer) + ")");
+    std::printf("a character grown 50 times (event %u): ours nearer on %u and hitting the sky on %u of %u samples "
+                "(within %u, farther %u; before: within %u, farther %u); %s\n",
+                grown->eid, grown_check.nearer, grown_check.sky_ours_hit, grown_check.samples, grown_check.within,
+                grown_check.farther, before_grown.within, before_grown.farther,
+                named ? named_checks.back().c_str() : "no check named");
+  }
 
   manager.AtPresent();
   const std::vector<std::string> last = manager.Report();

@@ -35,8 +35,8 @@ enum : UINT {
 };
 // Constants (draw_geometry.hlsl's Constants), by index.
 enum : uint32_t {
-  kIndexCount = 1, kInstanceFirst = 10, kIdStride = 14, kInstanceCount = 15, kSkinBytes = 17, kMaskSlot = 20,
-  kStageOffset = 22, kStageStamp = 23, kStageRows = 24, kStageFlags = 25
+  kIndexCount = 1, kCountersOffset = 9, kInstanceFirst = 10, kIdStride = 14, kInstanceCount = 15, kSkinBytes = 17,
+  kMaskSlot = 20, kStageOffset = 22, kStageStamp = 23, kStageRows = 24, kStageFlags = 25
 };
 constexpr uint32_t kFresh = 1, kNoPrimitive = 1;  // draw_geometry.hlsl
 
@@ -230,16 +230,19 @@ void RecordBatchGeometry(ID3D12GraphicsCommandList* list, const Geometry& g, con
 
 void RecordInstances(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS items, uint32_t item_count,
                      D3D12_GPU_VIRTUAL_ADDRESS instances, uint32_t first, uint32_t instance_count,
-                     D3D12_GPU_VIRTUAL_ADDRESS staged, D3D12_GPU_VIRTUAL_ADDRESS records) {
+                     D3D12_GPU_VIRTUAL_ADDRESS staged, D3D12_GPU_VIRTUAL_ADDRESS records,
+                     D3D12_GPU_VIRTUAL_ADDRESS counters, uint32_t guard_offset) {
   if (item_count == 0 || instance_count == 0) return;
   list->SetComputeRootSignature(g_root);
   list->SetPipelineState(g_instances);
   list->SetComputeRootShaderResourceView(kItems, items);
   list->SetComputeRootShaderResourceView(kStaged, staged);
   list->SetComputeRootUnorderedAccessView(kInstances, instances);
+  list->SetComputeRootUnorderedAccessView(kCounters, counters);
   if (records != 0) list->SetComputeRootUnorderedAccessView(kRecords, records);
   uint32_t constants[kConstants] = {};
   constants[kIndexCount] = item_count;
+  constants[kCountersOffset] = guard_offset;
   constants[kInstanceFirst] = first;
   constants[kInstanceCount] = instance_count;
   list->SetComputeRoot32BitConstants(kConsts, kConstants, constants, 0);

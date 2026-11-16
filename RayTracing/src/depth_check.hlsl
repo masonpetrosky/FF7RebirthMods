@@ -13,6 +13,9 @@
 // Counters (at stats_offset, uints): +0 marker, +4 samples, +8 sky in both, +12 ours hit where the game shows sky,
 // +16 the game hit where ours missed, +20 within 1%, +24 ours farther, +28 ours nearer, +32 64 bins of |relative
 // difference| where both hit (bin = clamp(floor(log2(|d|)) + 24, 0, 63): bin 24 holds 1-2, bin 17 1/128-1/64).
+// Build 3 (7), after session 20's fault: at +kSuspectsAt the suspects, the TLAS instances behind ours nearer or hitting
+// the sky: their count, then the first kSuspects of them (one sample in kSuspectEvery, by a hash of its place, so that
+// they spread over the picture), for the log to name.
 // Optional image (at image_offset, 8 bytes per sample): our distance and the game's (-1: miss or sky), in cm.
 // SPDX-License-Identifier: MIT
 
@@ -46,9 +49,20 @@ cbuffer Constants : register(b0, space99) {
   uint check_unused0;
 };
 
+static const uint kSuspectsAt = 384, kSuspects = 255, kSuspectEvery = 512;  // capture_manager.hpp
+
 void Count(uint at) {
   uint previous;
   Stats.InterlockedAdd(stats_offset + at, 1, previous);
+}
+
+uint Hash(uint x) {  // lowbias32
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
 }
 
 float3 Unproject(float2 ndc, float device_z) {
@@ -77,6 +91,7 @@ bool SamplePixel(uint2 id, out uint2 pixel) {
 
 [numthreads(64, 1, 1)] void Clear(uint3 thread : SV_DispatchThreadID) {
   if (thread.x < 32 + 64) Stats.Store(stats_offset + thread.x * 4, thread.x == 0 ? marker : 0);
+  if (thread.x == 0) Stats.Store(stats_offset + kSuspectsAt, 0);
 }
 
 [numthreads(8, 8, 1)] void Check(uint3 id : SV_DispatchThreadID) {
@@ -109,8 +124,10 @@ bool SamplePixel(uint2 id, out uint2 pixel) {
   const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
   const float t_ours = hit ? query.CommittedRayT() : -1.0;
   Count(4);
+  bool suspect = false;
   if (sky) {
     Count(hit ? 12 : 8);
+    suspect = hit;
   } else if (!hit) {
     Count(16);
   } else {
@@ -118,6 +135,12 @@ bool SamplePixel(uint2 id, out uint2 pixel) {
     Count(abs(d) <= 0.01 ? 20 : (d > 0 ? 24 : 28));
     const int bin = d == 0 ? 0 : clamp(int(floor(log2(abs(d)))) + 24, 0, 63);
     Count(32 + 4 * bin);
+    suspect = d < -0.01;
+  }
+  if (suspect && Hash(id.y * samples_x + id.x + 0x9E3779B9u) % kSuspectEvery == 0) {
+    uint n;
+    Stats.InterlockedAdd(stats_offset + kSuspectsAt, 1, n);
+    if (n < kSuspects) Stats.Store(stats_offset + kSuspectsAt + 4 + 4 * n, query.CommittedInstanceIndex());
   }
   if (image_offset != 0xFFFFFFFFu)
     Image.Store2(image_offset + (id.y * samples_x + id.x) * 8, asuint(float2(t_ours, sky ? -1.0 : t_game)));

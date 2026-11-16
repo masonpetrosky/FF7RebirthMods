@@ -168,6 +168,7 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   stage_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kStageBytes, uav, D3D12_RESOURCE_STATE_COMMON);
   batch_upload_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, kBatchUploadBytes, D3D12_RESOURCE_FLAG_NONE,
                                       D3D12_RESOURCE_STATE_GENERIC_READ);
+  ring_info_.assign(kDrawRing, RingInfo{});
   if (copies_ == nullptr || work_ == nullptr || soup_ == nullptr || soup_uv_ == nullptr || masks_ == nullptr ||
       records_ == nullptr || blas_ == nullptr ||
       scratch_ == nullptr || survey_ == nullptr || readback_ == nullptr || bulk_ == nullptr || upload_ == nullptr ||
@@ -334,6 +335,7 @@ void Manager::Shutdown() {
   stage_lap_ = 0;
   batch_upload_next_ = 0;
   batch_upload_lap_ = 0;
+  ring_info_.clear();
   bone_rows_.clear();
   sections_.clear();
   draw_frames_ = 0;
@@ -414,6 +416,29 @@ void Manager::Note(const std::string& line) {
     notes_.push_back(line);
   else
     ++notes_dropped_;
+}
+
+const char* Manager::PathName(uint8_t path) {
+  switch (path) {
+    case kPathSun: return "in the batch at a sun's draw";
+    case kPathPresent: return "in a batch at a present";
+    case kPathCheck: return "in a check's own batch";
+    default: return "in its own list";
+  }
+}
+
+// A draw ring instance as its batch wrote it (build 3 (7)), and its section now.
+std::string Manager::DescribeRing(const RingInfo& r) const {
+  if (r.key == 0) return "an instance no batch wrote";
+  const auto s = sections_.find(r.key);
+  char line[320];
+  snprintf(line, sizeof(line), "a %s's section %016llx of %u triangles, %s %s, our frame %llu, from list %llu (%s)",
+           r.character ? "character" : "prop", static_cast<unsigned long long>(r.key), r.triangles,
+           r.work == 0 ? "kept" : r.work == 1 ? "refit" : "built", PathName(r.path),
+           static_cast<unsigned long long>(r.frame), static_cast<unsigned long long>(r.serial),
+           s == sections_.end() ? "dropped since"
+                                : ("built in our frame " + std::to_string(s->second.built)).c_str());
+  return line;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -907,20 +932,52 @@ void Manager::Process(uint32_t slot) {
       }
       for (const Bulk& b : s.bulk) {
         if (b.what != Bulk::What::kDrawCounters) continue;
-        for (uint32_t i = 0; i + draws::kCounterBytes <= b.readback.bytes; i += draws::kCounterBytes) {
+        // A geometry pass's counters each, then the instances' guard list (build 3 (7)).
+        const uint32_t passes = static_cast<uint32_t>(s.bone_sections.size());
+        const uint8_t* counters = bulk_bytes_ + b.readback.offset;
+        for (uint32_t item = 0; item < passes && (item + 1) * draws::kCounterBytes <= b.readback.bytes; ++item) {
           uint32_t c[draws::kCounterBytes / 4];
-          memcpy(c, bulk_bytes_ + b.readback.offset + i, draws::kCounterBytes);
+          memcpy(c, counters + item * draws::kCounterBytes, draws::kCounterBytes);
           stats_.draw_inactive += c[2];
           stats_.draw_bones_out += c[3];
           ++stats_.draw_counters_read;
           // A character's: the rows its bones' view holds, for its section's next staging slot (0: its slot's list
           // had not run, nothing learned).
-          const size_t item = i / draws::kCounterBytes;
-          if (item < s.bone_sections.size() && s.bone_sections[item] != 0 && c[4] != 0) {
+          if (s.bone_sections[item] != 0 && c[4] != 0) {
             uint32_t& rows = bone_rows_[s.bone_sections[item]];
             const uint32_t seen = std::min(c[4], draws::kMaxBoneRows);
             if (rows != seen) ++stats_.bone_rows_learned;
             rows = seen;
+          }
+          // Triangles none of its mesh's (build 3 (7)), stored inactive: counted, and the section named.
+          if (c[5] != 0) {
+            (s.bone_sections[item] != 0 ? stats_.guarded_character_triangles : stats_.guarded_prop_triangles) += c[5];
+            if (guard_notes_ < kGuardNotesPerWindow && item < s.geometry_keys.size()) {
+              ++guard_notes_;
+              const auto section = sections_.find(s.geometry_keys[item]);
+              char line[320];
+              snprintf(line, sizeof(line),
+                       "Guard: %u of the %u triangles of a %s's section (%016llx) were none of its mesh's (skinned "
+                       "far from their bind pose, or past any size) and were left out; recorded %s, our frame %llu.",
+                       c[5], section != sections_.end() ? section->second.triangles : 0u,
+                       s.bone_sections[item] != 0 ? "character" : "prop",
+                       static_cast<unsigned long long>(s.geometry_keys[item]), PathName(s.draw_path),
+                       static_cast<unsigned long long>(s.frame));
+              Note(line);
+            }
+          }
+        }
+        if (uint64_t{passes} * draws::kCounterBytes + draws::kGuardBytes <= b.readback.bytes) {
+          uint32_t guard[draws::kGuardBytes / 4];
+          memcpy(guard, counters + passes * draws::kCounterBytes, draws::kGuardBytes);
+          stats_.guarded_instances += guard[0];
+          for (uint32_t i = 0; i < std::min(guard[0], draws::kGuardEntries) && guard_notes_ < kGuardNotesPerWindow;
+               ++i) {
+            ++guard_notes_;
+            Note("Guard: an instance with a transform far from a rigid one was placed nowhere: " +
+                 (guard[1 + i] < ring_info_.size() ? DescribeRing(ring_info_[guard[1 + i]])
+                                                   : std::string("(ring index out of range)")) +
+                 ".");
           }
         }
       }
@@ -1272,6 +1329,14 @@ std::vector<std::string> Manager::Report() {
              (n.stage_bytes - o.stage_bytes) / 1048576.0, d(n.draws_unstaged, o.draws_unstaged),
              d(n.bone_rows_learned, o.bone_rows_learned), bone_rows_.size());
     lines.push_back(line);
+    snprintf(line, sizeof(line),
+             "Guards (build 3 (7)): triangles none of their mesh's, left out: characters' %llu, props' %llu; "
+             "instances with a transform far from a rigid one, placed nowhere: %llu; checks that named the instances "
+             "behind ours nearer: %llu.",
+             d(n.guarded_character_triangles, o.guarded_character_triangles),
+             d(n.guarded_prop_triangles, o.guarded_prop_triangles), d(n.guarded_instances, o.guarded_instances),
+             d(n.checks_named, o.checks_named));
+    lines.push_back(line);
   }
   uint32_t masked_groups = 0;
   for (const auto& [fp, g] : groups_) masked_groups += g.masked_frame != 0 && frame_ - g.masked_frame <= kMaskSeenFrames;
@@ -1301,6 +1366,7 @@ std::vector<std::string> Manager::Report() {
   notes_dropped_ = 0;
   most_builds_ = 0;
   late_notes_ = 0;
+  guard_notes_ = 0;
   reported_ = stats_;
   reported_frame_ = frame_;
   return lines;

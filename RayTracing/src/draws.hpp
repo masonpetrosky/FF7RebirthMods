@@ -44,8 +44,13 @@ struct Geometry {
 };
 
 // Where the section's triangles and its counters go (counters: kCounterBytes at `counters` + offset: fingerprint (two
-// words), triangles stored inactive, bone rows out of range, the rows its bones' view holds, three words unused).
+// words), triangles stored inactive for a vertex out of range, bone rows out of range, the rows its bones' view holds,
+// triangles stored inactive as none of the mesh's (build 3 (7): skinned far from their bind pose, or a prop's beyond
+// any size), two words unused).
 constexpr uint32_t kCounterBytes = 32;
+// A batch's guard list (build 3 (7)), cleared with its counters: how many instances had a transform far from a rigid
+// one (placed nowhere), then the draw ring indices of the first kGuardEntries of them.
+constexpr uint32_t kGuardEntries = 15, kGuardBytes = 4 + 4 * kGuardEntries;
 struct Outputs {
   D3D12_GPU_VIRTUAL_ADDRESS soup = 0;     // 36 bytes a triangle
   D3D12_GPU_VIRTUAL_ADDRESS soup_uv = 0;  // 12 bytes a triangle (three half2), when the geometry has UVs
@@ -133,9 +138,10 @@ uint32_t RecordCopyMask(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HA
                         D3D12_GPU_VIRTUAL_ADDRESS masks, uint32_t slot);
 // A batch's `instance_count` instances at `first` in `instances` (64 bytes each) from its `item_count` items at
 // `items` (InstanceItem, readable), placed from their slots in the staging ring `staged`; masked sections' mesh records
-// into `records` (0 when no item has one).
+// into `records` (0 when no item has one); the guard list at `counters` + `guard_offset` (kGuardBytes, cleared).
 void RecordInstances(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS items, uint32_t item_count,
                      D3D12_GPU_VIRTUAL_ADDRESS instances, uint32_t first, uint32_t instance_count,
-                     D3D12_GPU_VIRTUAL_ADDRESS staged, D3D12_GPU_VIRTUAL_ADDRESS records);
+                     D3D12_GPU_VIRTUAL_ADDRESS staged, D3D12_GPU_VIRTUAL_ADDRESS records,
+                     D3D12_GPU_VIRTUAL_ADDRESS counters, uint32_t guard_offset);
 
 }  // namespace ff7rt::draws

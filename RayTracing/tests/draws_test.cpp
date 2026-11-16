@@ -166,7 +166,9 @@ int main(int argc, char** argv) {
   ID3D12Resource* instances = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{total_instances} * 64,
                                          D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   constexpr uint32_t kCounterWords = ff7rt::draws::kCounterBytes / 4;
-  ID3D12Resource* counters = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, draws.size() * ff7rt::draws::kCounterBytes,
+  // A section's counters each, then the instances' guard list (build 3 (7)).
+  const uint32_t counter_words = static_cast<uint32_t>(draws.size() * kCounterWords + ff7rt::draws::kGuardBytes / 4);
+  ID3D12Resource* counters = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{counter_words} * 4,
                                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   // Each draw's staging slot (build 3 (5b)): what its descriptors hold, copied there as its list's close copies it, and
   // read from there by the passes.
@@ -252,8 +254,7 @@ int main(int argc, char** argv) {
   // or refit, then (when `place`) every instance, then the TLAS and the rays.
   const auto geometry = [&](ID3D12GraphicsCommandList* list, bool characters_only) {
     stage_all(list);
-    ff7rt::draws::RecordClearCounters(list, counters->GetGPUVirtualAddress(), 0,
-                                      static_cast<uint32_t>(draws.size() * kCounterWords));
+    ff7rt::draws::RecordClearCounters(list, counters->GetGPUVirtualAddress(), 0, counter_words);
     ff7rt::compute::UavBarrier(list);
     for (size_t i = 0; i < draws.size(); ++i) {
       const Draw& d = draws[i];
@@ -308,7 +309,8 @@ int main(int argc, char** argv) {
   const auto place = [&](ID3D12GraphicsCommandList* list) {
     ff7rt::draws::RecordInstances(list, items_buf->GetGPUVirtualAddress(), static_cast<uint32_t>(items.size()),
                                   instances->GetGPUVirtualAddress(), 0, total_instances,
-                                  staging->GetGPUVirtualAddress(), 0);
+                                  staging->GetGPUVirtualAddress(), 0, counters->GetGPUVirtualAddress(),
+                                  static_cast<uint32_t>(draws.size() * ff7rt::draws::kCounterBytes));
     ff7rt::compute::Transition(list, instances, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   };
@@ -501,18 +503,24 @@ int main(int argc, char** argv) {
   });
   const std::vector<float> soup_1 = gpu.ReadArray<float>(soup, size_t{total_triangles} * 9);
   const std::vector<float> instances_1 = gpu.ReadArray<float>(instances, size_t{total_instances} * 16);
-  const std::vector<uint32_t> counters_1 = gpu.ReadArray<uint32_t>(counters, draws.size() * kCounterWords);
+  const std::vector<uint32_t> counters_1 = gpu.ReadArray<uint32_t>(counters, counter_words);
   check_soup(soup_1, instances_1, nullptr, "built, against RenderDoc");
   {
-    uint32_t inactive = 0, bones_out = 0, rows_wrong = 0;
+    uint32_t inactive = 0, bones_out = 0, rows_wrong = 0, guarded = 0;
     for (size_t i = 0; i < draws.size(); ++i) {
       inactive += counters_1[kCounterWords * i + 2];
       bones_out += counters_1[kCounterWords * i + 3];
+      guarded += counters_1[kCounterWords * i + 5];
       // A character's: the rows its bones' view holds, for its section's next staging slot.
       if (draws[i].skinned()) rows_wrong += counters_1[kCounterWords * i + 4] != draws[i].bones.size() / 4;
     }
     check(inactive == 0 && bones_out == 0, "triangles inactive " + std::to_string(inactive) + ", bone rows out of range " +
                                                std::to_string(bones_out));
+    // The game's own draws trip no guard (build 3 (7)).
+    const uint32_t guarded_instances = counters_1[draws.size() * kCounterWords];
+    check(guarded == 0 && guarded_instances == 0, "the game's draws: " + std::to_string(guarded) +
+                                                      " triangles and " + std::to_string(guarded_instances) +
+                                                      " instances guarded");
     check(rows_wrong == 0, std::to_string(rows_wrong) + " characters' bone rows not counted as their views hold them");
     std::printf("staging: %.1f KB for all %zu draws; bone rows counted as their views hold them for all but %u\n",
                 stage_bytes / 1024.0, draws.size(), rows_wrong);
@@ -541,7 +549,7 @@ int main(int argc, char** argv) {
     trace(list, moved_ray_buf, moved_count, moved_hits);
   });
   const std::vector<float> soup_2 = gpu.ReadArray<float>(soup, size_t{total_triangles} * 9);
-  const std::vector<uint32_t> counters_2 = gpu.ReadArray<uint32_t>(counters, draws.size() * kCounterWords);
+  const std::vector<uint32_t> counters_2 = gpu.ReadArray<uint32_t>(counters, counter_words);
   check_soup(soup_2, instances_1, &bones, "refit, against the CPU with the bones moved");
   check_rays(gpu.ReadArray<uint32_t>(moved_hits, size_t{moved_count} * 4), moved_rays, moved_infos, bones, "refit");
   {
@@ -552,6 +560,82 @@ int main(int argc, char** argv) {
                    counters_1[kCounterWords * i + 1] != counters_2[kCounterWords * i + 1];
     check(changed == 0, std::to_string(changed) + " characters' fingerprints changed with the pose");
     std::printf("fingerprints: %d of %u characters' changed with the pose\n", changed, skinned);
+  }
+
+  // 6 (build 3 (7)). The guards, against session 20's fault: one character's staged bones made garbage (rows of
+  // 1e7) and another's staged LocalToWorld scaled by 1e5, between the staging and the passes. The first's triangles
+  // are none of its mesh's: left out (NaN in the soup) and counted, its fingerprint as before; the second is placed
+  // nowhere (InstanceMask 0), its ring index the guard list's one entry; every other section as in step 4.
+  {
+    size_t garbage_bones = draws.size(), garbage_placement = draws.size();
+    for (size_t i = 0; i < draws.size(); ++i) {
+      if (!draws[i].skinned() || stages[i].rows == 0) continue;
+      if (garbage_bones == draws.size()) {
+        garbage_bones = i;
+      } else {
+        garbage_placement = i;
+        break;
+      }
+    }
+    const std::vector<float> huge(stages[garbage_bones].rows * 4, 1e7f);
+    std::vector<float> placement(16);  // its Primitive's LocalToWorld rows, the basis scaled by 1e5
+    for (int k = 0; k < 16; ++k) placement[k] = At<float>(draws[garbage_placement].prim, 4 * size_t(k)) * (k < 12 ? 1e5f : 1);
+    ID3D12Resource* garbage = gpu.Upload(huge.data(), huge.size() * 4);
+    ID3D12Resource* scaled = gpu.Upload(placement);
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      stage_all(list);
+      ff7rt::compute::Transition(list, staging, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                 D3D12_RESOURCE_STATE_COPY_DEST);
+      list->CopyBufferRegion(staging, stages[garbage_bones].offset + ff7rt::draws::kSlotBones, garbage, 0,
+                             huge.size() * 4);
+      list->CopyBufferRegion(staging, stages[garbage_placement].offset + ff7rt::draws::kSlotLocalToWorld, scaled, 0,
+                             64);
+      ff7rt::compute::Transition(list, staging, D3D12_RESOURCE_STATE_COPY_DEST,
+                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      ff7rt::draws::RecordClearCounters(list, counters->GetGPUVirtualAddress(), 0, counter_words);
+      ff7rt::compute::UavBarrier(list);
+      for (size_t i = 0; i < draws.size(); ++i) {
+        if (!draws[i].skinned()) continue;
+        ff7rt::draws::Outputs out;
+        out.soup = soup->GetGPUVirtualAddress();
+        out.soup_first = built[i].soup_first;
+        out.soup_triangles = total_triangles;
+        out.counters = counters->GetGPUVirtualAddress();
+        out.counters_offset = static_cast<uint32_t>(i * ff7rt::draws::kCounterBytes);
+        ff7rt::draws::RecordGeometry(list, fake.Geometry(draws[i]), out, stages[i], false);
+      }
+      ff7rt::compute::Transition(list, soup, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      ff7rt::compute::Transition(list, instances, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      place(list);
+    });
+    const std::vector<float> soup_3 = gpu.ReadArray<float>(soup, size_t{total_triangles} * 9);
+    const std::vector<uint32_t> instances_3 = gpu.ReadArray<uint32_t>(instances, size_t{total_instances} * 16);
+    const std::vector<uint32_t> counters_3 = gpu.ReadArray<uint32_t>(counters, counter_words);
+    uint32_t guarded = 0, guarded_elsewhere = 0, nan_triangles = 0, masks_off = 0, masks_off_elsewhere = 0;
+    for (size_t i = 0; i < draws.size(); ++i) {
+      (i == garbage_bones ? guarded : guarded_elsewhere) += counters_3[kCounterWords * i + 5];
+      const uint32_t mask = instances_3[16 * size_t{built[i].instance_first} + 12] >> 24;
+      if (draws[i].skinned()) (i == garbage_placement ? masks_off : masks_off_elsewhere) += mask == 0;
+    }
+    for (uint32_t t = 0; t < draws[garbage_bones].triangles(); ++t)
+      nan_triangles += std::isnan(soup_3[9 * size_t{built[garbage_bones].soup_first + t}]);
+    const uint32_t* guard = counters_3.data() + draws.size() * kCounterWords;
+    check(guarded != 0 && guarded == nan_triangles && guarded_elsewhere == 0,
+          "garbage bones: " + std::to_string(guarded) + " triangles guarded (" + std::to_string(nan_triangles) +
+              " left out) of " + std::to_string(draws[garbage_bones].triangles()) + ", " +
+              std::to_string(guarded_elsewhere) + " in other sections");
+    check(guard[0] == 1 && guard[1] == built[garbage_placement].instance_first && masks_off == 1 &&
+              masks_off_elsewhere == 0,
+          "garbage placement: guard list " + std::to_string(guard[0]) + " (first " + std::to_string(guard[1]) +
+              ", the instance's " + std::to_string(built[garbage_placement].instance_first) + "), its mask off " +
+              std::to_string(masks_off) + ", other characters' off " + std::to_string(masks_off_elsewhere));
+    std::printf("guards: garbage bones left %u of %u triangles out (no other section's), a placement scaled by 1e5 "
+                "placed nowhere (guard list %u, at instance %u)\n",
+                guarded, draws[garbage_bones].triangles(), guard[0], guard[1]);
+    garbage->Release();
+    scaled->Release();
   }
 
   if (timing) {

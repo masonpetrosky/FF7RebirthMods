@@ -635,6 +635,21 @@ compute work comes before it in that list.
   far from rigid (a scale past 10, or NaN) and triangles longer than 100 m. Check offline: a section given a garbage
   transform, or garbage bones, is named by the check and counted. In session 21 the user switches to another window
   and back a few times: if the fault returns, the log names its source.
+  Built 2026-11-15, (7): the geometry pass stores inactive, and counts apart (its counters' sixth word), a triangle that
+  is none of its mesh's: a character's skinned more than 100 m from its bind pose or with an edge stretched past ten
+  times its bind pose's plus a metre, a prop's past 10 km from its origin or with an edge past 1 km, anything not
+  finite. The instance pass places nowhere an instance whose transform is far from a rigid one (a basis row shorter
+  than 0.001 or longer than 1,000, a translation past 1,000 km) and lists the first 15 in the batch's guard list,
+  read back with the counters. The log's `Guards` line counts both a window; notes name the sections (key, kind,
+  triangles, which batch: at a sun's draw, at a present, a check's own, or in its own list; our frame; its list). The
+  check notes the TLAS instance behind one in 512 of the samples where ours is nearer or hits the sky (up to 255); when
+  those samples are more than 5%, the log names the four most frequent: an environment group and control point, or a
+  character's or prop's section as its batch wrote it (the scene's layout and the draw ring's records kept with the
+  check). Offline: Kalm's draws trip no guard; one character's staged bones made garbage (rows of 1e7): all 584 of its
+  triangles left out, no other section's; another's staged placement scaled by 1e5: placed nowhere, its instance the
+  guard list's one entry (`draws_test`); a character section of 72,435 triangles grown 50 times at the camera: ours
+  nearer on 29% of the check's samples, and the log names it, all 48 suspects (`manager_test`, at its end, so that its
+  earlier lines are as before). Every test's output as before but these lines, all under GPU-based validation.
   (6) Each late list's note says whether its scene's list was submitted before it.
   Built 2026-11-15, (1) and (3): the add-on records the shadow passes' skinned and GPU scene draws as it does the
   base pass's (casters; a prop's primitive IDs also at the cascades' `ATTRIBUTE1`), and a character drawn more than

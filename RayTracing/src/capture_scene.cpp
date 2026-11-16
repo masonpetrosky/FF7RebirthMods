@@ -151,8 +151,10 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
   list4->Release();
   compute::UavBarrier(list);  // the TLAS, before the rays
   EndTiming(list, work, timing, timing_kind);
-  scenes_[region] = {view_key, environment, 0, environment, static_cast<uint32_t>(items.size()), slot,
-                     slots_[slot].use, frame_, tr, false};
+  Scene& sc = scenes_[region];
+  sc = {view_key, environment, 0, environment, static_cast<uint32_t>(items.size()), slot, slots_[slot].use, frame_, tr,
+        false};
+  for (const Item& it : items) sc.groups_at.push_back({it.first_instance, it.g->fingerprint});
   ++stats_.scene_tlases;
   return region;
 }
@@ -177,6 +179,7 @@ void Manager::FillScene(uint32_t region) {
     }
     const uint32_t entry[4] = {b.first, b.count, instances, 0};
     memcpy(table + 16 + 16 * size_t{blocks}, entry, 16);
+    sc.gathered.push_back({b.first, b.count, instances});
     ++blocks;
     instances += b.count;
   }
@@ -381,6 +384,13 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
   s.check_groups = scene.groups;
   s.check_instances = scene.environment;
   s.check_draw_instances = scene.draws;
+  // What the scene holds, kept with the check (the scene's region and the draw ring are used again before its
+  // readback): to name the instances behind a failed check (build 3 (7)).
+  s.check_groups_at = scene.groups_at;
+  s.check_ring.assign(scene.draws, RingInfo{});
+  for (const Scene::Gathered& g : scene.gathered)
+    for (uint32_t i = 0; i < g.count && g.at + i < scene.draws && g.first + i < ring_info_.size(); ++i)
+      s.check_ring[g.at + i] = ring_info_[g.first + i];
   check_region_ = region;
   last_check_instances_ = scene.total;
   s.samples_x = pc.samples_x;
@@ -451,6 +461,46 @@ void Manager::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
            c.nearer, surface ? 100.0 * c.nearer / surface : 0.0, c.game_hit_ours_missed,
            surface ? 100.0 * c.game_hit_ours_missed / surface : 0.0, median.c_str());
   notes_.push_back(line);  // never dropped
+  // Build 3 (7), after session 20's fault: when ours is nearer, or hits where the game shows sky, on more than
+  // kCheckSuspectShare of the samples, the instances behind it (the check's suspects, a spread sample of them), named.
+  uint32_t suspects = 0;
+  memcpy(&suspects, bytes + 64 + kSuspectsAt, 4);
+  const uint32_t kept = std::min(suspects, kSuspects);
+  if (kept != 0 && c.samples != 0 && double(c.nearer + c.sky_ours_hit) > kCheckSuspectShare * c.samples) {
+    ++stats_.checks_named;
+    std::vector<uint32_t> indices(kept);
+    memcpy(indices.data(), bytes + 64 + kSuspectsAt + 4, size_t{kept} * 4);
+    std::sort(indices.begin(), indices.end());
+    std::vector<std::pair<uint32_t, uint32_t>> counts;  // samples, instance
+    for (size_t i = 0; i < indices.size();) {
+      size_t j = i;
+      while (j < indices.size() && indices[j] == indices[i]) ++j;
+      counts.push_back({static_cast<uint32_t>(j - i), indices[i]});
+      i = j;
+    }
+    std::sort(counts.rbegin(), counts.rend());
+    std::string text = "Check named: ours nearer or hitting the sky on " +
+                       std::to_string((100 * (c.nearer + c.sky_ours_hit) + c.samples / 2) / c.samples) +
+                       "% of the samples; of " + std::to_string(kept) + " suspects (" + std::to_string(suspects) +
+                       " in all):";
+    for (size_t k = 0; k < counts.size() && k < 4; ++k) {
+      const uint32_t index = counts[k].second;
+      std::string what;
+      if (index < s.check_instances) {  // the environment's: its group by the groups' first instances
+        uint64_t fingerprint = 0;
+        uint32_t first = 0;
+        for (const auto& [at, fp] : s.check_groups_at)
+          if (at <= index && at >= first) first = at, fingerprint = fp;
+        what = "the environment's group " + Hex(fingerprint) + ", its control point " + std::to_string(index - first);
+      } else if (index - s.check_instances < s.check_ring.size()) {
+        what = DescribeRing(s.check_ring[index - s.check_instances]);
+      } else {
+        what = "an unfilled character and prop slot";
+      }
+      text += " " + std::to_string(counts[k].first) + " at instance " + std::to_string(index) + ", " + what + ";";
+    }
+    notes_.push_back(text);  // never dropped
+  }
   checks_.push_back(std::move(c));
 }
 
