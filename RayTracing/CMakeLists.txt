@@ -104,6 +104,11 @@ add_custom_target(build_info
 add_dependencies(FF7RebirthRayTracing build_info)
 target_link_libraries(FF7RebirthRayTracing PRIVATE d3d12)
 set_target_properties(FF7RebirthRayTracing PROPERTIES SUFFIX ".addon64")
+# Symbols for profiles of the installed build (FF7RebirthMods' tools/cpu_symbols.py): build\FF7RebirthRayTracing.pdb.
+# The code is the same as without them (/OPT:REF and /OPT:ICF, which /DEBUG would turn off, kept), and the binary names
+# the PDB without its folder.
+target_compile_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
+target_link_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBUG;/PDBALTPATH:%_PDB%;/OPT:REF;/OPT:ICF>")
 
 # Offline check of the pipeline recognition on shader containers dumped from captures (tests/reflect_test.cpp).
 add_executable(reflect_test tests/reflect_test.cpp src/dxil_names.cpp src/shader_reflection.cpp)
