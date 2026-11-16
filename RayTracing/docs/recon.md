@@ -944,6 +944,29 @@ of each left out; then the game's 16 busiest threads sampled 15 s with ours on a
   copied control point's quaternion without normalizing it: a garbage one, from a copy caught as the group streams,
   makes a scaled and sheared instance, slivers that build 3 (7)'s guards (characters and props only) do not see.
 
+## Session 22 (2026-11-15 21:03-21:06, build 3 (7b), 360806a): no spike, the deck never streamed further
+
+`captures/session22`: the log, the check images, the build's add-on and PDB. Loaded in on the deck, stood still about
+two minutes, then the same save loaded again from the menu (21:05:40-21:05:49) and another minute; quit at 21:06:55.
+- No spike: the sun's pass, timed every present (864-1,246 a window), had a median of 0.19-0.21 ms and never took more
+  than 0.37 ms; no pass over 1 ms. No guard tripped, the environment's control points included.
+- The deck never streamed past its first wave: from the first window in the world to the end 13 groups (7 in use, 6
+  building, none of them rebuilds) and 0.71 M triangles; no rebuild started; about 425 character and prop instances in
+  the checks; the game at its 119.88 fps limit. Session 21's spike came with the second wave (12 new groups, 14 in
+  use, 1.07 M triangles, 104 skinned pipelines against 55, 873 character and prop instances), which came as the party
+  went from the load spot to session 17's place: here it stayed where the save loads.
+- The checks 96.0-96.2% within 1% but one: `check_15` (21:05:54), the frame after the reload, in which the game drew
+  the party in front of a flat backdrop without the environment (its depth: the characters and one uniform distance);
+  ours had the deck's arches there, nearer on 57% of the samples, and the log named them (groups 96198eafb328e925 and
+  a1e65b08ed4cdc84). A transition frame of the game's; the next check was as before.
+- Session 21's spike window read again: the sun's pass averaged 2.74 ms in the second window of the streaming wave
+  (20:38:14-20:38:24), with 20 rebuilds started, 487 prefabs rebuilt and 585 meshes cut anew (286 of them coarser:
+  mips evicted); the window before had 19 rebuilds and 0.27 ms. What the decode does there: the cut comes from our
+  copy of the group's resident mips, the decode reads the game's mesh pool some frames later, and nothing checks that
+  the pool still holds what the cut chose. Build 3 (7c) checks it.
+- On Kalm, every vertex of the cut's meshlets lies within 1.28 radii of its meshlet's culling sphere (CullData +0,
+  mesh space; 1.9 M vertex uses) and within 1.17 radii of its mesh's bounding sphere (MeshInfo +32).
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).

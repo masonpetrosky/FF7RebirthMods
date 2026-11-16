@@ -688,6 +688,32 @@ compute work comes before it in that list.
   pass near its median from then on), or the spikes are noted with no guard tripped and their check clean (then
   the spike is our pass's own cost while the deck streams, and the notes' state says what grows). The sun's pass
   line shows whether a spike is a few slow frames or every frame of a stretch. The shadows as before.
+  *Session 22 (2026-11-15, `docs/recon.md` "Session 22"):* inconclusive: no spike and no guard, but the deck never
+  streamed past its first wave (the party stayed where the save loads: 7 groups in use, 0.71 M triangles, no
+  rebuild), so the state of sessions 20 and 21's spikes never came. The sun's pass, timed every present, never took
+  more than 0.37 ms. Session 21's spike, read again, came in the second window of the streaming wave, with 20
+  rebuilds started and 487 prefabs rebuilt (286 meshes cut coarser: mips evicted).
+  (7c) Stale decodes, next: a cut is computed from our copy of the group's resident mips, but the decode reads the
+  game's mesh pool through its own tables some frames later (the Size and the Decode a base pass apart again). A mip
+  evicted in between leaves the cut's meshlets pointing at pool data that is now another mesh's; the decode takes it
+  as it comes, and the BLAS built from it holds wrong (often huge) triangles until the group's next rebuild, seconds
+  later: slivers, and every sun ray slower. A meshlet whose triangle count changed between the Size and the Decode
+  also leaves its sized range in our soup partly unwritten (or overruns the next meshlet's). The decode checks each
+  meshlet against what the cut and the Size saw: its triangle count against the sized one, and each vertex against
+  the meshlet's bounding sphere (the game's culling sphere, CullData +0, mesh space, from our copy; a vertex may lie
+  up to twice the radius plus 20 cm from the centre: on Kalm the farthest of 1.9 M vertex uses lies 1.28 radii out).
+  A triangle that fails is stored inactive and counted stale; a decode with any stale triangle is dropped before a
+  BLAS is built from it, and the group is copied and cut again (a first generation at once, a rebuild after
+  rebuild_frames as before; the generation in use stays). Readbacks are processed in the order their lists were
+  submitted (the order the GPU ran them), so a decode's counters are those of the dispatch that ran it.
+  Check offline: Kalm's groups decode with nothing stale (decode_test with the groups' cull data, manager_test through
+  the game's tables); in decode_test a vertex moved 1 km: the triangles using it stale and inactive, every other
+  triangle as before; a meshlet's triangle count lowered between the Size and the Decode: its sized range inactive
+  and stale, the next meshlet's triangles untouched; in manager_test a rebuild whose pool data changes after its cut
+  (a meshlet's vertices moved, as an eviction would leave them) is dropped (counted, the group named), built again
+  once the data is back, and ends with the references' triangles. In session 23 the party goes from the load spot
+  to session 17's place as in session 21: the stale count says whether streaming fed our decodes stale data, and
+  the sun's pass, timed each present, whether the spike is gone.
   (6) Each late list's note says whether its scene's list was submitted before it.
   Built 2026-11-15, (1) and (3): the add-on records the shadow passes' skinned and GPU scene draws as it does the
   base pass's (casters; a prop's primitive IDs also at the cascades' `ATTRIBUTE1`), and a character drawn more than
