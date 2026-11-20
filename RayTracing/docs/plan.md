@@ -1015,6 +1015,54 @@ GPU-based validation, and the add-on's log in game reads as before.
 
 **Stage 3: ray-traced ambient occlusion, then local-light shadows**, with the same kinds of checks.
 
+*The game's AO (Kalm, `captures/ssao_f8775`, 2026-11-20).* Not Unreal's stock SSAO: a temporal horizon-based pass of
+Square Enix's in the lighting list before the local lights. 14225 (`main`): spatiotemporal blue noise, the depth,
+G-buffer A (normals), the velocity, the closest HZB and its own history -> `tex2328` (RGBA16 UNORM, full resolution,
+f16 values packed in it: the raw AO, a second value, a frame count and a flag); 14235 down to half resolution, 14242
+and 14249 two blurs; 14258 (`ResolvePS`) the temporal resolve (the raw value against the blurred neighbourhood's mean
+and deviation, then the history by its count) -> RT0 `ScreenSpaceAOTexture` (`tex2294`, R8 1920 x 1080) and RT1 its
+next history (`tex2331`, read by nothing else in the frame). Its radius is fixed in the shader: 500 cm (the screen
+radius `0.866 * 500 / depth`, at most 4). In Kalm the result is mild: mean 0.815, median 0.855, 4.5% of the pixels below
+0.5, open cobbles about 0.85 (`captures/ssao_f8775/textures/game_ao.png`). `tex2294` has three readers: the local
+lights (each light's draw, t8), the sun (t8) and the ambient and reflection composite (14568, `AmbientOcclusionTexture`
+t10). The sun and the local lights combine it with the material's own AO (between their product and their minimum)
+and use it in some shading models' terms only; the composite occludes the sky and probe light and the reflections.
+
+*Design (written before building, 2026-11-20).*
+- *Where:* our AO replaces `tex2294` after the game's resolve and before its first reader: at the first draw or dispatch
+  in the list whose pipeline reads `ScreenSpaceAOTexture` or `AmbientOcclusionTexture` (Kalm: the first local light,
+  14287), once a frame, by a full-screen draw of ours into it (it is a render target; the game's resolve is a draw
+  too). The pipelines are told by their reflection names, as the sun's are. The view's scene (the batch, the
+  environment's instances, the TLAS) is built there, at the first of that point and the sun's draw, which then takes
+  the same scene: the frame's character and prop lists are submitted before the lighting list, as at the sun's draw.
+- *Rays:* per pixel K cosine-weighted rays (K = 2 to start) from the depth's surface point, offset along G-buffer A's
+  normal with the sun's biases, to at most R = 500 cm (the game's radius); a hit at distance t occludes with weight
+  `1 - (t / R)^2` (no hard edge at R); the alpha test for masked materials; characters and props included; no rays
+  for the sky. Directions from a per-pixel, per-frame low-discrepancy sequence (the frame index in the View).
+- *Denoising:* the raw AO into our own texture; a temporal pass (the previous result reprojected by the game's
+  velocity, kept where the reprojected depth and normal agree, blended with a history count up to 16); then two
+  depth- and normal-aware spatial passes (an a-trous filter, wider while the history is short); a clamp of the history
+  to the current neighbourhood's range against ghosting. Our history lives in our own textures, the game's untouched.
+- *Strength:* ours is visibility (1 = unoccluded). The game's is about 0.85 on open ground, so ours brightens the
+  ambient light there unless mapped; `AoStrength` and `AoPower` in the ini map it (`1 - strength * (1 - ao)` then the
+  power), their defaults set from the offline comparison with the game's on the surfaces both see alike, judged by
+  the user in game.
+- *Switch:* Insert (M1, free since Shader Injector went) between ours and the game's AO, as Delete switches the sun's
+  shadows; `RtAo` in the ini.
+- *Cost:* at most 1.0 ms more at the deck (4K, DLSS Performance: 1920 x 1080 rays), measured by `perf_session.py` with
+  a switch for Insert.
+
+*Checks.* Offline on Kalm (the sun test's frame: its depth, G-buffers, View and scene):
+- Converged against a reference of 1,024 rays a pixel through the same scene: after 16 static frames of ours, the
+  mean |difference| at most 0.02 and its 99th percentile at most 0.10; the first frame's (no history) reported.
+- No halos: on the background within 8 px of a foreground silhouette (a depth jump over 20%) ours darkens by at most
+  0.02 more than the same background further away; the game's figure reported beside it.
+- Contact: under feet and props (pixels within 10 cm of a caster's base) ours at most the game's.
+- The masked foliage's holes (the alpha test against masks on and off), the temporal pass reprojecting a moved camera
+  (no ghost beyond the clamp: a synthetic shift of the frame), and every other test's output as before, all under
+  GPU-based validation.
+In game: the flicker A/B at three spots (ours adds none beyond the floor), the user's eye by Insert, the cost check.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Decide from stage 0 and 1 facts between:
 (a) baking each mesh's material into UV-space textures with the game's own pixel shaders (our mesh shader puts the
 mesh in UV space and feeds the game's pixel shader, which writes its G-buffer into our textures); (b) a world-space
