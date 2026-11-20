@@ -4,8 +4,12 @@
 // SPDX-License-Identifier: MIT
 
 #include "addon_state.hpp"
+#include "gpu_crash.hpp"
 
 namespace ff7rt::addon {
+
+using ff7rt::gpu_crash::Mark;  // build 3 (8): markers for a GPU crash report's breadcrumbs (with GpuCrashReport=1)
+using ff7rt::gpu_crash::Marker;
 
 namespace {
 
@@ -35,9 +39,11 @@ void AtChainDispatch(command_list* cmd_list, CommandListData& data) {
     return;
   }
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
-  if (!g_manager.AtChainDispatch(list, &data.work, game)) return;
+  Mark(list, Marker::kSurvey);
+  if (!g_manager.AtChainDispatch(list, &data.work, game)) return Mark(list, Marker::kBackToGame);
   RestoreCompute(list, data.compute);
   list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
+  Mark(list, Marker::kBackToGame);
   ++g_restores;
 }
 
@@ -450,18 +456,25 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   const bool compute_set = data.compute.layout != 0;
   if (compute_set && !CanRestore(*descriptors, data.compute, &why)) return SkipSun(why);
   ff7rt::capture::Manager::SceneView scene;
-  if (!g_manager.AtSunDraw(list, &data.work, in.view, view_key, &scene, &why)) return SkipSun(why);
+  Mark(list, Marker::kSceneAtSun);
+  if (!g_manager.AtSunDraw(list, &data.work, in.view, view_key, &scene, &why)) {
+    Mark(list, Marker::kBackToGame);
+    return SkipSun(why);
+  }
   if (compute_set) RestoreCompute(list, data.compute);
   in.tlas = scene.tlas;
   in.records = scene.records;
   in.uv_soup = scene.uv_soup;
   in.masks = scene.masks;
+  memcpy(in.alpha_limits, scene.alpha_limits, sizeof(in.alpha_limits));
   bool recorded = false;
+  Mark(list, Marker::kSunPass);
   {
     std::lock_guard lock(g_sun_mutex);
     recorded = g_sun_pass.Record(list, in, game, &why);
   }
   g_manager.AtSunPassDone(list, &data.work);
+  Mark(list, Marker::kBackToGame);
   if (recorded) {
     ++g_sun_passes;
   } else {
@@ -520,6 +533,7 @@ void OnCloseCommandList(command_list* cmd_list) {
        data->work.draws.empty()))
     return;
   const Timer timer(kCbClose);
+  Mark(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), Marker::kClose);
   g_manager.AtClose(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), &data->work);
 }
 

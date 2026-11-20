@@ -57,7 +57,9 @@ cbuffer Constants : register(b0, space99) {
   float light_bias;     // cm
   float hair_bias;      // cm, toward the sun
   uint out_pitch;       // pixels per row in Out (the offline form)
-  uint3 constants_unused;
+  uint alpha_records;   // alpha.hlsli's limits (build 3 (8))
+  uint alpha_uv_slots;
+  uint alpha_mask_slots;
 };
 
 #include "alpha.hlsli"

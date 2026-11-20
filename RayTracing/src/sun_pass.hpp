@@ -44,6 +44,7 @@ struct Inputs {
   D3D12_GPU_DESCRIPTOR_HANDLE depth = {}, gbuffer_a = {}, gbuffer_b = {};
   D3D12_GPU_VIRTUAL_ADDRESS view = 0, light = 0;  // the game's View and DeferredLightUniforms of the draw
   D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;  // ours (alpha.hlsli), readable
+  uint32_t alpha_limits[3] = {};  // their sizes (capture::Manager::AlphaLimits; build 3 (8))
   float normal_bias = 2.0f, normal_scale = 0.002f, light_bias = 1.0f, hair_bias = 8.0f;  // sun_shadow.hlsl
 };
 

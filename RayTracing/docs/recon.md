@@ -1050,6 +1050,27 @@ and `...-5g-off`. At session 17's place on the deck, the perf run as session 25'
 - On the RHI thread in session 26b (`cpu_symbols.py`, the build's PDB) our add-on is 6.2% of its samples (session
   25: 10.4%): the batch 3.53% (3.83), its BLAS calls 1.67% (1.58), the present 0.45-0.49% (1.32).
 
+## Session 27 (2026-11-20 18:08-18:20, build 016fb1d): two of the spots, then the first GPU fault
+
+Only the cruise ship can be reached from the user's saves, so stage 2's three spots are on it (docs/plan.md). The
+noise runs are FF7RebirthMods' `captures/noise/2026-11-20-raytracing-*` (`noise_session.py --only raytracing --rounds
+2`), compared by `tools/shadow_ab.py`; our check images and the log in `captures/session27`.
+- The deck by the trees, at sunset (a low sun): the flicker only with ours 0.00085 and 0.00040 against an A/A floor
+  of 0.00187; its tiles above the floor are people who walked between the states. Ours against the game's: brighter
+  by more than 0.05 PQ on 4.6% of the pixels against the run's own scatter 5.7%, median |difference| 0.0009 PQ against
+  0.0010: the same picture but where people moved. Ours is sharper (the rope coil's grooves, the planks' edges, the
+  deck chairs' slats); no leak, no acne. The palms' shadows were out of view at that sun.
+- The Hold, a bar inside the ship: the flicker only with ours 0.00016 and 0.00012 against a floor of 0.00031. The
+  sun reaches nothing there: ours and the game's the same away from people (brighter on 1.5% against a scatter of
+  1.3%, all on people moving; the shadow at Cloud's feet is a local light's): no sunlight through the decks above.
+- Walking down the stairs onto the busy main deck (18:19:54) the game stopped: DXGI_ERROR_DEVICE_HUNG, and the driver
+  logged MMU faults on warps of many SMs at once ("Graphics SM Warp Exception ... MMU Fault", "Multiple Warp
+  Errors"): shader code reading memory that is not there. The first device removal in 27 sessions. Our last window
+  (`captures/session27/ReShade_crash.log`): 553 characters in a BLAS each, groups new and dropped and rebuilt, 72 copy
+  requests, the check 98.6% within 1%, no guard. A dispatch reading a freed buffer through a root view gives the
+  driver's very same log (`tests/gpu_crash_test.cpp`). Build 3 (8) for it: a GPU crash report, the alpha test's reads
+  checked, our frees read through (docs/plan.md).
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).

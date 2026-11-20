@@ -747,6 +747,47 @@ compute work comes before it in that list.
   saved about a fifth of the characters' GPU time a character). Removed: every character taken is refit every
   frame. A BLAS a frame behind the game's pose is seen however far the character is, so a skipped frame is not a
   saving to look for again; the gain since session 25 is the present's work.
+  (8) Session 27's fault (2026-11-20, `docs/recon.md` "Session 27"): walking down onto the busy main deck the game
+  stopped with DXGI_ERROR_DEVICE_HUNG; the driver logged MMU faults on warps of many SMs at once (shader code reading
+  memory that is not there), the first device removal in 27 sessions. Our log's last window showed nothing out of
+  the way but streaming (groups new and dropped, rebuilds). What can fault: a read through a root view (no bounds
+  checks) at an offset from data, or rays walking a BLAS whose memory was freed and taken by another. The geometry
+  passes check every read already (build 3 (7)). (8a) A GPU crash report: with `GpuCrashReport=1` the add-on turns
+  on DRED (breadcrumbs, their contexts, page faults) at ReShade's create_device, before the game makes its device;
+  our buffers are named and our passes leave markers in the game's lists; a thread waits on a fence of ours that
+  the runtime signals with the device's removal and writes the report to the log and to the DumpFolder: the removal
+  reason, the faulting address and the allocations at it (live and lately freed, by name; one of ours with its
+  offset and, in the BLAS pool or the soup, whose range it is), and each list not finished, its last finished
+  operation, the operations around it and the markers before it. (8b) The alpha test's reads (records, UVs, masks,
+  at offsets from records) checked against their buffers' sizes, a read out of range counted, not made. (8c) Every
+  place a BLAS range is freed checked against every place a TLAS can still take it (the environment's
+  generations, characters and sections, priors, undone builds). Check offline: a test removes its own device with a
+  read of a freed, named buffer and finds the report naming it and our marker before the operation; the alpha test
+  given records out of range counts them and the device stays; every other test's output as before under GPU-based
+  validation. In game: `GpuCrashReport=1` in the session's ini, the cost with it measured once; if the fault comes
+  back, its report names the buffer and the operation.
+  Built 2026-11-20, (8): (8a) `src/gpu_crash.cpp`: DRED on at ReShade's create_device (`GpuCrashReport=1`), a
+  watcher thread on a fence of ours that the runtime signals with the removal, the report to the log and to
+  `gpu_crash_<time>.txt` in the DumpFolder, read under a structured exception guard (three tries); our buffers
+  and own lists named (`Manager::NamedBuffers`, `DescribeAddress`: the buffer, its offset, a BLAS pool or soup
+  range's owner, or bytes past a buffer's end). Found on this PC (`tests/gpu_crash_test.cpp`, a dispatch reading
+  a freed buffer through a root view, which the driver logs exactly as session 27's fault: MMU faults on warps of
+  many SMs, DXGI_ERROR_DEVICE_HUNG): the driver gives DRED no fault address, and DRED keeps no marker's text in
+  any form (wide or ANSI SetMarker, BeginEvent); its breadcrumbs (every list's operations and how many finished)
+  do come. So a marker of ours is a run of SetMarker operations (two a survey, three back to the game, four the
+  batch and scene at the sun's draw, five our sun pass, six a close), read back from the breadcrumbs: the test's
+  report names the dispatch as the first operation not finished, right after our test marker. (8b) alpha.hlsli
+  checks a record's index, UV slot and mask slot against their buffers (constants from `AlphaLimits`); a read
+  out of range is not made, the candidate kept, and the check counts them (its record's word 288, a note in the
+  log). The masked scene test spoils the group's records (mask slots past the pool, UV slots past the soup): 6,330
+  reads counted and none made, the check the check without masks sample for sample; put back, the check with
+  masks again. (8c) Read through: a BLAS freed at once (`FreeNow`) is only one no list took (its own list never
+  submitted, or the batch given up before recording); every other goes through the 32-present quarantine; an
+  environment generation is used only after every build of it is read back done (`ProcessBlas`, `Swap`); the
+  copies and decodes at the culling chains read only the groups the game's own dispatch marks, through its typed
+  descriptors (bounds-checked), the cull data copy against its count; the geometry passes check every read since
+  (7). No cause found in the reading: the report is for the next fault. Every test's output as before but the
+  masked scene test's new line, all under GPU-based validation.
   (5e) The translate workers' share (3-5% of each): the closes' staging in one dispatch a list (the game's heap
   indexed by descriptor, shader model 6.6) instead of one a draw; the draws' recording without the global lock.
   (7) Session 20's fault: huge slivers in our scene for about 20 s after the game lost focus (its sun's pass 3.6 ms,

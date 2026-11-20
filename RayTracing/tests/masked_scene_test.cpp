@@ -16,6 +16,7 @@
 // SPDX-License-Identifier: MIT
 
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -139,6 +140,47 @@ int main(int argc, char** argv) {
   std::printf("masks: %llu rounds (%llu claimed), %llu masked; %d frames\n",
               static_cast<unsigned long long>(st.mask_rounds), static_cast<unsigned long long>(st.mask_rounds_claimed),
               static_cast<unsigned long long>(st.masks_masked), frames.frame);
+
+  // Build 3 (8): the group's mesh records pointing out of range (every other one a mask slot past the pool, the others
+  // a UV slot past the soup): the check counts those reads and makes none (the device stays), and keeps every
+  // candidate, so it sees what the check without masks saw, sample for sample. The records put back, the check with
+  // masks again.
+  const uint32_t first_record = manager.RecordsOf(fp);
+  constexpr uint32_t kSpoiled = 1024;
+  const size_t records_end = (size_t{first_record} + kSpoiled) * 8;
+  const std::vector<uint8_t> kept_records = gpu.Read(manager.records(), records_end);
+  std::vector<uint32_t> spoiled(kSpoiled * 2);
+  memcpy(spoiled.data(), kept_records.data() + size_t{first_record} * 8, spoiled.size() * 4);
+  for (uint32_t r = 0; r < kSpoiled; ++r) {
+    if (r % 2 == 0) {
+      spoiled[2 * r + 1] = 0xC0000000u | 0xFFFu;  // masked, 1x1, slot 4095 (the pool has 256)
+    } else {
+      spoiled[2 * r] = 0xFFFFFF00u;  // its first triangle's UV slot far past the soup
+      spoiled[2 * r + 1] = 0xC0000000u;  // masked, 1x1, slot 0
+    }
+  }
+  const auto write_records = [&](const void* data) {
+    ID3D12Resource* staging = gpu.Upload(data, size_t{kSpoiled} * 8);
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      list->CopyBufferRegion(manager.records(), size_t{first_record} * 8, staging, 0, size_t{kSpoiled} * 8);
+    });
+    staging->Release();
+  };
+  write_records(spoiled.data());
+  const ff7rt::capture::CheckResult out_of_range = frames.Check("the check with the records out of range");
+  write_records(kept_records.data() + size_t{first_record} * 8);
+  const ff7rt::capture::CheckResult restored = frames.Check("the check with the records put back");
+  check(out_of_range.alpha_out_of_range != 0, "no alpha test read counted out of range");
+  check(out_of_range.within == opaque.within && out_of_range.farther == opaque.farther &&
+            out_of_range.nearer == opaque.nearer && out_of_range.image == opaque.image,
+        "with the records out of range the check is not the check without masks");
+  check(restored.within == masked.within && restored.nearer == masked.nearer && restored.image == masked.image &&
+            restored.alpha_out_of_range == 0,
+        "with the records put back the check is not the check with masks");
+  std::printf("records out of range: %u reads counted and none made; the check as without masks (within 1%% %u, "
+              "nearer %u, sample for sample: %s); put back, as with masks: %s\n",
+              out_of_range.alpha_out_of_range, out_of_range.within, out_of_range.nearer,
+              out_of_range.image == opaque.image ? "yes" : "NO", restored.image == masked.image ? "yes" : "NO");
 
   manager.Shutdown();
   const UINT64 errors = gpu.DebugErrors();

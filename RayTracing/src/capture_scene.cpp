@@ -252,6 +252,7 @@ bool Manager::AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_G
   scene->records = records_->GetGPUVirtualAddress();
   scene->uv_soup = soup_uv_->GetGPUVirtualAddress();
   scene->masks = masks_->GetGPUVirtualAddress();
+  AlphaLimits(scene->alpha_limits);
   // The pass's timing (ended in AtSunPassDone), in a record of this list.
   if (work->records.empty()) {
     const uint32_t slot = AllocateSlot(Purpose::kScene);
@@ -287,6 +288,7 @@ void Manager::RecordSample(ID3D12GraphicsCommandList* list, ListWork* work) {
     check_frame_bytes_ = static_cast<uint32_t>((bytes + (1u << 20) - 1) & ~uint64_t{(1u << 20) - 1});
     check_frame_ = compute::MakeBuffer(device_, D3D12_HEAP_TYPE_DEFAULT, check_frame_bytes_,
                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    if (check_frame_ != nullptr) check_frame_->SetName(L"FF7RT check frame");
     if (check_frame_ == nullptr) {
       check_frame_bytes_ = 0;
       return;
@@ -313,8 +315,9 @@ void Manager::RecordSample(ID3D12GraphicsCommandList* list, ListWork* work) {
   list->SetComputeRootConstantBufferView(4, work->depth.view);
   list->SetComputeRootUnorderedAccessView(7, check_frame_->GetGPUVirtualAddress());
   list->SetComputeRootConstantBufferView(8, work->depth.globals);
-  const uint32_t constants[8] = {0, 0xFFFFFFFFu, step, samples_x, samples_y, 0, kFrameViewBytes, 0};
-  list->SetComputeRoot32BitConstants(5, 8, constants, 0);
+  uint32_t constants[10] = {0, 0xFFFFFFFFu, step, samples_x, samples_y, 0, kFrameViewBytes};
+  AlphaLimits(constants + 7);
+  list->SetComputeRoot32BitConstants(5, 10, constants, 0);
   list->SetPipelineState(check_sample_);
   list->Dispatch((samples_x + 7) / 8, (samples_y + 7) / 8, 1);
   EndTiming(list, work, timing, kCheck);
@@ -384,15 +387,15 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
   list->SetComputeRootUnorderedAccessView(3, work_->GetGPUVirtualAddress());
   list->SetComputeRootConstantBufferView(4, frame);
   list->SetComputeRootShaderResourceView(6, frame);
-  const uint32_t constants[8] = {slot * survey::kRecordStride + 64,
-                                 image.bytes != 0 ? image.offset : 0xFFFFFFFFu,
-                                 pc.step,
-                                 pc.samples_x,
-                                 pc.samples_y,
-                                 0xC4EC0000u | slot,
-                                 kFrameViewBytes,
-                                 0};
-  list->SetComputeRoot32BitConstants(5, 8, constants, 0);
+  uint32_t constants[10] = {slot * survey::kRecordStride + 64,
+                            image.bytes != 0 ? image.offset : 0xFFFFFFFFu,
+                            pc.step,
+                            pc.samples_x,
+                            pc.samples_y,
+                            0xC4EC0000u | slot,
+                            kFrameViewBytes};
+  AlphaLimits(constants + 7);
+  list->SetComputeRoot32BitConstants(5, 10, constants, 0);
   list->SetPipelineState(check_clear_);
   list->Dispatch(2, 1, 1);
   compute::UavBarrier(list);
@@ -444,6 +447,7 @@ void Manager::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
   c.farther = w[6];
   c.nearer = w[7];
   memcpy(c.bins, w + 8, sizeof(c.bins));
+  memcpy(&c.alpha_out_of_range, bytes + 64 + 288, 4);  // depth_check.hlsl kAlphaOutOfRange
   c.samples_x = s.samples_x;
   c.samples_y = s.samples_y;
   c.groups = s.check_groups;
@@ -481,6 +485,10 @@ void Manager::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
            c.nearer, surface ? 100.0 * c.nearer / surface : 0.0, c.game_hit_ours_missed,
            surface ? 100.0 * c.game_hit_ours_missed / surface : 0.0, median.c_str());
   notes_.push_back(line);  // never dropped
+  if (c.alpha_out_of_range != 0)  // build 3 (8)
+    notes_.push_back("Check: " + std::to_string(c.alpha_out_of_range) +
+                     " alpha test reads would have left their buffers (a mesh record, UV or mask slot out of range); "
+                     "none was made, those candidates were kept.");
   // Build 3 (7), after session 20's fault: when ours is nearer, or hits where the game shows sky, on more than
   // kCheckSuspectShare of the samples, the instances behind it (the check's suspects, a spread sample of them), named.
   uint32_t suspects = 0;

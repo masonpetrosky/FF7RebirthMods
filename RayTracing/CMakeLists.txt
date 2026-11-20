@@ -42,6 +42,8 @@ shader(kCaptureDecode capture_decode.hlsl cs_6_0 Decode)
 # The offline tests' own instance and ray passes (tests/ray_passes.cpp).
 shader(kAccelInstances ../tests/accel_instances.hlsl cs_6_0 Main)
 shader(kRayTest ../tests/ray_test.hlsl cs_6_5 Main)
+# tests/gpu_crash_test.cpp's fault on purpose (build 3 (8)).
+shader(kGpuCrashFault ../tests/gpu_crash_fault.hlsl cs_6_0 Main)
 # Our passes at the game's culling, LOD, meshlet and base passes and its masked prepass (game_survey.hlsl), one set
 # per pass kind.
 foreach(kind Culling=1 Lod=2 Meshlet=3 Base=4 Masked=5)
@@ -93,7 +95,8 @@ configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
             src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/shader_reflection.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
-            src/draws.cpp src/sun_pass.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc ${SHADER_HEADERS})
+            src/draws.cpp src/sun_pass.cpp src/gpu_crash.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc
+            ${SHADER_HEADERS})
 target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR} third_party/reshade third_party/imgui)
 # build_info.h: the commit the add-on is built from, for its log (cmake/build_info.cmake, run at every build).
 add_custom_target(build_info
@@ -127,6 +130,10 @@ function(gpu_test name)
   target_include_directories(${name} PRIVATE src tests ${SHADER_DIR})
   target_link_libraries(${name} PRIVATE d3d12)
 endfunction()
+
+# The GPU crash report (build 3 (8)) on a device removed on purpose (tests/gpu_crash_test.cpp): it resets the GPU's
+# work, so it is not in tools/run_tests.sh; run it alone with the game closed.
+gpu_test(gpu_crash_test tests/gpu_crash_test.cpp src/gpu_crash.cpp src/compute.cpp)
 
 # Offline check of the environment capture's cut on real game data (tests/cut_test.cpp, the folder from
 # tools/export_cut_reference.py).

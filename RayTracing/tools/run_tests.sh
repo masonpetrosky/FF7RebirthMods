@@ -35,6 +35,8 @@ r decode ./build/decode_test.exe $C/decode_reference_f8775 --cull $C/cut_referen
 r flat_table ./build/flat_table_test.exe
 r pass_times ./build/pass_times_test.exe
 r view_layout ./build/view_layout_test.exe "$D" $C
+# Not here: build/gpu_crash_test.exe (build 3 (8)) removes its own device on purpose (the GPU's work is reset):
+# run it alone, with the game closed, after a change to src/gpu_crash.cpp.
 # Every character and prop pipeline of Kalm and the cruise ship's two captures, recognized as the add-on does in game.
 r draw_pipelines ./build/draw_pipelines_test.exe "$D" $C/draw_pipelines_f8775 $C/draw_pipelines_f7739 \
   $C/draw_pipelines_f10115

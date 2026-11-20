@@ -11,8 +11,11 @@
 // addon_pipelines.cpp, addon_lists.cpp and addon_passes.cpp; addon_state.hpp holds what they share.
 // SPDX-License-Identifier: MIT
 
+#include <fstream>
+
 #include "addon_state.hpp"
 #include "build_info.h"
+#include "gpu_crash.hpp"
 
 namespace ff7rt::addon {
 
@@ -29,6 +32,11 @@ bool g_capture_enabled = true;
 ff7rt::capture::Settings g_settings;
 
 fs::path g_dump_folder;  // DumpFolder: the check's distances are written there (empty: not)
+
+// Build 3 (8): GpuCrashReport, DRED turned on before the game's device and read at its removal (gpu_crash.hpp).
+bool g_gpu_crash_report = false;
+std::string g_gpu_crash_state;  // for the device line: on, or why not
+ff7rt::gpu_crash::Watcher* g_watcher = nullptr;  // never destroyed under the loader lock: stopped with the device
 
 int g_sun_key = VK_DELETE;
 
@@ -51,6 +59,28 @@ double Frequency() {
 }
 
 IDXGIAdapter3* g_adapter = nullptr;
+
+// Before the game makes a device: DRED on, once (its settings hold for the devices made after).
+bool OnCreateDevice(device_api api, uint32_t&) {
+  if (api != device_api::d3d12 || !g_gpu_crash_report || !g_gpu_crash_state.empty()) return false;
+  std::string error;
+  g_gpu_crash_state = ff7rt::gpu_crash::Enable(&error) ? "on" : "not available (" + error + ")";
+  return false;
+}
+
+// A GPU crash report: to the log, and to the DumpFolder when there is one.
+void WriteCrashReport(const std::string& report) {
+  Log(reshade::log::level::error, report);
+  if (g_dump_folder.empty()) return;
+  std::error_code ec;
+  fs::create_directories(g_dump_folder, ec);
+  SYSTEMTIME t;
+  GetLocalTime(&t);
+  char name[64];
+  snprintf(name, sizeof(name), "gpu_crash_%04u%02u%02u_%02u%02u%02u.txt", t.wYear, t.wMonth, t.wDay, t.wHour,
+           t.wMinute, t.wSecond);
+  std::ofstream(g_dump_folder / name) << report << "\n";
+}
 
 void OnInitDevice(device* dev) {
   if (dev->get_api() != device_api::d3d12) return;
@@ -87,6 +117,14 @@ void OnInitDevice(device* dev) {
         else
           text += "; sun pass not available: " + sun_error;
       }
+      if (!g_gpu_crash_state.empty() && g_watcher == nullptr) {
+        std::string watch_error;
+        g_watcher = new ff7rt::gpu_crash::Watcher;
+        if (!g_watcher->Start(native, [](D3D12_GPU_VIRTUAL_ADDRESS va) { return g_manager.DescribeAddress(va); },
+                              WriteCrashReport, &watch_error))
+          g_gpu_crash_state += ", but no watch (" + watch_error + ")";
+      }
+      if (!g_gpu_crash_state.empty()) text += "; GPU crash report " + g_gpu_crash_state;
       text += "; capture ready (copies " + std::to_string(g_settings.copies_mb) + " MB, soup " +
               std::to_string(g_settings.soup_mb) + " MB and its UVs " + std::to_string(g_settings.soup_mb / 3) +
               " MB, BLASes " + std::to_string(g_settings.blas_mb) + " MB)";
@@ -98,6 +136,11 @@ void OnInitDevice(device* dev) {
 }
 
 void OnDestroyDevice(device*) {
+  if (g_watcher != nullptr) {
+    g_watcher->Stop();
+    delete g_watcher;
+    g_watcher = nullptr;
+  }
   g_manager_ready = false;
   g_sun_ready = false;
   {
@@ -331,6 +374,7 @@ void Initialize(HMODULE module) {
   g_settings.frame_scene = ReadIniInt(L"SunShadows", 1) != 0;
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
+  g_gpu_crash_report = ReadIniInt(L"GpuCrashReport", 0) != 0;
   g_sun_enabled = g_settings.frame_scene;
   g_sun_key = std::clamp(ReadIniInt(L"SunShadowsKey", VK_DELETE), 0, 255);
   g_normal_bias = std::clamp(ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
@@ -372,6 +416,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       if (!reshade::register_addon(module)) return FALSE;
       Initialize(module);
       ff7rt::Descriptors::RegisterEvents();
+      reshade::register_event<reshade::addon_event::create_device>(OnCreateDevice);
       reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
       reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
       reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
@@ -401,6 +446,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       reshade::register_event<reshade::addon_event::present>(OnPresent);
       break;
     case DLL_PROCESS_DETACH:
+      reshade::unregister_event<reshade::addon_event::create_device>(OnCreateDevice);
       reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
       reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
       ff7rt::Descriptors::UnregisterEvents();

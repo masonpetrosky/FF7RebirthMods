@@ -178,6 +178,7 @@ struct CheckResult {
   uint32_t samples = 0, sky_both = 0, sky_ours_hit = 0, game_hit_ours_missed = 0, within = 0, farther = 0,
            nearer = 0;
   uint32_t bins[64] = {};
+  uint32_t alpha_out_of_range = 0;  // build 3 (8): alpha.hlsli's reads that would have left their buffers
   uint32_t samples_x = 0, samples_y = 0;
   std::vector<float> image;  // per sample: ours, the game's (cm; -1 miss or sky), when check_image
   uint32_t groups = 0, instances = 0, draw_instances = 0;
@@ -254,7 +255,14 @@ class Manager {
   // list given to AtSunDraw.
   struct SceneView {
     D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;
+    uint32_t alpha_limits[3] = {};  // AlphaLimits
   };
+  // The sizes of what alpha.hlsli reads (build 3 (8)): mesh records, UV soup slots, mask slots.
+  void AlphaLimits(uint32_t limits[3]) const {
+    limits[0] = kRecords;
+    limits[1] = soup_triangles_;
+    limits[2] = mask_slots_;
+  }
   // At the sun's draw, in the game's list, before our pass: the scene of the draw's view (`view_key`, the ViewKey of
   // `view`, the sun's View constant buffer), recorded the first time it is asked for: the view's characters and props
   // kept at their lists' closes, in one batch from what those closes staged (build 3 (5b): no descriptor of the game's
@@ -794,6 +802,20 @@ class Manager {
   // kSuspects TLAS instance indices.
   static constexpr uint32_t kSuspectsAt = 384, kSuspects = 255;
   std::string DescribeRing(const RingInfo& r) const;
+
+ public:
+  // Build 3 (8): our buffers by name (as SetName gave them), and whose an address is for a GPU crash report: the
+  // buffer, its offset, and in the BLAS pool or the soup the range's owner (an environment group's generation and
+  // prefab, a character, a section); a few bytes past a buffer's end say so. Called from the crash report's thread:
+  // owners only when the lock comes within a second.
+  struct NamedBuffer {
+    ID3D12Resource* resource;
+    const wchar_t* name;
+  };
+  std::vector<NamedBuffer> NamedBuffers() const;
+  std::string DescribeAddress(D3D12_GPU_VIRTUAL_ADDRESS va);
+
+ private:
   static const char* PathName(uint8_t path);
   // Build 3 (7b): the sun's pass's times a present, a check started at a spike (SunPassTimed).
   PassTimes pass_times_;
@@ -1069,6 +1091,7 @@ class Manager {
   PendingCheck pending_check_;
   OwnList check_own_;  // the check's list
   uint32_t copies_bytes_ = 0, work_bytes_ = 0, soup_triangles_ = 0;
+  uint32_t mask_slots_ = 0;  // Settings::mask_slots, the pool's slots
   uint64_t blas_bytes_ = 0, scratch_bytes_ = 0;
   Allocator copies_alloc_, work_alloc_, soup_alloc_, blas_alloc_, scratch_alloc_, bulk_alloc_;
   Allocator mask_alloc_;  // pool slots, 256 "bytes" each: rounds take kMaskClaims in one piece and give back each

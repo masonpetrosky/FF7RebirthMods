@@ -151,6 +151,7 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                       D3D12_RESOURCE_STATE_COMMON);
   records_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kRecords} * 8, uav, D3D12_RESOURCE_STATE_COMMON);
   records_alloc_.Reset(0, kRecords * 8);
+  mask_slots_ = settings.mask_slots;
   mask_alloc_.Reset(0, std::min<uint32_t>(settings.mask_slots, 4096) * 256);
   blas_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, blas_bytes_, uav,
                      D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
@@ -215,6 +216,7 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
     *error = "the scene's buffers could not be created";
     return false;
   }
+  for (const NamedBuffer& b : NamedBuffers()) b.resource->SetName(b.name);  // build 3 (8): for GPU crash reports
   free_table_regions_.clear();
   for (uint32_t r = kSceneTableRegions; r-- > 0;) free_table_regions_.push_back(r);
   const D3D12_QUERY_HEAP_DESC query_desc = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2 * kQueryPairs, 0};
@@ -247,7 +249,7 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data),
-                                   compute::RootConstants(0, 99, 8),
+                                   compute::RootConstants(0, 99, 10),
                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data),
                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
@@ -279,6 +281,8 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
     return false;
   // Our own command lists at the present: the check's, and the batches of kept draws no scene took.
   if (!CreateOwnList(&check_own_, error) || !CreateOwnList(&batch_own_, error)) return false;
+  check_own_.list->SetName(L"FF7RT check list");  // build 3 (8): for GPU crash reports
+  batch_own_.list->SetName(L"FF7RT batch list");
   copies_alloc_.Reset(kStatusBytes, copies_bytes_ - kStatusBytes);
   work_alloc_.Reset(kStatusBytes, work_bytes_ - kStatusBytes);
   soup_alloc_.Reset(0, soup_triangles_);
@@ -497,6 +501,97 @@ std::string Manager::DescribeRing(const RingInfo& r) const {
            s == sections_.end() ? "dropped since"
                                 : ("built in our frame " + std::to_string(s->second.built)).c_str());
   return line;
+}
+
+std::vector<Manager::NamedBuffer> Manager::NamedBuffers() const {
+  std::vector<NamedBuffer> named;
+  const auto add = [&](ID3D12Resource* r, const wchar_t* name) {
+    if (r != nullptr) named.push_back({r, name});
+  };
+  add(copies_, L"FF7RT copies");
+  add(work_, L"FF7RT work");
+  add(soup_, L"FF7RT soup");
+  add(soup_uv_, L"FF7RT soup UVs");
+  add(masks_, L"FF7RT masks");
+  add(records_, L"FF7RT mesh records");
+  add(blas_, L"FF7RT BLAS pool");
+  add(scratch_, L"FF7RT BLAS scratch");
+  add(survey_, L"FF7RT survey records");
+  add(readback_, L"FF7RT readback");
+  add(bulk_, L"FF7RT bulk readback");
+  add(upload_, L"FF7RT upload");
+  add(draw_instances_, L"FF7RT draw ring");
+  add(stage_, L"FF7RT staging ring");
+  add(batch_upload_, L"FF7RT batch upload");
+  add(scene_instances_, L"FF7RT scene instances");
+  add(scene_tables_, L"FF7RT scene tables");
+  for (ID3D12Resource* t : scene_tlas_) add(t, L"FF7RT scene TLAS");
+  add(scene_tlas_scratch_, L"FF7RT scene TLAS scratch");
+  add(check_frame_, L"FF7RT check frame");
+  return named;
+}
+
+std::string Manager::DescribeAddress(D3D12_GPU_VIRTUAL_ADDRESS va) {
+  const auto narrow = [](const wchar_t* w) {
+    std::string s;
+    for (; *w != 0; ++w) s += static_cast<char>(*w);
+    return s;
+  };
+  const auto hex = [](uint64_t v) {
+    char t[24];
+    snprintf(t, sizeof(t), "0x%llx", static_cast<unsigned long long>(v));
+    return std::string(t);
+  };
+  std::string past;
+  uint64_t past_by = ~uint64_t{0};
+  for (const NamedBuffer& b : NamedBuffers()) {
+    const uint64_t base = b.resource->GetGPUVirtualAddress(), size = b.resource->GetDesc().Width;
+    if (va >= base + size) {
+      if (va - (base + size) < past_by) {
+        past_by = va - (base + size);
+        past = narrow(b.name);
+      }
+      continue;
+    }
+    if (va < base) continue;
+    const uint64_t offset = va - base;
+    std::string text = "in " + narrow(b.name) + " at " + hex(offset) + " of " + hex(size);
+    if (b.resource != blas_ && b.resource != soup_ && b.resource != soup_uv_) return text;
+    // Whose range: the lock, if it comes within a second (the device is gone; a thread may hold it).
+    std::unique_lock lock(mutex_, std::defer_lock);
+    for (int i = 0; i < 100 && !lock.try_lock(); ++i) Sleep(10);
+    if (!lock.owns_lock()) return text + " (its owner not looked up: the capture was busy)";
+    const bool in_blas = b.resource == blas_;
+    const uint64_t at = in_blas ? offset : offset / (b.resource == soup_ ? 36 : 12);  // bytes, or a soup triangle
+    const auto within = [&](const Range& r) {
+      return r.bytes != 0 && at >= r.offset && at < uint64_t{r.offset} + r.bytes;
+    };
+    for (const auto& [fingerprint, g] : groups_)
+      for (const Generation* gen : {&g.active, &g.next}) {
+        const char* which = gen == &g.active ? "in use" : "being built";
+        for (size_t p = 0; in_blas && p < gen->blas.size(); ++p)
+          if (within(gen->blas[p]))
+            return text + ": the BLAS of environment group " + hex(fingerprint) + "'s generation " +
+                   std::to_string(gen->serial) + " (" + which + "), prefab " + std::to_string(p);
+        if (!in_blas && within(gen->soup))
+          return text + ": environment group " + hex(fingerprint) + "'s generation " + std::to_string(gen->serial) +
+                 " (" + which + "), its triangle " + std::to_string(at - gen->soup.offset);
+      }
+    for (const auto& [key, c] : characters_)
+      if (in_blas && (within(c.blas) || within(c.prior)))
+        return text + ": " + (within(c.blas) ? "the BLAS" : "the prior BLAS") + " of a character (its key " + hex(key) +
+               ", " + std::to_string(c.sections) + " sections, built in our frame " + std::to_string(c.built) + ")";
+    for (const auto& [key, s] : sections_) {
+      if (in_blas && (within(s.blas) || within(s.prior)))
+        return text + ": " + (within(s.blas) ? "the BLAS" : "the prior BLAS") + " of section " + hex(key) + " (" +
+               std::to_string(s.triangles) + " triangles, built in our frame " + std::to_string(s.built) + ")";
+      if (!in_blas && within(s.soup))
+        return text + ": section " + hex(key) + "'s triangle " + std::to_string(at - s.soup.offset);
+    }
+    return text + ": no live owner (a freed range)";
+  }
+  return past.empty() ? "not in a buffer of ours"
+                      : "not in a buffer of ours (" + hex(past_by) + " bytes past the end of " + past + ")";
 }
 
 // ---------------------------------------------------------------------------------------------------------------

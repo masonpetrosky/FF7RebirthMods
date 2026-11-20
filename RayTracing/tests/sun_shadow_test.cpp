@@ -491,6 +491,7 @@ int main(int argc, char** argv) {
       uint32_t constants[8] = {};
       memcpy(constants, biases, 16);
       constants[4] = width;
+      manager.AlphaLimits(constants + 5);
       list->SetComputeRoot32BitConstants(7, 8, constants, 0);
       list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     });
@@ -584,6 +585,7 @@ int main(int argc, char** argv) {
     in.records = manager.records()->GetGPUVirtualAddress();
     in.uv_soup = manager.soup_uv()->GetGPUVirtualAddress();
     in.masks = manager.masks()->GetGPUVirtualAddress();
+    manager.AlphaLimits(in.alpha_limits);
     in.hair_bias = hair_bias;
     std::string why;
     const PixelPassResult r = CheckPixelPass(gpu, game.arena, stand_in, in, depth, gbuffer, gbuffer_b, attenuation,
@@ -616,6 +618,7 @@ int main(int argc, char** argv) {
             pass_in->records = scene.records;
             pass_in->uv_soup = scene.uv_soup;
             pass_in->masks = scene.masks;
+            memcpy(pass_in->alpha_limits, scene.alpha_limits, sizeof(scene.alpha_limits));
             return true;
           },
           [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs*) {
@@ -736,6 +739,7 @@ int main(int argc, char** argv) {
               pass_in->records = sv.records;
               pass_in->uv_soup = sv.uv_soup;
               pass_in->masks = sv.masks;
+              memcpy(pass_in->alpha_limits, sv.alpha_limits, sizeof(sv.alpha_limits));
               return true;
             },
             [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs*) {

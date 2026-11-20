@@ -2,6 +2,7 @@
 
 #include "sun_pass.hpp"
 
+#include <cstring>
 #include <vector>
 
 #include "compute.hpp"
@@ -135,7 +136,10 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
   list->SetGraphicsRootShaderResourceView(6, in.masks);
   list->SetGraphicsRootConstantBufferView(7, in.view);
   list->SetGraphicsRootConstantBufferView(8, in.light);
-  float constants[8] = {in.normal_bias, in.normal_scale, in.light_bias, in.hair_bias, 0, 0, 0, 0};
+  uint32_t constants[8] = {};
+  const float biases[4] = {in.normal_bias, in.normal_scale, in.light_bias, in.hair_bias};
+  memcpy(constants, biases, sizeof(biases));
+  memcpy(constants + 5, in.alpha_limits, sizeof(in.alpha_limits));
   list->SetGraphicsRoot32BitConstants(9, 8, constants, 0);
   list->SetPipelineState(pipeline);
   list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);

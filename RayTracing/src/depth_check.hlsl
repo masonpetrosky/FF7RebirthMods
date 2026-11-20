@@ -29,7 +29,6 @@ ByteAddressBuffer Records : register(t3);  // Check: the environment's mesh reco
 ByteAddressBuffer UvSoup : register(t4);
 ByteAddressBuffer Masks : register(t5);
 
-#include "alpha.hlsli"
 #include "view_layout.h"
 
 cbuffer Globals : register(b0) {  // Sample: the game's $Globals at the base pass
@@ -46,7 +45,9 @@ cbuffer Constants : register(b0, space99) {
   uint samples_y;
   uint marker;
   uint samples_offset;  // in Frame / Samples
-  uint check_unused0;
+  uint alpha_records;   // alpha.hlsli's limits (build 3 (8))
+  uint alpha_uv_slots;
+  uint alpha_mask_slots;
 };
 
 static const uint kSuspectsAt = 384, kSuspects = 255, kSuspectEvery = 512;  // capture_manager.hpp
@@ -55,6 +56,10 @@ void Count(uint at) {
   uint previous;
   Stats.InterlockedAdd(stats_offset + at, 1, previous);
 }
+
+static const uint kAlphaOutOfRange = 288;  // its record's word after the bins: alpha.hlsli's reads out of range
+#define ALPHA_OUT_OF_RANGE() Count(kAlphaOutOfRange)
+#include "alpha.hlsli"  // after its limits (Constants) and its counter
 
 uint Hash(uint x) {  // lowbias32
   x ^= x >> 16;
