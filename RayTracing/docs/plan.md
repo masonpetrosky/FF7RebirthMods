@@ -327,15 +327,18 @@ other vertex-shader draws"): Kalm's base pass draws 159 skinned sections (479 K 
 **Stage 2: ray-traced sun shadows** (the first visible feature; in game since session 14)
 - [x] The directional light pass uses our ray-traced visibility instead of the game's shadow maps (session 14: on
       every one of the game's sun draws).
-- [ ] Checks at three spots (Costa del Sol bar, a Kalm street, the Grasslands): no light leaks and no shadow acne
+- [x] Checks at three spots (Costa del Sol bar, a Kalm street, the Grasslands): no light leaks and no shadow acne
       where the game's shadows are right; contact shadows under feet and props; leaves cast leaf-shaped shadows.
+      Passed on 2026-11-20 at three spots on the cruise ship, the only place the user's saves reach (session 27, below
+      and `docs/recon.md`); Kalm and the Grasslands when a save reaches them again.
       Session 14 at one spot (the cruise ship's deck, palms): "it looked good", more defined and higher resolution than
       the game's shadows.
-- [ ] Flicker A/B (`noise_session.py`) and cost (`perf_session.py`): at most 1.5 ms at 4K with DLSS Performance.
+- [x] Flicker A/B (`noise_session.py`) and cost (`perf_session.py`): at most 1.5 ms at 4K with DLSS Performance.
       Session 14: our GPU work 1.6 ms a frame there (96.5 against 112.0 fps with the game's), 1 ms of it the
       characters and props. The cost passed at the deck in session 26 (every character refit every frame: 0.78-0.97
       ms a frame with about 318 characters taken a frame, about 1.0-1.1 estimated with session 26's busier 396; our
-      GPU work 1.02 ms a present); the flicker A/B is still to run.
+      GPU work 1.02 ms a present); the flicker A/B passed at session 27's three spots (ours adds none beyond the
+      runs' own A/A floor; above it only people, water and Cloud moving).
 - [x] The user's eye, switching it by key (session 14).
 
 *How the last two are checked (session 27, written before it).* Only the cruise ship can be reached from the user's

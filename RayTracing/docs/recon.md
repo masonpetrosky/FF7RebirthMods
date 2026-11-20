@@ -1070,6 +1070,15 @@ noise runs are FF7RebirthMods' `captures/noise/2026-11-20-raytracing-*` (`noise_
   requests, the check 98.6% within 1%, no guard. A dispatch reading a freed buffer through a root view gives the
   driver's very same log (`tests/gpu_crash_test.cpp`). Build 3 (8) for it: a GPU crash report, the alpha test's reads
   checked, our frees read through (docs/plan.md).
+- Session 27b, build 3 (8) (677a37f, `GpuCrashReport=1`; `captures/session27b`): the device line read "GPU crash
+  report on" (DRED on at ReShade's create_device, before the game's device). At the top of the stairs down to the
+  main deck, under a roof's edge: the flicker only with ours 0.00031 and 0.00077 against a floor of 0.00101; the
+  tiles above it are Cloud, whose idle fidget moved his whole outline in two of the three states with ours (wide
+  bands round his silhouette, none in the game's states). Ours against the game's: brighter on 3.2% against the
+  scatter's 3.7%, median |difference| 0.0010 against 0.0011. The palms cast their fronds and leaflets on the deck,
+  light between them (the game's a soft blob); the railing and the deck chairs sharp shadows with light through their
+  gaps; the roof's edge a sharp line across the stairs. No leak, no acne. No fault in this run. The raw frames of the
+  three runs were deleted after the crops (15.9 GB).
 
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
