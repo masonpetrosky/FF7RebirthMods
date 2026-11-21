@@ -474,7 +474,7 @@ void Manager::Note(const std::string& line) {
 void Manager::SunPassTimed(double ms, uint64_t frame) {
   if (!pass_times_.Add(ms)) return;
   ++stats_.pass_spikes;
-  const bool start = !check_wanted_ && !check_recorded_ && !pending_check_.sampled &&
+  const bool start = settings_.spike_checks && !check_wanted_ && !check_recorded_ && !pending_check_.sampled &&
                      (last_spike_check_ == 0 || frame_ - last_spike_check_ >= kSpikeCheckFrames);
   if (start) {
     check_wanted_ = true;
@@ -1347,8 +1347,8 @@ void Manager::UpdateWants() {
     // The shadow mesh passes: for requests the base pass has not served lately (kShadowAfterFrames) whose group a
     // shadow pass drew lately (kShadowSeenFrames); the others only at the surveys of every dispatch.
     shadow_now |= pending && frame_ - n.since >= kShadowAfterFrames &&
-                  frame_ - n.since < 2 * uint64_t{settings_.stuck_frames} && g.shadow_seen_frame != 0 &&
-                  frame_ - g.shadow_seen_frame <= kShadowSeenFrames;
+                  frame_ - n.since < 2 * uint64_t{settings_.stuck_frames} && g.found_frame[kS] != 0 &&
+                  frame_ - g.found_frame[kS] <= kShadowSeenFrames;
     // Work for a base pass list's close: a cut, a prefab read or BLAS builds.
     close |= (CopiesDone(g) && n.stage == Stage::kCopying) || (g.copy[kC].done && !g.prefabs_requested) ||
              (n.stage == Stage::kBuild && n.planned && n.unrecorded != 0);
@@ -1555,7 +1555,7 @@ std::vector<std::string> Manager::Report() {
       for (const int k : {kC, kL, kM}) {
         const bool wanted = !g.copy[k].done && (k != kL || !g.prefabs_known || g.lod_prefabs);
         copy_waits[k - kC] += wanted;
-        never_seen[k - kC] += wanted && !g.seen[k];
+        never_seen[k - kC] += wanted && g.found_frame[k] == 0;
       }
     } else if (gen.stage == Stage::kBuild) {
       ++build_waits;
@@ -1567,17 +1567,23 @@ std::vector<std::string> Manager::Report() {
     static constexpr const char* kStageNames[] = {"none",     "copying",         "cutting", "sizing",
                                                   "decoding", "building BLASes", "complete"};
     const Group& g = *first_stuck;
+    // Per pass, how long ago it last found the group: a copy waits for its own pass (session 34: a rebuild waited at
+    // the culling pass while the shadow mesh passes alone found the group, out of the main view).
+    std::string ago[5];
+    const int kinds[5] = {kC, kL, kM, kB, kS};
+    for (int i = 0; i < 5; ++i)
+      ago[i] = g.found_frame[kinds[i]] == 0 ? "-" : std::to_string(frame_ - g.found_frame[kinds[i]]);
     snprintf(line, sizeof(line),
              "Groups in one stage longer than %u frames: %u, waiting for copies %u (at the culling pass %u, of them "
              "never found there %u; LOD %u, never found %u; meshlet %u, never found %u), for the base pass (cut, size "
-             "or decode) %u, for BLAS builds %u. The first: group %016llx %s for %llu frames (a %s), found by the "
-             "culling, LOD, meshlet and base passes: %d %d %d %d, last found %llu frames ago.",
+             "or decode) %u, for BLAS builds %u. The first: group %016llx %s for %llu frames (a %s), last found by the "
+             "culling, LOD, meshlet, base and shadow mesh passes %s %s %s %s %s frames ago (- never).",
              settings_.stuck_frames, stuck, stuck - base_waits - build_waits, copy_waits[0], never_seen[0],
              copy_waits[1], never_seen[1], copy_waits[2], never_seen[2], base_waits, build_waits,
              static_cast<unsigned long long>(g.fingerprint), kStageNames[static_cast<int>(g.next.stage)],
              static_cast<unsigned long long>(frame_ - g.next.since),
-             g.active.stage == Stage::kComplete ? "rebuild" : "first build", g.seen[kC], g.seen[kL], g.seen[kM],
-             g.seen[kB], static_cast<unsigned long long>(frame_ - g.last_frame));
+             g.active.stage == Stage::kComplete ? "rebuild" : "first build", ago[0].c_str(), ago[1].c_str(),
+             ago[2].c_str(), ago[3].c_str(), ago[4].c_str());
     lines.push_back(line);
   }
   // The capture's work runs in many frames: per frame on average. The check's runs once a window: per check.
@@ -1729,14 +1735,14 @@ std::vector<std::string> Manager::Report() {
            d(n.section_samplings, o.section_samplings), d(n.draw_records_no_room, o.draw_records_no_room));
   lines.push_back(line);
   for (auto& [fp, g] : groups_) {
-    if (g.logged || !g.seen[kC] || !g.has_origin) continue;
+    if (g.logged || g.found_frame[kC] == 0 || !g.has_origin) continue;
     g.logged = true;
     snprintf(line, sizeof(line),
              "New group %s (global %u): %u control points, %u prefabs, %u meshes, %u meshlets (pool %u), %u "
              "vertices; origin %.0f %.0f %.0f.",
              Hex(fp).c_str(), g.global, g.counts[kC][0], g.counts[kC][1], g.counts[kC][2], g.counts[kM][1],
-             g.counts[g.seen[kB] ? kB : kS][1], g.counts[g.seen[kB] ? kB : kS][4] / 3, g.origin[0], g.origin[1],
-             g.origin[2]);
+             g.counts[g.found_frame[kB] != 0 ? kB : kS][1], g.counts[g.found_frame[kB] != 0 ? kB : kS][4] / 3,
+             g.origin[0], g.origin[1], g.origin[2]);
     lines.push_back(line);
   }
   for (std::string& note : notes_) lines.push_back(std::move(note));

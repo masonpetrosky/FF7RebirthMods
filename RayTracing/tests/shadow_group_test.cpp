@@ -10,7 +10,10 @@
 //   B. A fresh capture, the shadow pass without its texture coordinates (as the opaque variant): no decode before
 //      StuckFrames (40 here) have passed, then the group is built UV-less (positions as the CPU decodes them, every UV
 //      zero; the log counts one UV-less group in use); then, the coordinates given again, it is built again (a
-//      rebuild the log counts) with every UV the game's, and none is UV-less.
+//      rebuild the log counts) with every UV the game's, and none is UV-less. While it waits, the log's line of groups
+//      waiting longer than StuckFrames names it with how long ago each pass last found it: the base pass never, the
+//      shadow mesh pass lately (session 34's line said only "found by ... 1 1 1 1, last found 0 frames ago" for a
+//      rebuild that waited at the culling pass while the shadow mesh passes alone found its group).
 //   C. With --outside: the same chain and the shadow pass 8498, whose batch draws 8 groups none of them in the chain
 //      (`captures/survey_reference_f8775_shadow_outside`), the surveys of every dispatch every 60 frames: over 120
 //      frames the capture knows the chain's 3 groups alone (a shadow pass makes no group: session 32's log named
@@ -46,6 +49,10 @@ struct Phase {
   std::unique_ptr<ff7rt::test::FakeFrames> frames;
   int uv_less = -1;         // the last Capture line's "UV-less in use"
   uint64_t uv_rebuilds = 0;  // summed over the Capture lines' "rebuilt for their UVs"
+  std::vector<std::string> stuck_lines;  // the lines of groups waiting longer than StuckFrames
+  // The group at the last frame it was building its first generation (waited: there was such a frame).
+  ff7rt::capture::Manager::GroupView waiting;
+  bool waited = false;
 };
 
 bool Open(ff7rt::test::Gpu& gpu, ff7rt::test::FakeGame& game, ff7rt::test::Checks& check, const char* depth,
@@ -71,6 +78,12 @@ bool Open(ff7rt::test::Gpu& gpu, ff7rt::test::FakeGame& game, ff7rt::test::Check
       std::smatch m;
       if (std::regex_search(line, m, uv_less)) p->uv_less = std::stoi(m[1]);
       if (std::regex_search(line, m, rebuilt)) p->uv_rebuilds += std::stoull(m[1]);
+      if (line.find("Groups in one stage longer") != std::string::npos) p->stuck_lines.push_back(line);
+    }
+    ff7rt::capture::Manager::GroupView v;
+    if (p->manager.GroupOf(kGroup, &v) && v.serial == 0 && v.building != 0) {
+      p->waiting = v;
+      p->waited = true;
     }
   };
   return true;
@@ -170,6 +183,33 @@ int main(int argc, char** argv) {
     // Its decode waited StuckFrames (40) in its stage before the shadow pass without UVs was offered it.
     check(!built || b.frames->frame > 40, "B: built after " + std::to_string(b.frames->frame) + " frames, before "
                                               "StuckFrames could pass");
+    // While it waited: the shadow mesh pass found it lately, the base pass never (this fake game has none); and the
+    // line of waiting groups gives, for the group it details (the first waiting, which may be another of the chain's),
+    // how long ago each pass last found it, the base pass never ("-").
+    const int kB = static_cast<int>(PassKind::kBase);
+    check(b.waited && b.waiting.found_ago[kB] == ~0ull && b.waiting.found_ago[kS] <= 10,
+          "B: while it waited, its passes last found it " +
+              (b.waited ? "base " + std::to_string(b.waiting.found_ago[kB]) + ", shadow mesh " +
+                              std::to_string(b.waiting.found_ago[kS]) + " frames ago"
+                        : std::string("(it never waited)")) +
+              ", not the base pass never and the shadow mesh pass lately");
+    static const std::regex ago(
+        R"(The first: group [0-9a-f]{16} [A-Za-z ]+ for \d+ frames \(a [a-z ]+\), last found by the culling, LOD, )"
+        R"(meshlet, base and shadow mesh passes (\S+) (\S+) (\S+) (\S+) (\S+) frames ago \(- never\))");
+    size_t formatted = 0;
+    for (const std::string& line : b.stuck_lines) {
+      std::smatch m;
+      if (std::regex_search(line, m, ago) && m[4] == "-") {
+        if (formatted == 0) std::printf("B: waiting, %s\n", line.substr(line.find("The first:")).c_str());
+        ++formatted;
+      }
+    }
+    check(!b.stuck_lines.empty() && formatted == b.stuck_lines.size(),
+          "B: " + std::to_string(b.stuck_lines.size() - formatted) + " of " + std::to_string(b.stuck_lines.size()) +
+              " lines of waiting groups do not give how long ago each pass found the group (the base pass never)" +
+              (b.stuck_lines.empty()
+                   ? std::string()
+                   : ": " + b.stuck_lines.front().substr(b.stuck_lines.front().find("The first:"))));
     if (built) {
       std::printf("B: built UV-less after %d frames\n", b.frames->frame);
       std::vector<uint64_t> stored;

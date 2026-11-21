@@ -1023,9 +1023,18 @@ compute work comes before it in that list.
   pass's origins. In game (session 33): no group at 0 0 0, none made by a shadow survey, shadow decodes; but walking,
   the shadow passes were surveyed for any waiting request (5,000-7,000 times in 10 s, 0.22-0.26 ms a present with the
   base pass's). *Round 3:* a shadow pass is surveyed for a request only while a shadow pass drew its group lately
-  (`Group::shadow_seen_frame`, `kShadowSeenFrames` 240, from the surveys of every dispatch), else only at those
-  (`shadow_group` C: 2 surveys in 120 frames, round 2's rule 12). In game (session 34): the base and shadow surveys
-  near session 31's 0.05-0.10 ms while walking.
+  (the shadow mesh pass's `Group::found_frame`, `kShadowSeenFrames` 240, from the surveys of every dispatch), else only
+  at those (`shadow_group` C: 2 surveys in 120 frames, round 2's rule 12). In game (session 34, `docs/recon.md`):
+  walking, the shadow passes surveyed 339-4,155 times a window and the base and shadow surveys 0.085-0.19 ms a present
+  (session 33: 0.22-0.26), standing 0.034; no group at 0 0 0, none made by a shadow survey. On the idle GPU a survey
+  takes 0.004-0.015 ms (`survey_test --time`): the log's survey times include their barriers' wait for the game's work
+  before them, so they are an upper bound. Done.
+  *Left as it is:* a group out of the main view (behind the camera, hidden) is found by the shadow mesh passes alone,
+  the shadow views' own chains staying unrecognized (`pass` names the ship's and Kalm's none), so its first build or
+  rebuild waits until the main view's chain finds it again; a rebuild keeps the generation in use meanwhile (session
+  34: a deck group's rebuild waited 2,220 frames while the party stood at the chairs). The line of waiting groups gives
+  per pass how long ago each found the group (`Group::found_frame`; `shadow_group` B), which session 34's line did
+  not. Worth doing only if such waits show in the picture: the shadow views' chains surveyed with their own constants.
 - *Penumbra:* the sun's disk (`SourceRadius`, 0.0047) by one jittered ray a pixel a frame, blue noise over frames, left
   to the game's temporal upscaler (and Ray Reconstruction later): physically about 1 cm per metre, much sharper than
   the game's blurred cascades.

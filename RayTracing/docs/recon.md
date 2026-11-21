@@ -1276,6 +1276,48 @@ Four minutes standing at the deck's start, then a short walk, a clean exit, no e
   separate dark foot with the floor seen between, so not our sun shadows or AO. Open: the game's own, or our Vegetation
   and Hair Fix (it cuts dithered see-through parts at a threshold; F8 switches it in game).
 
+## Session 34 (2026-11-21 10:34-10:38, fa11de0): the shadow surveys' cost; the chairs are the game's; out of view
+
+Installed at the user's OK (02cf3d6 and its ini in `Backups\FF7Rebirth\2026-11-21-before-raytracing-session34`). In
+the world from about 10:35:50, two minutes walking on the deck, then the chairs with F8 (screenshots 10:37:36 and
+10:37:48), a clean exit at 10:38:06, no error or fault (`captures\session34`: the log, the screenshots, crops).
+- Round 3 held: walking, the shadow passes were surveyed 339-4,155 times a 10 s window (session 33: 5,000-7,000) and
+  the base pass surveys and decodes took 0.085-0.19 ms a present (session 33: 0.22-0.26; session 31, before the shadow
+  passes, 0.05-0.10); standing, 126 a window (the surveys of every dispatch) and 0.034 ms. 38 new groups, none at
+  0 0 0 and none made by a shadow survey; 19 decodes at shadow passes; no group left UV-less.
+- What those milliseconds are: `survey_test --time` (new) times a survey without requests on the idle GPU: the base
+  pass's 0.009 ms alone and 0.004 ms each ten in a row (culling 0.013, LOD 0.011, meshlet 0.015 alone). In game the
+  log gives a base pass or shadow survey 0.15-0.19 ms (standing: 12 of them at the surveys of every dispatch, every
+  60 frames, for 0.034 ms a present). The timestamps around a survey take in its first barrier's wait for the game's
+  own work before it in the list, so the log's survey times are an upper bound, mostly the game's draws finishing; a
+  survey itself costs its few microseconds and the drains at its barriers.
+- The chairs' legs: with F8 (the Vegetation and Hair Fix off: Cloud's hair dithered again) the gaps are the same
+  (`chairs_f8_left.png`, `chairs_f8_right.png`, `hair_f8.png`), and RenderDoc capture 7739, every hook DLL off,
+  shows a market chair's leg with the same lighter band above a dark foot (`captures/final_images`, saved by
+  `tools/rdc_final_image.py`): the game's own (most likely a shiny metal foot sleeve reflecting the floor), not our
+  sun shadows or AO (session 33) nor the Vegetation and Hair Fix.
+- Waiting at the end: group 683197498cb8b5a5 (deck, 70 prefabs) "copying for 2,220 frames (a rebuild), found by the
+  culling, LOD, meshlet and base passes: 1 1 1 1, last found 0 frames ago". Its rebuild's mips copy waits for a
+  culling survey that finds it, and in the last 20 s none of 252 requests did (84 culling surveys, all at the surveys
+  of every dispatch, which do survey every dispatch of their frame: 6 culling, 4 LOD, 6 meshlet, 3 base, 9 shadow
+  mesh on the ship; 3 waiting groups each). The add-on surveys the main view's chain alone: the shadow views run
+  chains of their own (ship capture 7739: culling 10957, 13 dispatches; Kalm 8153), whose culling pass has
+  `BatchableCountsParameters` at `$Globals` +432 (the main view's at +400), so `ClassifyPass` leaves them alone (they
+  are among the log's "pipelines with an environment pass's names but other declarations"). A group out of the main
+  view (behind the camera, hidden) that the shadow mesh passes still draw is found by them alone, so its rebuild waits
+  until it is in view again, the generation in use staying in use meanwhile (nothing visible). The line's "last found
+  0 frames ago" was the shadow mesh passes, which the line did not name; it now gives per pass how long ago each found
+  the group ("last found by the culling, LOD, meshlet, base and shadow mesh passes 2220 2220 2220 - 0 frames ago"):
+  one `Group::found_frame` per pass kind replaces the seen flags and `shadow_seen_frame`, and `shadow_group`'s B
+  checks it (it fails when the shadow mesh pass's finds are not recorded).
+- Stale rebuild decodes: 14 of 177 rebuilds (8%; sessions 23 and 30: 4%), all rebuilds, no first build; that group
+  five times in a row (5, 538, 479, 305 and 211 triangles), as once in session 23. Dropped as build 3 (7c) drops
+  them, the generation in use staying. A group's meshlet tables are its own and fixed (this one 1,410 meshlets and as
+  many cull data, its meshlet pool 4,096), so it is the race session 23 found: the game's mesh pool streams between
+  our copy of the resident mips and the decode. Decodes at the shadow passes come at least 30 frames later, which may
+  make it likelier (the 8 windows with stale decodes had 19 decodes there). Not urgent; a decode could be skipped when
+  the culling pass's mips hash changed since its copy.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on

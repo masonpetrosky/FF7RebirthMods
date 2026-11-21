@@ -3,10 +3,13 @@
 // way the game's tables are (one table per resource; arrays one descriptor per rendering group), every descriptor past
 // the dumped groups left uninitialized so GPU-based validation reports any read of an element the dispatch does not
 // reference (tools/export_survey_reference.py writes the views and the expected answers).
-// survey_test <folder> [--gbv]: per pass kind, the survey must find the referenced groups, their fingerprints (the
-// same in every kind), array sizes and (base pass) origins exactly as computed in Python; copy requests must copy
+// survey_test <folder> [--gbv | --time]: per pass kind, the survey must find the referenced groups, their fingerprints
+// (the same in every kind), array sizes and (base pass) origins exactly as computed in Python; copy requests must copy
 // every array bit for bit and report found / not here / sizes differ / out of the arena exactly; a second run must
-// skip the done requests. Exit code 0 when all of it holds and the debug layer reports no errors.
+// skip the done requests. Exit code 0 when all of it holds and the debug layer reports no errors. --time (no debug
+// layer) also times each kind's survey without requests on the idle GPU, alone and ten in a row in one list: what a
+// survey costs by itself, against the GPU time the game's log gives a survey in game (its barriers wait for the game's
+// work before it).
 // SPDX-License-Identifier: MIT
 
 #include <cstdio>
@@ -91,11 +94,22 @@ int main(int argc, char** argv) {
   }
   const std::filesystem::path root = argv[1];
   const bool gbv = argc > 2 && std::string(argv[2]) == "--gbv";
+  const bool timing = argc > 2 && std::string(argv[2]) == "--time";
   // --poison (after --gbv): leave the culling pass's mesh infos of group 1 uninitialized although the dispatch
   // references it, to see GPU-based validation report the read (the test must then FAIL).
   const bool poison = argc > 3 && std::string(argv[3]) == "--poison";
   Gpu gpu;
-  if (!gpu.Init(gbv)) return 2;
+  if (!gpu.Init(gbv, !timing)) return 2;
+  ID3D12QueryHeap* queries = nullptr;
+  ID3D12Resource* stamps = nullptr;
+  UINT64 frequency = 1;
+  constexpr uint32_t kTimedInARow = 10;
+  if (timing) {
+    D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2 * (kTimedInARow + 1), 0};
+    gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+    stamps = gpu.Buffer(D3D12_HEAP_TYPE_READBACK, 8 * 2 * (kTimedInARow + 1), D3D12_RESOURCE_FLAG_NONE);
+    gpu.queue()->GetTimestampFrequency(&frequency);
+  }
   std::string error;
   setvbuf(stdout, nullptr, _IONBF, 0);
   if (!ff7rt::survey::Initialize(gpu.device, &error)) {
@@ -346,9 +360,48 @@ int main(int argc, char** argv) {
     }
     std::printf("%-8s work %u, scanned %u, groups referenced %zu, requests %u: %s\n", k.name, first.work_count,
                 first.scanned, expected.elements.size(), request_count, wrong == 0 ? "ok" : "WRONG");
+    if (timing) {
+      // The survey without requests (as at the surveys of every dispatch): one in a list, then kTimedInARow in one
+      // list (each into its own record), averaged over the runs after a warm-up.
+      constexpr int kRuns = 21;
+      double alone_ms = 0, row_ms = 0, row_each_max = 0;
+      for (int r = 0; r < kRuns; ++r) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          list->SetDescriptorHeaps(1, &heap);
+          ff7rt::survey::Outputs out;
+          out.survey = survey->GetGPUVirtualAddress();
+          out.arena = arena->GetGPUVirtualAddress();
+          out.arena_bytes = kArenaBytes;
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+          out.survey_offset = 0;
+          ff7rt::survey::Record(list, game, out);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+          for (uint32_t i = 0; i < kTimedInARow; ++i) {
+            out.survey_offset = (i % 8) * ff7rt::survey::kRecordStride;
+            ff7rt::survey::Record(list, game, out);
+            list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 2 + i);
+          }
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2 + kTimedInARow, stamps, 0);
+        });
+        uint64_t* t = nullptr;
+        stamps->Map(0, nullptr, reinterpret_cast<void**>(&t));
+        if (r > 0) {
+          const double tick_ms = 1000.0 / double(frequency);
+          alone_ms += double(t[1] - t[0]) * tick_ms;
+          row_ms += double(t[1 + kTimedInARow] - t[1]) * tick_ms / kTimedInARow;
+          for (uint32_t i = 0; i < kTimedInARow; ++i)
+            row_each_max = std::max(row_each_max, double(t[2 + i] - t[1 + i]) * tick_ms);
+        }
+        stamps->Unmap(0, nullptr);
+      }
+      std::printf("%-8s timed: a survey alone %.4f ms, in a row of %u %.4f ms each (the slowest %.4f ms)\n", k.name,
+                  alone_ms / (kRuns - 1), kTimedInARow, row_ms / (kRuns - 1), row_each_max);
+    }
     failures += wrong;
     ++slot;
   }
+  if (queries != nullptr) queries->Release();
+  if (stamps != nullptr) stamps->Release();
   const UINT64 errors = gpu.DebugErrors();
   const bool pass = failures == 0 && errors == 0;
   std::printf("fingerprints the same in all kinds; debug layer errors: %llu%s\n%s\n",

@@ -819,12 +819,11 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       g.first_frame = frame_;
       ++stats_.groups_new;
     }
-    if (s.kind == PassKind::kShadowMesh) g.shadow_seen_frame = frame_;
     g.last_frame = frame_;
     g.replaced_frame = 0;
     const uint32_t arrays = survey::ArrayCount(s.kind);
     bool changed = false;
-    for (uint32_t a = 0; a <= arrays; ++a) changed |= g.seen[k] && g.counts[k][a] != info.count[a];
+    for (uint32_t a = 0; a <= arrays; ++a) changed |= g.found_frame[k] != 0 && g.counts[k][a] != info.count[a];
     if (changed) {
       // Everything built from the old arrays goes: both generations (and, for the culling arrays, the prefabs).
       Note("Group " + Hex(g.fingerprint) + " changed its " + PassName(s.kind) + " arrays: copied and built again.");
@@ -843,7 +842,7 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       ++stats_.arrays_changed;
     }
     for (uint32_t a = 0; a <= arrays; ++a) g.counts[k][a] = info.count[a];
-    g.seen[k] = true;
+    g.found_frame[k] = frame_;
     // The global slot: the group seen there before it has been replaced.
     uint32_t global = 0xFFFFFFFFu;
     // The origin from the main view's passes alone (the base pass's rendering groups, the culling pass's culling
@@ -1081,6 +1080,7 @@ bool Manager::GroupOf(uint64_t fingerprint, GroupView* view) {
   view->blas = g.active.blas_addresses;
   view->has_origin = g.has_origin;
   memcpy(view->origin, g.origin, sizeof(view->origin));
+  for (int k = 0; k < kPassKinds; ++k) view->found_ago[k] = g.found_frame[k] == 0 ? ~0ull : frame_ - g.found_frame[k];
   return true;
 }
 

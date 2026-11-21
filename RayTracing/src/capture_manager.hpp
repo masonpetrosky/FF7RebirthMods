@@ -73,6 +73,10 @@ struct Settings {
   // the environment's instances and the TLAS of the view are built.
   bool frame_scene = true;
   uint32_t character_rebuild_frames = 64;
+  // Build 3 (7b): a spike of the sun's pass starts a check. The offline tests turn it off (FakeSettings): on a GPU
+  // that stalls for a moment it started checks the tests did not plan, whose frames place the sections that cast
+  // nothing too (the sun test's late-list cases failed so once, 2026-11-21).
+  bool spike_checks = true;
 };
 
 // Which frame and view a View constant buffer belongs to (docs/plan.md, "Stage 2 in game": frames by the View's
@@ -388,6 +392,7 @@ class Manager {
     float origin[3] = {};
     std::vector<std::pair<uint32_t, uint32_t>> prefabs;  // first and last mesh
     std::vector<uint64_t> blas;                          // per prefab the BLAS in use (0: none)
+    uint64_t found_ago[kPassKinds] = {};  // per pass kind, frames since its last survey found the group (~0: never)
   };
   bool GroupOf(uint64_t fingerprint, GroupView* view);
   bool CopyOf(uint64_t fingerprint, PassKind kind, uint32_t array, uint32_t* offset, uint32_t* bytes);
@@ -592,7 +597,10 @@ class Manager {
     uint64_t fingerprint = 0;
     uint64_t first_frame = 0, last_frame = 0, replaced_frame = 0;
     uint32_t global = 0xFFFFFFFFu;
-    bool seen[kPassKinds] = {};
+    // Per pass kind, the frame of the last survey of it that found the group (0: none yet; the masked prepass and
+    // the albedo keep theirs in masks and albedo). The stuck line gives them: a group out of the main view is found
+    // by the shadow mesh passes alone (session 34).
+    uint64_t found_frame[kPassKinds] = {};
     uint32_t counts[kPassKinds][5] = {};
     float origin[3] = {};
     bool has_origin = false, logged = false;
@@ -600,7 +608,6 @@ class Manager {
     uint64_t copied_mips_hash = 0;    // the mips the latest copy holds
     uint64_t mips_changed_frame = 0;  // when they first differed (0: they do not)
     uint64_t rebuild_frame = 0;       // when the last generation started
-    uint64_t shadow_seen_frame = 0;   // the last survey of a shadow mesh pass that found it (0: none)
     bool redo_copy = false;  // build 3 (7c): a decode was dropped as stale: the mips are copied again before the next
     CopyRequest copy[kPassKinds];     // culling, LOD, meshlet
     Range copies[kPassKinds][5];      // in copies_ (array 0 = control points)

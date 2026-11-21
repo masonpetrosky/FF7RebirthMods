@@ -36,7 +36,7 @@ inline uint64_t FakeViewKey(const std::vector<uint8_t>& view, uint32_t frame) {
 }
 
 // The capture's settings for the tests on the Kalm frame: room for its groups and its characters and props, a survey
-// every second frame.
+// every second frame, and no check started by a spike of the sun's pass (the GPU's timing must not move the tests).
 inline capture::Settings FakeSettings() {
   capture::Settings settings;
   settings.copies_mb = 64;
@@ -46,6 +46,7 @@ inline capture::Settings FakeSettings() {
   settings.scratch_mb = 128;
   settings.survey_every = 2;
   settings.max_instances = 1 << 16;
+  settings.spike_checks = false;
   return settings;
 }
 

@@ -59,7 +59,9 @@ r view_layout ./build/view_layout_test.exe "$D" $C
 r draw_pipelines ./build/draw_pipelines_test.exe "$D" $C/draw_pipelines_f8775 $C/draw_pipelines_f7739 \
   $C/draw_pipelines_f10115
 # Every dumped environment shader and what it is (the main view's chains, the four base pass variants, the masked
-# prepass, the shadow mesh passes of Kalm and the cruise ship's capture 7739; none of the others).
+# prepass, the shadow mesh passes of Kalm and the cruise ship's capture 7739; none of the others: the shadow views' own
+# chains (Kalm 8114-8293, the ship's 10957, 11094, 10985) have other constants and registers, so their groups are found
+# by the shadow mesh passes alone; docs/recon.md, session 34).
 r pass ./build/pass_test.exe "$D" \
   $C/chain12_f8775/eid_2531/shader_Compute.bin none $C/chain12_f8775/eid_2570/shader_Compute.bin culling \
   $C/chain12_f8775/eid_2600/shader_Compute.bin LOD $C/chain12_f8775/eid_2622/shader_Compute.bin meshlet \
@@ -80,7 +82,10 @@ r pass ./build/pass_test.exe "$D" \
   $C/envpasses_f8775/e8211_ms.bin shadow $C/envpasses_f7739/e11010_ms.bin shadow \
   $C/envpasses_f7739/e11270_ms.bin shadow $C/envpasses_f7739/e11400_ms.bin shadow \
   $C/envpasses_f7739/e2755_ms.bin none $C/envpasses_f7739/e16350_ms.bin base \
-  $C/envpasses_f7739/e10957_cs.bin none $C/envpasses_f7739/e2857_cs.bin none
+  $C/envpasses_f7739/e10957_cs.bin none $C/envpasses_f7739/e2857_cs.bin none \
+  $C/envpasses_f7739/e1634_cs.bin culling $C/envpasses_f7739/e1774_cs.bin LOD \
+  $C/envpasses_f7739/e1665_cs.bin meshlet $C/envpasses_f7739/e11094_cs.bin none \
+  $C/envpasses_f7739/e10985_cs.bin none
 printf 'mode %s\nfailed %s\n' $mode $failed > $O/run.txt
 if [ $failed -eq 0 ]; then echo "all passed"; else echo "$failed failed"; fi
 exit $failed
