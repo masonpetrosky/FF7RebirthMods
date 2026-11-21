@@ -1465,6 +1465,55 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   splits the composite's shaped AO into its two parts and keeps the material's. Step 2's pass also needs the depth,
   the G-buffers and the View, which SampleGI's tables hold (t0-t3, b1): it takes them from those tables as the AO pass
   takes the light draw's. Then the first light of ours (step 2).
+- *Step 2, our first light (brief, 2026-11-21, after session 35).* What the composite wants in B, from its DXIL
+  (Kalm 14568): its diffuse is B / PreExposure x the material's diffuse colour (base colour x (1 - metallic)) x (1 -
+  the specular's mean reflectance), with no 1/pi; the game's sun shader (14481) lights with its uniforms' Color in
+  lux (Kalm: 70,000, white) and multiplies its result by View_PreExposure last. So B / PreExposure is radiance, the
+  irradiance over pi, and ours is B = PreExposure x the mean incoming radiance over cosine-weighted rays (a cosine-
+  weighted estimator of E / pi). Step 2a, one bounce of the sun plus the sky:
+  - The rays: per pixel one at first, cosine-weighted around the shading normal from the depth's surface, as the AO's
+    (`ao.hlsl`: the geometric normal's start and bias, mirrored above the geometric surface, the alpha test, the R2
+    sequence over frames), but to the scene's end (1 km) and the nearest hit.
+  - At a hit: its radiance albedo x E / pi, the albedo stage 4's (`HitAlbedo`), E the sun's: Color x max(0, N . L) x
+    its visibility, one shadow ray toward the sun from the hit (the sun pass's alpha test, a bias from the hit's
+    distance). N the hit triangle's own normal, facing the ray: an environment hit's three positions from the soup
+    (36 bytes a triangle at its UV slot, `Records` + primitive: the soup and the UV soup run in step), turned by the
+    instance's object-to-world; a character's or prop's from its section's geometry (to find in the draws' buffers;
+    until then the face toward the ray).
+  - At a miss: the sky's radiance in the ray's direction. The game's sky light for the composite is
+    View_EnvironmentLightFallbackTexture, a cube (256 x 256 a face, BC6, mips) the composite samples in the
+    reflection direction by roughness, along the normal at mip 4 and at mip 7 for its mean, times
+    exp2(View_EnvironmentLightFallbackContext.x), when its .w is not 0 (Kalm: (0, 11, 3, 1): scale 1, on). SampleGI
+    does not bind it, so a small pass at the composite's dispatch projects it into L2 spherical harmonics (9 RGB
+    values) in a buffer of ours, which the next frame's misses evaluate: a frame late, the sky's low frequencies (what a
+    diffuse bounce integrates; the sun is its own light, not in the cube).
+  - Where it runs: at SampleGI's dispatch, as step 1's pass (B still a UAV; the depth, G-buffers A, B and D and the
+    View from SampleGI's own tables); the sun's Color, Direction and angular radius read on the CPU from the sun's
+    DeferredLightUniforms at its light draw (Position 16, InvRadius 28, Color 32, Direction 48, SourceRadius 96 bytes;
+    Kalm: direction (0.504, 0.646, 0.574) toward the sun, radius 0.0047 rad), the newest given to our pass.
+  - The material's own AO kept: the composite's AO factor is lo + (1 - (1 - lo + a m)^5)^5 (a m - lo), lo = min(a, m),
+    a the AO texture's (the game's or ours), m the material's (G-buffer C's alpha, squared for shading model 9), times
+    the multi-bounce factor max(1, ...); the patch's kOurs takes ours x m (the FMin's second operand) and drops a and
+    the multi-bounce factor.
+  - Denoised by Ray Reconstruction, as the AO. Not in 2a: local lights (2b: each frame's light draws' uniforms gathered
+    at their draws, a light chosen per hit by its estimated contribution, its shadow ray), further bounces (2c: the
+    irradiance cache), glass (stage 6).
+  Checks (offline on Kalm unless said, under GPU-based validation):
+  1. A reference: a path tracer in the tests on the same scene, albedos, sun and sky, at 1,024 rays a pixel on every
+     fourth pixel each way, limited to one bounce for 2a: ours averaged over 256 frames within 2% of it in the median
+     of 64 x 64 tiles where it has light (no bias), and ours' noise in one frame reported (what RR is given).
+  2. Units against the game: where the game's AO is at least 0.95, ours (one bounce) against the game's diffuse
+     before its AO (the patch's kDebugSum): the median ratio reported, and within 0.25-4 (it catches a pi or a
+     pre-exposure wrong; the bake has more bounces and the game's own tuning, so no closer match is asked).
+  3. The sky: the dumped cube decoded and shown (a face as a picture, to see it holds the sky), and the SH's
+     reconstruction against the cube's own mip-4 samples in 64 directions within 10%.
+  4. Hit normals: at the camera's own hits (rays through the pixels), ours against G-buffer A's within 10 degrees on
+     the median where the surface is flat.
+  5. The patch: with B the game's sum (kDebugSum) marked and the AO texture all ones, the output the game's with the
+     same AO texture divided by its multi-bounce factor, within half rounding: exactly the material's AO kept.
+  6. In game (session 36): F2 against the bake outdoors and in the ship's lounge (the user's eye, `shadow_ab.py`), the
+     flicker with RR against the A/A floor, the cost (budget 2 ms at 1080p for one ray a pixel; the AO's two short
+     rays cost 0.45 ms).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
