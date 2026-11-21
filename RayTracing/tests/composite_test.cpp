@@ -20,6 +20,7 @@
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -163,13 +164,17 @@ int main(int argc, char** argv) {
   check(ff7rt::composite::IsComposite(code.data(), code.size()), "the composite is not recognized by its names");
   std::vector<uint8_t> ours, debug;
   std::string why;
-  if (!ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kOurs, &ours, &why) ||
+  const auto started = std::chrono::steady_clock::now();
+  const bool ours_made =
+      ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kOurs, &ours, &why);
+  const double patch_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+  if (!ours_made ||
       !ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kDebugDiffuse, &debug, &why)) {
     std::printf("the patch: %s\n", why.c_str());
     return 1;
   }
-  std::printf("patched: ours %zu bytes, the debug mode %zu (the game's %zu); validated by dxil.dll: %s\n", ours.size(),
-              debug.size(), code.size(), dxc.validating() ? "yes" : "no (signed only)");
+  std::printf("patched in %.1f ms: ours %zu bytes, the debug mode %zu (the game's %zu); validated by dxil.dll: %s\n",
+              patch_ms, ours.size(), debug.size(), code.size(), dxc.validating() ? "yes" : "no (signed only)");
   const Difference untouched = Compare(run(ours, "ours, B the game's"), game);
   std::printf("ours with B as SampleGI left it: %zu texels unlike the game's (largest difference %.3g)\n",
               untouched.differing, untouched.max_absolute);
