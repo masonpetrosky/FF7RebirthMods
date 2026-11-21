@@ -308,9 +308,10 @@ bool Manager::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12
   AlphaLimits(scene->alpha_limits);
   // Stage 4: the sections' albedo, sampled by the pass that comes with the scene's build (one a view's frame), when it
   // is the sun's or the AO's: our ambient light's pass (stage 5) only reads it.
-  const bool samples = built && pass != kGiPass;
+  const bool ambient = pass == kGiSky;  // our ambient light's (AtGiPass)
+  const bool samples = built && !ambient;
   Use(list, albedo_records_, &work->albedo_records, ListWork::State::kReadPixel);
-  Use(list, section_albedo_, &work->sections, pass == kGiPass ? ListWork::State::kReadPixel : ListWork::State::kUav);
+  Use(list, section_albedo_, &work->sections, ambient ? ListWork::State::kReadPixel : ListWork::State::kUav);
   scene->albedo_records = albedo_records_->GetGPUVirtualAddress();
   scene->sections = section_albedo_->GetGPUVirtualAddress();
   scene->section_slots = section_slots_;
@@ -329,7 +330,7 @@ bool Manager::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12
 
 bool Manager::AtGiPass(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
                        uint64_t view_key, SceneView* scene, std::string* why) {
-  if (!AtLightDraw(list, work, view, view_key, scene, why, kGiPass)) return false;
+  if (!AtLightDraw(list, work, view, view_key, scene, why, kGiSky)) return false;
   std::lock_guard lock(mutex_);
   // Our light reads the sections' albedo (AtLightDraw put it in the read state), the albedo tiles and the soup.
   Use(list, albedo_, &work->albedo, ListWork::State::kReadPixel);
@@ -338,6 +339,14 @@ bool Manager::AtGiPass(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GP
   scene->albedo_tile_count = albedo_tiles_;
   scene->soup = soup_->GetGPUVirtualAddress();
   return true;
+}
+
+void Manager::NextPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, TimingKind next) {
+  std::lock_guard lock(mutex_);
+  if (work->pass_timing == kNoWord) return;
+  EndTiming(list, work, work->pass_timing, static_cast<TimingKind>(work->pass_kind));
+  work->pass_timing = BeginTiming(list);
+  work->pass_kind = next;
 }
 
 void Manager::AtPassDone(ID3D12GraphicsCommandList* list, ListWork* work) {

@@ -1601,6 +1601,33 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
      most 2 ms a frame at both; the sky within 10% per channel while the camera turns round at one spot; the deck's
      shade within 5% per channel of the game's colour; the flicker on still pixels at most 1.1x the game's at the
      median and 1.5x at the 99th percentile.
+  Build 2 built 2026-11-21 (`gi.hlsl` Trace, Reuse, Calibrate, Level; `gi_test` on Kalm, GPU-based validation), against
+  its checks:
+  1. No bias, PASSED: the reuse over 256 frames against the reference -0.36%, +0.00%, +0.36% at the 10th, 50th and
+     90th percentiles of the 510 tiles (build 1 alone -0.30%, -0.02%, +0.30%); the game form B exactly the tests'.
+  2. Less noise, HALF PASSED: one frame's relative RMS 0.35 against one ray's 0.72 (0.48x: passed); its error at the
+     99.9th percentile 3.36 against 4.77 (0.70x: FAILED, a third asked). Where the tail is: the pixels took 7.05
+     samples on the mean (all 9 on 48.5%, their own alone on 4.5%: edges, foliage, small far figures, spiky hair), and
+     the pixels taking 9 reach 1.57 at the 99.9th percentile (0.33x one ray's), but 42% of the frame's tail is pixels
+     that took only their own and 41% those taking 2-4. Relaxed surface tests (normals within 45 degrees, plane slope
+     0.5) gave 9 samples on 55.5% but the tail only 0.68x: what is left is one bounce's light where little of the sky
+     is open (the inside of a bush, a corner): a ray finds the sky or a sunlit wall, or a shaded hit worth exactly
+     nothing, a coin toss that more samples of the same kind barely tame. Light at shaded hits (2b's lamps, 2c's
+     further bounces) is what narrows it. The pixels at least 5 times their mean (session 36's fireflies, offline)
+     went from 3,953 to 1,357 (0.34x).
+  3. The sky, PASSED: after 64 frames at 60 a second (the grid's every row 8 times) 3,466 3,947 5,822 nits, its colour
+     within 0.079 of the bake's facing up, moving 0.85% a second on the mean after its first update.
+  Changed from the brief on the way: the checkerboard is gone (with the reuse, its one frame was 0.88x one ray's
+  noise: half the rays are not made up by neighbours); the balance heuristic over every source per sample gave way to
+  pairwise MIS (Bitterli: each neighbour weighed against the pixel's own, weights summing to 1, the samples' mean
+  where the sources sample alike; 1.46 to 0.51 ms on Kalm, the same bias and noise); hair reuses hair (the record
+  holds its hemisphere toward the camera, so its densities are right). The calibration was the hidden cost: 64 rays
+  in each of 8,160 threads left the GPU idle (1.19 ms a run on Kalm; a frame of session 36's 2.9 ms on the deck);
+  now a thread a ray and an eighth of the grid a frame, 0.096 ms. Kalm's GPU time: the rays 0.66 ms (build 1's light
+  0.60), the reuse 0.51, the calibration 0.10; session 36 ran 1.6x Kalm's on the deck and 1.3x in the lounge, so
+  about 2.0 and 1.7 ms are expected there (measured per part in session 37's log). Neither one turn of the
+  neighbours a frame (coherent reads) nor a read-only view of the records, nor pass 2 reusing pass 1's points, made
+  the reuse cheaper: it is its arithmetic.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

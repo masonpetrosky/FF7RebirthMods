@@ -33,13 +33,17 @@ void Record(ID3D12GraphicsCommandList* list, Mode mode, D3D12_GPU_DESCRIPTOR_HAN
 
 // The sky (gi.hlsl, Calibrate and Level; sky_level.hlsli): a uniform radiance over the upper hemisphere, its colour
 // fitted to the bake. The histograms' bins (per channel; three of them), the sky buffer's bytes (float3 its colour in
-// nits, uint its updates), and the Level pass's settings: the colour before any votes (Kalm's bake on surfaces open to
-// the sky), an update's share in log2, the votes an update needs (gathered over frames).
+// nits, uint its updates, float the seconds since the last update; padded), and the Level pass's settings: the colour
+// before any votes (Kalm's bake on surfaces open to the sky), the time constant of its blend (an update moves it
+// 1 - exp(-t / this) of the way in log2, t the seconds since the last), the votes an update needs (gathered over runs).
+// The calibration runs every frame on every kCalibrateEvery-th row of its grid (sky_level.hlsli's), the next row each
+// frame (LightInputs.frame): no frame pays for all of it, and the sky changes over seconds.
 constexpr uint32_t kLevelBins = 256;
-constexpr uint64_t kLevelBytes = 16;
+constexpr uint64_t kLevelBytes = 32;
+constexpr uint32_t kCalibrateEvery = 8;
 struct LevelSettings {
   float first_sky[3] = {4100.0f, 4600.0f, 6400.0f};
-  float blend = 0.05f;
+  float time_constant = 10.0f;
   uint32_t min_votes = 32;
 };
 
@@ -69,16 +73,24 @@ struct LightInputs {
   float max_distance = 100000.0f;                   // cm: 1 km
   uint32_t width = 0, height = 0;                   // the view rect's size: the dispatch
   uint32_t out_pitch = 0;                           // the tests' form: pixels per row in Out
+  // Build 2's reuse (gi.hlsl, Trace and Reuse): the records' buffer (RecordRays sets ours; the tests bind their own)
+  // and its records per row.
+  D3D12_GPU_VIRTUAL_ADDRESS samples = 0;
+  ID3D12Resource* samples_resource = nullptr;  // ours, when RecordRays set it: RecordEnd puts it back to COMMON
+  uint32_t samples_pitch = 0;
+  float dt = 1.0f / 60;  // s since the last block: the sky's blend
 };
-constexpr uint32_t kLightConstants = 20;
+constexpr uint32_t kLightConstants = 21;
+constexpr uint32_t kSampleBytes = 32;  // gi.hlsl's Record
 void PackLightConstants(const LightInputs& in, uint32_t constants[kLightConstants]);
 
-// Light's root signature (all its forms and Calibrate) and its parameters: the four tables (t0, t1, t2, u0), the root
-// SRVs t3-t11, the View b1, the constants b0 space99, the tests' form's Out u1 and Calibrate's histogram u2.
+// Light's root signature (all its forms, Calibrate, Trace and Reuse) and its parameters: the four tables (t0, t1, t2,
+// u0), the root SRVs t3-t11, the View b1, the constants b0 space99, the tests' form's Out u1, Calibrate's histogram u2
+// and the reuse's records u3 (written by Trace, read by Reuse: a read-only view of them read no faster on Kalm).
 enum LightParam : UINT {
   kParamDepth = 0, kParamGBufferA, kParamGBufferB, kParamB, kParamTlas, kParamRecords, kParamUvSoup, kParamMasks,
   kParamAlbedoRecords, kParamAlbedoTiles, kParamSectionAlbedo, kParamSoup, kParamSkyLevel, kParamView, kParamConstants,
-  kParamOut, kParamHistogram,
+  kParamOut, kParamHistogram, kParamSamples,
 };
 ID3D12RootSignature* LightRoot();
 
@@ -86,16 +98,32 @@ ID3D12RootSignature* LightRoot();
 void BindLight(ID3D12GraphicsCommandList* list, const LightInputs& in);
 
 // The passes one at a time (the tests'), their buffers in the states they need: Calibrate's votes (`in.b` the bake,
-// `in.histogram` a UAV), Level (the histogram and the level UAVs), our first light into B.
+// `in.histogram` a UAV), Level (the histogram and the level UAVs), our first light into B (without the reuse); Trace
+// into `in.samples` and Reuse from it into B (with it; a UAV barrier between them is the caller's).
 void RecordCalibrate(ID3D12GraphicsCommandList* list, const LightInputs& in);
 void RecordLevel(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS histogram, D3D12_GPU_VIRTUAL_ADDRESS level,
-                 const LevelSettings& settings);
+                 const LevelSettings& settings, float dt);
 void RecordLight(ID3D12GraphicsCommandList* list, const LightInputs& in);
+void RecordTrace(ID3D12GraphicsCommandList* list, const LightInputs& in);
+void RecordReuse(ID3D12GraphicsCommandList* list, const LightInputs& in);
+
+// Our records' buffer for `bytes` (made on first use, larger when a view needs more; the smaller kept until Shutdown,
+// as a list in flight may use it), in the COMMON state between our blocks; nullptr if it could not be made.
+ID3D12Resource* SamplesBuffer(uint64_t bytes);
 
 // What the add-on records at SampleGI's dispatch, right after the game's (`in` with the game's descriptors, the scene;
-// our buffers taken from Initialize's): Calibrate, Level, then our first light into B, with our buffers' barriers,
-// from COMMON and back to it.
-void RecordAtSampleGi(ID3D12GraphicsCommandList* list, LightInputs in, const LevelSettings& settings);
+// our buffers taken from Initialize's and SamplesBuffer), in parts the add-on times one by one, our buffers from
+// COMMON and back to it:
+//   RecordSky: the calibration (an eighth of its grid) and the level; sets in.sky_level and in.histogram;
+//   RecordRays: with `reuse` Trace into our records (sets in.samples and in.samples_pitch; false without them),
+//       else our first light into B (Light);
+//   RecordReuse after it, with `reuse`;
+//   RecordEnd: the sky into the log's readback ring, our buffers back to COMMON.
+void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSettings& settings);
+bool RecordRays(ID3D12GraphicsCommandList* list, LightInputs& in, bool reuse);
+void RecordEnd(ID3D12GraphicsCommandList* list, const LightInputs& in);
+// All of them in order (the tests').
+void RecordAtSampleGi(ID3D12GraphicsCommandList* list, LightInputs in, const LevelSettings& settings, bool reuse);
 
 // The sky as RecordAtSampleGi's block left it some blocks ago (its end copies the sky into a readback ring; the oldest
 // slot is read, done on the GPU by then): its colour (nits) and updates. False before the ring has gone round once.

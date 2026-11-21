@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 #include "compute.hpp"
@@ -11,15 +12,20 @@
 #include "kGiLevel.h"
 #include "kGiLight.h"
 #include "kGiMarker.h"
+#include "kGiReuse.h"
+#include "kGiTrace.h"
 
 namespace ff7rt::gi {
 namespace {
 
+ID3D12Device* g_device = nullptr;  // Initialize's (not held: Shutdown comes with the device's end)
 ID3D12RootSignature* g_root = nullptr;  // the marker's
 ID3D12PipelineState* g_marker = nullptr;
 ID3D12RootSignature* g_light_root = nullptr;
 ID3D12PipelineState* g_light = nullptr;
 ID3D12PipelineState* g_calibrate = nullptr;
+ID3D12PipelineState* g_trace = nullptr;
+ID3D12PipelineState* g_reuse = nullptr;
 ID3D12RootSignature* g_level_root = nullptr;
 ID3D12PipelineState* g_level = nullptr;
 ID3D12Resource* g_histogram = nullptr;
@@ -29,12 +35,17 @@ constexpr uint32_t kReadbackSlots = 8;
 ID3D12Resource* g_sky_readback = nullptr;
 const uint8_t* g_sky_mapped = nullptr;
 std::atomic<uint64_t> g_blocks{0};
+// The reuse's records (SamplesBuffer): the one in use and its size, and smaller ones a list in flight may still use.
+std::mutex g_samples_mutex;
+ID3D12Resource* g_samples = nullptr;
+uint64_t g_samples_bytes = 0;
+std::vector<ID3D12Resource*> g_retired_samples;
 
 // The game's descriptors, written into its own heap for each dispatch: volatile.
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
 constexpr uint32_t kCalibrationStep = 16;  // sky_level.hlsli's
-constexpr uint32_t kLevelConstants = 5;    // gi.hlsl's LevelConstants
+constexpr uint32_t kLevelConstants = 6;    // gi.hlsl's LevelConstants
 
 uint32_t Bits(float f) {
   uint32_t u;
@@ -46,14 +57,15 @@ uint32_t Bits(float f) {
 
 bool Initialize(ID3D12Device* device, std::string* error) {
   Shutdown();
+  g_device = device;
   // The marker: one table, B's UAV (the game's descriptor).
   static const D3D12_DESCRIPTOR_RANGE1 b = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, kVolatile, 0};
   g_root = compute::MakeRootSignature(device, {compute::RootTable(&b)}, "the ambient light's", error);
   if (g_root == nullptr) return false;
   g_marker = compute::MakePipeline(device, g_root, kGiMarker, sizeof(kGiMarker), "the ambient light's marker", error);
   if (g_marker == nullptr) return false;
-  // Our first light and Calibrate: the game's depth, G-buffers A and B and B (a table each), our buffers as root views,
-  // the View, the constants, the tests' Out and the votes.
+  // Our first light, Calibrate, Trace and Reuse: the game's depth, G-buffers A and B and B (a table each), our
+  // buffers as root views, the View, the constants, the tests' Out, the votes and the reuse's records.
   static const D3D12_DESCRIPTOR_RANGE1 ranges[4] = {
       {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, kVolatile, 0},
       {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, kVolatile, 0},
@@ -67,13 +79,18 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   params.push_back(compute::RootConstants(0, 99, kLightConstants));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2));
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 3));
   g_light_root = compute::MakeRootSignature(device, params, "our first light's", error);
   if (g_light_root == nullptr) return false;
   g_light = compute::MakePipeline(device, g_light_root, kGiLight, sizeof(kGiLight), "our first light", error);
-  g_calibrate = g_light == nullptr ? nullptr
-                                   : compute::MakePipeline(device, g_light_root, kGiCalibrate, sizeof(kGiCalibrate),
-                                                           "the sky's calibration", error);
+  if (g_light == nullptr) return false;
+  g_calibrate =
+      compute::MakePipeline(device, g_light_root, kGiCalibrate, sizeof(kGiCalibrate), "the sky's calibration", error);
   if (g_calibrate == nullptr) return false;
+  g_trace = compute::MakePipeline(device, g_light_root, kGiTrace, sizeof(kGiTrace), "our first light's rays", error);
+  if (g_trace == nullptr) return false;
+  g_reuse = compute::MakePipeline(device, g_light_root, kGiReuse, sizeof(kGiReuse), "our first light's reuse", error);
+  if (g_reuse == nullptr) return false;
   // The sky's level: the votes and the sky (root UAVs), its settings.
   g_level_root = compute::MakeRootSignature(device,
                                             {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0),
@@ -112,19 +129,45 @@ void Shutdown() {
   g_sky_mapped = nullptr;
   for (IUnknown* p :
        {static_cast<IUnknown*>(g_marker), static_cast<IUnknown*>(g_root), static_cast<IUnknown*>(g_light),
-        static_cast<IUnknown*>(g_calibrate), static_cast<IUnknown*>(g_light_root), static_cast<IUnknown*>(g_level),
-        static_cast<IUnknown*>(g_level_root), static_cast<IUnknown*>(g_histogram),
-        static_cast<IUnknown*>(g_level_buffer), static_cast<IUnknown*>(g_sky_readback)})
+        static_cast<IUnknown*>(g_calibrate), static_cast<IUnknown*>(g_trace), static_cast<IUnknown*>(g_reuse),
+        static_cast<IUnknown*>(g_light_root), static_cast<IUnknown*>(g_level), static_cast<IUnknown*>(g_level_root),
+        static_cast<IUnknown*>(g_histogram), static_cast<IUnknown*>(g_level_buffer),
+        static_cast<IUnknown*>(g_sky_readback)})
     compute::Release(p);
-  g_marker = g_light = g_calibrate = g_level = nullptr;
+  g_marker = g_light = g_calibrate = g_trace = g_reuse = g_level = nullptr;
   g_root = g_light_root = g_level_root = nullptr;
   g_histogram = g_level_buffer = g_sky_readback = nullptr;
+  {
+    std::lock_guard lock(g_samples_mutex);
+    compute::Release(g_samples);
+    for (ID3D12Resource* r : g_retired_samples) compute::Release(r);
+    g_samples = nullptr;
+    g_samples_bytes = 0;
+    g_retired_samples.clear();
+  }
+  g_device = nullptr;
 }
 
-bool ready() { return g_marker != nullptr && g_light != nullptr && g_level != nullptr; }
+bool ready() {
+  return g_marker != nullptr && g_light != nullptr && g_level != nullptr && g_trace != nullptr && g_reuse != nullptr;
+}
 
 ID3D12Resource* HistogramBuffer() { return g_histogram; }
 ID3D12Resource* LevelBuffer() { return g_level_buffer; }
+
+ID3D12Resource* SamplesBuffer(uint64_t bytes) {
+  std::lock_guard lock(g_samples_mutex);
+  if (g_samples != nullptr && g_samples_bytes >= bytes) return g_samples;
+  if (g_device == nullptr || bytes == 0) return nullptr;
+  ID3D12Resource* made = compute::MakeBuffer(g_device, D3D12_HEAP_TYPE_DEFAULT, bytes,
+                                             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  if (made == nullptr) return nullptr;
+  made->SetName(L"FF7RT ambient light samples");
+  if (g_samples != nullptr) g_retired_samples.push_back(g_samples);
+  g_samples = made;
+  g_samples_bytes = bytes;
+  return g_samples;
+}
 
 void Record(ID3D12GraphicsCommandList* list, Mode mode, D3D12_GPU_DESCRIPTOR_HANDLE b, uint32_t width,
             uint32_t height) {
@@ -152,6 +195,7 @@ void PackLightConstants(const LightInputs& in, uint32_t c[kLightConstants]) {
   c[15] = Bits(in.sky_on ? 1.0f : 0.0f);
   for (int i = 0; i < 3; ++i) c[16 + i] = Bits(in.to_sun[i]);
   c[19] = Bits(in.max_distance);
+  c[20] = in.samples_pitch;
 }
 
 ID3D12RootSignature* LightRoot() { return g_light_root; }
@@ -176,19 +220,21 @@ void RecordCalibrate(ID3D12GraphicsCommandList* list, const LightInputs& in) {
   if (g_calibrate == nullptr || in.width == 0 || in.height == 0 || in.histogram == 0) return;
   BindLight(list, in);
   list->SetPipelineState(g_calibrate);
+  // A thread group a grid pixel (its 64 rays), every kCalibrateEvery-th row of the grid.
   const uint32_t grid_x = (in.width + kCalibrationStep - 1) / kCalibrationStep;
   const uint32_t grid_y = (in.height + kCalibrationStep - 1) / kCalibrationStep;
-  list->Dispatch((grid_x + 7) / 8, (grid_y + 7) / 8, 1);
+  list->Dispatch(grid_x, (grid_y + kCalibrateEvery - 1) / kCalibrateEvery, 1);
 }
 
 void RecordLevel(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS histogram, D3D12_GPU_VIRTUAL_ADDRESS level,
-                 const LevelSettings& settings) {
+                 const LevelSettings& settings, float dt) {
   if (g_level == nullptr) return;
   list->SetComputeRootSignature(g_level_root);
   list->SetComputeRootUnorderedAccessView(0, histogram);
   list->SetComputeRootUnorderedAccessView(1, level);
   const uint32_t constants[kLevelConstants] = {Bits(settings.first_sky[0]), Bits(settings.first_sky[1]),
-                                               Bits(settings.first_sky[2]), Bits(settings.blend), settings.min_votes};
+                                               Bits(settings.first_sky[2]), Bits(settings.time_constant),
+                                               settings.min_votes, Bits(dt)};
   list->SetComputeRoot32BitConstants(2, kLevelConstants, constants, 0);
   list->SetPipelineState(g_level);
   list->Dispatch(1, 1, 1);
@@ -201,27 +247,69 @@ void RecordLight(ID3D12GraphicsCommandList* list, const LightInputs& in) {
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
 }
 
-void RecordAtSampleGi(ID3D12GraphicsCommandList* list, LightInputs in, const LevelSettings& settings) {
-  if (!ready() || g_histogram == nullptr || g_level_buffer == nullptr) return;
+void RecordTrace(ID3D12GraphicsCommandList* list, const LightInputs& in) {
+  if (g_trace == nullptr || in.width == 0 || in.height == 0 || in.samples == 0) return;
+  BindLight(list, in);
+  list->SetComputeRootUnorderedAccessView(kParamSamples, in.samples);
+  list->SetPipelineState(g_trace);
+  list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+}
+
+void RecordReuse(ID3D12GraphicsCommandList* list, const LightInputs& in) {
+  if (g_reuse == nullptr || in.width == 0 || in.height == 0 || in.samples == 0) return;
+  BindLight(list, in);
+  list->SetComputeRootUnorderedAccessView(kParamSamples, in.samples);
+  list->SetPipelineState(g_reuse);
+  list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+}
+
+void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSettings& settings) {
   in.sky_level = g_level_buffer->GetGPUVirtualAddress();
   in.histogram = g_histogram->GetGPUVirtualAddress();
   // From COMMON (where our blocks leave them, and buffers decay to): the votes and the sky written, then the sky read
-  // by our light; back to COMMON for the next list that uses them.
+  // by our light.
   compute::Transition(list, g_histogram, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   RecordCalibrate(list, in);
   compute::UavBarrier(list);
-  RecordLevel(list, in.histogram, in.sky_level, settings);
+  RecordLevel(list, in.histogram, in.sky_level, settings, in.dt);
   compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-  RecordLight(list, in);
+}
+
+bool RecordRays(ID3D12GraphicsCommandList* list, LightInputs& in, bool reuse) {
+  if (!reuse) {
+    RecordLight(list, in);
+    return true;
+  }
+  ID3D12Resource* samples = SamplesBuffer(uint64_t{in.width} * in.height * kSampleBytes);
+  if (samples == nullptr) return false;
+  in.samples = samples->GetGPUVirtualAddress();
+  in.samples_resource = samples;
+  in.samples_pitch = in.width;
+  compute::Transition(list, samples, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  RecordTrace(list, in);
+  compute::UavBarrier(list);
+  return true;
+}
+
+void RecordEnd(ID3D12GraphicsCommandList* list, const LightInputs& in) {
   compute::Transition(list, g_histogram, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  if (in.samples_resource != nullptr)
+    compute::Transition(list, in.samples_resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   // The sky into the log's readback ring.
   compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                       D3D12_RESOURCE_STATE_COPY_SOURCE);
   const uint64_t block = g_blocks.fetch_add(1);
   list->CopyBufferRegion(g_sky_readback, (block % kReadbackSlots) * kLevelBytes, g_level_buffer, 0, kLevelBytes);
   compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+}
+
+void RecordAtSampleGi(ID3D12GraphicsCommandList* list, LightInputs in, const LevelSettings& settings, bool reuse) {
+  if (!ready() || g_histogram == nullptr || g_level_buffer == nullptr) return;
+  RecordSky(list, in, settings);
+  if (RecordRays(list, in, reuse) && reuse) RecordReuse(list, in);
+  RecordEnd(list, in);
 }
 
 bool ReadSky(float rgb[3], uint32_t* updates) {

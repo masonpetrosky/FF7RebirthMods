@@ -46,10 +46,10 @@ float3 HitNormal(inout Query query, float3 direction) {
 }
 
 // The radiance leaving a committed hit toward the ray's start (nits): its albedo x the sun's irradiance there / pi.
-// `hit` the hit's point, `bias` (cm) how far off the hit the shadow ray starts.
+// `hit` the hit's point, `bias` (cm) how far off the hit the shadow ray starts; `n` gets the hit's normal (HitNormal).
 template <typename Query>
-float3 HitRadiance(inout Query query, float3 direction, float3 hit, float bias) {
-  const float3 n = HitNormal(query, direction);
+float3 HitRadiance(inout Query query, float3 direction, float3 hit, float bias, out float3 n) {
+  n = HitNormal(query, direction);
   const float facing = dot(n, to_sun);
   if (facing <= 0) return 0;
   RayDesc shadow;
@@ -63,4 +63,10 @@ float3 HitRadiance(inout Query query, float3 direction, float3 hit, float bias) 
   const float3 albedo = HitAlbedo(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
                                   query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics());
   return albedo * sun_color * (facing / 3.14159265);
+}
+
+template <typename Query>
+float3 HitRadiance(inout Query query, float3 direction, float3 hit, float bias) {
+  float3 n;
+  return HitRadiance(query, direction, hit, bias, n);
 }

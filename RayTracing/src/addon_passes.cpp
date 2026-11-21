@@ -230,8 +230,8 @@ bool ComputeEntry(device* dev, const ff7rt::Descriptors& descriptors, const Comm
 // Stage 5 (docs/plan.md, "Step 1 in game", "Step 2"): at SampleGI's dispatch, while our ambient light is on, the
 // game's dispatch, then ours writing EnvironmentIrradianceB through the game's own UAV descriptor of it (still in
 // that state; no resource of ours needed): step 1's marker, or our first light (the view's scene from the manager,
-// then gi::RecordAtSampleGi: the sky's calibration from the bake in B, its level, our light into B); then the game's
-// compute state back. True: the original call is skipped, issued here first.
+// then gi.hpp's parts, each timed: the sky's calibration from the bake in B and its level, our rays, the reuse into B);
+// then the game's compute state back. True: the original call is skipped, issued here first.
 bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z) {
   ++g_sample_gi_dispatches;
   if (!g_gi_on.load(std::memory_order_relaxed) || !g_gi_ready || g_gi_mode == ff7rt::gi::Mode::kOff || !data.usable)
@@ -327,9 +327,31 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       memcpy(in.to_sun, sun.to_sun, sizeof(in.to_sun));
       in.width = width;
       in.height = height;
+      // The seconds since the last block (the sky's blend), at most a quarter (a pause or a load is not an hour).
+      static std::atomic<int64_t> last_block{0};
+      LARGE_INTEGER now = {}, frequency = {};
+      QueryPerformanceCounter(&now);
+      QueryPerformanceFrequency(&frequency);
+      const int64_t before = last_block.exchange(now.QuadPart);
+      in.dt = before == 0 ? 1.0f / 60
+                          : static_cast<float>(std::clamp(static_cast<double>(now.QuadPart - before) /
+                                                              static_cast<double>(frequency.QuadPart),
+                                                          0.0, 0.25));
+      // Our block in its parts, each timed (the manager's pass timing began as kGiSky in AtGiPass).
       Mark(list, Marker::kAmbientPass);
-      ff7rt::gi::RecordAtSampleGi(list, in, ff7rt::gi::LevelSettings{});
+      ff7rt::gi::RecordSky(list, in, ff7rt::gi::LevelSettings{});
+      g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiRays);
+      const bool rays = ff7rt::gi::RecordRays(list, in, g_gi_reuse);
+      if (rays && g_gi_reuse) {
+        g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiReuse);
+        ff7rt::gi::RecordReuse(list, in);
+      }
+      ff7rt::gi::RecordEnd(list, in);
       g_manager.AtPassDone(list, &data.work);
+      if (!rays) {
+        ours = false;
+        why = "our ambient light's samples buffer could not be made";
+      }
     }
   }
   ff7rt::compute::UavBarrier(list);

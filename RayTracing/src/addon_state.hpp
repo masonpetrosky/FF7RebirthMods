@@ -80,7 +80,10 @@ inline ff7rt::gi::Mode g_gi_mode = ff7rt::gi::Mode::kMarker;
 
 inline std::atomic<bool> g_gi_ready{false};
 
-inline uint32_t g_gi_rays = 1;  // GiRays: our first light's rays a pixel a frame
+inline uint32_t g_gi_rays = 1;  // GiRays: our first light's rays a pixel a frame (without the reuse)
+// Build 2 (docs/plan.md, "Step 2a build 2"): GiReuse, each pixel's light from its neighbours' rays too (one ray a
+// pixel a frame).
+inline bool g_gi_reuse = true;
 
 // The sun our light shines (step 2a): its DeferredLightUniforms' Color (lux) and Direction (toward it), read on the CPU
 // at each of its light draws (whether our sun pass runs or not); seen once any was read.

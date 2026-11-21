@@ -59,6 +59,7 @@ struct SurfaceRays {
   float distance;    // from the camera, cm
   float bias;        // cm: the start's lift, and a hit nearer than it is the surface itself
   uint2 rotation;    // the pixel's rotation of the sequence, 0.32 fixed point
+  bool hair;         // Unreal's hair shading model: its hemisphere faces the camera
 };
 
 SurfaceRays SurfaceRaysAt(uint2 pixel, float device_z, float normal_bias, float normal_scale) {
@@ -67,9 +68,9 @@ SurfaceRays SurfaceRaysAt(uint2 pixel, float device_z, float normal_bias, float 
   const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface;
   s.distance = length(to_camera);
   const uint model = uint(round(GBufferB.Load(int3(pixel, 0)).a * 255)) & 15u;
+  s.hair = model == kHair;
   // Hair's G-buffer holds its tangent: its hemisphere faces the camera.
-  float3 normal = model == kHair ? to_camera / max(s.distance, 1e-3)
-                                 : normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
+  float3 normal = s.hair ? to_camera / max(s.distance, 1e-3) : normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
   if (dot(normal, to_camera) < 0) normal = -normal;  // a back face seen (two-sided foliage): its viewer's side
   s.normal = normal;
   // The rays spread around the shading normal (normal maps), but start off the geometric surface and never go below

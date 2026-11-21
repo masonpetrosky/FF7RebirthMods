@@ -56,6 +56,20 @@ const char* GiModeName(ff7rt::gi::Mode mode) {
 // Our first light traces the view's scene.
 bool GiTraces() { return g_gi_enabled && g_gi_mode == ff7rt::gi::Mode::kLight; }
 
+// The sky's lowest and highest colour (nits, per channel) over a log window, read at every present: how steady it is
+// while the camera turns (build 2's check).
+struct SkyRange {
+  float low[3] = {}, high[3] = {};
+  bool any = false;
+  void Add(const float rgb[3]) {
+    for (int c = 0; c < 3; ++c) {
+      low[c] = any ? std::min(low[c], rgb[c]) : rgb[c];
+      high[c] = any ? std::max(high[c], rgb[c]) : rgb[c];
+    }
+    any = true;
+  }
+};
+
 // The scene every frame while any of ours that trace it is on.
 void SceneOnForOurs() { g_manager.SetSceneOn(g_sun_enabled || g_ao_enabled || (GiTraces() && g_gi_on)); }
 
@@ -234,6 +248,12 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
   static uint64_t last_kind_ticks[kCbKinds] = {};
   static const double frequency = Frequency();
   ++frames;
+  static SkyRange sky_range;
+  if (GiTraces()) {
+    float rgb[3];
+    uint32_t updates = 0;
+    if (ff7rt::gi::ReadSky(rgb, &updates)) sky_range.Add(rgb);
+  }
   const uint64_t now = Now();
   const double seconds = (now - window_start) / frequency;
   if (seconds < g_log_seconds) return;
@@ -409,10 +429,17 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
       float sky[3] = {};
       uint32_t sky_updates = 0;
       if (GiTraces() && ff7rt::gi::ReadSky(sky, &sky_updates)) {
-        snprintf(line, sizeof(line), " The sky %.0f %.0f %.0f nits, updated %u times.", sky[0], sky[1], sky[2],
+        snprintf(line, sizeof(line), " The sky %.0f %.0f %.0f nits, updated %u times", sky[0], sky[1], sky[2],
                  sky_updates);
         gi_line += line;
+        if (sky_range.any) {
+          snprintf(line, sizeof(line), " (over the window %.0f-%.0f, %.0f-%.0f, %.0f-%.0f)", sky_range.low[0],
+                   sky_range.high[0], sky_range.low[1], sky_range.high[1], sky_range.low[2], sky_range.high[2]);
+          gi_line += line;
+        }
+        gi_line += ".";
       }
+      sky_range = SkyRange{};
       // The sun it shines, as read at the sun's light draw (DeferredLightUniforms' Color and Direction).
       SunLight sun;
       {
@@ -495,6 +522,7 @@ void Initialize(HMODULE module) {
   g_gi_key = std::clamp(ReadIniInt(L"GiKey", VK_F2), 0, 255);
   g_gi_mode = static_cast<ff7rt::gi::Mode>(std::clamp(ReadIniInt(L"GiMode", 1), 0, 2));
   g_gi_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"GiRays", 1), 1, 16));
+  g_gi_reuse = ReadIniInt(L"GiReuse", 1) != 0;
   g_settings.frame_scene = g_sun_enabled || g_ao_enabled || GiTraces();
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
@@ -526,7 +554,9 @@ void Initialize(HMODULE module) {
         !g_gi_enabled ? "ambient light off"
                       : std::string("ambient light ") + (g_gi_on ? "ours" : "the game's") + " at the start (key " +
                             std::to_string(g_gi_key) + "), our pass writing " + GiModeName(g_gi_mode) +
-                            (GiTraces() ? ", " + std::to_string(g_gi_rays) + " rays a pixel" : std::string());
+                            (!GiTraces()   ? std::string()
+                             : g_gi_reuse ? std::string(", one ray a pixel, each pixel's light reused by its neighbours")
+                                          : ", " + std::to_string(g_gi_rays) + " rays a pixel, no reuse");
     Log(reshade::log::level::info, std::string("Loaded, built from commit " FF7RT_COMMIT "; ") + sun + "; " + ambient +
                                        "; capture " +
                                        (g_capture_enabled ? "on" : "off") + ", survey every " +

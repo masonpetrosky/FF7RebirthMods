@@ -46,11 +46,12 @@ cbuffer Constants : register(b0, space99) {
   float sky_on;
   float3 to_sun;
   float max_distance;
-  // The reference's own.
-  float3 sky_color;      // the sky's colour (nits), as Level found it
+  uint samples_pitch;
+  // The reference's own (its single words first: a float3 starts a new 16-byte row, tests/gi_test.cpp packs to match).
   uint step;             // every step-th pixel each way
   uint ref_pitch;        // reference pixels per row in Out
   uint seed;
+  float3 sky_color;      // the sky's colour (nits), as Level found it
 };
 
 #include "alpha.hlsli"

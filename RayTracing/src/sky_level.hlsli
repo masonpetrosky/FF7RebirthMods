@@ -6,7 +6,8 @@ static const uint kLevelBins = 256;
 static const float kLevelLogMin = 0;                   // log2 of the first bin's start: 1 nit
 static const float kLevelLogStep = 24.0 / kLevelBins;  // to 2^24 nits, about 7% a bin
 static const uint kCalibrationStep = 16;               // every 16th pixel each way
-static const uint kCalibrationRays = 64;
+static const uint kCalibrationRays = 64;               // a pixel's: Calibrate's thread group, a ray a thread
+static const uint kCalibrateEvery = 8;                 // a frame calibrates every 8th row of the grid (gi.hpp's)
 
 float Luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
