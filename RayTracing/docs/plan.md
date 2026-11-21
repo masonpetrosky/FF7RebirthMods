@@ -1424,7 +1424,10 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   diffuse's luminance) as before the dispatch on every texel, its colour above the game's nowhere and below it on 98%
   of the texels (the reflections alone); (5) SampleGI and the base pass not taken for the composite and refused, and
   the composite without its AmbiguousLightB load refused, each with its reason. The patch takes 12 ms (validated).
-- *Step 1 in game (built 2026-11-21; session 35 checks it).* The game makes its pipelines from a pipeline library,
+- *Step 1 in game (built 2026-11-21, d0d1ea9; session 35 PASSED, docs/recon.md: in the ship's lounge our pass ran at
+  every SampleGI dispatch and the patched clone was bound as often, none skipped, no error or fault; ours lighter
+  than the game's by 36% at the median there, as our 500 cm AO darkens the enclosed room; no flicker of its own;
+  GPU cost 0.02-0.05 ms).* The game makes its pipelines from a pipeline library,
   which `create_pipeline` cannot change (the Vegetation and Hair Fix's finding), so at the composite's `init_pipeline`
   (recognized by `composite::IsComposite`) the add-on patches its compute shader and creates a clone with the game's
   root signature (`t_making_clone` keeps the clone's own `init_pipeline`, if one comes, from being taken for a game

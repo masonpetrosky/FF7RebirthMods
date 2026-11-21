@@ -1318,6 +1318,36 @@ the world from about 10:35:50, two minutes walking on the deck, then the chairs 
   make it likelier (the 8 windows with stale decodes had 19 decodes there). Not urgent; a decode could be skipped when
   the culling pass's mips hash changed since its copy.
 
+## Session 35 (2026-11-21 15:17-15:20, d0d1ea9): stage 5 step 1 in game, the ambient light's path
+
+Installed at the user's OK (fa11de0 and its ini in `Backups\FF7Rebirth\2026-11-21-before-raytracing-session35`; the
+ini adds `Gi=1`, `GiOn=0`, F2 `GiKey`, `GiMode=1`). The game from 15:17:10, the party standing in the cruise ship's
+lounge (an interior, our sun shadows and AO on); the scripted runs, keys pressed by the tools alone:
+FF7RebirthMods' `noise_session.py --toggle gi=0x71 --rounds 2` (15:18:20-15:18:40: the game's, ours, the game's,
+ours, the game's, 16 HDR frames each) and `perf_session.py --only 8 --profile 0` (15:18:58-15:19:48); the user quit
+at 15:20:13, a clean exit, no error and no GPU fault (`captures\session35`: the log, `noise\ab`, `perf`).
+- The path: one composite pipeline in the run, patched (none refused), one SampleGI pipeline, SampleGI dispatched
+  about 85 times a second (once a frame). With ours on, our pass ran at every SampleGI dispatch and the clone was
+  bound as often (339, 336, 46 + 827, 33 + 830 in the 10 s windows), none skipped; each F2 press logged. Our pass
+  works in game, and the patched composite takes it: step 1's check passed.
+- The picture, ours against the game's (`tools/shadow_ab.py --ours gi-on --theirs base`, means of 2 and 3 states):
+  brighter by over 0.05 PQ on 4.7% of the pixels (the scatter's 1.1%), beyond the scatter in 306 of 576 tiles;
+  darker on 0.81% (the scatter's 0.80%), the tiles beyond it Cloud's sword swaying; median |difference| 0.020 PQ
+  against 0.0005. As luminance ratios over the 47% of the pixels the game lights above 0.8 nits: 1.36 at the median
+  (0.98 at the 5th percentile, 1.99 at the 95th), above 1.25 on 67%; the A/A pair 1.00 (0.88 and 1.07). The lounge's
+  people, walls, floor and furniture all lighter, the people most; the sea through the window unchanged.
+- Why far more than Kalm's open areas offline (-1.7% at the median, composite_test check 6): there the composite's
+  AO was the game's screen-space AO outdoors; here it is ours (stage 3, 500 cm), which darkens an enclosed room
+  broadly (session 28: ours darker indoors than the game's, counting the enclosure the bake already holds), with the
+  material's AO in the same factor, and the marker drops all of it with the steering. So indoors the bake without
+  any AO is about a third brighter than the game's picture with ours: what the AO takes from the bake there. Step 2's
+  light brings its own visibility (its rays), so neither the bake's double-counted enclosure nor a separate AO factor
+  stays; the material's AO is to be kept (docs/plan.md, stage 5).
+- No flicker of its own: the flicker only with ours 0.00027 and 0.00015 against an A/A floor of 0.00019.
+- Cost: GPU busy +0.02 and +0.05 ms with ours on, fps +0.09 and -1.40 (the second round's CPU busy +0.22 ms; the
+  game's own segments 86.6-86.8 fps), present mode Hardware: Independent Flip throughout: our pass and the clone cost
+  about nothing.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on
