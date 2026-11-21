@@ -146,7 +146,10 @@ struct ListWork {
   uint64_t draw_view_key = 0;
   uint64_t kept_serial = 0;
   bool check_sampled = false;  // this list samples the check (dropped when the list never runs)
-  uint32_t sun_timing = 0xFFFFFFFFu;  // the sun pass's open timestamp pair (AtSunDraw to AtSunPassDone)
+  // The open timestamp pair of our pass at a light draw (AtLightDraw to AtPassDone: the sun's or the AO's) and its
+  // kind.
+  uint32_t pass_timing = 0xFFFFFFFFu;
+  uint8_t pass_kind = 0;
   State survey = State::kCommon, copies = State::kCommon, work = State::kCommon, soup = State::kCommon,
         soup_uv = State::kCommon, masks = State::kCommon, mesh_records = State::kCommon,
         scene_instances = State::kCommon, draw_instances = State::kCommon, stage = State::kCommon;
@@ -189,14 +192,15 @@ class Manager {
   // Our GPU work, timed per kind of block.
   // kCheck: the check's depth sample and its rays; kTlas: the scene a check builds itself (when no sun's draw built
   // one for its view; both once per check). kDraws: the characters and props every frame; kScene: a view's scene at
-  // the sun's draw (environment instances and the TLAS); kSunPass: the sun's pass in game (these every frame).
+  // a light draw (environment instances and the TLAS); kSunPass: the sun's pass in game; kAoPass: the AO's (stage 3;
+  // these every frame).
   enum TimingKind : uint8_t {
-    kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kScene, kSunPass, kTimingKinds
+    kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kScene, kSunPass, kAoPass, kTimingKinds
   };
   // Our CPU work by kind, timed under the lock (the add-on's own times include waiting for it): a list's close, the
-  // sun's draw, a list's submission, a present; and of them the characters' and props' sections (their batches at the
-  // sun's draws and presents, build 3 (5b), or a list processed in itself at its close).
-  enum CpuKind : uint8_t { kCpuClose, kCpuDraws, kCpuSun, kCpuSubmit, kCpuPresent, kCpuKinds };
+  // light draws (the sun's, the AO's), a list's submission, a present; and of them the characters' and props'
+  // sections (their batches at the light draws and presents, build 3 (5b), or a list processed in itself at its close).
+  enum CpuKind : uint8_t { kCpuClose, kCpuDraws, kCpuLight, kCpuSubmit, kCpuPresent, kCpuKinds };
   bool Initialize(ID3D12Device* device, const Settings& settings, std::string* error);
   void Shutdown();
 
@@ -252,7 +256,7 @@ class Manager {
   void RequestCheck() { check_wanted_ = true; }
 
   // Stage 2. What the sun's pass reads: its view's TLAS and the masks' buffers, all readable by pixel shaders in the
-  // list given to AtSunDraw.
+  // list given to AtLightDraw.
   struct SceneView {
     D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;
     uint32_t alpha_limits[3] = {};  // AlphaLimits
@@ -263,19 +267,21 @@ class Manager {
     limits[1] = soup_triangles_;
     limits[2] = mask_slots_;
   }
-  // At the sun's draw, in the game's list, before our pass: the scene of the draw's view (`view_key`, the ViewKey of
-  // `view`, the sun's View constant buffer), recorded the first time it is asked for: the view's characters and props
+  // At a light draw, in the game's list, before our pass there (the sun's, or the AO's at the AO texture's first
+  // reader; `pass`: kSunPass or kAoPass, its timing): the scene of the draw's view (`view_key`, the ViewKey of `view`,
+  // the draw's View constant buffer), recorded the first time it is asked for: the view's characters and props
   // kept at their lists' closes, in one batch from what those closes staged (build 3 (5b): no descriptor of the game's
   // is read, so the heaps the game has bound stay as they are); the environment's instances by a compute pass with
   // `view`; the character and prop instances of the lists of that view submitted before this one (chosen when this
   // list is submitted: SceneInstances); the TLAS. The caller puts the game's compute state and pipeline back. False,
   // with why, when there is no scene (nothing is recorded then); true starts the timing of the pass, which
-  // AtSunPassDone ends.
-  bool AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, uint64_t view_key,
-                 SceneView* scene, std::string* why);
-  void AtSunPassDone(ID3D12GraphicsCommandList* list, ListWork* work);
-  // Stage 2 switched on and off (the add-on's key): off, the characters and props are no longer processed every frame
-  // (only in a check's frame) and no scene is built, so the switch compares the cost too.
+  // AtPassDone ends.
+  bool AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, uint64_t view_key,
+                   SceneView* scene, std::string* why, TimingKind pass = kSunPass);
+  void AtPassDone(ID3D12GraphicsCommandList* list, ListWork* work);
+  // The scene every frame switched on and off (on while the sun's shadows or the AO are ours: the add-on's keys): off,
+  // the characters and props are no longer processed every frame (only in a check's frame) and no scene is built, so
+  // the switches compare the cost too.
   void SetSceneOn(bool on) { scene_on_ = on; }
 
   // Log lines since the last call, and the checks done since (taken).

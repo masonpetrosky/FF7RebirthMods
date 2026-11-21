@@ -30,10 +30,11 @@ bool MarkersOn();
 enum class Marker : uint8_t {
   kSurvey = 2,       // our survey at a culling chain
   kBackToGame = 3,   // the game's operations again
-  kSceneAtSun = 4,   // the batch and the scene at the sun's draw
+  kSceneAtLight = 4, // the batch and the scene at a light draw (the sun's, the AO's)
   kSunPass = 5,      // our sun pass
   kClose = 6,        // our work at a list's close (surveys, decodes, cuts, BLAS builds, the check, readbacks)
   kTest = 7,         // tests/gpu_crash_test.cpp
+  kAoPass = 8,       // our AO pass
 };
 void Mark(ID3D12GraphicsCommandList* list, Marker marker);
 const char* MarkerName(uint32_t run);  // "" when no marker is that many SetMarker operations

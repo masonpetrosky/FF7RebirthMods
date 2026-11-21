@@ -72,8 +72,10 @@ shader(kSunVisibility sun_shadow.hlsl cs_6_5 Visibility)
 shader(kSunVisibilityDetail sun_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis
 shader(kSunVS sun_shadow.hlsl vs_6_5 SunVS PIXEL=1)  # the game's form: into the light attenuation texture
 shader(kSunPS sun_shadow.hlsl ps_6_5 SunPS PIXEL=1)
-# Stage 3: ray-traced ambient occlusion (offline form).
+# Stage 3: ray-traced ambient occlusion (the offline form, and the game's).
 shader(kAoTrace ao.hlsl cs_6_5 Trace)
+shader(kAoTraceDetail ao.hlsl cs_6_5 Trace DETAIL=1)  # the test's checks: surface points, characters near
+shader(kAoPS ao.hlsl ps_6_5 AoPS PIXEL=1)  # the game's form: into its AO texture, with kSunVS
 # The offline test's stand-in for the game's sun draw (tests/fake_sun.hlsl).
 shader(kFakeSunVS ../tests/fake_sun.hlsl vs_6_0 FakeVS)
 shader(kFakeSunPS ../tests/fake_sun.hlsl ps_6_0 FakePS)
@@ -97,7 +99,7 @@ configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
             src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/shader_reflection.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
-            src/draws.cpp src/sun_pass.cpp src/gpu_crash.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc
+            src/draws.cpp src/screen_pass.cpp src/gpu_crash.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc
             ${SHADER_HEADERS})
 target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR} third_party/reshade third_party/imgui)
 # build_info.h: the commit the add-on is built from, for its log (cmake/build_info.cmake, run at every build).
@@ -189,4 +191,4 @@ gpu_test(masked_scene_test tests/masked_scene_test.cpp ${MANAGER_TEST_SOURCES})
 
 # Offline check of the sun's visibility by ray tracing on the Kalm frame against the game's shadows
 # (tests/sun_shadow_test.cpp): no false shadows where we find an occluder, no acne where the game is lit.
-gpu_test(sun_shadow_test tests/sun_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/sun_pass.cpp)
+gpu_test(sun_shadow_test tests/sun_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp)

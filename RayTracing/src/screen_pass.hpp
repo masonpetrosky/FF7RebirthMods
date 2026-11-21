@@ -1,0 +1,108 @@
+// Our full-screen passes into the game's textures at its light draws, with no ReShade in them, so an offline test can
+// drive them against fake game state:
+//   kSun (stage 2, docs/plan.md "Stage 2 in game"): our sun visibility into the light attenuation texture's .x and .y
+//        at the sun's draw (Kalm 14481), sun_shadow.hlsl's SunVS/SunPS; write mask .x and .y (the game's .z and .w
+//        stay);
+//   kAo (stage 3, docs/plan.md "Stage 3"): our ray-traced AO, mapped by its strength and power, into the game's AO
+//        texture (ScreenSpaceAOTexture, R8 in Kalm) at its first reader after the game's resolve wrote it (Kalm: the
+//        first local light, 14287), ao.hlsl's AoPS with SunVS; write mask .x.
+// At the draw the texture is in a shader resource state; the pass puts it in RENDER_TARGET, binds our own render target
+// view of it, draws one full-screen triangle, puts the texture back in its state and then the game's state back, so
+// that the game's draw runs exactly as it would have: its render targets and depth, graphics root signature and every
+// root argument it set, pipeline and primitive topology (and its viewports and scissors when the pass set its own). The
+// descriptor heaps are not touched: the pass reads the scene depth and G-buffers through the game's own descriptors of
+// that draw (one-descriptor tables into its table), so no heap changes.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <d3d12.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace ff7rt::screen {
+
+// The game's graphics state at its draw, as far as our pass changes it.
+struct GameState {
+  struct RootArg {
+    enum class Kind : uint8_t { kNone, kTable, kCbv, kSrv, kUav, kConstants };
+    Kind kind = Kind::kNone;  // kNone: not set in this list (left undefined, as the game left it)
+    uint64_t value = 0;       // the table's GPU handle or the view's GPU address
+    std::vector<uint32_t> constants;
+  };
+  ID3D12RootSignature* root_signature = nullptr;
+  std::vector<RootArg> args;  // per root parameter
+  ID3D12PipelineState* pipeline = nullptr;
+  D3D12_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;  // undefined: not set in this list
+  uint32_t render_target_count = 0;
+  D3D12_CPU_DESCRIPTOR_HANDLE render_targets[8] = {};
+  D3D12_CPU_DESCRIPTOR_HANDLE depth_stencil = {};  // 0: none
+  // Its viewports and scissor rectangles: put back after a pass with a rectangle of its own (Inputs::own_rect).
+  uint32_t viewport_count = 0, scissor_count = 0;
+  D3D12_VIEWPORT viewports[16] = {};
+  D3D12_RECT scissors[16] = {};
+};
+
+enum class Kind : uint8_t { kSun, kAo };
+
+// What the pass reads and writes.
+struct Inputs {
+  Kind kind = Kind::kSun;
+  ID3D12Resource* target = nullptr;         // kSun: the light attenuation texture; kAo: the AO texture
+  D3D12_RESOURCE_STATES target_state = {};  // its state at the draw (put back after the pass)
+  // The scene depth's depth plane, G-buffer A and G-buffer B: descriptors in the game's bound heap.
+  D3D12_GPU_DESCRIPTOR_HANDLE depth = {}, gbuffer_a = {}, gbuffer_b = {};
+  // The game's View of the draw, and (kSun) its DeferredLightUniforms (kAo: none needed, 0).
+  D3D12_GPU_VIRTUAL_ADDRESS view = 0, light = 0;
+  D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;  // ours (alpha.hlsli), readable
+  uint32_t alpha_limits[3] = {};  // their sizes (capture::Manager::AlphaLimits; build 3 (8))
+  // kSun: sun_shadow.hlsl's biases.
+  float normal_bias = 2.0f, normal_scale = 0.002f, light_bias = 1.0f, hair_bias = 8.0f;
+  // kAo: ao.hlsl's biases along the normal, radius, and its map: 1 - strength * (1 - ao), to the power; its rays a
+  // pixel and the frame (the start of the rays' sequence: low 16 bits).
+  float ao_normal_bias = 2.0f, ao_normal_scale = 0.002f, ao_radius = 500.0f, ao_strength = 1.0f, ao_power = 1.0f;
+  uint32_t ao_rays = 2, ao_frame = 0;
+  // A rectangle of its own (kAo: the game's resolve's viewport, scissored to it): our triangle covers what the resolve
+  // wrote, whatever the reader's draw has set (a light's draw may scissor to the light); the game's viewports and
+  // scissors (GameState) are put back after it. Otherwise the pass draws over the game's viewport and scissor.
+  bool own_rect = false;
+  D3D12_VIEWPORT viewport = {};
+};
+
+// The shaders' constants (b0 space99): sun_shadow.hlsl's eight, or ao.hlsl's ten; [4] (out_pitch, the compute forms'
+// only) is 0. The offline test's compute forms take the same with their pitch in [4].
+constexpr uint32_t kConstants = 10;
+void PackConstants(const Inputs& in, uint32_t constants[kConstants]);
+
+class Pass {
+ public:
+  bool Initialize(ID3D12Device* device, std::string* error);
+  void Shutdown();
+  // Records the pass and puts the game's state back. False (nothing recorded) when the texture's format has no
+  // pipeline of ours.
+  bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameState& game, std::string* why);
+
+ private:
+  ID3D12PipelineState* PipelineFor(Kind kind, DXGI_FORMAT format, std::string* why);
+  D3D12_CPU_DESCRIPTOR_HANDLE TargetFor(ID3D12Resource* texture, DXGI_FORMAT format);
+
+  ID3D12Device* device_ = nullptr;
+  ID3D12RootSignature* root_ = nullptr;
+  struct Pipeline {
+    Kind kind;
+    DXGI_FORMAT format;
+    ID3D12PipelineState* pso;  // null: none could be made (not tried again)
+  };
+  std::vector<Pipeline> pipelines_;
+  ID3D12DescriptorHeap* targets_ = nullptr;  // our render target views (not shader visible), a ring
+  static constexpr uint32_t kTargets = 8;
+  uint32_t next_view_ = 0;
+  UINT target_increment_ = 0;
+};
+
+// The render target format of a texture format (typeless ones as the game views them: UNORM).
+DXGI_FORMAT TargetFormat(DXGI_FORMAT format);
+
+}  // namespace ff7rt::screen

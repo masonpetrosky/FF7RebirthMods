@@ -1,6 +1,7 @@
 // Our work at the game's passes (addon_state.hpp): the culling chains' surveys and copies, the base pass and masked
 // prepass dispatches for the close, the character and prop draws (and which sections cast in the game's shadow
-// passes), the sun's draw (the view's scene and our pass), a list's close and submission.
+// passes), the light draws (the view's scene, and our passes: the AO at the AO texture's first reader after the game's
+// resolve, the sun's shadows at its draw), a list's close and submission.
 // SPDX-License-Identifier: MIT
 
 #include "addon_state.hpp"
@@ -148,11 +149,15 @@ bool IsChain(ff7rt::PassKind kind) {
   return kind == ff7rt::PassKind::kCulling || kind == ff7rt::PassKind::kLod || kind == ff7rt::PassKind::kMeshlet;
 }
 
+void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch);  // below, with the light draws
+
 }  // namespace
 
 bool OnDispatch(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr || !IsChain(data->current.pass)) return false;
+  if (data == nullptr) return false;
+  if (data->current.ao_reader && data->ao_pending) AtAoReader(cmd_list, *data, true);
+  if (!IsChain(data->current.pass)) return false;
   const Timer timer(kCbChain);
   AtChainDispatch(cmd_list, *data);
   return false;
@@ -174,6 +179,8 @@ bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
 bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource, uint64_t, uint32_t, uint32_t) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
+  if (data->current.ao_reader && data->ao_pending) AtAoReader(cmd_list, *data, type != indirect_command::draw &&
+                                                                         type != indirect_command::draw_indexed);
   const Timer timer(kCbEnvironment);
   const ff7rt::PassKind kind = data->current.pass;
   if (IsChain(kind) && (type == indirect_command::dispatch || type == indirect_command::unknown))
@@ -354,39 +361,72 @@ void SkipSun(const std::string& why) {
   g_sun_skip_why = why;
 }
 
+void SkipAo(const std::string& why) {
+  ++g_ao_skipped;
+  std::lock_guard lock(g_ao_skip_mutex);
+  g_ao_skip_why = why;
+}
+
+// A plain 2D texture (one sample, one layer) behind a render target view, or null.
+ID3D12Resource* PlainTarget(device* dev, uint64_t rtv) {
+  if (rtv == 0) return nullptr;
+  const resource r = dev->get_resource_from_view(resource_view{rtv});
+  if (r.handle == 0) return nullptr;
+  auto* texture = reinterpret_cast<ID3D12Resource*>(r.handle);
+  const D3D12_RESOURCE_DESC desc = texture->GetDesc();
+  return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1 &&
+                 desc.DepthOrArraySize == 1
+             ? texture
+             : nullptr;
+}
+
 // A sun shadow projection draw: its render target is the light attenuation texture (B8G8R8A8 in Kalm; any single-sample
 // 2D format is taken, in case another add-on such as RenoDX upgraded it: the pass makes a pipeline per format), in
 // RENDER_TARGET now.
 void NoteAttenuation(command_list* cmd_list, CommandListData& data) {
   ++g_sun_projection_draws;
-  if (data.rtv_count == 0 || data.rtvs[0] == 0) return;
-  device* dev = cmd_list->get_device();
-  const resource r = dev->get_resource_from_view(resource_view{data.rtvs[0]});
-  if (r.handle == 0) return;
-  auto* texture = reinterpret_cast<ID3D12Resource*>(r.handle);
-  const D3D12_RESOURCE_DESC desc = texture->GetDesc();
-  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
-      desc.DepthOrArraySize != 1)
-    return;
+  if (data.rtv_count == 0) return;
+  ID3D12Resource* texture = PlainTarget(cmd_list->get_device(), data.rtvs[0]);
+  if (texture == nullptr) return;
   data.attenuation = texture;
   data.attenuation_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
 }
 
-// The sun's light draw: its view's TLAS, then our visibility into the light attenuation texture, then the game's
-// state back for its draw.
-void AtSunDraw(command_list* cmd_list, CommandListData& data) {
-  ++g_sun_draws;
-  if (!g_sun_enabled || !g_sun_ready || !g_manager_ready || !data.usable) return;
-  const Timer timer(kCbSun);
-  if (data.attenuation == nullptr) return SkipSun("no sun shadow projection before it in its command list");
-  if (data.in_render_pass) return SkipSun("drawn inside a render pass");
-  if (data.rtv_count == 0) return SkipSun("no render targets known");
+// The game's AO resolve (stage 3): its render target 0 is the AO texture (R8 in Kalm; any single-sample 2D format is
+// taken), in RENDER_TARGET now, written over the resolve's viewport. Our AO pass is due at the next reader.
+void NoteAoResolve(command_list* cmd_list, CommandListData& data) {
+  ++g_ao_resolves;
+  if (data.rtv_count == 0 || data.viewport_count == 0) return;
+  ID3D12Resource* texture = PlainTarget(cmd_list->get_device(), data.rtvs[0]);
+  if (texture == nullptr) return;
+  data.ao = texture;
+  data.ao_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  data.ao_viewport = data.viewports[0];
+  data.ao_pending = true;
+}
+
+// Our pass of `in.kind` at a light draw (the AO texture's first reader, or the sun's draw), with the bindings of the
+// draw's pipeline (its lighting layout): the view's scene (built at the first light draw of the view that asks for it,
+// AtLightDraw), then our pass into in.target, then the game's state back for its draw. False, with why, when the pass
+// did not run (the game's state is as it was for its draw either way).
+bool PassAtLightDraw(command_list* cmd_list, CommandListData& data, ff7rt::screen::Inputs& in,
+                     ff7rt::capture::Manager::TimingKind timing, Marker marker, std::string* why) {
+  if (data.in_render_pass) {
+    *why = "drawn inside a render pass";
+    return false;
+  }
+  if (data.rtv_count == 0) {
+    *why = "no render targets known";
+    return false;
+  }
   device* dev = cmd_list->get_device();
   const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
-  if (descriptors == nullptr) return;
-  std::string why;
-  if (!CanRestore(*descriptors, data.graphics, &why, "graphics")) return SkipSun(why);
-  const SunLayout& l = data.current.sun;
+  if (descriptors == nullptr) {
+    *why = "no descriptor tracking";
+    return false;
+  }
+  if (!CanRestore(*descriptors, data.graphics, why, "graphics")) return false;
+  const LightLayout& l = data.current.lighting;
   // The game's descriptors of the scene depth and G-buffers A and B in its pixel shader's table.
   const auto table_entry = [&](const ff7rt::Binding& b, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
     ff7rt::Descriptors::Slot slot;
@@ -399,49 +439,49 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   };
   const auto root_range = [&](const ff7rt::Binding& b) -> const buffer_range* {
     uint32_t param = 0;
-    if (!descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, b.reg, b.space, &param) ||
+    if (b.reg == 0xFF ||
+        !descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, b.reg, b.space, &param) ||
         param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
       return nullptr;
     return &data.graphics.buffers[param].range;
   };
-  ff7rt::sun::Inputs in;
   if (!table_entry(l.depth, &in.depth) || !table_entry(l.gbuffer_a, &in.gbuffer_a) ||
-      !table_entry(l.gbuffer_b, &in.gbuffer_b))
-    return SkipSun("the scene depth or G-buffers are in no bound table (" + descriptors->Describe(data.graphics.layout) +
-                   ")");
+      !table_entry(l.gbuffer_b, &in.gbuffer_b)) {
+    *why = "the scene depth or G-buffers are in no bound table (" + descriptors->Describe(data.graphics.layout) + ")";
+    return false;
+  }
   const buffer_range* view = root_range(l.view);
   const buffer_range* light = root_range(l.light);
   in.view = view != nullptr ? Address(*view) : 0;
   in.light = light != nullptr ? Address(*light) : 0;
-  if (in.view == 0 || in.light == 0) return SkipSun("no View or DeferredLightUniforms constant buffer");
+  if (in.view == 0 || (in.kind == ff7rt::screen::Kind::kSun && in.light == 0)) {
+    *why = "no View or DeferredLightUniforms constant buffer";
+    return false;
+  }
   ViewIdentityOf(data, *view);  // the view whose scene the rays trace
   const uint64_t view_key = data.view_key;
-  in.attenuation = data.attenuation;
-  in.attenuation_state = data.attenuation_state;
-  in.normal_bias = g_normal_bias;
-  in.normal_scale = g_normal_scale;
-  in.light_bias = g_light_bias;
-  in.hair_bias = g_hair_bias;
+  in.ao_frame = data.view_frame & 0xFFFFu;  // the AO's rays move on with the game's frame
   // The game's state as it set it in this list.
-  ff7rt::sun::GameState game;
+  ff7rt::screen::GameState game;
+  using RootArg = ff7rt::screen::GameState::RootArg;
   game.root_signature = reinterpret_cast<ID3D12RootSignature*>(data.graphics.layout.handle);
   const size_t params = std::max({data.graphics.tables.size(), data.graphics.buffers.size(),
                                   data.graphics.constants.size()});
   game.args.resize(params);
   for (size_t i = 0; i < params; ++i) {
-    ff7rt::sun::GameState::RootArg& a = game.args[i];
+    RootArg& a = game.args[i];
     if (i < data.graphics.tables.size() && data.graphics.tables[i].handle != 0) {
-      a.kind = ff7rt::sun::GameState::RootArg::Kind::kTable;
+      a.kind = RootArg::Kind::kTable;
       a.value = data.graphics.tables[i].handle;
     } else if (i < data.graphics.buffers.size() && Address(data.graphics.buffers[i].range) != 0) {
       const descriptor_type type = data.graphics.buffers[i].type;
-      a.kind = type == descriptor_type::constant_buffer               ? ff7rt::sun::GameState::RootArg::Kind::kCbv
-               : type == descriptor_type::buffer_shader_resource_view ? ff7rt::sun::GameState::RootArg::Kind::kSrv
-               : type == descriptor_type::buffer_unordered_access_view ? ff7rt::sun::GameState::RootArg::Kind::kUav
-                                                                       : ff7rt::sun::GameState::RootArg::Kind::kNone;
+      a.kind = type == descriptor_type::constant_buffer               ? RootArg::Kind::kCbv
+               : type == descriptor_type::buffer_shader_resource_view ? RootArg::Kind::kSrv
+               : type == descriptor_type::buffer_unordered_access_view ? RootArg::Kind::kUav
+                                                                       : RootArg::Kind::kNone;
       a.value = Address(data.graphics.buffers[i].range);
     } else if (i < data.graphics.constants.size() && !data.graphics.constants[i].empty()) {
-      a.kind = ff7rt::sun::GameState::RootArg::Kind::kConstants;
+      a.kind = RootArg::Kind::kConstants;
       a.constants = data.graphics.constants[i];
     }
   }
@@ -450,16 +490,20 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   game.render_target_count = data.rtv_count;
   for (uint32_t i = 0; i < data.rtv_count; ++i) game.render_targets[i].ptr = static_cast<SIZE_T>(data.rtvs[i]);
   game.depth_stencil.ptr = static_cast<SIZE_T>(data.dsv);
+  game.viewport_count = data.viewport_count;
+  game.scissor_count = data.scissor_count;
+  memcpy(game.viewports, data.viewports, sizeof(game.viewports));
+  memcpy(game.scissors, data.scissors, sizeof(game.scissors));
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
-  // The view's scene is built here (a compute pass and the TLAS, at its first sun's draw): the game's compute state,
-  // when it set one in this list, goes back after it (none before the sun's draw in Kalm's lighting list).
+  // The view's scene is built at its first light draw that asks (a compute pass and the TLAS): the game's compute
+  // state, when it set one in this list, goes back after it (none before the light draws in Kalm's lighting list).
   const bool compute_set = data.compute.layout != 0;
-  if (compute_set && !CanRestore(*descriptors, data.compute, &why)) return SkipSun(why);
+  if (compute_set && !CanRestore(*descriptors, data.compute, why)) return false;
   ff7rt::capture::Manager::SceneView scene;
-  Mark(list, Marker::kSceneAtSun);
-  if (!g_manager.AtSunDraw(list, &data.work, in.view, view_key, &scene, &why)) {
+  Mark(list, Marker::kSceneAtLight);
+  if (!g_manager.AtLightDraw(list, &data.work, in.view, view_key, &scene, why, timing)) {
     Mark(list, Marker::kBackToGame);
-    return SkipSun(why);
+    return false;
   }
   if (compute_set) RestoreCompute(list, data.compute);
   in.tlas = scene.tlas;
@@ -468,19 +512,80 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   in.masks = scene.masks;
   memcpy(in.alpha_limits, scene.alpha_limits, sizeof(in.alpha_limits));
   bool recorded = false;
-  Mark(list, Marker::kSunPass);
+  Mark(list, marker);
   {
-    std::lock_guard lock(g_sun_mutex);
-    recorded = g_sun_pass.Record(list, in, game, &why);
+    std::lock_guard lock(g_screen_mutex);
+    recorded = g_screen_pass.Record(list, in, game, why);
   }
-  g_manager.AtSunPassDone(list, &data.work);
+  g_manager.AtPassDone(list, &data.work);
   Mark(list, Marker::kBackToGame);
-  if (recorded) {
+  if (!recorded && game.pipeline != nullptr) list->SetPipelineState(game.pipeline);  // the scene's pass changed it
+  return recorded;
+}
+
+// The sun's light draw: its view's scene, then our visibility into the light attenuation texture, then the game's
+// state back for its draw.
+void AtSunDraw(command_list* cmd_list, CommandListData& data) {
+  ++g_sun_draws;
+  if (!g_sun_enabled || !g_screen_ready || !g_manager_ready || !data.usable) return;
+  const Timer timer(kCbLight);
+  if (data.attenuation == nullptr) return SkipSun("no sun shadow projection before it in its command list");
+  ff7rt::screen::Inputs in;
+  in.kind = ff7rt::screen::Kind::kSun;
+  in.target = data.attenuation;
+  in.target_state = data.attenuation_state;
+  in.normal_bias = g_normal_bias;
+  in.normal_scale = g_normal_scale;
+  in.light_bias = g_light_bias;
+  in.hair_bias = g_hair_bias;
+  std::string why;
+  if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kSunPass, Marker::kSunPass, &why))
     ++g_sun_passes;
-  } else {
-    if (game.pipeline != nullptr) list->SetPipelineState(game.pipeline);  // the scene's compute pass changed it
+  else
     SkipSun(why);
+}
+
+// The AO texture's first reader after the game's resolve in this list (stage 3; Kalm: the first local light's draw, or
+// the sun's draw when no local light comes first): our AO into the texture, over the resolve's viewport, before the
+// draw reads it. Once per resolve: the later readers (the other lights, the sun, the ambient composite) read ours. A
+// dispatch (the composite) cannot take our pass: the game's AO stays when it reads first.
+void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
+  data.ao_pending = false;
+  ++g_ao_first_readers;
+  if (!g_ao_enabled || !g_screen_ready || !g_manager_ready || !data.usable) return;
+  const Timer timer(kCbLight);
+  if (dispatch) return SkipAo("its first reader is a dispatch");
+  if (!data.current.ao_layout) return SkipAo("its first reader's bindings are not the known ones");
+  ff7rt::screen::Inputs in;
+  in.kind = ff7rt::screen::Kind::kAo;
+  in.target = data.ao;
+  in.target_state = data.ao_state;
+  in.ao_rays = g_ao_rays;
+  in.ao_radius = g_ao_radius;
+  in.ao_normal_bias = g_ao_normal_bias;
+  in.ao_normal_scale = g_ao_normal_scale;
+  in.ao_strength = g_ao_strength;
+  in.ao_power = g_ao_power;
+  in.own_rect = true;
+  in.viewport = data.ao_viewport;
+  std::string why;
+  if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kAoPass, Marker::kAoPass, &why))
+    ++g_ao_passes;
+  else
+    SkipAo(why);
+}
+
+// At a draw: the sun's and the AO's notes and passes (stage 2 and 3). True when the draw is a sun shadow projection
+// (nothing else of ours is at it).
+bool AtLightingDraw(command_list* cmd_list, CommandListData& data) {
+  if (data.current.sun_projection) {
+    NoteAttenuation(cmd_list, data);
+    return true;
   }
+  if (data.current.ao_resolve) NoteAoResolve(cmd_list, data);
+  if (data.current.ao_reader && data.ao_pending) AtAoReader(cmd_list, data, false);
+  if (data.current.sun_light) AtSunDraw(cmd_list, data);
+  return data.current.sun_light;
 }
 
 }  // namespace
@@ -488,10 +593,7 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
 bool OnDraw(command_list* cmd_list, uint32_t, uint32_t, uint32_t, uint32_t) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
-  if (data->current.sun_projection)
-    NoteAttenuation(cmd_list, *data);
-  else if (data->current.sun_light)
-    AtSunDraw(cmd_list, *data);
+  AtLightingDraw(cmd_list, *data);
   return false;
 }
 
@@ -499,14 +601,7 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instan
                    int32_t vertex_offset, uint32_t first_instance) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
-  if (data->current.sun_projection) {
-    NoteAttenuation(cmd_list, *data);
-    return false;
-  }
-  if (data->current.sun_light) {
-    AtSunDraw(cmd_list, *data);
-    return false;
-  }
+  if (AtLightingDraw(cmd_list, *data)) return false;
   const bool shadow = data->current.shadow_depth;
   if (shadow) {
     NoteCaster(*data, first_index, index_count);

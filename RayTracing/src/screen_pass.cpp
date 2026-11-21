@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-#include "sun_pass.hpp"
+#include "screen_pass.hpp"
 
 #include <cstring>
 #include <vector>
 
 #include "compute.hpp"
+#include "kAoPS.h"
 #include "kSunPS.h"
 #include "kSunVS.h"
 
-namespace ff7rt::sun {
+namespace ff7rt::screen {
 
 DXGI_FORMAT TargetFormat(DXGI_FORMAT format) {
   switch (format) {
@@ -19,16 +20,35 @@ DXGI_FORMAT TargetFormat(DXGI_FORMAT format) {
     case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
     case DXGI_FORMAT_R16G16_TYPELESS: return DXGI_FORMAT_R16G16_FLOAT;
     case DXGI_FORMAT_R8G8_TYPELESS: return DXGI_FORMAT_R8G8_UNORM;
+    case DXGI_FORMAT_R8_TYPELESS: return DXGI_FORMAT_R8_UNORM;
+    case DXGI_FORMAT_R16_TYPELESS: return DXGI_FORMAT_R16_FLOAT;
     case DXGI_FORMAT_R32G32B32A32_TYPELESS: return DXGI_FORMAT_R32G32B32A32_FLOAT;
     default: return format;
   }
 }
 
+void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
+  memset(constants, 0, sizeof(uint32_t) * kConstants);
+  if (in.kind == Kind::kSun) {
+    const float biases[4] = {in.normal_bias, in.normal_scale, in.light_bias, in.hair_bias};
+    memcpy(constants, biases, sizeof(biases));
+  } else {
+    memcpy(constants + 0, &in.ao_normal_bias, 4);
+    memcpy(constants + 1, &in.ao_normal_scale, 4);
+    constants[2] = (in.ao_rays & 0xFFFFu) | (in.ao_frame << 16);
+    memcpy(constants + 3, &in.ao_radius, 4);
+    memcpy(constants + 8, &in.ao_strength, 4);
+    memcpy(constants + 9, &in.ao_power, 4);
+  }
+  memcpy(constants + 5, in.alpha_limits, sizeof(in.alpha_limits));
+}
+
 bool Pass::Initialize(ID3D12Device* device, std::string* error) {
   device_ = device;
-  // Root signature (sun_shadow.hlsl, PIXEL): t0-t2 one-descriptor tables (the game's scene depth, G-buffer A and B),
-  // t3 the TLAS, t4-t6 records, UV soup and masks as root views, b1 the game's View, b2 its DeferredLightUniforms,
-  // b0 space99 our constants. The game's descriptors are its own: volatile.
+  // Root signature (sun_shadow.hlsl and ao.hlsl, PIXEL): t0-t2 one-descriptor tables (the game's scene depth, G-buffer
+  // A and B), t3 the TLAS, t4-t6 records, UV soup and masks as root views, b1 the game's View, b2 its
+  // DeferredLightUniforms (the sun's; the AO reads none), b0 space99 our constants. The game's descriptors are its
+  // own: volatile.
   D3D12_DESCRIPTOR_RANGE1 ranges[3] = {};
   for (UINT i = 0; i < 3; ++i)
     ranges[i] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, i, 0,
@@ -41,24 +61,25 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
                                        D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, pixel));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
-  params.push_back(compute::RootConstants(0, 99, 8, pixel));
-  root_ = compute::MakeRootSignature(device, params, "sun pass", error,
+  params.push_back(compute::RootConstants(0, 99, kConstants, pixel));
+  root_ = compute::MakeRootSignature(device, params, "screen pass", error,
                                      D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS |
                                          D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS |
                                          D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS);
   if (root_ == nullptr) return false;
   const D3D12_DESCRIPTOR_HEAP_DESC heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kTargets, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
   if (FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&targets_)))) {
-    *error = "the sun pass render target heap failed";
+    *error = "the screen pass render target heap failed";
     return false;
   }
   target_increment_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-  // The pipeline of the game's own format now, so the first frame does not wait for it.
-  return PipelineFor(DXGI_FORMAT_B8G8R8A8_UNORM, error) != nullptr;
+  // The pipelines of the game's own formats now, so the first frame does not wait for them.
+  return PipelineFor(Kind::kSun, DXGI_FORMAT_B8G8R8A8_UNORM, error) != nullptr &&
+         PipelineFor(Kind::kAo, DXGI_FORMAT_R8_UNORM, error) != nullptr;
 }
 
 void Pass::Shutdown() {
-  for (auto& [format, pipeline] : pipelines_) compute::Release(pipeline);
+  for (Pipeline& p : pipelines_) compute::Release(p.pso);
   pipelines_.clear();
   compute::Release(root_);
   compute::Release(targets_);
@@ -66,14 +87,17 @@ void Pass::Shutdown() {
   targets_ = nullptr;
 }
 
-ID3D12PipelineState* Pass::PipelineFor(DXGI_FORMAT format, std::string* why) {
-  for (const auto& [f, pipeline] : pipelines_)
-    if (f == format) return pipeline;
+ID3D12PipelineState* Pass::PipelineFor(Kind kind, DXGI_FORMAT format, std::string* why) {
+  for (const Pipeline& p : pipelines_)
+    if (p.kind == kind && p.format == format) return p.pso;
   D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = {};
   pso.pRootSignature = root_;
   pso.VS = {kSunVS, sizeof(kSunVS)};
-  pso.PS = {kSunPS, sizeof(kSunPS)};
-  pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN;
+  pso.PS = kind == Kind::kSun ? D3D12_SHADER_BYTECODE{kSunPS, sizeof(kSunPS)}
+                              : D3D12_SHADER_BYTECODE{kAoPS, sizeof(kAoPS)};
+  pso.BlendState.RenderTarget[0].RenderTargetWriteMask =
+      static_cast<UINT8>(kind == Kind::kSun ? D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN
+                                            : D3D12_COLOR_WRITE_ENABLE_RED);
   pso.SampleMask = 0xFFFFFFFFu;
   pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
   pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -86,11 +110,12 @@ ID3D12PipelineState* Pass::PipelineFor(DXGI_FORMAT format, std::string* why) {
   pso.SampleDesc.Count = 1;
   ID3D12PipelineState* pipeline = nullptr;
   if (FAILED(device_->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&pipeline)))) {
-    *why = "no sun pass pipeline for format " + std::to_string(static_cast<int>(format));
-    pipelines_.push_back({format, nullptr});  // not again
+    *why = std::string("no ") + (kind == Kind::kSun ? "sun" : "AO") + " pass pipeline for format " +
+           std::to_string(static_cast<int>(format));
+    pipelines_.push_back({kind, format, nullptr});  // not again
     return nullptr;
   }
-  pipelines_.push_back({format, pipeline});
+  pipelines_.push_back({kind, format, pipeline});
   return pipeline;
 }
 
@@ -109,22 +134,34 @@ D3D12_CPU_DESCRIPTOR_HANDLE Pass::TargetFor(ID3D12Resource* texture, DXGI_FORMAT
 }
 
 bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameState& game, std::string* why) {
-  if (root_ == nullptr || in.attenuation == nullptr) {
-    *why = "no sun pass";
+  const char* texture_name = in.kind == Kind::kSun ? "the light attenuation texture" : "the AO texture";
+  if (root_ == nullptr || in.target == nullptr) {
+    *why = "no screen pass";
     return false;
   }
-  const D3D12_RESOURCE_DESC desc = in.attenuation->GetDesc();
+  const D3D12_RESOURCE_DESC desc = in.target->GetDesc();
   if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1) {
-    *why = "the light attenuation texture is not a plain 2D texture";
+    *why = std::string(texture_name) + " is not a plain 2D texture";
     return false;
   }
   const DXGI_FORMAT format = TargetFormat(desc.Format);
-  ID3D12PipelineState* pipeline = PipelineFor(format, why);
+  ID3D12PipelineState* pipeline = PipelineFor(in.kind, format, why);
   if (pipeline == nullptr) return false;
-  const D3D12_CPU_DESCRIPTOR_HANDLE target = TargetFor(in.attenuation, format);
+  if (in.own_rect && (game.viewport_count == 0 || game.scissor_count == 0)) {
+    *why = "the draw's viewport or scissor was not set in its list, so it could not be put back";
+    return false;
+  }
+  const D3D12_CPU_DESCRIPTOR_HANDLE target = TargetFor(in.target, format);
 
-  if (in.attenuation_state != D3D12_RESOURCE_STATE_RENDER_TARGET)
-    compute::Transition(list, in.attenuation, in.attenuation_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  if (in.own_rect) {
+    const D3D12_RECT scissor = {static_cast<LONG>(in.viewport.TopLeftX), static_cast<LONG>(in.viewport.TopLeftY),
+                                static_cast<LONG>(in.viewport.TopLeftX + in.viewport.Width),
+                                static_cast<LONG>(in.viewport.TopLeftY + in.viewport.Height)};
+    list->RSSetViewports(1, &in.viewport);
+    list->RSSetScissorRects(1, &scissor);
+  }
+  if (in.target_state != D3D12_RESOURCE_STATE_RENDER_TARGET)
+    compute::Transition(list, in.target, in.target_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
   list->OMSetRenderTargets(1, &target, FALSE, nullptr);
   list->SetGraphicsRootSignature(root_);
   list->SetGraphicsRootDescriptorTable(0, in.depth);
@@ -135,19 +172,21 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
   list->SetGraphicsRootShaderResourceView(5, in.uv_soup);
   list->SetGraphicsRootShaderResourceView(6, in.masks);
   list->SetGraphicsRootConstantBufferView(7, in.view);
-  list->SetGraphicsRootConstantBufferView(8, in.light);
-  uint32_t constants[8] = {};
-  const float biases[4] = {in.normal_bias, in.normal_scale, in.light_bias, in.hair_bias};
-  memcpy(constants, biases, sizeof(biases));
-  memcpy(constants + 5, in.alpha_limits, sizeof(in.alpha_limits));
-  list->SetGraphicsRoot32BitConstants(9, 8, constants, 0);
+  list->SetGraphicsRootConstantBufferView(8, in.light != 0 ? in.light : in.view);  // the AO reads no b2: any buffer
+  uint32_t constants[kConstants];
+  PackConstants(in, constants);
+  list->SetGraphicsRoot32BitConstants(9, kConstants, constants, 0);
   list->SetPipelineState(pipeline);
   list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   list->DrawInstanced(3, 1, 0, 0);
-  if (in.attenuation_state != D3D12_RESOURCE_STATE_RENDER_TARGET)
-    compute::Transition(list, in.attenuation, D3D12_RESOURCE_STATE_RENDER_TARGET, in.attenuation_state);
+  if (in.target_state != D3D12_RESOURCE_STATE_RENDER_TARGET)
+    compute::Transition(list, in.target, D3D12_RESOURCE_STATE_RENDER_TARGET, in.target_state);
 
   // The game's state back.
+  if (in.own_rect) {
+    list->RSSetViewports(game.viewport_count, game.viewports);
+    list->RSSetScissorRects(game.scissor_count, game.scissors);
+  }
   list->OMSetRenderTargets(game.render_target_count, game.render_target_count != 0 ? game.render_targets : nullptr,
                            FALSE, game.depth_stencil.ptr != 0 ? &game.depth_stencil : nullptr);
   if (game.root_signature != nullptr) {
@@ -174,4 +213,4 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
   return true;
 }
 
-}  // namespace ff7rt::sun
+}  // namespace ff7rt::screen

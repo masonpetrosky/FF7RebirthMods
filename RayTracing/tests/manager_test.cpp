@@ -312,7 +312,7 @@ int main(int argc, char** argv) {
                   double(b.draw_lists_in_place - a.draw_lists_in_place) / n, frames.scene_instances, frame_ms / n,
                   double(b.cpu_ns[M::kCpuDraws] - a.cpu_ns[M::kCpuDraws]) / 1e6 / n,
                   double(b.cpu_ns[M::kCpuClose] - a.cpu_ns[M::kCpuClose]) / 1e6 / n,
-                  double(b.cpu_ns[M::kCpuSun] - a.cpu_ns[M::kCpuSun]) / 1e6 / n, allocations_a_frame);
+                  double(b.cpu_ns[M::kCpuLight] - a.cpu_ns[M::kCpuLight]) / 1e6 / n, allocations_a_frame);
     }
     return 0;
   }

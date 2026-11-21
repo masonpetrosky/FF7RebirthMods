@@ -113,10 +113,11 @@ const char* MarkerName(uint32_t run) {
   switch (run) {
     case 2: return "our survey at a culling chain";
     case 3: return "back to the game";
-    case 4: return "our batch and scene at the sun's draw";
+    case 4: return "our batch and scene at a light draw";
     case 5: return "our sun pass";
     case 6: return "our work at the list's close";
     case 7: return "the test's";
+    case 8: return "our AO pass";
     default: return "";
   }
 }

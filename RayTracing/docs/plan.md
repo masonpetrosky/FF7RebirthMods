@@ -1060,11 +1060,51 @@ and use it in some shading models' terms only; the composite occludes the sky an
   mean |difference| at most 0.02 and its 99th percentile at most 0.10; the first frame's (no history) reported.
 - No halos: on the background within 8 px of a foreground silhouette (a depth jump over 20%) ours darkens by at most
   0.02 more than the same background further away; the game's figure reported beside it.
-- Contact: under feet and props (pixels within 10 cm of a caster's base) ours at most the game's.
+- Contact: under feet and props (pixels within 10 cm of a caster's base) ours at most the game's. (Recast after the
+  first run, below: the game's AO is lower everywhere, so each is measured against its own open ground, and the biases
+  must lose none of it.)
 - The masked foliage's holes (the alpha test against masks on and off), and every other test's output as before, all
   under GPU-based validation.
 In game, Ray Reconstruction on: the flicker A/B at three spots (ours adds none beyond the floor), the user's eye by
 Insert, the cost check (ours with Ray Reconstruction against the game's AO with the game's DLSS: the whole price).
+
+*Built 2026-11-20 (the game hookup).* `src/screen_pass.cpp` (was `sun_pass.cpp`): one full-screen pass of two kinds,
+the sun's and the AO's (`ao.hlsl`'s `AoPS` with the sun's `SunVS`, write mask .x), the same root signature (ten root
+constants, `PackConstants`, which the offline compute forms use too). The add-on knows the game's AO resolve by its
+pixel shader's `NakedTexture` and `BlurredTexture` (and `DrawRectangleParameters`), takes its render target 0 (the AO
+texture) and its viewport, follows the texture through the list's barriers, and at the next draw whose pixel shader
+reads `SceneTexturesStruct_ScreenSpaceAOTexture` with the scene depth, G-buffers A and B and a View it knows (Kalm: the
+first local light; the sun's draw when it comes first) builds the view's scene (`AtLightDraw`, timed as `kAoPass`; the
+sun's draw then takes the same scene) and writes our AO over the resolve's viewport with a scissor of its own: Kalm's
+light draws all scissor to the full screen, but a light's draw elsewhere may scissor to the light. The game's
+viewports and scissors (now followed per list), render targets, root arguments, pipeline and topology go back. A
+dispatch that reads the AO first (`AmbientOcclusionTexture`: the ambient composite) leaves the game's AO, counted in
+the log. Its rays move with `View_StateFrameIndex` (the R2 sequence in 0.32 fixed point, exact at any frame). The ini:
+`RtAo`, `RtAoKey` (45, Insert), `AoRays` 2, `AoRadius` 500, `AoNormalBias` 2, `AoNormalScale` 0.002, `AoStrength` 1,
+`AoPower` 1 (the user's eye in game sets the last two). The log's AO line: the game's resolves, first readers, our
+passes, skips and why; the GPU line has the AO pass's time.
+
+*Offline results (Kalm, `tests/sun_shadow_test.cpp`, all under GPU-based validation).*
+- Converged: 2 rays x 16 frames against 1,024 rays, |difference| mean 0.018, 99th percentile 0.080 (one frame's 0.103).
+- The masked holes: with every masked triangle opaque (the alpha test's limits 0) the same 128 rays are never lighter;
+  with the alpha test 975 pixels lighter by over 0.05.
+- No halos: 2,698 background pixels within 8 px of a silhouette too far in front to occlude them (nearer by over 20%
+  and over the radius away in 3D) against 3,398 of the same background 12-24 px off: ours +0.006 darker (limit 0.02);
+  the game's -0.046 (lighter there).
+- Contact (7,656 pixels with a character or prop within 10 cm of the surface seen, found by the detail form's 32
+  short rays that see only characters and props, the camera's ray not on one): at the first design's biases (4 cm +
+  0.004/cm, twice the sun's) a quarter of them darkened these pixels by 0.055 more on average: the rays missed what
+  touches the surface. At the sun's (2 cm + 0.002/cm, now the AO's) a quarter changes them by -0.002 (1 cm and 0.5
+  cm gave the same): nothing lost. The check as written ("ours at most the game's") still fails there, ours 0.600
+  against 0.551, because the game's AO is about 0.13 lower everywhere: on open ground (nothing of ours within the
+  radius) ours is 0.996, the game's 0.865. Against each one's own open ground ours darkens contact by 0.396, the
+  game's by 0.314, so the check is now that (ours at least the game's) together with the bias check (at most 0.01
+  lost).
+- The game form against the compute form: the same rays on every texel (none off by more than one step); 20,732 of
+  2,073,600 texels one step low, nearly all within 0.05 of a rounding edge: the GPU's float to UNORM conversion, which
+  Direct3D allows 0.6 of a step (furthest 0.562). The game's draw after our pass, its scissor 16 px inside the texture,
+  is the same as over the texture we left. In a frame of its own the same; the AO pass 0.58 ms on this GPU (1920 x
+  1080, 2 rays).
 
 **Stage 4: materials at hit points** (needed for GI and reflections). Decide from stage 0 and 1 facts between:
 (a) baking each mesh's material into UV-space textures with the game's own pixel shaders (our mesh shader puts the

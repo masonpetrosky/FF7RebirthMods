@@ -211,17 +211,18 @@ void Manager::FillScene(uint32_t region) {
   sc.filled = true;
 }
 
-// At the sun's draw (stage 2), in the game's lighting list, before our pass: the scene of the draw's view, built here
-// (RecordScene, with the sun's own View and the $Globals of the last base pass list submitted) the first time it is
-// asked for, because everything it reads is done by then on the GPU: every list submitted before this one (the frame's
-// base pass lists, environment and characters; Unreal's RHI thread submits them before it records the lighting) runs
-// first on the queue. Before it, the view's characters and props kept at their lists' closes, in one batch (build 3
-// (5b)) from what those closes staged: no descriptor of the game's is read and no heap bound. Compute passes in the
-// game's list: the caller puts the game's compute state and pipeline back.
-bool Manager::AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
-                        uint64_t view_key, SceneView* scene, std::string* why) {
+// At a light draw (the sun's, stage 2; the AO texture's first reader, stage 3), in the game's lighting list, before our
+// pass: the scene of the draw's view, built here (RecordScene, with the draw's own View and the $Globals of the last
+// base pass list submitted) the first time it is asked for, because everything it reads is done by then on the GPU:
+// every list submitted before this one (the frame's base pass lists, environment and characters; Unreal's RHI thread
+// submits them before it records the lighting) runs first on the queue. Before it, the view's characters and props
+// kept at their lists' closes, in one batch (build 3 (5b)) from what those closes staged: no descriptor of the game's
+// is read and no heap bound. Compute passes in the game's list: the caller puts the game's compute state and pipeline
+// back.
+bool Manager::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
+                          uint64_t view_key, SceneView* scene, std::string* why, TimingKind pass) {
   std::lock_guard lock(mutex_);
-  const CpuTimer cpu(&stats_.cpu_ns[kCpuSun]);
+  const CpuTimer cpu(&stats_.cpu_ns[kCpuLight]);
   if (readback_bytes_ == nullptr || !settings_.frame_scene || !scene_on_ || scene_instances_ == nullptr) {
     *why = "no scene every frame";
     return false;
@@ -253,20 +254,21 @@ bool Manager::AtSunDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_G
   scene->uv_soup = soup_uv_->GetGPUVirtualAddress();
   scene->masks = masks_->GetGPUVirtualAddress();
   AlphaLimits(scene->alpha_limits);
-  // The pass's timing (ended in AtSunPassDone), in a record of this list.
+  // The pass's timing (ended in AtPassDone), in a record of this list.
   if (work->records.empty()) {
     const uint32_t slot = AllocateSlot(Purpose::kScene);
     if (slot != kSlots) work->records.push_back(slot);
   }
-  work->sun_timing = work->records.empty() ? kNoWord : BeginTiming(list);
+  work->pass_timing = work->records.empty() ? kNoWord : BeginTiming(list);
+  work->pass_kind = pass;
   return true;
 }
 
-void Manager::AtSunPassDone(ID3D12GraphicsCommandList* list, ListWork* work) {
+void Manager::AtPassDone(ID3D12GraphicsCommandList* list, ListWork* work) {
   std::lock_guard lock(mutex_);
-  if (work->sun_timing == kNoWord) return;
-  EndTiming(list, work, work->sun_timing, kSunPass);
-  work->sun_timing = kNoWord;
+  if (work->pass_timing == kNoWord) return;
+  EndTiming(list, work, work->pass_timing, static_cast<TimingKind>(work->pass_kind));
+  work->pass_timing = kNoWord;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

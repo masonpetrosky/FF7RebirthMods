@@ -18,9 +18,16 @@
 // With the sun's shadow passes' draws (stage 2 build 3, casters out of view: docs/recon.md, "The sun's shadow passes'
 // draws"), the scene traced again with them: the pixels only they shadow, nearly all in the game's shadow too, and no
 // pixel lit that was shadowed; the rest of the test then traces with them.
+// The sun's pass in game form (src/screen_pass.cpp) against the compute form, in a stand-in for the game's draw, alone
+// and in frames of its own (several views, lists submitted late).
+// Stage 3, with --ao (the game's AO texture of the frame): our AO (src/ao.hlsl) converged against 1,024 rays a pixel;
+// the masked materials' holes; no halos at silhouettes; contact with characters and props (none lost to the biases,
+// darker than open ground at least as much as the game's); the AO pass in game form against the compute form, alone
+// and in a frame of its own (docs/plan.md, "Stage 3", its checks and results).
 // sun_shadow_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw>
 //                 <G-buffer B raw> <light attenuation raw> <DeferredLightUniforms cbuffer> [--gbv] [--image <file>]
 //                 [--detail <file>] [--hair-bias <cm>] [--shadow-draws <shadow passes' draws reference>]
+//                 [--ao <the game's AO, R8 raw> [--ao-images <prefix>]]
 //   The raws are tools/rdc_textures.py's mip 0 of G-buffer A (R10G10B10A2), G-buffer B (B8G8R8A8) and
 //   LightAttenuationTexture (B8G8R8A8).
 //   --image: the game's .x, ours and where they differ, side by side (grayscale).
@@ -50,9 +57,10 @@
 #include "kFakeSunPS.h"
 #include "kFakeSunVS.h"
 #include "kAoTrace.h"
+#include "kAoTraceDetail.h"
 #include "kSunVisibility.h"
 #include "kSunVisibilityDetail.h"
-#include "sun_pass.hpp"
+#include "screen_pass.hpp"
 #include "textures.hpp"
 #include "view_layout.h"
 
@@ -60,32 +68,57 @@ namespace {
 
 using ff7rt::PassKind;
 
-// The pass in game form against the compute form (`expected`: 255 lit, 0 shadowed, 2 facing away, 3 sky per pixel), and
-// the game's draw after it. Two runs of the same command list, each with the stand-in for the game's sun draw
-// (tests/fake_sun.hlsl) set up as the game sets up its own (its root signature and every root argument, pipeline,
-// topology, render target and depth), then its draw:
-//   ours:      the game's light attenuation texture as the game left it, our pass (src/sun_pass.cpp), the draw;
-//   reference: the texture already holding what our pass should write (.x and .y ours, .z and .w the game's), the draw.
-// Both pictures must be equal bit for bit, and the texture after our pass equal to the reference's.
-struct PixelPassResult {
-  bool ran = false;
-  uint64_t xy_differ = 0, zw_changed = 0, draw_differs = 0;
+// The pass in game form against the compute form, and the game's draw after it. Two runs of the same command list,
+// each with the stand-in for the game's light draw (tests/fake_sun.hlsl) set up as the game sets up its own (its root
+// signature and every root argument, pipeline, topology, render target and depth, viewport and scissor), then its draw:
+//   ours:      the game's texture (the light attenuation texture, B8G8R8A8, or the AO texture, R8) as the game left it
+//              (`texture.start`), our pass (src/screen_pass.cpp), the draw;
+//   reference: the texture already holding what our pass left in the first run, the draw.
+// The texture after our pass is compared with the expected one (`texture.expected`) texel by texel, and the two
+// pictures must be equal bit for bit (the game's state put back). `scissor` (when given) is the game's scissor at its
+// draw: smaller than the texture, it shows that a pass with a rectangle of its own (the AO's) covers the texture all
+// the same and puts the game's scissor back.
+struct PassTexture {
+  DXGI_FORMAT format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  uint32_t texel_bytes = 4;
+  const std::vector<uint8_t>* start = nullptr;     // width x height texels
+  const std::vector<uint8_t>* expected = nullptr;
 };
 
+struct PixelPassResult {
+  bool ran = false;
+  uint64_t differ = 0;        // texels unlike the expected ones
+  uint64_t over_one = 0;      // of them, by more than 1 in a byte
+  uint64_t draw_differs = 0;  // pixels of the game's draw after our pass unlike its draw over what our pass left
+  std::vector<uint8_t> after;  // the texture after our pass
+};
+
+// The sun's expected texture: .x and .y the compute form's visibility (255 lit or sky, 0 otherwise), .z and .w the
+// game's as they were.
+std::vector<uint8_t> SunExpected(const std::vector<uint8_t>& attenuation, const std::vector<uint32_t>& visibility) {
+  std::vector<uint8_t> expected = attenuation;
+  for (size_t i = 0; i < visibility.size(); ++i) {
+    const uint8_t v = visibility[i] == 255 || visibility[i] == 3 ? 255 : 0;
+    expected[i * 4 + 2] = v;  // R (.x)
+    expected[i * 4 + 1] = v;  // G (.y)
+  }
+  return expected;
+}
+
 // `prepare` (when given) runs in the "ours" run's list just before our pass and may fill in the scene's addresses (the
-// manager's AtSunDraw); `finish` runs after the game's draw in that list.
-using PassHook = std::function<bool(ID3D12GraphicsCommandList*, ff7rt::sun::Inputs*)>;
+// manager's AtLightDraw); `finish` runs after the game's draw in that list.
+using PassHook = std::function<bool(ID3D12GraphicsCommandList*, ff7rt::screen::Inputs*)>;
 
 PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::test::DescriptorArena& arena, uint32_t stand_in,
-                               const ff7rt::sun::Inputs& given, ID3D12Resource* depth,
-                               ID3D12Resource* gbuffer_a, ID3D12Resource* gbuffer_b,
-                               const std::vector<uint8_t>& attenuation, const std::vector<uint32_t>& expected,
+                               const ff7rt::screen::Inputs& given, ID3D12Resource* depth,
+                               ID3D12Resource* gbuffer_a, ID3D12Resource* gbuffer_b, const PassTexture& texture_in,
                                uint32_t width, uint32_t height, std::string* why, const PassHook& prepare = nullptr,
-                               const PassHook& finish = nullptr) {
+                               const PassHook& finish = nullptr, const D3D12_RECT* scissor = nullptr) {
   PixelPassResult result;
   ID3D12Device* device = gpu.device;
-  // The game's textures: the attenuation texture (a render target, in ALL_SHADER_RESOURCE at the draw, as in game),
-  // its scene colour (R32G32B32A32_FLOAT) and its depth buffer (D32: 0 on the left half, 1 on the right).
+  const uint32_t bytes = texture_in.texel_bytes;
+  // The game's textures: the pass's texture (a render target, in ALL_SHADER_RESOURCE at the draw, as in game), its
+  // scene colour (R32G32B32A32_FLOAT) and its depth buffer (D32: 0 on the left half, 1 on the right).
   const auto texture = [&](DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state,
                            const D3D12_CLEAR_VALUE* clear) {
     D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
@@ -104,15 +137,15 @@ PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::test::Descrip
   };
   const D3D12_RESOURCE_STATES kShaderResource =
       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-  ID3D12Resource* atten = texture(DXGI_FORMAT_B8G8R8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                  D3D12_RESOURCE_STATE_COPY_DEST, nullptr);
+  ID3D12Resource* target = texture(texture_in.format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                   D3D12_RESOURCE_STATE_COPY_DEST, nullptr);
   ID3D12Resource* color = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                   D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr);
   D3D12_CLEAR_VALUE depth_clear = {DXGI_FORMAT_D32_FLOAT, {}};
   ID3D12Resource* zbuffer = texture(DXGI_FORMAT_D32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
                                     D3D12_RESOURCE_STATE_DEPTH_WRITE, &depth_clear);
-  // The game's descriptors: one table of the scene depth, G-buffers A and B and the attenuation texture, at `stand_in`
-  // in the game's heap, which the characters' and props' descriptors share (in game its one online heap).
+  // The game's descriptors: one table of the scene depth, G-buffers A and B and the pass's texture, at `stand_in` in
+  // the game's heap, which the characters' and props' descriptors share (in game its one online heap).
   ID3D12DescriptorHeap* heap = arena.heap;
   ID3D12DescriptorHeap* rtvs = nullptr;
   ID3D12DescriptorHeap* dsvs = nullptr;
@@ -122,7 +155,8 @@ PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::test::Descrip
   device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&dsvs));
   const UINT increment = arena.increment;
   uint32_t at = stand_in;
-  for (ID3D12Resource* r : {depth, gbuffer_a, gbuffer_b, atten}) device->CreateShaderResourceView(r, nullptr, arena.Cpu(at++));
+  for (ID3D12Resource* r : {depth, gbuffer_a, gbuffer_b, target})
+    device->CreateShaderResourceView(r, nullptr, arena.Cpu(at++));
   const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvs->GetCPUDescriptorHandleForHeapStart();
   device->CreateRenderTargetView(color, nullptr, rtv);
   const D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsvs->GetCPUDescriptorHandleForHeapStart();
@@ -137,7 +171,7 @@ PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::test::Descrip
       device,
       {compute::RootTable(&range), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 4, 0, none),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, none), compute::RootConstants(1, 0, 2)},
-      "the stand-in sun draw", &root_error);
+      "the stand-in light draw", &root_error);
   D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = {};
   pso.pRootSignature = game_root;
   pso.VS = {kFakeSunVS, sizeof(kFakeSunVS)};
@@ -161,50 +195,51 @@ PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::test::Descrip
   ID3D12Resource* light = gpu.Upload(light0, sizeof(light0));
   const float extra_value = 0.125f;
   ID3D12Resource* extra = gpu.Upload(&extra_value, 4);
-  ff7rt::sun::Pass pass;
-  if (game_pso == nullptr || atten == nullptr || color == nullptr || zbuffer == nullptr || extra == nullptr ||
-      !pass.Initialize(device, why)) {
+  ff7rt::screen::Pass pass;
+  const D3D12_VIEWPORT viewport = {0, 0, float(width), float(height), 0, 1};
+  const D3D12_RECT full = {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+  const D3D12_RECT game_scissor = scissor != nullptr ? *scissor : full;
+  if (game_pso == nullptr || target == nullptr || color == nullptr || zbuffer == nullptr || extra == nullptr ||
+      texture_in.start == nullptr || texture_in.expected == nullptr ||
+      texture_in.start->size() < size_t{width} * height * bytes ||
+      texture_in.expected->size() < size_t{width} * height * bytes || !pass.Initialize(device, why)) {
     if (why->empty()) *why = "the stand-in for the game's draw could not be made";
   } else {
     // The game's state as it sets it before its draw.
-    ff7rt::sun::GameState game;
+    ff7rt::screen::GameState game;
     game.root_signature = game_root;
     game.args.resize(4);
-    game.args[0] = {ff7rt::sun::GameState::RootArg::Kind::kTable, arena.Gpu(stand_in).ptr, {}};
-    game.args[1] = {ff7rt::sun::GameState::RootArg::Kind::kSrv, extra->GetGPUVirtualAddress(), {}};
-    game.args[2] = {ff7rt::sun::GameState::RootArg::Kind::kCbv, light->GetGPUVirtualAddress(), {}};
+    game.args[0] = {ff7rt::screen::GameState::RootArg::Kind::kTable, arena.Gpu(stand_in).ptr, {}};
+    game.args[1] = {ff7rt::screen::GameState::RootArg::Kind::kSrv, extra->GetGPUVirtualAddress(), {}};
+    game.args[2] = {ff7rt::screen::GameState::RootArg::Kind::kCbv, light->GetGPUVirtualAddress(), {}};
     float k[2] = {0.75f, 0.0625f};
     uint32_t k_bits[2];
     memcpy(k_bits, k, 8);
-    game.args[3] = {ff7rt::sun::GameState::RootArg::Kind::kConstants, 0, {k_bits[0], k_bits[1]}};
+    game.args[3] = {ff7rt::screen::GameState::RootArg::Kind::kConstants, 0, {k_bits[0], k_bits[1]}};
     game.pipeline = game_pso;
     game.topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
     game.render_target_count = 1;
     game.render_targets[0] = rtv;
     game.depth_stencil = dsv;
-    ff7rt::sun::Inputs in = given;
-    in.attenuation = atten;
-    in.attenuation_state = kShaderResource;
+    game.viewport_count = game.scissor_count = 1;
+    game.viewports[0] = viewport;
+    game.scissors[0] = game_scissor;
+    ff7rt::screen::Inputs in = given;
+    in.target = target;
+    in.target_state = kShaderResource;
     in.depth = arena.Gpu(stand_in);
     in.gbuffer_a = {in.depth.ptr + increment};
     in.gbuffer_b = {in.depth.ptr + 2 * increment};
-    // The reference texture: .x and .y what the pass should write, .z and .w the game's.
-    std::vector<uint8_t> reference = attenuation;
-    for (size_t i = 0; i < size_t{width} * height; ++i) {
-      const uint8_t v = expected[i] == 255 || expected[i] == 3 ? 255 : 0;
-      reference[i * 4 + 2] = v;  // R (.x)
-      reference[i * 4 + 1] = v;  // G (.y)
-    }
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
     UINT64 total = 0;
-    const D3D12_RESOURCE_DESC desc = atten->GetDesc();
+    const D3D12_RESOURCE_DESC desc = target->GetDesc();
     device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+    const size_t row = size_t{width} * bytes;
     const auto run = [&](const std::vector<uint8_t>& start, bool ours, std::vector<uint8_t>* texture_after,
                          std::vector<float>* picture) {
       std::vector<uint8_t> pixels(static_cast<size_t>(total));
       for (uint32_t y = 0; y < height; ++y)
-        memcpy(pixels.data() + size_t{y} * footprint.Footprint.RowPitch, start.data() + size_t{y} * width * 4,
-               width * 4);
+        memcpy(pixels.data() + size_t{y} * footprint.Footprint.RowPitch, start.data() + size_t{y} * row, row);
       ID3D12Resource* upload = gpu.Upload(pixels);
       ID3D12Resource* back = gpu.Buffer(D3D12_HEAP_TYPE_READBACK, static_cast<size_t>(total), D3D12_RESOURCE_FLAG_NONE);
       D3D12_RESOURCE_DESC color_desc = color->GetDesc();
@@ -214,12 +249,12 @@ PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::test::Descrip
       ID3D12Resource* color_back =
           gpu.Buffer(D3D12_HEAP_TYPE_READBACK, static_cast<size_t>(color_total), D3D12_RESOURCE_FLAG_NONE);
       gpu.Run([&](ID3D12GraphicsCommandList* list) {
-        D3D12_TEXTURE_COPY_LOCATION dst = {atten, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
+        D3D12_TEXTURE_COPY_LOCATION dst = {target, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
         D3D12_TEXTURE_COPY_LOCATION src = {upload, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
         src.PlacedFootprint = footprint;
         list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-        ff7rt::compute::Transition(list, atten, D3D12_RESOURCE_STATE_COPY_DEST, kShaderResource);
-        // In game the scene depth and G-buffers are readable by pixel shaders at the sun's draw.
+        ff7rt::compute::Transition(list, target, D3D12_RESOURCE_STATE_COPY_DEST, kShaderResource);
+        // In game the scene depth and G-buffers are readable by pixel shaders at the light draws.
         for (ID3D12Resource* r : {depth, gbuffer_a, gbuffer_b})
           ff7rt::compute::Transition(list, r, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, kShaderResource);
         const float clear[4] = {-1, -1, -1, -1};
@@ -237,26 +272,24 @@ PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::test::Descrip
         list->SetGraphicsRoot32BitConstants(3, 2, k_bits, 0);
         list->SetPipelineState(game_pso);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        const D3D12_VIEWPORT viewport = {0, 0, float(width), float(height), 0, 1};
-        const D3D12_RECT scissor = {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
         list->RSSetViewports(1, &viewport);
-        list->RSSetScissorRects(1, &scissor);
+        list->RSSetScissorRects(1, &game_scissor);
         list->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
         if (ours) {
-          ff7rt::sun::Inputs here = in;
+          ff7rt::screen::Inputs here = in;
           result.ran = (!prepare || prepare(list, &here)) && pass.Record(list, here, game, why);
-          if (!result.ran && why->empty()) *why = "the scene was not there at the sun's draw";
+          if (!result.ran && why->empty()) *why = "the scene was not there at the light draw";
         }
         list->DrawInstanced(4, 1, 0, 0);
         if (ours && finish) finish(list, nullptr);
         for (ID3D12Resource* r : {depth, gbuffer_a, gbuffer_b})
           ff7rt::compute::Transition(list, r, kShaderResource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        ff7rt::compute::Transition(list, atten, kShaderResource, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        D3D12_TEXTURE_COPY_LOCATION from = {atten, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
+        ff7rt::compute::Transition(list, target, kShaderResource, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION from = {target, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
         D3D12_TEXTURE_COPY_LOCATION to = {back, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
         to.PlacedFootprint = footprint;
         list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-        ff7rt::compute::Transition(list, atten, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        ff7rt::compute::Transition(list, target, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         ff7rt::compute::Transition(list, color, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
         D3D12_TEXTURE_COPY_LOCATION color_from = {color, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
         D3D12_TEXTURE_COPY_LOCATION color_to = {color_back, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
@@ -265,11 +298,10 @@ PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::test::Descrip
         ff7rt::compute::Transition(list, color, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
       });
       uint8_t* mapped = nullptr;
-      texture_after->assign(size_t{width} * height * 4, 0);
+      texture_after->assign(size_t{width} * height * bytes, 0);
       if (SUCCEEDED(back->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
         for (uint32_t y = 0; y < height; ++y)
-          memcpy(texture_after->data() + size_t{y} * width * 4, mapped + size_t{y} * footprint.Footprint.RowPitch,
-                 width * 4);
+          memcpy(texture_after->data() + size_t{y} * row, mapped + size_t{y} * footprint.Footprint.RowPitch, row);
         back->Unmap(0, nullptr);
       }
       picture->assign(size_t{width} * height * 4, 0);
@@ -285,16 +317,21 @@ PixelPassResult CheckPixelPass(ff7rt::test::Gpu& gpu, const ff7rt::test::Descrip
     };
     std::vector<uint8_t> ours_texture, reference_texture;
     std::vector<float> ours_picture, reference_picture;
-    run(attenuation, true, &ours_texture, &ours_picture);
-    run(reference, false, &reference_texture, &reference_picture);
+    run(*texture_in.start, true, &ours_texture, &ours_picture);
+    run(ours_texture, false, &reference_texture, &reference_picture);
+    const std::vector<uint8_t>& expected = *texture_in.expected;
     for (size_t i = 0; i < size_t{width} * height; ++i) {
-      result.xy_differ += ours_texture[i * 4 + 2] != reference[i * 4 + 2] || ours_texture[i * 4 + 1] != reference[i * 4 + 1];
-      result.zw_changed += ours_texture[i * 4 + 0] != attenuation[i * 4 + 0] || ours_texture[i * 4 + 3] != attenuation[i * 4 + 3];
+      int most = 0;
+      for (uint32_t b = 0; b < bytes; ++b)
+        most = std::max(most, std::abs(int(ours_texture[i * bytes + b]) - int(expected[i * bytes + b])));
+      result.differ += most != 0;
+      result.over_one += most > 1;
       result.draw_differs += memcmp(&ours_picture[i * 4], &reference_picture[i * 4], 16) != 0;
     }
+    result.after = std::move(ours_texture);
   }
   pass.Shutdown();
-  for (IUnknown* u : std::initializer_list<IUnknown*>{atten, color, zbuffer, rtvs, dsvs, game_root, game_pso, light,
+  for (IUnknown* u : std::initializer_list<IUnknown*>{target, color, zbuffer, rtvs, dsvs, game_root, game_pso, light,
                                                       extra})
     ff7rt::compute::Release(u);
   return result;
@@ -445,7 +482,7 @@ int main(int argc, char** argv) {
   for (UINT i = 1; i <= 4; ++i) params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i + 2, 0, none));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, none));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, none));
-  params.push_back(ff7rt::compute::RootConstants(0, 99, 8));
+  params.push_back(ff7rt::compute::RootConstants(0, 99, ff7rt::screen::kConstants));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, none));  // DETAIL's u1
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, none));  // DeferredLightUniforms
   ID3D12RootSignature* root = ff7rt::compute::MakeRootSignature(gpu.device, params, "sun visibility", &error);
@@ -475,8 +512,14 @@ int main(int argc, char** argv) {
   gpu.device->CreateShaderResourceView(gbuffer_b, nullptr, cpu);
   ID3D12Resource* out = gpu.Uav(size_t{width} * height * 4);
   ID3D12Resource* hits = gpu.Uav(detail.empty() ? 256 : size_t{width} * height * 32);
-  // Biases: along the normal 2 cm + 0.002 per cm of distance, toward the sun 1 cm; hair toward the sun only.
-  const float biases[4] = {2.0f, 0.002f, 1.0f, hair_bias};
+  // Biases: along the normal 2 cm + 0.002 per cm of distance, toward the sun 1 cm; hair toward the sun only. The
+  // constants as the game form packs them (screen_pass.hpp), with Out's pitch.
+  ff7rt::screen::Inputs sun_constants;
+  sun_constants.kind = ff7rt::screen::Kind::kSun;
+  sun_constants.normal_bias = 2.0f;
+  sun_constants.normal_scale = 0.002f;
+  sun_constants.light_bias = 1.0f;
+  sun_constants.hair_bias = hair_bias;
   ID3D12Resource* light_cb = gpu.Upload(light);
   // One ray a pixel against the last check's TLAS: per pixel 0 shadowed, 255 lit, 2 facing away (no ray), 3 the sky.
   const auto trace = [&]() {
@@ -493,11 +536,11 @@ int main(int argc, char** argv) {
       list->SetComputeRootUnorderedAccessView(8, hits->GetGPUVirtualAddress());
       list->SetComputeRootConstantBufferView(6, view->GetGPUVirtualAddress());
       list->SetComputeRootConstantBufferView(9, light_cb->GetGPUVirtualAddress());
-      uint32_t constants[8] = {};
-      memcpy(constants, biases, 16);
+      manager.AlphaLimits(sun_constants.alpha_limits);
+      uint32_t constants[ff7rt::screen::kConstants];
+      ff7rt::screen::PackConstants(sun_constants, constants);
       constants[4] = width;
-      manager.AlphaLimits(constants + 5);
-      list->SetComputeRoot32BitConstants(7, 8, constants, 0);
+      list->SetComputeRoot32BitConstants(7, ff7rt::screen::kConstants, constants, 0);
       list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     });
     return gpu.ReadArray<uint32_t>(out, size_t{width} * height);
@@ -507,45 +550,63 @@ int main(int argc, char** argv) {
   // Stage 3 (docs/plan.md): ray-traced AO through the same scene, at 2 rays a pixel (one frame, and 16 frames' mean:
   // what the temporal pass converges to with a still camera) against a reference of 1,024 rays a pixel, and the
   // game's AO of the same frame (--ao). The sky (the sun's rays found it) is left out of the numbers.
+  // AO's biases: along the normal 2 cm + 0.002 per cm of distance (the sun's; at twice that the contact check below
+  // lost a tenth of the darkening where feet touch the ground), to 500 cm (the game's radius): screen_pass.hpp's
+  // defaults.
+  ID3D12PipelineState* ao_pso =
+      game_ao_path.empty() ? nullptr
+                           : ff7rt::compute::MakePipeline(gpu.device, root, kAoTrace, sizeof(kAoTrace), "ao", &error);
+  const std::vector<uint8_t> game_ao_raw =
+      game_ao_path.empty() ? std::vector<uint8_t>() : ff7rt::test::ReadFile(game_ao_path);
+  ID3D12PipelineState* ao_detail_pso =
+      game_ao_path.empty() ? nullptr
+                           : ff7rt::compute::MakePipeline(gpu.device, root, kAoTraceDetail, sizeof(kAoTraceDetail),
+                                                          "ao (detail)", &error);
+  // `rays` a pixel from frame `frame`'s start of the sequence; `opaque`: every masked triangle opaque (the alpha
+  // test's limits 0 keep every candidate); `detail_out`: the detail form (ao.hlsl's SurfaceDetail into it, 16 bytes a
+  // pixel), `first_draw` the TLAS's first character or prop instance; `bias_scale`: the biases times that.
+  const auto ao_trace = [&](uint32_t rays, uint32_t frame, bool opaque = false, ID3D12Resource* detail_out = nullptr,
+                            uint32_t first_draw = 0, float bias_scale = 1.0f) {
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      list->SetDescriptorHeaps(1, &heap);
+      list->SetComputeRootSignature(root);
+      list->SetPipelineState(detail_out != nullptr ? ao_detail_pso : ao_pso);
+      list->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
+      list->SetComputeRootShaderResourceView(1, manager.tlas()->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(2, manager.records()->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(3, manager.soup_uv()->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(4, manager.masks()->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(5, out->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(8, (detail_out != nullptr ? detail_out : hits)->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(6, view->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(9, light_cb->GetGPUVirtualAddress());
+      ff7rt::screen::Inputs ao;
+      ao.kind = ff7rt::screen::Kind::kAo;
+      ao.ao_rays = rays;
+      ao.ao_frame = frame;
+      ao.ao_normal_bias *= bias_scale;
+      ao.ao_normal_scale *= bias_scale;
+      if (!opaque) manager.AlphaLimits(ao.alpha_limits);
+      uint32_t constants[ff7rt::screen::kConstants];
+      ff7rt::screen::PackConstants(ao, constants);
+      constants[4] = width;
+      constants[8] = first_draw;  // the detail form's (its strength's place in the game form)
+      list->SetComputeRoot32BitConstants(7, ff7rt::screen::kConstants, constants, 0);
+      list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    });
+    return gpu.ReadArray<float>(out, size_t{width} * height);
+  };
   if (!game_ao_path.empty()) {
-    ID3D12PipelineState* ao_pso = ff7rt::compute::MakePipeline(gpu.device, root, kAoTrace, sizeof(kAoTrace), "ao", &error);
-    const std::vector<uint8_t> game_ao_raw = ff7rt::test::ReadFile(game_ao_path);
-    check(ao_pso != nullptr && game_ao_raw.size() == size_t{width} * height, "the AO pass or the game's AO");
-    // AO's biases: along the normal 4 cm + 0.004 per cm of distance (twice the sun's: an AO ray grazes the surface's
-    // neighbours in every direction, a sun ray in one).
-    const float ao_bias[2] = {4.0f, 0.004f};
-    const auto ao_trace = [&](uint32_t rays, uint32_t frame) {
-      gpu.Run([&](ID3D12GraphicsCommandList* list) {
-        list->SetDescriptorHeaps(1, &heap);
-        list->SetComputeRootSignature(root);
-        list->SetPipelineState(ao_pso);
-        list->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
-        list->SetComputeRootShaderResourceView(1, manager.tlas()->GetGPUVirtualAddress());
-        list->SetComputeRootShaderResourceView(2, manager.records()->GetGPUVirtualAddress());
-        list->SetComputeRootShaderResourceView(3, manager.soup_uv()->GetGPUVirtualAddress());
-        list->SetComputeRootShaderResourceView(4, manager.masks()->GetGPUVirtualAddress());
-        list->SetComputeRootUnorderedAccessView(5, out->GetGPUVirtualAddress());
-        list->SetComputeRootUnorderedAccessView(8, hits->GetGPUVirtualAddress());
-        list->SetComputeRootConstantBufferView(6, view->GetGPUVirtualAddress());
-        list->SetComputeRootConstantBufferView(9, light_cb->GetGPUVirtualAddress());
-        uint32_t constants[8] = {};
-        const float normal_bias = ao_bias[0], normal_scale = ao_bias[1], radius = 500.0f;
-        memcpy(constants + 0, &normal_bias, 4);
-        memcpy(constants + 1, &normal_scale, 4);
-        constants[2] = rays | (frame << 16);
-        memcpy(constants + 3, &radius, 4);
-        constants[4] = width;
-        manager.AlphaLimits(constants + 5);
-        list->SetComputeRoot32BitConstants(7, 8, constants, 0);
-        list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-      });
-      return gpu.ReadArray<float>(out, size_t{width} * height);
-    };
+    check(ao_pso != nullptr && ao_detail_pso != nullptr && game_ao_raw.size() == size_t{width} * height,
+          "the AO pass or the game's AO");
     const size_t pixels = size_t{width} * height;
-    std::vector<double> reference(pixels, 0.0), mean16(pixels, 0.0);
+    std::vector<double> reference(pixels, 0.0), mean16(pixels, 0.0), first256(pixels, 0.0);
     for (uint32_t f = 0; f < 32; ++f) {  // 32 dispatches of 32 rays: 1,024 a pixel, each its own part of the sequence
       const std::vector<float> a = ao_trace(32, f);
-      for (size_t i = 0; i < pixels; ++i) reference[i] += a[i] / 32.0;
+      for (size_t i = 0; i < pixels; ++i) {
+        reference[i] += a[i] / 32.0;
+        if (f < 8) first256[i] += a[i] / 8.0;  // the first 256 rays, for the contact check's bias comparison
+      }
     }
     std::vector<float> one;
     for (uint32_t f = 0; f < 16; ++f) {
@@ -560,16 +621,16 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < pixels; ++i) {
       if (ours[i] == 3) continue;  // the sky
       ++surface;
-      const double game = game_ao_raw[i] / 255.0;
+      const double game_value = game_ao_raw[i] / 255.0;
       d1.push_back(std::fabs(one[i] - reference[i]));
       d16.push_back(std::fabs(mean16[i] - reference[i]));
-      dgame.push_back(game - reference[i]);
+      dgame.push_back(game_value - reference[i]);
       sum_ref += reference[i];
-      sum_game += game;
+      sum_game += game_value;
       sx += reference[i];
-      sy += game;
+      sy += game_value;
       sxx += reference[i] * reference[i];
-      sxy += reference[i] * game;
+      sxy += reference[i] * game_value;
     }
     const auto mean_of = [](const std::vector<double>& v) {
       double s = 0;
@@ -597,6 +658,142 @@ int main(int argc, char** argv) {
                 percentile(dgame, 0.5), m1, percentile(d1, 0.99), m16, p16);
     check(m16 <= 0.02 && p16 <= 0.10, "the AO's 16 frames against the reference: mean " + std::to_string(m16) +
                                           ", 99th percentile " + std::to_string(p16));
+
+    // The plan's other offline checks of the AO (docs/plan.md, "Stage 3", Checks). The masked materials' holes: the
+    // same rays with every masked triangle opaque occlude at least as much on every pixel (a hole only lets a ray go
+    // further), and visibly more somewhere (Kalm's foliage, banners and baskets).
+    {
+      std::vector<double> holes(pixels, 0.0), opaque(pixels, 0.0);
+      for (uint32_t f = 0; f < 4; ++f) {
+        const std::vector<float> a = ao_trace(32, f), b = ao_trace(32, f, true);
+        for (size_t i = 0; i < pixels; ++i) {
+          holes[i] += a[i] / 4.0;
+          opaque[i] += b[i] / 4.0;
+        }
+      }
+      uint64_t darker = 0, lighter = 0;
+      for (size_t i = 0; i < pixels; ++i) {
+        darker += holes[i] < opaque[i] - 1e-5;
+        lighter += holes[i] > opaque[i] + 0.05;
+      }
+      std::printf("AO through the masked materials' holes (128 rays a pixel): lighter by over 0.05 than with every "
+                  "masked triangle opaque on %llu pixels, darker on %llu\n",
+                  static_cast<unsigned long long>(lighter), static_cast<unsigned long long>(darker));
+      check(darker == 0, "a hole in a masked material made the AO darker");
+      check(lighter > 0, "no masked material's hole lets the AO's rays through");
+    }
+    // No halos and contact, from the detail form (each pixel's surface point; whether the camera sees a character or
+    // prop there; whether one is within 10 cm of the surface) and the reference:
+    // - no halos: background pixels within 8 px of a silhouette too far in front of them to occlude them (nearer the
+    //   camera by over 20%, and over the AO's radius away in 3D) are no darker than the same background 12-24 px from
+    //   one, by at most 0.02 (a screen-space AO darkens them: the game's figure beside it). Every 4th pixel in x and y;
+    // - contact (where a character or prop is within 10 cm of the surface seen, and it is not that character or prop):
+    //   our rays start a bias off the surface, and must still see what touches it: the same 256 rays with a quarter of
+    //   the biases darken those pixels by at most 0.01 more on average. And ours darkens them at least as much as the
+    //   game's does, each against its own open ground (where nothing of ours is within the radius: ours there is 1,
+    //   the game's about 0.85; written before building as "ours at most the game's", which compared the game's lower
+    //   level everywhere as well as at contact).
+    {
+      ID3D12Resource* detail_buffer = gpu.Uav(pixels * 16);
+      const uint32_t first_draw = checks.empty() ? 0 : checks.back().instances;
+      ao_trace(32, 0, false, detail_buffer, first_draw);
+      const std::vector<uint32_t> d = gpu.ReadArray<uint32_t>(detail_buffer, pixels * 4);
+      detail_buffer->Release();
+      constexpr uint32_t kSky = 1, kOnDraw = 2, kNearDraw = 4;  // ao.hlsl, SurfaceDetail
+      float camera[3];
+      memcpy(camera, view_bytes.data() + FF7RT_VIEW_TRANSLATED_WORLD_CAMERA_ORIGIN, 12);
+      std::vector<float> pos(pixels * 3), from_camera(pixels, 0.0f);  // the distance from the camera (0: the sky)
+      for (size_t i = 0; i < pixels; ++i) {
+        memcpy(&pos[i * 3], &d[i * 4], 12);
+        if ((d[i * 4 + 3] & kSky) != 0) continue;
+        const float dx = pos[i * 3] - camera[0], dy = pos[i * 3 + 1] - camera[1], dz = pos[i * 3 + 2] - camera[2];
+        from_camera[i] = std::sqrt(dx * dx + dy * dy + dz * dz);
+      }
+      const float radius = 500.0f;
+      const int kWindow = 24;
+      double near_ours = 0, near_game = 0, ring_ours = 0, ring_game = 0;
+      uint64_t near_n = 0, ring_n = 0;
+      for (int y = 0; y < int(height); y += 4)
+        for (int x = 0; x < int(width); x += 4) {
+          const size_t i = size_t(y) * width + x;
+          if (from_camera[i] == 0) continue;
+          const float limit = 0.8f * from_camera[i];
+          int nearest = 1 << 30;  // the squared pixel distance to the nearest such silhouette pixel
+          for (int dy = -kWindow; dy <= kWindow; ++dy) {
+            const int yy = y + dy;
+            if (yy < 0 || yy >= int(height)) continue;
+            for (int dx = -kWindow; dx <= kWindow; ++dx) {
+              const int xx = x + dx;
+              if (xx < 0 || xx >= int(width) || dx * dx + dy * dy >= nearest) continue;
+              const size_t j = size_t(yy) * width + xx;
+              if (from_camera[j] == 0 || from_camera[j] >= limit) continue;
+              const float ex = pos[j * 3] - pos[i * 3], ey = pos[j * 3 + 1] - pos[i * 3 + 1],
+                          ez = pos[j * 3 + 2] - pos[i * 3 + 2];
+              if (ex * ex + ey * ey + ez * ez <= radius * radius) continue;
+              nearest = dx * dx + dy * dy;
+            }
+          }
+          const double game_value = game_ao_raw[i] / 255.0;
+          if (nearest <= 64) {
+            near_ours += reference[i];
+            near_game += game_value;
+            ++near_n;
+          } else if (nearest >= 144 && nearest <= kWindow * kWindow) {
+            ring_ours += reference[i];
+            ring_game += game_value;
+            ++ring_n;
+          }
+        }
+      const double halo_ours = near_n && ring_n ? ring_ours / ring_n - near_ours / near_n : 0.0,
+                   halo_game = near_n && ring_n ? ring_game / ring_n - near_game / near_n : 0.0;
+      std::printf("AO halos: background within 8 px of a silhouette too far in front to occlude it, %llu pixels, "
+                  "against the same background 12-24 px from one, %llu pixels: ours darker there by %+.3f (%.3f "
+                  "against %.3f), the game's by %+.3f (%.3f against %.3f)\n",
+                  static_cast<unsigned long long>(near_n), static_cast<unsigned long long>(ring_n), halo_ours,
+                  near_n ? near_ours / near_n : 0.0, ring_n ? ring_ours / ring_n : 0.0, halo_game,
+                  near_n ? near_game / near_n : 0.0, ring_n ? ring_game / ring_n : 0.0);
+      check(near_n >= 100 && ring_n >= 100, "too few background pixels near silhouettes to judge halos");
+      check(halo_ours <= 0.02, "our AO darkens the background near silhouettes: " + std::to_string(halo_ours));
+      std::vector<double> quarter(pixels, 0.0);  // the first 256 rays again, a quarter of the biases
+      for (uint32_t f = 0; f < 8; ++f) {
+        const std::vector<float> a = ao_trace(32, f, false, nullptr, 0, 0.25f);
+        for (size_t i = 0; i < pixels; ++i) quarter[i] += a[i] / 8.0;
+      }
+      double contact_ours = 0, contact_game = 0, contact_256 = 0, contact_quarter = 0, open_ours = 0, open_game = 0;
+      uint64_t contact_n = 0, on_draws = 0, open_n = 0;
+      for (size_t i = 0; i < pixels; ++i) {
+        const uint32_t flags = d[i * 4 + 3];
+        on_draws += (flags & kOnDraw) != 0;
+        if ((flags & kSky) != 0) continue;
+        const double game_value = game_ao_raw[i] / 255.0;
+        if (reference[i] >= 0.99) {
+          open_ours += reference[i];
+          open_game += game_value;
+          ++open_n;
+        }
+        if ((flags & kOnDraw) != 0 || (flags & kNearDraw) == 0) continue;
+        contact_ours += reference[i];
+        contact_game += game_value;
+        contact_256 += first256[i];
+        contact_quarter += quarter[i];
+        ++contact_n;
+      }
+      const double n = std::max<double>(double(contact_n), 1.0), o = std::max<double>(double(open_n), 1.0);
+      const double lost = (contact_256 - contact_quarter) / n;
+      const double darkening_ours = open_ours / o - contact_ours / n, darkening_game = open_game / o - contact_game / n;
+      std::printf("AO contact: %llu pixels with a character or prop within 10 cm (not on one; %llu pixels show one): "
+                  "ours %.3f on average, the game's %.3f; with a quarter of the biases ours %.3f darker; on open "
+                  "ground (%llu pixels) ours %.3f, the game's %.3f: contact darker than it by %.3f in ours, %.3f in "
+                  "the game's\n",
+                  static_cast<unsigned long long>(contact_n), static_cast<unsigned long long>(on_draws),
+                  contact_ours / n, contact_game / n, lost, static_cast<unsigned long long>(open_n), open_ours / o,
+                  open_game / o, darkening_ours, darkening_game);
+      check(contact_n >= 100 && open_n >= 100, "too few contact or open ground pixels");
+      check(lost <= 0.01, "our AO's biases lose the occlusion where characters and props touch the surface: " +
+                              std::to_string(lost));
+      check(darkening_ours >= darkening_game,
+            "our AO darkens contact with characters and props less than the game's (each against its open ground)");
+    }
     if (!ao_images.empty()) {  // the AO as 8-bit grayscale raw (width x height), for tools/ao_images.py
       const auto save = [&](const char* suffix, const auto& v) {
         std::vector<uint8_t> bytes(pixels);
@@ -608,7 +805,6 @@ int main(int argc, char** argv) {
       save("_one.raw", one);
       save("_mean16.raw", mean16);
     }
-    ao_pso->Release();
   }
   // The sun's shadow passes' casters (stage 2 build 3): a check with them too (their masked ones' masks in), traced
   // again. What only they shadow are the casters the base pass does not draw (Kalm: 54 characters and 26 props out of
@@ -685,9 +881,26 @@ int main(int argc, char** argv) {
   }
 
 
-  // The pass in game form (src/sun_pass.cpp) against the compute form, inside a stand-in for the game's sun draw.
+  // The pass in game form (src/screen_pass.cpp) against the compute form, inside a stand-in for the game's sun draw;
+  // then the AO's (ao_*: its texture, the game's AO and what ours should leave, and the game's scissor at its draw).
+  const std::vector<uint8_t> sun_expected = SunExpected(attenuation, ours);
+  const PassTexture sun_texture = {DXGI_FORMAT_B8G8R8A8_UNORM, 4, &attenuation, &sun_expected};
+  ff7rt::screen::Inputs ao_in;
+  std::vector<uint8_t> ao_start, ao_expected;
+  std::vector<double> ao_exact;  // what ours should be before its rounding to 8 bits, in 8-bit units
+  // The largest distance of a texture our AO pass left from the exact values: Direct3D lets the GPU's float to UNORM
+  // conversion be off by up to 0.6 of a step (this PC's rounds a value within about 0.05 of a half down).
+  const auto ao_worst = [&](const std::vector<uint8_t>& after) {
+    double worst = after.size() == ao_exact.size() ? 0.0 : 255.0;
+    for (size_t i = 0; i < ao_exact.size() && i < after.size(); ++i)
+      worst = std::max(worst, std::fabs(after[i] - ao_exact[i]));
+    return worst;
+  };
+  constexpr double kUnormTolerance = 0.6 + 0.01;  // and the pow's float error
+  const PassTexture ao_texture = {DXGI_FORMAT_R8_UNORM, 1, &ao_start, &ao_expected};
+  const D3D12_RECT ao_scissor = {16, 16, static_cast<LONG>(width) - 16, static_cast<LONG>(height) - 16};
   {
-    ff7rt::sun::Inputs in;
+    ff7rt::screen::Inputs in;
     in.depth = heap->GetGPUDescriptorHandleForHeapStart();
     in.gbuffer_a = {in.depth.ptr + increment};
     in.gbuffer_b = {in.depth.ptr + 2 * increment};
@@ -700,21 +913,71 @@ int main(int argc, char** argv) {
     manager.AlphaLimits(in.alpha_limits);
     in.hair_bias = hair_bias;
     std::string why;
-    const PixelPassResult r = CheckPixelPass(gpu, game.arena, stand_in, in, depth, gbuffer, gbuffer_b, attenuation,
-                                             ours, width, height,
-                                             &why);
-    std::printf("pass in game form: %s; .x and .y differ from the compute form on %llu pixels, .z and .w changed on "
-                "%llu; the game's draw after it differs from its draw over the expected texture on %llu pixels\n",
-                r.ran ? "ran" : why.c_str(), static_cast<unsigned long long>(r.xy_differ),
-                static_cast<unsigned long long>(r.zw_changed), static_cast<unsigned long long>(r.draw_differs));
+    const PixelPassResult r = CheckPixelPass(gpu, game.arena, stand_in, in, depth, gbuffer, gbuffer_b, sun_texture,
+                                             width, height, &why);
+    std::printf("pass in game form: %s; texels unlike the compute form's .x and .y with the game's .z and .w %llu; "
+                "the game's draw after it differs from its draw over the expected texture on %llu pixels\n",
+                r.ran ? "ran" : why.c_str(), static_cast<unsigned long long>(r.differ),
+                static_cast<unsigned long long>(r.draw_differs));
     check(r.ran, "the pass in game form did not run: " + why);
-    check(r.xy_differ == 0, "the pass in game form differs from the compute form");
-    check(r.zw_changed == 0, "the pass changed the game's .z or .w");
+    check(r.differ == 0, "the pass in game form differs from the compute form (or changed the game's .z or .w)");
     check(r.draw_differs == 0, "the game's draw after our pass is not the one over the expected texture");
+
+    // The AO in game form (src/screen_pass.cpp, ao.hlsl's AoPS) against the compute form, traced again here (the
+    // shadow passes' casters are in the scene now): frame 0's 2 rays a pixel, mapped by a strength and a power other
+    // than 1 (the map's own code runs), into an R8 texture holding the game's AO, inside the stand-in for the game's
+    // light draw with its scissor 16 pixels inside the texture: our pass covers the resolve's viewport (the whole
+    // texture) and the game's scissor is back for its draw. Every texel within the GPU's rounding to 8 bits of the
+    // compute form's (the same rays: a ray that hit or missed in only one form moves a texel by more).
+    if (ao_pso != nullptr) {
+      const std::vector<float> ao_one = ao_trace(2, 0);
+      ao_in = in;
+      ao_in.kind = ff7rt::screen::Kind::kAo;
+      ao_in.light = 0;
+      ao_in.ao_rays = 2;
+      ao_in.ao_frame = 0;
+      ao_in.ao_strength = 0.8f;
+      ao_in.ao_power = 1.5f;
+      ao_in.own_rect = true;
+      ao_in.viewport = {0, 0, float(width), float(height), 0, 1};
+      ao_start = game_ao_raw;
+      ao_expected.resize(ao_one.size());
+      ao_exact.resize(ao_one.size());
+      for (size_t i = 0; i < ao_one.size(); ++i) {
+        ao_exact[i] = std::pow(std::clamp(1.0 - 0.8 * (1.0 - ao_one[i]), 0.0, 1.0), 1.5) * 255.0;
+        ao_expected[i] = static_cast<uint8_t>(std::lround(ao_exact[i]));
+      }
+      std::string ao_why;
+      const PixelPassResult a = CheckPixelPass(gpu, game.arena, stand_in, ao_in, depth, gbuffer, gbuffer_b,
+                                               ao_texture, width, height, &ao_why, nullptr, nullptr, &ao_scissor);
+      // Where the texels off by 1 are: near a rounding edge (the exact value's fraction within 0.05 of one half) or
+      // not, above or below ours.
+      uint64_t near_edge = 0, above = 0, unoccluded = 0;
+      for (size_t i = 0; i < ao_one.size() && i < a.after.size(); ++i) {
+        if (a.after[i] == ao_expected[i]) continue;
+        near_edge += std::fabs(ao_exact[i] - std::floor(ao_exact[i]) - 0.5) < 0.05;
+        above += a.after[i] > ao_expected[i];
+        unoccluded += ao_one[i] >= 1.0f;
+      }
+      const double worst = ao_worst(a.after);
+      std::printf("AO in game form: %s; texels unlike the compute form's rounded %llu (by more than 1: %llu) of %zu, "
+                  "of them within 0.05 of a rounding edge %llu, above it %llu, unoccluded %llu; furthest from the "
+                  "exact value %.3f of a step; the game's draw after it differs from its draw over the texture it "
+                  "left on %llu pixels\n",
+                  a.ran ? "ran" : ao_why.c_str(), static_cast<unsigned long long>(a.differ),
+                  static_cast<unsigned long long>(a.over_one), ao_one.size(),
+                  static_cast<unsigned long long>(near_edge),
+                  static_cast<unsigned long long>(above), static_cast<unsigned long long>(unoccluded), worst,
+                  static_cast<unsigned long long>(a.draw_differs));
+      check(a.ran, "the AO in game form did not run: " + ao_why);
+      check(worst <= kUnormTolerance, "the AO in game form is further from the compute form's than the GPU's "
+                                      "rounding to 8 bits allows: " + std::to_string(worst));
+      check(a.draw_differs == 0, "the game's draw after our AO pass is not the one over the texture it left");
+    }
 
     // The same in a frame of its own, as in game: the frame's environment instances at its base pass close, its
     // characters and props at their list's close, then in a "lighting" list the frame's TLAS at the sun's draw
-    // (AtSunDraw) and our pass with it.
+    // (AtLightDraw) and our pass with it.
     ff7rt::capture::ListWork sun_work;
     ff7rt::capture::Manager::SceneView scene;
     PixelPassResult framed;
@@ -723,9 +986,9 @@ int main(int argc, char** argv) {
     frames.lighting = [&]() {
       const uint64_t key = ff7rt::test::FakeViewKey(view_bytes, frames.frame_index);
       framed = CheckPixelPass(
-          gpu, game.arena, stand_in, in, depth, gbuffer, gbuffer_b, attenuation, ours, width, height, &framed_why,
-          [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs* pass_in) {
-            if (!manager.AtSunDraw(list, &sun_work, in.view, key, &scene, &framed_why)) return false;
+          gpu, game.arena, stand_in, in, depth, gbuffer, gbuffer_b, sun_texture, width, height, &framed_why,
+          [&](ID3D12GraphicsCommandList* list, ff7rt::screen::Inputs* pass_in) {
+            if (!manager.AtLightDraw(list, &sun_work, in.view, key, &scene, &framed_why)) return false;
             pass_in->tlas = scene.tlas;
             pass_in->records = scene.records;
             pass_in->uv_soup = scene.uv_soup;
@@ -733,8 +996,8 @@ int main(int argc, char** argv) {
             memcpy(pass_in->alpha_limits, scene.alpha_limits, sizeof(scene.alpha_limits));
             return true;
           },
-          [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs*) {
-            manager.AtSunPassDone(list, &sun_work);
+          [&](ID3D12GraphicsCommandList* list, ff7rt::screen::Inputs*) {
+            manager.AtPassDone(list, &sun_work);
             manager.AtClose(list, &sun_work);
             manager.AtExecute(gpu.queue(), &sun_work);  // as the list is submitted: its scene's characters chosen
             return true;
@@ -745,24 +1008,72 @@ int main(int argc, char** argv) {
     frames.lighting = nullptr;
     for (int i = 0; i < 4; ++i) frames.Run();  // the timings read back
     const ff7rt::capture::Manager::Stats st = manager.stats();
-    std::printf("pass in a frame of its own: %s; the frame's TLAS %u instances; .x and .y differ from the compute form "
-                "on %llu pixels, .z and .w changed on %llu; the game's draw after it differs on %llu pixels. Scene: "
+    std::printf("pass in a frame of its own: %s; the frame's TLAS %u instances; texels unlike the compute form's %llu; "
+                "the game's draw after it differs on %llu pixels. Scene: "
                 "sections built %llu, refit %llu, kept %llu, waiting %llu; environment instances %llu, TLASes %llu; "
                 "GPU: characters and props %.3f ms, scene %.3f ms, sun pass %.3f ms (whole run)\n",
                 framed.ran ? "ran" : framed_why.c_str(), framed_instances,
-                static_cast<unsigned long long>(framed.xy_differ), static_cast<unsigned long long>(framed.zw_changed),
-                static_cast<unsigned long long>(framed.draw_differs), static_cast<unsigned long long>(st.sections_built),
+                static_cast<unsigned long long>(framed.differ), static_cast<unsigned long long>(framed.draw_differs),
+                static_cast<unsigned long long>(st.sections_built),
                 static_cast<unsigned long long>(st.sections_refit), static_cast<unsigned long long>(st.sections_kept),
                 static_cast<unsigned long long>(st.sections_waiting),
                 static_cast<unsigned long long>(st.scene_environments), static_cast<unsigned long long>(st.scene_tlases),
                 st.gpu_ns[ff7rt::capture::Manager::kDraws] / 1e6, st.gpu_ns[ff7rt::capture::Manager::kScene] / 1e6,
                 st.gpu_ns[ff7rt::capture::Manager::kSunPass] / 1e6);
     check(framed.ran, "the pass in a frame of its own did not run: " + framed_why);
-    check(framed.xy_differ == 0, "the frame's TLAS gives other shadows than the check's");
-    check(framed.zw_changed == 0 && framed.draw_differs == 0, "the game's state or texture after the framed pass");
+    check(framed.differ == 0, "the frame's TLAS gives other shadows than the check's (or the game's .z or .w changed)");
+    check(framed.draw_differs == 0, "the game's state after the framed pass");
     check(st.sections_refit != 0, "no character was refit");
     check(st.gpu_ns[ff7rt::capture::Manager::kSunPass] != 0 && st.gpu_ns[ff7rt::capture::Manager::kScene] != 0,
           "the scene's or the pass's timings were not read back");
+
+    // The AO in a frame of its own, as in game: the frame's scene at the AO texture's first reader (AtLightDraw with
+    // the AO's timing), our AO with it; its GPU time read back.
+    if (!ao_expected.empty()) {
+      ff7rt::capture::ListWork ao_work;
+      ff7rt::capture::Manager::SceneView ao_scene;
+      PixelPassResult ao_framed;
+      std::string ao_framed_why;
+      const uint64_t ao_ns = manager.stats().gpu_ns[ff7rt::capture::Manager::kAoPass];
+      frames.lighting = [&]() {
+        const uint64_t key = ff7rt::test::FakeViewKey(view_bytes, frames.frame_index);
+        ao_framed = CheckPixelPass(
+            gpu, game.arena, stand_in, ao_in, depth, gbuffer, gbuffer_b, ao_texture, width, height, &ao_framed_why,
+            [&](ID3D12GraphicsCommandList* list, ff7rt::screen::Inputs* pass_in) {
+              if (!manager.AtLightDraw(list, &ao_work, ao_in.view, key, &ao_scene, &ao_framed_why,
+                                       ff7rt::capture::Manager::kAoPass))
+                return false;
+              pass_in->tlas = ao_scene.tlas;
+              pass_in->records = ao_scene.records;
+              pass_in->uv_soup = ao_scene.uv_soup;
+              pass_in->masks = ao_scene.masks;
+              memcpy(pass_in->alpha_limits, ao_scene.alpha_limits, sizeof(ao_scene.alpha_limits));
+              return true;
+            },
+            [&](ID3D12GraphicsCommandList* list, ff7rt::screen::Inputs*) {
+              manager.AtPassDone(list, &ao_work);
+              manager.AtClose(list, &ao_work);
+              manager.AtExecute(gpu.queue(), &ao_work);
+              return true;
+            },
+            &ao_scissor);
+      };
+      frames.Run();
+      frames.lighting = nullptr;
+      for (int i = 0; i < 4; ++i) frames.Run();  // the timing read back
+      const double ao_ms = (manager.stats().gpu_ns[ff7rt::capture::Manager::kAoPass] - ao_ns) / 1e6;
+      const double framed_worst = ao_worst(ao_framed.after);
+      std::printf("AO in a frame of its own: %s; texels unlike the compute form's rounded %llu (by more than 1: %llu), "
+                  "furthest from the exact value %.3f of a step; the game's draw after it differs on %llu pixels; GPU: "
+                  "the AO pass %.3f ms (%ux%u, 2 rays a pixel)\n",
+                  ao_framed.ran ? "ran" : ao_framed_why.c_str(), static_cast<unsigned long long>(ao_framed.differ),
+                  static_cast<unsigned long long>(ao_framed.over_one), framed_worst,
+                  static_cast<unsigned long long>(ao_framed.draw_differs), ao_ms, width, height);
+      check(ao_framed.ran, "the AO in a frame of its own did not run: " + ao_framed_why);
+      check(framed_worst <= kUnormTolerance, "the frame's TLAS gives another AO than the check's");
+      check(ao_framed.draw_differs == 0, "the game's state after the framed AO pass");
+      check(ao_ms > 0, "the AO pass's timing was not read back");
+    }
 
     // Frames and views by the View's contents (docs/plan.md, "Stage 2 in game"), in lists as Unreal records them.
     {
@@ -844,9 +1155,9 @@ int main(int argc, char** argv) {
         ff7rt::capture::Manager::SceneView sv;
         const uint64_t key = ff7rt::test::FakeViewKey(view_bytes, view_frame);
         const PixelPassResult r = CheckPixelPass(
-            gpu, game.arena, stand_in, in, depth, gbuffer, gbuffer_b, attenuation, ours, width, height, &frames_why,
-            [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs* pass_in) {
-              if (!manager.AtSunDraw(list, &w, in.view, key, &sv, &frames_why)) return false;
+            gpu, game.arena, stand_in, in, depth, gbuffer, gbuffer_b, sun_texture, width, height, &frames_why,
+            [&](ID3D12GraphicsCommandList* list, ff7rt::screen::Inputs* pass_in) {
+              if (!manager.AtLightDraw(list, &w, in.view, key, &sv, &frames_why)) return false;
               pass_in->tlas = sv.tlas;
               pass_in->records = sv.records;
               pass_in->uv_soup = sv.uv_soup;
@@ -854,15 +1165,15 @@ int main(int argc, char** argv) {
               memcpy(pass_in->alpha_limits, sv.alpha_limits, sizeof(sv.alpha_limits));
               return true;
             },
-            [&](ID3D12GraphicsCommandList* list, ff7rt::sun::Inputs*) {
-              manager.AtSunPassDone(list, &w);
+            [&](ID3D12GraphicsCommandList* list, ff7rt::screen::Inputs*) {
+              manager.AtPassDone(list, &w);
               manager.AtClose(list, &w);
               if (between) between();
               manager.AtExecute(gpu.queue(), &w);  // as the list is submitted: its scene's characters chosen
               return true;
             });
         ran[i] = r.ran;
-        differ[i] = r.xy_differ + r.draw_differs;
+        differ[i] = r.differ + r.draw_differs;
         instances[i] = r.ran ? manager.SceneInstances(key) : 0;
       };
       // A lighting list with only the scene (any view): its instances once submitted, ~0 when it has none. `between`,
@@ -874,8 +1185,9 @@ int main(int argc, char** argv) {
         gpu.NewList(&r->allocator, &r->list);
         r->list->SetDescriptorHeaps(1, &game.heap);  // the game's heap, bound as in its lighting list
         ff7rt::capture::Manager::SceneView sv;
-        const bool built = manager.AtSunDraw(r->list, &r->work, sun_view->GetGPUVirtualAddress(), key, &sv, &frames_why);
-        manager.AtSunPassDone(r->list, &r->work);
+        const bool built =
+            manager.AtLightDraw(r->list, &r->work, sun_view->GetGPUVirtualAddress(), key, &sv, &frames_why);
+        manager.AtPassDone(r->list, &r->work);
         manager.AtClose(r->list, &r->work);
         r->list->Close();
         if (between) between();
@@ -1584,6 +1896,8 @@ int main(int argc, char** argv) {
     file.write(reinterpret_cast<const char*>(picture.data()), picture.size());
   }
 
+  if (ao_pso != nullptr) ao_pso->Release();
+  if (ao_detail_pso != nullptr) ao_detail_pso->Release();
   light_cb->Release();
   hits->Release();
   out->Release();

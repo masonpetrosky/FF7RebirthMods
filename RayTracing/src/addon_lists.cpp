@@ -35,6 +35,10 @@ void OnResetCommandList(command_list* cmd_list) {
   data->topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
   data->attenuation = nullptr;
   data->attenuation_state = D3D12_RESOURCE_STATE_COMMON;
+  data->ao = nullptr;
+  data->ao_state = D3D12_RESOURCE_STATE_COMMON;
+  data->ao_pending = false;
+  data->viewport_count = data->scissor_count = 0;
   data->view_address = data->view_key = 0;
   data->view_frame = 0xFFFFFFFFu;
   for (CommandListData::VertexBuffer& vb : data->vertex_buffers) vb = {};
@@ -57,6 +61,27 @@ void OnBindPipelineStates(command_list* cmd_list, uint32_t count, const dynamic_
   if (data == nullptr) return;
   for (uint32_t i = 0; i < count; ++i)
     if (states[i] == dynamic_state::primitive_topology) data->topology = static_cast<D3D12_PRIMITIVE_TOPOLOGY>(values[i]);
+}
+
+// Direct3D 12 sets all of a list's viewports (or scissors) at once, from 0.
+void OnBindViewports(command_list* cmd_list, uint32_t first, uint32_t count, const viewport* viewports) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr || viewports == nullptr) return;
+  data->viewport_count = std::min<uint32_t>(first + count, 16);
+  for (uint32_t i = first; i < data->viewport_count; ++i) {
+    const viewport& v = viewports[i - first];
+    data->viewports[i] = {v.x, v.y, v.width, v.height, v.min_depth, v.max_depth};
+  }
+}
+
+void OnBindScissorRects(command_list* cmd_list, uint32_t first, uint32_t count, const rect* rects) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr || rects == nullptr) return;
+  data->scissor_count = std::min<uint32_t>(first + count, 16);
+  for (uint32_t i = first; i < data->scissor_count; ++i) {
+    const rect& r = rects[i - first];
+    data->scissors[i] = {r.left, r.top, r.right, r.bottom};
+  }
 }
 
 void OnBindVertexBuffers(command_list* cmd_list, uint32_t first, uint32_t count, const resource* buffers,
@@ -102,7 +127,7 @@ D3D12_RESOURCE_STATES StatesOf(resource_usage usage) {
 
 }  // namespace
 
-// Also: the light attenuation texture's state after the game's barriers on it.
+// Also: the light attenuation texture's and the AO texture's states after the game's barriers on them.
 void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage*,
                const resource_usage* new_states) {
   auto* data = cmd_list->get_private_data<CommandListData>();
@@ -112,6 +137,7 @@ void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources
     if (r == nullptr) continue;
     if (data->work.depth.depth != nullptr && r == data->work.depth.depth) data->work.depth_touched = true;
     if (r == data->attenuation && new_states != nullptr) data->attenuation_state = StatesOf(new_states[i]);
+    if (r == data->ao && new_states != nullptr) data->ao_state = StatesOf(new_states[i]);
   }
 }
 

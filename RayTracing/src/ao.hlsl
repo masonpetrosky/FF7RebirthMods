@@ -2,9 +2,15 @@
 // depth's surface point (offset along G-buffer A's normal as the sun's rays are) to at most `radius`; a hit at t
 // occludes with weight 1 - (t / radius)^2; the AO is 1 minus the rays' mean weight (1: nothing within the radius).
 // Directions: the R2 sequence over ray index `frame * ray_count + i`, rotated per pixel (Cranley-Patterson), so frames
-// and rays together cover the hemisphere evenly. The sky is 1. Masked materials keep their holes (alpha.hlsli).
-// Bindings as sun_shadow.hlsl's compute form (its offline root signature): the table t0-t2, the scene and the alpha
-// test's buffers t3-t6, Out u0, View b1; the constants b0 space99.
+// and rays together cover the hemisphere evenly; in 0.32 fixed point, exact at any frame (a float's fraction of
+// n * 0.7548... loses its low bits once n is in the tens of thousands). The sky is 1. Masked materials keep their holes
+// (alpha.hlsli).
+//   Trace (8, 8): the offline test's compute form: per pixel of the view rect a float into Out (sun_shadow.hlsl's
+//                 compute bindings: the table t0-t2, the scene and the alpha test's buffers t3-t6, Out u0, View b1).
+//                 DETAIL=1 also writes Detail (u1) for the test's checks: SurfaceDetail.
+//   AoPS:         the game's form (PIXEL=1, with sun_shadow.hlsl's SunVS; src/screen_pass.cpp): the AO mapped by
+//                 1 - strength * (1 - ao), then to the power, into .x of the game's AO texture.
+// The constants b0 space99.
 // SPDX-License-Identifier: MIT
 
 #include "view_layout.h"
@@ -16,20 +22,31 @@ RaytracingAccelerationStructure Scene : register(t3);
 ByteAddressBuffer Records : register(t4);     // alpha.hlsli
 ByteAddressBuffer UvSoup : register(t5);
 ByteAddressBuffer Masks : register(t6);
+#if !PIXEL
 RWByteAddressBuffer Out : register(u0);       // Trace: a float a pixel, out_pitch pixels a row
+#if DETAIL
+RWByteAddressBuffer Detail : register(u1);    // Trace with DETAIL: 16 bytes a pixel (SurfaceDetail)
+#endif
+#endif
 
 cbuffer View : register(b1) {
   float4 ViewRows[FF7RT_VIEW_ROWS];  // the members in view_layout.h
 };
-cbuffer Constants : register(b0, space99) {
+cbuffer Constants : register(b0, space99) {  // src/screen_pass.cpp, PackConstants
   float normal_bias;    // cm
   float normal_scale;   // per cm of distance from the camera
   uint rays_and_frame;  // rays a pixel (low 16 bits), the frame (high 16 bits: the sequence's start)
   float radius;         // cm
-  uint out_pitch;       // pixels per row in Out
+  uint out_pitch;       // pixels per row in Out (the compute form)
   uint alpha_records;   // alpha.hlsli's limits
   uint alpha_uv_slots;
   uint alpha_mask_slots;
+#if PIXEL
+  float strength;       // the map: 1 - strength * (1 - ao), then to the power
+  float power;
+#elif DETAIL
+  uint first_draw_instance;  // the TLAS's first character or prop instance (the environment's come before it)
+#endif
 };
 
 #include "alpha.hlsli"
@@ -113,11 +130,13 @@ float AmbientOcclusion(uint2 pixel) {
   Basis(normal, tangent, bitangent);
   const uint rays = rays_and_frame & 0xFFFFu, first = (rays_and_frame >> 16) * rays;
   const uint h = Hash(pixel.x * 0x9E3779B9u ^ Hash(pixel.y + 0x632BE5ABu));
-  const float2 rotation = float2(h & 0xFFFFu, h >> 16) / 65536.0;
+  const uint2 rotation = uint2(h << 16, h & 0xFFFF0000u) + 0x80000000u;  // 0.32 fixed point, with R2's 0.5
   float occlusion = 0;
   for (uint i = 0; i < rays; ++i) {
-    const float n = float(first + i);
-    const float2 u = frac(rotation + 0.5 + n * float2(0.7548776662, 0.5698402910));  // R2
+    const uint n = first + i;
+    // R2: frac(0.5 + n * (0.7548776662, 0.5698402910)) in 0.32 fixed point, wrapping as the fraction does.
+    const uint2 q = rotation + n * uint2(0xC13FA9A9u, 0x91E10DA6u);
+    const float2 u = float2(q >> 8) * (1.0 / 16777216.0);
     const float phi = 2 * kPi * u.x, r = sqrt(u.y);
     const float3 local = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1 - u.y)));
     RayDesc ray;
@@ -144,9 +163,75 @@ float AmbientOcclusion(uint2 pixel) {
   return 1 - occlusion / max(rays, 1u);
 }
 
+#if PIXEL
+
+// With sun_shadow.hlsl's SunVS: a full-screen triangle, clipped to the game's viewport and scissor.
+float4 AoPS(float4 position : SV_Position) : SV_Target {
+  const float ao = AmbientOcclusion(uint2(position.xy));
+  const float mapped = saturate(1 - strength * (1 - ao));
+  const float v = power == 1 ? mapped : pow(mapped, power);
+  return float4(v, v, v, 1);  // the pipeline writes .x only
+}
+
+#else
+
+#if DETAIL
+static const uint kSkyFlag = 1, kOnDrawFlag = 2, kNearDrawFlag = 4;
+
+// For the offline test's checks (tests/sun_shadow_test.cpp): the pixel's surface point (translated world) and flags:
+// the sky; a character or prop is what the camera sees there (a ray from the camera: its nearest hit, within 10 cm of
+// the surface, is one); one is within 10 cm of the surface point (32 rays over the whole sphere that see only the
+// characters' and props' triangles).
+uint4 SurfaceDetail(uint2 pixel) {
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0)) return uint4(0, 0, 0, kSkyFlag);
+  const float3 surface = SurfaceAt(int2(pixel), device_z);
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float distance = length(surface - camera);
+  uint flags = 0;
+  {
+    RayDesc ray;
+    ray.Origin = camera;
+    ray.Direction = (surface - camera) / max(distance, 1e-3);
+    ray.TMin = 0;
+    ray.TMax = distance + 10;
+    RayQuery<RAY_FLAG_NONE> query;
+    query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
+    while (query.Proceed()) {
+      if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+          EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(),
+                           query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
+        query.CommitNonOpaqueTriangleHit();
+    }
+    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT && query.CommittedInstanceIndex() >= first_draw_instance &&
+        query.CommittedRayT() > distance - 10)
+      flags |= kOnDrawFlag;
+  }
+  for (uint i = 0; i < 32 && (flags & kNearDrawFlag) == 0; ++i) {
+    const float z = 1 - (i + 0.5) / 16.0, r = sqrt(max(0.0, 1 - z * z)), phi = i * 2.39996323;  // a Fibonacci sphere
+    RayDesc ray;
+    ray.Origin = surface;
+    ray.Direction = float3(r * cos(phi), r * sin(phi), z);
+    ray.TMin = 0;
+    ray.TMax = 10;
+    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;
+    query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
+    while (query.Proceed())
+      if (query.CandidateInstanceIndex() >= first_draw_instance) query.CommitNonOpaqueTriangleHit();
+    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) flags |= kNearDrawFlag;
+  }
+  return uint4(asuint(surface), flags);
+}
+#endif
+
 [numthreads(8, 8, 1)] void Trace(uint3 id : SV_DispatchThreadID) {
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   if (id.x >= rect_size.x || id.y >= rect_size.y) return;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   Out.Store((id.y * out_pitch + id.x) * 4, asuint(AmbientOcclusion(pixel)));
+#if DETAIL
+  Detail.Store4((id.y * out_pitch + id.x) * 16, SurfaceDetail(pixel));
+#endif
 }
+
+#endif

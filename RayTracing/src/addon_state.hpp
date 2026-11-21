@@ -1,7 +1,8 @@
 // The FF7 Rebirth Ray Tracing add-on's state and what its source files share (addon.cpp: the registration, the
 // settings, the device, the present and the log; addon_pipelines.cpp: which of the game's pipelines are which;
 // addon_lists.cpp: each command list's bindings, and putting the game's compute state back; addon_passes.cpp: our work
-// at the game's environment passes, character and prop draws and the sun's draw). Not for other files.
+// at the game's environment passes, character and prop draws and its light draws: the AO texture's first reader and
+// the sun's draw). Not for other files.
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -28,7 +29,7 @@
 #include "dxil_names.hpp"
 #include "game_passes.hpp"
 #include "shader_reflection.hpp"
-#include "sun_pass.hpp"
+#include "screen_pass.hpp"
 #include "view_layout.h"
 
 namespace ff7rt::addon {
@@ -45,14 +46,26 @@ inline ff7rt::capture::Manager g_manager;
 
 inline std::atomic<bool> g_manager_ready{false};
 
+// Our passes into the game's textures at its light draws (screen_pass.hpp): ready once made at the device.
+inline ff7rt::screen::Pass g_screen_pass;
+
+inline std::mutex g_screen_mutex;  // the pass's pipelines and render target views
+
+inline std::atomic<bool> g_screen_ready{false};
+
 // Stage 2: our sun shadows (SunShadows in the ini: on at the start), switched by SunShadowsKey.
-inline ff7rt::sun::Pass g_sun_pass;
-
-inline std::mutex g_sun_mutex;  // the pass's pipelines and render target views
-
-inline std::atomic<bool> g_sun_ready{false}, g_sun_enabled{true};
+inline std::atomic<bool> g_sun_enabled{true};
 
 inline float g_normal_bias = 2.0f, g_normal_scale = 0.002f, g_light_bias = 1.0f, g_hair_bias = 8.0f;
+
+// Stage 3: our ray-traced AO (RtAo in the ini: on at the start), switched by RtAoKey; its rays a pixel, radius, biases
+// and map (screen_pass.hpp, Inputs).
+inline std::atomic<bool> g_ao_enabled{true};
+
+inline uint32_t g_ao_rays = 2;
+
+inline float g_ao_radius = 500.0f, g_ao_normal_bias = 2.0f, g_ao_normal_scale = 0.002f, g_ao_strength = 1.0f,
+             g_ao_power = 1.0f;
 
 inline void Log(reshade::log::level level, const std::string& message) {
   reshade::log::message(level, ("FF7 Rebirth Ray Tracing: " + message).c_str());
@@ -65,9 +78,11 @@ inline uint64_t Now() {
 }
 
 // Our callbacks' time by kind (the log's line per window): a pipeline's creation, a culling chain dispatch, a base
-// pass or masked prepass dispatch, a character's or prop's draw, the sun's draw, a list's close, its submission, the
-// present. The manager's own times under its lock are in its report.
-enum CallbackKind : int { kCbPipeline, kCbChain, kCbEnvironment, kCbDraw, kCbSun, kCbClose, kCbSubmit, kCbPresent, kCbKinds };
+// pass or masked prepass dispatch, a character's or prop's draw, the light draws (the AO texture's first reader, the
+// sun's draw), a list's close, its submission, the present. The manager's own times under its lock are in its report.
+enum CallbackKind : int {
+  kCbPipeline, kCbChain, kCbEnvironment, kCbDraw, kCbLight, kCbClose, kCbSubmit, kCbPresent, kCbKinds
+};
 
 inline std::atomic<uint64_t> g_callback_ticks[kCbKinds];
 
@@ -82,9 +97,9 @@ struct Timer {
 using ff7rt::Draw;
 using ff7rt::DrawLayout;
 
-// Where our sun pass reads the game's bindings at the sun's draw: its pixel shader's scene depth, G-buffers A and B,
-// View and DeferredLightUniforms.
-struct SunLayout {
+// Where our passes read the game's bindings at a light draw: its pixel shader's scene depth, G-buffers A and B, View
+// and (the sun's) DeferredLightUniforms. 0xFF: not bound by that shader.
+struct LightLayout {
   ff7rt::Binding depth{0xFF, 0}, gbuffer_a{0xFF, 0}, gbuffer_b{0xFF, 0}, view{0xFF, 0}, light{0xFF, 0};
 };
 
@@ -95,8 +110,12 @@ struct PipelineInfo {
   bool shadow_masked = false;  // ... with a pixel shader that cuts it out by Material_Texture2D_5
   bool sun_projection = false;  // projects the sun's shadow maps into the light attenuation texture's .x and .y
   bool sun_light = false;       // the sun's light draw: a full-screen rectangle with the deferred light pixel shader
+  // Stage 3: the game's AO resolve (ResolvePS: NakedTexture and BlurredTexture -> RT0 the AO texture), and a reader of
+  // the AO texture (a pixel shader with ScreenSpaceAOTexture, a compute shader with AmbientOcclusionTexture), whose
+  // `lighting` is known (ao_layout: its scene depth, G-buffers and View) when our pass can run at its draw.
+  bool ao_resolve = false, ao_reader = false, ao_layout = false;
   DrawLayout layout;
-  SunLayout sun;
+  LightLayout lighting;  // the sun's light draw's, or an AO reader's
 };
 
 inline std::shared_mutex g_pipelines_mutex;
@@ -110,6 +129,8 @@ inline std::atomic<uint32_t> g_known_draws[3];
 inline std::atomic<uint32_t> g_known_shadow_depth{0};
 
 inline std::atomic<uint32_t> g_known_sun_projections{0}, g_known_sun_lights{0}, g_sun_layouts_unknown{0};
+
+inline std::atomic<uint32_t> g_known_ao_resolves{0}, g_known_ao_readers{0}, g_ao_layouts_unknown{0};
 
 inline std::atomic<uint32_t> g_unmatched{0};  // shaders with an environment pass's names whose declarations differ
 
@@ -155,14 +176,25 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   Bound compute;
   uint64_t dsv = 0;  // the depth-stencil view bound for drawing
   uint32_t render_targets = 0;  // bound for drawing (the base pass binds the G-buffer: seven)
-  uint32_t rtv_count = 0;       // the render target views as bound (CPU descriptor handles), for our sun pass
+  uint32_t rtv_count = 0;       // the render target views as bound (CPU descriptor handles), for our passes
   uint64_t rtvs[8] = {};
   bool in_render_pass = false;
   D3D12_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;  // as set in this list
+  // The viewports and scissor rectangles as set in this list (counts 0: not set), for our AO pass to put back.
+  uint32_t viewport_count = 0, scissor_count = 0;
+  D3D12_VIEWPORT viewports[16] = {};
+  D3D12_RECT scissors[16] = {};
   // The light attenuation texture: the render target of the sun's shadow projections in this list, its state
   // followed through the list's barriers from there.
   ID3D12Resource* attenuation = nullptr;
   D3D12_RESOURCE_STATES attenuation_state = D3D12_RESOURCE_STATE_COMMON;
+  // The AO texture: RT0 of the game's AO resolve in this list, its state followed through the list's barriers from
+  // there, and the resolve's viewport (what it wrote); pending until the first reader after the resolve (our AO pass
+  // runs there once).
+  ID3D12Resource* ao = nullptr;
+  D3D12_RESOURCE_STATES ao_state = D3D12_RESOURCE_STATE_COMMON;
+  D3D12_VIEWPORT ao_viewport = {};
+  bool ao_pending = false;
   // The last View constant buffer read in this list (a base pass dispatch's, a character's or prop's, the sun's) and
   // the frame and view it belongs to (ViewIdentityOf: read once per address).
   uint64_t view_address = 0, view_key = 0;
@@ -228,6 +260,13 @@ inline std::mutex g_sun_skip_mutex;
 
 inline std::string g_sun_skip_why;
 
+// Stage 3: the game's AO resolves, the first readers after them (our passes run there), our passes, and those skipped.
+inline std::atomic<uint64_t> g_ao_resolves{0}, g_ao_first_readers{0}, g_ao_passes{0}, g_ao_skipped{0};
+
+inline std::mutex g_ao_skip_mutex;
+
+inline std::string g_ao_skip_why;
+
 // In addon_pipelines.cpp.
 void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_subobject* subobjects, pipeline pipeline);
 void OnDestroyPipeline(device*, pipeline pipeline);
@@ -239,6 +278,8 @@ void OnResetCommandList(command_list* cmd_list);
 void OnBindRenderTargetsAndDepthStencil(command_list* cmd_list, uint32_t count, const resource_view* rtvs,
                                         resource_view dsv);
 void OnBindPipelineStates(command_list* cmd_list, uint32_t count, const dynamic_state* states, const uint32_t* values);
+void OnBindViewports(command_list* cmd_list, uint32_t first, uint32_t count, const viewport* viewports);
+void OnBindScissorRects(command_list* cmd_list, uint32_t first, uint32_t count, const rect* rects);
 void OnBindVertexBuffers(command_list* cmd_list, uint32_t first, uint32_t count, const resource* buffers,
                          const uint64_t* offsets, const uint32_t* strides);
 void OnBindIndexBuffer(command_list* cmd_list, resource buffer, uint64_t offset, uint32_t index_size);

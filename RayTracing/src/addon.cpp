@@ -1,10 +1,13 @@
-// FF7 Rebirth Ray Tracing (docs/plan.md, "Stage 2 in game"): ray-traced sun shadows in the game's picture, on top of
-// stage 1's capture of the scene (capture_manager.hpp). Every frame the characters and props are kept and refit at their
-// lists' closes; at the sun's draw (the directional light's deferred pixel shader over the screen) the view's scene is
-// built (the environment's instances, the characters' and props', the TLAS) and our pass (sun_pass.hpp) writes our
-// visibility into the light attenuation texture's .x and .y, which the sun's draw reads; then the game's state is put
-// back. SunShadowsKey (Delete, M4 on the user's keyboard) switches between ours and the game's. Frames and views are
-// told by the View's contents, not by presents (with frame generation ReShade's present comes for every shown frame).
+// FF7 Rebirth Ray Tracing (docs/plan.md, "Stage 2 in game", "Stage 3"): ray-traced sun shadows and ambient occlusion
+// in the game's picture, on top of stage 1's capture of the scene (capture_manager.hpp). Every frame the characters and
+// props are kept and refit at their lists' closes; at the first light draw of a view that needs it the view's scene is
+// built (the environment's instances, the characters' and props', the TLAS). Our passes (screen_pass.hpp) write into
+// the game's textures before its draws read them: at the AO texture's first reader after the game's AO resolve (Kalm:
+// the first local light) our AO into it, which the lights and the ambient composite read; at the sun's draw (the
+// directional light's deferred pixel shader over the screen) our visibility into the light attenuation texture's .x
+// and .y; then the game's state is put back. SunShadowsKey (Delete, M4 on the user's keyboard) and RtAoKey (Insert, M1)
+// switch between ours and the game's. Frames and views are told by the View's contents, not by presents (with frame
+// generation ReShade's present comes for every shown frame).
 // Once every LogSeconds the log: what ran, the capture's state, our GPU and CPU time, and the depth check against the
 // view's scene.
 // This file: the add-on's registration and settings, the device, the present and the log. The others are
@@ -38,7 +41,10 @@ bool g_gpu_crash_report = false;
 std::string g_gpu_crash_state;  // for the device line: on, or why not
 ff7rt::gpu_crash::Watcher* g_watcher = nullptr;  // never destroyed under the loader lock: stopped with the device
 
-int g_sun_key = VK_DELETE;
+int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT;
+
+// The scene every frame while either of ours is on.
+void SceneOnForOurs() { g_manager.SetSceneOn(g_sun_enabled || g_ao_enabled); }
 
 int ReadIniInt(const wchar_t* key, int fallback) {
   return static_cast<int>(GetPrivateProfileIntW(L"FF7RebirthRayTracing", key, fallback, g_ini_path.c_str()));
@@ -108,14 +114,14 @@ void OnInitDevice(device* dev) {
     std::string error;
     if (g_manager.Initialize(native, g_settings, &error)) {
       g_manager_ready = true;
-      g_manager.SetSceneOn(g_sun_enabled);
+      SceneOnForOurs();
       if (g_settings.frame_scene) {
-        std::string sun_error;
-        std::lock_guard lock(g_sun_mutex);
-        if (g_sun_pass.Initialize(native, &sun_error))
-          g_sun_ready = true;
+        std::string pass_error;
+        std::lock_guard lock(g_screen_mutex);
+        if (g_screen_pass.Initialize(native, &pass_error))
+          g_screen_ready = true;
         else
-          text += "; sun pass not available: " + sun_error;
+          text += "; our sun and AO passes not available: " + pass_error;
       }
       if (!g_gpu_crash_state.empty() && g_watcher == nullptr) {
         std::string watch_error;
@@ -142,10 +148,10 @@ void OnDestroyDevice(device*) {
     g_watcher = nullptr;
   }
   g_manager_ready = false;
-  g_sun_ready = false;
+  g_screen_ready = false;
   {
-    std::lock_guard lock(g_sun_mutex);
-    g_sun_pass.Shutdown();
+    std::lock_guard lock(g_screen_mutex);
+    g_screen_pass.Shutdown();
   }
   g_manager.Shutdown();
   ff7rt::survey::Shutdown();
@@ -175,12 +181,17 @@ bool KeyPressed(int vk, bool& was_down) {
 }
 
 void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
-  // The key first: the manager plans the next frame's work at the present.
-  static bool sun_key_down = false;
+  // The keys first: the manager plans the next frame's work at the present.
+  static bool sun_key_down = false, ao_key_down = false;
   if (KeyPressed(g_sun_key, sun_key_down)) {
     g_sun_enabled = !g_sun_enabled;
-    g_manager.SetSceneOn(g_sun_enabled);
+    SceneOnForOurs();
     Log(reshade::log::level::info, g_sun_enabled ? "Sun shadows: ours (ray traced)." : "Sun shadows: the game's.");
+  }
+  if (KeyPressed(g_ao_key, ao_key_down)) {
+    g_ao_enabled = !g_ao_enabled;
+    SceneOnForOurs();
+    Log(reshade::log::level::info, g_ao_enabled ? "AO: ours (ray traced)." : "AO: the game's.");
   }
   {
     const Timer timer(kCbPresent);
@@ -220,10 +231,10 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
   const auto us = [&](int k) { return 1e6 * (kind_ticks[k] - last_kind_ticks[k]) / frequency / n; };
   snprintf(line, sizeof(line),
            ". This add-on's callbacks: %.1f us a frame (pipelines %.1f, culling chains %.1f, base pass and masked "
-           "prepass %.1f, character and prop draws %.1f, the sun's draw %.1f, list closes %.1f, submissions %.1f, "
+           "prepass %.1f, character and prop draws %.1f, light draws %.1f, list closes %.1f, submissions %.1f, "
            "presents %.1f). ",
            1e6 * (ticks - last_callback_ticks) / frequency / n, us(kCbPipeline), us(kCbChain), us(kCbEnvironment),
-           us(kCbDraw), us(kCbSun), us(kCbClose), us(kCbSubmit), us(kCbPresent));
+           us(kCbDraw), us(kCbLight), us(kCbClose), us(kCbSubmit), us(kCbPresent));
   for (int k = 0; k < kCbKinds; ++k) last_kind_ticks[k] = kind_ticks[k];
   text += line;
   text += VideoMemory() + ".";
@@ -302,7 +313,7 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
                "Sun shadows %s: sun draws %llu, our passes %llu, skipped %llu%s%s; shadow projection draws %llu. "
                "Pipelines: sun light %u, sun projections %u, sun light layouts not understood %u. Views whose frame "
                "index could not be read %llu.",
-               !g_sun_ready ? "not available" : g_sun_enabled ? "ours" : "the game's",
+               !g_screen_ready ? "not available" : g_sun_enabled ? "ours" : "the game's",
                static_cast<unsigned long long>(sun_draws - last_sun_draws),
                static_cast<unsigned long long>(passes - last_passes),
                static_cast<unsigned long long>(skipped - last_skipped), sun_why.empty() ? "" : " (last: ",
@@ -313,6 +324,32 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
       Log(reshade::log::level::info, line);
       last_projections = projections;
       last_sun_draws = sun_draws;
+      last_passes = passes;
+      last_skipped = skipped;
+    }
+    {
+      static uint64_t last_resolves = 0, last_readers = 0, last_passes = 0, last_skipped = 0;
+      std::string ao_why;
+      {
+        std::lock_guard lock(g_ao_skip_mutex);
+        ao_why = g_ao_skip_why;
+      }
+      const uint64_t resolves = g_ao_resolves.load(), readers = g_ao_first_readers.load(),
+                     passes = g_ao_passes.load(), skipped = g_ao_skipped.load();
+      snprintf(line, sizeof(line),
+               "AO %s (%u rays a pixel, radius %.0f cm, strength %.2f, power %.2f): the game's resolves %llu, first "
+               "readers after them %llu, our passes %llu, skipped %llu%s%s. Pipelines: AO resolves %u, AO readers "
+               "%u, their layouts not understood %u.",
+               !g_screen_ready ? "not available" : g_ao_enabled ? "ours" : "the game's", g_ao_rays, g_ao_radius,
+               g_ao_strength, g_ao_power, static_cast<unsigned long long>(resolves - last_resolves),
+               static_cast<unsigned long long>(readers - last_readers),
+               static_cast<unsigned long long>(passes - last_passes),
+               static_cast<unsigned long long>(skipped - last_skipped), ao_why.empty() ? "" : " (last: ",
+               ao_why.empty() ? "" : (ao_why + ")").c_str(), g_known_ao_resolves.load(), g_known_ao_readers.load(),
+               g_ao_layouts_unknown.load());
+      Log(reshade::log::level::info, line);
+      last_resolves = resolves;
+      last_readers = readers;
       last_passes = passes;
       last_skipped = skipped;
     }
@@ -370,25 +407,36 @@ void Initialize(HMODULE module) {
   g_settings.blas_triangles_per_frame =
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"BlasTrianglesPerFrame", 1 << 19), 1024, 1 << 28));
   g_settings.mask_slots = static_cast<uint32_t>(std::clamp(ReadIniInt(L"MaskSlots", 1024), 64, 4096));
-  // Stage 2: the scene every frame and our sun shadows.
-  g_settings.frame_scene = ReadIniInt(L"SunShadows", 1) != 0;
+  // Stage 2 and 3: the scene every frame, for our sun shadows and our AO.
+  g_sun_enabled = ReadIniInt(L"SunShadows", 1) != 0;
+  g_ao_enabled = ReadIniInt(L"RtAo", 1) != 0;
+  g_settings.frame_scene = g_sun_enabled || g_ao_enabled;
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
   g_gpu_crash_report = ReadIniInt(L"GpuCrashReport", 0) != 0;
-  g_sun_enabled = g_settings.frame_scene;
   g_sun_key = std::clamp(ReadIniInt(L"SunShadowsKey", VK_DELETE), 0, 255);
+  g_ao_key = std::clamp(ReadIniInt(L"RtAoKey", VK_INSERT), 0, 255);
   g_normal_bias = std::clamp(ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
   g_normal_scale = std::clamp(ReadIniFloat(L"NormalScale", 0.002f), 0.0f, 0.1f);
   g_light_bias = std::clamp(ReadIniFloat(L"LightBias", 1.0f), 0.0f, 50.0f);
   g_hair_bias = std::clamp(ReadIniFloat(L"HairBias", 8.0f), 0.0f, 100.0f);
+  g_ao_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"AoRays", 2), 1, 64));
+  g_ao_radius = std::clamp(ReadIniFloat(L"AoRadius", 500.0f), 10.0f, 5000.0f);
+  g_ao_normal_bias = std::clamp(ReadIniFloat(L"AoNormalBias", 2.0f), 0.0f, 50.0f);
+  g_ao_normal_scale = std::clamp(ReadIniFloat(L"AoNormalScale", 0.002f), 0.0f, 0.1f);
+  g_ao_strength = std::clamp(ReadIniFloat(L"AoStrength", 1.0f), 0.0f, 1.0f);
+  g_ao_power = std::clamp(ReadIniFloat(L"AoPower", 1.0f), 0.1f, 8.0f);
   // NPC Motion and the Vegetation and Hair Fix ship dxcompiler.dll in their folders.
   const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error)) {
-    char sun[160];
-    snprintf(sun, sizeof(sun), "sun shadows %s (key %d), biases normal %.2f cm + %.4f/cm, light %.2f cm, hair %.2f cm",
-             g_settings.frame_scene ? "on" : "off", g_sun_key, g_normal_bias, g_normal_scale, g_light_bias,
-             g_hair_bias);
+    char sun[384];
+    snprintf(sun, sizeof(sun),
+             "sun shadows %s (key %d), biases normal %.2f cm + %.4f/cm, light %.2f cm, hair %.2f cm; AO %s (key %d), "
+             "%u rays a pixel to %.0f cm, biases normal %.2f cm + %.4f/cm, strength %.2f, power %.2f",
+             g_sun_enabled ? "on" : "off", g_sun_key, g_normal_bias, g_normal_scale, g_light_bias, g_hair_bias,
+             g_ao_enabled ? "on" : "off", g_ao_key, g_ao_rays, g_ao_radius, g_ao_normal_bias, g_ao_normal_scale,
+             g_ao_strength, g_ao_power);
     Log(reshade::log::level::info, std::string("Loaded, built from commit " FF7RT_COMMIT "; ") + sun + "; capture " +
                                        (g_capture_enabled ? "on" : "off") + ", survey every " +
                                        std::to_string(g_settings.survey_every) + " frames, rebuilds at most every " +
@@ -436,6 +484,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
       reshade::register_event<reshade::addon_event::draw>(OnDraw);
       reshade::register_event<reshade::addon_event::bind_pipeline_states>(OnBindPipelineStates);
+      reshade::register_event<reshade::addon_event::bind_viewports>(OnBindViewports);
+      reshade::register_event<reshade::addon_event::bind_scissor_rects>(OnBindScissorRects);
       reshade::register_event<reshade::addon_event::end_render_pass>(OnEndRenderPass);
       reshade::register_event<reshade::addon_event::bind_vertex_buffers>(OnBindVertexBuffers);
       reshade::register_event<reshade::addon_event::bind_index_buffer>(OnBindIndexBuffer);

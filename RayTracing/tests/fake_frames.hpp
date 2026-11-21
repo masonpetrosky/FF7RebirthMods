@@ -289,9 +289,9 @@ class FakeFrames {
     capture::Manager::SceneView scene;
     std::string why;
     const bool built =
-        manager_.AtSunDraw(*list, &work, view->GetGPUVirtualAddress(), depth_info.view_key, &scene, &why);
+        manager_.AtLightDraw(*list, &work, view->GetGPUVirtualAddress(), depth_info.view_key, &scene, &why);
     check_(built, "the sun's draw has no scene: " + why);
-    manager_.AtSunPassDone(*list, &work);
+    manager_.AtPassDone(*list, &work);
     manager_.AtClose(*list, &work);
     (*list)->Close();
     manager_.AtExecute(gpu_.queue(), &work);  // its characters and props chosen (build 3 (2))
