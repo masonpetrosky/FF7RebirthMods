@@ -1338,19 +1338,17 @@ void Manager::ProcessBulk(Slot& s, const survey::SurveyRecord* record) {
 void Manager::UpdateWants() {
   const bool everything = settings_.survey_every != 0 && frame_ % settings_.survey_every == 0;
   const auto fresh = [&](uint64_t since) { return frame_ - since < settings_.stuck_frames; };
-  bool chains[kPassKinds] = {}, decodes = false, close = false, shadow_now = false, shadow_old = false;
+  bool chains[kPassKinds] = {}, decodes = false, close = false, shadow_now = false;
   for (auto& [fp, g] : groups_) {
     for (int k = 1; k < kB; ++k) chains[k] |= g.copy[k].active && !g.copy[k].done && fresh(g.copy[k].planned);
     const Generation& n = g.next;
     const bool pending = (n.stage == Stage::kSize && n.size.mode == 1) || (n.stage == Stage::kDecode && n.decode.mode == 2);
     decodes |= pending && fresh(n.since);
-    // The shadow mesh passes: for requests the base pass has not served lately (kShadowAfterFrames).
-    if (pending && frame_ - n.since >= kShadowAfterFrames) {
-      if (frame_ - n.since < 2 * uint64_t{settings_.stuck_frames})
-        shadow_now = true;
-      else
-        shadow_old = true;
-    }
+    // The shadow mesh passes: for requests the base pass has not served lately (kShadowAfterFrames) whose group a
+    // shadow pass drew lately (kShadowSeenFrames); the others only at the surveys of every dispatch.
+    shadow_now |= pending && frame_ - n.since >= kShadowAfterFrames &&
+                  frame_ - n.since < 2 * uint64_t{settings_.stuck_frames} && g.shadow_seen_frame != 0 &&
+                  frame_ - g.shadow_seen_frame <= kShadowSeenFrames;
     // Work for a base pass list's close: a cut, a prefab read or BLAS builds.
     close |= (CopiesDone(g) && n.stage == Stage::kCopying) || (g.copy[kC].done && !g.prefabs_requested) ||
              (n.stage == Stage::kBuild && n.planned && n.unrecorded != 0);
@@ -1381,7 +1379,7 @@ void Manager::UpdateWants() {
   else if (check_first_frame_ == kNoWord && view_frame_known_)
     check_first_frame_ = newest_view_frame_ + 2;
   wants_[kB] = scene || base_surveys_ || close || (check_wanted_ && !check_recorded_);
-  wants_[kS] = shadow_now || (everything && shadow_old);
+  wants_[kS] = everything || shadow_now;
 }
 
 void Manager::AtPresent() {

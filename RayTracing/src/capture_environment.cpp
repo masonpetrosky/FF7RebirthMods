@@ -819,6 +819,7 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       g.first_frame = frame_;
       ++stats_.groups_new;
     }
+    if (s.kind == PassKind::kShadowMesh) g.shadow_seen_frame = frame_;
     g.last_frame = frame_;
     g.replaced_frame = 0;
     const uint32_t arrays = survey::ArrayCount(s.kind);

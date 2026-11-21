@@ -600,6 +600,7 @@ class Manager {
     uint64_t copied_mips_hash = 0;    // the mips the latest copy holds
     uint64_t mips_changed_frame = 0;  // when they first differed (0: they do not)
     uint64_t rebuild_frame = 0;       // when the last generation started
+    uint64_t shadow_seen_frame = 0;   // the last survey of a shadow mesh pass that found it (0: none)
     bool redo_copy = false;  // build 3 (7c): a decode was dropped as stale: the mips are copied again before the next
     CopyRequest copy[kPassKinds];     // culling, LOD, meshlet
     Range copies[kPassKinds][5];      // in copies_ (array 0 = control points)
@@ -1191,9 +1192,12 @@ class Manager {
   ID3D12PipelineState* records_pso_ = nullptr;
   static constexpr uint32_t kLodHierarchyFlag = 2;  // PrimitiveInfo +12: the prefab's meshes have the hierarchy
   // A size or decode goes to the shadow mesh passes once it has waited this long for a base pass (and, without texture
-  // coordinates there, stuck_frames); they are surveyed for such requests until twice stuck_frames, then only at the
-  // surveys of every dispatch (session 32: surveyed for every request, they cost 0.1 ms a frame).
+  // coordinates there, stuck_frames). They are surveyed for it only while a shadow pass drew its group lately
+  // (kShadowSeenFrames: the surveys of every dispatch tell) and it is younger than twice stuck_frames; else only at
+  // the surveys of every dispatch (sessions 32 and 33: surveyed for any waiting request, 5,000-7,000 surveys in 10 s
+  // while walking, 0.1-0.15 ms a frame).
   static constexpr uint64_t kShadowAfterFrames = 30;
+  static constexpr uint64_t kShadowSeenFrames = 240;
   static constexpr uint32_t kCaptureRoundsPerClose = 4;  // per kind
   static constexpr uint64_t kCaptureSeenFrames = 300;  // a group gets rounds while a survey of its pass found it lately
   static constexpr uint64_t kCaptureRoundFrames = 10;  // after a round that claimed something

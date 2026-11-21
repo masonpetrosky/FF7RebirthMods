@@ -1256,6 +1256,26 @@ minutes on the deck, a clean exit, no error or fault (`captures\session32\ReShad
   for them until twice StuckFrames, then only at the surveys of every dispatch. The Capture line counts the decodes
   done at shadow passes.
 
+## Session 33 (2026-11-21 10:12-10:17, 02cf3d6): origins right; the shadow surveys' cost; the chairs' legs
+
+Installed at the user's OK (5b2c79a and its ini in `Backups\FF7Rebirth\2026-11-21-before-raytracing-session33`).
+Four minutes standing at the deck's start, then a short walk, a clean exit, no error or fault
+(`captures\session33`: the log, three screenshots, crops).
+- No group at 0 0 0 (27 new groups), none made by a shadow survey; the shadow passes decoded (3 and 4 in the two
+  walking windows) and one group was rebuilt for its UVs. Standing still, no shadow pass was surveyed at all.
+- But walking, the shadow passes were surveyed 5,000-7,000 times in 10 s, more than in session 32, and the base and
+  shadow surveys took 0.22-0.26 ms a present: while the world streams, some size or decode has nearly always waited 30
+  frames, and one group no pass drew (e1fb826af932f0d6, decoding for 311 frames, found by no base pass) kept them on
+  for 600. Fixed (round 3): a shadow pass is surveyed for a request only while a shadow pass drew its group lately
+  (`Group::shadow_seen_frame`, kShadowSeenFrames 240, from the surveys of every dispatch), else only at those.
+  `shadow_group`'s C now also counts the shadow pass's surveys over 120 frames with the surveys of every dispatch every
+  60: 2 (round 2's rule: 12).
+- The user: "little gaps in the bottom of the legs of these chairs" (the round table's chairs on the deck). Screenshots
+  with ours, the game's sun shadows, and the game's sun shadows and AO (10:15:56, 10:16:05, 10:16:13; crops
+  `chair_left.png`, `chair_right.png`, `chair_leg_zoom.png`): the same in all three, each leg ending a little above a
+  separate dark foot with the floor seen between, so not our sun shadows or AO. Open: the game's own, or our Vegetation
+  and Hair Fix (it cuts dithered see-through parts at a threshold; F8 switches it in game).
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on

@@ -12,9 +12,11 @@
 //      zero; the log counts one UV-less group in use); then, the coordinates given again, it is built again (a
 //      rebuild the log counts) with every UV the game's, and none is UV-less.
 //   C. With --outside: the same chain and the shadow pass 8498, whose batch draws 8 groups none of them in the chain
-//      (`captures/survey_reference_f8775_shadow_outside`): over 120 frames the capture knows the chain's 3 groups
-//      alone (a shadow pass makes no group: session 32's log named such groups waiting for copies they could never
-//      get).
+//      (`captures/survey_reference_f8775_shadow_outside`), the surveys of every dispatch every 60 frames: over 120
+//      frames the capture knows the chain's 3 groups alone (a shadow pass makes no group: session 32's log named
+//      such groups waiting for copies they could never get), and though the chain's groups wait for a pass that
+//      draws them, the shadow pass is surveyed only at the surveys of every dispatch (it draws none of them: sessions
+//      32 and 33 surveyed it for any waiting request).
 // Groups no base pass draws go to the shadow pass only once their request has waited 30 frames
 // (kShadowAfterFrames): A builds after that.
 // (The depth folder and View serve the frames only: no check runs.)
@@ -47,10 +49,11 @@ struct Phase {
 };
 
 bool Open(ff7rt::test::Gpu& gpu, ff7rt::test::FakeGame& game, ff7rt::test::Checks& check, const char* depth,
-          const char* view, Phase* p) {
+          const char* view, Phase* p, uint32_t survey_every = 2) {
   ff7rt::capture::Settings settings = ff7rt::test::FakeSettings();
   settings.stuck_frames = 40;
   settings.rebuild_frames = 30;
+  settings.survey_every = survey_every;
   std::string error;
   if (!p->manager.Initialize(gpu.device, settings, &error)) {
     std::printf("manager: %s\n", error.c_str());
@@ -217,14 +220,17 @@ int main(int argc, char** argv) {
       named_outside += !in_chain;
     }
     Phase c;
-    if (!Open(gpu, other, check, argv[2], argv[3], &c)) return 1;
+    if (!Open(gpu, other, check, argv[2], argv[3], &c, 60)) return 1;
     for (int i = 0; i < 120; ++i) c.frames->Run();
+    const uint64_t shadow_surveys = c.manager.stats().surveys[kS];
     std::printf("C: the shadow pass draws %zu groups the chain does not know; the capture knows %zu groups (the chain "
-                "%zu)\n",
-                named_outside, c.manager.group_count(), chain);
+                "%zu); the shadow pass surveyed %llu times in 120 frames\n",
+                named_outside, c.manager.group_count(), chain, static_cast<unsigned long long>(shadow_surveys));
     check(named_outside != 0, "C: the shadow pass draws no group outside the chain: the phase tests nothing");
     check(c.manager.group_count() == chain, "C: the capture knows " + std::to_string(c.manager.group_count()) +
                                                 " groups, not the chain's " + std::to_string(chain));
+    check(shadow_surveys <= 2, "C: the shadow pass surveyed " + std::to_string(shadow_surveys) +
+                                   " times, not only at the surveys of every dispatch (2)");
   }
 
   const UINT64 errors = gpu.DebugErrors();

@@ -1020,7 +1020,12 @@ compute work comes before it in that list.
   `shadow_group` now also: A with the shadow pass's own origins zeroed (the origin stays the culling pass's; with
   session 32's rule it was 0 0 0), C with the shadow pass 8498, whose batch draws 8 groups outside the chain (the
   capture knows the chain's 3; with session 32's rule 11); `flat_group` checks the origin too; `survey` the culling
-  pass's origins. In game (session 33): no group at 0 0 0, the base and shadow surveys back near session 31's cost.
+  pass's origins. In game (session 33): no group at 0 0 0, none made by a shadow survey, shadow decodes; but walking,
+  the shadow passes were surveyed for any waiting request (5,000-7,000 times in 10 s, 0.22-0.26 ms a present with the
+  base pass's). *Round 3:* a shadow pass is surveyed for a request only while a shadow pass drew its group lately
+  (`Group::shadow_seen_frame`, `kShadowSeenFrames` 240, from the surveys of every dispatch), else only at those
+  (`shadow_group` C: 2 surveys in 120 frames, round 2's rule 12). In game (session 34): the base and shadow surveys
+  near session 31's 0.05-0.10 ms while walking.
 - *Penumbra:* the sun's disk (`SourceRadius`, 0.0047) by one jittered ray a pixel a frame, blue noise over frames, left
   to the game's temporal upscaler (and Ray Reconstruction later): physically about 1 cm per metre, much sharper than
   the game's blurred cascades.
