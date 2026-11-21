@@ -2,8 +2,9 @@
 // tools/export_dispatch_reference.py's manifest of a tools/rdc_meshdispatch.py dump (RDC_SAVETEX, RDC_SAVEBUF): the
 // game's shader container with the game's root signature as RenderDoc recorded it, every texture and buffer the
 // dispatch read at the table slot the game put it in (every other slot a null descriptor of the table's kind), its
-// root constant buffers and samplers, and the UAV it writes set back to its contents before the dispatch at every run.
-// A shader of ours in place of the game's (a patched copy) runs on exactly the same inputs.
+// root constant buffers and samplers, and the UAVs it writes set back to their contents before the dispatch at every
+// run. A shader of ours in place of the game's (a patched copy) runs on exactly the same inputs, and a pass of ours can
+// run after the game's dispatch in the same list on the same descriptors (SlotHandle), as the add-on runs its passes.
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <sstream>
 #include <string>
@@ -108,12 +110,14 @@ class DispatchHarness {
         v.format = static_cast<DXGI_FORMAT>(format);
         srvs_.push_back(v);
       } else if (word == "uav") {
+        Uav u;
         std::string what, before, after;
         uint32_t format = 0;
-        s >> uav_.param >> uav_.slot >> what >> uav_.id >> format >> before >> after;
-        uav_.format = static_cast<DXGI_FORMAT>(format);
-        uav_before_ = ReadFile(before);
-        uav_after_ = ReadFile(after);
+        s >> u.param >> u.slot >> what >> u.id >> format >> before >> after;
+        u.format = static_cast<DXGI_FORMAT>(format);
+        u.before = ReadFile(before);
+        u.after = ReadFile(after);
+        uavs_.push_back(std::move(u));
       } else if (word == "sampler") {
         Sampler m;
         s >> m.param >> m.slot >> m.desc_filter >> m.u >> m.v >> m.w >> m.anisotropy >> m.min_lod >> m.max_lod >>
@@ -127,14 +131,16 @@ class DispatchHarness {
         declared_.push_back(d);
       }
     }
-    if (shader_.empty() || groups_[0] == 0 || uav_before_.empty()) return Fail(error, "an incomplete manifest");
-    // The textures, from the dumped subresources; the UAV's from its contents before the dispatch.
+    if (shader_.empty() || groups_[0] == 0 || uavs_.empty()) return Fail(error, "an incomplete manifest");
+    for (const Uav& u : uavs_)
+      if (u.before.empty() || textures_.count(u.id) == 0) return Fail(error, "a UAV's texture or contents missing");
+    // The textures, from the dumped subresources; the UAVs' from their contents before the dispatch.
     for (auto& [id, t] : textures_) {
       std::vector<std::vector<uint8_t>> subresources;
-      const bool uav = id == uav_.id;
+      const Uav* const uav = UavOf(id);
       for (uint32_t sl = 0; sl < t.slices; ++sl)
         for (uint32_t m = 0; m < t.mips; ++m) {
-          std::vector<uint8_t> bytes = uav ? uav_before_ :
+          std::vector<uint8_t> bytes = uav != nullptr ? uav->before :
               ReadFile(folder / ("tex" + std::to_string(id) + "_s" + std::to_string(sl) + "_m" + std::to_string(m) +
                                  ".bin"));
           if (t.depth) {  // D32S8 as RenderDoc saves it, 8 bytes a texel: its depth as R32_FLOAT
@@ -146,27 +152,30 @@ class DispatchHarness {
           subresources.push_back(std::move(bytes));
         }
       t.resource = UploadTextureArray(gpu, t.format, t.width, t.height, t.slices, t.mips, subresources,
-                                      uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE,
-                                      uav ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
-                                          : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                                      uav != nullptr ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+                                                     : D3D12_RESOURCE_FLAG_NONE,
+                                      uav != nullptr ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+                                                     : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       if (t.resource == nullptr) return Fail(error, "texture " + std::to_string(id) + " not made");
     }
-    if (textures_.count(uav_.id) == 0) return Fail(error, "the UAV's texture is not in the manifest");
     if (!MakeRootSignature(error) || !MakeHeaps(error)) return false;
     return true;
   }
 
   // Runs `shader` (the game's container, or a copy of ours) with the game's root signature on the dumped inputs, the
-  // UAV set back to its contents before the dispatch first; the UAV after it, tightly packed rows.
-  bool Run(const std::vector<uint8_t>& shader, std::vector<uint8_t>* out, std::string* error) {
+  // UAVs set back to their contents before the dispatch first, then (when given) `after` in the same list, ordered
+  // after the dispatch by a UAV barrier, as the add-on records its passes after the game's; the first UAV after it all,
+  // tightly packed rows (the others: UavTexels).
+  bool Run(const std::vector<uint8_t>& shader, std::vector<uint8_t>* out, std::string* error,
+           const std::function<void(ID3D12GraphicsCommandList*)>& after = nullptr) {
     D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
     pd.pRootSignature = root_;
     pd.CS = {shader.data(), shader.size()};
     ID3D12PipelineState* pso = nullptr;
     if (FAILED(gpu_->device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso))))
       return Fail(error, "the shader's pipeline was not made");
-    const Texture& t = textures_[uav_.id];
-    if (!SetSubresource(t, uav_before_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, error)) return false;
+    for (const Uav& u : uavs_)
+      if (!SetSubresource(textures_[u.id], u.before, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, error)) return false;
     gpu_->Run([&](ID3D12GraphicsCommandList* list) {
       ID3D12DescriptorHeap* heaps[] = {heap_, samplers_};
       list->SetDescriptorHeaps(2, heaps);
@@ -181,16 +190,35 @@ class DispatchHarness {
       list->SetPipelineState(pso);
       list->Dispatch(groups_[0], groups_[1], groups_[2]);
       compute::UavBarrier(list);
+      if (after) {
+        after(list);
+        compute::UavBarrier(list);
+      }
     });
     pso->Release();
-    *out = ReadTexture(*gpu_, t.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, TexelBytes(uav_.format));
+    *out = UavTexels(0);
     return true;
   }
+
+  // UAV `i` (the manifest's order) as it is now, tightly packed rows.
+  std::vector<uint8_t> UavTexels(size_t i) {
+    const Texture& t = textures_[uavs_[i].id];
+    return ReadTexture(*gpu_, t.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, TexelBytes(uavs_[i].format));
+  }
+  // The GPU handle of a table's slot in the harness's heap: where the game's descriptor of it is (a UAV's, for a pass of
+  // ours that writes through it).
+  D3D12_GPU_DESCRIPTOR_HANDLE SlotHandle(uint32_t param, uint32_t slot) const {
+    D3D12_GPU_DESCRIPTOR_HANDLE h = heap_->GetGPUDescriptorHandleForHeapStart();
+    h.ptr += UINT64{table_start_.at(param) + slot} * increment_;
+    return h;
+  }
+  ID3D12DescriptorHeap* heap() const { return heap_; }
+  const uint32_t* groups() const { return groups_; }
 
   // A texture's slice 0, mip 0 replaced by `texels` (tightly packed rows) for the runs after.
   bool SetTexture(uint32_t id, const std::vector<uint8_t>& texels, std::string* error) {
     const auto it = textures_.find(id);
-    if (it == textures_.end() || id == uav_.id) return Fail(error, "no input texture " + std::to_string(id));
+    if (it == textures_.end() || UavOf(id) != nullptr) return Fail(error, "no input texture " + std::to_string(id));
     return SetSubresource(it->second, texels, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, error);
   }
   // A texture's slice 0, mip 0 as it is now.
@@ -198,17 +226,23 @@ class DispatchHarness {
     const auto it = textures_.find(id);
     if (it == textures_.end()) return {};
     return ReadTexture(*gpu_, it->second.resource,
-                       id == uav_.id ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
-                                     : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                       UavOf(id) != nullptr ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+                                            : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                        TexelBytes(it->second.format));
   }
 
   uint32_t filled_slots() const { return filled_slots_; }  // slots Load's `filled` gave a view
   const std::vector<uint8_t>& shader() const { return shader_; }
-  const std::vector<uint8_t>& before() const { return uav_before_; }    // the UAV before the game's dispatch
-  const std::vector<uint8_t>& expected() const { return uav_after_; }   // and after it (RenderDoc's replay)
-  uint32_t width() const { return textures_.at(uav_.id).width; }
-  uint32_t height() const { return textures_.at(uav_.id).height; }
+  // UAV `i` before the game's dispatch, and after it (RenderDoc's replay); the first by default.
+  const std::vector<uint8_t>& before(size_t i = 0) const { return uavs_[i].before; }
+  const std::vector<uint8_t>& expected(size_t i = 0) const { return uavs_[i].after; }
+  size_t uav_count() const { return uavs_.size(); }
+  // The first UAV's size.
+  uint32_t width() const { return textures_.at(uavs_[0].id).width; }
+  uint32_t height() const { return textures_.at(uavs_[0].id).height; }
+  // Where UAV `i` is in the root signature: its table's parameter and its slot.
+  uint32_t UavParam(size_t i) const { return uavs_[i].param; }
+  uint32_t UavSlot(size_t i) const { return uavs_[i].slot; }
   // The texture a SRV slot of table `param` views (0 when none): which texture is which input, by its slot.
   uint32_t TextureAt(uint32_t param, uint32_t slot) const {
     for (const Srv& v : srvs_)
@@ -241,7 +275,14 @@ class DispatchHarness {
   struct Uav {
     uint32_t param = 0, slot = 0, id = 0;
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    std::vector<uint8_t> before, after;  // its contents before the game's dispatch and after it
   };
+
+  const Uav* UavOf(uint32_t id) const {
+    for (const Uav& u : uavs_)
+      if (u.id == id) return &u;
+    return nullptr;
+  }
   struct Sampler {
     uint32_t param = 0, slot = 0, desc_filter = 0, u = 1, v = 1, w = 1;
     float anisotropy = 0, min_lod = 0, max_lod = D3D12_FLOAT32_MAX, bias = 0;
@@ -389,9 +430,11 @@ class DispatchHarness {
         if (v.param == r.param) highest = std::max(highest, v.slot + 1);
       for (const Sampler& m : samplers_lines_)
         if (m.param == r.param) highest = std::max(highest, m.slot + 1);
-      if (uav_.param == r.param) highest = std::max(highest, uav_.slot + 1);
+      for (const Uav& u : uavs_)
+        if (u.param == r.param) highest = std::max(highest, u.slot + 1);
       size[r.param] += r.count != 0 ? r.count : std::max(highest, 1u);
       table_is_sampler_[r.param] = r.kind == "sampler";
+      table_is_uav_[r.param] = r.kind == "uav";
     }
     uint32_t views = 0, sampler_count = 0;
     for (const auto& [param, n] : size) {
@@ -419,7 +462,7 @@ class DispatchHarness {
       if (table_is_sampler_[param]) continue;
       for (uint32_t slot = 0; slot < n; ++slot) {
         const std::string kind = KindAt(param, slot);
-        if (param == uav_.param) {
+        if (table_is_uav_[param]) {
           D3D12_UNORDERED_ACCESS_VIEW_DESC u = {};
           u.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
           u.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
@@ -501,7 +544,7 @@ class DispatchHarness {
     // nothing from, a stand-in of the declared kind).
     if (filled_) {
       for (const auto& [param, n] : size) {
-        if (table_is_sampler_[param] || param == uav_.param) continue;
+        if (table_is_sampler_[param] || table_is_uav_[param]) continue;
         for (uint32_t slot = 0; slot < n; ++slot) {
           const std::string kind = KindAt(param, slot);
           if (kind.empty() || read.count({param, slot}) != 0) continue;
@@ -521,10 +564,12 @@ class DispatchHarness {
         }
       }
     }
-    D3D12_UNORDERED_ACCESS_VIEW_DESC u = {};
-    u.Format = uav_.format;
-    u.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-    device->CreateUnorderedAccessView(textures_[uav_.id].resource, nullptr, &u, at(uav_.param, uav_.slot));
+    for (const Uav& w : uavs_) {
+      D3D12_UNORDERED_ACCESS_VIEW_DESC u = {};
+      u.Format = w.format;
+      u.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+      device->CreateUnorderedAccessView(textures_[w.id].resource, nullptr, &u, at(w.param, w.slot));
+    }
     for (const Sampler& m : samplers_lines_) {
       D3D12_SAMPLER_DESC d = {};
       d.Filter = static_cast<D3D12_FILTER>(m.desc_filter);
@@ -547,17 +592,17 @@ class DispatchHarness {
   bool filled_ = false;
   uint32_t filled_slots_ = 0;
   std::vector<Declared> declared_;
-  std::vector<uint8_t> shader_, uav_before_, uav_after_;
+  std::vector<uint8_t> shader_;
   uint32_t groups_[3] = {};
   std::vector<Range> ranges_;
   std::vector<Cbv> cbvs_;
   std::map<uint32_t, Texture> textures_;
   std::vector<Srv> srvs_;
-  Uav uav_;
+  std::vector<Uav> uavs_;
   std::vector<Sampler> samplers_lines_;
   std::map<std::string, ID3D12Resource*> buffers_;
   std::map<uint32_t, uint32_t> table_start_;
-  std::map<uint32_t, bool> table_is_sampler_;
+  std::map<uint32_t, bool> table_is_sampler_, table_is_uav_;
   ID3D12RootSignature* root_ = nullptr;
   ID3D12DescriptorHeap* heap_ = nullptr;
   ID3D12DescriptorHeap* samplers_ = nullptr;

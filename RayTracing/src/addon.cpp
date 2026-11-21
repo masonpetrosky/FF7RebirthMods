@@ -6,8 +6,10 @@
 // the first local light) our AO into it, which the lights and the ambient composite read; at the sun's draw (the
 // directional light's deferred pixel shader over the screen) our visibility into the light attenuation texture's .x
 // and .y; then the game's state is put back. SunShadowsKey (Delete, M4 on the user's keyboard) and RtAoKey (Insert, M1)
-// switch between ours and the game's. Frames and views are told by the View's contents, not by presents (with frame
-// generation ReShade's present comes for every shown frame).
+// switch between ours and the game's. Stage 5's ambient light (Gi in the ini; docs/plan.md, "Step 1 in game"): the
+// game's ambient composite patched into a clone of its pipeline, bound in its place while ours is on, and our pass at
+// SampleGI's dispatch writing EnvironmentIrradianceB for it; GiKey (F2) switches it. Frames and views are told by the
+// View's contents, not by presents (with frame generation ReShade's present comes for every shown frame).
 // Once every LogSeconds the log: what ran, the capture's state, our GPU and CPU time, and the depth check against the
 // view's scene.
 // This file: the add-on's registration and settings, the device, the present and the log. The others are
@@ -41,7 +43,14 @@ bool g_gpu_crash_report = false;
 std::string g_gpu_crash_state;  // for the device line: on, or why not
 ff7rt::gpu_crash::Watcher* g_watcher = nullptr;  // never destroyed under the loader lock: stopped with the device
 
-int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT;
+int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT, g_gi_key = VK_F2;
+
+// What our ambient light's pass writes, for the log.
+const char* GiModeName(ff7rt::gi::Mode mode) {
+  return mode == ff7rt::gi::Mode::kMarker ? "the bake marked (as SampleGI evaluates it, without the composite's AO "
+                                            "and steering)"
+                                          : "nothing";
+}
 
 // The scene every frame while either of ours is on.
 void SceneOnForOurs() { g_manager.SetSceneOn(g_sun_enabled || g_ao_enabled); }
@@ -140,6 +149,13 @@ void OnInitDevice(device* dev) {
       text += "; capture not available: " + error;
     }
   }
+  if (g_gi_enabled && !g_gi_ready) {
+    std::string gi_error;
+    if (ff7rt::gi::Initialize(native, &gi_error))
+      g_gi_ready = true;
+    else
+      text += "; the ambient light's pass not available: " + gi_error;
+  }
   Log(reshade::log::level::info, "Device: " + text + ".");
 }
 
@@ -157,6 +173,8 @@ void OnDestroyDevice(device*) {
   }
   g_manager.Shutdown();
   ff7rt::survey::Shutdown();
+  g_gi_ready = false;
+  ff7rt::gi::Shutdown();
 }
 
 std::string VideoMemory() {
@@ -184,7 +202,12 @@ bool KeyPressed(int vk, bool& was_down) {
 
 void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
   // The keys first: the manager plans the next frame's work at the present.
-  static bool sun_key_down = false, ao_key_down = false;
+  static bool sun_key_down = false, ao_key_down = false, gi_key_down = false;
+  if (g_gi_enabled && KeyPressed(g_gi_key, gi_key_down)) {
+    g_gi_on = !g_gi_on;
+    Log(reshade::log::level::info, g_gi_on ? std::string("Ambient light: ours, ") + GiModeName(g_gi_mode) + "."
+                                           : std::string("Ambient light: the game's."));
+  }
   if (KeyPressed(g_sun_key, sun_key_down)) {
     g_sun_enabled = !g_sun_enabled;
     SceneOnForOurs();
@@ -355,6 +378,33 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
       last_passes = passes;
       last_skipped = skipped;
     }
+    {
+      static uint64_t last_dispatches = 0, last_passes = 0, last_skipped = 0, last_binds = 0;
+      std::string gi_why, refused_why;
+      {
+        std::lock_guard lock(g_gi_mutex);
+        gi_why = g_gi_skip_why;
+        refused_why = g_composite_why;
+      }
+      const uint64_t dispatches = g_sample_gi_dispatches.load(), passes = g_gi_passes.load(),
+                     skipped = g_gi_skipped.load(), binds = g_clone_binds.load();
+      snprintf(line, sizeof(line),
+               "Ambient light (stage 5) %s, writing %s: SampleGI's dispatches %llu, our passes %llu, skipped %llu%s%s; "
+               "the composite's clone bound %llu times. Pipelines: composites %u (patched %u, refused %u%s%s), "
+               "SampleGI %u.",
+               !g_gi_enabled ? "off in the ini" : !g_gi_ready ? "not available" : g_gi_on ? "ours" : "the game's",
+               GiModeName(g_gi_mode), static_cast<unsigned long long>(dispatches - last_dispatches),
+               static_cast<unsigned long long>(passes - last_passes),
+               static_cast<unsigned long long>(skipped - last_skipped), gi_why.empty() ? "" : " (last: ",
+               gi_why.empty() ? "" : (gi_why + ")").c_str(), static_cast<unsigned long long>(binds - last_binds),
+               g_known_composites.load(), g_composite_clones.load(), g_composite_refused.load(),
+               refused_why.empty() ? "" : ": ", refused_why.c_str(), g_known_sample_gi.load());
+      Log(reshade::log::level::info, line);
+      last_dispatches = dispatches;
+      last_passes = passes;
+      last_skipped = skipped;
+      last_binds = binds;
+    }
     for (const std::string& report : g_manager.Report()) Log(reshade::log::level::info, report);
     // The check's distances, for an image (tools/check_image.py), when a dump folder is set.
     static int dump_number = 0;
@@ -430,6 +480,11 @@ void Initialize(HMODULE module) {
   g_ao_normal_scale = std::clamp(ReadIniFloat(L"AoNormalScale", 0.002f), 0.0f, 0.1f);
   g_ao_strength = std::clamp(ReadIniFloat(L"AoStrength", 1.0f), 0.0f, 1.0f);
   g_ao_power = std::clamp(ReadIniFloat(L"AoPower", 1.0f), 0.1f, 8.0f);
+  // Stage 5: the ambient light (the composite patched, our pass at SampleGI's dispatch), off unless the ini asks.
+  g_gi_enabled = ReadIniInt(L"Gi", 0) != 0;
+  g_gi_on = g_gi_enabled && ReadIniInt(L"GiOn", 0) != 0;
+  g_gi_key = std::clamp(ReadIniInt(L"GiKey", VK_F2), 0, 255);
+  g_gi_mode = static_cast<ff7rt::gi::Mode>(std::clamp(ReadIniInt(L"GiMode", 1), 0, 1));
   // NPC Motion and the Vegetation and Hair Fix ship dxcompiler.dll in their folders.
   const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};
@@ -441,7 +496,12 @@ void Initialize(HMODULE module) {
              g_sun_enabled ? "on" : "off", g_sun_key, g_normal_bias, g_normal_scale, g_light_bias, g_hair_bias,
              g_ao_enabled ? "on" : "off", g_ao_key, g_ao_rays, g_ao_radius, g_ao_normal_bias, g_ao_normal_scale,
              g_ao_strength, g_ao_power);
-    Log(reshade::log::level::info, std::string("Loaded, built from commit " FF7RT_COMMIT "; ") + sun + "; capture " +
+    const std::string ambient =
+        !g_gi_enabled ? "ambient light off"
+                      : std::string("ambient light ") + (g_gi_on ? "ours" : "the game's") + " at the start (key " +
+                            std::to_string(g_gi_key) + "), our pass writing " + GiModeName(g_gi_mode);
+    Log(reshade::log::level::info, std::string("Loaded, built from commit " FF7RT_COMMIT "; ") + sun + "; " + ambient +
+                                       "; capture " +
                                        (g_capture_enabled ? "on" : "off") + ", survey every " +
                                        std::to_string(g_settings.survey_every) + " frames, rebuilds at most every " +
                                        std::to_string(g_settings.rebuild_frames) + " frames (" +

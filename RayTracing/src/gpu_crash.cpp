@@ -118,6 +118,7 @@ const char* MarkerName(uint32_t run) {
     case 6: return "our work at the list's close";
     case 7: return "the test's";
     case 8: return "our AO pass";
+    case 9: return "our ambient light's pass";
     default: return "";
   }
 }

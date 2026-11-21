@@ -33,7 +33,15 @@ class __declspec(uuid("7d2a4e91-3c5b-4f8e-a1d6-9b0c2e7f5a13")) Descriptors {
   };
   bool LocateShaderResource(reshade::api::pipeline_layout layout,
                             const std::vector<reshade::api::descriptor_table>& tables,
-                            reshade::api::shader_stage stage, uint32_t reg, uint32_t space, Slot* slot) const;
+                            reshade::api::shader_stage stage, uint32_t reg, uint32_t space, Slot* slot) const {
+    return Locate(layout, tables, stage, reg, space, false, slot);
+  }
+  // The same for the unordered access view of register u`reg` (stage 5's pass writes SampleGI's B through it).
+  bool LocateUnorderedAccess(reshade::api::pipeline_layout layout,
+                             const std::vector<reshade::api::descriptor_table>& tables,
+                             reshade::api::shader_stage stage, uint32_t reg, uint32_t space, Slot* slot) const {
+    return Locate(layout, tables, stage, reg, space, true, slot);
+  }
 
   // The root parameter holding constant buffer b`reg` (space `space`) for `stage` as a root descriptor.
   bool LocateRootConstantBuffer(reshade::api::pipeline_layout layout, reshade::api::shader_stage stage, uint32_t reg,
@@ -54,6 +62,8 @@ class __declspec(uuid("7d2a4e91-3c5b-4f8e-a1d6-9b0c2e7f5a13")) Descriptors {
     reshade::api::pipeline_layout_param_type type = reshade::api::pipeline_layout_param_type::push_descriptors;
     std::vector<reshade::api::descriptor_range> ranges;
   };
+  bool Locate(reshade::api::pipeline_layout layout, const std::vector<reshade::api::descriptor_table>& tables,
+              reshade::api::shader_stage stage, uint32_t reg, uint32_t space, bool unordered_access, Slot* slot) const;
   struct HandleHash {
     size_t operator()(uint64_t handle) const { return std::hash<uint64_t>()(handle); }
   };

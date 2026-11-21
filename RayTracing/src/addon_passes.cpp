@@ -1,10 +1,12 @@
 // Our work at the game's passes (addon_state.hpp): the culling chains' surveys and copies, the base pass and masked
 // prepass dispatches for the close, the character and prop draws (and which sections cast in the game's shadow
 // passes), the light draws (the view's scene, and our passes: the AO at the AO texture's first reader after the game's
-// resolve, the sun's shadows at its draw), a list's close and submission.
+// resolve, the sun's shadows at its draw), stage 5's ambient light at SampleGI's dispatch, a list's close and
+// submission.
 // SPDX-License-Identifier: MIT
 
 #include "addon_state.hpp"
+#include "compute.hpp"
 #include "gpu_crash.hpp"
 
 namespace ff7rt::addon {
@@ -191,12 +193,63 @@ bool IsChain(ff7rt::PassKind kind) {
 
 void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch);  // below, with the light draws
 
+void NoteGiSkip(const std::string& why) {
+  ++g_gi_skipped;
+  std::lock_guard lock(g_gi_mutex);
+  g_gi_skip_why = why;
+}
+
+// Stage 5 (docs/plan.md, "Step 1 in game"): at SampleGI's dispatch, while our ambient light is on, the game's dispatch,
+// then our pass (gi.hpp) writing EnvironmentIrradianceB through the game's own UAV descriptor of it (still in that
+// state; no resource of ours needed), then the game's compute state back. True: the original call is skipped, issued
+// here first.
+bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z) {
+  ++g_sample_gi_dispatches;
+  if (!g_gi_on.load(std::memory_order_relaxed) || !g_gi_ready || g_gi_mode == ff7rt::gi::Mode::kOff || !data.usable)
+    return false;
+  const Timer timer(kCbLight);
+  device* dev = cmd_list->get_device();
+  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  std::string why;
+  ff7rt::Descriptors::Slot slot;
+  if (g_composite_clones.load(std::memory_order_relaxed) == 0) {
+    why = "no composite patched, so nothing would take what our pass writes";
+  } else if (descriptors == nullptr) {
+    why = "no descriptor tracking";
+  } else if (CanRestore(*descriptors, data.compute, &why)) {
+    if (!descriptors->LocateUnorderedAccess(data.compute.layout, data.compute.tables, shader_stage::compute,
+                                            data.current.gi_b.reg, data.current.gi_b.space, &slot))
+      why = "B's UAV is in no bound table (" + descriptors->Describe(data.compute.layout) + ")";
+  }
+  D3D12_GPU_DESCRIPTOR_HANDLE b = {};
+  if (why.empty()) {
+    b.ptr = data.compute.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
+    if (HeapOf(dev, b.ptr) == nullptr) why = "B's descriptor is in no known heap";
+  }
+  if (!why.empty()) {
+    NoteGiSkip(why);
+    return false;
+  }
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  cmd_list->dispatch(x, y, z);  // the game's SampleGI
+  Mark(list, Marker::kAmbientPass);
+  ff7rt::compute::UavBarrier(list);
+  ff7rt::gi::Record(list, g_gi_mode, b, x * data.current.gi_group[0], y * data.current.gi_group[1]);
+  ff7rt::compute::UavBarrier(list);
+  RestoreCompute(list, data.compute);
+  list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
+  Mark(list, Marker::kBackToGame);
+  ++g_gi_passes;
+  return true;
+}
+
 }  // namespace
 
-bool OnDispatch(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
+bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
   if (data->current.ao_reader && data->ao_pending) AtAoReader(cmd_list, *data, true);
+  if (data->current.sample_gi) return AtSampleGi(cmd_list, *data, x, y, z);
   if (!IsChain(data->current.pass)) return false;
   const Timer timer(kCbChain);
   AtChainDispatch(cmd_list, *data);

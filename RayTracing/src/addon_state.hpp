@@ -24,10 +24,12 @@
 #include <vector>
 
 #include "capture_manager.hpp"
+#include "composite_patch.hpp"
 #include "descriptors.hpp"
 #include "draw_pipelines.hpp"
 #include "dxil_names.hpp"
 #include "game_passes.hpp"
+#include "gi.hpp"
 #include "shader_reflection.hpp"
 #include "screen_pass.hpp"
 #include "view_layout.h"
@@ -66,6 +68,17 @@ inline uint32_t g_ao_rays = 2;
 
 inline float g_ao_radius = 500.0f, g_ao_normal_bias = 2.0f, g_ao_normal_scale = 0.002f, g_ao_strength = 1.0f,
              g_ao_power = 1.0f;
+
+// Stage 5, the ambient light (docs/plan.md, "Step 1 in game"): Gi in the ini (the composite patched and our pass made
+// at all), ours now (GiOn at the start, switched by GiKey: the clone bound and our pass at SampleGI's dispatch), what
+// our pass writes (GiMode, gi.hpp), and whether its pipelines are made.
+inline bool g_gi_enabled = false;
+
+inline std::atomic<bool> g_gi_on{false};
+
+inline ff7rt::gi::Mode g_gi_mode = ff7rt::gi::Mode::kMarker;
+
+inline std::atomic<bool> g_gi_ready{false};
 
 inline void Log(reshade::log::level level, const std::string& message) {
   reshade::log::message(level, ("FF7 Rebirth Ray Tracing: " + message).c_str());
@@ -123,6 +136,14 @@ struct PipelineInfo {
   bool ao_resolve = false, ao_reader = false, ao_layout = false;
   DrawLayout layout;
   LightLayout lighting;  // the sun's light draw's, or an AO reader's
+  // Stage 5: the game's ambient composite (composite::IsComposite) and our clone of its pipeline with its shader patched
+  // (0: none, refused or Gi off), bound in its place while ours is on; SampleGI, which writes EnvironmentIrradianceB,
+  // and the register of B's UAV in it, through which our pass writes B.
+  bool composite = false;
+  uint64_t clone = 0;
+  bool sample_gi = false;
+  ff7rt::Binding gi_b{0xFF, 0};
+  uint32_t gi_group[2] = {0, 0};  // SampleGI's thread group size, x and y: our pass covers the pixels its groups do
 };
 
 inline std::shared_mutex g_pipelines_mutex;
@@ -274,9 +295,21 @@ inline std::mutex g_ao_skip_mutex;
 
 inline std::string g_ao_skip_why;
 
+// Stage 5: the composite's pipelines (patched into a clone, or refused: the last reason), SampleGI's pipelines; and
+// SampleGI's dispatches, our passes there, those skipped (the last reason) and the clone's binds.
+inline std::atomic<uint32_t> g_known_composites{0}, g_composite_clones{0}, g_composite_refused{0},
+    g_known_sample_gi{0};
+
+inline std::atomic<uint64_t> g_sample_gi_dispatches{0}, g_gi_passes{0}, g_gi_skipped{0}, g_clone_binds{0};
+
+inline std::mutex g_gi_mutex;
+
+inline std::string g_composite_why, g_gi_skip_why;
+
 // In addon_pipelines.cpp.
-void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_subobject* subobjects, pipeline pipeline);
-void OnDestroyPipeline(device*, pipeline pipeline);
+void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const pipeline_subobject* subobjects,
+                    pipeline pipeline);
+void OnDestroyPipeline(device* dev, pipeline pipeline);
 
 // In addon_lists.cpp.
 void OnInitCommandList(command_list* cmd_list);
@@ -295,7 +328,7 @@ bool OnBeginRenderPass(command_list* cmd_list, uint32_t count, const render_pass
 bool OnEndRenderPass(command_list* cmd_list);
 void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage*,
                const resource_usage* new_states);
-void OnBindPipeline(command_list* cmd_list, pipeline_stage, pipeline pipeline);
+void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipeline);
 void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t first,
                             uint32_t count, const descriptor_table* tables, uint32_t, const uint32_t*);
 void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
@@ -312,7 +345,7 @@ bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Boun
                   std::string* why, uint32_t groups_register = 2);
 
 // In addon_passes.cpp.
-bool OnDispatch(command_list* cmd_list, uint32_t, uint32_t, uint32_t);
+bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z);
 bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t);
 bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource, uint64_t, uint32_t, uint32_t);
 bool OnDraw(command_list* cmd_list, uint32_t, uint32_t, uint32_t, uint32_t);

@@ -201,7 +201,7 @@ bool PatchText(std::string& text, Mode mode, std::string* why) {
     if (!Scaled(ir, b[c], &b_scaled[c], why)) return false;
   // Per channel: sum = AmbiguousLightB (scaled) + m D_B, product = (AO x multi-bounce) x sum, diffuse = product x the
   // shading model's factor.
-  std::string m, product[3];
+  std::string m, product[3], summed[3];
   size_t diffuse_line[3] = {};
   for (int c = 0; c < 3; ++c) {
     std::string amb_scaled;
@@ -215,6 +215,7 @@ bool PatchText(std::string& text, Mode mode, std::string* why) {
       return Fail(why, "the probe light of channel " + std::to_string(c) + " is not m times it");
     if (c == 0) m = m_here;
     if (m_here != m) return Fail(why, "the light modifier differs between channels");
+    summed[c] = sum[0].defined;
     const std::vector<Use> times = BinaryUses(ir, sum[0].defined, "fmul", 1);
     if (times.size() != 1) return Fail(why, "the sum of channel " + std::to_string(c) + " is not multiplied once");
     product[c] = times[0].defined;
@@ -241,13 +242,15 @@ bool PatchText(std::string& text, Mode mode, std::string* why) {
       line.replace(at + 7, product[c].size(), diffuse);
     }
   } else {
-    // The sum of diffuse and specular, then pre-exposed into the output: the product alone instead.
+    // The sum of diffuse and specular, then pre-exposed into the output: the product (or the sum before its AO and
+    // multi-bounce factor) alone instead.
     for (int c = 0; c < 3; ++c) {
       const std::string diffuse = Defined(ir.lines[diffuse_line[c]]);
       const std::vector<Use> sum = BinaryUses(ir, diffuse, "fadd", 0);
       if (sum.size() != 1) return Fail(why, "the diffuse of channel " + std::to_string(c) + " is not added once");
       std::string& line = lines[sum[0].line];
-      line = "  " + sum[0].defined + " = fadd fast float " + product[c] + ", 0.000000e+00";
+      line = "  " + sum[0].defined + " = fadd fast float " + (mode == Mode::kDebugSum ? summed[c] : product[c]) +
+             ", 0.000000e+00";
     }
     // The output's last store: its value, not added to what the output held, and alpha 1.
     std::vector<std::string> annotated;

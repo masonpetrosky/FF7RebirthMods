@@ -1424,20 +1424,44 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   diffuse's luminance) as before the dispatch on every texel, its colour above the game's nowhere and below it on 98%
   of the texels (the reflections alone); (5) SampleGI and the base pass not taken for the composite and refused, and
   the composite without its AmbiguousLightB load refused, each with its reason. The patch takes 12 ms (validated).
-- *Step 1 in game (design, 2026-11-21).* The game makes its pipelines from a pipeline library, which `create_pipeline`
-  cannot change (the Vegetation and Hair Fix's finding), so at the composite's `init_pipeline` (recognized by
-  `composite::IsComposite`) the add-on patches its compute shader and creates a clone with the game's root signature
-  (a guard keeps the clone's own `init_pipeline` from patching it again), and at `bind_pipeline` binds the clone after
-  the game's bind, the list's current pipeline the clone (so our passes put the clone back); the clone is destroyed
-  with its original. B is written without its resource: SampleGI (Kalm 14538, recognized by
-  `RWEnvironmentIrradianceBTexture`) binds the depth (t3), G-buffers A, B and D (t0-t2), the View (b1) and A and B as
-  UAVs (u0, u1), so at SampleGI's dispatch the add-on issues the game's dispatch itself, a UAV barrier, then our pass
-  with a root signature that repeats SampleGI's tables (our own data in root descriptors), writing B through the
-  game's own UAV while it is still in that state, then SampleGI's state back, and skips the original call. A key
-  switches it (with it off, the game's pipeline and no pass of ours). The first in-game check: the log names every
-  composite pipeline patched (none refused) and SampleGI's dispatches with our pass; our pass sets B's alpha to the
-  marker alone (the bake as SampleGI evaluates it, without the composite's AO and steering): with the key the
-  ambient's AO goes from dark corners and comes back, nothing else changes. Then the first light of ours (step 2).
+- *Step 1 in game (built 2026-11-21; session 35 checks it).* The game makes its pipelines from a pipeline library,
+  which `create_pipeline` cannot change (the Vegetation and Hair Fix's finding), so at the composite's `init_pipeline`
+  (recognized by `composite::IsComposite`) the add-on patches its compute shader and creates a clone with the game's
+  root signature (`t_making_clone` keeps the clone's own `init_pipeline`, if one comes, from being taken for a game
+  pipeline), and at `bind_pipeline` binds the clone after the game's bind while ours is on, the list's current
+  pipeline the clone (so our passes put the clone back); the clone is destroyed with its original. B is written
+  without its resource: SampleGI (Kalm 14538, recognized by `RWEnvironmentIrradianceBTexture` and
+  `PrecomputedLightProbeSRVs`) binds A and B as UAVs (u0, u1), so at its dispatch the add-on issues the game's
+  dispatch itself, a UAV barrier, then our pass (`src/gi.cpp`: a root signature of one table, one UAV, pointed at the
+  game's own descriptor of B in the bound heap; over the pixels SampleGI's groups cover, its thread group size read
+  from its shader, 8 x 8 in Kalm), a UAV barrier, the game's compute state back (`RestoreCompute`), and
+  skips the original call (and skips our pass, saying so, while no composite is patched). Step 1's pass (`gi.hlsl`
+  `Marker`) only sets B's alpha to the marker where SampleGI's is valid, so the composite takes the bake as SampleGI
+  evaluates it in place of its own diffuse. The marker reaches nothing else: in Kalm's frame B is written by SampleGI
+  and read by the composite alone (`tools/rdc_flow.py` over the whole frame), and the game's composite tests B's
+  alpha only against 0, so a permutation the patch refused would take alpha 2 as the game's 1. Settings `Gi` (1 makes
+  the clones and the pass), `GiOn` (ours at the start), `GiKey` (113, F2: the game binds F1 and F2 only in its debug
+  configs, which a shipping build does not read) and `GiMode` (1 the marker, 0 nothing); a log line per window:
+  SampleGI's dispatches, our passes, skips with the last reason, the clone's binds, the composites patched and
+  refused with the reason. Checked offline in game form (`tests/composite_test.cpp` check 6, Kalm, under GPU-based
+  validation): SampleGI offline the capture's bit for bit (A and B); our pass after it through the descriptor the
+  game's dispatch used: B's colour untouched, its alpha the marker on all 2,073,600 texels, A untouched; the patched
+  composite on that B: brighter on all 91,723 texels where the game's AO is below one half, and per channel, wherever
+  the diffuse is at least a quarter of the output (3.6 million channels), ours's diffuse against the game's is B
+  against the game's product within the half floats' rounding (largest 0.38%): the patch changes nothing else.
+  What the key should show (the composite's output luminance, ours against the game's): where the game's AO is
+  below one half, +75% at the median (+8% at the 5th percentile, +261% at the 95th); where it is at least 0.95, -1.7%
+  at the median (-10.8% and +4.7%), because the marker drops the composite's steering too: its diffuse before the AO
+  (the patch's debug mode `kDebugSum`) is brighter than B, B against it 0.894 at the median there (0.764 and 1.008),
+  while the game's AO and multi-bounce factor is 0.967 there (0.814 and 0.990) and 0.432 below one half.
+  For step 2, from these numbers: our light is to be judged against the game's diffuse before its AO (the debug mode
+  `kDebugSum`), not against B, which the composite brightens by about a tenth; and the factor's 5th percentile 0.81
+  where the screen-space AO is open is the material's own AO (the G-buffer's), which the patch drops with the rest:
+  Lumen's global illumination keeps the material's AO for self-occlusion the scene's geometry cannot give (Epic's
+  "Lumen Global Illumination and Reflections" page, "Material Ambient Occlusion", on skeletal meshes), so step 2
+  splits the composite's shaped AO into its two parts and keeps the material's. Step 2's pass also needs the depth,
+  the G-buffers and the View, which SampleGI's tables hold (t0-t3, b1): it takes them from those tables as the AO pass
+  takes the light draw's. Then the first light of ours (step 2).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

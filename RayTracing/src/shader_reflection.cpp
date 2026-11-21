@@ -144,6 +144,22 @@ bool ShaderReflection::FindConstants(const void* code, size_t size, const char* 
   return true;
 }
 
+bool ShaderReflection::ThreadGroupSize(const void* code, size_t size, uint32_t group[3]) const {
+  if (create_ == nullptr) return false;
+  ComPtr<IDxcUtils> utils;
+  if (FAILED(create_(&CLSID_DxcUtils, &__uuidof(IDxcUtils), reinterpret_cast<void**>(&utils)))) return false;
+  const DxcBuffer buffer = {code, size, DXC_CP_ACP};
+  ComPtr<ID3D12ShaderReflection> reflection;
+  if (FAILED(utils->CreateReflection(&buffer, __uuidof(ID3D12ShaderReflection), reinterpret_cast<void**>(&reflection))))
+    return false;
+  UINT x = 0, y = 0, z = 0;
+  if (reflection->GetThreadGroupSize(&x, &y, &z) == 0) return false;
+  group[0] = x;
+  group[1] = y;
+  group[2] = z;
+  return true;
+}
+
 namespace {
 
 std::string BlobText(IDxcBlob* blob) {

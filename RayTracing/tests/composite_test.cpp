@@ -17,9 +17,20 @@
 //      bit for bit as before the dispatch, its colour nowhere above the game's, and below it where the game had diffuse.
 //   5. Other shaders the composite is not (SampleGI 14538, the base pass 11450) not taken for it and refused by the
 //      patch; the composite's text without its AmbiguousLightB load refused too, with the reason.
+//   6. In game form (src/gi.cpp, as the add-on runs it at SampleGI's dispatch): SampleGI offline (A and B the
+//      capture's on all but 0.01%), then our marker pass after it in the same list through the descriptor of B the
+//      game's dispatch used: B's colour untouched bit for bit, its alpha the marker wherever SampleGI's was valid, A
+//      untouched; and the patched composite on that B: where the game's AO is below one half, the diffuse brighter
+//      than the game's on at least 90% of the texels (the AO gone from the ambient, session 35's check); per channel,
+//      wherever the diffuse is at least a quarter of the output, ours's diffuse against the game's (each output less
+//      the one with B zero) B against the game's product on all but 0.01% (the patch changes nothing else). Printed
+//      for session 35: the output's luminance against the game's where the AO is at least 0.95 and below one half,
+//      and its parts, B against the game's sum before its AO (the composite's steering toward B, which the marker
+//      drops too; the debug mode kDebugSum) and the game's AO and multi-bounce factor.
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -28,6 +39,7 @@
 
 #include "composite_patch.hpp"
 #include "dispatch_harness.hpp"
+#include "gi.hpp"
 #include "gpu.hpp"
 #include "shader_reflection.hpp"
 
@@ -254,6 +266,158 @@ int main(int argc, char** argv) {
     std::printf("the composite without its AmbiguousLightB load: the patch %s (%s)\n", patched ? "applied" : "refused",
                 reason.c_str());
     check(load != std::string::npos && !patched, "a composite of another shape was patched");
+  }
+
+  // 6. In game form (docs/plan.md, "Step 1 in game"): SampleGI (Kalm 14538) offline, then our marker pass after it in
+  // the same list through the descriptor of B the game's dispatch used (as the add-on runs it there), then the patched
+  // composite on that B.
+  {
+    std::string gi_error;
+    check(ff7rt::gi::Initialize(gpu.device, &gi_error), "the ambient light's passes: " + gi_error);
+    ff7rt::test::DispatchHarness sample;
+    const std::filesystem::path sample_manifest = manifest.parent_path().parent_path() / "eid_14538" / "manifest.txt";
+    std::vector<uint8_t> a_game;
+    if (!sample.Load(gpu, sample_manifest, &error) || sample.uav_count() != 2 ||
+        !sample.Run(sample.shader(), &a_game, &error)) {
+      std::printf("SampleGI: %s\n", error.empty() ? "not its two UAVs" : error.c_str());
+      return 1;
+    }
+    const std::vector<uint8_t> b_game = sample.UavTexels(1);
+    const size_t texels = b_game.size() / 8;
+    const Difference a_capture = Compare(a_game, sample.expected(0)), b_capture = Compare(b_game, sample.expected(1));
+    std::printf("SampleGI offline: A unlike the capture's on %zu texels, B on %zu\n", a_capture.differing,
+                b_capture.differing);
+    check(a_capture.differing <= texels / 10000 && b_capture.differing <= texels / 10000,
+          "SampleGI offline is unlike the capture's on more than 0.01% of the texels");
+    const D3D12_GPU_DESCRIPTOR_HANDLE b_uav = sample.SlotHandle(sample.UavParam(1), sample.UavSlot(1));
+    // The pixels SampleGI's groups cover, as the add-on gives them to our pass (its thread group size by reflection).
+    uint32_t group[3] = {};
+    check(dxc.ThreadGroupSize(sample.shader().data(), sample.shader().size(), group) && group[0] == 8 &&
+              group[1] == 8 && group[2] == 1,
+          "SampleGI's thread group size is not read as 8 x 8 x 1");
+    std::vector<uint8_t> a_after;
+    if (!sample.Run(sample.shader(), &a_after, &error, [&](ID3D12GraphicsCommandList* list) {
+          ff7rt::gi::Record(list, ff7rt::gi::Mode::kMarker, b_uav, sample.groups()[0] * group[0],
+                            sample.groups()[1] * group[1]);
+        })) {
+      std::printf("SampleGI and our pass: %s\n", error.c_str());
+      return 1;
+    }
+    const std::vector<uint8_t> b_marked = sample.UavTexels(1);
+    size_t colour_moved = 0, valid = 0, marked = 0, wrong_alpha = 0;
+    for (size_t t = 0; t < texels; ++t) {
+      colour_moved += memcmp(b_marked.data() + t * 8, b_game.data() + t * 8, 6) != 0;
+      const float before = Channel(b_game, t, 3), after = Channel(b_marked, t, 3);
+      valid += before != 0;
+      marked += after == 2;
+      wrong_alpha += before != 0 ? after != 2 : after != before;
+    }
+    const size_t a_moved = Compare(a_after, a_game).differing;
+    std::printf("our marker pass after SampleGI: B's colour unlike SampleGI's on %zu texels, its alpha marked on %zu "
+                "(SampleGI's valid %zu), wrong on %zu; A unlike on %zu\n",
+                colour_moved, marked, valid, wrong_alpha, a_moved);
+    check(colour_moved == 0 && wrong_alpha == 0 && marked == valid && a_moved == 0,
+          "the marker pass changed more than B's alpha where SampleGI found light");
+    check(valid > texels / 2, "SampleGI found probe light on too few texels for a check");
+    // The patched composite on that B: where the game's AO darkens the ambient, its diffuse comes out brighter (the
+    // alpha adds the diffuse's luminance).
+    if (!composite.SetTexture(b_id, b_marked, &error)) {
+      std::printf("B: %s\n", error.c_str());
+      return 1;
+    }
+    const std::vector<uint8_t> bake = run(ours, "ours, B the bake marked");
+    const std::vector<uint8_t> ao = composite.TextureTexels(composite.TextureAt(0, 10));  // AmbientOcclusionTexture
+    size_t occluded = 0, brighter = 0;
+    for (size_t t = 0; t < texels && t < ao.size(); ++t) {
+      if (ao[t] >= 128 || Channel(game, t, 3) <= Channel(composite.before(), t, 3)) continue;
+      ++occluded;
+      brighter += Channel(bake, t, 3) > Channel(game, t, 3);
+    }
+    std::printf("the composite with that B: where the game's AO is below one half (%zu texels with diffuse light), the "
+                "diffuse brighter than the game's on %zu\n",
+                occluded, brighter);
+    check(occluded > 1000 && brighter * 10 > occluded * 9,
+          "with the bake marked, the diffuse did not come out brighter where the game's AO darkened it");
+    // What session 35's key shows: the output's luminance against the game's where the game's AO is at least 0.95 (243
+    // of 255) and where it is below one half, at texels with diffuse light. The marker also drops the composite's
+    // steering toward B and AmbiguousLightB, so the open texels change too (by B against the game's sum, below).
+    const auto luminance = [](const std::vector<uint8_t>& image, size_t t) {
+      return 0.2126 * Channel(image, t, 0) + 0.7152 * Channel(image, t, 1) + 0.0722 * Channel(image, t, 2);
+    };
+    std::vector<double> open, shaded;
+    for (size_t t = 0; t < texels && t < ao.size(); ++t) {
+      const double g = luminance(game, t);
+      if (g <= 0 || Channel(game, t, 3) <= Channel(composite.before(), t, 3)) continue;
+      const double change = luminance(bake, t) / g - 1;
+      if (ao[t] >= 243) open.push_back(change);
+      if (ao[t] < 128) shaded.push_back(change);
+    }
+    const auto percentile = [](std::vector<double> v, double p) {
+      if (v.empty()) return 0.0;
+      const size_t i = std::min(v.size() - 1, static_cast<size_t>(p * static_cast<double>(v.size() - 1) + 0.5));
+      std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(i), v.end());
+      return v[i];
+    };
+    size_t within = 0;
+    for (const double c : open) within += std::fabs(c) <= 0.05;
+    std::printf("the picture with that B: where the game's AO is at least 0.95 (%zu texels with diffuse light), the "
+                "output's luminance within 5%% of the game's on %zu (changes at the 5th, 50th, 95th percentiles %+.3f "
+                "%+.3f %+.3f); where it is below one half, %+.3f %+.3f %+.3f\n",
+                open.size(), within, percentile(open, 0.05), percentile(open, 0.5), percentile(open, 0.95),
+                percentile(shaded, 0.05), percentile(shaded, 0.5), percentile(shaded, 0.95));
+    check(open.size() > 1000 && shaded.size() > 1000, "too few open or shaded texels with diffuse light for a check");
+    // The patch changes nothing else: per channel, ours's diffuse against the game's (each output less the one with B
+    // zero, check 4: the reflections alone) is B against the game's product (check 3's debug mode), within the
+    // outputs' rounding to half floats, where the diffuse is at least a quarter of the output.
+    size_t compared = 0, unexplained = 0;
+    double largest = 0;
+    for (size_t t = 0; t < texels; ++t)
+      for (int c = 0; c < 3; ++c) {
+        const double g = Channel(game, t, c), d = Channel(dark, t, c), o = Channel(bake, t, c);
+        const double p = Channel(product, t, c), b = Channel(b_marked, t, c);
+        if (p <= 0 || g - d < 0.25 * g) continue;
+        ++compared;
+        const double predicted = d + b / p * (g - d);
+        const double off = std::fabs(o - predicted) / std::max(std::fabs(o), std::fabs(predicted));
+        largest = std::max(largest, off);
+        unexplained += off > 1.0 / 128;
+      }
+    std::printf("  ours's diffuse against the game's, channel by channel where it is at least a quarter of the output "
+                "(%zu): B against the game's product on all but %zu (largest relative difference %.2g)\n",
+                compared, unexplained, largest);
+    check(compared > texels && unexplained <= compared / 10000,
+          "with the bake marked, the picture changed by more than B against the game's diffuse");
+    if (!composite.SetTexture(b_id, sample_gi, &error)) std::printf("B: %s\n", error.c_str());
+    // What makes the change, from the game's own diffuse (B as SampleGI left it): the sum before the AO and multi-bounce
+    // factor (the debug mode kDebugSum) against B, the steering's and AmbiguousLightB's part, and the product (the debug
+    // mode kDebugDiffuse, check 3) against the sum, the AO's and multi-bounce factor's.
+    std::vector<uint8_t> sum_code;
+    if (!ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kDebugSum, &sum_code, &why)) {
+      std::printf("the sum's debug mode: %s\n", why.c_str());
+      return 1;
+    }
+    const std::vector<uint8_t> sum = run(sum_code, "the sum's debug mode");
+    std::vector<double> steer_open, steer_shaded, ao_open, ao_shaded;
+    for (size_t t = 0; t < texels && t < ao.size(); ++t) {
+      const double s = luminance(sum, t), p = luminance(product, t), g = luminance(game, t);
+      if (s <= 0 || p <= 0 || g <= 0 || Channel(game, t, 3) <= Channel(composite.before(), t, 3)) continue;
+      if (ao[t] >= 243) {
+        steer_open.push_back(luminance(sample_gi, t) / s);
+        ao_open.push_back(p / s);
+      }
+      if (ao[t] < 128) {
+        steer_shaded.push_back(luminance(sample_gi, t) / s);
+        ao_shaded.push_back(p / s);
+      }
+    }
+    std::printf("  its parts: B against the game's sum before its AO (the steering's part) at the 5th, 50th, 95th "
+                "percentiles %.3f %.3f %.3f where the AO is at least 0.95, %.3f %.3f %.3f below one half; the AO and "
+                "multi-bounce factor %.3f %.3f %.3f and %.3f %.3f %.3f\n",
+                percentile(steer_open, 0.05), percentile(steer_open, 0.5), percentile(steer_open, 0.95),
+                percentile(steer_shaded, 0.05), percentile(steer_shaded, 0.5), percentile(steer_shaded, 0.95),
+                percentile(ao_open, 0.05), percentile(ao_open, 0.5), percentile(ao_open, 0.95),
+                percentile(ao_shaded, 0.05), percentile(ao_shaded, 0.5), percentile(ao_shaded, 0.95));
+    ff7rt::gi::Shutdown();
   }
 
   const UINT64 errors = gpu.DebugErrors();

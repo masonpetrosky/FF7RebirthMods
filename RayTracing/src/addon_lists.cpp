@@ -141,13 +141,22 @@ void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources
   }
 }
 
-void OnBindPipeline(command_list* cmd_list, pipeline_stage, pipeline pipeline) {
+void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipeline) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return;
   data->current_pipeline = pipeline.handle;
-  std::shared_lock lock(g_pipelines_mutex);
-  const auto it = g_pipelines.find(pipeline.handle);
-  data->current = it != g_pipelines.end() ? it->second : PipelineInfo{};
+  {
+    std::shared_lock lock(g_pipelines_mutex);
+    const auto it = g_pipelines.find(pipeline.handle);
+    data->current = it != g_pipelines.end() ? it->second : PipelineInfo{};
+  }
+  // Stage 5: while our ambient light is on, the composite's clone (its shader patched) after the game's bind; the
+  // list's current pipeline the clone, so our passes put it back after theirs.
+  if (data->current.clone != 0 && data->usable && g_gi_on.load(std::memory_order_relaxed)) {
+    cmd_list->bind_pipeline(stages, reshade::api::pipeline{data->current.clone});
+    data->current_pipeline = data->current.clone;
+    ++g_clone_binds;
+  }
 }
 
 namespace {

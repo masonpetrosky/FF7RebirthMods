@@ -11,6 +11,10 @@ bool IsShaderResource(descriptor_type type) {
   return type == descriptor_type::shader_resource_view || type == descriptor_type::buffer_shader_resource_view;
 }
 
+bool IsUnorderedAccess(descriptor_type type) {
+  return type == descriptor_type::unordered_access_view || type == descriptor_type::buffer_unordered_access_view;
+}
+
 bool IsTable(pipeline_layout_param_type type) {
   return type == pipeline_layout_param_type::descriptor_table ||
          type == pipeline_layout_param_type::descriptor_table_with_flags;
@@ -64,15 +68,16 @@ void Descriptors::UnregisterEvents() {
   reshade::unregister_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPipelineLayout);
 }
 
-bool Descriptors::LocateShaderResource(pipeline_layout layout, const std::vector<descriptor_table>& tables,
-                                       shader_stage stage, uint32_t reg, uint32_t space, Slot* slot) const {
+bool Descriptors::Locate(pipeline_layout layout, const std::vector<descriptor_table>& tables, shader_stage stage,
+                         uint32_t reg, uint32_t space, bool unordered_access, Slot* slot) const {
   const auto it = layouts_.find(layout.handle);
   if (it == layouts_.end()) return false;
   const std::vector<Param>& params = it->second;
   for (size_t index = 0; index < params.size() && index < tables.size(); ++index) {
     if (tables[index] == 0 || !IsTable(params[index].type)) continue;
     for (const descriptor_range& range : params[index].ranges) {
-      if ((range.visibility & stage) == 0 || !IsShaderResource(range.type) || range.dx_register_space != space) continue;
+      const bool kind = unordered_access ? IsUnorderedAccess(range.type) : IsShaderResource(range.type);
+      if ((range.visibility & stage) == 0 || !kind || range.dx_register_space != space) continue;
       if (reg < range.dx_register_index || (range.count != UINT32_MAX && reg - range.dx_register_index >= range.count))
         continue;
       slot->param = static_cast<uint32_t>(index);

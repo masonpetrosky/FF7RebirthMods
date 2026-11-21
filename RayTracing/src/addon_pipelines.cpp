@@ -52,9 +52,66 @@ PipelineInfo Classify(pipeline_subobject_type type, const shader_desc& s) {
   return info;
 }
 
+// While our clone of a pipeline is being made (its own init_pipeline, if one comes, is not another game pipeline).
+thread_local bool t_making_clone = false;
+
+// Stage 5 (docs/plan.md, "Step 1 in game"): the game's ambient composite, its shader patched (composite_patch.hpp)
+// into a clone of its pipeline with the game's root signature (the game makes its pipelines from a pipeline library,
+// which create_pipeline cannot change); 0 when refused, with the reason kept for the log.
+uint64_t MakeCompositeClone(device* dev, pipeline_layout layout, const shader_desc& cs) {
+  std::vector<uint8_t> patched;
+  std::string why;
+  if (ff7rt::composite::Patch(g_reflection, cs.code, cs.code_size, ff7rt::composite::Mode::kOurs, &patched, &why)) {
+    shader_desc desc = cs;
+    desc.code = patched.data();
+    desc.code_size = patched.size();
+    const pipeline_subobject subobject = {pipeline_subobject_type::compute_shader, 1, &desc};
+    pipeline clone = {0};
+    t_making_clone = true;
+    const bool made = dev->create_pipeline(layout, 1, &subobject, &clone);
+    t_making_clone = false;
+    if (made && clone.handle != 0) {
+      ++g_composite_clones;
+      return clone.handle;
+    }
+    why = "its patched pipeline was not made";
+  }
+  ++g_composite_refused;
+  std::lock_guard lock(g_gi_mutex);
+  g_composite_why = why;
+  return 0;
+}
+
+// Stage 5: the composite (and its clone) and SampleGI, by the names their compute shaders declare.
+void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs, PipelineInfo* info) {
+  if (ff7rt::composite::IsComposite(cs.code, cs.code_size)) {
+    info->composite = true;
+    ++g_known_composites;
+    if (g_gi_enabled) info->clone = MakeCompositeClone(dev, layout, cs);
+  }
+  if (ff7rt::ContainsName(cs.code, cs.code_size, "RWEnvironmentIrradianceBTexture") &&
+      ff7rt::ContainsName(cs.code, cs.code_size, "PrecomputedLightProbeSRVs")) {
+    ff7rt::ResourceInfo b;
+    uint32_t group[3] = {};
+    if (!g_reflection.DescribeResource(cs.code, cs.code_size, "RWEnvironmentIrradianceBTexture", &b)) {
+      NoteLayout("SampleGI's pipeline", "its RWEnvironmentIrradianceBTexture not described");
+    } else if (!g_reflection.ThreadGroupSize(cs.code, cs.code_size, group) || group[2] != 1) {
+      NoteLayout("SampleGI's pipeline", "its thread groups are not one deep");
+    } else {
+      info->sample_gi = true;
+      info->gi_b = b.binding;
+      info->gi_group[0] = group[0];
+      info->gi_group[1] = group[1];
+      ++g_known_sample_gi;
+    }
+  }
+}
+
 }  // namespace
 
-void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_subobject* subobjects, pipeline pipeline) {
+void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const pipeline_subobject* subobjects,
+                    pipeline pipeline) {
+  if (t_making_clone) return;
   const Timer timer(kCbPipeline);
   PipelineInfo info;
   bool shadow_depth = false;
@@ -173,9 +230,10 @@ void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_sub
       info.ao_reader = true;  // our pass cannot run at a dispatch: the game's AO stays when it reads first
       ++g_known_ao_readers;
     }
+    if (cs != nullptr) ClassifyAmbient(dev, layout, *cs, &info);
   }
   if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.shadow_depth && !info.sun_projection &&
-      !info.sun_light && !info.ao_resolve && !info.ao_reader)
+      !info.sun_light && !info.ao_resolve && !info.ao_reader && !info.composite && !info.sample_gi)
     return;
   if (info.shadow_depth) ++g_known_shadow_depth;
   if (info.draw != Draw::none) {
@@ -192,9 +250,17 @@ void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_sub
   g_pipelines[pipeline.handle] = info;
 }
 
-void OnDestroyPipeline(device*, pipeline pipeline) {
-  std::unique_lock lock(g_pipelines_mutex);
-  g_pipelines.erase(pipeline.handle);
+void OnDestroyPipeline(device* dev, pipeline pipeline) {
+  uint64_t clone = 0;
+  {
+    std::unique_lock lock(g_pipelines_mutex);
+    const auto it = g_pipelines.find(pipeline.handle);
+    if (it == g_pipelines.end()) return;
+    clone = it->second.clone;
+    g_pipelines.erase(it);
+  }
+  // The game destroys a pipeline once the GPU is done with it, so with the clone bound in its place too.
+  if (clone != 0) dev->destroy_pipeline(reshade::api::pipeline{clone});
 }
 
 }  // namespace ff7rt::addon

@@ -48,6 +48,8 @@ class ShaderReflection {
                     uint32_t* offset) const {
     return FindConstants(code, size, buffer, &variable, 1, binding, offset);
   }
+  // A compute (or mesh) shader's thread group size, x, y and z. False when the container has none.
+  bool ThreadGroupSize(const void* code, size_t size, uint32_t group[3]) const;
 
   // A container's DXIL as dxcompiler's disassembler prints it (LLVM IR with its metadata), and a container assembled
   // from such text (IDxcAssembler) and signed with the open-source DXIL hash the runtime checks; with dxil.dll beside

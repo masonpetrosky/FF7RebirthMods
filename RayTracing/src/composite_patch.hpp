@@ -28,6 +28,9 @@ enum class Mode {
   // For the tests: the output written with the game's diffuse irradiance product (AO x multi-bounce x (AmbiguousLightB
   // + m D_B)) times PreExposure, alpha 1, in place of the composite's sum: B as kOurs wants it for the same light.
   kDebugDiffuse,
+  // For the tests: the same with the sum before the AO and multi-bounce factor (AmbiguousLightB + m D_B), so a test
+  // can tell the steering's part from the AO's.
+  kDebugSum,
 };
 
 // The game's composite by the names it declares (a quick test on the container, before any disassembly).

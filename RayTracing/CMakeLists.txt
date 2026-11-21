@@ -108,6 +108,8 @@ shader(kDrawCopyMask draw_geometry.hlsl cs_6_0 CopyMask)
 shader(kDrawGeometrySkinned draw_geometry.hlsl cs_6_0 Geometry SKINNED=1)
 shader(kDrawBatchInstances draw_geometry.hlsl cs_6_0 BatchInstances)
 shader(kDrawClearCounters draw_geometry.hlsl cs_6_0 ClearCounters)
+# Stage 5's passes at SampleGI's dispatch (src/gi.cpp).
+shader(kGiMarker gi.hlsl cs_6_0 Marker)
 
 # The ReShade add-on (stage 2: ray-traced sun shadows), with a version resource for ReShade's add-on list. A module
 # (a DLL only loaded, never linked against): it exports nothing, so as a shared library its import library would
@@ -119,7 +121,7 @@ target_include_directories(ff7rt_dxc PUBLIC src PRIVATE third_party/dxc)
 
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
-            src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp
+            src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/screen_pass.cpp src/gpu_crash.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc
             ${SHADER_HEADERS})
@@ -160,7 +162,7 @@ endfunction()
 
 # Stage 5's way into the game's ambient composite (tests/composite_test.cpp): Kalm's composite 14568 run offline from
 # its dumped inputs (tests/dispatch_harness.hpp, tools/export_dispatch_reference.py).
-gpu_test(composite_test tests/composite_test.cpp src/composite_patch.cpp src/dxil_names.cpp src/compute.cpp)
+gpu_test(composite_test tests/composite_test.cpp src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp src/compute.cpp)
 
 # The GPU crash report (build 3 (8)) on a device removed on purpose (tests/gpu_crash_test.cpp): it resets the GPU's
 # work, so it is not in tools/run_tests.sh; run it alone with the game closed.
