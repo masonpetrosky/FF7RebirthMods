@@ -112,9 +112,14 @@ shader(kDrawClearCounters draw_geometry.hlsl cs_6_0 ClearCounters)
 # The ReShade add-on (stage 2: ray-traced sun shadows), with a version resource for ReShade's add-on list. A module
 # (a DLL only loaded, never linked against): it exports nothing, so as a shared library its import library would
 # never be written and every build would link it again.
+# dxcompiler.dll's reflection, disassembler and assembler, with the open-source DXIL hash that signs what it assembles
+# (src/shader_reflection.cpp): one library for the add-on and the tests that recognize or patch the game's shaders.
+add_library(ff7rt_dxc STATIC src/shader_reflection.cpp third_party/dxc/DxilHash.cpp)
+target_include_directories(ff7rt_dxc PUBLIC src PRIVATE third_party/dxc)
+
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
-            src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/shader_reflection.cpp
+            src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/screen_pass.cpp src/gpu_crash.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc
             ${SHADER_HEADERS})
@@ -125,7 +130,7 @@ add_custom_target(build_info
           -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_info.cmake
   BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/build_info.h)
 add_dependencies(FF7RebirthRayTracing build_info)
-target_link_libraries(FF7RebirthRayTracing PRIVATE d3d12)
+target_link_libraries(FF7RebirthRayTracing PRIVATE d3d12 ff7rt_dxc)
 set_target_properties(FF7RebirthRayTracing PROPERTIES SUFFIX ".addon64")
 # Symbols for profiles of the installed build (FF7RebirthMods' tools/cpu_symbols.py): build\FF7RebirthRayTracing.pdb.
 # The code is the same as without them (/OPT:REF and /OPT:ICF, which /DEBUG would turn off, kept), and the binary names
@@ -142,15 +147,20 @@ add_executable(pass_times_test tests/pass_times_test.cpp)
 target_include_directories(pass_times_test PRIVATE src)
 
 # Offline check of the pipeline recognition on shader containers dumped from captures (tests/reflect_test.cpp).
-add_executable(reflect_test tests/reflect_test.cpp src/dxil_names.cpp src/shader_reflection.cpp)
+add_executable(reflect_test tests/reflect_test.cpp src/dxil_names.cpp)
 target_include_directories(reflect_test PRIVATE src)
+target_link_libraries(reflect_test PRIVATE ff7rt_dxc)
 
 # An offline test on the GPU: its sources and the compiled shaders, our src/ and tests/ headers, Direct3D 12.
 function(gpu_test name)
   add_executable(${name} ${ARGN} ${SHADER_HEADERS})
   target_include_directories(${name} PRIVATE src tests ${SHADER_DIR})
-  target_link_libraries(${name} PRIVATE d3d12)
+  target_link_libraries(${name} PRIVATE d3d12 ff7rt_dxc)
 endfunction()
+
+# Stage 5's way into the game's ambient composite (tests/composite_test.cpp): Kalm's composite 14568 run offline from
+# its dumped inputs (tests/dispatch_harness.hpp, tools/export_dispatch_reference.py).
+gpu_test(composite_test tests/composite_test.cpp src/composite_patch.cpp src/dxil_names.cpp src/compute.cpp)
 
 # The GPU crash report (build 3 (8)) on a device removed on purpose (tests/gpu_crash_test.cpp): it resets the GPU's
 # work, so it is not in tools/run_tests.sh; run it alone with the game closed.
@@ -169,34 +179,36 @@ gpu_test(decode_test tests/decode_test.cpp src/capture.cpp src/compute.cpp)
 gpu_test(rt_test tests/rt_test.cpp tests/ray_passes.cpp src/capture.cpp src/accel.cpp src/compute.cpp)
 
 # Offline check of which pipelines are the game's culling, LOD, meshlet and base passes (tests/pass_test.cpp).
-add_executable(pass_test tests/pass_test.cpp src/game_passes.cpp src/shader_reflection.cpp)
+add_executable(pass_test tests/pass_test.cpp src/game_passes.cpp)
 target_include_directories(pass_test PRIVATE src)
+target_link_libraries(pass_test PRIVATE ff7rt_dxc)
 
 # Offline check of the View members our code reads (src/view_layout.h) in the game's shaders (tests/view_layout_test.cpp).
-add_executable(view_layout_test tests/view_layout_test.cpp src/dxil_names.cpp src/game_passes.cpp
-               src/shader_reflection.cpp)
+add_executable(view_layout_test tests/view_layout_test.cpp src/dxil_names.cpp src/game_passes.cpp)
 target_include_directories(view_layout_test PRIVATE src)
+target_link_libraries(view_layout_test PRIVATE ff7rt_dxc)
 
 # Offline check of the add-on's recognition of the game's character and prop draw pipelines on the captures' own
 # shaders and input layouts (tests/draw_pipelines_test.cpp, the folders from tools/rdc_draw_pipelines.py).
 add_executable(draw_pipelines_test tests/draw_pipelines_test.cpp src/draw_pipelines.cpp src/dxil_names.cpp
-               src/game_passes.cpp src/shader_reflection.cpp)
+               src/game_passes.cpp)
 target_include_directories(draw_pipelines_test PRIVATE src third_party/reshade)
+target_link_libraries(draw_pipelines_test PRIVATE ff7rt_dxc)
 
 # Offline check of our passes at the game's environment passes on fake game tables built from the Kalm capture's
 # buffers (tests/survey_test.cpp), with GPU-based validation: referenced groups, fingerprints, sizes and copies.
-gpu_test(survey_test tests/survey_test.cpp src/survey.cpp src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp)
+gpu_test(survey_test tests/survey_test.cpp src/survey.cpp src/game_passes.cpp src/compute.cpp)
 
 # Offline check of the masks on the Kalm capture's masked prepass dispatch 4564 and its masks (tests/masks_test.cpp):
 # the claims its batch makes and every mask's bits against the BC4 data decoded in Python.
-gpu_test(masks_test tests/masks_test.cpp src/survey.cpp src/game_passes.cpp src/shader_reflection.cpp src/compute.cpp)
+gpu_test(masks_test tests/masks_test.cpp src/survey.cpp src/game_passes.cpp src/compute.cpp)
 
 # Offline check of the character and prop passes on Kalm's base pass draws (tests/draws_test.cpp).
 gpu_test(draws_test tests/draws_test.cpp tests/ray_passes.cpp src/draws.cpp src/accel.cpp src/compute.cpp)
 
 # The tests of the whole capture, over simulated frames (tests/fake_frames.hpp), build on all of it.
 set(MANAGER_TEST_SOURCES ${CAPTURE_MANAGER_SOURCES} src/capture.cpp src/survey.cpp src/game_passes.cpp
-    src/shader_reflection.cpp src/compute.cpp src/accel.cpp src/draws.cpp)
+    src/compute.cpp src/accel.cpp src/draws.cpp)
 
 # Offline check of the capture manager over simulated frames on fake game tables (tests/manager_test.cpp): surveys,
 # copies, cuts and readbacks through its own fences, against the game's views and the Python cut.

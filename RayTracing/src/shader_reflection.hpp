@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace ff7rt {
 
@@ -48,9 +49,18 @@ class ShaderReflection {
     return FindConstants(code, size, buffer, &variable, 1, binding, offset);
   }
 
+  // A container's DXIL as dxcompiler's disassembler prints it (LLVM IR with its metadata), and a container assembled
+  // from such text (IDxcAssembler) and signed with the open-source DXIL hash the runtime checks; with dxil.dll beside
+  // dxcompiler.dll (the tests' DXC folder) also validated, its signature the validator's. As the Vegetation and Hair
+  // Fix's DxilPatcher (FF7RebirthMods) does it: stage 5's composite patch (composite_patch.hpp) edits the text.
+  bool Disassemble(const void* code, size_t size, std::string* text, std::string* error) const;
+  bool Assemble(const std::string& text, std::vector<uint8_t>* code, std::string* error) const;
+  bool validating() const { return create_validator_ != nullptr; }
+
  private:
   using CreateInstanceProc = long(__stdcall*)(const void* clsid, const void* iid, void** object);
   CreateInstanceProc create_ = nullptr;
+  CreateInstanceProc create_validator_ = nullptr;
   std::filesystem::path path_;
 };
 

@@ -13,6 +13,10 @@
 #include <d3d12shader.h>
 #include <dxcapi.h>
 
+#include <algorithm>
+
+#include "DxilHash.h"
+
 namespace ff7rt {
 namespace {
 
@@ -38,6 +42,12 @@ bool ShaderReflection::Initialize(const std::filesystem::path* directories, size
     create_ = reinterpret_cast<CreateInstanceProc>(GetProcAddress(module, "DxcCreateInstance"));
     if (create_ != nullptr) {
       path_ = dll;
+      // The validator, when it is beside it (the DXC release's folder; the add-ons ship dxcompiler.dll alone).
+      const std::filesystem::path validator = directories[i] / L"dxil.dll";
+      if (std::filesystem::exists(validator))
+        if (HMODULE v = LoadLibraryExW(validator.c_str(), nullptr,
+                                       LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32))
+          create_validator_ = reinterpret_cast<CreateInstanceProc>(GetProcAddress(v, "DxcCreateInstance"));
       return true;
     }
   }
@@ -131,6 +141,100 @@ bool ShaderReflection::FindConstants(const void* code, size_t size, const char* 
   }
   binding->reg = bind.BindPoint;
   binding->space = bind.Space;
+  return true;
+}
+
+namespace {
+
+std::string BlobText(IDxcBlob* blob) {
+  if (blob == nullptr || blob->GetBufferSize() == 0) return {};
+  const char* data = static_cast<const char*>(blob->GetBufferPointer());
+  size_t size = blob->GetBufferSize();
+  while (size > 0 && data[size - 1] == '\0') --size;
+  return std::string(data, size);
+}
+
+std::string ResultErrors(IDxcOperationResult* result) {
+  ComPtr<IDxcBlobEncoding> errors;
+  if (FAILED(result->GetErrorBuffer(&errors))) return "unknown error";
+  return BlobText(errors.p);
+}
+
+// A DXIL container: "DXBC", a 16-byte digest, then the hashed remainder.
+constexpr size_t kDigestOffset = 4;
+constexpr size_t kHashedOffset = 20;
+
+}  // namespace
+
+bool ShaderReflection::Disassemble(const void* code, size_t size, std::string* text, std::string* error) const {
+  ComPtr<IDxcUtils> utils;
+  ComPtr<IDxcCompiler> compiler;
+  if (create_ == nullptr ||
+      FAILED(create_(&CLSID_DxcUtils, &__uuidof(IDxcUtils), reinterpret_cast<void**>(&utils))) ||
+      FAILED(create_(&CLSID_DxcCompiler, &__uuidof(IDxcCompiler), reinterpret_cast<void**>(&compiler)))) {
+    *error = "dxcompiler.dll not loaded";
+    return false;
+  }
+  ComPtr<IDxcBlobEncoding> source;
+  ComPtr<IDxcBlobEncoding> disassembly;
+  if (FAILED(utils->CreateBlobFromPinned(code, static_cast<UINT32>(size), DXC_CP_ACP, &source)) ||
+      FAILED(compiler->Disassemble(source.p, &disassembly))) {
+    *error = "the disassembly failed";
+    return false;
+  }
+  *text = BlobText(disassembly.p);
+  return !text->empty();
+}
+
+bool ShaderReflection::Assemble(const std::string& text, std::vector<uint8_t>* code, std::string* error) const {
+  ComPtr<IDxcUtils> utils;
+  ComPtr<IDxcAssembler> assembler;
+  if (create_ == nullptr ||
+      FAILED(create_(&CLSID_DxcUtils, &__uuidof(IDxcUtils), reinterpret_cast<void**>(&utils))) ||
+      FAILED(create_(&CLSID_DxcAssembler, &__uuidof(IDxcAssembler), reinterpret_cast<void**>(&assembler)))) {
+    *error = "dxcompiler.dll not loaded";
+    return false;
+  }
+  ComPtr<IDxcBlobEncoding> source;
+  ComPtr<IDxcOperationResult> assembled;
+  HRESULT status = E_FAIL;
+  if (FAILED(utils->CreateBlobFromPinned(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &source)) ||
+      FAILED(assembler->AssembleToContainer(source.p, &assembled)) || FAILED(assembled->GetStatus(&status)) ||
+      FAILED(status)) {
+    *error = "the assembly failed: " + (assembled ? ResultErrors(assembled.p) : std::string());
+    return false;
+  }
+  ComPtr<IDxcBlob> container;
+  if (FAILED(assembled->GetResult(&container)) || container.p == nullptr ||
+      container.p->GetBufferSize() <= kHashedOffset) {
+    *error = "the assembler gave no container";
+    return false;
+  }
+  const auto* bytes = static_cast<const uint8_t*>(container.p->GetBufferPointer());
+  code->assign(bytes, bytes + container.p->GetBufferSize());
+  ComputeHashRetail(code->data() + kHashedOffset, static_cast<UINT32>(code->size() - kHashedOffset),
+                    code->data() + kDigestOffset);
+  if (create_validator_ == nullptr) return true;
+  // With the validator: its full validation, and its signature the same as ours.
+  ComPtr<IDxcValidator> validator;
+  if (FAILED(create_validator_(&CLSID_DxcValidator, &__uuidof(IDxcValidator), reinterpret_cast<void**>(&validator)))) {
+    *error = "the validator was not made";
+    return false;
+  }
+  std::vector<uint8_t> checked(code->begin(), code->end());
+  std::fill(checked.begin() + kDigestOffset, checked.begin() + kHashedOffset, uint8_t{0});
+  ComPtr<IDxcBlobEncoding> signable;
+  ComPtr<IDxcOperationResult> validated;
+  if (FAILED(utils->CreateBlobFromPinned(checked.data(), static_cast<UINT32>(checked.size()), DXC_CP_ACP, &signable)) ||
+      FAILED(validator->Validate(signable.p, DxcValidatorFlags_InPlaceEdit, &validated)) ||
+      FAILED(validated->GetStatus(&status)) || FAILED(status)) {
+    *error = "the validation failed: " + (validated ? ResultErrors(validated.p) : std::string());
+    return false;
+  }
+  if (checked != *code) {
+    *error = "our signature is not the validator's";
+    return false;
+  }
   return true;
 }
 

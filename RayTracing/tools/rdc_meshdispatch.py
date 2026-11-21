@@ -6,6 +6,11 @@ Run inside RenderDoc's embedded Python (..\\FF7RebirthMods\\tools\\rdc.sh tools/
   RDC_EIDS     comma-separated event IDs
   RDC_SAVEBUF  optional: save every bound buffer up to this many bytes (raw, buf<id>_<offset>.bin)
   RDC_MSOUT    optional: "1" to save the mesh or vertex shader's output (RenderDoc's post-transform data), raw + layout
+  RDC_SAVETEX  optional: "1" to save every bound texture too, every array slice and mip as RenderDoc returns it
+               (tex<id>_s<slice>_m<mip>.bin, block-compressed formats compressed; tex<id>.json its description), each
+               binding's view (first and count of mips and slices, its type) in bindings.json, the samplers bound
+               (samplers_<stage>.json), and every UAV the action writes as it was before it (before/tex<id>_s<s>_m<m>.bin
+               or before/buf<id>.bin): what it takes to run the action offline on the same inputs (tests/composite_test)
 For each event writes eid_<n>/state.txt (action, stages, bindings with reflection names, constant buffer values,
 root signature elements, render targets) and per stage shader_<stage>.txt (disassembly) + shader_<stage>.bin
 (the container the game passed), then exits the RenderDoc process.
@@ -21,6 +26,7 @@ OUT_DIR = os.environ["RDC_OUT"]
 EIDS = [int(x) for x in os.environ["RDC_EIDS"].split(",") if x.strip()]
 SAVE_BUF = int(os.environ.get("RDC_SAVEBUF", "0") or 0)
 MS_OUT = os.environ.get("RDC_MSOUT") == "1"
+SAVE_TEX = os.environ.get("RDC_SAVETEX") == "1"
 os.makedirs(OUT_DIR, exist_ok=True)
 LOG = open(os.path.join(OUT_DIR, "meshdispatch.log"), "a", encoding="utf-8")
 
@@ -67,14 +73,24 @@ def obj_fields(obj, depth=0):
             continue
         if isinstance(value, (int, float, str, bool)):
             out[name] = value
-        elif depth < 2 and hasattr(value, "__iter__") and not isinstance(value, (bytes, bytearray)):
+        elif isinstance(value, (bytes, bytearray)):
+            out[name] = list(value[:256])  # root constants: their bytes
+        elif depth < 3 and (hasattr(value, "__iter__") or (hasattr(value, "__len__") and hasattr(value, "__getitem__"))):
+            # rdcarray: RenderDoc's arrays (root parameters' table ranges) have a length and indexing
             try:
+                items = [value[i] for i in range(min(len(value), 64))]
                 out[name] = [obj_fields(v, depth + 1) if not isinstance(v, (int, float, str, bool)) else v
-                             for v in list(value)[:64]]
+                             for v in items]
+            except Exception:
+                out[name] = str(value)
+        elif depth < 3 and type(value).__module__ == "renderdoc" and not str(type(value).__name__).endswith("Id"):
+            try:
+                nested = obj_fields(value, depth + 1)
+                out[name] = nested if nested else str(value).split(".")[-1]
             except Exception:
                 out[name] = str(value)
         else:
-            out[name] = str(value)
+            out[name] = str(value).split(".")[-1] if "." in str(value) and " " not in str(value) else str(value)
     return out
 
 
@@ -85,11 +101,58 @@ def all_actions(actions, by_eid):
     return by_eid
 
 
+def save_texture(controller, tex, folder, prefix=""):
+    """Every array slice and mip of a texture as RenderDoc returns it, and its description (RDC_SAVETEX)."""
+    key = int(tex.resourceId)
+    info = {"width": tex.width, "height": tex.height, "depth": tex.depth, "mips": tex.mips,
+            "arraysize": tex.arraysize, "cubemap": bool(tex.cubemap), "format": tex.format.Name(),
+            "type": str(tex.type).split(".")[-1], "msSamp": tex.msSamp, "files": []}
+    os.makedirs(folder, exist_ok=True)
+    for s in range(max(tex.arraysize, 1)):
+        for m in range(max(tex.mips, 1)):
+            data = bytes(controller.GetTextureData(tex.resourceId, rd.Subresource(m, s, 0)))
+            name = "%stex%d_s%d_m%d.bin" % (prefix, key, s, m)
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(data)
+            info["files"].append({"slice": s, "mip": m, "file": name, "bytes": len(data)})
+    with open(os.path.join(folder, "%stex%d.json" % (prefix, key)), "w", encoding="utf-8") as f:
+        json.dump(info, f, indent=1)
+
+
+def view_of(desc):
+    """A binding's view: its mips, slices and type, as the descriptor says (RDC_SAVETEX)."""
+    view = {}
+    for field in ("firstMip", "numMips", "firstSlice", "numSlices", "textureType", "type", "elementByteSize",
+                  "bufferStructCount", "minLODClamp"):
+        try:
+            value = getattr(desc, field)
+        except Exception:
+            continue
+        view[field] = value if isinstance(value, (int, float, bool)) else str(value).split(".")[-1]
+    return view
+
+
 def inspect(controller, eid, textures, buffers, names, targets, actions):
     out = os.path.join(OUT_DIR, "eid_%d" % eid)
     os.makedirs(out, exist_ok=True)
     controller.SetFrameEvent(eid, True)
     pipe = controller.GetPipelineState()
+    if SAVE_TEX:
+        # The UAVs the action writes, as they were before it (the state after the event before it).
+        written = set()
+        for stage in (rd.ShaderStage.Compute, rd.ShaderStage.Pixel, rd.ShaderStage.Mesh):
+            if pipe.GetShader(stage) != rd.ResourceId.Null():
+                written |= {int(u.descriptor.resource) for u in pipe.GetReadWriteResources(stage, True)}
+        controller.SetFrameEvent(eid - 1, True)
+        for key in sorted(written):
+            if key in textures:
+                save_texture(controller, textures[key], os.path.join(out, "before"))
+            elif key in buffers:
+                os.makedirs(os.path.join(out, "before"), exist_ok=True)
+                with open(os.path.join(out, "before", "buf%d.bin" % key), "wb") as f:
+                    f.write(bytes(controller.GetBufferData(buffers[key].resourceId, 0, buffers[key].length)))
+        controller.SetFrameEvent(eid, True)
+        pipe = controller.GetPipelineState()
     action = actions.get(eid)
     lines = ["event %d" % eid]
     if action is not None:
@@ -166,6 +229,14 @@ def inspect(controller, eid, textures, buffers, names, targets, actions):
                         data = controller.GetBufferData(rid, 0, length)
                         with open(os.path.join(out, "buf%d.bin" % key), "wb") as f:
                             f.write(bytes(data))
+                if SAVE_TEX and key in textures:
+                    record["file"] = "tex%d.json" % key
+                    record["view"] = view_of(desc)
+                    if key not in saved:
+                        saved.add(key)
+                        save_texture(controller, textures[key], out)
+                elif SAVE_TEX and key in buffers:
+                    record["view"] = view_of(desc)
                 bindings.append(record)
         if refl is not None:
             for slot, block in enumerate(refl.constantBlocks):
@@ -189,6 +260,29 @@ def inspect(controller, eid, textures, buffers, names, targets, actions):
                                      "byteSize": int(desc.byteSize), "file": cb_file})
                 except Exception as exc:
                     lines.append("  CBV %s (slot %d) failed: %s" % (block.name, slot, exc))
+        if SAVE_TEX:
+            samplers = []
+            try:
+                for used in pipe.GetSamplers(stage, True):
+                    idx = used.access.index
+                    label = refl.samplers[idx].name if refl is not None and 0 <= idx < len(refl.samplers) else "#%d" % idx
+                    s = used.sampler  # (RenderDoc 1.47: the sampler's state; used.descriptor is empty for samplers)
+                    filt = s.filter
+                    samplers.append({"name": label, "element": getattr(used.access, "arrayElement", 0),
+                                     "addressU": str(s.addressU).split(".")[-1],
+                                     "addressV": str(s.addressV).split(".")[-1],
+                                     "addressW": str(s.addressW).split(".")[-1],
+                                     "minify": str(filt.minify).split(".")[-1],
+                                     "magnify": str(filt.magnify).split(".")[-1],
+                                     "mip": str(filt.mip).split(".")[-1],
+                                     "function": str(filt.filter).split(".")[-1],
+                                     "maxAnisotropy": s.maxAnisotropy, "minLOD": s.minLOD, "maxLOD": s.maxLOD,
+                                     "mipBias": s.mipBias, "compareFunction": str(s.compareFunction).split(".")[-1],
+                                     "borderColor": list(s.borderColorValue.floatValue)})
+            except Exception as exc:
+                samplers.append({"error": str(exc)})
+            with open(os.path.join(out, "samplers_%s.json" % stage_name), "w", encoding="utf-8") as f:
+                json.dump(samplers, f, indent=1, default=str)
         for target in targets[:1]:
             try:
                 text = controller.DisassembleShader(pipeline_obj, refl, target)
@@ -237,8 +331,14 @@ def inspect(controller, eid, textures, buffers, names, targets, actions):
             len(ia["inputs"]), len(ia["vbuffers"]), "yes" if ia["ibuffer"] else "no"))
     try:
         d3d12 = controller.GetD3D12PipelineState()
-        sig = {"rootSignatureResourceId": str(d3d12.rootSignatureResourceId),
-               "rootElements": [obj_fields(e) for e in d3d12.rootElements]}
+        root = getattr(d3d12, "rootSignature", None)  # RenderDoc 1.47; earlier versions had rootElements
+        if root is not None:
+            sig = {"rootSignatureResourceId": str(root.resourceId),
+                   "parameters": [obj_fields(p) for p in root.parameters],
+                   "staticSamplers": [obj_fields(s) for s in root.staticSamplers]}
+        else:
+            sig = {"rootSignatureResourceId": str(d3d12.rootSignatureResourceId),
+                   "rootElements": [obj_fields(e) for e in d3d12.rootElements]}
         with open(os.path.join(out, "rootsig.json"), "w", encoding="utf-8") as f:
             json.dump(sig, f, indent=1, default=str)
     except Exception as exc:

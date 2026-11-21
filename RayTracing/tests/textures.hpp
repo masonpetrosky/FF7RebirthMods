@@ -13,51 +13,89 @@
 
 namespace ff7rt::test {
 
-// A texture of `format` with one mip per entry of `mips`, each its tightly packed rows (of pixels, or of 4x4 blocks for
-// a block format; rows past the data's end left zero), in NON_PIXEL_SHADER_RESOURCE, ready to read; null when it
-// cannot be made.
-inline ID3D12Resource* UploadTexture(Gpu& gpu, DXGI_FORMAT format, uint32_t width, uint32_t height,
-                                     const std::vector<std::vector<uint8_t>>& mips) {
-  if (width == 0 || height == 0 || mips.empty()) return nullptr;
+// A texture of `format` with `slices` array slices of `mip_count` mips each; `subresources` slice by slice, mip by mip
+// (D3D12's subresource order), each its tightly packed rows (of pixels, or of 4x4 blocks for a block format; rows past
+// the data's end left zero), with `flags`, left in `state`; null when it cannot be made.
+inline ID3D12Resource* UploadTextureArray(Gpu& gpu, DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t slices,
+                                          uint32_t mip_count, const std::vector<std::vector<uint8_t>>& subresources,
+                                          D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE,
+                                          D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) {
+  const UINT count = slices * mip_count;
+  if (width == 0 || height == 0 || count == 0 || subresources.size() != count) return nullptr;
   D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
   D3D12_RESOURCE_DESC desc = {};
   desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
   desc.Width = width;
   desc.Height = height;
-  desc.DepthOrArraySize = 1;
-  desc.MipLevels = static_cast<UINT16>(mips.size());
+  desc.DepthOrArraySize = static_cast<UINT16>(slices);
+  desc.MipLevels = static_cast<UINT16>(mip_count);
   desc.Format = format;
   desc.SampleDesc.Count = 1;
+  desc.Flags = flags;
   ID3D12Resource* texture = nullptr;
   if (FAILED(gpu.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
                                                  nullptr, IID_PPV_ARGS(&texture))))
     return nullptr;
-  const UINT count = static_cast<UINT>(mips.size());
   std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(count);
   std::vector<UINT> rows(count);
   std::vector<UINT64> row_bytes(count);
   UINT64 total = 0;
   gpu.device->GetCopyableFootprints(&desc, 0, count, 0, footprints.data(), rows.data(), row_bytes.data(), &total);
   std::vector<uint8_t> staging(static_cast<size_t>(total), 0);
-  for (UINT m = 0; m < count; ++m) {
-    const size_t packed = static_cast<size_t>(row_bytes[m]);
-    for (UINT r = 0; r < rows[m] && (r + 1) * packed <= mips[m].size(); ++r)
-      memcpy(staging.data() + footprints[m].Offset + size_t{r} * footprints[m].Footprint.RowPitch,
-             mips[m].data() + r * packed, packed);
+  for (UINT s = 0; s < count; ++s) {
+    const size_t packed = static_cast<size_t>(row_bytes[s]);
+    for (UINT r = 0; r < rows[s] && (r + 1) * packed <= subresources[s].size(); ++r)
+      memcpy(staging.data() + footprints[s].Offset + size_t{r} * footprints[s].Footprint.RowPitch,
+             subresources[s].data() + r * packed, packed);
   }
   ID3D12Resource* upload = gpu.Upload(staging);
   gpu.Run([&](ID3D12GraphicsCommandList* list) {
-    for (UINT m = 0; m < count; ++m) {
+    for (UINT s = 0; s < count; ++s) {
       D3D12_TEXTURE_COPY_LOCATION dst = {texture, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
-      dst.SubresourceIndex = m;
+      dst.SubresourceIndex = s;
       D3D12_TEXTURE_COPY_LOCATION src = {upload, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-      src.PlacedFootprint = footprints[m];
+      src.PlacedFootprint = footprints[s];
       list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     }
-    compute::Transition(list, texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (state != D3D12_RESOURCE_STATE_COPY_DEST)
+      compute::Transition(list, texture, D3D12_RESOURCE_STATE_COPY_DEST, state);
   });
   upload->Release();
   return texture;
+}
+
+// A texture of `format` with one mip per entry of `mips`, in NON_PIXEL_SHADER_RESOURCE, ready to read (as above).
+inline ID3D12Resource* UploadTexture(Gpu& gpu, DXGI_FORMAT format, uint32_t width, uint32_t height,
+                                     const std::vector<std::vector<uint8_t>>& mips) {
+  return UploadTextureArray(gpu, format, width, height, 1, static_cast<uint32_t>(mips.size()), mips);
+}
+
+// Mip 0 of slice 0 of a 2D texture of `texel_bytes` texels, in `state` before and after, as tightly packed rows.
+inline std::vector<uint8_t> ReadTexture(Gpu& gpu, ID3D12Resource* texture, D3D12_RESOURCE_STATES state,
+                                        uint32_t texel_bytes) {
+  const D3D12_RESOURCE_DESC desc = texture->GetDesc();
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
+  UINT64 total = 0;
+  gpu.device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+  ID3D12Resource* back = gpu.Buffer(D3D12_HEAP_TYPE_READBACK, static_cast<size_t>(total), D3D12_RESOURCE_FLAG_NONE);
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    compute::Transition(list, texture, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION from = {texture, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
+    D3D12_TEXTURE_COPY_LOCATION to = {back, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
+    to.PlacedFootprint = footprint;
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    compute::Transition(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+  });
+  const size_t row = static_cast<size_t>(desc.Width) * texel_bytes;
+  std::vector<uint8_t> pixels(row * desc.Height, 0);
+  uint8_t* mapped = nullptr;
+  if (SUCCEEDED(back->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
+    for (uint32_t y = 0; y < desc.Height; ++y)
+      memcpy(pixels.data() + y * row, mapped + size_t{y} * footprint.Footprint.RowPitch, row);
+    back->Unmap(0, nullptr);
+  }
+  back->Release();
+  return pixels;
 }
 
 // The unsigned number after "key": in a small JSON file's text (tools/rdc_textures.py's, the depth dump's); 0 when

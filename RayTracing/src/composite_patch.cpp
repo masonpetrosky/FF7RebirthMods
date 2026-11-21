@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: MIT
+
+#include "composite_patch.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <map>
+#include <sstream>
+#include <utility>
+
+#include "dxil_names.hpp"
+
+namespace ff7rt::composite {
+namespace {
+
+bool Fail(std::string* why, std::string what) {
+  *why = std::move(what);
+  return false;
+}
+
+// The disassembly as lines, each value's defining line and the lines that read it.
+struct Ir {
+  std::vector<std::string> lines;
+  std::map<std::string, size_t> def;
+  std::map<std::string, std::vector<size_t>> uses;
+};
+
+// The %-names on a line, in order (values and the dx.types type names alike).
+std::vector<std::string> Names(const std::string& line) {
+  std::vector<std::string> out;
+  for (size_t i = line.find('%'); i != std::string::npos; i = line.find('%', i + 1)) {
+    size_t j = i + 1;
+    while (j < line.size() && (std::isalnum(static_cast<unsigned char>(line[j])) || line[j] == '_' || line[j] == '.'))
+      ++j;
+    if (j > i + 1) out.push_back(line.substr(i, j - i));
+  }
+  return out;
+}
+
+// The value a line defines ("  %v = ..."), empty when none.
+std::string Defined(const std::string& line) {
+  if (line.rfind("  %", 0) != 0) return "";
+  const size_t eq = line.find(" = ");
+  return eq == std::string::npos ? "" : line.substr(2, eq - 2);
+}
+
+Ir Parse(const std::string& text) {
+  Ir ir;
+  std::istringstream in(text);
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    ir.lines.push_back(line);
+  }
+  for (size_t i = 0; i < ir.lines.size(); ++i) {
+    const std::string d = Defined(ir.lines[i]);
+    if (!d.empty()) ir.def[d] = i;
+    for (const std::string& n : Names(ir.lines[i]))
+      if (n != d) ir.uses[n].push_back(i);
+  }
+  return ir;
+}
+
+// A binary float instruction "%r = <op> [flags] float a, b": its operands, when line is one with that op.
+bool Binary(const std::string& line, const char* op, std::string* a, std::string* b) {
+  const size_t eq = line.find(" = ");
+  if (eq == std::string::npos || line.compare(eq + 3, std::string(op).size() + 1, std::string(op) + " ") != 0)
+    return false;
+  const size_t type = line.find(" float ", eq);
+  if (type == std::string::npos) return false;
+  const std::string operands = line.substr(type + 7);
+  const size_t comma = operands.find(", ");
+  if (comma == std::string::npos) return false;
+  *a = operands.substr(0, comma);
+  *b = operands.substr(comma + 2);
+  const size_t end = b->find_first_of(" ,");
+  if (end != std::string::npos) b->resize(end);
+  return true;
+}
+
+// The lines that read `value` and are a binary `op` with `value` as operand `position` (0, 1); their defined values
+// and their other operand.
+struct Use {
+  size_t line;
+  std::string defined, other;
+};
+std::vector<Use> BinaryUses(const Ir& ir, const std::string& value, const char* op, int position) {
+  std::vector<Use> out;
+  const auto it = ir.uses.find(value);
+  if (it == ir.uses.end()) return out;
+  for (const size_t i : it->second) {
+    std::string a, b;
+    if (!Binary(ir.lines[i], op, &a, &b)) continue;
+    if ((position == 0 ? a : b) == value) out.push_back({i, Defined(ir.lines[i]), position == 0 ? b : a});
+  }
+  return out;
+}
+
+// The lines reading `value` that contain `marker` (an operation's name), their defined values.
+std::vector<size_t> UsesWith(const Ir& ir, const std::string& value, const char* marker) {
+  std::vector<size_t> out;
+  const auto it = ir.uses.find(value);
+  if (it == ir.uses.end()) return out;
+  for (const size_t i : it->second)
+    if (ir.lines[i].find(marker) != std::string::npos) out.push_back(i);
+  return out;
+}
+
+// A resource's binding from the disassembly's table ("; Name  Type  Format  Dim  ID  HLSL Bind  Count"): its class
+// letter (t, u), register and space.
+bool Bind(const Ir& ir, const std::string& name, char* letter, uint32_t* reg, uint32_t* space) {
+  for (const std::string& line : ir.lines) {
+    if (line.rfind("; ", 0) != 0) continue;
+    std::istringstream in(line.substr(2));
+    std::vector<std::string> words;
+    for (std::string w; in >> w;) words.push_back(w);
+    if (words.size() < 7 || words[0] != name) continue;
+    const std::string& bind = words[words.size() - 2];  // "t14" or "t0,space5"
+    *letter = bind[0];
+    *reg = static_cast<uint32_t>(std::stoul(bind.substr(1)));
+    const size_t s = bind.find(",space");
+    *space = s == std::string::npos ? 0 : static_cast<uint32_t>(std::stoul(bind.substr(s + 6)));
+    return true;
+  }
+  return false;
+}
+
+// A resource's handle (createHandleFromBinding) and every annotation of it.
+bool Handles(const Ir& ir, const std::string& name, std::vector<std::string>* annotated, std::string* why) {
+  char letter = 0;
+  uint32_t reg = 0, space = 0;
+  if (!Bind(ir, name, &letter, &reg, &space)) return Fail(why, name + " is not declared");
+  const int cls = letter == 't' ? 0 : letter == 'u' ? 1 : -1;
+  if (cls < 0) return Fail(why, name + " is neither an SRV nor a UAV");
+  const std::string bind = reg == 0 && space == 0 && cls == 0
+                               ? "%dx.types.ResBind zeroinitializer"
+                               : "%dx.types.ResBind { i32 " + std::to_string(reg) + ", i32 " + std::to_string(reg) +
+                                     ", i32 " + std::to_string(space) + ", i8 " + std::to_string(cls) + " }";
+  std::string handle;
+  for (const std::string& line : ir.lines)
+    if (line.find("@dx.op.createHandleFromBinding(") != std::string::npos && line.find(bind) != std::string::npos)
+      handle = Defined(line);
+  if (handle.empty()) return Fail(why, name + "'s handle not found");
+  for (const size_t i : UsesWith(ir, handle, "@dx.op.annotateHandle(")) annotated->push_back(Defined(ir.lines[i]));
+  if (annotated->empty()) return Fail(why, name + "'s handle is never annotated");
+  return true;
+}
+
+// The one textureLoad of a texture (by name) and the values of its first `needed` channels (AmbiguousLightB's alpha
+// is never read).
+bool LoadChannels(const Ir& ir, const std::string& name, int needed, std::string channels[4], std::string* why) {
+  std::vector<std::string> annotated;
+  if (!Handles(ir, name, &annotated, why)) return false;
+  std::vector<std::string> loads;
+  for (const std::string& h : annotated)
+    for (const size_t i : UsesWith(ir, h, "@dx.op.textureLoad.f32(")) loads.push_back(Defined(ir.lines[i]));
+  if (loads.size() != 1) return Fail(why, name + " is loaded " + std::to_string(loads.size()) + " times, not once");
+  for (const size_t i : UsesWith(ir, loads[0], "extractvalue %dx.types.ResRet.f32 ")) {
+    const std::string& line = ir.lines[i];
+    const size_t comma = line.rfind(", ");
+    const int c = comma == std::string::npos ? -1 : std::atoi(line.c_str() + comma + 2);
+    if (c >= 0 && c < 4) channels[c] = Defined(line);
+  }
+  for (int c = 0; c < needed; ++c)
+    if (channels[c].empty()) return Fail(why, name + "'s channel " + std::to_string(c) + " not found");
+  return true;
+}
+
+// The one fmul that scales a loaded channel (by OneOverPreExposure, as the composite reads its textures).
+bool Scaled(const Ir& ir, const std::string& channel, std::string* scaled, std::string* why) {
+  const std::vector<Use> uses = BinaryUses(ir, channel, "fmul", 1);
+  if (uses.size() != 1) return Fail(why, channel + " is scaled " + std::to_string(uses.size()) + " times, not once");
+  *scaled = uses[0].defined;
+  return true;
+}
+
+std::string Join(const std::vector<std::string>& lines) {
+  std::string out;
+  for (const std::string& l : lines) out += l + "\n";
+  return out;
+}
+
+}  // namespace
+
+bool IsComposite(const void* code, size_t size) {
+  for (const char* name : {"EnvironmentIrradianceBTexture", "AmbiguousLightBTexture", "AmbientOcclusionTexture",
+                           "OutTextureColor", "PrecomputedLightProbeSRVs"})
+    if (!ContainsName(code, size, name)) return false;
+  return true;
+}
+
+bool PatchText(std::string& text, Mode mode, std::string* why) {
+  const Ir ir = Parse(text);
+  // B: its colour scaled to the composite's units, and its alpha (our marker).
+  std::string b[4], b_scaled[3], amb[4];
+  if (!LoadChannels(ir, "EnvironmentIrradianceBTexture", 4, b, why) ||
+      !LoadChannels(ir, "AmbiguousLightBTexture", 3, amb, why))
+    return false;
+  for (int c = 0; c < 3; ++c)
+    if (!Scaled(ir, b[c], &b_scaled[c], why)) return false;
+  // Per channel: sum = AmbiguousLightB (scaled) + m D_B, product = (AO x multi-bounce) x sum, diffuse = product x the
+  // shading model's factor.
+  std::string m, product[3];
+  size_t diffuse_line[3] = {};
+  for (int c = 0; c < 3; ++c) {
+    std::string amb_scaled;
+    if (!Scaled(ir, amb[c], &amb_scaled, why)) return false;
+    const std::vector<Use> sum = BinaryUses(ir, amb_scaled, "fadd", 0);
+    if (sum.size() != 1) return Fail(why, "AmbiguousLightB's channel " + std::to_string(c) + " is not added once");
+    // m D_B: m the same in every channel.
+    const auto d = ir.def.find(sum[0].other);
+    std::string m_here, light;
+    if (d == ir.def.end() || !Binary(ir.lines[d->second], "fmul", &m_here, &light))
+      return Fail(why, "the probe light of channel " + std::to_string(c) + " is not m times it");
+    if (c == 0) m = m_here;
+    if (m_here != m) return Fail(why, "the light modifier differs between channels");
+    const std::vector<Use> times = BinaryUses(ir, sum[0].defined, "fmul", 1);
+    if (times.size() != 1) return Fail(why, "the sum of channel " + std::to_string(c) + " is not multiplied once");
+    product[c] = times[0].defined;
+    const std::vector<Use> factor = BinaryUses(ir, product[c], "fmul", 0);
+    if (factor.size() != 1)
+      return Fail(why, "the product of channel " + std::to_string(c) + " is not multiplied once by its factor");
+    diffuse_line[c] = factor[0].line;
+  }
+  if (diffuse_line[1] != diffuse_line[0] + 3 || diffuse_line[2] != diffuse_line[1] + 3)
+    return Fail(why, "the diffuse channels are not where they were (three lines apart)");
+
+  std::vector<std::string> lines = ir.lines;
+  std::map<size_t, std::vector<std::string>> before;  // lines inserted before a line
+  if (mode == Mode::kOurs) {
+    before[diffuse_line[0]].push_back("  %ff7rt.ours = fcmp fast ogt float " + b[3] + ", 1.500000e+00");
+    for (int c = 0; c < 3; ++c) {
+      const std::string irr = "%ff7rt.irr." + std::to_string(c), diffuse = "%ff7rt.diffuse." + std::to_string(c);
+      before[diffuse_line[c]].push_back("  " + irr + " = fmul fast float " + m + ", " + b_scaled[c]);
+      before[diffuse_line[c]].push_back("  " + diffuse + " = select i1 %ff7rt.ours, float " + irr + ", float " +
+                                        product[c]);
+      std::string& line = lines[diffuse_line[c]];
+      const size_t at = line.find(" float " + product[c] + ",");
+      if (at == std::string::npos) return Fail(why, "the diffuse line's operand not found");
+      line.replace(at + 7, product[c].size(), diffuse);
+    }
+  } else {
+    // The sum of diffuse and specular, then pre-exposed into the output: the product alone instead.
+    for (int c = 0; c < 3; ++c) {
+      const std::string diffuse = Defined(ir.lines[diffuse_line[c]]);
+      const std::vector<Use> sum = BinaryUses(ir, diffuse, "fadd", 0);
+      if (sum.size() != 1) return Fail(why, "the diffuse of channel " + std::to_string(c) + " is not added once");
+      std::string& line = lines[sum[0].line];
+      line = "  " + sum[0].defined + " = fadd fast float " + product[c] + ", 0.000000e+00";
+    }
+    // The output's last store: its value, not added to what the output held, and alpha 1.
+    std::vector<std::string> annotated;
+    if (!Handles(ir, "OutTextureColor", &annotated, why)) return false;
+    size_t store = 0;
+    for (const std::string& h : annotated)
+      for (const size_t i : UsesWith(ir, h, "@dx.op.textureStore.f32(")) store = std::max(store, i);
+    if (store == 0) return Fail(why, "the output is never stored");
+    std::string& line = lines[store];
+    const size_t first = line.find("i32 undef, float ");
+    const size_t last = line.find(", i8 15)");
+    if (first == std::string::npos || last == std::string::npos) return Fail(why, "the store's shape is not known");
+    std::istringstream values(line.substr(first + 11, last - first - 11));
+    std::string replaced;
+    for (int c = 0; c < 4; ++c) {
+      std::string word, value;
+      values >> word >> value;  // "float" "%v,"
+      if (!value.empty() && value.back() == ',') value.pop_back();
+      std::string loaded, added;
+      const auto d = ir.def.find(value);
+      if (word != "float" || d == ir.def.end() || !Binary(ir.lines[d->second], "fadd", &loaded, &added))
+        return Fail(why, "the stored value " + std::to_string(c) + " is not the output plus the composite's");
+      replaced += (c == 0 ? "float " : ", float ") + (c == 3 ? std::string("1.000000e+00") : added);
+    }
+    line.replace(first + 11, last - first - 11, replaced);
+  }
+  std::vector<std::string> out;
+  out.reserve(lines.size() + 8);
+  for (size_t i = 0; i < lines.size(); ++i) {
+    const auto it = before.find(i);
+    if (it != before.end()) out.insert(out.end(), it->second.begin(), it->second.end());
+    out.push_back(std::move(lines[i]));
+  }
+  text = Join(out);
+  return true;
+}
+
+bool Patch(const ShaderReflection& dxc, const void* code, size_t size, Mode mode, std::vector<uint8_t>* patched,
+           std::string* why) {
+  std::string text;
+  if (!dxc.Disassemble(code, size, &text, why)) return false;
+  if (!PatchText(text, mode, why)) return false;
+  return dxc.Assemble(text, patched, why);
+}
+
+}  // namespace ff7rt::composite

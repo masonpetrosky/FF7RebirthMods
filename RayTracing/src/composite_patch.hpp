@@ -1,0 +1,43 @@
+// Stage 5's way into the game's ambient composite (docs/plan.md, stage 5, "Where it enters"; Kalm 14568): its
+// compute shader's DXIL disassembled, edited and assembled again (ShaderReflection::Disassemble and Assemble), as the
+// Vegetation and Hair Fix patches the game's foliage shaders.
+//
+// The composite adds per pixel (diffuse + specular) x PreExposure to its output, its alpha lum(diffuse) x PreExposure,
+// where diffuse = AO x multi-bounce x (AmbiguousLightB + m D_B) x the shading model's diffuse factor: D_B the probe light
+// steered toward EnvironmentIrradianceB by luminance, m the View's environment light modifier (1 where a pixel's flag
+// does not ask for it). The patch finds that product by the values it is made of, from the three resources it reads
+// (EnvironmentIrradianceBTexture, AmbiguousLightBTexture, OutTextureColor), and refuses a shader of another shape.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "shader_reflection.hpp"
+
+namespace ff7rt::composite {
+
+enum class Mode {
+  // Where B's alpha is our marker (more than 1.5; SampleGI writes 1), the diffuse irradiance is B's colour as it is
+  // (pre-exposed, so times OneOverPreExposure, as the composite reads B) times m, with no AO and no multi-bounce factor
+  // (our rays have the visibility and every bounce); elsewhere the game's, unchanged.
+  kOurs,
+  // For the tests: the output written with the game's diffuse irradiance product (AO x multi-bounce x (AmbiguousLightB
+  // + m D_B)) times PreExposure, alpha 1, in place of the composite's sum: B as kOurs wants it for the same light.
+  kDebugDiffuse,
+};
+
+// The game's composite by the names it declares (a quick test on the container, before any disassembly).
+bool IsComposite(const void* code, size_t size);
+
+// Edits the composite's disassembly for `mode`; false, with the reason, when its shape is not the one known.
+bool PatchText(std::string& text, Mode mode, std::string* why);
+
+// Disassembled, patched and assembled again.
+bool Patch(const ShaderReflection& dxc, const void* code, size_t size, Mode mode, std::vector<uint8_t>* patched,
+           std::string* why);
+
+}  // namespace ff7rt::composite

@@ -1377,8 +1377,9 @@ fitted around it (stage 3's AO in The Hold).
 *What the game does now (docs/recon.md, session 28).* SampleGI (Kalm 14538) evaluates the precomputed light
 environments per pixel: each probe an ambient cube of nine values (a colour and six directional intensities), the 8
 probes round the pixel blended in log space with weights from the trilinear position, a Chebyshev test against each
-probe's distance cubemap and its occluder triangles; it writes the irradiance for the pixel's normal into
-`EnvironmentIrradianceA` and a second one into `EnvironmentIrradianceB` (RGBA16F, pre-exposed, alpha 1 where valid).
+probe's distance cubemap and its occluder triangles; it writes two terms per pixel into `EnvironmentIrradianceA` and
+`EnvironmentIrradianceB` (RGBA16F, pre-exposed, alpha 1 where valid): A feeds the composite's reflections, B its
+diffuse ("Where it enters" below).
 The composite (14568) evaluates the probes again and corrects its result toward A and B by their luminances (its
 diffuse = lerp(P, lum(P) x B / lum(B), w) x lum(B) / lum(X), P and X its own probe terms, w from their mismatch); then
 diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps) x a specular occlusion from the AO.
@@ -1393,11 +1394,39 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   contact the cache's spacing cannot; the cache gives what one bounce misses (sun through a door, off the floor, off
   the wall).
 - Denoising: Ray Reconstruction, as the AO's.
-- Where it enters, decided first by an experiment in game: (a) ours written over `EnvironmentIrradianceA/B` after
-  SampleGI, if the composite's own probe terms then let it through (P close to X where both see the same probes); or
-  (b) the composite's pipeline patched at creation (its DXIL, as the Vegetation and Hair Fix patches the game's
-  shaders) to read ours in place of its probe term. Either way the AO the composite multiplies by becomes 1 for our
-  light (its rays have the visibility), and the AO texture keeps only what the game's lights read it for.
+- Where it enters (decided 2026-11-21 from the composite's DXIL, `captures/lighting_f8775/eid_14568`; the plan's first
+  idea, an experiment in game writing ours over A and B, is not needed). The composite evaluates two probe terms of
+  its own per texture (X, Y) and steers toward the texture T by luminance only: r = lum(T) / lum(Y),
+  w = (r - 1)^2 / ((r - 1)^2 + 0.25), D = lerp(X, lum(X) T / lum(T), w) lum(T) / lum(Y), where A and B are both valid
+  (alpha not 0). A feeds the reflections: R = exp2(lerp(log2(m D_A), log2(SSR.rgb), SSR.a)) (m the View's
+  `LightModifierEnvironmentLight`), then (AmbiguousLightA + R) x the specular occlusion x the shading model's specular
+  factor. B feeds the diffuse: (AmbiguousLightB + m D_B) x the shaped AO x the multi-bounce factor (at least 1) x the
+  shading model's diffuse factor. The output adds (diffuse + specular) x PreExposure, its alpha lum(diffuse) x
+  PreExposure. So ours written into B would pass our brightness but keep the probes' colour where w is small: not
+  enough. Instead the composite's shader is patched at creation (the Vegetation and Hair Fix's `DxilPatcher`:
+  disassemble, edit the IR, reassemble): where B's alpha is our marker (2), its diffuse irradiance is B as it is, with
+  no AO and no multi-bounce factor (our rays have the visibility and every bounce); elsewhere (alpha 1, as SampleGI
+  writes it) the game's path, unchanged. Our pass writes B before the composite; with it off, B is the game's and so
+  is the picture, which is the switch. Reflections (A) stay the game's until stage 6.
+- *Step 1, our diffuse through the composite* (the brief and checks before any GI). Built 2026-11-21: a dispatch's
+  every input dumped (`tools/rdc_meshdispatch.py` with `RDC_SAVETEX`: every texture's slices and mips, the views, the
+  samplers, the UAV as it was before; RenderDoc 1.47's root signature) and made a manifest
+  (`tools/export_dispatch_reference.py`), which `tests/dispatch_harness.hpp` runs with the game's root signature;
+  the patch (`src/composite_patch.cpp`) on dxcompiler's disassembler and assembler (`ShaderReflection::Disassemble`
+  and `Assemble`, signed with the open-source DXIL hash, as the Vegetation and Hair Fix's `DxilPatcher` does it; one
+  library `ff7rt_dxc` for the add-on and the tests). Checks offline (`tests/composite_test.cpp`, Kalm 14568, all under
+  GPU-based validation, all passed): (1) the game's composite on its dumped inputs: two runs alike bit for bit, the dump
+  complete (filling the 202 slots the dispatch did not read changes no texel), and all but 25 of 2,073,600 texels the
+  replay's bit for bit (isolated distant pixels whose probe choice a last bit of the replay's own compilation moves;
+  the test allows 0.01%); (2) patched (validated by dxil.dll), with B as SampleGI left it: bit for bit the game's;
+  (3) with B the game's own diffuse irradiance product (a debug mode of the patch writes it) and our marker: every
+  texel within B's rounding to half floats (2^-9 relatively); (4) with B zero and our marker: the output's alpha (the
+  diffuse's luminance) as before the dispatch on every texel, its colour above the game's nowhere and below it on 98%
+  of the texels (the reflections alone); (5) SampleGI and the base pass not taken for the composite and refused, and
+  the composite without its AmbiguousLightB load refused, each with its reason. Next, in game: the composite patched at
+  its pipeline's creation (each of its pipelines once, none refused, logged), our pass writing B before it with the
+  marker where we have light, off by default and by a key; with it off the picture as before (the flicker A/B at its
+  floor); then the first light of ours (step 2).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

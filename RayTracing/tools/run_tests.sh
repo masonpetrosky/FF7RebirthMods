@@ -51,6 +51,9 @@ r decode ./build/decode_test.exe $C/decode_reference_f8775 --cull $C/cut_referen
 r shadow_group ./build/shadow_group_test.exe $C/survey_reference_f8775_shadow $C/depth_f8775 \
   $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin --outside $C/survey_reference_f8775_shadow_outside "$@"
 r flat_table ./build/flat_table_test.exe
+# Stage 5: Kalm's ambient composite run offline from its dumped inputs (rdc_meshdispatch.py with RDC_SAVETEX, then
+# export_dispatch_reference.py).
+r composite ./build/composite_test.exe "$D" $C/composite_f8775/eid_14568/manifest.txt "$@"
 r pass_times ./build/pass_times_test.exe
 r view_layout ./build/view_layout_test.exe "$D" $C
 # Not here: build/gpu_crash_test.exe (build 3 (8)) removes its own device on purpose (the GPU's work is reset):
