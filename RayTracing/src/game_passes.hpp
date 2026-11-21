@@ -76,7 +76,8 @@ enum ViewMember : uint32_t {
   kViewRectMin = 1u << 3,
   kViewSizeAndInvSize = 1u << 4,
   kViewStateFrameIndex = 1u << 5,
-  kViewAllMembers = (1u << 6) - 1,
+  kViewAllMembers = (1u << 6) - 1,  // what our shaders and the frames' identity read
+  kViewPreExposure = 1u << 6,       // stage 5: SampleGI's View, read on the CPU for our ambient light
 };
 // Whether a game shader's View constant buffer holds `members` at view_layout.h's offsets (one parse). False, with
 // the first that is missing or elsewhere in why.

@@ -205,10 +205,11 @@ class Manager {
   // Our GPU work, timed per kind of block.
   // kCheck: the check's depth sample and its rays; kTlas: the scene a check builds itself (when no sun's draw built
   // one for its view; both once per check). kDraws: the characters and props every frame; kScene: a view's scene at
-  // a light draw (environment instances and the TLAS); kSunPass: the sun's pass in game; kAoPass: the AO's (stage 3;
-  // these every frame).
+  // a light draw (environment instances and the TLAS); kSunPass: the sun's pass in game; kAoPass: the AO's (stage 3);
+  // kGiPass: our ambient light's at SampleGI's dispatch (stage 5; these every frame).
   enum TimingKind : uint8_t {
-    kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kScene, kSunPass, kAoPass, kTimingKinds
+    kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kScene, kSunPass, kAoPass, kGiPass,
+    kTimingKinds
   };
   // Our CPU work by kind, timed under the lock (the add-on's own times include waiting for it): a list's close, the
   // light draws (the sun's, the AO's), a list's submission, a present; and of them the characters' and props'
@@ -279,6 +280,12 @@ class Manager {
     // of a view's frame (the one that built its scene) samples, the others not (survey::kNoSampleCell).
     D3D12_GPU_VIRTUAL_ADDRESS albedo_records = 0, sections = 0;
     uint32_t sample_cell = 0xFFFFFFFFu, section_slots = 0;
+    // The TLAS's environment instances (they come first: the rest are characters and props).
+    uint32_t environment_instances = 0;
+    // Stage 5 (AtGiPass): what our light's hits read, all readable: the albedo tiles, the soup's positions (the
+    // sections' albedo, readable too then).
+    D3D12_GPU_VIRTUAL_ADDRESS albedo_tiles = 0, soup = 0;
+    uint32_t albedo_tile_count = 0;
   };
   // The sizes of what alpha.hlsli reads (build 3 (8)): mesh records, UV soup slots, mask slots.
   void AlphaLimits(uint32_t limits[3]) const {
@@ -297,6 +304,10 @@ class Manager {
   // AtPassDone ends.
   bool AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, uint64_t view_key,
                    SceneView* scene, std::string* why, TimingKind pass = kSunPass);
+  // Stage 5: the same at SampleGI's dispatch for our ambient light (its timing kGiPass), with what its hits read too:
+  // the albedo tiles, the soup's positions and the sections' albedo, readable in the list.
+  bool AtGiPass(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, uint64_t view_key,
+                SceneView* scene, std::string* why);
   void AtPassDone(ID3D12GraphicsCommandList* list, ListWork* work);
   // The scene every frame switched on and off (on while the sun's shadows or the AO are ours: the add-on's keys): off,
   // the characters and props are no longer processed every frame (only in a check's frame) and no scene is built, so

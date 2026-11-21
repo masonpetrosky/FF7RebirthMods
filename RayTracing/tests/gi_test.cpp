@@ -354,6 +354,7 @@ int main(int argc, char** argv) {
   // The add-on's block in frames 0-7 (each SampleGI's run gives B the bake again): the votes gather, the sky moves.
   constexpr uint32_t kBlockFrames = 8;
   const ff7rt::gi::LevelSettings level_settings;
+  std::vector<uint32_t> first_block_sky;  // the sky as the first block left it
   for (uint32_t f = 0; f < kBlockFrames; ++f) {
     game_in.frame = f;
     if (!sample.Run(sample.shader(), &a_ours, &error, [&](ID3D12GraphicsCommandList* list) {
@@ -362,9 +363,22 @@ int main(int argc, char** argv) {
       std::printf("SampleGI and ours: %s\n", error.c_str());
       return 1;
     }
+    if (f == 0) first_block_sky = gpu.ReadArray<uint32_t>(level_buffer, 4);
   }
   const std::vector<uint8_t> b_ours = sample.UavTexels(1);
   const std::vector<uint32_t> level_words = gpu.ReadArray<uint32_t>(level_buffer, 4);
+  {
+    // The log's sky (gi::ReadSky): the readback ring's oldest slot, after these 8 blocks the first block's.
+    float ring_sky[3] = {};
+    uint32_t ring_updates = 0;
+    const bool read = ff7rt::gi::ReadSky(ring_sky, &ring_updates);
+    const bool same = read && first_block_sky.size() == 4 && memcmp(ring_sky, first_block_sky.data(), 12) == 0 &&
+                      ring_updates == first_block_sky[3];
+    std::printf("the log's sky after %u blocks: %s (%.0f %.0f %.0f nits, %u updates)\n", kBlockFrames,
+                !read ? "not read" : same ? "the first block's exactly" : "NOT the first block's", ring_sky[0],
+                ring_sky[1], ring_sky[2], ring_updates);
+    check(same, "the log's sky is not what the first block left");
+  }
   float sky[3];
   memcpy(sky, level_words.data(), 12);
   {

@@ -2,6 +2,7 @@
 
 #include "gi.hpp"
 
+#include <atomic>
 #include <cstring>
 #include <vector>
 
@@ -23,6 +24,11 @@ ID3D12RootSignature* g_level_root = nullptr;
 ID3D12PipelineState* g_level = nullptr;
 ID3D12Resource* g_histogram = nullptr;
 ID3D12Resource* g_level_buffer = nullptr;
+// The sky for the log: a readback ring of kLevelBytes slots, mapped for good, and the blocks recorded so far.
+constexpr uint32_t kReadbackSlots = 8;
+ID3D12Resource* g_sky_readback = nullptr;
+const uint8_t* g_sky_mapped = nullptr;
+std::atomic<uint64_t> g_blocks{0};
 
 // The game's descriptors, written into its own heap for each dispatch: volatile.
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
@@ -82,25 +88,37 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   g_histogram = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kLevelBins} * 3 * 4, uav,
                                     D3D12_RESOURCE_STATE_COMMON);
   g_level_buffer = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kLevelBytes, uav, D3D12_RESOURCE_STATE_COMMON);
-  if (g_histogram == nullptr || g_level_buffer == nullptr) {
+  g_sky_readback = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, kLevelBytes * kReadbackSlots,
+                                       D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+  void* mapped = nullptr;
+  if (g_histogram == nullptr || g_level_buffer == nullptr || g_sky_readback == nullptr ||
+      FAILED(g_sky_readback->Map(0, nullptr, &mapped)) || mapped == nullptr) {
     *error = "the ambient light's buffers were not made";
     return false;
   }
+  g_sky_mapped = static_cast<const uint8_t*>(mapped);
+  g_blocks = 0;
   g_histogram->SetName(L"FF7RT sky votes");
   g_level_buffer->SetName(L"FF7RT sky");
+  g_sky_readback->SetName(L"FF7RT sky readback");
   return true;
 }
 
 void Shutdown() {
+  if (g_sky_readback != nullptr && g_sky_mapped != nullptr) {
+    const D3D12_RANGE none = {0, 0};
+    g_sky_readback->Unmap(0, &none);
+  }
+  g_sky_mapped = nullptr;
   for (IUnknown* p :
        {static_cast<IUnknown*>(g_marker), static_cast<IUnknown*>(g_root), static_cast<IUnknown*>(g_light),
         static_cast<IUnknown*>(g_calibrate), static_cast<IUnknown*>(g_light_root), static_cast<IUnknown*>(g_level),
         static_cast<IUnknown*>(g_level_root), static_cast<IUnknown*>(g_histogram),
-        static_cast<IUnknown*>(g_level_buffer)})
+        static_cast<IUnknown*>(g_level_buffer), static_cast<IUnknown*>(g_sky_readback)})
     compute::Release(p);
   g_marker = g_light = g_calibrate = g_level = nullptr;
   g_root = g_light_root = g_level_root = nullptr;
-  g_histogram = g_level_buffer = nullptr;
+  g_histogram = g_level_buffer = g_sky_readback = nullptr;
 }
 
 bool ready() { return g_marker != nullptr && g_light != nullptr && g_level != nullptr; }
@@ -198,8 +216,21 @@ void RecordAtSampleGi(ID3D12GraphicsCommandList* list, LightInputs in, const Lev
                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   RecordLight(list, in);
   compute::Transition(list, g_histogram, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  // The sky into the log's readback ring.
   compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                      D3D12_RESOURCE_STATE_COMMON);
+                      D3D12_RESOURCE_STATE_COPY_SOURCE);
+  const uint64_t block = g_blocks.fetch_add(1);
+  list->CopyBufferRegion(g_sky_readback, (block % kReadbackSlots) * kLevelBytes, g_level_buffer, 0, kLevelBytes);
+  compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+}
+
+bool ReadSky(float rgb[3], uint32_t* updates) {
+  const uint64_t blocks = g_blocks.load();
+  if (g_sky_mapped == nullptr || blocks < kReadbackSlots) return false;
+  const uint8_t* slot = g_sky_mapped + (blocks % kReadbackSlots) * kLevelBytes;  // the oldest
+  memcpy(rgb, slot, 12);
+  memcpy(updates, slot + 12, 4);
+  return true;
 }
 
 }  // namespace ff7rt::gi

@@ -1543,6 +1543,25 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   median (0.33 and 0.90 at the 10th and 90th): one bounce against the bake's many, and Kalm's scene here holds two of
   the town's groups. Pictures (`tools/pfm_png.py`): the same cool white as the game's ambient light, ours with the
   contact darkening the bake's probes cannot give (under the stall, the cart, where the ground meets the walls).
+  Step 2a in game, built 2026-11-21: `GiMode=2` runs our first light at SampleGI's dispatch in step 1's place
+  (`AtSampleGi`): SampleGI's scene depth and G-buffers A and B from its tables and its View (a root constant buffer,
+  every member our shaders read at its offset, and View_PreExposure at 2628 read on the CPU: `view_layout_test`
+  checks both on Kalm's SampleGI), the sun's Color and Direction read on the CPU from its DeferredLightUniforms at
+  its light draw (whether our sun pass runs or not; the sun's draw, 14481, comes before SampleGI, 14538, in the same
+  list, so the newest is this frame's), the view's scene from the manager (`AtGiPass`: the sun's draw has built it
+  in that list; if our light's pass builds it, the sections' albedo sampling stays for the sun's or the AO's pass),
+  then `gi::RecordAtSampleGi`. Skipped, saying why, while any of these is missing (no sun's draw seen yet, a View not
+  CPU-readable); the game's dispatch runs either way. The scene is built every frame while our light is on, even
+  with our sun shadows and AO the game's. `GiRays` (1-16, 1) rays a pixel a frame. The log: our light's GPU time in
+  the GPU line ("our ambient light's"), and the sky as the Level pass fitted it (its colour and updates, from a
+  readback ring of 8 blocks: the oldest slot, the one the GPU has finished; `gi_test` checks that after 8 blocks it
+  is the first block's exactly). Session 36 checks it (check 6), its pass marks set before it: our passes at every
+  SampleGI dispatch with ours on (skips only before the first sun's draw), no GPU fault, a clean exit; under the open
+  sky (the ship's deck) the sky updated within the first minute, blue its largest channel (the bake facing up is
+  blue: 1.38 over its luminance in Kalm), its level reported (the time of day moves it, so no mark); the flicker only
+  with ours at most twice the A/A floor (`noise_session.py --toggle gi=0x71 --rounds 2`, Ray Reconstruction on); the
+  cost at most 2 ms a frame (`perf_session.py --only 8`); and the user's eye by F2 on the deck and in the lounge: no
+  black or blown-out ambient light, the shade and the corners lit by the bounce.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

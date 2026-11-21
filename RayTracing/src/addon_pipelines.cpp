@@ -103,6 +103,21 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
       info->gi_group[0] = group[0];
       info->gi_group[1] = group[1];
       ++g_known_sample_gi;
+      // Step 2a: what our first light reads of SampleGI's bindings, its View with every member it reads.
+      const char* names[4] = {"SceneDepthTexture", "GBufferATexture", "GBufferBTexture", "View"};
+      ff7rt::ResourceInfo infos[4];
+      std::string why = "its scene depth, G-buffers or View not described";
+      if (g_reflection.DescribeResources(cs.code, cs.code_size, names, 4, infos) &&
+          ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size,
+                                   ff7rt::kViewAllMembers | ff7rt::kViewPreExposure, &why)) {
+        info->gi_depth = infos[0].binding;
+        info->gi_gbuffer_a = infos[1].binding;
+        info->gi_gbuffer_b = infos[2].binding;
+        info->gi_view = infos[3].binding;
+        info->gi_light = true;
+      } else {
+        NoteLayout("SampleGI's pipeline, for our first light", why);
+      }
     }
   }
 }

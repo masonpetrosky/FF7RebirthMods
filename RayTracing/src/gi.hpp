@@ -97,4 +97,8 @@ void RecordLight(ID3D12GraphicsCommandList* list, const LightInputs& in);
 // from COMMON and back to it.
 void RecordAtSampleGi(ID3D12GraphicsCommandList* list, LightInputs in, const LevelSettings& settings);
 
+// The sky as RecordAtSampleGi's block left it some blocks ago (its end copies the sky into a readback ring; the oldest
+// slot is read, done on the GPU by then): its colour (nits) and updates. False before the ring has gone round once.
+bool ReadSky(float rgb[3], uint32_t* updates);
+
 }  // namespace ff7rt::gi

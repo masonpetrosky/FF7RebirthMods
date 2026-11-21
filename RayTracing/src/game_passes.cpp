@@ -270,6 +270,7 @@ bool ViewLayoutMatches(const ShaderReflection& reflection, const void* code, siz
       {kViewRectMin, "View_ViewRectMin", FF7RT_VIEW_RECT_MIN},
       {kViewSizeAndInvSize, "View_ViewSizeAndInvSize", FF7RT_VIEW_SIZE_AND_INV_SIZE},
       {kViewStateFrameIndex, "View_StateFrameIndex", FF7RT_VIEW_STATE_FRAME_INDEX},
+      {kViewPreExposure, "View_PreExposure", FF7RT_VIEW_PRE_EXPOSURE},
   };
   const char* names[std::size(kMembers)];
   uint32_t wanted[std::size(kMembers)];

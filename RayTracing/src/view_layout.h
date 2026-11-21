@@ -13,6 +13,7 @@
 #define FF7RT_VIEW_PRE_VIEW_TRANSLATION 1248            // float3: world + this = translated world
 #define FF7RT_VIEW_RECT_MIN 2528                        // float4
 #define FF7RT_VIEW_SIZE_AND_INV_SIZE 2544               // float4
+#define FF7RT_VIEW_PRE_EXPOSURE 2628                    // float (stage 5: read on the CPU at SampleGI's dispatch)
 #define FF7RT_VIEW_STATE_FRAME_INDEX 2800               // uint: the frame the View belongs to
 
 // The same as rows of float4: our shaders declare the View as `float4 ViewRows[FF7RT_VIEW_ROWS]` (the check copies

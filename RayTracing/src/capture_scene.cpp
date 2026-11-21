@@ -306,14 +306,17 @@ bool Manager::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12
   scene->uv_soup = soup_uv_->GetGPUVirtualAddress();
   scene->masks = masks_->GetGPUVirtualAddress();
   AlphaLimits(scene->alpha_limits);
-  // Stage 4: the sections' albedo, sampled by the pass that comes with the scene's build (one a view's frame).
+  // Stage 4: the sections' albedo, sampled by the pass that comes with the scene's build (one a view's frame), when it
+  // is the sun's or the AO's: our ambient light's pass (stage 5) only reads it.
+  const bool samples = built && pass != kGiPass;
   Use(list, albedo_records_, &work->albedo_records, ListWork::State::kReadPixel);
-  Use(list, section_albedo_, &work->sections, ListWork::State::kUav);
+  Use(list, section_albedo_, &work->sections, pass == kGiPass ? ListWork::State::kReadPixel : ListWork::State::kUav);
   scene->albedo_records = albedo_records_->GetGPUVirtualAddress();
   scene->sections = section_albedo_->GetGPUVirtualAddress();
   scene->section_slots = section_slots_;
-  scene->sample_cell = built ? survey::SectionSampleCell(section_samplings_++) : survey::kNoSampleCell;
-  stats_.section_samplings += built;
+  scene->sample_cell = samples ? survey::SectionSampleCell(section_samplings_++) : survey::kNoSampleCell;
+  stats_.section_samplings += samples;
+  scene->environment_instances = scenes_[region].environment;
   // The pass's timing (ended in AtPassDone), in a record of this list.
   if (work->records.empty()) {
     const uint32_t slot = AllocateSlot(Purpose::kScene);
@@ -321,6 +324,19 @@ bool Manager::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12
   }
   work->pass_timing = work->records.empty() ? kNoWord : BeginTiming(list);
   work->pass_kind = pass;
+  return true;
+}
+
+bool Manager::AtGiPass(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
+                       uint64_t view_key, SceneView* scene, std::string* why) {
+  if (!AtLightDraw(list, work, view, view_key, scene, why, kGiPass)) return false;
+  std::lock_guard lock(mutex_);
+  // Our light reads the sections' albedo (AtLightDraw put it in the read state), the albedo tiles and the soup.
+  Use(list, albedo_, &work->albedo, ListWork::State::kReadPixel);
+  Use(list, soup_, &work->soup, ListWork::State::kReadPixel);
+  scene->albedo_tiles = albedo_->GetGPUVirtualAddress();
+  scene->albedo_tile_count = albedo_tiles_;
+  scene->soup = soup_->GetGPUVirtualAddress();
   return true;
 }
 

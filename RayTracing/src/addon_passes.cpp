@@ -50,16 +50,9 @@ void AtChainDispatch(command_list* cmd_list, CommandListData& data) {
   ++g_restores;
 }
 
-// The frame and view a View constant buffer belongs to (capture::ViewKey), into data.view_key and data.view_frame:
-// its View_StateFrameIndex and View_PreViewTranslation (view_layout.h), read from the game's upload buffer, where
-// single-frame uniform buffers live. Once per list and address (a list's draws share their View). Key 0 and frame ~0
-// when the buffer is not CPU-readable.
-void ViewIdentityOf(CommandListData& data, const buffer_range& range) {
-  const uint64_t address = Address(range);
-  if (address == data.view_address) return;
-  data.view_address = address;
-  data.view_key = 0;
-  data.view_frame = 0xFFFFFFFFu;
+// The first `size` bytes of a constant buffer the game wrote on the CPU (its upload buffer, where single-frame uniform
+// buffers live) into `out`; false when the buffer is not CPU-readable or too small.
+bool ReadUploaded(const buffer_range& range, size_t size, void* out) {
   auto* r = reinterpret_cast<ID3D12Resource*>(range.buffer.handle);
   D3D12_HEAP_PROPERTIES heap = {};
   D3D12_HEAP_FLAGS flags = {};
@@ -70,21 +63,40 @@ void ViewIdentityOf(CommandListData& data, const buffer_range& range) {
                            heap.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_UNKNOWN));
   if (readable) {
     const D3D12_RESOURCE_DESC desc = r->GetDesc();
-    readable = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER &&
-               range.offset + FF7RT_VIEW_STATE_FRAME_INDEX + 4 <= desc.Width;
+    readable = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && range.offset + size <= desc.Width;
   }
   void* p = nullptr;
-  if (!readable || FAILED(r->Map(0, nullptr, &p)) || p == nullptr) {
+  if (!readable || FAILED(r->Map(0, nullptr, &p)) || p == nullptr) return false;
+  memcpy(out, static_cast<const uint8_t*>(p) + range.offset, size);
+  const D3D12_RANGE written = {0, 0};
+  r->Unmap(0, &written);
+  return true;
+}
+
+// The frame and view a View constant buffer belongs to (capture::ViewKey), into data.view_key and data.view_frame:
+// its View_StateFrameIndex and View_PreViewTranslation (view_layout.h), and its View_PreExposure (stage 5), read from
+// the game's upload buffer. Once per list and address (a list's draws share their View). Key 0 and frame ~0 when the
+// buffer is not CPU-readable.
+void ViewIdentityOf(CommandListData& data, const buffer_range& range) {
+  const uint64_t address = Address(range);
+  if (address == data.view_address) return;
+  data.view_address = address;
+  data.view_key = 0;
+  data.view_frame = 0xFFFFFFFFu;
+  data.view_pre_exposure = 0;
+  static_assert(FF7RT_VIEW_PRE_VIEW_TRANSLATION + 12 <= FF7RT_VIEW_STATE_FRAME_INDEX + 4 &&
+                    FF7RT_VIEW_PRE_EXPOSURE + 4 <= FF7RT_VIEW_STATE_FRAME_INDEX + 4,
+                "the View's rows read must lie before its frame index's end");
+  uint8_t view[FF7RT_VIEW_STATE_FRAME_INDEX + 4];
+  if (!ReadUploaded(range, sizeof(view), view)) {
     ++g_view_frames_unread;
     return;
   }
-  const uint8_t* view = static_cast<const uint8_t*>(p) + range.offset;
   uint32_t frame = 0;
   float translation[3] = {};
   memcpy(&frame, view + FF7RT_VIEW_STATE_FRAME_INDEX, 4);
   memcpy(translation, view + FF7RT_VIEW_PRE_VIEW_TRANSLATION, 12);
-  const D3D12_RANGE written = {0, 0};
-  r->Unmap(0, &written);
+  memcpy(&data.view_pre_exposure, view + FF7RT_VIEW_PRE_EXPOSURE, 4);
   data.view_frame = frame;
   data.view_key = ff7rt::capture::ViewKey(frame, translation);
 }
@@ -199,10 +211,27 @@ void NoteGiSkip(const std::string& why) {
   g_gi_skip_why = why;
 }
 
-// Stage 5 (docs/plan.md, "Step 1 in game"): at SampleGI's dispatch, while our ambient light is on, the game's dispatch,
-// then our pass (gi.hpp) writing EnvironmentIrradianceB through the game's own UAV descriptor of it (still in that
-// state; no resource of ours needed), then the game's compute state back. True: the original call is skipped, issued
-// here first.
+// The GPU handle of a table entry of the game's compute bindings: the descriptor of `kind` (an SRV or a UAV) at register
+// `b`; false when no bound table holds it or its heap is unknown.
+bool ComputeEntry(device* dev, const ff7rt::Descriptors& descriptors, const CommandListData& data,
+                  const ff7rt::Binding& b, bool unordered_access, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
+  ff7rt::Descriptors::Slot slot;
+  const bool found =
+      b.reg != 0xFF &&
+      (unordered_access ? descriptors.LocateUnorderedAccess(data.compute.layout, data.compute.tables,
+                                                            shader_stage::compute, b.reg, b.space, &slot)
+                        : descriptors.LocateShaderResource(data.compute.layout, data.compute.tables,
+                                                           shader_stage::compute, b.reg, b.space, &slot));
+  if (!found || slot.param >= data.compute.tables.size() || data.compute.tables[slot.param].handle == 0) return false;
+  handle->ptr = data.compute.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
+  return HeapOf(dev, handle->ptr) != nullptr;
+}
+
+// Stage 5 (docs/plan.md, "Step 1 in game", "Step 2"): at SampleGI's dispatch, while our ambient light is on, the
+// game's dispatch, then ours writing EnvironmentIrradianceB through the game's own UAV descriptor of it (still in
+// that state; no resource of ours needed): step 1's marker, or our first light (the view's scene from the manager,
+// then gi::RecordAtSampleGi: the sky's calibration from the bake in B, its level, our light into B); then the game's
+// compute state back. True: the original call is skipped, issued here first.
 bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z) {
   ++g_sample_gi_dispatches;
   if (!g_gi_on.load(std::memory_order_relaxed) || !g_gi_ready || g_gi_mode == ff7rt::gi::Mode::kOff || !data.usable)
@@ -210,21 +239,47 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   const Timer timer(kCbLight);
   device* dev = cmd_list->get_device();
   const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  const bool light = g_gi_mode == ff7rt::gi::Mode::kLight;
   std::string why;
-  ff7rt::Descriptors::Slot slot;
+  D3D12_GPU_DESCRIPTOR_HANDLE b = {}, depth = {}, gbuffer_a = {}, gbuffer_b = {};
+  uint64_t view = 0;
+  SunLight sun;
   if (g_composite_clones.load(std::memory_order_relaxed) == 0) {
     why = "no composite patched, so nothing would take what our pass writes";
   } else if (descriptors == nullptr) {
     why = "no descriptor tracking";
   } else if (CanRestore(*descriptors, data.compute, &why)) {
-    if (!descriptors->LocateUnorderedAccess(data.compute.layout, data.compute.tables, shader_stage::compute,
-                                            data.current.gi_b.reg, data.current.gi_b.space, &slot))
-      why = "B's UAV is in no bound table (" + descriptors->Describe(data.compute.layout) + ")";
+    if (!ComputeEntry(dev, *descriptors, data, data.current.gi_b, true, &b))
+      why = "B's UAV is in no bound table or known heap (" + descriptors->Describe(data.compute.layout) + ")";
   }
-  D3D12_GPU_DESCRIPTOR_HANDLE b = {};
-  if (why.empty()) {
-    b.ptr = data.compute.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
-    if (HeapOf(dev, b.ptr) == nullptr) why = "B's descriptor is in no known heap";
+  if (why.empty() && light) {
+    uint32_t param = 0;
+    const ff7rt::Binding& v = data.current.gi_view;
+    if (!data.current.gi_light) {
+      why = "SampleGI's bindings for our light are not the known ones";
+    } else if (!g_manager_ready) {
+      why = "no scene (the capture is off)";
+    } else if (!ComputeEntry(dev, *descriptors, data, data.current.gi_depth, false, &depth) ||
+               !ComputeEntry(dev, *descriptors, data, data.current.gi_gbuffer_a, false, &gbuffer_a) ||
+               !ComputeEntry(dev, *descriptors, data, data.current.gi_gbuffer_b, false, &gbuffer_b)) {
+      why = "SampleGI's scene depth or G-buffers are in no bound table";
+    } else if (!descriptors->LocateRootConstantBuffer(data.compute.layout, shader_stage::compute, v.reg, v.space,
+                                                      &param) ||
+               param >= data.compute.buffers.size() ||
+               data.compute.buffers[param].type != descriptor_type::constant_buffer) {
+      why = "SampleGI's View is no root constant buffer seen";
+    } else {
+      ViewIdentityOf(data, data.compute.buffers[param].range);
+      view = Address(data.compute.buffers[param].range);
+      {
+        std::lock_guard lock(g_sun_light_mutex);
+        sun = g_sun_light;
+      }
+      if (data.view_key == 0 || !(data.view_pre_exposure > 0))
+        why = "SampleGI's View could not be read";
+      else if (!sun.seen)
+        why = "no sun's light draw seen yet";
+    }
   }
   if (!why.empty()) {
     NoteGiSkip(why);
@@ -234,12 +289,57 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   cmd_list->dispatch(x, y, z);  // the game's SampleGI
   Mark(list, Marker::kAmbientPass);
   ff7rt::compute::UavBarrier(list);
-  ff7rt::gi::Record(list, g_gi_mode, b, x * data.current.gi_group[0], y * data.current.gi_group[1]);
+  const uint32_t width = x * data.current.gi_group[0], height = y * data.current.gi_group[1];
+  bool ours = true;
+  if (!light) {
+    ff7rt::gi::Record(list, g_gi_mode, b, width, height);
+  } else {
+    // The view's scene (usually the sun's draw built it in this list already), then our block.
+    ff7rt::capture::Manager::SceneView scene;
+    Mark(list, Marker::kSceneAtLight);
+    ours = g_manager.AtGiPass(list, &data.work, view, data.view_key, &scene, &why);
+    if (ours) {
+      ff7rt::gi::LightInputs in;
+      in.depth = depth;
+      in.gbuffer_a = gbuffer_a;
+      in.gbuffer_b = gbuffer_b;
+      in.b = b;
+      in.view = view;
+      in.tlas = scene.tlas;
+      in.records = scene.records;
+      in.uv_soup = scene.uv_soup;
+      in.masks = scene.masks;
+      in.albedo_records = scene.albedo_records;
+      in.albedo_tiles = scene.albedo_tiles;
+      in.section_albedo = scene.sections;
+      in.soup = scene.soup;
+      memcpy(in.alpha_limits, scene.alpha_limits, sizeof(in.alpha_limits));
+      in.albedo_tile_count = scene.albedo_tile_count;
+      in.section_slots = scene.section_slots;
+      in.environment_instances = scene.environment_instances;
+      in.soup_triangles = scene.alpha_limits[1];
+      in.normal_bias = g_ao_normal_bias;
+      in.normal_scale = g_ao_normal_scale;
+      in.rays = g_gi_rays;
+      in.frame = data.view_frame & 0xFFFFu;
+      in.pre_exposure = data.view_pre_exposure;
+      memcpy(in.sun_color, sun.color, sizeof(in.sun_color));
+      memcpy(in.to_sun, sun.to_sun, sizeof(in.to_sun));
+      in.width = width;
+      in.height = height;
+      Mark(list, Marker::kAmbientPass);
+      ff7rt::gi::RecordAtSampleGi(list, in, ff7rt::gi::LevelSettings{});
+      g_manager.AtPassDone(list, &data.work);
+    }
+  }
   ff7rt::compute::UavBarrier(list);
   RestoreCompute(list, data.compute);
   list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
   Mark(list, Marker::kBackToGame);
-  ++g_gi_passes;
+  if (ours)
+    ++g_gi_passes;
+  else
+    NoteGiSkip(why);  // the game's dispatch issued, ours not
   return true;
 }
 
@@ -620,6 +720,30 @@ bool PassAtLightDraw(command_list* cmd_list, CommandListData& data, ff7rt::scree
   return recorded;
 }
 
+// The sun's light draw, for our ambient light (stage 5 step 2a): its DeferredLightUniforms' Color (+32, lux) and
+// Direction (+48, toward the sun), read on the CPU from the game's upload buffer, whether our sun pass runs or not.
+void NoteSunLight(command_list* cmd_list, CommandListData& data) {
+  const ff7rt::Binding& light = data.current.lighting.light;
+  const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
+  uint32_t param = 0;
+  if (descriptors == nullptr || light.reg == 0xFF ||
+      !descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, light.reg, light.space,
+                                             &param) ||
+      param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
+    return;
+  float uniforms[16];  // DeferredLightUniforms' first 64 bytes
+  if (!ReadUploaded(data.graphics.buffers[param].range, sizeof(uniforms), uniforms)) return;
+  SunLight sun;
+  memcpy(sun.color, uniforms + 8, 12);
+  const float* d = uniforms + 12;
+  const float length = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+  if (!(length > 0)) return;
+  for (int i = 0; i < 3; ++i) sun.to_sun[i] = d[i] / length;
+  sun.seen = true;
+  std::lock_guard lock(g_sun_light_mutex);
+  g_sun_light = sun;
+}
+
 // The sun's light draw: its view's scene, then our visibility into the light attenuation texture, then the game's
 // state back for its draw.
 void AtSunDraw(command_list* cmd_list, CommandListData& data) {
@@ -681,6 +805,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data) {
   }
   if (data.current.ao_resolve) NoteAoResolve(cmd_list, data);
   if (data.current.ao_reader && data.ao_pending) AtAoReader(cmd_list, data, false);
+  if (data.current.sun_light && g_gi_enabled) NoteSunLight(cmd_list, data);
   if (data.current.sun_light) AtSunDraw(cmd_list, data);
   return data.current.sun_light;
 }

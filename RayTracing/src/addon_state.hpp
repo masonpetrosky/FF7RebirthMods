@@ -80,6 +80,20 @@ inline ff7rt::gi::Mode g_gi_mode = ff7rt::gi::Mode::kMarker;
 
 inline std::atomic<bool> g_gi_ready{false};
 
+inline uint32_t g_gi_rays = 1;  // GiRays: our first light's rays a pixel a frame
+
+// The sun our light shines (step 2a): its DeferredLightUniforms' Color (lux) and Direction (toward it), read on the CPU
+// at each of its light draws (whether our sun pass runs or not); seen once any was read.
+struct SunLight {
+  float color[3] = {};
+  float to_sun[3] = {0, 0, 1};
+  bool seen = false;
+};
+
+inline std::mutex g_sun_light_mutex;
+
+inline SunLight g_sun_light;
+
 inline void Log(reshade::log::level level, const std::string& message) {
   reshade::log::message(level, ("FF7 Rebirth Ray Tracing: " + message).c_str());
 }
@@ -144,6 +158,10 @@ struct PipelineInfo {
   bool sample_gi = false;
   ff7rt::Binding gi_b{0xFF, 0};
   uint32_t gi_group[2] = {0, 0};  // SampleGI's thread group size, x and y: our pass covers the pixels its groups do
+  // Step 2a, our first light at SampleGI's dispatch: SampleGI's scene depth, G-buffers A and B and View, and whether
+  // its View has what our light reads (view_layout.h, with PreExposure).
+  ff7rt::Binding gi_depth{0xFF, 0}, gi_gbuffer_a{0xFF, 0}, gi_gbuffer_b{0xFF, 0}, gi_view{0xFF, 0};
+  bool gi_light = false;
 };
 
 inline std::shared_mutex g_pipelines_mutex;
@@ -227,6 +245,7 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   // the frame and view it belongs to (ViewIdentityOf: read once per address).
   uint64_t view_address = 0, view_key = 0;
   uint32_t view_frame = 0xFFFFFFFFu;
+  float view_pre_exposure = 0;  // its View_PreExposure (0 when not read)
   struct VertexBuffer {
     uint64_t buffer = 0, offset = 0;
     uint32_t stride = 0;
