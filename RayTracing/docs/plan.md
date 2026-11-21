@@ -1562,6 +1562,45 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   with ours at most twice the A/A floor (`noise_session.py --toggle gi=0x71 --rounds 2`, Ray Reconstruction on); the
   cost at most 2 ms a frame (`perf_session.py --only 8`); and the user's eye by F2 on the deck and in the lounge: no
   black or blown-out ambient light, the shade and the corners lit by the bounce.
+  Session 36 (docs/recon.md; the cruise ship at sunset): the runs passed (every dispatch, nothing skipped, no fault);
+  the sky's mark failed as written (red its largest: the sunset's bake is orange, and ours keeps the game's colour in
+  the deck's shade within 1-5% per channel and its level at 0.975), but the sky follows the view (949 to 681 nits as
+  the user walked); the flicker passed in the lounge and on the deck's still pixels (1.04x the game's at the median;
+  the mark as written failed on Cloud's idle animation); the cost failed: 2.9 ms on the deck, 2.4 in the lounge; the
+  user's eye: the deck "nothing wrong", the lounge "a bunch of firefly noise on the characters", measured as one-frame
+  spikes 37-41x their neighbours on 14,000 pixels against the game's few hundred, on what moves (Ray Reconstruction
+  keeps no history there); the lounge 0.59x the game's (its lamps: step 2b).
+- *Step 2a build 2 (brief, 2026-11-21, after session 36).* What session 36 asks of the first light before the lamps:
+  - The fireflies: on a moving character Ray Reconstruction has no history to average our one ray a pixel over, so
+    the frame's own estimate must carry less variance there. Spatial reuse (Bekaert et al.'s path reuse, the spatial
+    step of ReSTIR GI): each pixel's light from its own ray and its neighbours' (a pattern of neighbours in a few
+    pixels' radius, turned every frame), every sample evaluated for the pixel's own surface and weighted by the
+    balance heuristic over the densities with which the pixels that traced them could have: for a hit x seen from P
+    with normal n, the area density cos(n, x - P) cos(m, P - x) / (pi |x - P|^2), m the hit's normal; for the sky, the
+    direction's cos(n, w) / pi. The estimate is sum_j L_j G_p(x_j) / sum_i G_i(x_j): unbiased where the pixels see
+    the same, with no extra ray; a neighbour counts only on the pixel's own surface (normals within 25 degrees, its
+    point on the pixel's plane within a tolerance growing with distance), so no light crosses an edge; no visibility
+    ray to the reused hits (the leaks this allows are checked against the reference). The trace pass keeps each
+    pixel's sample (the hit's position, normal and radiance, or the sky's direction) in a buffer of ours for the reuse
+    pass, which writes B. Hair (its G-buffer holds a tangent) and pixels with no neighbour on their surface keep
+    their own ray.
+  - The cost: our pass's parts timed in the log (calibration, level, rays, reuse) to see what costs; the calibration
+    every 8th frame (its grid turned each time; the sky needs votes over seconds, not frames: below); then the rays at
+    half of the pixels a frame (a checkerboard that alternates), the reuse giving the others their light from their
+    neighbours' samples, if the timings show the rays cost more than a millisecond of the budget.
+  - The sky: votes gathered over seconds and the colour blended with a time constant of about 10 s (by frame time,
+    not per update), the first fit still taken whole, so turning the camera does not move it.
+  Checks, set before any data (offline on Kalm under GPU-based validation unless said):
+  1. No bias from the reuse: ours over 256 frames against the reference within 2% at the median of the 64 x 64
+     tiles, and within 5% at their 10th and 90th percentiles (a leak across an edge shows as tiles off the reference).
+  2. Less noise: one frame's relative RMS at most half of build 1's (0.72); the 99.9th percentile of one frame's
+     relative error at most a third of build 1's (measured in the same test first).
+  3. The sky after 8 calibrations as check 3; its colour moving at most 10% a second.
+  4. In game (session 37, the deck and the lounge as session 36): the lounge's strong one-frame spikes with ours at
+     most 3x the game's count, and the user's eye there: no fireflies on the characters; our pass's own timing at
+     most 2 ms a frame at both; the sky within 10% per channel while the camera turns round at one spot; the deck's
+     shade within 5% per channel of the game's colour; the flicker on still pixels at most 1.1x the game's at the
+     median and 1.5x at the 99th percentile.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

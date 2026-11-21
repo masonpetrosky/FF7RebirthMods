@@ -1348,6 +1348,52 @@ at 15:20:13, a clean exit, no error and no GPU fault (`captures\session35`: the 
   game's own segments 86.6-86.8 fps), present mode Hardware: Independent Flip throughout: our pass and the clone cost
   about nothing.
 
+## Session 36 (2026-11-21 16:48-17:03, be1bc20): stage 5 step 2a in game, our first light
+
+Installed at the user's OK (d0d1ea9 and its ini in `Backups\FF7Rebirth\2026-11-21-before-raytracing-session36`; the
+ini's `GiMode=2`, `GiRays=1`). The cruise ship at sunset: the sun as read at its light draw 9842 3592 1030 lux, toward
+(-0.740, 0.621, 0.259), 15 degrees up; the deck under the open sky, then the lounge (an interior). The game ran twice:
+from 16:48:49 to some time between 16:53 and 16:57, its log overwritten by the second run's (its lines below are
+from reads during the session), and from 16:57:21 to the user's quit at 17:03:41, a clean exit; no error in the
+second run's log, no GPU crash report (DRED was on) and nothing in Windows' event logs or crash dumps, so the first
+run's end is not explained. Scripted, keys pressed by the tools alone: `noise_session.py --toggle gi=0x71 --rounds 2`
+and `perf_session.py --only 8 --profile 0` on the deck (16:50:02-16:50:13, 16:52:29-16:53:04) and in the lounge
+(17:00:14-17:00:26, 17:02:10-17:02:41); `captures\session36`: the second run's log, `noise\deck`, `noise\lounge`,
+`perf\deck`, `perf\lounge`. Against the pass marks set before it (docs/plan.md, "Step 2a in game"):
+- Runs, PASSED: our pass at every SampleGI dispatch while ours was on, none skipped in any window, the clone bound as
+  often (deck 419 of 796 dispatches in a window ours was on for half of; lounge 303 of 522); no error or fault.
+- The sky, FAILED as written (blue its largest channel): fitted within 2 s on the deck (126 updates in the first 2 s
+  ours was on), at 949 564 491 nits, red the largest. The mark took Kalm's daytime bake for every bake; at sunset the
+  game's ambient light is orange. In the deck's still shade (29% of the frame, still in every state and under 40
+  nits) the game's colour over its luminance is 2.41 0.65 0.37 and ours 2.43 0.64 0.35 (within 1-5% per channel),
+  ours 0.975 of the game's luminance at the median (0.92 and 1.08 at the 10th and 90th percentiles): the fitted sky
+  gives the game's ambient colour and level there. In the lounge no update (no sky in view), as designed. But the sky
+  follows the view: it went from 949 to 681 nits (red) while the user walked the deck with ours on (16:58-16:59).
+  Updated about once a frame by 5% in log2, it is fitted within a second to whatever surfaces are in view, so the
+  ambient light would change as the camera turns.
+- Flicker on the deck, FAILED as written: the flicker only with ours 0.00290 and 0.00248 against an A/A floor of
+  0.00110; but Cloud's idle animation began in both of our states (his outline the brightest in their flicker maps)
+  and the passengers move in all. Over the pixels still in every state (57% of the frame, 24 px from any motion)
+  ours flickers 1.04x the game's at the median, 1.03x at the 90th percentile and 1.35x at the 99th (the game's states
+  among themselves 1.01-1.02x), above the game's by 0.002 PQ in both of ours on 0.32% of them (a few passengers'
+  clothes, the sea's far glints). In the lounge PASSED: 0.00062 and 0.00043 against a floor of 0.00119; still pixels
+  1.09x the game's at the median, 1.66x at the 99th.
+- Cost, FAILED (budget 2 ms): on the deck GPU busy +2.81 and +2.89 ms with ours on (90.6 to 72 fps), our pass's own
+  timing 2.9 ms (1.526 ms a present with ours on 419 of 796 frames); in the lounge GPU busy +2.31 and +2.41 ms, the
+  frame +1.66 ms (the lounge waits on the CPU in part: GPU idle 3.4 ms a frame), our pass 2.4 ms.
+- The user's eye: the deck "I didn't see anything wrong"; the lounge "a bunch of firefly noise on the characters".
+  Measured as one-frame spikes (a pixel at least 5x and 3 nits brighter than in both the frame before and after;
+  motion makes steps, not one-frame spikes): in the lounge ours 16,350 and 18,462 over 14 frames on 14,293 and 14,115
+  pixels, rising 41x and 37x at the median (+14 and +15 nits; +51 at the 90th percentile), the game's 175, 959 and
+  63; on the moving characters (a dancing passenger at the left, the bartenders' hands, the people at the sides) and
+  swaying leaves, none on still surfaces or on Cloud standing still. On the deck ours 1,884 and 1,322, the game's
+  1,225, 934 and 843. Ray Reconstruction averages our one ray a pixel where a surface keeps its history; a moving
+  character has none, so a rare bright ray (indoors, one that leaves through a window to the sunlit deck or the sky)
+  shows as a firefly.
+- The lounge darker with ours: in its still shade (58% of the frame) 0.59x the game's luminance at the median (0.21
+  and 0.94 at the 10th and 90th percentiles) and less orange (per channel 0.54 0.63 0.84): the lamps' light, which the
+  bake holds and ours does not yet (step 2b); 26.3% of the pixels darker by over 0.05 PQ (the scatter's 1.9%).
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on
