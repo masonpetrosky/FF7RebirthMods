@@ -27,12 +27,18 @@ PipelineInfo Classify(pipeline_subobject_type type, const shader_desc& s) {
   PipelineInfo info;
   const auto has = [&](const char* name) { return ff7rt::ContainsName(s.code, s.code_size, name); };
   const bool candidate =
-      (type == pipeline_subobject_type::mesh_shader && has("BatchedMeshletsOffset0")) ||
+      (type == pipeline_subobject_type::mesh_shader &&
+       (has("BatchedMeshletsOffset0") || (has("BatchedMeshletsSRV") && has("ShadowDepthPass")))) ||
       (type == pipeline_subobject_type::compute_shader &&
        (has("NumCulledControlPointsSRV") || has("MeshletLODHierarchyNodesSRVs") || has("MeshletGroupIndicesSRVs")));
   if (candidate) {
     std::string why;
     info.pass = ff7rt::ClassifyPass(g_reflection, s.code, s.code_size, &why);
+    if (info.pass == ff7rt::PassKind::kShadowMesh &&
+        !ff7rt::ShadowMeshLayout(g_reflection, s.code, s.code_size, &info.groups_register, &info.texcoords)) {
+      info.pass = ff7rt::PassKind::kNone;
+      why = "shadow mesh pass, but its culling groups' buffer not found";
+    }
     if (info.pass == ff7rt::PassKind::kNone && !why.empty()) {
       ++g_unmatched;
       std::lock_guard lock(g_unmatched_mutex);

@@ -87,8 +87,9 @@ class FakeFrames {
   capture::DepthInfo depth_info;
 
   // What a frame draws, each only while the manager wants it: the base pass, the masked prepass, the characters and
-  // props.
-  bool base = true, masked = false, draws = true;
+  // props, the environment's shadow mesh pass (when the fake game has one; before the base pass, as the game's
+  // cascades run before it).
+  bool base = true, masked = false, draws = true, shadow = true;
   // The sun's shadow passes' characters and props (tests/fake_draws.hpp, a shadow reference), when given: drawn while
   // the draws are, in a list of their own submitted before the frame's list, as Kalm runs its cascades before the base
   // pass (docs/recon.md, "The sun's shadow passes' draws").
@@ -208,7 +209,10 @@ class FakeFrames {
       manager_.AtAlbedoDispatch(&work_, game_.bindings[kAl], game_.heap);
       if (game_.has_split[kAl] && !split_list) manager_.AtAlbedoDispatch(&work_, game_.split[kAl], game_.heap);
     }
-    if (base && manager_.Wants(PassKind::kBase))
+    if (shadow && game_.has[static_cast<int>(PassKind::kShadowMesh)] && manager_.Wants(PassKind::kShadowMesh))
+      manager_.AtBaseDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kShadowMesh)], game_.heap,
+                              capture::DepthInfo{});
+    if (base && game_.has[static_cast<int>(PassKind::kBase)] && manager_.Wants(PassKind::kBase))
       manager_.AtBaseDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kBase)], game_.heap, depth_info);
     if (draws && draw_lists == 0 && draws_ != nullptr && !draws_->draws.empty() && manager_.WantsDraws())
       for (const FakeDraw& f : draws_->draws) {

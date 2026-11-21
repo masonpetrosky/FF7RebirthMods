@@ -31,6 +31,15 @@
 #include "kSurveyMeshletDescribe.h"
 #include "kSurveyMeshletFinish.h"
 #include "kSurveyMeshletMark.h"
+#include "kSurveyShadowMeshClear.h"
+#include "kSurveyShadowMeshCopy.h"
+#include "kSurveyShadowMeshDecode.h"
+#include "kSurveyShadowMeshDecodeFinish.h"
+#include "kSurveyShadowMeshDescribe.h"
+#include "kSurveyShadowMeshFinish.h"
+#include "kSurveyShadowMeshMark.h"
+#include "kSurveyShadowMeshPlace.h"
+#include "kSurveyShadowMeshSize.h"
 #include "kSurveyMaskedClaim.h"
 #include "kSurveyMaskedClear.h"
 #include "kSurveyMaskedCopy.h"
@@ -79,6 +88,13 @@ KindPasses g_kinds[kPassKinds];
 
 int Index(PassKind kind) { return static_cast<int>(kind); }
 
+// The kinds that decode (the base pass and the shadow mesh passes) and those with a groups buffer at b2.
+bool Decodes(PassKind kind) { return kind == PassKind::kBase || kind == PassKind::kShadowMesh; }
+bool Batched(PassKind kind) {
+  return kind == PassKind::kBase || kind == PassKind::kMasked || kind == PassKind::kAlbedo ||
+         kind == PassKind::kShadowMesh;
+}
+
 uint32_t Hash(uint32_t x) {  // game_survey.hlsl's lowbias32
   x ^= x >> 16;
   x *= 0x7feb352du;
@@ -107,8 +123,7 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, PassKind kind, std::string* 
     params.push_back(compute::RootView(type, reg, space, flags));
   };
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // the game's $Globals
-  const bool batched = kind == PassKind::kBase || kind == PassKind::kMasked || kind == PassKind::kAlbedo;
-  if (batched) root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // groups
+  if (Batched(kind)) root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // groups
   if (kind == PassKind::kMasked || kind == PassKind::kAlbedo)  // the pixel shader's $Globals
     root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 3, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Survey
@@ -116,7 +131,7 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, PassKind kind, std::string* 
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Soup, Masks or Albedo
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 3, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // UvSoup (base pass)
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE);
-  if (kind == PassKind::kBase)  // Copies: the decode requests' cull data (build 3 (7c))
+  if (Decodes(kind))  // Copies: the decode requests' cull data (build 3 (7c))
     root_buffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE);
   params.push_back(compute::RootConstants(0, 99, 8));
   return compute::MakeRootSignature(device, params, (std::string("survey, ") + PassName(kind)).c_str(), error);
@@ -130,6 +145,7 @@ uint32_t ArrayCount(PassKind kind) {
     case PassKind::kLod: return 2;
     case PassKind::kMeshlet: return 2;
     case PassKind::kBase: return 4;
+    case PassKind::kShadowMesh: return 4;
     case PassKind::kMasked: return 0;
     case PassKind::kAlbedo: return 0;
     default: return 0;
@@ -145,6 +161,7 @@ uint32_t DwordsPerElement(PassKind kind, uint32_t array) {
     case PassKind::kLod: return lod[array];
     case PassKind::kMeshlet: return meshlet[array];
     case PassKind::kBase: return base[array];
+    case PassKind::kShadowMesh: return base[array];
     case PassKind::kMasked: return masked[array];
     case PassKind::kAlbedo: return masked[array];  // the control points alone, as the masked prepass
     default: return 0;
@@ -169,6 +186,8 @@ bool Initialize(ID3D12Device* device, std::string* error) {
        CODE(kSurveyMaskedCopy), CODE(kSurveyMaskedFinish)},
       {PassKind::kAlbedo, CODE(kSurveyAlbedoClear), CODE(kSurveyAlbedoMark), CODE(kSurveyAlbedoDescribe),
        CODE(kSurveyAlbedoCopy), CODE(kSurveyAlbedoFinish)},
+      {PassKind::kShadowMesh, CODE(kSurveyShadowMeshClear), CODE(kSurveyShadowMeshMark),
+       CODE(kSurveyShadowMeshDescribe), CODE(kSurveyShadowMeshCopy), CODE(kSurveyShadowMeshFinish)},
   };
   for (const Set& s : sets) {
     KindPasses& k = g_kinds[Index(s.kind)];
@@ -191,6 +210,16 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   base.decode = compute::MakePipeline(device, base.root, kSurveyBaseDecode, sizeof(kSurveyBaseDecode), "decode", error);
   base.decode_finish = compute::MakePipeline(device, base.root, kSurveyBaseDecodeFinish,
                                              sizeof(kSurveyBaseDecodeFinish), "decode finish", error);
+  KindPasses& shadow = g_kinds[Index(PassKind::kShadowMesh)];
+  shadow.size = compute::MakePipeline(device, shadow.root, kSurveyShadowMeshSize, sizeof(kSurveyShadowMeshSize),
+                                      "shadow mesh size", error);
+  shadow.place = compute::MakePipeline(device, shadow.root, kSurveyShadowMeshPlace, sizeof(kSurveyShadowMeshPlace),
+                                       "shadow mesh place", error);
+  shadow.decode = compute::MakePipeline(device, shadow.root, kSurveyShadowMeshDecode,
+                                        sizeof(kSurveyShadowMeshDecode), "shadow mesh decode", error);
+  shadow.decode_finish = compute::MakePipeline(device, shadow.root, kSurveyShadowMeshDecodeFinish,
+                                               sizeof(kSurveyShadowMeshDecodeFinish), "shadow mesh decode finish",
+                                               error);
   KindPasses& masked = g_kinds[Index(PassKind::kMasked)];
   masked.claim = compute::MakePipeline(device, masked.root, kSurveyMaskedClaim, sizeof(kSurveyMaskedClaim),
                                        "claim masks", error);
@@ -206,6 +235,8 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   albedo.masks_finish = compute::MakePipeline(device, albedo.root, kSurveyAlbedoFinishAlbedo,
                                               sizeof(kSurveyAlbedoFinishAlbedo), "albedo finish", error);
   return base.size != nullptr && base.place != nullptr && base.decode != nullptr && base.decode_finish != nullptr &&
+         shadow.size != nullptr && shadow.place != nullptr && shadow.decode != nullptr &&
+         shadow.decode_finish != nullptr &&
          masked.claim != nullptr && masked.copy_masks != nullptr && masked.masks_finish != nullptr &&
          albedo.claim != nullptr && albedo.copy_masks != nullptr && albedo.masks_finish != nullptr;
 }
@@ -219,8 +250,7 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   UINT param = 0;
   for (; param < k.resources; ++param) list->SetComputeRootDescriptorTable(param, game.tables[param]);
   list->SetComputeRootConstantBufferView(param++, game.globals);
-  if (game.kind == PassKind::kBase || game.kind == PassKind::kMasked || game.kind == PassKind::kAlbedo)
-    list->SetComputeRootConstantBufferView(param++, game.groups);
+  if (Batched(game.kind)) list->SetComputeRootConstantBufferView(param++, game.groups);
   if (game.kind == PassKind::kMasked || game.kind == PassKind::kAlbedo)
     list->SetComputeRootConstantBufferView(param++, game.pixel_globals);
   list->SetComputeRootUnorderedAccessView(param++, out.survey);
@@ -239,15 +269,17 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   ++param;
   if (out.requests != 0) list->SetComputeRootShaderResourceView(param, out.requests);
   ++param;
-  const bool copies = game.kind == PassKind::kBase && out.soup != 0 && out.copies != 0;
-  if (game.kind == PassKind::kBase) {
+  const bool copies = Decodes(game.kind) && out.soup != 0 && out.copies != 0;
+  if (Decodes(game.kind)) {
     if (copies) list->SetComputeRootShaderResourceView(param, out.copies);
     ++param;
   }
   const uint32_t request_count = out.requests != 0 ? out.request_count : 0;
   const uint32_t groups_x = std::max<uint32_t>(1, std::min<uint32_t>(out.max_entries, 65535));
-  const uint32_t constants[8] = {out.survey_offset, request_count, out.arena_bytes, out.list_capacity,
-                                 out.soup != 0 ? out.soup_triangles : 0, groups_x, copies ? out.copies_bytes : 0, 0};
+  const uint32_t constants[8] = {out.survey_offset,    request_count, out.arena_bytes,
+                                 out.list_capacity,    out.soup != 0 ? out.soup_triangles : 0,
+                                 groups_x,             copies ? out.copies_bytes : 0,
+                                 game.texcoords ? 1u : 0u};
   list->SetComputeRoot32BitConstants(param, 8, constants, 0);
   list->SetPipelineState(k.clear);
   list->Dispatch((kRecordBytes / 4 + 63) / 64, 1, 1);
@@ -273,7 +305,7 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
     compute::UavBarrier(list);
     return;
   }
-  if (game.kind == PassKind::kBase && out.soup != 0) {  // decode requests (without a soup: copy requests, below)
+  if (Decodes(game.kind) && out.soup != 0) {  // decode requests (without a soup: copy requests, below)
     if (request_count == 0) return;
     if (out.max_meshes != 0) {  // size requests
       list->SetPipelineState(k.size);
@@ -337,7 +369,7 @@ void WriteRequest(void* destination, uint64_t fingerprint, uint32_t mask, uint32
 bool Parse(const void* bytes, uint32_t request_count, SurveyRecord* record) {
   const auto* w = static_cast<const uint32_t*>(bytes);
   *record = SurveyRecord{};
-  if (w[0] < 1 || w[0] > 6) return false;
+  if (w[0] < 1 || w[0] >= static_cast<uint32_t>(kPassKinds)) return false;
   record->kind = static_cast<PassKind>(w[0]);
   record->work_count = w[1];
   record->scanned = w[2];

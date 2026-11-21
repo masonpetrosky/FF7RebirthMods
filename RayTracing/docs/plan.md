@@ -976,6 +976,43 @@ compute work comes before it in that list.
   GPU scene meshes drawn by mesh shaders, one dispatch a mesh (`MeshShaderParameters_*`), a third draw kind beside
   the environment's chains and the vertex shader draws; to capture like the props (their primitive IDs and the
   GPU scene), with the frame 10115 capture to test on.
+- *The environment's casters out of view* (designed 2026-11-21 from sessions 30-31 and the captures 8775 and 7739,
+  `docs/recon.md` "Session 31"): a group is decoded only at a base pass dispatch that draws it, so scenery whose every
+  meshlet the main view culls never reaches our scene, though the game's shadow maps draw it. Measured: in Kalm 6.0%
+  of the meshlets the shadow passes draw (9,010 of 151,337) belong to groups no base pass draws, nearly all one group
+  (77104, 7,597 meshlets, drawn by the deforming shadow variant 9787); on the cruise ship 0.4% (124 of 32,619, three
+  small groups). Groups only the shadow views' own chains know hold 3 meshlets in either capture, so those chains (the
+  same culling, LOD and meshlet passes with their constants 32 bytes on) stay unrecognized for now.
+  *Design:* the environment's shadow depth mesh passes (`ShadowDepthPass` with `BatchedMeshletsSRV` and no
+  `BatchedMeshletsOffset0`: Kalm 8211, 8631, 8892, the ship's 11010, 11270, 11400) become a pass kind of their own,
+  `kShadowMesh`, surveyed like the base pass at the list's close and running its size and decode requests: its batch
+  from entry 0 (count `RearrangedIndirectDispatchMeshInstanceCountSRV[MassiveEnvironmentCounts.y]`, the counts at
+  `$Globals` +432), the element an entry's top byte as it is (no subtraction), the group's origin from
+  `MassiveEnvironmentCullingGroups` +4096 (at b2, or b3 in the deforming variant), the same meshlet, index and
+  position arrays at the same registers. Its deforming variant's positions are the rest pose (the `DeformContext`
+  arrays not applied). The opaque variant binds no texture coordinates: a decode request goes to dispatches with them
+  (base pass, the masked and deforming shadow variants) first, and to one without only once it has waited
+  `StuckFrames`; a generation offered to one without is marked UV-less (its UVs zero: albedo and alpha tests read
+  texel 0), and is built again (as a rebuild) when a pass with UVs finds it in use.
+  *Checks* (offline, with GPU-based validation): (1) the classifier names those six shaders shadow mesh passes and
+  every other dumped shader as before; (2) Kalm's group 77104 (its chain 3759/3792/3814 and the shadow pass 9787, no
+  base pass) is built: copies bit for bit, cut as the reference, every triangle and UV as the CPU decodes the shadow
+  pass's arrays, each prefab its BLAS; (3) the same with 9787 given no texture coordinates: not decoded before
+  `StuckFrames`, then decoded UV-less (UVs zero, the log counts it), then, with them given again, rebuilt with every
+  UV the game's; (4) every other test prints what it printed. In game: the stuck-groups line shows no group waiting
+  for the base pass that a shadow pass draws.
+  *Built 2026-11-21:* `PassKind::kShadowMesh` (game_passes.cpp; its culling groups' register and texture coordinates
+  from `ShadowMeshLayout`), `KIND_SHADOW_MESH` in game_survey.hlsl (the base pass's code with its own batch, element
+  and origin, the UVs read only when the `texcoords` constant says so), its dispatches surveyed with the base pass's
+  at the list's close (`ListWork::bases`, each with its kind), a decode offered to a dispatch without UVs only after
+  `StuckFrames` (`Generation::uv_less`), a UV-less group in use rebuilt once when a pass with UVs finds it (every
+  mesh, though its cut is unchanged). The Capture line counts the shadow mesh surveys, the UV-less groups in use and
+  the rebuilds for UVs. Checks: (1) `pass` (the six shadow shaders and Kalm's 9390, a use of 8211, are shadow mesh
+  passes; the ship's other chain shaders stay none); (2) and (3) `shadow_group` (Kalm's group 77104, 16 meshes,
+  277,168 triangles: built in 12 frames with every triangle and UV the game's; without UVs built after 52 frames
+  (StuckFrames 40) with zero UVs, then with them rebuilt once, every UV the game's, and no rebuild after it; with the
+  shadow pass withheld, as before, never built); (4) every other test as before but the Capture line's wording, under
+  GPU-based validation too.
 - *Penumbra:* the sun's disk (`SourceRadius`, 0.0047) by one jittered ray a pixel a frame, blue noise over frames, left
   to the game's temporal upscaler (and Ray Reconstruction later): physically about 1 cm per metre, much sharper than
   the game's blurred cascades.

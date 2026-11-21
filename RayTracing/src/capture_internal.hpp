@@ -19,7 +19,8 @@ namespace ff7rt::capture::internal {
 
 inline int Index(PassKind kind) { return static_cast<int>(kind); }
 inline constexpr int kC = static_cast<int>(PassKind::kCulling), kL = static_cast<int>(PassKind::kLod),
-                     kM = static_cast<int>(PassKind::kMeshlet), kB = static_cast<int>(PassKind::kBase);
+                     kM = static_cast<int>(PassKind::kMeshlet), kB = static_cast<int>(PassKind::kBase),
+                     kS = static_cast<int>(PassKind::kShadowMesh);
 
 // The arrays each chain kind copies (bit a; 0 = the control points, taken from the culling pass only).
 inline uint32_t CopyMask(PassKind kind) {

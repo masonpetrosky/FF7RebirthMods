@@ -747,15 +747,22 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
     if (slot == kSlots) break;
     if (timing == kNoWord) timing = BeginTiming(list);
     Slot& s = slots_[slot];
-    s.kind = PassKind::kBase;
+    s.kind = base.game.kind;
+    s.texcoords = base.game.texcoords;
     uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
     uint32_t max_meshes = 0, max_entries = 0;
     for (auto& [fp, g] : groups_) {
-      const Generation& n = g.next;
+      Generation& n = g.next;
       const survey::DecodeRequest* r = n.stage == Stage::kSize && n.size.mode == 1     ? &n.size
                                        : n.stage == Stage::kDecode && n.decode.mode == 2 ? &n.decode
                                                                                          : nullptr;
       if (r == nullptr || s.requests.size() == survey::kMaxRequests) continue;
+      // A shadow mesh pass without texture coordinates takes a decode only once it has waited stuck_frames for a
+      // dispatch with them; the generation is then UV-less (built again when a pass with them finds it in use).
+      if (r->mode == 2 && !base.game.texcoords) {
+        if (frame_ - n.since < settings_.stuck_frames) continue;
+        n.uv_less = true;
+      }
       // A size goes in only with the read of its triangle counts (read in the same list, after it).
       if (r->mode == 1 &&
           !AddBulk(slot, Bulk::What::kTriangles, fp, n.serial, {n.mesh_triangles.offset, 4 * r->mesh_count}))
@@ -797,7 +804,7 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
     }
     survey::Record(list, base.game, out);
     work->records.push_back(slot);
-    ++stats_.surveys[kB];
+    ++stats_.surveys[Index(base.game.kind)];
   }
   EndTiming(list, work, timing, kBaseSurveys);
   RecordCaptures(list, work, CaptureKind::kMasks);
@@ -1363,6 +1370,7 @@ void Manager::UpdateWants() {
   else if (check_first_frame_ == kNoWord && view_frame_known_)
     check_first_frame_ = newest_view_frame_ + 2;
   wants_[kB] = scene || base_surveys_ || close || (check_wanted_ && !check_recorded_);
+  wants_[kS] = base_surveys_;  // the shadow mesh passes: surveyed for decodes (and at the surveys of every dispatch)
 }
 
 void Manager::AtPresent() {
@@ -1479,11 +1487,12 @@ void Manager::AtPresent() {
 std::vector<std::string> Manager::Report() {
   std::lock_guard lock(mutex_);
   std::vector<std::string> lines;
-  uint32_t complete = 0, building = 0, rebuilding = 0, waiting = 0;
+  uint32_t complete = 0, building = 0, rebuilding = 0, waiting = 0, uv_less = 0;
   uint64_t triangles = 0, blas_bytes = 0;
   for (auto& [fp, g] : groups_) {
     const bool in_use = g.active.stage == Stage::kComplete, built = g.next.stage != Stage::kNone;
     complete += in_use;
+    uv_less += in_use && g.active.uv_less;
     building += built;
     rebuilding += in_use && built;
     waiting += in_use && !built && g.mips_hash != g.copied_mips_hash;
@@ -1499,8 +1508,9 @@ std::vector<std::string> Manager::Report() {
   snprintf(line, sizeof(line),
            "Capture: %zu groups (%llu new, %llu dropped), %u in use, %u building (%u of them rebuilds); %.2f M "
            "triangles in use, BLASes %.0f MB; in use: copies %.1f of %u MB, work %.1f of %u MB, soup %.0f of %u MB, "
-           "BLAS memory %.0f of %llu MB, status words %u. This window: surveys culling %llu, LOD %llu, meshlet %llu, "
-           "base %llu; copy requests %llu, done %llu (sizes differ %llu, out of range %llu, no room %llu, no status "
+           "BLAS memory %.0f of %llu MB, status words %u; UV-less in use %u. This window: surveys culling %llu, LOD "
+           "%llu, meshlet %llu, base %llu, shadow mesh %llu; rebuilt for their UVs %llu; copy requests %llu, done %llu "
+           "(sizes differ %llu, out of range %llu, no room %llu, no status "
            "word %llu, arrays changed %llu); cuts %llu of %llu recorded, sizes %llu, decodes %llu, BLAS builds %llu "
            "(%.2f M triangles, most in a frame %u), checks %llu (skipped, depth touched: %llu); records read %llu "
            "(stale %llu, no free slot %llu, never submitted %llu).",
@@ -1510,9 +1520,9 @@ std::vector<std::string> Manager::Report() {
            (work_bytes_ - kStatusBytes - work_alloc_.free_bytes()) / 1048576.0, work_bytes_ >> 20,
            (soup_triangles_ - soup_alloc_.free_bytes()) * 36.0 / 1048576.0, (soup_triangles_ * 36u) >> 20,
            (blas_bytes_ - blas_alloc_.free_bytes()) / 1048576.0, static_cast<unsigned long long>(blas_bytes_ >> 20),
-           copy_words_.in_use() + work_words_.in_use(), d(n.surveys[kC], o.surveys[kC]),
+           copy_words_.in_use() + work_words_.in_use(), uv_less, d(n.surveys[kC], o.surveys[kC]),
            d(n.surveys[kL], o.surveys[kL]), d(n.surveys[kM], o.surveys[kM]), d(n.surveys[kB], o.surveys[kB]),
-           d(n.requests_sent, o.requests_sent), d(n.copies_done, o.copies_done), d(n.sizes_differ, o.sizes_differ),
+           d(n.surveys[kS], o.surveys[kS]), d(n.uv_rebuilds, o.uv_rebuilds), d(n.requests_sent, o.requests_sent), d(n.copies_done, o.copies_done), d(n.sizes_differ, o.sizes_differ),
            d(n.out_of_range, o.out_of_range), d(n.no_room, o.no_room), d(n.no_status, o.no_status),
            d(n.arrays_changed, o.arrays_changed), d(n.cuts_done, o.cuts_done), d(n.cuts_recorded, o.cuts_recorded),
            d(n.sizes_done, o.sizes_done), d(n.decodes_done, o.decodes_done), d(n.blas_built, o.blas_built),
@@ -1714,7 +1724,8 @@ std::vector<std::string> Manager::Report() {
              "New group %s (global %u): %u control points, %u prefabs, %u meshes, %u meshlets (pool %u), %u "
              "vertices; origin %.0f %.0f %.0f.",
              Hex(fp).c_str(), g.global, g.counts[kC][0], g.counts[kC][1], g.counts[kC][2], g.counts[kM][1],
-             g.counts[kB][1], g.counts[kB][4] / 3, g.origin[0], g.origin[1], g.origin[2]);
+             g.counts[g.seen[kB] ? kB : kS][1], g.counts[g.seen[kB] ? kB : kS][4] / 3, g.origin[0], g.origin[1],
+             g.origin[2]);
     lines.push_back(line);
   }
   for (std::string& note : notes_) lines.push_back(std::move(note));

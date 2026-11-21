@@ -1222,6 +1222,13 @@ GPU fault (`captures\session31\ReShade.log`; `tools/session_table.py` now prints
   capture shows the environment's shadow depth passes (mesh shaders 11010, 11270, 11400, `ShadowDepthPass`) binding the
   same meshlet, index and position arrays our decode reads at the base pass, so such groups could be decoded there
   (scenery out of view casting into it). And the one never found by the meshlet pass is not explained yet.
+- Measured after (docs/plan.md, "The environment's casters out of view"): of the meshlets the shadow passes draw,
+  groups no base pass draws hold 6.0% in Kalm (one group, 77104: 7,597 meshlets, drawn by the deforming shadow
+  variant) and 0.4% on the ship; groups only the shadow views' own chains know, 3 meshlets in either. The deforming
+  variant moves vertices by `View_EnvironmentTime` where `DeformContextIndices` is not -1 (wind): `PositionsSRVs` is
+  the rest pose. The shadow mesh passes' batches name the element itself (entries 0-3 with
+  `MassiveEnvironmentCounts` (6, 4, ...)), their counts at `$Globals` +432, the groups' origins at the culling groups'
+  +4096. Decoded there since 2026-11-21.
 - Also seen in the capture: compute passes with the LOD pass's names over `View_PrimitiveSceneData` and
   `PrimitiveIdsBufferSRV` (2857, 12368, 15139: `VisibleMeshletIndicesUAV`), the "7 pipelines with an environment
   pass's names but other declarations" of the log: meshlet-LOD meshes of the engine's own primitives, not the

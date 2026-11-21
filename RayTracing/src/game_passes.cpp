@@ -52,6 +52,19 @@ constexpr PassResource kBase[] = {
     // Read by the decode alone (not copied; after the copyable arrays): R16G16_FLOAT views, Buffer<half2> in the game.
     {"TexcoordsSRVs", 0, 7, kTyped, kFloat, 0, true},
 };
+// The environment's shadow depth mesh passes (Kalm 8211, 8631, 8892; the cruise ship's 11010, 11270, 11400): the
+// batch (no offset table: from entry 0), the groups' control points and the arrays the decode reads, at the base
+// pass's registers; the texture coordinates only in the masked and deforming variants.
+constexpr PassResource kShadowMesh[] = {
+    {"BatchedMeshletsSRV", 0, 0, kTyped, kUint, 0, false},
+    {"RearrangedIndirectDispatchMeshInstanceCountSRV", 1, 0, kTyped, kUint, 0, false},
+    {"ControlPointsSRVs", 0, 1, kStructured, 0, 32, true},
+    {"MeshletsSRVs", 0, 3, kStructured, 0, 16, true},
+    {"UniqueVertexIndicesSRVs", 0, 4, kTyped, kUint, 0, true},
+    {"PrimitiveIndicesSRVs", 0, 5, kTyped, kUint, 0, true},
+    {"PositionsSRVs", 0, 6, kTyped, kFloat, 0, true},
+    {"TexcoordsSRVs", 0, 7, kTyped, kFloat, 0, true, 1, false, true},
+};
 // The masked prepass (MainInPrePass, Kalm 4513-4582): the batch it draws, the groups' control points, and in its pixel
 // shader one mask per material (Texture2D, the group's first slot in MassiveEnvironmentCullingGroups b2).
 constexpr PassResource kMasked[] = {
@@ -101,6 +114,13 @@ constexpr Constant kMaskedConstants[] = {
     {"$Globals", 0, "MassiveEnvironmentCounts", 400},
     {"MassiveEnvironmentCullingGroups", 2, "MassiveEnvironmentCullingGroups_RenderDataCounters", 0},
 };
+// The culling groups' buffer is at b2, or b3 in the deforming variant (kAnyRegister; ShadowMeshLayout finds it).
+constexpr uint32_t kAnyRegister = 0xFFFFFFFFu;
+constexpr Constant kShadowMeshConstants[] = {
+    {"$Globals", 0, "MassiveEnvironmentCounts", 432},
+    {"ShadowDepthPass", kAnyRegister, "PrePadding_ShadowDepthPass_0", 0},
+    {"MassiveEnvironmentCullingGroups", kAnyRegister, "MassiveEnvironmentCullingGroups_RenderDataPositions", 4096},
+};
 constexpr Constant kAlbedoConstants[] = {
     {"$Globals", 0, "MassiveEnvironmentCounts", 400},
     {"MassiveEnvironmentRenderingGroups", 2, "MassiveEnvironmentRenderingGroups_RenderDataOffsets", 2048},
@@ -128,6 +148,8 @@ constexpr Kind kKinds[] = {
      std::size(kMaskedConstants)},
     {PassKind::kAlbedo, "BatchedMeshletsOffset0", kAlbedo, std::size(kAlbedo), kAlbedoConstants,
      std::size(kAlbedoConstants), false},
+    {PassKind::kShadowMesh, "RearrangedIndirectDispatchMeshInstanceCountSRV", kShadowMesh, std::size(kShadowMesh),
+     kShadowMeshConstants, std::size(kShadowMeshConstants)},
 };
 
 // The resources of one stage (`pixel` or not) and, for the mesh or compute shader, the constants.
@@ -138,6 +160,7 @@ bool Matches(const ShaderReflection& reflection, const void* code, size_t size, 
     if (want.pixel != pixel) continue;
     ResourceInfo got;
     if (!reflection.DescribeResource(code, size, want.name, &got)) {
+      if (want.optional) continue;
       *why = std::string(want.name) + " missing";
       return false;
     }
@@ -157,9 +180,10 @@ bool Matches(const ShaderReflection& reflection, const void* code, size_t size, 
     if (want.pixel != pixel) continue;
     Binding cb;
     uint32_t offset = 0;
-    if (!reflection.FindConstant(code, size, want.buffer, want.variable, &cb, &offset) || cb.reg != want.reg ||
-        cb.space != 0 || offset != want.offset) {
-      *why = std::string(want.variable) + " not at " + want.buffer + " b" + std::to_string(want.reg) + " +" +
+    if (!reflection.FindConstant(code, size, want.buffer, want.variable, &cb, &offset) ||
+        (want.reg != kAnyRegister && cb.reg != want.reg) || cb.space != 0 || offset != want.offset) {
+      *why = std::string(want.variable) + " not at " + want.buffer +
+             (want.reg != kAnyRegister ? " b" + std::to_string(want.reg) : std::string()) + " +" +
              std::to_string(want.offset);
       return false;
     }
@@ -177,6 +201,7 @@ const char* PassName(PassKind kind) {
     case PassKind::kBase: return "base";
     case PassKind::kMasked: return "masked prepass";
     case PassKind::kAlbedo: return "albedo";
+    case PassKind::kShadowMesh: return "shadow mesh";
     default: return "none";
   }
 }
@@ -187,6 +212,19 @@ uint32_t FirstArrayResource(PassKind kind) {
   for (size_t i = 0; i < count; ++i)
     if (std::string_view(resources[i].name) == "ControlPointsSRVs") return static_cast<uint32_t>(i);
   return 0;
+}
+
+bool ShadowMeshLayout(const ShaderReflection& reflection, const void* code, size_t size, uint32_t* groups_register,
+                      bool* texcoords) {
+  Binding cb;
+  uint32_t offset = 0;
+  if (!reflection.FindConstant(code, size, "MassiveEnvironmentCullingGroups",
+                               "MassiveEnvironmentCullingGroups_RenderDataPositions", &cb, &offset))
+    return false;
+  *groups_register = cb.reg;
+  ResourceInfo info;
+  *texcoords = reflection.DescribeResource(code, size, "TexcoordsSRVs", &info);
+  return true;
 }
 
 const PassResource* PassResources(PassKind kind, size_t* count) {

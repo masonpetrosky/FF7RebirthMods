@@ -133,7 +133,7 @@ struct DrawRecord {
 
 // What one command list did with us. Lives with the command list (ReShade private data, or the test).
 struct ListWork {
-  struct Base {
+  struct Base {  // a base pass or shadow mesh pass dispatch (game.kind)
     survey::GameBindings game;
     ID3D12DescriptorHeap* heap = nullptr;
   };
@@ -141,7 +141,7 @@ struct ListWork {
   enum class State : uint8_t { kCommon, kUav, kRead, kReadPixel, kCopySource, kCopyDest };
   std::vector<uint32_t> records;  // record slots written in this list
   std::vector<std::pair<uint32_t, uint8_t>> timings;  // timestamp pairs in this list: first query, block kind
-  std::vector<Base> bases;        // base pass dispatches, surveyed at the close
+  std::vector<Base> bases;        // base pass and shadow mesh pass dispatches, surveyed at the close
   std::vector<Base> masked;       // masked prepass dispatches: their masks at the close
   std::vector<Base> materials;    // base pass dispatches that bind the materials: their albedo at the close
   std::vector<DrawRecord> draws;  // characters and props drawn: kept at the close for their view's batch, or processed
@@ -311,6 +311,7 @@ class Manager {
     uint64_t blas_built = 0, blas_triangles = 0;
     uint64_t groups_new = 0, groups_dropped = 0, checks = 0, check_skipped_touched = 0;
     uint64_t first_builds = 0, rebuilds = 0, rebuilds_done = 0, rebuilds_unchanged = 0;
+    uint64_t uv_rebuilds = 0;  // UV-less generations in use found by a pass with the texture coordinates
     uint64_t meshes_finer = 0, meshes_coarser = 0, meshes_unexpected = 0, prefabs_rebuilt = 0, prefabs_reused = 0;
     uint64_t gpu_ns[kTimingKinds] = {}, gpu_blocks = 0;  // our GPU work by timestamps, per TimingKind
     uint64_t cpu_ns[kCpuKinds] = {};  // our CPU work under the lock, per CpuKind
@@ -580,6 +581,9 @@ class Manager {
     // albedo of version records_albedo.
     Range records;
     uint32_t records_masks = kNoWord, records_albedo = kNoWord;
+    // Its decode was offered to a shadow mesh pass without texture coordinates (after waiting stuck_frames for one
+    // with them): its UVs may be zero, so it is built again when a pass with them finds it in use.
+    bool uv_less = false;
   };
   struct Group {
     uint64_t fingerprint = 0;
@@ -656,6 +660,7 @@ class Manager {
     SlotState state = SlotState::kFree;
     Purpose purpose = Purpose::kSurvey;
     PassKind kind = PassKind::kNone;
+    bool texcoords = true;     // survey slots of the base pass and shadow mesh passes: the dispatch binds the UVs
     uint64_t fingerprint = 0;  // cut slots: the group and generation
     uint32_t serial = 0;
     // survey slots: the requests that went in, in order (group, ticket: an outcome counts only for the request it

@@ -51,13 +51,15 @@ struct FakeKind {
   PassKind kind;
   bool optional;
 };
-// (The LOD pass is optional: the cruise ship's groups whose prefabs have no LOD hierarchy never meet it.)
+// (The LOD pass is optional: the cruise ship's groups whose prefabs have no LOD hierarchy never meet it; the base
+// pass and the shadow mesh pass: a group no base pass draws, Kalm's 77104, drawn by a shadow pass.)
 constexpr FakeKind kFakeKinds[] = {{"culling", PassKind::kCulling, false},
                                    {"lod", PassKind::kLod, true},
                                    {"meshlet", PassKind::kMeshlet, false},
-                                   {"base", PassKind::kBase, false},
+                                   {"base", PassKind::kBase, true},
                                    {"masked", PassKind::kMasked, true},
-                                   {"albedo", PassKind::kAlbedo, true}};
+                                   {"albedo", PassKind::kAlbedo, true},
+                                   {"shadow", PassKind::kShadowMesh, true}};
 
 struct FakeTexture {
   uint32_t slot = 0, id = 0;
@@ -144,7 +146,8 @@ class FakeGame {
       ID3D12Resource* globals = gpu.Upload(ReadFile(root / k.name / "globals.bin"));
       keep_.push_back(globals);
       game.globals = globals->GetGPUVirtualAddress();
-      if (k.kind == PassKind::kBase || k.kind == PassKind::kMasked || k.kind == PassKind::kAlbedo) {
+      if (k.kind == PassKind::kBase || k.kind == PassKind::kMasked || k.kind == PassKind::kAlbedo ||
+          k.kind == PassKind::kShadowMesh) {
         ID3D12Resource* groups = gpu.Upload(ReadFile(root / k.name / "groups.bin"));
         keep_.push_back(groups);
         game.groups = groups->GetGPUVirtualAddress();

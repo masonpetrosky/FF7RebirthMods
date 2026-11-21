@@ -20,8 +20,11 @@ namespace ff7rt {
 // kAlbedo (stage 4): not a pass of its own but what our albedo capture reads at a base pass dispatch whose pixel shader
 // binds the materials (docs/plan.md, stage 4): ClassifyPass never returns it; a base pass pipeline takes it when
 // MatchesAlbedo says so.
-enum class PassKind : uint8_t { kNone = 0, kCulling, kLod, kMeshlet, kBase, kMasked, kAlbedo };
-constexpr int kPassKinds = 7;
+// kShadowMesh: the environment's shadow depth mesh passes (docs/plan.md, "The environment's casters out of view"): they
+// draw a batch like the base pass's (from entry 0, the entry's group its element as it is) with the same meshlet,
+// index and position arrays, so a group no base pass draws is decoded there; texture coordinates only in some.
+enum class PassKind : uint8_t { kNone = 0, kCulling, kLod, kMeshlet, kBase, kMasked, kAlbedo, kShadowMesh };
+constexpr int kPassKinds = 8;
 
 const char* PassName(PassKind kind);
 
@@ -35,6 +38,7 @@ struct PassResource {
   bool array;            // one element per rendering group, unbounded
   uint32_t dimension = 1;  // D3D_SRV_DIMENSION: 1 a buffer, 4 a 2D texture
   bool pixel = false;      // declared by the pipeline's pixel shader (the others by its mesh or compute shader)
+  bool optional = false;   // the kind matches without it (kShadowMesh's texture coordinates)
 };
 
 // The resources of a kind in the order our survey and copy root signatures take them (one descriptor table each):
@@ -44,6 +48,11 @@ const PassResource* PassResources(PassKind kind, size_t* count);
 
 // The index of the control points among PassResources(kind): the first copyable array.
 uint32_t FirstArrayResource(PassKind kind);
+
+// A shadow mesh pass's own layout, from its mesh shader: the register of its MassiveEnvironmentCullingGroups (b2, or
+// b3 in the deforming variant) and whether it binds the texture coordinates. False when not found.
+bool ShadowMeshLayout(const ShaderReflection& reflection, const void* code, size_t size, uint32_t* groups_register,
+                      bool* texcoords);
 
 // Classifies a mesh or compute shader container. `why` says what differed when the entry names say it is one of the
 // kinds but a declaration does not match.

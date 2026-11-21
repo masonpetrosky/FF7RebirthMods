@@ -111,6 +111,10 @@ struct PipelineInfo {
   bool shadow_depth = false;   // a shadow depth pass's vertex shader (binds ShadowDepthPass)
   bool shadow_masked = false;  // ... with a pixel shader that cuts it out by Material_Texture2D_5
   bool albedo = false;         // a base pass whose pixel shader binds the materials (stage 4: kAlbedo)
+  // A shadow mesh pass (kShadowMesh): the register of its MassiveEnvironmentCullingGroups, and whether it binds the
+  // texture coordinates.
+  uint32_t groups_register = 2;
+  bool texcoords = true;
   bool sun_projection = false;  // projects the sun's shadow maps into the light attenuation texture's .x and .y
   bool sun_light = false;       // the sun's light draw: a full-screen rectangle with the deferred light pixel shader
   // Stage 3: the game's AO resolve (ResolvePS: NakedTexture and BlurredTexture -> RT0 the AO texture), and a reader of
@@ -305,7 +309,7 @@ void RestoreCompute(ID3D12GraphicsCommandList* list, const Bound& bound);
 ID3D12DescriptorHeap* HeapOf(device* dev, uint64_t gpu_handle);
 bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Bound& bound, ff7rt::PassKind kind,
                   shader_stage stage, ff7rt::survey::GameBindings* game, ID3D12DescriptorHeap** heap,
-                  std::string* why);
+                  std::string* why, uint32_t groups_register = 2);
 
 // In addon_passes.cpp.
 bool OnDispatch(command_list* cmd_list, uint32_t, uint32_t, uint32_t);

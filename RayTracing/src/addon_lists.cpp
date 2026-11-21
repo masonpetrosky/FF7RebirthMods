@@ -268,7 +268,7 @@ ID3D12DescriptorHeap* HeapOf(device* dev, uint64_t gpu_handle) {
 // tables live in (all in one).
 bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Bound& bound, ff7rt::PassKind kind,
                   shader_stage stage, ff7rt::survey::GameBindings* game, ID3D12DescriptorHeap** heap,
-                  std::string* why) {
+                  std::string* why, uint32_t groups_register) {
   size_t count = 0;
   const ff7rt::PassResource* resources = ff7rt::PassResources(kind, &count);
   game->kind = kind;
@@ -277,6 +277,12 @@ bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Boun
     ff7rt::Descriptors::Slot slot;
     if (!descriptors.LocateShaderResource(bound.layout, bound.tables, resources[i].pixel ? shader_stage::pixel : stage,
                                           resources[i].reg, resources[i].space, &slot)) {
+      // An optional one (the shadow mesh passes' texture coordinates): the previous table stands in, never read.
+      if (resources[i].optional && i > 0) {
+        game->tables[i] = game->tables[i - 1];
+        game->texcoords = false;
+        continue;
+      }
       *why = std::string(resources[i].name) + " is in no bound table (" + descriptors.Describe(bound.layout) + ")";
       return false;
     }
@@ -301,9 +307,9 @@ bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Boun
     return false;
   }
   const bool batched = kind == ff7rt::PassKind::kBase || kind == ff7rt::PassKind::kMasked ||
-                       kind == ff7rt::PassKind::kAlbedo;
-  if (batched && !root_cbv(stage, 2, &game->groups)) {
-    *why = "no rendering groups at b2";
+                       kind == ff7rt::PassKind::kAlbedo || kind == ff7rt::PassKind::kShadowMesh;
+  if (batched && !root_cbv(stage, groups_register, &game->groups)) {
+    *why = "no groups at b" + std::to_string(groups_register);
     return false;
   }
   if ((kind == ff7rt::PassKind::kMasked || kind == ff7rt::PassKind::kAlbedo) &&

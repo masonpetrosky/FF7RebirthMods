@@ -842,10 +842,17 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     g.seen[k] = true;
     // The global slot: the group seen there before it has been replaced.
     uint32_t global = 0xFFFFFFFFu;
-    if (s.kind == PassKind::kBase) {
+    if (s.kind == PassKind::kBase || s.kind == PassKind::kShadowMesh) {
       memcpy(g.origin, info.origin, sizeof(g.origin));
       g.has_origin = true;
-      global = record.group_base + e;
+      // (A shadow mesh pass's entries name the element itself: its global number is not known there.)
+      if (s.kind == PassKind::kBase) global = record.group_base + e;
+      // A group built UV-less is built again once a pass with the texture coordinates finds it in use.
+      if (s.texcoords && g.active.stage == Stage::kComplete && g.active.uv_less && g.next.stage == Stage::kNone &&
+          !g.redo_copy) {
+        g.redo_copy = true;
+        ++stats_.uv_rebuilds;
+      }
     } else if (s.kind == PassKind::kMeshlet) {
       global = record.group_base + e;
     }
@@ -876,7 +883,7 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     if (it == groups_.end()) continue;
     Group& g = it->second;
     const uint32_t status = record.request_status[i];
-    if (s.kind != PassKind::kBase) {
+    if (s.kind != PassKind::kBase && s.kind != PassKind::kShadowMesh) {
       CopyRequest& r = g.copy[k];
       if (r.ticket != s.requests[i].second || !r.active || r.done) continue;  // an earlier request, or known
       if (status == survey::kCopied || status == survey::kAlreadyDone) {
@@ -968,11 +975,12 @@ void Manager::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
   ++stats_.cuts_done;
   const Generation& a = g.active;
   if (a.stage == Stage::kComplete) {
-    // A rebuild: the meshes whose cut changed (a smaller error limit is finer).
+    // A rebuild: the meshes whose cut changed (a smaller error limit is finer); every mesh when the generation in use
+    // is UV-less (this one is for the UVs: the same cut, decoded again).
     n.changed.assign(meshes, 0);
     uint32_t changed = 0;
     for (uint32_t m = 0; m < meshes; ++m) {
-      if (m < a.cut.size() && n.cut[m] == a.cut[m]) continue;
+      if (!a.uv_less && m < a.cut.size() && n.cut[m] == a.cut[m]) continue;
       n.changed[m] = 1;
       ++changed;
       if (m >= a.cut.size()) continue;

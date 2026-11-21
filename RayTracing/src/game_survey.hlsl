@@ -15,7 +15,10 @@
 // The masked prepass (KIND_MASKED) has its own requests: ClaimMasks and CopyMasks capture the masks its batch reads
 // (see "Masks" near the end). At a base pass dispatch whose pixel shader binds the materials, KIND_ALBEDO's
 // ClaimAlbedo and CopyAlbedo capture the base colour and metallic of the materials its batch draws (see "Albedo" at
-// the end; stage 4).
+// the end; stage 4). At the environment's shadow depth mesh passes (KIND_SHADOW_MESH) the base pass's survey and decode
+// run as they are, but for the batch (from entry 0; an entry's group its element as it is), the counts' place
+// ($Globals +432) and the groups' origins (MassiveEnvironmentCullingGroups +4096); the texture coordinates are read
+// only when `texcoords` says the dispatch binds them (else the UVs are zero).
 // A status word is done for a request when it holds that request's ticket (+60 in the request; never 0), so the CPU can
 // give a word to a new request, with a new ticket, without clearing it first.
 // Reads through the game's descriptors are bounds-checked by the views; our own buffers are root descriptors, so
@@ -31,6 +34,7 @@
 #define KIND_BASE 4
 #define KIND_MASKED 5
 #define KIND_ALBEDO 6
+#define KIND_SHADOW_MESH 7
 
 struct ControlPoint { uint w[8]; };     // 32 bytes
 struct PrimitiveInfo { uint w[36]; };   // 144
@@ -115,6 +119,25 @@ cbuffer PixelGlobals : register(b3, space0) {  // the pixel shader's own $Global
   uint4 BatchedCounterLimits;  // +32: x the groups, z the first textures: the pixel shader's clamps
 };
 #define ARRAYS 0  // the control points alone (fingerprints)
+#elif KIND == KIND_SHADOW_MESH
+Buffer<uint2> BatchedMeshletsSRV : register(t0, space0);
+Buffer<uint> RearrangedIndirectDispatchMeshInstanceCountSRV : register(t1, space0);
+StructuredBuffer<ControlPoint> ControlPointsSRVs[] : register(t0, space1);
+StructuredBuffer<Meshlet> MeshletsSRVs[] : register(t0, space3);
+Buffer<uint> UniqueVertexIndicesSRVs[] : register(t0, space4);
+Buffer<uint> PrimitiveIndicesSRVs[] : register(t0, space5);
+Buffer<float> PositionsSRVs[] : register(t0, space6);
+Buffer<float2> TexcoordsSRVs[] : register(t0, space7);  // read only when `texcoords` (the variant binds them)
+cbuffer Globals : register(b0, space0) {
+  float4 MassiveEnvironmentOrigin;  // +0
+  uint4 GlobalsPadding[26];         // MeshShaderUtilsShadowParams at +16, ...
+  uint4 MassiveEnvironmentCounts;   // +432: y the batch
+};
+cbuffer MassiveEnvironmentCullingGroups : register(b2, space0) {  // the game's b2, or b3 in the deforming variant
+  uint4 CullingGroupsPadding[256];
+  float4 RenderDataPositions[128];  // +4096: float3 each, 16 bytes apart
+};
+#define ARRAYS 4  // meshlets, unique vertex indices, primitive indices, positions
 #else
 Buffer<uint2> BatchedMeshletsSRV : register(t0, space0);
 Buffer<uint> BatchedMeshletsOffset0 : register(t1, space0);
@@ -148,7 +171,7 @@ cbuffer Ours : register(b0, space99) {
   uint soup_total;      // base pass: the soup buffer's size in triangles: every write is checked against it
   uint groups_x;        // base pass: groups per row of the decode dispatch
   uint copies_bytes;    // base pass decode: our copies' size (Copies): every read is checked against it
-  uint ours_unused1;
+  uint texcoords;       // base pass and shadow mesh decode: 1 when the dispatch binds TexcoordsSRVs
 };
 
 static const uint kElements = 64;
@@ -222,6 +245,9 @@ uint WorkCount() {
   uint stride;
   BatchedNodesSRV.GetDimensions(available, stride);
   const uint count = RearrangedIndirectDispatchInstanceCountSRV[BatchableCountsParameters.x];
+#elif KIND == KIND_SHADOW_MESH
+  BatchedMeshletsSRV.GetDimensions(available);
+  const uint count = RearrangedIndirectDispatchMeshInstanceCountSRV[MassiveEnvironmentCounts.y];
 #else
   BatchedMeshletsSRV.GetDimensions(available);
   const uint start = BatchFirst();
@@ -237,6 +263,8 @@ uint EntryElement(uint i) {
   return CulledControlPointsSRV[i] >> 24;
 #elif KIND == KIND_LOD || KIND == KIND_MESHLET
   return BatchedNodesSRV[i].y >> 24;
+#elif KIND == KIND_SHADOW_MESH
+  return BatchedMeshletsSRV[i].x >> 24;  // as the game's shadow mesh shader: the element itself
 #else
   const uint global = BatchedMeshletsSRV[BatchFirst() + i].x >> 24;
   return global >= MassiveEnvironmentCounts.x ? global - MassiveEnvironmentCounts.x : kNotFound;
@@ -261,7 +289,7 @@ uint EntryElement(uint i) {
 #endif
     Survey.Store(survey_offset, KIND);
     Survey.Store2(survey_offset + 4, uint2(raw, scanned));
-#if KIND == KIND_BASE || KIND == KIND_MASKED || KIND == KIND_ALBEDO
+#if KIND == KIND_BASE || KIND == KIND_MASKED || KIND == KIND_ALBEDO || KIND == KIND_SHADOW_MESH
     Survey.Store2(survey_offset + 24, uint2(MassiveEnvironmentCounts.x, index));
 #elif KIND == KIND_MESHLET
     Survey.Store2(survey_offset + 24, uint2(BatchableCountsParameters.y, index));  // added to the local group
@@ -347,8 +375,9 @@ uint2 StructuredSize(uint which, uint element) {
     [unroll] for (uint a = 0; a < ARRAYS; ++a) Survey.Store2(at + 16 + a * 8, StructuredSize(a, element));
 #if KIND == KIND_CULLING
     Survey.Store2(at + 40, uint2(g_mips_sum, g_mips_xor));
-#elif KIND == KIND_BASE
-    Survey.Store3(at + 48, asuint(RenderDataPositions[element].xyz));  // as the mesh shader: b2 + 16 element
+#elif KIND == KIND_BASE || KIND == KIND_SHADOW_MESH
+    // As the mesh shader: the rendering groups' +16 element (base pass), the culling groups' +4096 + 16 element.
+    Survey.Store3(at + 48, asuint(RenderDataPositions[element].xyz));
 #elif KIND == KIND_MASKED
     Survey.Store(at + 16, RenderDataCounters[element].z);  // the group's first mask slot
 #endif
@@ -464,7 +493,7 @@ uint2 RequestState(uint r) {
 //   PlaceFromGame  (requests): mode 2: each mesh's first triangle within the group's soup (the sizes' prefix sum).
 //   DecodeFromGame (groups_x, rows, requests): mode 2: Decode, one group per entry.
 //   DecodeFinish   (1): per request its outcome, and the status word of every request done here.
-#if KIND == KIND_BASE
+#if KIND == KIND_BASE || KIND == KIND_SHADOW_MESH
 RWByteAddressBuffer Soup : register(u2, space99);
 RWByteAddressBuffer UvSoup : register(u3, space99);  // 12 bytes per soup slot: three half2 UVs
 ByteAddressBuffer Copies : register(t1, space99);    // our copies: the requests' cull data (68 bytes a meshlet)
@@ -557,7 +586,8 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
   s.vertex_count = ArraySize(4, element).x / 3;
   s.mesh_count = rest.z;
   s.soup_triangles = rest.y;
-  TexcoordsSRVs[NonUniformResourceIndex(element)].GetDimensions(s.texcoord_count);
+  s.texcoord_count = 0;  // none bound: the decode stores zero UVs
+  if (texcoords != 0) TexcoordsSRVs[NonUniformResourceIndex(element)].GetDimensions(s.texcoord_count);
   return 1;
 }
 

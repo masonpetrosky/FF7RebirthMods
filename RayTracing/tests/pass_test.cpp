@@ -1,5 +1,6 @@
 // Offline check of game_passes.hpp on shader containers dumped from a capture:
-// pass_test <dxcompiler folder> <container> <expected: culling|LOD|meshlet|base|masked|none> [<container> <expected> ...]
+// pass_test <dxcompiler folder> <container> <expected: culling|LOD|meshlet|base|masked|shadow|none> [<container> <expected>
+// ...] (shadow: the environment's shadow depth mesh passes)
 // A mesh shader the masked prepass's declarations match counts as the masked prepass only with a pixel shader that
 // reads the masks: shader_Pixel.bin beside the container (as the add-on decides per pipeline).
 // Exit code 0 when every container is classified as expected.
@@ -42,7 +43,8 @@ int main(int argc, char** argv) {
     }
     const std::string expected = argv[i + 1];
     const bool ok = code.size() > 0 && (std::string(ff7rt::PassName(kind)) == expected ||
-                                        (expected == "masked" && kind == ff7rt::PassKind::kMasked));
+                                        (expected == "masked" && kind == ff7rt::PassKind::kMasked) ||
+                                        (expected == "shadow" && kind == ff7rt::PassKind::kShadowMesh));
     std::printf("%-6s %s: %s%s%s\n", ok ? "ok" : "WRONG", argv[i], ff7rt::PassName(kind), why.empty() ? "" : " - ",
                 why.c_str());
     if (!ok) ++failures;

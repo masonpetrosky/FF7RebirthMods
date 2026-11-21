@@ -48,6 +48,8 @@ r cut ./build/cut_test.exe $C/cut_reference_f8775
 r cut_flat ./build/cut_test.exe $C/cut_reference_f7739_flat
 r flat_group ./build/flat_group_test.exe $C/survey_reference_f7739_flat $C/depth_f8775 $C/flatchain_f7739/eid_16382/cb_Mesh_View.bin "$@"
 r decode ./build/decode_test.exe $C/decode_reference_f8775 --cull $C/cut_reference_chain12
+r shadow_group ./build/shadow_group_test.exe $C/survey_reference_f8775_shadow $C/depth_f8775 \
+  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin "$@"
 r flat_table ./build/flat_table_test.exe
 r pass_times ./build/pass_times_test.exe
 r view_layout ./build/view_layout_test.exe "$D" $C
@@ -57,7 +59,7 @@ r view_layout ./build/view_layout_test.exe "$D" $C
 r draw_pipelines ./build/draw_pipelines_test.exe "$D" $C/draw_pipelines_f8775 $C/draw_pipelines_f7739 \
   $C/draw_pipelines_f10115
 # Every dumped environment shader and what it is (the main view's chains, the four base pass variants, the masked
-# prepass; none of the others).
+# prepass, the shadow mesh passes of Kalm and the cruise ship's capture 7739; none of the others).
 r pass ./build/pass_test.exe "$D" \
   $C/chain12_f8775/eid_2531/shader_Compute.bin none $C/chain12_f8775/eid_2570/shader_Compute.bin culling \
   $C/chain12_f8775/eid_2600/shader_Compute.bin LOD $C/chain12_f8775/eid_2622/shader_Compute.bin meshlet \
@@ -68,13 +70,17 @@ r pass ./build/pass_test.exe "$D" \
   $C/envshaders_f8775/eid_4564/shader_Mesh.bin masked $C/envshaders_f8775/eid_7451/shader_Compute.bin none \
   $C/envshaders_f8775/eid_8114/shader_Compute.bin none $C/envshaders_f8775/eid_8153/shader_Compute.bin none \
   $C/envshaders_f8775/eid_8187/shader_Compute.bin none $C/envshaders_f8775/eid_8221/shader_Compute.bin none \
-  $C/envshaders_f8775/eid_8293/shader_Compute.bin none $C/envshaders_f8775/eid_8631/shader_Mesh.bin none \
-  $C/envshaders_f8775/eid_8892/shader_Mesh.bin none $C/lodpasses_f8775/eid_2478/shader_Compute.bin LOD \
+  $C/envshaders_f8775/eid_8293/shader_Compute.bin none $C/envshaders_f8775/eid_8631/shader_Mesh.bin shadow \
+  $C/envshaders_f8775/eid_8892/shader_Mesh.bin shadow $C/lodpasses_f8775/eid_2478/shader_Compute.bin LOD \
   $C/lodpasses_f8775/eid_2500/shader_Compute.bin meshlet $C/masked_f8775/eid_4413/shader_Mesh.bin none \
   $C/masked_f8775/eid_4564/shader_Mesh.bin masked $C/meshdispatch_f8775/eid_11450/shader_Mesh.bin base \
   $C/meshdispatch_f8775/eid_11623/shader_Mesh.bin base $C/meshdispatch_f8775/eid_2334/shader_Compute.bin culling \
-  $C/meshdispatch_f8775/eid_4443/shader_Mesh.bin none $C/meshdispatch_f8775/eid_9390/shader_Mesh.bin none \
-  $C/meshdispatch_f8775_11450/eid_11450/shader_Mesh.bin base
+  $C/meshdispatch_f8775/eid_4443/shader_Mesh.bin none $C/meshdispatch_f8775/eid_9390/shader_Mesh.bin shadow \
+  $C/meshdispatch_f8775_11450/eid_11450/shader_Mesh.bin base \
+  $C/envpasses_f8775/e8211_ms.bin shadow $C/envpasses_f7739/e11010_ms.bin shadow \
+  $C/envpasses_f7739/e11270_ms.bin shadow $C/envpasses_f7739/e11400_ms.bin shadow \
+  $C/envpasses_f7739/e2755_ms.bin none $C/envpasses_f7739/e16350_ms.bin base \
+  $C/envpasses_f7739/e10957_cs.bin none $C/envpasses_f7739/e2857_cs.bin none
 printf 'mode %s\nfailed %s\n' $mode $failed > $O/run.txt
 if [ $failed -eq 0 ]; then echo "all passed"; else echo "$failed failed"; fi
 exit $failed

@@ -109,7 +109,9 @@ struct GroupData {
   uint32_t meshes() const { return static_cast<uint32_t>(mesh_infos.size() / 112); }
 };
 
-inline GroupData LoadGroup(const FakeGame& game, uint32_t element, uint64_t fingerprint) {
+// `decode`: the pass whose arrays the decode reads (the base pass, or a shadow mesh pass for a group no base pass draws).
+inline GroupData LoadGroup(const FakeGame& game, uint32_t element, uint64_t fingerprint,
+                           PassKind decode = PassKind::kBase) {
   GroupData d;
   d.element = element;
   d.fingerprint = fingerprint;
@@ -140,11 +142,11 @@ inline GroupData LoadGroup(const FakeGame& game, uint32_t element, uint64_t fing
   const std::vector<uint8_t> cull = array(PassKind::kMeshlet, 1);
   for (size_t i = 0; i + 68 <= cull.size(); i += 68) d.own_error.push_back(LoadAt<float>(cull, i + 32));
   d.group_indices = As<uint32_t>(array(PassKind::kMeshlet, 2));
-  d.meshlets = As<uint32_t>(array(PassKind::kBase, 1));
-  d.uvi = As<uint32_t>(array(PassKind::kBase, 2));
-  d.prims = As<uint32_t>(array(PassKind::kBase, 3));
-  d.positions = array(PassKind::kBase, 4);
-  d.texcoords = array(PassKind::kBase, 5);  // after the copied arrays: the decode's alone
+  d.meshlets = As<uint32_t>(array(decode, 1));
+  d.uvi = As<uint32_t>(array(decode, 2));
+  d.prims = As<uint32_t>(array(decode, 3));
+  d.positions = array(decode, 4);
+  d.texcoords = array(decode, 5);  // after the copied arrays: the decode's alone
   return d;
 }
 

@@ -147,6 +147,26 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
   g_manager.AtBaseDispatch(&data.work, game, heap, depth);
 }
 
+// An environment shadow depth mesh pass's dispatch: its bindings, for the survey at the list's close with the base
+// pass's (a group that no base pass draws is decoded here; docs/plan.md, "The environment's casters out of view").
+void AtShadowMeshDispatch(command_list* cmd_list, CommandListData& data) {
+  ++g_runs[static_cast<int>(ff7rt::PassKind::kShadowMesh)];
+  if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kShadowMesh)) return;
+  device* dev = cmd_list->get_device();
+  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  if (descriptors == nullptr) return;
+  ff7rt::survey::GameBindings game;
+  ID3D12DescriptorHeap* heap = nullptr;
+  std::string why;
+  if (!MakeBindings(dev, *descriptors, data.graphics, ff7rt::PassKind::kShadowMesh, shader_stage::mesh, &game, &heap,
+                    &why, data.current.groups_register)) {
+    NoteSkip(g_skipped_bindings, why);
+    return;
+  }
+  game.texcoords = game.texcoords && data.current.texcoords;
+  g_manager.AtBaseDispatch(&data.work, game, heap, ff7rt::capture::DepthInfo{});
+}
+
 // A masked prepass dispatch: its bindings, for the masks at the list's close.
 void AtMaskedDispatch(command_list* cmd_list, CommandListData& data) {
   ++g_runs[static_cast<int>(ff7rt::PassKind::kMasked)];
@@ -192,6 +212,9 @@ bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
   } else if (data->current.pass == ff7rt::PassKind::kMasked) {
     const Timer timer(kCbEnvironment);
     AtMaskedDispatch(cmd_list, *data);
+  } else if (data->current.pass == ff7rt::PassKind::kShadowMesh) {
+    const Timer timer(kCbEnvironment);
+    AtShadowMeshDispatch(cmd_list, *data);
   }
   return false;
 }
@@ -211,6 +234,9 @@ bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, res
   else if (kind == ff7rt::PassKind::kMasked &&
            (type == indirect_command::dispatch_mesh || type == indirect_command::unknown))
     AtMaskedDispatch(cmd_list, *data);
+  else if (kind == ff7rt::PassKind::kShadowMesh &&
+           (type == indirect_command::dispatch_mesh || type == indirect_command::unknown))
+    AtShadowMeshDispatch(cmd_list, *data);
   return false;
 }
 

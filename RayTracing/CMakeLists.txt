@@ -49,7 +49,7 @@ shader(kSrgbTable ../tests/srgb_table.hlsl cs_6_0 Main)  # the GPU's sRGB decode
 shader(kGpuCrashFault ../tests/gpu_crash_fault.hlsl cs_6_0 Main)
 # Our passes at the game's culling, LOD, meshlet and base passes and its masked prepass (game_survey.hlsl), one set
 # per pass kind.
-foreach(kind Culling=1 Lod=2 Meshlet=3 Base=4 Masked=5 Albedo=6)
+foreach(kind Culling=1 Lod=2 Meshlet=3 Base=4 Masked=5 Albedo=6 ShadowMesh=7)
   string(REPLACE "=" ";" parts ${kind})
   list(GET parts 0 name)
   list(GET parts 1 number)
@@ -62,6 +62,11 @@ shader(kSurveyBaseSize game_survey.hlsl cs_6_0 SizeFromGame KIND=4)
 shader(kSurveyBasePlace game_survey.hlsl cs_6_0 PlaceFromGame KIND=4)
 shader(kSurveyBaseDecode game_survey.hlsl cs_6_0 DecodeFromGame KIND=4)
 shader(kSurveyBaseDecodeFinish game_survey.hlsl cs_6_0 DecodeFinish KIND=4)
+# The same at the environment's shadow depth mesh passes.
+shader(kSurveyShadowMeshSize game_survey.hlsl cs_6_0 SizeFromGame KIND=7)
+shader(kSurveyShadowMeshPlace game_survey.hlsl cs_6_0 PlaceFromGame KIND=7)
+shader(kSurveyShadowMeshDecode game_survey.hlsl cs_6_0 DecodeFromGame KIND=7)
+shader(kSurveyShadowMeshDecodeFinish game_survey.hlsl cs_6_0 DecodeFinish KIND=7)
 # The masked prepass's masks (game_survey.hlsl, "Masks").
 shader(kSurveyMaskedClaim game_survey.hlsl cs_6_0 ClaimMasks KIND=5)
 shader(kSurveyMaskedCopyMasks game_survey.hlsl cs_6_0 CopyMasks KIND=5)
@@ -204,6 +209,10 @@ gpu_test(masked_scene_test tests/masked_scene_test.cpp ${MANAGER_TEST_SOURCES})
 # Offline check of a group whose prefabs have no LOD hierarchy, built without the LOD pass (tests/flat_group_test.cpp,
 # session 31): the cruise ship's group from capture 7739, copied, cut flat, decoded and given its BLASes.
 gpu_test(flat_group_test tests/flat_group_test.cpp ${MANAGER_TEST_SOURCES})
+
+# Offline check of a group no base pass draws, decoded at a shadow mesh pass (tests/shadow_group_test.cpp): Kalm's
+# group 77104 at its shadow pass 9787, with and without the texture coordinates.
+gpu_test(shadow_group_test tests/shadow_group_test.cpp ${MANAGER_TEST_SOURCES})
 
 # Offline check of the sun's visibility by ray tracing on the Kalm frame against the game's shadows
 # (tests/sun_shadow_test.cpp): no false shadows where we find an occluder, no acne where the game is lit.
