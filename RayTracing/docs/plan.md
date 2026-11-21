@@ -48,8 +48,8 @@ So we build the scene ourselves: the geometry, the materials at hit points and t
    the sky and ambient from what the game's indirect lighting pass (SampleGI) reads.
 3. **Effects**, each one its own stage and setting, each replacing the game's term at the pass that uses it:
    sun shadows (the directional light pass's shadow term), local-light shadows, ambient occlusion (the AO texture),
-   diffuse GI (SampleGI's indirect diffuse), reflections (SSR and the reflection composite), then a path-traced mode
-   (ReSTIR direct and indirect light).
+   diffuse GI (in place of the baked probe light SampleGI and the composite read: real time, every bounce; stage 5),
+   reflections (SSR and the baked reflection cubemaps), then a path-traced mode (ReSTIR direct and indirect light).
 4. **Denoising and upscaling.** Ray Reconstruction in place of the game's DLSS Super Resolution. The RR code moves
    here from NPC Motion's development build (never released). Open: NPC Motion's released DLSS fixes hook the same
    NGX calls by swapping the executable's pointers to `_nvngx.dll`'s `NVSDK_NGX_D3D12_CreateFeature` and
@@ -1106,15 +1106,59 @@ passes, skips and why; the GPU line has the AO pass's time.
   is the same as over the texture we left. In a frame of its own the same; the AO pass 0.58 ms on this GPU (1920 x
   1080, 2 rays).
 
+*In game (session 28, docs/recon.md).* Every first reader after the game's resolve got our pass; the flicker with
+ours below the A/A floor at the deck (0.00016 against 0.00037) and in The Hold (0.00009 against 0.00048); cost 0.45
+ms a frame at the deck, 0.55-0.65 ms in The Hold (limit 1.0); the user by Insert at the deck: "more shading where
+there should be and less shading where there shouldn't be". In The Hold ours is darker than the game's on 12% of the
+picture, the ceiling and the back wall: the game's ambient diffuse is its baked probe light x the AO, and its probes
+already hold each room's own light (recon, session 28), so a 500 cm AO counts the room twice. Not tuned against the
+bake: the user (2026-11-21) "If we're adding RTGI anyway, can't we replace the bake with real-time?", so stage 5
+replaces the probe light with ours and the AO's double count goes with it. *Stage 3 is closed as built:* our AO stays
+installed as it is (`RtAo=1`, Insert for the game's) until stage 5 takes over the ambient light.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Decide from stage 0 and 1 facts between:
 (a) baking each mesh's material into UV-space textures with the game's own pixel shaders (our mesh shader puts the
 mesh in UV space and feeds the game's pixel shader, which writes its G-buffer into our textures); (b) a world-space
 cache filled from the G-buffer where surfaces were seen; (c) a constant per material. Check: base colour returned at
 hits against the G-buffer for primary rays (P3R's check: median difference below 0.02).
 
-**Stage 5: ray-traced diffuse GI** (one bounce: sun, sky and local lights at the hit), denoised by RR.
+**Stage 5: real-time GI in place of the game's baked light** (rewritten 2026-11-21; it was "one bounce: sun, sky and
+local lights at the hit"). The user: "If we're adding RTGI anyway, can't we replace the bake with real-time?" The
+bake is static (one time of day's light, nothing that moves in it), its probes are metres apart (so it blurs
+occlusion and needs distance cubemaps and occluder triangles not to leak), and anything traced on top of it has to be
+fitted around it (stage 3's AO in The Hold).
 
-**Stage 6: ray-traced reflections.**
+*What the game does now (docs/recon.md, session 28).* SampleGI (Kalm 14538) evaluates the precomputed light
+environments per pixel: each probe an ambient cube of nine values (a colour and six directional intensities), the 8
+probes round the pixel blended in log space with weights from the trilinear position, a Chebyshev test against each
+probe's distance cubemap and its occluder triangles; it writes the irradiance for the pixel's normal into
+`EnvironmentIrradianceA` and a second one into `EnvironmentIrradianceB` (RGBA16F, pre-exposed, alpha 1 where valid).
+The composite (14568) evaluates the probes again and corrects its result toward A and B by their luminances (its
+diffuse = lerp(P, lum(P) x B / lum(B), w) x lum(B) / lum(X), P and X its own probe terms, w from their mismatch); then
+diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps) x a specular occlusion from the AO.
+
+*Design (to be refined at the stage's start, after stage 4).*
+- Rays: per pixel, cosine-weighted rays from the surface into the whole scene (the AO's rays, unlimited in length, the
+  same biases and alpha test); at a hit the material (stage 4) lit by the sun (a shadow ray), the sky, the local
+  lights, and the light that bounced more than once from an irradiance cache; a miss sees the sky.
+- Every bounce: an irradiance cache of our own, probes in nested grids round the camera (as DDGI and Lumen's radiance
+  cache: each probe's irradiance and distance moments in small octahedral maps), updated by rays every frame with the
+  cache itself lighting their hits, so it gathers every bounce over a few frames. The per-pixel rays give the detail and
+  contact the cache's spacing cannot; the cache gives what one bounce misses (sun through a door, off the floor, off
+  the wall).
+- Denoising: Ray Reconstruction, as the AO's.
+- Where it enters, decided first by an experiment in game: (a) ours written over `EnvironmentIrradianceA/B` after
+  SampleGI, if the composite's own probe terms then let it through (P close to X where both see the same probes); or
+  (b) the composite's pipeline patched at creation (its DXIL, as the Vegetation and Hair Fix patches the game's
+  shaders) to read ours in place of its probe term. Either way the AO the composite multiplies by becomes 1 for our
+  light (its rays have the visibility), and the AO texture keeps only what the game's lights read it for.
+- Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
+  converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
+  openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
+  the cost (its budget set from stage 4's ray costs).
+
+**Stage 6: ray-traced reflections**, in place of the game's baked reflection cubemaps (the composite's specular term)
+for the same reasons.
 
 **Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
 

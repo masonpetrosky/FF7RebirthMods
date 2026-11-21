@@ -1080,6 +1080,39 @@ noise runs are FF7RebirthMods' `captures/noise/2026-11-20-raytracing-*` (`noise_
   gaps; the roof's edge a sharp line across the stairs. No leak, no acne. No fault in this run. The raw frames of the
   three runs were deleted after the crops (15.9 GB).
 
+## Session 28 (2026-11-21 06:02-06:14, stage 3 build 1, c8657a9): our AO in game; the game's ambient light is baked
+
+Our AO in the game's AO texture (docs/plan.md, stage 3) with NPC Motion e0864bd (Ray Reconstruction model by the card:
+"preset F asked (Auto: NVIDIA GeForce RTX 5070 Ti, RTX 50 series, FP8 in hardware)"). Noise runs in FF7RebirthMods'
+`captures/noise/2026-11-21-ao-*` (`--only ao --rounds 2`), cost runs in its `captures/perf/2026-11-21-*-ao` (`--only 7`).
+- The log's first window: the game's AO resolves 1,088, first readers after them 1,029, our passes 1,029, none
+  skipped; pipelines: one resolve, three readers, every layout understood. (59 resolves had no reader after them in
+  their list: not looked into yet.)
+- The deck by the trees (sunset): the flicker only with ours 0.00016 against an A/A floor of 0.00037 (the game's AO
+  state had more, 0.00072). Ours against the game's: brighter on 2.2% against the scatter's 2.0%, darker on 2.1%
+  against 2.2%, median |difference| 0.0040 PQ against 0.0003: the shaded deck a little lighter (the game's AO is about
+  0.13 lower everywhere). Cost 0.45 ms a frame (GPU busy -0.50 ms with ours off), 85.8 fps. The user, switching by
+  Insert: "more shading where there should be and less shading where there shouldn't be".
+- The Hold: the flicker only with ours 0.00009 against a floor of 0.00048. Ours darker than the game's by over 0.05
+  PQ on 12.4% of the pixels against the scatter's 1.4%: the ceiling's beams and the wall and shelves behind the bar.
+  Cost 0.55-0.65 ms a frame (GPU busy -0.9 ms), 62 fps.
+- Frame pacing (the user saw VRR flicker): no frame over 1.5x the median at either spot; the interval changes by
+  1.1 ms (deck) and 1.7 ms (The Hold) from frame to frame on average, the same with our AO off; present mode "Hardware
+  Composed: Independent Flip" as in every run since 2026-11-15, the driver "G-SYNC active". Frame generation is off
+  (one present per rendered frame: 62 a second in The Hold), so the panel refreshes at 52-76 Hz there, where an OLED's
+  VRR flicker shows most; the user's frame generation setting, not ours.
+- Why ours is darker inside, from the ambient composite's shader (Kalm 14568): its ambient diffuse is (the
+  `AmbiguousLightB` texture + the probe light) x the AO (combined with the material's) x a multi-bounce factor from
+  the albedo (Jimenez's polynomial, at least 1); its reflections x a specular occlusion made from the same AO (Lagarde's
+  `saturate(pow(NoV + ao, exp2(-16 roughness - 1)) - 1 + ao)`). `AmbiguousLightA/B` are a 1x1 placeholder in Kalm. The
+  probe light is the game's precomputed light environments (SampleGI 14538 writes it per pixel into
+  `EnvironmentIrradianceA/B`; the composite blends its own probe evaluation with them by their luminances): 8 probes
+  round each pixel, each weighted by a Chebyshev test against its distance cubemap (moments x 100 cm: DDGI's probe
+  visibility) and by tests against occluder triangles, so no probe behind a wall lights a room. So a probe in The Hold
+  holds The Hold's baked light, its walls and ceiling already in it, and our 500 cm AO counts the enclosure again;
+  the game's screen-space AO leaves flat walls and ceilings alone. The user: replace the bake with real-time GI rather
+  than fit the AO around it (docs/plan.md, stage 5).
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).
