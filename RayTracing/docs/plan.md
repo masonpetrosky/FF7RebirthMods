@@ -1628,6 +1628,28 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   about 2.0 and 1.7 ms are expected there (measured per part in session 37's log). Neither one turn of the
   neighbours a frame (coherent reads) nor a read-only view of the records, nor pass 2 reusing pass 1's points, made
   the reuse cheaper: it is its arithmetic.
+  Session 37 (docs/recon.md): the cost passed (1.16 ms on the deck: sky 0.11, rays 0.66, reuse 0.39), but the user
+  found it "very noisy", "noisy even when the camera isn't moving", and at the Midship Market, under the canopy, ours
+  flickers 1.5x the game's at the median, 3.2x at the 90th percentile and 5.9x at the 99th on still pixels: wherever
+  light comes only by bouncing. One ray a pixel, even with eight neighbours', is too little light a frame there for Ray
+  Reconstruction to settle, and the reuse's shared samples make the noise blotchy, which a denoiser keeps.
+- *Step 2, revised after session 37 (2026-11-21): the probes are the light.* The brief's first design took per-pixel
+  rays for the light and an irradiance cache for the bounces after the first. Session 37 says per-pixel rays cannot be
+  the light at what we can afford: noise is what they leave where light comes only indirectly, which is where the
+  ambient light matters. So the cache becomes the light: dynamic irradiance probes (DDGI: Majercik et al. 2019,
+  "Dynamic Diffuse Global Illumination with Ray-Traced Irradiance Fields", and 2021, "Scaling Probe-Based Real-Time
+  Dynamic Global Illumination for Production"), the real-time form of what the game bakes (its light environments are
+  probes with Chebyshev visibility already, docs/recon.md session 28): grids of probes round the camera, each
+  tracing a few hundred rays a frame (the sun at their hits through a shadow ray, the sky at a miss, and the probes
+  themselves at their hits: every bounce over frames), its irradiance and distance moments in small octahedral maps
+  blended over frames; each pixel's ambient light the 8 probes round it, weighted by position, facing and their
+  Chebyshev visibility, as the game's are. Steady by construction (no per-pixel noise for Ray Reconstruction to
+  chase), and every bounce. What the probes' spacing cannot hold, contact and small-scale occlusion, our ray-traced
+  AO gives (stage 3), at a radius the probes' spacing sets so the two do not count the same enclosure twice (session
+  28). Step 2a's parts carry over: the sky fitted to the bake (with its blend capped, session 37), the hit shading
+  (albedo, normals, the sun's shadow ray), the composite's patch (B as the diffuse irradiance, the material's AO
+  kept), the add-on's wiring at SampleGI's dispatch. The per-pixel rays and the reuse leave the light (kept behind
+  `GiMode` for comparison until the probes pass). The brief's design and checks follow.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

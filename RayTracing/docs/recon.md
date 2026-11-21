@@ -1394,6 +1394,34 @@ and `perf_session.py --only 8 --profile 0` on the deck (16:50:02-16:50:13, 16:52
   and 0.94 at the 10th and 90th percentiles) and less orange (per channel 0.54 0.63 0.84): the lamps' light, which the
   bake holds and ours does not yet (step 2b); 26.3% of the pixels darker by over 0.05 PQ (the scatter's 1.9%).
 
+## Session 37 (2026-11-21 18:17-18:30, 0260ee3): step 2a build 2 in game; one ray a pixel is too noisy
+
+Installed at the user's OK (be1bc20 and its ini in `Backups\FF7Rebirth\2026-11-21-before-raytracing-session37`; the
+ini adds `GiReuse=1`). The cruise ship at the same sunset as session 36 (the sun 9842 3592 1030 lux). On the deck
+(`noise\deck`, `perf\deck`), the user's camera turn, then by the user's call the Midship Market under the canopy
+(`noise\market`); the lounge was not reached. Against build 2's in-game marks (docs/plan.md):
+- Runs: our pass at every SampleGI dispatch while on, nothing skipped, no error or GPU fault.
+- Cost, PASSED: GPU busy +1.20 and +1.16 ms with ours on (83.1 to 76 fps); the log's parts a pass: the sky 0.11 ms,
+  the rays 0.66, the reuse 0.39 (1.16). Session 36's 2.9 ms was mostly the old calibration.
+- A 19-second freeze (18:19:13-18:19:32, 1 frame presented): the present thread sat between the log's check line and
+  "Check image written" (check_7.bin, 1 MB), while the manager's lock and our callbacks took their usual times in
+  that window; the other 21 check images took 1-2 ms (session 36's 36: at most 4 ms). A file write on the present
+  thread waited, most likely behind the noise tool's 1 GB recording to the same disk. It may be what ended session
+  36's first run (no crash anywhere). Writing files off the present thread is the fix.
+- The sky, FAILED narrowly: still within 0.2% a window with the camera still, but during the user's turn red ranged
+  810-911 nits and blue 466-513 in one window (11-12%; 10% asked): no votes came for about 10 s while the camera faced
+  the ship's structures, and the next update, weighed by 1 - exp(-t / 10 s) with t the seconds since the last one,
+  counted for 63%. A cap on an update's share is the fix.
+- The flicker: on the deck (still camera) the clean recording passed (the flicker only with ours 0.00047 against an
+  A/A floor of 0.00045; the other overlapped the freeze). The user: "very noisy" turning the camera, then "noisy even
+  when the camera isn't moving". At the market, FAILED: the flicker only with ours 0.00101 and 0.00149 against a
+  floor of 0.00034; over the pixels still in every state (89% of the frame) ours flickers 1.50x the game's at the
+  median, 3.16x at the 90th percentile and 5.86x at the 99th (1.1x and 1.5x asked); one-frame spikes (5x their
+  neighbours) 520 and 1,319 against the game's 8-16. The excess covers what the canopy shades: the stall's back wall
+  and shelves, the balcony's underside, the stair's railing; light that comes only by bouncing, where one ray a pixel
+  (with eight neighbours') finds it seldom. Ray Reconstruction does not settle it even with the camera still, and the
+  reuse's samples, shared by neighbours, make the noise blotchy, which a denoiser keeps as if it were detail.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on
