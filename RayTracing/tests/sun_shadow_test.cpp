@@ -35,6 +35,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <string>
@@ -48,6 +49,7 @@
 #include "gpu.hpp"
 #include "kFakeSunPS.h"
 #include "kFakeSunVS.h"
+#include "kAoTrace.h"
 #include "kSunVisibility.h"
 #include "kSunVisibilityDetail.h"
 #include "sun_pass.hpp"
@@ -305,11 +307,12 @@ int main(int argc, char** argv) {
   if (argc < 9) {
     std::printf("usage: sun_shadow_test <survey reference> <depth folder> <View cbuffer> <draws reference> "
                 "<G-buffer A raw> <G-buffer B raw> <light attenuation raw> <DeferredLightUniforms cbuffer> [--gbv] "
-                "[--image <file>] [--detail <file>] [--hair-bias <cm>] [--shadow-draws <folder>]\n");
+                "[--image <file>] [--detail <file>] [--hair-bias <cm>] [--shadow-draws <folder>] "
+                "[--ao <the game's AO, R8 raw> [--ao-images <prefix>]]\n");
     return 2;
   }
   bool gbv = false, timing = false;  // --timing: no debug layer, for the GPU times as in the game
-  std::string image, detail, shadow_folder;
+  std::string image, detail, shadow_folder, game_ao_path, ao_images;
   float hair_bias = 8.0f;
   for (int i = 9; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
@@ -318,6 +321,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--detail" && i + 1 < argc) detail = argv[++i];
     if (std::string(argv[i]) == "--hair-bias" && i + 1 < argc) hair_bias = std::stof(argv[++i]);
     if (std::string(argv[i]) == "--shadow-draws" && i + 1 < argc) shadow_folder = argv[++i];
+    if (std::string(argv[i]) == "--ao" && i + 1 < argc) game_ao_path = argv[++i];
+    if (std::string(argv[i]) == "--ao-images" && i + 1 < argc) ao_images = argv[++i];
   }
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(gbv, !timing)) {
@@ -498,6 +503,113 @@ int main(int argc, char** argv) {
     return gpu.ReadArray<uint32_t>(out, size_t{width} * height);
   };
   std::vector<uint32_t> ours = trace();
+
+  // Stage 3 (docs/plan.md): ray-traced AO through the same scene, at 2 rays a pixel (one frame, and 16 frames' mean:
+  // what the temporal pass converges to with a still camera) against a reference of 1,024 rays a pixel, and the
+  // game's AO of the same frame (--ao). The sky (the sun's rays found it) is left out of the numbers.
+  if (!game_ao_path.empty()) {
+    ID3D12PipelineState* ao_pso = ff7rt::compute::MakePipeline(gpu.device, root, kAoTrace, sizeof(kAoTrace), "ao", &error);
+    const std::vector<uint8_t> game_ao_raw = ff7rt::test::ReadFile(game_ao_path);
+    check(ao_pso != nullptr && game_ao_raw.size() == size_t{width} * height, "the AO pass or the game's AO");
+    // AO's biases: along the normal 4 cm + 0.004 per cm of distance (twice the sun's: an AO ray grazes the surface's
+    // neighbours in every direction, a sun ray in one).
+    const float ao_bias[2] = {4.0f, 0.004f};
+    const auto ao_trace = [&](uint32_t rays, uint32_t frame) {
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->SetDescriptorHeaps(1, &heap);
+        list->SetComputeRootSignature(root);
+        list->SetPipelineState(ao_pso);
+        list->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
+        list->SetComputeRootShaderResourceView(1, manager.tlas()->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(2, manager.records()->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(3, manager.soup_uv()->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(4, manager.masks()->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(5, out->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(8, hits->GetGPUVirtualAddress());
+        list->SetComputeRootConstantBufferView(6, view->GetGPUVirtualAddress());
+        list->SetComputeRootConstantBufferView(9, light_cb->GetGPUVirtualAddress());
+        uint32_t constants[8] = {};
+        const float normal_bias = ao_bias[0], normal_scale = ao_bias[1], radius = 500.0f;
+        memcpy(constants + 0, &normal_bias, 4);
+        memcpy(constants + 1, &normal_scale, 4);
+        constants[2] = rays | (frame << 16);
+        memcpy(constants + 3, &radius, 4);
+        constants[4] = width;
+        manager.AlphaLimits(constants + 5);
+        list->SetComputeRoot32BitConstants(7, 8, constants, 0);
+        list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+      });
+      return gpu.ReadArray<float>(out, size_t{width} * height);
+    };
+    const size_t pixels = size_t{width} * height;
+    std::vector<double> reference(pixels, 0.0), mean16(pixels, 0.0);
+    for (uint32_t f = 0; f < 32; ++f) {  // 32 dispatches of 32 rays: 1,024 a pixel, each its own part of the sequence
+      const std::vector<float> a = ao_trace(32, f);
+      for (size_t i = 0; i < pixels; ++i) reference[i] += a[i] / 32.0;
+    }
+    std::vector<float> one;
+    for (uint32_t f = 0; f < 16; ++f) {
+      const std::vector<float> a = ao_trace(2, f);
+      if (f == 0) one = a;
+      for (size_t i = 0; i < pixels; ++i) mean16[i] += a[i] / 16.0;
+    }
+    std::vector<double> d1, d16, dgame;
+    double sum_ref = 0, sum_game = 0;
+    double sx = 0, sy = 0, sxx = 0, sxy = 0;  // the game's AO against the reference: a least-squares line
+    uint32_t surface = 0;
+    for (size_t i = 0; i < pixels; ++i) {
+      if (ours[i] == 3) continue;  // the sky
+      ++surface;
+      const double game = game_ao_raw[i] / 255.0;
+      d1.push_back(std::fabs(one[i] - reference[i]));
+      d16.push_back(std::fabs(mean16[i] - reference[i]));
+      dgame.push_back(game - reference[i]);
+      sum_ref += reference[i];
+      sum_game += game;
+      sx += reference[i];
+      sy += game;
+      sxx += reference[i] * reference[i];
+      sxy += reference[i] * game;
+    }
+    const auto mean_of = [](const std::vector<double>& v) {
+      double s = 0;
+      for (const double x : v) s += x;
+      return v.empty() ? 0.0 : s / v.size();
+    };
+    const auto percentile = [](std::vector<double> v, double p) {
+      if (v.empty()) return 0.0;
+      std::sort(v.begin(), v.end());
+      return v[std::min(v.size() - 1, static_cast<size_t>(p * v.size()))];
+    };
+    const double m1 = mean_of(d1), m16 = mean_of(d16), p16 = percentile(d16, 0.99);
+    const double fit_n = surface, slope = (fit_n * sxy - sx * sy) / std::max(1e-9, fit_n * sxx - sx * sx),
+                 intercept = (sy - slope * sx) / std::max(1.0, fit_n);
+    std::printf("AO: the game's against the reference as a line: game = %.3f + %.3f x ours (at ours 1: %.3f); ours "
+                "over 0.95 on %.1f%% of the surface, the game's on %.1f%%\n",
+                intercept, slope, intercept + slope,
+                100.0 * std::count_if(reference.begin(), reference.end(), [](double v) { return v > 0.95; }) / pixels,
+                100.0 * std::count_if(game_ao_raw.begin(), game_ao_raw.end(), [](uint8_t v) { return v > 242; }) /
+                    pixels);
+    std::printf("AO (stage 3): %u surface pixels; the reference (1,024 rays a pixel, 500 cm) mean %.3f, the game's "
+                "%.3f (the game's minus the reference: mean %+.3f, median %+.3f); 2 rays a pixel: one frame's "
+                "|difference| mean %.3f (99th percentile %.3f), 16 frames' mean %.3f (99th percentile %.3f)\n",
+                surface, surface ? sum_ref / surface : 0.0, surface ? sum_game / surface : 0.0, mean_of(dgame),
+                percentile(dgame, 0.5), m1, percentile(d1, 0.99), m16, p16);
+    check(m16 <= 0.02 && p16 <= 0.10, "the AO's 16 frames against the reference: mean " + std::to_string(m16) +
+                                          ", 99th percentile " + std::to_string(p16));
+    if (!ao_images.empty()) {  // the AO as 8-bit grayscale raw (width x height), for tools/ao_images.py
+      const auto save = [&](const char* suffix, const auto& v) {
+        std::vector<uint8_t> bytes(pixels);
+        for (size_t i = 0; i < pixels; ++i)
+          bytes[i] = static_cast<uint8_t>(std::clamp(double(v[i]), 0.0, 1.0) * 255 + 0.5);
+        std::ofstream(ao_images + suffix, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), pixels);
+      };
+      save("_reference.raw", reference);
+      save("_one.raw", one);
+      save("_mean16.raw", mean16);
+    }
+    ao_pso->Release();
+  }
   // The sun's shadow passes' casters (stage 2 build 3): a check with them too (their masked ones' masks in), traced
   // again. What only they shadow are the casters the base pass does not draw (Kalm: 54 characters and 26 props out of
   // its view); every pixel shadowed without them stays shadowed (the same characters, through the other pass's draw).

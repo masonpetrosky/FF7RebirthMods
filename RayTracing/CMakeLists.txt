@@ -72,6 +72,8 @@ shader(kSunVisibility sun_shadow.hlsl cs_6_5 Visibility)
 shader(kSunVisibilityDetail sun_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis
 shader(kSunVS sun_shadow.hlsl vs_6_5 SunVS PIXEL=1)  # the game's form: into the light attenuation texture
 shader(kSunPS sun_shadow.hlsl ps_6_5 SunPS PIXEL=1)
+# Stage 3: ray-traced ambient occlusion (offline form).
+shader(kAoTrace ao.hlsl cs_6_5 Trace)
 # The offline test's stand-in for the game's sun draw (tests/fake_sun.hlsl).
 shader(kFakeSunVS ../tests/fake_sun.hlsl vs_6_0 FakeVS)
 shader(kFakeSunPS ../tests/fake_sun.hlsl ps_6_0 FakePS)
