@@ -90,7 +90,7 @@ void WriteDecodeRequest(void* destination, const DecodeRequest& request);
 // round may use pool slots first_slot to first_slot + kMaskClaims - 1, of `slots` in the pool.
 constexpr uint32_t kMaskMaterials = 4096;
 constexpr uint32_t kMaskClaims = 64;
-constexpr uint32_t kMaskListBytes = 16 + kMaskClaims * 12;  // count, 3 unused, claims (element, material), records
+constexpr uint32_t kMaskListBytes = 16 + kMaskClaims * 12;  // count, copied, found, 1 unused, claims, records
 constexpr uint32_t kMaskSlotBytes = 32768;                  // 512 x 512 bits
 constexpr uint32_t kMaskOpaque = 0x40000000u, kMaskTransparent = 0x40000001u, kMaskClaimed = 0x80000000u,
                    kMaskMasked = 0xC0000000u;  // masked | (height - 1) << 21 | (width - 1) << 12 | slot

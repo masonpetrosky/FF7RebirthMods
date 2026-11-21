@@ -408,7 +408,7 @@ void Initialize(HMODULE module) {
   g_settings.blas_builds_per_frame = static_cast<uint32_t>(std::clamp(ReadIniInt(L"BlasBuildsPerFrame", 64), 1, 100000));
   g_settings.blas_triangles_per_frame =
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"BlasTrianglesPerFrame", 1 << 19), 1024, 1 << 28));
-  g_settings.mask_slots = static_cast<uint32_t>(std::clamp(ReadIniInt(L"MaskSlots", 1024), 64, 4096));
+  g_settings.mask_slots = static_cast<uint32_t>(std::clamp(ReadIniInt(L"MaskSlots", 2048), 64, 4096));
   g_settings.albedo_tiles = static_cast<uint32_t>(std::clamp(ReadIniInt(L"AlbedoTiles", 4096), 64, 16384));
   g_settings.albedo_sections = static_cast<uint32_t>(std::clamp(ReadIniInt(L"AlbedoSections", 16384), 64, 65536));
   // Stage 2 and 3: the scene every frame, for our sun shadows and our AO.

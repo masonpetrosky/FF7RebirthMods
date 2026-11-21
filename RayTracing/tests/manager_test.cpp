@@ -449,6 +449,13 @@ int main(int argc, char** argv) {
     if (reached) check(gaps == 0, what + ": a group was not ready in " + std::to_string(gaps) + " frames");
     return reached;
   };
+  // 40 frames (every quarantine over), then on until no capture round is in flight and no status word is in use or in
+  // its quarantine (at most 400 more).
+  const auto settle = [&]() {
+    for (int i = 0; i < 40; ++i) frames.Run();
+    for (int i = 0; i < 400 && (manager.capture_rounds_in_flight() != 0 || manager.status_words_in_use() != 0); ++i)
+      frames.Run();
+  };
   const auto run_check = [&](const std::string& what) {
     const size_t before = frames.checks.size();
     manager.RequestCheck();
@@ -719,9 +726,10 @@ int main(int argc, char** argv) {
     out.write(reinterpret_cast<const char*>(frames.checks[0].image.data()), frames.checks[0].image.size() * 4);
     std::printf("check image: %u x %u samples -> %s\n", header[0], header[1], image_path.c_str());
   }
-  // Settle (every quarantine over), then what is in use.
+  // Settle (every quarantine over, and no capture round in flight: a group whose rounds claim nothing gets a few in
+  // quick succession, one in each list, then waits), then what is in use.
   frames.draws = false;
-  for (int i = 0; i < 40; ++i) frames.Run();
+  settle();
   frames.draws = true;
   uint64_t in_use_a[5];
   manager.InUse(in_use_a);
@@ -878,7 +886,7 @@ int main(int argc, char** argv) {
   verify(g13, cut_a13, &stored, "D");
   check(serial(g13) == serial_a13 && blas_of(g13) == blas_a13, "D: group 13 was rebuilt");
   frames.draws = false;
-  for (int i = 0; i < 40; ++i) frames.Run();
+  settle();
   frames.draws = true;
   uint64_t in_use_d[5];
   manager.InUse(in_use_d);
@@ -957,7 +965,7 @@ int main(int argc, char** argv) {
   verify(g13, cut_a13, &stored, "E (back)");
   check(stored == stored_a[g13.element], "E: group 13's triangles are not stored as in A");
   frames.draws = false;
-  for (int i = 0; i < 40; ++i) frames.Run();
+  settle();
   frames.draws = true;
   uint64_t in_use_e[5];
   manager.InUse(in_use_e);

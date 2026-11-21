@@ -60,8 +60,9 @@ struct Settings {
   uint32_t stuck_frames = 300;
   // BLAS builds recorded a frame, at most (at least one: a prefab larger than the triangle budget is built alone).
   uint32_t blas_builds_per_frame = 64, blas_triangles_per_frame = 1u << 19;  // ~1.5 ms of CPU at 64 builds
-  // Masks of the environment's masked materials: slots of 32 KB in the pool (survey::kMaskSlotBytes).
-  uint32_t mask_slots = 1024;
+  // Masks of the environment's masked materials: slots of 32 KB in the pool (survey::kMaskSlotBytes). Session 30 held
+  // up to 811 of 1,024 on the cruise ship's deck, with rounds not planned for want of room.
+  uint32_t mask_slots = 2048;
   // Stage 4: the environment's base colour and metallic, a tile of 16 KB a material (survey::kAlbedoTileBytes).
   uint32_t albedo_tiles = 4096;
   // Stage 4: the characters' and props' sections' albedo, a slot of 32 bytes a section (survey::kSectionBytes).
@@ -316,12 +317,13 @@ class Manager {
     uint64_t draws = 0, draw_triangles = 0, draws_no_room = 0, draw_inactive = 0, draw_bones_out = 0;
     uint64_t draw_geometry = 0;       // sections whose geometry ran (built or refit; a kept prop's does not)
     uint64_t draw_counters_read = 0;  // their counters read back: equals draw_geometry once all are back
-    // Masks: rounds read back (those that claimed a material), materials captured by kind, rounds not planned for
-    // want of pool slots or arena.
-    uint64_t mask_rounds = 0, mask_rounds_claimed = 0, masks_masked = 0, masks_opaque = 0, masks_transparent = 0;
-    uint64_t masks_no_room = 0;
+    // Masks: rounds read back (those whose list drew their group, those that claimed a material), materials captured
+    // by kind, rounds not planned for want of pool slots or arena.
+    uint64_t mask_rounds = 0, mask_rounds_found = 0, mask_rounds_claimed = 0;
+    uint64_t masks_masked = 0, masks_opaque = 0, masks_transparent = 0, masks_no_room = 0;
     // Albedo (stage 4): the same for the base colour and metallic: materials with a tile, without a base colour.
-    uint64_t albedo_rounds = 0, albedo_rounds_claimed = 0, albedo_tiles = 0, albedo_none = 0, albedo_no_room = 0;
+    uint64_t albedo_rounds = 0, albedo_rounds_found = 0, albedo_rounds_claimed = 0;
+    uint64_t albedo_tiles = 0, albedo_none = 0, albedo_no_room = 0;
     // The sections' albedo (stage 4): slots taken, wanted with none free, cleared for their new section; scenes whose
     // pass sampled; sections with no mesh record (no room: no albedo either).
     uint64_t section_slots_taken = 0, section_no_room = 0, section_resets = 0, section_samplings = 0;
@@ -472,6 +474,8 @@ class Manager {
   bool AlbedoOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_t>* tiles);
   uint32_t mask_slots_in_use() const { return static_cast<uint32_t>(mask_alloc_.in_use() / 256); }
   uint32_t albedo_tiles_in_use() const { return static_cast<uint32_t>(albedo_alloc_.in_use() / 256); }
+  // Masks and albedo rounds planned and not read back yet (each holds its pool slots, its list and a status word).
+  uint32_t capture_rounds_in_flight();
 
  private:
   static constexpr uint32_t kSlots = 1024;              // records in flight
@@ -598,14 +602,19 @@ class Manager {
     Generation active, next;  // in use (kComplete, or kNone before the first is done); being built
     // Captures of its materials through the game's own tables (game_survey.hlsl): its masks at the masked prepass
     // ("Masks"), its base colour and metallic at the base pass ("Albedo", stage 4). Each a table of records in work_
-    // (zeroed in the list of its first round), the pool slots its materials hold, the round in flight.
+    // (zeroed in the list of its first round), the pool slots its materials hold, the round in flight. The game
+    // records a pass in several parallel lists and a round runs in one (its claims, copies and readback in order):
+    // each goes to the list that closes `target`-th in its frame among those with dispatches of its pass, and one
+    // that claims nothing moves the next to the following list (session 30: rounds in the first list alone never
+    // reached the materials the other seven drew).
     struct Capture {
       Range table;
       std::vector<uint32_t> slots;
-      uint64_t seen_frame = 0;   // the last survey of its pass that found the group
-      uint64_t round_frame = 0;  // when the last round was read back, and what it claimed
-      uint32_t round_claims = 0;
-      uint32_t version = 0;      // rounds that captured something
+      uint64_t seen_frame = 0;    // the last survey of its pass that found the group
+      uint64_t next_round = 0;    // the frame its next round is due (Manager::EndRound)
+      uint32_t target = 0;        // the list (in close order) its next round goes to, modulo the lists in a frame
+      uint32_t empty_rounds = 0;  // rounds in a row that claimed nothing
+      uint32_t version = 0;       // rounds that captured something
       struct Round {
         bool active = false;
         uint32_t status_word = kNoWord, ticket = 0, first_slot = 0;
@@ -1171,7 +1180,16 @@ class Manager {
   static constexpr uint32_t kCaptureRoundsPerClose = 4;  // per kind
   static constexpr uint64_t kCaptureSeenFrames = 300;  // a group gets rounds while a survey of its pass found it lately
   static constexpr uint64_t kCaptureRoundFrames = 10;  // after a round that claimed something
-  static constexpr uint64_t kCaptureIdleFrames = 120;  // after one that claimed nothing
+  static constexpr uint64_t kCaptureRetryFrames = 1;   // after one that claimed nothing: in the next list
+  static constexpr uint32_t kCaptureEmptyRounds = 16;  // in a row (twice round the game's eight lists), then idle
+  static constexpr uint64_t kCaptureIdleFrames = 120;
+  // Per capture kind (masks, albedo): the lists with dispatches of its pass closed in this frame so far, and in the
+  // last frame that had any (at least 1).
+  struct CaptureCloses {
+    uint64_t frame = ~0ull;
+    uint32_t count = 0, lists = 1;
+  };
+  CaptureCloses capture_closes_[2];
   StatusWords copy_words_, work_words_;
   uint32_t next_ticket_ = 1, next_serial_ = 1;
   uint64_t next_submit_order_ = 0;

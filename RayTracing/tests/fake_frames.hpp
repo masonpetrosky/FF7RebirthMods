@@ -102,6 +102,10 @@ class FakeFrames {
   // submitted before it (the game records lists on several threads and closes them in another order than it submits
   // them): the frame's list's base pass survey then finds each decode request done by that one.
   bool late_base_list = false;
+  // When set, a split pass's second dispatch (FakeGame::SplitBatches) goes into a list of its own, closed and
+  // submitted after the frame's list, as the game records a pass in several parallel lists (session 30: a capture
+  // round ran in the first list to close alone, and the materials only the others drew were never captured).
+  bool split_list = false;
   // A lighting list after the frame's list: the scene of the frame's view at the sun's draw, as in game (no pass).
   bool sun_scene = false;
   // When set, runs in that list where our pass would (after the scene, the game's heap bound), with the scene.
@@ -190,15 +194,18 @@ class FakeFrames {
     }
     for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
       if (manager_.Wants(kind)) manager_.AtChainDispatch(list, &work_, game_.bindings[static_cast<int>(kind)]);
-    // (A split pass, FakeGame::SplitBatches: its second dispatch right after the first, as the game draws them.)
+    // (A split pass, FakeGame::SplitBatches: its second dispatch right after the first, as the game draws them, or
+    // in a list of its own with split_list.)
     const int kMk = static_cast<int>(PassKind::kMasked), kAl = static_cast<int>(PassKind::kAlbedo);
-    if (masked && manager_.Wants(PassKind::kMasked)) {
+    const bool masked_now = masked && manager_.Wants(PassKind::kMasked);
+    const bool albedo_now = base && game_.has[kAl] && manager_.Wants(PassKind::kAlbedo);
+    if (masked_now) {
       manager_.AtMaskedDispatch(&work_, game_.bindings[kMk], game_.heap);
-      if (game_.has_split[kMk]) manager_.AtMaskedDispatch(&work_, game_.split[kMk], game_.heap);
+      if (game_.has_split[kMk] && !split_list) manager_.AtMaskedDispatch(&work_, game_.split[kMk], game_.heap);
     }
-    if (base && game_.has[kAl] && manager_.Wants(PassKind::kAlbedo)) {
+    if (albedo_now) {
       manager_.AtAlbedoDispatch(&work_, game_.bindings[kAl], game_.heap);
-      if (game_.has_split[kAl]) manager_.AtAlbedoDispatch(&work_, game_.split[kAl], game_.heap);
+      if (game_.has_split[kAl] && !split_list) manager_.AtAlbedoDispatch(&work_, game_.split[kAl], game_.heap);
     }
     if (base && manager_.Wants(PassKind::kBase))
       manager_.AtBaseDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kBase)], game_.heap, depth_info);
@@ -230,6 +237,22 @@ class FakeFrames {
     manager_.AtExecute(gpu_.queue(), &work_);
     ID3D12CommandList* lists[] = {list};
     gpu_.queue()->ExecuteCommandLists(1, lists);
+    ID3D12CommandAllocator* split_allocator = nullptr;
+    ID3D12GraphicsCommandList* second_list = nullptr;
+    const bool split_masked = split_list && masked_now && game_.has_split[kMk];
+    const bool split_albedo = split_list && albedo_now && game_.has_split[kAl];
+    if (split_masked || split_albedo) {
+      gpu_.NewList(&split_allocator, &second_list);
+      second_list->SetDescriptorHeaps(1, &game_.heap);
+      capture::ListWork split_work;
+      if (split_masked) manager_.AtMaskedDispatch(&split_work, game_.split[kMk], game_.heap);
+      if (split_albedo) manager_.AtAlbedoDispatch(&split_work, game_.split[kAl], game_.heap);
+      manager_.AtClose(second_list, &split_work);
+      second_list->Close();
+      manager_.AtExecute(gpu_.queue(), &split_work);
+      ID3D12CommandList* split_lists[] = {second_list};
+      gpu_.queue()->ExecuteCommandLists(1, split_lists);
+    }
     ID3D12CommandAllocator* sun_allocator = nullptr;
     ID3D12GraphicsCommandList* sun_list = nullptr;
     if (sun_scene) SunScene(&sun_allocator, &sun_list);
@@ -252,7 +275,7 @@ class FakeFrames {
     }
     for (IUnknown* u :
          std::initializer_list<IUnknown*>{list, allocator, sun_list, sun_allocator, shadow_list, shadow_allocator,
-                                          base_list, base_allocator})
+                                          base_list, base_allocator, second_list, split_allocator})
       compute::Release(u);
     for (auto& [a, l] : draw_lists_made) {
       compute::Release(l);

@@ -601,8 +601,8 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
 // RenderDataCounters[element].z + material, clamped to PixelCounts.x - 1, and so do we.
 // Mask requests (64 bytes each in Requests, one per group a round): fingerprint (two words), +8 mode (3), +12 status
 // word (the ticket once a dispatch found the group), +16 the group's table in the arena (kMaterials records), +20 this
-// round's claim list in the arena (kListBytes: count, the claims copied so far, two words unused, kClaims (element,
-// material) pairs, then kClaims final records for the CPU), +24 the round's first slot in the pool (its kClaims slots
+// round's claim list in the arena (kListBytes: count, the claims copied so far, 1 once a dispatch found the group, a
+// word unused, kClaims (element, material) pairs, then kClaims final records for the CPU), +24 the round's first slot in the pool (its kClaims slots
 // follow), +28 the pool's slot count, +60 the ticket. A round runs in every dispatch of the list that draws its group
 // (each draws only some of a group's materials, through tables of its own): each adds its own claims, copies them
 // and moves the copied count on (2026-11-21: a round ran in the first such dispatch alone, so the others' materials
@@ -612,7 +612,8 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
 //   CopyMasks (kClaims, requests): each claim this dispatch made (past the copied count), its mask at the first mip no
 //                    larger than kMaskSide, one bit a texel (at least 0.5: the game's shadow pass's test), into slot
 //                    first + claim; its record into the table.
-//   MasksFinish (1): per request its element (or not here); for every request found here its status word, and its
+//   MasksFinish (1): per request its element (or not here); for every request found here its status word, its
+//                    list marked found (the CPU moves a round that found nothing to another list), and its
 //                    copied count moved to its claims.
 // A record: 0 not captured (rays take it as opaque), kOpaque (every texel kept: the game's placeholder), kTransparent
 // (none kept), kClaimed (in this list's round), or kMasked | (height - 1) << 21 | (width - 1) << 12 | slot.
@@ -731,6 +732,7 @@ groupshared uint g_any;  // OR
   if (element == kNotFound) return;
   Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
   Arena.Store(list + 4, min(Arena.Load(list), kClaims));  // the next dispatch copies only its own claims
+  Arena.Store(list + 8, 1);
 }
 #endif
 
@@ -865,5 +867,6 @@ float3 ToSrgb(float3 c) {
   if (element == kNotFound) return;
   Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
   Arena.Store(list + 4, min(Arena.Load(list), kClaims));  // the next dispatch copies only its own claims
+  Arena.Store(list + 8, 1);
 }
 #endif

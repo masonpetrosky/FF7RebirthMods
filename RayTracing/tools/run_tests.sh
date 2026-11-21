@@ -38,6 +38,8 @@ r manager ./build/manager_test.exe $C/survey_reference_f8775 $C/cut_reference_ch
   $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin --draws $C/draws_f8775 "$@"
 r masked_scene ./build/masked_scene_test.exe $C/survey_reference_masked $C/depth_f8775 \
   $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin "$@"
+r masked_scene_lists ./build/masked_scene_test.exe $C/survey_reference_masked $C/depth_f8775 \
+  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin --split-list "$@"
 r rt ./build/rt_test.exe $C/rt_reference_f8775
 r draws ./build/draws_test.exe $C/draws_f8775
 r survey ./build/survey_test.exe $C/survey_reference_f8775

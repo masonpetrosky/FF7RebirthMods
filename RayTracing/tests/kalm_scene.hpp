@@ -30,6 +30,8 @@ class KalmScene {
   // as the game draws a group's meshes in several, the first with `split_share` of every batch's entries.
   bool split_captures = false;
   double split_share = 0.5;
+  // With split_captures: the second dispatches in a list of their own (FakeFrames::split_list).
+  bool split_lists = false;
 
   KalmScene() = default;
   KalmScene(const KalmScene&) = delete;
@@ -60,6 +62,7 @@ class KalmScene {
           return false;
         }
     frames_ = std::make_unique<FakeFrames>(gpu, game, manager, check, &draws);
+    frames_->split_list = split_lists;
     if (!frames_->Load(depth_folder, view_file)) {
       *error = "no scene depth or View";
       return false;

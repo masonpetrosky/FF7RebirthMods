@@ -1517,6 +1517,44 @@ std::vector<std::string> Manager::Report() {
            d(n.check_skipped_touched, o.check_skipped_touched), d(n.processed, o.processed), d(n.stale, o.stale),
            d(n.no_slot, o.no_slot), d(n.dropped_slots, o.dropped_slots));
   lines.push_back(line);
+  // Generations in one stage longer than stuck_frames, by what they wait for (session 30: 7 groups building for
+  // minutes): copies at a chain pass (and of them, groups that pass never found), the base pass (cut, size, decode),
+  // BLAS builds; the first such group in detail.
+  uint32_t stuck = 0, copy_waits[3] = {}, never_seen[3] = {}, base_waits = 0, build_waits = 0;
+  const Group* first_stuck = nullptr;
+  for (const auto& [fp, g] : groups_) {
+    const Generation& gen = g.next;
+    if (gen.stage == Stage::kNone || frame_ - gen.since < settings_.stuck_frames) continue;
+    ++stuck;
+    if (first_stuck == nullptr) first_stuck = &g;
+    if (gen.stage == Stage::kCopying) {
+      for (const int k : {kC, kL, kM}) {
+        copy_waits[k - kC] += !g.copy[k].done;
+        never_seen[k - kC] += !g.copy[k].done && !g.seen[k];
+      }
+    } else if (gen.stage == Stage::kBuild) {
+      ++build_waits;
+    } else {
+      ++base_waits;
+    }
+  }
+  if (first_stuck != nullptr) {
+    static constexpr const char* kStageNames[] = {"none",     "copying",         "cutting", "sizing",
+                                                  "decoding", "building BLASes", "complete"};
+    const Group& g = *first_stuck;
+    snprintf(line, sizeof(line),
+             "Groups in one stage longer than %u frames: %u, waiting for copies %u (at the culling pass %u, of them "
+             "never found there %u; LOD %u, never found %u; meshlet %u, never found %u), for the base pass (cut, size "
+             "or decode) %u, for BLAS builds %u. The first: group %016llx %s for %llu frames (a %s), found by the "
+             "culling, LOD, meshlet and base passes: %d %d %d %d, last found %llu frames ago.",
+             settings_.stuck_frames, stuck, stuck - base_waits - build_waits, copy_waits[0], never_seen[0],
+             copy_waits[1], never_seen[1], copy_waits[2], never_seen[2], base_waits, build_waits,
+             static_cast<unsigned long long>(g.fingerprint), kStageNames[static_cast<int>(g.next.stage)],
+             static_cast<unsigned long long>(frame_ - g.next.since),
+             g.active.stage == Stage::kComplete ? "rebuild" : "first build", g.seen[kC], g.seen[kL], g.seen[kM],
+             g.seen[kB], static_cast<unsigned long long>(frame_ - g.last_frame));
+    lines.push_back(line);
+  }
   // The capture's work runs in many frames: per frame on average. The check's runs once a window: per check.
   // Frames here are presents (with frame generation two per game frame).
   const uint64_t frames = std::max<uint64_t>(frame_ - reported_frame_, 1);
@@ -1641,22 +1679,24 @@ std::vector<std::string> Manager::Report() {
     albedo_groups += g.albedo.seen_frame != 0 && frame_ - g.albedo.seen_frame <= kCaptureSeenFrames;
   }
   snprintf(line, sizeof(line),
-           "Masks this window: masked prepass surveys %llu, groups it found lately %u; rounds %llu (%llu claimed "
-           "materials), materials captured: masked %llu, opaque %llu, transparent %llu, not planned for want of room %llu; pool slots in "
-           "use %u of %u.",
+           "Masks this window: masked prepass surveys %llu, groups it found lately %u; rounds %llu (in a list that "
+           "drew their group %llu, claimed materials %llu), materials captured: masked %llu, opaque %llu, "
+           "transparent %llu, not planned for want of room %llu; pool slots in use %u of %u.",
            d(n.surveys[Index(PassKind::kMasked)], o.surveys[Index(PassKind::kMasked)]), masked_groups,
-           d(n.mask_rounds, o.mask_rounds), d(n.mask_rounds_claimed, o.mask_rounds_claimed),
+           d(n.mask_rounds, o.mask_rounds), d(n.mask_rounds_found, o.mask_rounds_found),
+           d(n.mask_rounds_claimed, o.mask_rounds_claimed),
            d(n.masks_masked, o.masks_masked), d(n.masks_opaque, o.masks_opaque),
            d(n.masks_transparent, o.masks_transparent), d(n.masks_no_room, o.masks_no_room),
            static_cast<unsigned>(mask_alloc_.in_use() / 256), std::min<uint32_t>(settings_.mask_slots, 4096));
   lines.push_back(line);
   snprintf(line, sizeof(line),
            "Albedo this window (stage 4): base pass surveys of the materials %llu, groups they found lately %u; rounds "
-           "%llu (%llu claimed materials), materials captured: with a tile %llu, without a base colour %llu, not "
+           "%llu (in a list that drew their group %llu, claimed materials %llu), materials captured: with a tile %llu, without a base colour %llu, not "
            "planned for want of room %llu; tiles in use %u of %u. Sections: slots taken %llu (without room %llu), "
            "cleared %llu, in use %u of %u; scenes that sampled %llu; sections without a mesh record %llu.",
            d(n.surveys[Index(PassKind::kAlbedo)], o.surveys[Index(PassKind::kAlbedo)]), albedo_groups,
-           d(n.albedo_rounds, o.albedo_rounds), d(n.albedo_rounds_claimed, o.albedo_rounds_claimed),
+           d(n.albedo_rounds, o.albedo_rounds), d(n.albedo_rounds_found, o.albedo_rounds_found),
+           d(n.albedo_rounds_claimed, o.albedo_rounds_claimed),
            d(n.albedo_tiles, o.albedo_tiles), d(n.albedo_none, o.albedo_none), d(n.albedo_no_room, o.albedo_no_room),
            static_cast<unsigned>(albedo_alloc_.in_use() / 256), albedo_tiles_,
            d(n.section_slots_taken, o.section_slots_taken), d(n.section_no_room, o.section_no_room),
@@ -1710,6 +1750,13 @@ void Manager::InUse(uint64_t bytes[5]) {
 uint32_t Manager::status_words_in_use() {
   std::lock_guard lock(mutex_);
   return copy_words_.in_use() + work_words_.in_use();
+}
+
+uint32_t Manager::capture_rounds_in_flight() {
+  std::lock_guard lock(mutex_);
+  uint32_t rounds = 0;
+  for (const auto& [fp, g] : groups_) rounds += g.masks.round.active + g.albedo.round.active;
+  return rounds;
 }
 
 }  // namespace ff7rt::capture

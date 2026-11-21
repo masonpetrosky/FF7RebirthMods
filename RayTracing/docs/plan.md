@@ -1251,7 +1251,17 @@ The environment's capture claimed little: a round ran in the first dispatch that
 materials are spread over several dispatches. Fixed (for the masks too): a round runs in every dispatch that draws its
 group, each claiming and copying its own; the albedo and masked scene tests draw their pass as two dispatches
 (`FakeGame::SplitBatches`) and fail without the fix (12 of 18 materials, 5 of 6 masks). Our GPU time 1.8-2.4 ms a
-present there, in session 28's range. Next: the fix in game (session 30), then stage 5.
+present there, in session 28's range.
+
+*In game (session 30, 2026-11-21; docs/recon.md).* Still little claimed after the first minute: the game records
+the pass in eight parallel lists, and a round ran in the first list to close alone. Now each group's round goes to
+one list by its close order (`Group::Capture::target`), the same list after a round that claimed, the next after
+one that claimed nothing (16 in a row, then 120 frames), and the log counts the rounds whose list drew their group;
+the albedo test draws its two dispatches in two lists, the masked scene test both ways, and both fail without it.
+Seven groups stayed building all session: a log line now says what such groups wait for. The soup and BLAS memory
+filled while streaming the ship (ini now 512 and 1024 MB, `MaskSlots` 2048). Glass shows the game's shadows
+(translucent, lit from its shadow maps): stage 6's. Next: session 31 (the rounds, the waiting groups, M4 at the
+glass), then stage 5.
 
 **Code health before stage 5** (the survey of 2026-11-21, after stages 3 and 4 added passes and tests; items 1-8 are
 above, before stage 3):
@@ -1328,7 +1338,10 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   the cost (its budget set from stage 4's ray costs).
 
 **Stage 6: ray-traced reflections**, in place of the game's baked reflection cubemaps (the composite's specular term)
-for the same reasons.
+for the same reasons. With them the translucent surfaces: glass is drawn after the depth and lit in the translucency
+pass from the game's own shadow maps, so our sun shadows and AO never reach it (session 30: the cruise ship's big
+windows kept the game's soft shadow from afar, docs/recon.md). Ours there needs rays from the glass's own surface
+(its depth is not in the depth buffer): its sun visibility, and what it reflects and lets through.
 
 **Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
 

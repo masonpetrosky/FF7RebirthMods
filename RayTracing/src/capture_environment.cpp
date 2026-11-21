@@ -369,19 +369,27 @@ void Manager::AtAlbedoDispatch(ListWork* work, const survey::GameBindings& game,
 
 bool Manager::RoundDue(const Group::Capture& c) const {
   if (c.round.active || c.seen_frame == 0 || frame_ - c.seen_frame > kCaptureSeenFrames) return false;
-  const uint64_t wait = c.round_claims != 0 ? kCaptureRoundFrames : kCaptureIdleFrames;
-  return c.round_frame == 0 || frame_ - c.round_frame >= wait;
+  return frame_ >= c.next_round;
 }
 
 // The captures of this list's dispatches (docs/plan.md, stage 0 design 2 for the masks at the masked prepass, stage 4
-// for the albedo at the base pass): rounds for the groups a survey of that pass found lately, a survey per dispatch
-// with every round's request (a round runs in every dispatch that draws its group, each claiming and copying its own
-// materials: game_survey.hlsl "Masks" and "Albedo"), the rounds' lists read back with the last.
+// for the albedo at the base pass): rounds for the groups a survey of that pass found lately whose turn this list is
+// (Group::Capture's target), a survey per dispatch with every round's request (a round runs in every dispatch of the
+// list that draws its group, each claiming and copying its own materials: game_survey.hlsl "Masks" and "Albedo"), the
+// rounds' lists read back with the last.
 void Manager::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, CaptureKind kind) {
   const bool masks = kind == CaptureKind::kMasks;
   const std::vector<ListWork::Base>& dispatches = masks ? work->masked : work->materials;
   ID3D12Resource* const pool = masks ? masks_ : albedo_;
   if (dispatches.empty() || pool == nullptr) return;
+  // This list's place among the frame's lists with dispatches of the pass, in close order.
+  CaptureCloses& closes = capture_closes_[masks ? 0 : 1];
+  if (closes.frame != frame_) {
+    if (closes.count != 0) closes.lists = closes.count;
+    closes.frame = frame_;
+    closes.count = 0;
+  }
+  const uint32_t place = closes.count++;
   Allocator& pool_alloc = masks ? mask_alloc_ : albedo_alloc_;
   const uint32_t claims = masks ? survey::kMaskClaims : survey::kAlbedoClaims;
   const uint32_t materials = masks ? survey::kMaskMaterials : survey::kAlbedoMaterials;
@@ -394,7 +402,7 @@ void Manager::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, Ca
   for (auto& [fp, g] : groups_) {
     if (rounds.size() == kCaptureRoundsPerClose) break;
     Group::Capture& c = masks ? g.masks : g.albedo;
-    if (!RoundDue(c)) continue;
+    if (!RoundDue(c) || place < c.target % closes.lists) continue;  // a later list's turn
     if (c.table.bytes == 0) {  // the group's table: zeroed in this list, before its first round
       if (!work_alloc_.Allocate(4 * materials, &c.table)) {
         ++no_room;
@@ -568,18 +576,41 @@ void Manager::EndRound(Group& g, CaptureKind kind, const uint8_t* list) {
     if (masks && record == survey::kMaskOpaque) ++stats_.masks_opaque;
     if (masks && record == survey::kMaskTransparent) ++stats_.masks_transparent;
     if (!masks && record == survey::kAlbedoNone) ++stats_.albedo_none;
-    pool.Free({(r.first_slot + i) * 256, 256}, frame_);  // unused (the GPU may still be reading the list)
+    // Unused: back at once when read back (the round's list is done on the GPU), else after the quarantine (an undone
+    // round's list may still run).
+    if (list != nullptr)
+      pool.FreeNow({(r.first_slot + i) * 256, 256});
+    else
+      pool.Free({(r.first_slot + i) * 256, 256}, frame_);
   }
-  if (list != nullptr) {
+  // The next round: after one that claimed, in the same list again (a round claims at most `claims`); after one that
+  // claimed nothing (its list drew none of the group's materials not yet captured), in the next list, until
+  // kCaptureEmptyRounds in a row have gone round every list, then after a while; one undone (never run) at once.
+  if (list == nullptr) {
+    c.next_round = frame_ + kCaptureRetryFrames;
+  } else {
+    uint32_t found = 0;
+    memcpy(&found, list + 8, 4);
     ++(masks ? stats_.mask_rounds : stats_.albedo_rounds);
+    if (found != 0) ++(masks ? stats_.mask_rounds_found : stats_.albedo_rounds_found);
     if (count != 0) {
       ++(masks ? stats_.mask_rounds_claimed : stats_.albedo_rounds_claimed);
       ++c.version;
+      c.empty_rounds = 0;
+      c.next_round = frame_ + kCaptureRoundFrames;
+    } else if (++c.empty_rounds < kCaptureEmptyRounds) {
+      ++c.target;
+      c.next_round = frame_ + kCaptureRetryFrames;
+    } else {
+      ++c.target;
+      c.empty_rounds = 0;
+      c.next_round = frame_ + kCaptureIdleFrames;
     }
   }
-  c.round_claims = count;
-  c.round_frame = frame_;
-  work_alloc_.Free(r.list, frame_);
+  if (list != nullptr)
+    work_alloc_.FreeNow(r.list);
+  else
+    work_alloc_.Free(r.list, frame_);
   work_words_.Give(r.status_word, frame_);
   r = Group::Capture::Round{};
 }

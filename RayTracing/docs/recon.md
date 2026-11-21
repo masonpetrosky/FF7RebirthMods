@@ -1140,6 +1140,51 @@ in a busy spot, a clean exit, no error and no GPU fault (`captures\session29\ReS
   AO's 0.54-0.99), in the range of session 28's 1.2-2.6 ms at its spots; the scene's build at 0.22 ms as before, with
   the sections' reset and blend in it.
 
+## Session 30 (2026-11-21 08:19-08:26, stage 4 with session 29's fix, 71653f8): rounds tied to one list; glass
+
+Installed at the user's OK (f3f4c87 and its ini in `Backups\FF7Rebirth\2026-11-21-before-raytracing-session30`; the ini
+with `AlbedoSections` 16384). Five minutes on the cruise ship's deck by the Midship Market, a clean exit, no error and
+no GPU fault (`captures\session30`: the log, two screenshots and crops of them).
+- The environment's capture still claimed little once the first minute had passed: about 180 albedo tiles and 140
+  masks over the run, and from 08:22:51 to the end 84-93 albedo rounds a window, one of them all told claiming (masks
+  58-72 a window, two claiming).
+  The cause: the game records the base pass in eight parallel command lists ("Which lists draw what" above), and a
+  round was planned whole in the first list to close with dispatches of its pass (every due group, 4 a close), so a
+  group drawn by another list never had a round where it is drawn; a round that claimed nothing waited 120 frames and
+  went to the first list again. Session 29's fix (every dispatch of the round's list claims its own) holds within a
+  list only.
+- Fixed for both captures: a group's round goes to the list that closes `target`-th in its frame among those with
+  dispatches of its pass (modulo the lists the last frame had); after a round that claimed, the same list again in 10
+  frames; after one that claimed nothing, the next list in the next frame, until 16 in a row claimed nothing (twice
+  round eight lists), then 120 frames. A round's list now records whether a dispatch of it found the group, counted in
+  the log ("in a list that drew their group"). Unclaimed pool slots and the round's list go back at its readback (the
+  GPU is done with them) instead of after a quarantine: with rounds in quick succession the quarantine held 512
+  tiles. Offline: the albedo test draws its two dispatches in two lists (`FakeFrames::split_list`), the masked scene
+  test both ways (`masked_scene_lists`); without the fix 12 of 18 materials and 5 of 6 masks, with it all.
+- Seven groups stayed "building" (first builds, not rebuilds) from 08:21:21 to the end, beside 14 in use; the log did
+  not say what they waited for. By design a group waits while the passes it needs do not come (out of view), so
+  these may be scenery the main view never draws (culled, or only in a shadow view). A new line, logged while any wait,
+  counts generations in one stage longer than `StuckFrames` by what they wait for (a chain pass's copies, and of
+  those, passes that never found the group; the base pass; BLAS builds) and gives the first in detail.
+- Memory while walking onto the deck: the triangle soup at 250-256 of its 255 MB and BLAS memory at 464 of 512 MB
+  (08:21:21-08:22:31), allocations without room 440-1,710 a window until 08:23:01 (streaming's rebuilds and new groups
+  waiting), and the masks' rounds not planned for want of slots up to 1,196 a window (632-811 of 1,024 in use). The
+  ini now has `SoupMB` 512, `BlasMB` 1024 (the code's defaults) and `MaskSlots` 2048 (+800 MB of video memory; the
+  game used 8.4 of 15.2 GB in capture session 1). Settled, the soup held 108-167 MB.
+- Cost on the deck: our GPU time 2.0-2.3 ms a present (characters and props 0.96-1.02, the AO's 0.49-0.70, the
+  sun's pass 0.18-0.36, scenes 0.22; the capture's surveys and decodes 0.014). The capture's CPU time under its lock
+  1.7-1.8 ms a present (light draws 1.0-1.1 ms, closes 0.62-0.71 ms), mostly the characters' and props' sections
+  (742,479 draws staged at the closes in one 10 s window, 1.9 GB).
+- The user: from afar the big windows of the ship's superstructure looked "like it's using the old shadows", and a
+  few steps closer ours came on; at the far spot M4 (Delete) made no difference. The screenshots (both with ours on)
+  show it: the wall beside the window has our sharp strut shadows, while on the glass the same sunlit band is a soft
+  smear; nearer, the band on the glass is sharp and lines up with the wall's. The glass is translucent: drawn after
+  the depth (as check 18's shop windows, above), lit in the translucency pass from the game's own shadow maps, which
+  our pass (the opaque surfaces' `LightAttenuation`) never reaches. Whether the sharp band nearer is ours (the room
+  behind the glass, seen through it) or the game's finest cascade is open: M4 near the window tells. The sun's
+  distance fade is not it (`DistanceFadeMAD` 10,000 and -1.8e9 in Kalm: no fade nearer than 1.8 km; the shader fades
+  `.x * .z` toward 1 and reads G-buffer E as a normal, not as precomputed shadowing).
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on

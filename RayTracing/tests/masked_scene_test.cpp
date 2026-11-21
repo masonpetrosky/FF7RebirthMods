@@ -4,8 +4,10 @@
 // builds the group, then the check against the frame's own depth (after the prepass, so with the game's foliage cut
 // out) runs twice: without the masks (the masked prepass not drawn: every instance forced opaque) and with them. The
 // prepass's batch is drawn as two dispatches of half its entries each (FakeGame::SplitBatches), as the game draws a
-// group's meshes in several (session 29: a round ran in the first dispatch that drew its group alone).
-// masked_scene_test <fake game> <depth folder> <View cbuffer> [--gbv] [--image <prefix>]
+// group's meshes in several (session 29: a round ran in the first dispatch that drew its group alone); with
+// --split-list the second in a list of its own, as the game records a pass in several parallel lists (session 30: a
+// round ran in the first list to close alone).
+// masked_scene_test <fake game> <depth folder> <View cbuffer> [--gbv] [--split-list] [--image <prefix>]
 //   The masks: exactly the materials the batch reads, captured; the mesh records written with them. The check with
 //   the masks: the samples where ours is nearer than the game's depth (our solid cards in front of what the game
 //   shows through them) fall by at least 60%, every one left was nearer without the masks too (cutting out only
@@ -37,13 +39,16 @@ using ff7rt::PassKind;
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps the lines before it
   if (argc < 4) {
-    std::printf("usage: masked_scene_test <fake game> <depth folder> <View cbuffer> [--gbv] [--image <prefix>]\n");
+    std::printf(
+        "usage: masked_scene_test <fake game> <depth folder> <View cbuffer> [--gbv] [--split-list] "
+        "[--image <prefix>]\n");
     return 2;
   }
-  bool gbv = false;
+  bool gbv = false, split_list = false;
   std::string image;
   for (int i = 4; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
+    if (std::string(argv[i]) == "--split-list") split_list = true;
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image = argv[++i];
   }
   ff7rt::test::Gpu gpu;
@@ -92,7 +97,8 @@ int main(int argc, char** argv) {
 
   // The masked prepass drawn: its masks captured and the records written with them; the check again.
   frames.masked = true;
-  frames.RunUntil([&]() { return manager.stats().masks_masked > 0; }, 100, "the masks captured");
+  frames.split_list = split_list;
+  frames.RunUntil([&]() { return manager.stats().masks_masked >= 6; }, 100, "the six masks captured");
   for (int i = 0; i < 5; ++i) frames.Run();  // the records written at a close after the round's readback
   const ff7rt::capture::CheckResult masked = frames.Check("the check with masks");
   save(masked, "_masked.bin");

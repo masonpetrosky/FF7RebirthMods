@@ -1,9 +1,11 @@
 // Offline test of the materials at hit points (docs/plan.md, "Stage 4") on the Kalm frame: the capture builds Kalm's
 // groups 12-13 and its characters and props (tests/kalm_scene.hpp, as for the sun and AO tests) and, at the base pass,
 // captures the albedo of the materials its batch draws (the fake game's "albedo" folder,
-// tools/export_albedo_reference.py: 18 materials), the batch drawn as two dispatches of half its entries each
-// (FakeGame::SplitBatches), as the game draws a group's meshes in several (session 29: a round ran in the first
-// dispatch that drew its group alone, and the others' materials were never captured). Checked:
+// tools/export_albedo_reference.py: 18 materials), the batch drawn as two dispatches (FakeGame::SplitBatches: the
+// first an eighth of its entries, the second the rest, which draws some materials alone) in two lists, as the game
+// draws a group's meshes in several dispatches of several parallel lists (session 29: a round ran in the first
+// dispatch that drew its group alone; session 30: in the first list to close alone; both times the others'
+// materials were never captured). Checked:
 //  - every material the batch draws has its record (a tile, or none for a material without a base colour), and no
 //    other material has one;
 //  - each tile against its source: per texel the game's base colour texture and metallic texture decoded on the CPU by
@@ -142,6 +144,7 @@ int main(int argc, char** argv) {
   ff7rt::test::KalmScene kalm;
   kalm.split_captures = true;
   kalm.split_share = kFirstShare;
+  kalm.split_lists = true;
   std::string error;
   if (!kalm.Open(argv[1], argv[2], argv[3], argv[4], gbv, &error)) {
     std::printf("%s\n", error.c_str());
@@ -201,7 +204,7 @@ int main(int argc, char** argv) {
     }
     size_t second_alone = 0;
     for (const auto& key : second_part) second_alone += first_part.count(key) == 0;
-    std::printf("the base pass as two dispatches: the first draws %zu of the materials, the second %zu, %zu of them "
+    std::printf("the base pass as two dispatches in two lists: the first draws %zu of the materials, the second %zu, %zu of them "
                 "the second alone\n",
                 first_part.size(), second_part.size(), second_alone);
     check(second_alone != 0, "the second dispatch draws no material of its own: the split tests nothing");
@@ -530,9 +533,9 @@ int main(int argc, char** argv) {
     file.write(reinterpret_cast<const char*>(picture.data()), picture.size() * 4);
   }
 
-  // The pool over later rounds: a group seen goes on getting a round every so often (Manager::RoundDue), which claims
-  // nothing new; each round's unclaimed tiles go back to the pool after the quarantine, so the tiles in use stay the
-  // groups' own.
+  // The pool over later rounds: a group seen goes on getting rounds (Manager::RoundDue: a few in quick succession,
+  // one in each list, then a wait), which claim nothing new; each round's unclaimed tiles go back to the pool when it
+  // is read back, so once no round is in flight the tiles in use are the groups' own.
   const auto held_tiles = [&]() {
     size_t held = 0;
     for (const auto& [e, x] : elements) {
@@ -544,9 +547,10 @@ int main(int argc, char** argv) {
   };
   const size_t held_before = held_tiles();
   const uint64_t rounds_before = manager.stats().albedo_rounds;
-  for (int i = 0; i < 400; ++i) frames.Run();
+  for (int i = 0; i < 400 || (manager.capture_rounds_in_flight() != 0 && i < 800); ++i) frames.Run();
   const uint64_t later_rounds = manager.stats().albedo_rounds - rounds_before;
-  std::printf("the pool after %llu later rounds (400 frames): %u tiles in use, the groups hold %zu (%zu before)\n",
+  std::printf("the pool after %llu later rounds (400 frames and on to none in flight): %u tiles in use, the groups "
+              "hold %zu (%zu before)\n",
               static_cast<unsigned long long>(later_rounds), manager.albedo_tiles_in_use(), held_tiles(), held_before);
   check(later_rounds >= 4, "only " + std::to_string(later_rounds) + " later rounds");
   check(held_tiles() == held_before && manager.albedo_tiles_in_use() == held_before,
