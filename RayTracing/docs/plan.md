@@ -1650,6 +1650,50 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   (albedo, normals, the sun's shadow ray), the composite's patch (B as the diffuse irradiance, the material's AO
   kept), the add-on's wiring at SampleGI's dispatch. The per-pixel rays and the reuse leave the light (kept behind
   `GiMode` for comparison until the probes pass). The brief's design and checks follow.
+  Design (`GiMode=3`):
+  - Volumes: three cascades of 32 x 32 x 16 probes (across, across, up: the ship and the towns are wide, not tall),
+    1 m, 4 m and 16 m apart (32 m, 128 m and 512 m across), centred on the camera and scrolled by whole cells as it
+    moves; a plane of probes scrolled in starts empty and traces before it lights anything. Each probe's irradiance in
+    an 8 x 8 octahedral map (6 x 6 inside a texel of border), its distance and squared distance in 16 x 16 (14 x 14
+    inside), as DDGI's; a probe whose rays meet back faces more than a quarter of the time is inside geometry and off,
+    and probes are moved off nearby surfaces (at most 0.45 of the spacing; Majercik 2021's relocation).
+  - Rays: 128 a probe each time it updates (a spherical Fibonacci set turned at random each time), into the environment
+    alone (characters and props move: they would make the probes flicker; they take the probes' light and our AO).
+    At a front-face hit: the albedo (stage 4) x (the sun through a shadow ray x N.L + the probes' own irradiance there:
+    every bounce, over updates) / pi; a back face: its distance only (inside); a miss: the sky (as 2a, fitted to the
+    bake; an update's share capped, session 37). The finest cascade updates a quarter of its probes a frame, the others
+    an eighth.
+  - Blend: per texel the rays' radiance weighted by the cosine into the irradiance, the distance and its square by the
+    cosine to the 50th power, each blended with the probe's previous by a hysteresis of 0.97 (less for a probe just
+    scrolled in, so it fills fast).
+  - Each pixel (at SampleGI's dispatch, into B): the finest cascade that holds its point (fading to the next over its
+    last two cells); the 8 probes round it weighted by their trilinear position, the facing ((1 + cos)^2 / 4 + 0.2) and
+    their Chebyshev visibility from the point lifted off its surface (DDGI's bias, 0.2 along the normal, 0.8 toward
+    the camera, of 0.75 x the spacing), the irradiance blended as its square root, then squared. Outside every cascade,
+    or where all 8 are off: B as SampleGI wrote it (the game's light there).
+  - The composite: a new patch mode (kProbes): where B's alpha is our marker, B replaces only the game's steered probe
+    light (D_B); the rest is the game's (AmbiguousLightB, m, the shaped AO of the AO texture and the material's AO, the
+    multi-bounce factor). The AO texture is ours (stage 3), at a radius about the finest probes' spacing (1 m while the
+    probes are on), so the probes and the AO do not count one enclosure twice (session 28's The Hold).
+  Checks, set before any data (offline on Kalm under GPU-based validation unless said):
+  1. Against every bounce: the reference extended to paths of every bounce (the sun's shadow ray at each hit, the sky
+     at a miss, up to 6 hits, Russian roulette from the third), 1,024 paths a pixel at every 4th pixel each way, the
+     probes converged (every probe updated 256 times): per 64 x 64 tile with light, ours (before the AO) over the
+     reference within 10% at the median and 25% at the 10th and 90th percentiles; in the darkest tenth of those tiles
+     (enclosed: under the stalls) ours at most 1.5x the reference's at the median (a leak).
+  2. Steady: converged, with new rays every frame and the view still, one frame's light against the frame before it:
+     relative RMS at most 2% (one ray a pixel's 72%, build 2's 35%), the 99.9th percentile at most 10%.
+  3. Every bounce counts: in the darkest tenth of the tiles, ours nearer the reference than ours with one bounce (the
+     probes' own light at the hits left out).
+  4. Scrolling: the volumes moved by 7.3 cells over 32 frames, the probes scrolled in converged within 64 updates, and
+     the light at the reference's pixels steps by at most 5% a frame meanwhile.
+  5. The patch: with B the game's own sum (kDebugSum) marked, kProbes's output is the game's composite within half
+     rounding on every texel (only D_B replaced).
+  6. Cost on Kalm (timestamps), reported per part (trace, blend, sampling): aiming at 1 ms together.
+  In game (session 38: the deck, the Midship Market, the lounge): the flicker on still pixels at most 1.1x the game's
+  at the median and 1.5x at the 99th percentile (build 2 at the market: 1.50x and 5.86x); the cost at most 2 ms (the
+  log's parts); the sky within 10% a window while the camera turns; the user's eye: no noise, and ours against the
+  game's by F2 at all three.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
