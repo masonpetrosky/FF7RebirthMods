@@ -1039,10 +1039,13 @@ and use it in some shading models' terms only; the composite occludes the sky an
   normal with the sun's biases, to at most R = 500 cm (the game's radius); a hit at distance t occludes with weight
   `1 - (t / R)^2` (no hard edge at R); the alpha test for masked materials; characters and props included; no rays
   for the sky. Directions from a per-pixel, per-frame low-discrepancy sequence (the frame index in the View).
-- *Denoising:* the raw AO into our own texture; a temporal pass (the previous result reprojected by the game's
-  velocity, kept where the reprojected depth and normal agree, blended with a history count up to 16); then two
-  depth- and normal-aware spatial passes (an a-trous filter, wider while the history is short); a clamp of the history
-  to the current neighbourhood's range against ghosting. Our history lives in our own textures, the game's untouched.
+- *Denoising (the user, 2026-11-20: "We should use that instead of making our own"):* DLSS Ray Reconstruction, NPC
+  Motion's (ours, `RayReconstruction=1`), in place of the game's DLSS super resolution: our raw AO (K rays, its
+  directions moving with the frame) goes into the game's AO texture as it is, the game lights with it, and Ray
+  Reconstruction denoises the lit frame with its guides, as it is built to. No denoiser of ours; one is built only if
+  Ray Reconstruction's result or cost falls short in game. Its library is NVIDIA's newest (310.9.16, preset F "RR2"
+  asked by name: FF7RebirthMods 92e4142). Without Ray Reconstruction (switched off) our AO is noisy: Insert then
+  gives the game's AO back.
 - *Strength:* ours is visibility (1 = unoccluded). The game's is about 0.85 on open ground, so ours brightens the
   ambient light there unless mapped; `AoStrength` and `AoPower` in the ini map it (`1 - strength * (1 - ao)` then the
   power), their defaults set from the offline comparison with the game's on the surfaces both see alike, judged by
@@ -1058,10 +1061,10 @@ and use it in some shading models' terms only; the composite occludes the sky an
 - No halos: on the background within 8 px of a foreground silhouette (a depth jump over 20%) ours darkens by at most
   0.02 more than the same background further away; the game's figure reported beside it.
 - Contact: under feet and props (pixels within 10 cm of a caster's base) ours at most the game's.
-- The masked foliage's holes (the alpha test against masks on and off), the temporal pass reprojecting a moved camera
-  (no ghost beyond the clamp: a synthetic shift of the frame), and every other test's output as before, all under
-  GPU-based validation.
-In game: the flicker A/B at three spots (ours adds none beyond the floor), the user's eye by Insert, the cost check.
+- The masked foliage's holes (the alpha test against masks on and off), and every other test's output as before, all
+  under GPU-based validation.
+In game, Ray Reconstruction on: the flicker A/B at three spots (ours adds none beyond the floor), the user's eye by
+Insert, the cost check (ours with Ray Reconstruction against the game's AO with the game's DLSS: the whole price).
 
 **Stage 4: materials at hit points** (needed for GI and reflections). Decide from stage 0 and 1 facts between:
 (a) baking each mesh's material into UV-space textures with the game's own pixel shaders (our mesh shader puts the
