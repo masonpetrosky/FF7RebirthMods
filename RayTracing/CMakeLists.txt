@@ -26,7 +26,7 @@ function(shader symbol file profile entry)
     OUTPUT ${header}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
     COMMAND ${DXC_EXE} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -I ${CMAKE_CURRENT_SOURCE_DIR}/src ${defines} -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
-    DEPENDS src/${file} src/decode_core.hlsli src/alpha.hlsli src/view_layout.h
+    DEPENDS src/${file} src/decode_core.hlsli src/alpha.hlsli src/albedo.hlsli src/view_layout.h
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
 endfunction()
@@ -42,11 +42,13 @@ shader(kCaptureDecode capture_decode.hlsl cs_6_0 Decode)
 # The offline tests' own instance and ray passes (tests/ray_passes.cpp).
 shader(kAccelInstances ../tests/accel_instances.hlsl cs_6_0 Main)
 shader(kRayTest ../tests/ray_test.hlsl cs_6_5 Main)
+# tests/albedo_test.cpp's primary rays (stage 4).
+shader(kAlbedoProbe ../tests/albedo_probe.hlsl cs_6_5 Probe)
 # tests/gpu_crash_test.cpp's fault on purpose (build 3 (8)).
 shader(kGpuCrashFault ../tests/gpu_crash_fault.hlsl cs_6_0 Main)
 # Our passes at the game's culling, LOD, meshlet and base passes and its masked prepass (game_survey.hlsl), one set
 # per pass kind.
-foreach(kind Culling=1 Lod=2 Meshlet=3 Base=4 Masked=5)
+foreach(kind Culling=1 Lod=2 Meshlet=3 Base=4 Masked=5 Albedo=6)
   string(REPLACE "=" ";" parts ${kind})
   list(GET parts 0 name)
   list(GET parts 1 number)
@@ -63,6 +65,10 @@ shader(kSurveyBaseDecodeFinish game_survey.hlsl cs_6_0 DecodeFinish KIND=4)
 shader(kSurveyMaskedClaim game_survey.hlsl cs_6_0 ClaimMasks KIND=5)
 shader(kSurveyMaskedCopyMasks game_survey.hlsl cs_6_0 CopyMasks KIND=5)
 shader(kSurveyMaskedMasksFinish game_survey.hlsl cs_6_0 MasksFinish KIND=5)
+# The base pass's materials (game_survey.hlsl, "Albedo"; stage 4).
+shader(kSurveyAlbedoClaim game_survey.hlsl cs_6_0 ClaimAlbedo KIND=6)
+shader(kSurveyAlbedoCopyAlbedo game_survey.hlsl cs_6_0 CopyAlbedo KIND=6)
+shader(kSurveyAlbedoFinishAlbedo game_survey.hlsl cs_6_0 AlbedoFinish KIND=6)
 # The check in game: one group's TLAS instances, then rays through the game's depth samples.
 shader(kGroupInstances group_instances.hlsl cs_6_0 Main)
 shader(kSceneGather scene_gather.hlsl cs_6_0 Gather)
@@ -192,3 +198,8 @@ gpu_test(masked_scene_test tests/masked_scene_test.cpp ${MANAGER_TEST_SOURCES})
 # Offline check of the sun's visibility by ray tracing on the Kalm frame against the game's shadows
 # (tests/sun_shadow_test.cpp): no false shadows where we find an occluder, no acne where the game is lit.
 gpu_test(sun_shadow_test tests/sun_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp)
+
+# Offline check of the materials at hit points on the Kalm frame (tests/albedo_test.cpp, stage 4): the base pass's
+# materials captured into tiles, each tile against its textures, and our albedo at primary rays' hits against the
+# G-buffer's.
+gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES})

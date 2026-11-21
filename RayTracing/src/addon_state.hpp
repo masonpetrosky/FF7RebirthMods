@@ -108,6 +108,7 @@ struct PipelineInfo {
   Draw draw = Draw::none;
   bool shadow_depth = false;   // a shadow depth pass's vertex shader (binds ShadowDepthPass)
   bool shadow_masked = false;  // ... with a pixel shader that cuts it out by Material_Texture2D_5
+  bool albedo = false;         // a base pass whose pixel shader binds the materials (stage 4: kAlbedo)
   bool sun_projection = false;  // projects the sun's shadow maps into the light attenuation texture's .x and .y
   bool sun_light = false;       // the sun's light draw: a full-screen rectangle with the deferred light pixel shader
   // Stage 3: the game's AO resolve (ResolvePS: NakedTexture and BlurredTexture -> RT0 the AO texture), and a reader of

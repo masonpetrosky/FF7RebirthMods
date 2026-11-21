@@ -73,6 +73,24 @@ void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_sub
     if (ps == nullptr || !ff7rt::MatchesPixelShader(g_reflection, info.pass, ps->code, ps->code_size, &why))
       info.pass = ff7rt::PassKind::kNone;
   }
+  // A base pass pipeline whose pixel shader binds the environment's materials: our albedo capture reads them at its
+  // dispatches (stage 4). Without them the base pass's decode runs as before.
+  if (info.pass == ff7rt::PassKind::kBase) {
+    const shader_desc* ms = nullptr;
+    const shader_desc* ps = nullptr;
+    for (uint32_t i = 0; i < count; ++i) {
+      if (subobjects[i].type == pipeline_subobject_type::mesh_shader) ms = Shader(subobjects[i]);
+      if (subobjects[i].type == pipeline_subobject_type::pixel_shader) ps = Shader(subobjects[i]);
+    }
+    std::string why = "no mesh or pixel shader";
+    if (ms != nullptr && ps != nullptr &&
+        ff7rt::MatchesAlbedo(g_reflection, ms->code, ms->code_size, ps->code, ps->code_size, &why)) {
+      info.albedo = true;
+      ++g_known_passes[static_cast<int>(ff7rt::PassKind::kAlbedo)];
+    } else {
+      NoteLayout("A base pass pipeline's materials", why);
+    }
+  }
   // The sun's shadow projections and its light draw (stage 2): by their shaders' names, and the projections by their
   // blend state too (the sun's write .x and .y; local lights' shadows .z and .w). The game's AO resolve and the AO
   // texture's readers (stage 3, docs/plan.md): by their shaders' names (Kalm: the resolve 14258, the local lights'

@@ -32,7 +32,7 @@ struct GameBindings {
   D3D12_GPU_VIRTUAL_ADDRESS globals = 0;        // $Globals (b0)
   D3D12_GPU_VIRTUAL_ADDRESS groups = 0;         // b2: base pass MassiveEnvironmentRenderingGroups, masked prepass
                                                 // MassiveEnvironmentCullingGroups
-  D3D12_GPU_VIRTUAL_ADDRESS pixel_globals = 0;  // masked prepass: its pixel shader's own $Globals
+  D3D12_GPU_VIRTUAL_ADDRESS pixel_globals = 0;  // masked prepass and albedo: the pixel shader's own $Globals
 };
 
 // Our side: the survey buffer (UAV) and this dispatch's record in it, the arena (UAV) and the requests (kRequestBytes
@@ -49,6 +49,7 @@ struct Outputs {
   D3D12_GPU_VIRTUAL_ADDRESS soup = 0;        // base pass: 36 bytes a triangle
   D3D12_GPU_VIRTUAL_ADDRESS soup_uv = 0;     // base pass: 12 bytes a triangle, the same slots (three half2 UVs)
   D3D12_GPU_VIRTUAL_ADDRESS masks = 0;       // masked prepass: the mask pool (kMaskSlotBytes a slot)
+  D3D12_GPU_VIRTUAL_ADDRESS albedo = 0;      // albedo: the tile pool (kAlbedoTileBytes a tile)
   uint32_t soup_triangles = 0;               // their size
   uint32_t max_meshes = 0, max_entries = 0;  // base pass: the largest mesh and entry counts among the requests
   // Base pass decode (build 3 (7c)): our copies, read for the requests' cull data (a root SRV: set with the soup).
@@ -99,6 +100,25 @@ struct MaskRequest {
   uint32_t table = 0, list = 0, first_slot = 0, slots = 0;
 };
 void WriteMaskRequest(void* destination, const MaskRequest& request);
+
+// Albedo (game_survey.hlsl, "Albedo"; stage 4): one request per group a round, at a base pass dispatch whose pixel
+// shader binds the materials (PassKind::kAlbedo), laid out as the mask requests: the group's table holds
+// kAlbedoMaterials records in the arena, the round's list kAlbedoListBytes, the round may use pool tiles first_tile to
+// first_tile + kAlbedoClaims - 1, of `tiles` in the pool. A tile is kAlbedoSide x kAlbedoSide texels, each the base
+// colour sRGB-encoded (8 bits a channel) and metallic in the top 8 bits.
+constexpr uint32_t kAlbedoMaterials = 4096;
+constexpr uint32_t kAlbedoClaims = 64;
+constexpr uint32_t kAlbedoListBytes = 16 + kAlbedoClaims * 12;
+constexpr uint32_t kAlbedoSide = 64;
+constexpr uint32_t kAlbedoTileBytes = kAlbedoSide * kAlbedoSide * 4;
+constexpr uint32_t kAlbedoClaimed = 0x80000000u, kAlbedoNone = 0x40000000u,
+                   kAlbedoTile = 0xC0000000u;  // a tile: kAlbedoTile | tile
+struct AlbedoRequest {
+  uint64_t fingerprint = 0;
+  uint32_t status_word = 0, ticket = 0;  // as for copy requests
+  uint32_t table = 0, list = 0, first_tile = 0, tiles = 0;
+};
+void WriteAlbedoRequest(void* destination, const AlbedoRequest& request);
 
 struct ElementInfo {
   bool referenced = false;

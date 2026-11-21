@@ -113,22 +113,25 @@ void Manager::Swap(Group& g) {
   n = Generation{};
 }
 
-void Manager::FreeMasks(Group& g) {
-  work_alloc_.Free(g.mask_table, frame_);
-  g.mask_table = Range{};
-  for (const uint32_t slot : g.mask_slots) mask_alloc_.Free({slot * 256, 256}, frame_);
-  g.mask_slots.clear();
-  Group::MaskRound& r = g.mask_round;
-  if (r.active) {  // its readback will find no group: everything goes back now, after the quarantine
-    mask_alloc_.Free({r.first_slot * 256, survey::kMaskClaims * 256}, frame_);
-    work_alloc_.Free(r.list, frame_);
-    work_words_.Give(r.status_word, frame_);
+void Manager::FreeCaptures(Group& g) {
+  for (const CaptureKind kind : {CaptureKind::kMasks, CaptureKind::kAlbedo}) {
+    const bool masks = kind == CaptureKind::kMasks;
+    Group::Capture& c = masks ? g.masks : g.albedo;
+    Allocator& pool = masks ? mask_alloc_ : albedo_alloc_;
+    work_alloc_.Free(c.table, frame_);
+    for (const uint32_t slot : c.slots) pool.Free({slot * 256, 256}, frame_);
+    Group::Capture::Round& r = c.round;
+    if (r.active) {  // its readback will find no group: everything goes back now, after the quarantine
+      pool.Free({r.first_slot * 256, (masks ? survey::kMaskClaims : survey::kAlbedoClaims) * 256}, frame_);
+      work_alloc_.Free(r.list, frame_);
+      work_words_.Give(r.status_word, frame_);
+    }
+    c = Group::Capture{};
   }
-  r = Group::MaskRound{};
 }
 
 void Manager::Drop(Group& g) {
-  FreeMasks(g);
+  FreeCaptures(g);
   FreeGeneration(g.next);
   FreeGeneration(g.active);
   for (int k = 0; k < kPassKinds; ++k) {
@@ -359,43 +362,63 @@ void Manager::AtMaskedDispatch(ListWork* work, const survey::GameBindings& game,
   if (work->masked.size() < 8) work->masked.push_back({game, heap});
 }
 
-// The masked prepass dispatches of this list (docs/plan.md, stage 0 design 2): rounds for the groups a masked prepass
-// found lately, a survey per dispatch with every round's request (a round runs in the first dispatch that references
-// its group, game_survey.hlsl "Masks"), the rounds' lists read back with the last.
-void Manager::RecordMasks(ID3D12GraphicsCommandList* list, ListWork* work) {
-  if (work->masked.empty() || masks_ == nullptr) return;
+void Manager::AtAlbedoDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap) {
+  std::lock_guard lock(mutex_);
+  if (work->materials.size() < 16) work->materials.push_back({game, heap});
+}
+
+bool Manager::RoundDue(const Group::Capture& c) const {
+  if (c.round.active || c.seen_frame == 0 || frame_ - c.seen_frame > kCaptureSeenFrames) return false;
+  const uint64_t wait = c.round_claims != 0 ? kCaptureRoundFrames : kCaptureIdleFrames;
+  return c.round_frame == 0 || frame_ - c.round_frame >= wait;
+}
+
+// The captures of this list's dispatches (docs/plan.md, stage 0 design 2 for the masks at the masked prepass, stage 4
+// for the albedo at the base pass): rounds for the groups a survey of that pass found lately, a survey per dispatch
+// with every round's request (a round runs in the first dispatch that references its group, game_survey.hlsl "Masks"
+// and "Albedo"), the rounds' lists read back with the last.
+void Manager::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, CaptureKind kind) {
+  const bool masks = kind == CaptureKind::kMasks;
+  const std::vector<ListWork::Base>& dispatches = masks ? work->masked : work->materials;
+  ID3D12Resource* const pool = masks ? masks_ : albedo_;
+  if (dispatches.empty() || pool == nullptr) return;
+  Allocator& pool_alloc = masks ? mask_alloc_ : albedo_alloc_;
+  const uint32_t claims = masks ? survey::kMaskClaims : survey::kAlbedoClaims;
+  const uint32_t materials = masks ? survey::kMaskMaterials : survey::kAlbedoMaterials;
+  const uint32_t list_bytes = masks ? survey::kMaskListBytes : survey::kAlbedoListBytes;
+  const uint32_t pool_slots = masks ? std::min<uint32_t>(settings_.mask_slots, 4096) : albedo_tiles_;
+  uint64_t& no_room = masks ? stats_.masks_no_room : stats_.albedo_no_room;
   std::vector<uint64_t> rounds;
   bool cleared = false;
   const D3D12_GPU_VIRTUAL_ADDRESS work_va = work_->GetGPUVirtualAddress();
   for (auto& [fp, g] : groups_) {
-    if (rounds.size() == kMaskRoundsPerClose) break;
-    Group::MaskRound& r = g.mask_round;
-    if (r.active || g.masked_frame == 0 || frame_ - g.masked_frame > kMaskSeenFrames) continue;
-    const uint64_t wait = g.mask_round_claims != 0 ? kMaskRoundFrames : kMaskIdleFrames;
-    if (g.mask_round_frame != 0 && frame_ - g.mask_round_frame < wait) continue;
-    if (g.mask_table.bytes == 0) {  // the group's table: zeroed in this list, before its first round
-      if (!work_alloc_.Allocate(4 * survey::kMaskMaterials, &g.mask_table)) {
-        ++stats_.masks_no_room;
+    if (rounds.size() == kCaptureRoundsPerClose) break;
+    Group::Capture& c = masks ? g.masks : g.albedo;
+    if (!RoundDue(c)) continue;
+    if (c.table.bytes == 0) {  // the group's table: zeroed in this list, before its first round
+      if (!work_alloc_.Allocate(4 * materials, &c.table)) {
+        ++no_room;
         break;
       }
       Use(list, work_, &work->work, ListWork::State::kUav);
-      draws::RecordClearCounters(list, work_va, g.mask_table.offset, survey::kMaskMaterials);
+      draws::RecordClearCounters(list, work_va, c.table.offset, materials);
       cleared = true;
     }
+    Group::Capture::Round& r = c.round;
     Range slots;
-    if (!mask_alloc_.Allocate(survey::kMaskClaims * 256, &slots)) {
-      ++stats_.masks_no_room;
+    if (!pool_alloc.Allocate(claims * 256, &slots)) {
+      ++no_room;
       break;
     }
-    if (!work_alloc_.Allocate(survey::kMaskListBytes, &r.list)) {
-      mask_alloc_.FreeNow(slots);
-      ++stats_.masks_no_room;
+    if (!work_alloc_.Allocate(list_bytes, &r.list)) {
+      pool_alloc.FreeNow(slots);
+      ++no_room;
       break;
     }
     if (!work_words_.Take(&r.status_word)) {
-      mask_alloc_.FreeNow(slots);
+      pool_alloc.FreeNow(slots);
       work_alloc_.FreeNow(r.list);
-      r = Group::MaskRound{};
+      r = Group::Capture::Round{};
       ++stats_.no_status;
       break;
     }
@@ -408,28 +431,42 @@ void Manager::RecordMasks(ID3D12GraphicsCommandList* list, ListWork* work) {
     rounds.push_back(fp);
   }
   if (cleared) compute::UavBarrier(list);
-  if (rounds.empty() && !masked_surveys_) return;
+  if (rounds.empty() && !(masks ? masked_surveys_ : albedo_surveys_)) return;
+  const PassKind pass = masks ? PassKind::kMasked : PassKind::kAlbedo;
   ID3D12DescriptorHeap* bound = nullptr;
   const uint32_t timing = BeginTiming(list);
   uint32_t last = kSlots;
-  for (const ListWork::Base& m : work->masked) {
+  for (const ListWork::Base& m : dispatches) {
     const uint32_t slot = AllocateSlot(Purpose::kSurvey);
     if (slot == kSlots) break;
     Slot& s = slots_[slot];
-    s.kind = PassKind::kMasked;
+    s.kind = pass;
     uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
     for (const uint64_t fp : rounds) {
-      const Group& g = groups_[fp];
-      survey::MaskRequest q;
-      q.fingerprint = fp;
-      q.status_word = g.mask_round.status_word;
-      q.ticket = g.mask_round.ticket;
-      q.table = g.mask_table.offset;
-      q.list = g.mask_round.list.offset;
-      q.first_slot = g.mask_round.first_slot;
-      q.slots = std::min<uint32_t>(settings_.mask_slots, 4096);
-      survey::WriteMaskRequest(requests + s.requests.size() * survey::kRequestBytes, q);
-      s.requests.push_back({fp, q.ticket});
+      const Group::Capture& c = masks ? groups_[fp].masks : groups_[fp].albedo;
+      void* const at = requests + s.requests.size() * survey::kRequestBytes;
+      if (masks) {
+        survey::MaskRequest q;
+        q.fingerprint = fp;
+        q.status_word = c.round.status_word;
+        q.ticket = c.round.ticket;
+        q.table = c.table.offset;
+        q.list = c.round.list.offset;
+        q.first_slot = c.round.first_slot;
+        q.slots = pool_slots;
+        survey::WriteMaskRequest(at, q);
+      } else {
+        survey::AlbedoRequest q;
+        q.fingerprint = fp;
+        q.status_word = c.round.status_word;
+        q.ticket = c.round.ticket;
+        q.table = c.table.offset;
+        q.list = c.round.list.offset;
+        q.first_tile = c.round.first_slot;
+        q.tiles = pool_slots;
+        survey::WriteAlbedoRequest(at, q);
+      }
+      s.requests.push_back({fp, c.round.ticket});
     }
     if (m.heap != bound) {
       ID3D12DescriptorHeap* heaps[] = {m.heap};
@@ -438,7 +475,7 @@ void Manager::RecordMasks(ID3D12GraphicsCommandList* list, ListWork* work) {
     }
     Use(list, survey_, &work->survey, ListWork::State::kUav);
     Use(list, work_, &work->work, ListWork::State::kUav);
-    if (!rounds.empty()) Use(list, masks_, &work->masks, ListWork::State::kUav);
+    if (!rounds.empty()) Use(list, pool, masks ? &work->masks : &work->albedo, ListWork::State::kUav);
     survey::Outputs out;
     out.survey = survey_->GetGPUVirtualAddress();
     out.survey_offset = slot * survey::kRecordStride;
@@ -446,30 +483,32 @@ void Manager::RecordMasks(ID3D12GraphicsCommandList* list, ListWork* work) {
     out.arena_bytes = work_bytes_;
     out.requests = upload_->GetGPUVirtualAddress() + uint64_t{slot} * kRequestRegion;
     out.request_count = static_cast<uint32_t>(s.requests.size());
-    if (!rounds.empty()) out.masks = masks_->GetGPUVirtualAddress();
+    if (!rounds.empty()) (masks ? out.masks : out.albedo) = pool->GetGPUVirtualAddress();
     survey::Record(list, m.game, out);
     work->records.push_back(slot);
-    ++stats_.surveys[Index(PassKind::kMasked)];
+    ++stats_.surveys[Index(pass)];
     last = slot;
   }
   EndTiming(list, work, timing, kBaseSurveys);
   // The rounds' lists, read after every dispatch's claims and copies; without a survey slot the rounds are undone.
   for (const uint64_t fp : rounds) {
     Group& g = groups_[fp];
-    if (last == kSlots || !AddBulk(last, Bulk::What::kMaskList, fp, g.mask_round.ticket, g.mask_round.list))
-      EndMaskRound(g, nullptr);
+    const Group::Capture& c = masks ? g.masks : g.albedo;
+    if (last == kSlots ||
+        !AddBulk(last, masks ? Bulk::What::kMaskList : Bulk::What::kAlbedoList, fp, c.round.ticket, c.round.list))
+      EndRound(g, kind, nullptr);
   }
 }
 
-// Per generation in use its mesh records (mesh_records.hlsl), when it is new or its group's masks changed.
+// Per generation in use its mesh records (mesh_records.hlsl), when it is new or its group's masks or albedo changed.
 void Manager::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work) {
   if (records_pso_ == nullptr) return;
   bool bound = false;
   uint32_t timing = kNoWord;
   for (auto& [fp, g] : groups_) {
     Generation& a = g.active;
-    if (a.stage != Stage::kComplete || a.records_masks == g.masks_version || g.copies[kC][2].bytes == 0 ||
-        a.mesh_base.bytes == 0)
+    if (a.stage != Stage::kComplete || (a.records_masks == g.masks.version && a.records_albedo == g.albedo.version) ||
+        g.copies[kC][2].bytes == 0 || a.mesh_base.bytes == 0)
       continue;
     const uint32_t meshes = static_cast<uint32_t>(a.triangles.size());
     if (a.records.bytes == 0 && (meshes == 0 || !records_alloc_.Allocate(meshes * 8, &a.records))) continue;
@@ -477,25 +516,29 @@ void Manager::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work) {
       timing = BeginTiming(list);
       Use(list, copies_, &work->copies, ListWork::State::kRead);
       Use(list, records_, &work->mesh_records, ListWork::State::kUav);
+      Use(list, albedo_records_, &work->albedo_records, ListWork::State::kUav);
       Use(list, work_, &work->work, ListWork::State::kUav);
       list->SetComputeRootSignature(records_root_);
       list->SetPipelineState(records_pso_);
       list->SetComputeRootUnorderedAccessView(1, records_->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(2, work_->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(3, albedo_records_->GetGPUVirtualAddress());
       bound = true;
     }
     list->SetComputeRootShaderResourceView(0, copies_->GetGPUVirtualAddress() + g.copies[kC][2].offset);
-    const uint32_t constants[8] = {meshes,
+    const uint32_t constants[9] = {meshes,
                                    a.soup.offset,
                                    a.mesh_base.offset,
-                                   g.mask_table.bytes != 0 ? g.mask_table.offset : kNoWord,
+                                   g.masks.table.bytes != 0 ? g.masks.table.offset : kNoWord,
                                    a.records.offset / 8,
                                    kRecords,
                                    work_bytes_,
-                                   g.counts[kC][2]};
-    list->SetComputeRoot32BitConstants(3, 8, constants, 0);
+                                   g.counts[kC][2],
+                                   g.albedo.table.bytes != 0 ? g.albedo.table.offset : kNoWord};
+    list->SetComputeRoot32BitConstants(4, 9, constants, 0);
     list->Dispatch((meshes + 63) / 64, 1, 1);
-    a.records_masks = g.masks_version;
+    a.records_masks = g.masks.version;
+    a.records_albedo = g.albedo.version;
   }
   if (bound) {
     compute::UavBarrier(list);
@@ -503,36 +546,42 @@ void Manager::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work) {
   }
 }
 
-void Manager::EndMaskRound(Group& g, const uint8_t* list) {
-  Group::MaskRound& r = g.mask_round;
+void Manager::EndRound(Group& g, CaptureKind kind, const uint8_t* list) {
+  const bool masks = kind == CaptureKind::kMasks;
+  Group::Capture& c = masks ? g.masks : g.albedo;
+  Group::Capture::Round& r = c.round;
   if (!r.active) return;
+  Allocator& pool = masks ? mask_alloc_ : albedo_alloc_;
+  const uint32_t claims = masks ? survey::kMaskClaims : survey::kAlbedoClaims;
   uint32_t count = 0;
   if (list != nullptr) memcpy(&count, list, 4);
-  count = std::min(count, survey::kMaskClaims);
-  for (uint32_t i = 0; i < survey::kMaskClaims; ++i) {
+  count = std::min(count, claims);
+  for (uint32_t i = 0; i < claims; ++i) {
     uint32_t record = 0;
-    if (i < count) memcpy(&record, list + 16 + survey::kMaskClaims * 8 + 4 * i, 4);
-    if ((record & 0xC0000000u) == survey::kMaskMasked) {
-      g.mask_slots.push_back(r.first_slot + i);
-      ++stats_.masks_masked;
+    if (i < count) memcpy(&record, list + 16 + claims * 8 + 4 * i, 4);
+    // A slot that holds a mask or a tile (survey::kMaskMasked, kAlbedoTile: the same top bits) is the group's now.
+    if ((record & 0xC0000000u) == (masks ? survey::kMaskMasked : survey::kAlbedoTile)) {
+      c.slots.push_back(r.first_slot + i);
+      ++(masks ? stats_.masks_masked : stats_.albedo_tiles);
       continue;
     }
-    if (record == survey::kMaskOpaque) ++stats_.masks_opaque;
-    if (record == survey::kMaskTransparent) ++stats_.masks_transparent;
-    mask_alloc_.Free({(r.first_slot + i) * 256, 256}, frame_);  // unused (the GPU may still be reading the list)
+    if (masks && record == survey::kMaskOpaque) ++stats_.masks_opaque;
+    if (masks && record == survey::kMaskTransparent) ++stats_.masks_transparent;
+    if (!masks && record == survey::kAlbedoNone) ++stats_.albedo_none;
+    pool.Free({(r.first_slot + i) * 256, 256}, frame_);  // unused (the GPU may still be reading the list)
   }
   if (list != nullptr) {
-    ++stats_.mask_rounds;
+    ++(masks ? stats_.mask_rounds : stats_.albedo_rounds);
     if (count != 0) {
-      ++stats_.mask_rounds_claimed;
-      ++g.masks_version;
+      ++(masks ? stats_.mask_rounds_claimed : stats_.albedo_rounds_claimed);
+      ++c.version;
     }
   }
-  g.mask_round_claims = count;
-  g.mask_round_frame = frame_;
+  c.round_claims = count;
+  c.round_frame = frame_;
   work_alloc_.Free(r.list, frame_);
   work_words_.Give(r.status_word, frame_);
-  r = Group::MaskRound{};
+  r = Group::Capture::Round{};
 }
 
 void Manager::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWork* work) {
@@ -709,12 +758,14 @@ void Manager::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
 
 void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
   const int k = Index(s.kind);
-  if (s.kind == PassKind::kMasked) {  // which groups it reads (it makes none: the chains do); rounds: their lists
+  // The masked prepass and the albedo: which groups it reads (it makes none: the chains do); rounds: their lists.
+  if (s.kind == PassKind::kMasked || s.kind == PassKind::kAlbedo) {
     for (uint32_t e = 0; e < survey::kElements; ++e) {
       const survey::ElementInfo& info = record.elements[e];
       if (!info.referenced) continue;
       const auto it = groups_.find(info.fingerprint);
-      if (it != groups_.end()) it->second.masked_frame = frame_;
+      if (it != groups_.end())
+        (s.kind == PassKind::kMasked ? it->second.masks : it->second.albedo).seen_frame = frame_;
     }
     return;
   }
@@ -991,9 +1042,18 @@ bool Manager::CopyOf(uint64_t fingerprint, PassKind kind, uint32_t array, uint32
 bool Manager::MasksOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_t>* slots) {
   std::lock_guard lock(mutex_);
   const auto it = groups_.find(fingerprint);
-  if (it == groups_.end() || it->second.mask_table.bytes == 0) return false;
-  *table = it->second.mask_table.offset;
-  *slots = it->second.mask_slots;
+  if (it == groups_.end() || it->second.masks.table.bytes == 0) return false;
+  *table = it->second.masks.table.offset;
+  *slots = it->second.masks.slots;
+  return true;
+}
+
+bool Manager::AlbedoOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_t>* tiles) {
+  std::lock_guard lock(mutex_);
+  const auto it = groups_.find(fingerprint);
+  if (it == groups_.end() || it->second.albedo.table.bytes == 0) return false;
+  *table = it->second.albedo.table.offset;
+  *tiles = it->second.albedo.slots;
   return true;
 }
 

@@ -153,6 +153,12 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   records_alloc_.Reset(0, kRecords * 8);
   mask_slots_ = settings.mask_slots;
   mask_alloc_.Reset(0, std::min<uint32_t>(settings.mask_slots, 4096) * 256);
+  albedo_tiles_ = std::max<uint32_t>(settings.albedo_tiles, survey::kAlbedoClaims);
+  albedo_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{albedo_tiles_} * survey::kAlbedoTileBytes, uav,
+                                D3D12_RESOURCE_STATE_COMMON);
+  albedo_records_ =
+      compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kRecords} * 4, uav, D3D12_RESOURCE_STATE_COMMON);
+  albedo_alloc_.Reset(0, albedo_tiles_ * 256);
   blas_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, blas_bytes_, uav,
                      D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
   scratch_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scratch_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
@@ -171,6 +177,7 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                                       D3D12_RESOURCE_STATE_GENERIC_READ);
   ring_info_.assign(kDrawRing, RingInfo{});
   if (copies_ == nullptr || work_ == nullptr || soup_ == nullptr || soup_uv_ == nullptr || masks_ == nullptr ||
+      albedo_ == nullptr || albedo_records_ == nullptr ||
       records_ == nullptr || blas_ == nullptr ||
       scratch_ == nullptr || survey_ == nullptr || readback_ == nullptr || bulk_ == nullptr || upload_ == nullptr ||
       draw_instances_ == nullptr || stage_ == nullptr || batch_upload_ == nullptr) {
@@ -238,7 +245,8 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                                     {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
-                                     compute::RootConstants(0, 0, 8)},
+                                     compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
+                                     compute::RootConstants(0, 0, 9)},
                                     "records", error);
   D3D12_DESCRIPTOR_RANGE1 depth_range = {
       D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0,
@@ -303,6 +311,7 @@ void Manager::Shutdown() {
   queues_.clear();
   for (IUnknown* p : {static_cast<IUnknown*>(copies_), static_cast<IUnknown*>(work_), static_cast<IUnknown*>(soup_),
                       static_cast<IUnknown*>(soup_uv_), static_cast<IUnknown*>(masks_),
+                      static_cast<IUnknown*>(albedo_), static_cast<IUnknown*>(albedo_records_),
                       static_cast<IUnknown*>(records_), static_cast<IUnknown*>(records_pso_),
                       static_cast<IUnknown*>(records_root_),
                       static_cast<IUnknown*>(blas_), static_cast<IUnknown*>(scratch_),
@@ -359,7 +368,7 @@ void Manager::Shutdown() {
   draw_frames_ = 0;
   occurrence_views_.clear();
   draw_masks_.clear();
-  copies_ = work_ = soup_ = soup_uv_ = masks_ = records_ = blas_ = scratch_ = survey_ = readback_ = bulk_ = upload_ =
+  copies_ = work_ = soup_ = soup_uv_ = masks_ = albedo_ = albedo_records_ = records_ = blas_ = scratch_ = survey_ = readback_ = bulk_ = upload_ =
       nullptr;
   records_pso_ = nullptr;
   records_root_ = nullptr;
@@ -513,6 +522,8 @@ std::vector<Manager::NamedBuffer> Manager::NamedBuffers() const {
   add(soup_, L"FF7RT soup");
   add(soup_uv_, L"FF7RT soup UVs");
   add(masks_, L"FF7RT masks");
+  add(albedo_, L"FF7RT albedo tiles");
+  add(albedo_records_, L"FF7RT albedo records");
   add(records_, L"FF7RT mesh records");
   add(blas_, L"FF7RT BLAS pool");
   add(scratch_, L"FF7RT BLAS scratch");
@@ -764,8 +775,10 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
     ++stats_.surveys[kB];
   }
   EndTiming(list, work, timing, kBaseSurveys);
-  RecordMasks(list, work);
+  RecordCaptures(list, work, CaptureKind::kMasks);
   work->masked.clear();
+  RecordCaptures(list, work, CaptureKind::kAlbedo);
+  work->materials.clear();
   RecordRecords(list, work);
   // 2. Cuts due; prefab reads due (read with the records below).
   timing = kNoWord;
@@ -879,7 +892,8 @@ void Manager::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work) {
       {survey_, &work->survey},          {copies_, &work->copies},
       {work_, &work->work},              {soup_, &work->soup},
       {soup_uv_, &work->soup_uv},        {masks_, &work->masks},
-      {records_, &work->mesh_records},
+      {records_, &work->mesh_records},   {albedo_, &work->albedo},
+      {albedo_records_, &work->albedo_records},
       {scene_instances_, &work->scene_instances}, {draw_instances_, &work->draw_instances},
       {stage_, &work->stage}};
   D3D12_RESOURCE_BARRIER barriers[std::size(tracked)] = {};
@@ -1075,9 +1089,12 @@ void Manager::ResetLocked(ListWork* work) {
     }
     for (const Bulk& b : s.bulk) {
       bulk_alloc_.FreeNow(b.readback);  // never copied into
-      if (b.what == Bulk::What::kMaskList) {
+      if (b.what == Bulk::What::kMaskList || b.what == Bulk::What::kAlbedoList) {
         const auto it = groups_.find(b.fingerprint);
-        if (it != groups_.end() && it->second.mask_round.ticket == b.serial) EndMaskRound(it->second, nullptr);
+        const CaptureKind kind = b.what == Bulk::What::kMaskList ? CaptureKind::kMasks : CaptureKind::kAlbedo;
+        if (it != groups_.end() &&
+            (kind == CaptureKind::kMasks ? it->second.masks : it->second.albedo).round.ticket == b.serial)
+          EndRound(it->second, kind, nullptr);
       }
       if (b.what == Bulk::What::kPrefabs) {
         const auto it = groups_.find(b.fingerprint);
@@ -1245,8 +1262,10 @@ void Manager::ProcessBulk(Slot& s, const survey::SurveyRecord* record) {
         Enter(n, Stage::kDecode);
         break;
       }
-    } else if (b.what == Bulk::What::kMaskList && it != groups_.end()) {
-      if (it->second.mask_round.ticket == b.serial) EndMaskRound(it->second, bulk_bytes_ + b.readback.offset);
+    } else if ((b.what == Bulk::What::kMaskList || b.what == Bulk::What::kAlbedoList) && it != groups_.end()) {
+      const CaptureKind kind = b.what == Bulk::What::kMaskList ? CaptureKind::kMasks : CaptureKind::kAlbedo;
+      if ((kind == CaptureKind::kMasks ? it->second.masks : it->second.albedo).round.ticket == b.serial)
+        EndRound(it->second, kind, bulk_bytes_ + b.readback.offset);
     } else if (b.what == Bulk::What::kPrefabs && it != groups_.end()) {
       Group& g = it->second;
       if (g.copies[kC][1].offset == b.source_offset && !g.prefabs_known) {
@@ -1292,16 +1311,16 @@ void Manager::UpdateWants() {
   }
   for (int k = 1; k < kB; ++k) wants_[k] = everything || chains[k];
   base_surveys_ = everything || decodes;
-  // Masks: rounds due for a group a masked prepass found lately (planned at the close), or the survey of every
-  // dispatch (which finds the groups).
-  bool rounds_due = false;
+  // Masks and albedo: rounds due for a group a survey of their pass found lately (planned at the close), or the
+  // survey of every dispatch (which finds the groups).
+  bool masks_due = false, albedo_due = false;
   for (auto& [fp, g] : groups_) {
-    if (g.mask_round.active || g.masked_frame == 0 || frame_ - g.masked_frame > kMaskSeenFrames) continue;
-    const uint64_t wait = g.mask_round_claims != 0 ? kMaskRoundFrames : kMaskIdleFrames;
-    rounds_due |= g.mask_round_frame == 0 || frame_ - g.mask_round_frame >= wait;
+    masks_due |= RoundDue(g.masks);
+    albedo_due |= RoundDue(g.albedo);
   }
-  masked_surveys_ = everything;
-  wants_[Index(PassKind::kMasked)] = everything || rounds_due;
+  masked_surveys_ = albedo_surveys_ = everything;
+  wants_[Index(PassKind::kMasked)] = everything || masks_due;
+  wants_[Index(PassKind::kAlbedo)] = everything || albedo_due;
   // Every frame's draws for the scene (else only while a check is wanted or sampled: from its request until it is
   // traced, so that every list of its frame records them), and every frame's base pass close for its environment
   // instances. A check's frames also take the sections that cast nothing in the game (its depth sees them, the sun's
@@ -1407,7 +1426,7 @@ void Manager::AtPresent() {
   }
   for (Allocator* a :
        {&copies_alloc_, &work_alloc_, &soup_alloc_, &blas_alloc_, &scratch_alloc_, &bulk_alloc_, &mask_alloc_,
-        &records_alloc_})
+        &albedo_alloc_, &records_alloc_})
     a->Tick(frame_);
   copy_words_.Tick(frame_);
   work_words_.Tick(frame_);
@@ -1591,8 +1610,11 @@ std::vector<std::string> Manager::Report() {
              d(n.spike_checks, o.spike_checks));
     lines.push_back(line);
   }
-  uint32_t masked_groups = 0;
-  for (const auto& [fp, g] : groups_) masked_groups += g.masked_frame != 0 && frame_ - g.masked_frame <= kMaskSeenFrames;
+  uint32_t masked_groups = 0, albedo_groups = 0;
+  for (const auto& [fp, g] : groups_) {
+    masked_groups += g.masks.seen_frame != 0 && frame_ - g.masks.seen_frame <= kCaptureSeenFrames;
+    albedo_groups += g.albedo.seen_frame != 0 && frame_ - g.albedo.seen_frame <= kCaptureSeenFrames;
+  }
   snprintf(line, sizeof(line),
            "Masks this window: masked prepass surveys %llu, groups it found lately %u; rounds %llu (%llu claimed "
            "materials), materials captured: masked %llu, opaque %llu, transparent %llu, not planned for want of room %llu; pool slots in "
@@ -1602,6 +1624,15 @@ std::vector<std::string> Manager::Report() {
            d(n.masks_masked, o.masks_masked), d(n.masks_opaque, o.masks_opaque),
            d(n.masks_transparent, o.masks_transparent), d(n.masks_no_room, o.masks_no_room),
            static_cast<unsigned>(mask_alloc_.in_use() / 256), std::min<uint32_t>(settings_.mask_slots, 4096));
+  lines.push_back(line);
+  snprintf(line, sizeof(line),
+           "Albedo this window (stage 4): base pass surveys of the materials %llu, groups they found lately %u; rounds "
+           "%llu (%llu claimed materials), materials captured: with a tile %llu, without a base colour %llu, not "
+           "planned for want of room %llu; tiles in use %u of %u.",
+           d(n.surveys[Index(PassKind::kAlbedo)], o.surveys[Index(PassKind::kAlbedo)]), albedo_groups,
+           d(n.albedo_rounds, o.albedo_rounds), d(n.albedo_rounds_claimed, o.albedo_rounds_claimed),
+           d(n.albedo_tiles, o.albedo_tiles), d(n.albedo_none, o.albedo_none), d(n.albedo_no_room, o.albedo_no_room),
+           static_cast<unsigned>(albedo_alloc_.in_use() / 256), albedo_tiles_);
   lines.push_back(line);
   for (auto& [fp, g] : groups_) {
     if (g.logged || !g.seen[kC] || !g.has_origin) continue;

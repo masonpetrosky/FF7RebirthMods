@@ -1122,6 +1122,70 @@ mesh in UV space and feeds the game's pixel shader, which writes its G-buffer in
 cache filled from the G-buffer where surfaces were seen; (c) a constant per material. Check: base colour returned at
 hits against the G-buffer for primary rays (P3R's check: median difference below 0.02).
 
+*What the game does (Kalm, 2026-11-21; the environment's base pass 11650, its pixel shader bb732bbe).* The
+environment's material is plain textures: `MaterialInfosSRVs[group][material]` (112 bytes) holds texture indices at
++0, +4, +8, +12, +16 and +24, each added to the group's first texture `RenderDataOffsets[group].x` (the mesh shader's
+`MassiveEnvironmentRenderingGroups`, row 128 + group) to index the bindless `MaterialTextures`: +0 the base colour (BC1
+sRGB) straight into G-buffer C's RGB, no tint and no vertex colour; +4 metallic (G-buffer B .x); +8 the normal map
+(BC5); +12 roughness (B .z, with a specular-AA term from the normal's derivatives); +16 the material's AO (C .w); +24
+G-buffer D's .z. The UV comes in the `COLOR` interpolant, `TEXCOORD2` = group << 24 | material << 12 | first texture
+(the pixel shader clamps the group by `BatchedCounterLimits.x` and the first texture by `.z`). A mesh has one material
+(MeshInfo +0). Kalm's 20 groups hold 3,509 material records, about 200 distinct base colour textures a group. The
+characters and props (177 draws, 12 pixel shaders): 176 bind an sRGB `Material_Texture2D_0`, 27 a second sRGB texture,
+and their graphs may tint it: no one rule gives their colour from their textures.
+
+*Design (2026-11-21).* (a) is the most faithful but runs every material's pixel shader for every mesh; (c) loses
+the textures; the environment's materials are plain enough to read directly, so neither is needed:
+- The environment: the game's own textures, per texel. A pool of albedo tiles, 64 x 64 texels a material (RGBA8:
+  the base colour, sRGB-encoded as the game's texture, and metallic in alpha; 16 KB a tile), filled as the masks are
+  (stage 0's mask capture, at the masked prepass): at the base pass, each group's table of material records; a
+  material its batch draws claims a tile, and a copy pass reads its base colour and metallic textures through the base
+  pass's own tables (the same clamps as its pixel shader), at the first mip no larger than 64, resampled to 64 x 64.
+  Every mesh of the scene keeps its material, so a hit's record gives the tile and its triangle's UVs (the UV soup
+  holds them for every soup triangle) the texel: bilinear with wrap, decoded to linear; diffuse albedo = base colour
+  x (1 - metallic).
+- The characters and props: their colour as the game's own pixel shader made it, from the G-buffer. Each frame a
+  share of the pixels (every 16th in x and y, offset by the frame) is traced from the camera; where the ray's hit is a
+  character's or prop's section, G-buffer C's colour x (1 - B's metallic) at that pixel is added to that section's
+  running average (its record). A section never seen has a neutral 0.35 until it is.
+- Hit shading for stage 5: `HitAlbedo(instance, geometry, primitive, barycentrics)` in an `.hlsli` beside
+  `alpha.hlsli`, its buffers' sizes checked as the alpha test's are.
+
+*Checks.* Offline on Kalm:
+- Primary rays from the camera: on environment pixels (the camera's hit an environment instance within 10 cm of the
+  depth's surface), our albedo at the hit against the G-buffer's (C's colour x (1 - B's metallic), both linear):
+  median |difference| at most 0.02, 90th percentile at most 0.08 (a 64-texel tile against the full texture's detail).
+- Each tile against its source: the tile's mean colour within 1/255 of the source mip's.
+- The characters' and props' averages: each equals the mean of the G-buffer over its sampled pixels within 0.01;
+  the per-pixel spread reported.
+- Coverage: after the capture's frames, at least 99% of the environment's primary hits have their material's tile.
+- Every other test's output as before, all under GPU-based validation.
+
+*Built: the environment (2026-11-21).* The albedo capture is a survey kind of its own (`PassKind::kAlbedo`: the
+base pass dispatches whose pixel shader binds the materials, `game_passes.cpp` `MatchesAlbedo`), with rounds per group
+as the masks have (`capture_environment.cpp` `RecordCaptures`, `EndRound`: one code path for both); the mesh records
+pass writes each mesh's albedo record beside its mask record (`AlbedoRecords`, parallel to `Records`); hits read it
+through `src/albedo.hlsli` (`HitAlbedoTile`, `HitAlbedo`). The pool is `AlbedoTiles` in the ini (4,096 tiles, 64 MB).
+Offline on Kalm (`tests/albedo_test.cpp`, the fake game's `albedo` folder from `tools/export_albedo_reference.py`;
+G-buffers B and C at the sun's draw 14481), all under GPU-based validation:
+- The 18 materials the base pass batch draws captured in 2 rounds (one a group), 18 tiles, and no other material.
+- Tiles against their sources: every one of the 73,728 texels within 1/255 of the GPU's own BC1 decode; means within
+  0.53/255 of the specification's. The first run found texels up to 3.7/255 off the specification's decode, all in
+  green and in a block's interpolated colours: NVIDIA's GPUs interpolate BC1 with integers (the 6-bit green expanded
+  to 8 bits, then (256 c0 + d / 4 + 128 + 80 d) / 256 for a third), as rgbcx's NVIDIA mode reproduces it; with that
+  decode beside the specification's (`tests/textures.hpp`) every texel matches one within 1/255.
+- Primary rays: 513,961 environment hits of the 1920 x 1080 frame, 100% with their tile; our albedo against the
+  G-buffer's (the largest channel's difference, linear): median 0.0133, 90th percentile 0.0403 (limits 0.02 and
+  0.08); each material's mean colour in its texels' place gives 0.0278 and 0.0689, so the UVs pick the right texels.
+  Looked at side by side: every surface the right colour and large-scale pattern; the differences are the detail a
+  64-texel tile cannot hold (mortar lines, floor tile edges, moss).
+- The pool over later rounds (400 frames, 6 rounds that claim nothing): 18 tiles in use, the groups' own. The first
+  run leaked each round's unclaimed tiles (640 in use after those frames: the albedo pool was not ticked with the
+  others, so its quarantine never emptied); the check fails without the fix.
+- Every other test as before: without GPU-based validation the outputs are the same as the last run's (also without
+  it) line for line, the manager's new albedo lines aside. With it the frame counts move (the masked scene's masks
+  in 24 frames instead of 36; the sun test's frame of its own refits fewer sections), the results do not.
+
 **Stage 5: real-time GI in place of the game's baked light** (rewritten 2026-11-21; it was "one bounce: sun, sky and
 local lights at the hit"). The user: "If we're adding RTGI anyway, can't we replace the bake with real-time?" The
 bake is static (one time of day's light, nothing that moves in it), its probes are metres apart (so it blurs

@@ -61,12 +61,24 @@ constexpr PassResource kMasked[] = {
     {"ControlPointsSRVs", 0, 1, kStructured, 0, 32, true},
     {"MaterialTextures", 0, 21, kTyped, kFloat, 0, true, kTexture2D, true},
 };
+// The albedo capture at a base pass dispatch (stage 4; Kalm 11650's pixel shader bb732bbe): the batch and the groups'
+// control points as the base pass's mesh shader reads them, and its pixel shader's material records (112 bytes: texture
+// indices at +0 the base colour and +4 metallic) and textures, one table each for the dispatch's own batch.
+constexpr PassResource kAlbedo[] = {
+    {"BatchedMeshletsSRV", 0, 0, kTyped, kUint, 0, false},
+    {"BatchedMeshletsOffset0", 1, 0, kTyped, kUint, 0, false},
+    {"RearrangedIndirectDispatchMeshInstanceCountSRV", 2, 0, kTyped, kUint, 0, false},
+    {"ControlPointsSRVs", 0, 1, kStructured, 0, 32, true},
+    {"MaterialTextures", 0, 21, kTyped, kFloat, 0, true, kTexture2D, true},
+    {"MaterialInfosSRVs", 0, 22, kStructured, 0, 112, true, 1, true},
+};
 
 struct Constant {
   const char* buffer;
   uint32_t reg;
   const char* variable;
   uint32_t offset;
+  bool pixel = false;  // the pixel shader's (the others the mesh or compute shader's)
 };
 
 constexpr Constant kCullingConstants[] = {{"$Globals", 0, "BatchableCountsParameters", 400}};
@@ -89,6 +101,11 @@ constexpr Constant kMaskedConstants[] = {
     {"$Globals", 0, "MassiveEnvironmentCounts", 400},
     {"MassiveEnvironmentCullingGroups", 2, "MassiveEnvironmentCullingGroups_RenderDataCounters", 0},
 };
+constexpr Constant kAlbedoConstants[] = {
+    {"$Globals", 0, "MassiveEnvironmentCounts", 400},
+    {"MassiveEnvironmentRenderingGroups", 2, "MassiveEnvironmentRenderingGroups_RenderDataOffsets", 2048},
+    {"$Globals", 0, "BatchedCounterLimits", 32, true},  // .x the groups, .z the first textures: the clamps
+};
 
 struct Kind {
   PassKind kind;
@@ -97,6 +114,7 @@ struct Kind {
   size_t resource_count;
   const Constant* constants;
   size_t constant_count;
+  bool classified = true;  // false: never returned by ClassifyPass (kAlbedo)
 };
 
 constexpr Kind kKinds[] = {
@@ -108,6 +126,8 @@ constexpr Kind kKinds[] = {
     {PassKind::kBase, "BatchedMeshletsOffset0", kBase, std::size(kBase), kBaseConstants, std::size(kBaseConstants)},
     {PassKind::kMasked, "BatchedMeshletsOffset0", kMasked, std::size(kMasked), kMaskedConstants,
      std::size(kMaskedConstants)},
+    {PassKind::kAlbedo, "BatchedMeshletsOffset0", kAlbedo, std::size(kAlbedo), kAlbedoConstants,
+     std::size(kAlbedoConstants), false},
 };
 
 // The resources of one stage (`pixel` or not) and, for the mesh or compute shader, the constants.
@@ -132,8 +152,9 @@ bool Matches(const ShaderReflection& reflection, const void* code, size_t size, 
       return false;
     }
   }
-  for (size_t i = 0; i < kind.constant_count && !pixel; ++i) {
+  for (size_t i = 0; i < kind.constant_count; ++i) {
     const Constant& want = kind.constants[i];
+    if (want.pixel != pixel) continue;
     Binding cb;
     uint32_t offset = 0;
     if (!reflection.FindConstant(code, size, want.buffer, want.variable, &cb, &offset) || cb.reg != want.reg ||
@@ -155,6 +176,7 @@ const char* PassName(PassKind kind) {
     case PassKind::kMeshlet: return "meshlet";
     case PassKind::kBase: return "base";
     case PassKind::kMasked: return "masked prepass";
+    case PassKind::kAlbedo: return "albedo";
     default: return "none";
   }
 }
@@ -184,6 +206,7 @@ PassKind ClassifyPass(const ShaderReflection& reflection, const void* code, size
   // first did not.
   std::string first_why;
   for (const Kind& kind : kKinds) {
+    if (!kind.classified) continue;
     ResourceInfo signature;
     if (!reflection.DescribeResource(code, size, kind.signature, &signature)) continue;
     std::string reason;
@@ -242,6 +265,25 @@ bool MatchesPixelShader(const ShaderReflection& reflection, PassKind kind, const
     if (k.kind != kind) continue;
     // The opaque prepass's pixel shader reads no masks (it writes the depth and the meshlet's ID alone).
     return Matches(reflection, code, size, k, true, why);
+  }
+  *why = "no such kind";
+  return false;
+}
+
+bool MatchesAlbedo(const ShaderReflection& reflection, const void* mesh_code, size_t mesh_size, const void* pixel_code,
+                   size_t pixel_size, std::string* why) {
+  for (const Kind& k : kKinds) {
+    if (k.kind != PassKind::kAlbedo) continue;
+    std::string reason;
+    if (!Matches(reflection, mesh_code, mesh_size, k, false, &reason)) {
+      *why = "its mesh shader: " + reason;
+      return false;
+    }
+    if (!Matches(reflection, pixel_code, pixel_size, k, true, &reason)) {
+      *why = "its pixel shader: " + reason;
+      return false;
+    }
+    return true;
   }
   *why = "no such kind";
   return false;

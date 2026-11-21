@@ -4,7 +4,10 @@
 // rendering group with room for 64, every descriptor past the dumped groups left uninitialized (GPU-based validation
 // reports any read of one), and the dispatch's constant buffers as root constant buffers. A masked prepass dispatch
 // (folder "masked", tools/export_masks_reference.py) is optional: its masks are textures in its MaterialTextures table
-// at the slots the frame read ("texture <slot> <dir> <id>" lines of its manifest), the table as long as they need.
+// at the slots the frame read ("texture <slot> <dir> <id>" lines of its manifest), the table as long as they need. So
+// is the base pass's albedo capture (folder "albedo", tools/export_albedo_reference.py, stage 4): the base pass's
+// batch and control points, its pixel shader's MaterialTextures (the base colours and metallic the frame read) and
+// MaterialInfosSRVs.
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -52,7 +55,8 @@ constexpr FakeKind kFakeKinds[] = {{"culling", PassKind::kCulling, false},
                                    {"lod", PassKind::kLod, false},
                                    {"meshlet", PassKind::kMeshlet, false},
                                    {"base", PassKind::kBase, false},
-                                   {"masked", PassKind::kMasked, true}};
+                                   {"masked", PassKind::kMasked, true},
+                                   {"albedo", PassKind::kAlbedo, true}};
 
 struct FakeTexture {
   uint32_t slot = 0, id = 0;
@@ -100,15 +104,19 @@ class FakeGame {
         next += !resources[r].array ? 1 : resources[r].pixel ? texture_slots : survey::kElements;
         game.tables[r] = {heap->GetGPUDescriptorHandleForHeapStart().ptr + UINT64{start[r]} * increment};
       }
-      for (const FakeTexture& t : textures[ki]) {  // the masks: the pixel shader's table, the last resource
-        ID3D12Resource* texture = MaskTexture(gpu, t.dir, t.id);
+      // The textures: the pixel shader's texture table (the masks, or the base colours and metallic).
+      size_t texture_table = count;
+      for (size_t r = 0; r < count; ++r)
+        if (resources[r].pixel && resources[r].dimension == 4) texture_table = r;
+      for (const FakeTexture& t : textures[ki]) {
+        ID3D12Resource* texture = texture_table < count ? GameTexture(gpu, t.dir, t.id) : nullptr;
         if (texture == nullptr) {
-          *error = "mask texture " + std::to_string(t.id) + " not made";
+          *error = "texture " + std::to_string(t.id) + " not made";
           return false;
         }
         keep_.push_back(texture);
         D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
-        cpu.ptr += size_t{start[count - 1] + t.slot} * increment;
+        cpu.ptr += size_t{start[texture_table] + t.slot} * increment;
         gpu.device->CreateShaderResourceView(texture, nullptr, cpu);
       }
       for (const FakeView& v : views[ki]) {
@@ -135,12 +143,12 @@ class FakeGame {
       ID3D12Resource* globals = gpu.Upload(ReadFile(root / k.name / "globals.bin"));
       keep_.push_back(globals);
       game.globals = globals->GetGPUVirtualAddress();
-      if (k.kind == PassKind::kBase || k.kind == PassKind::kMasked) {
+      if (k.kind == PassKind::kBase || k.kind == PassKind::kMasked || k.kind == PassKind::kAlbedo) {
         ID3D12Resource* groups = gpu.Upload(ReadFile(root / k.name / "groups.bin"));
         keep_.push_back(groups);
         game.groups = groups->GetGPUVirtualAddress();
       }
-      if (k.kind == PassKind::kMasked) {
+      if (k.kind == PassKind::kMasked || k.kind == PassKind::kAlbedo) {
         ID3D12Resource* pixel = gpu.Upload(ReadFile(root / k.name / "pixel_globals.bin"));
         keep_.push_back(pixel);
         game.pixel_globals = pixel->GetGPUVirtualAddress();

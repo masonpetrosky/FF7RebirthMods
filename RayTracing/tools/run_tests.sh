@@ -1,8 +1,8 @@
 #!/bin/sh
 # Runs every offline test (docs/plan.md says what each one checks) on the Kalm capture's dumps in captures/, after
 # build.ps1. Each test's whole output goes to build/test_output/<name>.txt and its last line is printed here with its
-# exit code. Extra arguments go to the manager, masked scene and sun tests (--gbv: GPU-based validation, as before a
-# commit). The reflection tests use the dxcompiler.dll next to the dxc that CMake found (DXC_EXE).
+# exit code. Extra arguments go to the sun, albedo, manager and masked scene tests (--gbv: GPU-based validation, as
+# before a commit). The reflection tests use the dxcompiler.dll next to the dxc that CMake found (DXC_EXE).
 cd "$(dirname "$0")/.." || exit 2
 C=captures
 O=build/test_output
@@ -22,6 +22,9 @@ r sun ./build/sun_shadow_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/me
   $C/draws_f8775 $C/lightatten_f8775/gbuffer_14481/tex2315_mip0.bin $C/lightatten_f8775/gbuffer_14481/tex2320_mip0.bin \
   $C/lightatten_f8775/eid_14481/tex3904_mip0.bin $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin \
   --shadow-draws $C/draws_shadow_f8775 --ao $C/ssao_f8775/textures/tex2294_mip0.bin "$@"
+r albedo ./build/albedo_test.exe $C/survey_reference_f8775 $C/depth_f8775 \
+  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin $C/draws_f8775 \
+  $C/lightatten_f8775/gbuffer_14481/tex2320_mip0.bin $C/lightatten_f8775/gbuffer_14481/tex2317_mip0.bin "$@"
 r manager ./build/manager_test.exe $C/survey_reference_f8775 $C/cut_reference_chain12 $C/chain_reference_f8775.txt \
   $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin --draws $C/draws_f8775 "$@"
 r masked_scene ./build/masked_scene_test.exe $C/survey_reference_masked $C/depth_f8775 \

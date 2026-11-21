@@ -152,7 +152,7 @@ int main(int argc, char** argv) {
   }
   const uint32_t texture_table = start[resource_count - 1];
   for (const auto& [slot, rid] : textures) {
-    ID3D12Resource* t = ff7rt::test::MaskTexture(gpu, masks_dir, rid);
+    ID3D12Resource* t = ff7rt::test::GameTexture(gpu, masks_dir, rid);
     check(t != nullptr, "mask texture " + std::to_string(rid) + " not made");
     if (t == nullptr) continue;
     keep.push_back(t);

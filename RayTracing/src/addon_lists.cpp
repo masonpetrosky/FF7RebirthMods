@@ -300,11 +300,14 @@ bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Boun
     *why = "no $Globals at b0";
     return false;
   }
-  if ((kind == ff7rt::PassKind::kBase || kind == ff7rt::PassKind::kMasked) && !root_cbv(stage, 2, &game->groups)) {
+  const bool batched = kind == ff7rt::PassKind::kBase || kind == ff7rt::PassKind::kMasked ||
+                       kind == ff7rt::PassKind::kAlbedo;
+  if (batched && !root_cbv(stage, 2, &game->groups)) {
     *why = "no rendering groups at b2";
     return false;
   }
-  if (kind == ff7rt::PassKind::kMasked && !root_cbv(shader_stage::pixel, 0, &game->pixel_globals)) {
+  if ((kind == ff7rt::PassKind::kMasked || kind == ff7rt::PassKind::kAlbedo) &&
+      !root_cbv(shader_stage::pixel, 0, &game->pixel_globals)) {
     *why = "no pixel shader $Globals at b0";
     return false;
   }

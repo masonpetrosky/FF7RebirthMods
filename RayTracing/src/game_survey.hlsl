@@ -13,7 +13,9 @@
 //             with that fingerprint, if its sizes are the requested ones and the request is not done yet.
 //   Finish:   marks the requests copied here as done (their status words in the arena), so later dispatches skip them.
 // The masked prepass (KIND_MASKED) has its own requests: ClaimMasks and CopyMasks capture the masks its batch reads
-// (see "Masks" at the end).
+// (see "Masks" near the end). At a base pass dispatch whose pixel shader binds the materials, KIND_ALBEDO's
+// ClaimAlbedo and CopyAlbedo capture the base colour and metallic of the materials its batch draws (see "Albedo" at
+// the end; stage 4).
 // A status word is done for a request when it holds that request's ticket (+60 in the request; never 0), so the CPU can
 // give a word to a new request, with a new ticket, without clearing it first.
 // Reads through the game's descriptors are bounds-checked by the views; our own buffers are root descriptors, so
@@ -28,6 +30,7 @@
 #define KIND_MESHLET 3
 #define KIND_BASE 4
 #define KIND_MASKED 5
+#define KIND_ALBEDO 6
 
 struct ControlPoint { uint w[8]; };     // 32 bytes
 struct PrimitiveInfo { uint w[36]; };   // 144
@@ -89,6 +92,27 @@ cbuffer MassiveEnvironmentCullingGroups : register(b2, space0) {
 cbuffer PixelGlobals : register(b3, space0) {  // the pixel shader's own $Globals
   float4 PixelOrigin;
   uint4 PixelCounts;  // +16: x the slots the game's pixel shader clamps a mask index to
+};
+#define ARRAYS 0  // the control points alone (fingerprints)
+#elif KIND == KIND_ALBEDO
+Buffer<uint2> BatchedMeshletsSRV : register(t0, space0);
+Buffer<uint> BatchedMeshletsOffset0 : register(t1, space0);
+Buffer<uint> RearrangedIndirectDispatchMeshInstanceCountSRV : register(t2, space0);
+StructuredBuffer<ControlPoint> ControlPointsSRVs[] : register(t0, space1);
+Texture2D<float4> MaterialTextures[] : register(t0, space21);  // the pixel shader's: this dispatch's own table
+StructuredBuffer<MeshInfo> MaterialInfosSRVs[] : register(t0, space22);  // the pixel shader's: 112 bytes a material
+cbuffer Globals : register(b0, space0) {  // the mesh shader's $Globals
+  float4 MassiveEnvironmentOrigin;  // +0
+  uint4 GlobalsPadding[24];
+  uint4 MassiveEnvironmentCounts;  // +400: x the first group's number, y the batch
+};
+cbuffer MassiveEnvironmentRenderingGroups : register(b2, space0) {
+  float4 RenderDataPositions[128];  // float3 each, 16 bytes apart
+  uint4 RenderDataOffsets[128];     // +2048: x the group's first texture (the mesh shader passes 12 bits of it)
+};
+cbuffer PixelGlobals : register(b3, space0) {  // the pixel shader's own $Globals
+  uint4 PixelPadding[2];
+  uint4 BatchedCounterLimits;  // +32: x the groups, z the first textures: the pixel shader's clamps
 };
 #define ARRAYS 0  // the control points alone (fingerprints)
 #else
@@ -173,7 +197,7 @@ void MarkElement(uint element) {
     Survey.InterlockedAdd(survey_offset + 12, 1, previous);
 }
 
-#if KIND == KIND_BASE || KIND == KIND_MASKED
+#if KIND == KIND_BASE || KIND == KIND_MASKED || KIND == KIND_ALBEDO
 // The batch's first entry: the prepass keeps four offsets per batch, the base pass one.
 uint BatchFirst() {
 #if KIND == KIND_MASKED
@@ -237,7 +261,7 @@ uint EntryElement(uint i) {
 #endif
     Survey.Store(survey_offset, KIND);
     Survey.Store2(survey_offset + 4, uint2(raw, scanned));
-#if KIND == KIND_BASE || KIND == KIND_MASKED
+#if KIND == KIND_BASE || KIND == KIND_MASKED || KIND == KIND_ALBEDO
     Survey.Store2(survey_offset + 24, uint2(MassiveEnvironmentCounts.x, index));
 #elif KIND == KIND_MESHLET
     Survey.Store2(survey_offset + 24, uint2(BatchableCountsParameters.y, index));  // added to the local group
@@ -276,7 +300,7 @@ uint2 StructuredSize(uint which, uint element) {
 #elif KIND == KIND_MESHLET
   if (which == 0) CullDataSRVs[NonUniformResourceIndex(element)].GetDimensions(count, stride);
   if (which == 1) MeshletGroupIndicesSRVs[NonUniformResourceIndex(element)].GetDimensions(count, stride);
-#elif KIND == KIND_MASKED
+#elif KIND == KIND_MASKED || KIND == KIND_ALBEDO
 #else
   if (which == 0) MeshletsSRVs[NonUniformResourceIndex(element)].GetDimensions(count, stride);
   if (which == 1) UniqueVertexIndicesSRVs[NonUniformResourceIndex(element)].GetDimensions(count);
@@ -355,7 +379,7 @@ uint ArrayDwords(uint a, uint2 size) {
   const uint per[3] = {8, 16, 104};
 #elif KIND == KIND_MESHLET
   const uint per[3] = {8, 17, 1};
-#elif KIND == KIND_MASKED
+#elif KIND == KIND_MASKED || KIND == KIND_ALBEDO
   const uint per[1] = {8};
 #else
   const uint per[5] = {8, 4, 1, 1, 1};
@@ -378,7 +402,7 @@ uint LoadDword(uint a, uint element, uint dword) {
   if (a == 0) return ControlPointsSRVs[e][dword / 8].w[dword % 8];
   if (a == 1) return CullDataSRVs[e][dword / 17].w[dword % 17];
   return MeshletGroupIndicesSRVs[e][dword].w[0];
-#elif KIND == KIND_MASKED
+#elif KIND == KIND_MASKED || KIND == KIND_ALBEDO
   return ControlPointsSRVs[e][dword / 8].w[dword % 8];
 #else
   if (a == 0) return ControlPointsSRVs[e][dword / 8].w[dword % 8];
@@ -699,6 +723,138 @@ groupshared uint g_any;  // OR
   uint table, list, first_slot;
   const uint element = MaskRequest(r, table, list, first_slot) ? FindElement(Requests.Load2(r * kRequestRecord))
                                                                 : kNotFound;
+  Survey.Store2(RequestStatusAt(r), uint2(element, element != kNotFound ? 1 : 0));
+  if (element != kNotFound) Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
+}
+#endif
+
+// ---------------------------------------------------------------------------------------------------------------
+// Albedo (KIND_ALBEDO, stage 4; docs/plan.md "Stage 4", docs/recon.md "Session 28"), as the masks: only the materials
+// this dispatch's own batch draws are read, through its own tables, as its pixel shader reads them: the material's
+// record MaterialInfosSRVs[min(element, BatchedCounterLimits.x)][material] holds texture indices (+0 the base colour,
+// +4 metallic) added to the group's first texture min(RenderDataOffsets[element].x & 4095, BatchedCounterLimits.z).
+// Albedo requests (64 bytes each in Requests, one per group a round), laid out as the mask requests with mode 4: +16
+// the group's table in the arena (kMaterials records), +20 the round's claim list (kListBytes), +24 the round's first
+// tile in the pool, +28 the pool's tile count.
+//   ClaimAlbedo (64):           as ClaimMasks.
+//   CopyAlbedo (kClaims, requests): each claim's base colour and metallic at the first mip no larger than kTileSide,
+//                               read texel by texel at the tile's texel centres (a smaller mip: its nearest texel),
+//                               into tile first + claim: per texel the base colour sRGB-encoded in 8 bits a channel
+//                               (as the game's texture) and metallic in the top 8 bits; its record into the table.
+//   AlbedoFinish (1):           as MasksFinish.
+// A record: 0 not captured, kRecordClaimed (in this list's round), kRecordNone (captured, no base colour: rays
+// take a neutral colour), or kRecordTile | tile.
+#if KIND == KIND_ALBEDO
+RWByteAddressBuffer Albedo : register(u2, space99);  // the tile pool: kTileBytes a tile
+
+static const uint kMaterials = 4096;  // material indices have 12 bits in the batched meshlets
+static const uint kClaims = 64;
+static const uint kListBytes = 16 + kClaims * 12;
+static const uint kTileSide = 64;
+static const uint kTileBytes = kTileSide * kTileSide * 4;
+static const uint kRecordClaimed = 0x80000000u;
+static const uint kRecordTile = 0xC0000000u;
+static const uint kRecordNone = 0x40000000u;  // captured: the material has no base colour
+
+// Whether `count` items of `size` bytes fit in the arena from `offset` (no overflow).
+bool Fits(uint offset, uint count, uint size) { return offset <= arena_bytes && count <= (arena_bytes - offset) / size; }
+
+// The request's table and list when they and its status word lie in the arena, and its round fits the pool.
+bool AlbedoRequest(uint r, out uint table, out uint list, out uint first_tile) {
+  const uint at = r * kRequestRecord;
+  table = Requests.Load(at + 16);
+  list = Requests.Load(at + 20);
+  first_tile = Requests.Load(at + 24);
+  const uint tiles = Requests.Load(at + 28);
+  return Requests.Load(at + 8) == 4 && Fits(table, kMaterials, 4) && Fits(list, 1, kListBytes) &&
+         Fits(Requests.Load(at + 12), 1, 4) && first_tile <= tiles && kClaims <= tiles - first_tile &&
+         tiles <= 1u << 16;
+}
+
+[numthreads(64, 1, 1)] void ClaimAlbedo(uint3 thread : SV_DispatchThreadID) {
+  const uint scanned = min(WorkCount(), list_capacity);
+  const uint first = BatchFirst();
+  for (uint i = thread.x; i < scanned; i += 64 * 64) {
+    const uint2 entry = BatchedMeshletsSRV[first + i];
+    const uint global = entry.x >> 24;
+    if (global < MassiveEnvironmentCounts.x) continue;
+    const uint element = global - MassiveEnvironmentCounts.x;
+    if (element >= kElements || !Marked(element)) continue;
+    const uint material = entry.y >> 20;
+    const uint2 fingerprint = Survey.Load2(ElementAt(element));
+    for (uint r = 0; r < request_count; ++r) {
+      uint table, list, first_tile;
+      if (!AlbedoRequest(r, table, list, first_tile) || any(Requests.Load2(r * kRequestRecord) != fingerprint)) continue;
+      if (Arena.Load(Requests.Load(r * kRequestRecord + 12)) == Requests.Load(r * kRequestRecord + 60)) break;  // done
+      uint previous;
+      Arena.InterlockedCompareExchange(table + material * 4, 0, kRecordClaimed, previous);
+      if (previous != 0) break;  // captured, or claimed by another entry
+      uint index;
+      Arena.InterlockedAdd(list, 1, index);
+      if (index < kClaims)
+        Arena.Store2(list + 16 + index * 8, uint2(element, material));
+      else
+        Arena.Store(table + material * 4, 0);  // the round is full: a later one
+      break;
+    }
+  }
+}
+
+// A texture's level no larger than kTileSide (its last when every one is larger) and that level's size.
+uint3 TileLevel(Texture2D<float4> texture) {
+  uint width, height, levels;
+  texture.GetDimensions(0, width, height, levels);
+  uint mip = 0;
+  while (mip + 1 < levels && max(width >> mip, height >> mip) > kTileSide) ++mip;
+  return uint3(mip, max(width >> mip, 1u), max(height >> mip, 1u));
+}
+
+float3 ToSrgb(float3 c) {
+  c = saturate(c);
+  return select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, 1 / 2.4) - 0.055);
+}
+
+[numthreads(256, 1, 1)] void CopyAlbedo(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
+  const uint r = group.y, i = group.x;
+  uint table, list, first_tile;
+  // Uniform per group: every early return below depends on the group's request and claim alone.
+  if (r >= request_count || !AlbedoRequest(r, table, list, first_tile)) return;
+  if (i >= min(Arena.Load(list), kClaims)) return;
+  const uint2 claim = Arena.Load2(list + 16 + i * 8);  // element, material
+  const uint tile = first_tile + i;
+  // The material's record as the pixel shader reads it: the group clamped, then the record at the material.
+  const uint group_index = min(claim.x, BatchedCounterLimits.x);
+  const MeshInfo info = MaterialInfosSRVs[NonUniformResourceIndex(group_index)][claim.y];
+  const uint first_texture = min(RenderDataOffsets[claim.x].x & 4095u, BatchedCounterLimits.z);
+  // A record without a base colour (-1, as its unused fields): captured, no tile (rays take a neutral colour); one
+  // without metallic: metallic 0.
+  const bool has_base = int(info.w[0]) >= 0, has_metallic = int(info.w[1]) >= 0;
+  if (has_base) {
+    Texture2D<float4> base = MaterialTextures[NonUniformResourceIndex(info.w[0] + first_texture)];
+    Texture2D<float4> metallic = MaterialTextures[NonUniformResourceIndex((has_metallic ? info.w[1] : info.w[0]) +
+                                                                         first_texture)];
+    const uint3 bl = TileLevel(base), ml = TileLevel(metallic);
+    for (uint t = thread.x; t < kTileSide * kTileSide; t += 256) {
+      const float2 uv = (float2(t % kTileSide, t / kTileSide) + 0.5) / kTileSide;
+      const float3 c = ToSrgb(base.Load(int3(min(uint2(uv * bl.yz), bl.yz - 1), bl.x)).rgb);
+      const float m = has_metallic ? saturate(metallic.Load(int3(min(uint2(uv * ml.yz), ml.yz - 1), ml.x)).x) : 0;
+      const uint4 q = uint4(round(float4(c, m) * 255));
+      Albedo.Store(tile * kTileBytes + t * 4, q.x | q.y << 8 | q.z << 16 | q.w << 24);
+    }
+  }
+  if (thread.x == 0) {
+    const uint record = has_base ? kRecordTile | tile : kRecordNone;
+    Arena.Store(table + claim.y * 4, record);
+    Arena.Store(list + 16 + kClaims * 8 + i * 4, record);
+  }
+}
+
+[numthreads(64, 1, 1)] void AlbedoFinish(uint3 thread : SV_DispatchThreadID) {
+  const uint r = thread.x;
+  if (r >= request_count) return;
+  uint table, list, first_tile;
+  const uint element = AlbedoRequest(r, table, list, first_tile) ? FindElement(Requests.Load2(r * kRequestRecord))
+                                                                  : kNotFound;
   Survey.Store2(RequestStatusAt(r), uint2(element, element != kNotFound ? 1 : 0));
   if (element != kNotFound) Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
 }

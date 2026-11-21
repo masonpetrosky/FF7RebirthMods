@@ -6,13 +6,15 @@ Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_batches.py and:
 For every mesh dispatch whose mesh shader reads `ControlPointsSRVs` (the environment's passes), at its event:
 - its mesh and pixel shaders, and whether the pixel shader can discard (its disassembly has `Discard(`);
 - its batch: `$Globals.MassiveEnvironmentCounts` (x: the first group's number, y: the batch), the batch's first entry
-  (`BatchedMeshletsOffset0[4 b]`) and count (`RearrangedIndirectDispatchMeshInstanceCountSRV[b]`), and every entry of
-  the batch decoded as the mesh shader does, counted per (group element, material): the element is x >> 24 minus
-  Counts.x, the material y >> 20 (x & 0xFFFFFF is the meshlet, y & 0xFFFFF the control point);
+  (`BatchedMeshletsOffset0[4 b]`; the base pass's at `[b]`) and count
+  (`RearrangedIndirectDispatchMeshInstanceCountSRV[b]`), and every entry of the batch decoded as the mesh shader does,
+  counted per (group element, material): the element is x >> 24 minus Counts.x, the material y >> 20 (x & 0xFFFFFF
+  is the meshlet, y & 0xFFFFF the control point);
 - per array element, the ControlPoints buffer (to match groups across passes), the TexCoords buffer, and the
   MaterialInfos buffer when the pixel shader binds one (its bytes saved once per buffer);
 - per element of the pixel shader's `MaterialTextures` that it read, the texture;
-- the first 2048 bytes of its b2 constant buffer (`MassiveEnvironmentCullingGroups` or `RenderingGroups`).
+- the first 4096 bytes of its b2 constant buffer (`MassiveEnvironmentCullingGroups` or `RenderingGroups`), and
+  the first 64 of its pixel shader's `$Globals`.
 """
 import json
 import os
@@ -85,7 +87,8 @@ def main():
                 raw = controller.GetBufferData(desc.resource, desc.byteOffset, 416)
                 counts = [u32(raw, 400 + 4 * i) for i in range(4)]
             elif slot == 2 or block.name in ("MassiveEnvironmentCullingGroups", "MassiveEnvironmentRenderingGroups"):
-                raw = controller.GetBufferData(desc.resource, desc.byteOffset, min(int(desc.byteSize), 2048))
+                # 4096: the base pass's RenderDataOffsets (each group's first texture) follow its positions at 2048.
+                raw = controller.GetBufferData(desc.resource, desc.byteOffset, min(int(desc.byteSize), 4096))
                 rec["b2_name"] = block.name
                 rec["b2"] = list(bytes(raw))
         rec["counts"] = counts
@@ -96,7 +99,10 @@ def main():
             off_d = ms["BatchedMeshletsOffset0"][0]
             cnt_d = ms["RearrangedIndirectDispatchMeshInstanceCountSRV"][0]
             bm_d = ms["BatchedMeshletsSRV"][0]
-            first = u32(controller.GetBufferData(off_d.resource, off_d.byteOffset + 16 * batch, 4), 0)
+            # The prepass reads its batch's first entry at element 4 b, the base pass (its pixel shader binds
+            # MaterialInfosSRVs) at element b.
+            stride = 4 if "MaterialInfosSRVs" in ps else 16
+            first = u32(controller.GetBufferData(off_d.resource, off_d.byteOffset + stride * batch, 4), 0)
             count = u32(controller.GetBufferData(cnt_d.resource, cnt_d.byteOffset + 4 * batch, 4), 0)
             rec["first"], rec["count"] = first, count
             raw = bytes(controller.GetBufferData(bm_d.resource, bm_d.byteOffset + 8 * first, 8 * min(count, 1 << 20)))
@@ -119,6 +125,13 @@ def main():
                 material_infos[rid] = list(bytes(raw))
         rec["material_infos"] = infos
         rec["material_textures"] = {e: int(d.resource) for e, d in ps.get("MaterialTextures", {}).items()}
+        # The pixel shader's $Globals (its first 64 bytes: the base pass's BatchedCounterLimits at 32, the clamps of
+        # the group and of its first texture).
+        if prefl is not None:
+            for slot, block in enumerate(prefl.constantBlocks):
+                if block.name == "$Globals":
+                    desc = pipe.GetConstantBlock(rd.ShaderStage.Pixel, slot, 0).descriptor
+                    rec["ps_globals"] = list(bytes(controller.GetBufferData(desc.resource, desc.byteOffset, 64)))
         records.append(rec)
     with open(OUT, "w") as f:  # closed before os._exit, which flushes nothing
         json.dump({"dispatches": records, "material_infos": material_infos}, f)

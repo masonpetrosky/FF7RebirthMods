@@ -190,6 +190,8 @@ class FakeFrames {
       if (manager_.Wants(kind)) manager_.AtChainDispatch(list, &work_, game_.bindings[static_cast<int>(kind)]);
     if (masked && manager_.Wants(PassKind::kMasked))
       manager_.AtMaskedDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kMasked)], game_.heap);
+    if (base && game_.has[static_cast<int>(PassKind::kAlbedo)] && manager_.Wants(PassKind::kAlbedo))
+      manager_.AtAlbedoDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kAlbedo)], game_.heap);
     if (base && manager_.Wants(PassKind::kBase))
       manager_.AtBaseDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kBase)], game_.heap, depth_info);
     if (draws && draw_lists == 0 && draws_ != nullptr && !draws_->draws.empty() && manager_.WantsDraws())

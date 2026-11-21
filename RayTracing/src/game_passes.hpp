@@ -17,8 +17,11 @@ namespace ff7rt {
 
 // kMasked: the depth prepass of the environment's masked batches (docs/recon.md "Masked surfaces"), where the masks
 // are bound: its mesh shader reads the batched meshlets like the base pass's, its pixel shader one mask per material.
-enum class PassKind : uint8_t { kNone = 0, kCulling, kLod, kMeshlet, kBase, kMasked };
-constexpr int kPassKinds = 6;
+// kAlbedo (stage 4): not a pass of its own but what our albedo capture reads at a base pass dispatch whose pixel shader
+// binds the materials (docs/plan.md, stage 4): ClassifyPass never returns it; a base pass pipeline takes it when
+// MatchesAlbedo says so.
+enum class PassKind : uint8_t { kNone = 0, kCulling, kLod, kMeshlet, kBase, kMasked, kAlbedo };
+constexpr int kPassKinds = 7;
 
 const char* PassName(PassKind kind);
 
@@ -49,6 +52,12 @@ PassKind ClassifyPass(const ShaderReflection& reflection, const void* code, size
 // Whether a pipeline's pixel shader declares the kind's pixel shader resources (kMasked: the masks).
 bool MatchesPixelShader(const ShaderReflection& reflection, PassKind kind, const void* code, size_t size,
                         std::string* why);
+
+// Whether a base pass pipeline's mesh and pixel shaders declare what the albedo capture reads (kAlbedo): its mesh
+// shader the batch, the control points and the groups' first textures, its pixel shader the material tables and
+// their clamps.
+bool MatchesAlbedo(const ShaderReflection& reflection, const void* mesh_code, size_t mesh_size, const void* pixel_code,
+                   size_t pixel_size, std::string* why);
 
 // The members of the game's View our code reads (view_layout.h), one bit each.
 enum ViewMember : uint32_t {

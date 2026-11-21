@@ -62,6 +62,8 @@ struct Settings {
   uint32_t blas_builds_per_frame = 64, blas_triangles_per_frame = 1u << 19;  // ~1.5 ms of CPU at 64 builds
   // Masks of the environment's masked materials: slots of 32 KB in the pool (survey::kMaskSlotBytes).
   uint32_t mask_slots = 1024;
+  // Stage 4: the environment's base colour and metallic, a tile of 16 KB a material (survey::kAlbedoTileBytes).
+  uint32_t albedo_tiles = 4096;
   // Stage 2, the scene every frame: the characters' and props' sections are kept with their BLASes (a character is
   // skinned again and its BLAS refit every frame, built again every character_rebuild_frames), and at the sun's draw
   // the environment's instances and the TLAS of the view are built.
@@ -137,6 +139,7 @@ struct ListWork {
   std::vector<std::pair<uint32_t, uint8_t>> timings;  // timestamp pairs in this list: first query, block kind
   std::vector<Base> bases;        // base pass dispatches, surveyed at the close
   std::vector<Base> masked;       // masked prepass dispatches: their masks at the close
+  std::vector<Base> materials;    // base pass dispatches that bind the materials: their albedo at the close
   std::vector<DrawRecord> draws;  // characters and props drawn: kept at the close for their view's batch, or processed
   DepthInfo depth;                // the last base pass dispatch's: the check's sample, its view, the $Globals
   bool depth_touched = false;     // a barrier on the depth came after it: no check in this list
@@ -152,7 +155,8 @@ struct ListWork {
   uint8_t pass_kind = 0;
   State survey = State::kCommon, copies = State::kCommon, work = State::kCommon, soup = State::kCommon,
         soup_uv = State::kCommon, masks = State::kCommon, mesh_records = State::kCommon,
-        scene_instances = State::kCommon, draw_instances = State::kCommon, stage = State::kCommon;
+        scene_instances = State::kCommon, draw_instances = State::kCommon, stage = State::kCommon,
+        albedo = State::kCommon, albedo_records = State::kCommon;
   // As a new one, but its vectors keep their storage (a list's work is cleared at every submission and reset: session
   // 25 found the draws and the rest regrown every frame on the RHI thread). A vector not named here is made anew.
   void Clear() {
@@ -165,6 +169,7 @@ struct ListWork {
     keep(fresh.timings, timings);
     keep(fresh.bases, bases);
     keep(fresh.masked, masked);
+    keep(fresh.materials, materials);
     keep(fresh.draws, draws);
     *this = std::move(fresh);
   }
@@ -233,6 +238,8 @@ class Manager {
 
   // A masked prepass dispatch: the masks its batch reads, captured at the list's close through `heap`.
   void AtMaskedDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap);
+  // A base pass dispatch whose pixel shader binds the materials (PassKind::kAlbedo bindings): its albedo at the close.
+  void AtAlbedoDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap);
 
   // Just before the list is closed (nothing of the game's follows): the base pass surveys and decodes, the cuts and
   // BLAS builds due, the check if one is wanted, and the copies to the readback buffers. Binds descriptor heaps and
@@ -306,6 +313,8 @@ class Manager {
     // want of pool slots or arena.
     uint64_t mask_rounds = 0, mask_rounds_claimed = 0, masks_masked = 0, masks_opaque = 0, masks_transparent = 0;
     uint64_t masks_no_room = 0;
+    // Albedo (stage 4): the same for the base colour and metallic: materials with a tile, without a base colour.
+    uint64_t albedo_rounds = 0, albedo_rounds_claimed = 0, albedo_tiles = 0, albedo_none = 0, albedo_no_room = 0;
     // Masked characters and props: sections drawn with their mask, masks copied, sections left opaque for want of a
     // pool slot or record.
     uint64_t draws_masked = 0, draw_masks_copied = 0, draw_masks_no_room = 0;
@@ -376,6 +385,10 @@ class Manager {
   ID3D12Resource* soup_uv() const { return soup_uv_; }  // 12 bytes per soup triangle: its vertices' half2 UVs
   ID3D12Resource* masks() const { return masks_; }      // the mask pool
   ID3D12Resource* records() const { return records_; }  // the mesh records (uint2 each)
+  ID3D12Resource* albedo() const { return albedo_; }    // the albedo tiles (survey::kAlbedoTileBytes each)
+  // Per mesh record its albedo record (uint each: 0, survey::kAlbedoNone or kAlbedoTile | tile), indexed as records().
+  ID3D12Resource* albedo_records() const { return albedo_records_; }
+  uint32_t albedo_tiles() const { return albedo_tiles_; }
   // The TLAS the last check traced (its view's scene), and that scene's instances: 64 bytes each in instances() from
   // instances_offset() on.
   ID3D12Resource* tlas() const { return check_region_ < kSceneRegions ? scene_tlas_[check_region_] : nullptr; }
@@ -438,7 +451,10 @@ class Manager {
   uint32_t RecordsOf(uint64_t fingerprint);
   // A group's mask table (in work_buffer(), survey::kMaskMaterials records) and the pool slots it holds.
   bool MasksOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_t>* slots);
+  // The same for its albedo (survey::kAlbedoMaterials records, the tiles it holds).
+  bool AlbedoOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_t>* tiles);
   uint32_t mask_slots_in_use() const { return static_cast<uint32_t>(mask_alloc_.in_use() / 256); }
+  uint32_t albedo_tiles_in_use() const { return static_cast<uint32_t>(albedo_alloc_.in_use() / 256); }
 
  private:
   static constexpr uint32_t kSlots = 1024;              // records in flight
@@ -538,10 +554,11 @@ class Manager {
     std::vector<uint64_t> blas_addresses;  // per prefab (0: none)
     uint32_t unbuilt = 0, unrecorded = 0;  // prefabs wanted or recorded; wanted
     uint32_t cursor = 0;                   // no prefab before it is wanted
-    // In use: per mesh its record for ray queries (mesh_records.hlsl), in records_, written with the group's masks
-    // of version records_masks (kNoWord: not written yet).
+    // In use: per mesh its record for ray queries (mesh_records.hlsl), in records_ (and its albedo record in
+    // albedo_records_), written with the group's masks of version records_masks (kNoWord: not written yet) and its
+    // albedo of version records_albedo.
     Range records;
-    uint32_t records_masks = kNoWord;
+    uint32_t records_masks = kNoWord, records_albedo = kNoWord;
   };
   struct Group {
     uint64_t fingerprint = 0;
@@ -562,25 +579,29 @@ class Manager {
     bool prefabs_requested = false, prefabs_known = false;
     std::vector<std::pair<uint32_t, uint32_t>> prefabs;
     Generation active, next;  // in use (kComplete, or kNone before the first is done); being built
-    // Masks (the masked prepass, game_survey.hlsl "Masks"): a table of survey::kMaskMaterials records in work_ (zeroed
-    // in the list of its first round), the pool slots its masked materials hold, the round in flight.
-    Range mask_table;
-    std::vector<uint32_t> mask_slots;
-    uint64_t masked_frame = 0;      // the last masked prepass survey that found it
-    uint64_t mask_round_frame = 0;  // when the last round was read back, and what it claimed
-    uint32_t mask_round_claims = 0;
-    uint32_t masks_version = 0;     // rounds that captured a mask
-    struct MaskRound {
-      bool active = false;
-      uint32_t status_word = kNoWord, ticket = 0, first_slot = 0;
-      Range list;  // in work_
-    } mask_round;
+    // Captures of its materials through the game's own tables (game_survey.hlsl): its masks at the masked prepass
+    // ("Masks"), its base colour and metallic at the base pass ("Albedo", stage 4). Each a table of records in work_
+    // (zeroed in the list of its first round), the pool slots its materials hold, the round in flight.
+    struct Capture {
+      Range table;
+      std::vector<uint32_t> slots;
+      uint64_t seen_frame = 0;   // the last survey of its pass that found the group
+      uint64_t round_frame = 0;  // when the last round was read back, and what it claimed
+      uint32_t round_claims = 0;
+      uint32_t version = 0;      // rounds that captured something
+      struct Round {
+        bool active = false;
+        uint32_t status_word = kNoWord, ticket = 0, first_slot = 0;
+        Range list;  // in work_
+      } round;
+    };
+    Capture masks, albedo;
   };
   enum class SlotState : uint8_t { kFree, kRecorded, kSubmitted, kInFlight };
   enum class Purpose : uint8_t { kSurvey, kCut, kBlas, kCheck, kDraws, kScene };  // kScene: only its timings
   struct Bulk {
     enum class What : uint8_t {
-      kPrefabs, kTriangles, kRuns, kImage, kDrawCounters, kMaskList, kGroupGuards
+      kPrefabs, kTriangles, kRuns, kImage, kDrawCounters, kMaskList, kGroupGuards, kAlbedoList
     } what = What::kPrefabs;
     uint64_t fingerprint = 0;
     uint32_t serial = 0;         // triangles and runs: the generation
@@ -711,11 +732,14 @@ class Manager {
   void StageDraws(ID3D12GraphicsCommandList* list, ListWork* work);
   bool AllocateStage(uint32_t bytes, uint32_t* offset);  // in the staging ring; false when it went round too soon
   void DropSections();  // sections not drawn in the last kSectionUnseenFrames draw frames
-  void RecordMasks(ID3D12GraphicsCommandList* list, ListWork* work);
+  // The captures of the groups' materials (Group::Capture): masks at the masked prepass, albedo at the base pass.
+  enum class CaptureKind : uint8_t { kMasks, kAlbedo };
+  void RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, CaptureKind kind);
+  bool RoundDue(const Group::Capture& c) const;
   void RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work);  // the generations in use whose records are due
   // A round's list read back (`list` its bytes) or dropped (null): the slots of masked materials stay the group's.
-  void EndMaskRound(Group& g, const uint8_t* list);
-  void FreeMasks(Group& g);  // the table, the slots and a round in flight (after the quarantine)
+  void EndRound(Group& g, CaptureKind kind, const uint8_t* list);
+  void FreeCaptures(Group& g);  // the tables, the slots and the rounds in flight (after the quarantine)
   void RecordCheckList(ID3D12CommandQueue* queue, uint32_t region);  // kSceneRegions: the check builds its own scene
   uint32_t RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
                        D3D12_GPU_VIRTUAL_ADDRESS globals, uint64_t view_key, uint8_t timing_kind, std::string* why);
@@ -760,6 +784,8 @@ class Manager {
   ID3D12Resource* soup_ = nullptr;
   ID3D12Resource* soup_uv_ = nullptr;
   ID3D12Resource* masks_ = nullptr;  // the mask pool: settings_.mask_slots slots of survey::kMaskSlotBytes
+  ID3D12Resource* albedo_ = nullptr;          // the albedo tiles: settings_.albedo_tiles of survey::kAlbedoTileBytes
+  ID3D12Resource* albedo_records_ = nullptr;  // per mesh record its albedo record: kRecords of 4 bytes
   ID3D12Resource* records_ = nullptr;  // mesh records: kRecords of 8 bytes
   static constexpr uint32_t kRecords = 1u << 20;  // an instance's ID (24 bits) holds a record index
   ID3D12Resource* blas_ = nullptr;
@@ -1098,16 +1124,18 @@ class Manager {
   OwnList check_own_;  // the check's list
   uint32_t copies_bytes_ = 0, work_bytes_ = 0, soup_triangles_ = 0;
   uint32_t mask_slots_ = 0;  // Settings::mask_slots, the pool's slots
+  uint32_t albedo_tiles_ = 0;  // Settings::albedo_tiles
   uint64_t blas_bytes_ = 0, scratch_bytes_ = 0;
   Allocator copies_alloc_, work_alloc_, soup_alloc_, blas_alloc_, scratch_alloc_, bulk_alloc_;
   Allocator mask_alloc_;  // pool slots, 256 "bytes" each: rounds take kMaskClaims in one piece and give back each
+  Allocator albedo_alloc_;  // the same for the albedo tiles
   Allocator records_alloc_;
   ID3D12RootSignature* records_root_ = nullptr;
   ID3D12PipelineState* records_pso_ = nullptr;
-  static constexpr uint32_t kMaskRoundsPerClose = 4;
-  static constexpr uint64_t kMaskSeenFrames = 300;   // a group gets rounds while a masked prepass found it this lately
-  static constexpr uint64_t kMaskRoundFrames = 10;   // after a round that claimed something
-  static constexpr uint64_t kMaskIdleFrames = 120;   // after one that claimed nothing
+  static constexpr uint32_t kCaptureRoundsPerClose = 4;  // per kind
+  static constexpr uint64_t kCaptureSeenFrames = 300;  // a group gets rounds while a survey of its pass found it lately
+  static constexpr uint64_t kCaptureRoundFrames = 10;  // after a round that claimed something
+  static constexpr uint64_t kCaptureIdleFrames = 120;  // after one that claimed nothing
   StatusWords copy_words_, work_words_;
   uint32_t next_ticket_ = 1, next_serial_ = 1;
   uint64_t next_submit_order_ = 0;
@@ -1130,6 +1158,7 @@ class Manager {
   std::atomic<bool> scene_on_{true};
   bool base_surveys_ = true;  // the next closes survey their base pass dispatches (else only their depth is kept)
   bool masked_surveys_ = true;  // the next closes survey their masked prepass dispatches (rounds due, or every)
+  bool albedo_surveys_ = true;  // ... and their base pass dispatches' materials
   bool check_recorded_ = false;  // one check in flight at a time (sampled, or recorded at the present)
   Stats stats_, reported_;
   uint64_t reported_frame_ = 0;

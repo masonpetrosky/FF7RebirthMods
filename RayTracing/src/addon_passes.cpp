@@ -87,9 +87,29 @@ void ViewIdentityOf(CommandListData& data, const buffer_range& range) {
   data.view_key = ff7rt::capture::ViewKey(frame, translation);
 }
 
+// A base pass dispatch whose pixel shader binds the materials (stage 4): its bindings for the albedo capture at the
+// list's close (the materials its batch draws, game_survey.hlsl "Albedo").
+void AtAlbedoDispatch(command_list* cmd_list, CommandListData& data) {
+  ++g_runs[static_cast<int>(ff7rt::PassKind::kAlbedo)];
+  if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kAlbedo)) return;
+  device* dev = cmd_list->get_device();
+  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  if (descriptors == nullptr) return;
+  ff7rt::survey::GameBindings game;
+  ID3D12DescriptorHeap* heap = nullptr;
+  std::string why;
+  if (!MakeBindings(dev, *descriptors, data.graphics, ff7rt::PassKind::kAlbedo, shader_stage::mesh, &game, &heap,
+                    &why)) {
+    NoteSkip(g_skipped_bindings, why);
+    return;
+  }
+  g_manager.AtAlbedoDispatch(&data.work, game, heap);
+}
+
 // A base pass dispatch: its bindings, for the survey at the list's close.
 void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
   ++g_runs[static_cast<int>(ff7rt::PassKind::kBase)];
+  if (data.current.albedo) AtAlbedoDispatch(cmd_list, data);
   if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kBase)) return;
   device* dev = cmd_list->get_device();
   const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
@@ -622,10 +642,10 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instan
 void OnCloseCommandList(command_list* cmd_list) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   // Lists with our work: readbacks, base pass or masked prepass dispatches (the masked prepass runs in lists of its
-  // own, with no base pass), or the check frame's draws.
+  // own, with no base pass) and their materials, or the check frame's draws.
   if (data == nullptr || !data->usable ||
       (data->work.records.empty() && data->work.bases.empty() && data->work.masked.empty() &&
-       data->work.draws.empty()))
+       data->work.materials.empty() && data->work.draws.empty()))
     return;
   const Timer timer(kCbClose);
   Mark(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), Marker::kClose);

@@ -67,6 +67,14 @@ inline uint32_t JsonNumber(const std::string& json, const char* key) {
   return at == std::string::npos ? 0u : static_cast<uint32_t>(std::stoul(json.substr(json.find(':', at) + 1)));
 }
 
+// The string after "key": in a small JSON file's text; empty when there is none.
+inline std::string JsonText(const std::string& json, const char* key) {
+  const size_t at = json.find(std::string("\"") + key + "\"");
+  if (at == std::string::npos) return "";
+  const size_t open = json.find('"', json.find(':', at) + 1), close = json.find('"', open + 1);
+  return open == std::string::npos || close == std::string::npos ? "" : json.substr(open + 1, close - open - 1);
+}
+
 // A one-mip texture of a format of 4 bytes a pixel from tightly packed rows (tools/rdc_textures.py's mip 0); null
 // when the data is short.
 inline ID3D12Resource* PixelTexture(Gpu& gpu, const std::vector<uint8_t>& raw, uint32_t width, uint32_t height,
@@ -90,17 +98,28 @@ inline ID3D12Resource* DepthTexture(Gpu& gpu, const std::filesystem::path& folde
   return UploadTexture(gpu, DXGI_FORMAT_R32_FLOAT, *width, *height, {depth});
 }
 
-// A BC4 texture with every mip tools/rdc_textures.py saved (tightly packed rows of 8-byte blocks), ready to read.
-inline ID3D12Resource* MaskTexture(Gpu& gpu, const std::filesystem::path& dir, uint32_t rid) {
+// The format a texture tools/rdc_textures.py saved is viewed with, as the game views it: its BC1 base colours as sRGB,
+// its BC4 masks and metallic and its BC5 normals as UNORM; DXGI_FORMAT_UNKNOWN for another.
+inline DXGI_FORMAT GameTextureFormat(const std::string& name) {
+  if (name.rfind("BC1", 0) == 0) return DXGI_FORMAT_BC1_UNORM_SRGB;
+  if (name.rfind("BC4", 0) == 0) return DXGI_FORMAT_BC4_UNORM;
+  if (name.rfind("BC5", 0) == 0) return DXGI_FORMAT_BC5_UNORM;
+  return DXGI_FORMAT_UNKNOWN;
+}
+
+// A texture with every mip tools/rdc_textures.py saved (tightly packed rows of blocks), in its game's view format
+// (GameTextureFormat), ready to read; null when it cannot be made.
+inline ID3D12Resource* GameTexture(Gpu& gpu, const std::filesystem::path& dir, uint32_t rid) {
   const std::vector<uint8_t> info = ReadFile(dir / ("tex" + std::to_string(rid) + ".json"));
   const std::string json(info.begin(), info.end());
   const uint32_t width = JsonNumber(json, "width"), height = JsonNumber(json, "height"),
                  mip_count = JsonNumber(json, "mips");
-  if (width == 0 || height == 0 || mip_count == 0) return nullptr;
+  const DXGI_FORMAT format = GameTextureFormat(JsonText(json, "format"));
+  if (width == 0 || height == 0 || mip_count == 0 || format == DXGI_FORMAT_UNKNOWN) return nullptr;
   std::vector<std::vector<uint8_t>> mips;
   for (uint32_t m = 0; m < mip_count; ++m)
     mips.push_back(ReadFile(dir / ("tex" + std::to_string(rid) + "_mip" + std::to_string(m) + ".bin")));
-  return UploadTexture(gpu, DXGI_FORMAT_BC4_UNORM, width, height, mips);
+  return UploadTexture(gpu, format, width, height, mips);
 }
 
 // A one-mip BC4 texture from tightly packed rows of 8-byte blocks (tools/export_draw_masks.py), ready to read.
@@ -125,6 +144,66 @@ inline float Bc4Texel(const std::vector<uint8_t>& blocks, uint32_t width, uint32
     value = code == 0 ? r0 : code == 1 ? r1 : code == 6 ? 0 : code == 7 ? 255 : ((6 - code) * r0 + (code - 1) * r1) / 5;
   }
   return value / 255;
+}
+
+// How a BC1 texel is decoded: by the format's specification (exact thirds and halves of the endpoints expanded to
+// 0-255), or as NVIDIA's GPUs decode it (integer interpolation of the 5-bit channels and of the 6-bit green expanded
+// to 8 bits, rounding their own way: up to 5 of 255 off the specification in green, the formulas of rgbcx's NVIDIA
+// mode; this test's GPU gave exactly these on 2026-11-21).
+enum class Bc1Decoder { kSpecification, kNvidia };
+
+// BC1's colour at texel (x, y) of tightly packed blocks, decoded by `decoder`: the stored values (an sRGB texture's
+// are sRGB-encoded), 0-255 a channel; a three-colour block's fourth code black.
+inline void Bc1Texel(const std::vector<uint8_t>& blocks, uint32_t width, uint32_t x, uint32_t y, float rgb[3],
+                     Bc1Decoder decoder = Bc1Decoder::kSpecification) {
+  const uint32_t blocks_across = (width + 3) / 4;
+  const size_t at = (size_t{y / 4} * blocks_across + x / 4) * 8;
+  rgb[0] = rgb[1] = rgb[2] = 0;
+  if (at + 8 > blocks.size()) return;
+  const uint32_t c0 = blocks[at] | blocks[at + 1] << 8, c1 = blocks[at + 2] | blocks[at + 3] << 8;
+  uint32_t bits = 0;
+  memcpy(&bits, &blocks[at + 4], 4);
+  const uint32_t code = (bits >> (2 * ((y % 4) * 4 + x % 4))) & 3;
+  if (decoder == Bc1Decoder::kNvidia) {
+    const int r0 = (c0 >> 11) & 31, g0 = (c0 >> 5) & 63, b0 = c0 & 31;
+    const int r1 = (c1 >> 11) & 31, g1 = (c1 >> 5) & 63, b1 = c1 & 31;
+    const int ge0 = g0 << 2 | g0 >> 4, ge1 = g1 << 2 | g1 >> 4;  // green expanded to 8 bits
+    const auto third5 = [](int v0, int v1) { return (2 * v0 + v1) * 22 / 8; };  // 2/3 v0 + 1/3 v1
+    const auto third6 = [](int e0, int e1) { return (256 * e0 + (e1 - e0) / 4 + 128 + (e1 - e0) * 80) / 256; };
+    const auto half5 = [](int v0, int v1) { return (v0 + v1) * 33 / 8; };
+    const auto half6 = [](int e0, int e1) { return (256 * e0 + (e1 - e0) / 4 + 128 + (e1 - e0) * 128) / 256; };
+    int out[3] = {};
+    if (code == 0) {
+      out[0] = r0 << 3 | r0 >> 2, out[1] = ge0, out[2] = b0 << 3 | b0 >> 2;
+    } else if (code == 1) {
+      out[0] = r1 << 3 | r1 >> 2, out[1] = ge1, out[2] = b1 << 3 | b1 >> 2;
+    } else if (c0 > c1) {
+      if (code == 2) out[0] = third5(r0, r1), out[1] = third6(ge0, ge1), out[2] = third5(b0, b1);
+      if (code == 3) out[0] = third5(r1, r0), out[1] = third6(ge1, ge0), out[2] = third5(b1, b0);
+    } else if (code == 2) {
+      out[0] = half5(r0, r1), out[1] = half6(ge0, ge1), out[2] = half5(b0, b1);
+    }
+    for (int k = 0; k < 3; ++k) rgb[k] = static_cast<float>(out[k]);
+    return;
+  }
+  const auto expand = [](uint32_t c, float out[3]) {
+    out[0] = ((c >> 11) & 31) * 255.0f / 31;
+    out[1] = ((c >> 5) & 63) * 255.0f / 63;
+    out[2] = (c & 31) * 255.0f / 31;
+  };
+  float a[3], b[3];
+  expand(c0, a);
+  expand(c1, b);
+  for (int k = 0; k < 3; ++k) {
+    if (code == 0) rgb[k] = a[k];
+    if (code == 1) rgb[k] = b[k];
+    if (c0 > c1) {
+      if (code == 2) rgb[k] = (2 * a[k] + b[k]) / 3;
+      if (code == 3) rgb[k] = (a[k] + 2 * b[k]) / 3;
+    } else if (code == 2) {
+      rgb[k] = (a[k] + b[k]) / 2;
+    }
+  }
 }
 
 }  // namespace ff7rt::test
