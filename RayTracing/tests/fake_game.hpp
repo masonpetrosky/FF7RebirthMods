@@ -51,8 +51,9 @@ struct FakeKind {
   PassKind kind;
   bool optional;
 };
+// (The LOD pass is optional: the cruise ship's groups whose prefabs have no LOD hierarchy never meet it.)
 constexpr FakeKind kFakeKinds[] = {{"culling", PassKind::kCulling, false},
-                                   {"lod", PassKind::kLod, false},
+                                   {"lod", PassKind::kLod, true},
                                    {"meshlet", PassKind::kMeshlet, false},
                                    {"base", PassKind::kBase, false},
                                    {"masked", PassKind::kMasked, true},

@@ -193,7 +193,8 @@ class FakeFrames {
       }
     }
     for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
-      if (manager_.Wants(kind)) manager_.AtChainDispatch(list, &work_, game_.bindings[static_cast<int>(kind)]);
+      if (game_.has[static_cast<int>(kind)] && manager_.Wants(kind))
+        manager_.AtChainDispatch(list, &work_, game_.bindings[static_cast<int>(kind)]);
     // (A split pass, FakeGame::SplitBatches: its second dispatch right after the first, as the game draws them, or
     // in a list of its own with split_list.)
     const int kMk = static_cast<int>(PassKind::kMasked), kAl = static_cast<int>(PassKind::kAlbedo);

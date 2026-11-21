@@ -1,5 +1,6 @@
 """A capture session's ReShade.log as a table, one row per log window: frames, callbacks, capture state, streaming,
-the check and its GPU time.
+the check and its GPU time, the masks' and albedo's capture rounds (since session 31: those whose list drew their group,
+those that claimed), and the groups waiting in one stage longer than StuckFrames.
 
 session_table.py RESHADE_LOG
 """
@@ -70,9 +71,20 @@ for line in lines:
         cur['m_surv'] = num(r'masked prepass surveys (\d+)', line, int)
         cur['m_grp'] = num(r'groups it found lately (\d+)', line, int)
         cur['m_rnd'] = num(r'rounds (\d+)', line, int)
+        cur['m_fnd'] = num(r'in a list that drew their group (\d+)', line, int)
+        cur['m_clm'] = num(r'claimed materials (\d+)', line, int)
+        cur['m_room'] = num(r'not planned for want of room (\d+)', line, int)
         cur['masked'] = num(r'masked (\d+), opaque', line, int)
         cur['m_opq'] = num(r'opaque (\d+)', line, int)
         cur['m_slots'] = num(r'pool slots in use (\d+)', line, int)
+    elif 'Albedo this window' in line:
+        cur['a_rnd'] = num(r'rounds (\d+)', line, int)
+        cur['a_fnd'] = num(r'in a list that drew their group (\d+)', line, int)
+        cur['a_clm'] = num(r'claimed materials (\d+)', line, int)
+        cur['a_tiles'] = num(r'with a tile (\d+)', line, int)
+        cur['a_room'] = num(r'not planned for want of room (\d+)', line, int)
+    elif 'Groups in one stage longer' in line:
+        cur['stuck'] = num(r'longer than \d+ frames: (\d+)', line, int)
     elif 'Character and prop draws recorded' in line:
         cur['drawn'] = num(r'for the check: (\d+)', line, int)
         cur['skipped'] = num(r'; skipped (\d+)', line, int)
@@ -90,7 +102,9 @@ cols = [('time', 8), ('frames', 6), ('cb', 7), ('vram', 5), ('groups', 6), ('in_
         ('rb_start', 5), ('rb_done', 5), ('rb_none', 5), ('finer', 5), ('coarser', 6), ('pf_rebuilt', 6),
         ('pf_kept', 7), ('waiting', 5), ('c_groups', 4), ('within', 6), ('farther', 6), ('nearer', 6),
         ('nohit', 6), ('gpu', 5), ('tlas', 5), ('rays', 5), ('drawn', 5), ('skipped', 4), ('draws_ms', 6),
-        ('m_surv', 6), ('m_grp', 5), ('m_rnd', 5), ('masked', 6), ('m_opq', 5), ('m_slots', 7)]
+        ('m_surv', 6), ('m_grp', 5), ('m_rnd', 5), ('m_fnd', 5), ('m_clm', 5), ('masked', 6), ('m_opq', 5),
+        ('m_room', 6), ('m_slots', 7), ('a_rnd', 5), ('a_fnd', 5), ('a_clm', 5), ('a_tiles', 7), ('a_room', 6),
+        ('stuck', 5)]
 print(' '.join(f'{c[:c_w] if len(c) > c_w else c:>{c_w}}' for c, c_w in cols))
 for r in rows:
     print(' '.join(f'{"" if r.get(c) is None else r.get(c):>{w}}' for c, w in cols))

@@ -27,7 +27,7 @@ ID3D12PipelineState* g_size = nullptr;
 ID3D12PipelineState* g_decode = nullptr;
 
 // Root constants at b0: the cut's eight, the decode's nine.
-constexpr UINT kConstants = 8, kDecodeConstants = 9;
+constexpr UINT kConstants = 9, kDecodeConstants = 9;
 
 // Binds the decode root signature's arguments. Size does not read mesh_base or write the soup; those slots get
 // another valid address of the same call when they are not set yet.
@@ -56,7 +56,7 @@ void BindDecode(ID3D12GraphicsCommandList* list, const DecodeInputs& in, const D
 }  // namespace
 
 bool Initialize(ID3D12Device* device, std::string* error) {
-  g_cut_root = compute::MakeRoot(device, 6, 3, kConstants, "cut", error);
+  g_cut_root = compute::MakeRoot(device, 7, 3, kConstants, "cut", error);
   g_decode_root = g_cut_root != nullptr ? compute::MakeRoot(device, 8, 4, kDecodeConstants, "decode", error) : nullptr;
   if (g_decode_root == nullptr) return false;
   g_clear = MakePipeline(device, g_cut_root, kCaptureClearCounters, sizeof(kCaptureClearCounters), "cut clear", error);
@@ -73,15 +73,18 @@ bool ready() { return g_cut != nullptr && g_decode != nullptr; }
 
 void RecordCut(ID3D12GraphicsCommandList* list, const CutInputs& in, const CutOutputs& out) {
   list->SetComputeRootSignature(g_cut_root);
-  const D3D12_GPU_VIRTUAL_ADDRESS srvs[6] = {in.mesh_infos, in.current_mips, in.nodes,
-                                             in.lod_groups, in.group_indices, in.cull_data};
-  for (UINT i = 0; i < 6; ++i) list->SetComputeRootShaderResourceView(i, srvs[i]);
-  list->SetComputeRootUnorderedAccessView(6, out.meshes);
-  list->SetComputeRootUnorderedAccessView(7, out.meshlets);
-  list->SetComputeRootUnorderedAccessView(8, out.counters);
-  const uint32_t constants[kConstants] = {in.mesh_count,  in.mip_count,     in.node_count, in.lod_group_count,
-                                          in.index_count, in.meshlet_count, out.capacity,  out.marker};
-  list->SetComputeRoot32BitConstants(9, kConstants, constants, 0);
+  const uint32_t prefab_count = in.primitive_infos != 0 ? in.prefab_count : 0;
+  const D3D12_GPU_VIRTUAL_ADDRESS srvs[7] = {in.mesh_infos,    in.current_mips, in.nodes,
+                                             in.lod_groups,    in.group_indices, in.cull_data,
+                                             prefab_count != 0 ? in.primitive_infos : in.mesh_infos};
+  for (UINT i = 0; i < 7; ++i) list->SetComputeRootShaderResourceView(i, srvs[i]);
+  list->SetComputeRootUnorderedAccessView(7, out.meshes);
+  list->SetComputeRootUnorderedAccessView(8, out.meshlets);
+  list->SetComputeRootUnorderedAccessView(9, out.counters);
+  const uint32_t constants[kConstants] = {in.mesh_count,    in.mip_count,     in.node_count,
+                                          in.lod_group_count, in.index_count, in.meshlet_count,
+                                          out.capacity,     out.marker,      prefab_count};
+  list->SetComputeRoot32BitConstants(10, kConstants, constants, 0);
   list->SetPipelineState(g_clear);
   list->Dispatch(1, 1, 1);
   UavBarrier(list);  // the counters were just cleared

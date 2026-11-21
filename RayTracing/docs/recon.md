@@ -73,7 +73,7 @@ meanings from how the shaders use them:
 | Structure | Size | Fields used |
 |---|---|---|
 | `FMassiveEnvironmentControlPoint` | 32 | +0 int: primitive index (`& 0x3FFFFFFF`; bit 30 switches the group's LOD scale off), +4 float3 position, +16 float4 quaternion |
-| `FMassiveEnvironmentPrimitiveInfo` | 144 | +0 first mesh, +4 last mesh (a prefab = a range of meshes), +12 flags; 16 ints, then float3/float4 bounds |
+| `FMassiveEnvironmentPrimitiveInfo` | 144 | +0 first mesh, +4 last mesh (a prefab = a range of meshes), +12 flags (bit 1: its meshes have the LOD hierarchy; session 31), 16 ints, then float3/float4 bounds |
 | `FMassiveEnvironmentMeshInfo` | 112 | +0 material, +12 root LOD hierarchy node, +20 number of mips, +32 bounding sphere (mesh space), +48 float[16] error limit per mip |
 | `FMeshletLODHierarchyNode` | 416 | 8 children: +16 c bounding sphere, +256 + 16 c `.w` the child's error, +384 + 4 c reference (-1 empty, top bit set = LOD group `& 0x7FFFFFFF`, else a node) |
 | `FMeshletLODGroup` | 64 | +0 first entry, +4 count (entries in `MeshletGroupIndices`), then 3 float4 |
@@ -1184,6 +1184,48 @@ no GPU fault (`captures\session30`: the log, two screenshots and crops of them).
   behind the glass, seen through it) or the game's finest cascade is open: M4 near the window tells. The sun's
   distance fade is not it (`DistanceFadeMAD` 10,000 and -1.8e9 in Kalm: no fade nearer than 1.8 km; the shader fades
   `.x * .z` toward 1 and reads G-buffer E as a normal, not as precomputed shadowing).
+
+## Session 31 (2026-11-21 08:59-09:02, stage 4 with session 30's fix, d12d28b): rounds reach every list; groups without the LOD hierarchy
+
+Installed at the user's OK (71653f8 and its ini in `Backups\FF7Rebirth\2026-11-21-before-raytracing-session31`; the ini
+with `SoupMB` 512, `BlasMB` 1024, `MaskSlots` 2048). Three minutes on the cruise ship's deck, a clean exit, no error or
+GPU fault (`captures\session31\ReShade.log`; `tools/session_table.py` now prints the rounds' and waiting groups' columns).
+- The rounds reach the lists: while the deck streamed in, 195-349 albedo rounds a window found their group (of 569-1,227)
+  and 13-46 claimed, 365 tiles in one window (session 30's best: 122); masks the same (up to 456 found, 29 claimed, 84
+  captured). Once everything in view was captured, rounds found their groups and claimed nothing, as they should.
+- No allocation without room all session; the soup peaked at 305 MB (session 30's 255 MB pool was too small) and BLAS
+  memory at 549 of 1,024 MB. Our GPU time 2.1-2.4 ms a present, as session 30.
+- The glass: at a big window up close, M4 (Delete) changed nothing on the glass itself (the log shows the switches,
+  09:01:12-09:01:20): the game lights the glass from its own shadow maps at every distance (stage 6, docs/plan.md).
+- The new line named the waiting groups: from the first window, groups found by the culling, meshlet and base passes
+  but never by the LOD pass, waiting for its copy for minutes (2d3f5df62f1691b8: 10,345 frames); at the end 8 waited,
+  4 for the LOD pass's copy, 1 for the meshlet pass's (never found there), 4 for the base pass.
+- Why, from the cruise ship's capture 7739 (`tools/rdc_env_passes.py`: every environment pass shader with its
+  declarations and events, `captures/envpasses_f7739`; dumps in `captures/culling_f7739` and `captures/flatchain_f7739`):
+  the culling pass (shader 1634) branches on the prefab's PrimitiveInfo +12 bit 1. With it, the mesh goes to the LOD
+  pass as before (`BatchedLODNodesUAV`). Without it the mesh is flat: the culling pass writes its whole run of meshlets
+  straight to the meshlet pass's nodes (`BatchedMeshletNodesUAV`, in chunks of 64: `{0x80000000 | material << 16 |
+  control point & 0xFFFF, group << 24 | control point, first | count << 24, 0}`, first and count from MeshInfo +4 and
+  +8), and the meshlet pass takes an entry as the meshlet itself when node bit 30 is clear (else through
+  `MeshletGroupIndices`). Those meshlets' CullData error is -1, so its LOD test passes them all. Whole groups are made of
+  such prefabs (1634's two groups, 3 and 7 prefabs; 1985's group 2d3f5df62f1691b8, 14 prefabs, 74 meshlets, the one the
+  log named), their meshes one mip each; the LOD pass never sees them, and the game reads no `CurrentMeshMipIndices` or
+  `MeshletGroupIndices` for them (RenderDoc lists no such descriptors).
+- Fixed: the cut takes a flat mesh's whole run (`capture_cut.hlsl` reads the prefabs' records; root kFlatRoot, limit
+  0), and a group whose prefabs are known to have no LOD hierarchy no longer waits for the LOD pass's copy
+  (`Manager::CopiesDone`). Offline: `cut_flat` (the cut on 1634's two flat groups, 10 meshes, 43 meshlets; without the
+  prefabs' records the cut takes none) and `flat_group` (group 2d3f5df62f1691b8 made a fake game with no LOD pass,
+  `tools/export_survey_reference.py` with "-": built after 14 frames, every copy bit for bit, 14 meshes cut flat, 2,984
+  triangles decoded as the CPU decodes them with the game's UVs, each prefab its BLAS; with the old rule it is never
+  built and the log names it waiting). The manager test's CPU reference moved to `tests/group_reference.hpp` for both.
+- Still open from the waiting groups: the 4 waiting for the base pass are likely scenery only the shadow views draw: the
+  capture shows the environment's shadow depth passes (mesh shaders 11010, 11270, 11400, `ShadowDepthPass`) binding the
+  same meshlet, index and position arrays our decode reads at the base pass, so such groups could be decoded there
+  (scenery out of view casting into it). And the one never found by the meshlet pass is not explained yet.
+- Also seen in the capture: compute passes with the LOD pass's names over `View_PrimitiveSceneData` and
+  `PrimitiveIdsBufferSRV` (2857, 12368, 15139: `VisibleMeshletIndicesUAV`), the "7 pipelines with an environment
+  pass's names but other declarations" of the log: meshlet-LOD meshes of the engine's own primitives, not the
+  environment's groups. Whether their draws reach our scene is open.
 
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 

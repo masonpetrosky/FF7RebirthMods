@@ -1,5 +1,7 @@
-// Offline test of the GPU cut (src/capture_cut.hlsl) on real game data: the culling arrays of the Kalm chain's
-// rendering groups and the Python cut of every mesh (tools/export_cut_reference.py writes both into one folder).
+// Offline test of the GPU cut (src/capture_cut.hlsl) on real game data: the culling arrays of a chain's rendering groups
+// and the Python cut of every mesh (tools/export_cut_reference.py writes both into one folder): Kalm's (meshes with the
+// LOD hierarchy) and the cruise ship's capture 7739's groups whose prefabs have none (flat meshes, session 31). The
+// prefabs (g<g>_primitive_infos.bin) are given when the folder has them.
 // cut_test <folder>: for each group g<g>_*.bin found, runs the cut, reads it back and compares every mesh's meshlet
 // set with g<g>_expected.bin (every entry of a mesh's run must name that mesh), with the Direct3D 12 debug layer.
 // Exit code 0 when every mesh matches.
@@ -40,18 +42,27 @@ int main(int argc, char** argv) {
                                nodes = ff7rt::test::ReadFile(file("nodes")),
                                lod_groups = ff7rt::test::ReadFile(file("lod_groups")),
                                group_indices = ff7rt::test::ReadFile(file("group_indices")),
-                               cull_data = ff7rt::test::ReadFile(file("cull_data"));
+                               cull_data = ff7rt::test::ReadFile(file("cull_data")),
+                               primitive_infos = std::filesystem::exists(file("primitive_infos"))
+                                                     ? ff7rt::test::ReadFile(file("primitive_infos"))
+                                                     : std::vector<uint8_t>{};
     const std::vector<uint32_t> expected = ff7rt::test::ReadArray<uint32_t>(file("expected"));
 
     ff7rt::capture::CutInputs in;
-    ID3D12Resource* inputs[6] = {gpu.Upload(mesh_infos), gpu.Upload(current_mips),  gpu.Upload(nodes),
-                                 gpu.Upload(lod_groups), gpu.Upload(group_indices), gpu.Upload(cull_data)};
+    // (An empty array is uploaded as 4 zero bytes: a buffer needs a size; its count stays 0.)
+    const auto upload = [&](const std::vector<uint8_t>& data) {
+      return gpu.Upload(data.empty() ? std::vector<uint8_t>(4) : data);
+    };
+    ID3D12Resource* inputs[7] = {upload(mesh_infos), upload(current_mips),  upload(nodes),          upload(lod_groups),
+                                 upload(group_indices), upload(cull_data), upload(primitive_infos)};
     in.mesh_infos = inputs[0]->GetGPUVirtualAddress();
     in.current_mips = inputs[1]->GetGPUVirtualAddress();
     in.nodes = inputs[2]->GetGPUVirtualAddress();
     in.lod_groups = inputs[3]->GetGPUVirtualAddress();
     in.group_indices = inputs[4]->GetGPUVirtualAddress();
     in.cull_data = inputs[5]->GetGPUVirtualAddress();
+    in.primitive_infos = inputs[6]->GetGPUVirtualAddress();
+    in.prefab_count = static_cast<uint32_t>(primitive_infos.size() / 144);
     in.mesh_count = static_cast<uint32_t>(mesh_infos.size() / 112);
     in.mip_count = static_cast<uint32_t>(current_mips.size() / 4);
     in.node_count = static_cast<uint32_t>(nodes.size() / 416);
@@ -73,7 +84,7 @@ int main(int argc, char** argv) {
     const std::vector<uint32_t> meshes = gpu.ReadArray<uint32_t>(o_meshes, size_t{in.mesh_count} * 4);
     const std::vector<uint32_t> entries = gpu.ReadArray<uint32_t>(o_meshlets, size_t{out.capacity} * 2);
     size_t at = 1;
-    int wrong = 0;
+    int wrong = 0, flat = 0;  // flat: runs stored with root kFlatRoot (capture_cut.hlsl)
     for (uint32_t m = 0; m < in.mesh_count && m < expected[0]; ++m) {
       const uint32_t n = expected[at];
       std::vector<uint32_t> want(expected.begin() + at + 1, expected.begin() + at + 1 + n);
@@ -100,12 +111,13 @@ int main(int argc, char** argv) {
           std::printf("  group %d mesh %u: GPU %u meshlets, expected %u (root %u, limit %g)\n", g, m, got_n, n,
                       meshes[m * 4 + 2], limit);
       }
+      flat += meshes[m * 4 + 2] == 0xFFFFFFFFu;
     }
     meshes_wrong += wrong;
     meshlets_total += counters[0];
-    std::printf("group %d: %u meshes, %u meshlets taken, %u did not fit, %u with a bad reference, deepest stack %u; "
-                "%d meshes differ\n",
-                g, in.mesh_count, counters[0], counters[1], counters[2], counters[3], wrong);
+    std::printf("group %d: %u meshes (%d flat), %u meshlets taken, %u did not fit, %u with a bad reference, deepest "
+                "stack %u; %d meshes differ\n",
+                g, in.mesh_count, flat, counters[0], counters[1], counters[2], counters[3], wrong);
     for (ID3D12Resource* r : {o_counters, o_meshlets, o_meshes}) r->Release();
     for (ID3D12Resource* r : inputs) r->Release();
   }

@@ -367,6 +367,10 @@ void Manager::AtAlbedoDispatch(ListWork* work, const survey::GameBindings& game,
   if (work->materials.size() < 16) work->materials.push_back({game, heap});
 }
 
+bool Manager::CopiesDone(const Group& g) {
+  return g.copy[kC].done && g.copy[kM].done && (g.copy[kL].done || (g.prefabs_known && !g.lod_prefabs));
+}
+
 bool Manager::RoundDue(const Group::Capture& c) const {
   if (c.round.active || c.seen_frame == 0 || frame_ - c.seen_frame > kCaptureSeenFrames) return false;
   return frame_ >= c.next_round;
@@ -667,6 +671,8 @@ void Manager::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWork* wor
   in.lod_groups = copies + g.copies[kL][1].offset;
   in.group_indices = copies + g.copies[kM][2].offset;
   in.cull_data = copies + g.copies[kM][1].offset;
+  in.primitive_infos = copies + g.copies[kC][1].offset;  // which meshes are flat (no LOD hierarchy)
+  in.prefab_count = g.counts[kC][1];
   CutOutputs out;
   out.meshes = w + n.runs.offset;
   out.meshlets = w + n.entries.offset;
@@ -827,6 +833,7 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       FreeGeneration(g.active);
       if (s.kind == PassKind::kCulling) {
         g.prefabs_requested = g.prefabs_known = false;
+        g.lod_prefabs = true;
         g.prefabs.clear();
       }
       ++stats_.arrays_changed;

@@ -596,8 +596,9 @@ class Manager {
     bool redo_copy = false;  // build 3 (7c): a decode was dropped as stale: the mips are copied again before the next
     CopyRequest copy[kPassKinds];     // culling, LOD, meshlet
     Range copies[kPassKinds][5];      // in copies_ (array 0 = control points)
-    // Prefabs (PrimitiveInfos +0 first mesh, +4 last mesh), read back once.
-    bool prefabs_requested = false, prefabs_known = false;
+    // Prefabs (PrimitiveInfos +0 first mesh, +4 last mesh), read back once, and whether any has the LOD hierarchy
+    // (+12 bit 1; a group with none is never seen by the LOD pass: its meshes are flat, capture_cut.hlsl).
+    bool prefabs_requested = false, prefabs_known = false, lod_prefabs = true;
     std::vector<std::pair<uint32_t, uint32_t>> prefabs;
     Generation active, next;  // in use (kComplete, or kNone before the first is done); being built
     // Captures of its materials through the game's own tables (game_survey.hlsl): its masks at the masked prepass
@@ -762,6 +763,9 @@ class Manager {
   enum class CaptureKind : uint8_t { kMasks, kAlbedo };
   void RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, CaptureKind kind);
   bool RoundDue(const Group::Capture& c) const;
+  // The copies a cut needs: the culling and meshlet passes', and the LOD pass's unless the group's prefabs are known
+  // to have no LOD hierarchy (session 31: such groups waited for it all session).
+  static bool CopiesDone(const Group& g);
   void RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work);  // the generations in use whose records are due
   // A round's list read back (`list` its bytes) or dropped (null): the slots of masked materials stay the group's.
   void EndRound(Group& g, CaptureKind kind, const uint8_t* list);
@@ -1177,6 +1181,7 @@ class Manager {
   Allocator records_alloc_;
   ID3D12RootSignature* records_root_ = nullptr;
   ID3D12PipelineState* records_pso_ = nullptr;
+  static constexpr uint32_t kLodHierarchyFlag = 2;  // PrimitiveInfo +12: the prefab's meshes have the hierarchy
   static constexpr uint32_t kCaptureRoundsPerClose = 4;  // per kind
   static constexpr uint64_t kCaptureSeenFrames = 300;  // a group gets rounds while a survey of its pass found it lately
   static constexpr uint64_t kCaptureRoundFrames = 10;  // after a round that claimed something

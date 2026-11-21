@@ -1260,8 +1260,15 @@ one that claimed nothing (16 in a row, then 120 frames), and the log counts the 
 the albedo test draws its two dispatches in two lists, the masked scene test both ways, and both fail without it.
 Seven groups stayed building all session: a log line now says what such groups wait for. The soup and BLAS memory
 filled while streaming the ship (ini now 512 and 1024 MB, `MaskSlots` 2048). Glass shows the game's shadows
-(translucent, lit from its shadow maps): stage 6's. Next: session 31 (the rounds, the waiting groups, M4 at the
-glass), then stage 5.
+(translucent, lit from its shadow maps): stage 6's.
+
+*In game (session 31, 2026-11-21; docs/recon.md).* The rounds reach every list (up to 365 tiles a window while the
+deck streamed in); no allocation without room (the soup peaked at 305 MB); the glass keeps the game's shadows up
+close too. The waiting groups were prefabs without the LOD hierarchy (PrimitiveInfo +12 bit 1 clear): the game's
+culling pass sends such a mesh's whole run of meshlets straight to the meshlet pass, and no LOD pass ever sees the
+group. The cut now takes a flat mesh's run, and such a group no longer waits for a LOD pass copy (tests `cut_flat`
+and `flat_group`, from the cruise ship's capture 7739). Next: session 32 for that, then the groups only the shadow
+views draw (decoded at the environment's shadow depth passes), then stage 5.
 
 **Code health before stage 5** (the survey of 2026-11-21, after stages 3 and 4 added passes and tests; items 1-8 are
 above, before stage 3):

@@ -6,6 +6,12 @@
 //   walk the 8-wide hierarchy (416-byte nodes) from the root: a child (reference at +384 + 4 c) is visited when
 //   limit < its error (+256 + 16 c, .w); a reference with the top bit set is a LOD group (64 bytes: first entry,
 //   count) whose meshlets (MeshletGroupIndices) are taken when their own error (CullData +32) is at most the limit.
+// A mesh of a prefab without the LOD hierarchy (PrimitiveInfo +12 bit 1 clear, the prefab's meshes +0 to +4) is flat:
+// the game's culling pass sends its whole run of meshlets, MeshInfo +4 the first and +8 the count, straight to the
+// meshlet pass (nodes without bit 30: the entry is the meshlet, no MeshletGroupIndices), whose LOD test passes them
+// all (their CullData error is -1), and no LOD pass ever sees it (session 31, the cruise ship's capture 7739:
+// whole groups of such prefabs; docs/recon.md). Its run is stored with root kFlatRoot and limit 0. A mesh in no
+// prefab (or without the prefabs given) is cut through the hierarchy.
 // The thread counts first, takes its output range with one atomic add, then walks again to write (mesh, meshlet)
 // pairs, the decode's work list (capture_decode.hlsl). Every read is bounded by the copy's sizes (Constants), and a
 // walk visits at most node_count nodes (a tree visits each once; a cycle in a torn copy must not hang the GPU);
@@ -18,6 +24,7 @@ ByteAddressBuffer Nodes : register(t2);
 ByteAddressBuffer LodGroups : register(t3);
 ByteAddressBuffer GroupIndices : register(t4);
 ByteAddressBuffer CullData : register(t5);
+ByteAddressBuffer PrimitiveInfos : register(t6);  // 144 bytes per prefab: +0 first mesh, +4 last mesh, +12 flags
 
 // Per mesh 16 bytes: meshlet count, first output entry, root node, limit (float bits).
 RWByteAddressBuffer MeshOut : register(u0);
@@ -36,9 +43,22 @@ cbuffer Constants : register(b0) {
   uint meshlet_count;   // entries in CullData
   uint capacity;        // entries in MeshletOut
   uint marker;
+  uint prefab_count;    // entries in PrimitiveInfos
 };
 
 static const uint kStack = 64;
+static const uint kFlatRoot = 0xFFFFFFFFu;
+static const uint kLodHierarchy = 2;  // PrimitiveInfo +12
+
+// Whether the mesh belongs to a prefab without the LOD hierarchy (the first prefab whose range holds it).
+bool Flat(uint mesh) {
+  for (uint p = 0; p < prefab_count; ++p) {
+    const int2 range = asint(PrimitiveInfos.Load2(p * 144));
+    if (range.x >= 0 && uint(range.x) <= mesh && int(mesh) <= range.y)
+      return (PrimitiveInfos.Load(p * 144 + 12) & kLodHierarchy) == 0;
+  }
+  return false;
+}
 
 uint Walk(uint mesh, uint root, float limit, bool write, uint base, inout bool bad, inout uint deepest) {
   uint stack[kStack];
@@ -101,6 +121,23 @@ uint Walk(uint mesh, uint root, float limit, bool write, uint base, inout bool b
   const uint mesh = thread.x;
   if (mesh >= mesh_count) return;
   const uint record = mesh * 112;
+  uint unused_value;
+  if (Flat(mesh)) {
+    const uint first = MeshInfos.Load(record + 4), count = MeshInfos.Load(record + 8);
+    uint n = count, base = 0;
+    if (first > meshlet_count || count > meshlet_count - first) {
+      Counters.InterlockedAdd(8, 1, unused_value);  // a run past the copied meshlets: counted, not followed
+      n = 0;
+    }
+    Counters.InterlockedAdd(0, n, base);
+    if (base > capacity || n > capacity - base) {
+      Counters.InterlockedAdd(4, 1, unused_value);
+      n = 0;
+    }
+    for (uint i = 0; i < n; ++i) MeshletOut.Store2((base + i) * 8, uint2(mesh, first + i));
+    MeshOut.Store4(mesh * 16, uint4(n, base, kFlatRoot, 0));
+    return;
+  }
   const uint root = MeshInfos.Load(record + 12) >> 16;
   const int mips = asint(MeshInfos.Load(record + 20));
   const uint current = mesh < mip_count ? CurrentMips.Load(mesh * 4) : 0;
@@ -111,7 +148,6 @@ uint Walk(uint mesh, uint root, float limit, bool write, uint base, inout bool b
   uint n = Walk(mesh, root, limit, false, 0, bad, deepest);
   uint base = 0;
   Counters.InterlockedAdd(0, n, base);
-  uint unused_value;
   if (base > capacity || n > capacity - base) {
     Counters.InterlockedAdd(4, 1, unused_value);
     n = 0;

@@ -809,14 +809,14 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   timing = kNoWord;
   uint32_t read_slot = kSlots;
   for (auto& [fp, g] : groups_) {
-    const bool copied = g.copy[kC].done && g.copy[kL].done && g.copy[kM].done;
-    if (copied && g.next.stage == Stage::kCopying) {
+    if (CopiesDone(g) && g.next.stage == Stage::kCopying) {
       if (timing == kNoWord) timing = BeginTiming(list);
       RecordCut(list, g, work);
     }
     if (!g.copy[kC].done || g.prefabs_requested) continue;
     if (g.counts[kC][1] == 0) {  // no prefabs
       g.prefabs_requested = g.prefabs_known = true;
+      g.lod_prefabs = false;
       g.prefabs.clear();
       continue;
     }
@@ -1296,9 +1296,13 @@ void Manager::ProcessBulk(Slot& s, const survey::SurveyRecord* record) {
       if (g.copies[kC][1].offset == b.source_offset && !g.prefabs_known) {
         const uint32_t n = b.readback.bytes / 144;
         g.prefabs.resize(n);
+        g.lod_prefabs = false;
         for (uint32_t p = 0; p < n; ++p) {
           int32_t first_last[2];
           memcpy(first_last, bulk_bytes_ + b.readback.offset + size_t{p} * 144, 8);
+          uint32_t flags = 0;
+          memcpy(&flags, bulk_bytes_ + b.readback.offset + size_t{p} * 144 + 12, 4);
+          g.lod_prefabs |= (flags & kLodHierarchyFlag) != 0;
           g.prefabs[p] = first_last[0] <= first_last[1] && first_last[0] >= 0
                              ? std::pair<uint32_t, uint32_t>{static_cast<uint32_t>(first_last[0]),
                                                              static_cast<uint32_t>(first_last[1])}
@@ -1330,8 +1334,7 @@ void Manager::UpdateWants() {
     decodes |= ((n.stage == Stage::kSize && n.size.mode == 1) || (n.stage == Stage::kDecode && n.decode.mode == 2)) &&
                fresh(n.since);
     // Work for a base pass list's close: a cut, a prefab read or BLAS builds.
-    const bool copied = g.copy[kC].done && g.copy[kL].done && g.copy[kM].done;
-    close |= (copied && n.stage == Stage::kCopying) || (g.copy[kC].done && !g.prefabs_requested) ||
+    close |= (CopiesDone(g) && n.stage == Stage::kCopying) || (g.copy[kC].done && !g.prefabs_requested) ||
              (n.stage == Stage::kBuild && n.planned && n.unrecorded != 0);
   }
   for (int k = 1; k < kB; ++k) wants_[k] = everything || chains[k];
@@ -1529,8 +1532,9 @@ std::vector<std::string> Manager::Report() {
     if (first_stuck == nullptr) first_stuck = &g;
     if (gen.stage == Stage::kCopying) {
       for (const int k : {kC, kL, kM}) {
-        copy_waits[k - kC] += !g.copy[k].done;
-        never_seen[k - kC] += !g.copy[k].done && !g.seen[k];
+        const bool wanted = !g.copy[k].done && (k != kL || !g.prefabs_known || g.lod_prefabs);
+        copy_waits[k - kC] += wanted;
+        never_seen[k - kC] += wanted && !g.seen[k];
       }
     } else if (gen.stage == Stage::kBuild) {
       ++build_waits;

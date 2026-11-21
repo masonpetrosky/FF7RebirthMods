@@ -24,7 +24,10 @@ struct CutInputs {
   D3D12_GPU_VIRTUAL_ADDRESS lod_groups = 0;     // 64 bytes per LOD group
   D3D12_GPU_VIRTUAL_ADDRESS group_indices = 0;  // uint per entry
   D3D12_GPU_VIRTUAL_ADDRESS cull_data = 0;      // 68 bytes per meshlet
+  // 144 bytes per prefab: which meshes are flat (no LOD hierarchy: capture_cut.hlsl); 0 or no prefabs: none.
+  D3D12_GPU_VIRTUAL_ADDRESS primitive_infos = 0;
   uint32_t mesh_count = 0, mip_count = 0, node_count = 0, lod_group_count = 0, index_count = 0, meshlet_count = 0;
+  uint32_t prefab_count = 0;
 };
 
 // Where the cut goes: per mesh 16 bytes (its run: entry count, first entry; then root, limit), the entries (uint2 mesh,

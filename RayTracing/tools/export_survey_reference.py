@@ -2,7 +2,11 @@
 pass, and the answers the survey must give, computed here independently of the shaders.
 
 export_survey_reference.py CULLING_DIR LOD_DIR MESHLET_DIR BASE_DIR OUT_DIR
-  e.g. captures/chain12_f8775/eid_2570 eid_2600 eid_2622 and captures/meshdispatch_f8775_11450/eid_11450.
+  e.g. captures/chain12_f8775/eid_2570 eid_2600 eid_2622 and captures/meshdispatch_f8775_11450/eid_11450. LOD_DIR "-":
+  a chain without the LOD pass (no lod folder), as the cruise ship's groups whose prefabs have no LOD hierarchy
+  (captures/flatchain_f7739: culling 1985, meshlet 2016, base 16382). Such a group's CurrentMeshMipIndices and
+  MeshletGroupIndices are never read by the game's passes, so RenderDoc lists no descriptor for them; the game's heap
+  holds one, which the survey copies, so here they are made up (zeros: one a mesh, one entry) and noted.
 
 Per kind (culling, lod, meshlet, base) OUT_DIR/<kind>/ gets:
   manifest.txt   one line per view: resource index (game_passes.cpp order), array element, buffer file (absolute),
@@ -64,7 +68,11 @@ def fingerprint(data, count, stride):
 def main():
     dirs = dict(zip(["culling", "lod", "meshlet", "base"], sys.argv[1:5]))
     out_root = sys.argv[5]
+    mesh_counts = {}  # culling: per element its meshes (for a made-up CurrentMeshMipIndices)
     for kind, folder in dirs.items():
+        if folder == "-":
+            print(kind, "none: a chain without it")
+            continue
         out = os.path.join(out_root, kind)
         os.makedirs(out, exist_ok=True)
         bindings = json.load(open(os.path.join(folder, "bindings.json")))
@@ -82,7 +90,8 @@ def main():
                 first, count = offset // es, size // es
                 views[(index, r["element"])] = (path, view, first, count, data[first * es:(first + count) * es])
                 manifest.append(f"{index} {r['element']} {path} {view} {first} {count}")
-        open(os.path.join(out, "manifest.txt"), "w").write("\n".join(manifest) + "\n")
+                if kind == "culling" and name == "MeshInfosSRVs":
+                    mesh_counts[r["element"]] = count
         globals_cb = next(open(os.path.join(folder, r["file"]), "rb").read() for r in bindings
                           if r["kind"] == "CBV" and r["stage"] == stage and r["name"].strip("$") == "Globals")
         open(os.path.join(out, "globals.bin"), "wb").write(globals_cb)
@@ -120,6 +129,23 @@ def main():
         referenced = sorted({e for e in entries if e < 64})
         lines = [f"work {count} scanned {len(entries)}", "referenced " + " ".join(map(str, referenced))]
         arrays = [i for i in range(WORK[kind], len(KINDS[kind])) if KINDS[kind][i][0] not in DECODE_ONLY]
+        made_up = {("culling", "CurrentMeshMipIndicesSRVs"): lambda e: bytes(4 * mesh_counts.get(e, 0)),
+                   ("meshlet", "MeshletGroupIndicesSRVs"): lambda e: bytes(4)}
+        for e in referenced:
+            for index in arrays:
+                name, view = KINDS[kind][index]
+                if (index, e) in views:
+                    continue
+                if (kind, name) not in made_up:
+                    raise RuntimeError(f"{kind} element {e}: no {name}")
+                data = made_up[(kind, name)](e)
+                path = os.path.abspath(os.path.join(out, f"made_up_{name}_{e}.bin"))
+                open(path, "wb").write(data)
+                n = len(data) // size_of(view)
+                views[(index, e)] = (path, view, 0, n, data)
+                manifest.append(f"{index} {e} {path} {view} 0 {n}")
+                print(f"{kind} element {e}: {name} made up ({n} zeros; the game never reads it)")
+        open(os.path.join(out, "manifest.txt"), "w").write("\n".join(manifest) + "\n")
         for e in referenced:
             cp = views[(WORK[kind], e)]
             fields = [f"element {e} fingerprint {fingerprint(cp[4], cp[3], 32):016x}"]

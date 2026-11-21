@@ -201,6 +201,10 @@ gpu_test(manager_test tests/manager_test.cpp ${MANAGER_TEST_SOURCES})
 # masks captured at its masked prepass, and the check against the frame's depth with and without them.
 gpu_test(masked_scene_test tests/masked_scene_test.cpp ${MANAGER_TEST_SOURCES})
 
+# Offline check of a group whose prefabs have no LOD hierarchy, built without the LOD pass (tests/flat_group_test.cpp,
+# session 31): the cruise ship's group from capture 7739, copied, cut flat, decoded and given its BLASes.
+gpu_test(flat_group_test tests/flat_group_test.cpp ${MANAGER_TEST_SOURCES})
+
 # Offline check of the sun's visibility by ray tracing on the Kalm frame against the game's shadows
 # (tests/sun_shadow_test.cpp): no false shadows where we find an occluder, no acne where the game is lit.
 gpu_test(sun_shadow_test tests/sun_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp)
