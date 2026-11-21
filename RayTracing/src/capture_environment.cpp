@@ -375,8 +375,8 @@ bool Manager::RoundDue(const Group::Capture& c) const {
 
 // The captures of this list's dispatches (docs/plan.md, stage 0 design 2 for the masks at the masked prepass, stage 4
 // for the albedo at the base pass): rounds for the groups a survey of that pass found lately, a survey per dispatch
-// with every round's request (a round runs in the first dispatch that references its group, game_survey.hlsl "Masks"
-// and "Albedo"), the rounds' lists read back with the last.
+// with every round's request (a round runs in every dispatch that draws its group, each claiming and copying its own
+// materials: game_survey.hlsl "Masks" and "Albedo"), the rounds' lists read back with the last.
 void Manager::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, CaptureKind kind) {
   const bool masks = kind == CaptureKind::kMasks;
   const std::vector<ListWork::Base>& dispatches = masks ? work->masked : work->materials;

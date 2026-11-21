@@ -381,11 +381,12 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 4; ++i) frames.Run();  // the timings read back
     const ff7rt::capture::Manager::Stats st = manager.stats();
     std::printf("pass in a frame of its own: %s; the frame's TLAS %u instances; texels unlike the compute form's %llu; "
-                "the game's draw after it differs on %llu pixels. Scene: "
-                "sections built %llu, refit %llu, kept %llu, waiting %llu; environment instances %llu, TLASes %llu; "
-                "GPU: characters and props %.3f ms, scene %.3f ms, sun pass %.3f ms (whole run)\n",
+                "the game's draw after it differs on %llu pixels\n",
                 framed.ran ? "ran" : framed_why.c_str(), framed_instances,
-                static_cast<unsigned long long>(framed.differ), static_cast<unsigned long long>(framed.draw_differs),
+                static_cast<unsigned long long>(framed.differ), static_cast<unsigned long long>(framed.draw_differs));
+    // (Its own line: how many frames ran so far follows the readbacks' timing.)
+    std::printf("  over the whole run: sections built %llu, refit %llu, kept %llu, waiting %llu; environment instances "
+                "%llu, TLASes %llu; GPU: characters and props %.3f ms, scene %.3f ms, sun pass %.3f ms\n",
                 static_cast<unsigned long long>(st.sections_built),
                 static_cast<unsigned long long>(st.sections_refit), static_cast<unsigned long long>(st.sections_kept),
                 static_cast<unsigned long long>(st.sections_waiting),

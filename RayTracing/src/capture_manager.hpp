@@ -65,7 +65,8 @@ struct Settings {
   // Stage 4: the environment's base colour and metallic, a tile of 16 KB a material (survey::kAlbedoTileBytes).
   uint32_t albedo_tiles = 4096;
   // Stage 4: the characters' and props' sections' albedo, a slot of 32 bytes a section (survey::kSectionBytes).
-  uint32_t albedo_sections = 4096;
+  // Session 29 kept up to 2,855 at once walking through a busy spot (sections are kept 2 s after last drawn).
+  uint32_t albedo_sections = 16384;
   // Stage 2, the scene every frame: the characters' and props' sections are kept with their BLASes (a character is
   // skinned again and its BLAS refit every frame, built again every character_rebuild_frames), and at the sun's draw
   // the environment's instances and the TLAS of the view are built.

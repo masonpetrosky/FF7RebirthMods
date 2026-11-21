@@ -600,15 +600,20 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
 // dispatch's own batch reads are read: its entries name (element, material); the game reads mask slot
 // RenderDataCounters[element].z + material, clamped to PixelCounts.x - 1, and so do we.
 // Mask requests (64 bytes each in Requests, one per group a round): fingerprint (two words), +8 mode (3), +12 status
-// word (done when it holds the ticket), +16 the group's table in the arena (kMaterials records), +20 this round's
-// claim list in the arena (kListBytes: count, three words unused, kClaims (element, material) pairs, then kClaims
-// final records for the CPU), +24 the round's first slot in the pool (its kClaims slots follow), +28 the pool's slot
-// count, +60 the ticket.
+// word (the ticket once a dispatch found the group), +16 the group's table in the arena (kMaterials records), +20 this
+// round's claim list in the arena (kListBytes: count, the claims copied so far, two words unused, kClaims (element,
+// material) pairs, then kClaims final records for the CPU), +24 the round's first slot in the pool (its kClaims slots
+// follow), +28 the pool's slot count, +60 the ticket. A round runs in every dispatch of the list that draws its group
+// (each draws only some of a group's materials, through tables of its own): each adds its own claims, copies them
+// and moves the copied count on (2026-11-21: a round ran in the first such dispatch alone, so the others' materials
+// were never claimed).
 //   ClaimMasks (64): each entry of the batch whose group is requested claims its material when the table has no
 //                    record for it yet (at most kClaims a round; a claim past them is undone for a later round).
-//   CopyMasks (kClaims, requests): each claim's mask, at the first mip no larger than kMaskSide, one bit a texel
-//                    (at least 0.5: the game's shadow pass's test), into slot first + claim; its record into the table.
-//   MasksFinish (1): per request its element (or not here), and the status word of every request found here.
+//   CopyMasks (kClaims, requests): each claim this dispatch made (past the copied count), its mask at the first mip no
+//                    larger than kMaskSide, one bit a texel (at least 0.5: the game's shadow pass's test), into slot
+//                    first + claim; its record into the table.
+//   MasksFinish (1): per request its element (or not here); for every request found here its status word, and its
+//                    copied count moved to its claims.
 // A record: 0 not captured (rays take it as opaque), kOpaque (every texel kept: the game's placeholder), kTransparent
 // (none kept), kClaimed (in this list's round), or kMasked | (height - 1) << 21 | (width - 1) << 12 | slot.
 #if KIND == KIND_MASKED
@@ -652,7 +657,6 @@ bool MaskRequest(uint r, out uint table, out uint list, out uint first_slot) {
     for (uint r = 0; r < request_count; ++r) {
       uint table, list, first_slot;
       if (!MaskRequest(r, table, list, first_slot) || any(Requests.Load2(r * kRequestRecord) != fingerprint)) continue;
-      if (Arena.Load(Requests.Load(r * kRequestRecord + 12)) == Requests.Load(r * kRequestRecord + 60)) break;  // done
       uint previous;
       Arena.InterlockedCompareExchange(table + material * 4, 0, kRecordClaimed, previous);
       if (previous != 0) break;  // captured, or claimed by another entry
@@ -675,7 +679,7 @@ groupshared uint g_any;  // OR
   uint table, list, first_slot;
   // Uniform per group: every early return below depends on the group's request and claim alone.
   if (r >= request_count || !MaskRequest(r, table, list, first_slot)) return;
-  if (i >= min(Arena.Load(list), kClaims)) return;
+  if (i < Arena.Load(list + 4) || i >= min(Arena.Load(list), kClaims)) return;  // an earlier dispatch's, or none
   const uint2 claim = Arena.Load2(list + 16 + i * 8);  // element, material
   const uint slot = first_slot + i;
   const uint index = min(RenderDataCounters[claim.x].z + claim.y, max(PixelCounts.x, 1u) - 1);
@@ -724,7 +728,9 @@ groupshared uint g_any;  // OR
   const uint element = MaskRequest(r, table, list, first_slot) ? FindElement(Requests.Load2(r * kRequestRecord))
                                                                 : kNotFound;
   Survey.Store2(RequestStatusAt(r), uint2(element, element != kNotFound ? 1 : 0));
-  if (element != kNotFound) Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
+  if (element == kNotFound) return;
+  Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
+  Arena.Store(list + 4, min(Arena.Load(list), kClaims));  // the next dispatch copies only its own claims
 }
 #endif
 
@@ -736,8 +742,9 @@ groupshared uint g_any;  // OR
 // Albedo requests (64 bytes each in Requests, one per group a round), laid out as the mask requests with mode 4: +16
 // the group's table in the arena (kMaterials records), +20 the round's claim list (kListBytes), +24 the round's first
 // tile in the pool, +28 the pool's tile count.
-//   ClaimAlbedo (64):           as ClaimMasks.
-//   CopyAlbedo (kClaims, requests): each claim's base colour and metallic at the first mip no larger than kTileSide,
+//   ClaimAlbedo (64):           as ClaimMasks (the round in every dispatch that draws its group, as the masks').
+//   CopyAlbedo (kClaims, requests): each claim this dispatch made (past the copied count), its base colour and
+//                               metallic at the first mip no larger than kTileSide,
 //                               read texel by texel at the tile's texel centres (a smaller mip: its nearest texel),
 //                               into tile first + claim: per texel the base colour sRGB-encoded in 8 bits a channel
 //                               (as the game's texture) and metallic in the top 8 bits; its record into the table.
@@ -785,7 +792,6 @@ bool AlbedoRequest(uint r, out uint table, out uint list, out uint first_tile) {
     for (uint r = 0; r < request_count; ++r) {
       uint table, list, first_tile;
       if (!AlbedoRequest(r, table, list, first_tile) || any(Requests.Load2(r * kRequestRecord) != fingerprint)) continue;
-      if (Arena.Load(Requests.Load(r * kRequestRecord + 12)) == Requests.Load(r * kRequestRecord + 60)) break;  // done
       uint previous;
       Arena.InterlockedCompareExchange(table + material * 4, 0, kRecordClaimed, previous);
       if (previous != 0) break;  // captured, or claimed by another entry
@@ -819,7 +825,7 @@ float3 ToSrgb(float3 c) {
   uint table, list, first_tile;
   // Uniform per group: every early return below depends on the group's request and claim alone.
   if (r >= request_count || !AlbedoRequest(r, table, list, first_tile)) return;
-  if (i >= min(Arena.Load(list), kClaims)) return;
+  if (i < Arena.Load(list + 4) || i >= min(Arena.Load(list), kClaims)) return;  // an earlier dispatch's, or none
   const uint2 claim = Arena.Load2(list + 16 + i * 8);  // element, material
   const uint tile = first_tile + i;
   // The material's record as the pixel shader reads it: the group clamped, then the record at the material.
@@ -856,6 +862,8 @@ float3 ToSrgb(float3 c) {
   const uint element = AlbedoRequest(r, table, list, first_tile) ? FindElement(Requests.Load2(r * kRequestRecord))
                                                                   : kNotFound;
   Survey.Store2(RequestStatusAt(r), uint2(element, element != kNotFound ? 1 : 0));
-  if (element != kNotFound) Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
+  if (element == kNotFound) return;
+  Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
+  Arena.Store(list + 4, min(Arena.Load(list), kClaims));  // the next dispatch copies only its own claims
 }
 #endif

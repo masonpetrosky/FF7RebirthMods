@@ -1113,6 +1113,33 @@ Our AO in the game's AO texture (docs/plan.md, stage 3) with NPC Motion e0864bd 
   the game's screen-space AO leaves flat walls and ceilings alone. The user: replace the bake with real-time GI rather
   than fit the AO around it (docs/plan.md, stage 5).
 
+## Session 29 (2026-11-21 08:06-08:08, stage 4, f3f4c87): the albedo in game; a round claimed in one dispatch
+
+Installed at the user's OK (the stage 3 build and its ini in `Backups\FF7Rebirth\2026-11-21-before-raytracing-session29`;
+the ini with `AlbedoTiles` and `AlbedoSections` 4096). The log names the build "1766ddb+": it was built just before
+f3f4c87 was committed, from the same sources (from now on the build comes after the commit). Two and a half minutes
+in a busy spot, a clean exit, no error and no GPU fault (`captures\session29\ReShade.log`).
+- The environment's albedo barely came in: 151 materials over the run, of up to 17 groups the base pass's surveys
+  found, and most windows' rounds claimed nothing (e.g. 56 rounds, 0 claimed). The cause, in `game_survey.hlsl`: a
+  round's request was marked done by the first dispatch of the list that drew its group (its status word), and every
+  later dispatch skipped it; a group's meshes are drawn by several of the base pass's dispatches, each with only some
+  of its materials, so a round only ever claimed the first dispatch's, and once those were in, every round claimed
+  nothing and waited 120 frames. The masked prepass's masks run the same way and had the same limit (it may be why
+  some foliage stayed solid in session 13). Kalm's offline test had one dispatch, so it could not show it.
+- Fixed for both: a round runs in every dispatch that draws its group; each claims its own materials into the
+  round's list and copies them (with its own tables: a dispatch's elements and textures are its own), and the list's
+  header counts the claims copied so far, which each dispatch's finish moves on. The offline tests now draw the
+  masked prepass and the albedo capture as two dispatches (`FakeGame::SplitBatches`); without the fix the masked
+  scene test holds 5 of its 6 masks, the albedo test 12 of its 18 materials (the second dispatch draws 6 alone, its
+  first an eighth of the batch); with it, all.
+- The sections' albedo worked as built: every section had its record and slot (none without room), and 63-87 scenes
+  sampled a second. Walking through a busy spot the sections churn (built 4,000-10,000, dropped 1,100-4,400 every
+  10 s; up to 2,862 kept, 8.1 M triangles), and up to 2,855 of the 4,096 slots were in use at once: the pool's
+  default is 16,384 now (32 bytes a slot, 512 KB).
+- Cost: our GPU time 1.8-2.4 ms a present (characters and props 0.4-1.0, scenes 0.22, the sun's pass 0.12-0.46, the
+  AO's 0.54-0.99), in the range of session 28's 1.2-2.6 ms at its spots; the scene's build at 0.22 ms as before, with
+  the sections' reset and blend in it.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on

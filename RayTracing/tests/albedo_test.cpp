@@ -1,7 +1,9 @@
 // Offline test of the materials at hit points (docs/plan.md, "Stage 4") on the Kalm frame: the capture builds Kalm's
-// groups 12-13 and its characters and props (tests/kalm_scene.hpp, as for the sun and AO tests) and, at the base pass, captures the
-// albedo of the materials its batch draws (the fake game's "albedo" folder, tools/export_albedo_reference.py: 18
-// materials). Checked:
+// groups 12-13 and its characters and props (tests/kalm_scene.hpp, as for the sun and AO tests) and, at the base pass,
+// captures the albedo of the materials its batch draws (the fake game's "albedo" folder,
+// tools/export_albedo_reference.py: 18 materials), the batch drawn as two dispatches of half its entries each
+// (FakeGame::SplitBatches), as the game draws a group's meshes in several (session 29: a round ran in the first
+// dispatch that drew its group alone, and the others' materials were never captured). Checked:
 //  - every material the batch draws has its record (a tile, or none for a material without a base colour), and no
 //    other material has one;
 //  - each tile against its source: per texel the game's base colour texture and metallic texture decoded on the CPU by
@@ -43,6 +45,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -72,6 +75,8 @@ using ff7rt::test::PixelPassResult;
 // tests/albedo_probe.hlsl's codes.
 constexpr uint32_t kProbeNone = 0, kProbeNeutral = 1, kProbeTile = 2, kProbeSection = 0x40000000u;
 constexpr uint32_t kSampleGrid = ff7rt::survey::kSectionGrid;
+// The first of the base pass's two dispatches draws this share of the batch, the second the rest.
+constexpr double kFirstShare = 0.125;
 
 // A material the base pass's batch draws (expected.txt): its group element, its index, its textures' resource ids
 // (-1: none) and the meshlets that draw it.
@@ -135,6 +140,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image = argv[++i];
   }
   ff7rt::test::KalmScene kalm;
+  kalm.split_captures = true;
+  kalm.split_share = kFirstShare;
   std::string error;
   if (!kalm.Open(argv[1], argv[2], argv[3], argv[4], gbv, &error)) {
     std::printf("%s\n", error.c_str());
@@ -169,6 +176,35 @@ int main(int argc, char** argv) {
   if (drawn.empty()) {
     std::printf("no drawn materials in %s\n", (albedo_dir / "expected.txt").string().c_str());
     return 2;
+  }
+  // The two dispatches' materials: some must be drawn by the second alone, or the split tests nothing.
+  {
+    const ff7rt::test::FakeView* entries = game.View(PassKind::kAlbedo, 0, 0);
+    const ff7rt::test::FakeView* offsets = game.View(PassKind::kAlbedo, 1, 0);
+    const ff7rt::test::FakeView* counts = game.View(PassKind::kAlbedo, 2, 0);
+    const std::vector<uint8_t> globals = ff7rt::test::ReadFile(albedo_dir / "globals.bin");
+    uint32_t environment_counts[2] = {};  // $Globals MassiveEnvironmentCounts: the first group's number, the batch
+    if (globals.size() >= 408) memcpy(environment_counts, globals.data() + 400, 8);
+    const uint32_t b = environment_counts[1];
+    std::set<std::pair<uint32_t, uint32_t>> first_part, second_part;  // (element, material)
+    if (entries != nullptr && offsets != nullptr && counts != nullptr && b < offsets->count && b < counts->count) {
+      uint32_t first = 0, count = 0;
+      memcpy(&first, game.ViewBytes(*offsets) + size_t{b} * 4, 4);
+      memcpy(&count, game.ViewBytes(*counts) + size_t{b} * 4, 4);
+      const uint32_t share = static_cast<uint32_t>(count * kFirstShare);
+      for (uint32_t i = 0; i < count && size_t{first} + i < entries->count; ++i) {
+        uint32_t entry[2];
+        memcpy(entry, game.ViewBytes(*entries) + (size_t{first} + i) * 8, 8);
+        const std::pair<uint32_t, uint32_t> key = {(entry[0] >> 24) - environment_counts[0], entry[1] >> 20};
+        (i < share ? first_part : second_part).insert(key);
+      }
+    }
+    size_t second_alone = 0;
+    for (const auto& key : second_part) second_alone += first_part.count(key) == 0;
+    std::printf("the base pass as two dispatches: the first draws %zu of the materials, the second %zu, %zu of them "
+                "the second alone\n",
+                first_part.size(), second_part.size(), second_alone);
+    check(second_alone != 0, "the second dispatch draws no material of its own: the split tests nothing");
   }
 
   const std::vector<uint8_t> gbuffer_a = ff7rt::test::ReadFile(argv[5]), gbuffer_b = ff7rt::test::ReadFile(argv[6]),

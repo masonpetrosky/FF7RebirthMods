@@ -190,10 +190,16 @@ class FakeFrames {
     }
     for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
       if (manager_.Wants(kind)) manager_.AtChainDispatch(list, &work_, game_.bindings[static_cast<int>(kind)]);
-    if (masked && manager_.Wants(PassKind::kMasked))
-      manager_.AtMaskedDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kMasked)], game_.heap);
-    if (base && game_.has[static_cast<int>(PassKind::kAlbedo)] && manager_.Wants(PassKind::kAlbedo))
-      manager_.AtAlbedoDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kAlbedo)], game_.heap);
+    // (A split pass, FakeGame::SplitBatches: its second dispatch right after the first, as the game draws them.)
+    const int kMk = static_cast<int>(PassKind::kMasked), kAl = static_cast<int>(PassKind::kAlbedo);
+    if (masked && manager_.Wants(PassKind::kMasked)) {
+      manager_.AtMaskedDispatch(&work_, game_.bindings[kMk], game_.heap);
+      if (game_.has_split[kMk]) manager_.AtMaskedDispatch(&work_, game_.split[kMk], game_.heap);
+    }
+    if (base && game_.has[kAl] && manager_.Wants(PassKind::kAlbedo)) {
+      manager_.AtAlbedoDispatch(&work_, game_.bindings[kAl], game_.heap);
+      if (game_.has_split[kAl]) manager_.AtAlbedoDispatch(&work_, game_.split[kAl], game_.heap);
+    }
     if (base && manager_.Wants(PassKind::kBase))
       manager_.AtBaseDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kBase)], game_.heap, depth_info);
     if (draws && draw_lists == 0 && draws_ != nullptr && !draws_->draws.empty() && manager_.WantsDraws())

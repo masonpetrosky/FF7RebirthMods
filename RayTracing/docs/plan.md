@@ -1245,6 +1245,14 @@ GPU-based validation:
   what they printed before line for line (the opaque instances' new IDs moved none of the sun's or AO's numbers), the
   manager test the same but for one timed window's GPU time (a single block; the cost is for the game to show).
 
+*In game (session 29, 2026-11-21; docs/recon.md).* The sections' albedo worked as built (every section its record and
+slot, 63-87 scenes sampling a second); its pool's default is 16,384 now (2,855 of 4,096 in use walking a busy spot).
+The environment's capture claimed little: a round ran in the first dispatch that drew its group alone, and a group's
+materials are spread over several dispatches. Fixed (for the masks too): a round runs in every dispatch that draws its
+group, each claiming and copying its own; the albedo and masked scene tests draw their pass as two dispatches
+(`FakeGame::SplitBatches`) and fail without the fix (12 of 18 materials, 5 of 6 masks). Our GPU time 1.8-2.4 ms a
+present there, in session 28's range. Next: the fix in game (session 30), then stage 5.
+
 **Code health before stage 5** (the survey of 2026-11-21, after stages 3 and 4 added passes and tests; items 1-8 are
 above, before stage 3):
 - (9) One copy of the ray code the passes share: the pixel's surface point from the depth (5 copies of `Unproject`:

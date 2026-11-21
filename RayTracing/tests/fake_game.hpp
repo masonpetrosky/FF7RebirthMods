@@ -158,6 +158,50 @@ class FakeGame {
     return true;
   }
 
+  // A second dispatch of `kind` (the masked prepass's or the albedo capture's), as the game draws a group's meshes in
+  // several dispatches, each with batches of its own: every batch split in two, its first `first_share` of entries
+  // left to bindings[kind] and the rest given to split[kind] (has_split). `offset_stride`: the offsets a batch keeps
+  // (the prepass four, the base pass one). Resources 1 and 2 are the batches' offsets and counts (PassResources' order).
+  survey::GameBindings split[kPassKinds];
+  bool has_split[kPassKinds] = {};
+  bool SplitBatches(Gpu& gpu, PassKind kind, uint32_t offset_stride, double first_share = 0.5) {
+    const int ki = static_cast<int>(kind);
+    const FakeView* offsets = View(kind, 1, 0);
+    const FakeView* counts = View(kind, 2, 0);
+    if (!has[ki] || offsets == nullptr || counts == nullptr || offsets->type != "u32" || counts->type != "u32")
+      return false;
+    std::vector<uint32_t> first_offsets(offsets->count), first_counts(counts->count);
+    memcpy(first_offsets.data(), ViewBytes(*offsets), first_offsets.size() * 4);
+    memcpy(first_counts.data(), ViewBytes(*counts), first_counts.size() * 4);
+    std::vector<uint32_t> rest_offsets = first_offsets, rest_counts = first_counts;
+    for (size_t b = 0; b < first_counts.size(); ++b) {
+      const uint32_t half = static_cast<uint32_t>(first_counts[b] * first_share);
+      rest_counts[b] = first_counts[b] - half;
+      first_counts[b] = half;
+      if (b * offset_stride < rest_offsets.size()) rest_offsets[b * offset_stride] += half;
+    }
+    uint32_t at = 0;
+    if (!arena.Take(4, &at)) return false;
+    const auto view_of = [&](const std::vector<uint32_t>& words, uint32_t slot) {
+      ID3D12Resource* buffer = gpu.Upload(words);
+      keep_.push_back(buffer);
+      D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+      srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+      srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      srv.Format = DXGI_FORMAT_R32_UINT;
+      srv.Buffer.NumElements = static_cast<UINT>(words.size());
+      gpu.device->CreateShaderResourceView(buffer, &srv, arena.Cpu(slot));
+      return arena.Gpu(slot);
+    };
+    split[ki] = bindings[ki];
+    bindings[ki].tables[1] = view_of(first_offsets, at);
+    bindings[ki].tables[2] = view_of(first_counts, at + 1);
+    split[ki].tables[1] = view_of(rest_offsets, at + 2);
+    split[ki].tables[2] = view_of(rest_counts, at + 3);
+    has_split[ki] = true;
+    return true;
+  }
+
   // A view by kind, resource and element, or null.
   const FakeView* View(PassKind kind, uint32_t resource, uint32_t element) const {
     for (const FakeView& v : views[static_cast<int>(kind)])

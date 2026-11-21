@@ -26,6 +26,10 @@ class KalmScene {
   Checks check;
   capture::Manager manager;
   uint32_t width = 0, height = 0;  // the scene depth's
+  // Set before Open: the masked prepass and the albedo capture each drawn as two dispatches (FakeGame::SplitBatches),
+  // as the game draws a group's meshes in several, the first with `split_share` of every batch's entries.
+  bool split_captures = false;
+  double split_share = 0.5;
 
   KalmScene() = default;
   KalmScene(const KalmScene&) = delete;
@@ -49,6 +53,12 @@ class KalmScene {
       *error = "fake game: " + *error;
       return false;
     }
+    if (split_captures)
+      for (const auto& [kind, stride] : {std::pair{PassKind::kMasked, 4u}, std::pair{PassKind::kAlbedo, 1u}})
+        if (game.has[static_cast<int>(kind)] && !game.SplitBatches(gpu, kind, stride, split_share)) {
+          *error = "fake game: a pass's batches could not be split";
+          return false;
+        }
     frames_ = std::make_unique<FakeFrames>(gpu, game, manager, check, &draws);
     if (!frames_->Load(depth_folder, view_file)) {
       *error = "no scene depth or View";

@@ -2,7 +2,9 @@
 // Kalm frame's masked group (control points 72963: its culling chain 3759/3792/3814, its base pass 11650 and its masked
 // prepass 4564, made one fake game by tools/export_survey_reference.py and tools/export_masks_reference.py): the capture
 // builds the group, then the check against the frame's own depth (after the prepass, so with the game's foliage cut
-// out) runs twice: without the masks (the masked prepass not drawn: every instance forced opaque) and with them.
+// out) runs twice: without the masks (the masked prepass not drawn: every instance forced opaque) and with them. The
+// prepass's batch is drawn as two dispatches of half its entries each (FakeGame::SplitBatches), as the game draws a
+// group's meshes in several (session 29: a round ran in the first dispatch that drew its group alone).
 // masked_scene_test <fake game> <depth folder> <View cbuffer> [--gbv] [--image <prefix>]
 //   The masks: exactly the materials the batch reads, captured; the mesh records written with them. The check with
 //   the masks: the samples where ours is nearer than the game's depth (our solid cards in front of what the game
@@ -51,8 +53,8 @@ int main(int argc, char** argv) {
   }
   ff7rt::test::FakeGame game;
   std::string error;
-  if (!game.Build(gpu, argv[1], &error)) {
-    std::printf("fake game: %s\n", error.c_str());
+  if (!game.Build(gpu, argv[1], &error) || !game.SplitBatches(gpu, PassKind::kMasked, 4)) {
+    std::printf("fake game: %s\n", error.empty() ? "its masked prepass's batches could not be split" : error.c_str());
     return 2;
   }
   const int kB = static_cast<int>(PassKind::kBase), kMk = static_cast<int>(PassKind::kMasked);
