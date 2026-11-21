@@ -11,8 +11,12 @@
 //      of ours, which agree bit for bit.)
 //   2. Patched (both modes assembled, signed and, with the folder's dxil.dll, validated), with B as SampleGI left it
 //      (alpha 1): the output bit for bit the game's.
-//   3. B the game's own diffuse irradiance product (the debug mode's output) with our marker: the output the game's
-//      within B's rounding to half floats (every channel within 2^-9 of the larger, relatively, or 2^-20 absolutely).
+//   The material's AO (stage 5 step 2: ours keeps it, the detail no ray of ours sees): what the patch takes for it
+//      (the debug mode kDebugMaterialAo) is G-buffer C's alpha on every texel but the eyes' (theirs is the AO
+//      texture's squared), within the debug output's rounding (2^-10).
+//   3. B the game's own diffuse irradiance product (the debug mode's output) with our marker: where the material's AO
+//      is 1, the output the game's within B's rounding to half floats (every channel within 2^-9 of the larger,
+//      relatively, or 2^-20 absolutely); elsewhere check 6's per-channel rule says it.
 //   4. B zero with our marker: no diffuse left, so the output's alpha (the diffuse's luminance added to what it held)
 //      bit for bit as before the dispatch, its colour nowhere above the game's, and below it where the game had diffuse.
 //   5. Other shaders the composite is not (SampleGI 14538, the base pass 11450) not taken for it and refused by the
@@ -23,7 +27,8 @@
 //      untouched; and the patched composite on that B: where the game's AO is below one half, the diffuse brighter
 //      than the game's on at least 90% of the texels (the AO gone from the ambient, session 35's check); per channel,
 //      wherever the diffuse is at least a quarter of the output, ours's diffuse against the game's (each output less
-//      the one with B zero) B against the game's product on all but 0.01% (the patch changes nothing else). Printed
+//      the one with B zero) B times the material's AO against the game's product on all but 0.01% (the patch changes
+//      nothing else). Printed
 //      for session 35: the output's luminance against the game's where the AO is at least 0.95 and below one half,
 //      and its parts, B against the game's sum before its AO (the composite's steering toward B, which the marker
 //      drops too; the debug mode kDebugSum) and the game's AO and multi-bounce factor.
@@ -192,7 +197,41 @@ int main(int argc, char** argv) {
               untouched.differing, untouched.max_absolute);
   check(untouched.differing == 0, "ours with B unmarked is not the game's composite bit for bit");
 
-  // 3. B the game's own diffuse irradiance product, marked.
+  // The material's own AO, which ours keeps: G-buffer C's alpha (t5), but an eye's (shading model 9, G-buffer B t4)
+  // the AO texture's squared; what the patch takes for it (the debug mode kDebugMaterialAo: it times PreExposure).
+  const std::vector<uint8_t> composite_view = ff7rt::test::ReadFile(manifest.parent_path() / "cb_Compute_View.bin");
+  float pre_exposure = 0;
+  if (composite_view.size() >= 2632) memcpy(&pre_exposure, composite_view.data() + 2628, 4);
+  const std::vector<uint8_t> gbuffer_b = composite.TextureTexels(composite.TextureAt(0, 4));
+  const std::vector<uint8_t> gbuffer_c = composite.TextureTexels(composite.TextureAt(0, 5));
+  const size_t game_texels = game.size() / 8;
+  const auto is_eye = [&](size_t t) { return t * 4 + 3 < gbuffer_b.size() && (gbuffer_b[t * 4 + 3] & 15) == 9; };
+  const auto material_ao = [&](size_t t) { return t * 4 + 3 < gbuffer_c.size() ? gbuffer_c[t * 4 + 3] / 255.0 : 0.0; };
+  {
+    std::vector<uint8_t> located_code;
+    if (!ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kDebugMaterialAo,
+                                 &located_code, &why)) {
+      std::printf("the material AO's debug mode: %s\n", why.c_str());
+      return 1;
+    }
+    const std::vector<uint8_t> located = run(located_code, "the material AO's debug mode");
+    size_t compared = 0, unlike = 0, below_one = 0, below_09 = 0;
+    for (size_t t = 0; t < game_texels; ++t) {
+      if (is_eye(t)) continue;
+      ++compared;
+      const double m = material_ao(t);
+      below_one += m < 1;
+      below_09 += m < 0.9;
+      unlike += std::fabs(Channel(located, t, 1) / pre_exposure - m) > 1.0 / 1024;
+    }
+    std::printf("the material's AO the patch keeps: on %zu texels (not eyes) G-buffer C's alpha but on %zu; below 1 "
+                "on %zu, below 0.9 on %zu\n",
+                compared, unlike, below_one, below_09);
+    check(pre_exposure > 0 && compared > game_texels / 2 && unlike == 0,
+          "the material's AO the patch keeps is not G-buffer C's alpha");
+  }
+
+  // 3. B the game's own diffuse irradiance product, marked: where the material's AO is 1 (ours keeps it), the game's.
   const uint32_t b_id = composite.TextureAt(0, 14);  // EnvironmentIrradianceBTexture, t14
   const std::vector<uint8_t> sample_gi = composite.TextureTexels(b_id);
   check(b_id != 0 && sample_gi.size() == game.size(), "B (t14) is not in the dump");
@@ -203,12 +242,26 @@ int main(int argc, char** argv) {
     std::printf("B: %s\n", error.c_str());
     return 1;
   }
-  const Difference same_light = Compare(run(ours, "ours, B the game's product"), game, 1.0 / 512, 1.0 / (1 << 20));
-  std::printf("ours with B the game's own diffuse irradiance (%zu texels with some), marked: %zu texels unlike the "
-              "game's, %zu beyond B's rounding (largest difference %.3g, relative %.3g)\n",
-              lit, same_light.differing, same_light.beyond, same_light.max_absolute, same_light.max_relative);
-  check(lit > product.size() / 8 / 2, "the debug mode gave diffuse light on too few texels for a check");
-  check(same_light.beyond == 0, "ours with the game's own diffuse irradiance is not the game's composite");
+  {
+    const std::vector<uint8_t> same = run(ours, "ours, B the game's product");
+    size_t compared = 0, beyond = 0;
+    for (size_t t = 0; t < game_texels; ++t) {
+      if (is_eye(t) || material_ao(t) < 1) continue;
+      ++compared;
+      bool off = false;
+      for (int c = 0; c < 4; ++c) {
+        const double x = Channel(same, t, c), y = Channel(game, t, c);
+        off = off || std::fabs(x - y) > std::max(std::max(std::fabs(x), std::fabs(y)) / 512, 1.0 / (1 << 20));
+      }
+      beyond += off;
+    }
+    std::printf("ours with B the game's own diffuse irradiance (%zu texels with some), marked: where the material's AO "
+                "is 1 (%zu texels), %zu beyond B's rounding\n",
+                lit, compared, beyond);
+    check(lit > product.size() / 8 / 2, "the debug mode gave diffuse light on too few texels for a check");
+    check(compared > game_texels / 4 && beyond == 0,
+          "ours with the game's own diffuse irradiance is not the game's composite where the material's AO is 1");
+  }
 
   // 4. B zero, marked: the diffuse gone.
   if (!composite.SetTexture(b_id, Marked(nullptr, game.size() / 8), &error)) {
@@ -367,14 +420,16 @@ int main(int argc, char** argv) {
                 percentile(shaded, 0.05), percentile(shaded, 0.5), percentile(shaded, 0.95));
     check(open.size() > 1000 && shaded.size() > 1000, "too few open or shaded texels with diffuse light for a check");
     // The patch changes nothing else: per channel, ours's diffuse against the game's (each output less the one with B
-    // zero, check 4: the reflections alone) is B against the game's product (check 3's debug mode), within the
-    // outputs' rounding to half floats, where the diffuse is at least a quarter of the output.
+    // zero, check 4: the reflections alone) is B times the material's AO against the game's product (check 3's debug
+    // mode), within the outputs' rounding to half floats, where the diffuse is at least a quarter of the output (eyes
+    // left out: theirs is the AO texture's).
     size_t compared = 0, unexplained = 0;
     double largest = 0;
     for (size_t t = 0; t < texels; ++t)
       for (int c = 0; c < 3; ++c) {
+        if (is_eye(t)) continue;
         const double g = Channel(game, t, c), d = Channel(dark, t, c), o = Channel(bake, t, c);
-        const double p = Channel(product, t, c), b = Channel(b_marked, t, c);
+        const double p = Channel(product, t, c), b = Channel(b_marked, t, c) * material_ao(t);
         if (p <= 0 || g - d < 0.25 * g) continue;
         ++compared;
         const double predicted = d + b / p * (g - d);
@@ -383,7 +438,8 @@ int main(int argc, char** argv) {
         unexplained += off > 1.0 / 128;
       }
     std::printf("  ours's diffuse against the game's, channel by channel where it is at least a quarter of the output "
-                "(%zu): B against the game's product on all but %zu (largest relative difference %.2g)\n",
+                "(%zu): B times the material's AO against the game's product on all but %zu (largest relative "
+                "difference %.2g)\n",
                 compared, unexplained, largest);
     check(compared > texels && unexplained <= compared / 10000,
           "with the bake marked, the picture changed by more than B against the game's diffuse");

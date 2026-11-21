@@ -1,0 +1,99 @@
+// The rays our passes send from the view's surfaces over their hemisphere (the AO's, stage 3, ao.hlsl; the ambient
+// light's, stage 5, gi.hlsl), in one place: a pixel's surface point from the scene depth, its shading normal (G-buffer
+// A; hair's, toward the camera; a back face seen, its viewer's side), its geometric normal from the depth of its
+// neighbours, the rays' start lifted off the geometric surface by the bias, and their directions: cosine-weighted
+// around the shading normal, never below the geometric surface, by the R2 sequence over ray index `frame * rays + i`,
+// rotated per pixel (Cranley-Patterson), so frames and rays together cover the hemisphere evenly; in 0.32 fixed point,
+// exact at any frame (a float's fraction of n * 0.7548... loses its low bits once n is in the tens of thousands).
+// Include after scene_rays.hlsli; the includer declares, before including:
+//   Texture2D<float> Depth;       // the scene depth's depth plane (reverse Z)
+//   Texture2D<float4> GBufferA;   // world normal * 0.5 + 0.5 (hair: its tangent)
+//   Texture2D<float4> GBufferB;   // alpha: the shading model in its low four bits (of 255)
+// SPDX-License-Identifier: MIT
+
+static const uint kHair = 7;  // Unreal's shading model of hair (G-buffer B)
+static const float kPi = 3.14159265;
+
+uint Hash(uint x) {  // lowbias32
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+
+// An orthonormal basis around n (Duff et al. 2017).
+void Basis(float3 n, out float3 t, out float3 b) {
+  const float s = n.z >= 0 ? 1.0 : -1.0;
+  const float a = -1.0 / (s + n.z), c = n.x * n.y * a;
+  t = float3(1 + s * n.x * n.x * a, s * c, -s * n.x);
+  b = float3(c, s + n.y * n.y * a, -n.y);
+}
+
+// The surface's geometric normal from the depth of its neighbours (each axis: the side nearer in depth, so a
+// silhouette's background is not taken), toward the camera; the shading normal when the neighbours give none.
+float3 GeometricNormal(int2 pixel, float device_z, float3 surface, float3 shading, float3 to_camera) {
+  const int2 limit = int2(ViewRows[FF7RT_ROW_RECT_MIN].xy + ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy) - 1;
+  float3 axis[2];
+  [unroll] for (uint a = 0; a < 2; ++a) {
+    const int2 step = a == 0 ? int2(1, 0) : int2(0, 1);
+    const int2 p0 = clamp(pixel - step, int2(ViewRows[FF7RT_ROW_RECT_MIN].xy), limit);
+    const int2 p1 = clamp(pixel + step, int2(ViewRows[FF7RT_ROW_RECT_MIN].xy), limit);
+    const float z0 = Depth.Load(int3(p0, 0)), z1 = Depth.Load(int3(p1, 0));
+    axis[a] = abs(z1 - device_z) < abs(device_z - z0) ? SurfaceAt(p1, z1) - surface : surface - SurfaceAt(p0, z0);
+  }
+  const float3 n = cross(axis[0], axis[1]);
+  if (!(dot(n, n) > 1e-12)) return shading;
+  const float3 g = normalize(n);
+  return dot(g, to_camera) < 0 ? -g : g;
+}
+
+// A pixel's surface (its depth not the sky's) and what its rays start from.
+struct SurfaceRays {
+  float3 surface;    // the depth's point, translated world
+  float3 origin;     // the rays' start: the surface lifted along the geometric normal by `bias`
+  float3 normal;     // the shading normal (hair: toward the camera), on the camera's side
+  float3 geometric;  // the geometric normal, on the camera's side
+  float3 tangent, bitangent;
+  float distance;    // from the camera, cm
+  float bias;        // cm: the start's lift, and a hit nearer than it is the surface itself
+  uint2 rotation;    // the pixel's rotation of the sequence, 0.32 fixed point
+};
+
+SurfaceRays SurfaceRaysAt(uint2 pixel, float device_z, float normal_bias, float normal_scale) {
+  SurfaceRays s;
+  s.surface = SurfaceAt(int2(pixel), device_z);
+  const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface;
+  s.distance = length(to_camera);
+  const uint model = uint(round(GBufferB.Load(int3(pixel, 0)).a * 255)) & 15u;
+  // Hair's G-buffer holds its tangent: its hemisphere faces the camera.
+  float3 normal = model == kHair ? to_camera / max(s.distance, 1e-3)
+                                 : normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
+  if (dot(normal, to_camera) < 0) normal = -normal;  // a back face seen (two-sided foliage): its viewer's side
+  s.normal = normal;
+  // The rays spread around the shading normal (normal maps), but start off the geometric surface and never go below
+  // it: a normal map tilts the hemisphere into the mesh (wicker, cobbles), whose own triangles would occlude it.
+  s.geometric = GeometricNormal(int2(pixel), device_z, s.surface, normal, to_camera);
+  // Our BLASes hold the finest LOD, the game draws coarser ones far off: the start is lifted along the geometric
+  // normal by the bias, and a hit nearer than it again is the surface itself.
+  s.bias = normal_bias + normal_scale * s.distance;
+  s.origin = s.surface + s.geometric * s.bias;
+  Basis(normal, s.tangent, s.bitangent);
+  const uint h = Hash(pixel.x * 0x9E3779B9u ^ Hash(pixel.y + 0x632BE5ABu));
+  s.rotation = uint2(h << 16, h & 0xFFFF0000u) + 0x80000000u;  // 0.32 fixed point, with R2's 0.5
+  return s;
+}
+
+// Ray `n` of the pixel's sequence: cosine-weighted around the shading normal, mirrored above the geometric surface.
+float3 RayDirection(SurfaceRays s, uint n) {
+  // R2: frac(0.5 + n * (0.7548776662, 0.5698402910)) in 0.32 fixed point, wrapping as the fraction does.
+  const uint2 q = s.rotation + n * uint2(0xC13FA9A9u, 0x91E10DA6u);
+  const float2 u = float2(q >> 8) * (1.0 / 16777216.0);
+  const float phi = 2 * kPi * u.x, r = sqrt(u.y);
+  const float3 local = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1 - u.y)));
+  float3 direction = normalize(local.x * s.tangent + local.y * s.bitangent + local.z * s.normal);
+  const float below = dot(direction, s.geometric);
+  if (below < 0) direction -= 2 * below * s.geometric;  // mirrored above the geometric surface
+  return direction;
+}

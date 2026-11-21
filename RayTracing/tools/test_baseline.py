@@ -38,6 +38,23 @@ def normal(line):
     return TIME.sub("T ms", line)
 
 
+def normal_lines(text):
+    """A test's output normalized line by line, each run of consecutive log window lines ("frame N: ...") sorted: when
+    a readback comes back can move a line within its window too (2026-11-21: the manager test's "Batches" and "Albedo"
+    lines once came after the line that had followed them, then matched again in three runs in a row)."""
+    lines = [normal(l) for l in text.splitlines()]
+    out, run = [], []
+    for line in lines:
+        if line.startswith("frame N: "):
+            run.append(line)
+            continue
+        out.extend(sorted(run))
+        run = []
+        out.append(line)
+    out.extend(sorted(run))
+    return out
+
+
 def run_of(folder):
     """The run's mode and failures from its run.txt; None when the run did not finish."""
     path = folder / "run.txt"
@@ -82,8 +99,8 @@ def main():
             print(f"{name}: only in {'the baseline' if theirs.exists() else 'this run'}")
             differ += 1
             continue
-        a = [normal(l) for l in theirs.read_text(errors="replace").splitlines()]
-        b = [normal(l) for l in ours.read_text(errors="replace").splitlines()]
+        a = normal_lines(theirs.read_text(errors="replace"))
+        b = normal_lines(ours.read_text(errors="replace"))
         if a == b:
             print(f"{name}: as the baseline")
             continue

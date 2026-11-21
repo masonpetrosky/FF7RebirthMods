@@ -175,6 +175,33 @@ bool Scaled(const Ir& ir, const std::string& channel, std::string* scaled, std::
   return true;
 }
 
+// The material's AO in the AO and multi-bounce factor `factor` (a product: the shaped AO times the multi-bounce
+// factor): the shaped AO an fadd with min(the AO texture's, the material's) among its operands; that min's second.
+bool MaterialAo(const Ir& ir, const std::string& factor, std::string* material) {
+  const auto f = ir.def.find(factor);
+  std::string f0, f1;
+  if (f == ir.def.end() || !Binary(ir.lines[f->second], "fmul", &f0, &f1)) return false;
+  for (const std::string& shaped : {f0, f1}) {
+    const auto s = ir.def.find(shaped);
+    std::string s0, s1;
+    if (s == ir.def.end() || !Binary(ir.lines[s->second], "fadd", &s0, &s1)) continue;
+    for (const std::string& low : {s0, s1}) {
+      const auto l = ir.def.find(low);
+      if (l == ir.def.end()) continue;
+      const std::string& line = ir.lines[l->second];
+      const std::string call = "@dx.op.binary.f32(i32 36, float ";  // FMin(a, b)
+      const size_t at = line.find(call);
+      if (at == std::string::npos) continue;
+      const size_t comma = line.find(", float ", at + call.size());
+      const size_t end = line.find(')', comma);
+      if (comma == std::string::npos || end == std::string::npos) continue;
+      *material = line.substr(comma + 8, end - comma - 8);
+      return !material->empty() && (*material)[0] == '%';
+    }
+  }
+  return false;
+}
+
 std::string Join(const std::vector<std::string>& lines) {
   std::string out;
   for (const std::string& l : lines) out += l + "\n";
@@ -200,8 +227,9 @@ bool PatchText(std::string& text, Mode mode, std::string* why) {
   for (int c = 0; c < 3; ++c)
     if (!Scaled(ir, b[c], &b_scaled[c], why)) return false;
   // Per channel: sum = AmbiguousLightB (scaled) + m D_B, product = (AO x multi-bounce) x sum, diffuse = product x the
-  // shading model's factor.
-  std::string m, product[3], summed[3];
+  // shading model's factor. The AO is the shaped one: lo + (1 - (1 - lo + a m)^5)^5 (a m - lo), lo = min(a, material
+  // AO), the same in every channel; the material's AO (min's second operand) is what ours keeps.
+  std::string m, product[3], summed[3], material_ao;
   size_t diffuse_line[3] = {};
   for (int c = 0; c < 3; ++c) {
     std::string amb_scaled;
@@ -219,6 +247,11 @@ bool PatchText(std::string& text, Mode mode, std::string* why) {
     const std::vector<Use> times = BinaryUses(ir, sum[0].defined, "fmul", 1);
     if (times.size() != 1) return Fail(why, "the sum of channel " + std::to_string(c) + " is not multiplied once");
     product[c] = times[0].defined;
+    std::string here;
+    if (!MaterialAo(ir, times[0].other, &here))
+      return Fail(why, "the material's AO of channel " + std::to_string(c) + " not found (the shaped AO's min)");
+    if (c == 0) material_ao = here;
+    if (here != material_ao) return Fail(why, "the material's AO differs between channels");
     const std::vector<Use> factor = BinaryUses(ir, product[c], "fmul", 0);
     if (factor.size() != 1)
       return Fail(why, "the product of channel " + std::to_string(c) + " is not multiplied once by its factor");
@@ -232,9 +265,11 @@ bool PatchText(std::string& text, Mode mode, std::string* why) {
   if (mode == Mode::kOurs) {
     before[diffuse_line[0]].push_back("  %ff7rt.ours = fcmp fast ogt float " + b[3] + ", 1.500000e+00");
     for (int c = 0; c < 3; ++c) {
-      const std::string irr = "%ff7rt.irr." + std::to_string(c), diffuse = "%ff7rt.diffuse." + std::to_string(c);
+      const std::string n = std::to_string(c);
+      const std::string irr = "%ff7rt.irr." + n, kept = "%ff7rt.kept." + n, diffuse = "%ff7rt.diffuse." + n;
       before[diffuse_line[c]].push_back("  " + irr + " = fmul fast float " + m + ", " + b_scaled[c]);
-      before[diffuse_line[c]].push_back("  " + diffuse + " = select i1 %ff7rt.ours, float " + irr + ", float " +
+      before[diffuse_line[c]].push_back("  " + kept + " = fmul fast float " + irr + ", " + material_ao);
+      before[diffuse_line[c]].push_back("  " + diffuse + " = select i1 %ff7rt.ours, float " + kept + ", float " +
                                         product[c]);
       std::string& line = lines[diffuse_line[c]];
       const size_t at = line.find(" float " + product[c] + ",");
@@ -249,8 +284,10 @@ bool PatchText(std::string& text, Mode mode, std::string* why) {
       const std::vector<Use> sum = BinaryUses(ir, diffuse, "fadd", 0);
       if (sum.size() != 1) return Fail(why, "the diffuse of channel " + std::to_string(c) + " is not added once");
       std::string& line = lines[sum[0].line];
-      line = "  " + sum[0].defined + " = fadd fast float " + (mode == Mode::kDebugSum ? summed[c] : product[c]) +
-             ", 0.000000e+00";
+      const std::string& value = mode == Mode::kDebugSum           ? summed[c]
+                                 : mode == Mode::kDebugMaterialAo ? material_ao
+                                                                   : product[c];
+      line = "  " + sum[0].defined + " = fadd fast float " + value + ", 0.000000e+00";
     }
     // The output's last store: its value, not added to what the output held, and alpha 1.
     std::vector<std::string> annotated;

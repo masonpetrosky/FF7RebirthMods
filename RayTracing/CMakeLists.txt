@@ -16,6 +16,8 @@ set(DXC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../Tools/DXC/v1.9.2609/bin/x64" CACH
 find_program(DXC_EXE dxc HINTS ${DXC_DIR} NO_DEFAULT_PATH REQUIRED)
 set(SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 set(SHADER_HEADERS)
+# Every shader depends on every include (a changed include rebuilds what may use it).
+file(GLOB SHADER_INCLUDES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.hlsli)
 function(shader symbol file profile entry)
   set(header ${SHADER_DIR}/${symbol}.h)
   set(defines)
@@ -26,7 +28,7 @@ function(shader symbol file profile entry)
     OUTPUT ${header}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
     COMMAND ${DXC_EXE} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -I ${CMAKE_CURRENT_SOURCE_DIR}/src ${defines} -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
-    DEPENDS src/${file} src/decode_core.hlsli src/alpha.hlsli src/albedo.hlsli src/section_albedo.hlsli src/view_layout.h
+    DEPENDS src/${file} ${SHADER_INCLUDES} src/view_layout.h
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
 endfunction()
@@ -108,8 +110,15 @@ shader(kDrawCopyMask draw_geometry.hlsl cs_6_0 CopyMask)
 shader(kDrawGeometrySkinned draw_geometry.hlsl cs_6_0 Geometry SKINNED=1)
 shader(kDrawBatchInstances draw_geometry.hlsl cs_6_0 BatchInstances)
 shader(kDrawClearCounters draw_geometry.hlsl cs_6_0 ClearCounters)
-# Stage 5's passes at SampleGI's dispatch (src/gi.cpp).
+# Stage 5's passes at SampleGI's and the composite's dispatches (src/gi.cpp).
 shader(kGiMarker gi.hlsl cs_6_0 Marker)
+shader(kGiLight gi.hlsl cs_6_5 Light LIGHT=1)
+shader(kGiLightAccumulate gi.hlsl cs_6_5 Light LIGHT=1 ACCUMULATE=1)  # the tests' form
+shader(kGiCalibrate gi.hlsl cs_6_5 Calibrate LIGHT=1 CALIBRATE=1)  # the sky from the bake
+shader(kGiLevel gi.hlsl cs_6_0 Level LEVEL=1)
+# tests/gi_test.cpp's own passes: the reference and the hit normals.
+shader(kGiReference ../tests/gi_reference.hlsl cs_6_5 Reference REFERENCE=1)
+shader(kGiNormals ../tests/gi_reference.hlsl cs_6_5 Normals NORMALS=1)
 
 # The ReShade add-on (stage 2: ray-traced sun shadows), with a version resource for ReShade's add-on list. A module
 # (a DLL only loaded, never linked against): it exports nothing, so as a shared library its import library would
@@ -240,3 +249,8 @@ gpu_test(ao_test tests/ao_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp)
 # materials captured into tiles, each tile against its textures, and our albedo at primary rays' hits against the
 # G-buffer's.
 gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp)
+
+# Offline check of stage 5 step 2a, our first light, on the Kalm frame (tests/gi_test.cpp): the sky map against the
+# game's cube, hit normals against the G-buffer, ours against an independent reference (no bias), against the game's
+# light before its AO (units), and the pass in game form after SampleGI.
+gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp)

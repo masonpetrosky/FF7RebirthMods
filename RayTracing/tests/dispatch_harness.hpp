@@ -243,6 +243,23 @@ class DispatchHarness {
   // Where UAV `i` is in the root signature: its table's parameter and its slot.
   uint32_t UavParam(size_t i) const { return uavs_[i].param; }
   uint32_t UavSlot(size_t i) const { return uavs_[i].slot; }
+  // Where register `reg` of `kind` ("srv", "uav") and `space` is in the root signature's tables: its parameter and
+  // slot (as the add-on finds a binding in game, descriptors.hpp). False when no table holds it.
+  bool SlotOf(const std::string& kind, uint32_t reg, uint32_t space, uint32_t* param, uint32_t* slot) const {
+    for (const Range& r : ranges_)
+      if (r.kind == kind && r.space == space && reg >= r.base && (r.count == 0 || reg - r.base < r.count)) {
+        *param = r.param;
+        *slot = reg - r.base;
+        return true;
+      }
+    return false;
+  }
+  // The address of root constant buffer `reg` (`space`), 0 when the root signature has none there.
+  D3D12_GPU_VIRTUAL_ADDRESS CbvAddress(uint32_t reg, uint32_t space) const {
+    for (const Cbv& c : cbvs_)
+      if (c.reg == reg && c.space == space && c.buffer != nullptr) return c.buffer->GetGPUVirtualAddress();
+    return 0;
+  }
   // The texture a SRV slot of table `param` views (0 when none): which texture is which input, by its slot.
   uint32_t TextureAt(uint32_t param, uint32_t slot) const {
     for (const Srv& v : srvs_)

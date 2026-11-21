@@ -1480,21 +1480,34 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
     (36 bytes a triangle at its UV slot, `Records` + primitive: the soup and the UV soup run in step), turned by the
     instance's object-to-world; a character's or prop's from its section's geometry (to find in the draws' buffers;
     until then the face toward the ray).
-  - At a miss: the sky's radiance in the ray's direction. The game's sky light for the composite is
-    View_EnvironmentLightFallbackTexture, a cube (256 x 256 a face, BC6, mips) the composite samples in the
-    reflection direction by roughness, along the normal at mip 4 and at mip 7 for its mean, times
-    exp2(View_EnvironmentLightFallbackContext.x), when its .w is not 0 (Kalm: (0, 11, 3, 1): scale 1, on). SampleGI
-    does not bind it, so a small pass at the composite's dispatch projects it into L2 spherical harmonics (9 RGB
-    values) in a buffer of ours, which the next frame's misses evaluate: a frame late, the sky's low frequencies (what a
-    diffuse bounce integrates; the sun is its own light, not in the cube).
+  - At a miss: the sky's radiance. The brief first took the composite's View_EnvironmentLightFallbackTexture for the
+    sky (a cube, 256 x 256 a face, BC6, which the composite samples in the off-specular direction by roughness, along
+    the normal at mip 4, at mip 7 for its mean, times exp2(View_EnvironmentLightFallbackContext.x) when its .w is not
+    0; Kalm: (0, 11, 3, 1)). It is not the sky (found building 2a, 2026-11-21): the composite uses it only where no
+    probe lights a pixel and only through its luminance steering, so its level is never used (Kalm: 5 nits upward, a
+    thousandth of the bake's light on surfaces open to the sky); and it is a capture of the town (a dark zenith, warm
+    sunlit stone at the horizon: orange, 1.35 0.94 0.53 over its luminance, where the bake facing up is blue, 0.89
+    0.99 1.38). The game has no sky light of Unreal's either (View_SkyLightColor 0, no sky atmosphere, the sky's
+    irradiance SH zeros): its sky lives in the bake alone. So the sky is a uniform radiance over the upper hemisphere
+    (and half of it for a ray that escapes the scene below the horizon), its colour the bake's (`gi.hlsl` Calibrate and
+    Level): at every 16th pixel each way (the grid shifted each frame) 64 rays; where 80% of them see the sky, per
+    channel the bake's light there less ours from the hits, over the share of the hemisphere that sees the sky, is a
+    vote; votes gather over frames (an enclosed view gives few: Kalm's market square 18 a frame) and 32 of them move
+    the colour by their median (blended in log2, 5% an update); with none (indoors) it stays. The bake gives one
+    number per channel: the sky's colour; every bit of visibility and bounce is ours.
   - Where it runs: at SampleGI's dispatch, as step 1's pass (B still a UAV; the depth, G-buffers A, B and D and the
-    View from SampleGI's own tables); the sun's Color, Direction and angular radius read on the CPU from the sun's
+    View from SampleGI's own tables): Calibrate (it reads the bake in B before our light writes it), Level, our light
+    (`gi::RecordAtSampleGi`); the sun's Color, Direction and angular radius read on the CPU from the sun's
     DeferredLightUniforms at its light draw (Position 16, InvRadius 28, Color 32, Direction 48, SourceRadius 96 bytes;
     Kalm: direction (0.504, 0.646, 0.574) toward the sun, radius 0.0047 rad), the newest given to our pass.
   - The material's own AO kept: the composite's AO factor is lo + (1 - (1 - lo + a m)^5)^5 (a m - lo), lo = min(a, m),
-    a the AO texture's (the game's or ours), m the material's (G-buffer C's alpha, squared for shading model 9), times
-    the multi-bounce factor max(1, ...); the patch's kOurs takes ours x m (the FMin's second operand) and drops a and
-    the multi-bounce factor.
+    a the AO texture's (the game's or ours), m the material's (G-buffer C's alpha; for shading model 9, the eyes, the
+    AO texture's squared), times the multi-bounce factor max(1, ...); the patch's kOurs takes ours x m (the FMin's
+    second operand) and drops a and the multi-bounce factor. Built with 2a (`composite_patch.cpp` MaterialAo; the debug
+    mode kDebugMaterialAo writes m): `composite_test`'s m is G-buffer C's alpha on all 2,073,588 texels but the eyes'
+    (below 1 on 64% of Kalm's, below 0.9 on 24%), ours with B the game's product is the game's within rounding where
+    m is 1, and channel by channel ours's diffuse against the game's is B x m against the game's product on all 3.6
+    million channels measured (largest 0.23%).
   - Denoised by Ray Reconstruction, as the AO. Not in 2a: local lights (2b: each frame's light draws' uniforms gathered
     at their draws, a light chosen per hit by its estimated contribution, its shadow ray), further bounces (2c: the
     irradiance cache), glass (stage 6).
@@ -1505,8 +1518,10 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   2. Units against the game: where the game's AO is at least 0.95, ours (one bounce) against the game's diffuse
      before its AO (the patch's kDebugSum): the median ratio reported, and within 0.25-4 (it catches a pi or a
      pre-exposure wrong; the bake has more bounces and the game's own tuning, so no closer match is asked).
-  3. The sky: the dumped cube decoded and shown (a face as a picture, to see it holds the sky), and the SH's
-     reconstruction against the cube's own mip-4 samples in 64 directions within 10%.
+  3. The sky (as revised with it): after 8 frames of the add-on's block on Kalm, the sky's luminance within a factor
+     of 2 of the bake's on the surfaces facing up it lights most (their brightest tenth), and its colour within 0.2 of
+     the bake's over all surfaces facing up (not the brightest tenth's: the brightest are the warmest, sunlit walls'
+     bounce on them, 1.10 blue over luminance at the brightest 1% against 1.38 over all).
   4. Hit normals: at the camera's own hits (rays through the pixels), ours against G-buffer A's within 10 degrees on
      the median where the surface is flat.
   5. The patch: with B the game's sum (kDebugSum) marked and the AO texture all ones, the output the game's with the
@@ -1514,6 +1529,20 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   6. In game (session 36): F2 against the bake outdoors and in the ship's lounge (the user's eye, `shadow_ab.py`), the
      flicker with RR against the A/A floor, the cost (budget 2 ms at 1080p for one ray a pixel; the AO's two short
      rays cost 0.45 ms).
+  Step 2a offline, built 2026-11-21 (`src/gi.hlsl` Calibrate, Level, Light; `src/gi_light.hlsli` the hits and the
+  sky; `src/surface_rays.hlsli` the rays' start and directions, moved out of `ao.hlsl` unchanged, the AO test printing
+  what it printed; `tests/gi_test.cpp` with `tests/gi_reference.hlsl`), all passed on Kalm: the hit triangles' normals
+  2.48 degrees off G-buffer A's at the median where the surface is flat (4.65 at the 90th percentile); the sky after 8
+  frames of the add-on's block (18 votes a frame, 2 updates) 3,471 3,952 5,856 nits, luminance 3,987 against the bake's
+  4,960 on the surfaces facing up it lights most, its colour within 0.085 of the bake's facing up; the game form (the
+  block after SampleGI offline, through SampleGI's own descriptors) writing B exactly as the tests' form computes on
+  all 2,073,600 texels (with SampleGI's own G-buffers: the sun's draw's differ on 23 distant texels, a replay's
+  noise); no bias, ours against the reference (uniform rays, PCG) -0.02% at the median of 510 tiles (-0.30% and
+  +0.30% at the 10th and 90th percentiles); one frame of one ray 0.86 off the mean at the median (relative RMS 0.72),
+  what Ray Reconstruction is given; units, ours over the game's light before its AO where its AO is open 0.57 at the
+  median (0.33 and 0.90 at the 10th and 90th): one bounce against the bake's many, and Kalm's scene here holds two of
+  the town's groups. Pictures (`tools/pfm_png.py`): the same cool white as the game's ambient light, ours with the
+  contact darkening the bake's probes cannot give (under the stall, the cart, where the ground meets the walls).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

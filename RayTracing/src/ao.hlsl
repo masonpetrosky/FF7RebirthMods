@@ -1,10 +1,7 @@
 // Stage 3: ray-traced ambient occlusion (docs/plan.md, "Stage 3"). Per pixel `ray_count` cosine-weighted rays from the
-// depth's surface point (offset along G-buffer A's normal as the sun's rays are) to at most `radius`; a hit at t
-// occludes with weight 1 - (t / radius)^2; the AO is 1 minus the rays' mean weight (1: nothing within the radius).
-// Directions: the R2 sequence over ray index `frame * ray_count + i`, rotated per pixel (Cranley-Patterson), so frames
-// and rays together cover the hemisphere evenly; in 0.32 fixed point, exact at any frame (a float's fraction of
-// n * 0.7548... loses its low bits once n is in the tens of thousands). The sky is 1. Masked materials keep their holes
-// (alpha.hlsli).
+// depth's surface point (surface_rays.hlsli: lifted off the geometric surface, the R2 sequence over frames) to at most
+// `radius`; a hit at t occludes with weight 1 - (t / radius)^2; the AO is 1 minus the rays' mean weight (1: nothing
+// within the radius). The sky is 1. Masked materials keep their holes (alpha.hlsli).
 //   Trace (8, 8): the offline test's compute form: per pixel of the view rect a float into Out (sun_shadow.hlsl's
 //                 compute bindings: the table t0-t2, the scene and the alpha test's buffers t3-t6, Out u0, View b1).
 //                 DETAIL=1 also writes Detail (u1) for the test's checks: SurfaceDetail.
@@ -59,88 +56,25 @@ cbuffer Constants : register(b0, space99) {  // src/screen_pass.cpp, PackConstan
 
 #include "alpha.hlsli"
 #include "scene_rays.hlsli"
+#include "surface_rays.hlsli"
 #if PIXEL
 #include "section_albedo.hlsli"
 #endif
 
 static const uint kCasters = 0x01;  // InstanceMask bit of what casts (draws.hpp)
-static const uint kHair = 7;        // Unreal's shading model of hair (G-buffer B)
-static const float kPi = 3.14159265;
-
-uint Hash(uint x) {  // lowbias32
-  x ^= x >> 16;
-  x *= 0x7feb352du;
-  x ^= x >> 15;
-  x *= 0x846ca68bu;
-  x ^= x >> 16;
-  return x;
-}
-
-// An orthonormal basis around n (Duff et al. 2017).
-void Basis(float3 n, out float3 t, out float3 b) {
-  const float s = n.z >= 0 ? 1.0 : -1.0;
-  const float a = -1.0 / (s + n.z), c = n.x * n.y * a;
-  t = float3(1 + s * n.x * n.x * a, s * c, -s * n.x);
-  b = float3(c, s + n.y * n.y * a, -n.y);
-}
-
-// The surface's geometric normal from the depth of its neighbours (each axis: the side nearer in depth, so a
-// silhouette's background is not taken), toward the camera; the shading normal when the neighbours give none.
-float3 GeometricNormal(int2 pixel, float device_z, float3 surface, float3 shading, float3 to_camera) {
-  const int2 limit = int2(ViewRows[FF7RT_ROW_RECT_MIN].xy + ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy) - 1;
-  float3 axis[2];
-  [unroll] for (uint a = 0; a < 2; ++a) {
-    const int2 step = a == 0 ? int2(1, 0) : int2(0, 1);
-    const int2 p0 = clamp(pixel - step, int2(ViewRows[FF7RT_ROW_RECT_MIN].xy), limit);
-    const int2 p1 = clamp(pixel + step, int2(ViewRows[FF7RT_ROW_RECT_MIN].xy), limit);
-    const float z0 = Depth.Load(int3(p0, 0)), z1 = Depth.Load(int3(p1, 0));
-    axis[a] = abs(z1 - device_z) < abs(device_z - z0) ? SurfaceAt(p1, z1) - surface : surface - SurfaceAt(p0, z0);
-  }
-  const float3 n = cross(axis[0], axis[1]);
-  if (!(dot(n, n) > 1e-12)) return shading;
-  const float3 g = normalize(n);
-  return dot(g, to_camera) < 0 ? -g : g;
-}
 
 // The AO at a pixel of the view rect (1: unoccluded or the sky).
 float AmbientOcclusion(uint2 pixel) {
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return 1;  // reverse Z: the sky
-  const float3 surface = SurfaceAt(int2(pixel), device_z);
-  const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface;
-  const float distance = length(to_camera);
-  const uint model = uint(round(GBufferB.Load(int3(pixel, 0)).a * 255)) & 15u;
-  // Hair's G-buffer holds its tangent: its hemisphere faces the camera.
-  float3 normal = model == kHair ? to_camera / max(distance, 1e-3)
-                                 : normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
-  if (dot(normal, to_camera) < 0) normal = -normal;  // a back face seen (two-sided foliage): its viewer's side
-  // The rays spread around the shading normal (normal maps), but start off the geometric surface and never go below
-  // it: a normal map tilts the hemisphere into the mesh (wicker, cobbles), whose own triangles would occlude it.
-  const float3 geometric = GeometricNormal(int2(pixel), device_z, surface, normal, to_camera);
-  // Our BLASes hold the finest LOD, the game draws coarser ones far off: the start is lifted along the geometric
-  // normal by the bias, and a hit nearer than it again is the surface itself.
-  const float bias = normal_bias + normal_scale * distance;
-  const float3 origin = surface + geometric * bias;
-  float3 tangent, bitangent;
-  Basis(normal, tangent, bitangent);
+  const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
   const uint rays = rays_and_frame & 0xFFFFu, first = (rays_and_frame >> 16) * rays;
-  const uint h = Hash(pixel.x * 0x9E3779B9u ^ Hash(pixel.y + 0x632BE5ABu));
-  const uint2 rotation = uint2(h << 16, h & 0xFFFF0000u) + 0x80000000u;  // 0.32 fixed point, with R2's 0.5
   float occlusion = 0;
   for (uint i = 0; i < rays; ++i) {
-    const uint n = first + i;
-    // R2: frac(0.5 + n * (0.7548776662, 0.5698402910)) in 0.32 fixed point, wrapping as the fraction does.
-    const uint2 q = rotation + n * uint2(0xC13FA9A9u, 0x91E10DA6u);
-    const float2 u = float2(q >> 8) * (1.0 / 16777216.0);
-    const float phi = 2 * kPi * u.x, r = sqrt(u.y);
-    const float3 local = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1 - u.y)));
     RayDesc ray;
-    ray.Origin = origin;
-    float3 direction = normalize(local.x * tangent + local.y * bitangent + local.z * normal);
-    const float below = dot(direction, geometric);
-    if (below < 0) direction -= 2 * below * geometric;  // mirrored above the geometric surface
-    ray.Direction = direction;
-    ray.TMin = bias;
+    ray.Origin = s.origin;
+    ray.Direction = RayDirection(s, first + i);
+    ray.TMin = s.bias;
     ray.TMax = radius;
     RayQuery<RAY_FLAG_NONE> query;  // the nearest hit: its distance weighs the occlusion
     TraceScene(query, ray, kCasters);

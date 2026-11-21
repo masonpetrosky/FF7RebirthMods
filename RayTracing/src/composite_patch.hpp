@@ -22,8 +22,9 @@ namespace ff7rt::composite {
 
 enum class Mode {
   // Where B's alpha is our marker (more than 1.5; SampleGI writes 1), the diffuse irradiance is B's colour as it is
-  // (pre-exposed, so times OneOverPreExposure, as the composite reads B) times m, with no AO and no multi-bounce factor
-  // (our rays have the visibility and every bounce); elsewhere the game's, unchanged.
+  // (pre-exposed, so times OneOverPreExposure, as the composite reads B) times m and times the material's own AO (its
+  // texture's: detail no ray of ours sees), with no AO texture and no multi-bounce factor (our rays have the visibility
+  // and every bounce); elsewhere the game's, unchanged.
   kOurs,
   // For the tests: the output written with the game's diffuse irradiance product (AO x multi-bounce x (AmbiguousLightB
   // + m D_B)) times PreExposure, alpha 1, in place of the composite's sum: B as kOurs wants it for the same light.
@@ -31,6 +32,8 @@ enum class Mode {
   // For the tests: the same with the sum before the AO and multi-bounce factor (AmbiguousLightB + m D_B), so a test
   // can tell the steering's part from the AO's.
   kDebugSum,
+  // For the tests: the same with the material's own AO (what kOurs keeps) in every channel.
+  kDebugMaterialAo,
 };
 
 // The game's composite by the names it declares (a quick test on the container, before any disassembly).
