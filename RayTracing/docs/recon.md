@@ -1234,6 +1234,28 @@ GPU fault (`captures\session31\ReShade.log`; `tools/session_table.py` now prints
   pass's names but other declarations" of the log: meshlet-LOD meshes of the engine's own primitives, not the
   environment's groups. Whether their draws reach our scene is open.
 
+## Session 32 (2026-11-21 09:54-09:56, 5b2c79a): the shadow mesh passes in game; origins and cost
+
+Installed at the user's OK (d12d28b and its ini in `Backups\FF7Rebirth\2026-11-21-before-raytracing-session32`). Two
+minutes on the deck, a clean exit, no error or fault (`captures\session32\ReShade.log`).
+- The flat groups were built (no group waited for the LOD pass's copy), and the shadow mesh passes were surveyed and
+  decoded: twice a group was built UV-less and, found by a pass with UVs, rebuilt once (the log's "rebuilt for their
+  UVs 2", then 0 UV-less in use). Left waiting at the end: one group the culling pass alone found (its meshlet copy
+  never came) and two whose size waits for a pass that draws them (none did: not drawn anywhere then).
+- Three things to fix, found in the log: (1) at the load spot the shadow surveys made five groups the main view's
+  chain did not know (found by culling, LOD, meshlet and base passes: 0 0 0 0), which waited for copies until the
+  player moved and the main chain found them; (2) two groups were made with their origin at 0 0 0 (09:55:42; never in
+  sessions 20-31's 400 new groups): a shadow view's culling groups' origin, not the main view's (the captures' cascades
+  give the main pass's, so another kind of shadow view, a local light's perhaps); (3) the base pass and shadow mesh
+  surveys cost 0.16-0.23 ms a present against session 31's 0.05-0.10: shadow passes were surveyed whenever any size or
+  decode waited (6-9 dispatches a frame while streaming).
+- Fixed (docs/plan.md, "The environment's casters out of view", round 2): the origin comes from the main view's
+  passes alone, the base pass's rendering groups or now the culling pass's culling groups (+4096; the same origins as
+  the base pass's for all 33 groups both hold in captures 7739 and 8775); a shadow survey makes no group;
+  a shadow pass gets a size or decode only after 30 frames without a base pass (kShadowAfterFrames) and is surveyed
+  for them until twice StuckFrames, then only at the surveys of every dispatch. The Capture line counts the decodes
+  done at shadow passes.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on

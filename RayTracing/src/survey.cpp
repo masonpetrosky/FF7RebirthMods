@@ -88,11 +88,12 @@ KindPasses g_kinds[kPassKinds];
 
 int Index(PassKind kind) { return static_cast<int>(kind); }
 
-// The kinds that decode (the base pass and the shadow mesh passes) and those with a groups buffer at b2.
+// The kinds that decode (the base pass and the shadow mesh passes) and those with a groups buffer at b2 (the culling
+// pass's for the groups' origins).
 bool Decodes(PassKind kind) { return kind == PassKind::kBase || kind == PassKind::kShadowMesh; }
 bool Batched(PassKind kind) {
   return kind == PassKind::kBase || kind == PassKind::kMasked || kind == PassKind::kAlbedo ||
-         kind == PassKind::kShadowMesh;
+         kind == PassKind::kShadowMesh || kind == PassKind::kCulling;
 }
 
 uint32_t Hash(uint32_t x) {  // game_survey.hlsl's lowbias32

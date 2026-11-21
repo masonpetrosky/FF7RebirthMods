@@ -312,6 +312,7 @@ class Manager {
     uint64_t groups_new = 0, groups_dropped = 0, checks = 0, check_skipped_touched = 0;
     uint64_t first_builds = 0, rebuilds = 0, rebuilds_done = 0, rebuilds_unchanged = 0;
     uint64_t uv_rebuilds = 0;  // UV-less generations in use found by a pass with the texture coordinates
+    uint64_t shadow_decodes = 0;  // decodes run at a shadow mesh pass
     uint64_t meshes_finer = 0, meshes_coarser = 0, meshes_unexpected = 0, prefabs_rebuilt = 0, prefabs_reused = 0;
     uint64_t gpu_ns[kTimingKinds] = {}, gpu_blocks = 0;  // our GPU work by timestamps, per TimingKind
     uint64_t cpu_ns[kCpuKinds] = {};  // our CPU work under the lock, per CpuKind
@@ -383,6 +384,8 @@ class Manager {
   bool SoupOf(uint64_t fingerprint, uint32_t* first, std::vector<uint32_t>* mesh_triangles);
   struct GroupView {
     uint32_t serial = 0, building = 0;  // the generations in use and being built (0: none)
+    bool has_origin = false;
+    float origin[3] = {};
     std::vector<std::pair<uint32_t, uint32_t>> prefabs;  // first and last mesh
     std::vector<uint64_t> blas;                          // per prefab the BLAS in use (0: none)
   };
@@ -1187,6 +1190,10 @@ class Manager {
   ID3D12RootSignature* records_root_ = nullptr;
   ID3D12PipelineState* records_pso_ = nullptr;
   static constexpr uint32_t kLodHierarchyFlag = 2;  // PrimitiveInfo +12: the prefab's meshes have the hierarchy
+  // A size or decode goes to the shadow mesh passes once it has waited this long for a base pass (and, without texture
+  // coordinates there, stuck_frames); they are surveyed for such requests until twice stuck_frames, then only at the
+  // surveys of every dispatch (session 32: surveyed for every request, they cost 0.1 ms a frame).
+  static constexpr uint64_t kShadowAfterFrames = 30;
   static constexpr uint32_t kCaptureRoundsPerClose = 4;  // per kind
   static constexpr uint64_t kCaptureSeenFrames = 300;  // a group gets rounds while a survey of its pass found it lately
   static constexpr uint64_t kCaptureRoundFrames = 10;  // after a round that claimed something

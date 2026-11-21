@@ -1013,6 +1013,14 @@ compute work comes before it in that list.
   (StuckFrames 40) with zero UVs, then with them rebuilt once, every UV the game's, and no rebuild after it; with the
   shadow pass withheld, as before, never built); (4) every other test as before but the Capture line's wording, under
   GPU-based validation too.
+  *Round 2, after session 32 (docs/recon.md):* origins only from the main view's passes (the base pass's rendering
+  groups, the culling pass's culling groups +4096, which the culling survey now reads: identical in both captures);
+  shadow surveys make no groups; a shadow pass takes a size or decode only after `kShadowAfterFrames` (30) without a
+  base pass and is surveyed for them until twice `StuckFrames`; the Capture line counts the decodes done there.
+  `shadow_group` now also: A with the shadow pass's own origins zeroed (the origin stays the culling pass's; with
+  session 32's rule it was 0 0 0), C with the shadow pass 8498, whose batch draws 8 groups outside the chain (the
+  capture knows the chain's 3; with session 32's rule 11); `flat_group` checks the origin too; `survey` the culling
+  pass's origins. In game (session 33): no group at 0 0 0, the base and shadow surveys back near session 31's cost.
 - *Penumbra:* the sun's disk (`SourceRadius`, 0.0047) by one jittered ray a pixel a frame, blue noise over frames, left
   to the game's temporal upscaler (and Ray Reconstruction later): physically about 1 cm per metre, much sharper than
   the game's blurred cascades.

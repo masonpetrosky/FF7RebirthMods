@@ -94,7 +94,9 @@ struct Constant {
   bool pixel = false;  // the pixel shader's (the others the mesh or compute shader's)
 };
 
-constexpr Constant kCullingConstants[] = {{"$Globals", 0, "BatchableCountsParameters", 400}};
+constexpr Constant kCullingConstants[] = {
+    {"$Globals", 0, "BatchableCountsParameters", 400},
+    {"MassiveEnvironmentCullingGroups", 2, "MassiveEnvironmentCullingGroups_RenderDataPositions", 4096}};
 constexpr Constant kLodConstants[] = {{"$Globals", 0, "BatchableCountsParameters", 400}};
 constexpr Constant kMeshletConstants[] = {{"$Globals", 0, "BatchableCountsParameters", 416}};
 constexpr Constant kBaseConstants[] = {

@@ -2,14 +2,21 @@
 // out of view"): Kalm's group 77104 (fingerprint 68c782537974d84c, 8 prefabs, 16 meshes), culled by the main view's
 // chain 3759/3792/3814 (`captures/chain_masked_f8775`) and drawn only by the deforming shadow mesh pass 9787 (12,288
 // of its meshlets), made a fake game with no base pass by tools/export_survey_reference.py.
-// shadow_group_test <survey reference> <depth folder> <View cbuffer> [--gbv]
+// shadow_group_test <survey reference> <depth folder> <View cbuffer> [--gbv] [--outside <survey reference>]
 //   A. The shadow pass with its texture coordinates: the group is built (within 300 frames) with every copy bit for
 //      bit, every mesh cut as the CPU cuts it, every triangle and UV as the CPU decodes the shadow pass's arrays, each
-//      prefab its BLAS; the log counts no UV-less group.
+//      prefab its BLAS, its origin the main view's culling pass's though the shadow pass's own origins are all zero
+//      (never a shadow view's: session 32 met two groups at 0 0 0); the log counts no UV-less group.
 //   B. A fresh capture, the shadow pass without its texture coordinates (as the opaque variant): no decode before
 //      StuckFrames (40 here) have passed, then the group is built UV-less (positions as the CPU decodes them, every UV
 //      zero; the log counts one UV-less group in use); then, the coordinates given again, it is built again (a
 //      rebuild the log counts) with every UV the game's, and none is UV-less.
+//   C. With --outside: the same chain and the shadow pass 8498, whose batch draws 8 groups none of them in the chain
+//      (`captures/survey_reference_f8775_shadow_outside`): over 120 frames the capture knows the chain's 3 groups
+//      alone (a shadow pass makes no group: session 32's log named such groups waiting for copies they could never
+//      get).
+// Groups no base pass draws go to the shadow pass only once their request has waited 30 frames
+// (kShadowAfterFrames): A builds after that.
 // (The depth folder and View serve the frames only: no check runs.)
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
@@ -90,8 +97,11 @@ int main(int argc, char** argv) {
     return 2;
   }
   bool gbv = false;
-  for (int i = 4; i < argc; ++i)
+  std::string outside;
+  for (int i = 4; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
+    if (std::string(argv[i]) == "--outside" && i + 1 < argc) outside = argv[++i];
+  }
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(gbv)) return 2;
   std::string error;
@@ -121,22 +131,32 @@ int main(int argc, char** argv) {
               d.elements[kS], d.texcoords.empty() ? "no" : "yes");
   check(!d.texcoords.empty(), "the shadow pass binds no texture coordinates for the group");
 
-  // A. With the texture coordinates.
+  // A. With the texture coordinates, and the shadow pass's own group origins all zero (as some shadow view gave two
+  // groups in session 32): the origin must be the culling pass's all the same.
+  ID3D12Resource* zero_groups = gpu.Upload(std::vector<uint8_t>(6144));
+  const D3D12_GPU_VIRTUAL_ADDRESS shadow_groups = game.bindings[kS].groups;
   {
     Phase a;
     if (!Open(gpu, game, check, argv[2], argv[3], &a)) return 1;
     game.bindings[kS].texcoords = true;
+    game.bindings[kS].groups = zero_groups->GetGPUVirtualAddress();
     if (a.frames->RunUntil([&]() { return a.manager.Ready(kGroup); }, 300, "A: the group built")) {
       std::printf("A: built after %d frames\n", a.frames->frame);
       std::vector<uint64_t> stored;
       ff7rt::test::VerifyGroup(gpu, a.manager, game, check, d, cut, &stored, "A");
       const int wrong = WrongBlases(a.manager, d, cut);
       check(wrong == 0, "A: " + std::to_string(wrong) + " prefabs without the BLAS they need, or with one they do not");
+      std::string origin;
+      const bool culling_origin = ff7rt::test::OriginIsTheCullingPasss(a.manager, game, kGroup, &origin);
+      check(culling_origin, "A: its origin " + origin + " is not the culling pass's");
+      std::printf("A: its origin %s, the main view's culling pass's\n", origin.c_str());
       for (int i = 0; i < 30; ++i) a.frames->Run();  // a log window or more
       check(a.uv_less == 0, "A: the log counts " + std::to_string(a.uv_less) + " UV-less groups in use");
       std::printf("A: its prefabs' BLASes as their triangles want; UV-less in use %d\n", a.uv_less);
     }
   }
+  game.bindings[kS].groups = shadow_groups;
+  zero_groups->Release();  // (each frame waits for the GPU: nothing reads it now)
 
   // B. Without them, then with them again.
   {
@@ -179,6 +199,32 @@ int main(int argc, char** argv) {
       }
     }
     game.bindings[kS].texcoords = true;
+  }
+
+  // C. A shadow pass drawing groups the chain does not know.
+  if (!outside.empty()) {
+    ff7rt::test::FakeGame other;
+    if (!other.Build(gpu, outside, &error)) {
+      std::printf("fake game (outside): %s\n", error.c_str());
+      return 2;
+    }
+    const size_t chain = other.expected[static_cast<int>(PassKind::kCulling)].elements.size();
+    size_t named_outside = 0;
+    for (const auto& [e, x] : other.expected[kS].elements) {
+      bool in_chain = false;
+      for (const auto& [ce, cx] : other.expected[static_cast<int>(PassKind::kCulling)].elements)
+        in_chain |= cx.fingerprint == x.fingerprint;
+      named_outside += !in_chain;
+    }
+    Phase c;
+    if (!Open(gpu, other, check, argv[2], argv[3], &c)) return 1;
+    for (int i = 0; i < 120; ++i) c.frames->Run();
+    std::printf("C: the shadow pass draws %zu groups the chain does not know; the capture knows %zu groups (the chain "
+                "%zu)\n",
+                named_outside, c.manager.group_count(), chain);
+    check(named_outside != 0, "C: the shadow pass draws no group outside the chain: the phase tests nothing");
+    check(c.manager.group_count() == chain, "C: the capture knows " + std::to_string(c.manager.group_count()) +
+                                                " groups, not the chain's " + std::to_string(chain));
   }
 
   const UINT64 errors = gpu.DebugErrors();

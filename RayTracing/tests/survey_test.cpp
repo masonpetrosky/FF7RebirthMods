@@ -175,7 +175,7 @@ int main(int argc, char** argv) {
     ID3D12Resource* globals_buffer = gpu.Upload(globals);
     keep.push_back(globals_buffer);
     game.globals = globals_buffer->GetGPUVirtualAddress();
-    if (k.kind == PassKind::kBase) {
+    if (k.kind == PassKind::kBase || k.kind == PassKind::kCulling) {  // their groups buffers (the culling pass: origins)
       ID3D12Resource* groups = gpu.Upload(ff7rt::test::ReadFile(root / k.name / "groups.bin"));
       keep.push_back(groups);
       game.groups = groups->GetGPUVirtualAddress();
@@ -286,7 +286,8 @@ int main(int argc, char** argv) {
                   got.stride[a] == want->second.strides[a],
               "element " + std::to_string(e) + " array " + std::to_string(a) + " size " +
                   std::to_string(got.count[a]) + "/" + std::to_string(got.stride[a]));
-      if (k.kind == PassKind::kBase) check(memcmp(got.origin, want->second.origin, 12) == 0, "origin");
+      if (k.kind == PassKind::kBase || k.kind == PassKind::kCulling)
+        check(memcmp(got.origin, want->second.origin, 12) == 0, "origin");
       if (fingerprints_seen.count(e) != 0) check(fingerprints_seen[e] == got.fingerprint, "fingerprint across kinds");
       fingerprints_seen[e] = got.fingerprint;
     }

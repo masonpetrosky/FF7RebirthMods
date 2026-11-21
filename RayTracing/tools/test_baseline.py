@@ -31,6 +31,8 @@ def normal(line):
     if RUN_LINE.search(line):
         return re.sub(r"\d+(?:\.\d+)?", "N", line)
     line = BLOCKS.sub("(N blocks timed)", line)
+    # How many frames a group took to build moves with the readbacks too (the group tests check its bounds).
+    line = re.sub(r"after \d+ frames", "after N frames", line)
     if TIMED_LINE.search(line):
         line = re.sub(r"\d+\.\d+", "T", line)
     return TIME.sub("T ms", line)

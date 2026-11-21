@@ -809,6 +809,9 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
   for (uint32_t e = 0; e < survey::kElements; ++e) {
     const survey::ElementInfo& info = record.elements[e];
     if (!info.referenced || info.fingerprint == 0) continue;
+    // A shadow mesh pass decodes groups the main view's chain made (its own views' chains are not ours: a group only
+    // they know could never be copied; session 32).
+    if (s.kind == PassKind::kShadowMesh && groups_.count(info.fingerprint) == 0) continue;
     auto [it, inserted] = groups_.try_emplace(info.fingerprint);
     Group& g = it->second;
     if (inserted) {
@@ -842,9 +845,13 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     g.seen[k] = true;
     // The global slot: the group seen there before it has been replaced.
     uint32_t global = 0xFFFFFFFFu;
-    if (s.kind == PassKind::kBase || s.kind == PassKind::kShadowMesh) {
+    // The origin from the main view's passes alone (the base pass's rendering groups, the culling pass's culling
+    // groups: the same in captures 7739 and 8775); a shadow view's may differ (session 32: two groups at 0 0 0).
+    if (s.kind == PassKind::kBase || s.kind == PassKind::kCulling) {
       memcpy(g.origin, info.origin, sizeof(g.origin));
       g.has_origin = true;
+    }
+    if (s.kind == PassKind::kBase || s.kind == PassKind::kShadowMesh) {
       // (A shadow mesh pass's entries name the element itself: its global number is not known there.)
       if (s.kind == PassKind::kBase) global = record.group_base + e;
       // A group built UV-less is built again once a pass with the texture coordinates finds it in use.
@@ -914,6 +921,7 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     work_words_.Give(n.decode.status_word, frame_);
     n.decode.status_word = kNoWord;
     ++stats_.decodes_done;
+    if (status == 1 && s.kind == PassKind::kShadowMesh) ++stats_.shadow_decodes;
     if (n.decode_counters[4] != 0) {
       // Build 3 (7c): stale, so dropped before any BLAS is built from it; the group is copied and cut again (the
       // generation in use, if any, stays).
@@ -1070,6 +1078,8 @@ bool Manager::GroupOf(uint64_t fingerprint, GroupView* view) {
   view->building = g.next.stage != Stage::kNone ? g.next.serial : 0;
   view->prefabs = g.prefabs;
   view->blas = g.active.blas_addresses;
+  view->has_origin = g.has_origin;
+  memcpy(view->origin, g.origin, sizeof(view->origin));
   return true;
 }
 

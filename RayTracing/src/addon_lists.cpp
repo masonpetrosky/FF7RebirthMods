@@ -307,7 +307,8 @@ bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Boun
     return false;
   }
   const bool batched = kind == ff7rt::PassKind::kBase || kind == ff7rt::PassKind::kMasked ||
-                       kind == ff7rt::PassKind::kAlbedo || kind == ff7rt::PassKind::kShadowMesh;
+                       kind == ff7rt::PassKind::kAlbedo || kind == ff7rt::PassKind::kShadowMesh ||
+                       kind == ff7rt::PassKind::kCulling;
   if (batched && !root_cbv(stage, groups_register, &game->groups)) {
     *why = "no groups at b" + std::to_string(groups_register);
     return false;

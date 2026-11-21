@@ -757,11 +757,15 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
                                        : n.stage == Stage::kDecode && n.decode.mode == 2 ? &n.decode
                                                                                          : nullptr;
       if (r == nullptr || s.requests.size() == survey::kMaxRequests) continue;
-      // A shadow mesh pass without texture coordinates takes a decode only once it has waited stuck_frames for a
-      // dispatch with them; the generation is then UV-less (built again when a pass with them finds it in use).
-      if (r->mode == 2 && !base.game.texcoords) {
-        if (frame_ - n.since < settings_.stuck_frames) continue;
-        n.uv_less = true;
+      // A shadow mesh pass takes a request the base pass has not served for kShadowAfterFrames, and without texture
+      // coordinates a decode only once it has waited stuck_frames for a dispatch with them; the generation is then
+      // UV-less (built again when a pass with them finds it in use).
+      if (base.game.kind == PassKind::kShadowMesh) {
+        if (frame_ - n.since < kShadowAfterFrames) continue;
+        if (r->mode == 2 && !base.game.texcoords) {
+          if (frame_ - n.since < settings_.stuck_frames) continue;
+          n.uv_less = true;
+        }
       }
       // A size goes in only with the read of its triangle counts (read in the same list, after it).
       if (r->mode == 1 &&
@@ -1334,12 +1338,19 @@ void Manager::ProcessBulk(Slot& s, const survey::SurveyRecord* record) {
 void Manager::UpdateWants() {
   const bool everything = settings_.survey_every != 0 && frame_ % settings_.survey_every == 0;
   const auto fresh = [&](uint64_t since) { return frame_ - since < settings_.stuck_frames; };
-  bool chains[kPassKinds] = {}, decodes = false, close = false;
+  bool chains[kPassKinds] = {}, decodes = false, close = false, shadow_now = false, shadow_old = false;
   for (auto& [fp, g] : groups_) {
     for (int k = 1; k < kB; ++k) chains[k] |= g.copy[k].active && !g.copy[k].done && fresh(g.copy[k].planned);
     const Generation& n = g.next;
-    decodes |= ((n.stage == Stage::kSize && n.size.mode == 1) || (n.stage == Stage::kDecode && n.decode.mode == 2)) &&
-               fresh(n.since);
+    const bool pending = (n.stage == Stage::kSize && n.size.mode == 1) || (n.stage == Stage::kDecode && n.decode.mode == 2);
+    decodes |= pending && fresh(n.since);
+    // The shadow mesh passes: for requests the base pass has not served lately (kShadowAfterFrames).
+    if (pending && frame_ - n.since >= kShadowAfterFrames) {
+      if (frame_ - n.since < 2 * uint64_t{settings_.stuck_frames})
+        shadow_now = true;
+      else
+        shadow_old = true;
+    }
     // Work for a base pass list's close: a cut, a prefab read or BLAS builds.
     close |= (CopiesDone(g) && n.stage == Stage::kCopying) || (g.copy[kC].done && !g.prefabs_requested) ||
              (n.stage == Stage::kBuild && n.planned && n.unrecorded != 0);
@@ -1370,7 +1381,7 @@ void Manager::UpdateWants() {
   else if (check_first_frame_ == kNoWord && view_frame_known_)
     check_first_frame_ = newest_view_frame_ + 2;
   wants_[kB] = scene || base_surveys_ || close || (check_wanted_ && !check_recorded_);
-  wants_[kS] = base_surveys_;  // the shadow mesh passes: surveyed for decodes (and at the surveys of every dispatch)
+  wants_[kS] = shadow_now || (everything && shadow_old);
 }
 
 void Manager::AtPresent() {
@@ -1509,7 +1520,8 @@ std::vector<std::string> Manager::Report() {
            "Capture: %zu groups (%llu new, %llu dropped), %u in use, %u building (%u of them rebuilds); %.2f M "
            "triangles in use, BLASes %.0f MB; in use: copies %.1f of %u MB, work %.1f of %u MB, soup %.0f of %u MB, "
            "BLAS memory %.0f of %llu MB, status words %u; UV-less in use %u. This window: surveys culling %llu, LOD "
-           "%llu, meshlet %llu, base %llu, shadow mesh %llu; rebuilt for their UVs %llu; copy requests %llu, done %llu "
+           "%llu, meshlet %llu, base %llu, shadow mesh %llu (decodes there %llu); rebuilt for their UVs %llu; copy "
+           "requests %llu, done %llu "
            "(sizes differ %llu, out of range %llu, no room %llu, no status "
            "word %llu, arrays changed %llu); cuts %llu of %llu recorded, sizes %llu, decodes %llu, BLAS builds %llu "
            "(%.2f M triangles, most in a frame %u), checks %llu (skipped, depth touched: %llu); records read %llu "
@@ -1522,7 +1534,8 @@ std::vector<std::string> Manager::Report() {
            (blas_bytes_ - blas_alloc_.free_bytes()) / 1048576.0, static_cast<unsigned long long>(blas_bytes_ >> 20),
            copy_words_.in_use() + work_words_.in_use(), uv_less, d(n.surveys[kC], o.surveys[kC]),
            d(n.surveys[kL], o.surveys[kL]), d(n.surveys[kM], o.surveys[kM]), d(n.surveys[kB], o.surveys[kB]),
-           d(n.surveys[kS], o.surveys[kS]), d(n.uv_rebuilds, o.uv_rebuilds), d(n.requests_sent, o.requests_sent), d(n.copies_done, o.copies_done), d(n.sizes_differ, o.sizes_differ),
+           d(n.surveys[kS], o.surveys[kS]), d(n.shadow_decodes, o.shadow_decodes), d(n.uv_rebuilds, o.uv_rebuilds),
+           d(n.requests_sent, o.requests_sent), d(n.copies_done, o.copies_done), d(n.sizes_differ, o.sizes_differ),
            d(n.out_of_range, o.out_of_range), d(n.no_room, o.no_room), d(n.no_status, o.no_status),
            d(n.arrays_changed, o.arrays_changed), d(n.cuts_done, o.cuts_done), d(n.cuts_recorded, o.cuts_recorded),
            d(n.sizes_done, o.sizes_done), d(n.decodes_done, o.decodes_done), d(n.blas_built, o.blas_built),

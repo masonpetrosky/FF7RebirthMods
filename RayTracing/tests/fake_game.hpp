@@ -147,7 +147,7 @@ class FakeGame {
       keep_.push_back(globals);
       game.globals = globals->GetGPUVirtualAddress();
       if (k.kind == PassKind::kBase || k.kind == PassKind::kMasked || k.kind == PassKind::kAlbedo ||
-          k.kind == PassKind::kShadowMesh) {
+          k.kind == PassKind::kShadowMesh || k.kind == PassKind::kCulling) {
         ID3D12Resource* groups = gpu.Upload(ReadFile(root / k.name / "groups.bin"));
         keep_.push_back(groups);
         game.groups = groups->GetGPUVirtualAddress();

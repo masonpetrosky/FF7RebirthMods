@@ -52,6 +52,10 @@ StructuredBuffer<ControlPoint> ControlPointsSRVs[] : register(t0, space2);
 StructuredBuffer<PrimitiveInfo> PrimitiveInfosSRVs[] : register(t0, space3);
 StructuredBuffer<MeshInfo> MeshInfosSRVs[] : register(t0, space4);
 Buffer<uint> CurrentMeshMipIndicesSRVs[] : register(t0, space6);
+cbuffer MassiveEnvironmentCullingGroups : register(b2, space0) {  // the main view's: the groups' origins
+  uint4 CullingGroupsPadding[256];
+  float4 RenderDataPositions[128];  // +4096: float3 each, 16 bytes apart
+};
 cbuffer Globals : register(b0, space0) {
   uint4 GlobalsPadding[25];
   uint4 BatchableCountsParameters;  // +400
@@ -188,7 +192,8 @@ static const uint kNotFound = 0xFFFFFFFFu;
 //           or BatchableCountsParameters' count index (chains)
 //   element e at +64 + 64 e: fingerprint (two words), control point count and stride, then per array its element
 //           count and stride (structured; typed buffers: stride 0); culling pass: +40 a hash of the resident mips;
-//           base pass: +48 the group's origin (three floats)
+//           culling, base and shadow mesh passes: +48 the group's origin (three floats; the CPU takes the culling
+//           and base passes' alone: a shadow view's may differ)
 //   request r at +64 + 64 * 64 + 32 r: element found (or ~0), status (0 not here, 1 copied or done, 2 sizes differ,
 //           3 already done, 4 destination out of the arena), then (base pass decode requests) +8 five counters
 uint ElementAt(uint e) { return survey_offset + kHeader + e * kElementRecord; }
@@ -375,6 +380,7 @@ uint2 StructuredSize(uint which, uint element) {
     [unroll] for (uint a = 0; a < ARRAYS; ++a) Survey.Store2(at + 16 + a * 8, StructuredSize(a, element));
 #if KIND == KIND_CULLING
     Survey.Store2(at + 40, uint2(g_mips_sum, g_mips_xor));
+    Survey.Store3(at + 48, asuint(RenderDataPositions[element].xyz));  // the culling groups' +4096 + 16 element
 #elif KIND == KIND_BASE || KIND == KIND_SHADOW_MESH
     // As the mesh shader: the rendering groups' +16 element (base pass), the culling groups' +4096 + 16 element.
     Survey.Store3(at + 48, asuint(RenderDataPositions[element].xyz));

@@ -15,10 +15,12 @@ export_survey_reference.py CULLING_DIR LOD_DIR MESHLET_DIR BASE_DIR OUT_DIR [SHA
 Per kind (culling, lod, meshlet, base) OUT_DIR/<kind>/ gets:
   manifest.txt   one line per view: resource index (game_passes.cpp order), array element, buffer file (absolute),
                  view type (s<stride> structured, u32 / u32x2 / f32 / f16x2 typed), first element, element count
-  globals.bin    the dispatch's $Globals; groups.bin (base pass) its MassiveEnvironmentRenderingGroups
+  globals.bin    the dispatch's $Globals; groups.bin (base pass) its MassiveEnvironmentRenderingGroups, (culling and
+                 shadow mesh passes) its MassiveEnvironmentCullingGroups
   expected.txt   work count as the game reads it, entries scanned, the referenced elements, and per referenced element
                  its fingerprint and per copied array (control points first) element count and stride (typed: 0),
-                 and for the base pass the group origin (the arrays only the decode reads, the UVs, are not described)
+                 and for the culling, base and shadow mesh passes the group origin (the arrays only the decode reads,
+                 the UVs, are not described)
 """
 import json
 import os
@@ -105,7 +107,7 @@ def main():
                           if r["kind"] == "CBV" and r["stage"] == stage and r["name"].strip("$") == "Globals")
         open(os.path.join(out, "globals.bin"), "wb").write(globals_cb)
         groups_cb = None
-        if kind in ("base", "shadow"):
+        if kind in ("base", "shadow", "culling"):
             groups_name = "MassiveEnvironmentRenderingGroups" if kind == "base" else "MassiveEnvironmentCullingGroups"
             groups_cb = next(open(os.path.join(folder, r["file"]), "rb").read() for r in bindings
                              if r["kind"] == "CBV" and r["stage"] == stage and r["name"] == groups_name)
@@ -166,7 +168,7 @@ def main():
             for index in arrays:
                 path, view, first, n, _ = views[(index, e)]
                 fields.append(f"{n} {size_of(view) if view.startswith('s') else 0}")
-            if kind in ("base", "shadow"):
+            if kind in ("base", "shadow", "culling"):
                 at = e * 16 if kind == "base" else 4096 + e * 16
                 fields.append("origin " + " ".join("%08x" % v for v in struct.unpack_from("3I", groups_cb, at)))
             lines.append(" ".join(fields))

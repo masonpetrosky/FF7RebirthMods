@@ -145,9 +145,9 @@ int main(int argc, char** argv) {
   std::printf("check with masks against the sun's scene: within 1%% %u, farther %u, nearer %u (sample for sample as "
               "against its own: %s)\n",
               masked_sun.within, masked_sun.farther, masked_sun.nearer, masked_sun.image == masked.image ? "yes" : "NO");
-  std::printf("masks: %llu rounds (%llu claimed), %llu masked; %d frames\n",
-              static_cast<unsigned long long>(st.mask_rounds), static_cast<unsigned long long>(st.mask_rounds_claimed),
-              static_cast<unsigned long long>(st.masks_masked), frames.frame);
+  // (Not the frames it took: that moves with when the GPU's readbacks come back.)
+  std::printf("masks: %llu rounds (%llu claimed), %llu masked\n", static_cast<unsigned long long>(st.mask_rounds),
+              static_cast<unsigned long long>(st.mask_rounds_claimed), static_cast<unsigned long long>(st.masks_masked));
 
   // Build 3 (8): the group's mesh records pointing out of range (every other one a mask slot past the pool, the others
   // a UV slot past the soup): the check counts those reads and makes none (the device stays), and keeps every

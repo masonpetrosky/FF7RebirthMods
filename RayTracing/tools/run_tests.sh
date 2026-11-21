@@ -49,7 +49,7 @@ r cut_flat ./build/cut_test.exe $C/cut_reference_f7739_flat
 r flat_group ./build/flat_group_test.exe $C/survey_reference_f7739_flat $C/depth_f8775 $C/flatchain_f7739/eid_16382/cb_Mesh_View.bin "$@"
 r decode ./build/decode_test.exe $C/decode_reference_f8775 --cull $C/cut_reference_chain12
 r shadow_group ./build/shadow_group_test.exe $C/survey_reference_f8775_shadow $C/depth_f8775 \
-  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin "$@"
+  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin --outside $C/survey_reference_f8775_shadow_outside "$@"
 r flat_table ./build/flat_table_test.exe
 r pass_times ./build/pass_times_test.exe
 r view_layout ./build/view_layout_test.exe "$D" $C

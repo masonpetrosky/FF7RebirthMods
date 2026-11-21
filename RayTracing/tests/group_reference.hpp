@@ -249,6 +249,21 @@ inline std::vector<TriangleUv> CpuDecodeUv(const GroupData& d, const std::vector
   return triangles;
 }
 
+// Whether the manager's origin for the group is the main view's culling pass's (its culling groups' +4096: the base
+// pass's too wherever both have the group; never a shadow view's, session 32), bit for bit.
+inline bool OriginIsTheCullingPasss(capture::Manager& manager, const FakeGame& game, uint64_t fingerprint,
+                                    std::string* got) {
+  capture::Manager::GroupView view;
+  const auto& culled = game.expected[static_cast<int>(PassKind::kCulling)].elements;
+  const auto it = std::find_if(culled.begin(), culled.end(),
+                               [&](const auto& kv) { return kv.second.fingerprint == fingerprint; });
+  if (!manager.GroupOf(fingerprint, &view) || it == culled.end()) return false;
+  char text[96];
+  std::snprintf(text, sizeof(text), "%.1f %.1f %.1f", view.origin[0], view.origin[1], view.origin[2]);
+  *got = text;
+  return view.has_origin && memcmp(view.origin, it->second.origin, 12) == 0;
+}
+
 // The generation in use of a group against the references for its mips now: every copied array bit for bit (the LOD
 // pass's only when the group has the hierarchy), the cut mesh by mesh, the decode and its UVs; per mesh the hash of its
 // stored triangles (as stored, unsorted) into `stored`. `phase` names it in the failures and the summary line.

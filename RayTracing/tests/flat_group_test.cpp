@@ -88,6 +88,10 @@ int main(int argc, char** argv) {
     }
     check(view.blas.size() == d.prefabs.size() && missing == 0,
           std::to_string(missing) + " prefabs without the BLAS they need, or with one they do not");
+    std::string origin;
+    const bool culling_origin = ff7rt::test::OriginIsTheCullingPasss(manager, game, fp, &origin);
+    check(culling_origin, "its origin " + origin + " is not the culling pass's");
+    std::printf("its origin %s, the culling pass's\n", origin.c_str());
     std::printf("its %zu prefabs' BLASes as their triangles want (%d wrong)\n", view.blas.size(), missing);
   }
   // The frames go on: the base pass's other groups (no culling chain here) wait for their copies, so the log may name
