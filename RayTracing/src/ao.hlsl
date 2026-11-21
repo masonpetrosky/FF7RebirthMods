@@ -9,7 +9,8 @@
 //                 compute bindings: the table t0-t2, the scene and the alpha test's buffers t3-t6, Out u0, View b1).
 //                 DETAIL=1 also writes Detail (u1) for the test's checks: SurfaceDetail.
 //   AoPS:         the game's form (PIXEL=1, with sun_shadow.hlsl's SunVS; src/screen_pass.cpp): the AO mapped by
-//                 1 - strength * (1 - ao), then to the power, into .x of the game's AO texture.
+//                 1 - strength * (1 - ao), then to the power, into .x of the game's AO texture; and the sections'
+//                 albedo as sun_shadow.hlsl's SunPS samples it (section_albedo.hlsli).
 // The constants b0 space99.
 // SPDX-License-Identifier: MIT
 
@@ -22,7 +23,12 @@ RaytracingAccelerationStructure Scene : register(t3);
 ByteAddressBuffer Records : register(t4);     // alpha.hlsli
 ByteAddressBuffer UvSoup : register(t5);
 ByteAddressBuffer Masks : register(t6);
-#if !PIXEL
+#if PIXEL
+// Stage 4 (section_albedo.hlsli): the sections' albedo sampled where they are seen.
+Texture2D<float4> GBufferC : register(t7);      // the game's sRGB view: the base colour, linear
+ByteAddressBuffer AlbedoRecords : register(t8);
+RWByteAddressBuffer SectionAlbedo : register(u2);
+#else
 RWByteAddressBuffer Out : register(u0);       // Trace: a float a pixel, out_pitch pixels a row
 #if DETAIL
 RWByteAddressBuffer Detail : register(u1);    // Trace with DETAIL: 16 bytes a pixel (SurfaceDetail)
@@ -44,12 +50,17 @@ cbuffer Constants : register(b0, space99) {  // src/screen_pass.cpp, PackConstan
 #if PIXEL
   float strength;       // the map: 1 - strength * (1 - ao), then to the power
   float power;
+  uint sample_cell;     // section_albedo.hlsli
+  uint section_slots;
 #elif DETAIL
   uint first_draw_instance;  // the TLAS's first character or prop instance (the environment's come before it)
 #endif
 };
 
 #include "alpha.hlsli"
+#if PIXEL
+#include "section_albedo.hlsli"
+#endif
 
 static const uint kCasters = 0x01;  // InstanceMask bit of what casts (draws.hpp)
 static const uint kHair = 7;        // Unreal's shading model of hair (G-buffer B)
@@ -167,6 +178,7 @@ float AmbientOcclusion(uint2 pixel) {
 
 // With sun_shadow.hlsl's SunVS: a full-screen triangle, clipped to the game's viewport and scissor.
 float4 AoPS(float4 position : SV_Position) : SV_Target {
+  SampleSection(uint2(position.xy));
   const float ao = AmbientOcclusion(uint2(position.xy));
   const float mapped = saturate(1 - strength * (1 - ao));
   const float v = power == 1 ? mapped : pow(mapped, power);

@@ -87,21 +87,25 @@ constexpr uint32_t kMaxBoneRows = 1024;
 
 // A batch's item for RecordInstances (draw_geometry.hlsl BatchInstances): `count` instances (a character's one, a
 // prop's instances) from `first` in the batch's block, of the BLAS `blas`, InstanceID `id` and InstanceMask `mask`,
-// placed from the staging slot `stage_offset` (stamp `stage_stamp`); a masked section's mesh record (alpha.hlsli:
-// its first UV soup triangle `soup_first` and `mask_record`) written at its InstanceID. The items' `first`s rise.
+// placed from the staging slot `stage_offset` (stamp `stage_stamp`); with kItemRecord, a section's mesh record
+// (alpha.hlsli: its first UV soup triangle `soup_first` and `mask_record`, 0 when opaque) and its albedo record
+// (stage 4: survey.hpp kAlbedoSection | slot, or 0) written at its InstanceID. The items' `first`s rise.
 struct InstanceItem {
   uint32_t first = 0, count = 0;
   uint32_t blas_low = 0, blas_high = 0;
   uint32_t id_mask = 0;  // InstanceID (bits 0-23), InstanceMask (bits 24-31)
   uint32_t stage_offset = 0, stage_stamp = 0;
-  uint32_t flags = 0;  // kItemCharacter
+  uint32_t flags = 0;  // kItemCharacter, kItemRecord
   uint32_t mask_record = 0, soup_first = 0;
   // Build 3 (5d): a character's mesh records, a geometry each from its InstanceID on: record_count (soup first, mask
-  // record) pairs at byte record_table of the items' buffer.
+  // record, albedo record) triples at byte record_table of the items' buffer.
   uint32_t record_table = 0, record_count = 0;
+  uint32_t albedo_record = 0;
+  uint32_t unused[3] = {};
 };
-static_assert(sizeof(InstanceItem) == 48, "draw_geometry.hlsl kItemBytes");
-constexpr uint32_t kItemCharacter = 1;
+static_assert(sizeof(InstanceItem) == 64, "draw_geometry.hlsl kItemBytes");
+constexpr uint32_t kItemCharacter = 1, kItemRecord = 2;
+constexpr uint32_t kCharacterRecordBytes = 12;  // a character's record table entry
 
 bool Initialize(ID3D12Device* device, std::string* error);
 bool ready();
@@ -139,11 +143,13 @@ void RecordBatchGeometry(ID3D12GraphicsCommandList* list, const Geometry& g, con
 uint32_t RecordCopyMask(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE mask,
                         D3D12_GPU_VIRTUAL_ADDRESS masks, uint32_t slot);
 // A batch's `instance_count` instances at `first` in `instances` (64 bytes each) from its `item_count` items at
-// `items` (InstanceItem, readable), placed from their slots in the staging ring `staged`; masked sections' mesh records
-// into `records` (0 when no item has one); the guard list at `counters` + `guard_offset` (kGuardBytes, cleared).
+// `items` (InstanceItem, readable), placed from their slots in the staging ring `staged`; the sections' mesh records
+// into `records` and their albedo records into `albedo_records` (both 0 when no item has one); the guard list at
+// `counters` + `guard_offset` (kGuardBytes, cleared).
 void RecordInstances(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS items, uint32_t item_count,
                      D3D12_GPU_VIRTUAL_ADDRESS instances, uint32_t first, uint32_t instance_count,
                      D3D12_GPU_VIRTUAL_ADDRESS staged, D3D12_GPU_VIRTUAL_ADDRESS records,
-                     D3D12_GPU_VIRTUAL_ADDRESS counters, uint32_t guard_offset);
+                     D3D12_GPU_VIRTUAL_ADDRESS albedo_records, D3D12_GPU_VIRTUAL_ADDRESS counters,
+                     uint32_t guard_offset);
 
 }  // namespace ff7rt::draws

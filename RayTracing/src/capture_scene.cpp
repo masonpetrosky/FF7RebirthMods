@@ -16,6 +16,7 @@
 #include "capture.hpp"
 #include "capture_internal.hpp"
 #include "compute.hpp"
+#include "survey.hpp"
 
 namespace ff7rt::capture {
 using namespace internal;
@@ -77,7 +78,7 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
         continue;
       const uint32_t cps = g.counts[kC][0];
       const uint32_t table = static_cast<uint32_t>(a.blas_addresses.size() * 16);
-      if (environment + cps > settings_.max_instances || table_bytes + table > kBlockTableAt) continue;
+      if (environment + cps > settings_.max_instances || table_bytes + table > kResetTableAt) continue;
       items.push_back({&g, environment, table_bytes});
       environment += cps;
       table_bytes += (table + 255) & ~255u;
@@ -170,6 +171,7 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
   list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
   list4->Release();
   compute::UavBarrier(list);  // the TLAS, before the rays
+  RecordSectionAlbedo(list, work, tr);
   EndTiming(list, work, timing, timing_kind);
   Scene& sc = scenes_[region];
   sc = {view_key, environment, 0, environment, static_cast<uint32_t>(items.size()), slot, slots_[slot].use, frame_, tr,
@@ -177,6 +179,55 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
   for (const Item& it : items) sc.groups_at.push_back({it.first_instance, it.g->fingerprint});
   ++stats_.scene_tlases;
   return region;
+}
+
+uint32_t Manager::SectionAlbedoRecord(Section& s) {
+  if (s.albedo == kNoWord) {
+    Range slot;
+    if (section_albedo_ == nullptr || !section_alloc_.Allocate(256, &slot)) {
+      ++stats_.section_no_room;
+      return 0;
+    }
+    s.albedo = slot.offset / 256;
+    section_resets_.push_back(s.albedo);
+    ++stats_.section_slots_taken;
+  }
+  return survey::kAlbedoSection | s.albedo;
+}
+
+std::vector<uint32_t> Manager::SectionSlots() {
+  std::lock_guard lock(mutex_);
+  std::vector<uint32_t> slots;
+  for (const auto& [key, s] : sections_)
+    if (s.albedo != kNoWord) slots.push_back(s.albedo);
+  return slots;
+}
+
+void Manager::RecordSectionAlbedo(ID3D12GraphicsCommandList* list, ListWork* work, uint32_t table_region) {
+  if (section_albedo_ == nullptr || section_reset_pso_ == nullptr || section_finalize_pso_ == nullptr) return;
+  Use(list, section_albedo_, &work->sections, ListWork::State::kUav);
+  list->SetComputeRootSignature(section_root_);
+  list->SetComputeRootUnorderedAccessView(1, section_albedo_->GetGPUVirtualAddress());
+  // The new sections' slots first (the oldest kSceneResets; the rest at the next scene), from the scene's table region.
+  const uint32_t resets = static_cast<uint32_t>(std::min<size_t>(section_resets_.size(), kSceneResets));
+  const uint64_t resets_at = uint64_t{table_region} * kTableHalf + kResetTableAt;
+  if (resets != 0) {
+    memcpy(scene_tables_bytes_ + resets_at, section_resets_.data(), size_t{resets} * 4);
+    section_resets_.erase(section_resets_.begin(), section_resets_.begin() + resets);
+    stats_.section_resets += resets;
+  }
+  // section_albedo.hlsl's constants: alpha.hlsli's limits (unused here), the cell (unused), the slots, the resets.
+  const uint32_t constants[6] = {0, 0, 0, survey::kNoSampleCell, section_slots_, resets};
+  list->SetComputeRoot32BitConstants(2, 6, constants, 0);
+  list->SetComputeRootShaderResourceView(0, scene_tables_->GetGPUVirtualAddress() + resets_at);
+  if (resets != 0) {
+    list->SetPipelineState(section_reset_pso_);
+    list->Dispatch((resets + 63) / 64, 1, 1);
+    compute::UavBarrier(list);
+  }
+  list->SetPipelineState(section_finalize_pso_);
+  list->Dispatch((section_slots_ + 63) / 64, 1, 1);
+  compute::UavBarrier(list);
 }
 
 // The characters and props of a scene (build 3 (2)): the blocks of the draw ring of the lists submitted with its view
@@ -241,7 +292,8 @@ bool Manager::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12
                       std::find(work->records.begin(), work->records.end(), sc.record) != work->records.end();
     if (here || Submitted(sc.record, sc.record_use)) region = r;
   }
-  if (region == kSceneRegions) {
+  const bool built = region == kSceneRegions;
+  if (built) {
     RecordKeptDraws(list, work, view_key, false, &stats_.batches_sun);
     region = RecordScene(list, work, view, env_globals_, view_key, kScene, why);
     if (region == kSceneRegions) return false;
@@ -254,6 +306,14 @@ bool Manager::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12
   scene->uv_soup = soup_uv_->GetGPUVirtualAddress();
   scene->masks = masks_->GetGPUVirtualAddress();
   AlphaLimits(scene->alpha_limits);
+  // Stage 4: the sections' albedo, sampled by the pass that comes with the scene's build (one a view's frame).
+  Use(list, albedo_records_, &work->albedo_records, ListWork::State::kReadPixel);
+  Use(list, section_albedo_, &work->sections, ListWork::State::kUav);
+  scene->albedo_records = albedo_records_->GetGPUVirtualAddress();
+  scene->sections = section_albedo_->GetGPUVirtualAddress();
+  scene->section_slots = section_slots_;
+  scene->sample_cell = built ? survey::SectionSampleCell(section_samplings_++) : survey::kNoSampleCell;
+  stats_.section_samplings += built;
   // The pass's timing (ended in AtPassDone), in a record of this list.
   if (work->records.empty()) {
     const uint32_t slot = AllocateSlot(Purpose::kScene);

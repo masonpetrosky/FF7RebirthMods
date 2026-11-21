@@ -1186,6 +1186,67 @@ G-buffers B and C at the sun's draw 14481), all under GPU-based validation:
   it) line for line, the manager's new albedo lines aside. With it the frame counts move (the masked scene's masks
   in 24 frames instead of 36; the sun test's frame of its own refits fewer sections), the results do not.
 
+*Design: the characters and props (2026-11-21).* Facts: a character's or prop's instance names a mesh record only
+when it is masked (its InstanceID the record's index; a character has one a geometry from there); an opaque one's ID is
+`0x800000 | its draw ring index` (`kAlphaNoRecord`), which says nothing that lasts. Both our screen passes run at full
+resolution on the view rect at draws that bind G-buffer C (Kalm: the sun's 14481 and the AO's first reader, the local
+light 14287, both bind G-buffers A to E), and they cannot be compute passes there (the game's textures are in pixel
+shader states).
+- Every section a record: the records every section and character get whether masked or not (an opaque one's mask
+  record 0), so every instance's ID names its records and `kAlphaNoRecord` is left for no room. Each record has its
+  albedo record beside it, as the environment's have: `kAlbedoSection | slot` for a section (kind 2 in
+  `AlbedoRecords`; the claim tables' kind 2, a claim in flight, never reaches it). The instance pass writes both.
+- A slot a section, for as long as the section is kept (`Section::albedo`, a pool of `AlbedoSections`, 4,096): its
+  average (linear albedo and weight, 16 bytes) and this frame's sums (fixed point, 1/1024, and a count, 16 bytes). A
+  new slot's average is cleared before its first use.
+- Sampling: the first of our screen passes in a view's frame (the sun's or the AO's; the manager says which) samples
+  one pixel in 16 x 16 (its place in the cell moves with the frame through all 256 in turn): a ray from the camera to
+  the depth's surface; where its nearest hit is a character's or prop's instance within 10 cm of it, G-buffer C's
+  colour x (1 - B's metallic) (linear) is added to that section's sums. Then at the next scene build (compute, our
+  buffers only) each slot with samples takes them in: weight' = min(weight + n, 16384), average' = average + (mean -
+  average) n / weight'; the sums cleared. A section never seen keeps the neutral grey.
+- `HitAlbedo` reads a hit's albedo record whatever its instance: a tile (the environment's), a section's average, or
+  the neutral grey (no record, nothing captured yet, a section not seen yet).
+
+*Checks (the characters and props).* Offline on Kalm (`tests/albedo_test.cpp`, the sampling through the passes'
+compute form as the sun and AO tests drive theirs):
+- 256 frames' sampling (every pixel of the view rect once): each section's average against the plain mean of the
+  G-buffer's albedo over the pixels its section was hit at (a probe gives each pixel's section): within 0.01 for each
+  section with at least 16 samples; and against the same blend done on the CPU over the same samples within 1e-5
+  (the CPU taking G-buffer C's colours as the GPU decodes them), with the same sample counts. The per-pixel spread of
+  each section reported.
+- Primary rays on character and prop pixels with a seen section: our albedo against the G-buffer's, median and 90th
+  percentile reported (a constant a section against the textures' detail), nearer than the neutral grey's.
+- The game form's sampling (the AO pass in its stand-in draw) gives the same sums as the compute form's.
+- A section dropped frees its slot, and a slot taken again starts from a cleared average.
+- Every other test's output as before (the IDs of opaque instances change: the sun's and the AO's numbers must not).
+
+*Built: the characters and props (2026-11-21).* As designed: every section and character has its mesh records
+(`capture_draws.cpp`; `kAlphaNoRecord` only without room), the instance pass writes each record's albedo record beside
+it (`draws::InstanceItem` grew to 64 bytes, a character's record table entries to 12), `section_albedo.hlsli` samples
+in both screen passes' pixel shaders (`SampleSection`), `section_albedo.hlsl` clears new slots and blends at each
+scene's build (`Manager::RecordSectionAlbedo`, its reset list in the scene's table region), and `HitAlbedo` reads a
+hit's record whatever its instance. `AlbedoSections` in the ini (4,096 slots, 128 KB). The game-form harness of the sun
+test moved to `tests/pixel_pass.hpp`, now shared with the albedo test; `screen::Inputs::TakeScene` replaces four
+copies of the scene's fields. Offline on Kalm (`tests/albedo_test.cpp`, G-buffers A, B and C at the sun's draw), under
+GPU-based validation:
+- 256 frames' sampling covered all 256 cells; 87 sections seen (82 with at least 16 samples), each with exactly the
+  CPU's sample count; averages within 0.0000001 of the CPU's blend of the same samples and within 0.0005 of the plain
+  means; the per-pixel spread about a section's mean (RMS) median 0.058, 90th percentile 0.180. The first runs taught
+  two things: the probe that names each pixel's section must trace the frame's own scene (a check's also holds the
+  sections drawn for checks alone, which the frames leave out), and this GPU's sRGB decode is not the formula's: 252
+  of the 256 values differ, by up to 0.0037 (`tests/srgb_table.hlsl` reads the GPU's table; with the formula 67
+  sections sat one fixed-point step, 1/1024, off the CPU's blend).
+- Primary rays on 110,350 character and prop pixels: our albedo against the G-buffer's median 0.0174, 90th percentile
+  0.134 (a constant a section against the textures' detail); the neutral grey's 0.312 and 0.341.
+- The AO pass in game form at its stand-in draw sampled cell 0: 521 samples, the same sums slot for slot as the
+  compute form's.
+- 3 checks and 200 frames without the draws gave every slot back; drawn again, 104 sections took slots (87 of them
+  slots that had held an average), the scene cleared all 104, and all 104 read back cleared.
+- Every other test passes under GPU-based validation; without it the sun, masked scene, rt and draws tests print
+  what they printed before line for line (the opaque instances' new IDs moved none of the sun's or AO's numbers), the
+  manager test the same but for one timed window's GPU time (a single block; the cost is for the game to show).
+
 **Stage 5: real-time GI in place of the game's baked light** (rewritten 2026-11-21; it was "one bounce: sun, sky and
 local lights at the hit"). The user: "If we're adding RTGI anyway, can't we replace the bake with real-time?" The
 bake is static (one time of day's light, nothing that moves in it), its probes are metres apart (so it blurs

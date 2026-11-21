@@ -134,7 +134,8 @@ void OnInitDevice(device* dev) {
       text += "; capture ready (copies " + std::to_string(g_settings.copies_mb) + " MB, soup " +
               std::to_string(g_settings.soup_mb) + " MB and its UVs " + std::to_string(g_settings.soup_mb / 3) +
               " MB, BLASes " + std::to_string(g_settings.blas_mb) + " MB, albedo tiles " +
-              std::to_string(g_settings.albedo_tiles) + ")";
+              std::to_string(g_settings.albedo_tiles) + ", section albedo slots " +
+              std::to_string(g_settings.albedo_sections) + ")";
     } else {
       text += "; capture not available: " + error;
     }
@@ -409,6 +410,7 @@ void Initialize(HMODULE module) {
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"BlasTrianglesPerFrame", 1 << 19), 1024, 1 << 28));
   g_settings.mask_slots = static_cast<uint32_t>(std::clamp(ReadIniInt(L"MaskSlots", 1024), 64, 4096));
   g_settings.albedo_tiles = static_cast<uint32_t>(std::clamp(ReadIniInt(L"AlbedoTiles", 4096), 64, 16384));
+  g_settings.albedo_sections = static_cast<uint32_t>(std::clamp(ReadIniInt(L"AlbedoSections", 4096), 64, 65536));
   // Stage 2 and 3: the scene every frame, for our sun shadows and our AO.
   g_sun_enabled = ReadIniInt(L"SunShadows", 1) != 0;
   g_ao_enabled = ReadIniInt(L"RtAo", 1) != 0;

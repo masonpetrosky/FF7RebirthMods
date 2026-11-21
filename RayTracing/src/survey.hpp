@@ -119,6 +119,20 @@ struct AlbedoRequest {
   uint32_t table = 0, list = 0, first_tile = 0, tiles = 0;
 };
 void WriteAlbedoRequest(void* destination, const AlbedoRequest& request);
+// The characters' and props' sections (section_albedo.hlsli): a section's albedo record is kAlbedoSection | its slot
+// (kind 2 in AlbedoRecords, where a claim in flight never goes), a slot kSectionBytes: the average (float3, linear) and
+// its weight, then the frame's sums (uint3 at 1 / kSectionSumScale) and their count; the weight stops at
+// kSectionWeightCap. A view's frame samples one cell of a kSectionGrid x kSectionGrid grid: SectionSampleCell.
+constexpr uint32_t kAlbedoSection = 0x80000000u;
+constexpr uint32_t kSectionBytes = 32, kSectionSumScale = 1024, kSectionWeightCap = 16384, kSectionGrid = 16;
+// The cell (x | y << 8) a view's `n`th sampling takes: n's low 8 bits reversed, so each run of frames spreads over the
+// grid and every 256 cover it.
+constexpr uint32_t SectionSampleCell(uint32_t n) {
+  uint32_t r = 0;
+  for (uint32_t b = 0; b < 8; ++b) r |= ((n >> b) & 1u) << (7 - b);
+  return (r & 15u) | (r >> 4) << 8;
+}
+constexpr uint32_t kNoSampleCell = 0xFFFFFFFFu;
 
 struct ElementInfo {
   bool referenced = false;

@@ -384,9 +384,11 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     s.last = draw_frames_;
     s.caster = d.casts;
     if (!d.casts) s.last_check = check_serial_;
-    // A masked section's mesh record (alpha.hlsli), one for as long as the section is kept.
-    if (it.mask_record != 0 && s.record.bytes == 0 && !records_alloc_.Allocate(8, &s.record)) {
-      ++stats_.draw_masks_no_room;
+    // Its mesh record (alpha.hlsli: a masked section's UVs and mask; stage 4: every section's albedo record beside
+    // it), one for as long as the section is kept. Without room its instance names none: drawn opaque, no albedo.
+    if (s.record.bytes == 0 && !records_alloc_.Allocate(8, &s.record)) {
+      stats_.draw_masks_no_room += it.mask_record != 0;
+      ++stats_.draw_records_no_room;
       it.mask_record = 0;
     }
     const bool opaque = it.mask_record == 0;
@@ -656,12 +658,16 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     } else {
       ++c.uses;  // a frame it was taken in, toward its next build
     }
-    // Its mesh records, when a section is masked: one a geometry from its instance's ID on (alpha.hlsli), the opaque
-    // geometries' never read. Without room it stays without records: its masked geometries then keep every candidate.
-    if (masked && c.records.bytes < 8 * it.member_count) {
+    // Its mesh records: one a geometry from its instance's ID on (alpha.hlsli: a masked geometry's UVs and mask;
+    // stage 4: each section's albedo record beside it). Without room it stays without records: its masked geometries
+    // then keep every candidate, and its sections have no albedo.
+    if (c.records.bytes < 8 * it.member_count) {
       if (c.records.bytes != 0) records_alloc_.Free(c.records, frame_);
       c.records = Range{};
-      if (!records_alloc_.Allocate(8 * it.member_count, &c.records)) ++stats_.draw_masks_no_room;
+      if (!records_alloc_.Allocate(8 * it.member_count, &c.records)) {
+        stats_.draw_masks_no_room += masked;
+        ++stats_.draw_records_no_room;
+      }
     }
     stats_.sections_prior += it.prior ? it.member_count : 0;
   }
@@ -675,7 +681,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     if (it.skip) continue;
     it.instance_first = list_instances;
     list_instances += it.c != nullptr ? 1 : it.d->skinned ? 1 : it.d->instance_count;
-    if (it.c != nullptr && !it.opaque && it.c->records.bytes >= 8 * it.member_count) record_entries += it.member_count;
+    if (it.c != nullptr && it.c->records.bytes >= 8 * it.member_count) record_entries += it.member_count;
     if (taken != k) items[taken] = std::move(it);
     ++taken;
   }
@@ -712,7 +718,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
   }
   const uint32_t counter_bytes = draws::kCounterBytes * geometry_items + draws::kGuardBytes;
   const uint32_t items_bytes = static_cast<uint32_t>(items.size() * sizeof(draws::InstanceItem));
-  const uint32_t upload_bytes = items_bytes + 8 * record_entries;
+  const uint32_t upload_bytes = items_bytes + draws::kCharacterRecordBytes * record_entries;
   // The BLASes' scratch: one range for the batch, each its 256-byte aligned share (build 3 (5f): a range a BLAS kept
   // the allocator's quarantine at hundreds of ranges, swept every present).
   uint64_t scratch_total = 0;
@@ -843,33 +849,37 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     const uint64_t blas = blas_va + blas_range.offset;
     e.blas_low = static_cast<uint32_t>(blas);
     e.blas_high = static_cast<uint32_t>(blas >> 32);
-    uint32_t id = 0x800000u | ((block + it.instance_first) & 0x7FFFFFu);  // no mesh record (alpha.hlsli, kAlphaNoRecord)
+    // No mesh record (no room for one): alpha.hlsli's kAlphaNoRecord, and the instance's place in the ring.
+    uint32_t id = 0x800000u | ((block + it.instance_first) & 0x7FFFFFu);
+    uint32_t record_flag = 0;
     if (it.c != nullptr) {
-      if (!it.opaque && it.c->records.bytes >= 8 * it.member_count) {  // its records, a geometry each, from its ID on
+      if (it.c->records.bytes >= 8 * it.member_count) {  // its records, a geometry each, from its ID on
         any_record = true;
         id = it.c->records.offset / 8;
         e.record_table = record_at;
         e.record_count = it.member_count;
         for (uint32_t j = 0; j < it.member_count; ++j) {
           const Member& m = members[it.member_first + j];
-          const uint32_t entry[2] = {m.s->soup.offset, m.mask_record};
-          memcpy(upload_bytes_at + record_at, entry, 8);
-          record_at += 8;
+          const uint32_t entry[3] = {m.s->soup.offset, m.mask_record, SectionAlbedoRecord(*m.s)};
+          memcpy(upload_bytes_at + record_at, entry, sizeof(entry));
+          record_at += draws::kCharacterRecordBytes;
           stats_.draws_masked += m.mask_record != 0;
         }
       }
-    } else if (!it.opaque && it.mask_record != 0) {  // its ID names its mesh record, which its first instance writes
+    } else if (it.s->record.bytes != 0) {  // its ID names its mesh record, which its first instance writes
       any_record = true;
       id = it.s->record.offset / 8;
+      record_flag = draws::kItemRecord;
       e.soup_first = it.s->soup.offset;
       e.mask_record = it.mask_record;
-      ++stats_.draws_masked;
+      e.albedo_record = SectionAlbedoRecord(*it.s);
+      stats_.draws_masked += it.mask_record != 0;
     }
     const uint32_t mask = d.casts ? draws::kAllInstances : draws::kAllInstances & ~draws::kCasters;
     e.id_mask = (id & 0xFFFFFFu) | (mask << 24);
     e.stage_offset = d.stage;
     e.stage_stamp = d.stage_stamp;
-    e.flags = d.skinned ? draws::kItemCharacter : 0;
+    e.flags = (d.skinned ? draws::kItemCharacter : 0) | record_flag;
     table[k] = e;
     // What each of its instances in the draw ring is (build 3 (7): a guard's note or a failed check names it).
     const RingInfo info = {it.key,
@@ -892,10 +902,14 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       stats_.characters_refit += it.work == Work::kRefit;
     }
   }
-  if (any_record) Use(list, records_, &work->mesh_records, ListWork::State::kUav);
+  if (any_record) {
+    Use(list, records_, &work->mesh_records, ListWork::State::kUav);
+    Use(list, albedo_records_, &work->albedo_records, ListWork::State::kUav);
+  }
   draws::RecordInstances(list, batch_upload_->GetGPUVirtualAddress() + upload,
                          static_cast<uint32_t>(items.size()), draw_instances_->GetGPUVirtualAddress(), block,
-                         list_instances, stage_va, any_record ? records_->GetGPUVirtualAddress() : 0, work_va,
+                         list_instances, stage_va, any_record ? records_->GetGPUVirtualAddress() : 0,
+                         any_record ? albedo_records_->GetGPUVirtualAddress() : 0, work_va,
                          counters.offset + draws::kCounterBytes * geometry_items);
   EndTiming(list, work, timing, kDraws);
   scratch_alloc_.Free(batch_scratch, frame_);
@@ -956,6 +970,7 @@ void Manager::DropSections() {
     if (s.blas.bytes != 0) blas_alloc_.Free(s.blas, frame_);
     if (s.prior.bytes != 0) blas_alloc_.Free(s.prior, frame_);
     if (s.record.bytes != 0) records_alloc_.Free(s.record, frame_);
+    if (s.albedo != kNoWord) section_alloc_.Free({s.albedo * 256, 256}, frame_);
     ++stats_.sections_dropped;
     it = sections_.erase(it);
   }

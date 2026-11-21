@@ -26,7 +26,9 @@
 //                      (a ray hit), 2 facing away from the sun with no ray, 3 the sky.
 //   SunVS / SunPS:     the game's form (PIXEL=1): a full-screen triangle over the view rect (the game's viewport and
 //                      scissor) writing the visibility into .x and .y of the light attenuation texture (the pipeline's
-//                      write mask), 0 where facing away, 1 for the sky.
+//                      write mask), 0 where facing away, 1 for the sky; and, when it is the first of our passes in
+//                      its view's frame, the sections' albedo at one cell of a grid (section_albedo.hlsli, stage 4:
+//                      G-buffer C t7, the albedo records t8, the sections' slots u2, constants [10] and [11]).
 // SPDX-License-Identifier: MIT
 
 #include "view_layout.h"
@@ -38,7 +40,12 @@ RaytracingAccelerationStructure Scene : register(t3);
 ByteAddressBuffer Records : register(t4);     // alpha.hlsli
 ByteAddressBuffer UvSoup : register(t5);
 ByteAddressBuffer Masks : register(t6);
-#if !PIXEL
+#if PIXEL
+// Stage 4 (section_albedo.hlsli): the sections' albedo sampled where they are seen.
+Texture2D<float4> GBufferC : register(t7);      // the game's sRGB view: the base colour, linear
+ByteAddressBuffer AlbedoRecords : register(t8);
+RWByteAddressBuffer SectionAlbedo : register(u2);
+#else
 RWByteAddressBuffer Out : register(u0);
 #if DETAIL
 RWByteAddressBuffer Detail : register(u1);  // the test's diagnosis: 32 bytes a pixel, the ray's committed hit
@@ -60,9 +67,17 @@ cbuffer Constants : register(b0, space99) {
   uint alpha_records;   // alpha.hlsli's limits (build 3 (8))
   uint alpha_uv_slots;
   uint alpha_mask_slots;
+#if PIXEL
+  uint unused8, unused9;  // the AO's strength and power
+  uint sample_cell;    // section_albedo.hlsli
+  uint section_slots;
+#endif
 };
 
 #include "alpha.hlsli"
+#if PIXEL
+#include "section_albedo.hlsli"
+#endif
 
 float3 Unproject(float2 ndc, float device_z) {
   const float4 h = ndc.x * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD] + ndc.y * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 1] +
@@ -137,6 +152,7 @@ float4 SunVS(uint id : SV_VertexID) : SV_Position {
 }
 
 float4 SunPS(float4 position : SV_Position) : SV_Target {
+  SampleSection(uint2(position.xy));
   uint4 detail0, detail1;
   const uint v = SunVisibility(uint2(position.xy), detail0, detail1);
   const float visibility = v == kVisible || v == kSky ? 1 : 0;

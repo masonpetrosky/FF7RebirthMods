@@ -69,11 +69,34 @@ struct Inputs {
   // scissors (GameState) are put back after it. Otherwise the pass draws over the game's viewport and scissor.
   bool own_rect = false;
   D3D12_VIEWPORT viewport = {};
+  // Stage 4 (section_albedo.hlsli): the sections' albedo sampled at one cell of the grid, `sample_cell`
+  // (survey::kNoSampleCell: none), from G-buffer C (the game's sRGB view of it, a descriptor in its heap; when the draw
+  // binds none, any of its descriptors, never read) through AlbedoRecords into `sections` (`section_slots` of them,
+  // writable); both ours.
+  D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_c = {};
+  D3D12_GPU_VIRTUAL_ADDRESS albedo_records = 0, sections = 0;
+  uint32_t sample_cell = 0xFFFFFFFFu, section_slots = 0;
+
+  // Ours from the scene at the light draw (capture::Manager::SceneView, which AtLightDraw fills): its TLAS, the alpha
+  // test's buffers and limits, the albedo records, the sections' slots and the cell this pass samples.
+  template <class SceneView>
+  void TakeScene(const SceneView& s) {
+    tlas = s.tlas;
+    records = s.records;
+    uv_soup = s.uv_soup;
+    masks = s.masks;
+    for (int i = 0; i < 3; ++i) alpha_limits[i] = s.alpha_limits[i];
+    albedo_records = s.albedo_records;
+    sections = s.sections;
+    section_slots = s.section_slots;
+    sample_cell = s.sample_cell;
+  }
 };
 
-// The shaders' constants (b0 space99): sun_shadow.hlsl's eight, or ao.hlsl's ten; [4] (out_pitch, the compute forms'
-// only) is 0. The offline test's compute forms take the same with their pitch in [4].
-constexpr uint32_t kConstants = 10;
+// The shaders' constants (b0 space99): sun_shadow.hlsl's eight, or ao.hlsl's ten, then the sampling's two ([10] the
+// cell, [11] the slots); [4] (out_pitch, the compute forms' only) is 0. The offline test's compute forms take the same
+// with their pitch in [4].
+constexpr uint32_t kConstants = 12;
 void PackConstants(const Inputs& in, uint32_t constants[kConstants]);
 
 class Pass {

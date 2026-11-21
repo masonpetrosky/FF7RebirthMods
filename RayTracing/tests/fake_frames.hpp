@@ -104,6 +104,8 @@ class FakeFrames {
   bool late_base_list = false;
   // A lighting list after the frame's list: the scene of the frame's view at the sun's draw, as in game (no pass).
   bool sun_scene = false;
+  // When set, runs in that list where our pass would (after the scene, the game's heap bound), with the scene.
+  std::function<void(ID3D12GraphicsCommandList*, const capture::Manager::SceneView&)> at_sun_draw;
   std::function<void()> lighting;     // when set, runs after the frame's lists and before its present
   std::function<void()> after_frame;  // when set, runs once the GPU is done with a frame, before its checks are taken
 
@@ -293,6 +295,7 @@ class FakeFrames {
     const bool built =
         manager_.AtLightDraw(*list, &work, view->GetGPUVirtualAddress(), depth_info.view_key, &scene, &why);
     check_(built, "the sun's draw has no scene: " + why);
+    if (built && at_sun_draw) at_sun_draw(*list, scene);
     manager_.AtPassDone(*list, &work);
     manager_.AtClose(*list, &work);
     (*list)->Close();

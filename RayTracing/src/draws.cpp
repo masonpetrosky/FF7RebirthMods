@@ -31,7 +31,7 @@ constexpr UINT kConstants = 26;
 // Root parameters (draw_geometry.hlsl's registers).
 enum : UINT {
   kIndices, kPositions, kSkin, kBones, kScene, kPrimitive, kView, kSoup, kInstances, kCounters, kConsts,
-  kUvs, kMaskTexture, kSoupUv, kMasks, kRecords, kStageOut, kStaged, kItems, kParams
+  kUvs, kMaskTexture, kSoupUv, kMasks, kRecords, kStageOut, kStaged, kItems, kAlbedoRecords, kParams
 };
 // Constants (draw_geometry.hlsl's Constants), by index.
 enum : uint32_t {
@@ -75,6 +75,7 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   params[kStageOut] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 6);
   params[kStaged] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 7);
   params[kItems] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 8);
+  params[kAlbedoRecords] = compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 7);
   // The masks are sampled bilinearly with wrapping, as the game's View_SharedAnisotropic4XWrappedSampler wraps.
   D3D12_STATIC_SAMPLER_DESC sampler = {};
   sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -231,7 +232,8 @@ void RecordBatchGeometry(ID3D12GraphicsCommandList* list, const Geometry& g, con
 void RecordInstances(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS items, uint32_t item_count,
                      D3D12_GPU_VIRTUAL_ADDRESS instances, uint32_t first, uint32_t instance_count,
                      D3D12_GPU_VIRTUAL_ADDRESS staged, D3D12_GPU_VIRTUAL_ADDRESS records,
-                     D3D12_GPU_VIRTUAL_ADDRESS counters, uint32_t guard_offset) {
+                     D3D12_GPU_VIRTUAL_ADDRESS albedo_records, D3D12_GPU_VIRTUAL_ADDRESS counters,
+                     uint32_t guard_offset) {
   if (item_count == 0 || instance_count == 0) return;
   list->SetComputeRootSignature(g_root);
   list->SetPipelineState(g_instances);
@@ -240,6 +242,7 @@ void RecordInstances(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS 
   list->SetComputeRootUnorderedAccessView(kInstances, instances);
   list->SetComputeRootUnorderedAccessView(kCounters, counters);
   if (records != 0) list->SetComputeRootUnorderedAccessView(kRecords, records);
+  if (albedo_records != 0) list->SetComputeRootUnorderedAccessView(kAlbedoRecords, albedo_records);
   uint32_t constants[kConstants] = {};
   constants[kIndexCount] = item_count;
   constants[kCountersOffset] = guard_offset;

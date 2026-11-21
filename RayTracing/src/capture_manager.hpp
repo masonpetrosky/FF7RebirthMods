@@ -64,6 +64,8 @@ struct Settings {
   uint32_t mask_slots = 1024;
   // Stage 4: the environment's base colour and metallic, a tile of 16 KB a material (survey::kAlbedoTileBytes).
   uint32_t albedo_tiles = 4096;
+  // Stage 4: the characters' and props' sections' albedo, a slot of 32 bytes a section (survey::kSectionBytes).
+  uint32_t albedo_sections = 4096;
   // Stage 2, the scene every frame: the characters' and props' sections are kept with their BLASes (a character is
   // skinned again and its BLAS refit every frame, built again every character_rebuild_frames), and at the sun's draw
   // the environment's instances and the TLAS of the view are built.
@@ -156,7 +158,7 @@ struct ListWork {
   State survey = State::kCommon, copies = State::kCommon, work = State::kCommon, soup = State::kCommon,
         soup_uv = State::kCommon, masks = State::kCommon, mesh_records = State::kCommon,
         scene_instances = State::kCommon, draw_instances = State::kCommon, stage = State::kCommon,
-        albedo = State::kCommon, albedo_records = State::kCommon;
+        albedo = State::kCommon, albedo_records = State::kCommon, sections = State::kCommon;
   // As a new one, but its vectors keep their storage (a list's work is cleared at every submission and reset: session
   // 25 found the draws and the rest regrown every frame on the RHI thread). A vector not named here is made anew.
   void Clear() {
@@ -267,6 +269,10 @@ class Manager {
   struct SceneView {
     D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;
     uint32_t alpha_limits[3] = {};  // AlphaLimits
+    // Stage 4: the albedo records and the sections' slots (writable), and the cell the pass samples: the first pass
+    // of a view's frame (the one that built its scene) samples, the others not (survey::kNoSampleCell).
+    D3D12_GPU_VIRTUAL_ADDRESS albedo_records = 0, sections = 0;
+    uint32_t sample_cell = 0xFFFFFFFFu, section_slots = 0;
   };
   // The sizes of what alpha.hlsli reads (build 3 (8)): mesh records, UV soup slots, mask slots.
   void AlphaLimits(uint32_t limits[3]) const {
@@ -315,6 +321,10 @@ class Manager {
     uint64_t masks_no_room = 0;
     // Albedo (stage 4): the same for the base colour and metallic: materials with a tile, without a base colour.
     uint64_t albedo_rounds = 0, albedo_rounds_claimed = 0, albedo_tiles = 0, albedo_none = 0, albedo_no_room = 0;
+    // The sections' albedo (stage 4): slots taken, wanted with none free, cleared for their new section; scenes whose
+    // pass sampled; sections with no mesh record (no room: no albedo either).
+    uint64_t section_slots_taken = 0, section_no_room = 0, section_resets = 0, section_samplings = 0;
+    uint64_t draw_records_no_room = 0;
     // Masked characters and props: sections drawn with their mask, masks copied, sections left opaque for want of a
     // pool slot or record.
     uint64_t draws_masked = 0, draw_masks_copied = 0, draw_masks_no_room = 0;
@@ -389,6 +399,12 @@ class Manager {
   // Per mesh record its albedo record (uint each: 0, survey::kAlbedoNone or kAlbedoTile | tile), indexed as records().
   ID3D12Resource* albedo_records() const { return albedo_records_; }
   uint32_t albedo_tiles() const { return albedo_tiles_; }
+  // The sections' albedo slots (survey::kSectionBytes each: section_albedo.hlsli) and their count.
+  ID3D12Resource* section_albedo() const { return section_albedo_; }
+  uint32_t section_slots() const { return section_slots_; }
+  uint32_t section_slots_in_use() const { return static_cast<uint32_t>(section_alloc_.in_use() / 256); }
+  // The slots the kept sections hold (for the offline tests).
+  std::vector<uint32_t> SectionSlots();
   // The TLAS the last check traced (its view's scene), and that scene's instances: 64 bytes each in instances() from
   // instances_offset() on.
   ID3D12Resource* tlas() const { return check_region_ < kSceneRegions ? scene_tlas_[check_region_] : nullptr; }
@@ -786,6 +802,7 @@ class Manager {
   ID3D12Resource* masks_ = nullptr;  // the mask pool: settings_.mask_slots slots of survey::kMaskSlotBytes
   ID3D12Resource* albedo_ = nullptr;          // the albedo tiles: settings_.albedo_tiles of survey::kAlbedoTileBytes
   ID3D12Resource* albedo_records_ = nullptr;  // per mesh record its albedo record: kRecords of 4 bytes
+  ID3D12Resource* section_albedo_ = nullptr;  // the sections' albedo: section_slots_ of survey::kSectionBytes
   ID3D12Resource* records_ = nullptr;  // mesh records: kRecords of 8 bytes
   static constexpr uint32_t kRecords = 1u << 20;  // an instance's ID (24 bits) holds a record index
   ID3D12Resource* blas_ = nullptr;
@@ -932,7 +949,8 @@ class Manager {
     bool opaque = true;     // its BLAS was built opaque (no mask then)
     uint32_t triangles = 0;
     Range soup, blas;       // soup in triangles
-    Range record;           // a masked section's mesh record (a 256-byte piece of records_)
+    Range record;           // its mesh record (a 256-byte piece of records_)
+    uint32_t albedo = 0xFFFFFFFFu;  // stage 4: its slot in section_albedo_ (none yet: ~0)
     uint64_t built = 0;     // the frame it was last built (0: never)
     uint32_t uses = 0;           // the frames it was taken in since it was last built
     uint32_t rebuild_after = 0;  // ... after how many it is due to be built again
@@ -1058,6 +1076,9 @@ class Manager {
   static_assert(kSceneDrawSlots <= kMaxDrawInstances, "a scene region holds the environment and kMaxDrawInstances");
   static constexpr uint32_t kBlockTableBytes = static_cast<uint32_t>(16 + 16 * kMaxDrawBlocks);  // header, entries
   static constexpr uint32_t kBlockTableAt = (1u << 20) - ((kBlockTableBytes + 255) & ~255u);  // in kTableHalf
+  // Before the block table, the slots the scene's Reset clears (RecordSectionAlbedo): kSceneResets, a uint each. The
+  // environment's BLAS tables end before it.
+  static constexpr uint32_t kSceneResets = 1024, kResetTableAt = kBlockTableAt - 4 * kSceneResets;
   // A scene's table filled now (its list being submitted, or ours about to be): the blocks of its view submitted so
   // far, its draws and total set.
   void FillScene(uint32_t region);
@@ -1125,10 +1146,24 @@ class Manager {
   uint32_t copies_bytes_ = 0, work_bytes_ = 0, soup_triangles_ = 0;
   uint32_t mask_slots_ = 0;  // Settings::mask_slots, the pool's slots
   uint32_t albedo_tiles_ = 0;  // Settings::albedo_tiles
+  uint32_t section_slots_ = 0;  // Settings::albedo_sections
   uint64_t blas_bytes_ = 0, scratch_bytes_ = 0;
   Allocator copies_alloc_, work_alloc_, soup_alloc_, blas_alloc_, scratch_alloc_, bulk_alloc_;
   Allocator mask_alloc_;  // pool slots, 256 "bytes" each: rounds take kMaskClaims in one piece and give back each
   Allocator albedo_alloc_;  // the same for the albedo tiles
+  Allocator section_alloc_;  // the sections' albedo slots, 256 "bytes" each
+  // Stage 4: slots taken by a new section since the last scene (cleared by the next scene's Reset, kSceneResets at
+  // most a scene); the samplings so far (their cells: survey::SectionSampleCell); the Reset and Finalize pipelines.
+  std::vector<uint32_t> section_resets_;
+  uint32_t section_samplings_ = 0;
+  ID3D12RootSignature* section_root_ = nullptr;
+  ID3D12PipelineState* section_reset_pso_ = nullptr;
+  ID3D12PipelineState* section_finalize_pso_ = nullptr;
+  // A section's albedo record (survey::kAlbedoSection | its slot), its slot taken now if it has none; 0 without room.
+  uint32_t SectionAlbedoRecord(Section& s);
+  // At a scene's build (RecordScene): new slots cleared, then every slot's sums since the last one taken into its
+  // average (section_albedo.hlsl), with `table_region` the scene's (its reset list).
+  void RecordSectionAlbedo(ID3D12GraphicsCommandList* list, ListWork* work, uint32_t table_region);
   Allocator records_alloc_;
   ID3D12RootSignature* records_root_ = nullptr;
   ID3D12PipelineState* records_pso_ = nullptr;

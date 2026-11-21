@@ -14,16 +14,29 @@
 //    differences: median at most 0.02, 90th percentile at most 0.08 (a 64-texel tile against the full texture's
 //    detail); and below the same numbers for each material's mean colour in place of its texels (so the UVs pick the
 //    right texels);
-//  - coverage: at least 99% of those environment hits have their material's tile.
-// albedo_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer B raw> <G-buffer C raw>
-//             [--gbv] [--image <file>]
-//   The raws are tools/rdc_textures.py's mip 0 of G-buffer B and G-buffer C (B8G8R8A8) at the sun's draw 14481.
+//  - coverage: at least 99% of those environment hits have their material's tile;
+//  - the pool over later rounds: its tiles in use stay the groups' own.
+// Then the characters' and props' sections (docs/plan.md, "Design: the characters and props"):
+//  - 256 frames' sampling at the sun's draw (section_albedo.hlsl's compute form, at the cell each frame's scene gives:
+//    every cell once): each section's average against the CPU's blend of the same samples (the same sample counts,
+//    within 1e-5; the CPU takes G-buffer C's colours as the GPU decodes them, tests/srgb_table.hlsl) and against the
+//    plain mean of the G-buffer's albedo over its pixels (within 0.01, sections with at least 16 samples); the
+//    per-pixel spread reported;
+//  - primary rays on the characters' and props' pixels: their sections' averages against the G-buffer's, nearer than
+//    the neutral grey (median and 90th percentile);
+//  - the AO pass in game form at its stand-in draw (tests/pixel_pass.hpp) samples exactly what the compute form does;
+//  - sections dropped give their slots back, and slots taken again start cleared.
+// albedo_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw> <G-buffer B raw>
+//             <G-buffer C raw> [--gbv] [--image <file>]
+//   The raws are tools/rdc_textures.py's mip 0 of G-buffer A (R10G10B10A2), B and C (B8G8R8A8) at the sun's draw
+//   14481.
 //   --image: per pixel of the view rect ours and the G-buffer's albedo (linear float3 each) and the probe's code
-//   (uint32: 0 no environment hit, 1 the neutral grey, 2 + tile), after uint32 width and height.
+//   (uint32, tests/albedo_probe.hlsl), after uint32 width and height.
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -41,6 +54,9 @@
 #include "fake_game.hpp"
 #include "gpu.hpp"
 #include "kAlbedoProbe.h"
+#include "kSectionSample.h"
+#include "kSrgbTable.h"
+#include "pixel_pass.hpp"
 #include "survey.hpp"
 #include "textures.hpp"
 #include "view_layout.h"
@@ -48,6 +64,13 @@
 namespace {
 
 using ff7rt::PassKind;
+using ff7rt::test::CheckPixelPass;
+using ff7rt::test::PassTexture;
+using ff7rt::test::PixelPassResult;
+
+// tests/albedo_probe.hlsl's codes.
+constexpr uint32_t kProbeNone = 0, kProbeNeutral = 1, kProbeTile = 2, kProbeSection = 0x40000000u;
+constexpr uint32_t kSampleGrid = ff7rt::survey::kSectionGrid;
 
 // A material the base pass's batch draws (expected.txt): its group element, its index, its textures' resource ids
 // (-1: none) and the meshlets that draw it.
@@ -99,14 +122,14 @@ float Quantile(std::vector<float> v, float q) {
 
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps the lines before it
-  if (argc < 7) {
+  if (argc < 8) {
     std::printf("usage: albedo_test <survey reference> <depth folder> <View cbuffer> <draws reference> "
-                "<G-buffer B raw> <G-buffer C raw> [--gbv] [--image <file>]\n");
+                "<G-buffer A raw> <G-buffer B raw> <G-buffer C raw> [--gbv] [--image <file>]\n");
     return 2;
   }
   bool gbv = false;
   std::string image;
-  for (int i = 7; i < argc; ++i) {
+  for (int i = 8; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image = argv[++i];
   }
@@ -153,8 +176,10 @@ int main(int argc, char** argv) {
   ff7rt::test::FakeFrames frames(gpu, game, manager, check, &draws);
   const bool loaded = frames.Load(argv[2], argv[3]);
   const uint32_t width = frames.width, height = frames.height;
-  const std::vector<uint8_t> gbuffer_b = ff7rt::test::ReadFile(argv[5]), gbuffer_c = ff7rt::test::ReadFile(argv[6]);
-  if (!loaded || gbuffer_b.size() < size_t{width} * height * 4 || gbuffer_c.size() < size_t{width} * height * 4) {
+  const std::vector<uint8_t> gbuffer_a = ff7rt::test::ReadFile(argv[5]), gbuffer_b = ff7rt::test::ReadFile(argv[6]),
+                             gbuffer_c = ff7rt::test::ReadFile(argv[7]);
+  const size_t texels = size_t{width} * height * 4;
+  if (!loaded || gbuffer_a.size() < texels || gbuffer_b.size() < texels || gbuffer_c.size() < texels) {
     std::printf("missing inputs\n");
     return 2;
   }
@@ -308,15 +333,17 @@ int main(int argc, char** argv) {
               tiles_checked, worst_mean, worst_texel, static_cast<unsigned long long>(texels_spec),
               static_cast<unsigned long long>(texels_nvidia), tiles_checked * kSide * kSide);
 
-  // Primary rays from the camera through the last check's TLAS.
+  // Primary rays from the camera (tests/albedo_probe.hlsl) through the last check's TLAS (run right after a check,
+  // while its characters' BLASes are in their quarantine): per pixel of the view rect our albedo (float3) and its
+  // code.
   D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0,
                                    D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
   const auto none = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
   std::vector<D3D12_ROOT_PARAMETER1> params = {ff7rt::compute::RootTable(&range)};
-  for (UINT i = 3; i <= 8; ++i) params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i, 0, none));
+  for (UINT i = 3; i <= 9; ++i) params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i, 0, none));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, none));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, none));
-  params.push_back(ff7rt::compute::RootConstants(0, 99, 6));
+  params.push_back(ff7rt::compute::RootConstants(0, 99, 7));
   ID3D12RootSignature* root = ff7rt::compute::MakeRootSignature(gpu.device, params, "albedo probe", &error);
   ID3D12PipelineState* pso =
       root == nullptr
@@ -332,45 +359,112 @@ int main(int argc, char** argv) {
   gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap));
   gpu.device->CreateShaderResourceView(frames.depth, nullptr, heap->GetCPUDescriptorHandleForHeapStart());
   ID3D12Resource* out = gpu.Uav(size_t{width} * height * 16);
-  gpu.Run([&](ID3D12GraphicsCommandList* list) {
-    list->SetDescriptorHeaps(1, &heap);
+  // The probe against `tlas` with `depth` the scene depth's descriptor in the bound heap.
+  const auto record_probe = [&](ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE depth,
+                                D3D12_GPU_VIRTUAL_ADDRESS tlas, uint32_t environment_instances) {
     list->SetComputeRootSignature(root);
     list->SetPipelineState(pso);
-    list->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
-    list->SetComputeRootShaderResourceView(1, manager.tlas()->GetGPUVirtualAddress());
+    list->SetComputeRootDescriptorTable(0, depth);
+    list->SetComputeRootShaderResourceView(1, tlas);
     list->SetComputeRootShaderResourceView(2, manager.records()->GetGPUVirtualAddress());
     list->SetComputeRootShaderResourceView(3, manager.soup_uv()->GetGPUVirtualAddress());
     list->SetComputeRootShaderResourceView(4, manager.masks()->GetGPUVirtualAddress());
     list->SetComputeRootShaderResourceView(5, manager.albedo_records()->GetGPUVirtualAddress());
     list->SetComputeRootShaderResourceView(6, manager.albedo()->GetGPUVirtualAddress());
-    list->SetComputeRootUnorderedAccessView(7, out->GetGPUVirtualAddress());
-    list->SetComputeRootConstantBufferView(8, frames.view->GetGPUVirtualAddress());
-    uint32_t constants[6] = {width};
+    list->SetComputeRootShaderResourceView(7, manager.section_albedo()->GetGPUVirtualAddress());
+    list->SetComputeRootUnorderedAccessView(8, out->GetGPUVirtualAddress());
+    list->SetComputeRootConstantBufferView(9, frames.view->GetGPUVirtualAddress());
+    uint32_t constants[7] = {width};
     manager.AlphaLimits(constants + 1);
     constants[4] = manager.albedo_tiles();
-    constants[5] = traced.instances;
-    list->SetComputeRoot32BitConstants(9, 6, constants, 0);
+    constants[5] = environment_instances;
+    constants[6] = manager.section_slots();
+    list->SetComputeRoot32BitConstants(10, 7, constants, 0);
     list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-  });
-  const std::vector<uint32_t> probe = gpu.ReadArray<uint32_t>(out, size_t{width} * height * 4);
+  };
+  const auto run_probe = [&](uint32_t environment_instances) {
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      list->SetDescriptorHeaps(1, &heap);
+      record_probe(list, heap->GetGPUDescriptorHandleForHeapStart(), manager.tlas()->GetGPUVirtualAddress(),
+                   environment_instances);
+    });
+    return gpu.ReadArray<uint32_t>(out, size_t{width} * height * 4);
+  };
+  const std::vector<uint32_t> probe = run_probe(traced.instances);
   float rect[4];  // min x, y; size x, y
   memcpy(rect, frames.view_bytes.data() + FF7RT_VIEW_RECT_MIN, 8);
   memcpy(rect + 2, frames.view_bytes.data() + FF7RT_VIEW_SIZE_AND_INV_SIZE, 8);
   const uint32_t rx = static_cast<uint32_t>(rect[0]), ry = static_cast<uint32_t>(rect[1]);
   const uint32_t rw = std::min(static_cast<uint32_t>(rect[2]), width - rx),
                  rh = std::min(static_cast<uint32_t>(rect[3]), height - ry);
+  // G-buffer C's colours as the GPU decodes them (tests/srgb_table.hlsl): its sRGB decode is not the formula's to the
+  // last bit, and the sections' sums quantize what it gives.
+  float srgb[256] = {};
+  {
+    std::vector<uint8_t> ramp(256 * 4, 0);
+    for (uint32_t i = 0; i < 256; ++i) ramp[i * 4 + 2] = static_cast<uint8_t>(i);  // B8G8R8A8: red is byte 2
+    ID3D12Resource* ramp_texture =
+        ff7rt::test::UploadTexture(gpu, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, 256, 1, {ramp});
+    D3D12_DESCRIPTOR_RANGE1 ramp_range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0,
+                                          D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
+    ID3D12RootSignature* ramp_root = ff7rt::compute::MakeRootSignature(
+        gpu.device,
+        {ff7rt::compute::RootTable(&ramp_range), ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, none)},
+        "sRGB table", &error);
+    ID3D12PipelineState* ramp_pso =
+        ramp_root == nullptr ? nullptr
+                             : ff7rt::compute::MakePipeline(gpu.device, ramp_root, kSrgbTable, sizeof(kSrgbTable),
+                                                            "sRGB table", &error);
+    ID3D12DescriptorHeap* ramp_heap = nullptr;
+    gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&ramp_heap));
+    if (ramp_texture == nullptr || ramp_pso == nullptr || ramp_heap == nullptr) {
+      std::printf("the sRGB table could not be made: %s\n", error.c_str());
+      return 2;
+    }
+    gpu.device->CreateShaderResourceView(ramp_texture, nullptr, ramp_heap->GetCPUDescriptorHandleForHeapStart());
+    ID3D12Resource* table = gpu.Uav(256 * 4);
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      list->SetDescriptorHeaps(1, &ramp_heap);
+      list->SetComputeRootSignature(ramp_root);
+      list->SetPipelineState(ramp_pso);
+      list->SetComputeRootDescriptorTable(0, ramp_heap->GetGPUDescriptorHandleForHeapStart());
+      list->SetComputeRootUnorderedAccessView(1, table->GetGPUVirtualAddress());
+      list->Dispatch(4, 1, 1);
+    });
+    const std::vector<float> decoded = gpu.ReadArray<float>(table, 256);
+    float most = 0;
+    uint32_t differ = 0;
+    for (uint32_t i = 0; i < 256; ++i) {
+      srgb[i] = decoded[i];
+      const float off = std::fabs(decoded[i] - FromSrgb(i / 255.0f));
+      most = std::max(most, off);
+      differ += off > 1e-6f;
+    }
+    std::printf("the GPU's sRGB decode against the formula: %u of the 256 values off by more than 1e-6, by at most "
+                "%.6f\n",
+                differ, most);
+    for (IUnknown* u : std::initializer_list<IUnknown*>{ramp_texture, ramp_root, ramp_pso, ramp_heap, table})
+      ff7rt::compute::Release(u);
+  }
+  // The G-buffer's albedo at (x, y) of the view rect: C's colour (as the GPU decodes it) x (1 - B's metallic), linear.
+  const auto game_albedo_at = [&](uint32_t x, uint32_t y, float albedo[3]) {
+    const size_t g = (size_t{ry + y} * width + rx + x) * 4;
+    const float metal = gbuffer_b[g + 2] / 255.0f;
+    albedo[0] = srgb[gbuffer_c[g + 2]] * (1 - metal);
+    albedo[1] = srgb[gbuffer_c[g + 1]] * (1 - metal);
+    albedo[2] = srgb[gbuffer_c[g]] * (1 - metal);
+  };
+  const auto difference = [](const float* a, const float* b) {
+    return std::max({std::fabs(a[0] - b[0]), std::fabs(a[1] - b[1]), std::fabs(a[2] - b[2])});
+  };
   std::vector<float> per_texel, per_material, picture;
-  uint32_t no_hit = 0, neutral = 0;
+  uint32_t no_hit = 0, neutral = 0, draw_hits = 0;
   if (!image.empty()) picture.reserve(size_t{rw} * rh * 7);
   for (uint32_t y = 0; y < rh; ++y)
     for (uint32_t x = 0; x < rw; ++x) {
       const uint32_t* p = probe.data() + (size_t{y} * width + x) * 4;
-      const size_t g = (size_t{ry + y} * width + rx + x) * 4;
-      const float metal = gbuffer_b[g + 2] / 255.0f;
-      const float game_albedo[3] = {FromSrgb(gbuffer_c[g + 2] / 255.0f) * (1 - metal),
-                                    FromSrgb(gbuffer_c[g + 1] / 255.0f) * (1 - metal),
-                                    FromSrgb(gbuffer_c[g] / 255.0f) * (1 - metal)};
-      float ours[3];
+      float game_albedo[3], ours[3];
+      game_albedo_at(x, y, game_albedo);
       memcpy(ours, p, 12);
       if (!image.empty()) {
         picture.insert(picture.end(), ours, ours + 3);
@@ -379,31 +473,31 @@ int main(int argc, char** argv) {
         memcpy(&code, &p[3], 4);
         picture.push_back(code);
       }
-      if (p[3] == 0) {
+      const uint32_t code = p[3];
+      if (code == kProbeNone) {
         ++no_hit;
-        continue;
-      }
-      if (p[3] == 1) {
+      } else if (code == kProbeNeutral) {
         ++neutral;
-        continue;
+      } else if (code >= kProbeTile && code < kProbeSection) {
+        const uint32_t tile = code - kProbeTile;
+        float mean[3];
+        for (int k = 0; k < 3; ++k) {
+          const auto it = tile_mean_linear[k].find(tile);
+          mean[k] = it == tile_mean_linear[k].end() ? 0.35f : it->second;
+        }
+        per_texel.push_back(difference(ours, game_albedo));
+        per_material.push_back(difference(mean, game_albedo));
+      } else {
+        ++draw_hits;
       }
-      const uint32_t tile = p[3] - 2;
-      float d_texel = 0, d_material = 0;
-      for (int k = 0; k < 3; ++k) {
-        d_texel = std::max(d_texel, std::fabs(ours[k] - game_albedo[k]));
-        const auto it = tile_mean_linear[k].find(tile);
-        d_material = std::max(d_material, std::fabs((it == tile_mean_linear[k].end() ? 0.35f : it->second) -
-                                                    game_albedo[k]));
-      }
-      per_texel.push_back(d_texel);
-      per_material.push_back(d_material);
     }
   const size_t hits = per_texel.size() + neutral;
   const float median = Quantile(per_texel, 0.5f), p90 = Quantile(per_texel, 0.9f);
   const float median_material = Quantile(per_material, 0.5f), p90_material = Quantile(per_material, 0.9f);
-  std::printf("primary rays: %u x %u pixels, %zu environment hits (%u not), %zu with their tile (%.2f%%), %u the "
-              "neutral grey\n",
-              rw, rh, hits, no_hit, per_texel.size(), hits == 0 ? 0.0 : 100.0 * per_texel.size() / hits, neutral);
+  std::printf("primary rays: %u x %u pixels, %zu environment hits, %zu with their tile (%.2f%%), %u the neutral grey; "
+              "%u character and prop hits; %u no hit\n",
+              rw, rh, hits, per_texel.size(), hits == 0 ? 0.0 : 100.0 * per_texel.size() / hits, neutral, draw_hits,
+              no_hit);
   std::printf("  our albedo against the G-buffer's (largest channel difference): median %.4f, 90th percentile %.4f; "
               "each material's mean colour in its place: median %.4f, 90th percentile %.4f\n",
               median, p90, median_material, p90_material);
@@ -440,6 +534,303 @@ int main(int argc, char** argv) {
   check(held_tiles() == held_before && manager.albedo_tiles_in_use() == held_before,
         "the pool's tiles in use are not the groups' own");
 
+  // The characters' and props' sections. Their G-buffers as the game's light draws read them: A (the AO pass in game
+  // form reads its normals), B, and C through an sRGB view, in the game's heap: for SampleCS the scene depth, A, B and
+  // C; for the pass in game form its own five (tests/pixel_pass.hpp).
+  ID3D12Resource* gbuffer_a_texture =
+      ff7rt::test::PixelTexture(gpu, gbuffer_a, width, height, DXGI_FORMAT_R10G10B10A2_UNORM);
+  ID3D12Resource* gbuffer_b_texture =
+      ff7rt::test::PixelTexture(gpu, gbuffer_b, width, height, DXGI_FORMAT_B8G8R8A8_UNORM);
+  ID3D12Resource* gbuffer_c_texture =
+      ff7rt::test::PixelTexture(gpu, gbuffer_c, width, height, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+  uint32_t sample_table = 0, pass_table = 0;
+  if (gbuffer_a_texture == nullptr || gbuffer_b_texture == nullptr || gbuffer_c_texture == nullptr ||
+      !game.arena.Take(4, &sample_table) || !game.arena.Take(5, &pass_table)) {
+    std::printf("the G-buffers could not be made\n");
+    return 2;
+  }
+  {
+    uint32_t at = sample_table;
+    for (ID3D12Resource* r : {frames.depth, gbuffer_a_texture, gbuffer_b_texture, gbuffer_c_texture})
+      gpu.device->CreateShaderResourceView(r, nullptr, game.arena.Cpu(at++));
+  }
+  D3D12_DESCRIPTOR_RANGE1 sample_ranges[2] = {
+      {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0},
+      {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0}};
+  std::vector<D3D12_ROOT_PARAMETER1> sample_params = {ff7rt::compute::RootTable(&sample_ranges[0])};
+  for (UINT i = 3; i <= 6; ++i)
+    sample_params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i, 0, none));
+  sample_params.push_back(ff7rt::compute::RootTable(&sample_ranges[1]));
+  sample_params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 8, 0, none));
+  sample_params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, none));
+  sample_params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, none));
+  sample_params.push_back(ff7rt::compute::RootConstants(0, 99, 6));
+  ID3D12RootSignature* sample_root =
+      ff7rt::compute::MakeRootSignature(gpu.device, sample_params, "section sampling", &error);
+  ID3D12PipelineState* sample_pso =
+      sample_root == nullptr ? nullptr
+                             : ff7rt::compute::MakePipeline(gpu.device, sample_root, kSectionSample,
+                                                            sizeof(kSectionSample), "section sampling", &error);
+  if (sample_pso == nullptr) {
+    std::printf("%s\n", error.c_str());
+    return 2;
+  }
+  // The compute form of the passes' sampling at `cell` against `tlas`, in a list with the game's heap bound.
+  const auto record_sampling = [&](ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS tlas, uint32_t cell) {
+    list->SetComputeRootSignature(sample_root);
+    list->SetPipelineState(sample_pso);
+    list->SetComputeRootDescriptorTable(0, game.arena.Gpu(sample_table));
+    list->SetComputeRootShaderResourceView(1, tlas);
+    list->SetComputeRootShaderResourceView(2, manager.records()->GetGPUVirtualAddress());
+    list->SetComputeRootShaderResourceView(3, manager.soup_uv()->GetGPUVirtualAddress());
+    list->SetComputeRootShaderResourceView(4, manager.masks()->GetGPUVirtualAddress());
+    list->SetComputeRootDescriptorTable(5, game.arena.Gpu(sample_table + 3));
+    list->SetComputeRootShaderResourceView(6, manager.albedo_records()->GetGPUVirtualAddress());
+    list->SetComputeRootUnorderedAccessView(7, manager.section_albedo()->GetGPUVirtualAddress());
+    list->SetComputeRootConstantBufferView(8, frames.view->GetGPUVirtualAddress());
+    uint32_t constants[6] = {};
+    manager.AlphaLimits(constants);
+    constants[3] = cell;
+    constants[4] = manager.section_slots();
+    list->SetComputeRoot32BitConstants(9, 6, constants, 0);
+    const uint32_t cells_x = (rw + kSampleGrid - 1) / kSampleGrid, cells_y = (rh + kSampleGrid - 1) / kSampleGrid;
+    list->Dispatch((cells_x + 7) / 8, (cells_y + 7) / 8, 1);
+  };
+  const size_t section_bytes = size_t{manager.section_slots()} * ff7rt::survey::kSectionBytes;
+
+  // 256 frames' sampling, each where our pass would run at the sun's draw, with the cell its scene gives; then a frame
+  // whose scene takes the last one's sums in.
+  std::vector<uint32_t> cells;
+  frames.at_sun_draw = [&](ID3D12GraphicsCommandList* list, const ff7rt::capture::Manager::SceneView& scene) {
+    if (scene.sample_cell == ff7rt::survey::kNoSampleCell) return;
+    cells.push_back(scene.sample_cell);
+    record_sampling(list, scene.tlas, scene.sample_cell);
+  };
+  frames.sun_scene = true;
+  for (int i = 0; i < 256; ++i) frames.Run();
+  frames.at_sun_draw = nullptr;
+  frames.Run();
+  frames.sun_scene = false;
+  {
+    std::vector<uint32_t> distinct = cells;
+    std::sort(distinct.begin(), distinct.end());
+    distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
+    check(cells.size() == 256 && distinct.size() == 256,
+          "the samplings took " + std::to_string(cells.size()) + " cells, " + std::to_string(distinct.size()) +
+              " distinct, not every one of the 256");
+  }
+  const std::vector<uint8_t> sections_bytes = gpu.Read(manager.section_albedo(), section_bytes);
+  // Each pixel's section, by a probe through the scene the sampling traced: a frame's own, with the characters and
+  // props the game casts with (a check's scene also holds those drawn for checks alone, which the frames' leave out).
+  // Every hit is taken as a character's or prop's (environment instances 0): only the sections' codes are read.
+  frames.at_sun_draw = [&](ID3D12GraphicsCommandList* list, const ff7rt::capture::Manager::SceneView& scene) {
+    ff7rt::compute::Transition(list, manager.section_albedo(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    record_probe(list, game.arena.Gpu(sample_table), scene.tlas, 0);
+    ff7rt::compute::Transition(list, manager.section_albedo(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  };
+  frames.sun_scene = true;
+  frames.Run();
+  frames.sun_scene = false;
+  frames.at_sun_draw = nullptr;
+  const std::vector<uint32_t> probe_after = gpu.ReadArray<uint32_t>(out, size_t{width} * height * 4);
+  const auto slot_at = [&](uint32_t x, uint32_t y) -> uint32_t {  // ~0: no section there
+    const uint32_t code = probe_after[(size_t{y} * width + x) * 4 + 3];
+    return (code & 0xC0000000u) == kProbeSection ? code & 0x3FFFFFFFu : ~0u;
+  };
+  // The CPU's own: per frame the sums of its cell's pixels by section (in the GPU's fixed point), blended as Finalize
+  // blends; and each section's plain mean over all its pixels.
+  struct Emulated {
+    float average[3] = {}, weight = 0;
+    double sum[3] = {}, square = 0;  // for the plain mean and the spread
+    uint64_t pixels = 0;
+  };
+  std::map<uint32_t, Emulated> emulated;
+  for (const uint32_t cell : cells) {
+    std::map<uint32_t, std::array<uint64_t, 4>> sums;
+    for (uint32_t y = (cell >> 8) & 0xFFu; y < rh; y += kSampleGrid)
+      for (uint32_t x = cell & 0xFFu; x < rw; x += kSampleGrid) {
+        const uint32_t slot = slot_at(x, y);
+        if (slot == ~0u) continue;
+        float a[3];
+        game_albedo_at(x, y, a);
+        std::array<uint64_t, 4>& s = sums[slot];
+        for (int k = 0; k < 3; ++k)
+          s[k] += static_cast<uint32_t>(std::clamp(a[k], 0.0f, 1.0f) * ff7rt::survey::kSectionSumScale + 0.5f);
+        ++s[3];
+        Emulated& e = emulated[slot];
+        for (int k = 0; k < 3; ++k) e.sum[k] += a[k];
+        e.square += double{a[0]} * a[0] + double{a[1]} * a[1] + double{a[2]} * a[2];
+        ++e.pixels;
+      }
+    for (const auto& [slot, s] : sums) {
+      Emulated& e = emulated[slot];
+      const float n = static_cast<float>(s[3]);
+      const float weight = std::min(e.weight + n, static_cast<float>(ff7rt::survey::kSectionWeightCap));
+      for (int k = 0; k < 3; ++k) {
+        const float mean = static_cast<float>(s[k]) / (n * ff7rt::survey::kSectionSumScale);
+        e.average[k] = e.average[k] + (mean - e.average[k]) * (n / weight);
+      }
+      e.weight = weight;
+    }
+  }
+  float worst_emulated = 0, worst_plain = 0;
+  uint32_t weights_differ = 0, plain_checked = 0, off_emulated = 0;
+  std::vector<float> spreads;
+  for (const auto& [slot, e] : emulated) {
+    float gpu_average[4];
+    memcpy(gpu_average, sections_bytes.data() + size_t{slot} * ff7rt::survey::kSectionBytes, 16);
+    weights_differ += gpu_average[3] != e.weight;
+    float off = 0;
+    for (int k = 0; k < 3; ++k) {
+      off = std::max(off, std::fabs(gpu_average[k] - e.average[k]));
+      if (e.pixels >= 16)
+        worst_plain = std::max(worst_plain, std::fabs(gpu_average[k] - static_cast<float>(e.sum[k] / e.pixels)));
+    }
+    worst_emulated = std::max(worst_emulated, off);
+    off_emulated += off > 1e-6f;
+    plain_checked += e.pixels >= 16;
+    const double mean_square =
+        (e.sum[0] * e.sum[0] + e.sum[1] * e.sum[1] + e.sum[2] * e.sum[2]) / (double(e.pixels) * e.pixels);
+    spreads.push_back(static_cast<float>(std::sqrt(std::max(0.0, e.square / e.pixels - mean_square))));
+  }
+  std::printf("sections: %zu seen over the 256 samplings (%u with at least 16 samples); their averages against the "
+              "CPU's blend of the same samples off by at most %.7f (%u sections by more than 1e-6; weights differ "
+              "on %u), against each one's plain mean by at most %.4f; the per-pixel spread about the mean (RMS over "
+              "the channels): median %.3f, 90th percentile %.3f\n",
+              emulated.size(), plain_checked, worst_emulated, off_emulated, weights_differ, worst_plain,
+              Quantile(spreads, 0.5f), Quantile(spreads, 0.9f));
+  check(emulated.size() >= 8, "only " + std::to_string(emulated.size()) + " sections seen");
+  check(weights_differ == 0, std::to_string(weights_differ) + " sections' sample counts differ from the CPU's");
+  check(worst_emulated <= 1e-5f, "the averages off the CPU's blend");
+  check(worst_plain <= 0.01f, "the averages off the plain means");
+
+  // Primary rays on the characters' and props' pixels: a section's average against the G-buffer pixel by pixel (a
+  // constant a section against the textures' detail), and the neutral grey in its place.
+  std::vector<float> per_section, per_grey;
+  for (uint32_t y = 0; y < rh; ++y)
+    for (uint32_t x = 0; x < rw; ++x) {
+      if (slot_at(x, y) == ~0u) continue;
+      float game_albedo[3], ours[3];
+      const float grey[3] = {0.35f, 0.35f, 0.35f};
+      game_albedo_at(x, y, game_albedo);
+      memcpy(ours, probe_after.data() + (size_t{y} * width + x) * 4, 12);
+      per_section.push_back(difference(ours, game_albedo));
+      per_grey.push_back(difference(grey, game_albedo));
+    }
+  std::printf("  on %zu character and prop pixels, our albedo against the G-buffer's: median %.4f, 90th percentile "
+              "%.4f; the neutral grey's: median %.4f, 90th percentile %.4f\n",
+              per_section.size(), Quantile(per_section, 0.5f), Quantile(per_section, 0.9f), Quantile(per_grey, 0.5f),
+              Quantile(per_grey, 0.9f));
+  check(!per_section.empty() && Quantile(per_section, 0.5f) < Quantile(per_grey, 0.5f) &&
+            Quantile(per_section, 0.9f) < Quantile(per_grey, 0.9f),
+        "the sections' averages no nearer the G-buffer than the neutral grey");
+
+  // The game form: the AO pass at its stand-in draw samples one cell (its pixel shader, src/screen_pass.cpp) and must
+  // add exactly what the compute form adds there, both against a new check's scene (its BLASes current).
+  {
+    frames.Check("a check for the game form");
+    const uint32_t cell = ff7rt::survey::SectionSampleCell(0);
+    const std::vector<uint8_t> before = gpu.Read(manager.section_albedo(), section_bytes);
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      list->SetDescriptorHeaps(1, &game.arena.heap);
+      record_sampling(list, manager.tlas()->GetGPUVirtualAddress(), cell);
+    });
+    const std::vector<uint8_t> compute_form = gpu.Read(manager.section_albedo(), section_bytes);
+    ID3D12Resource* staging = gpu.Upload(before);
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      list->CopyBufferRegion(manager.section_albedo(), 0, staging, 0, section_bytes);
+    });
+    staging->Release();
+    ff7rt::screen::Inputs in;
+    in.kind = ff7rt::screen::Kind::kAo;
+    in.view = frames.view->GetGPUVirtualAddress();
+    const std::vector<uint8_t> zeros(size_t{width} * height, 0);
+    const PassTexture ao_texture = {DXGI_FORMAT_R8_UNORM, 1, &zeros, &zeros};
+    std::string why;
+    const PixelPassResult r = CheckPixelPass(
+        gpu, game.arena, pass_table, in, frames.depth, gbuffer_a_texture, gbuffer_b_texture, gbuffer_c_texture,
+        ao_texture, width, height, &why, [&](ID3D12GraphicsCommandList*, ff7rt::screen::Inputs* pass_in) {
+          pass_in->tlas = manager.tlas()->GetGPUVirtualAddress();
+          pass_in->records = manager.records()->GetGPUVirtualAddress();
+          pass_in->uv_soup = manager.soup_uv()->GetGPUVirtualAddress();
+          pass_in->masks = manager.masks()->GetGPUVirtualAddress();
+          manager.AlphaLimits(pass_in->alpha_limits);
+          pass_in->albedo_records = manager.albedo_records()->GetGPUVirtualAddress();
+          pass_in->sections = manager.section_albedo()->GetGPUVirtualAddress();
+          pass_in->section_slots = manager.section_slots();
+          pass_in->sample_cell = cell;
+          return true;
+        });
+    const std::vector<uint8_t> game_form = gpu.Read(manager.section_albedo(), section_bytes);
+    uint32_t slots_differ = 0;
+    uint64_t compute_samples = 0, game_samples = 0;
+    for (uint32_t s = 0; s < manager.section_slots(); ++s) {
+      const size_t at = size_t{s} * ff7rt::survey::kSectionBytes + 16;
+      uint32_t b[4], c[4], g[4];
+      memcpy(b, before.data() + at, 16);
+      memcpy(c, compute_form.data() + at, 16);
+      memcpy(g, game_form.data() + at, 16);
+      bool same = true;
+      for (int k = 0; k < 4; ++k) same = same && c[k] - b[k] == g[k] - b[k];
+      slots_differ += !same;
+      compute_samples += c[3] - b[3];
+      game_samples += g[3] - b[3];
+    }
+    std::printf("the AO pass in game form sampling cell %u: %s; %llu samples (the compute form's %llu), slots whose "
+                "sums differ %u\n",
+                cell, r.ran ? "ran" : why.c_str(), static_cast<unsigned long long>(game_samples),
+                static_cast<unsigned long long>(compute_samples), slots_differ);
+    check(r.ran, "the AO pass in game form did not run: " + why);
+    check(compute_samples != 0 && slots_differ == 0, "the game form's sampling is not the compute form's");
+  }
+
+  // A section dropped gives its slot back (after the quarantine), and a slot taken again starts from a cleared average.
+  {
+    const std::vector<uint32_t> held = manager.SectionSlots();
+    const std::vector<uint8_t> before = gpu.Read(manager.section_albedo(), section_bytes);
+    frames.draws = false;
+    // Sections the game does not cast with age in checks (taken for checks alone), the others in frames.
+    for (int i = 0; i < 3; ++i) frames.Check("a check without the draws");
+    for (int i = 0; i < 200; ++i) frames.Run();
+    const uint32_t in_use_dropped = manager.section_slots_in_use();
+    const size_t kept_dropped = manager.SectionSlots().size();
+    frames.draws = true;
+    frames.sun_scene = true;  // its scene clears the new slots (no sampling: no hook)
+    const uint64_t resets_before = manager.stats().section_resets;
+    frames.Run();
+    frames.sun_scene = false;
+    const std::vector<uint32_t> retaken = manager.SectionSlots();
+    const std::vector<uint8_t> after = gpu.Read(manager.section_albedo(), section_bytes);
+    uint32_t cleared = 0, had_average = 0;
+    for (const uint32_t slot : retaken) {
+      float b[4], a[4];
+      uint32_t sums[4];
+      memcpy(b, before.data() + size_t{slot} * ff7rt::survey::kSectionBytes, 16);
+      memcpy(a, after.data() + size_t{slot} * ff7rt::survey::kSectionBytes, 16);
+      memcpy(sums, after.data() + size_t{slot} * ff7rt::survey::kSectionBytes + 16, 16);
+      had_average += b[3] > 0;
+      cleared += a[0] == 0 && a[1] == 0 && a[2] == 0 && a[3] == 0 && sums[0] == 0 && sums[1] == 0 && sums[2] == 0 &&
+                 sums[3] == 0;
+    }
+    const uint64_t resets = manager.stats().section_resets - resets_before;
+    std::printf("slots: %zu held; 3 checks and 200 frames without the draws: %u in use, %zu sections keep one; drawn "
+                "again: %zu taken (%u of them held an average before), %llu cleared by the scene, %u read back "
+                "cleared\n",
+                held.size(), in_use_dropped, kept_dropped, retaken.size(), had_average,
+                static_cast<unsigned long long>(resets), cleared);
+    check(in_use_dropped == 0 && kept_dropped == 0, "the dropped sections' slots not given back");
+    check(!retaken.empty() && resets >= retaken.size() && cleared == retaken.size(),
+          "the slots taken again did not start cleared");
+    check(had_average != 0, "no slot taken again had held an average (the check shows nothing)");
+  }
+
+  gbuffer_a_texture->Release();
+  gbuffer_b_texture->Release();
+  gbuffer_c_texture->Release();
+  sample_pso->Release();
+  sample_root->Release();
   out->Release();
   heap->Release();
   pso->Release();

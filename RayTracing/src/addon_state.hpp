@@ -98,9 +98,11 @@ using ff7rt::Draw;
 using ff7rt::DrawLayout;
 
 // Where our passes read the game's bindings at a light draw: its pixel shader's scene depth, G-buffers A and B, View
-// and (the sun's) DeferredLightUniforms. 0xFF: not bound by that shader.
+// and (the sun's) DeferredLightUniforms; and G-buffer C when it binds it (stage 4: the sections' albedo sampled there).
+// 0xFF: not bound by that shader.
 struct LightLayout {
   ff7rt::Binding depth{0xFF, 0}, gbuffer_a{0xFF, 0}, gbuffer_b{0xFF, 0}, view{0xFF, 0}, light{0xFF, 0};
+  ff7rt::Binding gbuffer_c{0xFF, 0};
 };
 
 struct PipelineInfo {

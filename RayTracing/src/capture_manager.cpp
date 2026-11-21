@@ -23,6 +23,8 @@
 #include "kGroupInstances.h"
 #include "kMeshRecords.h"
 #include "kSceneGather.h"
+#include "kSectionFinalize.h"
+#include "kSectionReset.h"
 
 namespace ff7rt::capture {
 using namespace internal;
@@ -159,6 +161,13 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   albedo_records_ =
       compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kRecords} * 4, uav, D3D12_RESOURCE_STATE_COMMON);
   albedo_alloc_.Reset(0, albedo_tiles_ * 256);
+  section_slots_ = std::clamp<uint32_t>(settings.albedo_sections, 64, 1u << 16);
+  section_albedo_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT,
+                                        uint64_t{section_slots_} * survey::kSectionBytes, uav,
+                                        D3D12_RESOURCE_STATE_COMMON);
+  section_alloc_.Reset(0, section_slots_ * 256);
+  section_resets_.clear();
+  section_samplings_ = 0;
   blas_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, blas_bytes_, uav,
                      D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
   scratch_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scratch_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
@@ -177,7 +186,7 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                                       D3D12_RESOURCE_STATE_GENERIC_READ);
   ring_info_.assign(kDrawRing, RingInfo{});
   if (copies_ == nullptr || work_ == nullptr || soup_ == nullptr || soup_uv_ == nullptr || masks_ == nullptr ||
-      albedo_ == nullptr || albedo_records_ == nullptr ||
+      albedo_ == nullptr || albedo_records_ == nullptr || section_albedo_ == nullptr ||
       records_ == nullptr || blas_ == nullptr ||
       scratch_ == nullptr || survey_ == nullptr || readback_ == nullptr || bulk_ == nullptr || upload_ == nullptr ||
       draw_instances_ == nullptr || stage_ == nullptr || batch_upload_ == nullptr) {
@@ -274,6 +283,19 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                                     compute::RootConstants(0, 0, 2)},
                                    "gather", error);
   gather_pso_ = compute::MakePipeline(device, gather_root_, kSceneGather, sizeof(kSceneGather), "gather", error);
+  // The sections' albedo (section_albedo.hlsl): the slots to clear, the slots, the constants.
+  section_root_ = compute::MakeRootSignature(device,
+                                             {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 9, 0, volatile_data),
+                                              compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
+                                              compute::RootConstants(0, 99, 6)},
+                                             "section albedo", error);
+  section_reset_pso_ = section_root_ == nullptr ? nullptr
+                                                : compute::MakePipeline(device, section_root_, kSectionReset,
+                                                                        sizeof(kSectionReset), "section reset", error);
+  section_finalize_pso_ = section_root_ == nullptr
+                              ? nullptr
+                              : compute::MakePipeline(device, section_root_, kSectionFinalize,
+                                                      sizeof(kSectionFinalize), "section finalize", error);
   instance_pso_ =
       compute::MakePipeline(device, instance_root_, kGroupInstances, sizeof(kGroupInstances), "instances", error);
   records_pso_ = records_root_ == nullptr ? nullptr
@@ -285,7 +307,7 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
   check_sample_ =
       compute::MakePipeline(device, check_root_, kDepthCheckSample, sizeof(kDepthCheckSample), "check sample", error);
   if (instance_pso_ == nullptr || check_clear_ == nullptr || check_pso_ == nullptr || check_sample_ == nullptr ||
-      gather_pso_ == nullptr)
+      gather_pso_ == nullptr || section_reset_pso_ == nullptr || section_finalize_pso_ == nullptr)
     return false;
   // Our own command lists at the present: the check's, and the batches of kept draws no scene took.
   if (!CreateOwnList(&check_own_, error) || !CreateOwnList(&batch_own_, error)) return false;
@@ -312,6 +334,8 @@ void Manager::Shutdown() {
   for (IUnknown* p : {static_cast<IUnknown*>(copies_), static_cast<IUnknown*>(work_), static_cast<IUnknown*>(soup_),
                       static_cast<IUnknown*>(soup_uv_), static_cast<IUnknown*>(masks_),
                       static_cast<IUnknown*>(albedo_), static_cast<IUnknown*>(albedo_records_),
+                      static_cast<IUnknown*>(section_albedo_), static_cast<IUnknown*>(section_root_),
+                      static_cast<IUnknown*>(section_reset_pso_), static_cast<IUnknown*>(section_finalize_pso_),
                       static_cast<IUnknown*>(records_), static_cast<IUnknown*>(records_pso_),
                       static_cast<IUnknown*>(records_root_),
                       static_cast<IUnknown*>(blas_), static_cast<IUnknown*>(scratch_),
@@ -368,7 +392,7 @@ void Manager::Shutdown() {
   draw_frames_ = 0;
   occurrence_views_.clear();
   draw_masks_.clear();
-  copies_ = work_ = soup_ = soup_uv_ = masks_ = albedo_ = albedo_records_ = records_ = blas_ = scratch_ = survey_ = readback_ = bulk_ = upload_ =
+  copies_ = work_ = soup_ = soup_uv_ = masks_ = albedo_ = albedo_records_ = section_albedo_ = records_ = blas_ = scratch_ = survey_ = readback_ = bulk_ = upload_ =
       nullptr;
   records_pso_ = nullptr;
   records_root_ = nullptr;
@@ -524,6 +548,7 @@ std::vector<Manager::NamedBuffer> Manager::NamedBuffers() const {
   add(masks_, L"FF7RT masks");
   add(albedo_, L"FF7RT albedo tiles");
   add(albedo_records_, L"FF7RT albedo records");
+  add(section_albedo_, L"FF7RT section albedo");
   add(records_, L"FF7RT mesh records");
   add(blas_, L"FF7RT BLAS pool");
   add(scratch_, L"FF7RT BLAS scratch");
@@ -893,7 +918,7 @@ void Manager::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work) {
       {work_, &work->work},              {soup_, &work->soup},
       {soup_uv_, &work->soup_uv},        {masks_, &work->masks},
       {records_, &work->mesh_records},   {albedo_, &work->albedo},
-      {albedo_records_, &work->albedo_records},
+      {albedo_records_, &work->albedo_records}, {section_albedo_, &work->sections},
       {scene_instances_, &work->scene_instances}, {draw_instances_, &work->draw_instances},
       {stage_, &work->stage}};
   D3D12_RESOURCE_BARRIER barriers[std::size(tracked)] = {};
@@ -1426,7 +1451,7 @@ void Manager::AtPresent() {
   }
   for (Allocator* a :
        {&copies_alloc_, &work_alloc_, &soup_alloc_, &blas_alloc_, &scratch_alloc_, &bulk_alloc_, &mask_alloc_,
-        &albedo_alloc_, &records_alloc_})
+        &albedo_alloc_, &section_alloc_, &records_alloc_})
     a->Tick(frame_);
   copy_words_.Tick(frame_);
   work_words_.Tick(frame_);
@@ -1628,11 +1653,15 @@ std::vector<std::string> Manager::Report() {
   snprintf(line, sizeof(line),
            "Albedo this window (stage 4): base pass surveys of the materials %llu, groups they found lately %u; rounds "
            "%llu (%llu claimed materials), materials captured: with a tile %llu, without a base colour %llu, not "
-           "planned for want of room %llu; tiles in use %u of %u.",
+           "planned for want of room %llu; tiles in use %u of %u. Sections: slots taken %llu (without room %llu), "
+           "cleared %llu, in use %u of %u; scenes that sampled %llu; sections without a mesh record %llu.",
            d(n.surveys[Index(PassKind::kAlbedo)], o.surveys[Index(PassKind::kAlbedo)]), albedo_groups,
            d(n.albedo_rounds, o.albedo_rounds), d(n.albedo_rounds_claimed, o.albedo_rounds_claimed),
            d(n.albedo_tiles, o.albedo_tiles), d(n.albedo_none, o.albedo_none), d(n.albedo_no_room, o.albedo_no_room),
-           static_cast<unsigned>(albedo_alloc_.in_use() / 256), albedo_tiles_);
+           static_cast<unsigned>(albedo_alloc_.in_use() / 256), albedo_tiles_,
+           d(n.section_slots_taken, o.section_slots_taken), d(n.section_no_room, o.section_no_room),
+           d(n.section_resets, o.section_resets), static_cast<unsigned>(section_alloc_.in_use() / 256), section_slots_,
+           d(n.section_samplings, o.section_samplings), d(n.draw_records_no_room, o.draw_records_no_room));
   lines.push_back(line);
   for (auto& [fp, g] : groups_) {
     if (g.logged || !g.seen[kC] || !g.has_origin) continue;

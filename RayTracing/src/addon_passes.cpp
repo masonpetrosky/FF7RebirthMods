@@ -470,6 +470,8 @@ bool PassAtLightDraw(command_list* cmd_list, CommandListData& data, ff7rt::scree
     *why = "the scene depth or G-buffers are in no bound table (" + descriptors->Describe(data.graphics.layout) + ")";
     return false;
   }
+  // Stage 4: G-buffer C for the sections' albedo when the draw binds it (without it the pass samples nothing).
+  if (l.gbuffer_c.reg == 0xFF || !table_entry(l.gbuffer_c, &in.gbuffer_c)) in.gbuffer_c = {};
   const buffer_range* view = root_range(l.view);
   const buffer_range* light = root_range(l.light);
   in.view = view != nullptr ? Address(*view) : 0;
@@ -526,11 +528,7 @@ bool PassAtLightDraw(command_list* cmd_list, CommandListData& data, ff7rt::scree
     return false;
   }
   if (compute_set) RestoreCompute(list, data.compute);
-  in.tlas = scene.tlas;
-  in.records = scene.records;
-  in.uv_soup = scene.uv_soup;
-  in.masks = scene.masks;
-  memcpy(in.alpha_limits, scene.alpha_limits, sizeof(in.alpha_limits));
+  in.TakeScene(scene);
   bool recorded = false;
   Mark(list, marker);
   {

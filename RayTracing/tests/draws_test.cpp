@@ -309,7 +309,7 @@ int main(int argc, char** argv) {
   const auto place = [&](ID3D12GraphicsCommandList* list) {
     ff7rt::draws::RecordInstances(list, items_buf->GetGPUVirtualAddress(), static_cast<uint32_t>(items.size()),
                                   instances->GetGPUVirtualAddress(), 0, total_instances,
-                                  staging->GetGPUVirtualAddress(), 0, counters->GetGPUVirtualAddress(),
+                                  staging->GetGPUVirtualAddress(), 0, 0, counters->GetGPUVirtualAddress(),
                                   static_cast<uint32_t>(draws.size() * ff7rt::draws::kCounterBytes));
     ff7rt::compute::Transition(list, instances, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);

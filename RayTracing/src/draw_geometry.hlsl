@@ -30,7 +30,8 @@
 //                     binary search over their first instances), then a character's instance from its slot's
 //                     LocalToWorld and translation, as the game's vertex shader places it, or a prop's from its
 //                     instance's rows and the translation; an item whose slot lacks its stamp, or a NaN row, is never
-//                     hit (mask 0). An item's first thread writes a masked section's mesh record at its InstanceID.
+//                     hit (mask 0). An item's first thread writes its section's mesh record and albedo record at
+//                     its InstanceID (kItemRecord), or a character's, a geometry each from there.
 //   CopyMask          a thread per word of a mask slot: the section's mask (Material_Texture2D_5, through the game's
 //                     descriptor, at its list's close) on a kMaskGrid x kMaskGrid grid, a texel kept where the red
 //                     sampled bilinearly at the cell's centre, at the mip nearest kMaskGrid texels across, is at least
@@ -66,6 +67,7 @@ RWByteAddressBuffer SoupUv : register(u3);     // 12 bytes a triangle: three hal
 RWByteAddressBuffer Masks : register(u4);      // the mask pool: kMaskSlotBytes a slot
 RWByteAddressBuffer Records : register(u5);    // mesh records (uint2 each, alpha.hlsli)
 RWByteAddressBuffer StageOut : register(u6);   // our staging ring, written at a list's close
+RWByteAddressBuffer AlbedoRecords : register(u7);  // a mesh record's albedo record (uint each, albedo.hlsli)
 
 cbuffer Constants : register(b2) {
   uint index_byte_offset;  // the section's first index within IndexData
@@ -101,8 +103,9 @@ static const uint kFresh = 1, kNoPrimitive = 1;
 // A slot's parts (draws.hpp): the header, the translation, then a character's LocalToWorld and bones or a prop's rows.
 static const uint kSlotTranslation = 16, kSlotLocalToWorld = 32, kSlotBones = 96, kSlotPropRows = 32;
 // An item of Instances (draws.hpp InstanceItem): its first instance in the block, its instances, BLAS (low, high),
-// InstanceID and mask, staging slot and stamp, flags (kItemCharacter), mask record, first soup triangle.
-static const uint kItemBytes = 48, kItemCharacter = 1;
+// InstanceID and mask, staging slot and stamp, flags (kItemCharacter, kItemRecord), mask record, first soup triangle,
+// a character's record table and count, the albedo record.
+static const uint kItemBytes = 64, kItemCharacter = 1, kItemRecord = 2, kCharacterRecordBytes = 12;
 static const uint kMaxCharacterRecords = 256;  // a character's sections in one BLAS, at most (its records)
 // Build 3 (7), after session 20's fault: what no character or prop has. Geometry (mesh space, cm): a character's
 // vertex skinned more than kMaxSkinMove (100 m) from its bind pose, or an edge stretched past kMaxStretch times its
@@ -272,7 +275,7 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
   const uint at = lo * kItemBytes;
   const uint4 a = Items.Load4(at), b = Items.Load4(at + 16), c = Items.Load4(at + 32);
   const uint first = a.x, count = a.y, id_mask = b.x, slot = b.y, stamp = b.z, flags = b.w;
-  const uint item_record = c.x, item_soup_first = c.y;
+  const uint item_record = c.x, item_soup_first = c.y, item_albedo = Items.Load(at + 48);
   const uint i = t - first;
   if (i >= count) return;  // past the item's instances (not written: the CPU counts exactly)
   // Its staged placement, if its list has run (the stamp): a character's LocalToWorld, or the prop instance's rows (its
@@ -315,12 +318,20 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
   Instances.Store(index * 64 + 48, ok ? id_mask : 0);  // InstanceID, InstanceMask (0: never hit)
   Instances.Store(index * 64 + 52, 0);                 // contribution 0, no flags
   Instances.Store2(index * 64 + 56, a.zw);             // the BLAS
-  // A masked section's mesh record, at its InstanceID: its first triangle's UV soup slot and its mask's record.
-  if (i == 0 && item_record != 0) Records.Store2((id_mask & 0xFFFFFFu) * 8, uint2(item_soup_first, item_record));
+  // A section's mesh record, at its InstanceID: its first triangle's UV soup slot and its mask's record (0: opaque);
+  // and its albedo record beside it (stage 4).
+  const uint record = id_mask & 0xFFFFFFu;
+  if (i == 0 && (flags & kItemRecord) != 0) {
+    Records.Store2(record * 8, uint2(item_soup_first, item_record));
+    AlbedoRecords.Store(record * 4, item_albedo);
+  }
   // Build 3 (5d): a character's, one a geometry from its InstanceID on, from the table the CPU wrote after the items.
   if (i == 0 && ok)
-    for (uint k = 0; k < c.w && k < kMaxCharacterRecords; ++k)
-      Records.Store2(((id_mask & 0xFFFFFFu) + k) * 8, Items.Load2(c.z + 8 * k));
+    for (uint k = 0; k < c.w && k < kMaxCharacterRecords; ++k) {
+      const uint3 entry = Items.Load3(c.z + kCharacterRecordBytes * k);
+      Records.Store2((record + k) * 8, entry.xy);
+      AlbedoRecords.Store((record + k) * 4, entry.z);
+    }
 }
 
 [numthreads(64, 1, 1)] void StageBones(uint3 thread : SV_DispatchThreadID) {

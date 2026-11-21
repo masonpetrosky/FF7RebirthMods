@@ -41,17 +41,20 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
     memcpy(constants + 9, &in.ao_power, 4);
   }
   memcpy(constants + 5, in.alpha_limits, sizeof(in.alpha_limits));
+  constants[10] = in.sample_cell;
+  constants[11] = in.section_slots;
 }
 
 bool Pass::Initialize(ID3D12Device* device, std::string* error) {
   device_ = device;
   // Root signature (sun_shadow.hlsl and ao.hlsl, PIXEL): t0-t2 one-descriptor tables (the game's scene depth, G-buffer
   // A and B), t3 the TLAS, t4-t6 records, UV soup and masks as root views, b1 the game's View, b2 its
-  // DeferredLightUniforms (the sun's; the AO reads none), b0 space99 our constants. The game's descriptors are its
-  // own: volatile.
-  D3D12_DESCRIPTOR_RANGE1 ranges[3] = {};
-  for (UINT i = 0; i < 3; ++i)
-    ranges[i] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, i, 0,
+  // DeferredLightUniforms (the sun's; the AO reads none), b0 space99 our constants; then the sections' sampling (stage
+  // 4): t7 a one-descriptor table (the game's G-buffer C), t8 the albedo records, u2 the sections' slots. The game's
+  // descriptors are its own: volatile.
+  D3D12_DESCRIPTOR_RANGE1 ranges[4] = {};
+  for (UINT i = 0; i < 4; ++i)
+    ranges[i] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, i < 3 ? i : 7, 0,
                  D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
   const auto pixel = D3D12_SHADER_VISIBILITY_PIXEL;
   std::vector<D3D12_ROOT_PARAMETER1> params;
@@ -62,6 +65,11 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
   params.push_back(compute::RootConstants(0, 99, kConstants, pixel));
+  params.push_back(compute::RootTable(&ranges[3], pixel));
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 8, 0,
+                                     D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, pixel));
+  params.push_back(
+      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
   root_ = compute::MakeRootSignature(device, params, "screen pass", error,
                                      D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS |
                                          D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS |
@@ -175,7 +183,13 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
   list->SetGraphicsRootConstantBufferView(8, in.light != 0 ? in.light : in.view);  // the AO reads no b2: any buffer
   uint32_t constants[kConstants];
   PackConstants(in, constants);
+  // Without G-buffer C or the sections' buffers no sampling (their parameters set all the same, never read).
+  const bool sampling = in.gbuffer_c.ptr != 0 && in.albedo_records != 0 && in.sections != 0;
+  if (!sampling) constants[10] = 0xFFFFFFFFu;
   list->SetGraphicsRoot32BitConstants(9, kConstants, constants, 0);
+  list->SetGraphicsRootDescriptorTable(10, sampling ? in.gbuffer_c : in.gbuffer_b);
+  list->SetGraphicsRootShaderResourceView(11, sampling ? in.albedo_records : in.records);
+  list->SetGraphicsRootUnorderedAccessView(12, sampling ? in.sections : in.records);
   list->SetPipelineState(pipeline);
   list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   list->DrawInstanced(3, 1, 0, 0);

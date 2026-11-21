@@ -125,6 +125,11 @@ void OnInitPipeline(device*, pipeline_layout, uint32_t count, const pipeline_sub
           return false;
         *l = {infos[0].binding, infos[1].binding, infos[2].binding, infos[3].binding,
               n == 5 ? infos[4].binding : ff7rt::Binding{0xFF, 0}};
+        // G-buffer C when it binds it (the sections' albedo is sampled only where it does).
+        const char* c_name[1] = {"SceneTexturesStruct_GBufferCTexture"};
+        ff7rt::ResourceInfo c_info[1];
+        if (g_reflection.DescribeResources(ps->code, ps->code_size, c_name, 1, c_info))
+          l->gbuffer_c = c_info[0].binding;
         return true;
       };
       if ((mask & 0xF) == 0x3 && (ps_has("ShadowDepthTexture") || ps_has("StaticShadowDepthTileData"))) {
