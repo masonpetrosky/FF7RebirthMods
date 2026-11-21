@@ -58,6 +58,7 @@ cbuffer Constants : register(b0, space99) {  // src/screen_pass.cpp, PackConstan
 };
 
 #include "alpha.hlsli"
+#include "scene_rays.hlsli"
 #if PIXEL
 #include "section_albedo.hlsli"
 #endif
@@ -65,14 +66,6 @@ cbuffer Constants : register(b0, space99) {  // src/screen_pass.cpp, PackConstan
 static const uint kCasters = 0x01;  // InstanceMask bit of what casts (draws.hpp)
 static const uint kHair = 7;        // Unreal's shading model of hair (G-buffer B)
 static const float kPi = 3.14159265;
-
-float3 Unproject(float2 ndc, float device_z) {
-  const float4 h = ndc.x * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD] +
-                   ndc.y * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 1] +
-                   device_z * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 2] +
-                   ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 3];
-  return h.xyz / h.w;
-}
 
 uint Hash(uint x) {  // lowbias32
   x ^= x >> 16;
@@ -89,13 +82,6 @@ void Basis(float3 n, out float3 t, out float3 b) {
   const float a = -1.0 / (s + n.z), c = n.x * n.y * a;
   t = float3(1 + s * n.x * n.x * a, s * c, -s * n.x);
   b = float3(c, s + n.y * n.y * a, -n.y);
-}
-
-// The translated-world point of a pixel of the view rect at its depth.
-float3 SurfaceAt(int2 pixel, float device_z) {
-  const float2 rect_min = ViewRows[FF7RT_ROW_RECT_MIN].xy, rect_size = ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy;
-  const float2 uv = (float2(pixel) + 0.5 - rect_min) / rect_size;
-  return Unproject(float2(uv.x * 2 - 1, 1 - uv.y * 2), device_z);
 }
 
 // The surface's geometric normal from the depth of its neighbours (each axis: the side nearer in depth, so a
@@ -120,9 +106,7 @@ float3 GeometricNormal(int2 pixel, float device_z, float3 surface, float3 shadin
 float AmbientOcclusion(uint2 pixel) {
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return 1;  // reverse Z: the sky
-  const float2 rect_min = ViewRows[FF7RT_ROW_RECT_MIN].xy, rect_size = ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy;
-  const float2 uv = (float2(pixel) + 0.5 - rect_min) / rect_size;
-  const float3 surface = Unproject(float2(uv.x * 2 - 1, 1 - uv.y * 2), device_z);
+  const float3 surface = SurfaceAt(int2(pixel), device_z);
   const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface;
   const float distance = length(to_camera);
   const uint model = uint(round(GBufferB.Load(int3(pixel, 0)).a * 255)) & 15u;
@@ -159,13 +143,7 @@ float AmbientOcclusion(uint2 pixel) {
     ray.TMin = bias;
     ray.TMax = radius;
     RayQuery<RAY_FLAG_NONE> query;  // the nearest hit: its distance weighs the occlusion
-    query.TraceRayInline(Scene, RAY_FLAG_NONE, kCasters, ray);
-    while (query.Proceed()) {
-      if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-          EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(),
-                           query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
-        query.CommitNonOpaqueTriangleHit();
-    }
+    TraceScene(query, ray, kCasters);
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
       const float t = query.CommittedRayT() / radius;
       occlusion += saturate(1 - t * t);
@@ -198,26 +176,10 @@ uint4 SurfaceDetail(uint2 pixel) {
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return uint4(0, 0, 0, kSkyFlag);
   const float3 surface = SurfaceAt(int2(pixel), device_z);
-  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
-  const float distance = length(surface - camera);
   uint flags = 0;
   {
-    RayDesc ray;
-    ray.Origin = camera;
-    ray.Direction = (surface - camera) / max(distance, 1e-3);
-    ray.TMin = 0;
-    ray.TMax = distance + 10;
     RayQuery<RAY_FLAG_NONE> query;
-    query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
-    while (query.Proceed()) {
-      if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-          EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(),
-                           query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
-        query.CommitNonOpaqueTriangleHit();
-    }
-    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT && query.CommittedInstanceIndex() >= first_draw_instance &&
-        query.CommittedRayT() > distance - 10)
-      flags |= kOnDrawFlag;
+    if (TraceCameraTo(query, surface) && query.CommittedInstanceIndex() >= first_draw_instance) flags |= kOnDrawFlag;
   }
   for (uint i = 0; i < 32 && (flags & kNearDrawFlag) == 0; ++i) {
     const float z = 1 - (i + 0.5) / 16.0, r = sqrt(max(0.0, 1 - z * z)), phi = i * 2.39996323;  // a Fibonacci sphere

@@ -1,7 +1,7 @@
 // Stage 4, the characters and props (docs/plan.md, "Stage 4", "Design: the characters and props"): each section's
 // albedo as the game's own pixel shaders made it, sampled from the G-buffer where the section is seen. Our screen
 // passes' game forms (sun_shadow.hlsl, ao.hlsl: PIXEL) and section_albedo.hlsl (the offline test's compute form)
-// include it after alpha.hlsli; the includer declares:
+// include it after alpha.hlsli and scene_rays.hlsli; the includer declares:
 //   Texture2D<float> Depth; Texture2D<float4> GBufferB;  // the scene depth; G-buffer B (.r metallic)
 //   Texture2D<float4> GBufferC;          // G-buffer C, through the game's sRGB view (the base colour, linear)
 //   RaytracingAccelerationStructure Scene; float4 ViewRows[] (view_layout.h);
@@ -21,35 +21,14 @@ static const uint kSectionRecordKind = 2;  // AlbedoRecords: a section's record 
 // G-buffer's albedo there (base colour x (1 - metallic)) is added to that section's sums.
 void SampleSection(uint2 pixel) {
   if (sample_cell == 0xFFFFFFFFu) return;
-  const float2 rect_min = ViewRows[FF7RT_ROW_RECT_MIN].xy, rect_size = ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy;
-  const int2 within = int2(pixel) - int2(rect_min);
+  const int2 within = int2(pixel) - int2(ViewRows[FF7RT_ROW_RECT_MIN].xy);
   if (any(within < 0) || uint(within.x) % kSampleGrid != (sample_cell & 0xFFu) ||
       uint(within.y) % kSampleGrid != ((sample_cell >> 8) & 0xFFu))
     return;
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return;  // the sky (reverse Z)
-  const float2 uv = (float2(pixel) + 0.5 - rect_min) / rect_size;
-  const float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
-  const float4 h = ndc.x * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD] +
-                   ndc.y * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 1] +
-                   device_z * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 2] +
-                   ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 3];
-  const float3 surface = h.xyz / h.w, camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
-  const float distance = length(surface - camera);
-  RayDesc ray;
-  ray.Origin = camera;
-  ray.Direction = (surface - camera) / max(distance, 1e-3);
-  ray.TMin = 0;
-  ray.TMax = distance + 10;
   RayQuery<RAY_FLAG_NONE> query;
-  query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
-  while (query.Proceed()) {
-    if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-        EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
-                         query.CandidateTriangleBarycentrics()))
-      query.CommitNonOpaqueTriangleHit();
-  }
-  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT || query.CommittedRayT() < distance - 10) return;
+  if (!TraceCameraTo(query, SurfaceAt(int2(pixel), device_z))) return;
   const uint id = query.CommittedInstanceID();
   if ((id & kAlphaNoRecord) != 0) return;
   const uint index = id + query.CommittedGeometryIndex();

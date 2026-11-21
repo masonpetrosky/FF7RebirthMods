@@ -75,15 +75,10 @@ cbuffer Constants : register(b0, space99) {
 };
 
 #include "alpha.hlsli"
+#include "scene_rays.hlsli"
 #if PIXEL
 #include "section_albedo.hlsli"
 #endif
-
-float3 Unproject(float2 ndc, float device_z) {
-  const float4 h = ndc.x * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD] + ndc.y * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 1] +
-                   device_z * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 2] + ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 3];
-  return h.xyz / h.w;
-}
 
 static const uint kVisible = 255, kShadowed = 0, kFacingAway = 2, kSky = 3;
 static const uint kCasters = 0x01;  // InstanceMask bit of what casts shadows (draws.hpp)
@@ -103,9 +98,7 @@ uint SunVisibility(uint2 pixel, out uint4 detail0, out uint4 detail1) {
   detail1 = uint4(0, 0, 0, 0);
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return kSky;  // reverse Z
-  const float2 rect_min = ViewRows[FF7RT_ROW_RECT_MIN].xy, rect_size = ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy;
-  const float2 uv = (float2(pixel) + 0.5 - rect_min) / rect_size;
-  const float3 surface = Unproject(float2(uv.x * 2 - 1, 1 - uv.y * 2), device_z);
+  const float3 surface = SurfaceAt(int2(pixel), device_z);
   const float distance = length(surface - ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz);
   const uint model = ShadingModel(pixel);
   const float3 to_sun = normalize(LightRows[3].xyz);
@@ -128,13 +121,7 @@ uint SunVisibility(uint2 pixel, out uint4 detail0, out uint4 detail1) {
   ray.TMin = 0;
   ray.TMax = 1e7;  // 100 km
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-  query.TraceRayInline(Scene, RAY_FLAG_NONE, kCasters, ray);
-  while (query.Proceed()) {
-    if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-        EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
-                         query.CandidateTriangleBarycentrics()))
-      query.CommitNonOpaqueTriangleHit();
-  }
+  TraceScene(query, ray, kCasters);
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return kVisible;
   const float t = query.CommittedRayT();
   detail0 = uint4(query.CommittedInstanceIndex(), query.CommittedInstanceID(), query.CommittedGeometryIndex(),

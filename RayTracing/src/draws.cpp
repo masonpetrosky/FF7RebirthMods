@@ -27,7 +27,7 @@ ID3D12PipelineState* g_copy_mask = nullptr;
 ID3D12PipelineState* g_stage_bones = nullptr;
 ID3D12PipelineState* g_stage_scene = nullptr;
 
-constexpr UINT kConstants = 26;
+constexpr UINT kConstants = 22;
 // Root parameters (draw_geometry.hlsl's registers).
 enum : UINT {
   kIndices, kPositions, kSkin, kBones, kScene, kPrimitive, kView, kSoup, kInstances, kCounters, kConsts,
@@ -35,8 +35,8 @@ enum : UINT {
 };
 // Constants (draw_geometry.hlsl's Constants), by index.
 enum : uint32_t {
-  kIndexCount = 1, kCountersOffset = 9, kInstanceFirst = 10, kIdStride = 14, kInstanceCount = 15, kSkinBytes = 17,
-  kMaskSlot = 20, kStageOffset = 22, kStageStamp = 23, kStageRows = 24, kStageFlags = 25
+  kIndexCount = 1, kCountersOffset = 9, kInstanceFirst = 10, kIdStride = 11, kInstanceCount = 12, kSkinBytes = 14,
+  kMaskSlot = 17, kStageOffset = 18, kStageStamp = 19, kStageRows = 20, kStageFlags = 21
 };
 constexpr uint32_t kFresh = 1, kNoPrimitive = 1;  // draw_geometry.hlsl
 
@@ -122,8 +122,8 @@ void RecordClearCounters(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDR
   list->SetPipelineState(g_clear);
   list->SetComputeRootUnorderedAccessView(kCounters, counters);
   uint32_t constants[kConstants] = {};
-  constants[1] = dwords;   // index_count: the dwords
-  constants[9] = offset;   // counters_offset
+  constants[kIndexCount] = dwords;  // the dwords
+  constants[kCountersOffset] = offset;
   list->SetComputeRoot32BitConstants(kConsts, kConstants, constants, 0);
   list->Dispatch((dwords + 63) / 64, 1, 1);
 }
@@ -173,9 +173,8 @@ bool GeometryConstants(const Geometry& g, const Outputs& out, const Stage& stage
   const uint32_t c[kConstants] = {
       g.index_byte_offset, g.index_count, g.index_size, static_cast<uint32_t>(g.base_vertex), g.vertex_count,
       g.skin_stride, Layout(g.index_at, g.weight_at, g.extra_index_at, g.extra_weight_at), out.soup_first,
-      out.soup_triangles, out.counters_offset, 0, 0, 0, 0, 0, 0, g.index_bytes, skinned ? g.skin_bytes : 0,
-      uvs ? g.uv_stride : 0, uvs ? g.uv_bytes : 0, 0, 0, staged.offset, staged.stamp, staged.rows,
-      fresh ? kFresh : 0};
+      out.soup_triangles, out.counters_offset, 0, 0, 0, g.index_bytes, skinned ? g.skin_bytes : 0,
+      uvs ? g.uv_stride : 0, uvs ? g.uv_bytes : 0, 0, staged.offset, staged.stamp, staged.rows, fresh ? kFresh : 0};
   memcpy(constants, c, sizeof(c));
   return uvs;
 }

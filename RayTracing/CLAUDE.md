@@ -27,7 +27,9 @@ from NPC Motion's development build there and moves here.
 
 `.\build.ps1` builds the add-on and every test into `build\`. `tools/run_tests.sh` runs all the offline tests and
 prints each one's verdict (outputs in `build\test_output\`); `tools/run_tests.sh --gbv` runs them under GPU-based
-validation, which every change passes before it is committed.
+validation, which every change passes before it is committed. `tools/test_baseline.py save` keeps a passing run as the
+baseline of its mode (with or without `--gbv`: the frame counts differ) and `diff` compares the next run of that mode
+with it, test by test, the measured times aside: a change that should not move a number shows that it did not.
 
 ## Working on the game
 

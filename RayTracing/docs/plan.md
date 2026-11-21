@@ -1116,11 +1116,9 @@ bake: the user (2026-11-21) "If we're adding RTGI anyway, can't we replace the b
 replaces the probe light with ours and the AO's double count goes with it. *Stage 3 is closed as built:* our AO stays
 installed as it is (`RtAo=1`, Insert for the game's) until stage 5 takes over the ambient light.
 
-**Stage 4: materials at hit points** (needed for GI and reflections). Decide from stage 0 and 1 facts between:
-(a) baking each mesh's material into UV-space textures with the game's own pixel shaders (our mesh shader puts the
-mesh in UV space and feeds the game's pixel shader, which writes its G-buffer into our textures); (b) a world-space
-cache filled from the G-buffer where surfaces were seen; (c) a constant per material. Check: base colour returned at
-hits against the G-buffer for primary rays (P3R's check: median difference below 0.02).
+**Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
+from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
+choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
 
 *What the game does (Kalm, 2026-11-21; the environment's base pass 11650, its pixel shader bb732bbe).* The
 environment's material is plain textures: `MaterialInfosSRVs[group][material]` (112 bytes) holds texture indices at
@@ -1246,6 +1244,45 @@ GPU-based validation:
 - Every other test passes under GPU-based validation; without it the sun, masked scene, rt and draws tests print
   what they printed before line for line (the opaque instances' new IDs moved none of the sun's or AO's numbers), the
   manager test the same but for one timed window's GPU time (a single block; the cost is for the game to show).
+
+**Code health before stage 5** (the survey of 2026-11-21, after stages 3 and 4 added passes and tests; items 1-8 are
+above, before stage 3):
+- (9) One copy of the ray code the passes share: the pixel's surface point from the depth (5 copies of `Unproject`:
+  sun, AO, depth check, sections' sampling, the albedo probe), the trace with the alpha test (6 copies of the
+  candidate loop) and the camera's ray to the depth's surface with its 10 cm window (3 copies). Stage 5 would add
+  more. In `src/scene_rays.hlsli`, beside `alpha.hlsli`; each pass keeps only what is its own. Done 2026-11-21:
+  `Unproject`, `SurfaceAt`, `TraceScene` (a template over the query type, so each query keeps its compile-time flags:
+  the sun's first-hit query compiles as before) and `TraceCameraTo`; the sun, AO, depth check, sections' sampling and
+  the albedo probe on them. Every test prints what it printed before.
+- (10) The tests' Kalm scene set up once: the fake game, its draws and frames, the manager, the groups built and a
+  check with the characters and props (the sun and albedo tests each build it); and the AO's checks (stage 3) out of
+  `tests/sun_shadow_test.cpp` (1,647 lines) into a test of their own on that set-up. Done 2026-11-21:
+  `tests/kalm_scene.hpp` (`KalmScene`: the set-up, `MasksIn`, `CheckWithDraws`) for the sun, AO and albedo tests;
+  `tests/ao_test.cpp` holds the AO's checks, moved verbatim but for the sky (the AO's own detail form's flag in place
+  of the sun's rays', the same pixels) and its root signature without the sun's light. The sun test is 1,236 lines;
+  it prints what it printed before without its 7 AO lines, and the AO test prints exactly those 7 (checked by script).
+- (11) The tests' outputs compared by a tool, not by hand: a baseline kept per mode (with and without GPU-based
+  validation; the frame counts move between them) and every test's output diffed against it, the measured times
+  aside (three hand comparisons on 2026-11-21, one against a baseline a cut-short run had left half written). Done
+  2026-11-21: `tools/run_tests.sh` clears the last run's outputs and writes `run.txt` (mode, failures) at its end;
+  `tools/test_baseline.py save` keeps a finished, passing run as its mode's baseline (`build/test_baseline/<mode>`),
+  `diff` compares test by test. Two runs of the same build agree on every test; the albedo test no longer prints the
+  tiles its materials got (the GPU's atomics order the claims) or the frames its capture took (they follow the
+  readbacks' timing).
+- (12) The constants `draw_geometry.hlsl` has not read since build 3 (5c) (`blas_low`, `blas_high`, `instance_id`,
+  `mask_record`) gone, `draws.cpp`'s indices with them. Done 2026-11-21: 22 constants instead of 26; the counters'
+  clear names its constants instead of their numbers.
+- (13) In FF7RebirthMods: Shader Injector Sync, retired with Shader Injector on 2026-11-08 and never released, out of
+  the build and CI (its source stays in git's history). Done 2026-11-21: its folder, CMake entry, CI and packaging
+  entries and README row gone (its source in the history up to 8b4c6dd, as FF7RebirthMods' CLAUDE.md says); the
+  other add-ons build as before.
+- (14) This plan's superseded drafts to `docs/recon.md`, as (7) did: stage 4's first "decide between (a), (b) and (c)".
+  Done 2026-11-21 (verbatim, at the end of "The plan's first designs, as they were").
+Not taken: the ~150 lines past 120 columns and the working tree's mixed line endings (a formatter pass would churn
+every file's history for nothing a reader needs).
+Checks: every offline test passes under GPU-based validation, and without it prints what it printed before, line for
+line but the measured times; the moves verbatim where code only moves; the add-on's log in game as before (the next
+session).
 
 **Stage 5: real-time GI in place of the game's baked light** (rewritten 2026-11-21; it was "one bounce: sun, sky and
 local lights at the hit"). The user: "If we're adding RTGI anyway, can't we replace the bake with real-time?" The

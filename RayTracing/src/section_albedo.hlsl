@@ -35,6 +35,7 @@ cbuffer Constants : register(b0, space99) {
 };
 
 #include "alpha.hlsli"
+#include "scene_rays.hlsli"
 #include "section_albedo.hlsli"
 
 static const float kWeightCap = 16384;  // survey.hpp kSectionWeightCap

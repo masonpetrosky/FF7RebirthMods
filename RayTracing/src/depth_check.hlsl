@@ -60,6 +60,7 @@ void Count(uint at) {
 static const uint kAlphaOutOfRange = 288;  // its record's word after the bins: alpha.hlsli's reads out of range
 #define ALPHA_OUT_OF_RANGE() Count(kAlphaOutOfRange)
 #include "alpha.hlsli"  // after its limits (Constants) and its counter
+#include "scene_rays.hlsli"
 
 uint Hash(uint x) {  // lowbias32
   x ^= x >> 16;
@@ -68,12 +69,6 @@ uint Hash(uint x) {  // lowbias32
   x *= 0x846ca68bu;
   x ^= x >> 16;
   return x;
-}
-
-float3 Unproject(float2 ndc, float device_z) {
-  const float4 h = ndc.x * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD] + ndc.y * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 1] +
-                   device_z * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 2] + ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 3];
-  return h.xyz / h.w;
 }
 
 // The sample's pixel, or false when it lies outside the view rect.
@@ -119,13 +114,7 @@ bool SamplePixel(uint2 id, out uint2 pixel) {
   ray.TMax = 1e8;
   // Candidates come only from environment instances not forced opaque (a mesh with a mask): kept as its mask says.
   RayQuery<RAY_FLAG_NONE> query;
-  query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
-  while (query.Proceed()) {
-    if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-        EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
-                         query.CandidateTriangleBarycentrics()))
-      query.CommitNonOpaqueTriangleHit();
-  }
+  TraceScene(query, ray, 0xFF);
   const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
   const float t_ours = hit ? query.CommittedRayT() : -1.0;
   Count(4);

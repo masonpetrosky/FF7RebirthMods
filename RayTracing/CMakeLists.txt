@@ -205,6 +205,10 @@ gpu_test(masked_scene_test tests/masked_scene_test.cpp ${MANAGER_TEST_SOURCES})
 # (tests/sun_shadow_test.cpp): no false shadows where we find an occluder, no acne where the game is lit.
 gpu_test(sun_shadow_test tests/sun_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp)
 
+# Offline check of the ray-traced AO on the Kalm frame against a reference of many rays and the game's AO
+# (tests/ao_test.cpp, stage 3): convergence, the masked materials' holes, halos, contact, the pass in game form.
+gpu_test(ao_test tests/ao_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp)
+
 # Offline check of the materials at hit points on the Kalm frame (tests/albedo_test.cpp, stage 4): the base pass's
 # materials captured into tiles, each tile against its textures, and our albedo at primary rays' hits against the
 # G-buffer's.

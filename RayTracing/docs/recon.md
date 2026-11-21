@@ -1113,9 +1113,10 @@ Our AO in the game's AO texture (docs/plan.md, stage 3) with NPC Motion e0864bd 
   the game's screen-space AO leaves flat walls and ceilings alone. The user: replace the bake with real-time GI rather
   than fit the AO around it (docs/plan.md, stage 5).
 
-## The plan's first designs, as they were (2026-11-08 to 2026-11-15)
+## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
-Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built).
+Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on
+2026-11-21 stage 4's first header.
 
 ### The first stage 1 design and its progress notes
 
@@ -1345,3 +1346,11 @@ Offline results so far (debug layer on, no errors):
   (Delete switches): contact shadows under feet and props, leaf-shaped palm shadows, no acne or light leaks, hair not
   speckled, characters' shadows moving with them; the GPU time of the scene and pass in the log, and the frame rate
   with ours against the game's at the same spot; no hang, no flicker between ours and the game's, a clean exit.
+
+### Stage 4's first header (moved 2026-11-21, when stage 4 was built)
+
+**Stage 4: materials at hit points** (needed for GI and reflections). Decide from stage 0 and 1 facts between:
+(a) baking each mesh's material into UV-space textures with the game's own pixel shaders (our mesh shader puts the
+mesh in UV space and feeds the game's pixel shader, which writes its G-buffer into our textures); (b) a world-space
+cache filled from the G-buffer where surfaces were seen; (c) a constant per material. Check: base colour returned at
+hits against the G-buffer for primary rays (P3R's check: median difference below 0.02).

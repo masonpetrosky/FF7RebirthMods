@@ -1,5 +1,5 @@
 // Offline test of the materials at hit points (docs/plan.md, "Stage 4") on the Kalm frame: the capture builds Kalm's
-// groups 12-13 and its characters and props (as tests/sun_shadow_test.cpp does) and, at the base pass, captures the
+// groups 12-13 and its characters and props (tests/kalm_scene.hpp, as for the sun and AO tests) and, at the base pass, captures the
 // albedo of the materials its batch draws (the fake game's "albedo" folder, tools/export_albedo_reference.py: 18
 // materials). Checked:
 //  - every material the batch draws has its record (a tile, or none for a material without a base colour), and no
@@ -54,6 +54,7 @@
 #include "fake_game.hpp"
 #include "gpu.hpp"
 #include "kAlbedoProbe.h"
+#include "kalm_scene.hpp"
 #include "kSectionSample.h"
 #include "kSrgbTable.h"
 #include "pixel_pass.hpp"
@@ -133,19 +134,18 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image = argv[++i];
   }
-  ff7rt::test::Gpu gpu;
-  if (!gpu.Init(gbv)) {
-    std::printf("no device\n");
-    return 2;
-  }
-  ff7rt::test::FakeGame game;
-  ff7rt::test::SharedPrimitives primitives;
-  ff7rt::test::FakeDraws draws;
+  ff7rt::test::KalmScene kalm;
   std::string error;
-  if (!game.Build(gpu, argv[1], &error) || !draws.Load(gpu, argv[4], &error, &primitives, false, &game.arena)) {
-    std::printf("fake game: %s\n", error.c_str());
+  if (!kalm.Open(argv[1], argv[2], argv[3], argv[4], gbv, &error)) {
+    std::printf("%s\n", error.c_str());
     return 2;
   }
+  ff7rt::test::Gpu& gpu = kalm.gpu;
+  ff7rt::test::FakeGame& game = kalm.game;
+  ff7rt::test::Checks& check = kalm.check;
+  ff7rt::capture::Manager& manager = kalm.manager;
+  ff7rt::test::FakeFrames& frames = kalm.frames();
+  const uint32_t width = kalm.width, height = kalm.height;
   const int kA = static_cast<int>(PassKind::kAlbedo);
   if (!game.has[kA]) {
     std::printf("the fake game has no albedo capture (its \"albedo\" folder)\n");
@@ -171,47 +171,28 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  ff7rt::test::Checks check;
-  ff7rt::capture::Manager manager;
-  ff7rt::test::FakeFrames frames(gpu, game, manager, check, &draws);
-  const bool loaded = frames.Load(argv[2], argv[3]);
-  const uint32_t width = frames.width, height = frames.height;
   const std::vector<uint8_t> gbuffer_a = ff7rt::test::ReadFile(argv[5]), gbuffer_b = ff7rt::test::ReadFile(argv[6]),
                              gbuffer_c = ff7rt::test::ReadFile(argv[7]);
   const size_t texels = size_t{width} * height * 4;
-  if (!loaded || gbuffer_a.size() < texels || gbuffer_b.size() < texels || gbuffer_c.size() < texels) {
+  if (gbuffer_a.size() < texels || gbuffer_b.size() < texels || gbuffer_c.size() < texels) {
     std::printf("missing inputs\n");
     return 2;
   }
-  if (!manager.Initialize(gpu.device, ff7rt::test::FakeSettings(), &error)) {
-    std::printf("manager: %s\n", error.c_str());
-    return 2;
-  }
   const auto& elements = game.expected[kA].elements;
-  const auto all_ready = [&]() {
-    for (const auto& [e, x] : elements)
-      if (!manager.Ready(x.fingerprint)) return false;
-    return true;
-  };
-  frames.RunUntil(all_ready, 300, "the groups built");
   frames.RunUntil([&]() { return manager.stats().albedo_tiles + manager.stats().albedo_none >= drawn.size(); }, 100,
                   "the materials' albedo captured");
   for (int i = 0; i < 5; ++i) frames.Run();  // the records written at a close after the round's readback
   // A check with the characters and props: the rays use its TLAS (environment first, then the draws).
-  for (int round = 0; round < 4; ++round) {
-    frames.Check("a check with the characters and props");
-    if (!frames.checks.empty() && frames.checks.back().draw_instances != 0) break;
-  }
-  check(!frames.checks.empty() && frames.checks.back().draw_instances != 0, "no check with the characters and props");
+  kalm.CheckWithDraws(4, false);
   const ff7rt::capture::CheckResult traced =
       frames.checks.empty() ? ff7rt::capture::CheckResult{} : frames.checks.back();
   const ff7rt::capture::Manager::Stats st = manager.stats();
-  std::printf("albedo: %llu rounds (%llu claimed), %llu tiles, %llu without a base colour, %llu without room; %d "
-              "frames\n",
+  // (Not the frames it took: that moves with when the GPU's readbacks come back.)
+  std::printf("albedo: %llu rounds (%llu claimed), %llu tiles, %llu without a base colour, %llu without room\n",
               static_cast<unsigned long long>(st.albedo_rounds),
               static_cast<unsigned long long>(st.albedo_rounds_claimed),
               static_cast<unsigned long long>(st.albedo_tiles), static_cast<unsigned long long>(st.albedo_none),
-              static_cast<unsigned long long>(st.albedo_no_room), frames.frame);
+              static_cast<unsigned long long>(st.albedo_no_room));
 
   // The records: each drawn material's, and none for the others.
   const std::vector<uint8_t> work = gpu.Read(manager.work_buffer(), manager.work_buffer()->GetDesc().Width);
@@ -315,9 +296,10 @@ int main(int argc, char** argv) {
     check(mean_max <= 1.0f, what + ": tile mean off its source by " + std::to_string(mean_max) + " (of 255)");
     check(texel_max <= 1.0f, what + ": a tile texel off both decodes of its source by " + std::to_string(texel_max) +
                                  " (of 255)");
-    std::printf("  %s (%u meshlets): tile %u, base %lld (%ux%u at mip %u of %ux%u), metallic %lld: mean off by "
+    // (Not its tile: the claims take tiles in whatever order the GPU's atomics give.)
+    std::printf("  %s (%u meshlets): base %lld (%ux%u at mip %u of %ux%u), metallic %lld: mean off by "
                 "%.2f; texels within 1 of the specification's decode %u, of NVIDIA's %u (of %u)\n",
-                what.c_str(), m.meshlets, tile, static_cast<long long>(m.base), bw, bh, bm, base.width, base.height,
+                what.c_str(), m.meshlets, static_cast<long long>(m.base), bw, bh, bm, base.width, base.height,
                 static_cast<long long>(m.metallic), mean_max, as_spec, as_nvidia, kSide * kSide);
     if (texel_max > 1) {
       const uint32_t x = worst % bw, y = worst / bw;

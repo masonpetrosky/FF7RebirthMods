@@ -81,8 +81,6 @@ cbuffer Constants : register(b2) {
   uint soup_triangles;     // the soup's size in triangles
   uint counters_offset;
   uint instance_first;     // Instances: the batch's block in Instances
-  uint blas_low, blas_high;  // unused since build 3 (5c): an item's are in Items
-  uint instance_id;          // unused since build 3 (5c)
   uint id_stride;          // props: bytes between primitive IDs
   uint instance_count;     // props; Instances: the batch's instances
   uint index_bytes;        // bytes readable in IndexData (root views have no bounds checks: every read is checked)
@@ -90,7 +88,6 @@ cbuffer Constants : register(b2) {
   uint uv_stride;          // masked sections: bytes between a vertex's UVs in Uvs (0: no UVs)
   uint uv_bytes;           // bytes readable in Uvs
   uint mask_slot;          // CopyMask: the pool slot
-  uint mask_record;        // unused since build 3 (5c): an item's is in Items
   uint stage_offset;       // the draw's staging slot in Staged / StageOut (16-byte aligned: the header, then its rows)
   uint stage_stamp;        // its list's stamp
   uint stage_rows;         // the bone rows the slot holds (StageBones copies at most these)
