@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <string>
 
@@ -32,6 +33,12 @@ class KalmScene {
   double split_share = 0.5;
   // With split_captures: the second dispatches in a list of their own (FakeFrames::split_list).
   bool split_lists = false;
+  // Set before Open: the frame's other environment chains, a survey reference each (tools/export_chains_f8775.sh:
+  // Kalm's main view draws its environment in nine base pass dispatches, the main survey reference holds one), replayed
+  // in every frame beside the main game (FakeFrames::more_games); Open then waits for the groups their base passes draw
+  // too, with the add-on's own memory budgets (the whole view does not fit the tests' smaller ones).
+  std::vector<std::string> more_surveys;
+  std::vector<std::unique_ptr<FakeGame>> more_games;
 
   KalmScene() = default;
   KalmScene(const KalmScene&) = delete;
@@ -61,26 +68,48 @@ class KalmScene {
           *error = "fake game: a pass's batches could not be split";
           return false;
         }
+    for (const std::string& more : more_surveys) {
+      more_games.push_back(std::make_unique<FakeGame>());
+      if (!more_games.back()->Build(gpu, more, error)) {
+        *error = "fake game " + more + ": " + *error;
+        return false;
+      }
+    }
     frames_ = std::make_unique<FakeFrames>(gpu, game, manager, check, &draws);
     frames_->split_list = split_lists;
+    for (const auto& g : more_games) frames_->more_games.push_back(g.get());
     if (!frames_->Load(depth_folder, view_file)) {
       *error = "no scene depth or View";
       return false;
     }
     width = frames_->width;
     height = frames_->height;
-    if (!manager.Initialize(gpu.device, settings, error)) {
+    capture::Settings budgets = settings;
+    if (!more_games.empty()) {  // the add-on's defaults (FF7RebirthRayTracing.ini)
+      budgets.copies_mb = std::max(budgets.copies_mb, 128u);
+      budgets.work_mb = std::max(budgets.work_mb, 128u);
+      budgets.soup_mb = std::max(budgets.soup_mb, 512u);
+      budgets.blas_mb = std::max(budgets.blas_mb, 1024u);
+      budgets.max_instances = std::max(budgets.max_instances, capture::Settings{}.max_instances);
+    }
+    if (!manager.Initialize(gpu.device, budgets, error)) {
       *error = "manager: " + *error;
       return false;
     }
-    const auto& elements = game.expected[static_cast<int>(PassKind::kCulling)].elements;
+    // The groups to wait for: the main game's culled ones (its base pass draws them all), and the ones the other
+    // chains' base passes draw (a chain also culls groups no base pass of the frame draws: hidden in this view, never
+    // decoded here).
+    std::vector<uint64_t> wanted;
+    for (const auto& [e, x] : game.expected[static_cast<int>(PassKind::kCulling)].elements) wanted.push_back(x.fingerprint);
+    for (const auto& g : more_games)
+      for (const auto& [e, x] : g->expected[static_cast<int>(PassKind::kBase)].elements) wanted.push_back(x.fingerprint);
     frames_->RunUntil(
         [&]() {
-          for (const auto& [e, x] : elements)
-            if (!manager.Ready(x.fingerprint)) return false;
+          for (const uint64_t fp : wanted)
+            if (!manager.Ready(fp)) return false;
           return true;
         },
-        300, "the groups built");
+        more_games.empty() ? 300 : 900, "the groups built");
     return true;
   }
 

@@ -30,9 +30,11 @@ prints each one's verdict (outputs in `build\test_output\`); `tools/run_tests.sh
 validation, which every change passes before it is committed. `tools/test_baseline.py save` keeps a passing run as the
 baseline of its mode (with or without `--gbv`: the frame counts differ) and `diff` compares the next run of that mode
 with it, test by test, the measured times aside: a change that should not move a number shows that it did not.
-The tests' scene holds a third of Kalm's view (the depth it gives is within 1% of the game's on 33% of the pixels: the
-road, the market stall and most facades are missing), so a measure of the light over the view means something only on
-the pixels it holds: `probes_test` checks there and reports every pixel's beside it.
+Kalm's main view draws its environment in nine chains; `tests/kalm_scene.hpp` replays one (groups 12-13, a third of
+the view's surfaces) unless given the others (`more_surveys`, `tools/export_chains_f8775.sh`), with the add-on's own
+instance cap (the tests' smaller one once dropped most of the view without a word). A measure of the light over the
+view needs the whole of it: `probes_test --more-chains` (as `tools/run_tests.sh` runs it) holds 97.7% of the view's
+pixels within 1% of the game's depth, and checks the light on the pixels it holds.
 
 ## Working on the game
 

@@ -91,6 +91,10 @@ class FakeFrames {
   // props, the environment's shadow mesh pass (when the fake game has one; before the base pass, as the game's
   // cascades run before it).
   bool base = true, masked = false, draws = true, shadow = true;
+  // The frame's other environment chains (tests/kalm_scene.hpp, more_surveys), each a fake game with its own heap:
+  // their culling, LOD and meshlet passes run after the main game's, and their masked prepass, albedo capture, shadow
+  // mesh pass and base pass after its base pass, as the game runs every chain before the passes that draw them.
+  std::vector<FakeGame*> more_games;
   // The sun's shadow passes' characters and props (tests/fake_draws.hpp, a shadow reference), when given: drawn while
   // the draws are, in a list of their own submitted before the frame's list, as Kalm runs its cascades before the base
   // pass (docs/recon.md, "The sun's shadow passes' draws").
@@ -197,6 +201,13 @@ class FakeFrames {
     for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
       if (game_.has[static_cast<int>(kind)] && manager_.Wants(kind))
         manager_.AtChainDispatch(list, &work_, game_.bindings[static_cast<int>(kind)]);
+    for (FakeGame* g : more_games) {
+      list->SetDescriptorHeaps(1, &g->heap);
+      for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet})
+        if (g->has[static_cast<int>(kind)] && manager_.Wants(kind))
+          manager_.AtChainDispatch(list, &work_, g->bindings[static_cast<int>(kind)]);
+    }
+    if (!more_games.empty()) list->SetDescriptorHeaps(1, &game_.heap);
     // (A split pass, FakeGame::SplitBatches: its second dispatch right after the first, as the game draws them, or
     // in a list of its own with split_list.)
     const int kMk = static_cast<int>(PassKind::kMasked), kAl = static_cast<int>(PassKind::kAlbedo);
@@ -215,6 +226,18 @@ class FakeFrames {
                               capture::DepthInfo{});
     if (base && game_.has[static_cast<int>(PassKind::kBase)] && manager_.Wants(PassKind::kBase))
       manager_.AtBaseDispatch(&work_, game_.bindings[static_cast<int>(PassKind::kBase)], game_.heap, depth_info);
+    // The other chains' dispatches (the frame's depth and View go with the main game's base pass: DepthInfo{} here).
+    const int kSh = static_cast<int>(PassKind::kShadowMesh), kBa = static_cast<int>(PassKind::kBase);
+    for (FakeGame* g : more_games) {
+      if (masked && g->has[kMk] && manager_.Wants(PassKind::kMasked))
+        manager_.AtMaskedDispatch(&work_, g->bindings[kMk], g->heap);
+      if (base && g->has[kAl] && manager_.Wants(PassKind::kAlbedo))
+        manager_.AtAlbedoDispatch(&work_, g->bindings[kAl], g->heap);
+      if (shadow && g->has[kSh] && manager_.Wants(PassKind::kShadowMesh))
+        manager_.AtBaseDispatch(&work_, g->bindings[kSh], g->heap, capture::DepthInfo{});
+      if (base && g->has[kBa] && manager_.Wants(PassKind::kBase))
+        manager_.AtBaseDispatch(&work_, g->bindings[kBa], g->heap, capture::DepthInfo{});
+    }
     if (draws && draw_lists == 0 && draws_ != nullptr && !draws_->draws.empty() && manager_.WantsDraws())
       for (const FakeDraw& f : draws_->draws) {
         capture::DrawRecord r = draws_->Record(f);

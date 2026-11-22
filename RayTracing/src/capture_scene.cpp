@@ -78,7 +78,10 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
         continue;
       const uint32_t cps = g.counts[kC][0];
       const uint32_t table = static_cast<uint32_t>(a.blas_addresses.size() * 16);
-      if (environment + cps > settings_.max_instances || table_bytes + table > kResetTableAt) continue;
+      if (environment + cps > settings_.max_instances || table_bytes + table > kResetTableAt) {
+        ++stats_.scene_groups_left_out;  // no room: never silently (the tests' cap once dropped most of a view)
+        continue;
+      }
       items.push_back({&g, environment, table_bytes});
       environment += cps;
       table_bytes += (table + 255) & ~255u;

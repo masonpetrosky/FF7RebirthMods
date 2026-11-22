@@ -34,7 +34,7 @@ struct ProbeConstants {
   float padding3[2];
 };
 static_assert(sizeof(ProbeConstants) == 240, "probes.hlsl's ProbeConstants");
-constexpr uint32_t kOneBounce = 1, kAllProbes = 2, kShowBehind = 4;  // probes.hlsl's probe_flags
+constexpr uint32_t kOneBounce = 1, kAllProbes = 2, kShowBehind = 4, kShowOff = 8;  // probes.hlsl's probe_flags
 constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped for good (frames in flight use a few)
 
 // The root signature's parameters (probes.hlsl's registers).
@@ -241,7 +241,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   k.rays = std::min(settings.rays, g_max_rays);
   k.updated = std::min(first, g_max_updated);
   k.probe_flags = (settings.one_bounce ? kOneBounce : 0) | (settings.sample_mode == 1 ? kAllProbes : 0) |
-                  (settings.sample_mode == 2 ? kShowBehind : 0);
+                  (settings.sample_mode == 2 ? kShowBehind : 0) | (settings.sample_mode == 3 ? kShowOff : 0);
   k.max_distance = settings.max_distance;
   memcpy(k.centre, camera, sizeof(k.centre));
   k.normal_lift = settings.normal_lift;

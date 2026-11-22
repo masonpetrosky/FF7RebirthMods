@@ -43,6 +43,9 @@ class GiScene {
   gi::LightInputs in;
   uint32_t width = 0, height = 0;
   size_t pixels = 0;
+  // Set before Open: the frame's other environment chains (KalmScene::more_surveys, tools/export_chains_f8775.sh), so
+  // that the scene holds the whole view; their materials' albedo and a masked chain's masks are captured too.
+  std::vector<std::string> more_surveys;
 
   GiScene() = default;
   GiScene(const GiScene&) = delete;
@@ -63,6 +66,7 @@ class GiScene {
   // 0 when set up; else the test's exit code (2: missing inputs, 1: a check failed), the reason printed.
   int Open(char* const* paths, bool gbv) {
     std::string error;
+    kalm.more_surveys = more_surveys;
     if (!kalm.Open(paths[0], paths[1], paths[2], paths[3], gbv, &error)) {
       std::printf("%s\n", error.c_str());
       return 2;
@@ -83,22 +87,59 @@ class GiScene {
     }
     // Stage 4's albedo: the materials the base pass's batch draws captured (tests/albedo_test.cpp), then a check with
     // the characters and props and every mask in: our rays trace its TLAS, before any more frames run.
-    size_t drawn = 0;
-    {
-      std::ifstream file(std::filesystem::path(paths[0]) / "albedo" / "expected.txt");
+    // Lines of a reference file that begin with `word`.
+    const auto count_lines = [](const std::filesystem::path& file_path, const char* first) {
+      std::ifstream file(file_path);
       std::string line, word;
+      size_t n = 0;
       while (std::getline(file, line)) {
         std::istringstream words(line);
-        drawn += words >> word && word == "material";
+        n += words >> word && word == first;
       }
-    }
+      return n;
+    };
+    size_t drawn = count_lines(std::filesystem::path(paths[0]) / "albedo" / "expected.txt", "material");
     if (drawn == 0) {
       std::printf("the fake game has no albedo capture (its \"albedo\" folder)\n");
       return 2;
     }
-    frames.RunUntil([&]() { return manager.stats().albedo_tiles + manager.stats().albedo_none >= drawn; }, 100,
-                    "the materials' albedo captured");
+    size_t masks = 0;
+    for (const std::string& more : more_surveys) {
+      drawn += count_lines(std::filesystem::path(more) / "albedo" / "expected.txt", "material");
+      masks += count_lines(std::filesystem::path(more) / "masked" / "expected.txt", "mask");
+    }
+    frames.RunUntil([&]() { return manager.stats().albedo_tiles + manager.stats().albedo_none >= drawn; },
+                    more_surveys.empty() ? 100 : 400, "the materials' albedo captured");
+    if (masks > 0) {  // a masked chain's masks, at its masked prepass (tests/masked_scene_test.cpp)
+      frames.masked = true;
+      frames.RunUntil(
+          [&]() {
+            const capture::Manager::Stats st = manager.stats();
+            return st.masks_masked + st.masks_opaque + st.masks_transparent >= masks;
+          },
+          200, "the masked chains' masks captured");
+    }
     for (int i = 0; i < 5; ++i) frames.Run();  // the records written at a close after the round's readback
+    {
+      const capture::Manager::Stats st = manager.stats();
+      std::printf("the capture: %llu BLASes built (%llu triangles), copies done %llu, decodes done %llu, cuts done %llu; "
+                  "no room %llu, out of range %llu, sizes differ %llu, no status %llu; meshes finer %llu, coarser %llu, "
+                  "unexpected %llu; groups new %llu, dropped %llu\n",
+                  static_cast<unsigned long long>(st.blas_built), static_cast<unsigned long long>(st.blas_triangles),
+                  static_cast<unsigned long long>(st.copies_done), static_cast<unsigned long long>(st.decodes_done),
+                  static_cast<unsigned long long>(st.cuts_done), static_cast<unsigned long long>(st.no_room),
+                  static_cast<unsigned long long>(st.out_of_range), static_cast<unsigned long long>(st.sizes_differ),
+                  static_cast<unsigned long long>(st.no_status), static_cast<unsigned long long>(st.meshes_finer),
+                  static_cast<unsigned long long>(st.meshes_coarser),
+                  static_cast<unsigned long long>(st.meshes_unexpected),
+                  static_cast<unsigned long long>(st.groups_new), static_cast<unsigned long long>(st.groups_dropped));
+    }
+    if (!more_surveys.empty())
+      std::printf("the whole view: %zu more chains, %zu materials' albedo (%llu tiles, %llu none), %zu masks (%llu "
+                  "masked)\n",
+                  more_surveys.size(), drawn, static_cast<unsigned long long>(manager.stats().albedo_tiles),
+                  static_cast<unsigned long long>(manager.stats().albedo_none), masks,
+                  static_cast<unsigned long long>(manager.stats().masks_masked));
     kalm.CheckWithDraws(8, true);
     if (frames.checks.empty()) {
       std::printf("no check\n");

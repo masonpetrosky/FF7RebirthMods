@@ -1907,13 +1907,26 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   - The first F2: settled within about a second by the user's eye.
   Before session 41 (the user, 2026-11-22: "It seems like we are guessing about a lot of stuff", decompiling more
   welcome), the tests' scenes completed from the captures we have, so that nothing about them is guessed:
-  - Kalm's: its main view draws the environment in nine base pass dispatches (11435-11623, about 20 rendering
-    groups, `captures/group_map_f8775.json`), and the tests' fake game replays one chain (groups 12-13, drawn at
-    11450): every chain and its dispatch replayed.
+  - Kalm's, DONE: its main view draws the environment in nine base pass dispatches (11435-11623, about 20 rendering
+    groups, `captures/group_map_f8775.json`), and the tests' fake game replayed one chain (groups 12-13, drawn at
+    11450). Every chain with base pass work now replayed, and the scene's instance cap raised to the add-on's (the
+    tests' 65,536 had left most of the view out without a word): 97.7% of the view within 1% of the game's depth.
   - The cruise ship's capture 7739 as a scene of its own, where the planks' meshes, the probes under them and the
     wedges can be seen offline, and the default checked against them before the user tests it.
   - The game's lights listed from both captures (each light draw's DeferredLightUniforms against the lamp meshes and
     the glowing materials), for the lamps.
+  *The whole view (2026-11-22).* On Kalm's whole view (docs/recon.md, "Kalm's whole view in the tests, and the probes'
+  leak") the probes leak light into covered places: the darkest tenth of the tiles 1.845x the reference (DDGI's every
+  probe 1.734x; the brief's limit 1.5x), the 90th percentile +65%, already 1.88x with one bounce (the pixels' reading
+  of the probes, not the bounces), scrolling 8.9% a frame (limit 5%). The market stall's interior, the arcade and the
+  upper facades, 15 m and more from the camera or 6 m above it, read the 4 m probes; with 1, 2 and 8 m cascades the
+  darkest tenth is 1.64x. The partial scene had hidden it (its dark places were surfaces it lacked). The probes test
+  checks the whole view from now, its checks 1, 3 and 4 reported (`--report-light`) until the leak is fixed: the
+  probes' next build, before session 41 (testing the deck's wedges on a light that leaks tests the wrong thing). Its
+  brief comes from experiments first: which cascade serves the darkest tiles and how far finer probes there would go
+  (the probes centred on the stall), against the AO's radius following the probes' spacing.
+  Also found: in an enclosed view the sky never refits (no pixel with 80% of its rays to the open sky), and two-sided
+  foliage seen from behind counts as geometry in the probes' state.
   Next, *lamps*: light from the game's own lamps and from glowing surfaces at the probes' hits. Whether the deck's
   ceiling lamps are lights the game draws or only in its bake is not known yet (the captures' light draws, above).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),

@@ -1653,7 +1653,8 @@ std::vector<std::string> Manager::Report() {
              "character already taken in its frame %llu, of non-casters with no check wanted %llu. Scenes: "
              "environment instances written "
              "%llu, TLASes built %llu (the last: %u environment and %u character and prop instances), with more "
-             "character and prop instances than their %u slots %llu; with no base "
+             "character and prop instances than their %u slots %llu; environment groups left out for want of room "
+             "(room for %u instances) %llu; with no base "
              "pass $Globals yet %llu, no free table region %llu; character and prop lists submitted after their view's "
              "scene %llu. Checks against the sun's scene %llu, against their own %llu, dropped %llu.",
              d(n.sections_built, o.sections_built), d(n.sections_refit, o.sections_refit),
@@ -1666,7 +1667,8 @@ std::vector<std::string> Manager::Report() {
              d(n.draws_shadow, o.draws_shadow), d(n.draws_repeated, o.draws_repeated),
              d(n.draws_noncasting_left_out, o.draws_noncasting_left_out),
              d(n.scene_environments, o.scene_environments), d(n.scene_tlases, o.scene_tlases), last.environment,
-             last.draws, kSceneDrawSlots, d(n.scene_draws_over, o.scene_draws_over),
+             last.draws, kSceneDrawSlots, d(n.scene_draws_over, o.scene_draws_over), settings_.max_instances,
+             d(n.scene_groups_left_out, o.scene_groups_left_out),
              d(n.scene_no_globals, o.scene_no_globals), d(n.scene_no_tables, o.scene_no_tables),
              d(n.late_draw_lists, o.late_draw_lists), d(n.checks_sun_scene, o.checks_sun_scene),
              d(n.checks_own_scene, o.checks_own_scene), d(n.checks_no_scene, o.checks_no_scene));

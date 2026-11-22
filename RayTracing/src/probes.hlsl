@@ -207,6 +207,7 @@ struct CascadeSums {
   float front_weights;
   float3 behind;
   float behind_weights;
+  float off;  // the trilinear weight of the corners whose probe is off (in geometry; the tests' kShowOff)
 };
 
 // The pixels' sampling: the probes behind the surface count by a factor falling from 1 to 0 as the front's share of
@@ -221,7 +222,7 @@ struct CascadeSums {
 // probe_flags (the tests' key in game): kAllProbes, DDGI's every probe; kShowBehind, the share of the weight behind
 // as a grey of kShowLevel.
 static const float kFrontShare = 0.25, kBehindMargin = 0.1;
-static const uint kAllProbes = 2, kShowBehind = 4;
+static const uint kAllProbes = 2, kShowBehind = 4, kShowOff = 8;
 
 CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 plane) {
   const Cascade c = cascades[ci];
@@ -230,13 +231,19 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
   const int3 base = int3(floor(lattice));
   const float3 alpha = saturate(lattice - float3(base));
   float3 sum = 0, sum_behind = 0;
-  float weights = 0, weights_behind = 0;
+  float weights = 0, weights_behind = 0, off = 0;
   [unroll] for (uint i = 0; i < 8; ++i) {
     const int3 corner = int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
     const int3 cell = c.origin + clamp(base + corner, int3(0, 0, 0), kDims - 1);
     const uint index = IndexOfCell(c, cell);
     const ProbeState s = LoadState(index);
-    if ((s.flags & (kActive | kLit)) != (kActive | kLit) || any(s.cell != cell)) continue;
+    if ((s.flags & (kActive | kLit)) != (kActive | kLit) || any(s.cell != cell)) {
+      if ((s.flags & kLit) != 0 && all(s.cell == cell)) {
+        const float3 tri = lerp(1 - alpha, alpha, float3(corner));
+        off += tri.x * tri.y * tri.z;
+      }
+      continue;
+    }
     const float3 probe = float3(cell) * c.spacing + s.offset;
     const float3 to_probe = normalize(probe - world);
     const float wrap = (dot(to_probe, n) + 1) * 0.5;
@@ -271,6 +278,7 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
   r.front_weights = weights;
   r.behind = sum_behind;
   r.behind_weights = weights_behind;
+  r.off = off;
   return r;
 }
 
@@ -301,7 +309,9 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3
     if (!(weights > 0)) continue;
     const float share = saturate((edge - 0.5) * 0.5) * (1 - taken);
     const float3 root = (r.front + keep * r.behind) / weights;
-    irradiance += share * ((probe_flags & kShowBehind) != 0 ? kShowLevel * r.behind_weights / all : root * root);
+    irradiance += share * ((probe_flags & kShowOff) != 0      ? kShowLevel * r.off
+                           : (probe_flags & kShowBehind) != 0 ? kShowLevel * r.behind_weights / all
+                                                              : root * root);
 #else  // the probes' own rays' hits: every probe in one sum (the behind sums stay 0), DDGI's
     if (!(r.front_weights > 0)) continue;
     const float share = saturate((edge - 0.5) * 0.5) * (1 - taken);

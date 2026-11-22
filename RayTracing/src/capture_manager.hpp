@@ -363,6 +363,9 @@ class Manager {
     // list never submitted, or no scene could be built).
     uint64_t scene_environments = 0, scene_tlases = 0, scene_no_globals = 0, scene_no_tables = 0, late_draw_lists = 0;
     uint64_t scene_draws_over = 0;  // scenes with more character and prop instances submitted than kSceneDrawSlots
+    // Environment groups left out of a scene: their control points past Settings::max_instances, or their prefabs'
+    // table past the region's room (counted per scene and group).
+    uint64_t scene_groups_left_out = 0;
     uint64_t draws_other_view = 0, sections_pending = 0, sections_prior = 0, checks_sun_scene = 0, checks_own_scene = 0;
     uint64_t checks_no_scene = 0;
     // Draws of the shadow passes processed; draws of a character already taken in their frame (the shadow passes and

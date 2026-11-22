@@ -5,6 +5,8 @@ Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_pixel_history.py and:
   RDC_FILE    path to the .rdc capture
   RDC_OUT     output directory (created)
   RDC_POINTS  semicolon-separated name:x,y points in the capture's thumbnail (2048 wide), scaled to the depth target
+  RDC_TARGET  optional: "color0" for the base pass's first colour target (G-buffer A) instead of its depth: which
+              events wrote the surface's G-buffer there (each with the colour after it)
 The depth target is the one the base pass (a draw or dispatch with four or more colour targets) binds; its history
 is taken at the last event of the frame. Writes history.txt: per point, every event that touched the depth there,
 with its name, whether it passed, the depth after it, and for draws their vertex and pixel shaders' resource names
@@ -17,6 +19,7 @@ import renderdoc as rd
 
 CAPTURE = os.environ["RDC_FILE"]
 OUT_DIR = os.environ["RDC_OUT"]
+TARGET = os.environ.get("RDC_TARGET", "depth")
 POINTS = []
 for item in os.environ["RDC_POINTS"].split(";"):
     if item.strip():
@@ -52,14 +55,15 @@ def main():
         raise RuntimeError("OpenCapture failed")
     actions = all_actions(controller.GetRootActions(), [])
     by_eid = {a.eventId: a for a in actions}
-    # The base pass's depth: the depth target of the last action with four or more colour targets.
+    # The base pass's depth: the depth target of the last action with four or more colour targets (or, with
+    # RDC_TARGET=color0, that action's first colour target).
     depth = None
     for a in actions:
         if not (a.flags & (rd.ActionFlags.Drawcall | rd.ActionFlags.MeshDispatch)):
             continue
         targets = [o for o in a.outputs if o != rd.ResourceId.Null()]
         if len(targets) >= 4 and a.depthOut != rd.ResourceId.Null():
-            depth = a.depthOut
+            depth = targets[0] if TARGET == "color0" else a.depthOut
     if depth is None:
         raise RuntimeError("no base pass depth target")
     tex = next(t for t in controller.GetTextures() if t.resourceId == depth)
@@ -91,8 +95,9 @@ def main():
                         bool(a.flags & rd.ActionFlags.Indexed), a.numIndices, a.numInstances)
                     controller.SetFrameEvent(last, True)
                 info = shaders[mod.eventId]
-            lines.append("  event %d %s: passed %s, depth after %.6f; %s" % (
-                mod.eventId, desc[:60], mod.Passed(), mod.postMod.depth, info))
+            after = ("colour after %s" % ", ".join("%.3f" % v for v in list(mod.postMod.col.floatValue)[:4])
+                     if TARGET == "color0" else "depth after %.6f" % mod.postMod.depth)
+            lines.append("  event %d %s: passed %s, %s; %s" % (mod.eventId, desc[:60], mod.Passed(), after, info))
     with open(os.path.join(OUT_DIR, "history.txt"), "w") as f:
         f.write("\n".join(lines) + "\n")
     controller.Shutdown()

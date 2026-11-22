@@ -42,7 +42,8 @@ struct Settings {
   bool one_bounce = false;                  // the probes' own light left out at their hits (a test)
   // The pixels' sampling (probes.hlsl, CascadeIrradiance; the tests' key in game): 0 the probes behind a point's flat
   // surface only where those in front cannot light it (session 40's wedges along the deck's seams), 1 DDGI's every
-  // probe round it, 2 the share of the weight behind the surface shown as a grey.
+  // probe round it, 2 the share of the weight behind the surface shown as a grey; 3 (the tests' alone, not the key's)
+  // the share of the trilinear weight on probes switched off (in geometry) as a grey.
   uint32_t sample_mode = 0;
 };
 

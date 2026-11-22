@@ -1543,6 +1543,45 @@ ambient light, DDGI's last; F16 and F2 pressed by the tool and back).
   pixels and behind on the next. The test wants the surface's flat normal (the depth's geometric one).
 - The cost: our ambient light 0.81 ms a present on the deck.
 
+## Kalm's whole view in the tests, and the probes' leak (2026-11-22, capture 8775)
+
+Prompted by the user ("It seems like we are guessing about a lot of stuff"; decompiling more welcome) after probes
+build 4's check failed on Kalm only where the tests' scene lacked the game's surfaces.
+- What the tests' scene held: the depth our scene gives within 1% of the game's on 33% of the pixels. The main view
+  draws its environment in 15 culling chains (2295-4053) and 11 base pass dispatches (11435-11682, nine with work);
+  the fake game replayed one chain (2531, groups 12-13, drawn at 11450). Pixel histories at missing points
+  (`tools/rdc_pixel_history.py`, now also on G-buffer A with `RDC_TARGET=color0`; `captures/pixel_history_f8775*`):
+  the road and the market stall's roof are chain 2642's (prepass 4443, base pass 11482), and the plaza floor by the
+  steps is 11450's, a group the tests did build.
+- Every chain with base pass work replayed (`tools/export_chains_f8775.sh`: chains 2642, 2764, 2875, 3006, 3129, 3251,
+  3466 dumped and exported, 3720 from the masks' reference; `KalmScene::more_surveys`, `probes_test --more-chains`):
+  31 groups surveyed, 20 decoded, 192 materials' albedo, the masked chain's 6 masks, and still 23% of the pixels hit
+  nothing. The cause: the scene builder (`capture_scene.cpp`) leaves out any group whose control points pass
+  `Settings::max_instances`, without a word; the tests' cap was 65,536 and the whole view needs 138,273. With the
+  add-on's own cap (262,144) the scene holds the view: 97.7% of its pixels within 1% of the game's depth (2,257 of the
+  verdict's 2,304 points; 43 ours nearer). The add-on now counts and logs such groups ("environment groups left out
+  for want of room"). The chains whose groups only the depth prepass drew (2394, 3362, 3834, 3956: their base pass
+  batches empty) are hidden in this view.
+- The faces the camera sees on the whole view: 3.2% are back faces by DXR's flag (1.9 M pixels, 0.0% on the partial
+  scene): foliage cards seen from behind (the plants' leaves, the hanging herbs, the tree at the right edge, the vines
+  on the arch), two-sided in the game. The probes count a ray meeting a back face as being in geometry.
+- The sky's calibration found no votes in 64 frames on the whole view: a vote needs a pixel with 80% of its rays to
+  the open sky, and the complete plaza, ringed by buildings, has none (the partial scene's votes came through its
+  missing facades and roofs). In an enclosed place the sky never refits; only LastSky carries it. The test now seeds
+  the sky as LastSky does when no vote comes (the probes and the references share it).
+- The probes on the whole view (`probes_test --more-chains`, build 4's default): ours over the reference of every
+  bounce -3.4%, +4.6%, +64.6% at the 10th, 50th and 90th percentiles of the tiles, the darkest tenth 1.845x (DDGI's
+  every probe 1.734x; the limit 1.5x), one bounce against one bounce already 1.88x there, so it is the pixels' reading
+  of the probes, not the bounces; scrolling steps 8.9% a frame at the 99th percentile (limit 5%); steady 0.23% RMS,
+  3.7% at the 99.9th. Where (the ratio of ours to the reference per pixel): the ground open to the sky matches; the
+  market stall's interior under its roof, the arcade under the arches and the upper facades are up to 2x and more.
+  Session 38's "shade 1.8x the game's", put down then to every bounce counting, fits this.
+- Not the probes switched off in geometry (their share of a pixel's trilinear weight, the tests' sampling mode 3):
+  they sit under the ground (35-48% of the road's weight), none round the stall or the facades.
+- The cascades: the finest (1 m) reaches 14 m across and 6 m up from the camera; the stall and the arcade are farther
+  or higher, read from the 4 m probes, too coarse for a covered place a few metres deep. With 1, 2 and 8 m cascades
+  the darkest tenth is 1.64x (one bounce 1.35x): part of it, not all.
+
 ## The scene depth's state at the light draws and at SampleGI (2026-11-22, Kalm's capture 8775)
 
 Build 2's judgement of our scene's fit (src/scene_fit.cpp) is a compute pass reading the depth at the first of our
