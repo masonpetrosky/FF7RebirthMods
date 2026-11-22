@@ -1983,6 +1983,39 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   hysteresis dropped by 0.15 for an update that moves a texel by more than a quarter, which an interior's noisy
   updates may set off most of the time; the rays an update; the hysteresis itself), then the fix and its checks;
   the target indoors the market's level or less.
+  The drift measured (`probes_test`'s new report: the probes converged, then 32 samples 8 frames apart of the add-on's
+  schedule, each pixel's light's std over its mean): build 5 0.96% at the median, 2.6% at the 90th percentile, 2.4% in
+  the darkest tenth's tiles (the covered places, the nearest to an interior: the bar's pattern). Cause by cause:
+  without the hysteresis drop for a big change 0.41%, 0.84%, 0.59% (and the steadiness 0.12% RMS and 0.9% at the
+  99.9th against 0.23% and 3.7%; the scrolling 1.8% a frame against 8.9%; the settling -1.3% against -1.8%); without
+  the damping of a sudden jump nothing changes; without both as without the drop. The drop is the drift: an interior's
+  noisy updates move a texel by more than a quarter most of the time, the hysteresis falls to 0.82 there, and the
+  light follows the noise. It had also biased the light up (a bright ray's jump taken faster than a dark one's): without
+  it the light as the composite shows it is -22.5%, -5.5%, +6.8% at the tiles' 10th, 50th and 90th percentiles, the
+  darkest tenth 1.038x (build 5: -21.1%, -4.7%, +8.8%, 1.086x).
+  *Build 6 of the probes (2026-11-22).* Design: the hysteresis drop for a big change goes; the warm-up (build 4) takes
+  new probes in, the damping of a sudden jump stays. What it costs: a real change of light where the probes are
+  settled comes in at the hysteresis's pace (about 2 s for the finest probes, 4 s for the others at the game's
+  rate), no longer at once.
+  Checks, set before the build's run (the experiment's numbers above are the variant's; the build must give them):
+  1. The drift: in the darkest tenth's tiles at most a third of build 5's (0.8%), at the median at most half (0.48%).
+  2. The scrolling check (4) passes again (5% a frame at the 99th percentile), so `--report-light` goes from the suite.
+  3. The settling at least as fast as build 5's (3% after 10 updates).
+  4. The light as the composite shows it: the darkest tenth no higher than build 5's (1.086x), and within the stage's
+     check 1 (10% at the median, 25% at the 10th and 90th percentiles). Build 5's own bound of -22% at the 10th
+     percentile is not met by the variant (-22.5%): the drop's upward bias had held the 10th percentile up; recorded
+     here rather than met by a change of the AO's radius, which the user's eye on covered places decides.
+  In game (session 42): the bar without the slow waves (the median pixel's drift over 8 s at most the market's
+  0.0014 PQ), the covered places' level by the user's eye.
+  Build 6 built 2026-11-22 (`probes.hlsl`'s blend; `probes_test`: the drift checked, `--hysteresis`, the scrolling
+  checked again and `--report-light` gone), against its checks:
+  1. The drift, PASSED: 0.41% at the median (bound 0.48%), 0.59% in the darkest tenth's tiles (bound 0.8%); build 5
+     0.96% and 2.42%.
+  2. The scrolling, PASSED: 1.8% a frame at the 99th percentile (build 5 8.9%; limit 5%).
+  3. The settling, PASSED: 1.3% off after 10 updates (build 5 1.8%).
+  4. The light as the composite shows it, PASSED as set: the darkest tenth 1.038x (build 5 1.086x), -22.5%, -5.5%,
+     +6.8% at the tiles' 10th, 50th and 90th percentiles. Also: the steadiness 0.12% RMS and 0.9% at the 99.9th
+     (build 5 0.23% and 3.7%).
   Next, *lamps*: light from the game's own lamps and from glowing surfaces at the probes' hits. Whether the deck's
   ceiling lamps are lights the game draws or only in its bake is not known yet (the captures' light draws, above).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),

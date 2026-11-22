@@ -17,9 +17,10 @@
 //       the cosine to the texel's direction (the cosine-weighted mean radiance: irradiance over pi), its 14 x 14
 //       distance texels: the distance and its square (in spacings, at most kDistanceCap) weighted by the cosine to the
 //       50th power; each blended with the probe's previous by the hysteresis (none for a probe taking a new cell, the
-//       running mean's n / (n + 1) over its first updates up to it, less for a big change, a sudden jump damped), then
-//       the borders copied (octahedral: an edge mirrored about its
-//       middle, a corner from the opposite one) so a bilinear lookup never wraps; the turned rays alone (fixed
+//       running mean's n / (n + 1) over its first updates up to it, a sudden jump damped; no less for a big change:
+//       an interior's noisy updates set that off most of the time and the light followed the noise, the probes' build
+//       6), then the borders copied (octahedral: an edge mirrored about its middle, a corner from the opposite one) so
+//       a bilinear lookup never wraps; the turned rays alone (fixed
 //       directions blended in every update would print their pattern into the maps). Its state, from the fixed rays
 //       alone, so a still scene answers it the same way every update: classification (off while more than a quarter of
 //       them meet back faces: in geometry) and, during its first kRelocateUpdates updates in its cell, relocation
@@ -517,13 +518,15 @@ uint2 BorderTexel(uint b, uint side) {
     }
     const uint2 texel = t + 1;
     float3 result = weights > 0 ? sum / weights : 0;
-    float blend = h;
     if (!fresh) {
       const float3 old = IrradianceTexel(p, texel), delta = result - old;
       const float scale = max(Luminance(old), 1e-3);
-      if (max(max(abs(delta.r), abs(delta.g)), abs(delta.b)) > 0.25 * scale) blend = max(0, blend - 0.15);
       if (Luminance(delta) > 4 * scale) result = old + delta * 0.25;  // a sudden jump damped (a rare bright ray)
-      result = lerp(result, old, blend);
+      // The hysteresis as it is, whatever the change: lowered for a change of more than a quarter (DDGI's way to follow
+      // a change of light at once), an interior's updates, whose few rays to its windows make each a quarter off,
+      // lowered it most of the time and the light drifted in slow waves (session 41; build 6: the drift in Kalm's
+      // covered places 2.4% -> 0.6%). A real change now comes in at the hysteresis's pace.
+      result = lerp(result, old, h);
     }
     result = min(result, kMaxIrradiance);
     g_irradiance[i] = result;

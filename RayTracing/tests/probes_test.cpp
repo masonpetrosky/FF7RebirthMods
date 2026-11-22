@@ -34,11 +34,9 @@
 //   [--sample-mode <probes::Settings::sample_mode for every check: 0 the default, 1 DDGI's every probe>]
 //   [--steady-pairs <n>: check 2's measure over n consecutive pairs of frames, reported (its spread between frames;
 //   the checks after it then start n - 1 frames later)]
+//   [--hysteresis <a texel's share of its previous value: probes::Settings's, 0.97>]
 //   [--more-chains <survey reference>[,<survey reference>...]: the frame's other environment chains
 //   (tools/export_chains_f8775.sh; tests/gi_scene.hpp's more_surveys), so that the tests' scene holds the whole view]
-//   [--report-light: check 4 reported, not checked: on the whole view the 4 m probes scrolled in step the light by more
-//   than 5% a frame (docs/plan.md, "Build 5 of the probes"), and tools/run_tests.sh keeps its numbers in the
-//   baselines, where every change shows them, until that is fixed]
 //   --images: PFM pictures (linear RGB): <prefix>_probes.pfm (PreExposure x the probes' light), _one_bounce.pfm,
 //   _every_probe.pfm (DDGI's sampling, the tests' key's mode 1), _behind.pfm (mode 2: the share of the weight behind
 //   the surface, 1 white), _reference.pfm (the reference of every bounce, at every fourth pixel each way) and
@@ -106,14 +104,15 @@ int main(int argc, char** argv) {
   uint32_t rays = ff7rt::probes::Settings{}.rays;
   float lift[2] = {ff7rt::probes::Settings{}.normal_lift, ff7rt::probes::Settings{}.view_lift};
   uint32_t sample_mode = 0, steady_pairs = 1;
-  bool light_checked = true;  // --report-light: false
+  float hysteresis = ff7rt::probes::Settings{}.hysteresis;
   std::vector<std::string> more_chains;
   for (int i = 11; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--images" && i + 1 < argc) images = argv[++i];
     if (std::string(argv[i]) == "--rays" && i + 1 < argc)
       rays = std::clamp(static_cast<uint32_t>(std::atoi(argv[++i])), 1u, ff7rt::probes::kMaxRays);
-    if (std::string(argv[i]) == "--report-light") light_checked = false;
+    if (std::string(argv[i]) == "--hysteresis" && i + 1 < argc)
+      hysteresis = std::clamp(static_cast<float>(std::atof(argv[++i])), 0.5f, 0.999f);
     if (std::string(argv[i]) == "--more-chains" && i + 1 < argc) {
       std::string list = argv[++i];
       for (size_t at = 0; at <= list.size();) {
@@ -315,6 +314,7 @@ int main(int argc, char** argv) {
   every.normal_lift = lift[0];
   every.view_lift = lift[1];
   every.sample_mode = sample_mode;
+  every.hysteresis = hysteresis;
   ff7rt::probes::Settings game_schedule = every;  // the add-on's
   for (uint32_t c = 0; c < ff7rt::probes::kCascades; ++c) game_schedule.periods[c] = ff7rt::probes::Settings{}.periods[c];
   std::printf("the probes: %u rays an update, a point lifted %.3f spacings along its normal and %.3f toward the camera; "
@@ -850,9 +850,11 @@ int main(int argc, char** argv) {
     }
     const Fitting f = fitting_report("1. and 3. (build 5's 2.) as the composite shows it, the AO the probes' spacing",
                                      as_composite(light, ao), true, &one_shown);
-    check(f.dark <= 1.15 && f.p90 <= 0.15 && f.p10 >= -0.22 && std::fabs(f.median) <= 0.06,
-          "the light as the composite shows it is off the reference (the darkest tenth 1.15x, the 90th percentile +15%, "
-          "the 10th -22%, the median 6%)");
+    // Build 5's bounds, but at the 10th percentile the stage's 25% (build 6: without the hysteresis drop's upward
+    // bias -22.5%) and the darkest tenth no higher than build 5's 1.086x.
+    check(f.dark <= 1.09 && f.p90 <= 0.15 && f.p10 >= -0.25 && std::fabs(f.median) <= 0.06,
+          "the light as the composite shows it is off the reference (the darkest tenth 1.09x, the 90th percentile +15%, "
+          "the 10th -25%, the median 6%)");
   }
   // Build 5's check 3, the cost: the AO pass at the add-on's 2 rays a pixel, what casts (the add-on's), with the rule
   // and with the fixed 100 cm (timestamps, the mean of 16 runs each).
@@ -1004,13 +1006,8 @@ int main(int argc, char** argv) {
                 "reference's pixels %.4f at most; after 256 more frames %.4f off the light before the move at the "
                 "median (%.4f at the 90th percentile)\n",
                 worst_step, median_apart, Percentile(apart, 0.9));
-    if (light_checked) {
-      check(worst_step <= 0.05, "the light steps more than 5% a frame while the probes scroll");
-      check(apart.size() > pixels / 4 && median_apart <= 0.02,
-            "the probes scrolled in did not converge to the same light");
-    } else {
-      std::printf("  (check 4 reported, not checked: --report-light)\n");
-    }
+    check(worst_step <= 0.05, "the light steps more than 5% a frame while the probes scroll");
+    check(apart.size() > pixels / 4 && median_apart <= 0.02, "the probes scrolled in did not converge to the same light");
     probe_census("after the scroll");
   }
 
@@ -1215,6 +1212,63 @@ int main(int argc, char** argv) {
     check(seeded_updates >= 1 && touched_seeded > 0 && lit_seeded > pixels / 4,
           "with a sky carried over the probes did not light from the first frames");
     check(least_left >= 1 - 0.095, "the first votes after a carried-over sky moved it more than 9.5% of the way");
+  }
+
+  // The drift (session 41: indoors the light drifted in slow waves, "like a gradual wave"; the probes' build 6): the sky
+  // seeded back to the one the checks above used, the probes made again and converged as for check 1, then 256 frames
+  // of the add-on's schedule with the view still, the light sampled every 8th (32 samples, about 4 s at the game's
+  // rate); per pixel the std of its luminance over the samples over their mean, on the pixels the tests' scene holds:
+  // at the median and the 90th percentile, and at the median in the darkest tenth's tiles (by the reference: the covered
+  // places, the nearest to an interior). The probes' build 6's check 1: at most 0.48% at the median and 0.8% in the
+  // darkest tenth's tiles (build 5, with the hysteresis dropped for a big change: 0.96% and 2.4%; session 41's bar).
+  {
+    ff7rt::gi::SeedSky(sky);
+    if (!sky_frame(0)) return 1;
+    ff7rt::probes::Shutdown();
+    if (!ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) {
+      std::printf("the probes made again: %s\n", error.c_str());
+      return 2;
+    }
+    update(every, 256, camera);
+    std::vector<double> sum(pixels, 0.0), sum_sq(pixels, 0.0);
+    std::vector<uint32_t> samples(pixels, 0);
+    constexpr uint32_t kSamples = 32;
+    for (uint32_t k = 0; k < kSamples; ++k) {
+      update(game_schedule, 8, camera);
+      const std::vector<float> v = sample_light();
+      for (size_t p = 0; p < pixels; ++p) {
+        if (v[p * 4 + 3] <= 0) continue;
+        const double l = Luminance(v[p * 4], v[p * 4 + 1], v[p * 4 + 2]);
+        sum[p] += l;
+        sum_sq[p] += l * l;
+        ++samples[p];
+      }
+    }
+    // The darkest tenth's tiles, by the reference over the pixels the scene holds (as fitting_report finds them).
+    constexpr uint32_t kTile = 64;
+    const uint32_t tiles_x = (width + kTile - 1) / kTile;
+    const std::vector<Tile> t = tiles_of(light, ref, &fits);
+    std::vector<double> references;
+    for (const Tile& x : t)
+      if (x.valid) references.push_back(x.reference);
+    const double dark = Percentile(references, 0.1);
+    std::vector<double> drift, drift_dark;
+    for (size_t p = 0; p < pixels; ++p) {
+      if (samples[p] != kSamples || fits[p] == 0) continue;
+      const double mean = sum[p] / kSamples;
+      if (!(mean > 0)) continue;
+      const double relative = std::sqrt(std::max(0.0, sum_sq[p] / kSamples - mean * mean)) / mean;
+      drift.push_back(relative);
+      const size_t ti = size_t{static_cast<uint32_t>(p / width) / kTile} * tiles_x + (p % width) / kTile;
+      if (ti < t.size() && t[ti].valid && t[ti].reference <= dark) drift_dark.push_back(relative);
+    }
+    std::printf("the drift: over 32 samples 8 frames apart of the add-on's schedule, each pixel's light's std over its "
+                "mean, on %zu pixels the tests' scene holds: %.4f at the median, %.4f at the 90th percentile; in the "
+                "darkest tenth's tiles (%zu pixels) %.4f at the median\n",
+                drift.size(), Percentile(drift, 0.5), Percentile(drift, 0.9), drift_dark.size(),
+                Percentile(drift_dark, 0.5));
+    check(!drift.empty() && Percentile(drift, 0.5) <= 0.0048 && Percentile(drift_dark, 0.5) <= 0.008,
+          "the probes' light drifts (0.48% at the median, 0.8% in the darkest tenth's tiles)");
   }
 
   if (!images.empty()) {
