@@ -8,6 +8,15 @@
 //   Normals (NORMALS=1): per pixel of the view rect the camera's ray to its surface point; where it hits ours there
 //       (within 10 cm), the hit's normal (gi_light.hlsli) against G-buffer A's, and the depth's geometric normal
 //       (surface_rays.hlsli) against G-buffer A's, in degrees, and what was hit: float4 a pixel into Out.
+//   Paths (PATHS=1; tests/probes_test.cpp, the probes' brief's check 1): the light of every bounce at the reference's
+//       pixels, the probes' reference: paths from the pixel's surface as Reference's first ray, then cosine-weighted
+//       off each hit's normal with its albedo as the path's weight, the sun's light through a shadow ray at every
+//       front-face hit, the sky at a miss, ended at an opaque back face (inside geometry) or after kPathHits hits,
+//       Russian roulette from the third; every ray into the environment alone (kStatic, as the probes'). `samples`
+//       paths a dispatch (rays_and_frame's low 16 bits), their light summed into Out.
+//   Facing (FACING=1; tests/probes_test.cpp): per pixel of the view rect, the face of our environment the camera's ray
+//       meets: what DXR's front-face flag calls it, whether the instance mirrors, whether the triangle's winding normal
+//       faces the camera (the probes tell inside from outside by the faces their rays meet).
 // SPDX-License-Identifier: MIT
 
 #include "view_layout.h"
@@ -30,23 +39,7 @@ cbuffer View : register(b1) {
 };
 cbuffer Constants : register(b0, space99) {
   // As gi.hlsl's Light (src/gi.cpp, LightInputs).
-  float normal_bias;
-  float normal_scale;
-  uint rays_and_frame;   // here: samples a dispatch (low 16 bits), the dispatch's index (high 16 bits)
-  uint out_pitch;        // Normals: pixels per row in Out
-  uint alpha_records;
-  uint alpha_uv_slots;
-  uint alpha_mask_slots;
-  uint albedo_tiles;
-  uint section_slots;
-  uint environment_instances;
-  uint soup_triangles;
-  float pre_exposure;
-  float3 sun_color;
-  float sky_on;
-  float3 to_sun;
-  float max_distance;
-  uint samples_pitch;
+#include "light_constants.hlsli"
   // The reference's own (its single words first: a float3 starts a new 16-byte row, tests/gi_test.cpp packs to match).
   uint step;             // every step-th pixel each way
   uint ref_pitch;        // reference pixels per row in Out
@@ -60,7 +53,7 @@ cbuffer Constants : register(b0, space99) {
 #include "surface_rays.hlsli"
 #include "gi_light.hlsli"
 
-#if REFERENCE
+#if REFERENCE || PATHS
 
 // PCG (O'Neill), as Jarzynski and Olano's hash.
 uint Pcg(inout uint state) {
@@ -69,6 +62,10 @@ uint Pcg(inout uint state) {
   return (word >> 22u) ^ word;
 }
 float Random(inout uint state) { return float(Pcg(state) >> 8) * (1.0 / 16777216.0); }
+
+#endif
+
+#if REFERENCE
 
 [numthreads(8, 8, 1)] void Reference(uint3 id : SV_DispatchThreadID) {
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
@@ -106,6 +103,137 @@ float Random(inout uint state) { return float(Pcg(state) >> 8) * (1.0 / 16777216
   }
   const uint at = (id.y * ref_pitch + id.x) * 16;
   Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(sum, samples)));
+}
+
+#elif PATHS
+
+static const uint kStatic = 0x02;  // InstanceMask bit of the environment alone (draws.hpp), as the probes'
+#ifndef PATH_HITS
+#define PATH_HITS 6  // the brief's; 16 for the light past the sixth bounce, 1 for one bounce (tests/probes_test.cpp)
+#endif
+static const uint kPathHits = PATH_HITS;
+
+// A ray into the environment alone, a masked surface's back taken as a front (two-sided foliage, as the probes'):
+// whether it hit, and at a front face.
+bool TraceStatic(RayDesc ray, inout RayQuery<RAY_FLAG_NONE> query, out bool front) {
+  query.TraceRayInline(Scene, RAY_FLAG_NONE, kStatic, ray);
+  float masked_t = -1;
+  while (query.Proceed()) {
+    if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+        EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
+                         query.CandidateTriangleBarycentrics())) {
+      masked_t = query.CandidateTriangleRayT();
+      query.CommitNonOpaqueTriangleHit();
+    }
+  }
+  front = false;
+  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+  front = query.CommittedTriangleFrontFace() || query.CommittedRayT() == masked_t;
+  return true;
+}
+
+[numthreads(8, 8, 1)] void Paths(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint2 offset = id.xy * step + step / 2;
+  if (offset.x >= rect_size.x || offset.y >= rect_size.y) return;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0)) return;
+  const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const uint samples = rays_and_frame & 0xFFFFu, dispatch = rays_and_frame >> 16;
+  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(dispatch * 0xCB1AB31Fu ^ seed)));
+  float3 sum = 0;
+  for (uint i = 0; i < samples; ++i) {
+    // The first ray as Reference's: uniform over the shading normal's hemisphere, mirrored above the geometric
+    // surface, its weight 2 cos.
+    const float z = Random(state), phi = 2 * kPi * Random(state);
+    const float r = sqrt(max(0.0, 1 - z * z));
+    float3 direction = normalize(r * cos(phi) * s.tangent + r * sin(phi) * s.bitangent + z * s.normal);
+    const float below = dot(direction, s.geometric);
+    if (below < 0) direction -= 2 * below * s.geometric;
+    float3 weight = 2 * z;
+    float3 origin = s.origin;
+    float start = s.bias;
+    for (uint hits = 0; hits < kPathHits; ++hits) {
+      RayDesc ray;
+      ray.Origin = origin;
+      ray.Direction = direction;
+      ray.TMin = start;
+      ray.TMax = max_distance;
+      RayQuery<RAY_FLAG_NONE> query;
+      bool front;
+      if (!TraceStatic(ray, query, front)) {
+        if (sky_on != 0) sum += weight * SkyShare(direction) * sky_color;
+        break;
+      }
+      if (!front) break;  // inside geometry: no light
+      const float3 hit_point = ray.Origin + ray.Direction * query.CommittedRayT();
+      const float bias = normal_bias + normal_scale * length(hit_point - camera);
+      float3 n, albedo;
+      const float3 sun = HitSunOverPi(query, direction, hit_point, bias, kStatic, n, albedo);
+      sum += weight * albedo * sun;
+      weight *= albedo;
+      if (hits >= 2) {  // Russian roulette from the third hit
+        const float keep = min(max(max(weight.r, weight.g), weight.b), 0.95);
+        if (!(Random(state) < keep)) break;
+        weight /= keep;
+      }
+      // On, cosine-weighted off the hit's normal (its weight the albedo, taken above).
+      const float u = Random(state), v = 2 * kPi * Random(state);
+      float3 t, b;
+      Basis(n, t, b);
+      direction = normalize(sqrt(u) * cos(v) * t + sqrt(u) * sin(v) * b + sqrt(max(0.0, 1 - u)) * n);
+      origin = hit_point + n * bias;
+      start = 0;
+    }
+  }
+  const uint at = (id.y * ref_pitch + id.x) * 16;
+  Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(sum, samples)));
+}
+
+#elif FACING
+
+// Per pixel of the view rect the camera's ray to its surface point; where it hits ours there (within 10 cm; what the
+// camera sees is a surface's outside): .x 1 where DXR calls the hit a front face (by our instances' flags), .y 1 where
+// the instance's object-to-world mirrors (its determinant below 0), .z 1 where the triangle's winding normal in world
+// space (cross(v1 - v0, v2 - v0) of the soup's positions turned by the instance) faces the camera (-1 where the soup
+// does not hold the triangle, and for characters and props, never in it), .w 1 for an environment hit, 2 for a
+// character's or prop's, else all 0.
+[numthreads(8, 8, 1)] void Facing(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  if (id.x >= rect_size.x || id.y >= rect_size.y) return;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+  const uint at = (id.y * out_pitch + id.x) * 16;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  float4 result = 0;
+  if (device_z > 0) {
+    const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+    RayQuery<RAY_FLAG_NONE> query;
+    if (TraceCameraTo(query, s.surface)) {
+      const float3x4 m = query.CommittedObjectToWorld3x4();
+      const float front = query.CommittedTriangleFrontFace() ? 1 : 0, mirrored = determinant((float3x3)m) < 0 ? 1 : 0;
+      if (query.CommittedInstanceIndex() >= environment_instances) {
+        result = float4(front, mirrored, -1, 2);
+      } else {
+        result = float4(front, mirrored, -1, 1);
+        const uint instance_id = query.CommittedInstanceID(), geometry = query.CommittedGeometryIndex();
+        const uint index = instance_id + geometry, primitive = query.CommittedPrimitiveIndex();
+        if ((instance_id & kAlphaNoRecord) == 0 && index < alpha_records && index >= instance_id) {
+          const uint slot = Records.Load(index * 8) + primitive;
+          if (slot < soup_triangles && slot >= primitive) {
+            const float3 v0 = mul(m, float4(asfloat(Soup.Load3(slot * 36)), 1));
+            const float3 v1 = mul(m, float4(asfloat(Soup.Load3(slot * 36 + 12)), 1));
+            const float3 v2 = mul(m, float4(asfloat(Soup.Load3(slot * 36 + 24)), 1));
+            const float3 c = cross(v1 - v0, v2 - v0);
+            const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+            result = float4(front, mirrored, dot(c, s.surface - camera) < 0 ? 1 : 0, 1);
+          }
+        }
+      }
+    }
+  }
+  Out.Store4(at, asuint(result));
 }
 
 #elif NORMALS

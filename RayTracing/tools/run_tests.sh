@@ -59,6 +59,11 @@ r gi ./build/gi_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/meshdispatc
   $C/draws_f8775 $C/composite_f8775/eid_14538/tex2315_s0_m0.bin $C/composite_f8775/eid_14538/tex2320_s0_m0.bin \
   $C/composite_f8775/eid_14568/manifest.txt $C/composite_f8775/eid_14538/manifest.txt \
   $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin "$D" "$@"
+# Stage 5 step 2, revised after session 37: the probes on Kalm's scene (against every bounce, steady, scrolling, cost).
+r probes ./build/probes_test.exe $C/survey_reference_f8775 $C/depth_f8775 \
+  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin $C/draws_f8775 $C/composite_f8775/eid_14538/tex2315_s0_m0.bin \
+  $C/composite_f8775/eid_14538/tex2320_s0_m0.bin $C/composite_f8775/eid_14568/manifest.txt \
+  $C/composite_f8775/eid_14538/manifest.txt $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin "$D" "$@"
 r pass_times ./build/pass_times_test.exe
 r view_layout ./build/view_layout_test.exe "$D" $C
 # Not here: build/gpu_crash_test.exe (build 3 (8)) removes its own device on purpose (the GPU's work is reset):

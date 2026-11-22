@@ -37,6 +37,10 @@ cbuffer Constants : register(b2) {
 };
 
 static const uint kForceOpaque = 0x4;  // D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE
+// D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE: the game's meshes wind their front faces counter-
+// clockwise, DXR's default clockwise (on Kalm the default called none of the faces the camera sees a front,
+// tests/probes_test.cpp); the probes tell inside from outside by the faces their rays meet (probes.hlsl, Trace).
+static const uint kFrontCounterClockwise = 0x2;
 static const uint kMostMeshes = 256;   // a prefab with more is never forced opaque
 static const float kMaxPosition = 1e8;  // cm: 1,000 km
 
@@ -79,5 +83,6 @@ static const float kMaxPosition = 1e8;  // cm: 1,000 km
   Descs.Store4(at, asuint(float4(1 - 2 * (yy + zz), 2 * (xy - wz), 2 * (xz + wy), t.x)));
   Descs.Store4(at + 16, asuint(float4(2 * (xy + wz), 1 - 2 * (xx + zz), 2 * (yz - wx), t.y)));
   Descs.Store4(at + 32, asuint(float4(2 * (xz - wy), 2 * (yz + wx), 1 - 2 * (xx + yy), t.z)));
-  Descs.Store4(at + 48, uint4((entry.z & 0xFFFFFFu) | (mask << 24), opaque ? kForceOpaque << 24 : 0, blas.x, blas.y));
+  const uint flags = kFrontCounterClockwise | (opaque ? kForceOpaque : 0);
+  Descs.Store4(at + 48, uint4((entry.z & 0xFFFFFFu) | (mask << 24), flags << 24, blas.x, blas.y));
 }

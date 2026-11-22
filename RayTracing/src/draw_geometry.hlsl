@@ -260,6 +260,10 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
 // The batch's instances (build 3 (5c)): instance_count of them at instance_first, index_count items in Items. Each is a
 // D3D12_RAYTRACING_INSTANCE_DESC: the mesh-to-translated-world transform from LocalToWorld's rows and the translation
 // (row vectors: t = p.x row0 + p.y row1 + p.z row2 + row3 + translation; DXR's 3x4 is for columns).
+// D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE: the game's meshes wind their front faces counter-
+// clockwise (group_instances.hlsl; tests/probes_test.cpp counts the faces the camera sees, characters' too).
+static const uint kFrontCounterClockwise = 0x2;
+
 [numthreads(64, 1, 1)] void BatchInstances(uint3 thread : SV_DispatchThreadID) {
   const uint t = thread.x;
   if (t >= instance_count || index_count == 0) return;
@@ -313,7 +317,7 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
     Instances.Store4(index * 64 + 16 * r,
                      asuint(float4(rows[0][r], rows[1][r], rows[2][r], rows[3][r] + translation[r])));
   Instances.Store(index * 64 + 48, ok ? id_mask : 0);  // InstanceID, InstanceMask (0: never hit)
-  Instances.Store(index * 64 + 52, 0);                 // contribution 0, no flags
+  Instances.Store(index * 64 + 52, kFrontCounterClockwise << 24);  // contribution 0; the game's winding
   Instances.Store2(index * 64 + 56, a.zw);             // the BLAS
   // A section's mesh record, at its InstanceID: its first triangle's UV soup slot and its mask's record (0: opaque);
   // and its albedo record beside it (stage 4).

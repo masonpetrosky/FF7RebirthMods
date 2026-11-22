@@ -84,8 +84,10 @@ void ViewIdentityOf(CommandListData& data, const buffer_range& range) {
   data.view_key = 0;
   data.view_frame = 0xFFFFFFFFu;
   data.view_pre_exposure = 0;
+  for (float& c : data.view_camera) c = 0;
   static_assert(FF7RT_VIEW_PRE_VIEW_TRANSLATION + 12 <= FF7RT_VIEW_STATE_FRAME_INDEX + 4 &&
-                    FF7RT_VIEW_PRE_EXPOSURE + 4 <= FF7RT_VIEW_STATE_FRAME_INDEX + 4,
+                    FF7RT_VIEW_PRE_EXPOSURE + 4 <= FF7RT_VIEW_STATE_FRAME_INDEX + 4 &&
+                    FF7RT_VIEW_TRANSLATED_WORLD_CAMERA_ORIGIN + 12 <= FF7RT_VIEW_STATE_FRAME_INDEX + 4,
                 "the View's rows read must lie before its frame index's end");
   uint8_t view[FF7RT_VIEW_STATE_FRAME_INDEX + 4];
   if (!ReadUploaded(range, sizeof(view), view)) {
@@ -97,6 +99,9 @@ void ViewIdentityOf(CommandListData& data, const buffer_range& range) {
   memcpy(&frame, view + FF7RT_VIEW_STATE_FRAME_INDEX, 4);
   memcpy(translation, view + FF7RT_VIEW_PRE_VIEW_TRANSLATION, 12);
   memcpy(&data.view_pre_exposure, view + FF7RT_VIEW_PRE_EXPOSURE, 4);
+  float camera[3] = {};
+  memcpy(camera, view + FF7RT_VIEW_TRANSLATED_WORLD_CAMERA_ORIGIN, 12);
+  for (int a = 0; a < 3; ++a) data.view_camera[a] = camera[a] - translation[a];
   data.view_frame = frame;
   data.view_key = ff7rt::capture::ViewKey(frame, translation);
 }
@@ -229,9 +234,10 @@ bool ComputeEntry(device* dev, const ff7rt::Descriptors& descriptors, const Comm
 
 // Stage 5 (docs/plan.md, "Step 1 in game", "Step 2"): at SampleGI's dispatch, while our ambient light is on, the
 // game's dispatch, then ours writing EnvironmentIrradianceB through the game's own UAV descriptor of it (still in
-// that state; no resource of ours needed): step 1's marker, or our first light (the view's scene from the manager,
-// then gi.hpp's parts, each timed: the sky's calibration from the bake in B and its level, our rays, the reuse into B);
-// then the game's compute state back. True: the original call is skipped, issued here first.
+// that state; no resource of ours needed): step 1's marker, our first light, or the probes (the view's scene from the
+// manager, then the parts, each timed: the sky's calibration from the bake in B and its level; our rays and the reuse
+// into B, or the probes' rays, their blend and each pixel's light from them into B); then the game's compute state
+// back. True: the original call is skipped, issued here first.
 bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z) {
   ++g_sample_gi_dispatches;
   if (!g_gi_on.load(std::memory_order_relaxed) || !g_gi_ready || g_gi_mode == ff7rt::gi::Mode::kOff || !data.usable)
@@ -239,7 +245,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   const Timer timer(kCbLight);
   device* dev = cmd_list->get_device();
   const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
-  const bool light = g_gi_mode == ff7rt::gi::Mode::kLight;
+  const bool probes = g_gi_mode == ff7rt::gi::Mode::kProbes;
+  const bool light = g_gi_mode == ff7rt::gi::Mode::kLight || probes;
   std::string why;
   D3D12_GPU_DESCRIPTOR_HANDLE b = {}, depth = {}, gbuffer_a = {}, gbuffer_b = {};
   uint64_t view = 0;
@@ -257,6 +264,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     const ff7rt::Binding& v = data.current.gi_view;
     if (!data.current.gi_light) {
       why = "SampleGI's bindings for our light are not the known ones";
+    } else if (probes && !g_probes_ready) {
+      why = "the probes' buffers were not made";
     } else if (!g_manager_ready) {
       why = "no scene (the capture is off)";
     } else if (!ComputeEntry(dev, *descriptors, data, data.current.gi_depth, false, &depth) ||
@@ -340,17 +349,31 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       // Our block in its parts, each timed (the manager's pass timing began as kGiSky in AtGiPass).
       Mark(list, Marker::kAmbientPass);
       ff7rt::gi::RecordSky(list, in, ff7rt::gi::LevelSettings{});
-      g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiRays);
-      const bool rays = ff7rt::gi::RecordRays(list, in, g_gi_reuse);
-      if (rays && g_gi_reuse) {
-        g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiReuse);
-        ff7rt::gi::RecordReuse(list, in);
-      }
-      ff7rt::gi::RecordEnd(list, in);
-      g_manager.AtPassDone(list, &data.work);
-      if (!rays) {
-        ours = false;
-        why = "our ambient light's samples buffer could not be made";
+      if (probes) {
+        // This frame's share of the probes traced and blended round the camera, then each pixel's light from them.
+        g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiRays);
+        ff7rt::probes::RecordBegin(list);
+        ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, g_probe_settings);
+        g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
+        ff7rt::probes::RecordBlend(list, in);
+        g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiSample);
+        ff7rt::probes::RecordSample(list, in);
+        ff7rt::probes::RecordEnd(list);
+        ff7rt::gi::RecordEnd(list, in);
+        g_manager.AtPassDone(list, &data.work);
+      } else {
+        g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiRays);
+        const bool rays = ff7rt::gi::RecordRays(list, in, g_gi_reuse);
+        if (rays && g_gi_reuse) {
+          g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiReuse);
+          ff7rt::gi::RecordReuse(list, in);
+        }
+        ff7rt::gi::RecordEnd(list, in);
+        g_manager.AtPassDone(list, &data.work);
+        if (!rays) {
+          ours = false;
+          why = "our ambient light's samples buffer could not be made";
+        }
       }
     }
   }
@@ -804,7 +827,7 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   in.target = data.ao;
   in.target_state = data.ao_state;
   in.ao_rays = g_ao_rays;
-  in.ao_radius = g_ao_radius;
+  in.ao_radius = ProbesLight() ? g_probes_ao_radius : g_ao_radius;  // the probes hold the larger enclosures
   in.ao_normal_bias = g_ao_normal_bias;
   in.ao_normal_scale = g_ao_normal_scale;
   in.ao_strength = g_ao_strength;

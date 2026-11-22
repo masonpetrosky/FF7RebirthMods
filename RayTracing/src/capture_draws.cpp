@@ -875,7 +875,9 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       e.albedo_record = SectionAlbedoRecord(*it.s);
       stats_.draws_masked += it.mask_record != 0;
     }
-    const uint32_t mask = d.casts ? draws::kAllInstances : draws::kAllInstances & ~draws::kCasters;
+    // Characters and props are not static: the probes' rays (kStatic) pass them by.
+    const uint32_t moving = draws::kAllInstances & ~draws::kStatic;
+    const uint32_t mask = d.casts ? moving : moving & ~draws::kCasters;
     e.id_mask = (id & 0xFFFFFFu) | (mask << 24);
     e.stage_offset = d.stage;
     e.stage_stamp = d.stage_stamp;

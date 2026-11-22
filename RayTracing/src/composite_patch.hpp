@@ -26,6 +26,10 @@ enum class Mode {
   // texture's: detail no ray of ours sees), with no AO texture and no multi-bounce factor (our rays have the visibility
   // and every bounce); elsewhere the game's, unchanged.
   kOurs,
+  // Where B's alpha is our marker, B (times OneOverPreExposure) takes the place of the steered probe light D_B alone:
+  // AO x multi-bounce x (AmbiguousLightB + m B), the AO the game's shaped one of the AO texture and the material's AO
+  // (our probes' light treated as the game treats its own: stage 5's probes, docs/plan.md); elsewhere the game's.
+  kProbes,
   // For the tests: the output written with the game's diffuse irradiance product (AO x multi-bounce x (AmbiguousLightB
   // + m D_B)) times PreExposure, alpha 1, in place of the composite's sum: B as kOurs wants it for the same light.
   kDebugDiffuse,
@@ -34,6 +38,8 @@ enum class Mode {
   kDebugSum,
   // For the tests: the same with the material's own AO (what kOurs keeps) in every channel.
   kDebugMaterialAo,
+  // For the tests: the same with the steered probe light D_B alone (what kProbes takes B for).
+  kDebugProbeLight,
 };
 
 // The game's composite by the names it declares (a quick test on the container, before any disassembly).

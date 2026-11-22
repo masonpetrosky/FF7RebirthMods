@@ -263,6 +263,45 @@ int main(int argc, char** argv) {
           "ours with the game's own diffuse irradiance is not the game's composite where the material's AO is 1");
   }
 
+  // 3b. Stage 5's probes (kProbes): B the game's own steered probe light D_B (the debug mode kDebugProbeLight),
+  // marked: the game's composite on every texel within B's rounding, for kProbes replaces D_B alone and keeps the game's
+  // AmbiguousLightB, m, shaped AO and multi-bounce factor (the probes' brief, check 5).
+  {
+    std::vector<uint8_t> probes_code, light_code;
+    if (!ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kProbes, &probes_code, &why) ||
+        !ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kDebugProbeLight, &light_code,
+                                 &why)) {
+      std::printf("the probes' patch: %s\n", why.c_str());
+      return 1;
+    }
+    if (!composite.SetTexture(b_id, sample_gi, &error)) {  // D_B from the game's own B
+      std::printf("B: %s\n", error.c_str());
+      return 1;
+    }
+    std::vector<uint8_t> probe_light = run(light_code, "the probe light's debug mode");
+    const Difference unmarked = Compare(run(probes_code, "the probes' patch, B the game's"), game);
+    if (!composite.SetTexture(b_id, Marked(&probe_light, probe_light.size() / 8), &error)) {
+      std::printf("B: %s\n", error.c_str());
+      return 1;
+    }
+    const std::vector<uint8_t> same = run(probes_code, "the probes' patch, B the game's D_B");
+    size_t lit_texels = 0, beyond = 0;
+    for (size_t t = 0; t < game_texels; ++t) {
+      lit_texels += Channel(probe_light, t, 0) + Channel(probe_light, t, 1) > 0;
+      bool off = false;
+      for (int c = 0; c < 4; ++c) {
+        const double x = Channel(same, t, c), y = Channel(game, t, c);
+        off = off || std::fabs(x - y) > std::max(std::max(std::fabs(x), std::fabs(y)) / 512, 1.0 / (1 << 20));
+      }
+      beyond += off;
+    }
+    std::printf("the probes' patch (kProbes, %zu bytes): with B as SampleGI left it %zu texels unlike the game's; with "
+                "B the game's own probe light D_B (on %zu texels), marked: %zu of %zu texels beyond B's rounding\n",
+                probes_code.size(), unmarked.differing, lit_texels, beyond, game_texels);
+    check(unmarked.differing == 0 && lit_texels > game_texels / 2 && beyond == 0,
+          "the probes' patch with the game's own D_B is not the game's composite");
+  }
+
   // 4. B zero, marked: the diffuse gone.
   if (!composite.SetTexture(b_id, Marked(nullptr, game.size() / 8), &error)) {
     std::printf("B: %s\n", error.c_str());

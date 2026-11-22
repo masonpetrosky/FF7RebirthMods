@@ -1,0 +1,77 @@
+// Stage 5's light (docs/plan.md, stage 5, "Step 2, revised after session 37"): dynamic irradiance probes (DDGI), the
+// passes of probes.hlsl and their buffers. Three cascades of 32 x 32 x 16 probes round the camera, 1, 4 and 16 m apart;
+// a frame updates some of each cascade's probes (Trace: their rays; Blend: their irradiance, distance moments and
+// state), then each pixel takes its light from the probes round it (Sample: into the game's B, where
+// composite_patch's kProbes takes it for the game's probe light, or the tests' Out).
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <d3d12.h>
+
+#include <cstdint>
+#include <string>
+
+#include "gi.hpp"
+
+namespace ff7rt::probes {
+
+constexpr uint32_t kCascades = 3;
+constexpr int kDims[3] = {32, 32, 16};  // probes across, across, up
+constexpr uint32_t kProbesPerCascade = 32 * 32 * 16;
+constexpr uint32_t kProbes = kCascades * kProbesPerCascade;
+constexpr float kSpacing[kCascades] = {100.0f, 400.0f, 1600.0f};  // cm
+constexpr uint32_t kIrradianceBytes = 8 * 8 * 8, kDistanceBytes = 16 * 16 * 4, kStateBytes = 32, kRayBytes = 16;
+constexpr uint32_t kMaxRays = 256;
+
+// The defaults are tests/probes_test.cpp's on Kalm (docs/plan.md, stage 5, "The probes offline"): 64 rays pass every
+// check at 0.81 ms (128: 1.31 ms, the same light, less noise that nothing needed); the lift mostly along the normal
+// (less of it toward the camera: a still surface's light moves less as the camera does), the darkest tiles' light
+// within 1% of the best lift's.
+struct Settings {
+  uint32_t rays = 64;                       // a probe's rays an update (at most kMaxRays)
+  uint32_t periods[kCascades] = {4, 8, 8};  // a cascade's probe updates every period-th frame (a power of 2; 1: all)
+  float hysteresis = 0.97f;                 // a texel's share of its previous value
+  float max_distance = 100000.0f;           // cm: a probe ray's end
+  // A point's lift off its surface before its probes' visibility is tested (DDGI's surface bias), in its cascade's
+  // spacings: along its normal, and toward the camera (or the ray's start, at a probe ray's hit).
+  float normal_lift = 0.09f, view_lift = 0.045f;
+  bool one_bounce = false;                  // the probes' own light left out at their hits (a test)
+};
+
+// The buffers for `max_updated` probes a frame of up to `max_rays` rays (the rays' buffer), the pipelines.
+bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, std::string* error);
+void Shutdown();
+bool ready();
+
+// The probes `settings` updates a frame (every cascade).
+uint32_t UpdatedCount(const Settings& settings);
+
+// Each cascade's lattice round the camera's world point (cm): its first cell (cells of its spacing), the camera in the
+// middle.
+void Place(const float camera[3], int origins[kCascades][3]);
+
+// Our buffers between blocks are in COMMON: Begin puts them in UNORDERED_ACCESS, End back.
+void RecordBegin(ID3D12GraphicsCommandList* list);
+void RecordEnd(ID3D12GraphicsCommandList* list);
+
+// A frame's update of the probes round `camera` (world, cm; `frame` picks each cascade's probes and the rays' turn):
+// Trace, then Blend, with `in`'s scene, View, sun, sky and constants (gi::LightInputs; its pixel bindings unused, a
+// descriptor heap bound if they are set). In two parts for the add-on's timing: RecordTrace (this frame's constants and
+// the rays), RecordBlend (the last RecordTrace's probes).
+void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
+                 const Settings& settings);
+void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in);
+void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
+                  const Settings& settings);
+
+// Each pixel's light from the probes (the last update's placing): into B through `in.b` (the game form), or, with
+// `out` (the tests' form, kProbeSampleAccumulate), added into it at in.out_pitch pixels a row.
+void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+
+// For the tests: the buffers (in COMMON between blocks).
+ID3D12Resource* IrradianceBuffer();
+ID3D12Resource* StateBuffer();
+ID3D12Resource* RaysBuffer();
+
+}  // namespace ff7rt::probes

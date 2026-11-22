@@ -1422,6 +1422,19 @@ ini adds `GiReuse=1`). The cruise ship at the same sunset as session 36 (the sun
   (with eight neighbours') finds it seldom. Ray Reconstruction does not settle it even with the camera still, and the
   reuse's samples, shared by neighbours, make the noise blotchy, which a denoiser keeps as if it were detail.
 
+## The game's meshes wind their front faces counter-clockwise (2026-11-21, offline on Kalm)
+
+Our instances had DXR's default facing (a front face is clockwise seen from the ray's start, in object space). The
+probes tell inside geometry from outside by the faces their rays meet, and their first run on Kalm had only 13% of the
+finest probes outside geometry and their light near nothing. `probes_test` then traced the camera's own ray to each
+pixel's surface: of the 513,961 pixels where it meets our environment (what the camera sees is a surface's outside),
+DXR's flag called none a front face, and every triangle's winding normal (cross(v1 - v0, v2 - v0) of the soup's
+positions, turned by its instance) pointed away from the camera. No instance there mirrors (and DXR judges facing in
+object space, so a mirroring transform would not change it). With TRIANGLE_FRONT_COUNTERCLOCKWISE on every instance of
+ours (the environment's in `group_instances.hlsl`, the characters' and props' in `draw_geometry.hlsl`), the flag calls
+100.0% of the environment's faces the camera sees fronts, and 97.0% of the characters' and props' (the rest thin parts
+seen from behind). Nothing of ours culled by facing before, so only the probes' inside test changed.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on

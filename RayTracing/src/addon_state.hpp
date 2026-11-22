@@ -30,6 +30,7 @@
 #include "dxil_names.hpp"
 #include "game_passes.hpp"
 #include "gi.hpp"
+#include "probes.hpp"
 #include "shader_reflection.hpp"
 #include "screen_pass.hpp"
 #include "view_layout.h"
@@ -84,6 +85,21 @@ inline uint32_t g_gi_rays = 1;  // GiRays: our first light's rays a pixel a fram
 // Build 2 (docs/plan.md, "Step 2a build 2"): GiReuse, each pixel's light from its neighbours' rays too (one ray a
 // pixel a frame).
 inline bool g_gi_reuse = true;
+
+// Stage 5's probes (GiMode=3; probes.hpp): their settings (ProbeRays in the ini), whether their buffers are made, and the
+// AO's radius while they light the picture (ProbesAoRadius: about the finest probes' spacing, so that the probes and the
+// AO do not count one enclosure twice; docs/plan.md, "Step 2, revised after session 37").
+inline ff7rt::probes::Settings g_probe_settings;
+
+inline std::atomic<bool> g_probes_ready{false};
+
+inline float g_probes_ao_radius = 100.0f;
+
+// Whether the probes light the picture now (ours on, in their mode, made).
+inline bool ProbesLight() {
+  return g_gi_enabled && g_gi_on.load(std::memory_order_relaxed) && g_gi_mode == ff7rt::gi::Mode::kProbes &&
+         g_gi_ready.load(std::memory_order_relaxed) && g_probes_ready.load(std::memory_order_relaxed);
+}
 
 // The sun our light shines (step 2a): its DeferredLightUniforms' Color (lux) and Direction (toward it), read on the CPU
 // at each of its light draws (whether our sun pass runs or not); seen once any was read.
@@ -249,6 +265,7 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   uint64_t view_address = 0, view_key = 0;
   uint32_t view_frame = 0xFFFFFFFFu;
   float view_pre_exposure = 0;  // its View_PreExposure (0 when not read)
+  float view_camera[3] = {};    // its camera's world point (View_TranslatedWorldCameraOrigin - View_PreViewTranslation)
   struct VertexBuffer {
     uint64_t buffer = 0, offset = 0;
     uint32_t stride = 0;

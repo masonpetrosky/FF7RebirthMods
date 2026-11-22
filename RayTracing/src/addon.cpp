@@ -16,7 +16,10 @@
 // addon_pipelines.cpp, addon_lists.cpp and addon_passes.cpp; addon_state.hpp holds what they share.
 // SPDX-License-Identifier: MIT
 
+#include <condition_variable>
+#include <deque>
 #include <fstream>
+#include <thread>
 
 #include "addon_state.hpp"
 #include "build_info.h"
@@ -38,6 +41,82 @@ ff7rt::capture::Settings g_settings;
 
 fs::path g_dump_folder;  // DumpFolder: the check's distances are written there (empty: not)
 
+// Files written off the present thread (session 37: a check image's fwrite on it waited 19 s behind another program's
+// disk writes and the game froze): the present hands a file's bytes over, this thread writes them in order and logs
+// each. A stalled disk drops what does not fit in the queue rather than wait. Stopped with the device (its queue
+// written), never under the loader lock.
+class FileWriter {
+ public:
+  void Write(fs::path file, std::vector<uint8_t> bytes) {
+    {
+      std::lock_guard lock(mutex_);
+      if (stopping_) return;
+      if (queue_.size() >= kMostQueued) {
+        ++dropped_;
+        return;
+      }
+      queue_.push_back({std::move(file), std::move(bytes)});
+      if (!thread_.joinable()) thread_ = std::thread([this] { Run(); });
+    }
+    wake_.notify_one();
+  }
+
+  void Stop() {
+    {
+      std::lock_guard lock(mutex_);
+      stopping_ = true;
+    }
+    wake_.notify_one();
+    if (thread_.joinable()) thread_.join();
+    std::lock_guard lock(mutex_);
+    queue_.clear();
+    stopping_ = false;
+  }
+
+  uint64_t dropped() {
+    std::lock_guard lock(mutex_);
+    return dropped_;
+  }
+
+ private:
+  struct Job {
+    fs::path file;
+    std::vector<uint8_t> bytes;
+  };
+  static constexpr size_t kMostQueued = 8;
+
+  void Run() {
+    for (;;) {
+      Job job;
+      {
+        std::unique_lock lock(mutex_);
+        wake_.wait(lock, [&] { return stopping_ || !queue_.empty(); });
+        if (queue_.empty()) return;  // stopping, and everything written
+        job = std::move(queue_.front());
+        queue_.pop_front();
+      }
+      std::error_code ec;
+      fs::create_directories(job.file.parent_path(), ec);
+      FILE* f = nullptr;
+      if (_wfopen_s(&f, job.file.c_str(), L"wb") == 0 && f != nullptr) {
+        const size_t written = fwrite(job.bytes.data(), 1, job.bytes.size(), f);
+        fclose(f);
+        Log(written == job.bytes.size() ? reshade::log::level::info : reshade::log::level::warning,
+            (written == job.bytes.size() ? "Check image written: " : "Check image cut short: ") + job.file.string());
+      }
+    }
+  }
+
+  std::thread thread_;
+  std::mutex mutex_;
+  std::condition_variable wake_;
+  std::deque<Job> queue_;
+  bool stopping_ = false;
+  uint64_t dropped_ = 0;
+};
+
+FileWriter g_file_writer;
+
 // Build 3 (8): GpuCrashReport, DRED turned on before the game's device and read at its removal (gpu_crash.hpp).
 bool g_gpu_crash_report = false;
 std::string g_gpu_crash_state;  // for the device line: on, or why not
@@ -50,11 +129,15 @@ const char* GiModeName(ff7rt::gi::Mode mode) {
   return mode == ff7rt::gi::Mode::kMarker ? "the bake marked (as SampleGI evaluates it, without the composite's AO "
                                             "and steering)"
          : mode == ff7rt::gi::Mode::kLight ? "our first light (one bounce of the sun, and the sky fitted to the bake)"
-                                           : "nothing";
+         : mode == ff7rt::gi::Mode::kProbes
+             ? "the probes' light (every bounce of the sun and of the sky fitted to the bake)"
+             : "nothing";
 }
 
-// Our first light traces the view's scene.
-bool GiTraces() { return g_gi_enabled && g_gi_mode == ff7rt::gi::Mode::kLight; }
+// Our first light and the probes trace the view's scene.
+bool GiTraces() {
+  return g_gi_enabled && (g_gi_mode == ff7rt::gi::Mode::kLight || g_gi_mode == ff7rt::gi::Mode::kProbes);
+}
 
 // The sky's lowest and highest colour (nits, per channel) over a log window, read at every present: how steady it is
 // while the camera turns (build 2's check).
@@ -174,6 +257,14 @@ void OnInitDevice(device* dev) {
     else
       text += "; the ambient light's pass not available: " + gi_error;
   }
+  if (g_gi_enabled && g_gi_mode == ff7rt::gi::Mode::kProbes && !g_probes_ready) {
+    std::string probes_error;
+    if (ff7rt::probes::Initialize(native, ff7rt::probes::UpdatedCount(g_probe_settings), g_probe_settings.rays,
+                                  &probes_error))
+      g_probes_ready = true;
+    else
+      text += "; the probes not available: " + probes_error;
+  }
   Log(reshade::log::level::info, "Device: " + text + ".");
 }
 
@@ -193,6 +284,9 @@ void OnDestroyDevice(device*) {
   ff7rt::survey::Shutdown();
   g_gi_ready = false;
   ff7rt::gi::Shutdown();
+  g_probes_ready = false;
+  ff7rt::probes::Shutdown();
+  g_file_writer.Stop();
 }
 
 std::string VideoMemory() {
@@ -458,21 +552,24 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
       last_binds = binds;
     }
     for (const std::string& report : g_manager.Report()) Log(reshade::log::level::info, report);
-    // The check's distances, for an image (tools/check_image.py), when a dump folder is set.
+    // The check's distances, for an image (tools/check_image.py), when a dump folder is set: written by
+    // g_file_writer's thread, not this one.
     static int dump_number = 0;
     for (const ff7rt::capture::CheckResult& c : g_manager.TakeChecks()) {
       if (g_dump_folder.empty() || c.image.empty()) continue;
-      std::error_code ec;
-      fs::create_directories(g_dump_folder, ec);
-      const fs::path file = g_dump_folder / ("check_" + std::to_string(++dump_number) + ".bin");
-      FILE* f = nullptr;
-      if (_wfopen_s(&f, file.c_str(), L"wb") == 0 && f != nullptr) {
-        const uint32_t header[2] = {c.samples_x, c.samples_y};
-        fwrite(header, sizeof(header), 1, f);
-        fwrite(c.image.data(), 4, c.image.size(), f);
-        fclose(f);
-        Log(reshade::log::level::info, "Check image written: " + file.string());
-      }
+      static_assert(sizeof(c.image[0]) == 4, "the check image's values are 4 bytes");
+      const uint32_t header[2] = {c.samples_x, c.samples_y};
+      std::vector<uint8_t> bytes(sizeof(header) + 4 * c.image.size());
+      memcpy(bytes.data(), header, sizeof(header));
+      memcpy(bytes.data() + sizeof(header), c.image.data(), 4 * c.image.size());
+      g_file_writer.Write(g_dump_folder / ("check_" + std::to_string(++dump_number) + ".bin"), std::move(bytes));
+    }
+    if (const uint64_t dropped = g_file_writer.dropped(); dropped != 0) {
+      static uint64_t last_dropped = 0;
+      if (dropped != last_dropped)
+        Log(reshade::log::level::warning, "Check images dropped (the disk did not keep up): " +
+                                              std::to_string(dropped - last_dropped) + " this window.");
+      last_dropped = dropped;
     }
     g_manager.RequestCheck();  // one per window
     last_restores = g_restores.load();
@@ -520,9 +617,13 @@ void Initialize(HMODULE module) {
   g_gi_enabled = ReadIniInt(L"Gi", 0) != 0;
   g_gi_on = g_gi_enabled && ReadIniInt(L"GiOn", 0) != 0;
   g_gi_key = std::clamp(ReadIniInt(L"GiKey", VK_F2), 0, 255);
-  g_gi_mode = static_cast<ff7rt::gi::Mode>(std::clamp(ReadIniInt(L"GiMode", 1), 0, 2));
+  g_gi_mode = static_cast<ff7rt::gi::Mode>(std::clamp(ReadIniInt(L"GiMode", 1), 0, 3));
   g_gi_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"GiRays", 1), 1, 16));
   g_gi_reuse = ReadIniInt(L"GiReuse", 1) != 0;
+  g_probe_settings.rays = static_cast<uint32_t>(
+      std::clamp(ReadIniInt(L"ProbeRays", static_cast<int>(g_probe_settings.rays)), 16,
+                 static_cast<int>(ff7rt::probes::kMaxRays)));
+  g_probes_ao_radius = std::clamp(ReadIniFloat(L"ProbesAoRadius", 100.0f), 10.0f, 5000.0f);
   g_settings.frame_scene = g_sun_enabled || g_ao_enabled || GiTraces();
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
@@ -554,7 +655,14 @@ void Initialize(HMODULE module) {
         !g_gi_enabled ? "ambient light off"
                       : std::string("ambient light ") + (g_gi_on ? "ours" : "the game's") + " at the start (key " +
                             std::to_string(g_gi_key) + "), our pass writing " + GiModeName(g_gi_mode) +
-                            (!GiTraces()   ? std::string()
+                            (!GiTraces() ? std::string()
+                             : g_gi_mode == ff7rt::gi::Mode::kProbes
+                                 ? ", " + std::to_string(ff7rt::probes::UpdatedCount(g_probe_settings)) +
+                                       " probes a frame of " + std::to_string(ff7rt::probes::kProbes) +
+                                       " in three cascades (1, 4 and 16 m apart), " +
+                                       std::to_string(g_probe_settings.rays) +
+                                       " rays an update; the AO's radius " +
+                                       std::to_string(static_cast<int>(g_probes_ao_radius)) + " cm while they light"
                              : g_gi_reuse ? std::string(", one ray a pixel, each pixel's light reused by its neighbours")
                                           : ", " + std::to_string(g_gi_rays) + " rays a pixel, no reuse");
     Log(reshade::log::level::info, std::string("Loaded, built from commit " FF7RT_COMMIT "; ") + sun + "; " + ambient +

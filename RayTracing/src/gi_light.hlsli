@@ -45,24 +45,43 @@ float3 HitNormal(inout Query query, float3 direction) {
   return dot(n, direction) > 0 ? -n : n;
 }
 
-// The radiance leaving a committed hit toward the ray's start (nits): its albedo x the sun's irradiance there / pi.
-// `hit` the hit's point, `bias` (cm) how far off the hit the shadow ray starts; `n` gets the hit's normal (HitNormal).
-template <typename Query>
-float3 HitRadiance(inout Query query, float3 direction, float3 hit, float bias, out float3 n) {
-  n = HitNormal(query, direction);
-  const float facing = dot(n, to_sun);
-  if (facing <= 0) return 0;
+// Whether the sun is seen from a hit at `hit` with normal `n`: one shadow ray toward it, started `bias` (cm) off the
+// hit, against the instances `mask` selects.
+bool SunSeen(float3 hit, float3 n, float bias, uint mask) {
   RayDesc shadow;
   shadow.Origin = hit + n * bias;
   shadow.Direction = to_sun;
   shadow.TMin = 0;
   shadow.TMax = 1e7;  // 100 km
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> sun;
-  TraceScene(sun, shadow, kGiCasters);
-  if (sun.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return 0;
+  TraceScene(sun, shadow, mask);
+  return sun.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+}
+
+// The radiance leaving a committed hit toward the ray's start (nits): its albedo x the sun's irradiance there / pi.
+// `hit` the hit's point, `bias` (cm) how far off the hit the shadow ray starts; `n` gets the hit's normal (HitNormal).
+template <typename Query>
+float3 HitRadiance(inout Query query, float3 direction, float3 hit, float bias, out float3 n) {
+  n = HitNormal(query, direction);
+  const float facing = dot(n, to_sun);
+  if (facing <= 0 || !SunSeen(hit, n, bias, kGiCasters)) return 0;
   const float3 albedo = HitAlbedo(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
                                   query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics());
   return albedo * sun_color * (facing / 3.14159265);
+}
+
+// For a hit whose light the probes add to (stage 5's probes): the sun's irradiance there over pi (its shadow ray
+// against the instances `mask` selects), the hit's normal and its albedo (looked up whether the sun is seen or not:
+// what the probes' own light bounces off).
+template <typename Query>
+float3 HitSunOverPi(inout Query query, float3 direction, float3 hit, float bias, uint mask, out float3 n,
+                    out float3 albedo) {
+  n = HitNormal(query, direction);
+  albedo = HitAlbedo(query.CommittedInstanceID(), query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(),
+                     query.CommittedTriangleBarycentrics());
+  const float facing = dot(n, to_sun);
+  if (facing <= 0 || !SunSeen(hit, n, bias, mask)) return 0;
+  return sun_color * (facing / 3.14159265);
 }
 
 template <typename Query>

@@ -15,8 +15,9 @@ namespace ff7rt::draws {
 
 // InstanceMask bits of our TLAS instances. Rays that are the sun's (or a light's) ask for kCasters; the depth check
 // asks for everything. A section the game never draws into its shadow maps (faces, eyes, lashes, its lamp posts:
-// docs/recon.md, "What casts the game's shadows") is in the TLAS without kCasters.
-constexpr uint32_t kCasters = 0x01, kAllInstances = 0xFF;
+// docs/recon.md, "What casts the game's shadows") is in the TLAS without kCasters. kStatic: the environment's alone
+// (characters and props move): stage 5's probes trace it, so what walks past a probe does not make it flicker.
+constexpr uint32_t kCasters = 0x01, kStatic = 0x02, kAllInstances = 0xFF;
 
 // A masked section's mask in the mask pool: the material's mask texture resampled to kMaskGrid x kMaskGrid bits
 // (a slot of survey::kMaskSlotBytes), so its record is known without reading the texture's size.

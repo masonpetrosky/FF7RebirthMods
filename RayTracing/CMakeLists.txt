@@ -121,9 +121,18 @@ shader(kGiReuse gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1)  # build 2: the records in
 shader(kGiTraceTests gi.hlsl cs_6_5 Trace LIGHT=1 TRACE=1 ACCUMULATE=1)  # the tests' forms
 shader(kGiReuseAccumulate gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1 ACCUMULATE=1)
 shader(kGiReuseCount gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1 ACCUMULATE=1 COUNT=1)
+# Stage 5's probes (src/probes.cpp): their rays, their blend, each pixel's light from them (and its tests' form).
+shader(kProbeTrace probes.hlsl cs_6_5 Trace PROBE_TRACE=1)
+shader(kProbeBlend probes.hlsl cs_6_5 Blend PROBE_BLEND=1)
+shader(kProbeSample probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1)
+shader(kProbeSampleAccumulate probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1 ACCUMULATE=1)
 # tests/gi_test.cpp's own passes: the reference and the hit normals.
 shader(kGiReference ../tests/gi_reference.hlsl cs_6_5 Reference REFERENCE=1)
 shader(kGiNormals ../tests/gi_reference.hlsl cs_6_5 Normals NORMALS=1)
+shader(kGiPaths ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1)  # every bounce: the probes' reference
+shader(kGiPathsLong ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_HITS=16)  # past the sixth bounce
+shader(kGiPathsOne ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_HITS=1)  # one bounce: the probes' with it
+shader(kGiFacing ../tests/gi_reference.hlsl cs_6_5 Facing FACING=1)  # which faces the camera sees, by DXR's flag
 
 # The ReShade add-on (stage 2: ray-traced sun shadows), with a version resource for ReShade's add-on list. A module
 # (a DLL only loaded, never linked against): it exports nothing, so as a shared library its import library would
@@ -135,7 +144,7 @@ target_include_directories(ff7rt_dxc PUBLIC src PRIVATE third_party/dxc)
 
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
-            src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp
+            src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/screen_pass.cpp src/gpu_crash.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc
             ${SHADER_HEADERS})
@@ -259,3 +268,5 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 # game's cube, hit normals against the G-buffer, ours against an independent reference (no bias), against the game's
 # light before its AO (units), and the pass in game form after SampleGI.
 gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp)
+gpu_test(probes_test tests/probes_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
+         src/gi.cpp src/probes.cpp)

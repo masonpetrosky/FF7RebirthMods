@@ -1694,6 +1694,42 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   at the median and 1.5x at the 99th percentile (build 2 at the market: 1.50x and 5.86x); the cost at most 2 ms (the
   log's parts); the sky within 10% a window while the camera turns; the user's eye: no noise, and ours against the
   game's by F2 at all three.
+  The probes built 2026-11-21 (`probes.hlsl`, `probes.cpp`; `probes_test` on Kalm against `gi_reference.hlsl`'s
+  Paths, GPU-based validation), against the checks (64 rays an update and the lift below, the defaults):
+  - First, the faces: the first run had only 13% of the finest probes outside geometry and their light near nothing.
+    DXR's default front face is clockwise and the game's meshes wind counter-clockwise: of the 513,961 faces of our
+    environment the camera sees on Kalm, the default called none a front (docs/recon.md). Our instances carry
+    TRIANGLE_FRONT_COUNTERCLOCKWISE now (100% of those faces fronts; the characters' and props' 97%), and
+    `probes_test` checks it before anything else. Then 97% of the finest probes are on.
+  1. Against every bounce, PASSED: the 510 tiles -7.6%, -3.0%, +5.9% at the 10th, 50th and 90th percentiles; the
+     darkest tenth (52 tiles) 1.09x (no leak: 1.5x allowed).
+  2. Steady, PASSED: one frame against the one before, relative RMS 0.08%, the 99.9th percentile 1.3% (2% and 10%
+     allowed; one ray a pixel 72%, build 2 35%).
+  3. Every bounce counts, PASSED narrowly: in the darkest tenth one bounce 0.90x the reference, every bounce 1.09x.
+     Against a reference of one bounce (paths ended at their first hit) ours is 0.96x at the median and 1.08x in the
+     darkest tenth, and every bounce adds 1.223x to the reference's light and 1.222x to ours: the bounces are exact,
+     and what the darkest tiles have too much is the probes' reading of the light at 1 m. A sweep of the lift (along
+     the normal 0.02-0.15 spacings, toward the camera 0.02-0.6) moves it only between 1.065x and 1.15x: interpolating
+     probes a metre apart lifts the darkest places (minima) whatever the lift. What that spacing cannot hold, our AO
+     at about 1 m gives (in game; these checks are before the AO). A reference to 16 hits matches the brief's 6 there
+     (1.000x): the light past the sixth bounce is nothing on Kalm.
+  4. Scrolling, PASSED: while the volumes move 7.3 cells in 32 frames the light steps at most 2.2% a frame (the 99th
+     percentile of the reference's pixels); 256 frames on, 0.87% off the light before the move at the median.
+  6. Cost on Kalm: the probes' rays 0.35 ms (0.15 of it without their own light at the hits), the blend 0.23, each
+     pixel's light 0.23: 0.81 ms (1 ms the aim). 128 rays an update: 1.31 ms for the same light within 1% (and less
+     noise that no check needed). The blend first cost 0.95 ms at 128 rays (each texel turned every ray's direction
+     again: the directions now wait in group memory, and each texel has a thread of its own).
+  Changed from the brief on the way: 64 rays an update (above); the lift 0.09 spacings along the normal and 0.045
+  toward the camera (the brief's "0.2 along the normal, 0.8 toward the camera, of 0.75 x the spacing", 0.15 and 0.6,
+  leaked 1.15x and failed check 3; this one is within 1% of the best tried, and mostly along the normal so a still
+  surface's light moves less as the camera does); a cascade's reach is measured from the camera, a cell inside its
+  lattice, so its fade (two cells, as the brief; the first code had one) moves smoothly while the lattice scrolls by
+  whole cells; a ray's radiance that is not finite counts as none and the maps stay within the half floats' range
+  (one NaN blended in would stay in a probe). Carried with it: the sky's update share capped at 9.5% (session 37's
+  63% after a gap), and the add-on's check images written off the present thread (session 37's 19 s freeze).
+  In the add-on (`GiMode=3`): the probes' parts at SampleGI's dispatch after the sky (their rays, blend and each
+  pixel's light into B, timed as the log's rays, blend and sampling), the composite's clone patched as kProbes, the
+  probes placed round SampleGI's View's camera, our AO at `ProbesAoRadius` (100 cm) while they light the picture.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

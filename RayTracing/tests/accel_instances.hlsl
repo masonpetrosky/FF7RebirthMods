@@ -49,6 +49,7 @@ cbuffer Constants : register(b0) {
   Descs.Store4(at, asuint(rows[0]));
   Descs.Store4(at + 16, asuint(rows[1]));
   Descs.Store4(at + 32, asuint(rows[2]));
-  // InstanceID (24 bits) = the instance's index, mask; hit group contribution 0, flags none; the BLAS.
-  Descs.Store4(at + 48, uint4((i & 0xFFFFFFu) | (mask << 24), 0, blas.x, blas.y));
+  // InstanceID (24 bits) = the instance's index, mask; hit group contribution 0, the game's winding (front faces
+  // counter-clockwise, as src/group_instances.hlsl's instances); the BLAS.
+  Descs.Store4(at + 48, uint4((i & 0xFFFFFFu) | (mask << 24), 0x2u << 24, blas.x, blas.y));
 }

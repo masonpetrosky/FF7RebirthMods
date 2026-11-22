@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: MIT
+
+#include "probes.hpp"
+
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+#include "compute.hpp"
+#include "kProbeBlend.h"
+#include "kProbeSample.h"
+#include "kProbeSampleAccumulate.h"
+#include "kProbeTrace.h"
+
+namespace ff7rt::probes {
+namespace {
+
+// probes.hlsl's ProbeConstants (a root CBV, b2), its cascades first.
+struct CascadeConstants {
+  int32_t origin[3];
+  float spacing;
+  uint32_t first_probe, update_first, update_count, period, phase;
+  uint32_t padding[3];
+};
+static_assert(sizeof(CascadeConstants) == 48, "probes.hlsl's Cascade");
+struct ProbeConstants {
+  CascadeConstants cascades[kCascades];
+  float rotation[3][4];
+  float hysteresis;
+  uint32_t rays, updated, probe_flags;
+  float max_distance;
+  float centre[3];  // world, cm: the camera the cascades are placed round
+  float normal_lift, view_lift;
+  float padding3[2];
+};
+static_assert(sizeof(ProbeConstants) == 240, "probes.hlsl's ProbeConstants");
+constexpr uint32_t kOneBounce = 1;     // probes.hlsl's probe_flags
+constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped for good (frames in flight use a few)
+
+// The root signature's parameters (probes.hlsl's registers).
+enum Param : UINT {
+  kDepth = 0, kGBufferA, kGBufferB, kB, kTlas, kRecords, kUvSoup, kMasks, kAlbedoRecords, kAlbedoTiles,
+  kSectionAlbedo, kSoup, kSkyLevel, kView, kConstants, kOut, kRays, kIrradiance, kDistance, kState, kProbeConstants,
+};
+
+ID3D12RootSignature* g_root = nullptr;
+ID3D12PipelineState* g_trace = nullptr;
+ID3D12PipelineState* g_blend = nullptr;
+ID3D12PipelineState* g_sample = nullptr;
+ID3D12PipelineState* g_sample_accumulate = nullptr;
+ID3D12Resource* g_rays = nullptr;
+ID3D12Resource* g_irradiance = nullptr;
+ID3D12Resource* g_distance = nullptr;
+ID3D12Resource* g_state = nullptr;
+ID3D12Resource* g_constants = nullptr;
+uint8_t* g_constants_mapped = nullptr;
+uint32_t g_constants_next = 0;
+D3D12_GPU_VIRTUAL_ADDRESS g_constants_last = 0;  // the last update's constants (the blend's and the sampling's)
+uint32_t g_updated_last = 0, g_rays_last = 0;    // the last update's probes and rays a probe (the blend's)
+uint32_t g_max_updated = 0, g_max_rays = 0;
+
+constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
+    D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
+
+uint32_t Hash(uint32_t x) {  // lowbias32, as surface_rays.hlsli's
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+
+// A uniformly random rotation for `frame` (Shoemake's quaternion), as rows.
+void Rotation(uint32_t frame, float rows[3][4]) {
+  const auto unit = [&](uint32_t salt) { return static_cast<float>(Hash(frame * 3 + salt) >> 8) / 16777216.0f; };
+  const float u1 = unit(0x9E3779B9u), u2 = unit(0x7F4A7C15u), u3 = unit(0x94D049BBu);
+  const float a = std::sqrt(1 - u1), b = std::sqrt(u1), tau = 6.28318531f;
+  const float x = a * std::sin(tau * u2), y = a * std::cos(tau * u2), z = b * std::sin(tau * u3),
+              w = b * std::cos(tau * u3);
+  const float m[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)},
+                         {2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)},
+                         {2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)}};
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 3; ++c) rows[r][c] = m[r][c];
+    rows[r][3] = 0;
+  }
+}
+
+void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS constants,
+          D3D12_GPU_VIRTUAL_ADDRESS out) {
+  list->SetComputeRootSignature(g_root);
+  if (in.depth.ptr != 0) list->SetComputeRootDescriptorTable(kDepth, in.depth);
+  if (in.gbuffer_a.ptr != 0) list->SetComputeRootDescriptorTable(kGBufferA, in.gbuffer_a);
+  if (in.gbuffer_b.ptr != 0) list->SetComputeRootDescriptorTable(kGBufferB, in.gbuffer_b);
+  if (in.b.ptr != 0) list->SetComputeRootDescriptorTable(kB, in.b);
+  const D3D12_GPU_VIRTUAL_ADDRESS views[9] = {in.tlas,         in.records,        in.uv_soup, in.masks, in.albedo_records,
+                                              in.albedo_tiles, in.section_albedo, in.soup,    in.sky_level};
+  for (UINT i = 0; i < 9; ++i) list->SetComputeRootShaderResourceView(kTlas + i, views[i]);
+  list->SetComputeRootConstantBufferView(kView, in.view);
+  uint32_t light[gi::kLightConstants];
+  gi::PackLightConstants(in, light);
+  list->SetComputeRoot32BitConstants(kConstants, gi::kLightConstants, light, 0);
+  if (out != 0) list->SetComputeRootUnorderedAccessView(kOut, out);
+  list->SetComputeRootUnorderedAccessView(kRays, g_rays->GetGPUVirtualAddress());
+  list->SetComputeRootUnorderedAccessView(kIrradiance, g_irradiance->GetGPUVirtualAddress());
+  list->SetComputeRootUnorderedAccessView(kDistance, g_distance->GetGPUVirtualAddress());
+  list->SetComputeRootUnorderedAccessView(kState, g_state->GetGPUVirtualAddress());
+  list->SetComputeRootConstantBufferView(kProbeConstants, constants);
+}
+
+}  // namespace
+
+bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, std::string* error) {
+  Shutdown();
+  static const D3D12_DESCRIPTOR_RANGE1 ranges[4] = {
+      {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, kVolatile, 0},
+      {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, kVolatile, 0},
+      {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0, kVolatile, 0},
+      {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, kVolatile, 0},
+  };
+  std::vector<D3D12_ROOT_PARAMETER1> params;
+  for (const D3D12_DESCRIPTOR_RANGE1& r : ranges) params.push_back(compute::RootTable(&r));
+  for (UINT t = 3; t <= 11; ++t) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, t));
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1));
+  params.push_back(compute::RootConstants(0, 99, gi::kLightConstants));
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1));
+  for (UINT u = 4; u <= 7; ++u) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, u));
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2));
+  g_root = compute::MakeRootSignature(device, params, "the probes'", error);
+  if (g_root == nullptr) return false;
+  g_trace = compute::MakePipeline(device, g_root, kProbeTrace, sizeof(kProbeTrace), "the probes' rays", error);
+  if (g_trace == nullptr) return false;
+  g_blend = compute::MakePipeline(device, g_root, kProbeBlend, sizeof(kProbeBlend), "the probes' blend", error);
+  if (g_blend == nullptr) return false;
+  g_sample = compute::MakePipeline(device, g_root, kProbeSample, sizeof(kProbeSample), "the probes' light", error);
+  if (g_sample == nullptr) return false;
+  g_sample_accumulate = compute::MakePipeline(device, g_root, kProbeSampleAccumulate, sizeof(kProbeSampleAccumulate),
+                                              "the probes' light (tests' form)", error);
+  if (g_sample_accumulate == nullptr) return false;
+  g_max_updated = max_updated;
+  g_max_rays = std::min(max_rays, kMaxRays);
+  const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+  g_rays = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{max_updated} * g_max_rays * kRayBytes, uav,
+                               D3D12_RESOURCE_STATE_COMMON);
+  g_irradiance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kIrradianceBytes, uav,
+                                     D3D12_RESOURCE_STATE_COMMON);
+  g_distance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kDistanceBytes, uav,
+                                   D3D12_RESOURCE_STATE_COMMON);
+  g_state = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kStateBytes, uav,
+                                D3D12_RESOURCE_STATE_COMMON);
+  g_constants = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kConstantSlots} * 256,
+                                    D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+  void* mapped = nullptr;
+  if (g_rays == nullptr || g_irradiance == nullptr || g_distance == nullptr || g_state == nullptr ||
+      g_constants == nullptr || FAILED(g_constants->Map(0, nullptr, &mapped)) || mapped == nullptr) {
+    *error = "the probes' buffers were not made";
+    return false;
+  }
+  g_constants_mapped = static_cast<uint8_t*>(mapped);
+  g_constants_next = 0;
+  g_constants_last = 0;
+  g_updated_last = g_rays_last = 0;
+  g_rays->SetName(L"FF7RT probe rays");
+  g_irradiance->SetName(L"FF7RT probe irradiance");
+  g_distance->SetName(L"FF7RT probe distance");
+  g_state->SetName(L"FF7RT probe state");
+  g_constants->SetName(L"FF7RT probe constants");
+  return true;
+}
+
+void Shutdown() {
+  if (g_constants != nullptr && g_constants_mapped != nullptr) g_constants->Unmap(0, nullptr);
+  g_constants_mapped = nullptr;
+  for (IUnknown* p : {static_cast<IUnknown*>(g_trace), static_cast<IUnknown*>(g_blend),
+                      static_cast<IUnknown*>(g_sample), static_cast<IUnknown*>(g_sample_accumulate),
+                      static_cast<IUnknown*>(g_root), static_cast<IUnknown*>(g_rays),
+                      static_cast<IUnknown*>(g_irradiance), static_cast<IUnknown*>(g_distance),
+                      static_cast<IUnknown*>(g_state), static_cast<IUnknown*>(g_constants)})
+    compute::Release(p);
+  g_trace = g_blend = g_sample = g_sample_accumulate = nullptr;
+  g_root = nullptr;
+  g_rays = g_irradiance = g_distance = g_state = g_constants = nullptr;
+  g_constants_last = 0;
+}
+
+bool ready() { return g_trace != nullptr && g_blend != nullptr && g_sample != nullptr && g_constants_mapped != nullptr; }
+
+ID3D12Resource* IrradianceBuffer() { return g_irradiance; }
+ID3D12Resource* StateBuffer() { return g_state; }
+ID3D12Resource* RaysBuffer() { return g_rays; }
+
+uint32_t UpdatedCount(const Settings& settings) {
+  uint32_t n = 0;
+  for (uint32_t c = 0; c < kCascades; ++c) n += kProbesPerCascade / std::max(settings.periods[c], 1u);
+  return n;
+}
+
+void Place(const float camera[3], int origins[kCascades][3]) {
+  for (uint32_t c = 0; c < kCascades; ++c)
+    for (int a = 0; a < 3; ++a)
+      origins[c][a] = static_cast<int>(std::floor(camera[a] / kSpacing[c])) - kDims[a] / 2;
+}
+
+void RecordBegin(ID3D12GraphicsCommandList* list) {
+  for (ID3D12Resource* r : {g_rays, g_irradiance, g_distance, g_state})
+    compute::Transition(list, r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+}
+
+void RecordEnd(ID3D12GraphicsCommandList* list) {
+  for (ID3D12Resource* r : {g_rays, g_irradiance, g_distance, g_state})
+    compute::Transition(list, r, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+}
+
+void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
+                 const Settings& settings) {
+  if (!ready()) return;
+  ProbeConstants k = {};
+  int origins[kCascades][3];
+  Place(camera, origins);
+  uint32_t first = 0;
+  for (uint32_t c = 0; c < kCascades; ++c) {
+    const uint32_t period = std::max(settings.periods[c], 1u);
+    CascadeConstants& cc = k.cascades[c];
+    memcpy(cc.origin, origins[c], sizeof(cc.origin));
+    cc.spacing = kSpacing[c];
+    cc.first_probe = c * kProbesPerCascade;
+    cc.update_first = first;
+    cc.update_count = kProbesPerCascade / period;
+    cc.period = period;
+    cc.phase = frame % period;
+    first += cc.update_count;
+  }
+  Rotation(frame, k.rotation);
+  k.hysteresis = settings.hysteresis;
+  k.rays = std::min(settings.rays, g_max_rays);
+  k.updated = std::min(first, g_max_updated);
+  k.probe_flags = settings.one_bounce ? kOneBounce : 0;
+  k.max_distance = settings.max_distance;
+  memcpy(k.centre, camera, sizeof(k.centre));
+  k.normal_lift = settings.normal_lift;
+  k.view_lift = settings.view_lift;
+  const uint32_t slot = g_constants_next;
+  g_constants_next = (g_constants_next + 1) % kConstantSlots;
+  memcpy(g_constants_mapped + uint64_t{slot} * 256, &k, sizeof(k));
+  g_constants_last = g_constants->GetGPUVirtualAddress() + uint64_t{slot} * 256;
+  g_updated_last = k.updated;
+  g_rays_last = k.rays;
+  if (k.updated == 0 || k.rays == 0) return;
+  Bind(list, in, g_constants_last, 0);
+  list->SetPipelineState(g_trace);
+  list->Dispatch((k.rays + 63) / 64, k.updated, 1);  // a row of groups a probe (probes.hlsl, Trace)
+  compute::UavBarrier(list);
+}
+
+void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in) {
+  if (!ready() || g_constants_last == 0 || g_updated_last == 0 || g_rays_last == 0) return;
+  Bind(list, in, g_constants_last, 0);
+  list->SetPipelineState(g_blend);
+  list->Dispatch(g_updated_last, 1, 1);
+  compute::UavBarrier(list);
+}
+
+void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
+                  const Settings& settings) {
+  RecordTrace(list, in, camera, frame, settings);
+  RecordBlend(list, in);
+}
+
+void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out) {
+  if (!ready() || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
+  Bind(list, in, g_constants_last, out);
+  list->SetPipelineState(out != 0 ? g_sample_accumulate : g_sample);
+  list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+}
+
+}  // namespace ff7rt::probes

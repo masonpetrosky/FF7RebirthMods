@@ -229,12 +229,11 @@ bool PatchText(std::string& text, Mode mode, std::string* why) {
   // Per channel: sum = AmbiguousLightB (scaled) + m D_B, product = (AO x multi-bounce) x sum, diffuse = product x the
   // shading model's factor. The AO is the shaped one: lo + (1 - (1 - lo + a m)^5)^5 (a m - lo), lo = min(a, material
   // AO), the same in every channel; the material's AO (min's second operand) is what ours keeps.
-  std::string m, product[3], summed[3], material_ao;
+  std::string m, product[3], summed[3], material_ao, factors[3], amb_scaled[3], probe_light[3];
   size_t diffuse_line[3] = {};
   for (int c = 0; c < 3; ++c) {
-    std::string amb_scaled;
-    if (!Scaled(ir, amb[c], &amb_scaled, why)) return false;
-    const std::vector<Use> sum = BinaryUses(ir, amb_scaled, "fadd", 0);
+    if (!Scaled(ir, amb[c], &amb_scaled[c], why)) return false;
+    const std::vector<Use> sum = BinaryUses(ir, amb_scaled[c], "fadd", 0);
     if (sum.size() != 1) return Fail(why, "AmbiguousLightB's channel " + std::to_string(c) + " is not added once");
     // m D_B: m the same in every channel.
     const auto d = ir.def.find(sum[0].other);
@@ -243,10 +242,12 @@ bool PatchText(std::string& text, Mode mode, std::string* why) {
       return Fail(why, "the probe light of channel " + std::to_string(c) + " is not m times it");
     if (c == 0) m = m_here;
     if (m_here != m) return Fail(why, "the light modifier differs between channels");
+    probe_light[c] = light;
     summed[c] = sum[0].defined;
     const std::vector<Use> times = BinaryUses(ir, sum[0].defined, "fmul", 1);
     if (times.size() != 1) return Fail(why, "the sum of channel " + std::to_string(c) + " is not multiplied once");
     product[c] = times[0].defined;
+    factors[c] = times[0].other;  // the shaped AO x the multi-bounce factor
     std::string here;
     if (!MaterialAo(ir, times[0].other, &here))
       return Fail(why, "the material's AO of channel " + std::to_string(c) + " not found (the shaped AO's min)");
@@ -262,13 +263,20 @@ bool PatchText(std::string& text, Mode mode, std::string* why) {
 
   std::vector<std::string> lines = ir.lines;
   std::map<size_t, std::vector<std::string>> before;  // lines inserted before a line
-  if (mode == Mode::kOurs) {
+  if (mode == Mode::kOurs || mode == Mode::kProbes) {
     before[diffuse_line[0]].push_back("  %ff7rt.ours = fcmp fast ogt float " + b[3] + ", 1.500000e+00");
     for (int c = 0; c < 3; ++c) {
       const std::string n = std::to_string(c);
       const std::string irr = "%ff7rt.irr." + n, kept = "%ff7rt.kept." + n, diffuse = "%ff7rt.diffuse." + n;
       before[diffuse_line[c]].push_back("  " + irr + " = fmul fast float " + m + ", " + b_scaled[c]);
-      before[diffuse_line[c]].push_back("  " + kept + " = fmul fast float " + irr + ", " + material_ao);
+      if (mode == Mode::kOurs) {
+        before[diffuse_line[c]].push_back("  " + kept + " = fmul fast float " + irr + ", " + material_ao);
+      } else {
+        // The game's own sum and factor with B for D_B.
+        const std::string sum = "%ff7rt.sum." + n;
+        before[diffuse_line[c]].push_back("  " + sum + " = fadd fast float " + amb_scaled[c] + ", " + irr);
+        before[diffuse_line[c]].push_back("  " + kept + " = fmul fast float " + factors[c] + ", " + sum);
+      }
       before[diffuse_line[c]].push_back("  " + diffuse + " = select i1 %ff7rt.ours, float " + kept + ", float " +
                                         product[c]);
       std::string& line = lines[diffuse_line[c]];
@@ -286,6 +294,7 @@ bool PatchText(std::string& text, Mode mode, std::string* why) {
       std::string& line = lines[sum[0].line];
       const std::string& value = mode == Mode::kDebugSum           ? summed[c]
                                  : mode == Mode::kDebugMaterialAo ? material_ao
+                                 : mode == Mode::kDebugProbeLight ? probe_light[c]
                                                                    : product[c];
       line = "  " + sum[0].defined + " = fadd fast float " + value + ", 0.000000e+00";
     }

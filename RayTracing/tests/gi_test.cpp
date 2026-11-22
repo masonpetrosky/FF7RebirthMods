@@ -69,6 +69,7 @@
 #include "kGiReuseAccumulate.h"
 #include "kGiReuseCount.h"
 #include "kGiTraceTests.h"
+#include "gi_scene.hpp"
 #include "kalm_scene.hpp"
 #include "shader_reflection.hpp"
 #include "textures.hpp"
@@ -135,121 +136,24 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--images" && i + 1 < argc) images = argv[++i];
   }
-  ff7rt::test::KalmScene kalm;
-  std::string error;
-  if (!kalm.Open(argv[1], argv[2], argv[3], argv[4], gbv, &error)) {
-    std::printf("%s\n", error.c_str());
-    return 2;
-  }
-  ff7rt::test::Gpu& gpu = kalm.gpu;
-  ff7rt::test::Checks& check = kalm.check;
-  ff7rt::capture::Manager& manager = kalm.manager;
-  ff7rt::test::FakeFrames& frames = kalm.frames();
-  const uint32_t width = kalm.width, height = kalm.height;
-  const size_t pixels = size_t{width} * height;
-  const std::vector<uint8_t> gbuffer_a_raw = ff7rt::test::ReadFile(argv[5]);
-  ID3D12Resource* gbuffer_a = ff7rt::test::PixelTexture(gpu, gbuffer_a_raw, width, height, DXGI_FORMAT_R10G10B10A2_UNORM);
-  ID3D12Resource* gbuffer_b =
-      ff7rt::test::PixelTexture(gpu, ff7rt::test::ReadFile(argv[6]), width, height, DXGI_FORMAT_B8G8R8A8_UNORM);
-  const std::vector<uint8_t> sun = ff7rt::test::ReadFile(argv[9]);
-  if (gbuffer_a == nullptr || gbuffer_b == nullptr || sun.size() < 112 || gbuffer_a_raw.size() < pixels * 4) {
-    std::printf("missing inputs\n");
-    return 2;
-  }
-
-  // Stage 4's albedo: the materials the base pass's batch draws captured (tests/albedo_test.cpp), then a check with
-  // the characters and props and every mask in: our rays trace its TLAS, before any more frames run.
-  size_t drawn = 0;
-  {
-    std::ifstream file(std::filesystem::path(argv[1]) / "albedo" / "expected.txt");
-    std::string line, word;
-    while (std::getline(file, line)) {
-      std::istringstream in(line);
-      drawn += in >> word && word == "material";
-    }
-  }
-  if (drawn == 0) {
-    std::printf("the fake game has no albedo capture (its \"albedo\" folder)\n");
-    return 2;
-  }
-  frames.RunUntil([&]() { return manager.stats().albedo_tiles + manager.stats().albedo_none >= drawn; }, 100,
-                  "the materials' albedo captured");
-  for (int i = 0; i < 5; ++i) frames.Run();  // the records written at a close after the round's readback
-  kalm.CheckWithDraws(8, true);
-  if (frames.checks.empty()) {
-    std::printf("no check\n");
-    return 1;
-  }
-  const ff7rt::capture::CheckResult traced = frames.checks.back();
-  std::printf("the scene: %u environment instances, %u character and prop instances; albedo tiles %u\n",
-              traced.instances, traced.draw_instances, manager.albedo_tiles());
-
-  // The game's composite and SampleGI of the same frame.
-  ff7rt::ShaderReflection dxc;
-  const std::filesystem::path dirs[] = {argv[10]};
-  ff7rt::test::DispatchHarness composite, sample;
-  if (!dxc.Initialize(dirs, 1, &error) || !composite.Load(gpu, argv[7], &error) || !sample.Load(gpu, argv[8], &error)) {
-    std::printf("%s\n", error.c_str());
-    return 2;
-  }
-  if (!ff7rt::gi::Initialize(gpu.device, &error)) {
-    std::printf("our passes: %s\n", error.c_str());
-    return 2;
-  }
-  // The composite's View: PreExposure (+2628).
-  const std::vector<uint8_t> composite_view =
-      ff7rt::test::ReadFile(std::filesystem::path(argv[7]).parent_path() / "cb_Compute_View.bin");
-  const float pre_exposure = At<float>(composite_view, 2628);
-  ff7rt::gi::LightInputs in;
-  memcpy(in.sun_color, sun.data() + 32, 12);
-  float to_sun[3];
-  memcpy(to_sun, sun.data() + 48, 12);
-  const float length = std::sqrt(to_sun[0] * to_sun[0] + to_sun[1] * to_sun[1] + to_sun[2] * to_sun[2]);
-  for (int i = 0; i < 3; ++i) in.to_sun[i] = to_sun[i] / length;
-  in.pre_exposure = pre_exposure;
-  std::printf("the sun: Color %.0f %.0f %.0f lux, toward it %.3f %.3f %.3f; PreExposure %.3g\n", in.sun_color[0],
-              in.sun_color[1], in.sun_color[2], in.to_sun[0], in.to_sun[1], in.to_sun[2], pre_exposure);
-  check(pre_exposure > 0 && in.sun_color[1] > 0, "no PreExposure or sun");
-
-  // Our heap: the scene depth, G-buffers A and B.
-  ID3D12DescriptorHeap* heap = nullptr;
-  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-  gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap));
-  const UINT increment = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-  const auto cpu_slot = [&](UINT i) {
-    D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
-    h.ptr += SIZE_T{i} * increment;
-    return h;
-  };
-  const auto gpu_slot = [&](UINT i) {
-    D3D12_GPU_DESCRIPTOR_HANDLE h = heap->GetGPUDescriptorHandleForHeapStart();
-    h.ptr += UINT64{i} * increment;
-    return h;
-  };
-  gpu.device->CreateShaderResourceView(frames.depth, nullptr, cpu_slot(0));
-  gpu.device->CreateShaderResourceView(gbuffer_a, nullptr, cpu_slot(1));
-  gpu.device->CreateShaderResourceView(gbuffer_b, nullptr, cpu_slot(2));
+  // The scene, the game's dispatches, the sun, our heap and the tests' form's inputs (tests/gi_scene.hpp).
+  ff7rt::test::GiScene scene;
+  if (const int setup = scene.Open(argv + 1, gbv); setup != 0) return setup;
+  ff7rt::test::Gpu& gpu = scene.kalm.gpu;
+  ff7rt::test::Checks& check = scene.kalm.check;
+  ff7rt::capture::Manager& manager = scene.kalm.manager;
+  const uint32_t width = scene.width, height = scene.height;
+  const size_t pixels = scene.pixels;
+  const std::vector<uint8_t>& gbuffer_a_raw = scene.gbuffer_a_raw;
+  ff7rt::ShaderReflection& dxc = scene.dxc;
+  ff7rt::test::DispatchHarness& composite = scene.composite;
+  ff7rt::test::DispatchHarness& sample = scene.sample;
+  ID3D12DescriptorHeap* heap = scene.heap;
+  const float pre_exposure = scene.pre_exposure;
+  ff7rt::gi::LightInputs in = scene.in;
+  const auto gpu_slot = [&](UINT i) { return scene.Slot(i); };
   ID3D12Resource* const level_buffer = ff7rt::gi::LevelBuffer();
-
-  // The scene's buffers and the constants of every pass.
-  manager.AlphaLimits(in.alpha_limits);
-  in.albedo_tile_count = manager.albedo_tiles();
-  in.section_slots = manager.section_slots();
-  in.environment_instances = traced.instances;
-  in.soup_triangles = in.alpha_limits[1];
-  in.tlas = manager.tlas()->GetGPUVirtualAddress();
-  in.records = manager.records()->GetGPUVirtualAddress();
-  in.uv_soup = manager.soup_uv()->GetGPUVirtualAddress();
-  in.masks = manager.masks()->GetGPUVirtualAddress();
-  in.albedo_records = manager.albedo_records()->GetGPUVirtualAddress();
-  in.albedo_tiles = manager.albedo()->GetGPUVirtualAddress();
-  in.section_albedo = manager.section_albedo()->GetGPUVirtualAddress();
-  in.soup = manager.soup()->GetGPUVirtualAddress();
-  in.sky_level = level_buffer->GetGPUVirtualAddress();
-  in.view = frames.view->GetGPUVirtualAddress();
-  in.width = width;
-  in.height = height;
-  in.out_pitch = width;
+  std::string error;
 
   // The tests' passes: their root signature (tests/gi_reference.hlsl).
   D3D12_DESCRIPTOR_RANGE1 textures = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0,
@@ -883,9 +787,7 @@ int main(int argc, char** argv) {
       r->Release();
   }
 
-  for (ID3D12Resource* r : {ours_sum, one_sum, ref_sum, gbuffer_a, gbuffer_b, test_samples, reuse_block_sum})
-    r->Release();
-  heap->Release();
+  for (ID3D12Resource* r : {ours_sum, one_sum, ref_sum, test_samples, reuse_block_sum}) r->Release();
   ff7rt::gi::Shutdown();
   manager.Shutdown();
   const UINT64 errors = gpu.DebugErrors();

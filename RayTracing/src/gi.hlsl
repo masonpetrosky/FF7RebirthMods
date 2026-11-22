@@ -9,9 +9,11 @@
 //          share of the hemisphere that sees the sky (SkyShare's mean): one vote per channel into its histogram of log2.
 //   Level (LEVEL=1), after Calibrate: once the histograms hold enough votes (gathered over runs: an enclosed view
 //          gives few), per channel their median, blended into the sky's colour in log2 by 1 - exp(-t / the time
-//          constant), t the seconds since the last update (the first update takes it whole), and the histograms
-//          cleared; until then the colour stays (indoors: none come). So the sky changes over seconds, not as the view
-//          turns (session 36: refitted every frame, it followed the surfaces in view).
+//          constant), t the seconds since the last update but at most kMostSeconds (the first update takes it whole),
+//          and the histograms cleared; until then the colour stays (indoors: none come). So the sky changes over
+//          seconds, not as the view turns (session 36: refitted every frame, it followed the surfaces in view), and
+//          the few votes of the first update after a long gap do not count for most of it (session 37: after ten
+//          seconds without votes, one update moved the sky 63% of the way).
 //   Light (LIGHT=1), after Level: our first light without the reuse (step 2a's first build; GiReuse=0). Per pixel
 //          `rays` cosine-weighted rays from its surface (surface_rays.hlsli, as the AO's) into the scene, to the
 //          scene's end: at a hit its radiance from the sun (gi_light.hlsli), at a miss the sky's. B's colour =
@@ -51,6 +53,8 @@ cbuffer LevelConstants : register(b0) {
   float dt;             // s since the last run
 };
 
+static const float kMostSeconds = 1;  // an update's t at most: it moves the sky at most 9.5% of the way (10 s)
+
 [numthreads(1, 1, 1)] void Level() {
   uint total = 0;
   for (uint b = 0; b < kLevelBins; ++b) total += Histogram.Load(b * 4);
@@ -69,7 +73,7 @@ cbuffer LevelConstants : register(b0) {
       votes_sky[c] = LevelOfBin(bin);
     }
     const uint updates = SkyLevel.Load(12);
-    const float blend = updates == 0 ? 1.0 : 1.0 - exp(-elapsed / max(time_constant, 1e-3));
+    const float blend = updates == 0 ? 1.0 : 1.0 - exp(-min(elapsed, kMostSeconds) / max(time_constant, 1e-3));
     sky = exp2(lerp(log2(sky), log2(votes_sky), blend));
     SkyLevel.Store(12, updates + 1);
     elapsed = 0;
@@ -112,23 +116,7 @@ cbuffer View : register(b1) {
   float4 ViewRows[FF7RT_VIEW_ROWS];  // the members in view_layout.h
 };
 cbuffer Constants : register(b0, space99) {  // src/gi.cpp, LightInputs
-  float normal_bias;     // cm, as the AO's
-  float normal_scale;    // per cm of distance from the camera
-  uint rays_and_frame;   // rays a pixel (low 16 bits), the frame (high 16 bits: the sequence's start)
-  uint out_pitch;        // pixels per row in Out (the tests' form)
-  uint alpha_records;    // alpha.hlsli's limits
-  uint alpha_uv_slots;
-  uint alpha_mask_slots;
-  uint albedo_tiles;     // albedo.hlsli's
-  uint section_slots;
-  uint environment_instances;  // gi_light.hlsli's
-  uint soup_triangles;
-  float pre_exposure;    // View_PreExposure
-  float3 sun_color;      // lux
-  float sky_on;          // 1: the sky lights; 0: it is black
-  float3 to_sun;         // normalized
-  float max_distance;    // cm: a ray's end
-  uint samples_pitch;    // Trace and Reuse: records per row in Samples
+#include "light_constants.hlsli"
 };
 
 #include "alpha.hlsli"

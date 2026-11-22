@@ -61,7 +61,11 @@ thread_local bool t_making_clone = false;
 uint64_t MakeCompositeClone(device* dev, pipeline_layout layout, const shader_desc& cs) {
   std::vector<uint8_t> patched;
   std::string why;
-  if (ff7rt::composite::Patch(g_reflection, cs.code, cs.code_size, ff7rt::composite::Mode::kOurs, &patched, &why)) {
+  // The probes' light takes the place of the game's probe light alone (its AO and steering kept); the others' the
+  // diffuse irradiance whole.
+  const ff7rt::composite::Mode mode =
+      g_gi_mode == ff7rt::gi::Mode::kProbes ? ff7rt::composite::Mode::kProbes : ff7rt::composite::Mode::kOurs;
+  if (ff7rt::composite::Patch(g_reflection, cs.code, cs.code_size, mode, &patched, &why)) {
     shader_desc desc = cs;
     desc.code = patched.data();
     desc.code_size = patched.size();

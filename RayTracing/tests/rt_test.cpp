@@ -360,7 +360,8 @@ int main(int argc, char** argv) {
     const float rot[3][3] = {{1 - 2 * (q[1] * q[1] + q[2] * q[2]), 2 * (q[0] * q[1] - q[3] * q[2]), 2 * (q[0] * q[2] + q[3] * q[1])},
                              {2 * (q[0] * q[1] + q[3] * q[2]), 1 - 2 * (q[0] * q[0] + q[2] * q[2]), 2 * (q[1] * q[2] - q[3] * q[0])},
                              {2 * (q[0] * q[2] - q[3] * q[1]), 2 * (q[1] * q[2] + q[3] * q[0]), 1 - 2 * (q[0] * q[0] + q[1] * q[1])}};
-    bool ok = got_descs[i * 16 + 12] == (i | 0xFF000000u) && got_descs[i * 16 + 13] == 0 &&
+    // Hit group contribution 0; flags TRIANGLE_FRONT_COUNTERCLOCKWISE (0x2: the game's winding, docs/recon.md).
+    bool ok = got_descs[i * 16 + 12] == (i | 0xFF000000u) && got_descs[i * 16 + 13] == 0x02000000u &&
               (UINT64{got_descs[i * 16 + 15]} << 32 | got_descs[i * 16 + 14]) == blas_table[i];
     for (int r = 0; r < 3; ++r) {
       ok = ok && d[r * 4 + 3] == t[r];

@@ -18,6 +18,7 @@ enum class Mode : uint32_t {
   kOff = 0,     // nothing: the composite (patched or not) as the game's
   kMarker = 1,  // B as SampleGI wrote it, marked: the bake without the composite's AO and steering (step 1's check)
   kLight = 2,   // our first light (step 2a): one bounce of the sun plus the sky
+  kProbes = 3,  // the probes (probes.hpp; step 2, revised after session 37): every bounce of the sun and the sky
 };
 
 bool Initialize(ID3D12Device* device, std::string* error);

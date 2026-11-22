@@ -207,11 +207,11 @@ class Manager {
   // one for its view; both once per check). kDraws: the characters and props every frame; kScene: a view's scene at
   // a light draw (environment instances and the TLAS); kSunPass: the sun's pass in game; kAoPass: the AO's (stage 3);
   // our ambient light's at SampleGI's dispatch (stage 5; these every frame) in its parts: kGiSky its sky (the
-  // calibration, every 8th frame, and the level), kGiRays its rays (with the reuse its records, else its light),
-  // kGiReuse the reuse.
+  // calibration, every 8th frame, and the level), kGiRays its rays (with the reuse its records, else its light; the
+  // probes' rays), kGiReuse the reuse, kGiBlend the probes' blend, kGiSample each pixel's light from the probes.
   enum TimingKind : uint8_t {
     kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kScene, kSunPass, kAoPass, kGiSky, kGiRays,
-    kGiReuse, kTimingKinds
+    kGiReuse, kGiBlend, kGiSample, kTimingKinds
   };
   // Our CPU work by kind, timed under the lock (the add-on's own times include waiting for it): a list's close, the
   // light draws (the sun's, the AO's), a list's submission, a present; and of them the characters' and props'
