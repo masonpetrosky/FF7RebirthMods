@@ -31,7 +31,8 @@ struct ProbeConstants {
   float max_distance;
   float centre[3];  // world, cm: the camera the cascades are placed round
   float normal_lift, view_lift;
-  float padding3[2];
+  uint32_t lamp_count;  // lamps.hlsli's: the lamps at kLamps
+  float padding3;
 };
 static_assert(sizeof(ProbeConstants) == 240, "probes.hlsl's ProbeConstants");
 constexpr uint32_t kOneBounce = 1, kAllProbes = 2, kShowBehind = 4, kShowOff = 8;  // probes.hlsl's probe_flags
@@ -41,7 +42,7 @@ constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped fo
 enum Param : UINT {
   kDepth = 0, kGBufferA, kGBufferB, kB, kTlas, kRecords, kUvSoup, kMasks, kAlbedoRecords, kAlbedoTiles,
   kSectionAlbedo, kSoup, kSkyLevel, kView, kConstants, kOut, kRays, kIrradiance, kDistance, kState, kProbeConstants,
-  kFit,
+  kFit, kLamps,
 };
 
 ID3D12RootSignature* g_root = nullptr;
@@ -55,8 +56,14 @@ ID3D12Resource* g_distance = nullptr;
 ID3D12Resource* g_state = nullptr;
 ID3D12Resource* g_constants = nullptr;
 uint8_t* g_constants_mapped = nullptr;
+ID3D12Resource* g_lamps = nullptr;  // the lamps' upload ring: kLampSlots slots of lamps::kMaxLamps
+uint8_t* g_lamps_mapped = nullptr;
+uint32_t g_lamps_next = 0;
+constexpr uint32_t kLampSlots = 256;
+constexpr uint64_t kLampSlotBytes = uint64_t{lamps::kMaxLamps} * sizeof(lamps::Lamp);
 uint32_t g_constants_next = 0;
 D3D12_GPU_VIRTUAL_ADDRESS g_constants_last = 0;  // the last update's constants (the blend's and the sampling's)
+D3D12_GPU_VIRTUAL_ADDRESS g_lamps_last = 0;      // ... and its lamps (lamps::Upload's; 0: none)
 uint32_t g_updated_last = 0, g_rays_last = 0;    // the last update's probes and rays a probe (the blend's)
 uint32_t g_max_updated = 0, g_max_rays = 0;
 
@@ -109,6 +116,9 @@ void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_
   list->SetComputeRootUnorderedAccessView(kState, g_state->GetGPUVirtualAddress());
   list->SetComputeRootConstantBufferView(kProbeConstants, constants);
   list->SetComputeRootUnorderedAccessView(kFit, in.fit);
+  // The lamps (only Trace reads them, lamp_count of them): a valid view even with none.
+  const D3D12_GPU_VIRTUAL_ADDRESS lamps = g_lamps_last != 0 ? g_lamps_last : g_irradiance->GetGPUVirtualAddress();
+  list->SetComputeRootShaderResourceView(kLamps, lamps);
 }
 
 }  // namespace
@@ -130,6 +140,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   for (UINT u = 4; u <= 7; ++u) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, u));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 8));  // the scene's fit (scene_fit.hpp)
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 12));  // the lamps (lamps.hlsli)
   g_root = compute::MakeRootSignature(device, params, "the probes'", error);
   if (g_root == nullptr) return false;
   g_trace = compute::MakePipeline(device, g_root, kProbeTrace, sizeof(kProbeTrace), "the probes' rays", error);
@@ -155,41 +166,59 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
                                 D3D12_RESOURCE_STATE_COMMON);
   g_constants = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kConstantSlots} * 256,
                                     D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+  g_lamps = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, kLampSlots * kLampSlotBytes, D3D12_RESOURCE_FLAG_NONE,
+                                D3D12_RESOURCE_STATE_GENERIC_READ);
   void* mapped = nullptr;
+  void* lamps_mapped = nullptr;
   if (g_rays == nullptr || g_irradiance == nullptr || g_distance == nullptr || g_state == nullptr ||
-      g_constants == nullptr || FAILED(g_constants->Map(0, nullptr, &mapped)) || mapped == nullptr) {
+      g_constants == nullptr || g_lamps == nullptr || FAILED(g_constants->Map(0, nullptr, &mapped)) ||
+      mapped == nullptr || FAILED(g_lamps->Map(0, nullptr, &lamps_mapped)) || lamps_mapped == nullptr) {
     *error = "the probes' buffers were not made";
     return false;
   }
   g_constants_mapped = static_cast<uint8_t*>(mapped);
+  g_lamps_mapped = static_cast<uint8_t*>(lamps_mapped);
+  g_lamps_next = 0;
   g_constants_next = 0;
   g_constants_last = 0;
+  g_lamps_last = 0;
   g_updated_last = g_rays_last = 0;
   g_rays->SetName(L"FF7RT probe rays");
   g_irradiance->SetName(L"FF7RT probe irradiance");
   g_distance->SetName(L"FF7RT probe distance");
   g_state->SetName(L"FF7RT probe state");
   g_constants->SetName(L"FF7RT probe constants");
+  g_lamps->SetName(L"FF7RT lamps");
   return true;
 }
 
 void Shutdown() {
   if (g_constants != nullptr && g_constants_mapped != nullptr) g_constants->Unmap(0, nullptr);
   g_constants_mapped = nullptr;
+  if (g_lamps != nullptr && g_lamps_mapped != nullptr) g_lamps->Unmap(0, nullptr);
+  g_lamps_mapped = nullptr;
   for (IUnknown* p : {static_cast<IUnknown*>(g_trace), static_cast<IUnknown*>(g_blend),
                       static_cast<IUnknown*>(g_sample), static_cast<IUnknown*>(g_sample_accumulate),
                       static_cast<IUnknown*>(g_root),
                       static_cast<IUnknown*>(g_rays), static_cast<IUnknown*>(g_irradiance),
                       static_cast<IUnknown*>(g_distance), static_cast<IUnknown*>(g_state),
-                      static_cast<IUnknown*>(g_constants)})
+                      static_cast<IUnknown*>(g_constants), static_cast<IUnknown*>(g_lamps)})
     compute::Release(p);
   g_trace = g_blend = g_sample = g_sample_accumulate = nullptr;
   g_root = nullptr;
-  g_rays = g_irradiance = g_distance = g_state = g_constants = nullptr;
+  g_rays = g_irradiance = g_distance = g_state = g_constants = g_lamps = nullptr;
   g_constants_last = 0;
 }
 
 bool ready() { return g_trace != nullptr && g_blend != nullptr && g_sample != nullptr && g_constants_mapped != nullptr; }
+
+D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count) {
+  if (g_lamps_mapped == nullptr || lamps == nullptr || count == 0) return 0;
+  const uint32_t slot = g_lamps_next;
+  g_lamps_next = (g_lamps_next + 1) % kLampSlots;
+  memcpy(g_lamps_mapped + slot * kLampSlotBytes, lamps, std::min(count, lamps::kMaxLamps) * sizeof(lamps::Lamp));
+  return g_lamps->GetGPUVirtualAddress() + slot * kLampSlotBytes;
+}
 
 ID3D12Resource* IrradianceBuffer() { return g_irradiance; }
 ID3D12Resource* StateBuffer() { return g_state; }
@@ -218,7 +247,7 @@ void RecordEnd(ID3D12GraphicsCommandList* list) {
 }
 
 void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
-                 const Settings& settings) {
+                 const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamp_count) {
   if (!ready() || in.fit == 0) return;
   ProbeConstants k = {};
   int origins[kCascades][3];
@@ -246,6 +275,8 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   memcpy(k.centre, camera, sizeof(k.centre));
   k.normal_lift = settings.normal_lift;
   k.view_lift = settings.view_lift;
+  k.lamp_count = lamps != 0 ? std::min(lamp_count, lamps::kMaxLamps) : 0;
+  g_lamps_last = lamps;
   const uint32_t slot = g_constants_next;
   g_constants_next = (g_constants_next + 1) % kConstantSlots;
   memcpy(g_constants_mapped + uint64_t{slot} * 256, &k, sizeof(k));
@@ -268,8 +299,8 @@ void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in) {
 }
 
 void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
-                  const Settings& settings) {
-  RecordTrace(list, in, camera, frame, settings);
+                  const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamp_count) {
+  RecordTrace(list, in, camera, frame, settings, lamps, lamp_count);
   RecordBlend(list, in);
 }
 

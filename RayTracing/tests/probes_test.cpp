@@ -45,6 +45,20 @@
 //   a frame over the pairs); _facing.pfm (the faces the camera sees: red 1 where DXR's flag calls it a front, green
 //   1 an environment hit and 2 a character's or prop's, blue 1 where its winding normal faces the camera); _ao.pfm
 //   (the AO with the probes' spacing, converged, the environment alone).
+// With --lamps <folder> (tools/rdc_lights.py's of Kalm, captures/lights_f8775: its light draws' uniforms), the lamps'
+// checks instead of the above (docs/plan.md, stage 5, "Lamps"; the tests' scene and the AO as above):
+//   2. the light: Kalm at night (the sun and the sky off, its 7 lamps alone), the probes converged against the
+//      reference of every bounce with the same lamps, as the composite shows it, on the tiles the lamps light (the
+//      reference's light at least a hundredth of its brightest tile's): within 10% at the median, 25% at the 10th and
+//      90th percentiles, the darkest tenth at most 1.5x;
+//   3. the turn: the game's culling simulated (a lamp drawn while its culling sphere meets the view), the camera turned
+//      180 degrees over 30 frames and back over 30 on the add-on's schedule, the probes given the kept list
+//      (src/lamps.hpp): their light on those tiles within 2% of before the turn at the median (reported: the same
+//      given each frame's drawn lamps alone);
+//   4. the cost, by day with the sun and the sky: the probes' passes on the add-on's schedule with the 7 lamps at most
+//      0.10 ms more than with none.
+//   --images: <prefix>_night_probes.pfm (the probes' light at night as the composite shows it) and
+//   _night_reference.pfm (at every fourth pixel each way), linear, unscaled.
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -62,6 +76,7 @@
 #include "gi.hpp"
 #include "ao_trace.hpp"
 #include "gi_scene.hpp"
+#include "lamps.hpp"
 #include "kGiFacing.h"
 #include "kGiOurDepth.h"
 #include "kGiPaths.h"
@@ -106,7 +121,9 @@ int main(int argc, char** argv) {
   uint32_t sample_mode = 0, steady_pairs = 1;
   float hysteresis = ff7rt::probes::Settings{}.hysteresis;
   std::vector<std::string> more_chains;
+  std::string lamps_dir;  // --lamps: the lamps' checks
   for (int i = 11; i < argc; ++i) {
+    if (std::string(argv[i]) == "--lamps" && i + 1 < argc) lamps_dir = argv[++i];
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--images" && i + 1 < argc) images = argv[++i];
     if (std::string(argv[i]) == "--rays" && i + 1 < argc)
@@ -217,8 +234,9 @@ int main(int argc, char** argv) {
   for (UINT t = 3; t <= 10; ++t) params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, t, 0, none));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, none));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, none));
-  constexpr UINT kTestConstants = ff7rt::gi::kLightConstants + 6;
+  constexpr UINT kTestConstants = ff7rt::gi::kLightConstants + 7;  // ... + 6: lamp_count (PATHS)
   params.push_back(ff7rt::compute::RootConstants(0, 99, kTestConstants));
+  params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 12, 0, none));  // the lamps (PATHS)
   ID3D12RootSignature* test_root = ff7rt::compute::MakeRootSignature(gpu.device, params, "the paths'", &error);
   const auto pso = [&](const void* code, size_t size, const char* name) {
     return test_root == nullptr ? nullptr : ff7rt::compute::MakePipeline(gpu.device, test_root, code, size, name, &error);
@@ -233,6 +251,10 @@ int main(int argc, char** argv) {
     std::printf("%s\n", error.c_str());
     return 2;
   }
+  // The lamps the probes (lamp_address, lamp_count: probes::UploadLamps's) and the reference (ref_lamp_*) light by
+  // (none but in the lamps' checks).
+  D3D12_GPU_VIRTUAL_ADDRESS lamp_address = 0, ref_lamp_address = 0;
+  uint32_t lamp_count = 0, ref_lamp_count = 0;
   // The tests' passes' bindings: `target` u1, after Light's constants the reference's own (the sky's colour).
   const auto bind_test = [&](ID3D12GraphicsCommandList* list, ID3D12PipelineState* state, ID3D12Resource* target,
                              const ff7rt::gi::LightInputs& li, uint32_t step, uint32_t ref_pitch, uint32_t seed) {
@@ -252,7 +274,9 @@ int main(int argc, char** argv) {
     constants[ff7rt::gi::kLightConstants + 1] = ref_pitch;
     constants[ff7rt::gi::kLightConstants + 2] = seed;
     memcpy(&constants[ff7rt::gi::kLightConstants + 3], sky, 12);
+    constants[ff7rt::gi::kLightConstants + 6] = ref_lamp_address != 0 ? ref_lamp_count : 0;
     list->SetComputeRoot32BitConstants(11, kTestConstants, constants, 0);
+    list->SetComputeRootShaderResourceView(12, ref_lamp_address != 0 ? ref_lamp_address : li.records);
   };
 
   std::vector<float> facing;  // kept for --images
@@ -327,7 +351,7 @@ int main(int argc, char** argv) {
         list->SetDescriptorHeaps(1, &scene.heap);
         ff7rt::probes::RecordBegin(list);
         for (uint32_t g = f; g < std::min(f + 8, frames_count); ++g)
-          ff7rt::probes::RecordUpdate(list, in, at, frame++, s);
+          ff7rt::probes::RecordUpdate(list, in, at, frame++, s, lamp_address, lamp_count);
         ff7rt::probes::RecordEnd(list);
       });
   };
@@ -364,26 +388,30 @@ int main(int argc, char** argv) {
                 ff7rt::probes::kProbesPerCascade);
   };
 
-  // 3's half first: one bounce, converged.
+  // 3's half first: one bounce, converged (by day: not in the lamps' checks, nor what needs it below).
+  const bool lamp_checks = !lamps_dir.empty();
   ff7rt::probes::Settings one = every;
   one.one_bounce = true;
-  update(one, 256, camera);
-  probe_census("one bounce, converged");
-  const std::vector<float> one_light = sample_light();
-  // Every bounce, converged: fresh probes (the buffers made again).
-  ff7rt::probes::Shutdown();
-  if (!ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) {
-    std::printf("the probes: %s\n", error.c_str());
-    return 2;
+  std::vector<float> one_light, light;
+  if (!lamp_checks) {
+    update(one, 256, camera);
+    probe_census("one bounce, converged");
+    one_light = sample_light();
+    // Every bounce, converged: fresh probes (the buffers made again).
+    ff7rt::probes::Shutdown();
+    if (!ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) {
+      std::printf("the probes: %s\n", error.c_str());
+      return 2;
+    }
+    update(every, 256, camera);
+    probe_census("every bounce, converged");
+    light = sample_light();
   }
-  update(every, 256, camera);
-  probe_census("every bounce, converged");
-  const std::vector<float> light = sample_light();
 
   // Build 2's check 1, still state: 64 frames of the add-on's schedule with the view still; after each, the probes whose
   // on/off or position changed since the frame before (session 38: a probe at the market switched itself off and on,
   // and the light it gives the pixels round it pulsed).
-  {
+  if (!lamp_checks) {
     const auto read_state = [&]() {
       return gpu.ReadArray<uint32_t>(ff7rt::probes::StateBuffer(), ff7rt::probes::kProbes * 8);
     };
@@ -602,8 +630,12 @@ int main(int argc, char** argv) {
     sum->Release();
     return values;
   };
-  const std::vector<float> ref = run_reference(paths_pso), ref_long = run_reference(paths_long_pso),
-                           ref_one = run_reference(paths_one_pso);
+  std::vector<float> ref, ref_long, ref_one;
+  if (!lamp_checks) {
+    ref = run_reference(paths_pso);
+    ref_long = run_reference(paths_long_pso);
+    ref_one = run_reference(paths_one_pso);
+  }
 
   // Per 64 x 64 tile with light (the reference's pixels ours covers), ours' luminance over the reference's and the
   // reference's mean luminance (to find the darkest): one entry a tile of the view, the same tile in every run.
@@ -634,8 +666,9 @@ int main(int argc, char** argv) {
         tiles[t] = {true, ours_tile[t] / ref_tile[t], ref_tile[t] / count[t]};
     return tiles;
   };
-  const std::vector<Tile> tiles = tiles_of(light, ref), one_tiles = tiles_of(one_light, ref);
-  {
+  const std::vector<Tile> tiles = lamp_checks ? std::vector<Tile>() : tiles_of(light, ref),
+                          one_tiles = lamp_checks ? std::vector<Tile>() : tiles_of(one_light, ref);
+  if (!lamp_checks) {
     std::vector<double> ratios, references;
     for (const Tile& t : tiles)
       if (t.valid) {
@@ -733,7 +766,7 @@ int main(int argc, char** argv) {
           "every bounce is no nearer the reference than one bounce where it is darkest");
     return result;
   };
-  fitting_report("1. and 3. the probes' own light (reported)", light, false);
+  if (!lamp_checks) fitting_report("1. and 3. the probes' own light (reported)", light, false);
   // The probes' build 5 (docs/plan.md): the AO's radius follows the probes' spacing (src/ao.hlsl's RadiusAt), the
   // add-on's own AO pass (tests/ao_trace.hpp) with it against the fixed 100 cm it took before. The light as the
   // composite shows it (src/composite_patch.hpp, kProbes: AO x multi-bounce x (AmbiguousLightB + m B)): the probes'
@@ -773,7 +806,7 @@ int main(int argc, char** argv) {
   // Build 5's check 1, the near field unchanged: where the finest cascade alone serves a pixel's point (its reach less
   // the point's offset from the camera at least 2.5 cells each way, probes.hlsl's fade done), the AO with the rule is
   // the fixed 100 cm one's bit for bit (the same rays); and nowhere lighter (a longer radius only adds occlusion).
-  {
+  if (!lamp_checks) {
     float rows[4][4] = {}, rect[4] = {};
     memcpy(rows, view.data() + FF7RT_VIEW_CLIP_TO_TRANSLATED_WORLD, sizeof(rows));
     memcpy(rect, view.data() + FF7RT_VIEW_RECT_MIN, 8);
@@ -839,6 +872,411 @@ int main(int argc, char** argv) {
     }
     return mean;
   };
+
+  // The lamps' checks (--lamps; docs/plan.md, stage 5, "Lamps"), then the end: the rest is the day's.
+  if (lamp_checks) {
+    // Kalm's lamps from its light draws' uniforms: every draw's that makes a lamp, once (the translucency volume's
+    // draws repeat the radial draws' lights; the sun's makes none).
+    std::vector<ff7rt::lamps::Lamp> lamps;
+    for (const auto& entry : std::filesystem::directory_iterator(lamps_dir)) {
+      if (entry.path().filename().string().rfind("uniforms_e", 0) != 0) continue;
+      const std::vector<uint8_t> bytes = ff7rt::test::ReadFile(entry.path());
+      ff7rt::lamps::GameUniforms u = {};
+      ff7rt::lamps::Lamp lamp;
+      if (bytes.size() != sizeof(u)) continue;
+      memcpy(&u, bytes.data(), sizeof(u));
+      if (!ff7rt::lamps::FromUniforms(u, &lamp)) continue;
+      if (std::none_of(lamps.begin(), lamps.end(), [&](const auto& l) { return ff7rt::lamps::SameLight(l, lamp); }))
+        lamps.push_back(lamp);
+    }
+    std::printf("the lamps: %zu from %s\n", lamps.size(), lamps_dir.c_str());
+    for (const auto& l : lamps) {
+      double d = 0;
+      for (int a = 0; a < 3; ++a) d += (l.position[a] - camera[a]) * (l.position[a] - camera[a]);
+      std::printf("  %s %.0f cm from the camera, radius %.0f cm, colour %.0f %.0f %.0f, source %.0f cm\n",
+                  l.spot_cos > -2 ? "a spot" : "a point light", std::sqrt(d), 1 / l.inv_radius, l.color[0],
+                  l.color[1], l.color[2], l.source_radius);
+    }
+    check(lamps.size() == 7, "Kalm's capture does not give its 7 lamps");
+    const auto upload = [&](const std::vector<ff7rt::lamps::Lamp>& given) {
+      lamp_count = static_cast<uint32_t>(given.size());
+      lamp_address = ff7rt::probes::UploadLamps(given.data(), lamp_count);
+    };
+    const auto fresh_probes = [&]() {
+      ff7rt::probes::Shutdown();
+      if (ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) return true;
+      std::printf("the probes: %s\n", error.c_str());
+      return false;
+    };
+    const ff7rt::gi::LightInputs day = in;
+    // 2. The light: Kalm at night, the lamps alone, the probes converged and the reference with the same lamps.
+    for (float& c : in.sun_color) c = 0;
+    in.sky_on = false;
+    if (!fresh_probes()) return 2;
+    upload(lamps);
+    update(every, 256, camera);
+    probe_census("at night, the lamps alone, converged");
+    // Where the light of a probe update comes from (reported): one more frame of every probe, its turned rays'
+    // radiance (the Rays buffer, float4 radiance and signed distance a ray, the fixed rays after each probe's turned
+    // ones): how unevenly it is spread, the share of the sum the brightest 1% and 0.1% of the rays carry.
+    {
+      update(every, 1, camera);
+      const uint32_t probes_traced = ff7rt::probes::UpdatedCount(every), stride = every.rays + ff7rt::probes::kFixedRays;
+      const std::vector<float> r = gpu.ReadArray<float>(ff7rt::probes::RaysBuffer(), size_t{probes_traced} * stride * 4);
+      std::vector<double> lum;
+      double total = 0;
+      for (uint32_t k = 0; k < probes_traced; ++k)
+        for (uint32_t i = 0; i < every.rays; ++i) {
+          const float* v = r.data() + (size_t{k} * stride + i) * 4;
+          const double l = Luminance(v[0], v[1], v[2]);
+          lum.push_back(l);
+          total += l;
+        }
+      std::sort(lum.begin(), lum.end());
+      const auto top_share = [&](double fraction) {
+        double sum = 0;
+        const size_t n = static_cast<size_t>(lum.size() * fraction);
+        for (size_t i = lum.size() - n; i < lum.size(); ++i) sum += lum[i];
+        return total > 0 ? sum / total : 0.0;
+      };
+      size_t lit = 0;
+      for (double l : lum) lit += l > 0;
+      std::printf("  a probe update's rays at night: %zu turned rays, %.1f%% with light; luminance mean %.4g, median "
+                  "%.4g, 99th percentile %.4g, 99.9th %.4g, the brightest %.4g; the brightest 1%% carry %.1f%% of "
+                  "the light, the brightest 0.1%% %.1f%%\n",
+                  lum.size(), 100.0 * lit / std::max<size_t>(lum.size(), 1), total / std::max<size_t>(lum.size(), 1),
+                  lum[lum.size() / 2], lum[lum.size() * 99 / 100], lum[lum.size() * 999 / 1000], lum.back(),
+                  100 * top_share(0.01), 100 * top_share(0.001));
+    }
+    const std::vector<float> night = sample_light();
+    ref_lamp_address = lamp_address;
+    ref_lamp_count = lamp_count;
+    const std::vector<float> night_ref = run_reference(paths_pso);
+    const std::vector<float> night_shown = as_composite(night, ao_converged(true));
+    // The tiles the lamps light: the reference's light at least a hundredth of its brightest tile's.
+    std::vector<uint8_t> lamp_lit;
+    {
+      const std::vector<Tile> t = tiles_of(night_shown, night_ref, &fits);
+      double brightest = 0;
+      for (const Tile& x : t)
+        if (x.valid) brightest = std::max(brightest, x.reference);
+      for (const Tile& x : t) lamp_lit.push_back(x.valid && x.reference >= brightest / 100);
+    }
+    const auto night_report = [&](const char* what, const std::vector<float>& values, bool checked) {
+      const std::vector<Tile> t = tiles_of(values, night_ref, &fits);
+      std::vector<double> ratios, references;
+      for (size_t i = 0; i < t.size(); ++i)
+        if (t[i].valid && lamp_lit[i]) {
+          ratios.push_back(t[i].ratio - 1);
+          references.push_back(t[i].reference);
+        }
+      const double dark = Percentile(references, 0.1);
+      std::vector<double> dark_ratios;
+      for (size_t i = 0; i < t.size(); ++i)
+        if (t[i].valid && lamp_lit[i] && t[i].reference <= dark) dark_ratios.push_back(t[i].ratio);
+      const double p10 = Percentile(ratios, 0.1), median = Percentile(ratios, 0.5), p90 = Percentile(ratios, 0.9),
+                   dark_median = Percentile(dark_ratios, 0.5);
+      std::printf("  %s: in %zu tiles the lamps light, ours over the reference minus 1 at the 10th, 50th, 90th "
+                  "percentiles %+.3f %+.3f %+.3f; in the darkest tenth (%zu tiles) %.3f at the median\n",
+                  what, ratios.size(), p10, median, p90, dark_ratios.size(), dark_median);
+      if (!checked) return;
+      check(ratios.size() >= 10 && std::fabs(median) <= 0.10 && std::fabs(p10) <= 0.25 && std::fabs(p90) <= 0.25,
+            "the lamps' light is off the reference (10% at the median, 25% at the 10th or 90th percentile)");
+      check(dark_median <= 1.5, "the lamps' light leaks into the darkest tiles they light (more than 1.5x)");
+    };
+    std::printf("lamps' 2. the light, Kalm at night with its lamps alone:\n");
+    night_report("the probes' own light (reported)", night, false);
+    night_report("as the composite shows it, the AO the probes' spacing", night_shown, true);
+    // As the eye takes it (reported): with the game's own direct light from the lamps added to both (its radial light's
+    // diffuse, unshadowed as the game draws it: Color x window x spot x wrapped N.L / max(1, d^2) / pi at the pixel's
+    // surface, by its depth and G-buffer A's normal), ours (as the composite shows it) and the reference, per tile.
+    {
+      float rows[4][4] = {}, rect[4] = {};
+      memcpy(rows, view.data() + FF7RT_VIEW_CLIP_TO_TRANSLATED_WORLD, sizeof(rows));
+      memcpy(rect, view.data() + FF7RT_VIEW_RECT_MIN, 8);
+      memcpy(rect + 2, view.data() + FF7RT_VIEW_SIZE_AND_INV_SIZE, 8);
+      const std::vector<uint8_t> raw = ff7rt::test::ReadFile(std::filesystem::path(argv[2]) / "depth_11450.bin");
+      const auto direct_at = [&](uint32_t x, uint32_t y) {
+        const size_t p = size_t{y} * width + x;
+        float z = 0;
+        if (raw.size() < pixels * 8 || scene.gbuffer_a_raw.size() < pixels * 4) return 0.0;
+        memcpy(&z, raw.data() + p * 8, 4);
+        if (!(z > 0)) return 0.0;
+        const double ndc[2] = {(x + 0.5 - rect[0]) / rect[2] * 2 - 1, 1 - (y + 0.5 - rect[1]) / rect[3] * 2};
+        double h[4];
+        for (int i = 0; i < 4; ++i) h[i] = ndc[0] * rows[0][i] + ndc[1] * rows[1][i] + z * rows[2][i] + rows[3][i];
+        double point[3], n[3];
+        for (int a = 0; a < 3; ++a) point[a] = h[a] / h[3] - pre[a];  // world
+        uint32_t packed = 0;
+        memcpy(&packed, scene.gbuffer_a_raw.data() + p * 4, 4);
+        for (int a = 0; a < 3; ++a) n[a] = ((packed >> (10 * a)) & 1023) / 1023.0 * 2 - 1;
+        const double nl = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (!(nl > 0)) return 0.0;
+        double sum = 0;
+        for (const auto& l : lamps) {
+          double to[3], d2 = 0;
+          for (int a = 0; a < 3; ++a) {
+            to[a] = l.position[a] - point[a];
+            d2 += to[a] * to[a];
+          }
+          const double x2 = d2 * l.inv_radius * l.inv_radius;
+          double window = std::clamp(1 - x2 * x2, 0.0, 1.0);
+          window *= window;
+          if (!(window > 0) || d2 < l.source_radius * l.source_radius || !(d2 > 1e-4)) continue;
+          const double d = std::sqrt(d2);
+          double spot = 1, nol = 0;
+          for (int a = 0; a < 3; ++a) nol += n[a] / nl * to[a] / d;
+          if (l.spot_cos > -2) {
+            double c = 0;
+            for (int a = 0; a < 3; ++a) c += to[a] / d * l.direction[a];
+            spot = std::clamp((c - l.spot_cos) * l.spot_scale, 0.0, 1.0);
+            spot *= spot;
+          }
+          if (l.source_radius > 0) {
+            const double sin_a = std::sqrt(std::clamp(l.source_radius * l.source_radius / std::max(1.0, d2), 0.0, 1.0));
+            if (sin_a > std::max(1e-5, nol)) {
+              const double wrap = std::max(-sin_a, nol) + sin_a;
+              nol = wrap * wrap * 0.25 / sin_a;
+            }
+          }
+          if (!(nol > 0)) continue;
+          sum += Luminance(l.color[0], l.color[1], l.color[2]) * window * spot * nol / std::max(1.0, d2);
+        }
+        return sum / 3.14159265;
+      };
+      constexpr uint32_t kTile = 64;
+      const uint32_t tiles_x = (width + kTile - 1) / kTile;
+      std::vector<double> ours_tile(lamp_lit.size(), 0), ref_tile(lamp_lit.size(), 0), indirect_tile(lamp_lit.size(), 0);
+      for (uint32_t j = 0; j < ref_h; ++j)
+        for (uint32_t i = 0; i < ref_w; ++i) {
+          const float* r = night_ref.data() + (size_t{j} * ref_w + i) * 4;
+          const uint32_t x = i * kStep + kStep / 2, y = j * kStep + kStep / 2;
+          const size_t p = size_t{y} * width + x, t = size_t{y / kTile} * tiles_x + x / kTile;
+          if (r[3] <= 0 || night_shown[p * 4 + 3] <= 0 || !fits[p] || t >= lamp_lit.size() || !lamp_lit[t]) continue;
+          const double direct = direct_at(x, y), reference = Luminance(r[0], r[1], r[2]) / r[3];
+          ours_tile[t] += direct + Luminance(night_shown[p * 4], night_shown[p * 4 + 1], night_shown[p * 4 + 2]);
+          ref_tile[t] += direct + reference;
+          indirect_tile[t] += reference;
+        }
+      std::vector<double> ratios, references, shares;
+      for (size_t t = 0; t < lamp_lit.size(); ++t)
+        if (ref_tile[t] > 0) {
+          ratios.push_back(ours_tile[t] / ref_tile[t] - 1);
+          references.push_back(ref_tile[t]);
+          shares.push_back(indirect_tile[t] / ref_tile[t]);
+        }
+      const double dark = Percentile(references, 0.1);
+      std::vector<double> dark_ratios;
+      for (size_t t = 0, k = 0; t < lamp_lit.size(); ++t)
+        if (ref_tile[t] > 0) {
+          if (references[k] <= dark) dark_ratios.push_back(ratios[k] + 1);
+          ++k;
+        }
+      std::printf("  as the eye takes it, with the game's direct light from the lamps (reported): in %zu tiles ours "
+                  "over the reference minus 1 at the 10th, 50th, 90th percentiles %+.3f %+.3f %+.3f; in the darkest "
+                  "tenth %.3f at the median; the bounce's share of the reference's light at the 10th, 50th, 90th "
+                  "percentiles of the tiles %.3f %.3f %.3f\n",
+                  ratios.size(), Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9),
+                  Percentile(dark_ratios, 0.5), Percentile(shares, 0.1), Percentile(shares, 0.5),
+                  Percentile(shares, 0.9));
+    }
+    // The drift at night (reported; build 6's measure, session 41's slow waves): 32 samples 8 frames apart of the
+    // add-on's schedule with the view still, each pixel's light's std over its mean, on the lamp-lit tiles' pixels the
+    // tests' scene holds.
+    {
+      constexpr uint32_t kSamples = 32, kTile = 64;
+      const uint32_t tiles_x = (width + kTile - 1) / kTile;
+      std::vector<double> sum(pixels, 0.0), sum_sq(pixels, 0.0);
+      std::vector<uint32_t> samples(pixels, 0);
+      for (uint32_t k = 0; k < kSamples; ++k) {
+        update(game_schedule, 8, camera);
+        const std::vector<float> v = sample_light();
+        for (size_t p = 0; p < pixels; ++p) {
+          if (v[p * 4 + 3] <= 0) continue;
+          const double l = Luminance(v[p * 4], v[p * 4 + 1], v[p * 4 + 2]);
+          sum[p] += l;
+          sum_sq[p] += l * l;
+          ++samples[p];
+        }
+      }
+      std::vector<double> drift;
+      for (size_t p = 0; p < pixels; ++p) {
+        const size_t ti = size_t{static_cast<uint32_t>(p / width) / kTile} * tiles_x + (p % width) / kTile;
+        if (samples[p] != kSamples || fits[p] == 0 || ti >= lamp_lit.size() || !lamp_lit[ti]) continue;
+        const double mean = sum[p] / kSamples;
+        if (!(mean > 0)) continue;
+        drift.push_back(std::sqrt(std::max(0.0, sum_sq[p] / kSamples - mean * mean)) / mean);
+      }
+      std::printf("  the drift at night (reported): over 32 samples 8 frames apart, each pixel's light's std over its "
+                  "mean on %zu lamp-lit pixels: %.4f at the median, %.4f at the 90th percentile (by day the bound is "
+                  "0.0048)\n",
+                  drift.size(), Percentile(drift, 0.5), Percentile(drift, 0.9));
+    }
+    if (!images.empty()) {
+      std::vector<float> rgb(pixels * 3, 0.0f), reference(size_t{ref_w} * ref_h * 3, 0.0f);
+      for (size_t p = 0; p < pixels; ++p)
+        for (int c = 0; c < 3; ++c) rgb[p * 3 + c] = night_shown[p * 4 + c];
+      for (size_t p = 0; p < size_t{ref_w} * ref_h; ++p)
+        if (night_ref[p * 4 + 3] > 0)
+          for (int c = 0; c < 3; ++c) reference[p * 3 + c] = night_ref[p * 4 + c] / night_ref[p * 4 + 3];
+      WritePfm(images + "_night_probes.pfm", width, height, rgb);
+      WritePfm(images + "_night_reference.pfm", ref_w, ref_h, reference);
+    }
+
+    // 3. The turn, with the kept list and (reported) with each frame's drawn lamps alone.
+    float clip[16] = {};
+    memcpy(clip, view.data(), sizeof(clip));  // View_TranslatedWorldToClip, +0
+    const auto turned = [&](float degrees, float m[16]) {
+      const double a = degrees * 3.14159265358979 / 180, c = std::cos(a), s = std::sin(a);
+      double r[4][4] = {{c, -s, 0, 0}, {s, c, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+      for (int j = 0; j < 2; ++j)
+        r[3][j] = translated_camera[j] - (translated_camera[0] * r[0][j] + translated_camera[1] * r[1][j]);
+      for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+          double v = 0;
+          for (int k = 0; k < 4; ++k) v += r[i][k] * clip[k * 4 + j];
+          m[i * 4 + j] = static_cast<float>(v);
+        }
+    };
+    const auto drawn_in = [&](const float m[16]) {
+      std::vector<ff7rt::lamps::Lamp> drawn;
+      for (const auto& l : lamps) {
+        float centre[3], radius = 0;
+        ff7rt::lamps::CullSphere(l, centre, &radius);
+        if (ff7rt::lamps::SphereInView(m, pre, centre, radius)) drawn.push_back(l);
+      }
+      return drawn;
+    };
+    // Per lamp-lit tile, the light after over before (the pixels the tests' scene holds).
+    const auto tile_change = [&](const std::vector<float>& before, const std::vector<float>& after) {
+      constexpr uint32_t kTile = 64;
+      const uint32_t tiles_x = (width + kTile - 1) / kTile;
+      std::vector<double> sum_before(lamp_lit.size(), 0), sum_after(lamp_lit.size(), 0);
+      for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x) {
+          const size_t p = size_t{y} * width + x, t = size_t{y / kTile} * tiles_x + x / kTile;
+          if (t >= lamp_lit.size() || !lamp_lit[t] || !fits[p] || before[p * 4 + 3] <= 0 || after[p * 4 + 3] <= 0)
+            continue;
+          sum_before[t] += Luminance(before[p * 4], before[p * 4 + 1], before[p * 4 + 2]);
+          sum_after[t] += Luminance(after[p * 4], after[p * 4 + 1], after[p * 4 + 2]);
+        }
+      std::vector<double> change;
+      for (size_t t = 0; t < lamp_lit.size(); ++t)
+        if (sum_before[t] > 0) change.push_back(std::fabs(sum_after[t] / sum_before[t] - 1));
+      return change;
+    };
+    // Each run from fresh probes and the same frame number: the same rays, so the view held still over the same 60
+    // frames (mode 0) is the turns' A/A (the probes' own change over those frames at night).
+    struct TurnRun {
+      std::vector<float> before, after;
+      uint32_t fewest = 0;
+    };
+    const uint32_t frame0 = frame + 1024;
+    const auto turn = [&](int mode) {  // 0 the view still, 1 the turn with the kept list, 2 with the drawn lamps alone
+      TurnRun run;
+      if (!fresh_probes()) return run;
+      frame = frame0;
+      ff7rt::lamps::KeptList list;
+      const ff7rt::lamps::Settings settings;
+      list.Update(drawn_in(clip), clip, pre, camera, 0.0, settings);
+      upload(mode == 2 ? drawn_in(clip) : list.lamps());
+      update(every, 256, camera);
+      run.before = sample_light();
+      run.fewest = static_cast<uint32_t>(lamps.size());
+      for (uint32_t f = 0; f < 60; ++f) {
+        const float degrees = mode == 0 ? 0.0f : f < 30 ? 180.0f * (f + 1) / 30 : 180.0f * (59 - f) / 30;
+        float m[16];
+        turned(degrees, m);
+        const std::vector<ff7rt::lamps::Lamp> drawn = drawn_in(m);
+        list.Update(drawn, m, pre, camera, (f + 1) / 60.0, settings);
+        const std::vector<ff7rt::lamps::Lamp> given = mode == 2 ? drawn : list.lamps();
+        run.fewest = std::min(run.fewest, static_cast<uint32_t>(given.size()));
+        upload(given);
+        update(game_schedule, 1, camera);
+      }
+      run.after = sample_light();
+      return run;
+    };
+    const TurnRun still = turn(0), kept_run = turn(1), drawn_run = turn(2);
+    const std::vector<double> still_change = tile_change(still.before, still.after),
+                              kept_change = tile_change(kept_run.before, kept_run.after),
+                              drawn_change = tile_change(drawn_run.before, drawn_run.after),
+                              kept_vs_still = tile_change(still.after, kept_run.after),
+                              drawn_vs_still = tile_change(still.after, drawn_run.after);
+    std::printf("lamps' 3. the turn (180 degrees over 30 frames and back over 30, the add-on's schedule), on %zu "
+                "lamp-lit tiles, each tile's change at the median and the 90th percentile: with the kept list after "
+                "it against before %.4f %.4f (the probes given at least %u lamps); the view held still over the same "
+                "frames %.4f %.4f (the A/A); the turn against the still view after them %.4f %.4f; with each frame's "
+                "drawn lamps alone (reported) %.4f %.4f against before and %.4f %.4f against the still view (at least "
+                "%u lamps)\n",
+                kept_change.size(), Percentile(kept_change, 0.5), Percentile(kept_change, 0.9), kept_run.fewest,
+                Percentile(still_change, 0.5), Percentile(still_change, 0.9), Percentile(kept_vs_still, 0.5),
+                Percentile(kept_vs_still, 0.9), Percentile(drawn_change, 0.5), Percentile(drawn_change, 0.9),
+                Percentile(drawn_vs_still, 0.5), Percentile(drawn_vs_still, 0.9), drawn_run.fewest);
+    check(!kept_change.empty() && Percentile(kept_change, 0.5) <= 0.02,
+          "the probes' lamp light changes by more than 2% over the turn with the kept list");
+
+    // 4. The cost by day: the probes' passes on the add-on's schedule with none and with the 7 lamps.
+    in = day;
+    ref_lamp_address = 0;
+    {
+      ID3D12QueryHeap* queries = nullptr;
+      const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+      gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+      ID3D12Resource* stamps = gpu.Uav(2 * 8);
+      UINT64 ticks = 1;
+      gpu.queue()->GetTimestampFrequency(&ticks);
+      const auto timed = [&](bool with_lamps) {
+        if (with_lamps) {
+          upload(lamps);
+        } else {
+          lamp_address = 0;
+          lamp_count = 0;
+        }
+        double ms = 0;
+        for (uint32_t f = 0; f < 16; ++f) {
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            list->SetDescriptorHeaps(1, &scene.heap);
+            ff7rt::probes::RecordBegin(list);
+            list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+            ff7rt::probes::RecordTrace(list, in, camera, frame++, game_schedule, lamp_address, lamp_count);
+            ff7rt::probes::RecordBlend(list, in);
+            ff7rt::probes::RecordSample(list, in, out->GetGPUVirtualAddress());
+            ff7rt::compute::UavBarrier(list);
+            list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+            ff7rt::probes::RecordEnd(list);
+            list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+          });
+          const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
+          ms += static_cast<double>(t[1] - t[0]) * 1000.0 / static_cast<double>(ticks) / 16;
+        }
+        return ms;
+      };
+      if (!fresh_probes()) return 2;
+      update(game_schedule, 64, camera);
+      const double none_ms = timed(false), lamps_ms = timed(true), none_again_ms = timed(false);
+      std::printf("lamps' 4. the cost by day (the mean of 16 frames, the add-on's schedule): the probes' passes %.3f ms "
+                  "with none, %.3f ms with the 7 lamps, %.3f ms with none again\n",
+                  none_ms, lamps_ms, none_again_ms);
+      check(lamps_ms - std::min(none_ms, none_again_ms) <= 0.10, "the lamps cost the probes more than 0.10 ms");
+      queries->Release();
+      stamps->Release();
+    }
+    ao_out->Release();
+    for (IUnknown* r : {static_cast<IUnknown*>(out), static_cast<IUnknown*>(zeros),
+                        static_cast<IUnknown*>(paths_pso), static_cast<IUnknown*>(paths_long_pso),
+                        static_cast<IUnknown*>(paths_one_pso), static_cast<IUnknown*>(facing_pso),
+                        static_cast<IUnknown*>(our_depth_pso), static_cast<IUnknown*>(test_root)})
+      r->Release();
+    ff7rt::probes::Shutdown();
+    ff7rt::gi::Shutdown();
+    ff7rt::scene_fit::Shutdown();
+    scene.kalm.manager.Shutdown();
+    const UINT64 errors = gpu.DebugErrors();
+    std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),
+                gbv ? " (GPU-based validation on)" : "", check.wrong == 0 && errors == 0 ? "PASS" : "FAIL");
+    return check.wrong == 0 && errors == 0 ? 0 : 1;
+  }
   {
     fitting_report("as the composite shows it with the fixed 100 cm AO (build 4)", as_composite(light, ao_converged(false)),
                    false);

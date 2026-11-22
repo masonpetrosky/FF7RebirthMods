@@ -30,6 +30,7 @@
 #include "dxil_names.hpp"
 #include "game_passes.hpp"
 #include "gi.hpp"
+#include "lamps.hpp"
 #include "probes.hpp"
 #include "shader_reflection.hpp"
 #include "screen_pass.hpp"
@@ -209,6 +210,11 @@ struct PipelineInfo {
   // its View has what our light reads (view_layout.h, with PreExposure).
   ff7rt::Binding gi_depth{0xFF, 0}, gi_gbuffer_a{0xFF, 0}, gi_gbuffer_b{0xFF, 0}, gi_view{0xFF, 0};
   bool gi_light = false;
+  bool gi_view_clip = false;  // its View holds View_TranslatedWorldToClip at +0 (the lamps' frustum)
+  // Stage 5's lamps (docs/plan.md, "Lamps"): a local light's draw (game_passes.hpp, MatchesLocalLight) and the
+  // register of its DeferredLightUniforms.
+  bool local_light = false;
+  ff7rt::Binding light_uniforms{0xFF, 0};
 };
 
 inline std::shared_mutex g_pipelines_mutex;
@@ -305,6 +311,8 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   VertexBuffer vertex_buffers[16];
   VertexBuffer index_buffer;  // stride: the index size
   ff7rt::capture::ListWork work;
+  // The lamps this list's local light draws drew (their uniforms read at the draws), taken at its SampleGI.
+  std::vector<ff7rt::lamps::Lamp> drawn_lamps;
 };
 
 inline std::atomic<uint64_t> g_runs[ff7rt::kPassKinds];
@@ -372,6 +380,23 @@ inline std::atomic<uint32_t> g_known_composites{0}, g_composite_clones{0}, g_com
     g_known_sample_gi{0};
 
 inline std::atomic<uint64_t> g_sample_gi_dispatches{0}, g_gi_passes{0}, g_gi_skipped{0}, g_clone_binds{0};
+
+// Stage 5's lamps (docs/plan.md, "Lamps"): the local light pipelines known and refused, their draws and the reads of
+// their uniforms that failed; the kept list (updated at SampleGI's dispatch while the probes light) and the window's
+// most lamps drawn and kept, its drops; the lamps logged once each (at most kLampsLogged); whether the probes light by
+// them (the ini's ProbesLamps).
+inline std::atomic<uint32_t> g_known_local_lights{0}, g_local_light_layouts_unknown{0};
+inline std::atomic<uint64_t> g_lamp_draws{0}, g_lamp_reads_failed{0};
+inline std::mutex g_lamps_mutex;
+inline ff7rt::lamps::KeptList g_kept_lamps;
+struct LampWindow {
+  uint32_t updates = 0, most_drawn = 0, most_kept = 0, dropped_in_view = 0, dropped_far = 0, dropped_old = 0,
+           over = 0, no_frustum = 0;
+};
+inline LampWindow g_lamp_window;
+inline std::vector<ff7rt::lamps::Lamp> g_lamps_logged;
+constexpr size_t kLampsLogged = 256;
+inline bool g_probes_lamps = false;
 
 inline std::mutex g_gi_mutex;
 

@@ -644,6 +644,33 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
       last_skipped = skipped;
       last_binds = binds;
     }
+    {
+      // Stage 5's lamps: the window's most drawn and kept, the drops, the draws and reads.
+      static uint64_t last_draws = 0, last_failed = 0;
+      LampWindow w;
+      size_t logged = 0;
+      {
+        std::lock_guard lock(g_lamps_mutex);
+        w = g_lamp_window;
+        g_lamp_window = LampWindow{};
+        logged = g_lamps_logged.size();
+      }
+      const uint64_t draws = g_lamp_draws.load(), failed = g_lamp_reads_failed.load();
+      if (draws != last_draws || w.updates != 0) {
+        snprintf(line, sizeof(line),
+                 "Lamps (%s): local light draws %llu (uniforms not read %llu), at %u SampleGIs at most %u drawn and "
+                 "%u kept; dropped in view %u, beyond the reach %u, after 30 s %u, past the most %u; no frustum %u; "
+                 "%zu lamps seen. Pipelines: local lights %u, their layouts not understood %u.",
+                 g_probes_lamps ? "at the probes' hits" : "logged only",
+                 static_cast<unsigned long long>(draws - last_draws),
+                 static_cast<unsigned long long>(failed - last_failed), w.updates, w.most_drawn, w.most_kept,
+                 w.dropped_in_view, w.dropped_far, w.dropped_old, w.over, w.no_frustum, logged,
+                 g_known_local_lights.load(), g_local_light_layouts_unknown.load());
+        Log(reshade::log::level::info, line);
+      }
+      last_draws = draws;
+      last_failed = failed;
+    }
     for (const std::string& report : g_manager.Report()) Log(reshade::log::level::info, report);
     // The check's distances, for an image (tools/check_image.py), when a dump folder is set: written by
     // g_file_writer's thread, not this one.
@@ -717,6 +744,7 @@ void Initialize(HMODULE module) {
       std::clamp(ReadIniInt(L"ProbeRays", static_cast<int>(g_probe_settings.rays)), 16,
                  static_cast<int>(ff7rt::probes::kMaxRays)));
   g_probes_ao_spacing = std::clamp(ReadIniFloat(L"ProbesAoSpacing", 1.0f), 0.1f, 4.0f);
+  g_probes_lamps = ReadIniInt(L"ProbesLamps", 0) != 0;
   g_settings.frame_scene = g_sun_enabled || g_ao_enabled || GiTraces();
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
@@ -758,7 +786,9 @@ void Initialize(HMODULE module) {
                                        std::to_string(g_probe_settings.rays) +
                                        " rays an update; the AO's radius " +
                                        std::to_string(g_probes_ao_spacing).substr(0, 4) +
-                                       " times their spacing while they light"
+                                       " times their spacing while they light; the game's lamps " +
+                                       (g_probes_lamps ? "at their rays' hits" : "logged, not lit by") +
+                                       " (ProbesLamps)"
                              : g_gi_reuse ? std::string(", one ray a pixel, each pixel's light reused by its neighbours")
                                           : ", " + std::to_string(g_gi_rays) + " rays a pixel, no reuse");
     Log(reshade::log::level::info, std::string("Loaded, built from commit " FF7RT_COMMIT "; ") + sun + "; " + ambient +

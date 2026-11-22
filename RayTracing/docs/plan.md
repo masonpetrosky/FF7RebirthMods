@@ -2024,10 +2024,13 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   - *A, the game's lights at the probes' hits.* The list: at each radial light draw (a pipeline whose pixel shader
     declares `DeferredLightUniforms` and `LightAttenuationTexture`; `InvRadius` > 0 tells it from the sun's) its
     uniforms read on the CPU from the bound buffer. A frame's lights (the same position, radius and colour once)
-    update a kept list: a kept light whose sphere meets the view's frustum but was not drawn this frame is dropped
-    (switched off or gone); one outside the frustum stays while its sphere is within the coarsest cascade's reach of
-    the camera and for at most 30 s since it was last drawn, so the probes keep a lamp's bounce when the camera turns
-    away (session 36's sky followed the view). At most 64 kept, the nearest, sent with the probes' constants.
+    update a kept list: a kept light whose sphere meets the view's frustum but was not drawn in two updates running is
+    dropped (switched off or gone; one missed draw is forgiven, so a frame whose light draws the add-on missed costs
+    the probes no lamp), its sphere the one Unreal culls by (a spot's the cone's bounding sphere, smaller than its
+    radius's: never in our view where the game's is not); one outside the frustum stays while its sphere is within
+    the coarsest cascade's reach of the camera and for at most 30 s since it was last drawn, so the probes keep a
+    lamp's bounce when the camera turns away (session 36's sky followed the view). At most 64 kept, the nearest, sent
+    with the probes' constants.
     At a probe ray's front-face hit each kept light within reach (window, spot and N.L above 0) adds the albedo x its
     irradiance by the game's formula (`Color` x window x spot x wrapped N.L / max(1, d^2)) / pi, through a shadow ray
     into the environment from the hit toward the light, stopped short of it by its source radius + 25 cm (a bulb in a
@@ -2045,7 +2048,8 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
      within 10%, the 10th and 90th percentiles within 25%, the darkest tenth at most 1.5x (the sun's and sky's bounds).
   3. The turn: the game's culling simulated (a light drawn when its sphere meets the frustum), the camera turned 180
      degrees over 30 frames and back: the probes' light on the lamp-lit tiles within 2% of before the turn. A light
-     not drawn while in view is gone from the list the next frame.
+     not drawn while in view is gone from the list after two updates (amended before any data, with the forgiven miss
+     above).
   4. The cost: Kalm's lights as they are, with the sun and sky: the probes' passes at most 0.10 ms more than build 6's.
   5. The draws: the radial light pixel shaders of both captures (8775's 3996, the market's 3990 and 80778) are taken;
      the translucency volume's (110112, 80791, the shadowed light's 4010) and the sun's (110180, 80853; its volume's
@@ -2053,6 +2057,42 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   6. GPU-based validation clean; every other test prints what it printed.
   In game: the log lists each place's lights (drawn, kept, the nearest); The Hold against the game's light (session
   41: 0.193 PQ ours, 0.226 the game's) and its drift; the cost at the market; the user's eye there and in the lounge.
+  Lamps build 1 built 2026-11-22 (offline): `src/lamps.hpp`/`.cpp` (the game's uniforms, a lamp, the sphere the
+  game culls by, the frustum test, the kept list), `src/lamps.hlsli` (the game's formula at a hit, a shadow ray a
+  lamp), the probes' rays with them (`LampsIn` t12, `lamp_count` in the probes' constants, `probes::UploadLamps`), the
+  reference's paths with them, `game_passes.cpp`'s `MatchesLocalLight`; in the add-on each local light draw's uniforms
+  read on the CPU and the kept list updated at SampleGI (`ProbesLamps`, off by default: the lamps logged, not lit by).
+  `tests/lamps_test.cpp`; `probes_test --lamps captures/lights_f8775`. Against the checks:
+  1. No lights, PASSED: all nine of the probes test's pictures bit-identical to build 6's, every printed measure the
+     same but the times (the rays 0.492 ms against 0.498: no cost with none).
+  2. The light, FAILED: as the composite shows it -55.4%, -19.9%, -5.3% at the 10th, 50th and 90th percentiles of the
+     510 lamp-lit tiles, the darkest tenth 0.707x; the probes' own light -33.7%, -8.6%, +38.2%, 1.14x. Not noise: with
+     16 times the samples (256 rays, hysteresis 0.995) -8.5% (own) and -20.5% (composite) at the median. Not the
+     pixels' sampling: DDGI's every probe -9.4% and -21.3%. As the eye takes it, the game's direct light from the
+     lamps added to both (reported): -31.1%, -9.3%, -0.7%, the darkest tenth 0.735x; the bounce is 82% of the light
+     in the median tile (the lamps' direct light reaches 6-10 m; at night most of the view has only their bounce).
+     Where (`night_view.py`'s ratio picture): ours darker in the market stall, on the steps and under the arcade, the
+     reference's brightest fifth of the pixels 0.78x, its darkest 0.98x. Two causes: the bounce of a lamp-lit patch
+     within a probe spacing of it, which 1 m probes smooth away; and the composite's AO, which darkens light that
+     comes from one side (a lit facade) as if it came from the whole hemisphere (the sky, which it suits).
+  3. The turn, FAILED as set, its purpose met: with the kept list the turned run is bit for bit the view held still over
+     the same 60 frames (its tiles' change against the still run 0.0000), each frame's drawn lamps alone 4.5% against
+     it; but against before the turn 2.10% at the median (bound 2%), which is the probes' own change over those frames
+     at night (the still run against before: 2.10%). The bound was set before the night's own drift was known.
+  4. The cost, PASSED: the probes' passes 0.950 ms with the 7 lamps against 0.939 and 0.938 with none (+0.011 ms).
+  5. The draws, PASSED: Kalm's 25 light draws and the market's 41 read from their bytes as RenderDoc reads them; 7 and
+     18 taken as local lights (shaders 3996; 3990 and 80778), every other refused (no LightAttenuationTexture, or the
+     sun's rectangle); Kalm's 7 lamps and the market's 18, the sun's draws none; the kept list's rules.
+  6. GPU-based validation, PASSED: all 24 tests (lamps_test new), every other one printing what its baseline
+     printed; the lamps' checks under it with no debug layer error (their times meaningless there).
+  Also found: the light drifts at night, 2.9% at the median (by day 0.41%, build 6's bound 0.48%), 0.32% with 256
+  rays and hysteresis 0.995. The brightest 1% of a probe update's rays carry 91% of the lamps' light, the brightest
+  0.1% 49%, the median ray none: the lamp-lit patches fill a small part of each probe's sphere, so few rays find them.
+  In game that would be session 41's slow waves wherever lamps light. So the lamps stay off (`ProbesLamps=0`, logged).
+  Build 2's questions: the noise (rays sent toward each lamp's lit surroundings, weighted so the light stays
+  unbiased?), the near field and the AO (the lamps' light in a map of its own, the composite's AO taken back off it
+  and a near-field term?); measured first on an interior, The Hold's capture, where lamps light most of what a probe
+  sees.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

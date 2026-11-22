@@ -150,7 +150,8 @@ add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp sr
             src/addon_overlay.cpp
             src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
-            src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc
+            src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp
+            ${CMAKE_CURRENT_BINARY_DIR}/version.rc
             ${SHADER_HEADERS})
 target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR} third_party/reshade third_party/imgui)
 # build_info.h: the commit the add-on is built from, for its log (cmake/build_info.cmake, run at every build).
@@ -211,6 +212,12 @@ gpu_test(rt_test tests/rt_test.cpp tests/ray_passes.cpp src/capture.cpp src/acce
 add_executable(pass_test tests/pass_test.cpp src/game_passes.cpp)
 target_include_directories(pass_test PRIVATE src)
 target_link_libraries(pass_test PRIVATE ff7rt_dxc)
+
+# Offline check of stage 5's lamps on the CPU (tests/lamps_test.cpp): the game's light draws recognized and read as
+# RenderDoc reads them, the kept list's rules (the folders from tools/rdc_lights.py).
+add_executable(lamps_test tests/lamps_test.cpp src/lamps.cpp src/game_passes.cpp src/dxil_names.cpp)
+target_include_directories(lamps_test PRIVATE src)
+target_link_libraries(lamps_test PRIVATE ff7rt_dxc)
 
 # Offline check of the View members our code reads (src/view_layout.h) in the game's shaders (tests/view_layout_test.cpp).
 add_executable(view_layout_test tests/view_layout_test.cpp src/dxil_names.cpp src/game_passes.cpp)
@@ -273,4 +280,4 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 # light before its AO (units), and the pass in game form after SampleGI.
 gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp)
 gpu_test(probes_test tests/probes_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
-         src/gi.cpp src/probes.cpp src/screen_pass.cpp)
+         src/gi.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp)

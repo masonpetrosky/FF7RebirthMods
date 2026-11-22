@@ -234,6 +234,8 @@ bool IsChain(ff7rt::PassKind kind) {
 }
 
 void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch);  // below, with the light draws
+void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address,
+                 uint32_t* count);  // below, with the light draws
 
 void NoteGiSkip(const std::string& why) {
   ++g_gi_skipped;
@@ -275,6 +277,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   std::string why;
   D3D12_GPU_DESCRIPTOR_HANDLE b = {}, depth = {}, gbuffer_a = {}, gbuffer_b = {};
   uint64_t view = 0;
+  buffer_range view_range = {};
   SunLight sun;
   if (g_composite_clones.load(std::memory_order_relaxed) == 0) {
     why = "no composite patched, so nothing would take what our pass writes";
@@ -306,6 +309,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       why = "SampleGI's View is no root constant buffer seen";
     } else {
       ViewIdentityOf(data, data.compute.buffers[param].range);
+      view_range = data.compute.buffers[param].range;
       view = Address(data.compute.buffers[param].range);
       {
         std::lock_guard lock(g_sun_light_mutex);
@@ -384,7 +388,10 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         ff7rt::probes::RecordBegin(list);
         ff7rt::probes::Settings settings = g_probe_settings;
         settings.sample_mode = g_probe_sample_mode.load(std::memory_order_relaxed);  // the tests' key (addon.cpp)
-        ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings);
+        D3D12_GPU_VIRTUAL_ADDRESS lamps = 0;
+        uint32_t lamp_count = 0;
+        UpdateLamps(data, view_range, &lamps, &lamp_count);  // stage 5's lamps: this list's, kept
+        ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count);
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
         ff7rt::probes::RecordBlend(list, in);
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiSample);
@@ -822,6 +829,99 @@ void NoteSunLight(command_list* cmd_list, CommandListData& data) {
   g_sun_light = sun;
 }
 
+// A local light's draw (stage 5's lamps, docs/plan.md "Lamps"): its DeferredLightUniforms read on the CPU from the
+// game's upload ring, its lamp kept for this list's SampleGI.
+void NoteLamp(command_list* cmd_list, CommandListData& data) {
+  ++g_lamp_draws;
+  const ff7rt::Binding& u = data.current.light_uniforms;
+  const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
+  uint32_t param = 0;
+  ff7rt::lamps::GameUniforms uniforms;
+  ff7rt::lamps::Lamp lamp;
+  if (descriptors == nullptr || u.reg == 0xFF ||
+      !descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, u.reg, u.space, &param) ||
+      param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer ||
+      !ReadUploaded(data.graphics.buffers[param].range, sizeof(uniforms), &uniforms)) {
+    ++g_lamp_reads_failed;
+    return;
+  }
+  if (ff7rt::lamps::FromUniforms(uniforms, &lamp) && data.drawn_lamps.size() < 1024) data.drawn_lamps.push_back(lamp);
+}
+
+// This list's lamps into the kept list at its SampleGI (the probes' block), against the View's frustum (its
+// TranslatedWorldToClip and PreViewTranslation read on the CPU); new lamps logged once each. With ProbesLamps on, the
+// kept lamps for the probes' rays (*address, *count), else none.
+void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address,
+                 uint32_t* count) {
+  *address = 0;
+  *count = 0;
+  static_assert(FF7RT_VIEW_TRANSLATED_WORLD_TO_CLIP == 0, "the View is read from its start");
+  uint8_t bytes[FF7RT_VIEW_PRE_VIEW_TRANSLATION + 12];
+  float clip[16], pre[3];
+  const bool frustum = data.current.gi_view_clip && ReadUploaded(view, sizeof(bytes), bytes);
+  if (frustum) {
+    memcpy(clip, bytes, sizeof(clip));
+    memcpy(pre, bytes + FF7RT_VIEW_PRE_VIEW_TRANSLATION, sizeof(pre));
+  }
+  LARGE_INTEGER now = {}, frequency = {};
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&frequency);
+  const double seconds = static_cast<double>(now.QuadPart) / static_cast<double>(frequency.QuadPart);
+  std::vector<std::string> lines;
+  {
+    std::lock_guard lock(g_lamps_mutex);
+    if (frustum) {
+      g_kept_lamps.Update(data.drawn_lamps, clip, pre, data.view_camera, seconds, ff7rt::lamps::Settings{});
+    } else {
+      // No frustum to keep lamps out of view by: this frame's alone.
+      const float none[16] = {};
+      const float zero[3] = {};
+      g_kept_lamps.Clear();
+      g_kept_lamps.Update(data.drawn_lamps, none, zero, data.view_camera, seconds, ff7rt::lamps::Settings{});
+      ++g_lamp_window.no_frustum;
+    }
+    const ff7rt::lamps::Stats& s = g_kept_lamps.stats();
+    LampWindow& w = g_lamp_window;
+    ++w.updates;
+    w.most_drawn = std::max(w.most_drawn, s.drawn);
+    w.most_kept = std::max(w.most_kept, s.kept);
+    w.dropped_in_view += s.dropped_in_view;
+    w.dropped_far += s.dropped_far;
+    w.dropped_old += s.dropped_old;
+    w.over += s.over;
+    for (const ff7rt::lamps::Lamp& l : data.drawn_lamps) {
+      if (g_lamps_logged.size() >= kLampsLogged) break;
+      if (std::any_of(g_lamps_logged.begin(), g_lamps_logged.end(),
+                      [&](const ff7rt::lamps::Lamp& k) { return ff7rt::lamps::SameLight(k, l); }))
+        continue;
+      g_lamps_logged.push_back(l);
+      double d = 0;
+      for (int a = 0; a < 3; ++a) d += (l.position[a] - data.view_camera[a]) * (l.position[a] - data.view_camera[a]);
+      char line[320];
+      snprintf(line, sizeof(line),
+               "A lamp (%zu): %s at %.0f %.0f %.0f cm (world), %.0f m from the camera, radius %.0f cm, colour %.0f "
+               "%.0f %.0f, source %.0f cm%s.",
+               g_lamps_logged.size(), l.spot_cos > -2 ? "a spot" : "a point light", l.position[0], l.position[1],
+               l.position[2], std::sqrt(d) / 100, 1 / l.inv_radius, l.color[0], l.color[1], l.color[2],
+               l.source_radius,
+               l.spot_cos > -2 ? (", cone " + std::to_string(static_cast<int>(std::acos(std::clamp(l.spot_cos, -1.0f,
+                                                                                                    1.0f)) *
+                                                                             57.29578f)) +
+                                  " degrees")
+                                     .c_str()
+                               : "");
+      lines.push_back(line);
+    }
+    if (g_probes_lamps && !g_kept_lamps.lamps().empty()) {
+      *count = static_cast<uint32_t>(g_kept_lamps.lamps().size());
+      *address = ff7rt::probes::UploadLamps(g_kept_lamps.lamps().data(), *count);
+      if (*address == 0) *count = 0;
+    }
+  }
+  data.drawn_lamps.clear();
+  for (const std::string& line : lines) Log(reshade::log::level::info, line);
+}
+
 // The sun's light draw: its view's scene, then our visibility into the light attenuation texture, then the game's
 // state back for its draw.
 void AtSunDraw(command_list* cmd_list, CommandListData& data) {
@@ -886,6 +986,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data) {
     return true;
   }
   if (data.current.ao_resolve) NoteAoResolve(cmd_list, data);
+  if (data.current.local_light) NoteLamp(cmd_list, data);
   if (data.current.ao_reader && data.ao_pending) AtAoReader(cmd_list, data, false);
   if (data.current.sun_light && g_gi_enabled) NoteSunLight(cmd_list, data);
   if (data.current.sun_light) AtSunDraw(cmd_list, data);

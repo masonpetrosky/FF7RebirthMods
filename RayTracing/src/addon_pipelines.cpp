@@ -119,6 +119,10 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
         info->gi_gbuffer_b = infos[2].binding;
         info->gi_view = infos[3].binding;
         info->gi_light = true;
+        std::string clip_why;
+        info->gi_view_clip = ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size,
+                                                      ff7rt::kViewTranslatedWorldToClip, &clip_why);
+        if (!info->gi_view_clip) NoteLayout("SampleGI's View, for the lamps' frustum", clip_why);
       } else {
         NoteLayout("SampleGI's pipeline, for our first light", why);
       }
@@ -217,6 +221,18 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
       if ((mask & 0xF) == 0x3 && (ps_has("ShadowDepthTexture") || ps_has("StaticShadowDepthTileData"))) {
         info.sun_projection = true;
         ++g_known_sun_projections;
+      } else if (!rectangle && vs != nullptr && ps_has("LightAttenuationTexture") &&
+                 ps_has("DeferredLightUniforms")) {
+        // A local light's draw (stage 5's lamps): its light volume, its uniforms read at the draw.
+        std::string why;
+        if (ff7rt::MatchesLocalLight(g_reflection, vs->code, vs->code_size, ps->code, ps->code_size,
+                                     &info.light_uniforms, &why)) {
+          info.local_light = true;
+          ++g_known_local_lights;
+        } else {
+          ++g_local_light_layouts_unknown;
+          NoteLayout("A local light's pipeline", why);
+        }
       } else if (rectangle && ps_has("LightAttenuationTexture") && ps_has("DeferredLightUniforms") &&
                  ps_has("SceneTexturesStruct_GBufferBTexture")) {
         std::string why;
@@ -252,7 +268,8 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
     if (cs != nullptr) ClassifyAmbient(dev, layout, *cs, &info);
   }
   if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.shadow_depth && !info.sun_projection &&
-      !info.sun_light && !info.ao_resolve && !info.ao_reader && !info.composite && !info.sample_gi)
+      !info.sun_light && !info.ao_resolve && !info.ao_reader && !info.composite && !info.sample_gi &&
+      !info.local_light)
     return;
   if (info.shadow_depth) ++g_known_shadow_depth;
   if (info.draw != Draw::none) {

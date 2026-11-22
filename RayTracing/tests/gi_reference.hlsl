@@ -11,8 +11,8 @@
 //   Paths (PATHS=1; tests/probes_test.cpp, the probes' brief's check 1): the light of every bounce at the reference's
 //       pixels, the probes' reference: paths from the pixel's surface as Reference's first ray, then cosine-weighted
 //       off each hit's normal with its albedo as the path's weight, the sun's light through a shadow ray at every
-//       front-face hit, the sky at a miss, ended at an opaque back face (inside geometry) or after kPathHits hits,
-//       Russian roulette from the third; every ray into the environment alone (kStatic, as the probes'). `samples`
+//       front-face hit and the game's lamps through one each (lamps.hlsli: `lamp_count` of LampsIn), the sky at a
+//       miss, ended at an opaque back face (inside geometry) or after kPathHits hits, Russian roulette from the third; every ray into the environment alone (kStatic, as the probes'). `samples`
 //       paths a dispatch (rays_and_frame's low 16 bits), their light summed into Out.
 //   Facing (FACING=1; tests/probes_test.cpp): per pixel of the view rect, the face of our environment the camera's ray
 //       meets: what DXR's front-face flag calls it, whether the instance mirrors, whether the triangle's winding normal
@@ -35,6 +35,9 @@ ByteAddressBuffer AlbedoRecords : register(t7);
 ByteAddressBuffer AlbedoTiles : register(t8);
 ByteAddressBuffer SectionAlbedo : register(t9);
 ByteAddressBuffer Soup : register(t10);
+#if PATHS
+ByteAddressBuffer LampsIn : register(t12);  // lamps.hlsli's: the game's lamps
+#endif
 RWByteAddressBuffer Out : register(u1);
 
 cbuffer View : register(b1) {
@@ -48,6 +51,9 @@ cbuffer Constants : register(b0, space99) {
   uint ref_pitch;        // reference pixels per row in Out
   uint seed;
   float3 sky_color;      // the sky's colour (nits), as Level found it
+#if PATHS
+  uint lamp_count;       // lamps.hlsli's
+#endif
 };
 
 #include "alpha.hlsli"
@@ -55,6 +61,9 @@ cbuffer Constants : register(b0, space99) {
 #include "scene_rays.hlsli"
 #include "surface_rays.hlsli"
 #include "gi_light.hlsli"
+#if PATHS
+#include "lamps.hlsli"
+#endif
 
 #if REFERENCE || PATHS
 
@@ -175,7 +184,8 @@ bool TraceStatic(RayDesc ray, inout RayQuery<RAY_FLAG_NONE> query, out bool fron
       const float bias = normal_bias + normal_scale * length(hit_point - camera);
       float3 n, albedo;
       const float3 sun = HitSunOverPi(query, direction, hit_point, bias, kStatic, n, albedo);
-      sum += weight * albedo * sun;
+      const float3 lamps = LampsOverPi(hit_point, n, bias, kStatic, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz);
+      sum += weight * albedo * (sun + lamps);
       weight *= albedo;
       if (hits >= 2) {  // Russian roulette from the third hit
         const float keep = min(max(max(weight.r, weight.g), weight.b), 0.95);

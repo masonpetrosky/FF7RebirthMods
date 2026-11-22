@@ -13,6 +13,7 @@
 #include <string>
 
 #include "gi.hpp"
+#include "lamps.hpp"
 
 namespace ff7rt::probes {
 
@@ -78,15 +79,20 @@ void RecordEnd(ID3D12GraphicsCommandList* list);
 // two parts for the add-on's timing: RecordTrace (this frame's constants and the rays), RecordBlend (the last
 // RecordTrace's probes). On the GPU they do nothing where the verdict says our scene does not fit the view, or before
 // the sky's first update (probes.hlsl, ProbesWork).
+// `lamps` the game's lamps at their hits (UploadLamps's address, `lamp_count` of them; 0: none).
 void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
-                 const Settings& settings);
+                 const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0);
 void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in);
 void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
-                  const Settings& settings);
+                  const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0);
 
 // Each pixel's light from the probes (the last update's placing): into B through `in.b` (the game form), or, with
 // `out` (the tests' form, kProbeSampleAccumulate), added into it at in.out_pitch pixels a row.
 void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+
+// A frame's lamps for RecordTrace (src/lamps.hpp; at most lamps::kMaxLamps): the address of a slot of an upload ring
+// that holds them (256 slots: frames in flight use a few), or 0 with none.
+D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count);
 
 // For the tests: the buffers (in COMMON between blocks).
 ID3D12Resource* IrradianceBuffer();

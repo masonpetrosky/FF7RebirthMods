@@ -35,6 +35,9 @@ the view's surfaces) unless given the others (`more_surveys`, `tools/export_chai
 instance cap (the tests' smaller one once dropped most of the view without a word). A measure of the light over the
 view needs the whole of it: `probes_test --more-chains` (as `tools/run_tests.sh` runs it) holds 97.7% of the view's
 pixels within 1% of the game's depth, and checks the light on the pixels it holds.
+The game's lamps (stage 5): `tools/rdc_lights.py` dumps each light draw's uniforms and shaders into
+`captures/lights_f<frame>` (Kalm 8775, the market 7739); `lamps_test` reads them, and `probes_test --lamps
+captures/lights_f8775` runs the lamps' light checks (not in `run_tests.sh` while they fail; docs/plan.md, "Lamps").
 
 ## Working on the game
 

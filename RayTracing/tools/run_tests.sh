@@ -72,6 +72,11 @@ r probes ./build/probes_test.exe $C/survey_reference_f8775 $C/depth_f8775 \
   --more-chains "$MORE" "$@"
 r pass_times ./build/pass_times_test.exe
 r view_layout ./build/view_layout_test.exe "$D" $C
+# Stage 5's lamps on the CPU (tools/rdc_lights.py's folders of Kalm and the market): the light draws recognized and read
+# as RenderDoc reads them, the kept list's rules. (The probes' lamp checks, probes_test --lamps captures/lights_f8775,
+# are not here: their light failed checks 2 and 3 as set, docs/plan.md "Lamps"; the lamps stay off until a build
+# meets them.)
+r lamps ./build/lamps_test.exe "$D" $C
 # Not here: build/gpu_crash_test.exe (build 3 (8)) removes its own device on purpose (the GPU's work is reset):
 # run it alone, with the game closed, after a change to src/gpu_crash.cpp.
 # Every character and prop pipeline of Kalm and the cruise ship's two captures, recognized as the add-on does in game.

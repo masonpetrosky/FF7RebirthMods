@@ -7,7 +7,8 @@
 //   Trace (PROBE_TRACE): the probes updated this frame (a cascade's probes whose index modulo its period is this frame's
 //       phase), `rays` rays each (a spherical Fibonacci set turned by the frame's rotation), into the environment alone
 //       (kStatic: what moves would make probes flicker). At a front face: its albedo x (the sun through a shadow ray +
-//       the probes' own irradiance there: every bounce, over updates) / pi; at an opaque back face its distance alone,
+//       the game's lamps, each through one (lamps.hlsli) + the probes' own irradiance there: every bounce, over
+//       updates) / pi; at an opaque back face its distance alone,
 //       negative (the probe is in geometry); a masked surface's back is a front (two-sided foliage); a miss: the sky
 //       (gi.hlsl's Level). Then kFixedRays rays of a set that never turns, their signed distance alone: the probe's
 //       state's (RTXGI's fixed rays; session 38: decided from the turned rays, a probe at the market switched itself off
@@ -55,6 +56,7 @@ ByteAddressBuffer AlbedoTiles : register(t8);
 ByteAddressBuffer SectionAlbedo : register(t9);
 ByteAddressBuffer Soup : register(t10);      // gi_light.hlsli
 ByteAddressBuffer SkyLevelIn : register(t11);  // Level's: float3 the sky's colour (nits)
+ByteAddressBuffer LampsIn : register(t12);     // lamps.hlsli's: the game's lamps, lamp_count of them
 #if ACCUMULATE
 RWByteAddressBuffer Out : register(u1);      // float4 a pixel of the view rect, out_pitch pixels a row
 #elif PROBE_SAMPLE
@@ -95,7 +97,8 @@ cbuffer ProbeConstants : register(b2) {
   float3 centre;              // world, cm: the point the cascades are placed round (the camera's), their fades'
   float normal_lift;          // spacings: a point's lift off its surface for its probes' visibility, along its normal
   float view_lift;            // and toward the camera (or a ray's start)
-  float2 padding3;
+  uint lamp_count;            // lamps.hlsli's: the lamps in LampsIn
+  float padding3;
 };
 
 #include "alpha.hlsli"
@@ -103,6 +106,7 @@ cbuffer ProbeConstants : register(b2) {
 #include "scene_rays.hlsli"
 #include "surface_rays.hlsli"
 #include "gi_light.hlsli"
+#include "lamps.hlsli"
 
 static const int3 kDims = int3(32, 32, 16);
 static const uint kCascades = 3;
@@ -413,11 +417,12 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
       const float3 hit = ray.Origin + ray.Direction * t;
       const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
       float3 normal, albedo;
-      const float3 sun = HitSunOverPi(query, ray.Direction, hit, normal_bias + normal_scale * length(hit - camera),
-                                      kStatic, normal, albedo);
+      const float bias = normal_bias + normal_scale * length(hit - camera);
+      const float3 sun = HitSunOverPi(query, ray.Direction, hit, bias, kStatic, normal, albedo);
+      const float3 lamps = LampsOverPi(hit, normal, bias, kStatic, pre);
       float3 bounced = 0;
       if ((probe_flags & kOneBounce) == 0) ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced);
-      radiance = albedo * (sun + bounced);
+      radiance = albedo * (sun + lamps + bounced);
     }
   } else if (sky_on != 0 && !fixed) {
     radiance = SkyShare(ray.Direction) * asfloat(SkyLevelIn.Load3(0));

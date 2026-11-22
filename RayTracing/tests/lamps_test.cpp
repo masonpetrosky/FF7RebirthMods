@@ -1,0 +1,232 @@
+// Offline check of stage 5's lamps on the CPU (src/lamps.cpp, src/game_passes.cpp's MatchesLocalLight; docs/plan.md,
+// stage 5, "Lamps", checks 3 and 5), on the light draws of Kalm's capture 8775 and the market's 7739
+// (tools/rdc_lights.py: each light draw's DeferredLightUniforms bytes, its shaders, RenderDoc's reading in
+// expected.txt):
+//   - the draws: the radial light pixel shaders (8775's 3996, the market's 3990 and 80778) are taken, with their
+//     uniforms at b2; the translucency volume's (110112, 80791, the shadowed light's 4010) and the sun's (110180, 80853;
+//     its volume's 110164, 80826) are not; every draw's bytes parse to what RenderDoc reads (exactly); the radial draws
+//     make Kalm's 7 lamps and the market's 18, the sun's none;
+//   - the kept list's rules on Kalm's view and lamps: drawn lamps kept; one in view not drawn in two updates running
+//     dropped (one miss forgiven); one out of view kept, then dropped 30 s after its last draw or beyond the reach; one
+//     lamp drawn twice kept once; past 64 the farthest left out.
+// lamps_test <dxcompiler folder> <captures folder>. Exit code 0 when all of it holds.
+// SPDX-License-Identifier: MIT
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "game_passes.hpp"
+#include "lamps.hpp"
+#include "view_layout.h"
+
+namespace {
+
+int g_failures = 0;
+
+void Check(bool ok, const std::string& what) {
+  if (!ok) {
+    std::printf("FAILED: %s\n", what.c_str());
+    ++g_failures;
+  }
+}
+
+std::vector<char> Read(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  return std::vector<char>((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+// A view's TranslatedWorldToClip turned by `degrees` about the vertical through `camera` (translated world): the
+// matrix of (p turned back) x M.
+void Turned(const float clip[16], const float camera[3], float degrees, float out[16]) {
+  const double a = degrees * 3.14159265358979 / 180, c = std::cos(a), s = std::sin(a);
+  // Turning the view by +a turns the world by -a before the old matrix: p' = R(-a) (p - camera) + camera.
+  double r[4][4] = {{c, -s, 0, 0}, {s, c, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+  for (int j = 0; j < 2; ++j) r[3][j] = camera[j] - (camera[0] * r[0][j] + camera[1] * r[1][j]);
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j) {
+      double v = 0;
+      for (int k = 0; k < 4; ++k) v += r[i][k] * clip[k * 4 + j];
+      out[i * 4 + j] = static_cast<float>(v);
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  if (argc < 3) {
+    std::fprintf(stderr, "usage: lamps_test <dxcompiler folder> <captures folder>\n");
+    return 2;
+  }
+  const std::filesystem::path dirs[] = {argv[1]};
+  ff7rt::ShaderReflection reflection;
+  std::string error;
+  if (!reflection.Initialize(dirs, 1, &error)) {
+    std::fprintf(stderr, "reflection: %s\n", error.c_str());
+    return 2;
+  }
+  const std::filesystem::path captures = argv[2];
+  const std::set<std::string> radial = {"shader3996", "shader3990", "shader80778"};
+  std::vector<ff7rt::lamps::Lamp> kalm_lamps;
+  for (const char* frame : {"lights_f8775", "lights_f7739"}) {
+    const std::filesystem::path folder = captures / frame;
+    std::ifstream expected(folder / "expected.txt");
+    std::string line;
+    uint32_t draws = 0, taken = 0, parsed = 0, sun_lamps = 0;
+    std::vector<ff7rt::lamps::Lamp> lamps;
+    std::set<std::string> taken_shaders, refused_shaders;
+    while (std::getline(expected, line)) {
+      std::istringstream in(line);
+      uint32_t eid = 0;
+      std::string vs, ps;
+      float v[13] = {};  // position, inverse radius, colour, direction, spot angles x y, source radius
+      in >> eid >> vs >> ps;
+      for (float& x : v) in >> x;
+      if (!in) continue;
+      ++draws;
+      // The bytes as bound, parsed, against RenderDoc's reading.
+      const std::vector<char> bytes = Read(folder / ("uniforms_e" + std::to_string(eid) + ".bin"));
+      ff7rt::lamps::GameUniforms u = {};
+      if (bytes.size() == sizeof(u)) memcpy(&u, bytes.data(), sizeof(u));
+      const float ours[13] = {u.position[0],  u.position[1],  u.position[2],    u.inv_radius,     u.color[0],
+                              u.color[1],     u.color[2],     u.direction[0],   u.direction[1],   u.direction[2],
+                              u.spot_angles[0], u.spot_angles[1], u.source_radius};
+      bool same = bytes.size() == sizeof(u);
+      for (int i = 0; i < 13; ++i) same = same && (ours[i] == v[i] || (ours[i] == 0 && v[i] == 0));
+      parsed += same;
+      Check(same, std::string(frame) + " " + std::to_string(eid) + ": the bytes do not parse to RenderDoc's reading");
+      // The draw's recognition.
+      const std::vector<char> vs_code = Read(folder / ("vs_" + vs + ".bin")), ps_code = Read(folder / ("ps_" + ps + ".bin"));
+      ff7rt::Binding binding;
+      std::string why;
+      const bool local = ff7rt::MatchesLocalLight(reflection, vs_code.data(), vs_code.size(), ps_code.data(),
+                                                  ps_code.size(), &binding, &why);
+      const bool want = radial.count(ps) != 0;
+      Check(local == want, std::string(frame) + " " + std::to_string(eid) + " (" + ps + "): " +
+                               (local ? "taken" : "refused (" + why + ")") + ", expected " + (want ? "taken" : "refused"));
+      (local ? taken_shaders : refused_shaders).insert(ps + (local ? "" : " (" + why + ")"));
+      if (!local) {
+        ff7rt::lamps::Lamp unused;
+        if (u.inv_radius == 0) sun_lamps += ff7rt::lamps::FromUniforms(u, &unused);
+        continue;
+      }
+      ++taken;
+      Check(binding.reg == 2 && binding.space == 0, std::string(frame) + ": the uniforms not at b2");
+      ff7rt::lamps::Lamp lamp;
+      Check(ff7rt::lamps::FromUniforms(u, &lamp), std::string(frame) + " " + std::to_string(eid) + ": no lamp");
+      bool known = false;
+      for (const auto& l : lamps) known = known || ff7rt::lamps::SameLight(l, lamp);
+      if (!known) lamps.push_back(lamp);
+    }
+    std::printf("%s: %u light draws, their bytes as RenderDoc reads them on %u; taken as local lights %u (", frame,
+                draws, parsed, taken);
+    for (const auto& s : taken_shaders) std::printf(" %s", s.c_str());
+    std::printf(" ), refused:");
+    for (const auto& s : refused_shaders) std::printf(" %s;", s.c_str());
+    std::printf(" %zu lamps; the sun's draws made %u\n", lamps.size(), sun_lamps);
+    Check(draws > 0 && parsed == draws, std::string(frame) + ": not every draw's bytes parse as RenderDoc reads them");
+    Check(sun_lamps == 0, std::string(frame) + ": the sun's uniforms made a lamp");
+    const size_t want_lamps = std::string(frame) == "lights_f8775" ? 7 : 18;
+    Check(lamps.size() == want_lamps, std::string(frame) + ": " + std::to_string(lamps.size()) + " lamps, not " +
+                                          std::to_string(want_lamps));
+    if (std::string(frame) == "lights_f8775") kalm_lamps = lamps;
+  }
+
+  // The kept list on Kalm's view (its View at the base pass) and lamps.
+  const std::vector<char> view = Read(captures / "meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin");
+  if (view.size() < FF7RT_VIEW_STATE_FRAME_INDEX || kalm_lamps.size() != 7) {
+    std::printf("FAILED: Kalm's View or lamps missing\n");
+    return 1;
+  }
+  float clip[16], pre[3], translated_camera[3], camera[3];
+  memcpy(clip, view.data(), sizeof(clip));  // View_TranslatedWorldToClip, +0
+  memcpy(pre, view.data() + FF7RT_VIEW_PRE_VIEW_TRANSLATION, 12);
+  memcpy(translated_camera, view.data() + FF7RT_VIEW_TRANSLATED_WORLD_CAMERA_ORIGIN, 12);
+  for (int a = 0; a < 3; ++a) camera[a] = translated_camera[a] - pre[a];
+  const auto in_view = [&](const float m[16], const ff7rt::lamps::Lamp& l) {
+    float c[3], r = 0;
+    ff7rt::lamps::CullSphere(l, c, &r);
+    return ff7rt::lamps::SphereInView(m, pre, c, r);
+  };
+  float behind[16];
+  Turned(clip, translated_camera, 180, behind);
+  uint32_t seen = 0, seen_behind = 0;
+  for (const auto& l : kalm_lamps) {
+    seen += in_view(clip, l);
+    seen_behind += in_view(behind, l);
+  }
+  std::printf("Kalm's 7 lamps, all drawn by the game: %u meet its view's frustum by our test (a spot's cone sphere), "
+              "%u the view turned 180 degrees\n",
+              seen, seen_behind);
+  Check(seen == 7, "a lamp the game drew is out of its view by our test");
+  ff7rt::lamps::Settings settings;
+  ff7rt::lamps::KeptList list;
+  // Drawn: all kept, a lamp drawn twice once.
+  std::vector<ff7rt::lamps::Lamp> drawn = kalm_lamps;
+  drawn.push_back(kalm_lamps[0]);
+  list.Update(drawn, clip, pre, camera, 0.0, settings);
+  Check(list.lamps().size() == 7 && list.stats().drawn == 7, "the drawn lamps are not kept once each");
+  // One in view no longer drawn: kept after the first update (forgiven), dropped after the second.
+  drawn.assign(kalm_lamps.begin() + 1, kalm_lamps.end());
+  list.Update(drawn, clip, pre, camera, 0.1, settings);
+  const size_t after_one = list.lamps().size();
+  list.Update(drawn, clip, pre, camera, 0.2, settings);
+  std::printf("a lamp in view no longer drawn: kept %zu after one update, %zu after two (dropped in view %u)\n",
+              after_one, list.lamps().size(), list.stats().dropped_in_view);
+  Check(after_one == 7 && list.lamps().size() == 6 && list.stats().dropped_in_view == 1,
+        "a lamp in view the game no longer draws is not dropped after two updates");
+  // The view turned away: nothing drawn; those out of the turned view kept, those still in it dropped after two.
+  list.Clear();
+  list.Update(kalm_lamps, clip, pre, camera, 0.0, settings);
+  std::vector<ff7rt::lamps::Lamp> none;
+  list.Update(none, behind, pre, camera, 1.0, settings);
+  list.Update(none, behind, pre, camera, 2.0, settings);
+  const size_t kept_turned = list.lamps().size();
+  std::printf("the view turned 180 degrees, nothing drawn: %zu kept (%u of the 7 still meet the turned view)\n",
+              kept_turned, seen_behind);
+  Check(kept_turned == 7 - seen_behind, "the lamps out of the turned view are not kept, or those in it not dropped");
+  // 30 s after the last draw: dropped.
+  list.Update(none, behind, pre, camera, 29.0, settings);
+  const size_t at_29 = list.lamps().size();
+  list.Update(none, behind, pre, camera, 30.5, settings);
+  std::printf("out of view: %zu kept 29 s after their last draw, %zu after 30.5 s (dropped as old %u)\n", at_29,
+              list.lamps().size(), list.stats().dropped_old);
+  Check(at_29 == kept_turned && list.lamps().empty(), "lamps out of view are not dropped 30 s after their last draw");
+  // Beyond the reach: the camera moved 300 m away, the view turned so none is in it.
+  list.Clear();
+  list.Update(kalm_lamps, clip, pre, camera, 0.0, settings);
+  const float far_camera[3] = {camera[0] + 30000, camera[1], camera[2]};
+  float far_pre[3] = {pre[0] - 30000, pre[1], pre[2]};  // translated = world + pre: the far camera at the same spot
+  list.Update(none, behind, far_pre, far_camera, 1.0, settings);
+  std::printf("the camera 300 m away: %zu kept (dropped beyond the reach %u, in view %u)\n", list.lamps().size(),
+              list.stats().dropped_far, list.stats().dropped_in_view);
+  Check(list.lamps().empty() && list.stats().dropped_far + list.stats().dropped_in_view == 7,
+        "lamps beyond the coarsest cascade's reach are kept");
+  // Past 64: the nearest 64 kept.
+  std::vector<ff7rt::lamps::Lamp> many;
+  for (int i = 0; i < 70; ++i) {
+    ff7rt::lamps::Lamp l = kalm_lamps[0];
+    l.position[0] = camera[0] + 100.0f * (i + 1);
+    l.position[1] = camera[1];
+    l.position[2] = camera[2];
+    many.push_back(l);
+  }
+  list.Clear();
+  list.Update(many, clip, pre, camera, 0.0, settings);
+  const bool nearest = list.lamps().size() == 64 &&
+                       std::fabs(list.lamps().front().position[0] - (camera[0] + 100)) < 1 &&
+                       std::fabs(list.lamps().back().position[0] - (camera[0] + 6400)) < 1;
+  std::printf("70 lamps drawn: %zu kept (left out %u), the nearest first: %s\n", list.lamps().size(), list.stats().over,
+              nearest ? "yes" : "NO");
+  Check(nearest && list.stats().over == 6, "past 64 lamps the nearest are not the ones kept");
+  if (g_failures == 0) std::printf("PASS\n");
+  return g_failures == 0 ? 0 : 1;
+}

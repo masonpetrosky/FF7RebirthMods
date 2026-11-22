@@ -68,6 +68,13 @@ bool MatchesPixelShader(const ShaderReflection& reflection, PassKind kind, const
 bool MatchesAlbedo(const ShaderReflection& reflection, const void* mesh_code, size_t mesh_size, const void* pixel_code,
                    size_t pixel_size, std::string* why);
 
+// A local light's draw (stage 5's lamps, docs/plan.md, "Lamps"; docs/recon.md, "The game's lights"): its pixel shader
+// declares a LightAttenuationTexture and DeferredLightUniforms with lamps::kUniformMembers at their offsets, and its
+// vertex shader is no full-screen rectangle (the sun's binds DrawRectangleParameters). `uniforms` gets the constant
+// buffer's register. False, with what differed in why.
+bool MatchesLocalLight(const ShaderReflection& reflection, const void* vs_code, size_t vs_size, const void* ps_code,
+                       size_t ps_size, Binding* uniforms, std::string* why);
+
 // The members of the game's View our code reads (view_layout.h), one bit each.
 enum ViewMember : uint32_t {
   kViewClipToTranslatedWorld = 1u << 0,
@@ -78,6 +85,7 @@ enum ViewMember : uint32_t {
   kViewStateFrameIndex = 1u << 5,
   kViewAllMembers = (1u << 6) - 1,  // what our shaders and the frames' identity read
   kViewPreExposure = 1u << 6,       // stage 5: SampleGI's View, read on the CPU for our ambient light
+  kViewTranslatedWorldToClip = 1u << 7,  // stage 5's lamps: SampleGI's View, its frustum read on the CPU
 };
 // Whether a game shader's View constant buffer holds `members` at view_layout.h's offsets (one parse). False, with
 // the first that is missing or elsewhere in why.

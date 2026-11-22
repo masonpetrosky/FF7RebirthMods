@@ -1,0 +1,61 @@
+// Stage 5's lamps (docs/plan.md, stage 5, "Lamps"; src/lamps.hpp): the game's local lights at a ray's hit, shared by
+// the probes (probes.hlsl, Trace) and the tests' reference of every bounce (tests/gi_reference.hlsl, Paths). Each lamp
+// as the game's radial light pixel shader lights a pixel (docs/recon.md, "The game's lights", decompiled): with d the
+// distance to the light (cm), window = saturate(1 - (d^2 / r^2)^2)^2 and nothing inside the source sphere; a spot's
+// saturate((dot(L, Direction) - cos outer) x scale)^2; N.L wrapped over the source sphere's horizon (Unreal's
+// SphereHorizonCosWrap); irradiance = Color x window x spot x N.L / max(1, d^2). Seen through one shadow ray from the
+// hit toward the light, stopped kLampClearance short of its source sphere (a bulb inside a fitting of the environment's
+// geometry would otherwise light nothing: the game draws these lights unshadowed).
+// Include after scene_rays.hlsli; the includer declares, before including:
+//   ByteAddressBuffer LampsIn;  // lamps::Lamp records, 64 bytes each
+//   uint lamp_count;            // how many
+// SPDX-License-Identifier: MIT
+
+static const float kLampClearance = 25;  // cm
+
+// The lamps' irradiance at `hit` (translated world) with normal `n`, over pi: `pre` the View's PreViewTranslation
+// (translated = world + pre), the shadow rays started `bias` (cm) off the hit, against the instances `mask` selects.
+float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre) {
+  float3 sum = 0;
+  for (uint i = 0; i < lamp_count; ++i) {
+    const uint at = i * 64;
+    const float4 a = asfloat(LampsIn.Load4(at));       // position (world), inverse radius
+    const float4 b = asfloat(LampsIn.Load4(at + 16));  // colour, source radius
+    const float4 c = asfloat(LampsIn.Load4(at + 32));  // direction (a spot's, toward the light), the outer cosine
+    const float3 to = a.xyz + pre - hit;
+    const float d2 = dot(to, to);
+    const float x = d2 * a.w * a.w;
+    float window = saturate(1 - x * x);
+    window *= window;
+    if (!(window > 0) || d2 < b.w * b.w || !(d2 > 1e-4)) continue;
+    const float3 l = to * rsqrt(d2);
+    float spot = 1;
+    if (c.w > -2) {
+      spot = saturate((dot(l, c.xyz) - c.w) * asfloat(LampsIn.Load(at + 48)));
+      spot *= spot;
+      if (!(spot > 0)) continue;
+    }
+    float nol = dot(n, l);
+    if (b.w > 0) {  // the source sphere's horizon
+      const float sin_a = sqrt(saturate(b.w * b.w / max(1.0, d2)));
+      if (sin_a > max(1e-5, nol)) {
+        const float wrap = max(-sin_a, nol) + sin_a;
+        nol = wrap * wrap * 0.25 / sin_a;
+      }
+    }
+    if (!(nol > 0)) continue;
+    const float d = sqrt(d2);
+    RayDesc shadow;
+    shadow.Origin = hit + n * bias;
+    shadow.Direction = l;
+    shadow.TMin = 0;
+    shadow.TMax = d - b.w - kLampClearance;
+    if (shadow.TMax > 0) {
+      RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+      TraceScene(query, shadow, mask);
+      if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) continue;
+    }
+    sum += b.xyz * (window * spot * nol / max(1.0, d2));
+  }
+  return sum * (1 / 3.14159265);
+}

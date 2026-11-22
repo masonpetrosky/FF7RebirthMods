@@ -15,6 +15,9 @@ replayed state), then each light draw and the first event of each pipeline that 
   lights.txt     the same as a table
   forward.json   per pipeline reading ForwardLightData at its first event: the uniform buffer's members and the
                  local light buffer's first 64 lights (5 float4 each in Unreal 4.26, whatever the stride: raw)
+  uniforms_e<eid>.bin       each light draw's 112 bytes of DeferredLightUniforms as bound
+  vs_shader<id>.bin, ps_shader<id>.bin  each light draw's shader containers, once
+  expected.txt   RenderDoc's reading of the members our lamps take, a line a light draw (tests/lamps_test.cpp)
 """
 import json
 import os
@@ -189,6 +192,13 @@ def main():
                 item["%s_%s" % (key, block.name)] = contents
                 item["%s_%s_at" % (key, block.name)] = "res%d+%d (%d bytes)" % (
                     int(desc.resource), desc.byteOffset, desc.byteSize)
+                if block.name == "DeferredLightUniforms":  # its bytes as the game wrote them
+                    raw = controller.GetBufferData(desc.resource, desc.byteOffset, 112)
+                    open(os.path.join(OUT_DIR, "uniforms_e%d.bin" % eid), "wb").write(bytes(raw))
+            # Each shader's container once (the add-on's recognition is tested on them).
+            path = os.path.join(OUT_DIR, "%s_shader%d.bin" % (key, int(shader)))
+            if not os.path.exists(path):
+                open(path, "wb").write(bytes(refl.rawBytes))
             if key == "ps":
                 for used in pipe.GetReadOnlyResources(stage, True):
                     idx = used.access.index
@@ -221,6 +231,16 @@ def main():
                 g(u, "Position", 3), (1.0 / inv[0]) if inv and inv[0] else inv, g(u, "Color", 3),
                 g(u, "FalloffExponent"), g(u, "Direction", 3), g(u, "SpotAngles", 2), g(u, "SourceRadius"),
                 g(u, "SoftSourceRadius"), g(u, "SourceLength"), g(u, "ShadowedBits"), g(u, "LightingChannelMask")))
+    # RenderDoc's own reading of the members our lamps take, a line a light draw (tests/lamps_test.cpp parses the
+    # uniforms_e<eid>.bin bytes and compares): eid vs ps, position, inverse radius, colour, direction, spot angles x y,
+    # source radius.
+    with open(os.path.join(OUT_DIR, "expected.txt"), "w") as f:
+        for it in lights:
+            u = it.get("ps_DeferredLightUniforms", {})
+            fields = (g(u, "Position", 3) + g(u, "InvRadius") + g(u, "Color", 3) + g(u, "Direction", 3) +
+                      g(u, "SpotAngles", 2) + g(u, "SourceRadius"))
+            f.write("%d %s %s %s\n" % (it["eid"], it["vs"].split(" ")[-1], it["ps"].split(" ")[-1],
+                                       " ".join("%.9g" % v for v in fields)))
 
     forward = []
     for pso in sorted(pso_events, key=lambda p: pso_events[p][0]):

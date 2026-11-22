@@ -8,6 +8,7 @@
 #ifndef FF7RT_VIEW_LAYOUT_H
 #define FF7RT_VIEW_LAYOUT_H
 
+#define FF7RT_VIEW_TRANSLATED_WORLD_TO_CLIP 0          // float4x4 (stage 5's lamps: the view's frustum, on the CPU)
 #define FF7RT_VIEW_CLIP_TO_TRANSLATED_WORLD 768         // float4x4 (the jittered projection, inverted)
 #define FF7RT_VIEW_TRANSLATED_WORLD_CAMERA_ORIGIN 1216  // float3
 #define FF7RT_VIEW_PRE_VIEW_TRANSLATION 1248            // float3: world + this = translated world

@@ -2,6 +2,8 @@
 
 #include "game_passes.hpp"
 
+#include "lamps.hpp"
+
 #include "view_layout.h"
 
 #include <d3dcommon.h>
@@ -257,6 +259,38 @@ PassKind ClassifyPass(const ShaderReflection& reflection, const void* code, size
   return PassKind::kNone;
 }
 
+bool MatchesLocalLight(const ShaderReflection& reflection, const void* vs_code, size_t vs_size, const void* ps_code,
+                       size_t ps_size, Binding* uniforms, std::string* why) {
+  if (vs_code == nullptr || ps_code == nullptr) {
+    *why = "a shader is missing";
+    return false;
+  }
+  ResourceInfo rectangle, attenuation;
+  if (reflection.DescribeResource(vs_code, vs_size, "DrawRectangleParameters", &rectangle)) {
+    *why = "a full-screen rectangle (the sun's draw)";
+    return false;
+  }
+  if (!reflection.DescribeResource(ps_code, ps_size, "LightAttenuationTexture", &attenuation)) {
+    *why = "no LightAttenuationTexture";
+    return false;
+  }
+  const char* names[lamps::kUniformMemberCount];
+  for (size_t i = 0; i < lamps::kUniformMemberCount; ++i) names[i] = lamps::kUniformMembers[i].name;
+  uint32_t offsets[lamps::kUniformMemberCount] = {};
+  if (!reflection.FindConstants(ps_code, ps_size, "DeferredLightUniforms", names, lamps::kUniformMemberCount, uniforms,
+                                offsets)) {
+    *why = "no DeferredLightUniforms with the members our lamps read";
+    return false;
+  }
+  for (size_t i = 0; i < lamps::kUniformMemberCount; ++i)
+    if (offsets[i] != lamps::kUniformMembers[i].offset) {
+      *why = std::string(names[i]) + " at +" + std::to_string(offsets[i]) + ", not +" +
+             std::to_string(lamps::kUniformMembers[i].offset);
+      return false;
+    }
+  return true;
+}
+
 bool ViewLayoutMatches(const ShaderReflection& reflection, const void* code, size_t size, uint32_t members,
                        std::string* why) {
   static constexpr struct {
@@ -271,6 +305,7 @@ bool ViewLayoutMatches(const ShaderReflection& reflection, const void* code, siz
       {kViewSizeAndInvSize, "View_ViewSizeAndInvSize", FF7RT_VIEW_SIZE_AND_INV_SIZE},
       {kViewStateFrameIndex, "View_StateFrameIndex", FF7RT_VIEW_STATE_FRAME_INDEX},
       {kViewPreExposure, "View_PreExposure", FF7RT_VIEW_PRE_EXPOSURE},
+      {kViewTranslatedWorldToClip, "View_TranslatedWorldToClip", FF7RT_VIEW_TRANSLATED_WORLD_TO_CLIP},
   };
   const char* names[std::size(kMembers)];
   uint32_t wanted[std::size(kMembers)];

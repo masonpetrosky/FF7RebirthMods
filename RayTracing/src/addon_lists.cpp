@@ -38,6 +38,7 @@ void OnResetCommandList(command_list* cmd_list) {
   data->ao = nullptr;
   data->ao_state = D3D12_RESOURCE_STATE_COMMON;
   data->ao_pending = false;
+  data->drawn_lamps.clear();
   data->viewport_count = data->scissor_count = 0;
   data->view_address = data->view_key = 0;
   data->view_frame = 0xFFFFFFFFu;
