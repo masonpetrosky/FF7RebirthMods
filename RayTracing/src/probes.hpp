@@ -36,6 +36,8 @@ constexpr uint32_t kMaxRays = 256;
 // A probe's rays that never turn, after its turned ones: its state's alone (on or off, its move), so a still scene
 // answers it the same way every update (probes.hlsl; session 38's pulsing probe at the market).
 constexpr uint32_t kFixedRays = 32;
+// A probe's rays by its guiding map an update, at most (lamps build 3; Settings::guided_rays).
+constexpr uint32_t kMaxGuidedRays = 32;
 
 // The defaults are tests/probes_test.cpp's on Kalm (docs/plan.md, stage 5, "The probes offline"): 64 rays pass every
 // check at 0.81 ms (128: 1.31 ms, the same light, less noise that nothing needed); the lift mostly along the normal
@@ -43,6 +45,7 @@ constexpr uint32_t kFixedRays = 32;
 // within 1% of the best lift's.
 struct Settings {
   uint32_t rays = 64;                       // a probe's rays an update (at most kMaxRays)
+  uint32_t guided_rays = 16;                // and those by its guiding map (at most kMaxGuidedRays; lamps build 3)
   uint32_t periods[kCascades] = {4, 8, 8};  // a cascade's probe updates every period-th frame (a power of 2; 1: all)
   float hysteresis = 0.97f;                 // a texel's share of its previous value
   float max_distance = 100000.0f;           // cm: a probe ray's end
@@ -98,5 +101,6 @@ D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count);
 ID3D12Resource* IrradianceBuffer();
 ID3D12Resource* StateBuffer();
 ID3D12Resource* RaysBuffer();
+ID3D12Resource* RayInfoBuffer();  // with guided rays: the turned and guided rays' directions and weights
 
 }  // namespace ff7rt::probes

@@ -5,7 +5,8 @@
 // cell `origin`, cells `spacing` apart in world space; a probe's storage slot is its cell modulo kDims, so the lattice
 // scrolls with the camera and only the probes scrolled in start afresh: a probe's state names the cell it holds).
 //   Trace (PROBE_TRACE): the probes updated this frame (a cascade's probes whose index modulo its period is this frame's
-//       phase), `rays` rays each (a spherical Fibonacci set turned by the frame's rotation), into the environment alone
+//       phase), `rays` rays each (a spherical Fibonacci set turned by the frame's rotation; guided_rays more by its
+//       guiding map, where its light came from, each ray weighted for the blend: lamps build 3), into the environment alone
 //       (kStatic: what moves would make probes flicker). At a front face: its albedo x (the sun through a shadow ray +
 //       the game's lamps, each through one (lamps.hlsli) + the probes' own irradiance there: every bounce, over
 //       updates) / pi; at an opaque back face its distance alone,
@@ -67,6 +68,10 @@ RWByteAddressBuffer Irradiance : register(u5);  // a probe's 8 x 8 texels, half4
 RWByteAddressBuffer Distance : register(u6);    // a probe's 16 x 16 texels, half2 each (in spacings)
 RWByteAddressBuffer State : register(u7);       // a probe's ProbeState, 32 bytes
 RWByteAddressBuffer Fit : register(u8);         // scene_fit.hlsl's verdict: word 0, 0 when our scene fits the view
+// With guided rays (lamps build 3): per updated probe, its turned and guided rays' direction and weight (float4), its
+// stride rays + guided_rays; then, from guide_base, every probe's guiding map (GuideBin; one buffer: the probes' root
+// signature holds 63 of its 64 words).
+RWByteAddressBuffer RayInfo : register(u9);
 
 cbuffer View : register(b1) {
   float4 ViewRows[FF7RT_VIEW_ROWS];  // the members in view_layout.h
@@ -99,6 +104,10 @@ cbuffer ProbeConstants : register(b2) {
   float view_lift;            // and toward the camera (or a ray's start)
   uint lamp_count;            // lamps.hlsli's: the lamps in LampsIn
   float padding3;
+  uint guided_rays;           // a probe's rays by its guiding map an update, after its turned ones (0: none)
+  uint guide_seed;            // the update's: the guided rays' random numbers
+  uint guide_base;            // bytes: the guiding maps in RayInfo
+  float padding4;
 };
 
 #include "alpha.hlsli"
@@ -122,6 +131,7 @@ static const float kDistanceCap = 4;        // spacings: farther is all the same
 static const float kMinFrontFace = 0.2;     // spacings: a probe nearer a surface than this moves off it
 static const float kMaxOffset = 0.45;       // spacings: a probe's furthest move from its cell
 static const uint kMaxRays = 256;
+static const uint kMaxGuidedRays = 32;      // probes.hpp's
 static const uint kFixedRays = 32;          // a probe's rays that never turn, its state's (probes.hpp)
 static const uint kRelocateUpdates = 8;     // a probe moves during its first updates in its cell, then stays put
 static const float kMaxIrradiance = 60000;  // nits: the maps' half floats end at 65,504 (an infinity would stay)
@@ -347,8 +357,51 @@ float3 ProbeRayDirection(uint r) {
 // Fixed ray `f` (of kFixedRays): a set that never turns, the state's.
 float3 FixedRayDirection(uint f) { return SphericalFibonacci(f, kFixedRays); }
 
-// A probe's rays in Rays: its turned rays, then its fixed ones.
-uint RayStride() { return rays + kFixedRays; }
+// A probe's rays in Rays: its turned rays, those by its guiding map, then its fixed ones.
+uint RayStride() { return rays + guided_rays + kFixedRays; }
+
+// Lamps build 3 (docs/plan.md, "Lamps build 3"): path guiding. A probe's few even rays rarely meet a small bright
+// region (a lamp's lit footprint: build 2 found 1% of them carrying 91% of the light; a window seen from inside), so each
+// probe keeps a guiding map, 64 bins of equal solid angle (Lambert's cylinder: 8 bands of equal height in z, 8 sectors
+// in azimuth), the running mean of the luminance its rays brought from each, and sends guided_rays more by it: a bin by
+// its share (each at least a tenth of the mean: every direction keeps a chance), a direction uniform in it. Every ray
+// then counts by its weight, the turned rays' density over the mixture's, so each texel stays the light's mean. Guide:
+// a probe's 64 learnt luminances (halves, 128 bytes), then the 64 bins' probabilities (floats, 256 bytes).
+static const uint kGuideBins = 64, kGuideBytes = 384, kGuideProbabilities = 128;
+
+uint GuideBin(float3 d) {
+  const uint band = min(uint((d.z + 1) * 4), 7u);
+  const uint sector = min(uint((atan2(d.y, d.x) + 3.14159265) * (8 / 6.28318531)), 7u);
+  return band * 8 + sector;
+}
+
+// The weight of a ray in direction d of probe p (even: its map is another cell's, or none yet: every bin alike).
+float GuideWeight(uint p, float3 d, bool even) {
+  const float share = even ? 1.0 / kGuideBins
+                              : asfloat(RayInfo.Load(guide_base + p * kGuideBytes + kGuideProbabilities + GuideBin(d) * 4));
+  return rays / (rays + guided_rays * kGuideBins * share);
+}
+
+// A guided ray's direction: a bin by u0 over the probabilities (even: every bin alike), a direction uniform in it by
+// u1 and u2.
+float3 GuidedDirection(uint p, bool even, float u0, float u1, float u2) {
+  uint bin = even ? min(uint(u0 * kGuideBins), kGuideBins - 1) : kGuideBins - 1;
+  if (!even) {
+    float sum = 0;
+    for (uint b = 0; b < kGuideBins; b += 4) {
+      const float4 q = asfloat(RayInfo.Load4(guide_base + p * kGuideBytes + kGuideProbabilities + b * 4));
+      if (u0 < sum + q.x) { bin = b; break; }
+      if (u0 < sum + q.x + q.y) { bin = b + 1; break; }
+      if (u0 < sum + q.x + q.y + q.z) { bin = b + 2; break; }
+      if (u0 < sum + q.x + q.y + q.z + q.w) { bin = b + 3; break; }
+      sum += q.x + q.y + q.z + q.w;
+    }
+  }
+  const float z = -1 + (float(bin / 8) + u1) * 0.25;
+  const float phi = -3.14159265 + (float(bin % 8) + u2) * (6.28318531 / 8);
+  const float s = sqrt(saturate(1 - z * z));
+  return float3(cos(phi) * s, sin(phi) * s, z);
+}
 
 // Whether the probes work this frame (the same for every thread): our scene fits the view (scene_fit.hlsl; session
 // 38's pause menu: our scene, the ship, stood in front of the menu's stage), and the sky has had its first update (until
@@ -373,12 +426,12 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
 #if PROBE_TRACE
 
 // A row of thread groups an updated probe (k), its rays along the row (a dispatch's groups are at most 65,535 each way:
-// every probe in a frame, the tests' convergence, would be 98,304 groups in one row): its turned rays, then its fixed
-// ones (their signed distance alone).
+// every probe in a frame, the tests' convergence, would be 98,304 groups in one row): its turned rays, those aimed at
+// the lamps, then its fixed ones (their signed distance alone).
 [numthreads(64, 1, 1)] void Trace(uint3 id : SV_DispatchThreadID) {
   const uint k = id.y, r = id.x;
   if (k >= updated || r >= RayStride() || !ProbesWork()) return;
-  const bool fixed = r >= rays;
+  const bool fixed = r >= rays + guided_rays, guided = r >= rays && !fixed;
   uint ci, p;
   int3 cell;
   UpdatedProbe(k, ci, p, cell);
@@ -388,7 +441,18 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;  // translated world = world + this
   RayDesc ray;
   ray.Origin = float3(cell) * c.spacing + (fresh ? 0 : s.offset) + pre;
-  ray.Direction = fixed ? FixedRayDirection(r - rays) : ProbeRayDirection(r);
+  ray.Direction = fixed ? FixedRayDirection(r - rays - guided_rays) : ProbeRayDirection(r);
+  if (guided_rays != 0 && !fixed) {
+    // The guided rays' directions by the probe's map (a fresh probe's are even: its map is another cell's), and every
+    // turned and guided ray's weight, for the blend.
+    if (guided) {
+      const uint h0 = Hash(guide_seed ^ Hash(p * 0x9E3779B9u ^ Hash(r * 0x85EBCA6Bu)));
+      const uint h1 = Hash(h0 ^ 0x68E31DA4u), h2 = Hash(h1 ^ 0xB5297A4Du);
+      ray.Direction = GuidedDirection(p, fresh, (h0 >> 8) * (1.0 / 16777216.0), (h1 >> 8) * (1.0 / 16777216.0),
+                                      (h2 >> 8) * (1.0 / 16777216.0));
+    }
+    RayInfo.Store4((k * (rays + guided_rays) + r) * 16, asuint(float4(ray.Direction, GuideWeight(p, ray.Direction, fresh))));
+  }
   ray.TMin = 0;
   ray.TMax = probe_max_distance;
   // The environment alone; a masked surface's hit remembered (its back is a front: two-sided foliage).
@@ -433,8 +497,10 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
 
 #elif PROBE_BLEND
 
-groupshared float4 g_rays[kMaxRays];        // the probe's turned rays: radiance, signed distance
-groupshared float3 g_directions[kMaxRays];  // and their directions
+groupshared float4 g_rays[kMaxRays + kMaxGuidedRays];        // the probe's turned and guided rays: radiance, distance
+groupshared float3 g_directions[kMaxRays + kMaxGuidedRays];  // and their directions
+groupshared float g_weights[kMaxRays + kMaxGuidedRays];      // and their weights (with guided rays)
+groupshared float g_guide[kGuideBins];                       // its guiding map: the learnt luminances
 groupshared float g_fixed[kFixedRays];      // its fixed rays' signed distances (the state's)
 groupshared float3 g_irradiance[kIrradianceInside * kIrradianceInside];
 groupshared float2 g_distance[kDistanceInside * kDistanceInside];
@@ -477,11 +543,17 @@ uint2 BorderTexel(uint b, uint side) {
   const Cascade c = cascades[ci];
   const ProbeState s = LoadState(p);
   const bool fresh = any(s.cell != cell) || (s.flags & kLit) == 0;
-  for (uint r = flat; r < rays; r += 256) {
+  for (uint r = flat; r < rays + guided_rays; r += 256) {
     g_rays[r] = asfloat(Rays.Load4((k * RayStride() + r) * 16));
-    g_directions[r] = ProbeRayDirection(r);
+    if (guided_rays == 0) {
+      g_directions[r] = ProbeRayDirection(r);
+    } else {
+      const float4 info = asfloat(RayInfo.Load4((k * (rays + guided_rays) + r) * 16));
+      g_directions[r] = r < rays ? ProbeRayDirection(r) : info.xyz;
+      g_weights[r] = info.w;
+    }
   }
-  if (flat < kFixedRays) g_fixed[flat] = asfloat(Rays.Load((k * RayStride() + rays + flat) * 16 + 12));
+  if (flat < kFixedRays) g_fixed[flat] = asfloat(Rays.Load((k * RayStride() + rays + guided_rays + flat) * 16 + 12));
   GroupMemoryBarrierWithGroupSync();
   // The running mean's share, n / (n + 1) after n updates in its cell, up to the hysteresis (the first update whole):
   // each update carries one more bounce, which the 0.97 alone took about 33 updates to let in (session 40: the light
@@ -514,12 +586,23 @@ uint2 BorderTexel(uint b, uint side) {
     const float3 d = TexelDirection(t, kIrradianceInside);
     float3 sum = 0;
     float weights = 0;
-    for (uint r = 0; r < rays; ++r) {
-      const float4 ray = g_rays[r];
-      const float w = dot(d, g_directions[r]);
-      if (ray.w < 0 || w <= 0) continue;
-      sum += w * ray.rgb;
-      weights += w;
+    if (guided_rays == 0) {
+      for (uint r = 0; r < rays; ++r) {
+        const float4 ray = g_rays[r];
+        const float w = dot(d, g_directions[r]);
+        if (ray.w < 0 || w <= 0) continue;
+        sum += w * ray.rgb;
+        weights += w;
+      }
+    } else {
+      // The turned and guided rays together, each by its weight (the mixture's density): the same mean, less noise.
+      for (uint r = 0; r < rays + guided_rays; ++r) {
+        const float4 ray = g_rays[r];
+        const float w = dot(d, g_directions[r]);
+        if (ray.w < 0 || w <= 0) continue;
+        sum += w * g_weights[r] * ray.rgb;
+        weights += w * g_weights[r];
+      }
     }
     const uint2 texel = t + 1;
     float3 result = weights > 0 ? sum / weights : 0;
@@ -604,6 +687,40 @@ uint2 BorderTexel(uint b, uint side) {
     n.cell = cell;
     n.updates = n.updates + 1;
     StoreState(p, n);
+  }
+  // Lamps build 3: the probe's guiding map from this update's turned and guided rays (a fresh probe's from them alone):
+  // each bin's mean luminance, blended with the old by 0.9; a bin no ray met keeps its value. Then the bins' shares, each
+  // at least a tenth of the mean.
+  if (guided_rays != 0) {
+    GroupMemoryBarrierWithGroupSync();
+    if (flat < kGuideBins) {
+      float sum = 0;
+      uint count = 0;
+      for (uint r = 0; r < rays + guided_rays; ++r) {
+        if (GuideBin(g_directions[r]) != flat) continue;
+        sum += Luminance(g_rays[r].rgb);
+        ++count;
+      }
+      const uint word = RayInfo.Load(guide_base + p * kGuideBytes + (flat / 2) * 4);
+      const float old = fresh ? 0 : f16tof32((flat & 1) != 0 ? word >> 16 : word);
+      const float now = count > 0 ? sum / count : old;
+      g_guide[flat] = fresh || count == 0 ? now : lerp(now, old, 0.9);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (flat < kGuideBins) {
+      float mean = 0;
+      for (uint b = 0; b < kGuideBins; ++b) mean += g_guide[b];
+      const float least = 0.1 * mean / kGuideBins;
+      float total = 0;
+      for (uint b = 0; b < kGuideBins; ++b) total += max(g_guide[b], least);
+      const float share = total > 0 ? max(g_guide[flat], least) / total : 1.0 / kGuideBins;
+      RayInfo.Store(guide_base + p * kGuideBytes + kGuideProbabilities + flat * 4, asuint(share));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (flat < kGuideBins / 2) {
+      const float a = min(g_guide[flat * 2], 60000.0), b = min(g_guide[flat * 2 + 1], 60000.0);
+      RayInfo.Store(guide_base + p * kGuideBytes + flat * 4, f32tof16(a) | (f32tof16(b) << 16));
+    }
   }
 }
 

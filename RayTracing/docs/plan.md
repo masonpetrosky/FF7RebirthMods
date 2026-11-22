@@ -2093,6 +2093,79 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   unbiased?), the near field and the AO (the lamps' light in a map of its own, the composite's AO taken back off it
   and a near-field term?); measured first on an interior, The Hold's capture, where lamps light most of what a probe
   sees.
+- *Lamps build 2 (brief, 2026-11-22): the noise.* Build 1's lamp light drifts 2.9% at night because a probe's 64 rays,
+  spread evenly over its sphere, rarely meet the small bright surfaces round a lamp (1% of them carry 91% of the
+  light). Design: besides its 64 even rays, a probe sends `lamp_rays` (16 by default, the same for every probe of a
+  frame) toward the lamps: each picks a lamp with a probability set by its brightness over the square of its distance
+  from the probe (at least its hot radius, a third of its radius within 0.5-3 m), then a direction uniform in the cone
+  from the probe round the sphere of that hot radius (the whole sphere when the probe is inside it). Every ray's
+  radiance then counts by its weight, the even rays' density over the mixture's (1 outside every cone): each
+  irradiance texel is the weighted cosine mean, sum(w cos L) / sum(w cos), still the light's mean whatever the cones
+  (no bias, only less noise where the cones hold the bright surfaces). The distance maps keep the even rays alone. A
+  probe whose lamps all give nothing sends its lamp rays evenly too (weight 1). With no lamps the old code runs as it
+  was (lamp_rays 0).
+  Checks, set before any data (Kalm with its 7 lamps; the probes test's lamp checks):
+  1. No lamps: every probes test picture bit-identical to build 1's (so build 6's).
+  2. The drift at night (the lamps alone, the add-on's schedule, build 6's measure): at most 0.48% at the median of
+     the lamp-lit pixels, the day's bound (build 1: 2.9%).
+  3. No bias: at night, the probes' own light converged with the lamp rays against without them (each with 256 rays
+     and hysteresis 0.995, so their own noise is small): the lamp-lit tiles' ratio within 2% at the median, 5% at the
+     10th and 90th percentiles.
+  4. The light against the reference, reported (build 1's check 2, which this build does not address: expected as
+     build 1's). The turn, reported against its A/A as in build 1.
+  5. The cost by day with the 7 lamps: the probes' passes at most 0.15 ms more than with none.
+  6. GPU-based validation clean; every other test prints what it printed.
+  Built 2026-11-22 in two passes, neither kept (the infrastructure is: `RayInfo` u9, a direction and a weight a ray,
+  the blend's weighted mean, `probes::Settings::lamp_rays`, `probes_test --lamp-rays`, `--lamps-one-bounce`):
+  - Cones round each lamp's hot sphere: no bias PASSED (+0.0003 at the median, -0.023 and +0.018 at the 10th and
+    90th); the drift FAILED, 2.43% at the median (build 1: 2.9%); the cost FAILED, +0.215 ms. The light against the
+    reference a little nearer (own -5.5% at the median, composite -18.4%, the darkest tenth 0.769x).
+  - Angles from each lamp's direction uniform in their logarithm (a lamp's surroundings send a probe about as much
+    light from each doubling of the distance from it): no bias PASSED; the drift 2.66%; the cost +0.24 ms. With 32
+    rays 2.32%. With one bounce (the probes' own light left out at their hits) the drift is no lower (3.09% without
+    aimed rays, 2.85% with): the noise is in the first bounce, not the probes' feedback.
+  - Why (the brightest 1% of an update's even rays, followed to their hits): they end 3.5-7.6 m from the lamp that
+    lights them most (4.8 m at the median), 9-130 degrees from the probe's direction to that lamp (47 at the median);
+    70% of their light is one lamp's, the spot by the camera (8.7 million, a 60-degree cone, radius 10 m), whose lit
+    footprint, a few metres off, fills about 2% of a probe's sphere: one even ray in 64 finds it. Aiming at a lamp's
+    position misses a spot's footprint, wherever its beam lands.
+- *Lamps build 3 (brief, 2026-11-22): path guiding in the probes.* Each probe learns where its light comes from and
+  sends part of its rays there, whatever lights it: a lamp's footprint, a window seen from inside (the bar's slow waves,
+  session 41: few of its rays found the windows), later the glowing panels. Design: a guiding map a probe, 64 bins of
+  equal solid angle (8 bands of equal height in z, 8 sectors in azimuth: Lambert's equal-area cylinder, so a direction
+  uniform within a bin is uniform in solid angle), each the running mean of the luminance its rays brought (the blend:
+  the bin's rays' weighted mean this update, blended with the old by 0.9; a bin no ray met keeps its value). Besides its
+  64 even rays, a probe sends `guided_rays` (16) by the map: a bin by its share of the map's sum (each bin at least a
+  tenth of the mean, so every direction keeps a chance), a direction uniform in it. Every ray's weight is the even
+  rays' density over the mixture's, so each irradiance texel stays the light's mean. A probe's map starts uniform
+  (fresh probes: every guided ray even). With lamps or without: by day too, where the windows of an interior are what a
+  probe's few rays miss. Lamps build 2's aiming at lamps goes.
+  Checks, set before any data:
+  1. Guided rays 0: every probes test picture bit-identical to build 1's (build 6's).
+  2. By day, every check of the probes test as it stands (the light against the reference, steady, settling,
+     scrolling, the still state, the drift), the drift (build 6's measure) and the darkest tenth's drift no higher than
+     build 6's (0.41% and 0.59%).
+  3. At night with Kalm's lamps: the drift at most 0.48% at the median (lamps build 2's check 2).
+  4. No bias, at night and by day: converged with 256 rays and hysteresis 0.995, guided against not: the tiles' ratio
+     within 2% at the median, 5% at the 10th and 90th percentiles.
+  5. The cost by day: the probes' passes at most 0.20 ms more than build 6's (Kalm's, on the add-on's schedule).
+  6. GPU-based validation clean; every other test prints what it printed.
+  Built 2026-11-22 (the maps beside the rays' directions and weights in one buffer: the probes' root signature holds 63
+  of its 64 words), against the checks:
+  1. Not run (the build went no further).
+  2. By day, FAILED: the drift 0.43% at the median (build 6 0.41%) and 0.68% in the darkest tenth's tiles (build 6
+     0.59%): worse where it was to help; the light as the composite shows it as build 6's (-22.5%, -5.6%, +6.5%, the
+     darkest tenth 1.031x), steady 0.11% RMS, scrolling 1.2% a frame at the 99th percentile (build 6 1.8%).
+  3. At night, FAILED: the drift 2.18% at the median (none 2.9%; build 2's cones 2.43%).
+  4. No bias, PASSED: at night -0.18% at the median (-1.7%, +1.2% at the 10th and 90th), by day -0.19% (-0.6%, +0.1%).
+  5. The cost, FAILED: +0.34 ms (the rays 0.58 ms against 0.49, the blend 0.50 against 0.21: the maps' learning).
+  So neither aiming at the lamps nor guiding by what the probes learnt brings the lamps' light near the bound: a small
+  bright region seen through a few dozen rays an update stays noisy however they are spent, and the learnt maps' own
+  noise costs the day what they give the night. Builds 2 and 3 are kept on the branch `experiment/lamps-guiding`
+  (pushed); main keeps lamps build 1 (the lamps logged, off). What next for the lamps' light waits for session 42: how
+  much drift the eye takes (build 6's 0.41%, the bar) sets what the lamps need. Ideas not yet tried: the lamps' light in
+  maps of its own with a far longer hysteresis (lamps mostly stand still) and a blur across neighbouring probes; a
+  per-pixel term for the near field.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

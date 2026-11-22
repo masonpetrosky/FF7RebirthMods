@@ -33,8 +33,12 @@ struct ProbeConstants {
   float normal_lift, view_lift;
   uint32_t lamp_count;  // lamps.hlsli's: the lamps at kLamps
   float padding3;
+  uint32_t guided_rays;  // a probe's rays by its guiding map (lamps build 3; 0: none)
+  uint32_t guide_seed;   // the update's, for the guided rays
+  uint32_t guide_base;   // bytes: the guiding maps in the rays' directions and weights
+  float padding4;
 };
-static_assert(sizeof(ProbeConstants) == 240, "probes.hlsl's ProbeConstants");
+static_assert(sizeof(ProbeConstants) == 256, "probes.hlsl's ProbeConstants");
 constexpr uint32_t kOneBounce = 1, kAllProbes = 2, kShowBehind = 4, kShowOff = 8;  // probes.hlsl's probe_flags
 constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped for good (frames in flight use a few)
 
@@ -42,7 +46,7 @@ constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped fo
 enum Param : UINT {
   kDepth = 0, kGBufferA, kGBufferB, kB, kTlas, kRecords, kUvSoup, kMasks, kAlbedoRecords, kAlbedoTiles,
   kSectionAlbedo, kSoup, kSkyLevel, kView, kConstants, kOut, kRays, kIrradiance, kDistance, kState, kProbeConstants,
-  kFit, kLamps,
+  kFit, kLamps, kRayInfo,
 };
 
 ID3D12RootSignature* g_root = nullptr;
@@ -51,6 +55,11 @@ ID3D12PipelineState* g_blend = nullptr;
 ID3D12PipelineState* g_sample = nullptr;
 ID3D12PipelineState* g_sample_accumulate = nullptr;
 ID3D12Resource* g_rays = nullptr;
+// The turned and guided rays' directions and weights (with guided rays), then from g_guide_base every probe's guiding
+// map (probes.hlsl, kGuideBytes a probe).
+ID3D12Resource* g_ray_info = nullptr;
+uint64_t g_guide_base = 0;
+constexpr uint64_t kGuideBytes = 384;
 ID3D12Resource* g_irradiance = nullptr;
 ID3D12Resource* g_distance = nullptr;
 ID3D12Resource* g_state = nullptr;
@@ -119,6 +128,7 @@ void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_
   // The lamps (only Trace reads them, lamp_count of them): a valid view even with none.
   const D3D12_GPU_VIRTUAL_ADDRESS lamps = g_lamps_last != 0 ? g_lamps_last : g_irradiance->GetGPUVirtualAddress();
   list->SetComputeRootShaderResourceView(kLamps, lamps);
+  list->SetComputeRootUnorderedAccessView(kRayInfo, g_ray_info->GetGPUVirtualAddress());
 }
 
 }  // namespace
@@ -141,6 +151,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 8));  // the scene's fit (scene_fit.hpp)
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 12));  // the lamps (lamps.hlsli)
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 9));   // the rays' directions and weights, maps
   g_root = compute::MakeRootSignature(device, params, "the probes'", error);
   if (g_root == nullptr) return false;
   g_trace = compute::MakePipeline(device, g_root, kProbeTrace, sizeof(kProbeTrace), "the probes' rays", error);
@@ -156,8 +167,11 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_max_rays = std::min(max_rays, kMaxRays);
   const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
   g_rays = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT,
-                               uint64_t{max_updated} * (g_max_rays + kFixedRays) * kRayBytes, uav,
+                               uint64_t{max_updated} * (g_max_rays + kMaxGuidedRays + kFixedRays) * kRayBytes, uav,
                                D3D12_RESOURCE_STATE_COMMON);
+  g_guide_base = uint64_t{max_updated} * (g_max_rays + kMaxGuidedRays) * 16;
+  g_ray_info = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, g_guide_base + uint64_t{kProbes} * kGuideBytes,
+                                   uav, D3D12_RESOURCE_STATE_COMMON);
   g_irradiance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kIrradianceBytes, uav,
                                      D3D12_RESOURCE_STATE_COMMON);
   g_distance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kDistanceBytes, uav,
@@ -170,8 +184,8 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
                                 D3D12_RESOURCE_STATE_GENERIC_READ);
   void* mapped = nullptr;
   void* lamps_mapped = nullptr;
-  if (g_rays == nullptr || g_irradiance == nullptr || g_distance == nullptr || g_state == nullptr ||
-      g_constants == nullptr || g_lamps == nullptr || FAILED(g_constants->Map(0, nullptr, &mapped)) ||
+  if (g_rays == nullptr || g_ray_info == nullptr || g_irradiance == nullptr || g_distance == nullptr ||
+      g_state == nullptr || g_constants == nullptr || g_lamps == nullptr || FAILED(g_constants->Map(0, nullptr, &mapped)) ||
       mapped == nullptr || FAILED(g_lamps->Map(0, nullptr, &lamps_mapped)) || lamps_mapped == nullptr) {
     *error = "the probes' buffers were not made";
     return false;
@@ -184,6 +198,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_lamps_last = 0;
   g_updated_last = g_rays_last = 0;
   g_rays->SetName(L"FF7RT probe rays");
+  g_ray_info->SetName(L"FF7RT probe ray directions and weights, guiding maps");
   g_irradiance->SetName(L"FF7RT probe irradiance");
   g_distance->SetName(L"FF7RT probe distance");
   g_state->SetName(L"FF7RT probe state");
@@ -200,13 +215,14 @@ void Shutdown() {
   for (IUnknown* p : {static_cast<IUnknown*>(g_trace), static_cast<IUnknown*>(g_blend),
                       static_cast<IUnknown*>(g_sample), static_cast<IUnknown*>(g_sample_accumulate),
                       static_cast<IUnknown*>(g_root),
-                      static_cast<IUnknown*>(g_rays), static_cast<IUnknown*>(g_irradiance),
+                      static_cast<IUnknown*>(g_rays), static_cast<IUnknown*>(g_ray_info),
+                      static_cast<IUnknown*>(g_irradiance),
                       static_cast<IUnknown*>(g_distance), static_cast<IUnknown*>(g_state),
                       static_cast<IUnknown*>(g_constants), static_cast<IUnknown*>(g_lamps)})
     compute::Release(p);
   g_trace = g_blend = g_sample = g_sample_accumulate = nullptr;
   g_root = nullptr;
-  g_rays = g_irradiance = g_distance = g_state = g_constants = g_lamps = nullptr;
+  g_rays = g_ray_info = g_irradiance = g_distance = g_state = g_constants = g_lamps = nullptr;
   g_constants_last = 0;
 }
 
@@ -223,6 +239,7 @@ D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count) 
 ID3D12Resource* IrradianceBuffer() { return g_irradiance; }
 ID3D12Resource* StateBuffer() { return g_state; }
 ID3D12Resource* RaysBuffer() { return g_rays; }
+ID3D12Resource* RayInfoBuffer() { return g_ray_info; }
 
 uint32_t UpdatedCount(const Settings& settings) {
   uint32_t n = 0;
@@ -237,12 +254,12 @@ void Place(const float camera[3], int origins[kCascades][3]) {
 }
 
 void RecordBegin(ID3D12GraphicsCommandList* list) {
-  for (ID3D12Resource* r : {g_rays, g_irradiance, g_distance, g_state})
+  for (ID3D12Resource* r : {g_rays, g_ray_info, g_irradiance, g_distance, g_state})
     compute::Transition(list, r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 }
 
 void RecordEnd(ID3D12GraphicsCommandList* list) {
-  for (ID3D12Resource* r : {g_rays, g_irradiance, g_distance, g_state})
+  for (ID3D12Resource* r : {g_rays, g_ray_info, g_irradiance, g_distance, g_state})
     compute::Transition(list, r, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 }
 
@@ -276,6 +293,9 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   k.normal_lift = settings.normal_lift;
   k.view_lift = settings.view_lift;
   k.lamp_count = lamps != 0 ? std::min(lamp_count, lamps::kMaxLamps) : 0;
+  k.guided_rays = std::min(settings.guided_rays, kMaxGuidedRays);
+  k.guide_seed = Hash(frame * 0x9E3779B9u + 0x632BE5ABu);
+  k.guide_base = static_cast<uint32_t>(g_guide_base);
   g_lamps_last = lamps;
   const uint32_t slot = g_constants_next;
   g_constants_next = (g_constants_next + 1) % kConstantSlots;
@@ -286,7 +306,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   if (k.updated == 0 || k.rays == 0) return;
   Bind(list, in, g_constants_last, 0);
   list->SetPipelineState(g_trace);
-  list->Dispatch((k.rays + kFixedRays + 63) / 64, k.updated, 1);  // a row of groups a probe (probes.hlsl, Trace)
+  list->Dispatch((k.rays + k.guided_rays + kFixedRays + 63) / 64, k.updated, 1);  // a row of groups a probe (Trace)
   compute::UavBarrier(list);
 }
 
