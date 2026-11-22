@@ -1730,6 +1730,55 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   In the add-on (`GiMode=3`): the probes' parts at SampleGI's dispatch after the sky (their rays, blend and each
   pixel's light into B, timed as the log's rays, blend and sampling), the composite's clone patched as kProbes, the
   probes placed round SampleGI's View's camera, our AO at `ProbesAoRadius` (100 cm) while they light the picture.
+  Session 38 (docs/recon.md), against the in-game marks: the cost PASSED (0.81 ms a frame on the deck: the sky 0.11,
+  the rays 0.29, the blend 0.23, each pixel's light 0.18; GPU busy +0.6 ms); the flicker PASSED on the deck (still
+  pixels 1.05x the game's at the median, 1.00x at the 99th percentile) and narrowly at the Midship Market (1.07x,
+  1.48x; build 2 there 5.86x); the sky PASSED (at most 9% a window through a full turn). Found:
+  (a) one probe at the market switches itself off and on, and wanders, from update to update (its inside test and its
+  move both from its randomly turned rays): the block it lights pulses; (b) the pause menu: our light runs in the
+  menu's scene and leaves Cloud nearly black (our scene, the ship, stands in front of the menu's stage on 56% of the
+  depth check's samples; in play at most 0.55%); (c) the first press after the game's start lights the probes with the
+  default sky (4.6-13.8x the fitted one) until 32 votes have come; (d) the shade 1.8x the game's and warmer (every
+  bounce, the AO at 1 m): for the user's eye; (e) the user wants to see which light is on, and lamps: the deck's
+  ceiling lamps light nothing, in the game's light or ours.
+  *Build 2 of the probes (after session 38).* Design:
+  - Fixed rays for the probes' state (as RTXGI): each update also traces 32 rays of one spherical Fibonacci set that
+    never turns (closest hit and its facing only, no shading). The inside test (more than a quarter of them meeting back
+    faces) and the move come from those alone; the blend from the turned rays alone (fixed directions blended in every
+    update would print their pattern into the maps). A probe moves during its first 8 updates after it scrolls in, by
+    Majercik 2021's rules (out through the nearest back face when inside; off a front face nearer than 0.2 spacings,
+    toward the farthest front face and only when that is away from the nearest; back toward its cell's point when no
+    surface is near), a move kept only within 0.45 spacings; then it stays put. A still scene then answers each probe
+    the same way every update: on or off, here or there, once.
+  - The scene fits the view: before our passes light a frame, a compute pass traces from the camera to a 64 x 36 grid of
+    the view's depth (the depth check's test, 1/56 of its samples) and counts, among the points nearer than 100 m, ours
+    within 1% of the game's depth, nearer, farther, no hit. Where fewer than 90% are within (the menu: 44%; play
+    97-100%; a scene still building: 32%), the frame's verdict is "does not fit" (with fewer than 64 such points, the
+    last verdict holds), and our ambient light, AO and sun shadows leave the frame to the game's: on the GPU, our passes
+    read the verdict and write nothing, and the probes neither trace nor blend (they keep what they learnt).
+  - No light before the sky: until the sky's first update (its update count 0, so `first_sky`), the probes neither trace
+    nor light any pixel (B stays the game's); the calibration and the sky's level run as before.
+  - Which is on, on screen: a label in the top-left corner (white on a dark box) naming ours or the game's for the sun
+    shadows (M4, Delete), the AO (M1, Insert) and the ambient light (F2), and "the game's: our scene does not fit this
+    view" while the verdict holds ours back; drawn through ReShade's overlay event, so ReShade's screenshots leave it
+    out. `ShowState=1` in the installed ini (the repository's 0).
+  Checks, set before any data (offline on Kalm under GPU-based validation unless said):
+  1. Still state: with the view still and the volumes converged, over 64 updates no probe's on/off or position changes
+     (the build-1 code counted for comparison); checks 1-4 as before within 1% (the tiles' median, the darkest tenth),
+     the steadiness at most build 1's (0.08% relative RMS, 1.3% at the 99.9th percentile).
+  2. The verdict: Kalm's own depth fits on every frame; a depth of a wall 3 m in front of the camera (the scene's
+     surfaces nearer on most points) does not fit from its first frame, and with it our passes change neither B, the
+     AO texture, the sun's mask nor any probe (bit-identical to the game's inputs).
+  3. No light before the sky: with the sky's update count 0, B and the probes bit-identical to before our pass; after
+     its first update both are written.
+  4. Cost on Kalm: the fixed rays and the verdict together at most 0.08 ms.
+  In game (session 39): the market's planter steady (its block's flicker gone: still pixels at most 1.1x the game's at
+  the median and 1.3x at the 99th percentile at the market), the pause menu lit as the game's with ours on, the first
+  F2 press without the default sky (the first window's sky readbacks within 10% of the fitted sky), the label right
+  through presses of F2, M1 and M4 and absent from a ReShade screenshot, the verdict "fits" in at least 99% of play
+  frames, the cost at most 1 ms.
+  Next, *lamps*: light from the game's own lamps and from glowing surfaces at the probes' hits (the deck's ceiling
+  lamps light nothing in the base game; ours would), its design from a capture of how the game draws them.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

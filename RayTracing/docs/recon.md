@@ -1435,6 +1435,58 @@ ours (the environment's in `group_instances.hlsl`, the characters' and props' in
 100.0% of the environment's faces the camera sees fronts, and 97.0% of the characters' and props' (the rest thin parts
 seen from behind). Nothing of ours culled by facing before, so only the probes' inside test changed.
 
+## Session 38 (2026-11-22 12:33-12:57, 715731a): the probes in game
+
+Installed at the user's OK (0260ee3 and its ini in `Backups\FF7Rebirth\2026-11-22-before-raytracing-session38`; the
+ini's `GiMode=3`, `ProbeRays=64`, `ProbesAoRadius=100`). The cruise ship at the same sunset as sessions 36 and 37 (the
+sun 9842 3592 1030 lux). The game from 12:33:30, ours first on at 12:35:52. Scripted, keys pressed by the tools alone:
+`perf_session.py --only 8` on the deck (12:35:31-12:37:28), `noise_session.py --toggle gi=0x71 --rounds 2` there
+(12:37:28-12:37:52) and, facing the other way, at the Midship Market under its canopy (`--capture-only`,
+12:43:54-12:44:15); in the pause menu, F2 pressed for 4 s and back (12:56:20-12:56:28, the scratchpad's `menu_ab.py`).
+`captures\session38`: the log as it stood at 12:57 (`ReShade-during.log`), `perf\deck`, `noise\deck`,
+`noise\deck-back` (the market), `look-chairs` and `look-menu-ours` (the screen as the user saw it), `menu-ab`. Against
+the marks set before it (docs/plan.md, the probes' "In game"):
+- Runs: our pass at every SampleGI dispatch while ours was on, none skipped, no error or GPU fault in the log.
+- Cost, PASSED: GPU busy +0.56 and +0.67 ms with ours on (83.6-85.0 to 78.8-80.0 fps on the deck). The log's parts in
+  the two windows ours ran 90% of: 0.73 and 0.75 ms a present (the sky 0.10, the probes' rays 0.26, their blend 0.21,
+  each pixel's light 0.17), so 0.81 ms a frame with ours (Kalm's 0.81); our AO 0.12 ms cheaper at 1 m than at 5 m.
+- Flicker on the deck, PASSED: the flicker only with ours 0.00035 and 0.00077 against an A/A floor of 0.00117; over the
+  pixels still in every state (82% of the frame) ours 1.05x the game's at the median, 1.11x at the 90th percentile and
+  1.00x at the 99th (the game's states among themselves up to 1.09x there); above the game's by 0.002 PQ in both of
+  ours on 0.03% of them (passengers' edges, the far palms).
+- Flicker at the market, PASSED narrowly: over the pixels still in every state (90%) 1.07x the game's at the median,
+  1.18x at the 90th percentile, 1.48x at the 99th (1.5x allowed; build 2 there 1.50x, 3.16x, 5.86x); above the game's
+  by 0.002 PQ in both of ours on 0.16% of them, 96% of those in one place: the planter behind the man in the white
+  shirt, right of the two sailors, flickers as one block with straight edges, one probe's reach. Each update a probe
+  judges itself inside geometry (more than a quarter of its rays meeting back faces) and moves itself (off the nearest
+  front face, or out through the nearest back face) from that update's randomly turned rays (`probes.hlsl`, the state
+  thread), so a probe near the threshold switches itself off and on, and wanders, from one update to the next, and the
+  light of the pixels round it with it. RTXGI decides both from a fixed set of rays that never turn, which a still
+  scene answers the same way every time.
+- The sky, PASSED: steady with the camera still; during the user's full turn on the open deck one window ranged
+  946-1013 red, 558-600 green, 474-515 blue (7%, 8%, 9%; 10% asked), the next 1-4%; over the turn it went from
+  946 558 474 to 1022 626 536 nits (8%, 12%, 13%) as more open sky came into view. The first press after the game's
+  start lights the first frames with a default sky: the sky stays `first_sky` (4100 4600 6400 nits, gi.hpp) until 32
+  votes have come in, and probes take their first update whole, so they start with 4.6-13.8x the fitted sky and settle
+  over their hysteresis (the first window's readbacks ranged 890-4100, 564-4600, 464-6400).
+- The shade, brighter than the game's: in the deck's still shade (51% of the frame, under 40 nits in the game's) ours
+  1.82x the game's luminance at the median (1.06x and 2.19x at the 10th and 90th percentiles; the darker half 1.91x,
+  the brighter 1.64x); at the market 1.79x (0.93x, 3.06x; the darker half 2.22x, the brighter 1.22x). Warmer too: per
+  channel 1.54 1.38 1.24 on the deck, 1.39 1.23 1.16 at the market. Step 2a's one bounce matched the deck (0.975x,
+  session 36). Every bounce (Kalm: 1.22x one bounce's) and our AO at 1 m instead of 5 m are in it; the user, switching
+  our AO (M1, Insert) under the deck's roof with the game's light, saw it "doesn't change the overall brightness much.
+  Just makes a few areas look better shaded".
+- The pause menu, FAILED: our light runs in the menu's scene too and gives it almost nothing; Cloud is nearly black but
+  for his rim light with ours, lit as designed with the game's (`menu-ab`). The user: "The pause menu looks really
+  dumb. Cloud is so dark he looks black". The add-on's depth check says why: in the menu (12:54:43-12:56:53) our scene
+  is nearer than the game's depth on 56% of the samples and within 1% on 44% (the menu's stage stands inside the
+  ship's geometry, which our scene holds and the menu does not draw); in play it is within 1% on 97.2-100% (nearer at
+  most 0.55%), and in the first check after loading 32% (no hit on 66%: the scene still building).
+- The user's eye: under the deck's roof by the deck chairs the ceiling's grid lamps light nothing round them. That was
+  the game's light (the log: our passes 0 from 12:44 to 12:53), and the base game is that dark there; ours has no light
+  from glowing surfaces either. The user: "I feel like it's not going to look right until we fix the local lights",
+  and, not sure which light was on, "Maybe we should add a mode that shows that". The lounge was not reached.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on
