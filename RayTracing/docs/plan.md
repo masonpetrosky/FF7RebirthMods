@@ -1973,6 +1973,16 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   scrolling check (4) on the whole view, 8.9% a frame at the 99th percentile against 5% (the 4 m probes scrolled in
   stepping the light; the partial scene had 2.9%), reported (`--report-light`) until fixed. In game the AO takes the
   characters too: a long radius round people far off is to be watched (dark rims round a crowd).
+  Session 41 (docs/recon.md): the first F2's settling fast by the user's eye, PASSED; the white line's seams lighter with
+  the default than with DDGI's and the planks without blotches (the user's eye on the wedges asked); the market's drift
+  the default's and DDGI's alike. Found: indoors (the bar) the light drifts in slow waves, "not firefly noise... like a
+  gradual wave": over 8 s the median pixel's PQ std 0.0059 with ours against the game's static 0.00055 (outdoors at the
+  market 0.0014, which the user does not notice), the probes' own light (with the game's AO it stays), all over the
+  interior. Next, the probes' build 6: that drift, measured offline first (each pixel's light over seconds of the
+  add-on's schedule on Kalm's whole view, its covered places the nearest to an interior), its causes taken apart (the
+  hysteresis dropped by 0.15 for an update that moves a texel by more than a quarter, which an interior's noisy
+  updates may set off most of the time; the rays an update; the hysteresis itself), then the fix and its checks;
+  the target indoors the market's level or less.
   Next, *lamps*: light from the game's own lamps and from glowing surfaces at the probes' hits. Whether the deck's
   ceiling lamps are lights the game draws or only in its bake is not known yet (the captures' light draws, above).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),

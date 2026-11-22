@@ -1543,6 +1543,35 @@ ambient light, DDGI's last; F16 and F2 pressed by the tool and back).
   pixels and behind on the next. The test wants the surface's flat normal (the depth's geometric one).
 - The cost: our ambient light 0.81 ms a present on the deck.
 
+## Session 41 (2026-11-22 16:05-16:25, 3867a82): the probes' builds 4 and 5 in game; the indoor waves
+
+Installed at the user's OK (0f5fc78 and its ini in `Backups\FF7Rebirth\2026-11-22-before-raytracing-session41`; the
+ini as session 40's with `ProbesAoSpacing=1.0` in place of `ProbesAoRadius`). The cruise ship at sunset.
+`captures\session41`: the log, `modes` (the white line: the scratchpad's `switch_modes.py`, build 4's order), and
+`waves_bar` and `waves_market` (the scratchpad's `slow_waves.py`: per state 32 frames a quarter of a second apart,
+the temporal std of each pixel's PQ luminance over those 8 s).
+- The first F2, PASSED by the user's eye: "a fast settling of the light".
+- The white line: with the default the planks' seams are lighter than with DDGI's every probe (the difference's short
+  bright strokes along the seams, where the probes below the planks are left out), and the planks carry no blotches.
+  The flicker there (16 frames): the default 0.0010 at the mean and 0.0055 at the 99th percentile, DDGI's 0.0012 and
+  0.0053, the game's 0.0012 and 0.0113. But two recordings of the default differ almost as much as the default and
+  DDGI's do (0.067 against 0.090 at the 99th percentile: the probes drift between recordings), so the user's eye
+  decides whether the wedges are gone (asked).
+- The bar (indoors, The Hold), the user: "the GI looks too noisy... It's not firefly noise it's like a gradual wave
+  almost". Measured: over 8 s the median pixel's PQ std is 0.0059 with ours (three recordings 0.0058-0.0059), 0.00055
+  with the game's light (static: its bake), 0.0061 with ours and the game's AO: the probes' own light drifts, over the
+  whole interior (walls, floor, the counter, the ceiling), not the AO. Ours darker than the game's there (mean PQ 0.193
+  against 0.226: the bar's lamps, which ours has not yet).
+- The market (outdoors), the user: "I don't notice it here": ours 0.0014-0.0016, DDGI's 0.0014, the game's 0.0004:
+  a quarter of the bar's, and the default and DDGI's alike (build 4's sampling adds no drift). Ours brighter than the
+  game's there (0.192 against 0.165).
+- Build 5 in game: "radius now 1.00 x the probes' spacing" on every AO pass, none skipped; groups left out for want of
+  room 0 (17,998 environment instances of room for 262,144); the scene fits every judgement; no GPU fault.
+- The cost: our work 3.67 ms a present at the market (characters and props 1.20, the sun's pass 0.50, the AO 0.78, the
+  ambient light 0.91); session 40's white line 2.5 ms (characters and props 0.59, the AO 0.46): a busier place, so the
+  AO's share of build 5 in game is not known from these (offline +0.10 ms).
+- Not judged: the covered places' level (the user went to the bar and found the waves first).
+
 ## Kalm's whole view in the tests, and the probes' leak (2026-11-22, capture 8775)
 
 Prompted by the user ("It seems like we are guessing about a lot of stuff"; decompiling more welcome) after probes
