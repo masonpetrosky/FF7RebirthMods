@@ -57,18 +57,29 @@ void OnReshadeOverlay(effect_runtime*) {
                                  ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
   if (ImGui::Begin("##FF7RebirthRayTracingState", nullptr, flags)) {
     ImGui::TextUnformatted("Ray tracing");
-    const float column = ImGui::GetFontSize() * 8;
-    const auto row = [&](const char* what, const char* state, int key) {
-      ImGui::TextUnformatted(what);
-      ImGui::SameLine(column);
-      ImGui::TextUnformatted(state);
-      ImGui::SameLine(column * 2.2f);
-      ImGui::TextUnformatted(KeyName(key).c_str());
-    };
-    row("Sun shadows", sun, g_sun_key);
-    row("AO", ao, g_ao_key);
-    if (g_gi_enabled) row("Ambient light", ambient, g_gi_key);
+    // Three columns, each as wide as its widest text and a gap (session 39: the key ran into "ours (the probes)").
+    const int rows = g_gi_enabled ? 3 : 2;
+    const char* whats[3] = {"Sun shadows", "AO", "Ambient light"};
+    const char* states[3] = {sun, ao, ambient};
+    const int keys[3] = {g_sun_key, g_ao_key, g_gi_key};
+    float what_width = 0, state_width = 0;
+    for (int i = 0; i < rows; ++i) {
+      what_width = std::max(what_width, ImGui::CalcTextSize(whats[i]).x);
+      state_width = std::max(state_width, ImGui::CalcTextSize(states[i]).x);
+    }
+    const float gap = ImGui::GetFontSize();
+    for (int i = 0; i < rows; ++i) {
+      ImGui::TextUnformatted(whats[i]);
+      ImGui::SameLine(what_width + gap);
+      ImGui::TextUnformatted(states[i]);
+      ImGui::SameLine(what_width + state_width + 2 * gap);
+      ImGui::TextUnformatted(KeyName(keys[i]).c_str());
+    }
     if (unfit && any_ours) ImGui::TextUnformatted("This view: the game's (our scene does not fit it)");
+    const uint32_t mode = g_probe_sample_mode.load(std::memory_order_relaxed);
+    if (g_probes_test_key != 0 && mode != 0)
+      ImGui::TextUnformatted(mode == 1 ? "Probes test: those behind a surface excluded"
+                                       : "Probes test: their share behind the surface shown");
   }
   ImGui::End();
 }

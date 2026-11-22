@@ -30,7 +30,7 @@
 //       so the fade moves smoothly as the lattice scrolls by whole cells); the 8 probes round it weighted by their
 //       trilinear position, their facing ((1 + cos)^2 / 4 + 0.2), their Chebyshev visibility from the point lifted off
 //       its surface (normal_lift along the normal, view_lift toward the camera, in spacings), small weights crushed;
-//       their irradiance blended as its square root. B = PreExposure x it, the marker in alpha (composite_patch's
+//       their irradiance blended as its square root (the tests' key's modes in game: ProbesIrradiance). B = PreExposure x it, the marker in alpha (composite_patch's
 //       kProbes takes it for the game's probe light); where no cascade holds the point or no probe there is lit, B
 //       stays as SampleGI wrote it (the game's light). ACCUMULATE=1, the tests' form: added into Out (float4, .w 1).
 // All three do nothing in a frame whose view our scene does not fit (scene_fit.hlsl's verdict, u8) or before the sky's
@@ -197,15 +197,31 @@ float2 SampleDistance(uint p, float3 d) {
 }
 
 // The probes of cascade `ci` round the world point `world` (its surface's normal `n`, `v` toward the camera or the
-// ray's start): .xyz the sum of their weighted square-root irradiance, .w their weights' sum (0: none lit).
-float4 CascadeIrradiance(uint ci, float3 world, float3 n, float3 v) {
+// ray's start): their weighted square-root irradiance and their weights; in the tests' modes' variant (SAMPLE_MODES)
+// in two sums, the probes on the side of the surface its normal faces (their offset from the point along the normal at
+// least 0) and those behind it, else all in the first.
+struct CascadeSums {
+  float3 front;
+  float front_weights;
+  float3 behind;
+  float behind_weights;
+};
+
+// The share of the weight a probe behind the surface keeps: all of it (DDGI's), or with kBehindExcluded (the tests'
+// key in game: session 39's wedges along the deck's seams, a suspect) a factor falling from 1 to 0 as the front's share
+// of the weight rises from 0 to kFrontShare. Kalm offline: excluded, its darkest tenth rose from 1.096x the reference to
+// 1.122x (the probes behind its enclosed spots' surfaces darken them rightly there).
+static const float kFrontShare = 0.25;
+static const uint kBehindExcluded = 2, kShowBehind = 4;  // probe_flags: the pixels' sampling (Sample) alone
+
+CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v) {
   const Cascade c = cascades[ci];
   const float3 p = world + (n * normal_lift + v * view_lift) * c.spacing;  // lifted off its surface
   const float3 lattice = p / c.spacing - float3(c.origin);
   const int3 base = int3(floor(lattice));
   const float3 alpha = saturate(lattice - float3(base));
-  float3 sum = 0;
-  float weights = 0;
+  float3 sum = 0, sum_behind = 0;
+  float weights = 0, weights_behind = 0;
   [unroll] for (uint i = 0; i < 8; ++i) {
     const int3 corner = int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
     const int3 cell = c.origin + clamp(base + corner, int3(0, 0, 0), kDims - 1);
@@ -230,10 +246,23 @@ float4 CascadeIrradiance(uint ci, float3 world, float3 n, float3 v) {
     if (weight < 0.2) weight *= weight * weight / (0.2 * 0.2);  // crushed
     const float3 trilinear = lerp(1 - alpha, alpha, float3(corner));
     weight *= trilinear.x * trilinear.y * trilinear.z;
-    sum += weight * sqrt(max(SampleIrradiance(index, n), 0));
+    const float3 root = sqrt(max(SampleIrradiance(index, n), 0));
+#if SAMPLE_MODES  // the tests' modes' variant (kProbeSampleModes): the two sums
+    if (dot(probe - world, n) < 0) {
+      sum_behind += weight * root;
+      weights_behind += weight;
+      continue;
+    }
+#endif
+    sum += weight * root;
     weights += weight;
   }
-  return float4(sum, weights);
+  CascadeSums r;
+  r.front = sum;
+  r.front_weights = weights;
+  r.behind = sum_behind;
+  r.behind_weights = weights_behind;
+  return r;
 }
 
 // The probes' irradiance over pi at a world point: the finest cascade that holds it, fading to the next over its last
@@ -241,7 +270,11 @@ float4 CascadeIrradiance(uint ci, float3 world, float3 n, float3 v) {
 // (cells, each way: half its probes less two), not from its lattice: the lattice moves by whole cells, the camera
 // smoothly, and the reach stays a cell inside the lattice wherever the camera is in its cell (the plane of probes just
 // scrolled in is never reached; with the lift, the 8 probes round a point within it are all inside the lattice).
-bool ProbesIrradiance(float3 world, float3 n, float3 v, out float3 irradiance) {
+// `pixel`: a pixel's sampling (Sample), where the tests' key's modes apply (probe_flags: kBehindExcluded, kShowBehind:
+// the share of the weight behind the surface shown as a grey of kShowLevel at 1); the probes' own rays' hits never.
+static const float kShowLevel = 2000;  // nits over pi: the show-behind view's white
+
+bool ProbesIrradiance(float3 world, float3 n, float3 v, bool pixel, out float3 irradiance) {
   irradiance = 0;
   float taken = 0;
   [unroll] for (uint ci = 0; ci < kCascades; ++ci) {
@@ -250,11 +283,24 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, out float3 irradiance) {
     const float3 reach = float3(kDims / 2 - 2) - abs(world - centre) / c.spacing;
     const float edge = min(min(reach.x, reach.y), reach.z);
     if (edge < 0.5) continue;
-    const float4 r = CascadeIrradiance(ci, world, n, v);
-    if (!(r.w > 0)) continue;
+    const CascadeSums r = CascadeIrradiance(ci, world, n, v);
+#if SAMPLE_MODES
+    const float all = r.front_weights + r.behind_weights;
+    const float keep = pixel && (probe_flags & kBehindExcluded) != 0 && all > 0
+                           ? 1 - saturate(r.front_weights / (kFrontShare * all))
+                           : 1;
+    const float weights = r.front_weights + keep * r.behind_weights;
+    if (!(weights > 0)) continue;
     const float share = saturate((edge - 0.5) * 0.5) * (1 - taken);
-    const float3 root = r.xyz / r.w;
+    const float3 root = (r.front + keep * r.behind) / weights;
+    irradiance += share * (pixel && (probe_flags & kShowBehind) != 0 ? kShowLevel * r.behind_weights / all
+                                                                      : root * root);
+#else  // every probe in one sum (the behind sums stay 0): DDGI's, build 2's code
+    if (!(r.front_weights > 0)) continue;
+    const float share = saturate((edge - 0.5) * 0.5) * (1 - taken);
+    const float3 root = r.front / r.front_weights;
     irradiance += share * root * root;
+#endif
     taken += share;
   }
   if (!(taken > 0)) return false;
@@ -352,7 +398,7 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
       const float3 sun = HitSunOverPi(query, ray.Direction, hit, normal_bias + normal_scale * length(hit - camera),
                                       kStatic, normal, albedo);
       float3 bounced = 0;
-      if ((probe_flags & kOneBounce) == 0) ProbesIrradiance(hit - pre, normal, -ray.Direction, bounced);
+      if ((probe_flags & kOneBounce) == 0) ProbesIrradiance(hit - pre, normal, -ray.Direction, false, bounced);
       radiance = albedo * (sun + bounced);
     }
   } else if (sky_on != 0 && !fixed) {
@@ -548,7 +594,7 @@ uint2 BorderTexel(uint b, uint side) {
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   const float3 toward_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
   float3 irradiance;
-  if (!ProbesIrradiance(s.surface - pre, s.normal, toward_camera, irradiance)) return;  // the game's light here
+  if (!ProbesIrradiance(s.surface - pre, s.normal, toward_camera, true, irradiance)) return;  // the game's light here
 #if ACCUMULATE
   const uint at = (id.y * out_pitch + id.x) * 16;
   Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(irradiance, 1)));

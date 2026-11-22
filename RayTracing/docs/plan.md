@@ -1833,6 +1833,25 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   game's on the line, no wedge in the flicker map); F2 lighting at once (the log's first window with ours: our passes
   and a fitted sky), the AO's radius 1 m only with the probes lighting (the log); the market at most 1.1x and 1.3x;
   the label's columns apart.
+  Build 3 built 2026-11-22 (`probes.hlsl` and `.cpp`, `gi.cpp`, `addon.cpp`, `addon_overlay.cpp`; `probes_test`),
+  against its checks:
+  1. Behind, FAILED in its first form and not shipped as the default: with the probes behind a surface left out where
+     those in front light it in every lookup (the pixels' and the probes' own at their rays' hits), Kalm's darkest
+     tenth rose from 1.096x the reference to 1.122x (check 3 failed: every bounce no nearer the reference than one
+     bounce) and the steadiness at the 99.9th percentile from 1.79% to 2.41%. In the pixels' sampling alone it does a
+     little better than DDGI's on Kalm (ours over the reference -2.2% at the median against -2.9%, the darkest tenth
+     1.091x against 1.096x): the candidate, which only the deck can show removes the wedges. Built as a test mode:
+     `ProbesTestKey` (F16 in the test sessions' ini) cycles the pixels' sampling between DDGI's (the default: every
+     check exactly build 2's), those behind left out, and their share of the weight shown as a grey (on Kalm 12% at the
+     median, 27% at the 90th percentile, 57% at the 99th), in a shader variant of its own, so the default costs what
+     build 2's did (the sampling 0.228 ms in both; in one shader the split cost 0.02-0.05 ms).
+  2. Carried over, PASSED: seeded with twice the fitted sky, the probes lit every pixel from the first frames (its
+     update count 1) and the sky had moved none of the way after a frame of the sky's pass.
+  3. Cost, PASSED: 0.835-0.864 ms over runs (build 2 0.841).
+  With them: the AO's radius follows ProbesLight(), which now also needs the sky's readback to show an update (the
+  log's AO line prints the radius in use); LastSky is written to the ini when the fitted sky moves by more than 2% and
+  at the device's end, and seeds the sky at the start; the label's columns are as wide as their text, and it names a
+  test mode while one is on.
   Next, *lamps*: light from the game's own lamps and from glowing surfaces at the probes' hits (the deck's ceiling
   lamps light nothing in the base game; ours would), its design from a capture of how the game draws them.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),

@@ -16,6 +16,7 @@
 // addon_pipelines.cpp, addon_lists.cpp and addon_passes.cpp; addon_state.hpp holds what they share.
 // SPDX-License-Identifier: MIT
 
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <fstream>
@@ -172,6 +173,36 @@ float ReadIniFloat(const wchar_t* key, float fallback) {
   return end != text ? value : fallback;
 }
 
+float g_saved_sky[3] = {};  // LastSky as read at the start or written since
+
+// LastSky in the ini: the fitted sky's three channels in nits, carried from one run of the game to the next (docs/plan.md,
+// "Build 3 of the probes"). False without three positive numbers.
+bool ReadLastSky(float rgb[3]) {
+  wchar_t text[96] = {};
+  GetPrivateProfileStringW(L"FF7RebirthRayTracing", L"LastSky", L"", text, 96, g_ini_path.c_str());
+  const wchar_t* at = text;
+  for (int c = 0; c < 3; ++c) {
+    wchar_t* end = nullptr;
+    rgb[c] = wcstof(at, &end);
+    if (end == at || !(rgb[c] > 0) || !(rgb[c] < 1e6f)) return false;
+    at = end;
+  }
+  return true;
+}
+
+// Writes the fitted sky as LastSky when it has moved by more than 2% in a channel since the one read or last written.
+void SaveLastSky() {
+  if (!g_sky_fitted.load(std::memory_order_relaxed) || g_ini_path.empty()) return;
+  bool moved = false;
+  for (int c = 0; c < 3; ++c)
+    moved = moved || !(g_saved_sky[c] > 0) || std::fabs(g_fitted_sky[c] / g_saved_sky[c] - 1.0f) > 0.02f;
+  if (!moved) return;
+  wchar_t text[96];
+  swprintf_s(text, L"%.1f %.1f %.1f", g_fitted_sky[0], g_fitted_sky[1], g_fitted_sky[2]);
+  if (WritePrivateProfileStringW(L"FF7RebirthRayTracing", L"LastSky", text, g_ini_path.c_str()))
+    for (int c = 0; c < 3; ++c) g_saved_sky[c] = g_fitted_sky[c];
+}
+
 double Frequency() {
   LARGE_INTEGER value;
   QueryPerformanceFrequency(&value);
@@ -256,10 +287,19 @@ void OnInitDevice(device* dev) {
   }
   if (g_gi_enabled && !g_gi_ready) {
     std::string gi_error;
-    if (ff7rt::gi::Initialize(native, &gi_error))
+    if (ff7rt::gi::Initialize(native, &gi_error)) {
       g_gi_ready = true;
-    else
+      // The sky carried over from the last run (session 39: without it the first F2 waited ~25 s for the sky's fit).
+      if (ReadLastSky(g_saved_sky)) {
+        ff7rt::gi::SeedSky(g_saved_sky);
+        char seeded[128];
+        snprintf(seeded, sizeof(seeded), "; the sky carried over from LastSky (%.0f %.0f %.0f nits)", g_saved_sky[0],
+                 g_saved_sky[1], g_saved_sky[2]);
+        text += seeded;
+      }
+    } else {
       text += "; the ambient light's pass not available: " + gi_error;
+    }
   }
   if (g_gi_enabled && g_gi_mode == ff7rt::gi::Mode::kProbes && !g_probes_ready) {
     std::string probes_error;
@@ -281,6 +321,7 @@ void OnInitDevice(device* dev) {
 }
 
 void OnDestroyDevice(device*) {
+  SaveLastSky();  // the last fitted sky, for the next run
   if (g_watcher != nullptr) {
     g_watcher->Stop();
     delete g_watcher;
@@ -345,6 +386,16 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     SceneOnForOurs();
     Log(reshade::log::level::info, g_ao_enabled ? "AO: ours (ray traced)." : "AO: the game's.");
   }
+  static bool probes_test_key_down = false;
+  if (g_probes_test_key != 0 && KeyPressed(g_probes_test_key, probes_test_key_down)) {
+    const uint32_t mode = (g_probe_sample_mode.load() + 1) % 3;
+    g_probe_sample_mode = mode;
+    Log(reshade::log::level::info, mode == 0   ? "The probes' sampling: DDGI's (every probe round a point)."
+                                   : mode == 1 ? "The probes' sampling: probes behind a surface excluded where "
+                                                 "those in front light it."
+                                               : "The probes' sampling: the share of the weight behind the surface "
+                                                 "shown as a grey.");
+  }
   {
     const Timer timer(kCbPresent);
     if (g_manager_ready) g_manager.AtPresent();
@@ -361,12 +412,17 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     float rgb[3];
     uint32_t updates = 0;
     // The fitted sky only: before its first update Level holds first_sky, which nothing of ours lights with now (the
-    // probes wait for the first update: probes.hlsl, ProbesWork).
-    if (ff7rt::gi::ReadSky(rgb, &updates) && updates > 0) sky_range.Add(rgb);
+    // probes wait for the first update: probes.hlsl, ProbesWork). A LastSky seed counts as fitted (update count 1).
+    if (ff7rt::gi::ReadSky(rgb, &updates) && updates > 0) {
+      sky_range.Add(rgb);
+      for (int c = 0; c < 3; ++c) g_fitted_sky[c] = rgb[c];
+      g_sky_fitted = true;
+    }
   }
   const uint64_t now = Now();
   const double seconds = (now - window_start) / frequency;
   if (seconds < g_log_seconds) return;
+  SaveLastSky();  // the fitted sky into the ini, when it has moved
   const double n = static_cast<double>(frames - last_frames);
   char line[768];
   std::string text;
@@ -497,10 +553,11 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
       const uint64_t resolves = g_ao_resolves.load(), readers = g_ao_first_readers.load(),
                      passes = g_ao_passes.load(), skipped = g_ao_skipped.load();
       snprintf(line, sizeof(line),
-               "AO %s (%u rays a pixel, radius %.0f cm, strength %.2f, power %.2f): the game's resolves %llu, first "
-               "readers after them %llu, our passes %llu, skipped %llu%s%s. Pipelines: AO resolves %u, AO readers "
-               "%u, their layouts not understood %u.",
-               !g_screen_ready ? "not available" : g_ao_enabled ? "ours" : "the game's", g_ao_rays, g_ao_radius,
+               "AO %s (%u rays a pixel, radius now %.0f cm, strength %.2f, power %.2f): the game's resolves %llu, "
+               "first readers after them %llu, our passes %llu, skipped %llu%s%s. Pipelines: AO resolves %u, AO "
+               "readers %u, their layouts not understood %u.",
+               !g_screen_ready ? "not available" : g_ao_enabled ? "ours" : "the game's", g_ao_rays,
+               ProbesLight() ? g_probes_ao_radius : g_ao_radius,  // as the AO's pass takes it (addon_passes.cpp)
                g_ao_strength, g_ao_power, static_cast<unsigned long long>(resolves - last_resolves),
                static_cast<unsigned long long>(readers - last_readers),
                static_cast<unsigned long long>(passes - last_passes),
@@ -663,6 +720,7 @@ void Initialize(HMODULE module) {
   g_sun_key = std::clamp(ReadIniInt(L"SunShadowsKey", VK_DELETE), 0, 255);
   g_ao_key = std::clamp(ReadIniInt(L"RtAoKey", VK_INSERT), 0, 255);
   g_show_state = ReadIniInt(L"ShowState", 0) != 0;
+  g_probes_test_key = std::clamp(ReadIniInt(L"ProbesTestKey", 0), 0, 255);
   g_normal_bias = std::clamp(ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
   g_normal_scale = std::clamp(ReadIniFloat(L"NormalScale", 0.002f), 0.0f, 0.1f);
   g_light_bias = std::clamp(ReadIniFloat(L"LightBias", 1.0f), 0.0f, 50.0f);

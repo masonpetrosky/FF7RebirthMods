@@ -52,6 +52,12 @@ struct LevelSettings {
 ID3D12Resource* HistogramBuffer();
 ID3D12Resource* LevelBuffer();
 
+// A sky carried over from an earlier run of the game (the ini's LastSky; docs/plan.md, "Build 3 of the probes"): the
+// next RecordSky writes it into the sky's buffer, its colour (nits) with an update count of 1, before the calibration,
+// so the probes light from the first block (probes.hlsl, ProbesWork) and the votes move it from there at the capped
+// share an update (gi.hlsl, Level).
+void SeedSky(const float rgb[3]);
+
 // Our first light's inputs (gi.hlsl, Light: its Constants and bindings).
 struct LightInputs {
   // The game's descriptors in the bound heap: the scene depth, G-buffers A and B, and B's UAV (the game form).

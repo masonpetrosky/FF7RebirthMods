@@ -40,6 +40,10 @@ struct Settings {
   // spacings: along its normal, and toward the camera (or the ray's start, at a probe ray's hit).
   float normal_lift = 0.09f, view_lift = 0.045f;
   bool one_bounce = false;                  // the probes' own light left out at their hits (a test)
+  // The pixels' sampling (probes.hlsl, ProbesIrradiance; the tests' key in game, session 39's wedges along the deck's
+  // seams): 0 DDGI's (every probe round a point, those behind its surface too), 1 those behind its surface only where
+  // those in front cannot light it, 2 the share of the weight behind the surface shown as a grey.
+  uint32_t sample_mode = 0;
 };
 
 // The buffers for `max_updated` probes a frame of up to `max_rays` rays (the rays' buffer), the pipelines.

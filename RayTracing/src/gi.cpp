@@ -35,6 +35,11 @@ constexpr uint32_t kReadbackSlots = 8;
 ID3D12Resource* g_sky_readback = nullptr;
 const uint8_t* g_sky_mapped = nullptr;
 std::atomic<uint64_t> g_blocks{0};
+// A carried-over sky (SeedSky): its bytes as the sky's buffer holds them, in an upload buffer mapped for good, written
+// into the sky's buffer by the next RecordSky.
+ID3D12Resource* g_seed = nullptr;
+uint8_t* g_seed_mapped = nullptr;
+std::atomic<bool> g_seed_pending{false};
 // The reuse's records (SamplesBuffer): the one in use and its size, and smaller ones a list in flight may still use.
 std::mutex g_samples_mutex;
 ID3D12Resource* g_samples = nullptr;
@@ -108,13 +113,19 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   g_level_buffer = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kLevelBytes, uav, D3D12_RESOURCE_STATE_COMMON);
   g_sky_readback = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, kLevelBytes * kReadbackSlots,
                                        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+  g_seed = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, kLevelBytes, D3D12_RESOURCE_FLAG_NONE,
+                               D3D12_RESOURCE_STATE_GENERIC_READ);
   void* mapped = nullptr;
-  if (g_histogram == nullptr || g_level_buffer == nullptr || g_sky_readback == nullptr ||
-      FAILED(g_sky_readback->Map(0, nullptr, &mapped)) || mapped == nullptr) {
+  void* seed_mapped = nullptr;
+  if (g_histogram == nullptr || g_level_buffer == nullptr || g_sky_readback == nullptr || g_seed == nullptr ||
+      FAILED(g_sky_readback->Map(0, nullptr, &mapped)) || mapped == nullptr ||
+      FAILED(g_seed->Map(0, nullptr, &seed_mapped)) || seed_mapped == nullptr) {
     *error = "the ambient light's buffers were not made";
     return false;
   }
   g_sky_mapped = static_cast<const uint8_t*>(mapped);
+  g_seed_mapped = static_cast<uint8_t*>(seed_mapped);
+  g_seed_pending = false;
   g_blocks = 0;
   g_histogram->SetName(L"FF7RT sky votes");
   g_level_buffer->SetName(L"FF7RT sky");
@@ -128,16 +139,19 @@ void Shutdown() {
     g_sky_readback->Unmap(0, &none);
   }
   g_sky_mapped = nullptr;
+  if (g_seed != nullptr && g_seed_mapped != nullptr) g_seed->Unmap(0, nullptr);
+  g_seed_mapped = nullptr;
+  g_seed_pending = false;
   for (IUnknown* p :
        {static_cast<IUnknown*>(g_marker), static_cast<IUnknown*>(g_root), static_cast<IUnknown*>(g_light),
         static_cast<IUnknown*>(g_calibrate), static_cast<IUnknown*>(g_trace), static_cast<IUnknown*>(g_reuse),
         static_cast<IUnknown*>(g_light_root), static_cast<IUnknown*>(g_level), static_cast<IUnknown*>(g_level_root),
         static_cast<IUnknown*>(g_histogram), static_cast<IUnknown*>(g_level_buffer),
-        static_cast<IUnknown*>(g_sky_readback)})
+        static_cast<IUnknown*>(g_sky_readback), static_cast<IUnknown*>(g_seed)})
     compute::Release(p);
   g_marker = g_light = g_calibrate = g_trace = g_reuse = g_level = nullptr;
   g_root = g_light_root = g_level_root = nullptr;
-  g_histogram = g_level_buffer = g_sky_readback = nullptr;
+  g_histogram = g_level_buffer = g_sky_readback = g_seed = nullptr;
   {
     std::lock_guard lock(g_samples_mutex);
     compute::Release(g_samples);
@@ -265,13 +279,28 @@ void RecordReuse(ID3D12GraphicsCommandList* list, const LightInputs& in) {
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
 }
 
+void SeedSky(const float rgb[3]) {
+  if (g_seed_mapped == nullptr) return;
+  uint32_t words[kLevelBytes / 4] = {};
+  memcpy(words, rgb, 12);
+  words[3] = 1;  // an update count of 1: the sky is taken as fitted (the probes light), and the votes move it capped
+  memcpy(g_seed_mapped, words, sizeof(words));
+  g_seed_pending = true;
+}
+
 void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSettings& settings) {
   in.sky_level = g_level_buffer->GetGPUVirtualAddress();
   in.histogram = g_histogram->GetGPUVirtualAddress();
   // From COMMON (where our blocks leave them, and buffers decay to): the votes and the sky written, then the sky read
-  // by our light.
+  // by our light. A carried-over sky first (SeedSky), once.
   compute::Transition(list, g_histogram, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-  compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  if (g_seed_pending.exchange(false)) {
+    compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+    list->CopyBufferRegion(g_level_buffer, 0, g_seed, 0, kLevelBytes);
+    compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  } else {
+    compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  }
   RecordCalibrate(list, in);
   compute::UavBarrier(list);
   RecordLevel(list, in.histogram, in.sky_level, settings, in.dt);

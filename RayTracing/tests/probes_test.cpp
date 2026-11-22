@@ -121,19 +121,23 @@ int main(int argc, char** argv) {
   game_in.view = sample.CbvAddress(1, 0);
   game_in.dt = 1.0f / 60;
   game_in.rays = 1;
-  const auto fit_sky = [&]() {
-    for (uint32_t f = 0; f < 64; ++f) {
-      std::vector<uint8_t> ignored;
-      game_in.frame = f;
-      if (!sample.Run(sample.shader(), &ignored, &error, [&](ID3D12GraphicsCommandList* list) {
-            ff7rt::gi::LightInputs block = game_in;
-            ff7rt::gi::RecordSky(list, block, ff7rt::gi::LevelSettings{});
-            ff7rt::gi::RecordEnd(list, block);
-          })) {
-        std::printf("SampleGI and the sky: %s\n", error.c_str());
-        return false;
-      }
+  // A frame of the sky's pass after SampleGI, as the add-on's block runs it (the calibration and the level).
+  const auto sky_frame = [&](uint32_t f) {
+    std::vector<uint8_t> ignored;
+    game_in.frame = f;
+    if (!sample.Run(sample.shader(), &ignored, &error, [&](ID3D12GraphicsCommandList* list) {
+          ff7rt::gi::LightInputs block = game_in;
+          ff7rt::gi::RecordSky(list, block, ff7rt::gi::LevelSettings{});
+          ff7rt::gi::RecordEnd(list, block);
+        })) {
+      std::printf("SampleGI and the sky: %s\n", error.c_str());
+      return false;
     }
+    return true;
+  };
+  const auto fit_sky = [&]() {
+    for (uint32_t f = 0; f < 64; ++f)
+      if (!sky_frame(f)) return false;
     return true;
   };
   if (!fit_sky()) return 1;
@@ -674,6 +678,37 @@ int main(int argc, char** argv) {
     probe_census("after the scroll");
   }
 
+  // The tests' key's modes (probes::Settings::sample_mode; in game for session 39's wedges along the deck's seams),
+  // reported: the share of a pixel's probe weight behind its surface (mode 2's grey over its white), and the light with
+  // the probes behind a surface left out where those in front light it (mode 1) against the reference as check 1's.
+  {
+    ff7rt::probes::Settings modes = game_schedule;
+    modes.sample_mode = 1;
+    update(modes, 1, camera);
+    const std::vector<float> excluded = sample_light();
+    modes.sample_mode = 2;
+    update(modes, 1, camera);
+    const std::vector<float> shown = sample_light();
+    std::vector<double> shares;
+    for (size_t p = 0; p < pixels; ++p)
+      if (shown[p * 4 + 3] > 0) shares.push_back(Luminance(shown[p * 4], shown[p * 4 + 1], shown[p * 4 + 2]) / 2000.0);
+    std::vector<double> references, ratios, dark_ratios;
+    for (const Tile& t : tiles)
+      if (t.valid) references.push_back(t.reference);
+    const double dark = Percentile(references, 0.1);
+    const std::vector<Tile> excluded_tiles = tiles_of(excluded, ref);
+    for (size_t i = 0; i < excluded_tiles.size(); ++i) {
+      if (!excluded_tiles[i].valid) continue;
+      ratios.push_back(excluded_tiles[i].ratio - 1);
+      if (tiles[i].valid && tiles[i].reference <= dark) dark_ratios.push_back(excluded_tiles[i].ratio);
+    }
+    std::printf("the tests' key's modes: a pixel's probe weight behind its surface, its share at the median %.3f, the "
+                "90th percentile %.3f, the 99th %.3f; with those behind left out where those in front light it, ours "
+                "over the reference minus 1 at the median %+.3f, in the darkest tenth %.3f at the median\n",
+                Percentile(shares, 0.5), Percentile(shares, 0.9), Percentile(shares, 0.99), Percentile(ratios, 0.5),
+                Percentile(dark_ratios, 0.5));
+  }
+
   // 6. Cost: the add-on's schedule's parts, the rays, the blend and the sampling (timestamps, the mean of 16 frames).
   {
     ID3D12QueryHeap* queries = nullptr;
@@ -766,6 +801,38 @@ int main(int argc, char** argv) {
     check(touched_before == 0 && lit_before == 0, "before the sky's first update the probes traced or lit");
     check(updates[3] > 0 && touched_after > 0 && lit_after > pixels / 4,
           "after the sky's first update the probes did not light the picture");
+
+    // Build 3's check 2, the sky carried over (gi::SeedSky; the ini's LastSky in game): the sky and the probes made
+    // again, the sky seeded with twice the fitted sky; after one frame of the sky's pass (the seed written, the
+    // calibration's first votes) 8 frames of the probes touch probes and light at least a quarter of the pixels, and
+    // the sky has moved at most 9.5% of the way (in log2) from the seed toward the fitted sky.
+    ff7rt::gi::Shutdown();
+    ff7rt::probes::Shutdown();
+    if (!ff7rt::gi::Initialize(gpu.device, &error) ||
+        !ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) {
+      std::printf("our passes made again: %s\n", error.c_str());
+      return 2;
+    }
+    in.sky_level = ff7rt::gi::LevelBuffer()->GetGPUVirtualAddress();
+    const float seed[3] = {2 * sky[0], 2 * sky[1], 2 * sky[2]};
+    ff7rt::gi::SeedSky(seed);
+    if (!sky_frame(0)) return 1;
+    const std::vector<float> seeded = gpu.ReadArray<float>(ff7rt::gi::LevelBuffer(), 4);
+    uint32_t seeded_updates = 0;
+    memcpy(&seeded_updates, &seeded[3], 4);
+    update(game_schedule, 8, camera);
+    const uint32_t touched_seeded = touched();
+    const size_t lit_seeded = lit(sample_light());
+    double least_left = 1;  // per channel log2(sky / fitted) over log2(seed / fitted) = 1: the share of the way left
+    for (int c = 0; c < 3; ++c) least_left = std::min(least_left, std::log2(double{seeded[c]} / sky[c]));
+    std::printf("the sky carried over: seeded with %.0f %.0f %.0f nits (twice the fitted), after one frame of the "
+                "sky's pass %.0f %.0f %.0f (update count %u; of the way to the fitted sky in log2 at least %.3f "
+                "left); 8 frames of the probes touched %u probes and lit %zu pixels\n",
+                seed[0], seed[1], seed[2], seeded[0], seeded[1], seeded[2], seeded_updates, least_left,
+                touched_seeded, lit_seeded);
+    check(seeded_updates >= 1 && touched_seeded > 0 && lit_seeded > pixels / 4,
+          "with a sky carried over the probes did not light from the first frames");
+    check(least_left >= 1 - 0.095, "the first votes after a carried-over sky moved it more than 9.5% of the way");
   }
 
   if (!images.empty()) {

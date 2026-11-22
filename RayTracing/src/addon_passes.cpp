@@ -382,7 +382,9 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         // This frame's share of the probes traced and blended round the camera, then each pixel's light from them.
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiRays);
         ff7rt::probes::RecordBegin(list);
-        ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, g_probe_settings);
+        ff7rt::probes::Settings settings = g_probe_settings;
+        settings.sample_mode = g_probe_sample_mode.load(std::memory_order_relaxed);  // the tests' key (addon.cpp)
+        ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings);
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
         ff7rt::probes::RecordBlend(list, in);
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiSample);

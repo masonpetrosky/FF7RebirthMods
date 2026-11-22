@@ -65,6 +65,12 @@ inline int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT, g_gi_key = VK_F2;
 // ShowState: the on-screen label of what is ours and what the game's (addon_overlay.cpp; session 38).
 inline bool g_show_state = false;
 
+// ProbesTestKey (0: none; F16 in the test sessions' ini, a key no keyboard here has, for the tools): cycles the probes'
+// pixel sampling (probes.hpp, Settings::sample_mode: DDGI's, those behind a surface excluded, their share shown), for
+// session 39's wedges along the deck's seams.
+inline int g_probes_test_key = 0;
+inline std::atomic<uint32_t> g_probe_sample_mode{0};
+
 // ReShade's overlay event, every frame: the label (addon_overlay.cpp).
 void OnReshadeOverlay(effect_runtime* runtime);
 
@@ -108,10 +114,18 @@ inline float g_probes_ao_radius = 100.0f;
 // AO and ambient passes need its verdict (without it they do not run).
 inline std::atomic<bool> g_fit_ready{false};
 
-// Whether the probes light the picture now (ours on, in their mode, made).
+// The sky as its readback last showed it after an update (gi.hpp, ReadSky; set at the present): whether it has had one
+// (the probes light nothing before it: probes.hlsl, ProbesWork), and its colour (nits), which the ini keeps as LastSky.
+inline std::atomic<bool> g_sky_fitted{false};
+
+inline float g_fitted_sky[3] = {};  // the present thread's (and the device's end, after the last present)
+
+// Whether the probes light the picture now (ours on, in their mode, made, the sky fitted: session 39, F2 switched our AO
+// to the probes' radius some 25 s before they lit anything).
 inline bool ProbesLight() {
   return g_gi_enabled && g_gi_on.load(std::memory_order_relaxed) && g_gi_mode == ff7rt::gi::Mode::kProbes &&
-         g_gi_ready.load(std::memory_order_relaxed) && g_probes_ready.load(std::memory_order_relaxed);
+         g_gi_ready.load(std::memory_order_relaxed) && g_probes_ready.load(std::memory_order_relaxed) &&
+         g_sky_fitted.load(std::memory_order_relaxed);
 }
 
 // The sun our light shines (step 2a): its DeferredLightUniforms' Color (lux) and Direction (toward it), read on the CPU
