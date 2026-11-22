@@ -360,7 +360,9 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
   if (GiTraces()) {
     float rgb[3];
     uint32_t updates = 0;
-    if (ff7rt::gi::ReadSky(rgb, &updates)) sky_range.Add(rgb);
+    // The fitted sky only: before its first update Level holds first_sky, which nothing of ours lights with now (the
+    // probes wait for the first update: probes.hlsl, ProbesWork).
+    if (ff7rt::gi::ReadSky(rgb, &updates) && updates > 0) sky_range.Add(rgb);
   }
   const uint64_t now = Now();
   const double seconds = (now - window_start) / frequency;
