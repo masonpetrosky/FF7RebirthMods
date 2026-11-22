@@ -60,8 +60,8 @@ r gi ./build/gi_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/meshdispatc
   $C/composite_f8775/eid_14568/manifest.txt $C/composite_f8775/eid_14538/manifest.txt \
   $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin "$D" "$@"
 # Stage 5 step 2, revised after session 37: the probes on Kalm's whole view (its nine chains, tools/export_chains_f8775.sh:
-# against every bounce, steady, scrolling, cost). The light's checks 1, 3 and 4 are reported until the probes' leak
-# into covered places is fixed (docs/plan.md, "The whole view").
+# against every bounce as the composite shows the light, steady, scrolling, cost; the probes' build 5's AO). Check 4,
+# the 4 m probes' steps while they scroll, is reported until it is fixed (docs/plan.md, "Build 5 of the probes").
 MORE=$C/survey_reference_f8775_c2642,$C/survey_reference_f8775_c2764,$C/survey_reference_f8775_c2875
 MORE=$MORE,$C/survey_reference_f8775_c3006,$C/survey_reference_f8775_c3129,$C/survey_reference_f8775_c3251
 MORE=$MORE,$C/survey_reference_f8775_c3466,$C/survey_reference_f8775_c3720

@@ -1,7 +1,8 @@
 // Stage 3: ray-traced ambient occlusion (docs/plan.md, "Stage 3"). Per pixel `ray_count` cosine-weighted rays from the
 // depth's surface point (surface_rays.hlsli: lifted off the geometric surface, the R2 sequence over frames) to at most
-// `radius`; a hit at t occludes with weight 1 - (t / radius)^2; the AO is 1 minus the rays' mean weight (1: nothing
-// within the radius). The sky is 1. Masked materials keep their holes (alpha.hlsli).
+// the radius (`radius`, or while stage 5's probes light the picture their spacing at the point: RadiusAt); a hit at t
+// occludes with weight 1 - (t / radius)^2; the AO is 1 minus the rays' mean weight (1: nothing within the radius). The
+// sky is 1. Masked materials keep their holes (alpha.hlsli).
 //   Trace (8, 8): the offline test's compute form: per pixel of the view rect a float into Out (sun_shadow.hlsl's
 //                 compute bindings: the table t0-t2, the scene and the alpha test's buffers t3-t6, Out u0, View b1).
 //                 DETAIL=1 also writes Detail (u1) for the test's checks: SurfaceDetail.
@@ -53,7 +54,17 @@ cbuffer Constants : register(b0, space99) {  // src/screen_pass.cpp, PackConstan
   uint section_slots;
 #elif DETAIL
   uint first_draw_instance;  // the TLAS's first character or prop instance (the environment's come before it)
+  uint3 detail_unused;
+#else
+  uint4 compute_unused;
 #endif
+  // While the probes light the picture (stage 5, the probes' build 5): the radius probe_spacing_factor times the
+  // spacing of the probe cascades that serve the point (src/probes.hpp's kSpacing and kDims), blended as the probes'
+  // sampling blends their light, so the AO holds the occlusion finer than the probes there and no more; 0: `radius`.
+  float probe_spacing_factor;
+  float3 probe_spacings;  // cm, the cascades' from the finest
+  float3 probe_reach;     // cells each way from the camera (the probes' centre): kDims / 2 - 2
+  uint trace_mask;        // the instances the rays meet: 0 what casts (kCasters); the tests' 0x02, the environment alone
 };
 
 #include "alpha.hlsli"
@@ -65,23 +76,45 @@ cbuffer Constants : register(b0, space99) {  // src/screen_pass.cpp, PackConstan
 
 static const uint kCasters = 0x01;  // InstanceMask bit of what casts (draws.hpp)
 
+// The AO's radius at a surface point (translated world): `radius`, or while the probes light the picture
+// probe_spacing_factor times the spacing of the cascades that serve the point: the finest whose reach holds it, fading
+// to the next over its last two cells, measured from the camera, as probes.hlsl's ProbesIrradiance takes their light.
+// Where the finest alone serves (the near field) it is exactly probe_spacing_factor times its spacing.
+float RadiusAt(float3 surface) {
+  if (!(probe_spacing_factor > 0)) return radius;
+  const float3 away = abs(surface - ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz);
+  const float spacings[3] = {probe_spacings.x, probe_spacings.y, probe_spacings.z};
+  float spacing = 0, taken = 0;
+  [unroll] for (uint c = 0; c < 3; ++c) {
+    if (taken >= 1) break;
+    const float3 reach = probe_reach - away / spacings[c];
+    const float edge = min(min(reach.x, reach.y), reach.z);
+    if (edge < 0.5) continue;
+    const float share = saturate((edge - 0.5) * 0.5) * (1 - taken);
+    spacing += share * spacings[c];
+    taken += share;
+  }
+  return probe_spacing_factor * (taken > 0 ? spacing / taken : spacings[2]);
+}
+
 // The AO at a pixel of the view rect (1: unoccluded or the sky).
 float AmbientOcclusion(uint2 pixel) {
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return 1;  // reverse Z: the sky
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
   const uint rays = rays_and_frame & 0xFFFFu, first = (rays_and_frame >> 16) * rays;
+  const float r = RadiusAt(s.surface);
   float occlusion = 0;
   for (uint i = 0; i < rays; ++i) {
     RayDesc ray;
     ray.Origin = s.origin;
     ray.Direction = RayDirection(s, first + i);
     ray.TMin = s.bias;
-    ray.TMax = radius;
+    ray.TMax = r;
     RayQuery<RAY_FLAG_NONE> query;  // the nearest hit: its distance weighs the occlusion
-    TraceScene(query, ray, kCasters);
+    TraceScene(query, ray, trace_mask != 0 ? trace_mask : kCasters);
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-      const float t = query.CommittedRayT() / radius;
+      const float t = query.CommittedRayT() / r;
       occlusion += saturate(1 - t * t);
     }
   }

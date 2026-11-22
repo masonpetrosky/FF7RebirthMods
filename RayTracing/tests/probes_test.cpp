@@ -23,10 +23,12 @@
 //      light at their hits), the blend, the sampling.
 // (Check 5, the composite's patch, is tests/composite_test.cpp's.)
 // Checks 1 and 3 hold on the pixels whose surface the tests' scene holds (the depth our scene gives within 1% of the
-// game's), every pixel's are reported: the tests' part of Kalm holds a third of the view's surfaces (found at the
-// probes' build 4: the road, the market stall and most facades are missing from it), so elsewhere the probes light a
-// surface our scene does not have (behind its plane nothing, the reference's paths starting in the open). Check 2 is
-// reported on them too.
+// game's), every pixel's are reported: with one chain the tests' scene held a third of the view's surfaces (found at the
+// probes' build 4; --more-chains holds the whole view). Check 2 is reported on them too. Since the probes' build 5,
+// checks 1 and 3 measure the light as the composite shows it (src/composite_patch.hpp, kProbes): the probes' light
+// times the add-on's AO pass (the AO's radius the probes' spacing; the environment alone, as the reference) and the
+// composite's multi-bounce factor; the probes' own light is reported beside it (where the 4 m probes serve, covered
+// places a few metres deep are finer than they are: the AO holds that).
 // probes_test <the ten paths of tests/gi_scene.hpp> [--gbv] [--images <prefix>] [--rays <a probe's rays an update>]
 //   [--lift <along the normal> <toward the camera>] (spacings: probes::Settings's normal_lift and view_lift)
 //   [--sample-mode <probes::Settings::sample_mode for every check: 0 the default, 1 DDGI's every probe>]
@@ -34,16 +36,17 @@
 //   the checks after it then start n - 1 frames later)]
 //   [--more-chains <survey reference>[,<survey reference>...]: the frame's other environment chains
 //   (tools/export_chains_f8775.sh; tests/gi_scene.hpp's more_surveys), so that the tests' scene holds the whole view]
-//   [--report-light: checks 1, 3 and 4 reported, not checked: on the whole view the probes leak light into Kalm's
-//   covered places (docs/plan.md, "The whole view"), and tools/run_tests.sh keeps their numbers in the baselines, where
-//   every change shows them, until that is fixed]
+//   [--report-light: check 4 reported, not checked: on the whole view the 4 m probes scrolled in step the light by more
+//   than 5% a frame (docs/plan.md, "Build 5 of the probes"), and tools/run_tests.sh keeps its numbers in the
+//   baselines, where every change shows them, until that is fixed]
 //   --images: PFM pictures (linear RGB): <prefix>_probes.pfm (PreExposure x the probes' light), _one_bounce.pfm,
 //   _every_probe.pfm (DDGI's sampling, the tests' key's mode 1), _behind.pfm (mode 2: the share of the weight behind
 //   the surface, 1 white), _reference.pfm (the reference of every bounce, at every fourth pixel each way) and
 //   _our_depth.pfm (the device depth our scene gives, 0 where it has nothing: against the game's depth, the pixels
 //   whose surface the tests' part of Kalm holds); with --steady-pairs, _flicker.pfm (each pixel's RMS relative change
 //   a frame over the pairs); _facing.pfm (the faces the camera sees: red 1 where DXR's flag calls it a front, green
-//   1 an environment hit and 2 a character's or prop's, blue 1 where its winding normal faces the camera).
+//   1 an environment hit and 2 a character's or prop's, blue 1 where its winding normal faces the camera); _ao.pfm
+//   (the AO with the probes' spacing, converged, the environment alone).
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -59,6 +62,7 @@
 
 #include "compute.hpp"
 #include "gi.hpp"
+#include "ao_trace.hpp"
 #include "gi_scene.hpp"
 #include "kGiFacing.h"
 #include "kGiOurDepth.h"
@@ -692,8 +696,13 @@ int main(int argc, char** argv) {
   // Checks 1 and 3 on the pixels whose surface the tests' scene holds: the same measures, a tile counted with at least
   // 64 of the reference's pixels there; the darkest tenth by those pixels' reference. `checked`: the default's (else
   // reported only).
-  const auto fitting_report = [&](const char* what, const std::vector<float>& values, bool checked) {
-    const std::vector<Tile> t = tiles_of(values, ref, &fits), one_t = tiles_of(one_light, ref, &fits);
+  struct Fitting {
+    double p10 = 0, median = 0, p90 = 0, dark = 0;
+  };
+  const auto fitting_report = [&](const char* what, const std::vector<float>& values, bool checked,
+                                  const std::vector<float>* one_values = nullptr) {
+    const std::vector<Tile> t = tiles_of(values, ref, &fits),
+                            one_t = tiles_of(one_values != nullptr ? *one_values : one_light, ref, &fits);
     std::vector<double> ratios, references;
     for (const Tile& x : t)
       if (x.valid) {
@@ -712,11 +721,9 @@ int main(int argc, char** argv) {
                 "bounce %.3f\n",
                 what, ratios.size(), Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9),
                 dark_ratios.size(), Percentile(dark_ratios, 0.5), Percentile(dark_one, 0.5));
-    if (!checked) return;
-    if (!light_checked) {
-      std::printf("  (checks 1 and 3 reported, not checked: --report-light)\n");
-      return;
-    }
+    const Fitting result = {Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9),
+                            Percentile(dark_ratios, 0.5)};
+    if (!checked) return result;
     const double p10 = Percentile(ratios, 0.1), median = Percentile(ratios, 0.5), p90 = Percentile(ratios, 0.9);
     const double dark_median = Percentile(dark_ratios, 0.5), dark_one_median = Percentile(dark_one, 0.5);
     check(ratios.size() > 100 && std::fabs(median) <= 0.10 && std::fabs(p10) <= 0.25 && std::fabs(p90) <= 0.25,
@@ -724,8 +731,158 @@ int main(int argc, char** argv) {
     check(dark_median <= 1.5, "the probes leak light into the darkest tiles (more than 1.5x the reference)");
     check(std::fabs(dark_median - 1) < std::fabs(dark_one_median - 1),
           "every bounce is no nearer the reference than one bounce where it is darkest");
+    return result;
   };
-  fitting_report("1. and 3.", light, true);
+  fitting_report("1. and 3. the probes' own light (reported)", light, false);
+  // The probes' build 5 (docs/plan.md): the AO's radius follows the probes' spacing (src/ao.hlsl's RadiusAt), the
+  // add-on's own AO pass (tests/ao_trace.hpp) with it against the fixed 100 cm it took before. The light as the
+  // composite shows it (src/composite_patch.hpp, kProbes: AO x multi-bounce x (AmbiguousLightB + m B)): the probes'
+  // light times the AO converged and the composite's multi-bounce factor, max(1, (AO a + b) AO + c), Unreal's
+  // AOMultiBounce over the AO (its DXIL, Kalm 14568: a = 2.0404 albedo - 0.3324, b = -4.7951 albedo + 0.6417, c =
+  // 2.7552 albedo + 0.6903), the albedo G-buffer C's base colour (the composite's tex2317, read as sRGB; the
+  // material's own AO aside), against the reference of every bounce.
+  ff7rt::test::AoTrace ao_pass;
+  if (!ao_pass.Initialize(gpu, &error)) {
+    std::printf("the AO pass: %s\n", error.c_str());
+    return 2;
+  }
+  const ff7rt::test::AoTrace::Scene ao_scene = {scene.heap, scene.Slot(0), in.tlas, in.records, in.uv_soup, in.masks,
+                                                in.view,    width,         height};
+  ID3D12Resource* ao_out = gpu.Uav(pixels * 4);
+  constexpr uint32_t kAoEnvironment = 0x02;  // the environment alone, as the reference traces it (0: what casts)
+  const auto ao_inputs = [&](bool spacing_rule, uint32_t rays, uint32_t frame, uint32_t mask) {
+    ff7rt::screen::Inputs ao;
+    ao.kind = ff7rt::screen::Kind::kAo;
+    ao.ao_rays = rays;
+    ao.ao_frame = frame;
+    ao.ao_radius = 100.0f;  // ProbesAoRadius, before build 5
+    ao.ao_trace_mask = mask;
+    memcpy(ao.alpha_limits, in.alpha_limits, sizeof(ao.alpha_limits));
+    if (spacing_rule) {
+      ao.ao_probe_spacing_factor = 1.0f;  // ProbesAoSpacing's default
+      ff7rt::probes::CascadesForAo(ao.ao_probe_spacings, ao.ao_probe_reach);
+    }
+    return ao;
+  };
+  const auto ao_run = [&](bool spacing_rule, uint32_t rays, uint32_t frame, uint32_t mask) {
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      ao_pass.Record(list, ao_scene, ao_inputs(spacing_rule, rays, frame, mask), ao_out->GetGPUVirtualAddress());
+    });
+    return gpu.ReadArray<float>(ao_out, pixels);
+  };
+  // Build 5's check 1, the near field unchanged: where the finest cascade alone serves a pixel's point (its reach less
+  // the point's offset from the camera at least 2.5 cells each way, probes.hlsl's fade done), the AO with the rule is
+  // the fixed 100 cm one's bit for bit (the same rays); and nowhere lighter (a longer radius only adds occlusion).
+  {
+    float rows[4][4] = {}, rect[4] = {};
+    memcpy(rows, view.data() + FF7RT_VIEW_CLIP_TO_TRANSLATED_WORLD, sizeof(rows));
+    memcpy(rect, view.data() + FF7RT_VIEW_RECT_MIN, 8);
+    memcpy(rect + 2, view.data() + FF7RT_VIEW_SIZE_AND_INV_SIZE, 8);
+    const std::vector<uint8_t> raw = ff7rt::test::ReadFile(std::filesystem::path(argv[2]) / "depth_11450.bin");
+    const std::vector<float> fixed = ao_run(false, 32, 0, 0), rule = ao_run(true, 32, 0, 0);
+    size_t near_pixels = 0, near_differ = 0, lighter = 0, far_pixels = 0;
+    double far_fixed = 0, far_rule = 0;
+    for (uint32_t y = 0; y < height && raw.size() >= pixels * 8; ++y)
+      for (uint32_t x = 0; x < width; ++x) {
+        const size_t p = size_t{y} * width + x;
+        float z = 0;
+        memcpy(&z, raw.data() + p * 8, 4);
+        if (!(z > 0)) continue;
+        const double ndc[2] = {(x + 0.5 - rect[0]) / rect[2] * 2 - 1, 1 - (y + 0.5 - rect[1]) / rect[3] * 2};
+        double h[4];
+        for (int i = 0; i < 4; ++i) h[i] = ndc[0] * rows[0][i] + ndc[1] * rows[1][i] + z * rows[2][i] + rows[3][i];
+        double edge = 1e30;
+        for (int a = 0; a < 3; ++a)
+          edge = std::min(edge, (ff7rt::probes::kDims[a] / 2 - 2) -
+                                    std::fabs(h[a] / h[3] - translated_camera[a]) / ff7rt::probes::kSpacing[0]);
+        if (rule[p] > fixed[p] + 1e-6f) ++lighter;
+        if (edge >= 2.5) {
+          ++near_pixels;
+          near_differ += memcmp(&rule[p], &fixed[p], 4) != 0;
+        } else {
+          ++far_pixels;
+          far_fixed += fixed[p];
+          far_rule += rule[p];
+        }
+      }
+    std::printf("build 5's 1. the near field: on %zu pixels the finest cascade alone serves, the AO with the probes' "
+                "spacing differs from the fixed 100 cm one's on %zu; lighter than it anywhere on %zu; on the other %zu "
+                "its mean %.3f against %.3f\n",
+                near_pixels, near_differ, lighter, far_pixels, far_pixels > 0 ? far_rule / far_pixels : 0.0,
+                far_pixels > 0 ? far_fixed / far_pixels : 0.0);
+    check(near_pixels > pixels / 10 && near_differ == 0 && lighter == 0,
+          "the AO with the probes' spacing is not the fixed 100 cm one's where the finest cascade alone serves");
+  }
+  // Build 5's check 2, the light as the composite shows it: the AO converged (4 runs of 32 rays a pixel), the
+  // environment alone as the reference.
+  const std::vector<uint8_t> gbuffer_c =
+      ff7rt::test::ReadFile(std::filesystem::path(argv[7]).parent_path() / "tex2317_s0_m0.bin");
+  const auto as_composite = [&](const std::vector<float>& values, const std::vector<float>& ao) {
+    std::vector<float> result = values;
+    if (gbuffer_c.size() < pixels * 4) return result;
+    for (size_t p = 0; p < pixels; ++p) {
+      const double v = ao[p];
+      for (int c = 0; c < 3; ++c) {
+        const double s8 = gbuffer_c[p * 4 + 2 - c] / 255.0;  // B8G8R8A8
+        const double albedo = s8 <= 0.04045 ? s8 / 12.92 : std::pow((s8 + 0.055) / 1.055, 2.4);
+        const double ka = 2.0404 * albedo - 0.3324, kb = -4.7951 * albedo + 0.6417, kc = 2.7552 * albedo + 0.6903;
+        result[p * 4 + c] *= static_cast<float>(v * std::max(1.0, (v * ka + kb) * v + kc));
+      }
+    }
+    return result;
+  };
+  const auto ao_converged = [&](bool spacing_rule) {
+    std::vector<float> mean(pixels, 0.0f);
+    for (uint32_t f = 0; f < 4; ++f) {
+      const std::vector<float> a = ao_run(spacing_rule, 32, f, kAoEnvironment);
+      for (size_t p = 0; p < pixels; ++p) mean[p] += a[p] / 4;
+    }
+    return mean;
+  };
+  {
+    fitting_report("as the composite shows it with the fixed 100 cm AO (build 4)", as_composite(light, ao_converged(false)),
+                   false);
+    const std::vector<float> ao = ao_converged(true), one_shown = as_composite(one_light, ao);
+    if (!images.empty()) {  // the AO with the probes' spacing, converged: _ao.pfm (grey)
+      std::vector<float> grey(pixels * 3);
+      for (size_t p = 0; p < pixels; ++p) grey[p * 3] = grey[p * 3 + 1] = grey[p * 3 + 2] = ao[p];
+      WritePfm(images + "_ao.pfm", width, height, grey);
+    }
+    const Fitting f = fitting_report("1. and 3. (build 5's 2.) as the composite shows it, the AO the probes' spacing",
+                                     as_composite(light, ao), true, &one_shown);
+    check(f.dark <= 1.15 && f.p90 <= 0.15 && f.p10 >= -0.22 && std::fabs(f.median) <= 0.06,
+          "the light as the composite shows it is off the reference (the darkest tenth 1.15x, the 90th percentile +15%, "
+          "the 10th -22%, the median 6%)");
+  }
+  // Build 5's check 3, the cost: the AO pass at the add-on's 2 rays a pixel, what casts (the add-on's), with the rule
+  // and with the fixed 100 cm (timestamps, the mean of 16 runs each).
+  {
+    ID3D12QueryHeap* queries = nullptr;
+    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+    gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+    ID3D12Resource* stamps = gpu.Uav(2 * 8);
+    UINT64 ticks = 1;
+    gpu.queue()->GetTimestampFrequency(&ticks);
+    double ms[2] = {};
+    for (int rule = 0; rule < 2; ++rule)
+      for (uint32_t f = 0; f < 16; ++f) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+          ao_pass.Record(list, ao_scene, ao_inputs(rule != 0, 2, f, 0), ao_out->GetGPUVirtualAddress());
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+        });
+        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
+        ms[rule] += static_cast<double>(t[1] - t[0]) * 1000.0 / static_cast<double>(ticks) / 16;
+      }
+    std::printf("build 5's 3. the AO pass at 2 rays a pixel on Kalm's view (%u x %u): with the probes' spacing %.3f ms, "
+                "the fixed 100 cm %.3f ms\n",
+                width, height, ms[1], ms[0]);
+    check(ms[1] - ms[0] <= 0.15, "the AO with the probes' spacing costs more than 0.15 ms over the fixed 100 cm");
+    queries->Release();
+    stamps->Release();
+  }
+  ao_out->Release();
 
   // 2. Steady: the add-on's schedule for 8 frames, the light sampled after the 7th and the 8th.
   update(game_schedule, 7, camera);

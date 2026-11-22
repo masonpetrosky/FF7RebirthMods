@@ -22,8 +22,7 @@
 
 #include "capture_manager.hpp"
 #include "compute.hpp"
-#include "kAoTrace.h"
-#include "kAoTraceDetail.h"
+#include "ao_trace.hpp"
 #include "kalm_scene.hpp"
 #include "pixel_pass.hpp"
 #include "screen_pass.hpp"
@@ -80,19 +79,10 @@ int main(int argc, char** argv) {
   kalm.CheckWithDraws(8, true);
   std::vector<ff7rt::capture::CheckResult>& checks = frames.checks;
 
-  // The rays: right after the check, while its characters' BLASes are still in their quarantine (sun_shadow.hlsl's
-  // compute bindings without its light: the table t0-t2, t3-t6, Out u0, View b1, the constants, Detail u1).
-  D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0,
-                                   D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
-  const auto none = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
-  std::vector<D3D12_ROOT_PARAMETER1> params = {ff7rt::compute::RootTable(&range)};
-  for (UINT i = 1; i <= 4; ++i) params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i + 2, 0, none));
-  params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, none));
-  params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, none));
-  params.push_back(ff7rt::compute::RootConstants(0, 99, ff7rt::screen::kConstants));
-  params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, none));  // DETAIL's u1
-  ID3D12RootSignature* root = ff7rt::compute::MakeRootSignature(gpu.device, params, "ao", &error);
-  if (root == nullptr) {
+  // The rays: right after the check, while its characters' BLASes are still in their quarantine (the AO pass's compute
+  // forms, tests/ao_trace.hpp).
+  ff7rt::test::AoTrace ao_pass;
+  if (!ao_pass.Initialize(gpu, &error)) {
     std::printf("%s\n", error.c_str());
     return 2;
   }
@@ -107,7 +97,15 @@ int main(int argc, char** argv) {
   cpu.ptr += increment;
   gpu.device->CreateShaderResourceView(gbuffer_b, nullptr, cpu);
   ID3D12Resource* out = gpu.Uav(size_t{width} * height * 4);
-  ID3D12Resource* hits = gpu.Uav(256);
+  const ff7rt::test::AoTrace::Scene ao_scene = {heap,
+                                                heap->GetGPUDescriptorHandleForHeapStart(),
+                                                manager.tlas()->GetGPUVirtualAddress(),
+                                                manager.records()->GetGPUVirtualAddress(),
+                                                manager.soup_uv()->GetGPUVirtualAddress(),
+                                                manager.masks()->GetGPUVirtualAddress(),
+                                                view->GetGPUVirtualAddress(),
+                                                width,
+                                                height};
 
   // Stage 3 (docs/plan.md): ray-traced AO through the scene, at 2 rays a pixel (one frame, and 16 frames' mean: what
   // the temporal pass converges to with a still camera) against a reference of 1,024 rays a pixel, and the game's AO
@@ -115,32 +113,15 @@ int main(int argc, char** argv) {
   // AO's biases: along the normal 2 cm + 0.002 per cm of distance (the sun's; at twice that the contact check below
   // lost a tenth of the darkening where feet touch the ground), to 500 cm (the game's radius): screen_pass.hpp's
   // defaults.
-  ID3D12PipelineState* ao_pso =
-      game_ao_path.empty() ? nullptr
-                           : ff7rt::compute::MakePipeline(gpu.device, root, kAoTrace, sizeof(kAoTrace), "ao", &error);
+  const bool ao_on = !game_ao_path.empty();
   const std::vector<uint8_t> game_ao_raw =
       game_ao_path.empty() ? std::vector<uint8_t>() : ff7rt::test::ReadFile(game_ao_path);
-  ID3D12PipelineState* ao_detail_pso =
-      game_ao_path.empty() ? nullptr
-                           : ff7rt::compute::MakePipeline(gpu.device, root, kAoTraceDetail, sizeof(kAoTraceDetail),
-                                                          "ao (detail)", &error);
   // `rays` a pixel from frame `frame`'s start of the sequence; `opaque`: every masked triangle opaque (the alpha
   // test's limits 0 keep every candidate); `detail_out`: the detail form (ao.hlsl's SurfaceDetail into it, 16 bytes a
   // pixel), `first_draw` the TLAS's first character or prop instance; `bias_scale`: the biases times that.
   const auto ao_trace = [&](uint32_t rays, uint32_t frame, bool opaque = false, ID3D12Resource* detail_out = nullptr,
                             uint32_t first_draw = 0, float bias_scale = 1.0f) {
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
-      list->SetDescriptorHeaps(1, &heap);
-      list->SetComputeRootSignature(root);
-      list->SetPipelineState(detail_out != nullptr ? ao_detail_pso : ao_pso);
-      list->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
-      list->SetComputeRootShaderResourceView(1, manager.tlas()->GetGPUVirtualAddress());
-      list->SetComputeRootShaderResourceView(2, manager.records()->GetGPUVirtualAddress());
-      list->SetComputeRootShaderResourceView(3, manager.soup_uv()->GetGPUVirtualAddress());
-      list->SetComputeRootShaderResourceView(4, manager.masks()->GetGPUVirtualAddress());
-      list->SetComputeRootUnorderedAccessView(5, out->GetGPUVirtualAddress());
-      list->SetComputeRootUnorderedAccessView(8, (detail_out != nullptr ? detail_out : hits)->GetGPUVirtualAddress());
-      list->SetComputeRootConstantBufferView(6, view->GetGPUVirtualAddress());
       ff7rt::screen::Inputs ao;
       ao.kind = ff7rt::screen::Kind::kAo;
       ao.ao_rays = rays;
@@ -148,18 +129,13 @@ int main(int argc, char** argv) {
       ao.ao_normal_bias *= bias_scale;
       ao.ao_normal_scale *= bias_scale;
       if (!opaque) manager.AlphaLimits(ao.alpha_limits);
-      uint32_t constants[ff7rt::screen::kConstants];
-      ff7rt::screen::PackConstants(ao, constants);
-      constants[4] = width;
-      constants[8] = first_draw;  // the detail form's (its strength's place in the game form)
-      list->SetComputeRoot32BitConstants(7, ff7rt::screen::kConstants, constants, 0);
-      list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+      ao_pass.Record(list, ao_scene, ao, out->GetGPUVirtualAddress(),
+                     detail_out != nullptr ? detail_out->GetGPUVirtualAddress() : 0, first_draw);
     });
     return gpu.ReadArray<float>(out, size_t{width} * height);
   };
   if (!game_ao_path.empty()) {
-    check(ao_pso != nullptr && ao_detail_pso != nullptr && game_ao_raw.size() == size_t{width} * height,
-          "the AO pass or the game's AO");
+    check(game_ao_raw.size() == size_t{width} * height, "the AO pass or the game's AO");
     const size_t pixels = size_t{width} * height;
     std::vector<uint8_t> sky(pixels, 0);
     {
@@ -407,7 +383,7 @@ int main(int argc, char** argv) {
     // light draw with its scissor 16 pixels inside the texture: our pass covers the resolve's viewport (the whole
     // texture) and the game's scissor is back for its draw. Every texel within the GPU's rounding to 8 bits of the
     // compute form's (the same rays: a ray that hit or missed in only one form moves a texel by more).
-    if (ao_pso != nullptr) {
+    if (ao_on) {
       const std::vector<float> ao_one = ao_trace(2, 0);
       ao_in = in;
       ao_in.kind = ff7rt::screen::Kind::kAo;
@@ -512,12 +488,8 @@ int main(int argc, char** argv) {
     }
   }
 
-  if (ao_pso != nullptr) ao_pso->Release();
-  if (ao_detail_pso != nullptr) ao_detail_pso->Release();
-  hits->Release();
   out->Release();
   heap->Release();
-  root->Release();
   gbuffer->Release();
   gbuffer_b->Release();
   manager.Shutdown();

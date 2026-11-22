@@ -273,4 +273,4 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 # light before its AO (units), and the pass in game form after SampleGI.
 gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp)
 gpu_test(probes_test tests/probes_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
-         src/gi.cpp src/probes.cpp)
+         src/gi.cpp src/probes.cpp src/screen_pass.cpp)

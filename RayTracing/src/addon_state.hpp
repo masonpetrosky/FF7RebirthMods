@@ -102,13 +102,14 @@ inline uint32_t g_gi_rays = 1;  // GiRays: our first light's rays a pixel a fram
 inline bool g_gi_reuse = true;
 
 // Stage 5's probes (GiMode=3; probes.hpp): their settings (ProbeRays in the ini), whether their buffers are made, and the
-// AO's radius while they light the picture (ProbesAoRadius: about the finest probes' spacing, so that the probes and the
-// AO do not count one enclosure twice; docs/plan.md, "Step 2, revised after session 37").
+// AO's radius while they light the picture: ProbesAoSpacing times the spacing of the probes that serve each point (the
+// probes' build 5, docs/plan.md: the AO holds the occlusion finer than the probes there, which they cannot, and no more,
+// which they hold; with a fixed 1 m the places the 4 m probes serve were a third too bright).
 inline ff7rt::probes::Settings g_probe_settings;
 
 inline std::atomic<bool> g_probes_ready{false};
 
-inline float g_probes_ao_radius = 100.0f;
+inline float g_probes_ao_spacing = 1.0f;
 
 // Whether our scene fits the view (scene_fit.hpp; docs/plan.md, "Build 2 of the probes"): its pass is made. Our sun,
 // AO and ambient passes need its verdict (without it they do not run).

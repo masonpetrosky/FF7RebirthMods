@@ -1927,6 +1927,52 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   (the probes centred on the stall), against the AO's radius following the probes' spacing.
   Also found: in an enclosed view the sky never refits (no pixel with 80% of its rays to the open sky), and two-sided
   foliage seen from behind counts as geometry in the probes' state.
+  The experiments (Kalm's whole view, `probes_test`'s reports; the AO as the add-on's converges, the environment
+  alone as the reference traces it, `tests/gi_reference.hlsl` AoRef):
+  - Which cascade: where the 1 m probes serve (53% of the view), ours over the reference 0.991 at the tiles' median and
+    none of the darkest tenth; where the 4 m probes serve (beyond 14 m across or 6 m up), 1.32 and all of it (1.82x).
+  - Finer probes alone do not get there: 1 m probes over the whole view (a 64 x 64 x 32 lattice, 3.6 ms) leave the
+    darkest tenth at 1.47x; 1, 2 and 8 m cascades 1.64x.
+  - But the game never shows the probes' light alone: its composite takes AO x max(1, (AO a + b) AO + c) x (AmbiguousLightB
+    + m B) (the multi-bounce factor read from its DXIL: Unreal's AOMultiBounce over the AO), the AO ours. As the
+    composite shows it, with today's 100 cm AO: -11%, -2%, +28% at the tiles' 10th, 50th and 90th percentiles, the
+    darkest tenth 1.35x. With the AO's radius k times the spacing of the cascade that serves the point: k = 0.5
+    -12%, -2%, +18%, 1.22x; 0.75 -17%, -4%, +13%, 1.14x; 1.0 -20%, -5%, +9%, 1.08x; 1.5 -27%, -6%, +1%, 0.94x. (With
+    1, 2 and 8 m cascades no better: k = 1 -28%, -7%, +3%, 1.05x.)
+  *Build 5 of the probes (2026-11-22).* Design: the AO's radius follows the probes' spacing. While the probes light the
+  picture, a pixel's AO radius is `ProbesAoSpacing` (default 1.0) times the spacing of the probe cascades that serve its
+  point, blended over the cascades' fade as the probes' sampling blends their light (no seam where one hands over to
+  the next): 1 m near the camera as today, 4 m beyond 14 m across or 6 m up, 16 m beyond 56 m and 24 m. The AO pass
+  gets the cascades' spacings and reach in its constants (src/probes.hpp's kSpacing and kDims, one source); the near
+  field stays exactly as it is. `ProbesAoRadius` goes.
+  Checks, set before any data (offline):
+  1. The near field unchanged: where the finest cascade alone serves a point, the AO is the fixed 100 cm one's to the
+     bit (the same rays).
+  2. The light as the composite shows it (the probes' light x the add-on's own AO pass with the rule, converged, x the
+     composite's multi-bounce factor) on Kalm's whole view against the reference: the darkest tenth at most 1.15x (today
+     1.35x), the 90th percentile at most +15% (+28%), the 10th at least -22% (-11%), the median within 6%. The AO pass
+     traces the environment alone there, as the reference does (amended before any data: the add-on's takes the
+     characters too, which the reference has no light of, and the experiment's AO with them put the 10th percentile at
+     -24% where without it was -20%); a trace mask in its constants (0, the add-on's: what casts) lets the test say so.
+  3. Cost: the AO pass at the add-on's 2 rays a pixel on Kalm's whole view at most 0.15 ms over the fixed 100 cm.
+  In game (session 41, after this build): covered places (under the deck's towers and awnings, the lounge) darker
+  than with build 4, toward what the reference says, by the user's eye and the A/B against the game's light; and build
+  4's marks (the wedges, the market's flicker against DDGI's, the first F2's settling).
+  Build 5 built 2026-11-22 (`ao.hlsl`'s RadiusAt and a trace mask, `screen_pass` constants 12 -> 20, `probes.hpp`'s
+  CascadesForAo, `ProbesAoSpacing` in place of `ProbesAoRadius`; the tests' AO pass shared in `tests/ao_trace.hpp`),
+  against its checks:
+  1. The near field, PASSED: on the 965,930 pixels the finest cascade alone serves, the AO is the fixed 100 cm one's bit
+     for bit; lighter than it nowhere; on the other 1.1 M pixels its mean 0.633 against 0.784.
+  2. The light as the composite shows it, PASSED: -21.1%, -4.7%, +8.8% at the tiles' 10th, 50th and 90th percentiles
+     (bounds -22%, 6%, +15%), the darkest tenth 1.086x (bound 1.15x); with build 4's 100 cm AO -10.6%, -2.1%, +28.1%,
+     1.349x. Checks 1 and 3 of the probes' brief now measure this light (the probes' own reported beside it, its
+     darkest tenth 1.845x): every bounce 1.086x against one bounce's 0.875x where it is darkest.
+  3. Cost, PASSED: the AO pass at 2 rays a pixel 0.523 ms against 0.424 ms (+0.10, bound 0.15).
+  The converged AO has no seam where the 1 m radius hands over to the 4 m (the plaza's ground darkens smoothly across the
+  band); the covered places farther off (the stall's interior, under the arches) take the deeper occlusion. Open: the
+  scrolling check (4) on the whole view, 8.9% a frame at the 99th percentile against 5% (the 4 m probes scrolled in
+  stepping the light; the partial scene had 2.9%), reported (`--report-light`) until fixed. In game the AO takes the
+  characters too: a long radius round people far off is to be watched (dark rims round a crowd).
   Next, *lamps*: light from the game's own lamps and from glowing surfaces at the probes' hits. Whether the deck's
   ceiling lamps are lights the game draws or only in its bake is not known yet (the captures' light draws, above).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),

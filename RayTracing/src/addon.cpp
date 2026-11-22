@@ -550,14 +550,18 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
         std::lock_guard lock(g_ao_skip_mutex);
         ao_why = g_ao_skip_why;
       }
+      char spacing_text[48];
+      snprintf(spacing_text, sizeof(spacing_text), "%.2f x the probes' spacing", g_probes_ao_spacing);
+      const std::string ao_radius_now =
+          ProbesLight() ? std::string(spacing_text) : std::to_string(static_cast<int>(g_ao_radius)) + " cm";
       const uint64_t resolves = g_ao_resolves.load(), readers = g_ao_first_readers.load(),
                      passes = g_ao_passes.load(), skipped = g_ao_skipped.load();
       snprintf(line, sizeof(line),
-               "AO %s (%u rays a pixel, radius now %.0f cm, strength %.2f, power %.2f): the game's resolves %llu, "
+               "AO %s (%u rays a pixel, radius now %s, strength %.2f, power %.2f): the game's resolves %llu, "
                "first readers after them %llu, our passes %llu, skipped %llu%s%s. Pipelines: AO resolves %u, AO "
                "readers %u, their layouts not understood %u.",
                !g_screen_ready ? "not available" : g_ao_enabled ? "ours" : "the game's", g_ao_rays,
-               ProbesLight() ? g_probes_ao_radius : g_ao_radius,  // as the AO's pass takes it (addon_passes.cpp)
+               ao_radius_now.c_str(),  // as the AO's pass takes it (addon_passes.cpp)
                g_ao_strength, g_ao_power, static_cast<unsigned long long>(resolves - last_resolves),
                static_cast<unsigned long long>(readers - last_readers),
                static_cast<unsigned long long>(passes - last_passes),
@@ -712,7 +716,7 @@ void Initialize(HMODULE module) {
   g_probe_settings.rays = static_cast<uint32_t>(
       std::clamp(ReadIniInt(L"ProbeRays", static_cast<int>(g_probe_settings.rays)), 16,
                  static_cast<int>(ff7rt::probes::kMaxRays)));
-  g_probes_ao_radius = std::clamp(ReadIniFloat(L"ProbesAoRadius", 100.0f), 10.0f, 5000.0f);
+  g_probes_ao_spacing = std::clamp(ReadIniFloat(L"ProbesAoSpacing", 1.0f), 0.1f, 4.0f);
   g_settings.frame_scene = g_sun_enabled || g_ao_enabled || GiTraces();
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
@@ -753,7 +757,8 @@ void Initialize(HMODULE module) {
                                        " in three cascades (1, 4 and 16 m apart), " +
                                        std::to_string(g_probe_settings.rays) +
                                        " rays an update; the AO's radius " +
-                                       std::to_string(static_cast<int>(g_probes_ao_radius)) + " cm while they light"
+                                       std::to_string(g_probes_ao_spacing).substr(0, 4) +
+                                       " times their spacing while they light"
                              : g_gi_reuse ? std::string(", one ray a pixel, each pixel's light reused by its neighbours")
                                           : ", " + std::to_string(g_gi_rays) + " rays a pixel, no reuse");
     Log(reshade::log::level::info, std::string("Loaded, built from commit " FF7RT_COMMIT "; ") + sun + "; " + ambient +

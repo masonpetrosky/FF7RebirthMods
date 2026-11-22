@@ -21,6 +21,15 @@ constexpr int kDims[3] = {32, 32, 16};  // probes across, across, up
 constexpr uint32_t kProbesPerCascade = 32 * 32 * 16;
 constexpr uint32_t kProbes = kCascades * kProbesPerCascade;
 constexpr float kSpacing[kCascades] = {100.0f, 400.0f, 1600.0f};  // cm
+static_assert(kCascades == 3, "ao.hlsl's RadiusAt takes three cascades");
+
+// For the AO's radius while the probes light the picture (ao.hlsl, RadiusAt; the probes' build 5): the cascades'
+// spacings (cm) and their reach, kDims / 2 - 2 cells each way from the camera, as probes.hlsl's ProbesIrradiance measures
+// it.
+inline void CascadesForAo(float spacings[kCascades], float reach[3]) {
+  for (uint32_t c = 0; c < kCascades; ++c) spacings[c] = kSpacing[c];
+  for (int a = 0; a < 3; ++a) reach[a] = static_cast<float>(kDims[a] / 2 - 2);
+}
 constexpr uint32_t kIrradianceBytes = 8 * 8 * 8, kDistanceBytes = 16 * 16 * 4, kStateBytes = 32, kRayBytes = 16;
 constexpr uint32_t kMaxRays = 256;
 // A probe's rays that never turn, after its turned ones: its state's alone (on or off, its move), so a still scene
