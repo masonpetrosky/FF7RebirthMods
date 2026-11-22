@@ -390,9 +390,9 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
   if (g_probes_test_key != 0 && KeyPressed(g_probes_test_key, probes_test_key_down)) {
     const uint32_t mode = (g_probe_sample_mode.load() + 1) % 3;
     g_probe_sample_mode = mode;
-    Log(reshade::log::level::info, mode == 0   ? "The probes' sampling: DDGI's (every probe round a point)."
-                                   : mode == 1 ? "The probes' sampling: probes behind a surface excluded where "
-                                                 "those in front light it."
+    Log(reshade::log::level::info, mode == 0   ? "The probes' sampling: those behind a surface left out where those "
+                                                 "in front light it (the default)."
+                                   : mode == 1 ? "The probes' sampling: DDGI's (every probe round a point)."
                                                : "The probes' sampling: the share of the weight behind the surface "
                                                  "shown as a grey.");
   }

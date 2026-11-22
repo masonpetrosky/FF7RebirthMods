@@ -30,6 +30,9 @@ prints each one's verdict (outputs in `build\test_output\`); `tools/run_tests.sh
 validation, which every change passes before it is committed. `tools/test_baseline.py save` keeps a passing run as the
 baseline of its mode (with or without `--gbv`: the frame counts differ) and `diff` compares the next run of that mode
 with it, test by test, the measured times aside: a change that should not move a number shows that it did not.
+The tests' scene holds a third of Kalm's view (the depth it gives is within 1% of the game's on 33% of the pixels: the
+road, the market stall and most facades are missing), so a measure of the light over the view means something only on
+the pixels it holds: `probes_test` checks there and reports every pixel's beside it.
 
 ## Working on the game
 

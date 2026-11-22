@@ -78,7 +78,7 @@ void OnReshadeOverlay(effect_runtime*) {
     if (unfit && any_ours) ImGui::TextUnformatted("This view: the game's (our scene does not fit it)");
     const uint32_t mode = g_probe_sample_mode.load(std::memory_order_relaxed);
     if (g_probes_test_key != 0 && mode != 0)
-      ImGui::TextUnformatted(mode == 1 ? "Probes test: those behind a surface excluded"
+      ImGui::TextUnformatted(mode == 1 ? "Probes test: every probe (DDGI's)"
                                        : "Probes test: their share behind the surface shown");
   }
   ImGui::End();

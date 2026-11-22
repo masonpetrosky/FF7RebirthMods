@@ -1859,9 +1859,9 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   *Build 4 of the probes (after session 40).* Design:
   - The pixels' sampling leaves out the probes behind the surface where those in front light it (build 3's mode 1, now
     the default: Kalm 1.091x in the darkest tenth against DDGI's 1.096x), behind judged by the surface's flat normal
-    (the depth's geometric normal, not the G-buffer's) with a margin of 0.02 spacings; the probes' own lookups at
-    their rays' hits keep every probe (excluded there, Kalm's darkest tenth rose to 1.122x). The tests' key cycles
-    this, DDGI's sampling and the share view.
+    (the depth's geometric normal, not the G-buffer's) with a margin (0.02 spacings planned, 0.1 built: below); the
+    probes' own lookups at their rays' hits keep every probe (excluded there, Kalm's darkest tenth rose to 1.122x).
+    The tests' key cycles this, DDGI's sampling and the share view.
   - New probes settle faster: a probe's hysteresis is the running mean's, n / (n + 1) after n updates in its cell, up
     to the 0.97 (as before, the first update whole): the later bounces, which each update carries one more of, come
     in within a few updates instead of over the 33 the 0.97 alone takes.
@@ -1873,8 +1873,49 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   3. Cost: at most 0.05 ms over build 3's (0.84 ms on Kalm).
   In game (session 41): at the same spot by the white line, no wedges and no blotches with the default (against DDGI's
   and the game's); the settling after F2 shorter by the user's eye.
-  Next, *lamps*: light from the game's own lamps and from glowing surfaces at the probes' hits (the deck's ceiling
-  lamps light nothing in the base game; ours would), its design from a capture of how the game draws them.
+  Build 4 built 2026-11-22 (`probes.hlsl`, `probes.cpp`; `probes_test`), against its checks:
+  1. The sampling, FAILED as set; the test corrected. On every pixel of Kalm's view the darkest tenth rose to 1.116x
+     the reference (DDGI's sampling in the same build 1.096x, build 2's exactly), check 3 failed (every bounce 1.116x
+     against one bounce's 0.915x), and the steadiness at the same frames was 0.11% / 2.14% (build 2 0.10% / 1.79%).
+     Why the darkest tenth moved: the tests' scene holds a third of the view's surfaces (the depth it gives is within
+     1% of the game's on 33% of the pixels: the road, the market stall and most facades are missing, and nearly all the
+     darkest tenth's tiles are on them), so there the probes "behind" the game's surface are in the open in our scene
+     and leaving them out means nothing. Checks 1 and 3 now hold on the pixels the scene holds (every pixel's
+     reported), for every build alike. There the default is -1.2% at the median against DDGI's -2.4%, -7.9% and +6.4%
+     at the 10th and 90th percentiles (DDGI's -10.0%, +5.8%), the darkest tenth 1.056x (1.054x): within 1%; check 3
+     passes (1.056x against one bounce's 0.879x). The steadiness: one pair of frames is a poor sample (over 32 pairs
+     the 99.9th percentile runs from 0.7% to 5.2%), so it was measured over 32. On the pixels the scene holds the
+     default's relative RMS is 0.00116 against DDGI's 0.00113 (+3%), its 99.9th percentile 2.10% against 1.96% (+7%).
+     All of it comes from the probes left out: where 20-60% of a pixel's weight was behind, it flickers 1.2-1.35x
+     DDGI's, because fewer probes average their noise in. None of it comes from the warm-up (with it and without, the
+     same to the last digit), and the margin barely moves it (0.02, 0.1 and 0.15 spacings: 0.00119, 0.00116,
+     0.00116). Taken: 0.1 spacings. (Session 40's "20 cm below the planks" was an example, not a measurement: the
+     deck's own scene, below, measures it.) The +3% and +7% are a known cost, measured in game at the market.
+  2. Settling, PASSED: after 10 updates of the finest probes the light 0.4% off the converged at the median (build 3's
+     code 3.75%).
+  3. Cost, PASSED: 0.845-0.875 ms over runs (build 3 0.835-0.864).
+  The test from now: `--sample-mode 1` runs every check with DDGI's sampling, `--steady-pairs N` reports check 2 over
+  N pairs of frames, and `--images` also writes DDGI's light, the share behind, the reference, our scene's depth and
+  (with pairs) each pixel's flicker.
+  In game (session 41), marks set before it:
+  - At the white line: no wedges and no blotches with the default (`switch_modes.py` at the spot: the default against
+    DDGI's and the game's, the mean frames cropped at full size).
+  - At the market (session 39's spot): the default's flicker on the still pixels at most 1.1x DDGI's at the 99th
+    percentile (offline +7% at the 99.9th), against the A/A of the default with itself (FF7RebirthMods'
+    `noise_session.py --toggle ddgi=0x7F --back 2 --rounds 2`: the default's three base states give the A/A; one
+    16-frame pass is not enough, session 40's two passes of one state differed 3x at the 99th percentile).
+  - The first F2: settled within about a second by the user's eye.
+  Before session 41 (the user, 2026-11-22: "It seems like we are guessing about a lot of stuff", decompiling more
+  welcome), the tests' scenes completed from the captures we have, so that nothing about them is guessed:
+  - Kalm's: its main view draws the environment in nine base pass dispatches (11435-11623, about 20 rendering
+    groups, `captures/group_map_f8775.json`), and the tests' fake game replays one chain (groups 12-13, drawn at
+    11450): every chain and its dispatch replayed.
+  - The cruise ship's capture 7739 as a scene of its own, where the planks' meshes, the probes under them and the
+    wedges can be seen offline, and the default checked against them before the user tests it.
+  - The game's lights listed from both captures (each light draw's DeferredLightUniforms against the lamp meshes and
+    the glowing materials), for the lamps.
+  Next, *lamps*: light from the game's own lamps and from glowing surfaces at the probes' hits. Whether the deck's
+  ceiling lamps are lights the game draws or only in its bake is not known yet (the captures' light draws, above).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

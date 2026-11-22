@@ -66,8 +66,8 @@ inline int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT, g_gi_key = VK_F2;
 inline bool g_show_state = false;
 
 // ProbesTestKey (0: none; F16 in the test sessions' ini, a key no keyboard here has, for the tools): cycles the probes'
-// pixel sampling (probes.hpp, Settings::sample_mode: DDGI's, those behind a surface excluded, their share shown), for
-// session 39's wedges along the deck's seams.
+// pixel sampling (probes.hpp, Settings::sample_mode: the default, those behind a surface left out where those in front
+// light it; DDGI's every probe; their share shown), the A/B of session 40's wedges along the deck's seams.
 inline int g_probes_test_key = 0;
 inline std::atomic<uint32_t> g_probe_sample_mode{0};
 

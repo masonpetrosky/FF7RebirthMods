@@ -127,8 +127,6 @@ shader(kGiReuseCount gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1 ACCUMULATE=1 COUNT=1)
 shader(kProbeTrace probes.hlsl cs_6_5 Trace PROBE_TRACE=1)
 shader(kProbeBlend probes.hlsl cs_6_5 Blend PROBE_BLEND=1)
 shader(kProbeSample probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1)
-shader(kProbeSampleModes probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1 SAMPLE_MODES=1)  # the tests' key's modes in game
-shader(kProbeSampleModesAccumulate probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1 SAMPLE_MODES=1 ACCUMULATE=1)
 shader(kProbeSampleAccumulate probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1 ACCUMULATE=1)
 # tests/gi_test.cpp's own passes: the reference and the hit normals.
 shader(kGiReference ../tests/gi_reference.hlsl cs_6_5 Reference REFERENCE=1)

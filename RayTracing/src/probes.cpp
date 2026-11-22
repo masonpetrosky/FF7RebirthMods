@@ -10,8 +10,6 @@
 #include "kProbeBlend.h"
 #include "kProbeSample.h"
 #include "kProbeSampleAccumulate.h"
-#include "kProbeSampleModes.h"
-#include "kProbeSampleModesAccumulate.h"
 #include "kProbeTrace.h"
 
 namespace ff7rt::probes {
@@ -36,7 +34,7 @@ struct ProbeConstants {
   float padding3[2];
 };
 static_assert(sizeof(ProbeConstants) == 240, "probes.hlsl's ProbeConstants");
-constexpr uint32_t kOneBounce = 1, kBehindExcluded = 2, kShowBehind = 4;  // probes.hlsl's probe_flags
+constexpr uint32_t kOneBounce = 1, kAllProbes = 2, kShowBehind = 4;  // probes.hlsl's probe_flags
 constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped for good (frames in flight use a few)
 
 // The root signature's parameters (probes.hlsl's registers).
@@ -51,9 +49,6 @@ ID3D12PipelineState* g_trace = nullptr;
 ID3D12PipelineState* g_blend = nullptr;
 ID3D12PipelineState* g_sample = nullptr;
 ID3D12PipelineState* g_sample_accumulate = nullptr;
-ID3D12PipelineState* g_sample_modes = nullptr;  // the tests' key's modes (Settings::sample_mode above 0)
-ID3D12PipelineState* g_sample_modes_accumulate = nullptr;  // and their tests' form
-uint32_t g_sample_mode_last = 0;                // the last update's (the sampling's)
 ID3D12Resource* g_rays = nullptr;
 ID3D12Resource* g_irradiance = nullptr;
 ID3D12Resource* g_distance = nullptr;
@@ -146,13 +141,6 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_sample_accumulate = compute::MakePipeline(device, g_root, kProbeSampleAccumulate, sizeof(kProbeSampleAccumulate),
                                               "the probes' light (tests' form)", error);
   if (g_sample_accumulate == nullptr) return false;
-  g_sample_modes = compute::MakePipeline(device, g_root, kProbeSampleModes, sizeof(kProbeSampleModes),
-                                         "the probes' light (the tests' key's modes)", error);
-  if (g_sample_modes == nullptr) return false;
-  g_sample_modes_accumulate =
-      compute::MakePipeline(device, g_root, kProbeSampleModesAccumulate, sizeof(kProbeSampleModesAccumulate),
-                            "the probes' light (the tests' key's modes, tests' form)", error);
-  if (g_sample_modes_accumulate == nullptr) return false;
   g_max_updated = max_updated;
   g_max_rays = std::min(max_rays, kMaxRays);
   const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -190,13 +178,12 @@ void Shutdown() {
   g_constants_mapped = nullptr;
   for (IUnknown* p : {static_cast<IUnknown*>(g_trace), static_cast<IUnknown*>(g_blend),
                       static_cast<IUnknown*>(g_sample), static_cast<IUnknown*>(g_sample_accumulate),
-                      static_cast<IUnknown*>(g_sample_modes), static_cast<IUnknown*>(g_sample_modes_accumulate),
                       static_cast<IUnknown*>(g_root),
                       static_cast<IUnknown*>(g_rays), static_cast<IUnknown*>(g_irradiance),
                       static_cast<IUnknown*>(g_distance), static_cast<IUnknown*>(g_state),
                       static_cast<IUnknown*>(g_constants)})
     compute::Release(p);
-  g_trace = g_blend = g_sample = g_sample_accumulate = g_sample_modes = g_sample_modes_accumulate = nullptr;
+  g_trace = g_blend = g_sample = g_sample_accumulate = nullptr;
   g_root = nullptr;
   g_rays = g_irradiance = g_distance = g_state = g_constants = nullptr;
   g_constants_last = 0;
@@ -253,7 +240,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   k.hysteresis = settings.hysteresis;
   k.rays = std::min(settings.rays, g_max_rays);
   k.updated = std::min(first, g_max_updated);
-  k.probe_flags = (settings.one_bounce ? kOneBounce : 0) | (settings.sample_mode == 1 ? kBehindExcluded : 0) |
+  k.probe_flags = (settings.one_bounce ? kOneBounce : 0) | (settings.sample_mode == 1 ? kAllProbes : 0) |
                   (settings.sample_mode == 2 ? kShowBehind : 0);
   k.max_distance = settings.max_distance;
   memcpy(k.centre, camera, sizeof(k.centre));
@@ -265,7 +252,6 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   g_constants_last = g_constants->GetGPUVirtualAddress() + uint64_t{slot} * 256;
   g_updated_last = k.updated;
   g_rays_last = k.rays;
-  g_sample_mode_last = settings.sample_mode;
   if (k.updated == 0 || k.rays == 0) return;
   Bind(list, in, g_constants_last, 0);
   list->SetPipelineState(g_trace);
@@ -290,9 +276,7 @@ void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, co
 void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
   Bind(list, in, g_constants_last, out);
-  const bool modes = g_sample_mode_last != 0;
-  list->SetPipelineState(out != 0 ? (modes ? g_sample_modes_accumulate : g_sample_accumulate)
-                                  : (modes ? g_sample_modes : g_sample));
+  list->SetPipelineState(out != 0 ? g_sample_accumulate : g_sample);
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
 }
 

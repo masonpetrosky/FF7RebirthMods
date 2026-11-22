@@ -22,9 +22,22 @@
 //   6. Cost on Kalm, timestamps, reported per part on the add-on's schedule: the rays (and the rays without the probes'
 //      light at their hits), the blend, the sampling.
 // (Check 5, the composite's patch, is tests/composite_test.cpp's.)
+// Checks 1 and 3 hold on the pixels whose surface the tests' scene holds (the depth our scene gives within 1% of the
+// game's), every pixel's are reported: the tests' part of Kalm holds a third of the view's surfaces (found at the
+// probes' build 4: the road, the market stall and most facades are missing from it), so elsewhere the probes light a
+// surface our scene does not have (behind its plane nothing, the reference's paths starting in the open). Check 2 is
+// reported on them too.
 // probes_test <the ten paths of tests/gi_scene.hpp> [--gbv] [--images <prefix>] [--rays <a probe's rays an update>]
 //   [--lift <along the normal> <toward the camera>] (spacings: probes::Settings's normal_lift and view_lift)
-//   --images: PFM pictures (linear RGB): <prefix>_probes.pfm (PreExposure x the probes' light), _one_bounce.pfm.
+//   [--sample-mode <probes::Settings::sample_mode for every check: 0 the default, 1 DDGI's every probe>]
+//   [--steady-pairs <n>: check 2's measure over n consecutive pairs of frames, reported (its spread between frames;
+//   the checks after it then start n - 1 frames later)]
+//   --images: PFM pictures (linear RGB): <prefix>_probes.pfm (PreExposure x the probes' light), _one_bounce.pfm,
+//   _every_probe.pfm (DDGI's sampling, the tests' key's mode 1), _behind.pfm (mode 2: the share of the weight behind
+//   the surface, 1 white), _reference.pfm (the reference of every bounce, at every fourth pixel each way) and
+//   _our_depth.pfm (the device depth our scene gives, 0 where it has nothing: against the game's depth, the pixels
+//   whose surface the tests' part of Kalm holds); with --steady-pairs, _flicker.pfm (each pixel's RMS relative change
+//   a frame over the pairs).
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -82,11 +95,16 @@ int main(int argc, char** argv) {
   std::string images;
   uint32_t rays = ff7rt::probes::Settings{}.rays;
   float lift[2] = {ff7rt::probes::Settings{}.normal_lift, ff7rt::probes::Settings{}.view_lift};
+  uint32_t sample_mode = 0, steady_pairs = 1;
   for (int i = 11; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--images" && i + 1 < argc) images = argv[++i];
     if (std::string(argv[i]) == "--rays" && i + 1 < argc)
       rays = std::clamp(static_cast<uint32_t>(std::atoi(argv[++i])), 1u, ff7rt::probes::kMaxRays);
+    if (std::string(argv[i]) == "--steady-pairs" && i + 1 < argc)
+      steady_pairs = std::clamp(static_cast<uint32_t>(std::atoi(argv[++i])), 1u, 256u);
+    if (std::string(argv[i]) == "--sample-mode" && i + 1 < argc)
+      sample_mode = std::min(static_cast<uint32_t>(std::atoi(argv[++i])), 1u);
     if (std::string(argv[i]) == "--lift" && i + 2 < argc) {
       lift[0] = static_cast<float>(std::atof(argv[++i]));
       lift[1] = static_cast<float>(std::atof(argv[++i]));
@@ -253,10 +271,12 @@ int main(int argc, char** argv) {
   every.rays = rays;
   every.normal_lift = lift[0];
   every.view_lift = lift[1];
+  every.sample_mode = sample_mode;
   ff7rt::probes::Settings game_schedule = every;  // the add-on's
   for (uint32_t c = 0; c < ff7rt::probes::kCascades; ++c) game_schedule.periods[c] = ff7rt::probes::Settings{}.periods[c];
-  std::printf("the probes: %u rays an update, a point lifted %.3f spacings along its normal and %.3f toward the camera\n",
-              rays, lift[0], lift[1]);
+  std::printf("the probes: %u rays an update, a point lifted %.3f spacings along its normal and %.3f toward the camera; "
+              "the pixels' sampling %s\n",
+              rays, lift[0], lift[1], sample_mode == 0 ? "the default" : "DDGI's every probe (--sample-mode 1)");
   uint32_t frame = 0;
   const auto update = [&](const ff7rt::probes::Settings& s, uint32_t frames_count, const float* at) {
     for (uint32_t f = 0; f < frames_count; f += 8)
@@ -351,6 +371,7 @@ int main(int argc, char** argv) {
     check(switches == 0 && moves == 0, "probes switch themselves on or off, or move, with the view still");
   }
 
+  std::vector<float> our_depth;  // the depth our scene gives (OurDepth), kept for --images
   // Build 2's check 2, the verdict on our scene's fit (src/scene_fit.cpp): the depth our scene gives
   // (tests/gi_reference.hlsl, OurDepth) fits, judgement after judgement (the game's own depth of Kalm does not fit the
   // tests' scene, which holds only part of the town: reported); a wall 3 m in front of the camera (our surfaces farther
@@ -390,6 +411,7 @@ int main(int argc, char** argv) {
       traced->Release();
       depths[0].resize(pixels);
       for (size_t p = 0; p < pixels; ++p) depths[0][p] = values[p * 4];
+      our_depth = depths[0];
     }
     const double wall_cm[2] = {300, 9000};
     for (int i = 0; i < 2; ++i) depths[1 + i].assign(pixels, device_z_at(wall_cm[i]));
@@ -496,6 +518,26 @@ int main(int argc, char** argv) {
       ff7rt::compute::Release(r);
   }
 
+  // The pixels whose surface the tests' scene holds: the depth our scene gives within 1% of the game's distance (reverse
+  // Z: the distance goes as 1 / z), the game's depth read as tests/textures.hpp's DepthTexture reads it.
+  std::vector<uint8_t> fits(pixels, 0);
+  size_t fitting = 0, surfaces = 0;
+  {
+    const std::vector<uint8_t> raw = ff7rt::test::ReadFile(std::filesystem::path(argv[2]) / "depth_11450.bin");
+    for (size_t p = 0; p < pixels && raw.size() >= pixels * 8 && p < our_depth.size(); ++p) {
+      float game_z = 0;
+      memcpy(&game_z, raw.data() + p * 8, 4);
+      if (!(game_z > 0)) continue;
+      ++surfaces;
+      fits[p] = our_depth[p] > 0 && std::fabs(game_z / our_depth[p] - 1) <= 0.01f;
+      fitting += fits[p];
+    }
+    std::printf("the pixels whose surface the tests' scene holds (ours within 1%% of the game's depth): %zu of %zu "
+                "(%.1f%%)\n",
+                fitting, surfaces, surfaces > 0 ? 100.0 * static_cast<double>(fitting) / static_cast<double>(surfaces) : 0.0);
+    check(fitting >= pixels / 10, "too few pixels whose surface the tests' scene holds to report on them");
+  }
+
   // The reference of every bounce at every fourth pixel each way: 32 dispatches of 32 paths, to the brief's 6 hits; and
   // to 16 (the light past the sixth bounce, reported).
   constexpr uint32_t kStep = 4, kRefDispatches = 32, kRefSamples = 32;
@@ -526,7 +568,8 @@ int main(int argc, char** argv) {
     bool valid = false;
     double ratio = 0, reference = 0;
   };
-  const auto tiles_of = [&](const std::vector<float>& values, const std::vector<float>& reference) {
+  const auto tiles_of = [&](const std::vector<float>& values, const std::vector<float>& reference,
+                            const std::vector<uint8_t>* mask = nullptr) {
     constexpr uint32_t kTile = 64;
     const uint32_t tiles_x = (width + kTile - 1) / kTile, tiles_y = (height + kTile - 1) / kTile;
     std::vector<double> ours_tile(size_t{tiles_x} * tiles_y, 0), ref_tile(ours_tile.size(), 0);
@@ -536,7 +579,7 @@ int main(int argc, char** argv) {
         const float* r = reference.data() + (size_t{j} * ref_w + i) * 4;
         const uint32_t x = i * kStep + kStep / 2, y = j * kStep + kStep / 2;
         const float* v = values.data() + (size_t{y} * width + x) * 4;
-        if (r[3] <= 0 || v[3] <= 0) continue;
+        if (r[3] <= 0 || v[3] <= 0 || (mask != nullptr && (*mask)[size_t{y} * width + x] == 0)) continue;
         const size_t t = size_t{y / kTile} * tiles_x + x / kTile;
         ref_tile[t] += Luminance(r[0], r[1], r[2]) / r[3];
         ours_tile[t] += Luminance(v[0], v[1], v[2]) / v[3];
@@ -571,14 +614,9 @@ int main(int argc, char** argv) {
                 "10th, 50th, 90th percentiles %+.3f %+.3f %+.3f; in the darkest tenth (%zu tiles) ours over the "
                 "reference %.3f at the median\n",
                 ratios.size(), p10, median, p90, dark_ratios.size(), dark_median);
-    check(ratios.size() > 100 && std::fabs(median) <= 0.10 && std::fabs(p10) <= 0.25 && std::fabs(p90) <= 0.25,
-          "the probes are off the reference of every bounce (10% at the median, 25% at the 10th or 90th percentile)");
-    check(dark_median <= 1.5, "the probes leak light into the darkest tiles (more than 1.5x the reference)");
     std::printf("3. every bounce counts: in the darkest tenth, one bounce over the reference %.3f at the median, every "
-                "bounce %.3f\n",
+                "bounce %.3f (every pixel's, reported: the checks are on the pixels the tests' scene holds, below)\n",
                 dark_one_median, dark_median);
-    check(std::fabs(dark_median - 1) < std::fabs(dark_one_median - 1),
-          "every bounce is no nearer the reference than one bounce where it is darkest");
     // The light past the sixth bounce: ours over the reference to 16 hits, in every tile and the same darkest tenth.
     const std::vector<Tile> long_tiles = tiles_of(light, ref_long);
     std::vector<double> long_ratios, long_dark, extra_dark;
@@ -612,29 +650,122 @@ int main(int argc, char** argv) {
                 Percentile(oo_all, 0.5), Percentile(oo_dark, 0.5), Percentile(gain_ref_dark, 0.5),
                 Percentile(gain_ours_dark, 0.5));
   }
+  // Checks 1 and 3 on the pixels whose surface the tests' scene holds: the same measures, a tile counted with at least
+  // 64 of the reference's pixels there; the darkest tenth by those pixels' reference. `checked`: the default's (else
+  // reported only).
+  const auto fitting_report = [&](const char* what, const std::vector<float>& values, bool checked) {
+    const std::vector<Tile> t = tiles_of(values, ref, &fits), one_t = tiles_of(one_light, ref, &fits);
+    std::vector<double> ratios, references;
+    for (const Tile& x : t)
+      if (x.valid) {
+        ratios.push_back(x.ratio - 1);
+        references.push_back(x.reference);
+      }
+    const double dark = Percentile(references, 0.1);
+    std::vector<double> dark_ratios, dark_one;
+    for (size_t i = 0; i < t.size(); ++i)
+      if (t[i].valid && t[i].reference <= dark) {
+        dark_ratios.push_back(t[i].ratio);
+        if (one_t[i].valid) dark_one.push_back(one_t[i].ratio);
+      }
+    std::printf("  %s, on the pixels the tests' scene holds: in %zu tiles ours over the reference minus 1 at the 10th, "
+                "50th, 90th percentiles %+.3f %+.3f %+.3f; in the darkest tenth (%zu tiles) %.3f at the median, one "
+                "bounce %.3f\n",
+                what, ratios.size(), Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9),
+                dark_ratios.size(), Percentile(dark_ratios, 0.5), Percentile(dark_one, 0.5));
+    if (!checked) return;
+    const double p10 = Percentile(ratios, 0.1), median = Percentile(ratios, 0.5), p90 = Percentile(ratios, 0.9);
+    const double dark_median = Percentile(dark_ratios, 0.5), dark_one_median = Percentile(dark_one, 0.5);
+    check(ratios.size() > 100 && std::fabs(median) <= 0.10 && std::fabs(p10) <= 0.25 && std::fabs(p90) <= 0.25,
+          "the probes are off the reference of every bounce (10% at the median, 25% at the 10th or 90th percentile)");
+    check(dark_median <= 1.5, "the probes leak light into the darkest tiles (more than 1.5x the reference)");
+    check(std::fabs(dark_median - 1) < std::fabs(dark_one_median - 1),
+          "every bounce is no nearer the reference than one bounce where it is darkest");
+  };
+  fitting_report("1. and 3.", light, true);
 
   // 2. Steady: the add-on's schedule for 8 frames, the light sampled after the 7th and the 8th.
   update(game_schedule, 7, camera);
   const std::vector<float> before = sample_light();
   update(game_schedule, 1, camera);
-  const std::vector<float> after = sample_light();
-  {
-    std::vector<double> relative;
-    double sq = 0, ref_sq = 0;
+  std::vector<float> after = sample_light();
+  // One frame's light against the frame before: the relative RMS and the 99.9th percentile of the pixels' relative
+  // change, on every pixel with light and on those whose surface the tests' scene holds.
+  struct Steadiness {
+    size_t count = 0, count_fits = 0;
+    double rms = 0, p999 = 0, rms_fits = 0, p999_fits = 0;
+  };
+  const auto steadiness = [&](const std::vector<float>& from, const std::vector<float>& to) {
+    std::vector<double> relative, relative_fits;
+    double sq = 0, ref_sq = 0, sq_fits = 0, ref_sq_fits = 0;
     for (size_t p = 0; p < pixels; ++p) {
-      if (before[p * 4 + 3] <= 0 || after[p * 4 + 3] <= 0) continue;
-      const double a = Luminance(before[p * 4], before[p * 4 + 1], before[p * 4 + 2]);
-      const double b = Luminance(after[p * 4], after[p * 4 + 1], after[p * 4 + 2]);
+      if (from[p * 4 + 3] <= 0 || to[p * 4 + 3] <= 0) continue;
+      const double a = Luminance(from[p * 4], from[p * 4 + 1], from[p * 4 + 2]);
+      const double b = Luminance(to[p * 4], to[p * 4 + 1], to[p * 4 + 2]);
       if (!(a > 0)) continue;
       relative.push_back(std::fabs(b - a) / a);
       sq += (b - a) * (b - a);
       ref_sq += a * a;
+      if (fits[p] == 0) continue;
+      relative_fits.push_back(std::fabs(b - a) / a);
+      sq_fits += (b - a) * (b - a);
+      ref_sq_fits += a * a;
     }
-    const double rms = ref_sq > 0 ? std::sqrt(sq / ref_sq) : 0, p999 = Percentile(relative, 0.999);
+    Steadiness r;
+    r.count = relative.size();
+    r.count_fits = relative_fits.size();
+    r.rms = ref_sq > 0 ? std::sqrt(sq / ref_sq) : 0;
+    r.p999 = Percentile(relative, 0.999);
+    r.rms_fits = ref_sq_fits > 0 ? std::sqrt(sq_fits / ref_sq_fits) : 0;
+    r.p999_fits = Percentile(relative_fits, 0.999);
+    return r;
+  };
+  {
+    const Steadiness st = steadiness(before, after);
     std::printf("2. steady: one frame's light against the frame before on %zu pixels: relative RMS %.4f, the 99.9th "
-                "percentile %.4f\n",
-                relative.size(), rms, p999);
-    check(relative.size() > pixels / 2 && rms <= 0.02 && p999 <= 0.10, "the probes' light is not steady");
+                "percentile %.4f; on the %zu the tests' scene holds %.4f, %.4f\n",
+                st.count, st.rms, st.p999, st.count_fits, st.rms_fits, st.p999_fits);
+    check(st.count > pixels / 2 && st.rms <= 0.02 && st.p999 <= 0.10, "the probes' light is not steady");
+  }
+  std::vector<float> flicker;  // per pixel, the RMS relative change a frame over the pairs (--images)
+  if (steady_pairs > 1) {  // the measure's spread between frames (--steady-pairs)
+    std::vector<double> rms[2], p999[2], change_sq(pixels, 0.0);
+    std::vector<uint32_t> changes(pixels, 0);
+    std::vector<float> last = after;
+    for (uint32_t k = 0; k < steady_pairs; ++k) {
+      std::vector<float> now = after;
+      if (k > 0) {
+        update(game_schedule, 1, camera);
+        now = sample_light();
+      }
+      const Steadiness st = steadiness(k > 0 ? last : before, now);
+      const std::vector<float>& from = k > 0 ? last : before;
+      for (size_t p = 0; p < pixels; ++p) {
+        if (from[p * 4 + 3] <= 0 || now[p * 4 + 3] <= 0) continue;
+        const double a = Luminance(from[p * 4], from[p * 4 + 1], from[p * 4 + 2]);
+        const double b = Luminance(now[p * 4], now[p * 4 + 1], now[p * 4 + 2]);
+        if (!(a > 0)) continue;
+        change_sq[p] += (b - a) * (b - a) / (a * a);
+        ++changes[p];
+      }
+      rms[0].push_back(st.rms);
+      p999[0].push_back(st.p999);
+      rms[1].push_back(st.rms_fits);
+      p999[1].push_back(st.p999_fits);
+      last = std::move(now);
+    }
+    after = last;
+    flicker.assign(pixels, 0.0f);
+    for (size_t p = 0; p < pixels; ++p)
+      if (changes[p] > 0) flicker[p] = static_cast<float>(std::sqrt(change_sq[p] / changes[p]));
+    for (int f = 0; f < 2; ++f) {
+      const double p999_median = Percentile(p999[f], 0.5), p999_low = Percentile(p999[f], 0.0),
+                   p999_high = Percentile(p999[f], 1.0), rms_median = Percentile(rms[f], 0.5);
+      std::printf("  over %u pairs of frames, %s: relative RMS %.5f at the median; the 99.9th percentile %.4f at the "
+                  "median, %.4f to %.4f\n",
+                  steady_pairs, f == 0 ? "every pixel" : "the pixels the tests' scene holds", rms_median, p999_median,
+                  p999_low, p999_high);
+    }
   }
 
   // 4. Scrolling: the camera moved 7.3 of the finest cells along x over 32 frames.
@@ -678,17 +809,19 @@ int main(int argc, char** argv) {
     probe_census("after the scroll");
   }
 
-  // The tests' key's modes (probes::Settings::sample_mode; in game for session 39's wedges along the deck's seams),
-  // reported: the share of a pixel's probe weight behind its surface (mode 2's grey over its white), and the light with
-  // the probes behind a surface left out where those in front light it (mode 1) against the reference as check 1's.
+  // The tests' key's modes (probes::Settings::sample_mode; in game for session 40's wedges along the deck's seams),
+  // reported: the share of a pixel's probe weight behind its flat surface (mode 2's grey over its white), and DDGI's
+  // every probe (mode 1) against the reference as check 1's (the default leaves those behind out where those in front
+  // light the point).
+  std::vector<float> every_probe, shown;  // kept for --images
   {
     ff7rt::probes::Settings modes = game_schedule;
     modes.sample_mode = 1;
     update(modes, 1, camera);
-    const std::vector<float> excluded = sample_light();
+    every_probe = sample_light();
     modes.sample_mode = 2;
     update(modes, 1, camera);
-    const std::vector<float> shown = sample_light();
+    shown = sample_light();
     std::vector<double> shares;
     for (size_t p = 0; p < pixels; ++p)
       if (shown[p * 4 + 3] > 0) shares.push_back(Luminance(shown[p * 4], shown[p * 4 + 1], shown[p * 4 + 2]) / 2000.0);
@@ -696,17 +829,46 @@ int main(int argc, char** argv) {
     for (const Tile& t : tiles)
       if (t.valid) references.push_back(t.reference);
     const double dark = Percentile(references, 0.1);
-    const std::vector<Tile> excluded_tiles = tiles_of(excluded, ref);
-    for (size_t i = 0; i < excluded_tiles.size(); ++i) {
-      if (!excluded_tiles[i].valid) continue;
-      ratios.push_back(excluded_tiles[i].ratio - 1);
-      if (tiles[i].valid && tiles[i].reference <= dark) dark_ratios.push_back(excluded_tiles[i].ratio);
+    const std::vector<Tile> every_tiles = tiles_of(every_probe, ref);
+    for (size_t i = 0; i < every_tiles.size(); ++i) {
+      if (!every_tiles[i].valid) continue;
+      ratios.push_back(every_tiles[i].ratio - 1);
+      if (tiles[i].valid && tiles[i].reference <= dark) dark_ratios.push_back(every_tiles[i].ratio);
     }
-    std::printf("the tests' key's modes: a pixel's probe weight behind its surface, its share at the median %.3f, the "
-                "90th percentile %.3f, the 99th %.3f; with those behind left out where those in front light it, ours "
-                "over the reference minus 1 at the median %+.3f, in the darkest tenth %.3f at the median\n",
+    std::printf("the tests' key's modes: a pixel's probe weight behind its flat surface, its share at the median %.3f, "
+                "the 90th percentile %.3f, the 99th %.3f; with every probe (DDGI's), ours over the reference minus 1 at "
+                "the median %+.3f, in the darkest tenth %.3f at the median\n",
                 Percentile(shares, 0.5), Percentile(shares, 0.9), Percentile(shares, 0.99), Percentile(ratios, 0.5),
                 Percentile(dark_ratios, 0.5));
+    fitting_report("every probe (DDGI's)", every_probe, false);
+  }
+
+  // Build 4's check 2, settling: the probes made again over the still scene; after 40 frames of the add-on's schedule
+  // (10 updates of the finest probes, 5 of the others) the light against the converged light (`light`, 256 frames of
+  // every probe), signed (below 0: still too dark) at the median, and its size at the median and the 90th percentile.
+  {
+    ff7rt::probes::Shutdown();
+    if (!ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) {
+      std::printf("the probes made again: %s\n", error.c_str());
+      return 2;
+    }
+    update(game_schedule, 40, camera);
+    const std::vector<float> early = sample_light();
+    std::vector<double> signed_apart, apart;
+    for (size_t p = 0; p < pixels; ++p) {
+      if (light[p * 4 + 3] <= 0 || early[p * 4 + 3] <= 0) continue;
+      const double a = Luminance(light[p * 4], light[p * 4 + 1], light[p * 4 + 2]);
+      const double b = Luminance(early[p * 4], early[p * 4 + 1], early[p * 4 + 2]);
+      if (!(a > 0)) continue;
+      signed_apart.push_back((b - a) / a);
+      apart.push_back(std::fabs(b - a) / a);
+    }
+    const double median_signed = Percentile(signed_apart, 0.5), median_apart = Percentile(apart, 0.5);
+    std::printf("settling: the probes made again, after 40 frames of the add-on's schedule (10 updates of the finest) "
+                "the light %+.4f off the converged at the median (its size %.4f at the median, %.4f at the 90th "
+                "percentile)\n",
+                median_signed, median_apart, Percentile(apart, 0.9));
+    check(apart.size() > pixels / 4 && median_apart <= 0.03, "new probes settle too slowly (3% off after 10 updates)");
   }
 
   // 6. Cost: the add-on's schedule's parts, the rays, the blend and the sampling (timestamps, the mean of 16 frames).
@@ -837,11 +999,30 @@ int main(int argc, char** argv) {
 
   if (!images.empty()) {
     for (const auto& [name, values] : {std::pair<const char*, const std::vector<float>*>{"_probes.pfm", &light},
-                                       std::pair<const char*, const std::vector<float>*>{"_one_bounce.pfm", &one_light}}) {
+                                       std::pair<const char*, const std::vector<float>*>{"_one_bounce.pfm", &one_light},
+                                       std::pair<const char*, const std::vector<float>*>{"_every_probe.pfm", &every_probe}}) {
       std::vector<float> rgb(pixels * 3, 0.0f);
       for (size_t p = 0; p < pixels; ++p)
         for (int c = 0; c < 3; ++c) rgb[p * 3 + c] = scene.pre_exposure * (*values)[p * 4 + c];
       WritePfm(images + name, width, height, rgb);
+    }
+    std::vector<float> share(pixels * 3, 0.0f), reference(size_t{ref_w} * ref_h * 3, 0.0f);
+    for (size_t p = 0; p < pixels; ++p)
+      for (int c = 0; c < 3; ++c) share[p * 3 + c] = shown[p * 4 + c] / 2000.0f;
+    WritePfm(images + "_behind.pfm", width, height, share);
+    for (size_t p = 0; p < size_t{ref_w} * ref_h; ++p)
+      if (ref[p * 4 + 3] > 0)
+        for (int c = 0; c < 3; ++c) reference[p * 3 + c] = scene.pre_exposure * ref[p * 4 + c] / ref[p * 4 + 3];
+    WritePfm(images + "_reference.pfm", ref_w, ref_h, reference);
+    std::vector<float> depth_rgb(pixels * 3, 0.0f);
+    for (size_t p = 0; p < pixels && p < our_depth.size(); ++p)
+      for (int c = 0; c < 3; ++c) depth_rgb[p * 3 + c] = our_depth[p];
+    WritePfm(images + "_our_depth.pfm", width, height, depth_rgb);
+    if (!flicker.empty()) {
+      std::vector<float> flicker_rgb(pixels * 3, 0.0f);
+      for (size_t p = 0; p < pixels; ++p)
+        for (int c = 0; c < 3; ++c) flicker_rgb[p * 3 + c] = flicker[p];
+      WritePfm(images + "_flicker.pfm", width, height, flicker_rgb);
     }
   }
 

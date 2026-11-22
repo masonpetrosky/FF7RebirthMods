@@ -16,8 +16,9 @@
 //   Blend (PROBE_BLEND): a thread group an updated probe. Its 6 x 6 irradiance texels: the rays' radiance weighted by
 //       the cosine to the texel's direction (the cosine-weighted mean radiance: irradiance over pi), its 14 x 14
 //       distance texels: the distance and its square (in spacings, at most kDistanceCap) weighted by the cosine to the
-//       50th power; each blended with the probe's previous by the hysteresis (none for a probe taking a new cell, less
-//       for a big change, a sudden jump damped), then the borders copied (octahedral: an edge mirrored about its
+//       50th power; each blended with the probe's previous by the hysteresis (none for a probe taking a new cell, the
+//       running mean's n / (n + 1) over its first updates up to it, less for a big change, a sudden jump damped), then
+//       the borders copied (octahedral: an edge mirrored about its
 //       middle, a corner from the opposite one) so a bilinear lookup never wraps; the turned rays alone (fixed
 //       directions blended in every update would print their pattern into the maps). Its state, from the fixed rays
 //       alone, so a still scene answers it the same way every update: classification (off while more than a quarter of
@@ -29,8 +30,9 @@
 //       cascade that holds the point (fading to the next over its last two cells, measured from the camera's own point
 //       so the fade moves smoothly as the lattice scrolls by whole cells); the 8 probes round it weighted by their
 //       trilinear position, their facing ((1 + cos)^2 / 4 + 0.2), their Chebyshev visibility from the point lifted off
-//       its surface (normal_lift along the normal, view_lift toward the camera, in spacings), small weights crushed;
-//       their irradiance blended as its square root (the tests' key's modes in game: ProbesIrradiance). B = PreExposure x it, the marker in alpha (composite_patch's
+//       its surface (normal_lift along the normal, view_lift toward the camera, in spacings), small weights crushed,
+//       those behind its flat surface only where those in front cannot light it (CascadeIrradiance); their
+//       irradiance blended as its square root. B = PreExposure x it, the marker in alpha (composite_patch's
 //       kProbes takes it for the game's probe light); where no cascade holds the point or no probe there is lit, B
 //       stays as SampleGI wrote it (the game's light). ACCUMULATE=1, the tests' form: added into Out (float4, .w 1).
 // All three do nothing in a frame whose view our scene does not fit (scene_fit.hlsl's verdict, u8) or before the sky's
@@ -197,9 +199,9 @@ float2 SampleDistance(uint p, float3 d) {
 }
 
 // The probes of cascade `ci` round the world point `world` (its surface's normal `n`, `v` toward the camera or the
-// ray's start): their weighted square-root irradiance and their weights; in the tests' modes' variant (SAMPLE_MODES)
-// in two sums, the probes on the side of the surface its normal faces (their offset from the point along the normal at
-// least 0) and those behind it, else all in the first.
+// ray's start): their weighted square-root irradiance and their weights. In the pixels' sampling (PROBE_SAMPLE) in two
+// sums: the probes on the side of the surface its flat normal `plane` faces (their offset from the point along it above
+// -kBehindMargin spacings) and those behind it; elsewhere all in the first.
 struct CascadeSums {
   float3 front;
   float front_weights;
@@ -207,14 +209,21 @@ struct CascadeSums {
   float behind_weights;
 };
 
-// The share of the weight a probe behind the surface keeps: all of it (DDGI's), or with kBehindExcluded (the tests'
-// key in game: session 39's wedges along the deck's seams, a suspect) a factor falling from 1 to 0 as the front's share
-// of the weight rises from 0 to kFrontShare. Kalm offline: excluded, its darkest tenth rose from 1.096x the reference to
-// 1.122x (the probes behind its enclosed spots' surfaces darken them rightly there).
-static const float kFrontShare = 0.25;
-static const uint kBehindExcluded = 2, kShowBehind = 4;  // probe_flags: the pixels' sampling (Sample) alone
+// The pixels' sampling: the probes behind the surface count by a factor falling from 1 to 0 as the front's share of
+// the weight rises from 0 to kFrontShare, so a probe behind a floor lights it only where nothing in front can (session
+// 40: the probes below the deck's planks, through the gaps between them, drew the saw-tooth along the seams; judged by
+// the G-buffer's normal-mapped normal the test blotched the planks, so by the depth's flat one). Behind means more than
+// kBehindMargin spacings behind its plane (relocation keeps a probe 0.2 spacings off a front face; how far below the
+// deck's planks its probes sit is not measured yet). On the pixels whose surface Kalm's test scene holds, nearer the
+// reference than DDGI's every probe (the median -1.2% against -2.4%, the darkest tenth 1.056x against 1.054x), at a
+// little steadiness: the probes behind averaged their noise in (relative RMS +3%, the 99.9th percentile +7%; build 4,
+// docs/plan.md). Left out at the probes' own rays' hits too it was further (1.122x), so those keep every probe.
+// probe_flags (the tests' key in game): kAllProbes, DDGI's every probe; kShowBehind, the share of the weight behind
+// as a grey of kShowLevel.
+static const float kFrontShare = 0.25, kBehindMargin = 0.1;
+static const uint kAllProbes = 2, kShowBehind = 4;
 
-CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v) {
+CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 plane) {
   const Cascade c = cascades[ci];
   const float3 p = world + (n * normal_lift + v * view_lift) * c.spacing;  // lifted off its surface
   const float3 lattice = p / c.spacing - float3(c.origin);
@@ -247,8 +256,8 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v) {
     const float3 trilinear = lerp(1 - alpha, alpha, float3(corner));
     weight *= trilinear.x * trilinear.y * trilinear.z;
     const float3 root = sqrt(max(SampleIrradiance(index, n), 0));
-#if SAMPLE_MODES  // the tests' modes' variant (kProbeSampleModes): the two sums
-    if (dot(probe - world, n) < 0) {
+#if PROBE_SAMPLE  // the pixels' sampling: the two sums, behind by the flat normal
+    if (dot(probe - world, plane) < -kBehindMargin * c.spacing) {
       sum_behind += weight * root;
       weights_behind += weight;
       continue;
@@ -270,11 +279,10 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v) {
 // (cells, each way: half its probes less two), not from its lattice: the lattice moves by whole cells, the camera
 // smoothly, and the reach stays a cell inside the lattice wherever the camera is in its cell (the plane of probes just
 // scrolled in is never reached; with the lift, the 8 probes round a point within it are all inside the lattice).
-// `pixel`: a pixel's sampling (Sample), where the tests' key's modes apply (probe_flags: kBehindExcluded, kShowBehind:
-// the share of the weight behind the surface shown as a grey of kShowLevel at 1); the probes' own rays' hits never.
-static const float kShowLevel = 2000;  // nits over pi: the show-behind view's white
+// `plane`: the surface's flat normal, for the pixels' sampling's probes behind it (CascadeIrradiance).
+static const float kShowLevel = 2000;  // nits over pi: the share view's white
 
-bool ProbesIrradiance(float3 world, float3 n, float3 v, bool pixel, out float3 irradiance) {
+bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3 irradiance) {
   irradiance = 0;
   float taken = 0;
   [unroll] for (uint ci = 0; ci < kCascades; ++ci) {
@@ -283,19 +291,18 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, bool pixel, out float3 i
     const float3 reach = float3(kDims / 2 - 2) - abs(world - centre) / c.spacing;
     const float edge = min(min(reach.x, reach.y), reach.z);
     if (edge < 0.5) continue;
-    const CascadeSums r = CascadeIrradiance(ci, world, n, v);
-#if SAMPLE_MODES
+    const CascadeSums r = CascadeIrradiance(ci, world, n, v, plane);
+#if PROBE_SAMPLE
     const float all = r.front_weights + r.behind_weights;
-    const float keep = pixel && (probe_flags & kBehindExcluded) != 0 && all > 0
-                           ? 1 - saturate(r.front_weights / (kFrontShare * all))
-                           : 1;
+    const float keep = (probe_flags & kAllProbes) != 0 || !(all > 0)
+                           ? 1
+                           : 1 - saturate(r.front_weights / (kFrontShare * all));
     const float weights = r.front_weights + keep * r.behind_weights;
     if (!(weights > 0)) continue;
     const float share = saturate((edge - 0.5) * 0.5) * (1 - taken);
     const float3 root = (r.front + keep * r.behind) / weights;
-    irradiance += share * (pixel && (probe_flags & kShowBehind) != 0 ? kShowLevel * r.behind_weights / all
-                                                                      : root * root);
-#else  // every probe in one sum (the behind sums stay 0): DDGI's, build 2's code
+    irradiance += share * ((probe_flags & kShowBehind) != 0 ? kShowLevel * r.behind_weights / all : root * root);
+#else  // the probes' own rays' hits: every probe in one sum (the behind sums stay 0), DDGI's
     if (!(r.front_weights > 0)) continue;
     const float share = saturate((edge - 0.5) * 0.5) * (1 - taken);
     const float3 root = r.front / r.front_weights;
@@ -398,7 +405,7 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
       const float3 sun = HitSunOverPi(query, ray.Direction, hit, normal_bias + normal_scale * length(hit - camera),
                                       kStatic, normal, albedo);
       float3 bounced = 0;
-      if ((probe_flags & kOneBounce) == 0) ProbesIrradiance(hit - pre, normal, -ray.Direction, false, bounced);
+      if ((probe_flags & kOneBounce) == 0) ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced);
       radiance = albedo * (sun + bounced);
     }
   } else if (sky_on != 0 && !fixed) {
@@ -460,7 +467,10 @@ uint2 BorderTexel(uint b, uint side) {
   }
   if (flat < kFixedRays) g_fixed[flat] = asfloat(Rays.Load((k * RayStride() + rays + flat) * 16 + 12));
   GroupMemoryBarrierWithGroupSync();
-  const float h = fresh ? 0 : hysteresis;
+  // The running mean's share, n / (n + 1) after n updates in its cell, up to the hysteresis (the first update whole):
+  // each update carries one more bounce, which the 0.97 alone took about 33 updates to let in (session 40: the light
+  // "took a second to stabilize").
+  const float h = fresh ? 0 : min(hysteresis, float(s.updates) / float(s.updates + 1));
   if (flat < kDistanceTexels) {
     // Distance: the mean distance and its square in spacings, weighted by the cosine to the 50th power.
     const uint2 t = uint2(flat % kDistanceInside, flat / kDistanceInside);
@@ -594,7 +604,8 @@ uint2 BorderTexel(uint b, uint side) {
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   const float3 toward_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
   float3 irradiance;
-  if (!ProbesIrradiance(s.surface - pre, s.normal, toward_camera, true, irradiance)) return;  // the game's light here
+  if (!ProbesIrradiance(s.surface - pre, s.normal, toward_camera, s.geometric, irradiance))
+    return;  // the game's light here
 #if ACCUMULATE
   const uint at = (id.y * out_pitch + id.x) * 16;
   Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(irradiance, 1)));
