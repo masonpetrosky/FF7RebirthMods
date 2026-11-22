@@ -1487,6 +1487,42 @@ the marks set before it (docs/plan.md, the probes' "In game"):
   from glowing surfaces either. The user: "I feel like it's not going to look right until we fix the local lights",
   and, not sure which light was on, "Maybe we should add a mode that shows that". The lounge was not reached.
 
+## Session 39 (2026-11-22 13:41-13:51, 0caada6): the probes' build 2 in game
+
+Installed at the user's OK (715731a and its ini in `Backups\FF7Rebirth\2026-11-22-before-raytracing-session39`; the
+ini adds `ShowState=1`). The cruise ship at the same sunset. The game from 13:41:12. `captures\session39`: the log
+(`ReShade-during.log`), `look-start` and `look-feet` (the screen as the user saw it), `spikes-ab` (the scratchpad's
+`switch_ab.py`: 16 frames with everything ours, then with each of Delete, Insert and F2 pressed and pressed back),
+`noise\market` (ours was on when it began, so its base states are ours and its gi-on states the game's), `menu-ab`,
+`screenshot-corner.png` and `screenshot-small.png` (the user's ReShade screenshot). Against the marks set before it
+(docs/plan.md, "Build 2 of the probes"):
+- The label, PASSED: drawn every frame with ReShade's overlay closed ("Ray tracing", each switch ours or the game's
+  with its key; in the pause menu "This view: the game's (our scene does not fit it)"), and absent from the user's
+  ReShade screenshot (13:50:53). Its key column runs into "ours (the probes)".
+- The verdict, PASSED: while the game loaded the scene was judged not to fit (983 judgements; 216 of 675 points
+  within), then to fit; in play all but 2 of about 24,000 judgements fit (the 2 just after the load), 97-99% of the
+  points within; in the pause menu none (1,197 and 1,186 judgements in its windows: 45% within, 55% ours nearer).
+- The pause menu, PASSED: with ours on Cloud is lit as the game lights him (his mean level 50.3 against 49.8 with F2
+  off; what differs is his idle motion: 18.9 between two of our own frames 5 s apart).
+- The market, PASSED at the median, just over at the 99th percentile: on the still pixels (90%) ours flickers 1.07x
+  the game's at the median, 1.15x at the 90th percentile and 1.33x at the 99th (1.1x and 1.3x asked; session 38
+  1.07x, 1.18x, 1.48x); above the game's by 0.002 PQ in both of ours on 309 pixels (0.00%; session 38 12,047, 96% of
+  them the planter's block): the planter's block is gone.
+- The first press, no default sky but slow: the user pressed F2 at 13:41:44 and the sky's first update came about
+  25 s later (the view held 3% sky, so its votes came slowly); the probes lit nothing until then, and from it the sky
+  read 991 588 511 nits, within 5% of where it settled. Indoors the first update would wait for the open sky. Yet the
+  user: "I feel like there was a noticeable difference as soon as I pressed F2": F2 switched our AO from 5 m to 1 m at
+  once (on the CPU, ProbesLight() knows nothing of the sky's first update).
+- The cost, PASSED: our ambient light 0.86 ms a present at the market (the sky 0.11, the probes' rays 0.32, their
+  blend 0.21, each pixel's light 0.23).
+- New, the user's eye on the deck: "these little spiky shadows that keep pulsing to the right of Cloud's feet on this
+  white line": in the tower's shade, four dark wedges across the white painted line, lined up with the deck planks'
+  seams, flickering. `spikes-ab`: there with everything ours, with our sun shadows off and with our AO off; gone with
+  the game's ambient light (F2), back with ours. The probes' light, then: most likely probes under the planks reaching
+  the surface through the gaps between them (a probe behind a surface keeps 0.2 of its weight, and through a gap its
+  Chebyshev test passes), flickering as they update and the camera sways; the white paint shows what the dark planks
+  hide.
+
 ## The scene depth's state at the light draws and at SampleGI (2026-11-22, Kalm's capture 8775)
 
 Build 2's judgement of our scene's fit (src/scene_fit.cpp) is a compute pass reading the depth at the first of our

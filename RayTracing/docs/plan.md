@@ -1799,6 +1799,40 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   4. Cost, PASSED narrowly: the probes 0.84 ms on Kalm (build 1 0.81: the fixed rays +0.05 ms in the rays, -0.02 in the
      blend), a judgement of the scene's fit 0.045 ms (once per view and frame in a list): 0.075 ms together.
   The label cannot be seen offline (ReShade's overlay event): session 39 checks it.
+  Session 39 (docs/recon.md), against the in-game marks: the label PASSED (drawn with ReShade's overlay closed, absent
+  from a ReShade screenshot); the verdict PASSED (in play all but 2 of about 24,000 judgements fit, in the pause menu
+  none); the pause menu PASSED (Cloud lit as the game lights him); the market's planter block gone (309 pixels above
+  the game's flicker against 12,047), the still pixels 1.07x the game's at the median and 1.33x at the 99th percentile
+  (1.3x asked: just over); the cost PASSED (0.86 ms). Found: (a) on the deck, saw-tooth dark wedges across the white
+  painted line along the planks' seams, flickering, from the probes (gone with F2 off, there with our sun shadows or AO
+  off): most likely probes under the planks reaching the surface through the gaps; (b) the first press waited about
+  25 s for the sky's first update (little sky in view; indoors it would wait for the open sky), while F2 switched our
+  AO to 1 m at once, which the user saw; (c) the label's key column runs into "ours (the probes)".
+  *Build 3 of the probes (after session 39).* Design:
+  - Probes behind the surface: each pixel's 8 probes in two sums, those on the side of its surface its normal faces
+    (the probe's offset from the surface point along the normal at least 0) and those behind it; the ones behind count
+    by a factor that falls from 1 to 0 as the front's share of the weight rises from 0 to a quarter. A probe behind a
+    floor (under the deck's planks) then lights it only where nothing in front can (DDGI's +0.2 on the wrap weight was
+    for that case, thin geometry seen only from behind, and through the planks' gaps it let the probes below in).
+  - The AO's radius follows the probes' light: ProbesAoRadius only while the probes light the picture, which the CPU
+    learns from the sky's readback (its update count above 0) as well as the switches; until then the AO keeps its own
+    radius, as with the game's light.
+  - The sky carried over: the fitted sky is written to the ini (`LastSky`, the three channels in nits) when it moves
+    by more than 2% and at the device's end; at the start a `LastSky` seeds the sky's buffer with its colour and an
+    update count of 1, so the probes light from the first frame of ours (indoors too) and the votes move it from there
+    at most 9.5% an update. Without one, as build 2.
+  - The label: its columns as wide as their widest text.
+  Checks, set before any data (offline on Kalm under GPU-based validation):
+  1. Behind: checks 1-4 as build 2's within 1% (the tiles' median, the darkest tenth), the steadiness at most build
+     2's at the same frames (0.10%, 1.79%); reported: the pixels whose light moved by more than 1% and which way
+     against the reference.
+  2. Carried over: with a seed and fresh buffers, 8 frames of the probes before any calibration touch probes and light
+     at least a quarter of the pixels; the first calibrated updates move the sky at most 9.5% of the way each.
+  3. Cost: within 0.02 ms of build 2's (0.84 ms).
+  In game (session 40): the deck's white line without wedges with ours (`switch_ab.py` at the spot: ours against the
+  game's on the line, no wedge in the flicker map); F2 lighting at once (the log's first window with ours: our passes
+  and a fitted sky), the AO's radius 1 m only with the probes lighting (the log); the market at most 1.1x and 1.3x;
+  the label's columns apart.
   Next, *lamps*: light from the game's own lamps and from glowing surfaces at the probes' hits (the deck's ceiling
   lamps light nothing in the base game; ours would), its design from a capture of how the game draws them.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
