@@ -1620,6 +1620,55 @@ local light 14287 and the sun's draw 14481, so compute may read it there; at Sam
 the depth target is in DEPTH_WRITE, and SampleGI reads its depth through its own input, which is what our pass there
 judges with (the scratchpad's rdc_depth_states_at.py).
 
+## The game's lights (2026-11-22, captures 8775, 7739 and 10115)
+
+For the lamps (docs/plan.md, stage 5, "Lamps"). `tools/rdc_lights.py` reads each pipeline at its first event and
+keeps those whose pixel shader declares `DeferredLightUniforms`, then every such draw's uniforms, and the passes that
+read the view's light list (`ForwardLightData`); `captures/lights_f<frame>` (`lights.txt`, `lights.json`,
+`pipelines.txt`, `forward.json`; the market's lights marked on its frame in `lights_marked.png`).
+- Kalm (8775, day, the sun 70,000): 7 local lights, 5 point and 2 spot, 4-56 m from the camera, radius 6-10 m, colour
+  0.7-8.7 million, source radius 10-25 cm, all unshadowed (a 1 x 1 attenuation texture). The view's light list
+  (`ForwardLightData_NumLocalLights`, built at 5664 and 5671, read at 11214 before the volumetric fog's scattering
+  history passes and by the translucent base pass) holds the same 7. Each light's volume is drawn into scene colour
+  (`RadialVertexMain`: 1,296 indices a sphere, 2,376 a cone; 14287-14320), then the lights go into the translucency
+  lighting volume's two cascades (13 four-index quads for the 7, a pixel shader with
+  `DeferredLightUniforms_SourceTexture` in place of the attenuation texture). In daylight they are nothing beside the
+  sun: 8.7 million over 200 cm squared is 218.
+- The market (7739, sunset, the sun 9,842 3,592 1,030): 18 local lights, all inside the market 46-78 m from the camera
+  behind its walls: 7 points (radius 1.55-2 m, source 7-12 cm), 9 small spots (radius 0.4-1.3 m), two large spots by
+  The Hold's sign (radius 14 and 17 m), one of them shadowed: drawn after the sun (23776) with a full-size attenuation
+  texture. 17 draws with one pixel shader, one (23528) with another permutation.
+- The upper deck (10115, sunset): no local light (`NumLocalLights` 0), the sun alone.
+- The uniforms, Square Enix's layout (112 bytes, b2 of the light's pixel shader): `DistanceFadeMAD`,
+  `LightContextBitField` (int), `Position` (world, cm), `InvRadius`, `Color`, `Direction` (a spot's: toward the light,
+  the shader takes dot(L, Direction)), `Tangent`, `SpotAngles` (x the outer cone's cosine, y 1 / (cos inner - cos
+  outer); x = -2 a point light), `SourceRadius`, `SourceLength`, and reserved words; no falloff exponent (every light
+  inverse square). Bit 0x20000 of the bit field: the draw multiplies by the attenuation texture (set on every radial
+  draw in these frames, the 1 x 1 dummy bound when unshadowed; the view's list has the same words without it).
+  They come from an 8 MB `D3D12_HEAP_TYPE_UPLOAD` ring in `GENERIC_READ` (8775's res108891; the View's ring res109877
+  and the light list's res70466 likewise). Unreal writes a uniform buffer when it creates it, before any draw that
+  binds it is recorded, so the CPU can read a light at its draw.
+- The view's light list (`ForwardLightData_ForwardLocalLightBuffer`, the same lights): 12 float4 a light (192 bytes):
+  position and inverse radius; colour and 0; direction and the bit field; spot angles; tangent; source radius and
+  length; 0 0 0 1; NaN 0 0 0; then an identity matrix.
+- What a light gives a surface (the radial light's pixel shader decompiled: 8775's shader 3996, the market's 3990).
+  With d the distance to the light in cm: window = saturate(1 - (d^2 / r^2)^2)^2, and 0 inside the source sphere
+  (d < `SourceRadius`); spot = saturate((dot(L, Direction) - x) y)^2 (1 for a point light); falloff = 1 / max(1, d^2);
+  N.L wrapped over the source sphere's horizon (sin^2 a = `SourceRadius`^2 / d^2; where sin a > N.L, (max(N.L, -sin a)
+  + sin a)^2 / (4 sin a)). The diffuse is the diffuse colour x (1 - the specular's mean energy) x N.L / pi x falloff,
+  the whole BRDF then x window x spot x `Color`, x the attenuation texture's .x .z where bit 0x20000 is set, and an
+  8-step screen-space contact shadow when enabled. So a lamp's irradiance is `Color` x window x spot x N.L / max(1, d^2),
+  in the units of the sun's colour (absolute; scene colour is x `View_PreExposure`).
+- What glows: the environment's base pass pixel shaders (98739763, bb732bbe and 9fd1c2df, in both captures) write
+  zero to scene colour: no environment material glows. Before the market's lighting (scene colour after 23437,
+  `captures/emissive_f7739`) 0.14% of the pixels hold light, at most 1.0 pre-exposed (`View_PreExposure` 0.00069:
+  about 1,450 absolute, the radiance of a sunlit white wall): the string lights' bulbs, the truss's spotlight lens and a
+  few lamps, all drawn by props. The probes' rays see the environment alone (`kStatic`), so nothing that glows can
+  light anything through them yet.
+- Session 38's look under the deck's roof (`captures/session38/look-chairs`, the game's light): the ceiling's grid
+  panels glow and the deck round them is near black. What those panels are (props or not, how bright) and The Hold's
+  lights (session 41: ours 0.193 PQ against the game's 0.226 there) need captures of those places.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on

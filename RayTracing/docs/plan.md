@@ -2016,8 +2016,43 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   4. The light as the composite shows it, PASSED as set: the darkest tenth 1.038x (build 5 1.086x), -22.5%, -5.5%,
      +6.8% at the tiles' 10th, 50th and 90th percentiles. Also: the steadiness 0.12% RMS and 0.9% at the 99.9th
      (build 5 0.23% and 3.7%).
-  Next, *lamps*: light from the game's own lamps and from glowing surfaces at the probes' hits. Whether the deck's
-  ceiling lamps are lights the game draws or only in its bake is not known yet (the captures' light draws, above).
+- *Lamps (brief, 2026-11-22).* What the captures say (docs/recon.md, "The game's lights"): a view's local lights are
+  few (Kalm 7, the market 18, the open deck none), points and spots of 0.4-17 m radius, nearly all unshadowed, each
+  drawn as a light volume whose pixel shader reads 112 bytes of `DeferredLightUniforms` from an upload ring the CPU
+  can read; the game's formula is decompiled. Nothing in the environment glows; what glows (bulbs, lamp lenses) is
+  drawn by props, which the probes' rays do not see. Two parts:
+  - *A, the game's lights at the probes' hits.* The list: at each radial light draw (a pipeline whose pixel shader
+    declares `DeferredLightUniforms` and `LightAttenuationTexture`; `InvRadius` > 0 tells it from the sun's) its
+    uniforms read on the CPU from the bound buffer. A frame's lights (the same position, radius and colour once)
+    update a kept list: a kept light whose sphere meets the view's frustum but was not drawn this frame is dropped
+    (switched off or gone); one outside the frustum stays while its sphere is within the coarsest cascade's reach of
+    the camera and for at most 30 s since it was last drawn, so the probes keep a lamp's bounce when the camera turns
+    away (session 36's sky followed the view). At most 64 kept, the nearest, sent with the probes' constants.
+    At a probe ray's front-face hit each kept light within reach (window, spot and N.L above 0) adds the albedo x its
+    irradiance by the game's formula (`Color` x window x spot x wrapped N.L / max(1, d^2)) / pi, through a shadow ray
+    into the environment from the hit toward the light, stopped short of it by its source radius + 25 cm (a bulb in a
+    fitting of the environment's geometry would otherwise light nothing; the game draws these lights unshadowed). The
+    probes' further bounces carry it on as they carry the sun's. The game's direct light from its lamps stays the
+    game's (its light draws); ours is their bounce, which the bake held and our probes replace. The tests' reference
+    (`gi_reference.hlsl`) has the same lamps at every bounce.
+  - *B, what glows.* Waits for captures under the deck's roof (the ceiling's grid panels) and in The Hold: which draws
+    glow, how bright, whether they are props that stay put. A likely route: static props join the probes' rays with
+    their albedo and their glow as running averages per section (stage 4's props' albedo).
+  Checks for A, set before any data. Offline on Kalm with its 7 lights (capture 8775's uniforms):
+  1. No lights: every probes test image bit-identical to build 6's.
+  2. The light: Kalm at night (sun and sky off, the lamps alone), the probes' composite against the reference of every
+     bounce on the tiles the lamps light (the reference's light at least a hundredth of its brightest tile's): median
+     within 10%, the 10th and 90th percentiles within 25%, the darkest tenth at most 1.5x (the sun's and sky's bounds).
+  3. The turn: the game's culling simulated (a light drawn when its sphere meets the frustum), the camera turned 180
+     degrees over 30 frames and back: the probes' light on the lamp-lit tiles within 2% of before the turn. A light
+     not drawn while in view is gone from the list the next frame.
+  4. The cost: Kalm's lights as they are, with the sun and sky: the probes' passes at most 0.10 ms more than build 6's.
+  5. The draws: the radial light pixel shaders of both captures (8775's 3996, the market's 3990 and 80778) are taken;
+     the translucency volume's (110112, 80791, the shadowed light's 4010) and the sun's (110180, 80853; its volume's
+     110164, 80826) are not; the uniforms read from the captures' buffers equal RenderDoc's reading.
+  6. GPU-based validation clean; every other test prints what it printed.
+  In game: the log lists each place's lights (drawn, kept, the nearest); The Hold against the game's light (session
+  41: 0.193 PQ ours, 0.226 the game's) and its drift; the cost at the market; the user's eye there and in the lounge.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
