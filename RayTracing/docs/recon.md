@@ -1523,6 +1523,26 @@ ini adds `ShowState=1`). The cruise ship at the same sunset. The game from 13:41
   Chebyshev test passes), flickering as they update and the camera sways; the white paint shows what the dark planks
   hide.
 
+## Session 40 (2026-11-22 14:14-14:21, 0f5fc78): the probes' build 3 in game, the deck's wedges explained
+
+Installed at the user's OK (0caada6 and its ini in `Backups\FF7Rebirth\2026-11-22-before-raytracing-session40`; the
+ini adds `ProbesTestKey=127` (F16) and `LastSky=950.0 559.0 476.0`, session 39's fitted sunset sky). `captures\session40`:
+the log (`ReShade-during.log`), `modes` (the scratchpad's `switch_modes.py` at the white line right of Cloud: 16
+frames each with DDGI's sampling, those behind the surface left out, their share shown, DDGI's again, the game's
+ambient light, DDGI's last; F16 and F2 pressed by the tool and back).
+- The sky carried over, PASSED: the log at the start: "the sky carried over from LastSky (950 559 476 nits)"; the user
+  pressed F2 at 14:15:16 and the next window was ours on every dispatch with the AO's radius 100 cm (500 before: the
+  AO now follows the probes' light), the sky moving 950 to 928 red over it (2.4%); the add-on wrote LastSky=928.3
+  543.1 462.5 back. The user: "it loaded in right away and took a second to stabilize maybe": the probes take their
+  first update whole and then blend 3% an update, so the later bounces come over about a second.
+- The wedges, explained: with DDGI's sampling the saw-tooth is on the white line; the share view draws the same
+  saw-tooth where the probes behind the surface (below the planks) carry the weight; with them left out the line is
+  clean, as with the game's ambient light. But leaving them out (judged by the G-buffer's normal) put dark blotches on
+  the planks beside the line, in neither DDGI's nor the game's: the wood's normal map tilts the normal enough (a probe
+  20 cm below the floor and 70 cm aside flips at 16 degrees) that a probe below the floor counts as in front on some
+  pixels and behind on the next. The test wants the surface's flat normal (the depth's geometric one).
+- The cost: our ambient light 0.81 ms a present on the deck.
+
 ## The scene depth's state at the light draws and at SampleGI (2026-11-22, Kalm's capture 8775)
 
 Build 2's judgement of our scene's fit (src/scene_fit.cpp) is a compute pass reading the depth at the first of our

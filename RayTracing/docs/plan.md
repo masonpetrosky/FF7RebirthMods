@@ -1852,6 +1852,27 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   log's AO line prints the radius in use); LastSky is written to the ini when the fitted sky moves by more than 2% and
   at the device's end, and seeds the sky at the start; the label's columns are as wide as their text, and it names a
   test mode while one is on.
+  Session 40 (docs/recon.md): F2 lit at once with the carried sky (the AO's radius switching with it), PASSED; the
+  wedges are the probes below the deck's planks (the share view draws them; with those left out the white line is
+  clean), but the G-buffer's normal, tilted by the wood's normal map, made that test blotchy on the planks; the user
+  saw the light "take a second to stabilize" (the later bounces blending in at 3% an update).
+  *Build 4 of the probes (after session 40).* Design:
+  - The pixels' sampling leaves out the probes behind the surface where those in front light it (build 3's mode 1, now
+    the default: Kalm 1.091x in the darkest tenth against DDGI's 1.096x), behind judged by the surface's flat normal
+    (the depth's geometric normal, not the G-buffer's) with a margin of 0.02 spacings; the probes' own lookups at
+    their rays' hits keep every probe (excluded there, Kalm's darkest tenth rose to 1.122x). The tests' key cycles
+    this, DDGI's sampling and the share view.
+  - New probes settle faster: a probe's hysteresis is the running mean's, n / (n + 1) after n updates in its cell, up
+    to the 0.97 (as before, the first update whole): the later bounces, which each update carries one more of, come
+    in within a few updates instead of over the 33 the 0.97 alone takes.
+  Checks, set before any data (offline on Kalm under GPU-based validation):
+  1. The sampling: checks 1-4 within 1% of build 2's (the tiles' median, the darkest tenth), check 3 passing, the
+     steadiness at most build 2's at the same frames (0.10%, 1.79%).
+  2. Settling: the probes made again over a still scene, the light 10 updates of the finest probes in within 3% of the
+     converged light at the median (build 3's code reported for comparison).
+  3. Cost: at most 0.05 ms over build 3's (0.84 ms on Kalm).
+  In game (session 41): at the same spot by the white line, no wedges and no blotches with the default (against DDGI's
+  and the game's); the settling after F2 shorter by the user's eye.
   Next, *lamps*: light from the game's own lamps and from glowing surfaces at the probes' hits (the deck's ceiling
   lamps light nothing in the base game; ours would), its design from a capture of how the game draws them.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
