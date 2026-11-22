@@ -28,7 +28,9 @@
 //                      scissor) writing the visibility into .x and .y of the light attenuation texture (the pipeline's
 //                      write mask), 0 where facing away, 1 for the sky; and, when it is the first of our passes in
 //                      its view's frame, the sections' albedo at one cell of a grid (section_albedo.hlsli, stage 4:
-//                      G-buffer C t7, the albedo records t8, the sections' slots u2, constants [10] and [11]).
+//                      G-buffer C t7, the albedo records t8, the sections' slots u2, constants [10] and [11]). Where
+//                      our scene does not fit the view (scene_fit.hlsl's verdict, u3: the pause menu) it discards, and
+//                      the game's own visibility stays.
 // SPDX-License-Identifier: MIT
 
 #include "view_layout.h"
@@ -45,6 +47,7 @@ ByteAddressBuffer Masks : register(t6);
 Texture2D<float4> GBufferC : register(t7);      // the game's sRGB view: the base colour, linear
 ByteAddressBuffer AlbedoRecords : register(t8);
 RWByteAddressBuffer SectionAlbedo : register(u2);
+RWByteAddressBuffer Fit : register(u3);         // scene_fit.hlsl's verdict: word 0, 0 when our scene fits the view
 #else
 RWByteAddressBuffer Out : register(u0);
 #if DETAIL
@@ -139,6 +142,7 @@ float4 SunVS(uint id : SV_VertexID) : SV_Position {
 }
 
 float4 SunPS(float4 position : SV_Position) : SV_Target {
+  if (Fit.Load(0) != 0) discard;  // our scene does not fit the view: the game's visibility stays
   SampleSection(uint2(position.xy));
   uint4 detail0, detail1;
   const uint v = SunVisibility(uint2(position.xy), detail0, detail1);

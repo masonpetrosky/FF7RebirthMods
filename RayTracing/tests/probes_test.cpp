@@ -42,6 +42,7 @@
 #include "gi.hpp"
 #include "gi_scene.hpp"
 #include "kGiFacing.h"
+#include "kGiOurDepth.h"
 #include "kGiPaths.h"
 #include "kGiPathsLong.h"
 #include "kGiPathsOne.h"
@@ -120,18 +121,22 @@ int main(int argc, char** argv) {
   game_in.view = sample.CbvAddress(1, 0);
   game_in.dt = 1.0f / 60;
   game_in.rays = 1;
-  for (uint32_t f = 0; f < 64; ++f) {
-    std::vector<uint8_t> ignored;
-    game_in.frame = f;
-    if (!sample.Run(sample.shader(), &ignored, &error, [&](ID3D12GraphicsCommandList* list) {
-          ff7rt::gi::LightInputs block = game_in;
-          ff7rt::gi::RecordSky(list, block, ff7rt::gi::LevelSettings{});
-          ff7rt::gi::RecordEnd(list, block);
-        })) {
-      std::printf("SampleGI and the sky: %s\n", error.c_str());
-      return 1;
+  const auto fit_sky = [&]() {
+    for (uint32_t f = 0; f < 64; ++f) {
+      std::vector<uint8_t> ignored;
+      game_in.frame = f;
+      if (!sample.Run(sample.shader(), &ignored, &error, [&](ID3D12GraphicsCommandList* list) {
+            ff7rt::gi::LightInputs block = game_in;
+            ff7rt::gi::RecordSky(list, block, ff7rt::gi::LevelSettings{});
+            ff7rt::gi::RecordEnd(list, block);
+          })) {
+        std::printf("SampleGI and the sky: %s\n", error.c_str());
+        return false;
+      }
     }
-  }
+    return true;
+  };
+  if (!fit_sky()) return 1;
   const std::vector<float> sky_words = gpu.ReadArray<float>(ff7rt::gi::LevelBuffer(), 3);
   const float sky[3] = {sky_words[0], sky_words[1], sky_words[2]};
   std::printf("the sky: %.0f %.0f %.0f nits\n", sky[0], sky[1], sky[2]);
@@ -165,7 +170,9 @@ int main(int argc, char** argv) {
   ID3D12PipelineState* paths_long_pso = pso(kGiPathsLong, sizeof(kGiPathsLong), "the reference to 16 hits");
   ID3D12PipelineState* paths_one_pso = pso(kGiPathsOne, sizeof(kGiPathsOne), "the reference of one bounce");
   ID3D12PipelineState* facing_pso = pso(kGiFacing, sizeof(kGiFacing), "the faces the camera sees");
-  if (paths_pso == nullptr || paths_long_pso == nullptr || paths_one_pso == nullptr || facing_pso == nullptr) {
+  ID3D12PipelineState* our_depth_pso = pso(kGiOurDepth, sizeof(kGiOurDepth), "the depth our scene gives");
+  if (paths_pso == nullptr || paths_long_pso == nullptr || paths_one_pso == nullptr || facing_pso == nullptr ||
+      our_depth_pso == nullptr) {
     std::printf("%s\n", error.c_str());
     return 2;
   }
@@ -305,6 +312,185 @@ int main(int argc, char** argv) {
   update(every, 256, camera);
   probe_census("every bounce, converged");
   const std::vector<float> light = sample_light();
+
+  // Build 2's check 1, still state: 64 frames of the add-on's schedule with the view still; after each, the probes whose
+  // on/off or position changed since the frame before (session 38: a probe at the market switched itself off and on,
+  // and the light it gives the pixels round it pulsed).
+  {
+    const auto read_state = [&]() {
+      return gpu.ReadArray<uint32_t>(ff7rt::probes::StateBuffer(), ff7rt::probes::kProbes * 8);
+    };
+    std::vector<uint32_t> last = read_state();
+    std::vector<uint8_t> switched(ff7rt::probes::kProbes, 0), moved(ff7rt::probes::kProbes, 0);
+    uint32_t switches = 0, moves = 0;
+    for (uint32_t f = 0; f < 64; ++f) {
+      update(game_schedule, 1, camera);
+      const std::vector<uint32_t> now = read_state();
+      for (uint32_t p = 0; p < ff7rt::probes::kProbes; ++p) {
+        if ((now[p * 8 + 3] & 1) != (last[p * 8 + 3] & 1)) {
+          ++switches;
+          switched[p] = 1;
+        }
+        if (memcmp(&now[p * 8], &last[p * 8], 12) != 0) {
+          ++moves;
+          moved[p] = 1;
+        }
+      }
+      last = now;
+    }
+    const auto count = [](const std::vector<uint8_t>& v) {
+      return static_cast<uint32_t>(std::count(v.begin(), v.end(), uint8_t{1}));
+    };
+    std::printf("still state: over 64 frames of the add-on's schedule with the view still, %u switches on or off by %u "
+                "probes, %u moves by %u probes\n",
+                switches, count(switched), moves, count(moved));
+    check(switches == 0 && moves == 0, "probes switch themselves on or off, or move, with the view still");
+  }
+
+  // Build 2's check 2, the verdict on our scene's fit (src/scene_fit.cpp): the depth our scene gives
+  // (tests/gi_reference.hlsl, OurDepth) fits, judgement after judgement (the game's own depth of Kalm does not fit the
+  // tests' scene, which holds only part of the town: reported); a wall 3 m in front of the camera (our surfaces farther
+  // than it) and one 90 m away (ours nearer) do not, from their first judgement; with that verdict 8 frames of the
+  // probes change none of them and light no pixel; our depth fits again after. Its cost: the mean of 16 judgements
+  // (timestamps). (The sun's and the AO's passes leaving the game's textures alone under that verdict:
+  // tests/sun_shadow_test.cpp and tests/ao_test.cpp.)
+  {
+    // A plane at a distance in front of the camera: the device depth (reverse Z) whose point at the view's centre lies
+    // that far from it, through the View's ClipToTranslatedWorld (scene_rays.hlsli's Unproject), by bisection.
+    float clip[4][4] = {};
+    if (view.size() >= FF7RT_VIEW_CLIP_TO_TRANSLATED_WORLD + sizeof(clip))
+      memcpy(clip, view.data() + FF7RT_VIEW_CLIP_TO_TRANSLATED_WORLD, sizeof(clip));
+    const auto centre_distance = [&](double z) {
+      double h[4], d = 0;
+      for (int i = 0; i < 4; ++i) h[i] = z * clip[2][i] + clip[3][i];
+      for (int a = 0; a < 3; ++a) d += (h[a] / h[3] - translated_camera[a]) * (h[a] / h[3] - translated_camera[a]);
+      return std::sqrt(d);
+    };
+    const auto device_z_at = [&](double distance) {
+      double near_z = 1, far_z = 1e-9;  // reverse Z: 1 the near plane
+      for (int i = 0; i < 100; ++i) {
+        const double mid = 0.5 * (near_z + far_z);
+        (centre_distance(mid) > distance ? far_z : near_z) = mid;
+      }
+      return static_cast<float>(0.5 * (near_z + far_z));
+    };
+    // The depths judged: our scene's own (slot 0), walls 3 m and 90 m in front of the camera (slots 1 and 2).
+    std::vector<float> depths[3];
+    {
+      ID3D12Resource* traced = gpu.Uav(pixels * 16);
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        bind_test(list, our_depth_pso, traced, in, 0, 0, 0);
+        list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+      });
+      const std::vector<float> values = gpu.ReadArray<float>(traced, pixels * 4);
+      traced->Release();
+      depths[0].resize(pixels);
+      for (size_t p = 0; p < pixels; ++p) depths[0][p] = values[p * 4];
+    }
+    const double wall_cm[2] = {300, 9000};
+    for (int i = 0; i < 2; ++i) depths[1 + i].assign(pixels, device_z_at(wall_cm[i]));
+    ID3D12Resource* walls[3] = {};
+    for (int i = 0; i < 3; ++i) {
+      std::vector<uint8_t> bytes(pixels * 4);
+      memcpy(bytes.data(), depths[i].data(), bytes.size());
+      walls[i] = ff7rt::test::PixelTexture(gpu, bytes, width, height, DXGI_FORMAT_R32_FLOAT);
+    }
+    ID3D12DescriptorHeap* wall_heap = nullptr;
+    const D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3,
+                                           D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&wall_heap));
+    const UINT increment = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    for (int i = 0; i < 3; ++i) {
+      D3D12_CPU_DESCRIPTOR_HANDLE h = wall_heap->GetCPUDescriptorHandleForHeapStart();
+      h.ptr += SIZE_T{static_cast<UINT>(i)} * increment;
+      gpu.device->CreateShaderResourceView(walls[i], nullptr, h);
+    }
+    const auto wall_slot = [&](int i) {
+      D3D12_GPU_DESCRIPTOR_HANDLE h = wall_heap->GetGPUDescriptorHandleForHeapStart();
+      h.ptr += UINT64{static_cast<UINT>(i)} * increment;
+      return h;
+    };
+    ff7rt::scene_fit::Inputs fit_in;
+    fit_in.view = in.view;
+    fit_in.tlas = in.tlas;
+    fit_in.records = in.records;
+    fit_in.uv_soup = in.uv_soup;
+    fit_in.masks = in.masks;
+    memcpy(fit_in.alpha_limits, in.alpha_limits, sizeof(fit_in.alpha_limits));
+    ID3D12QueryHeap* queries = nullptr;
+    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+    gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+    ID3D12Resource* stamps = gpu.Uav(2 * 8);
+    UINT64 ticks = 1;
+    gpu.queue()->GetTimestampFrequency(&ticks);
+    double judge_ms = 0;
+    const auto judge = [&](ID3D12DescriptorHeap* h, D3D12_GPU_DESCRIPTOR_HANDLE depth) {
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->SetDescriptorHeaps(1, &h);
+        ff7rt::scene_fit::Inputs f = fit_in;
+        f.depth = depth;
+        list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+        ff7rt::scene_fit::Record(list, f);
+        list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+        list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+      });
+      const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
+      judge_ms = static_cast<double>(t[1] - t[0]) * 1000.0 / static_cast<double>(ticks);
+      return gpu.ReadArray<uint32_t>(ff7rt::scene_fit::Buffer(), ff7rt::scene_fit::kWords);
+    };
+    uint32_t fitted = 0;
+    double mean_ms = 0;
+    std::vector<uint32_t> w;
+    for (int f = 0; f < 16; ++f) {
+      w = judge(wall_heap, wall_slot(0));
+      fitted += w[0] == 0;
+      mean_ms += judge_ms / 16;
+    }
+    std::printf("the scene's fit: the depth our scene gives judged to fit %u of 16 times; the last judgement's %u "
+                "points nearer than 100 m: ours within 1%% %u, nearer %u, farther %u, no hit %u; a judgement %.4f ms\n",
+                fitted, w[1], w[2], w[3], w[4], w[5], mean_ms);
+    check(fitted == 16, "the depth our scene gives is not judged to fit it");
+    const std::vector<uint32_t> game = judge(scene.heap, scene.Slot(0));
+    const std::vector<uint32_t> back = judge(wall_heap, wall_slot(0));
+    std::printf("  the game's own depth of Kalm against the tests' part of the town: %s (of %u points ours within 1%% "
+                "%u, nearer %u, farther %u, no hit %u); our depth after it: %s\n",
+                game[0] == 0 ? "fits" : "does not fit", game[1], game[2], game[3], game[4], game[5],
+                back[0] == 0 ? "fits" : "does not fit");
+    check(back[0] == 0, "the depth our scene gives is not judged to fit it again after a view that did not fit");
+    const std::vector<uint32_t> near_wall = judge(wall_heap, wall_slot(1));
+    // The probes under that verdict: their state and irradiance before and after 8 frames, and the light they give.
+    const auto snapshot = [&]() {
+      std::vector<uint32_t> s = gpu.ReadArray<uint32_t>(ff7rt::probes::StateBuffer(), ff7rt::probes::kProbes * 8);
+      const std::vector<uint32_t> irradiance = gpu.ReadArray<uint32_t>(
+          ff7rt::probes::IrradianceBuffer(), size_t{ff7rt::probes::kProbes} * ff7rt::probes::kIrradianceBytes / 4);
+      s.insert(s.end(), irradiance.begin(), irradiance.end());
+      return s;
+    };
+    const std::vector<uint32_t> probes_before = snapshot();
+    const uint32_t frame_before = frame;  // the later checks' frames as without these (which probes update when)
+    update(game_schedule, 8, camera);
+    frame = frame_before;
+    const bool probes_same = snapshot() == probes_before;
+    const std::vector<float> unfit_light = sample_light();
+    size_t lit = 0;
+    for (size_t p = 0; p < pixels; ++p) lit += unfit_light[p * 4 + 3] > 0;
+    const std::vector<uint32_t> far_wall = judge(wall_heap, wall_slot(2));
+    w = judge(wall_heap, wall_slot(0));
+    std::printf("  a wall 3 m in front: %s (of %u points ours within 1%% %u, nearer %u, farther %u, no hit %u); with "
+                "it 8 frames of the probes changed them %s and lit %zu pixels; a wall 90 m away: %s (of %u, within %u, "
+                "nearer %u, farther %u, no hit %u); our depth again: %s\n",
+                near_wall[0] == 0 ? "fits" : "does not fit", near_wall[1], near_wall[2], near_wall[3], near_wall[4],
+                near_wall[5], probes_same ? "not at all" : "SOME", lit, far_wall[0] == 0 ? "fits" : "does not fit",
+                far_wall[1], far_wall[2], far_wall[3], far_wall[4], far_wall[5],
+                w[0] == 0 ? "fits" : "does not fit");
+    check(near_wall[0] != 0 && far_wall[0] != 0, "a wall's depth is judged to fit our scene");
+    check(probes_same && lit == 0, "with our scene judged not to fit the view, the probes traced, blended or lit");
+    check(w[0] == 0, "the depth our scene gives is not judged to fit it again after the walls");
+    for (IUnknown* r : {static_cast<IUnknown*>(walls[0]), static_cast<IUnknown*>(walls[1]),
+                        static_cast<IUnknown*>(walls[2]), static_cast<IUnknown*>(wall_heap),
+                        static_cast<IUnknown*>(queries), static_cast<IUnknown*>(stamps)})
+      ff7rt::compute::Release(r);
+  }
 
   // The reference of every bounce at every fourth pixel each way: 32 dispatches of 32 paths, to the brief's 6 hits; and
   // to 16 (the light past the sixth bounce, reported).
@@ -542,6 +728,46 @@ int main(int argc, char** argv) {
     stamps->Release();
   }
 
+  // Build 2's check 3, no light before the sky: the sky made again (its update count 0, so gi.hlsl's Level holds
+  // first_sky, a default several times the fitted sky, until 32 votes: session 38's first press) and the probes made
+  // again: 8 frames of the add-on's schedule change no probe and light no pixel; after the sky's 64 frames of
+  // calibration (its first updates) the same 8 frames do.
+  {
+    ff7rt::gi::Shutdown();
+    ff7rt::probes::Shutdown();
+    if (!ff7rt::gi::Initialize(gpu.device, &error) ||
+        !ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) {
+      std::printf("our passes made again: %s\n", error.c_str());
+      return 2;
+    }
+    in.sky_level = ff7rt::gi::LevelBuffer()->GetGPUVirtualAddress();
+    const auto touched = [&]() {
+      const std::vector<uint32_t> state = gpu.ReadArray<uint32_t>(ff7rt::probes::StateBuffer(), ff7rt::probes::kProbes * 8);
+      uint32_t n = 0;
+      for (uint32_t p = 0; p < ff7rt::probes::kProbes; ++p) n += state[p * 8 + 3] != 0 || state[p * 8 + 7] != 0;
+      return n;
+    };
+    const auto lit = [&](const std::vector<float>& values) {
+      size_t n = 0;
+      for (size_t p = 0; p < pixels; ++p) n += values[p * 4 + 3] > 0;
+      return n;
+    };
+    update(game_schedule, 8, camera);
+    const uint32_t touched_before = touched();
+    const size_t lit_before = lit(sample_light());
+    if (!fit_sky()) return 1;
+    const std::vector<uint32_t> updates = gpu.ReadArray<uint32_t>(ff7rt::gi::LevelBuffer(), 4);
+    update(game_schedule, 8, camera);
+    const uint32_t touched_after = touched();
+    const size_t lit_after = lit(sample_light());
+    std::printf("no light before the sky: with its update count 0, 8 frames of the probes touched %u probes and lit "
+                "%zu pixels; after the sky's calibration (%u updates) the same touched %u and lit %zu\n",
+                touched_before, lit_before, updates[3], touched_after, lit_after);
+    check(touched_before == 0 && lit_before == 0, "before the sky's first update the probes traced or lit");
+    check(updates[3] > 0 && touched_after > 0 && lit_after > pixels / 4,
+          "after the sky's first update the probes did not light the picture");
+  }
+
   if (!images.empty()) {
     for (const auto& [name, values] : {std::pair<const char*, const std::vector<float>*>{"_probes.pfm", &light},
                                        std::pair<const char*, const std::vector<float>*>{"_one_bounce.pfm", &one_light}}) {
@@ -555,11 +781,12 @@ int main(int argc, char** argv) {
   for (IUnknown* r : {static_cast<IUnknown*>(out), static_cast<IUnknown*>(zeros),
                       static_cast<IUnknown*>(paths_pso), static_cast<IUnknown*>(paths_long_pso),
                       static_cast<IUnknown*>(paths_one_pso),
-                      static_cast<IUnknown*>(facing_pso),
+                      static_cast<IUnknown*>(facing_pso), static_cast<IUnknown*>(our_depth_pso),
                       static_cast<IUnknown*>(test_root)})
     r->Release();
   ff7rt::probes::Shutdown();
   ff7rt::gi::Shutdown();
+  ff7rt::scene_fit::Shutdown();
   scene.kalm.manager.Shutdown();
   const UINT64 errors = gpu.DebugErrors();
   std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),

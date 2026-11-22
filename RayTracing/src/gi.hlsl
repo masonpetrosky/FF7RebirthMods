@@ -107,6 +107,7 @@ RWTexture2D<float4> EnvironmentIrradianceB : register(u0);
 #endif
 #if CALIBRATE
 RWByteAddressBuffer Histogram : register(u2);  // Level's
+RWByteAddressBuffer Fit : register(u4);        // scene_fit.hlsl's verdict: word 0, 0 when our scene fits the view
 #endif
 #if TRACE || REUSE
 RWByteAddressBuffer Samples : register(u3);  // Trace's records, samples_pitch a row of the view rect (below)
@@ -259,7 +260,8 @@ groupshared float4 g_rays[kCalibrationRays];  // a ray's hit radiance (.rgb) or 
   const uint2 cell = uint2(group.x, group.y * kCalibrateEvery + frame % kCalibrateEvery);
   const uint2 offset = cell * kCalibrationStep + uint2(shift % kCalibrationStep, shift / kCalibrationStep);
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset;
-  bool valid = offset.x < rect_size.x && offset.y < rect_size.y;
+  // Where our scene does not fit the view (scene_fit.hlsl: the pause menu), no votes: its bake is not our scene's.
+  bool valid = offset.x < rect_size.x && offset.y < rect_size.y && Fit.Load(0) == 0;
   const float device_z = valid ? Depth.Load(int3(pixel, 0)) : 0;
   const float4 b = valid ? EnvironmentIrradianceB[pixel] : 0;
   valid = valid && device_z > 0 && b.a != 0;  // the same for the whole group

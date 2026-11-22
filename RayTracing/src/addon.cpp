@@ -21,9 +21,15 @@
 #include <fstream>
 #include <thread>
 
+// Before reshade.hpp (addon_state.hpp): register_addon then takes ReShade's Dear ImGui function table, which the
+// on-screen label (addon_overlay.cpp) draws with.
+#define ImTextureID ImU64
+#include <imgui.h>
+
 #include "addon_state.hpp"
 #include "build_info.h"
 #include "gpu_crash.hpp"
+#include "scene_fit.hpp"
 
 namespace ff7rt::addon {
 
@@ -121,8 +127,6 @@ FileWriter g_file_writer;
 bool g_gpu_crash_report = false;
 std::string g_gpu_crash_state;  // for the device line: on, or why not
 ff7rt::gpu_crash::Watcher* g_watcher = nullptr;  // never destroyed under the loader lock: stopped with the device
-
-int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT, g_gi_key = VK_F2;
 
 // What our ambient light's pass writes, for the log.
 const char* GiModeName(ff7rt::gi::Mode mode) {
@@ -265,6 +269,14 @@ void OnInitDevice(device* dev) {
     else
       text += "; the probes not available: " + probes_error;
   }
+  // Whether our scene fits the view (scene_fit.hpp): our sun, AO and ambient passes read its verdict on the GPU.
+  if (g_manager_ready && !g_fit_ready) {
+    std::string fit_error;
+    if (ff7rt::scene_fit::Initialize(native, &fit_error))
+      g_fit_ready = true;
+    else
+      text += "; our scene's fit not judged, so none of our passes run: " + fit_error;
+  }
   Log(reshade::log::level::info, "Device: " + text + ".");
 }
 
@@ -286,6 +298,8 @@ void OnDestroyDevice(device*) {
   ff7rt::gi::Shutdown();
   g_probes_ready = false;
   ff7rt::probes::Shutdown();
+  g_fit_ready = false;
+  ff7rt::scene_fit::Shutdown();
   g_file_writer.Stop();
 }
 
@@ -498,6 +512,22 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
       last_skipped = skipped;
     }
     {
+      // Whether our scene fits the views (scene_fit.hpp): the window's judgements (as of a few frames ago) and the
+      // last one's points.
+      static uint32_t last_fitted = 0, last_unfitted = 0;
+      ff7rt::scene_fit::Counts fit;
+      if (g_fit_ready && ff7rt::scene_fit::Read(&fit)) {
+        snprintf(line, sizeof(line),
+                 "Our scene %s the view: judged to fit %u times this window, not to %u; the last judgement's %u points "
+                 "nearer than 100 m: ours within 1%% %u, nearer %u, farther %u, no hit %u.",
+                 fit.verdict == 0 ? "fits" : "does not fit", fit.fitted - last_fitted, fit.unfitted - last_unfitted,
+                 fit.points, fit.within, fit.nearer, fit.farther, fit.no_hit);
+        Log(reshade::log::level::info, line);
+        last_fitted = fit.fitted;
+        last_unfitted = fit.unfitted;
+      }
+    }
+    {
       static uint64_t last_dispatches = 0, last_passes = 0, last_skipped = 0, last_binds = 0;
       std::string gi_why, refused_why;
       {
@@ -630,6 +660,7 @@ void Initialize(HMODULE module) {
   g_gpu_crash_report = ReadIniInt(L"GpuCrashReport", 0) != 0;
   g_sun_key = std::clamp(ReadIniInt(L"SunShadowsKey", VK_DELETE), 0, 255);
   g_ao_key = std::clamp(ReadIniInt(L"RtAoKey", VK_INSERT), 0, 255);
+  g_show_state = ReadIniInt(L"ShowState", 0) != 0;
   g_normal_bias = std::clamp(ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
   g_normal_scale = std::clamp(ReadIniFloat(L"NormalScale", 0.002f), 0.0f, 0.1f);
   g_light_bias = std::clamp(ReadIniFloat(L"LightBias", 1.0f), 0.0f, 50.0f);
@@ -723,6 +754,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       reshade::register_event<reshade::addon_event::begin_render_pass>(OnBeginRenderPass);
       reshade::register_event<reshade::addon_event::barrier>(OnBarrier);
       reshade::register_event<reshade::addon_event::present>(OnPresent);
+      reshade::register_event<reshade::addon_event::reshade_overlay>(OnReshadeOverlay);
       break;
     case DLL_PROCESS_DETACH:
       reshade::unregister_event<reshade::addon_event::create_device>(OnCreateDevice);

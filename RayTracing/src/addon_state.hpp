@@ -59,6 +59,15 @@ inline std::atomic<bool> g_screen_ready{false};
 // Stage 2: our sun shadows (SunShadows in the ini: on at the start), switched by SunShadowsKey.
 inline std::atomic<bool> g_sun_enabled{true};
 
+// The keys that switch ours and the game's (virtual-key codes, from the ini): the sun shadows, the AO, the ambient light.
+inline int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT, g_gi_key = VK_F2;
+
+// ShowState: the on-screen label of what is ours and what the game's (addon_overlay.cpp; session 38).
+inline bool g_show_state = false;
+
+// ReShade's overlay event, every frame: the label (addon_overlay.cpp).
+void OnReshadeOverlay(effect_runtime* runtime);
+
 inline float g_normal_bias = 2.0f, g_normal_scale = 0.002f, g_light_bias = 1.0f, g_hair_bias = 8.0f;
 
 // Stage 3: our ray-traced AO (RtAo in the ini: on at the start), switched by RtAoKey; its rays a pixel, radius, biases
@@ -94,6 +103,10 @@ inline ff7rt::probes::Settings g_probe_settings;
 inline std::atomic<bool> g_probes_ready{false};
 
 inline float g_probes_ao_radius = 100.0f;
+
+// Whether our scene fits the view (scene_fit.hpp; docs/plan.md, "Build 2 of the probes"): its pass is made. Our sun,
+// AO and ambient passes need its verdict (without it they do not run).
+inline std::atomic<bool> g_fit_ready{false};
 
 // Whether the probes light the picture now (ours on, in their mode, made).
 inline bool ProbesLight() {
@@ -266,6 +279,10 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   uint32_t view_frame = 0xFFFFFFFFu;
   float view_pre_exposure = 0;  // its View_PreExposure (0 when not read)
   float view_camera[3] = {};    // its camera's world point (View_TranslatedWorldCameraOrigin - View_PreViewTranslation)
+  // The view and frame whose scene's fit this list judged last (scene_fit.hpp): once per view and frame in a list,
+  // before the first of our passes that lights it.
+  uint64_t fit_view_key = 0;
+  uint32_t fit_frame = 0xFFFFFFFFu;
   struct VertexBuffer {
     uint64_t buffer = 0, offset = 0;
     uint32_t stride = 0;

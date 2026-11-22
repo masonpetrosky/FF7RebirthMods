@@ -23,6 +23,9 @@ constexpr uint32_t kProbes = kCascades * kProbesPerCascade;
 constexpr float kSpacing[kCascades] = {100.0f, 400.0f, 1600.0f};  // cm
 constexpr uint32_t kIrradianceBytes = 8 * 8 * 8, kDistanceBytes = 16 * 16 * 4, kStateBytes = 32, kRayBytes = 16;
 constexpr uint32_t kMaxRays = 256;
+// A probe's rays that never turn, after its turned ones: its state's alone (on or off, its move), so a still scene
+// answers it the same way every update (probes.hlsl; session 38's pulsing probe at the market).
+constexpr uint32_t kFixedRays = 32;
 
 // The defaults are tests/probes_test.cpp's on Kalm (docs/plan.md, stage 5, "The probes offline"): 64 rays pass every
 // check at 0.81 ms (128: 1.31 ms, the same light, less noise that nothing needed); the lift mostly along the normal
@@ -56,9 +59,11 @@ void RecordBegin(ID3D12GraphicsCommandList* list);
 void RecordEnd(ID3D12GraphicsCommandList* list);
 
 // A frame's update of the probes round `camera` (world, cm; `frame` picks each cascade's probes and the rays' turn):
-// Trace, then Blend, with `in`'s scene, View, sun, sky and constants (gi::LightInputs; its pixel bindings unused, a
-// descriptor heap bound if they are set). In two parts for the add-on's timing: RecordTrace (this frame's constants and
-// the rays), RecordBlend (the last RecordTrace's probes).
+// Trace, then Blend, with `in`'s scene, View, sun, sky, verdict on the scene's fit (in.fit, needed: without it nothing
+// is recorded) and constants (gi::LightInputs; its pixel bindings unused, a descriptor heap bound if they are set). In
+// two parts for the add-on's timing: RecordTrace (this frame's constants and the rays), RecordBlend (the last
+// RecordTrace's probes). On the GPU they do nothing where the verdict says our scene does not fit the view, or before
+// the sky's first update (probes.hlsl, ProbesWork).
 void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
                  const Settings& settings);
 void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in);

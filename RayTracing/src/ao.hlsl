@@ -7,7 +7,8 @@
 //                 DETAIL=1 also writes Detail (u1) for the test's checks: SurfaceDetail.
 //   AoPS:         the game's form (PIXEL=1, with sun_shadow.hlsl's SunVS; src/screen_pass.cpp): the AO mapped by
 //                 1 - strength * (1 - ao), then to the power, into .x of the game's AO texture; and the sections'
-//                 albedo as sun_shadow.hlsl's SunPS samples it (section_albedo.hlsli).
+//                 albedo as sun_shadow.hlsl's SunPS samples it (section_albedo.hlsli). Where our scene does not fit
+//                 the view (scene_fit.hlsl's verdict, u3: the pause menu) it discards, and the game's AO stays.
 // The constants b0 space99.
 // SPDX-License-Identifier: MIT
 
@@ -25,6 +26,7 @@ ByteAddressBuffer Masks : register(t6);
 Texture2D<float4> GBufferC : register(t7);      // the game's sRGB view: the base colour, linear
 ByteAddressBuffer AlbedoRecords : register(t8);
 RWByteAddressBuffer SectionAlbedo : register(u2);
+RWByteAddressBuffer Fit : register(u3);         // scene_fit.hlsl's verdict: word 0, 0 when our scene fits the view
 #else
 RWByteAddressBuffer Out : register(u0);       // Trace: a float a pixel, out_pitch pixels a row
 #if DETAIL
@@ -90,6 +92,7 @@ float AmbientOcclusion(uint2 pixel) {
 
 // With sun_shadow.hlsl's SunVS: a full-screen triangle, clipped to the game's viewport and scissor.
 float4 AoPS(float4 position : SV_Position) : SV_Target {
+  if (Fit.Load(0) != 0) discard;  // our scene does not fit the view: the game's AO stays
   SampleSection(uint2(position.xy));
   const float ao = AmbientOcclusion(uint2(position.xy));
   const float mapped = saturate(1 - strength * (1 - ao));

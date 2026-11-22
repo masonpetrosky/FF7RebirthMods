@@ -41,6 +41,8 @@ void OnResetCommandList(command_list* cmd_list) {
   data->viewport_count = data->scissor_count = 0;
   data->view_address = data->view_key = 0;
   data->view_frame = 0xFFFFFFFFu;
+  data->fit_view_key = 0;  // a new recording judges its views' fit again
+  data->fit_frame = 0xFFFFFFFFu;
   for (CommandListData::VertexBuffer& vb : data->vertex_buffers) vb = {};
   data->index_buffer = {};
 }

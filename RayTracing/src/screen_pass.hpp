@@ -76,6 +76,9 @@ struct Inputs {
   D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_c = {};
   D3D12_GPU_VIRTUAL_ADDRESS albedo_records = 0, sections = 0;
   uint32_t sample_cell = 0xFFFFFFFFu, section_slots = 0;
+  // Whether our scene fits the view (scene_fit.hpp's buffer, in UNORDERED_ACCESS or COMMON; a word of 0 at its start
+  // when it fits, as a zeroed buffer of the tests' says): where not, the pass discards and the game's texture stays.
+  D3D12_GPU_VIRTUAL_ADDRESS fit = 0;
 
   // Ours from the scene at the light draw (capture::Manager::SceneView, which AtLightDraw fills): its TLAS, the alpha
   // test's buffers and limits, the albedo records, the sections' slots and the cell this pass samples.

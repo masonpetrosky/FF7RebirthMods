@@ -1777,6 +1777,28 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   F2 press without the default sky (the first window's sky readbacks within 10% of the fitted sky), the label right
   through presses of F2, M1 and M4 and absent from a ReShade screenshot, the verdict "fits" in at least 99% of play
   frames, the cost at most 1 ms.
+  Build 2 built 2026-11-22 (`probes.hlsl`, `scene_fit.hlsl` and `.cpp`, `addon_overlay.cpp`; `probes_test`, the
+  sun's and the AO's tests), against its checks:
+  1. Still state, PASSED: over 64 frames of the add-on's schedule with the view still no probe switched or moved
+     (build 1's code over the same frames: 289 switches by 67 probes, 10,454 moves by 964). Checks 1-4 within 1%: the
+     tiles -7.8%, -2.9%, +6.8% (build 1 -7.6%, -3.0%, +5.9%), the darkest tenth 1.096x (1.089x); check 3 still passes
+     (every bounce 1.096x against one bounce's 0.900x); scrolling at most 2.9% a frame (2.2%). The steadiness at the
+     same frames: relative RMS 0.10% both; at the 99.9th percentile 1.79% against build 1's 1.73% (at most build 1's
+     was asked: 0.06 points over, within the measure's own spread between frames, 1.7-2.1%; its limit is 10%). Fewer
+     probes sit off their cell's point: 897 of the finest (build 1: 1,709, many of them wandering).
+  2. The verdict, PASSED, changed from the brief: the tests' scene holds only part of Kalm, so the game's own depth of
+     Kalm does not fit it (754 of 2,304 points within 1%, 1,102 ours farther, 448 no hit), and the depth that fits is
+     the one our scene gives (gi_reference.hlsl's OurDepth: 16 of 16 judgements fit, 1,761 of 1,761 points within).
+     Walls 3 m and 90 m in front of the camera do not fit (none within: ours farther, ours nearer); under that verdict
+     8 frames of the probes change no probe and light no pixel, and the sun's and the AO's passes in game form leave
+     the game's textures as they were (0 texels changed); our depth fits again after each. A band keeps a view near the
+     line from switching our light every frame: a fitting view stops fitting under 80% within, one that does not fit
+     fits again from 90% (session 38: play 97-100%, the menu 44%).
+  3. No light before the sky, PASSED: with the sky's update count 0, 8 frames of the probes touched no probe and lit
+     no pixel; after the sky's calibration (4 updates) every probe and every pixel.
+  4. Cost, PASSED narrowly: the probes 0.84 ms on Kalm (build 1 0.81: the fixed rays +0.05 ms in the rays, -0.02 in the
+     blend), a judgement of the scene's fit 0.045 ms (once per view and frame in a list): 0.075 ms together.
+  The label cannot be seen offline (ReShade's overlay event): session 39 checks it.
   Next, *lamps*: light from the game's own lamps and from glowing surfaces at the probes' hits (the deck's ceiling
   lamps light nothing in the base game; ours would), its design from a capture of how the game draws them.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),

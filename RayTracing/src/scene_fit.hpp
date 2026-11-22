@@ -1,0 +1,47 @@
+// Does our scene fit the view? (scene_fit.hlsl; docs/plan.md, stage 5, "Build 2 of the probes"; session 38: in the
+// pause menu our scene, the ship, stood in front of the menu's stage, and our sun shadows, AO and ambient light there
+// were the ship's.) A compute pass of rays from the camera to a grid of the view's scene depth, judged on the GPU into a
+// small buffer of ours. Our passes bind it (a root UAV) and read its first word: 0, our scene fits and they light the
+// frame; else they leave it to the game's (the sun's and the AO's pixel shaders discard, the probes and the sky's
+// calibration return). Judged before our passes in each command list that lights a view, so it never lags the frame.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <d3d12.h>
+
+#include <cstdint>
+#include <string>
+
+namespace ff7rt::scene_fit {
+
+constexpr uint32_t kGridX = 64, kGridY = 36;  // the points judged (scene_fit.hlsl)
+constexpr uint32_t kWords = 16;               // the verdict buffer's (scene_fit.hlsl says what each holds)
+
+// What the pass reads.
+struct Inputs {
+  D3D12_GPU_DESCRIPTOR_HANDLE depth = {};  // the scene depth's depth plane: a descriptor in the bound heap
+  D3D12_GPU_VIRTUAL_ADDRESS view = 0;      // the game's View of the frame
+  D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;  // the view's scene (alpha.hlsli)
+  uint32_t alpha_limits[3] = {};
+};
+
+bool Initialize(ID3D12Device* device, std::string* error);
+void Shutdown();
+bool ready();
+
+// The verdict buffer (our passes' root UAV), zeroed when made: our scene fits until a judgement says otherwise.
+D3D12_GPU_VIRTUAL_ADDRESS Address();
+ID3D12Resource* Buffer();
+
+// Judges the view into the buffer: the pass, a barrier, a copy of its counts into the log's readback ring. The buffer
+// starts the list in COMMON (buffers decay to it) and is left in UNORDERED_ACCESS, where our passes read it.
+void Record(ID3D12GraphicsCommandList* list, const Inputs& in);
+
+// For the log: the buffer as one of the last judgements left it (kWords words; scene_fit.hlsl). False before any.
+struct Counts {
+  uint32_t verdict = 0, points = 0, within = 0, nearer = 0, farther = 0, no_hit = 0, fitted = 0, unfitted = 0;
+};
+bool Read(Counts* out);
+
+}  // namespace ff7rt::scene_fit

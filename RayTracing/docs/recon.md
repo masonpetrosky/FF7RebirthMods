@@ -1487,6 +1487,15 @@ the marks set before it (docs/plan.md, the probes' "In game"):
   from glowing surfaces either. The user: "I feel like it's not going to look right until we fix the local lights",
   and, not sure which light was on, "Maybe we should add a mode that shows that". The lounge was not reached.
 
+## The scene depth's state at the light draws and at SampleGI (2026-11-22, Kalm's capture 8775)
+
+Build 2's judgement of our scene's fit (src/scene_fit.cpp) is a compute pass reading the depth at the first of our
+passes in a list. The scene depth (res2289, the base pass's depth target at 11450) is in DEPTH_READ |
+NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE (its depth plane; the stencil plane in DEPTH_WRITE) at the first
+local light 14287 and the sun's draw 14481, so compute may read it there; at SampleGI 14538 and the composite 14568
+the depth target is in DEPTH_WRITE, and SampleGI reads its depth through its own input, which is what our pass there
+judges with (the scratchpad's rdc_depth_states_at.py).
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on

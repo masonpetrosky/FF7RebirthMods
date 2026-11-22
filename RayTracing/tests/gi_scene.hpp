@@ -3,7 +3,8 @@
 // SampleGI of the same frame (their dumps, tests/dispatch_harness.hpp); the sun's DeferredLightUniforms; our heap of
 // the scene depth and SampleGI's own G-buffers A and B (the sun's draw's differ from them on a few distant texels: a
 // replay's noise); and `in`, the gi::LightInputs of our passes' tests' form (those heap slots, the scene's buffers,
-// the View, the sun, PreExposure, our sky's buffer, the view rect).
+// the View, the sun, PreExposure, our sky's buffer, the verdict on the scene's fit (scene_fit.hpp, made here), the
+// view rect).
 // Open takes the tests' first ten arguments: <survey reference> <depth folder> <View cbuffer> <draws reference>
 // <G-buffer A raw> <G-buffer B raw> <composite manifest> <SampleGI manifest> <sun's DeferredLightUniforms> <dxc folder>.
 // SPDX-License-Identifier: MIT
@@ -22,6 +23,7 @@
 #include "dispatch_harness.hpp"
 #include "gi.hpp"
 #include "kalm_scene.hpp"
+#include "scene_fit.hpp"
 #include "shader_reflection.hpp"
 #include "textures.hpp"
 
@@ -112,7 +114,7 @@ class GiScene {
       std::printf("%s\n", error.c_str());
       return 2;
     }
-    if (!gi::Initialize(gpu.device, &error)) {
+    if (!gi::Initialize(gpu.device, &error) || !scene_fit::Initialize(gpu.device, &error)) {
       std::printf("our passes: %s\n", error.c_str());
       return 2;
     }
@@ -157,6 +159,7 @@ class GiScene {
     in.section_albedo = manager.section_albedo()->GetGPUVirtualAddress();
     in.soup = manager.soup()->GetGPUVirtualAddress();
     in.sky_level = gi::LevelBuffer()->GetGPUVirtualAddress();
+    in.fit = scene_fit::Address();  // zeroed when made: our scene fits until a judgement says otherwise
     in.view = frames.view->GetGPUVirtualAddress();
     in.width = width;
     in.height = height;

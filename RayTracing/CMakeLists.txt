@@ -101,6 +101,8 @@ shader(kFakeSunPS ../tests/fake_sun.hlsl ps_6_0 FakePS)
 shader(kDepthCheckClear depth_check.hlsl cs_6_5 Clear)
 shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
 shader(kDepthCheckSample depth_check.hlsl cs_6_5 Sample)
+# Whether our scene fits the view, judged before our passes light it (src/scene_fit.cpp; session 38's pause menu).
+shader(kSceneFit scene_fit.hlsl cs_6_5 FitView)
 # Characters and props: what the game's descriptors hold, staged at a list's close; a section's geometry (skinned or
 # not) and its instances.
 shader(kDrawStageBones draw_geometry.hlsl cs_6_0 StageBones)
@@ -133,6 +135,7 @@ shader(kGiPaths ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1)  # every bounce
 shader(kGiPathsLong ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_HITS=16)  # past the sixth bounce
 shader(kGiPathsOne ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_HITS=1)  # one bounce: the probes' with it
 shader(kGiFacing ../tests/gi_reference.hlsl cs_6_5 Facing FACING=1)  # which faces the camera sees, by DXR's flag
+shader(kGiOurDepth ../tests/gi_reference.hlsl cs_6_5 OurDepth OUR_DEPTH=1)  # a depth our scene fits (the scene's fit)
 
 # The ReShade add-on (stage 2: ray-traced sun shadows), with a version resource for ReShade's add-on list. A module
 # (a DLL only loaded, never linked against): it exports nothing, so as a shared library its import library would
@@ -144,9 +147,10 @@ target_include_directories(ff7rt_dxc PUBLIC src PRIVATE third_party/dxc)
 
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
+            src/addon_overlay.cpp
             src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
-            src/draws.cpp src/screen_pass.cpp src/gpu_crash.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc
+            src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc
             ${SHADER_HEADERS})
 target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR} third_party/reshade third_party/imgui)
 # build_info.h: the commit the add-on is built from, for its log (cmake/build_info.cmake, run at every build).
@@ -233,7 +237,7 @@ gpu_test(draws_test tests/draws_test.cpp tests/ray_passes.cpp src/draws.cpp src/
 
 # The tests of the whole capture, over simulated frames (tests/fake_frames.hpp), build on all of it.
 set(MANAGER_TEST_SOURCES ${CAPTURE_MANAGER_SOURCES} src/capture.cpp src/survey.cpp src/game_passes.cpp
-    src/compute.cpp src/accel.cpp src/draws.cpp)
+    src/compute.cpp src/accel.cpp src/draws.cpp src/scene_fit.cpp)
 
 # Offline check of the capture manager over simulated frames on fake game tables (tests/manager_test.cpp): surveys,
 # copies, cuts and readbacks through its own fences, against the game's views and the Python cut.

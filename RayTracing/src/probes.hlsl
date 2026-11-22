@@ -5,19 +5,26 @@
 // cell `origin`, cells `spacing` apart in world space; a probe's storage slot is its cell modulo kDims, so the lattice
 // scrolls with the camera and only the probes scrolled in start afresh: a probe's state names the cell it holds).
 //   Trace (PROBE_TRACE): the probes updated this frame (a cascade's probes whose index modulo its period is this frame's
-//       phase), kRays rays each (a spherical Fibonacci set turned by the frame's rotation), into the environment alone
+//       phase), `rays` rays each (a spherical Fibonacci set turned by the frame's rotation), into the environment alone
 //       (kStatic: what moves would make probes flicker). At a front face: its albedo x (the sun through a shadow ray +
 //       the probes' own irradiance there: every bounce, over updates) / pi; at an opaque back face its distance alone,
 //       negative (the probe is in geometry); a masked surface's back is a front (two-sided foliage); a miss: the sky
-//       (gi.hlsl's Level). Into Rays: float4 (radiance, signed distance) a ray.
+//       (gi.hlsl's Level). Then kFixedRays rays of a set that never turns, their signed distance alone: the probe's
+//       state's (RTXGI's fixed rays; session 38: decided from the turned rays, a probe at the market switched itself off
+//       and on from update to update, and the light round it pulsed). Into Rays: float4 (radiance, signed distance) a
+//       ray, rays + kFixedRays a probe.
 //   Blend (PROBE_BLEND): a thread group an updated probe. Its 6 x 6 irradiance texels: the rays' radiance weighted by
 //       the cosine to the texel's direction (the cosine-weighted mean radiance: irradiance over pi), its 14 x 14
 //       distance texels: the distance and its square (in spacings, at most kDistanceCap) weighted by the cosine to the
 //       50th power; each blended with the probe's previous by the hysteresis (none for a probe taking a new cell, less
 //       for a big change, a sudden jump damped), then the borders copied (octahedral: an edge mirrored about its
-//       middle, a corner from the opposite one) so a bilinear lookup never wraps. Its state: relocation (moved off a
-//       surface nearer than kMinFrontFace spacings, or out through the nearest back face when inside, at most 0.45 of
-//       the spacing) and classification (off while more than a quarter of its rays meet back faces).
+//       middle, a corner from the opposite one) so a bilinear lookup never wraps; the turned rays alone (fixed
+//       directions blended in every update would print their pattern into the maps). Its state, from the fixed rays
+//       alone, so a still scene answers it the same way every update: classification (off while more than a quarter of
+//       them meet back faces: in geometry) and, during its first kRelocateUpdates updates in its cell, relocation
+//       (Majercik 2021: out through the nearest back face when inside; off a front face nearer than kMinFrontFace
+//       spacings, toward the farthest front face; back toward its cell's point when nothing is near; a move kept only
+//       within kMaxOffset spacings); then it stays put.
 //   Sample (PROBE_SAMPLE): per pixel of the view rect, its surface's irradiance over pi from the probes: the finest
 //       cascade that holds the point (fading to the next over its last two cells, measured from the camera's own point
 //       so the fade moves smoothly as the lattice scrolls by whole cells); the 8 probes round it weighted by their
@@ -26,6 +33,8 @@
 //       their irradiance blended as its square root. B = PreExposure x it, the marker in alpha (composite_patch's
 //       kProbes takes it for the game's probe light); where no cascade holds the point or no probe there is lit, B
 //       stays as SampleGI wrote it (the game's light). ACCUMULATE=1, the tests' form: added into Out (float4, .w 1).
+// All three do nothing in a frame whose view our scene does not fit (scene_fit.hlsl's verdict, u8) or before the sky's
+// first update (ProbesWork).
 // SPDX-License-Identifier: MIT
 
 #include "view_layout.h"
@@ -52,6 +61,7 @@ RWByteAddressBuffer Rays : register(u4);        // the updated probes' rays: flo
 RWByteAddressBuffer Irradiance : register(u5);  // a probe's 8 x 8 texels, half4 each
 RWByteAddressBuffer Distance : register(u6);    // a probe's 16 x 16 texels, half2 each (in spacings)
 RWByteAddressBuffer State : register(u7);       // a probe's ProbeState, 32 bytes
+RWByteAddressBuffer Fit : register(u8);         // scene_fit.hlsl's verdict: word 0, 0 when our scene fits the view
 
 cbuffer View : register(b1) {
   float4 ViewRows[FF7RT_VIEW_ROWS];  // the members in view_layout.h
@@ -105,6 +115,8 @@ static const float kDistanceCap = 4;        // spacings: farther is all the same
 static const float kMinFrontFace = 0.2;     // spacings: a probe nearer a surface than this moves off it
 static const float kMaxOffset = 0.45;       // spacings: a probe's furthest move from its cell
 static const uint kMaxRays = 256;
+static const uint kFixedRays = 32;          // a probe's rays that never turn, its state's (probes.hpp)
+static const uint kRelocateUpdates = 8;     // a probe moves during its first updates in its cell, then stays put
 static const float kMaxIrradiance = 60000;  // nits: the maps' half floats end at 65,504 (an infinity would stay)
 
 struct ProbeState {
@@ -250,13 +262,33 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, out float3 irradiance) {
   return true;
 }
 
+// The i-th of a spherical Fibonacci set of n directions.
+float3 SphericalFibonacci(uint i, uint n) {
+  const float phi = 6.28318531 * frac(i * 0.618033988749895);
+  const float z = 1 - (2 * i + 1) / float(n);
+  const float s = sqrt(saturate(1 - z * z));
+  return float3(cos(phi) * s, sin(phi) * s, z);
+}
+
 // Ray `r` of an update's `rays`: a spherical Fibonacci set, turned by the update's rotation.
 float3 ProbeRayDirection(uint r) {
-  const float phi = 6.28318531 * frac(r * 0.618033988749895);
-  const float z = 1 - (2 * r + 1) / float(rays);
-  const float s = sqrt(saturate(1 - z * z));
-  const float3 f = float3(cos(phi) * s, sin(phi) * s, z);
+  const float3 f = SphericalFibonacci(r, rays);
   return normalize(float3(dot(rotation[0].xyz, f), dot(rotation[1].xyz, f), dot(rotation[2].xyz, f)));
+}
+
+// Fixed ray `f` (of kFixedRays): a set that never turns, the state's.
+float3 FixedRayDirection(uint f) { return SphericalFibonacci(f, kFixedRays); }
+
+// A probe's rays in Rays: its turned rays, then its fixed ones.
+uint RayStride() { return rays + kFixedRays; }
+
+// Whether the probes work this frame (the same for every thread): our scene fits the view (scene_fit.hlsl; session
+// 38's pause menu: our scene, the ship, stood in front of the menu's stage), and the sky has had its first update (until
+// then gi.hlsl's Level holds first_sky, a default several times the fitted sky: session 38's first press lit the probes
+// with it). Otherwise they keep what they learnt, and every pixel keeps the game's light.
+bool ProbesWork() {
+  if (Fit.Load(0) != 0) return false;
+  return sky_on == 0 || SkyLevelIn.Load(12) != 0;  // Level's update count after the sky's colour
 }
 
 // The k-th probe updated this frame: its cascade, its index within it and in the buffers, the cell it now holds.
@@ -273,10 +305,12 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
 #if PROBE_TRACE
 
 // A row of thread groups an updated probe (k), its rays along the row (a dispatch's groups are at most 65,535 each way:
-// every probe in a frame, the tests' convergence, would be 98,304 groups in one row).
+// every probe in a frame, the tests' convergence, would be 98,304 groups in one row): its turned rays, then its fixed
+// ones (their signed distance alone).
 [numthreads(64, 1, 1)] void Trace(uint3 id : SV_DispatchThreadID) {
   const uint k = id.y, r = id.x;
-  if (k >= updated || r >= rays) return;
+  if (k >= updated || r >= RayStride() || !ProbesWork()) return;
+  const bool fixed = r >= rays;
   uint ci, p;
   int3 cell;
   UpdatedProbe(k, ci, p, cell);
@@ -286,7 +320,7 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;  // translated world = world + this
   RayDesc ray;
   ray.Origin = float3(cell) * c.spacing + (fresh ? 0 : s.offset) + pre;
-  ray.Direction = ProbeRayDirection(r);
+  ray.Direction = fixed ? FixedRayDirection(r - rays) : ProbeRayDirection(r);
   ray.TMin = 0;
   ray.TMax = probe_max_distance;
   // The environment alone; a masked surface's hit remembered (its back is a front: two-sided foliage).
@@ -308,6 +342,8 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
     const bool masked = t == masked_t;
     if (!query.CommittedTriangleFrontFace() && !masked) {
       distance = -t;  // inside geometry
+    } else if (fixed) {
+      distance = t;   // the state's ray: no light
     } else {
       distance = t;
       const float3 hit = ray.Origin + ray.Direction * t;
@@ -319,17 +355,18 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
       if ((probe_flags & kOneBounce) == 0) ProbesIrradiance(hit - pre, normal, -ray.Direction, bounced);
       radiance = albedo * (sun + bounced);
     }
-  } else if (sky_on != 0) {
+  } else if (sky_on != 0 && !fixed) {
     radiance = SkyShare(ray.Direction) * asfloat(SkyLevelIn.Load3(0));
   }
   if (!all(isfinite(radiance))) radiance = 0;  // a degenerate hit: one NaN blended in would stay in the probe
-  Rays.Store4((k * rays + r) * 16, asuint(float4(radiance, distance)));
+  Rays.Store4((k * RayStride() + r) * 16, asuint(float4(radiance, distance)));
 }
 
 #elif PROBE_BLEND
 
-groupshared float4 g_rays[kMaxRays];        // the probe's rays: radiance, signed distance
+groupshared float4 g_rays[kMaxRays];        // the probe's turned rays: radiance, signed distance
 groupshared float3 g_directions[kMaxRays];  // and their directions
+groupshared float g_fixed[kFixedRays];      // its fixed rays' signed distances (the state's)
 groupshared float3 g_irradiance[kIrradianceInside * kIrradianceInside];
 groupshared float2 g_distance[kDistanceInside * kDistanceInside];
 
@@ -363,6 +400,7 @@ uint2 BorderTexel(uint b, uint side) {
 // A thread group an updated probe, a thread a texel: each thread one pass over the probe's rays, which wait in group
 // memory with their directions.
 [numthreads(256, 1, 1)] void Blend(uint3 group : SV_GroupID, uint flat : SV_GroupIndex) {
+  if (!ProbesWork()) return;  // the whole group alike
   const uint k = group.x;
   uint ci, p;
   int3 cell;
@@ -371,9 +409,10 @@ uint2 BorderTexel(uint b, uint side) {
   const ProbeState s = LoadState(p);
   const bool fresh = any(s.cell != cell) || (s.flags & kLit) == 0;
   for (uint r = flat; r < rays; r += 256) {
-    g_rays[r] = asfloat(Rays.Load4((k * rays + r) * 16));
+    g_rays[r] = asfloat(Rays.Load4((k * RayStride() + r) * 16));
     g_directions[r] = ProbeRayDirection(r);
   }
+  if (flat < kFixedRays) g_fixed[flat] = asfloat(Rays.Load((k * RayStride() + rays + flat) * 16 + 12));
   GroupMemoryBarrierWithGroupSync();
   const float h = fresh ? 0 : hysteresis;
   if (flat < kDistanceTexels) {
@@ -439,22 +478,31 @@ uint2 BorderTexel(uint b, uint side) {
     Irradiance.Store2(p * kIrradianceBytes + (b.y * kIrradianceSide + b.x) * 8,
                       uint2(f32tof16(v.r) | (f32tof16(v.g) << 16), f32tof16(v.b)));
   }
-  // Its state: relocation and classification from its rays (Majercik 2021), by a thread the texels leave idle.
+  // Its state, from its fixed rays alone (RTXGI's; Majercik 2021's rules), by a thread the texels leave idle: a still
+  // scene answers it the same way every update.
   if (flat == kStateThread) {
     uint back_faces = 0;
-    float nearest_back = 1e30, nearest_front = 1e30;
-    float3 back_direction = 0, front_direction = 0;
-    for (uint r = 0; r < rays; ++r) {
-      const float w = g_rays[r].w;
+    float nearest_back = 1e30, nearest_front = 1e30, farthest_front = 0;
+    float3 back_direction = 0, front_direction = 0, far_direction = 0;
+    for (uint f = 0; f < kFixedRays; ++f) {
+      const float w = g_fixed[f];
+      const float3 d = FixedRayDirection(f);
       if (w < 0) {
         ++back_faces;
         if (-w < nearest_back) {
           nearest_back = -w;
-          back_direction = g_directions[r];
+          back_direction = d;
         }
-      } else if (w < probe_max_distance && w < nearest_front) {
-        nearest_front = w;
-        front_direction = g_directions[r];
+        continue;
+      }
+      const float t = min(w, probe_max_distance);  // a miss: as far as a ray goes
+      if (t < nearest_front) {
+        nearest_front = t;
+        front_direction = d;
+      }
+      if (t > farthest_front) {
+        farthest_front = t;
+        far_direction = d;
       }
     }
     ProbeState n = s;
@@ -462,14 +510,22 @@ uint2 BorderTexel(uint b, uint side) {
       n.offset = 0;
       n.updates = 0;
     }
-    const bool inside = back_faces * 4 > rays;
-    const float min_front = kMinFrontFace * c.spacing;
-    if (inside && nearest_back < 1e30) {
-      n.offset += back_direction * (nearest_back + 0.5 * min_front);  // out through the nearest back face
-    } else if (nearest_front < min_front) {
-      n.offset -= front_direction * (min_front - nearest_front);      // off a surface too near
+    const bool inside = back_faces * 4 > kFixedRays;
+    if (n.updates < kRelocateUpdates) {
+      const float min_front = kMinFrontFace * c.spacing;
+      float3 offset = n.offset;
+      if (inside) {
+        if (nearest_back < 1e30) offset += back_direction * (nearest_back + 0.5 * min_front);  // out through it
+      } else if (nearest_front < min_front) {
+        // Off a surface too near: toward the farthest front face, and only when that is away from the nearest (a move
+        // toward the nearest would go through it).
+        if (dot(front_direction, far_direction) <= 0) offset += far_direction * min(farthest_front, min_front);
+      } else {
+        const float back = min(nearest_front - min_front, length(offset));  // back toward its cell's point
+        if (back > 0) offset -= normalize(offset) * back;
+      }
+      if (all(abs(offset) <= kMaxOffset * c.spacing)) n.offset = offset;  // a move kept only within kMaxOffset
     }
-    n.offset = clamp(n.offset, -kMaxOffset * c.spacing, kMaxOffset * c.spacing);
     n.flags = kLit | (inside ? 0 : kActive);
     n.cell = cell;
     n.updates = n.updates + 1;
@@ -481,7 +537,7 @@ uint2 BorderTexel(uint b, uint side) {
 
 [numthreads(8, 8, 1)] void Sample(uint3 id : SV_DispatchThreadID) {
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
-  if (id.x >= rect_size.x || id.y >= rect_size.y) return;
+  if (id.x >= rect_size.x || id.y >= rect_size.y || !ProbesWork()) return;  // the game's light stays
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return;  // the sky

@@ -17,6 +17,9 @@
 //   Facing (FACING=1; tests/probes_test.cpp): per pixel of the view rect, the face of our environment the camera's ray
 //       meets: what DXR's front-face flag calls it, whether the instance mirrors, whether the triangle's winding normal
 //       faces the camera (the probes tell inside from outside by the faces their rays meet).
+//   OurDepth (OUR_DEPTH=1; tests/probes_test.cpp, the scene's fit): per pixel of the view rect the depth our scene
+//       gives (the camera's ray through the pixel's centre into every instance; at a hit the device depth whose point
+//       lies that far along it, by bisection through Unproject; else 0, the sky): a depth our scene fits by its making.
 // SPDX-License-Identifier: MIT
 
 #include "view_layout.h"
@@ -234,6 +237,36 @@ bool TraceStatic(RayDesc ray, inout RayQuery<RAY_FLAG_NONE> query, out bool fron
     }
   }
   Out.Store4(at, asuint(result));
+}
+
+#elif OUR_DEPTH
+
+[numthreads(8, 8, 1)] void OurDepth(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  if (id.x >= rect_size.x || id.y >= rect_size.y) return;
+  const int2 pixel = int2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + int2(id.xy);
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  RayDesc ray;
+  ray.Origin = camera;
+  ray.Direction = normalize(SurfaceAt(pixel, 0.5) - camera);
+  ray.TMin = 1.0;  // cm, as the scene's fit's
+  ray.TMax = 1e8;
+  RayQuery<RAY_FLAG_NONE> query;
+  TraceScene(query, ray, 0xFF);
+  float device_z = 0;
+  if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    const float t = query.CommittedRayT();
+    float near_z = 1, far_z = 1e-9;  // reverse Z: 1 the near plane
+    for (uint i = 0; i < 80; ++i) {
+      const float mid = 0.5 * (near_z + far_z);
+      if (length(SurfaceAt(pixel, mid) - camera) > t)
+        far_z = mid;
+      else
+        near_z = mid;
+    }
+    device_z = 0.5 * (near_z + far_z);
+  }
+  Out.Store4((id.y * out_pitch + id.x) * 16, asuint(float4(device_z, 0, 0, 0)));
 }
 
 #elif NORMALS

@@ -80,18 +80,23 @@ struct LightInputs {
   ID3D12Resource* samples_resource = nullptr;  // ours, when RecordRays set it: RecordEnd puts it back to COMMON
   uint32_t samples_pitch = 0;
   float dt = 1.0f / 60;  // s since the last block: the sky's blend
+  // Whether our scene fits the view (scene_fit.hpp's buffer, a UAV): where its first word is not 0, the calibration
+  // votes nothing and the probes neither trace, blend nor light (the game's light stays). Calibrate and the probes
+  // need it.
+  D3D12_GPU_VIRTUAL_ADDRESS fit = 0;
 };
 constexpr uint32_t kLightConstants = 21;
 constexpr uint32_t kSampleBytes = 32;  // gi.hlsl's Record
 void PackLightConstants(const LightInputs& in, uint32_t constants[kLightConstants]);
 
 // Light's root signature (all its forms, Calibrate, Trace and Reuse) and its parameters: the four tables (t0, t1, t2,
-// u0), the root SRVs t3-t11, the View b1, the constants b0 space99, the tests' form's Out u1, Calibrate's histogram u2
-// and the reuse's records u3 (written by Trace, read by Reuse: a read-only view of them read no faster on Kalm).
+// u0), the root SRVs t3-t11, the View b1, the constants b0 space99, the tests' form's Out u1, Calibrate's histogram u2,
+// the reuse's records u3 (written by Trace, read by Reuse: a read-only view of them read no faster on Kalm) and
+// Calibrate's verdict on the scene's fit u4.
 enum LightParam : UINT {
   kParamDepth = 0, kParamGBufferA, kParamGBufferB, kParamB, kParamTlas, kParamRecords, kParamUvSoup, kParamMasks,
   kParamAlbedoRecords, kParamAlbedoTiles, kParamSectionAlbedo, kParamSoup, kParamSkyLevel, kParamView, kParamConstants,
-  kParamOut, kParamHistogram, kParamSamples,
+  kParamOut, kParamHistogram, kParamSamples, kParamFit,
 };
 ID3D12RootSignature* LightRoot();
 

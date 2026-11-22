@@ -8,6 +8,7 @@
 #include "addon_state.hpp"
 #include "compute.hpp"
 #include "gpu_crash.hpp"
+#include "scene_fit.hpp"
 
 namespace ff7rt::addon {
 
@@ -20,6 +21,30 @@ void NoteSkip(std::atomic<uint64_t>& counter, const std::string& why) {
   ++counter;
   std::lock_guard lock(g_skip_mutex);
   g_skip_why = why;
+}
+
+// Whether our scene fits the list's view (scene_fit.hpp; session 38's pause menu), judged once per view and frame in a
+// list, after the view's scene and before the first of our passes that lights it: they read the verdict on the GPU.
+// Leaves the compute state (the caller puts the game's back). A compute pass reading the depth the caller gives: at the
+// light draws the scene depth is in DEPTH_READ | NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE (Kalm's capture,
+// events 14287 and 14481), at SampleGI's dispatch its own depth input, which a compute pass reads there.
+void JudgeFit(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_DESCRIPTOR_HANDLE depth,
+              D3D12_GPU_VIRTUAL_ADDRESS view, const ff7rt::capture::Manager::SceneView& scene) {
+  if (!g_fit_ready.load(std::memory_order_relaxed) ||
+      (data.fit_view_key == data.view_key && data.fit_frame == data.view_frame))
+    return;
+  ff7rt::scene_fit::Inputs in;
+  in.depth = depth;
+  in.view = view;
+  in.tlas = scene.tlas;
+  in.records = scene.records;
+  in.uv_soup = scene.uv_soup;
+  in.masks = scene.masks;
+  memcpy(in.alpha_limits, scene.alpha_limits, sizeof(in.alpha_limits));
+  Mark(list, Marker::kSceneFit);
+  ff7rt::scene_fit::Record(list, in);
+  data.fit_view_key = data.view_key;
+  data.fit_frame = data.view_frame;
 }
 
 // Just before a culling-chain dispatch: our survey, then the game's compute state back for its dispatch.
@@ -266,6 +291,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       why = "SampleGI's bindings for our light are not the known ones";
     } else if (probes && !g_probes_ready) {
       why = "the probes' buffers were not made";
+    } else if (!g_fit_ready) {
+      why = "no verdict on whether our scene fits the view (its pass was not made)";
     } else if (!g_manager_ready) {
       why = "no scene (the capture is off)";
     } else if (!ComputeEntry(dev, *descriptors, data, data.current.gi_depth, false, &depth) ||
@@ -308,7 +335,9 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     Mark(list, Marker::kSceneAtLight);
     ours = g_manager.AtGiPass(list, &data.work, view, data.view_key, &scene, &why);
     if (ours) {
+      JudgeFit(list, data, depth, view, scene);  // where our scene does not fit the view, the game's light stays
       ff7rt::gi::LightInputs in;
+      in.fit = ff7rt::scene_fit::Address();
       in.depth = depth;
       in.gbuffer_a = gbuffer_a;
       in.gbuffer_b = gbuffer_b;
@@ -751,8 +780,10 @@ bool PassAtLightDraw(command_list* cmd_list, CommandListData& data, ff7rt::scree
     Mark(list, Marker::kBackToGame);
     return false;
   }
+  JudgeFit(list, data, in.depth, in.view, scene);  // our pass discards where our scene does not fit the view
   if (compute_set) RestoreCompute(list, data.compute);
   in.TakeScene(scene);
+  in.fit = ff7rt::scene_fit::Address();
   bool recorded = false;
   Mark(list, marker);
   {

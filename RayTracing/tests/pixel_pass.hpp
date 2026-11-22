@@ -146,6 +146,8 @@ inline PixelPassResult CheckPixelPass(Gpu& gpu, const DescriptorArena& arena, ui
   const float extra_value = 0.125f;
   ID3D12Resource* extra = gpu.Upload(&extra_value, 4);
   ff7rt::screen::Pass pass;
+  // The verdict on our scene's fit (scene_fit.hpp), unless the test gives one: a zeroed buffer, our scene fits.
+  ID3D12Resource* fits = given.fit == 0 ? gpu.Uav(64) : nullptr;
   const D3D12_VIEWPORT viewport = {0, 0, float(width), float(height), 0, 1};
   const D3D12_RECT full = {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
   const D3D12_RECT game_scissor = scissor != nullptr ? *scissor : full;
@@ -175,6 +177,7 @@ inline PixelPassResult CheckPixelPass(Gpu& gpu, const DescriptorArena& arena, ui
     game.viewports[0] = viewport;
     game.scissors[0] = game_scissor;
     ff7rt::screen::Inputs in = given;
+    if (fits != nullptr) in.fit = fits->GetGPUVirtualAddress();
     in.target = target;
     in.target_state = kShaderResource;
     in.depth = arena.Gpu(stand_in);
@@ -283,7 +286,7 @@ inline PixelPassResult CheckPixelPass(Gpu& gpu, const DescriptorArena& arena, ui
   }
   pass.Shutdown();
   for (IUnknown* u : std::initializer_list<IUnknown*>{target, color, zbuffer, rtvs, dsvs, game_root, game_pso, light,
-                                                      extra})
+                                                      extra, fits})
     ff7rt::compute::Release(u);
   return result;
 }

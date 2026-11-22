@@ -451,6 +451,20 @@ int main(int argc, char** argv) {
       check(worst <= kUnormTolerance, "the AO in game form is further from the compute form's than the GPU's "
                                       "rounding to 8 bits allows: " + std::to_string(worst));
       check(a.draw_differs == 0, "the game's draw after our AO pass is not the one over the texture it left");
+
+      // Build 2's check 2 (docs/plan.md, "Build 2 of the probes"): where our scene does not fit the view (its
+      // verdict's first word not 0: the pause menu), the AO pass leaves the game's AO as it was.
+      ff7rt::screen::Inputs unfit = ao_in;
+      ID3D12Resource* verdict = gpu.Uav(64, 1);
+      unfit.fit = verdict->GetGPUVirtualAddress();
+      const PassTexture unchanged = {DXGI_FORMAT_R8_UNORM, 1, &ao_start, &ao_start};
+      std::string unfit_why;
+      const PixelPassResult u = CheckPixelPass(gpu, game.arena, stand_in, unfit, depth, gbuffer, gbuffer_b, nullptr,
+                                               unchanged, width, height, &unfit_why, nullptr, nullptr, &ao_scissor);
+      verdict->Release();
+      std::printf("AO in game form where our scene does not fit the view: %s; texels unlike the game's %llu\n",
+                  u.ran ? "ran" : unfit_why.c_str(), static_cast<unsigned long long>(u.differ));
+      check(u.ran && u.differ == 0, "where our scene does not fit the view the AO pass changed the game's AO");
     }
 
     // The AO in a frame of its own, as in game: the frame's scene at the AO texture's first reader (AtLightDraw with

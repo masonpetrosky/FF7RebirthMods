@@ -789,6 +789,7 @@ int main(int argc, char** argv) {
 
   for (ID3D12Resource* r : {ours_sum, one_sum, ref_sum, test_samples, reuse_block_sum}) r->Release();
   ff7rt::gi::Shutdown();
+  ff7rt::scene_fit::Shutdown();
   manager.Shutdown();
   const UINT64 errors = gpu.DebugErrors();
   std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),

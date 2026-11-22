@@ -1,0 +1,76 @@
+// The on-screen label of what is ours and what the game's (docs/plan.md, stage 5, "Build 2 of the probes"; session 38:
+// the user, unsure which ambient light was on, "Maybe we should add a mode that shows that"). With ShowState=1 in the
+// ini, a small box in the top-left corner names, for each switch, ours or the game's and its key; and, while our scene
+// does not fit the view (scene_fit.hpp: the pause menu), that the game's are on there whatever the switches say. Drawn
+// through ReShade's overlay event, which ReShade's runtime is expected to run every frame while an add-on registers for
+// it, its overlay closed or not (session 39 checks it in game); ReShade's own screenshots are taken before its overlay
+// is drawn, so they should leave the label out.
+// SPDX-License-Identifier: MIT
+
+// Before reshade.hpp (addon_state.hpp): ReShade's Dear ImGui function table (reshade_overlay.hpp).
+#define ImTextureID ImU64
+#include <imgui.h>
+
+#include "addon_state.hpp"
+#include "scene_fit.hpp"
+
+namespace ff7rt::addon {
+
+namespace {
+
+// A key's name on the label, from its virtual-key code.
+std::string KeyName(int vk) {
+  switch (vk) {
+    case VK_INSERT: return "Insert";
+    case VK_DELETE: return "Delete";
+    case VK_HOME: return "Home";
+    case VK_END: return "End";
+    case VK_PRIOR: return "Page Up";
+    case VK_NEXT: return "Page Down";
+    default: break;
+  }
+  if (vk >= VK_F1 && vk <= VK_F24) return "F" + std::to_string(vk - VK_F1 + 1);
+  if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) return std::string(1, static_cast<char>(vk));
+  return "key " + std::to_string(vk);
+}
+
+}  // namespace
+
+void OnReshadeOverlay(effect_runtime*) {
+  if (!g_show_state) return;
+  const char* sun = !g_screen_ready ? "not available" : g_sun_enabled ? "ours" : "the game's";
+  const char* ao = !g_screen_ready ? "not available" : g_ao_enabled ? "ours" : "the game's";
+  const char* ambient = !g_gi_ready                                   ? "not available"
+                        : !g_gi_on                                    ? "the game's"
+                        : g_gi_mode == ff7rt::gi::Mode::kProbes       ? "ours (the probes)"
+                                                                      : "ours";
+  // Whether our scene fits the view, as a judgement a few frames ago found (scene_fit.hpp).
+  ff7rt::scene_fit::Counts fit;
+  const bool unfit = g_fit_ready && ff7rt::scene_fit::Read(&fit) && fit.verdict != 0;
+  const bool any_ours = (g_screen_ready && (g_sun_enabled || g_ao_enabled)) || (g_gi_ready && g_gi_on);
+
+  ImGui::SetNextWindowPos(ImVec2(16, 16), ImGuiCond_Always);
+  ImGui::SetNextWindowBgAlpha(0.8f);
+  const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+                                 ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav |
+                                 ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
+  if (ImGui::Begin("##FF7RebirthRayTracingState", nullptr, flags)) {
+    ImGui::TextUnformatted("Ray tracing");
+    const float column = ImGui::GetFontSize() * 8;
+    const auto row = [&](const char* what, const char* state, int key) {
+      ImGui::TextUnformatted(what);
+      ImGui::SameLine(column);
+      ImGui::TextUnformatted(state);
+      ImGui::SameLine(column * 2.2f);
+      ImGui::TextUnformatted(KeyName(key).c_str());
+    };
+    row("Sun shadows", sun, g_sun_key);
+    row("AO", ao, g_ao_key);
+    if (g_gi_enabled) row("Ambient light", ambient, g_gi_key);
+    if (unfit && any_ours) ImGui::TextUnformatted("This view: the game's (our scene does not fit it)");
+  }
+  ImGui::End();
+}
+
+}  // namespace ff7rt::addon

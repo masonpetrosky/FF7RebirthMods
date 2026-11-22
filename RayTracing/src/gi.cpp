@@ -80,6 +80,7 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 3));
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 4));
   g_light_root = compute::MakeRootSignature(device, params, "our first light's", error);
   if (g_light_root == nullptr) return false;
   g_light = compute::MakePipeline(device, g_light_root, kGiLight, sizeof(kGiLight), "our first light", error);
@@ -214,10 +215,11 @@ void BindLight(ID3D12GraphicsCommandList* list, const LightInputs& in) {
   PackLightConstants(in, constants);
   list->SetComputeRoot32BitConstants(kParamConstants, kLightConstants, constants, 0);
   if (in.histogram != 0) list->SetComputeRootUnorderedAccessView(kParamHistogram, in.histogram);
+  if (in.fit != 0) list->SetComputeRootUnorderedAccessView(kParamFit, in.fit);
 }
 
 void RecordCalibrate(ID3D12GraphicsCommandList* list, const LightInputs& in) {
-  if (g_calibrate == nullptr || in.width == 0 || in.height == 0 || in.histogram == 0) return;
+  if (g_calibrate == nullptr || in.width == 0 || in.height == 0 || in.histogram == 0 || in.fit == 0) return;
   BindLight(list, in);
   list->SetPipelineState(g_calibrate);
   // A thread group a grid pixel (its 64 rays), every kCalibrateEvery-th row of the grid.

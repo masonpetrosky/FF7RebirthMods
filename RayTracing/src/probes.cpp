@@ -41,6 +41,7 @@ constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped fo
 enum Param : UINT {
   kDepth = 0, kGBufferA, kGBufferB, kB, kTlas, kRecords, kUvSoup, kMasks, kAlbedoRecords, kAlbedoTiles,
   kSectionAlbedo, kSoup, kSkyLevel, kView, kConstants, kOut, kRays, kIrradiance, kDistance, kState, kProbeConstants,
+  kFit,
 };
 
 ID3D12RootSignature* g_root = nullptr;
@@ -107,6 +108,7 @@ void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_
   list->SetComputeRootUnorderedAccessView(kDistance, g_distance->GetGPUVirtualAddress());
   list->SetComputeRootUnorderedAccessView(kState, g_state->GetGPUVirtualAddress());
   list->SetComputeRootConstantBufferView(kProbeConstants, constants);
+  list->SetComputeRootUnorderedAccessView(kFit, in.fit);
 }
 
 }  // namespace
@@ -127,6 +129,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1));
   for (UINT u = 4; u <= 7; ++u) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, u));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2));
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 8));  // the scene's fit (scene_fit.hpp)
   g_root = compute::MakeRootSignature(device, params, "the probes'", error);
   if (g_root == nullptr) return false;
   g_trace = compute::MakePipeline(device, g_root, kProbeTrace, sizeof(kProbeTrace), "the probes' rays", error);
@@ -141,7 +144,8 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_max_updated = max_updated;
   g_max_rays = std::min(max_rays, kMaxRays);
   const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-  g_rays = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{max_updated} * g_max_rays * kRayBytes, uav,
+  g_rays = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT,
+                               uint64_t{max_updated} * (g_max_rays + kFixedRays) * kRayBytes, uav,
                                D3D12_RESOURCE_STATE_COMMON);
   g_irradiance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kIrradianceBytes, uav,
                                      D3D12_RESOURCE_STATE_COMMON);
@@ -214,7 +218,7 @@ void RecordEnd(ID3D12GraphicsCommandList* list) {
 
 void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
                  const Settings& settings) {
-  if (!ready()) return;
+  if (!ready() || in.fit == 0) return;
   ProbeConstants k = {};
   int origins[kCascades][3];
   Place(camera, origins);
@@ -249,12 +253,12 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   if (k.updated == 0 || k.rays == 0) return;
   Bind(list, in, g_constants_last, 0);
   list->SetPipelineState(g_trace);
-  list->Dispatch((k.rays + 63) / 64, k.updated, 1);  // a row of groups a probe (probes.hlsl, Trace)
+  list->Dispatch((k.rays + kFixedRays + 63) / 64, k.updated, 1);  // a row of groups a probe (probes.hlsl, Trace)
   compute::UavBarrier(list);
 }
 
 void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in) {
-  if (!ready() || g_constants_last == 0 || g_updated_last == 0 || g_rays_last == 0) return;
+  if (!ready() || in.fit == 0 || g_constants_last == 0 || g_updated_last == 0 || g_rays_last == 0) return;
   Bind(list, in, g_constants_last, 0);
   list->SetPipelineState(g_blend);
   list->Dispatch(g_updated_last, 1, 1);
@@ -268,7 +272,7 @@ void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, co
 }
 
 void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out) {
-  if (!ready() || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
+  if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
   Bind(list, in, g_constants_last, out);
   list->SetPipelineState(out != 0 ? g_sample_accumulate : g_sample);
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);

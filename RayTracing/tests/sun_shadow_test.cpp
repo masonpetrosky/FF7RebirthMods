@@ -351,6 +351,22 @@ int main(int argc, char** argv) {
     check(r.differ == 0, "the pass in game form differs from the compute form (or changed the game's .z or .w)");
     check(r.draw_differs == 0, "the game's draw after our pass is not the one over the expected texture");
 
+    // Build 2's check 2 (docs/plan.md, "Build 2 of the probes"): where our scene does not fit the view (its verdict's
+    // first word not 0: the pause menu), the pass leaves the game's texture as it was.
+    {
+      ff7rt::screen::Inputs unfit = in;
+      ID3D12Resource* verdict = gpu.Uav(64, 1);
+      unfit.fit = verdict->GetGPUVirtualAddress();
+      const PassTexture unchanged = {DXGI_FORMAT_B8G8R8A8_UNORM, 4, &attenuation, &attenuation};
+      std::string unfit_why;
+      const PixelPassResult u = CheckPixelPass(gpu, game.arena, stand_in, unfit, depth, gbuffer, gbuffer_b, nullptr,
+                                               unchanged, width, height, &unfit_why);
+      verdict->Release();
+      std::printf("pass in game form where our scene does not fit the view: %s; texels unlike the game's %llu\n",
+                  u.ran ? "ran" : unfit_why.c_str(), static_cast<unsigned long long>(u.differ));
+      check(u.ran && u.differ == 0, "where our scene does not fit the view the pass changed the game's texture");
+    }
+
     // The same in a frame of its own, as in game: the frame's environment instances at its base pass close, its
     // characters and props at their list's close, then in a "lighting" list the frame's TLAS at the sun's draw
     // (AtLightDraw) and our pass with it.
