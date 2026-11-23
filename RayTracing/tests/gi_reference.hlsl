@@ -26,6 +26,9 @@
 //       by N.V 0.02 + 0.98 j / (step - 1), GGX's directional albedo with Fresnel 1 (E) three ways: the GGX sampling's
 //       mean weight with every ray's light 1 (16 x `samples` a cell), a quadrature (path_trace.hlsli's
 //       GgxAlbedoQuadrature, 2048 x 256), and the game's fit: float4 a cell (those three, 0), in rows of roughness.
+//   Factor (FACTOR=1; probes_test --reflections): at the reference's pixels the game's specular factor (path_trace.hlsli's
+//       GameSpecularFactor: what the composite multiplies R by) from the G-buffer as Specular reads it: float4 a
+//       reference pixel (the factor, the roughness), so ours can be shown as the composite would show it.
 //   Facing (FACING=1; tests/probes_test.cpp): per pixel of the view rect, the face of our environment the camera's ray
 //       meets: what DXR's front-face flag calls it, whether the instance mirrors, whether the triangle's winding normal
 //       faces the camera (the probes tell inside from outside by the faces their rays meet).
@@ -56,8 +59,10 @@ ByteAddressBuffer Soup : register(t10);
 ByteAddressBuffer LampsIn : register(t12);  // lamps.hlsli's: the game's lamps
 #define PATH_LAMPS 1
 #endif
-#if SPECULAR
+#if SPECULAR || FACTOR
 ByteAddressBuffer GBufferC : register(t13);  // the base colour: B8G8R8A8 sRGB bytes a pixel of the view rect
+#endif
+#if SPECULAR
 ByteAddressBuffer ETable : register(t14);    // Furnace's output on its kETableSide x kETableSide grid (its .y, E)
 #endif
 RWByteAddressBuffer Out : register(u1);
@@ -86,8 +91,39 @@ cbuffer Constants : register(b0, space99) {
 #if PATHS || SPECULAR
 #include "lamps.hlsli"
 #endif
-#if PATHS || SPECULAR || FURNACE
+#if PATHS || SPECULAR || FURNACE || FACTOR
 #include "path_trace.hlsli"
+#endif
+
+#if SPECULAR || FACTOR
+// The surface at a reference pixel as the composite reads it (its roughness, F0) and N.V: false at the sky.
+bool GameSurfaceAt(uint2 offset, out SurfaceRays s, out float roughness, out float3 f0, out float3 v, out float nov) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  roughness = 1;
+  f0 = 0;
+  v = 0;
+  nov = 1;
+  if (!(device_z > 0)) {
+    s = (SurfaceRays)0;
+    return false;
+  }
+  s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+  const float4 a = GBufferA.Load(int3(pixel, 0)), b = GBufferB.Load(int3(pixel, 0));
+  const uint model = uint(round(saturate(b.a) * 255)) & 15u;
+  const uint c_word = GBufferC.Load((offset.y * rect_size.x + offset.x) * 4);
+  float3 base_color;
+  [unroll] for (uint c = 0; c < 3; ++c) {
+    const float x = float((c_word >> (16 - 8 * c)) & 0xFFu) / 255;  // B8G8R8A8: red the third byte
+    base_color[c] = x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4);
+  }
+  roughness = GameRoughness(b.b, model);
+  f0 = GameF0(a.a, b.r, model, base_color);
+  v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
+  nov = max(1e-5, abs(dot(s.normal, v)));
+  return true;
+}
 #endif
 
 #if REFERENCE
@@ -184,22 +220,11 @@ float TableE(float roughness, float nov) {
   const uint2 offset = id.xy * step + step / 2;
   if (offset.x >= rect_size.x || offset.y >= rect_size.y) return;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset;
-  const float device_z = Depth.Load(int3(pixel, 0));
-  if (!(device_z > 0)) return;
-  const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
-  // The surface as the composite reads it.
-  const float4 a = GBufferA.Load(int3(pixel, 0)), b = GBufferB.Load(int3(pixel, 0));
-  const uint model = uint(round(saturate(b.a) * 255)) & 15u;
-  const uint c_word = GBufferC.Load((offset.y * rect_size.x + offset.x) * 4);
-  float3 base_color;
-  [unroll] for (uint c = 0; c < 3; ++c) {
-    const float v = float((c_word >> (16 - 8 * c)) & 0xFFu) / 255;  // B8G8R8A8: red the third byte
-    base_color[c] = v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
-  }
-  const float roughness = GameRoughness(b.b, model), alpha = max(roughness * roughness, 1e-4);
-  const float3 f0 = GameF0(a.a, b.r, model, base_color);
-  const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
-  const float nov = max(1e-5, abs(dot(s.normal, v)));
+  SurfaceRays s;
+  float roughness, nov;
+  float3 f0, v;
+  if (!GameSurfaceAt(offset, s, roughness, f0, v, nov)) return;
+  const float alpha = max(roughness * roughness, 1e-4);
   const float3 v_local = float3(dot(v, s.tangent), dot(v, s.bitangent), nov);
   const uint samples = rays_and_frame & 0xFFFFu, dispatch = rays_and_frame >> 16;
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(dispatch * 0xCB1AB31Fu ^ seed)));
@@ -217,6 +242,19 @@ float TableE(float roughness, float nov) {
   sum *= MultiScatterCompensation(f0, TableE(roughness, nov));
   const uint at = (id.y * ref_pitch + id.x) * 16;
   Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(sum, samples)));
+}
+
+#elif FACTOR
+
+[numthreads(8, 8, 1)] void Factor(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint2 offset = id.xy * step + step / 2;
+  if (offset.x >= rect_size.x || offset.y >= rect_size.y) return;
+  SurfaceRays s;
+  float roughness, nov;
+  float3 f0, v;
+  if (!GameSurfaceAt(offset, s, roughness, f0, v, nov)) return;
+  Out.Store4((id.y * ref_pitch + id.x) * 16, asuint(float4(GameSpecularFactor(f0, roughness, nov), roughness)));
 }
 
 #elif FURNACE

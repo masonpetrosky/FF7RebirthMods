@@ -2990,6 +2990,60 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   the sky uniform at the fitted level (no sunset gradient, no glow round the sun); the game's thin-film term left out.
   Next: our reflections offline (a ray a pixel below the roughness cutoff, its hit lit as the screen probes' rays),
   against this reference (check 1 of the stage's brief).
+- *Our reflections, offline (brief, 2026-11-23).* `src/reflections.hlsl` on the probes' root signature (the cascades
+  for the light past the traced hits), stage A's way: offline, converged over many frames, before any temporal work.
+  - Trace: a ray a pixel a frame from the GGX lobe's visible normals (path_trace.hlsli, the roughness the composite
+    shades with), lit as the screen probes' rays (`GatherRay`: one or two traced hits, then the cascades' irradiance; a
+    miss the sky). The composite multiplies its own specular factor (F0's split sum, its fit) after R, so R is the
+    lobe's pre-filtered radiance with F left out: the ratio of sums, sum(w L) / sum(w), w = G2 / G1 (a direction below
+    the shading surface w 0; below the geometric one w counted, L 0: that light is occluded).
+  - The cascades along the reflection (for rough surfaces, measured beside the rays): their irradiance at the pixel
+    toward the lobe's dominant direction (normal and reflection blended by the roughness, as Unreal's
+    GetSpecularDominantDir), over pi, no ray.
+  - As the composite would show it: R x the game's specular factor at the pixel (a tests' pass, Factor, beside the
+    reference's), pre-exposed: against the reference's specular and the game's by tools/specular_compare.py.
+  Checks (the stage's 1-3 made concrete; skies as the reference's, two traced hits unless said):
+  1. The pixels below roughness 0.4, then 0.6: ours converged within 5% of the reference at the median 64 px tile,
+     15% at the 10th and 90th percentiles, on Kalm and the market by day; nearer than the game's at each of the three.
+  2. Above 0.6: the rays, the cascades along the reflection and the game's against the reference; the nearest at the
+     median and the edges is the one built.
+  3. Reported: one hit against two (the cost's question), and each pixel's noise over 32 frames of one ray a frame
+     (what RR gets; floored at a tenth of its tile's).
+  Built and measured (2026-11-23; `probes_test --reflections <prefix>` after the cascades converge, the skies as the
+  reference's; `captures/specular`; tools/specular_compare.py with the game's and ours side by side):
+  - First as briefed, w = G2 / G1 (Fresnel left out of R, as a split sum's pre-filtered radiance): ours 20% bright on
+    Kalm at every roughness (+23% at the median tile below 0.4 with two hits), the same with one hit. The game's fit of
+    the dielectric's split-sum reflectance is within 6% of a quadrature (scratchpad ggx_bias.py), so not that: the
+    split sum itself. A rough dielectric's Fresnel runs from 0.04 to 1 across its lobe, highest toward grazing
+    directions; R averaged without it counts them as little as the rest, and under a bright sky their darker ground
+    is under-weighted. Weighted by each sample's F (F0's luminance: the dielectric's from G-buffer A, a metal's taken
+    as 0.7, its base colour not bound here and its F nearly flat), R x the composite's reflectance is the integral.
+    (The cascades along the reflection had also been divided by pi a second time: they hold irradiance over pi.)
+  - Ours over the reference minus 1, per 64 px tile at the 10th, 50th, 90th percentiles (two traced hits; one):
+  | | below 0.4 | 0.4-0.6 | above 0.6 |
+  |---|---|---|---|
+  | Kalm, two hits | -1.4%, +0.5%, +2.9% | -1.9%, +1.1%, +3.4% | -1.0%, +1.1%, +3.4% |
+  | Kalm, one hit | +0.4%, +3.4%, +10.7% | +0.8%, +3.7%, +8.5% | +1.0%, +3.3%, +6.6% |
+  | the market, two hits | -1.5%, +0.7%, +4.5% | -3.7%, -0.3%, +5.0% | -2.2%, +0.3%, +3.5% |
+  | the market, one hit | +0.3%, +3.7%, +19.2% | -1.7%, +2.5%, +16.5% | -1.0%, +1.9%, +8.3% |
+  | the cascades along the reflection, Kalm; the market | +9.9%, +44.7%, +179%; -28%, +42%, +397% | +5.8%, +32%, +156%; -19%, +29%, +151% | +14%, +31%, +92%; -9.0%, +24%, +83% |
+  | the game's, Kalm; the market | -42%, -3%, +143%; -52%, +15%, +194% | -35%, +9%, +168%; -41%, +18%, +98% | -14%, +46%, +204%; -43%, +12%, +76% |
+  Against the checks: 1 PASSED with two hits on both views below 0.4 and 0.6, nearer than the game's at each
+  measure (`captures/specular/*_ours_side.png`: ours over the reference an even grey but the noise of the rooms seen
+  through the market's windows; the game's and the cascades' full of the place's shapes); with one hit the market's
+  90th percentile fails (+19.2% below 0.4: the covered places, as the screen probes' one hit did). 2: the rays
+  nearest above 0.6 too (+1.1% and +0.3% at the median against the cascades' +31% and +24%). 3: one ray a pixel a
+  frame is RR's to tame: each pixel's deviation over 32 frames, floored, 122% at the median below 0.4 on Kalm, 159%
+  on the market (216% and 296% at the 90th percentile).
+  - The cost of the ray pass a frame at 1920 x 1080 offline (the median of 5 means of 16 frames):
+  | | every pixel | below roughness 0.6 | below 0.4 |
+  |---|---|---|---|
+  | Kalm, one hit; two hits | 1.52; 2.59 ms | 0.49; 0.89 ms | 0.24; 0.44 ms |
+  | the market | 0.95; 1.58 ms | 0.46; 1.00 ms | 0.32; 0.62 ms |
+  (Kalm's surfaces 25.7% below 0.6, 8.7% below 0.4; the market's 54.6% and 36.8%.) The screen probes ran about 1.7
+  times their offline cost in game, so two hits below 0.6 would be about 1.6 ms there, over check 4's 1.0 ms. Next:
+  what the cost asks (rays for the rough at a lower rate, then a spatial and temporal filter before RR, the cutoff),
+  then the game form (the SSR texture at weight 1, the composite's clone for the specular occlusion).
 
 **Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
 
