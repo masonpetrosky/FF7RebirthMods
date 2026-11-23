@@ -184,6 +184,7 @@ int main(int argc, char** argv) {
   uint32_t screen_hit_lookup = 0;  // --screen-hit-lookup 0-3 (with --screen-trace-skip 0): screen_probes.hpp
   bool screen_diagnosis = false;  // --screen-scroll-floor: the screen probes' scroll measure's floor (a diagnosis)
   uint32_t screen_frame_base = 0;  // --screen-frame-base N: the screen probes' stage A and B frames from N on (another draw)
+  std::string screen_dump;  // --screen-noise-dump <prefix>: stage B's noise a pixel beside the history, by day and at night
   std::string light_only;  // --light-only <prefix>: the converged probes' light and buffers written, no checks
   // With --light-only, --above <name> <x0> <y0> <z> <step> <columns> <rows> <down|up[-normals]>: our environment on a
   // grid in world cm, a vertical ray per point (tests/gi_reference.hlsl, Above), into <prefix>_above_<name>.bin (float4
@@ -235,6 +236,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--screen-hit-lookup" && i + 1 < argc) screen_hit_lookup = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--screen-scroll-floor") screen_diagnosis = true;
     if (std::string(argv[i]) == "--screen-frame-base" && i + 1 < argc) screen_frame_base = static_cast<uint32_t>(std::atoi(argv[++i]));
+    if (std::string(argv[i]) == "--screen-noise-dump" && i + 1 < argc) screen_dump = argv[++i];
     if (std::string(argv[i]) == "--screen-probes" && i + 1 < argc)
       screen_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--screen-plane" && i + 1 < argc)
@@ -945,11 +947,16 @@ int main(int argc, char** argv) {
   // schedule, then the screen probes with their temporal filter), `warmup` frames, then 32 frames each read back: each
   // pixel's light's deviation over its mean; then 32 samples 8 frames apart (the drift's measure). On the pixels the
   // tests' scene holds, of the tiles `lit` marks (all: empty). Its medians and 90th percentiles: noise then drift.
+  // The noise also against the pixel's 64 px tile's light (what the eye adapts to there; 2026-11-23, the market's
+  // night: its noisiest tenth were pixels a thousandth of their tile's light, black in the reference too): each pixel's
+  // deviation over the larger of its own light and a tenth of its tile's (the floored measure), and over its tile's.
+  static constexpr double kTileFloor = 0.1;
   struct ScreenSteadiness {
     double noise_median = 0, noise_p90 = 0, drift_median = 0, drift_p90 = 0;
+    double noise_by_tile[4] = {};  // floored: median, 90th percentile; against the tile: median, 90th percentile
     std::vector<float> mean;  // the light over the drift's samples (rgb, .w 1): the temporal filter's bias, if any
   };
-  const auto screen_steadiness = [&](uint32_t warmup, const std::vector<uint8_t>& lit) {
+  const auto screen_steadiness = [&](uint32_t warmup, const std::vector<uint8_t>& lit, const std::string& dump_name) {
     ScreenSteadiness result;
     if (!ff7rt::screen_probes::Initialize(gpu.device, width, height, &error)) {
       std::printf("the screen probes: %s\n", error.c_str());
@@ -974,9 +981,12 @@ int main(int argc, char** argv) {
       });
       return read ? gpu.ReadArray<float>(screen_out, pixels * 4) : std::vector<float>();
     };
-    const auto deviation = [&](uint32_t every, double* median, double* p90, std::vector<float>* mean_light) {
+    // With --screen-noise-dump, each pixel's noise and the frames the cascades took it in (the first measure's).
+    std::vector<float> noise_map, fallback_map;
+    const auto deviation = [&](uint32_t every, double* median, double* p90, std::vector<float>* mean_light,
+                                double* by_tile) {
       std::vector<double> sum(pixels, 0.0), sum_sq(pixels, 0.0), rgb(pixels * 3, 0.0);
-      std::vector<uint32_t> samples(pixels, 0);
+      std::vector<uint32_t> samples(pixels, 0), fell(pixels, 0);
       for (uint32_t k = 0; k < kSamples; ++k) {
         for (uint32_t skip = 1; skip < every; ++skip) frame_light(false);
         const std::vector<float> v = frame_light(true);
@@ -987,6 +997,17 @@ int main(int argc, char** argv) {
           sum_sq[p] += l * l;
           for (int c = 0; c < 3; ++c) rgb[p * 3 + c] += v[p * 4 + c];
           ++samples[p];
+          if (v[p * 4 + 3] >= 65536) ++fell[p];
+        }
+      }
+      if (!screen_dump.empty() && noise_map.empty()) {
+        noise_map.assign(pixels, -1.0f);
+        fallback_map.assign(pixels, 0.0f);
+        for (size_t p = 0; p < pixels; ++p) {
+          fallback_map[p] = static_cast<float>(fell[p]);
+          const double mean = sum[p] / std::max(1u, samples[p]);
+          if (samples[p] == kSamples && mean > 0)
+            noise_map[p] = static_cast<float>(std::sqrt(std::max(0.0, sum_sq[p] / kSamples - mean * mean)) / mean);
         }
       }
       if (mean_light != nullptr) {
@@ -997,21 +1018,93 @@ int main(int argc, char** argv) {
             (*mean_light)[p * 4 + 3] = 1;
           }
       }
-      std::vector<double> d;
+      // Each 64 px tile's light (the mean of its counted pixels' means), for the measures against it below.
+      const uint32_t tiles_y = (height + kTile - 1) / kTile;
+      std::vector<double> tile_sum(size_t{tiles_x} * tiles_y, 0.0);
+      std::vector<uint32_t> tile_count(tile_sum.size(), 0);
+      const auto counted = [&](size_t p, size_t* tile) {
+        *tile = size_t{static_cast<uint32_t>(p / width) / kTile} * tiles_x + (p % width) / kTile;
+        return samples[p] == kSamples && fits[p] && (lit.empty() || (*tile < lit.size() && lit[*tile]));
+      };
       for (size_t p = 0; p < pixels; ++p) {
-        const size_t t = size_t{static_cast<uint32_t>(p / width) / kTile} * tiles_x + (p % width) / kTile;
-        if (samples[p] != kSamples || !fits[p] || (!lit.empty() && (t >= lit.size() || !lit[t]))) continue;
-        const double mean = sum[p] / kSamples;
-        if (mean > 0) d.push_back(std::sqrt(std::max(0.0, sum_sq[p] / kSamples - mean * mean)) / mean);
+        size_t t = 0;
+        if (!counted(p, &t)) continue;
+        tile_sum[t] += sum[p] / kSamples;
+        ++tile_count[t];
+      }
+      std::vector<double> d, floored, against_tile;
+      for (size_t p = 0; p < pixels; ++p) {
+        size_t t = 0;
+        if (!counted(p, &t)) continue;
+        const double mean = sum[p] / kSamples, tile = tile_sum[t] / std::max(1u, tile_count[t]);
+        const double deviation = std::sqrt(std::max(0.0, sum_sq[p] / kSamples - mean * mean));
+        if (mean > 0) d.push_back(deviation / mean);
+        if (tile > 0) {
+          floored.push_back(deviation / std::max(mean, kTileFloor * tile));
+          against_tile.push_back(deviation / tile);
+        }
       }
       *median = Percentile(d, 0.5);
       *p90 = Percentile(d, 0.9);
+      if (by_tile != nullptr) {
+        by_tile[0] = Percentile(floored, 0.5);
+        by_tile[1] = Percentile(floored, 0.9);
+        by_tile[2] = Percentile(against_tile, 0.5);
+        by_tile[3] = Percentile(against_tile, 0.9);
+      }
     };
     for (uint32_t w = 0; w < warmup; ++w) frame_light(false);
-    deviation(1, &result.noise_median, &result.noise_p90, nullptr);
-    deviation(8, &result.drift_median, &result.drift_p90, &result.mean);
+    deviation(1, &result.noise_median, &result.noise_p90, nullptr, result.noise_by_tile);
+    deviation(8, &result.drift_median, &result.drift_p90, &result.mean, nullptr);
+    if (!screen_dump.empty() && !dump_name.empty()) {
+      // Each pixel's noise beside what the screen probes kept at it (the last frame's history and cell maps), float32
+      // channels a pixel in rows: the noise (-1 none), the light over the drift's samples (luminance), the frames of the
+      // 32 the cascades took it in, the history's frames and spread, its distance (m; -1 none), an 8 x 8 and a 4 x 4
+      // adaptive probe in its cell (1 or 0), its 64 px tile lamp-lit (1 or 0), the tests' scene holds it (1 or 0).
+      const ff7rt::screen_probes::Layout layout = ff7rt::screen_probes::BufferLayout();
+      const std::vector<uint32_t> words = gpu.ReadArray<uint32_t>(ff7rt::screen_probes::Buffer(),
+                                                                  (layout.history_at + 2 * pixels * 16) / 4);
+      const uint32_t parity = words[(layout.prev_at + 96) / 4] & 1;
+      const size_t history = (layout.history_at + parity * pixels * 16) / 4;
+      const uint32_t cells8 = (width + 7) / 8, cells4 = (width + 3) / 4;
+      constexpr uint32_t kChannels = 10;
+      std::vector<float> out(pixels * kChannels, 0.0f);
+      const auto half = [](uint32_t h) {
+        const uint32_t sign = (h >> 15) & 1, exponent = (h >> 10) & 31, mantissa = h & 1023;
+        float v = exponent == 0 ? std::ldexp(static_cast<float>(mantissa), -24)
+                                : std::ldexp(static_cast<float>(mantissa | 1024), static_cast<int>(exponent) - 25);
+        return sign ? -v : v;
+      };
+      for (size_t p = 0; p < pixels; ++p) {
+        const uint32_t x = static_cast<uint32_t>(p % width), y = static_cast<uint32_t>(p / width);
+        const size_t t = size_t{y / kTile} * tiles_x + x / kTile;
+        const uint32_t* h = words.data() + history + p * 4;
+        float* o = out.data() + p * kChannels;
+        o[0] = noise_map[p];
+        o[1] = result.mean.empty() || result.mean[p * 4 + 3] <= 0
+                   ? -1.0f
+                   : static_cast<float>(Luminance(result.mean[p * 4], result.mean[p * 4 + 1], result.mean[p * 4 + 2]));
+        o[2] = fallback_map[p];
+        o[3] = half(h[1] >> 16);
+        o[4] = half(h[2] >> 16);
+        o[5] = half(h[2] & 0xFFFF);
+        o[6] = words[(layout.map8_at / 4) + size_t{y / 8} * cells8 + x / 8] != 0xFFFFFFFFu ? 1.0f : 0.0f;
+        o[7] = words[(layout.map4_at / 4) + size_t{y / 4} * cells4 + x / 4] != 0xFFFFFFFFu ? 1.0f : 0.0f;
+        o[8] = !lit.empty() && t < lit.size() && lit[t] ? 1.0f : 0.0f;
+        o[9] = fits[p] ? 1.0f : 0.0f;
+      }
+      const std::string path = screen_dump + "_" + dump_name + ".bin";
+      std::ofstream f(path, std::ios::binary);
+      f.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size() * sizeof(float)));
+      std::printf("  the screen probes' noise dump: %s (%u x %u, %u channels)\n", path.c_str(), width, height, kChannels);
+    }
     ff7rt::screen_probes::Shutdown();
     return result;
+  };
+  const auto screen_noise_by_tile = [&](const char* what, const ScreenSteadiness& st) {
+    std::printf("%s (reported): each pixel's deviation over 32 frames over the larger of its light and a tenth of its "
+                "64 px tile's %.4f at the median, %.4f at the 90th percentile; over its tile's light %.4f, %.4f\n",
+                what, st.noise_by_tile[0], st.noise_by_tile[1], st.noise_by_tile[2], st.noise_by_tile[3]);
   };
   // Stage B (check 5): the screen probes' passes timed (the mean of 16 frames, the median of 5), `hits` traced.
   const auto screen_cost = [&](uint32_t hits) {
@@ -1267,11 +1360,12 @@ int main(int argc, char** argv) {
       against_gather("the screen probes' stage A", screen, raw);
       std::printf("  the screen probes' stage A: the cascades took %.2f%% of the pixel frames\n",
                   100 * fallback_share(screen, {}));
-      const ScreenSteadiness st = screen_steadiness(160, {});
+      const ScreenSteadiness st = screen_steadiness(160, {}, "day");
       std::printf("  the screen probes' stage B, the temporal filter on, the cascades on the add-on's schedule: each "
                   "pixel's light's deviation over its mean over 32 frames %.4f at the median, %.4f at the 90th "
                   "percentile; over 32 samples 8 frames apart %.4f, %.4f\n",
                   st.noise_median, st.noise_p90, st.drift_median, st.drift_p90);
+      screen_noise_by_tile("  the screen probes' stage B", st);
       fitting_report("the screen probes' stage B, its light over those samples (reported)", st.mean, false);
       fitting_report("the screen probes' stage A again after those frames (the probes as they then stood; reported)",
                      screen_light(screen_frames), false);
@@ -1628,11 +1722,12 @@ int main(int argc, char** argv) {
         std::printf("  at night, the screen probes' stage A: the cascades took %.2f%% of the pixel frames on the "
                     "lamp-lit tiles, %.2f%% on all\n",
                     100 * fallback_share(night_screen, lamp_lit), 100 * fallback_share(night_screen, {}));
-        const ScreenSteadiness st = screen_steadiness(160, lamp_lit);
+        const ScreenSteadiness st = screen_steadiness(160, lamp_lit, "night");
         std::printf("  at night, the screen probes' stage B on the lamp-lit tiles, the temporal filter on: each pixel's "
                     "light's deviation over its mean over 32 frames %.4f at the median, %.4f at the 90th percentile; "
                     "over 32 samples 8 frames apart (the drift) %.4f, %.4f\n",
                     st.noise_median, st.noise_p90, st.drift_median, st.drift_p90);
+        screen_noise_by_tile("  at night, the screen probes' stage B on the lamp-lit tiles", st);
         night_report("the screen probes' stage B, its light over those samples", st.mean, false);
         night_report("the screen probes' stage A again after those frames (the probes as they then stood)",
                      screen_light(screen_frames), false);

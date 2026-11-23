@@ -26,8 +26,10 @@ namespace {
 // its harmonics as traced and as filtered; the adaptive count (16 bytes); the 8 x 8 and 4 x 4 cell maps (4K's cells).
 constexpr uint64_t kSlots = 2 * uint64_t{kMaxProbes}, kRays = 64, kHarmonicsBytes = 64;  // halves
 // ... then the last frame's view (128 bytes) and the two histories, 16 bytes a pixel of the view rect.
-constexpr uint64_t kHistoryAt = kSlots * (kRecordBytes + kRays * 16 + 2 * kHarmonicsBytes) + 16 +
-                                (3840 / 8) * (2160 / 8) * 4 + (3840 / 4) * (2160 / 4) * 4 + 128;
+constexpr uint64_t kMap8At = kSlots * (kRecordBytes + kRays * 16 + 2 * kHarmonicsBytes) + 16;
+constexpr uint64_t kMap4At = kMap8At + (3840 / 8) * (2160 / 8) * 4;
+constexpr uint64_t kPrevAt = kMap4At + (3840 / 4) * (2160 / 4) * 4;
+constexpr uint64_t kHistoryAt = kPrevAt + 128;
 uint64_t g_max_pixels = 0;
 
 ID3D12PipelineState* g_place = nullptr;
@@ -103,6 +105,8 @@ void Shutdown() {
 }
 
 ID3D12Resource* Buffer() { return g_buffer; }
+
+Layout BufferLayout() { return {kMap8At, kMap4At, kPrevAt, kHistoryAt}; }
 
 void Record(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
             D3D12_GPU_VIRTUAL_ADDRESS out, ID3D12QueryHeap* stamps) {

@@ -50,6 +50,14 @@ void Record(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Se
 
 // The buffer (the tests read the records).
 ID3D12Resource* Buffer();
+// Where screen_probes.hlsl keeps its 8 x 8 and 4 x 4 cell maps (a word a cell, a row of (width + cell - 1) / cell
+// cells: the cell's adaptive probe or 0xFFFFFFFF), the last frame's view (its word 24: the parity of the history
+// written last), and the two histories (16 bytes a pixel of the view rect each: the light as halves, the frames, the
+// distance in metres, the spread, the normal). The tests read them.
+struct Layout {
+  uint64_t map8_at, map4_at, prev_at, history_at;
+};
+Layout BufferLayout();
 constexpr uint32_t kTile = 16, kMaxProbes = 240 * 135, kRecordBytes = 32;
 
 }  // namespace ff7rt::screen_probes
