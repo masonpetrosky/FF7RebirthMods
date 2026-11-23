@@ -2759,6 +2759,17 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
     without, its light alike. Kept (on).
   Against check 3 now: PASSED at the market's night median (2.97% against 3%), FAILED at its 90th percentile (14%
   against 8%: its far rooms, 46-78 m off); Kalm at night PASSED (0.73%, 1.82%).
+  High's cost, tried and dropped (2026-11-23, `captures/screenprobesS`, not committed): the second bounce for a share
+  p of the rays as a correction (every ray its first hit with the cascades beyond it, as medium; a share also traces
+  the second bounce and adds what it brings beyond the cascades' estimate, over p: the mean two hits'). Its light as
+  designed (the market's darkest tenth 1.035-1.046x, Kalm 1.000-1.003x converged; the noise a little up, Kalm's night
+  0.73% to 0.82% at an eighth). Its cost not: drawn ray by ray, nearly every group of 32 threads had one tracing on
+  (Kalm's trace 1.37 ms at a half against 1.09 for every ray); drawn per probe, 1.23, 1.04, 0.92 ms at a half, a
+  quarter, an eighth (the market 0.86, 0.72, 0.63 against 0.67). Every ray now looks up the cascades at its first hit,
+  and that lookup costs about what a ray does (8 probes a cascade, their distance and light maps, up to two cascades),
+  so it ate the saving; at an eighth -0.16 ms on Kalm, -0.04 on the market, for the market's covered places 1.053x
+  against 1.036x over the frames. Next for the cost: Trace's parts measured one by one (the rays, the shadow rays,
+  the lamps, the cascades' lookups), the lookup at a ray's hit made cheaper if it is that.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
