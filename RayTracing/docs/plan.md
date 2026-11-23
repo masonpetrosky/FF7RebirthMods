@@ -2629,6 +2629,30 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
      night as the eye takes it -5.3%, -0.2%, +3.8%, the darkest tenth 1.006x against build 12's -23.0%, -5.7%, -0.0%,
      0.902x: better but at the 90th percentile, where build 12's too dark light happens to sit at 0: FAILED as written.
   Next: stage B, the temporal filter and the per-frame noise (check 3), with the cost (check 5).
+  Stage B, first build (2026-11-23): the temporal filter in Integrate (each pixel's light blended with the last
+  frame's at the same surface: the point reprojected by the last frame's view, which a one-thread pass, Remember, keeps
+  in the buffer after Integrate; the four history pixels round it bilinear, each only where its distance from the last
+  camera is within the plane tolerance and its normal within 0.9 of the pixel's; the history's weight up to 15 of 16;
+  two histories, read and written in turn). Measured (`captures/screenprobesB`; `probes_test --screen-probes 64`, the
+  temporal filter on for these, off for stage A's converged sums; the cascades updated a frame on the add-on's schedule
+  before each frame's screen probes, the view still; 32 frames of warm-up; adaptive probes, no neighbour filter):
+  | | deviation over 32 frames, median, 90th | over 32 samples 8 frames apart | the passes, 1 hit, 2 hits |
+  |---|---|---|---|
+  | Kalm by day (2 hits) | 0.95%, 3.6% | 1.3%, 4.2% | 1.295 ms, 2.139 ms |
+  | the market by day | 1.6%, 4.6% | 2.4%, 6.0% | 0.958 ms, 1.437 ms |
+  | Kalm at night (2 hits; 1 hit; 2 with the neighbour filter) | 5.0%, 11.7%; 4.9%, 11.0%; 2.8%, 8.3% | 7.4%; 7.2%; 4.2% | |
+  | the market at night (2; 1; 2 with the filter) | 19.0%, 45.7%; 9.1%, 28.3%; 15.2%, 37.5% | 38.3%; 17.5%; 31.4% | |
+  Against the checks: 3 PASSED by day (Kalm, the market), FAILED at night (Kalm 5.0% at the median against 3%, the
+  market 19%; the drift's 0.42% far off: a screen probe's own rays are a new noise the cascades' drift never had);
+  5 FAILED on Kalm (1.295 ms with one hit against 1.0 ms, 2.139 against 1.5), PASSED on the market (0.958, 1.437).
+  Why at night: a probe's 64 rays meet a lamp's small lit patch a few at a time, so a frame's light is mostly chance
+  (before the temporal filter about 5 times what it leaves); the second traced bounce doubles it at the market (its
+  rooms lit through a bounce more), not at Kalm. Next, each measured: the rays steered by the last frame's light
+  (Lumen's importance sampling of the screen probes' rays: the product of the last frame's radiance and the cosine);
+  the neighbour filter back with a visibility ray between the two probes (it halves Kalm's night noise but spread the
+  market's rooms); the history's length from each pixel's own noise (as the cascades' texels since probes build 7);
+  for the cost, the adaptive slots dispatched as counted (an indirect dispatch: now twice the uniform probes' groups
+  run, most of them idle) and each pass timed.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

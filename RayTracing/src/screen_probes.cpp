@@ -12,6 +12,7 @@
 #include "kScreenIntegrate.h"
 #include "kScreenIntegrateAccumulate.h"
 #include "kScreenPlace.h"
+#include "kScreenRemember.h"
 #include "kScreenTrace.h"
 #include "kScreenTrace2.h"
 #include "probes.hpp"
@@ -22,8 +23,10 @@ namespace {
 // screen_probes.hlsl's layout: per probe slot (kMaxProbes uniform, as many adaptive) its record, its rays (64 float4),
 // its harmonics as traced and as filtered; the adaptive count (16 bytes); the 8 x 8 and 4 x 4 cell maps (4K's cells).
 constexpr uint64_t kSlots = 2 * uint64_t{kMaxProbes}, kRays = 64, kHarmonicsBytes = 9 * 16;
-constexpr uint64_t kBufferBytes = kSlots * (kRecordBytes + kRays * 16 + 2 * kHarmonicsBytes) + 16 +
-                                  (3840 / 8) * (2160 / 8) * 4 + (3840 / 4) * (2160 / 4) * 4;
+// ... then the last frame's view (128 bytes) and the two histories, 16 bytes a pixel of the view rect.
+constexpr uint64_t kHistoryAt = kSlots * (kRecordBytes + kRays * 16 + 2 * kHarmonicsBytes) + 16 +
+                                (3840 / 8) * (2160 / 8) * 4 + (3840 / 4) * (2160 / 4) * 4 + 128;
+uint64_t g_max_pixels = 0;
 
 ID3D12PipelineState* g_place = nullptr;
 ID3D12PipelineState* g_adapt[2] = {};
@@ -32,17 +35,23 @@ ID3D12PipelineState* g_harmonics = nullptr;
 ID3D12PipelineState* g_filter = nullptr;
 ID3D12PipelineState* g_integrate = nullptr;
 ID3D12PipelineState* g_integrate_accumulate = nullptr;
+ID3D12PipelineState* g_remember = nullptr;
 ID3D12Resource* g_buffer = nullptr;
 
 }  // namespace
 
-bool Initialize(ID3D12Device* device, std::string* error) {
+bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, std::string* error) {
   Shutdown();
   ID3D12RootSignature* root = probes::RootSignature();
   if (root == nullptr) {
     *error = "the probes are not made";
     return false;
   }
+  if (max_width == 0 || max_height == 0 || max_width > 3840 || max_height > 2160) {
+    *error = "a view rect of " + std::to_string(max_width) + " x " + std::to_string(max_height) + " (at most 3840 x 2160)";
+    return false;
+  }
+  g_max_pixels = uint64_t{max_width} * max_height;
   struct Made {
     ID3D12PipelineState** pso;
     const void* code;
@@ -60,6 +69,7 @@ bool Initialize(ID3D12Device* device, std::string* error) {
       {&g_integrate, kScreenIntegrate, sizeof(kScreenIntegrate), "the screen probes' light"},
       {&g_integrate_accumulate, kScreenIntegrateAccumulate, sizeof(kScreenIntegrateAccumulate),
        "the screen probes' light (tests' form)"},
+      {&g_remember, kScreenRemember, sizeof(kScreenRemember), "the screen probes' view kept"},
   };
   for (const Made& m : made) {
     *m.pso = compute::MakePipeline(device, root, m.code, m.size, m.name, error);
@@ -68,7 +78,7 @@ bool Initialize(ID3D12Device* device, std::string* error) {
       return false;
     }
   }
-  g_buffer = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kBufferBytes,
+  g_buffer = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kHistoryAt + 2 * g_max_pixels * 16,
                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   if (g_buffer == nullptr) {
     *error = "the screen probes' buffer";
@@ -80,7 +90,7 @@ bool Initialize(ID3D12Device* device, std::string* error) {
 
 void Shutdown() {
   for (ID3D12PipelineState** p : {&g_place, &g_adapt[0], &g_adapt[1], &g_trace[0], &g_trace[1], &g_harmonics,
-                                  &g_filter, &g_integrate, &g_integrate_accumulate}) {
+                                  &g_filter, &g_integrate, &g_integrate_accumulate, &g_remember}) {
     compute::Release(*p);
     *p = nullptr;
   }
@@ -92,13 +102,16 @@ ID3D12Resource* Buffer() { return g_buffer; }
 
 void Record(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
             D3D12_GPU_VIRTUAL_ADDRESS out) {
-  if (g_buffer == nullptr || in.width == 0 || in.height == 0 || in.width > 3840 || in.height > 2160) return;
+  if (g_buffer == nullptr || in.width == 0 || in.height == 0 || in.width > 3840 || in.height > 2160 ||
+      uint64_t{in.width} * in.height > g_max_pixels)
+    return;
   const uint32_t gx = (in.width + kTile - 1) / kTile, gy = (in.height + kTile - 1) / kTile;
   const uint32_t uniform = gx * gy, slots = uniform + std::min(kMaxProbes, 2 * uniform);  // AdaptiveLimit()
   const D3D12_GPU_VIRTUAL_ADDRESS screen = g_buffer->GetGPUVirtualAddress();
   gi::LightInputs k = in;  // screen_probes.hlsl's settings in samples_pitch
   k.samples_pitch = std::min(0xFFFFu, static_cast<uint32_t>(settings.plane_share * 10000 + 0.5f)) |
-                    (settings.filter ? 0u : 0x10000u) | (settings.adaptive ? 0u : 0x20000u);
+                    (settings.filter ? 0u : 0x10000u) | (settings.adaptive ? 0u : 0x20000u) |
+                    (settings.temporal ? 0u : 0x40000u);
   probes::RecordWithProbes(list, k, g_place, 0, screen, (gx + 7) / 8, (gy + 7) / 8);
   compute::UavBarrier(list);
   for (uint32_t level = 0; level < 2; ++level) {  // 8 x 8 cells, then 4 x 4
@@ -115,6 +128,8 @@ void Record(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Se
   compute::UavBarrier(list);
   probes::RecordWithProbes(list, k, out != 0 ? g_integrate_accumulate : g_integrate, out, screen,
                            (in.width + 7) / 8, (in.height + 7) / 8);
+  compute::UavBarrier(list);
+  probes::RecordWithProbes(list, k, g_remember, 0, screen, 1, 1);
   compute::UavBarrier(list);
 }
 

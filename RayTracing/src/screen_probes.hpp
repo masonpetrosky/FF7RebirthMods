@@ -14,8 +14,9 @@
 
 namespace ff7rt::screen_probes {
 
-// Every pass and the buffer, on probes::RootSignature().
-bool Initialize(ID3D12Device* device, std::string* error);
+// Every pass and the buffer, on probes::RootSignature(); the temporal filter's histories for a view rect of at most
+// max_width x max_height (at most 3840 x 2160).
+bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, std::string* error);
 void Shutdown();
 
 struct Settings {
@@ -25,11 +26,12 @@ struct Settings {
   // room's light into the next room behind the same facade (their back walls one plane); stage B's noise decides.
   bool filter = false;
   bool adaptive = true;       // adaptive probes where the uniform ones take a cell's point with no weight
+  bool temporal = true;       // stage B: each pixel's light blended with its last frames' (off: this frame's alone)
 };
 
 // One frame's probes and their light at the pixels (in.frame picks the placing and the rays' jitter): into B through
 // in.b (the game form), or with `out` added into it, in.out_pitch pixels a row (the tests' form). After the probes'
-// update (their constants and lamps the last update's).
+// update (their constants and lamps the last update's). Once a frame: the temporal filter keeps this frame's view.
 void Record(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
             D3D12_GPU_VIRTUAL_ADDRESS out = 0);
 

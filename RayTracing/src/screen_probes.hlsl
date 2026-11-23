@@ -47,18 +47,26 @@ static const uint kFilteredAt = kHarmonicsAt + kSlots * kHarmonicsBytes;
 static const uint kCountAt = kFilteredAt + kSlots * kHarmonicsBytes;  // the adaptive probes this frame (16 bytes)
 static const uint kMap8At = kCountAt + 16;                              // a word an 8 x 8 cell: its adaptive probe
 static const uint kMap4At = kMap8At + (3840 / 8) * (2160 / 8) * 4;      // a word a 4 x 4 cell
+// Stage B's temporal filter: the last frame's view as Remember kept it (its TranslatedWorldToClip's rows, its
+// PreViewTranslation, its camera, then parity, valid, the rect's size packed), then two histories of the pixels of the
+// view rect, the one Integrate reads this frame and the one it writes (16 bytes a pixel: the light and its frames as
+// halves, the distance from the camera, the normal packed; a distance below 0: none).
+static const uint kPrevAt = kMap4At + (3840 / 4) * (2160 / 4) * 4;
+static const uint kHistoryAt = kPrevAt + 128;
+static const float kHistoryFrames = 16;  // the history's weight at most (15 of 16)
 static const uint kNone = 0xFFFFFFFFu;
 static const float kPlaneShare = 0.02, kPlaneFloor = 2;  // cm: a point's tolerance off a probe's plane
 
 // The settings in samples_pitch (a light constant these passes have no other use for; src/screen_probes.cpp): its low
 // 16 bits the plane tolerance's share of the distance in ten-thousandths (0: kPlaneShare), bit 16 the filter off,
-// bit 17 no adaptive probes.
+// bit 17 no adaptive probes, bit 18 no temporal filter.
 float PlaneShare() {
   const uint v = samples_pitch & 0xFFFFu;
   return v != 0 ? v / 10000.0 : kPlaneShare;
 }
 bool FilterOn() { return (samples_pitch & 0x10000u) == 0; }
 bool AdaptOn() { return (samples_pitch & 0x20000u) == 0; }
+bool TemporalOn() { return (samples_pitch & 0x40000u) == 0; }
 
 uint2 RectSize() { return uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy); }
 uint2 GridSize() { return (RectSize() + kTile - 1) / kTile; }
@@ -355,14 +363,68 @@ groupshared float3 g_terms[kRays][9];
 
 #elif SCREEN_INTEGRATE
 
+// The history this frame writes, at a pixel of the view rect.
+uint HistoryWriteAt(uint2 offset) {
+  const uint2 rect = RectSize();
+  const uint parity = ScreenProbes.Load(kPrevAt + 96) & 1;  // the one written last frame, read now
+  return kHistoryAt + (parity ^ 1) * rect.x * rect.y * 16 + (offset.y * rect.x + offset.x) * 16;
+}
+
+// The last frame's light at this pixel's surface (`world`: world cm, its normal `n`, its distance `distance` from
+// this frame's camera): its four history pixels round where the last view saw the point, bilinear, each taken only
+// where its distance from the last camera and its normal agree. False where none does.
+bool History(float3 world, float3 n, out float3 light, out float frames) {
+  light = 0;
+  frames = 0;
+  const uint2 rect = RectSize();
+  const uint4 info = ScreenProbes.Load4(kPrevAt + 96);
+  if (!TemporalOn() || info.y == 0 || info.z != (rect.x | (rect.y << 16))) return false;
+  const float3 p = world + asfloat(ScreenProbes.Load3(kPrevAt + 64));  // the last frame's translated world
+  const float4 c = p.x * asfloat(ScreenProbes.Load4(kPrevAt)) + p.y * asfloat(ScreenProbes.Load4(kPrevAt + 16)) +
+                   p.z * asfloat(ScreenProbes.Load4(kPrevAt + 32)) + asfloat(ScreenProbes.Load4(kPrevAt + 48));
+  if (!(c.w > 0)) return false;
+  const float2 ndc = c.xy / c.w;
+  const float2 f = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * float2(rect) - 0.5;
+  const int2 base = int2(floor(f));
+  const float2 a = f - float2(base);
+  const float expected = length(p - asfloat(ScreenProbes.Load3(kPrevAt + 80)));
+  const uint read_at = kHistoryAt + (info.x & 1) * rect.x * rect.y * 16;
+  float weights = 0;
+  [unroll] for (uint i = 0; i < 4; ++i) {
+    const int2 corner = int2(i & 1, i >> 1);
+    const int2 q = base + corner;
+    if (any(q < 0) || any(q >= int2(rect))) continue;
+    const uint4 h = ScreenProbes.Load4(read_at + (q.y * rect.x + q.x) * 16);
+    const float distance = asfloat(h.z);
+    if (!(distance > 0) || abs(distance - expected) > kPlaneShare * expected + kPlaneFloor) continue;
+    if (dot(UnpackDirection(h.w), n) < 0.9) continue;
+    const float2 bilinear = lerp(1 - a, a, float2(corner));
+    const float w = bilinear.x * bilinear.y;
+    light += w * float3(f16tof32(h.x), f16tof32(h.x >> 16), f16tof32(h.y));
+    frames += w * f16tof32(h.y >> 16);
+    weights += w;
+  }
+  if (!(weights > 0.05)) return false;
+  light /= weights;
+  frames /= weights;
+  return true;
+}
+
 [numthreads(8, 8, 1)] void Integrate(uint3 id : SV_DispatchThreadID) {
   const uint2 rect = RectSize();
   if (any(id.xy >= rect) || !ProbesWork()) return;  // the game's light stays
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   const float device_z = Depth.Load(int3(pixel, 0));
-  if (!(device_z > 0)) return;  // the sky
+  const uint history_at = HistoryWriteAt(id.xy);
+  if (!(device_z > 0)) {  // the sky
+    ScreenProbes.Store4(history_at, uint4(0, 0, asuint(-1.0), 0));
+    return;
+  }
 #if !ACCUMULATE
-  if (EnvironmentIrradianceB[pixel].a == 0) return;  // SampleGI's not valid here: left as it is
+  if (EnvironmentIrradianceB[pixel].a == 0) {  // SampleGI's not valid here: left as it is
+    ScreenProbes.Store4(history_at, uint4(0, 0, asuint(-1.0), 0));
+    return;
+  }
 #endif
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
   const Taken t = ProbesAt(id.xy, s, AdaptOn(), AdaptOn());
@@ -382,14 +444,45 @@ groupshared float3 g_terms[kRays][9];
   } else {
     const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
     const float3 toward_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
-    if (!ProbesIrradiance(s.surface - pre, s.normal, toward_camera, s.geometric, irradiance)) return;
+    if (!ProbesIrradiance(s.surface - pre, s.normal, toward_camera, s.geometric, irradiance)) {
+      ScreenProbes.Store4(history_at, uint4(0, 0, asuint(-1.0), 0));
+      return;
+    }
   }
+  // Stage B: over frames, the last frame's light at the same surface blended in (its frames' share, at most 15 of 16).
+  float3 last;
+  float frames = 0;
+  if (History(s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, s.normal, last, frames)) {
+    frames = min(frames + 1, kHistoryFrames);
+    irradiance = lerp(last, irradiance, 1 / frames);
+  } else {
+    frames = 1;
+  }
+  irradiance = min(irradiance, kMaxIrradiance);
+  ScreenProbes.Store4(history_at, uint4(f32tof16(irradiance.r) | (f32tof16(irradiance.g) << 16),
+                                        f32tof16(irradiance.b) | (f32tof16(frames) << 16), asuint(s.distance),
+                                        PackDirection(s.normal)));
 #if ACCUMULATE
   const uint at = (id.y * out_pitch + id.x) * 16;
   Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(irradiance, fallback ? 65537 : 1)));
 #else
   EnvironmentIrradianceB[pixel] = float4(irradiance * pre_exposure, 2);
 #endif
+}
+
+#elif SCREEN_REMEMBER
+
+// Stage B, after Integrate: this frame's view kept for the next frame's History, and the histories' parity turned
+// (what Integrate wrote is read next); none kept in a frame the probes did not work in.
+[numthreads(1, 1, 1)] void Remember() {
+  const uint2 rect = RectSize();
+  const uint parity = ScreenProbes.Load(kPrevAt + 96) & 1;
+  [unroll] for (uint r = 0; r < 4; ++r)
+    ScreenProbes.Store4(kPrevAt + r * 16, asuint(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + r]));
+  ScreenProbes.Store3(kPrevAt + 64, asuint(ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz));
+  ScreenProbes.Store3(kPrevAt + 80, asuint(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz));
+  const bool worked = ProbesWork();
+  ScreenProbes.Store4(kPrevAt + 96, uint4(worked ? parity ^ 1 : parity, worked ? 1 : 0, rect.x | (rect.y << 16), 0));
 }
 
 #endif

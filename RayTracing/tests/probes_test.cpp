@@ -94,6 +94,10 @@
 //   the screen probes (src/screen_probes.hpp) on the probes as they stand, their light summed, against the reference
 //   and against the gather with the same hits (--gather-hits), and the share of the pixel frames the cascades took;
 //   --screen-plane X their plane tolerance, --screen-filter their filter on, --screen-no-adaptive no adaptive probes.
+//   Stage B (the temporal filter on: the converged sums above have it off): run as the add-on would (the cascades a
+//   frame on its schedule, then the screen probes), each pixel's light's deviation over its mean over 32 frames and
+//   over 32 samples 8 frames apart (at night on the lamp-lit tiles), and by day the passes' GPU time with one and two
+//   traced hits.
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -903,17 +907,121 @@ int main(int argc, char** argv) {
   // summed (.w the frames), made afresh on the probes' root signature each time.
   ID3D12Resource* screen_out = gpu.Uav(pixels * 16);
   std::vector<float> screen_fallbacks;  // the last screen_light's: per pixel the frames the cascades took it in
+  const auto screen_settings = [&]() {
+    ff7rt::screen_probes::Settings s;
+    s.hits = static_cast<uint32_t>(gather_hits);
+    if (screen_plane > 0) s.plane_share = screen_plane;
+    s.filter = screen_filter;
+    s.adaptive = screen_adaptive;
+    return s;
+  };
+  // Stage B (check 3): the screen probes as the add-on would run them (the cascades updated a frame on the add-on's
+  // schedule, then the screen probes with their temporal filter), `warmup` frames, then 32 frames each read back: each
+  // pixel's light's deviation over its mean; then 32 samples 8 frames apart (the drift's measure). On the pixels the
+  // tests' scene holds, of the tiles `lit` marks (all: empty). Its medians and 90th percentiles: noise then drift.
+  struct ScreenSteadiness {
+    double noise_median = 0, noise_p90 = 0, drift_median = 0, drift_p90 = 0;
+  };
+  const auto screen_steadiness = [&](uint32_t warmup, const std::vector<uint8_t>& lit) {
+    ScreenSteadiness result;
+    if (!ff7rt::screen_probes::Initialize(gpu.device, width, height, &error)) {
+      std::printf("the screen probes: %s\n", error.c_str());
+      return result;
+    }
+    const ff7rt::screen_probes::Settings settings = screen_settings();
+    constexpr uint32_t kTile = 64, kSamples = 32;
+    const uint32_t tiles_x = (width + kTile - 1) / kTile;
+    uint32_t g = 0;
+    const auto frame_light = [&](bool read) {
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->CopyBufferRegion(screen_out, 0, zeros, 0, pixels * 16);
+        ff7rt::compute::Transition(list, screen_out, D3D12_RESOURCE_STATE_COPY_DEST,
+                                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list->SetDescriptorHeaps(1, &scene.heap);
+        ff7rt::probes::RecordBegin(list);
+        ff7rt::probes::RecordUpdate(list, in, camera, frame++, game_schedule, lamp_address, lamp_count);
+        ff7rt::gi::LightInputs li = in;
+        li.frame = 9000 + g++;
+        ff7rt::screen_probes::Record(list, li, settings, screen_out->GetGPUVirtualAddress());
+        ff7rt::probes::RecordEnd(list);
+      });
+      return read ? gpu.ReadArray<float>(screen_out, pixels * 4) : std::vector<float>();
+    };
+    const auto deviation = [&](uint32_t every, double* median, double* p90) {
+      std::vector<double> sum(pixels, 0.0), sum_sq(pixels, 0.0);
+      std::vector<uint32_t> samples(pixels, 0);
+      for (uint32_t k = 0; k < kSamples; ++k) {
+        for (uint32_t skip = 1; skip < every; ++skip) frame_light(false);
+        const std::vector<float> v = frame_light(true);
+        for (size_t p = 0; p < pixels; ++p) {
+          if (v[p * 4 + 3] <= 0) continue;
+          const double l = Luminance(v[p * 4], v[p * 4 + 1], v[p * 4 + 2]);
+          sum[p] += l;
+          sum_sq[p] += l * l;
+          ++samples[p];
+        }
+      }
+      std::vector<double> d;
+      for (size_t p = 0; p < pixels; ++p) {
+        const size_t t = size_t{static_cast<uint32_t>(p / width) / kTile} * tiles_x + (p % width) / kTile;
+        if (samples[p] != kSamples || !fits[p] || (!lit.empty() && (t >= lit.size() || !lit[t]))) continue;
+        const double mean = sum[p] / kSamples;
+        if (mean > 0) d.push_back(std::sqrt(std::max(0.0, sum_sq[p] / kSamples - mean * mean)) / mean);
+      }
+      *median = Percentile(d, 0.5);
+      *p90 = Percentile(d, 0.9);
+    };
+    for (uint32_t w = 0; w < warmup; ++w) frame_light(false);
+    deviation(1, &result.noise_median, &result.noise_p90);
+    deviation(8, &result.drift_median, &result.drift_p90);
+    ff7rt::screen_probes::Shutdown();
+    return result;
+  };
+  // Stage B (check 5): the screen probes' passes timed (the mean of 16 frames, the median of 5), `hits` traced.
+  const auto screen_cost = [&](uint32_t hits) {
+    if (!ff7rt::screen_probes::Initialize(gpu.device, width, height, &error)) return -1.0;
+    ff7rt::screen_probes::Settings settings = screen_settings();
+    settings.hits = hits;
+    ID3D12QueryHeap* queries = nullptr;
+    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+    gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+    ID3D12Resource* stamps = gpu.Uav(2 * 8);
+    UINT64 ticks = 1;
+    gpu.queue()->GetTimestampFrequency(&ticks);
+    std::vector<double> runs;
+    uint32_t g = 0;
+    for (int r = 0; r < 6; ++r) {
+      double ms = 0;
+      for (uint32_t f = 0; f < 16; ++f) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          list->SetDescriptorHeaps(1, &scene.heap);
+          ff7rt::probes::RecordBegin(list);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+          ff7rt::gi::LightInputs li = in;
+          li.frame = 11000 + g++;
+          ff7rt::screen_probes::Record(list, li, settings, screen_out->GetGPUVirtualAddress());
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+          ff7rt::probes::RecordEnd(list);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+        });
+        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
+        ms += static_cast<double>(t[1] - t[0]) * 1000.0 / static_cast<double>(ticks) / 16;
+      }
+      if (r > 0) runs.push_back(ms);  // the first warms up
+    }
+    stamps->Release();
+    queries->Release();
+    ff7rt::screen_probes::Shutdown();
+    return Percentile(runs, 0.5);
+  };
   const auto screen_light = [&](uint32_t frames) {
     std::vector<float> values;
-    if (!ff7rt::screen_probes::Initialize(gpu.device, &error)) {
+    if (!ff7rt::screen_probes::Initialize(gpu.device, width, height, &error)) {
       std::printf("the screen probes: %s\n", error.c_str());
       return values;
     }
-    ff7rt::screen_probes::Settings settings;
-    settings.hits = static_cast<uint32_t>(gather_hits);
-    if (screen_plane > 0) settings.plane_share = screen_plane;
-    settings.filter = screen_filter;
-    settings.adaptive = screen_adaptive;
+    ff7rt::screen_probes::Settings settings = screen_settings();
+    settings.temporal = false;  // each frame its own: their sum converges
     for (uint32_t f = 0; f < frames; f += 8)
       gpu.Run([&](ID3D12GraphicsCommandList* list) {
         if (f == 0) {
@@ -1112,6 +1220,15 @@ int main(int argc, char** argv) {
       against_gather("the screen probes' stage A", screen, raw);
       std::printf("  the screen probes' stage A: the cascades took %.2f%% of the pixel frames\n",
                   100 * fallback_share(screen, {}));
+      const ScreenSteadiness st = screen_steadiness(32, {});
+      std::printf("  the screen probes' stage B, the temporal filter on, the cascades on the add-on's schedule: each "
+                  "pixel's light's deviation over its mean over 32 frames %.4f at the median, %.4f at the 90th "
+                  "percentile; over 32 samples 8 frames apart %.4f, %.4f\n",
+                  st.noise_median, st.noise_p90, st.drift_median, st.drift_p90);
+      if (!gbv)
+        std::printf("  the screen probes' passes (the median of 5 means of 16 frames): %.3f ms with one traced hit, "
+                    "%.3f ms with two\n",
+                    screen_cost(1), screen_cost(2));
     }
   }
   // The probes' build 5 (docs/plan.md): the AO's radius follows the probes' spacing (src/ao.hlsl's RadiusAt), the
@@ -1461,6 +1578,11 @@ int main(int argc, char** argv) {
         std::printf("  at night, the screen probes' stage A: the cascades took %.2f%% of the pixel frames on the "
                     "lamp-lit tiles, %.2f%% on all\n",
                     100 * fallback_share(night_screen, lamp_lit), 100 * fallback_share(night_screen, {}));
+        const ScreenSteadiness st = screen_steadiness(32, lamp_lit);
+        std::printf("  at night, the screen probes' stage B on the lamp-lit tiles, the temporal filter on: each pixel's "
+                    "light's deviation over its mean over 32 frames %.4f at the median, %.4f at the 90th percentile; "
+                    "over 32 samples 8 frames apart (the drift) %.4f, %.4f\n",
+                    st.noise_median, st.noise_p90, st.drift_median, st.drift_p90);
       }
     }
     // The drift at night (reported; build 6's measure, session 41's slow waves): 32 samples 8 frames apart of the
