@@ -118,6 +118,10 @@ class KeptList {
     double last_drawn;
     uint32_t missed;     // updates in view without being drawn
     uint32_t mark_left;  // updates it stays marked
+    // Kept before this update, so its light is in the probes. Lamps build 5: only such a lamp can go; a lamp new this
+    // update and past max_kept never lit them (session 44's bar: 173 lamps beyond the 64 nearest were drawn, cut and
+    // counted gone every frame, their marks never running out).
+    bool was_kept;
   };
   std::vector<Entry> entries_;
   std::vector<Entry> gone_;  // lamps gone, their marks running out

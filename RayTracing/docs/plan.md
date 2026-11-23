@@ -2475,6 +2475,28 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
      the lamps test, which prints the marks' new checks (all passing: a new lamp marked 640 updates, then not; a lamp
      gone given with no colour and marked that long, then left out; one gone and drawn again given once, coloured,
      marked; a colour 1% dimmer not marked, 5% marked).
+- *Session 44 (2026-11-23), the lamps A/B in game, and lamps build 5.* Build 11 with `ProbesLamps=1`, at a lamp-lit
+  bar at night of the user's choosing (237 lamps drawn, the 64 nearest kept; 48 fps; our ambient light on by F2,
+  label on): FF7RebirthMods' `tools/noise_session.py --toggle nolamps=0x7F --on 4 --back 1 --rounds 2`, 16 frames a
+  state, `captures/session44/lamps`. Nothing in it decides D:
+  - the switch into or out of the lamps-out state restarts the probes' change of light (640 frames, about 13 s here),
+    and the run settled 3 s, so every state after the first was recorded inside it. Its two all-on states, first and
+    last, differed more than the lamps did: 0.88x and 1.10x at the 10th and 90th percentile tile (120 px) against
+    0.89x and 1.09x for lamps in over lamps out (+1.0% at the median; 111 of 576 tiles above +5%, 10 above +50%, the
+    most where the floor beside the party and the party themselves were lit by the bar's lamps). Its flicker numbers
+    rose state by state the same way (all-on 0.0011, 0.0018, 0.0022). The tool's example now says `--settle 16`.
+  - its log showed a fault of lamps build 4: "173 gone still given" in every window. A lamp new to the list and past
+    the 64 nearest was cut and counted gone in the same update, and drawn again in the next, so its 640-update mark
+    started over every frame: up to 32 of them (`kMaxGiven` 96 less the 64 kept) given marked with no colour for
+    good, the probes their reach meets never off the base hysteresis.
+  Lamps build 5: only a lamp kept before the update can go (`Entry::was_kept`); a gone lamp's entry is struck off only
+  when it is kept again, so one drawn on past the cap keeps its mark running out. The lamps test's two new checks
+  (100 lamps drawn every update: none gone, 64 given, every mark run out after 640 updates; a kept lamp pushed past
+  the cap by a nearer one given gone, no colour, marked, for 640 updates while drawn past it, then not) FAIL on build
+  4's code (at most 36 gone, 96 given, 32 marked for good) and PASS on build 5's. All 24 tests pass under GPU-based
+  validation and without it, each printing its baseline's lines but the lamps test's two new ones (the albedo test's
+  rounds split 6 and 96 instead of 8 and 94, the same 102, when the readbacks came back: `tools/test_baseline.py` now
+  leaves those two counts to the test's own check). Next: session 44 again at the same bar on build 5, settled 16 s.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

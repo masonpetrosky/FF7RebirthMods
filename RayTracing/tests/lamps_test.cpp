@@ -11,10 +11,13 @@
 //     lamp drawn twice kept once; past 64 the farthest left out;
 //   - lamps build 4's marks: a lamp new to the list marked for mark_updates updates, then not; a lamp gone given on
 //     that long with no colour, marked, then not at all; one gone and drawn again given once, with its colour, marked;
-//     a change of colour past 2% marks a kept lamp again, one within it does not.
+//     a change of colour past 2% marks a kept lamp again, one within it does not;
+//   - lamps build 5, past the cap: 100 lamps drawn every update leave none gone and their marks run out; a kept lamp
+//     pushed past the cap by a nearer one is given as gone for mark_updates updates while drawn past it, then not.
 // lamps_test <dxcompiler folder> <captures folder>. Exit code 0 when all of it holds.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -291,6 +294,62 @@ int main(int argc, char** argv) {
   const uint32_t large_change = marked_count(list.lamps());
   std::printf("a lamp's colour 1%% dimmer: %u marked; 5%% dimmer again: %u marked\n", small_change, large_change);
   Check(small_change == 0 && large_change == 1, "a change of a lamp's colour does not mark it past 2% alone");
+
+  // Lamps build 5: past the cap (session 44's bar, 237 lamps drawn): a lamp new and past it never lit the probes and
+  // is not gone; a kept lamp pushed past it by a nearer one is gone, and stays gone while it is drawn past the cap,
+  // its mark running out as any gone lamp's.
+  std::vector<ff7rt::lamps::Lamp> bar;
+  for (int i = 0; i < 100; ++i) {
+    ff7rt::lamps::Lamp l = kalm_lamps[0];
+    l.position[0] = camera[0] + 100.0f * (i + 1);
+    l.position[1] = camera[1];
+    l.position[2] = camera[2];
+    bar.push_back(l);
+  }
+  list.Clear();
+  uint32_t most_gone = 0;
+  size_t most_given = 0;
+  for (uint32_t i = 0; i <= settings.mark_updates; ++i) {
+    list.Update(bar, clip, pre, camera, 0.0, settings);
+    most_gone = std::max(most_gone, list.stats().gone);
+    most_given = std::max(most_given, list.given().size());
+  }
+  std::printf("100 lamps drawn every update, %u updates: at most %u gone and %zu given; then %u left out, %u marked\n",
+              settings.mark_updates + 1, most_gone, most_given, list.stats().over, marked_count(list.given()));
+  Check(most_gone == 0 && most_given == 64 && list.stats().over == 36 && marked_count(list.given()) == 0,
+        "lamps new and past the cap count as gone, or the kept ones' marks do not run out");
+  std::vector<ff7rt::lamps::Lamp> bar_nearer = bar;
+  ff7rt::lamps::Lamp nearer = kalm_lamps[0];
+  nearer.position[0] = camera[0] + 50.0f;
+  nearer.position[1] = camera[1];
+  nearer.position[2] = camera[2];
+  bar_nearer.push_back(nearer);
+  const ff7rt::lamps::Lamp pushed = bar[63];
+  list.Update(bar_nearer, clip, pre, camera, 0.0, settings);
+  const auto given_as = [&](const ff7rt::lamps::Lamp& want, bool* is_coloured, bool* is_marked) {
+    uint32_t n = 0;
+    for (const auto& l : list.given())
+      if (ff7rt::lamps::SameLight(l, want)) {
+        ++n;
+        *is_coloured = coloured(l);
+        *is_marked = l.marked != 0;
+      }
+    return n;
+  };
+  bool pushed_coloured = true, pushed_marked = false;
+  const uint32_t pushed_copies = given_as(pushed, &pushed_coloured, &pushed_marked);
+  const bool pushed_gone = pushed_copies == 1 && !pushed_coloured && pushed_marked && list.given().size() == 65 &&
+                           list.stats().gone == 1;
+  for (uint32_t i = 1; i < settings.mark_updates; ++i) list.Update(bar_nearer, clip, pre, camera, 0.0, settings);
+  const size_t pushed_last = list.given().size();
+  list.Update(bar_nearer, clip, pre, camera, 0.0, settings);
+  const size_t pushed_after = list.given().size();
+  std::printf("a kept lamp pushed past the cap by a nearer one: given %s; drawn on past the cap, %zu given on the %u-th "
+              "update since, %zu after it (%u gone)\n",
+              pushed_gone ? "with no colour, marked" : "WRONG", pushed_last, settings.mark_updates, pushed_after,
+              list.stats().gone);
+  Check(pushed_gone && pushed_last == 65 && pushed_after == 64 && list.stats().gone == 0,
+        "a kept lamp pushed past the cap is not gone for mark_updates updates, then left out");
   if (g_failures == 0) std::printf("PASS\n");
   return g_failures == 0 ? 0 : 1;
 }

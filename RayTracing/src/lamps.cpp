@@ -128,7 +128,8 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     if (m < drawn.size()) {  // drawn again: the game's values of this frame, marked anew if its colour moved
       matched[m] = true;
       next.push_back({drawn[m], now, 0,
-                      ColourChanged(e.lamp, drawn[m], settings.colour_change) ? settings.mark_updates : e.mark_left});
+                      ColourChanged(e.lamp, drawn[m], settings.colour_change) ? settings.mark_updates : e.mark_left,
+                      true});
       continue;
     }
     float centre[3], radius = 0;
@@ -152,15 +153,11 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
       gone_now.push_back(e);
       continue;
     }
+    e.was_kept = true;
     next.push_back(e);
   }
-  for (size_t i = 0; i < drawn.size(); ++i) {
-    if (matched[i]) continue;
-    // A new lamp, marked; one lately gone and drawn again is no longer gone.
-    gone_.erase(std::remove_if(gone_.begin(), gone_.end(), [&](const Entry& g) { return SameLight(g.lamp, drawn[i]); }),
-                gone_.end());
-    next.push_back({drawn[i], now, 0, settings.mark_updates});
-  }
+  for (size_t i = 0; i < drawn.size(); ++i)  // a new lamp, marked
+    if (!matched[i]) next.push_back({drawn[i], now, 0, settings.mark_updates, false});
   const auto nearness = [&](const Entry& e) {
     float centre[3], radius = 0;
     CullSphere(e.lamp, centre, &radius);
@@ -171,9 +168,16 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   const size_t cap = std::min<size_t>(settings.max_kept, kMaxLamps);
   if (next.size() > cap) {
     stats_.over = static_cast<uint32_t>(next.size() - cap);
-    gone_now.insert(gone_now.end(), next.begin() + static_cast<std::ptrdiff_t>(cap), next.end());
+    // Past the cap: a lamp kept until now goes; a new one was never in the probes (lamps build 5).
+    for (auto it = next.begin() + static_cast<std::ptrdiff_t>(cap); it != next.end(); ++it)
+      if (it->was_kept) gone_now.push_back(*it);
     next.resize(cap);
   }
+  // A new lamp kept: one lately gone is no longer gone. (A new lamp past the cap leaves a gone one's mark running.)
+  for (const Entry& e : next)
+    if (!e.was_kept)
+      gone_.erase(std::remove_if(gone_.begin(), gone_.end(), [&](const Entry& g) { return SameLight(g.lamp, e.lamp); }),
+                  gone_.end());
   entries_ = std::move(next);
   // The lamps gone: the earlier ones' marks run down, this update's start theirs.
   std::vector<Entry> gone;

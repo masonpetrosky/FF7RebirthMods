@@ -36,6 +36,10 @@ def normal(line):
     line = BLOCKS.sub("(N blocks timed)", line)
     # How many frames a group took to build moves with the readbacks too (the group tests check its bounds).
     line = re.sub(r"after \d+ frames", "after N frames", line)
+    # So does how the albedo test's rounds split between the capture and the 400 frames after it (2026-11-23: 8 and 94
+    # in the baseline, 6 and 96 in a run of the same code; the test checks at least 4 later rounds).
+    line = re.sub(r"^albedo: \d+ rounds", "albedo: N rounds", line)
+    line = re.sub(r"^the pool after \d+ later rounds", "the pool after N later rounds", line)
     if TIMED_LINE.search(line):
         line = re.sub(r"\d+\.\d+", "T", line)
     return TIME.sub("T ms", line)
