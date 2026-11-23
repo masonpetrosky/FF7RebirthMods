@@ -2301,6 +2301,9 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   6. PASSED: all 24 tests under GPU-based validation and without it; every other test prints what its baseline
      printed. Under validation the probes test's cost bounds are no longer judged, only reported (there the same code's
      two timings in one run differed by 0.11 ms, against bounds of 0.03-0.15).
+  Session 43 (docs/recon.md), PASSED: at session 42's white line the user: "Yeah the spikes are gone now"; the
+  recording at the spot shows the teeth back with build 7's rules and the line clean with build 8 (the paint darkened
+  below 0.8 of its median: 21% against 2.4%); the cost as before (our ambient light 0.845 ms).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

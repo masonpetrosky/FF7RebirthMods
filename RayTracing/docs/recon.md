@@ -1724,6 +1724,21 @@ surfaces and takes a point apart (`--pick`).
   Above checked its columns, not its rows, and a grid of 700 rows wrote 4 rows past its buffer (fixed by padding the
   buffer to the thread groups).
 
+## Session 43 (2026-11-22 21:58-22:01, 0564d06): probes build 8 at the white line
+
+Installed under the user's standing OK to swap test builds (build 8's add-on and the ini in
+`Backups\FF7Rebirth\2026-11-22-before-raytracing-build9`): 0564d06, probes build 8, the ini as session 42's but its
+`DumpFolder` (`captures\session43`). Set up first as a blind A/B with the label off; the user: "You don't need to do a
+blind test, I'm not going to lie about it", so the label went back on and the comparison ran in the open
+(`captures\session43\teeth`: the scratchpad's `teeth_compare.py`, at session 42's spot on the deck under the black
+tower at sunset, 16 frames with the default, then 16 with build 7's rules by the tests' key, then the default back).
+- The teeth, gone: the user, before the recording: "Yeah the spikes are gone now". In the recording, at the same spot
+  in the same minute, build 7's rules bring back the four dark teeth along the line's edge with their flickering
+  edges, and wedges on the spiral band beside it; the default shows the line clean. Of the paint in the teeth's window,
+  21% darker than 0.8 of its median with build 7's rules, 2.4% with the default.
+- The cost as session 42's at that spot: our work 2.35-2.38 ms a present, our ambient light 0.845 (the sky 0.11, the
+  rays 0.33, the blend 0.21, each pixel's light 0.20). The check within 1% on 99.4%.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on
