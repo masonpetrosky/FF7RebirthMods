@@ -2724,6 +2724,24 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   game); medium the screen probes, 32 rays, one traced bounce (1.10x; offline 0.75-1.10 ms); high, two (1.04x;
   offline 1.03-1.64 ms, at the deck 2.07 ms): the default; ultra, 64 rays and two (the same light, steadier;
   offline 1.45-2.16 ms). Next: each level's cost and flicker in game (session 46).
+  Session 46 (2026-11-23 ~13:09, build 14, 6e6acbc; the deck by the Midship Market again, a wider view; 1920 x 1080
+  inside DLSS; `captures/session46`): the levels cycled by F1, 32 s each (scratchpad `s46_levels.py`, two log windows
+  wholly in each), then noise_session medium against high (`--on 3 --back 1`) and ultra against high (`--on 1 --back
+  3`), 16 s to settle.
+  | level | our ambient light | the screen probes' passes (their pixels' light at low) | over low |
+  |---|---|---|---|
+  | low | 0.986 ms | 0.242 ms | |
+  | medium | 1.814 ms | 1.069 ms | +0.83 ms |
+  | high | 2.505 ms | 1.757 ms | +1.52 ms |
+  | ultra | 2.681 ms | 1.934 ms | +1.69 ms |
+  The second traced bounce is most of high's cost; ultra's twice the rays add 0.18 ms. Flicker on the still 32 px
+  tiles (each state's deviation): every level at the recording's floor, mean 0.00058-0.00066, 90th 0.00063-0.00067,
+  99th 0.0013-0.0030 (session 45's probes alone 0.00054-0.00058, 0.0009-0.0017). Light: high over medium x0.991 at
+  the median still tile (3.5% of them more than 5% darker: the second bounce darkening covered places, as offline
+  1.04x against 1.10x); ultra as high (x1.000). Against the checks: 5 PASSED at medium (+0.83 ms against 1.0), FAILED
+  at high by 0.02 ms (+1.52 against 1.5); 4 PASSED here (no flicker beyond the probes' own at the 90th percentile,
+  the 99th within the recordings' spread). Decided: high stays the default, the nearest the reference for its cost
+  (ultra gives nothing measurable by day; it is for the noisy night).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
