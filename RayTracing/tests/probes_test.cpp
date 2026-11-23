@@ -180,6 +180,10 @@ int main(int argc, char** argv) {
   uint32_t screen_rays = 64;  // --screen-rays 32: half the rays a probe (stage B, the cost)
   uint32_t screen_cap = 0;     // --screen-cap 0-3: the temporal filter's outlier cap, 3, 4, 6 spreads or none
   bool screen_filter_adaptive = true;  // --screen-no-adaptive-filter: the adaptive probes not filtered
+  int screen_trace_skip = -1;  // --screen-trace-skip 0-15: the rays' pass with parts skipped (screen_probes.hpp)
+  uint32_t screen_hit_lookup = 0;  // --screen-hit-lookup 0-3 (with --screen-trace-skip 0): screen_probes.hpp
+  bool screen_diagnosis = false;  // --screen-scroll-floor: the screen probes' scroll measure's floor (a diagnosis)
+  uint32_t screen_frame_base = 0;  // --screen-frame-base N: the screen probes' stage A and B frames from N on (another draw)
   std::string light_only;  // --light-only <prefix>: the converged probes' light and buffers written, no checks
   // With --light-only, --above <name> <x0> <y0> <z> <step> <columns> <rows> <down|up[-normals]>: our environment on a
   // grid in world cm, a vertical ray per point (tests/gi_reference.hlsl, Above), into <prefix>_above_<name>.bin (float4
@@ -227,6 +231,10 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--screen-rays" && i + 1 < argc) screen_rays = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--screen-cap" && i + 1 < argc) screen_cap = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--screen-no-adaptive-filter") screen_filter_adaptive = false;
+    if (std::string(argv[i]) == "--screen-trace-skip" && i + 1 < argc) screen_trace_skip = std::atoi(argv[++i]);
+    if (std::string(argv[i]) == "--screen-hit-lookup" && i + 1 < argc) screen_hit_lookup = static_cast<uint32_t>(std::atoi(argv[++i]));
+    if (std::string(argv[i]) == "--screen-scroll-floor") screen_diagnosis = true;
+    if (std::string(argv[i]) == "--screen-frame-base" && i + 1 < argc) screen_frame_base = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--screen-probes" && i + 1 < argc)
       screen_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--screen-plane" && i + 1 < argc)
@@ -929,6 +937,8 @@ int main(int argc, char** argv) {
     s.rays = screen_rays;
     s.outlier_cap = screen_cap;
     s.filter_adaptive = screen_filter_adaptive;
+    s.trace_skip = screen_trace_skip;
+    s.hit_lookup = screen_hit_lookup;
     return s;
   };
   // Stage B (check 3): the screen probes as the add-on would run them (the cascades updated a frame on the add-on's
@@ -958,7 +968,7 @@ int main(int argc, char** argv) {
         ff7rt::probes::RecordBegin(list);
         ff7rt::probes::RecordUpdate(list, in, camera, frame++, game_schedule, lamp_address, lamp_count);
         ff7rt::gi::LightInputs li = in;
-        li.frame = 9000 + g++;
+        li.frame = 9000 + screen_frame_base + g++;
         ff7rt::screen_probes::Record(list, li, settings, screen_out->GetGPUVirtualAddress());
         ff7rt::probes::RecordEnd(list);
       });
@@ -1068,7 +1078,7 @@ int main(int argc, char** argv) {
         list->SetDescriptorHeaps(1, &scene.heap);
         for (uint32_t g = f; g < std::min(f + 8, frames); ++g) {
           ff7rt::gi::LightInputs li = in;
-          li.frame = 7000 + g;
+          li.frame = 7000 + screen_frame_base + g;
           ff7rt::screen_probes::Record(list, li, settings, screen_out->GetGPUVirtualAddress());
         }
         ff7rt::probes::RecordEnd(list);
@@ -2205,9 +2215,53 @@ int main(int argc, char** argv) {
     std::vector<float> last = after;
     double worst_step = 0;
     float moving[3] = {camera[0], camera[1], camera[2]};
+    // The screen probes over the same scroll (--screen-probes, reported): their placing and rays fixed and each frame
+    // its own, so a frame's step is the cascades' change as their rays' hits and the fallback read it (with or without
+    // the fade between two cascades at a hit: screen_probes.hpp's hit_lookup).
+    const bool screen_scroll = gather && screen_frames > 0;
+    const auto screen_frame = [&]() {
+      const bool placing = screen_fixed_placing, rays = screen_fixed_rays;
+      screen_fixed_placing = screen_fixed_rays = true;
+      std::vector<float> values = screen_light(1);
+      screen_fixed_placing = placing;
+      screen_fixed_rays = rays;
+      return values;
+    };
+    std::vector<float> screen_last = screen_scroll ? screen_frame() : std::vector<float>{};
+    std::vector<double> screen_p99, screen_median;
+    const auto screen_step = [&](const std::vector<float>& from, const std::vector<float>& to, double share) {
+      std::vector<double> steps;
+      for (size_t p = 0; p < pixels; ++p) {
+        if (!(from[p * 4 + 3] > 0) || !(to[p * 4 + 3] > 0)) continue;
+        const double a = Luminance(from[p * 4], from[p * 4 + 1], from[p * 4 + 2]);
+        const double b = Luminance(to[p * 4], to[p * 4 + 1], to[p * 4 + 2]);
+        if (a > 0) steps.push_back(std::fabs(b - a) / a);
+      }
+      return Percentile(steps, share);
+    };
+    if (screen_scroll && screen_diagnosis) {
+      // The measure's floor: the same frame twice, then a frame after one update of the cascades, the camera still.
+      const std::vector<float> again = screen_frame();
+      update(game_schedule, 1, camera);
+      const std::vector<float> updated = screen_frame();
+      update(game_schedule, 1, camera);
+      const std::vector<float> updated2 = screen_frame();
+      std::printf("  the screen probes' scroll measure's floor: the same frame twice, the step at the 99th percentile "
+                  "%.4f; after one update of the cascades with the camera still %.4f, after another %.4f (the median "
+                  "%.4f)\n",
+                  screen_step(screen_last, again, 0.99), screen_step(again, updated, 0.99),
+                  screen_step(updated, updated2, 0.99), screen_step(updated, updated2, 0.5));
+      screen_last = updated2;
+    }
     for (uint32_t f = 1; f <= 32; ++f) {
       moving[0] = camera[0] + 7.3f * ff7rt::probes::kSpacing[0] * static_cast<float>(f) / 32;
       update(game_schedule, 1, moving);
+      if (screen_scroll) {
+        std::vector<float> screen_now = screen_frame();
+        screen_p99.push_back(screen_step(screen_last, screen_now, 0.99));
+        screen_median.push_back(screen_step(screen_last, screen_now, 0.5));
+        screen_last = std::move(screen_now);
+      }
       const std::vector<float> now = sample_light();
       std::vector<double> steps;
       for (uint32_t j = 0; j < ref_h; ++j)
@@ -2235,6 +2289,12 @@ int main(int argc, char** argv) {
                 "reference's pixels %.4f at most; after 256 more frames %.4f off the light before the move at the "
                 "median (%.4f at the 90th percentile)\n",
                 worst_step, median_apart, Percentile(apart, 0.9));
+    if (screen_scroll)
+      std::printf("  the screen probes over the scroll (their placing and rays fixed, each frame its own; reported): "
+                  "their light's step a frame at the median pixel %.4f at the median frame, %.4f at most; at the 99th "
+                  "percentile %.4f at the median frame, %.4f at most\n",
+                  Percentile(screen_median, 0.5), Percentile(screen_median, 1.0), Percentile(screen_p99, 0.5),
+                  Percentile(screen_p99, 1.0));
     check(worst_step <= 0.05, "the light steps more than 5% a frame while the probes scroll");
     check(apart.size() > pixels / 4 && median_apart <= 0.02, "the probes scrolled in did not converge to the same light");
     probe_census("after the scroll");

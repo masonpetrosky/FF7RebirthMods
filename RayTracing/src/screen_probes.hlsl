@@ -386,7 +386,10 @@ groupshared float g_total;
   }
   const uint guided = total > 0 ? used / 2 : 0, uniform_rays = used - guided;
   const uint frame = RaysFrame();
-  uint state = Hash(index * 0x8DA6B343u ^ Hash(t * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x5C2Eu)));
+  // Seeded by the probe's pixel, not its slot: the adaptive probes' slots follow the order Adapt's threads ran in, so
+  // with the rays fixed (tests) they still changed from run to run.
+  const uint pixel = p.offset.x | (p.offset.y << 16);
+  uint state = Hash(pixel * 0x8DA6B343u ^ Hash(t * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x5C2Eu)));
   float3 tangent, bitangent;
   Basis(p.normal, tangent, bitangent);
   float3 direction;

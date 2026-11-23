@@ -32,6 +32,12 @@ struct Settings {
   bool fresh = false;  // this frame's light without the history (the add-on: the first frame after a frame without)
   uint32_t outlier_cap = 0;  // tests: the temporal filter's cap on an outlier, 3 (0), 4 (1), 6 (2) spreads, none (3)
   bool filter_adaptive = true;  // tests: the adaptive probes filtered with their neighbouring cells' too
+  // Tests: -1 the rays' pass as built; 0-15 its TRACE_PARTS variant skipping, at each hit, the cascades' lookup (1),
+  // the lamps (2), the sun's shadow ray (4), the albedo's read (8): what each costs.
+  int trace_skip = -1;
+  // Tests, with trace_skip at least 0: the cascades' lookup at a ray's hit without its visibility test (1: cheaper, but
+  // light through walls), with the fade between two cascades as before 2026-11-23 (2), or both (3).
+  uint32_t hit_lookup = 0;
 };
 
 // One frame's probes and their light at the pixels (in.frame picks the placing and the rays' jitter): into B through

@@ -2770,6 +2770,51 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   so it ate the saving; at an eighth -0.16 ms on Kalm, -0.04 on the market, for the market's covered places 1.053x
   against 1.036x over the frames. Next for the cost: Trace's parts measured one by one (the rays, the shadow rays,
   the lamps, the cascades' lookups), the lookup at a ray's hit made cheaper if it is that.
+  Trace's parts (2026-11-23, `captures/screenprobesP`; the tests' TRACE_PARTS variant of the rays' pass, `--screen-
+  trace-skip`, skipping one part at each hit; 32 rays; ms, one traced hit / two):
+  | skipped at each hit | Kalm | the market |
+  |---|---|---|
+  | nothing (the pass as built) | 0.586 / 1.084 | 0.396 / 0.667 |
+  | the cascades' lookup (at the last hit) | 0.360 / 0.816 | 0.179 / 0.407 |
+  | the sun's shadow ray | 0.528 / 0.923 | 0.362 / 0.577 |
+  | the albedo's read | 0.566 / 1.027 | 0.378 / 0.619 |
+  | all three (the rays and the lamps left) | 0.280 / 0.610 | 0.127 / 0.277 |
+  The variant with nothing skipped costs the pass's own (0.588 / 1.085). The lookup is the biggest part: 0.22-0.27 ms
+  a pass, 39% of Kalm's one-hit pass and 55% of the market's; the shadow rays 0.04-0.16, the albedo 0.02-0.06.
+  The lookup at a hit made cheaper (2026-11-23, `captures/screenprobesL`; `--screen-hit-lookup`; 32 rays, the four
+  views, two traced hits and one). Two ways, each judged by the reference, the noise and the cost:
+  | at the hit | Trace, Kalm (ms, 1 / 2 hits) | the market | the market's covered places (darkest tenth, 1 / 2 hits) | the market's night noise at the 90th percentile (2 hits; one draw) |
+  |---|---|---|---|---|
+  | as built: the visibility test, the fade between two cascades | 0.648 / 1.056 | 0.448 / 0.668 | 1.107x / 1.039x | 13.9% |
+  | no visibility test | 0.548 / 0.941 | 0.362 / 0.572 | 1.124x / 1.047x | 17.2% |
+  | the finest cascade alone, no fade | 0.622 / 1.016 | 0.409 / 0.624 | 1.082x / 1.030x | 13.3% |
+  | both | 0.533 / 0.923 | 0.334 / 0.543 | 1.102x / 1.043x | 15.7% |
+  Without the visibility test light crosses walls both ways: the market's covered places lighter, Kalm by day darker
+  with one hit (-1.7% at the median tile against -0.4%; a hit on a sunlit wall takes the dark probes inside).
+  Dropped. The finest cascade alone is as near the reference or nearer on every view (Kalm alike by
+  day and night; the market's night within its noise) and 0.03-0.04 ms cheaper a pass. Its risk, a seam where the
+  hits cross from one cascade to the next as the camera moves, measured over the scroll check (the cascades moved
+  7.3 cells over 32 frames, the screen probes' placing and rays fixed, each frame its own): the step a frame at the
+  99th percentile pixel, at the median frame and the worst, Kalm 0.08% and 0.25% blended against 0.13% and 0.67%
+  alone with one hit (0.03%, 0.07% against 0.05%, 0.17% with two), the market 1.19%, 1.38% against 0.79%, 1.50%
+  (0.41%, 0.54% against 0.20%, 0.94%): below the cascades' own steps there (0.9% Kalm, 3.0% the market) at ten
+  times walking speed. Built.
+  That measure first showed a floor of 25-49% at the 99th percentile: the same frame computed twice differed. The
+  rays were seeded by the probe's slot, and the adaptive probes' slots follow the order Adapt's threads ran in; now
+  seeded by the probe's pixel (the same frame twice: 0 difference; in game the rays as random as before).
+  The build (both changes; `captures/screenprobesL/final`, as built with no TRACE_PARTS): Kalm by day 1.004x in the
+  darkest tenth with two hits (1.042x with one), the market's covered places 1.027x (1.078x), Kalm at night 0.997x;
+  the noise as before by day and at Kalm's night (Kalm 0.60%, 1.16%; the market 0.79%, 1.41%; Kalm's night 0.71%,
+  1.80%); Trace 0.564 / 1.058 ms on Kalm, 0.365 / 0.630 on the market (one hit / two; the same pass measured
+  0.40-0.45 / 0.67 on the market in earlier runs: the GPU's speed moves between runs by more than this change, so
+  the saving is the interleaved 0.03-0.04 ms above). The market's night moved (stage A's median tile +8.8% against
+  +3.0%, the noise 3.7%, 17.9%), so it was drawn three times each way (`captures/screenprobesL/seeds`, the screen
+  probes' frames from 0, 20000, 40000): over 16 lamp-lit tiles its numbers are one draw's. Stage A's median tile with
+  two hits +8.8%, +10.2%, +4.1% seeded by pixel against +6.4%, +4.2%, +5.5% by slot; as the game shows it (stage B)
+  -0.6%, 0.0%, +1.9% against +2.1%, -0.4%, +0.5%; the noise 3.7%, 3.5%, 3.2% at the median and 17.9%, 14.8%, 13.9%
+  at the 90th percentile against 3.0%, 3.5%, 3.9% and 14.6%, 17.7%, 23.8% (one hit: 1.8-1.9% and 4.4-5.3% against
+  1.7-1.8% and 4.8-6.8%). The seeding moves nothing; the market's night noise at the 90th percentile is 14-24% by
+  draw (check 3's 8%: FAILED, as before, its single draw 14%).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

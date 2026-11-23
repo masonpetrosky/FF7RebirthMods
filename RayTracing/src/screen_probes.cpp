@@ -15,6 +15,8 @@
 #include "kScreenRemember.h"
 #include "kScreenTrace.h"
 #include "kScreenTrace2.h"
+#include "kScreenTrace2Parts.h"
+#include "kScreenTraceParts.h"
 #include "probes.hpp"
 
 namespace ff7rt::screen_probes {
@@ -31,6 +33,7 @@ uint64_t g_max_pixels = 0;
 ID3D12PipelineState* g_place = nullptr;
 ID3D12PipelineState* g_adapt[2] = {};
 ID3D12PipelineState* g_trace[2] = {};
+ID3D12PipelineState* g_trace_parts[2] = {};  // tests only (Settings::trace_skip), made at their first use
 ID3D12PipelineState* g_harmonics = nullptr;
 ID3D12PipelineState* g_filter = nullptr;
 ID3D12PipelineState* g_integrate = nullptr;
@@ -89,8 +92,9 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
 }
 
 void Shutdown() {
-  for (ID3D12PipelineState** p : {&g_place, &g_adapt[0], &g_adapt[1], &g_trace[0], &g_trace[1], &g_harmonics,
-                                  &g_filter, &g_integrate, &g_integrate_accumulate, &g_remember}) {
+  for (ID3D12PipelineState** p : {&g_place, &g_adapt[0], &g_adapt[1], &g_trace[0], &g_trace[1], &g_trace_parts[0],
+                                  &g_trace_parts[1], &g_harmonics, &g_filter, &g_integrate, &g_integrate_accumulate,
+                                  &g_remember}) {
     compute::Release(*p);
     *p = nullptr;
   }
@@ -119,7 +123,27 @@ void Record(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Se
                     (settings.temporal ? 0u : 0x40000u) | (settings.fixed_placing ? 0x80000u : 0u) |
                     (settings.fixed_rays ? 0x100000u : 0u) | (settings.rays <= 32 ? 0x200000u : 0u) |
                     (settings.fresh ? 0x400000u : 0u) | ((settings.outlier_cap & 3u) << 23) |
-                    (settings.filter_adaptive ? 0u : 0x2000000u);
+                    (settings.filter_adaptive ? 0u : 0x2000000u) |
+                    (settings.trace_skip >= 0 ? static_cast<uint32_t>(settings.trace_skip & 15) << 28 : 0u) |
+                    ((settings.hit_lookup & 3u) << 26);
+  // Tests: the rays' work with parts skipped, its pipelines made at their first use.
+  const uint32_t hits = settings.hits >= 2 ? 1 : 0;
+  ID3D12PipelineState* trace = g_trace[hits];
+  if (settings.trace_skip >= 0) {
+    if (g_trace_parts[hits] == nullptr) {
+      ID3D12Device* device = nullptr;
+      std::string error;
+      if (SUCCEEDED(list->GetDevice(IID_PPV_ARGS(&device)))) {
+        g_trace_parts[hits] =
+            hits == 1 ? compute::MakePipeline(device, probes::RootSignature(), kScreenTrace2Parts,
+                                              sizeof(kScreenTrace2Parts), "the screen probes' rays in parts", &error)
+                      : compute::MakePipeline(device, probes::RootSignature(), kScreenTraceParts,
+                                              sizeof(kScreenTraceParts), "the screen probes' rays in parts", &error);
+        device->Release();
+      }
+    }
+    if (g_trace_parts[hits] != nullptr) trace = g_trace_parts[hits];
+  }
   probes::RecordWithProbes(list, k, g_place, 0, screen, (gx + 7) / 8, (gy + 7) / 8);
   compute::UavBarrier(list);
   mark();
@@ -130,7 +154,7 @@ void Record(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Se
     compute::UavBarrier(list);
     mark();
   }
-  probes::RecordWithProbes(list, k, g_trace[settings.hits >= 2 ? 1 : 0], 0, screen, slots, 1);
+  probes::RecordWithProbes(list, k, trace, 0, screen, slots, 1);
   compute::UavBarrier(list);
   mark();
   probes::RecordWithProbes(list, k, g_harmonics, 0, screen, slots, 1);

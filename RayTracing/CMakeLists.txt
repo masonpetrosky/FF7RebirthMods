@@ -136,6 +136,9 @@ shader(kScreenAdapt8 screen_probes.hlsl cs_6_5 Adapt SCREEN_ADAPT=1 ADAPT_CELL=8
 shader(kScreenAdapt4 screen_probes.hlsl cs_6_5 Adapt SCREEN_ADAPT=1 ADAPT_CELL=4)
 shader(kScreenTrace screen_probes.hlsl cs_6_5 Trace SCREEN_TRACE=1)
 shader(kScreenTrace2 screen_probes.hlsl cs_6_5 Trace SCREEN_TRACE=1 SCREEN_HITS=2)
+# Tests only: the rays' work with parts skipped (probes_common.hlsli, GatherRay's TRACE_PARTS), to time them.
+shader(kScreenTraceParts screen_probes.hlsl cs_6_5 Trace SCREEN_TRACE=1 TRACE_PARTS=1)
+shader(kScreenTrace2Parts screen_probes.hlsl cs_6_5 Trace SCREEN_TRACE=1 SCREEN_HITS=2 TRACE_PARTS=1)
 shader(kScreenHarmonics screen_probes.hlsl cs_6_5 Harmonics SCREEN_HARMONICS=1)
 shader(kScreenFilter screen_probes.hlsl cs_6_5 Filter SCREEN_FILTER=1)
 shader(kScreenIntegrate screen_probes.hlsl cs_6_5 Integrate SCREEN_INTEGRATE=1 PIXEL_SAMPLING=1)

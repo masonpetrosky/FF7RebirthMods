@@ -222,7 +222,8 @@ struct CascadeSums {
 static const float kFrontShare = 0.25;
 static const uint kAllProbes = 2, kShowBehind = 4, kShowOff = 8;
 
-CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 plane) {
+// `visibility` false (tests: a cheaper lookup at a ray's hit, dropped): no Chebyshev test, the distance maps unread.
+CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 plane, bool visibility = true) {
   const Cascade c = cascades[ci];
   const float3 p = world + (n * normal_lift + v * view_lift) * c.spacing;  // lifted off its surface
   const float3 lattice = p / c.spacing - float3(c.origin);
@@ -247,14 +248,16 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
     const float wrap = (dot(to_probe, n) + 1) * 0.5;
     float weight = wrap * wrap + 0.2;
     // Chebyshev: the probe's mean distance (and its square) toward the lifted point against the point's.
-    const float3 out_of_probe = p - probe;
-    const float distance = length(out_of_probe);
-    const float2 moments = SampleDistance(index, out_of_probe / max(distance, 1e-4));
-    const float d = distance / c.spacing;
-    if (d > moments.x) {
-      const float variance = abs(moments.x * moments.x - moments.y), past = d - moments.x;
-      const float chebyshev = variance / (variance + past * past);
-      weight *= max(0.05, chebyshev * chebyshev * chebyshev);
+    if (visibility) {
+      const float3 out_of_probe = p - probe;
+      const float distance = length(out_of_probe);
+      const float2 moments = SampleDistance(index, out_of_probe / max(distance, 1e-4));
+      const float d = distance / c.spacing;
+      if (d > moments.x) {
+        const float variance = abs(moments.x * moments.x - moments.y), past = d - moments.x;
+        const float chebyshev = variance / (variance + past * past);
+        weight *= max(0.05, chebyshev * chebyshev * chebyshev);
+      }
     }
     weight = max(1e-6, weight);
     if (weight < 0.2) weight *= weight * weight / (0.2 * 0.2);  // crushed
@@ -290,7 +293,10 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
 // `plane`: the surface's flat normal, for the pixels' sampling's probes behind it (CascadeIrradiance).
 static const float kShowLevel = 2000;  // nits over pi: the share view's white
 
-bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3 irradiance) {
+// `visibility` false (tests): no Chebyshev test. `blend` false (GatherRay's hits): the finest cascade that holds the
+// point alone, no fade into the next.
+bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3 irradiance, bool visibility = true,
+                      bool blend = true) {
   irradiance = 0;
   float taken = 0;
   [unroll] for (uint ci = 0; ci < kCascades; ++ci) {
@@ -299,9 +305,10 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3
     const float3 offset = world - centre;
     float3 reach = float3(kDims / 2 - 2) - abs(offset) / c.spacing;
     reach.z += offset.z >= 0 ? c.z_shift : -c.z_shift;
-    const float edge = min(min(reach.x, reach.y), reach.z);
+    float edge = min(min(reach.x, reach.y), reach.z);
     if (edge < 0.5) continue;
-    const CascadeSums r = CascadeIrradiance(ci, world, n, v, plane);
+    if (!blend) edge = 2.5;  // its whole share: the next cascade not read
+    const CascadeSums r = CascadeIrradiance(ci, world, n, v, plane, visibility);
 #if PROBE_SAMPLE || PIXEL_SAMPLING
     const float all = r.front_weights + r.behind_weights;
     const float keep = (probe_flags & kAllProbes) != 0 || !(all > 0)
@@ -403,14 +410,40 @@ float3 GatherRay(float3 origin, float start, float3 direction, uint hits, float3
     const float3 hit = ray.Origin + ray.Direction * t;
     const float bias = normal_bias + normal_scale * length(hit - camera);
     float3 normal, albedo;
+#if TRACE_PARTS
+    // Tests only (screen_probes.cpp's trace_skip; the light's parts timed one by one): samples_pitch's bits 28-31 skip
+    // the cascades' lookup (1), the lamps (2), the sun's shadow ray (4: the sun unshadowed), the albedo's read (8: 0.5).
+    const uint skip = samples_pitch >> 28;
+    normal = HitNormal(query, ray.Direction);
+    albedo = (skip & 8) != 0 ? 0.5
+                             : HitAlbedo(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
+                                         query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics());
+    const float facing = dot(normal, to_sun);
+    float3 sun = 0;
+    if (facing > 0 && ((skip & 4) != 0 || SunSeen(hit, normal, bias, kStatic))) sun = sun_color * (facing / kPi);
+    bool marked = false;
+    const float3 lamps = (skip & 2) != 0 ? 0 : LampsOverPi(hit, normal, bias, kStatic, pre, marked);
+#else
     const float3 sun = HitSunOverPi(query, ray.Direction, hit, bias, kStatic, normal, albedo);
     bool marked = false;
     const float3 lamps = LampsOverPi(hit, normal, bias, kStatic, pre, marked);
+#endif
     radiance += weight * albedo * (sun + lamps);
     weight *= albedo;
     if (h + 1 == hits) {
       float3 bounced = 0;
-      if ((probe_flags & kOneBounce) == 0) ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced);
+      // The finest cascade that holds the hit alone, no fade into the next (2026-11-23, docs/plan.md "Trace's parts"):
+      // as near the reference or nearer (the market's covered places 1.027x against 1.032x with two traced hits,
+      // 1.078x against 1.100x with one), 0.03-0.04 ms a pass cheaper, its seam a frame below the cascades' own steps.
+#if TRACE_PARTS
+      // Bits 26-27 (tests): the lookup without its visibility test (26), with the fade between two cascades (27).
+      if ((probe_flags & kOneBounce) == 0 && (skip & 1) == 0)
+        ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, (samples_pitch & 0x4000000u) == 0,
+                         (samples_pitch & 0x8000000u) != 0);
+#else
+      if ((probe_flags & kOneBounce) == 0)
+        ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false);
+#endif
       radiance += weight * bounced;
       break;
     }
