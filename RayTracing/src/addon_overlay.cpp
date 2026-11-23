@@ -40,11 +40,14 @@ void OnReshadeOverlay(effect_runtime*) {
   if (!g_show_state) return;
   const char* sun = !g_screen_ready ? "not available" : g_sun_enabled ? "ours" : "the game's";
   const char* ao = !g_screen_ready ? "not available" : g_ao_enabled ? "ours" : "the game's";
-  const char* ambient = !g_gi_ready             ? "not available"
-                        : !g_gi_on              ? "the game's"
-                        : ScreenProbesShown()   ? "ours (screen probes)"
-                        : ProbesMode()          ? "ours (the probes)"
-                                                : "ours";
+  static const char* const kQualityLabels[kQualities] = {"ours (low)", "ours (medium)", "ours (high)", "ours (ultra)"};
+  const char* ambient = !g_gi_ready ? "not available"
+                        : !g_gi_on  ? "the game's"
+                        : g_gi_mode == ff7rt::gi::Mode::kScreenProbes
+                            ? (g_screen_probes_failed ? "ours (the probes)"
+                                                      : kQualityLabels[g_ambient_quality.load() % kQualities])
+                        : ProbesMode() ? "ours (the probes)"
+                                       : "ours";
   // Whether our scene fits the view, as a judgement a few frames ago found (scene_fit.hpp).
   ff7rt::scene_fit::Counts fit;
   const bool unfit = g_fit_ready && ff7rt::scene_fit::Read(&fit) && fit.verdict != 0;

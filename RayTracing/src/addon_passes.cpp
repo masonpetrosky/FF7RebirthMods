@@ -445,7 +445,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         if (ScreenProbesShown() && ScreenProbesMade(dev, width, height)) {
           // GiMode=4: the screen probes write B (their own history taken afresh after a frame without them).
           static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
-          ff7rt::screen_probes::Settings settings_now = g_screen_settings;
+          ff7rt::screen_probes::Settings settings_now = ScreenSettingsFor(g_ambient_quality.load());
           settings_now.fresh = last_frame.exchange(data.view_frame) + 1 != data.view_frame;
           ff7rt::screen_probes::Record(list, in, settings_now);
         } else {

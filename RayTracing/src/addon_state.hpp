@@ -134,14 +134,28 @@ inline std::atomic<bool> g_sky_fitted{false};
 inline float g_fitted_sky[3] = {};  // the present thread's (and the device's end, after the last present)
 
 // Stage 5's screen probes (GiMode=4; screen_probes.hpp; docs/plan.md, "Screen probes, the build", stage D): over the
-// probes, which run as their cache. ScreenProbesKey (0: none) switches between them and the probes alone (the A/B;
-// each through its own composite clone); their settings (ScreenProbeRays, ScreenProbeHits); made at the first
-// SampleGI's dispatch, for its size (failed: the probes alone, logged).
-inline int g_screen_probes_key = 0;
-inline std::atomic<bool> g_screen_probes_on{true};
+// probes, which run as their cache; made at the first SampleGI's dispatch, for its size (failed: the probes alone,
+// logged). Their quality (AmbientQuality; AmbientQualityKey cycles it, 0: no key), each nearer the path-traced
+// reference or steadier than the one below at a cost (the user, 2026-11-23: "whichever is closer to path tracing",
+// "low, medium, high, ultra"): low the probes alone (through their own composite clone, kProbes); medium the screen
+// probes with 32 rays and one traced bounce; high two traced bounces (the default); ultra 64 rays and two.
+enum AmbientQuality : uint32_t { kQualityLow = 0, kQualityMedium, kQualityHigh, kQualityUltra, kQualities };
+inline int g_quality_key = 0;
+inline std::atomic<uint32_t> g_ambient_quality{kQualityHigh};
 inline std::atomic<bool> g_screen_probes_ready{false}, g_screen_probes_failed{false};
-inline ff7rt::screen_probes::Settings g_screen_settings;
 inline uint32_t g_screen_probes_size[2] = {};  // the view rect they were made for
+
+inline const char* QualityName(uint32_t quality) {
+  return quality == kQualityLow ? "low" : quality == kQualityMedium ? "medium" : quality == kQualityHigh ? "high" : "ultra";
+}
+
+// The screen probes' settings at a quality (medium and above).
+inline ff7rt::screen_probes::Settings ScreenSettingsFor(uint32_t quality) {
+  ff7rt::screen_probes::Settings s;
+  s.rays = quality >= kQualityUltra ? 64 : 32;
+  s.hits = quality >= kQualityHigh ? 2 : 1;
+  return s;
+}
 
 // The probes trace in both of their modes (the screen probes take them as their cache).
 inline bool ProbesMode() {
@@ -150,7 +164,8 @@ inline bool ProbesMode() {
 
 // Whether the screen probes, rather than the probes alone, give our ambient light now (when it is on).
 inline bool ScreenProbesShown() {
-  return g_gi_mode == ff7rt::gi::Mode::kScreenProbes && g_screen_probes_on.load(std::memory_order_relaxed) &&
+  return g_gi_mode == ff7rt::gi::Mode::kScreenProbes &&
+         g_ambient_quality.load(std::memory_order_relaxed) >= kQualityMedium &&
          !g_screen_probes_failed.load(std::memory_order_relaxed);
 }
 

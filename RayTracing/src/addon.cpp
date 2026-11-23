@@ -389,12 +389,16 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     SceneOnForOurs();
     Log(reshade::log::level::info, g_ao_enabled ? "AO: ours (ray traced)." : "AO: the game's.");
   }
-  static bool screen_probes_key_down = false;
-  if (g_gi_mode == ff7rt::gi::Mode::kScreenProbes && g_screen_probes_key != 0 &&
-      KeyPressed(g_screen_probes_key, screen_probes_key_down)) {
-    g_screen_probes_on = !g_screen_probes_on;
-    Log(reshade::log::level::info, g_screen_probes_on ? "Our ambient light: the screen probes (over the probes)."
-                                                      : "Our ambient light: the probes alone.");
+  static bool quality_key_down = false;
+  if (g_gi_mode == ff7rt::gi::Mode::kScreenProbes && g_quality_key != 0 && KeyPressed(g_quality_key, quality_key_down)) {
+    const uint32_t quality = (g_ambient_quality.load() + 1) % kQualities;
+    g_ambient_quality = quality;
+    Log(reshade::log::level::info,
+        std::string("Our ambient light's quality: ") + QualityName(quality) +
+            (quality == kQualityLow      ? " (the probes alone)."
+             : quality == kQualityMedium ? " (the screen probes, 32 rays, one bounce traced)."
+             : quality == kQualityHigh   ? " (the screen probes, 32 rays, two bounces traced)."
+                                         : " (the screen probes, 64 rays, two bounces traced)."));
   }
   static bool probes_test_key_down = false;
   if (g_probes_test_key != 0 && KeyPressed(g_probes_test_key, probes_test_key_down)) {
@@ -753,11 +757,9 @@ void Initialize(HMODULE module) {
   g_gi_on = g_gi_enabled && ReadIniInt(L"GiOn", 0) != 0;
   g_gi_key = std::clamp(ReadIniInt(L"GiKey", VK_F2), 0, 255);
   g_gi_mode = static_cast<ff7rt::gi::Mode>(std::clamp(ReadIniInt(L"GiMode", 1), 0, 4));
-  // GiMode=4's screen probes (stage D): their key (0: none) and settings (32 rays a probe and two traced hits: the
-  // measured cost and the market's covered places; docs/plan.md, "Screen probes, the build").
-  g_screen_probes_key = std::clamp(ReadIniInt(L"ScreenProbesKey", 0), 0, 255);
-  g_screen_settings.rays = ReadIniInt(L"ScreenProbeRays", 32) <= 32 ? 32u : 64u;
-  g_screen_settings.hits = std::clamp(ReadIniInt(L"ScreenProbeHits", 2), 1, 2);
+  // GiMode=4's quality (addon_state.hpp, AmbientQuality; docs/plan.md, "Screen probes, the build") and its key.
+  g_ambient_quality = static_cast<uint32_t>(std::clamp(ReadIniInt(L"AmbientQuality", kQualityHigh), 0, 3));
+  g_quality_key = std::clamp(ReadIniInt(L"AmbientQualityKey", 0), 0, 255);
   g_gi_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"GiRays", 1), 1, 16));
   g_gi_reuse = ReadIniInt(L"GiReuse", 1) != 0;
   g_probe_settings.rays = static_cast<uint32_t>(
@@ -802,10 +804,10 @@ void Initialize(HMODULE module) {
                             (!GiTraces() ? std::string()
                              : ProbesMode()
                                  ? (g_gi_mode == ff7rt::gi::Mode::kScreenProbes
-                                        ? ", a screen probe a 16 x 16 tile, " + std::to_string(g_screen_settings.rays) +
-                                              " rays each, " + std::to_string(g_screen_settings.hits) +
-                                              " bounce(s) traced (key " + std::to_string(g_screen_probes_key) +
-                                              ": the probes alone); over"
+                                        ? std::string(", quality ") + QualityName(g_ambient_quality.load()) +
+                                              " (key " + std::to_string(g_quality_key) +
+                                              " cycles it: low the probes alone, medium a screen probe a 16 x 16 "
+                                              "tile with 32 rays and one bounce traced, high two, ultra 64 rays); over"
                                         : std::string()) +
                                        ", " + std::to_string(ff7rt::probes::UpdatedCount(g_probe_settings)) +
                                        " probes a frame of " + std::to_string(ff7rt::probes::kProbes) +

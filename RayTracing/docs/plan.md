@@ -2714,7 +2714,16 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   - Flicker on those still tiles (noise_session's deviation): the screen probes 0.00065-0.00067 mean, 0.0045-0.0050 at
     the 99th percentile; the probes alone 0.00054-0.00058 and 0.0009-0.0017. As the probes' at the median; on their
     worst tiles a few times more (check 4 as set: FAILED at the 99th percentile, passed at the mean and 90th).
-  The user's eye: asked.
+  The user's eye: asked; the user: "Whatever you recommend is fine, you can just take screenshots right, you don't
+  really need my eye. It would just be whichever is closer to path tracing I would think, no? We can add quality
+  options too like low, medium, high, ultra if that would make sense." Decided on the reference: the screen probes
+  with two traced hits are nearer it than the probes alone on every measure of both captures by day and at night
+  (Kalm's night 90th percentile aside, where the probes' too dark light happens to sit at 0).
+  Quality levels (2026-11-23; `AmbientQuality` in the ini, `AmbientQualityKey` cycling them, the label naming
+  each): low the probes alone (the market's covered places 1.17x the reference, their pixels' light 0.25 ms in
+  game); medium the screen probes, 32 rays, one traced bounce (1.10x; offline 0.75-1.10 ms); high, two (1.04x;
+  offline 1.03-1.64 ms, at the deck 2.07 ms): the default; ultra, 64 rays and two (the same light, steadier;
+  offline 1.45-2.16 ms). Next: each level's cost and flicker in game (session 46).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
