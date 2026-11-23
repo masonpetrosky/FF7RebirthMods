@@ -2549,6 +2549,7 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   4. In game at a still view: no flicker beyond the cascades' own (an open A/B by a key).
   5. The cost: at most 1.0 ms more than the cascades alone in game (4K, DLSS Performance).
   6. GPU-based validation clean; every other test prints what its baseline printed.
+  (Stage A's results follow the build's brief below.)
   Step 1, measured (2026-11-23, `captures/screenprobes1`; `probes_test --gather`, probes.hlsl's Gather: 1,024 rays at
   every fourth pixel each way from the reference's start, the probes converged as the add-on's; `--gather-hits 2` a
   bounce more traced first; on the pixels the tests' scene holds, against the reference of every bounce):
@@ -2601,6 +2602,33 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   5. The cost: at most 1.0 ms more than the cascades alone in game (4K, DLSS Performance), offline on Kalm at 1080p
      the passes at most 1.0 ms; with the second hit at most 1.5 ms (then the eye and the cost choose its default).
   6. GPU-based validation clean; every other test prints what its baseline printed.
+  Stage A, built (2026-11-23; `src/screen_probes.hlsl`, `.cpp`; the cascades' shared part moved into
+  `src/probes_common.hlsli`, the per-ray light into its `GatherRay` for step 1's gather and these; the probes' root
+  signature gained the screen probes' buffer, u9, 63 of its 64 words) and measured (`probes_test --gather
+  --gather-hits 2 --screen-probes 64`: 64 frames, each its own placing and rays, summed; `captures/screenprobesA`):
+  - As first built (uniform probes alone, the filter on): against step 1's gather by day within the bounds (the
+    market -0.8% at the median tile, -5.6% and +5.1% at the 10th and 90th), but at night +4.3%, -9.0%, +43.2%, and
+    with one traced hit the market's darkest tenth 1.144x. Where it lost: the pixels no probe took fell back to the
+    cascades, 7.5% of the pixel frames and 16.4% on the market's lamp-lit tiles at night (rooms seen through windows
+    a few pixels wide); a tighter plane tolerance only raised that (0.01: 9.1%, 0.005: 11.2%).
+  - Adaptive probes (Lumen's): after the uniform ones, a cell of 8 x 8, then 4 x 4 pixels whose picked point the probes
+    so far take with no weight gets its own probe (at most twice the uniform count); a pixel takes the adaptive probes
+    of its two cells too, by their nearness. The cascades then took 2.9% of the pixel frames (Kalm 2.0%), 5.2% on the
+    market's lamp-lit tiles.
+  - The filter spread a lit room's light into the next room behind the same facade (their back walls lie in one
+    plane, the normals alike, so the plane test passes them): at night against the gather -11.9%, +2.3%, +30.1% with
+    it, -7.2%, +3.2%, +10.1% without. Off by default (`Settings::filter`); stage B's noise decides whether it comes
+    back, then with a visibility ray between neighbouring probes.
+  Against the checks (adaptive probes, no filter, two traced hits):
+  1. Against step 1's gather: the market by day -1.2% at the median tile, -6.5% and +2.6% at the 10th and 90th; Kalm
+     by day -1.9%, -6.1%, +1.0%; Kalm at night -1.8%, -7.3%, +3.4%: PASSED. The market at night +3.2%, -7.2%, +10.1%
+     (18 tiles): FAILED (the median by 0.2 points, the 90th by 2.1).
+  2. The market by day: the darkest tenth 1.039x, -6.2%, -0.4%, +4.0%: PASSED (one traced hit 1.105x: fails as step 1
+     did). Kalm by day 1.004x, -5.6%, -1.5%, +1.7%, each better than build 12's as shown (1.055x, -21.5%, -4.4%,
+     +8.9%): PASSED. The market at night +6.9% at the median of its lamp-lit tiles, -0.9% and +27.6%: PASSED. Kalm at
+     night as the eye takes it -5.3%, -0.2%, +3.8%, the darkest tenth 1.006x against build 12's -23.0%, -5.7%, -0.0%,
+     0.902x: better but at the 90th percentile, where build 12's too dark light happens to sit at 0: FAILED as written.
+  Next: stage B, the temporal filter and the per-frame noise (check 3), with the cost (check 5).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

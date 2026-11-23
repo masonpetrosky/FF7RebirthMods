@@ -1,0 +1,40 @@
+// Stage 5's screen probes (src/screen_probes.hlsl; docs/plan.md, stage 5, "Screen probes, the build"): a probe a
+// 16 x 16 pixel tile, traced each frame, the cascades (src/probes.hpp) their world-space cache. Their passes run on the
+// probes' root signature, so they are made after probes::Initialize (again after each).
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <d3d12.h>
+
+#include <cstdint>
+#include <string>
+
+#include "gi.hpp"
+
+namespace ff7rt::screen_probes {
+
+// Every pass and the buffer, on probes::RootSignature().
+bool Initialize(ID3D12Device* device, std::string* error);
+void Shutdown();
+
+struct Settings {
+  uint32_t hits = 1;          // the bounces traced before the cascades take the rest (1 or 2)
+  float plane_share = 0.02f;  // a point's tolerance off a probe's plane: this share of its distance (+ 2 cm)
+  // The probes' harmonics averaged with their 3 x 3 neighbours': off, stage A (docs/plan.md) found it spreads a lit
+  // room's light into the next room behind the same facade (their back walls one plane); stage B's noise decides.
+  bool filter = false;
+  bool adaptive = true;       // adaptive probes where the uniform ones take a cell's point with no weight
+};
+
+// One frame's probes and their light at the pixels (in.frame picks the placing and the rays' jitter): into B through
+// in.b (the game form), or with `out` added into it, in.out_pitch pixels a row (the tests' form). After the probes'
+// update (their constants and lamps the last update's).
+void Record(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
+            D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+
+// The buffer (the tests read the records).
+ID3D12Resource* Buffer();
+constexpr uint32_t kTile = 16, kMaxProbes = 240 * 135, kRecordBytes = 32;
+
+}  // namespace ff7rt::screen_probes

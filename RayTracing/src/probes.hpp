@@ -113,6 +113,12 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
 // Gather), added into `out` at in.out_pitch of those pixels a row; `gather` the tests' pipeline of kProbeGather on
 // RootSignature() (the add-on never makes it).
 ID3D12RootSignature* RootSignature();
+// A pass of another module's on the probes' root signature (src/screen_probes.cpp): everything the probes' passes bind,
+// the last update's constants, `out` the tests' Out (u1, or 0) and `screen` the screen probes' buffer (u9), then `pso`
+// dispatched groups_x x groups_y.
+void RecordWithProbes(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* pso,
+                      D3D12_GPU_VIRTUAL_ADDRESS out, D3D12_GPU_VIRTUAL_ADDRESS screen, uint32_t groups_x,
+                      uint32_t groups_y);
 void RecordGather(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* gather,
                   D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t step);
 

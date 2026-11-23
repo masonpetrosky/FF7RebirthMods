@@ -130,6 +130,16 @@ shader(kProbeSample probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1)
 shader(kProbeSampleAccumulate probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1 ACCUMULATE=1)
 shader(kProbeGather probes.hlsl cs_6_5 Gather PROBE_GATHER=1 ACCUMULATE=1)  # tests only: the screen probes' step 1
 shader(kProbeGather2 probes.hlsl cs_6_5 Gather PROBE_GATHER=1 ACCUMULATE=1 GATHER_HITS=2)  # and a bounce more traced
+# Stage 5's screen probes (src/screen_probes.cpp), on the probes' root signature.
+shader(kScreenPlace screen_probes.hlsl cs_6_5 Place SCREEN_PLACE=1)
+shader(kScreenAdapt8 screen_probes.hlsl cs_6_5 Adapt SCREEN_ADAPT=1 ADAPT_CELL=8)
+shader(kScreenAdapt4 screen_probes.hlsl cs_6_5 Adapt SCREEN_ADAPT=1 ADAPT_CELL=4)
+shader(kScreenTrace screen_probes.hlsl cs_6_5 Trace SCREEN_TRACE=1)
+shader(kScreenTrace2 screen_probes.hlsl cs_6_5 Trace SCREEN_TRACE=1 SCREEN_HITS=2)
+shader(kScreenHarmonics screen_probes.hlsl cs_6_5 Harmonics SCREEN_HARMONICS=1)
+shader(kScreenFilter screen_probes.hlsl cs_6_5 Filter SCREEN_FILTER=1)
+shader(kScreenIntegrate screen_probes.hlsl cs_6_5 Integrate SCREEN_INTEGRATE=1 PIXEL_SAMPLING=1)
+shader(kScreenIntegrateAccumulate screen_probes.hlsl cs_6_5 Integrate SCREEN_INTEGRATE=1 PIXEL_SAMPLING=1 ACCUMULATE=1)
 # tests/gi_test.cpp's own passes: the reference and the hit normals.
 shader(kGiReference ../tests/gi_reference.hlsl cs_6_5 Reference REFERENCE=1)
 shader(kGiNormals ../tests/gi_reference.hlsl cs_6_5 Normals NORMALS=1)
@@ -283,4 +293,4 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 # light before its AO (units), and the pass in game form after SampleGI.
 gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp)
 gpu_test(probes_test tests/probes_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
-         src/gi.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp)
+         src/gi.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/screen_probes.cpp)

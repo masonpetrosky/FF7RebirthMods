@@ -45,7 +45,7 @@ constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped fo
 enum Param : UINT {
   kDepth = 0, kGBufferA, kGBufferB, kB, kTlas, kRecords, kUvSoup, kMasks, kAlbedoRecords, kAlbedoTiles,
   kSectionAlbedo, kSoup, kSkyLevel, kView, kConstants, kOut, kRays, kIrradiance, kDistance, kState, kProbeConstants,
-  kFit, kLamps,
+  kFit, kLamps, kScreen,
 };
 
 ID3D12RootSignature* g_root = nullptr;
@@ -106,7 +106,7 @@ void Rotation(uint32_t frame, float rows[3][4]) {
 }
 
 void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS constants,
-          D3D12_GPU_VIRTUAL_ADDRESS out) {
+          D3D12_GPU_VIRTUAL_ADDRESS out, D3D12_GPU_VIRTUAL_ADDRESS screen = 0) {
   list->SetComputeRootSignature(g_root);
   if (in.depth.ptr != 0) list->SetComputeRootDescriptorTable(kDepth, in.depth);
   if (in.gbuffer_a.ptr != 0) list->SetComputeRootDescriptorTable(kGBufferA, in.gbuffer_a);
@@ -129,6 +129,8 @@ void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_
   // The lamps (only Trace reads them, lamp_count of them): a valid view even with none.
   const D3D12_GPU_VIRTUAL_ADDRESS lamps = g_lamps_last != 0 ? g_lamps_last : g_irradiance->GetGPUVirtualAddress();
   list->SetComputeRootShaderResourceView(kLamps, lamps);
+  // The screen probes' buffer (only their passes read it): a valid view without them.
+  list->SetComputeRootUnorderedAccessView(kScreen, screen != 0 ? screen : g_irradiance->GetGPUVirtualAddress());
 }
 
 }  // namespace
@@ -159,6 +161,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 8));  // the scene's fit (scene_fit.hpp)
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 12));  // the lamps (lamps.hlsli)
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 9));   // the screen probes' (screen_probes.hpp)
   g_root = compute::MakeRootSignature(device, params, "the probes'", error);
   if (g_root == nullptr) return false;
   g_trace = compute::MakePipeline(device, g_root, kProbeTrace, sizeof(kProbeTrace), "the probes' rays", error);
@@ -361,6 +364,15 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
 }
 
 ID3D12RootSignature* RootSignature() { return g_root; }
+
+void RecordWithProbes(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* pso,
+                      D3D12_GPU_VIRTUAL_ADDRESS out, D3D12_GPU_VIRTUAL_ADDRESS screen, uint32_t groups_x,
+                      uint32_t groups_y) {
+  if (!ready() || in.fit == 0 || g_constants_last == 0 || pso == nullptr || groups_x == 0 || groups_y == 0) return;
+  Bind(list, in, g_constants_last, out, screen);
+  list->SetPipelineState(pso);
+  list->Dispatch(groups_x, groups_y, 1);
+}
 
 void RecordGather(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* gather,
                   D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t step) {

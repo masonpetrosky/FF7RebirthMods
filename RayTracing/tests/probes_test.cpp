@@ -90,6 +90,10 @@
 //   --lamps at night on the lamp-lit tiles, as the eye takes it, and its drift (the probes' drift through it: the same
 //   rays at each sample, so its own noise drops out).
 //   _night_gathered.pfm with --images. --gather-hits 2: a bounce more traced before the probes take the rest.
+// --screen-probes N (with --gather; docs/plan.md, stage 5, "Screen probes, the build", stage A; reported): N frames of
+//   the screen probes (src/screen_probes.hpp) on the probes as they stand, their light summed, against the reference
+//   and against the gather with the same hits (--gather-hits), and the share of the pixel frames the cascades took;
+//   --screen-plane X their plane tolerance, --screen-filter their filter on, --screen-no-adaptive no adaptive probes.
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -117,6 +121,7 @@
 #include "kProbeGather.h"
 #include "kProbeGather2.h"
 #include "probes.hpp"
+#include "screen_probes.hpp"
 #include "view_layout.h"
 
 namespace {
@@ -161,6 +166,10 @@ int main(int argc, char** argv) {
   bool one_bounce_diagnosis = false;  // --one-bounce-diagnosis: probes build 7's checks with one bounce (a diagnosis)
   bool gather = false;  // --gather: the screen probes' brief's step 1, reported beside the probes' own light
   int gather_hits = 1;  // --gather-hits 2: a bounce more traced before the probes take the rest
+  uint32_t screen_frames = 0;  // --screen-probes N: the screen probes' stage A over N frames (needs --gather)
+  float screen_plane = 0;      // --screen-plane X: their plane tolerance's share of the distance (0: the default)
+  bool screen_filter = false;  // --screen-filter: their harmonics averaged with their neighbours' (off by default)
+  bool screen_adaptive = true; // --screen-no-adaptive: no adaptive probes
   std::string light_only;  // --light-only <prefix>: the converged probes' light and buffers written, no checks
   // With --light-only, --above <name> <x0> <y0> <z> <step> <columns> <rows> <down|up[-normals]>: our environment on a
   // grid in world cm, a vertical ray per point (tests/gi_reference.hlsl, Above), into <prefix>_above_<name>.bin (float4
@@ -203,6 +212,12 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--fixed-hysteresis") adaptive = false;
     if (std::string(argv[i]) == "--one-bounce-diagnosis") one_bounce_diagnosis = true;
     if (std::string(argv[i]) == "--gather") gather = true;
+    if (std::string(argv[i]) == "--screen-probes" && i + 1 < argc)
+      screen_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
+    if (std::string(argv[i]) == "--screen-plane" && i + 1 < argc)
+      screen_plane = static_cast<float>(std::atof(argv[++i]));
+    if (std::string(argv[i]) == "--screen-filter") screen_filter = true;
+    if (std::string(argv[i]) == "--screen-no-adaptive") screen_adaptive = false;
     if (std::string(argv[i]) == "--gather-hits" && i + 1 < argc) gather_hits = std::clamp(std::atoi(argv[++i]), 1, 2);
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--images" && i + 1 < argc) images = argv[++i];
@@ -839,8 +854,8 @@ int main(int argc, char** argv) {
   // for every later bounce (probes.hlsl, Gather), kRefDispatches dispatches of kRefSamples rays, the same rays at every
   // call (their seeds the dispatch's); placed at their pixels in a view-sized array (.w the rays) for tiles_of. The
   // pipeline made anew on the probes' root signature each time (the lamps' checks make the probes afresh).
-  const auto gather_light = [&]() {
-    std::vector<float> placed(pixels * 4, 0.0f);
+  const auto gather_raw = [&]() {
+    std::vector<float> values;
     ID3D12PipelineState* pso =
         gather_hits == 2
             ? ff7rt::compute::MakePipeline(gpu.device, ff7rt::probes::RootSignature(), kProbeGather2,
@@ -850,7 +865,7 @@ int main(int argc, char** argv) {
                                            sizeof(kProbeGather), "the light gathered at the pixels", &error);
     if (pso == nullptr) {
       std::printf("the gather: %s\n", error.c_str());
-      return placed;
+      return values;
     }
     ID3D12Resource* sum = gpu.Uav(size_t{ref_w} * ref_h * 16);
     for (uint32_t d = 0; d < kRefDispatches; d += 4)
@@ -867,15 +882,77 @@ int main(int argc, char** argv) {
         }
         ff7rt::probes::RecordEnd(list);
       });
-    const std::vector<float> values = gpu.ReadArray<float>(sum, size_t{ref_w} * ref_h * 4);
+    values = gpu.ReadArray<float>(sum, size_t{ref_w} * ref_h * 4);
     sum->Release();
     pso->Release();
+    return values;
+  };
+  const auto place_gathered = [&](const std::vector<float>& values) {
+    std::vector<float> placed(pixels * 4, 0.0f);
+    if (values.size() < size_t{ref_w} * ref_h * 4) return placed;
     for (uint32_t j = 0; j < ref_h; ++j)
       for (uint32_t i = 0; i < ref_w; ++i) {
         const size_t p = size_t{j * kStep + kStep / 2} * width + i * kStep + kStep / 2;
         for (int c = 0; c < 4; ++c) placed[p * 4 + c] = values[(size_t{j} * ref_w + i) * 4 + c];
       }
     return placed;
+  };
+  const auto gather_light = [&]() { return place_gathered(gather_raw()); };
+  // The screen probes' build, stage A (--screen-probes N; docs/plan.md, stage 5, "Screen probes, the build"): N frames of
+  // the screen probes on the probes as they stand (each frame its own placing and rays), their light at every pixel
+  // summed (.w the frames), made afresh on the probes' root signature each time.
+  ID3D12Resource* screen_out = gpu.Uav(pixels * 16);
+  std::vector<float> screen_fallbacks;  // the last screen_light's: per pixel the frames the cascades took it in
+  const auto screen_light = [&](uint32_t frames) {
+    std::vector<float> values;
+    if (!ff7rt::screen_probes::Initialize(gpu.device, &error)) {
+      std::printf("the screen probes: %s\n", error.c_str());
+      return values;
+    }
+    ff7rt::screen_probes::Settings settings;
+    settings.hits = static_cast<uint32_t>(gather_hits);
+    if (screen_plane > 0) settings.plane_share = screen_plane;
+    settings.filter = screen_filter;
+    settings.adaptive = screen_adaptive;
+    for (uint32_t f = 0; f < frames; f += 8)
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        if (f == 0) {
+          list->CopyBufferRegion(screen_out, 0, zeros, 0, pixels * 16);
+          ff7rt::compute::Transition(list, screen_out, D3D12_RESOURCE_STATE_COPY_DEST,
+                                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        }
+        ff7rt::probes::RecordBegin(list);
+        list->SetDescriptorHeaps(1, &scene.heap);
+        for (uint32_t g = f; g < std::min(f + 8, frames); ++g) {
+          ff7rt::gi::LightInputs li = in;
+          li.frame = 7000 + g;
+          ff7rt::screen_probes::Record(list, li, settings, screen_out->GetGPUVirtualAddress());
+        }
+        ff7rt::probes::RecordEnd(list);
+      });
+    values = gpu.ReadArray<float>(screen_out, pixels * 4);
+    ff7rt::screen_probes::Shutdown();
+    // .w: the frames, + 65536 for each the cascades took the pixel in (screen_probes.hlsl, Integrate).
+    screen_fallbacks.assign(pixels, 0.0f);
+    for (size_t p = 0; p < pixels; ++p) {
+      const float fell = std::floor(values[p * 4 + 3] / 65536.0f);
+      screen_fallbacks[p] = fell;
+      values[p * 4 + 3] -= fell * 65536.0f;
+    }
+    return values;
+  };
+  // The share of the frames the cascades took the pixels in, on the pixels of the tiles `lit` marks (all: empty).
+  const auto fallback_share = [&](const std::vector<float>& values, const std::vector<uint8_t>& lit) {
+    constexpr uint32_t kTile = 64;
+    const uint32_t tiles_x = (width + kTile - 1) / kTile;
+    double fell = 0, frames = 0;
+    for (size_t p = 0; p < pixels; ++p) {
+      const size_t t = size_t{static_cast<uint32_t>(p / width) / kTile} * tiles_x + (p % width) / kTile;
+      if (values[p * 4 + 3] <= 0 || !fits[p] || (!lit.empty() && (t >= lit.size() || !lit[t]))) continue;
+      fell += screen_fallbacks[p];
+      frames += values[p * 4 + 3];
+    }
+    return frames > 0 ? fell / frames : 0.0;
   };
   std::vector<float> ref, ref_long, ref_one;
   if (!lamp_checks) {
@@ -1014,10 +1091,29 @@ int main(int argc, char** argv) {
     return result;
   };
   if (!lamp_checks) fitting_report("1. and 3. the probes' own light (reported)", light, false);
-  if (!lamp_checks && gather)
+  // The screen probes' stage A against step 1's gather with the same hits (their check 1: what the interpolation
+  // costs), on the pixels the tests' scene holds, per tile.
+  const auto against_gather = [&](const char* what, const std::vector<float>& values, const std::vector<float>& raw) {
+    const std::vector<Tile> t = tiles_of(values, raw, &fits);
+    std::vector<double> ratios;
+    for (const Tile& x : t)
+      if (x.valid) ratios.push_back(x.ratio - 1);
+    std::printf("  %s over step 1's gather minus 1, in %zu tiles at the 10th, 50th, 90th percentiles %+.3f %+.3f %+.3f\n",
+                what, ratios.size(), Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9));
+  };
+  if (!lamp_checks && gather) {
+    const std::vector<float> raw = gather_raw();
     fitting_report("the screen probes' step 1, the light gathered at the pixels, the probes for the later bounces "
                    "(reported)",
-                   gather_light(), false);
+                   place_gathered(raw), false);
+    if (screen_frames > 0) {
+      const std::vector<float> screen = screen_light(screen_frames);
+      fitting_report("the screen probes' stage A, converged (reported)", screen, false);
+      against_gather("the screen probes' stage A", screen, raw);
+      std::printf("  the screen probes' stage A: the cascades took %.2f%% of the pixel frames\n",
+                  100 * fallback_share(screen, {}));
+    }
+  }
   // The probes' build 5 (docs/plan.md): the AO's radius follows the probes' spacing (src/ao.hlsl's RadiusAt), the
   // add-on's own AO pass (tests/ao_trace.hpp) with it against the fixed 100 cm it took before. The light as the
   // composite shows it (src/composite_patch.hpp, kProbes: AO x multi-bounce x (AmbiguousLightB + m B)): the probes'
@@ -1352,10 +1448,20 @@ int main(int argc, char** argv) {
     eye_report("", night_shown);
     std::vector<float> night_gathered;
     if (gather) {
-      night_gathered = gather_light();
+      const std::vector<float> night_raw = gather_raw();
+      night_gathered = place_gathered(night_raw);
       night_report("the screen probes' step 1, the light gathered at the pixels, the probes for the later bounces",
                    night_gathered, false);
       eye_report(" (step 1, gathered at the pixels)", night_gathered);
+      if (screen_frames > 0) {
+        const std::vector<float> night_screen = screen_light(screen_frames);
+        night_report("the screen probes' stage A, converged", night_screen, false);
+        eye_report(" (the screen probes' stage A)", night_screen);
+        against_gather("at night, the screen probes' stage A", night_screen, night_raw);
+        std::printf("  at night, the screen probes' stage A: the cascades took %.2f%% of the pixel frames on the "
+                    "lamp-lit tiles, %.2f%% on all\n",
+                    100 * fallback_share(night_screen, lamp_lit), 100 * fallback_share(night_screen, {}));
+      }
     }
     // The drift at night (reported; build 6's measure, session 41's slow waves): 32 samples 8 frames apart of the
     // add-on's schedule with the view still, each pixel's light's std over its mean, on the lamp-lit tiles' pixels the
