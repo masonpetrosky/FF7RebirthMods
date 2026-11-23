@@ -32,10 +32,11 @@ struct ProbeConstants {
   float centre[3];  // world, cm: the camera the cascades are placed round
   float normal_lift, view_lift;
   uint32_t lamp_count;  // lamps.hlsli's: the lamps at kLamps
-  float padding3;
+  uint32_t responsive;  // probes build 7: the light given changed lately (every texel at the base hysteresis)
 };
 static_assert(sizeof(ProbeConstants) == 240, "probes.hlsl's ProbeConstants");
-constexpr uint32_t kOneBounce = 1, kAllProbes = 2, kShowBehind = 4, kShowOff = 8;  // probes.hlsl's probe_flags
+constexpr uint32_t kOneBounce = 1, kAllProbes = 2, kShowBehind = 4, kShowOff = 8,
+                   kAdaptive = 16;  // probes.hlsl's probe_flags
 constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped for good (frames in flight use a few)
 
 // The root signature's parameters (probes.hlsl's registers).
@@ -66,6 +67,13 @@ D3D12_GPU_VIRTUAL_ADDRESS g_constants_last = 0;  // the last update's constants 
 D3D12_GPU_VIRTUAL_ADDRESS g_lamps_last = 0;      // ... and its lamps (lamps::Upload's; 0: none)
 uint32_t g_updated_last = 0, g_rays_last = 0;    // the last update's probes and rays a probe (the blend's)
 uint32_t g_max_updated = 0, g_max_rays = 0;
+// Probes build 7: the sun as last given, and the frames left during which every texel takes the base hysteresis after
+// a change of the light given (its colour by more than 2%, its direction by more than half a degree, or LightChanged).
+// The first frame after Initialize only notes the sun (fresh probes learn at the running mean's pace anyway).
+constexpr uint32_t kResponsiveFrames = 640;  // about build 6's time to 90% of a change for the 4 and 16 m probes
+bool g_sun_noted = false;
+float g_sun_color[3] = {}, g_to_sun[3] = {};
+uint32_t g_responsive_left = 0;
 
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
@@ -158,7 +166,10 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_rays = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT,
                                uint64_t{max_updated} * (g_max_rays + kFixedRays) * kRayBytes, uav,
                                D3D12_RESOURCE_STATE_COMMON);
-  g_irradiance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kIrradianceBytes, uav,
+  // The irradiance maps, then each probe's texels' moments (probes.hlsl, kTexelMoments: probes build 7).
+  static_assert(kProbes == 49152, "probes.hlsl's kTexelMoments");
+  g_irradiance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT,
+                                     uint64_t{kProbes} * (kIrradianceBytes + kMomentsBytes), uav,
                                      D3D12_RESOURCE_STATE_COMMON);
   g_distance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kDistanceBytes, uav,
                                    D3D12_RESOURCE_STATE_COMMON);
@@ -183,6 +194,8 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_constants_last = 0;
   g_lamps_last = 0;
   g_updated_last = g_rays_last = 0;
+  g_sun_noted = false;
+  g_responsive_left = 0;
   g_rays->SetName(L"FF7RT probe rays");
   g_irradiance->SetName(L"FF7RT probe irradiance");
   g_distance->SetName(L"FF7RT probe distance");
@@ -211,6 +224,8 @@ void Shutdown() {
 }
 
 bool ready() { return g_trace != nullptr && g_blend != nullptr && g_sample != nullptr && g_constants_mapped != nullptr; }
+
+void LightChanged() { g_responsive_left = kResponsiveFrames; }
 
 D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count) {
   if (g_lamps_mapped == nullptr || lamps == nullptr || count == 0) return 0;
@@ -270,12 +285,32 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   k.rays = std::min(settings.rays, g_max_rays);
   k.updated = std::min(first, g_max_updated);
   k.probe_flags = (settings.one_bounce ? kOneBounce : 0) | (settings.sample_mode == 1 ? kAllProbes : 0) |
-                  (settings.sample_mode == 2 ? kShowBehind : 0) | (settings.sample_mode == 3 ? kShowOff : 0);
+                  (settings.sample_mode == 2 ? kShowBehind : 0) | (settings.sample_mode == 3 ? kShowOff : 0) |
+                  (settings.adaptive_hysteresis ? kAdaptive : 0);
   k.max_distance = settings.max_distance;
   memcpy(k.centre, camera, sizeof(k.centre));
   k.normal_lift = settings.normal_lift;
   k.view_lift = settings.view_lift;
   k.lamp_count = lamps != 0 ? std::min(lamp_count, lamps::kMaxLamps) : 0;
+  {
+    const auto luminance = [](const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
+    if (g_sun_noted) {
+      const float before = luminance(g_sun_color), now = luminance(in.sun_color);
+      float color_change = 0;
+      for (int i = 0; i < 3; ++i)
+        color_change = std::max(color_change, std::fabs(in.sun_color[i] - g_sun_color[i]) / std::max(before, 1e-3f));
+      const float facing = in.to_sun[0] * g_to_sun[0] + in.to_sun[1] * g_to_sun[1] + in.to_sun[2] * g_to_sun[2];
+      if (color_change > 0.02f || std::fabs(now - before) > 0.02f * std::max(before, 1e-3f) || facing < 0.99996f)
+        g_responsive_left = kResponsiveFrames;
+    }
+    if (!g_sun_noted || g_responsive_left == kResponsiveFrames) {
+      memcpy(g_sun_color, in.sun_color, sizeof(g_sun_color));
+      memcpy(g_to_sun, in.to_sun, sizeof(g_to_sun));
+      g_sun_noted = true;
+    }
+    k.responsive = g_responsive_left > 0 ? 1 : 0;
+    if (g_responsive_left > 0) --g_responsive_left;
+  }
   g_lamps_last = lamps;
   const uint32_t slot = g_constants_next;
   g_constants_next = (g_constants_next + 1) % kConstantSlots;

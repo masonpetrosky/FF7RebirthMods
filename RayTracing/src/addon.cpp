@@ -745,6 +745,7 @@ void Initialize(HMODULE module) {
                  static_cast<int>(ff7rt::probes::kMaxRays)));
   g_probes_ao_spacing = std::clamp(ReadIniFloat(L"ProbesAoSpacing", 1.0f), 0.1f, 4.0f);
   g_probes_lamps = ReadIniInt(L"ProbesLamps", 0) != 0;
+  g_probe_settings.adaptive_hysteresis = ReadIniInt(L"ProbesAdaptive", 1) != 0;  // probes build 7
   g_settings.frame_scene = g_sun_enabled || g_ao_enabled || GiTraces();
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
@@ -786,7 +787,11 @@ void Initialize(HMODULE module) {
                                        std::to_string(g_probe_settings.rays) +
                                        " rays an update; the AO's radius " +
                                        std::to_string(g_probes_ao_spacing).substr(0, 4) +
-                                       " times their spacing while they light; the game's lamps " +
+                                       " times their spacing while they light; " +
+                                       (g_probe_settings.adaptive_hysteresis
+                                            ? "each texel's hysteresis from its own updates' spread"
+                                            : "every texel at a hysteresis of 0.97") +
+                                       " (ProbesAdaptive); the game's lamps " +
                                        (g_probes_lamps ? "at their rays' hits" : "logged, not lit by") +
                                        " (ProbesLamps)"
                              : g_gi_reuse ? std::string(", one ray a pixel, each pixel's light reused by its neighbours")

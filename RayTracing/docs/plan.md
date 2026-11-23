@@ -2179,6 +2179,51 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   (b) one map, each texel's hysteresis set by its own updates' spread (the running variance of their luminance:
   slow where the updates scatter, as at night or inside the bar, 0.97 where they agree), which would also take the
   bar's slow waves by day if build 6 has not.
+- *Probes build 7 (brief, 2026-11-22): each texel's hysteresis from its own updates' spread* (design (b) above,
+  built offline while session 42 waits; whether it goes in game follows that session). Each irradiance texel keeps
+  v, the running mean (0.9) of the squared relative difference between an update's luminance and the texel's value
+  before it (in the texel's unused fourth half). Its hysteresis: during a probe's first updates the running mean's
+  share n / (n + 1) as now; then 1 - 2 t^2 / v within [0.97, 0.999], with t = 0.8% (the texel's own noise; a pixel
+  reads eight probes, so its drift is about a third of it). An update more than 4 sqrt(v) off (v at least 0.0025)
+  is a change of light, not noise: it takes the base 0.97 and leaves v as it was, so a texel follows a real change at
+  build 6's pace until it is back within its noise. During the first 33 updates v always learns.
+  Checks, set before any data:
+  1. By day (Kalm), every check of the probes test as it stands; the drift no higher than build 6's at the median
+     (0.41%) and in the darkest tenth's tiles (0.59%).
+  2. At night with Kalm's lamps: the drift at most 0.48% at the median.
+  3. A change of light by day (the sun's colour x1.5 at once, after the probes converged): the probes' light
+     reaches 90% of its change in no more frames than build 6's (both measured, the add-on's schedule).
+  4. No bias by day: the converged light within 1% of build 6's at the median of the tiles.
+  5. The cost: the probes' passes at most 0.03 ms more than build 6's.
+  6. GPU-based validation clean.
+  Built 2026-11-22 in four passes, the first three's faults found by the checks:
+  - First (the spread taken with the update itself, one running mean): the drift 0.20% and 0.18%, but the light 1.9%
+    darker than build 6's and a change never at 90% within 1,600 frames. The weight then hung on the update's own
+    value (a bright one raised v, so it was kept less).
+  - Second (the spread and a fast mean of d as they were before the update): still -1.7%, still stuck; with one
+    bounce the same (-1.9%: not the probes' feedback); without the jump damping the same.
+  - Third, the cause: the texels are half floats (about three digits); at 0.999 a texel moves 0.1% of its gap an
+    update, under a half float's step once the gap is small, so small steps rounded away and the texel stalled
+    (and drifted with the rounding). With the texel at full precision beside the half map (16 bytes a texel after
+    every map, the half map written from it for the pixels): no bias, +0.86%. A change still slow: rare bright rays
+    make a noisy texel's v so large that no real change stands out of it.
+  - Fourth, built: the add-on says when the light given changes (RecordTrace: the sun's colour by more than 2% or its
+    direction by more than half a degree; `probes::LightChanged()` for the rest): every texel takes the base
+    hysteresis for 640 frames. The jump damping stays for build 6's form only.
+  Against the checks (Kalm, `probes_test`):
+  1. PASSED: every check of the probes test passes (the light as the composite shows it -21.5%, -4.5%, +7.6%, the
+     darkest tenth 1.047x; steady 0.08% RMS; scrolling 0.92% a frame; settling 2.5%); the drift 0.23% at the median
+     (build 6 0.41%) and 0.18% in the darkest tenth's tiles (build 6 0.59%).
+  2. PASSED: at night with Kalm's lamps 0.43% at the median (build 6's blend 2.87%).
+  3. PASSED: a change of light (the sun x1.5) at 90% after 440 frames (build 6 632).
+  4. PASSED: the converged light +0.86% of build 6's at the median tile (-0.4% and +2.1% at the 10th and 90th).
+  5. PASSED: the probes' passes 1.004 ms against 0.996 and 1.000.
+  6. PASSED: all 24 tests under GPU-based validation; every other one prints what its baseline printed.
+  Also at night, the lamps' light nearer the reference: the probes' own -4.1% at the median (build 1 -8.6%), as the
+  composite shows it -16.6% (-19.9%), as the eye takes it -6.0% (-9.3%), the darkest tenth 0.895x (0.735x): the
+  lamps' noise had pulled the light down too. Not yet: the sky's slow refit after a load or between places goes
+  without the signal (only the texels whose own mean shows it follow at once); the lamps' kept list should call
+  LightChanged when the lamps are on.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

@@ -98,7 +98,7 @@ cbuffer ProbeConstants : register(b2) {
   float normal_lift;          // spacings: a point's lift off its surface for its probes' visibility, along its normal
   float view_lift;            // and toward the camera (or a ray's start)
   uint lamp_count;            // lamps.hlsli's: the lamps in LampsIn
-  float padding3;
+  uint responsive;            // probes build 7: the light given changed lately: every texel takes the base hysteresis
 };
 
 #include "alpha.hlsli"
@@ -113,11 +113,29 @@ static const uint kCascades = 3;
 static const uint kIrradianceSide = 8, kIrradianceInside = 6;  // texels: with a texel of border, inside it
 static const uint kDistanceSide = 16, kDistanceInside = 14;
 static const uint kIrradianceBytes = kIrradianceSide * kIrradianceSide * 8;
+static const uint kTexelMoments = 49152 * kIrradianceBytes;  // probes.hpp's kProbes maps, then 144 bytes a probe
+static const uint kMomentsBytes = 6 * 6 * 16;
 static const uint kDistanceBytes = kDistanceSide * kDistanceSide * 4;
 static const uint kStateBytes = 32;
 static const uint kStatic = 0x02;           // InstanceMask bit of the environment alone (draws.hpp)
 static const uint kActive = 1, kLit = 2;    // a probe's flags: not in geometry; blended since it took its cell
 static const uint kOneBounce = 1;           // probe_flags: the probes' own light left out at their hits (a test)
+// Probes build 7 (docs/plan.md): each irradiance texel's hysteresis from its own updates (probe_flags kAdaptive).
+// Per interior texel two running means of d, an update's relative difference from the texel before it: v, of d^2 by
+// 0.9 (the updates' spread), and m, of d by 0.8 (a change that lasts shows in it within a few updates, the noise
+// averaged down to a third). The texel's hysteresis from them as they were before this update (so an update's own
+// value never sets its weight: no bias): a change of light while |m| is beyond 3 times its own noise (sqrt(0.11 v), v
+// at least kSpreadFloor; rare bright rays make v large, so a real change seldom shows in a noisy texel: the add-on
+// says when the light given changed, `responsive`), the base hysteresis then and v left as it was; else 1 - 2 t^2 / v
+// within [hysteresis,
+// kMaxHysteresis], t = kNoiseTarget. During a probe's first kLearnUpdates updates both always learn and the running
+// mean's share rules. Kept after every probe's irradiance map in the same buffer (kTexelMoments, 16 bytes a texel):
+// the texel at full precision (a half float cannot take the small steps a slow average makes: they rounded away and a
+// texel stalled short of a change), then v and m as halves; the half map is written from it for the pixels to read.
+// No jump damping with it (the long average takes a rare bright ray).
+static const uint kAdaptive = 16;
+static const float kNoiseTarget = 0.008, kMaxHysteresis = 0.999, kSpreadFloor = 0.0025;
+static const uint kLearnUpdates = 33;
 static const float kDistanceCap = 4;        // spacings: farther is all the same to a probe's 8 neighbours' points
 static const float kMinFrontFace = 0.2;     // spacings: a probe nearer a surface than this moves off it
 static const float kMaxOffset = 0.45;       // spacings: a probe's furthest move from its cell
@@ -523,17 +541,38 @@ uint2 BorderTexel(uint b, uint side) {
     }
     const uint2 texel = t + 1;
     float3 result = weights > 0 ? sum / weights : 0;
+    const bool adaptive = (probe_flags & kAdaptive) != 0;
+    const uint at = kTexelMoments + p * kMomentsBytes + i * 16;  // with kAdaptive: the texel, v and m
     if (!fresh) {
-      const float3 old = IrradianceTexel(p, texel), delta = result - old;
+      const float3 old = adaptive ? asfloat(Irradiance.Load3(at)) : IrradianceTexel(p, texel), delta = result - old;
       const float scale = max(Luminance(old), 1e-3);
-      if (Luminance(delta) > 4 * scale) result = old + delta * 0.25;  // a sudden jump damped (a rare bright ray)
+      if (!adaptive && Luminance(delta) > 4 * scale) result = old + delta * 0.25;  // a sudden jump damped
+      float texel_h = h;
+      if (adaptive) {
+        // Probes build 7: slower where this texel's updates scatter (lamps at night, an interior's few rays to its
+        // windows), the base where they agree or the light changes.
+        const uint word = Irradiance.Load(at + 12);
+        const float v = f16tof32(word), m = f16tof32(word >> 16);
+        const float d = (Luminance(result) - Luminance(old)) / scale;
+        const bool learning = s.updates < kLearnUpdates;
+        const bool change = responsive != 0 || (!learning && abs(m) > 3 * sqrt(0.11 * max(v, kSpreadFloor)));
+        if (!learning && !change)
+          texel_h = min(clamp(1 - 2 * kNoiseTarget * kNoiseTarget / max(v, 1e-8), hysteresis, kMaxHysteresis),
+                        float(s.updates) / float(s.updates + 1));
+        const float v_next = change ? v : lerp(d * d, v, 0.9), m_next = lerp(d, m, 0.8);
+        Irradiance.Store(at + 12,
+                         f32tof16(min(v_next, 60000.0)) | (f32tof16(clamp(m_next, -60000.0, 60000.0)) << 16));
+      }
       // The hysteresis as it is, whatever the change: lowered for a change of more than a quarter (DDGI's way to follow
       // a change of light at once), an interior's updates, whose few rays to its windows make each a quarter off,
       // lowered it most of the time and the light drifted in slow waves (session 41; build 6: the drift in Kalm's
       // covered places 2.4% -> 0.6%). A real change now comes in at the hysteresis's pace.
-      result = lerp(result, old, h);
+      result = lerp(result, old, texel_h);
+    } else if (adaptive) {
+      Irradiance.Store(at + 12, 0);  // a fresh texel's moments start afresh
     }
     result = min(result, kMaxIrradiance);
+    if (adaptive) Irradiance.Store3(at, asuint(result));
     g_irradiance[i] = result;
     Irradiance.Store2(p * kIrradianceBytes + (texel.y * kIrradianceSide + texel.x) * 8,
                       uint2(f32tof16(result.r) | (f32tof16(result.g) << 16), f32tof16(result.b)));

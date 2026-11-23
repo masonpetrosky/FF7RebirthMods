@@ -32,6 +32,7 @@ inline void CascadesForAo(float spacings[kCascades], float reach[3]) {
   for (int a = 0; a < 3; ++a) reach[a] = static_cast<float>(kDims[a] / 2 - 2);
 }
 constexpr uint32_t kIrradianceBytes = 8 * 8 * 8, kDistanceBytes = 16 * 16 * 4, kStateBytes = 32, kRayBytes = 16;
+constexpr uint32_t kMomentsBytes = 6 * 6 * 16;  // probes build 7: a probe's texels at full precision, their moments
 constexpr uint32_t kMaxRays = 256;
 // A probe's rays that never turn, after its turned ones: its state's alone (on or off, its move), so a still scene
 // answers it the same way every update (probes.hlsl; session 38's pulsing probe at the market).
@@ -44,7 +45,9 @@ constexpr uint32_t kFixedRays = 32;
 struct Settings {
   uint32_t rays = 64;                       // a probe's rays an update (at most kMaxRays)
   uint32_t periods[kCascades] = {4, 8, 8};  // a cascade's probe updates every period-th frame (a power of 2; 1: all)
-  float hysteresis = 0.97f;                 // a texel's share of its previous value
+  float hysteresis = 0.97f;                 // a texel's share of its previous value (with adaptive_hysteresis: the least)
+  // Probes build 7: each texel's share from its own updates' spread, slower where they scatter (probes.hlsl, kAdaptive).
+  bool adaptive_hysteresis = true;
   float max_distance = 100000.0f;           // cm: a probe ray's end
   // A point's lift off its surface before its probes' visibility is tested (DDGI's surface bias), in its cascade's
   // spacings: along its normal, and toward the camera (or the ray's start, at a probe ray's hit).
@@ -89,6 +92,10 @@ void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, co
 // Each pixel's light from the probes (the last update's placing): into B through `in.b` (the game form), or, with
 // `out` (the tests' form, kProbeSampleAccumulate), added into it at in.out_pitch pixels a row.
 void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+
+// Probes build 7: the light given changed in a way RecordTrace does not see from the sun (the lamps, the sky): every
+// texel takes the base hysteresis for a while, so the probes follow it at build 6's pace.
+void LightChanged();
 
 // A frame's lamps for RecordTrace (src/lamps.hpp; at most lamps::kMaxLamps): the address of a slot of an upload ring
 // that holds them (256 slots: frames in flight use a few), or 0 with none.

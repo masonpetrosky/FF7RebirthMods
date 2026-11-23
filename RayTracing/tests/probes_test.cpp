@@ -22,6 +22,10 @@
 //   6. Cost on Kalm, timestamps, reported per part on the add-on's schedule: the rays (and the rays without the probes'
 //      light at their hits), the blend, the sampling.
 // (Check 5, the composite's patch, is tests/composite_test.cpp's.)
+// Probes build 7 (docs/plan.md: each texel's hysteresis from its own updates' spread), with it on: the drift no higher
+// than build 6's (0.41% at the median, 0.59% in the darkest tenth's tiles); a change of light (the sun x1.5) at 90% at
+// the median pixel in no more frames than build 6's; the converged light within 1% of build 6's at the median tile; the
+// probes' passes at most 0.03 ms more; with --lamps, the night's drift at most 0.48%.
 // Checks 1 and 3 hold on the pixels whose surface the tests' scene holds (the depth our scene gives within 1% of the
 // game's), every pixel's are reported: with one chain the tests' scene held a third of the view's surfaces (found at the
 // probes' build 4; --more-chains holds the whole view). Check 2 is reported on them too. Since the probes' build 5,
@@ -34,7 +38,9 @@
 //   [--sample-mode <probes::Settings::sample_mode for every check: 0 the default, 1 DDGI's every probe>]
 //   [--steady-pairs <n>: check 2's measure over n consecutive pairs of frames, reported (its spread between frames;
 //   the checks after it then start n - 1 frames later)]
-//   [--hysteresis <a texel's share of its previous value: probes::Settings's, 0.97>]
+//   [--hysteresis <a texel's share of its previous value: probes::Settings's, 0.97; with each texel's own, the least>]
+//   [--fixed-hysteresis: build 6's, every texel at --hysteresis (probes build 7's own is the default)]
+//   [--one-bounce-diagnosis: probes build 7's checks below with one bounce (a diagnosis, not a check)]
 //   [--more-chains <survey reference>[,<survey reference>...]: the frame's other environment chains
 //   (tools/export_chains_f8775.sh; tests/gi_scene.hpp's more_surveys), so that the tests' scene holds the whole view]
 //   --images: PFM pictures (linear RGB): <prefix>_probes.pfm (PreExposure x the probes' light), _one_bounce.pfm,
@@ -122,8 +128,12 @@ int main(int argc, char** argv) {
   float hysteresis = ff7rt::probes::Settings{}.hysteresis;
   std::vector<std::string> more_chains;
   std::string lamps_dir;  // --lamps: the lamps' checks
+  bool adaptive = ff7rt::probes::Settings{}.adaptive_hysteresis;  // --fixed-hysteresis: build 6's
+  bool one_bounce_diagnosis = false;  // --one-bounce-diagnosis: probes build 7's checks with one bounce (a diagnosis)
   for (int i = 11; i < argc; ++i) {
     if (std::string(argv[i]) == "--lamps" && i + 1 < argc) lamps_dir = argv[++i];
+    if (std::string(argv[i]) == "--fixed-hysteresis") adaptive = false;
+    if (std::string(argv[i]) == "--one-bounce-diagnosis") one_bounce_diagnosis = true;
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--images" && i + 1 < argc) images = argv[++i];
     if (std::string(argv[i]) == "--rays" && i + 1 < argc)
@@ -339,6 +349,7 @@ int main(int argc, char** argv) {
   every.view_lift = lift[1];
   every.sample_mode = sample_mode;
   every.hysteresis = hysteresis;
+  every.adaptive_hysteresis = adaptive;
   ff7rt::probes::Settings game_schedule = every;  // the add-on's
   for (uint32_t c = 0; c < ff7rt::probes::kCascades; ++c) game_schedule.periods[c] = ff7rt::probes::Settings{}.periods[c];
   std::printf("the probes: %u rays an update, a point lifted %.3f spacings along its normal and %.3f toward the camera; "
@@ -1107,10 +1118,12 @@ int main(int argc, char** argv) {
         if (!(mean > 0)) continue;
         drift.push_back(std::sqrt(std::max(0.0, sum_sq[p] / kSamples - mean * mean)) / mean);
       }
-      std::printf("  the drift at night (reported): over 32 samples 8 frames apart, each pixel's light's std over its "
-                  "mean on %zu lamp-lit pixels: %.4f at the median, %.4f at the 90th percentile (by day the bound is "
-                  "0.0048)\n",
+      std::printf("  the drift at night: over 32 samples 8 frames apart, each pixel's light's std over its mean on %zu "
+                  "lamp-lit pixels: %.4f at the median, %.4f at the 90th percentile (by day the bound is 0.0048)\n",
                   drift.size(), Percentile(drift, 0.5), Percentile(drift, 0.9));
+      if (every.adaptive_hysteresis)  // probes build 7's 2.
+        check(!drift.empty() && Percentile(drift, 0.5) <= 0.0048,
+              "with the texels' own hysteresis the lamps' light still drifts at night (more than 0.48%)");
     }
     if (!images.empty()) {
       std::vector<float> rgb(pixels * 3, 0.0f), reference(size_t{ref_w} * ref_h * 3, 0.0f);
@@ -1707,6 +1720,114 @@ int main(int argc, char** argv) {
                 Percentile(drift_dark, 0.5));
     check(!drift.empty() && Percentile(drift, 0.5) <= 0.0048 && Percentile(drift_dark, 0.5) <= 0.008,
           "the probes' light drifts (0.48% at the median, 0.8% in the darkest tenth's tiles)");
+    if (every.adaptive_hysteresis)  // probes build 7's 1.: no higher than build 6's (0.0041 and 0.0059 as printed)
+      check(Percentile(drift, 0.5) <= 0.00415 && Percentile(drift_dark, 0.5) <= 0.00595,
+            "with the texels' own hysteresis the light drifts more than build 6's (0.41% at the median, 0.59% in the "
+            "darkest tenth's tiles)");
+  }
+
+  // Probes build 7's 3., 4. and 5. (docs/plan.md), each texel's hysteresis from its updates' spread against build 6's
+  // fixed one, from probes converged alike (every probe 256 times, then 64 frames of the add-on's schedule):
+  //   3. a change of light: the sun's colour x1.5 at once, then the add-on's schedule; at every 8th frame the median
+  //      over the pixels (those whose light moves more than 5%) of the share of the change done (against probes
+  //      converged under the new sun); the frames until it reaches 90%, at most build 6's;
+  //   4. no bias: the converged light within 1% of build 6's at the median of the tiles;
+  //   5. the cost: the probes' passes at most 0.03 ms more (timestamps, the mean of 16 frames each).
+  if (every.adaptive_hysteresis) {
+    ff7rt::probes::Settings fixed_every = every, fixed_schedule = game_schedule;
+    fixed_every.adaptive_hysteresis = fixed_schedule.adaptive_hysteresis = false;
+    if (one_bounce_diagnosis) {
+      every.one_bounce = game_schedule.one_bounce = fixed_every.one_bounce = fixed_schedule.one_bounce = true;
+      std::printf("(probes build 7's checks below with one bounce: a diagnosis)\n");
+    }
+    const auto converged = [&](const ff7rt::probes::Settings& e, const ff7rt::probes::Settings& g) {
+      ff7rt::probes::Shutdown();
+      if (!ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) return false;
+      update(e, 256, camera);
+      update(g, 64, camera);
+      return true;
+    };
+    const ff7rt::gi::LightInputs base_in = in;
+    // The light under the brighter sun, converged (the end of the change).
+    for (float& c : in.sun_color) c *= 1.5f;
+    if (!converged(fixed_every, fixed_schedule)) return 2;
+    const std::vector<float> brighter = sample_light();
+    in = base_in;
+    const auto frames_to_90 = [&](const ff7rt::probes::Settings& e, const ff7rt::probes::Settings& g,
+                                  std::vector<float>* converged_light) {
+      if (!converged(e, g)) return -1;
+      const std::vector<float> before = sample_light();
+      if (converged_light != nullptr) *converged_light = before;
+      for (float& c : in.sun_color) c *= 1.5f;
+      int found = -1;
+      for (int f = 8; f <= 1600 && found < 0; f += 8) {
+        update(g, 8, camera);
+        const std::vector<float> now = sample_light();
+        std::vector<double> done;
+        for (size_t p = 0; p < pixels; ++p) {
+          if (!fits[p] || before[p * 4 + 3] <= 0 || brighter[p * 4 + 3] <= 0 || now[p * 4 + 3] <= 0) continue;
+          const double b = Luminance(before[p * 4], before[p * 4 + 1], before[p * 4 + 2]);
+          const double a = Luminance(brighter[p * 4], brighter[p * 4 + 1], brighter[p * 4 + 2]);
+          const double n = Luminance(now[p * 4], now[p * 4 + 1], now[p * 4 + 2]);
+          if (!(b > 0) || std::fabs(a - b) < 0.05 * b) continue;
+          done.push_back((n - b) / (a - b));
+        }
+        if (!done.empty() && Percentile(done, 0.5) >= 0.9) found = f;
+      }
+      in = base_in;
+      return found;
+    };
+    std::vector<float> fixed_light, adaptive_light;
+    const int fixed_frames = frames_to_90(fixed_every, fixed_schedule, &fixed_light);
+    const int adaptive_frames = frames_to_90(every, game_schedule, &adaptive_light);
+    std::printf("probes build 7's 3. a change of light (the sun x1.5): 90%% of it at the median pixel after %d frames "
+                "with each texel's own hysteresis, %d with build 6's fixed one (-1: not within 1,600)\n",
+                adaptive_frames, fixed_frames);
+    check(adaptive_frames > 0 && fixed_frames > 0 && adaptive_frames <= fixed_frames,
+          "with the texels' own hysteresis the light follows a change of light more slowly than build 6's");
+    const std::vector<Tile> t = tiles_of(adaptive_light, ref, &fits), u = tiles_of(fixed_light, ref, &fits);
+    std::vector<double> ratios;
+    for (size_t i = 0; i < t.size() && i < u.size(); ++i)
+      if (t[i].valid && u[i].valid && u[i].ratio > 0) ratios.push_back(t[i].ratio / u[i].ratio - 1);
+    std::printf("probes build 7's 4. no bias: the converged light with each texel's own hysteresis over build 6's minus "
+                "1 at the 10th, 50th, 90th percentiles of %zu tiles %+.4f %+.4f %+.4f\n",
+                ratios.size(), Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9));
+    check(!ratios.empty() && std::fabs(Percentile(ratios, 0.5)) <= 0.01,
+          "the texels' own hysteresis moves the converged light (more than 1% at the median)");
+    ID3D12QueryHeap* queries = nullptr;
+    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+    gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+    ID3D12Resource* stamps = gpu.Uav(2 * 8);
+    UINT64 ticks = 1;
+    gpu.queue()->GetTimestampFrequency(&ticks);
+    const auto timed = [&](const ff7rt::probes::Settings& g) {
+      double ms = 0;
+      for (uint32_t f = 0; f < 16; ++f) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          list->SetDescriptorHeaps(1, &scene.heap);
+          ff7rt::probes::RecordBegin(list);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+          ff7rt::probes::RecordTrace(list, in, camera, frame++, g);
+          ff7rt::probes::RecordBlend(list, in);
+          ff7rt::probes::RecordSample(list, in, out->GetGPUVirtualAddress());
+          ff7rt::compute::UavBarrier(list);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+          ff7rt::probes::RecordEnd(list);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+        });
+        const std::vector<uint64_t> st = gpu.ReadArray<uint64_t>(stamps, 2);
+        ms += static_cast<double>(st[1] - st[0]) * 1000.0 / static_cast<double>(ticks) / 16;
+      }
+      return ms;
+    };
+    const double fixed_ms = timed(fixed_schedule), adaptive_ms = timed(game_schedule), fixed_again = timed(fixed_schedule);
+    std::printf("probes build 7's 5. the cost (the mean of 16 frames, the add-on's schedule): the probes' passes %.3f "
+                "ms with each texel's own hysteresis, %.3f and %.3f ms with build 6's\n",
+                adaptive_ms, fixed_ms, fixed_again);
+    check(adaptive_ms - std::min(fixed_ms, fixed_again) <= 0.03,
+          "the texels' own hysteresis costs the probes more than 0.03 ms");
+    queries->Release();
+    stamps->Release();
   }
 
   if (!images.empty()) {
