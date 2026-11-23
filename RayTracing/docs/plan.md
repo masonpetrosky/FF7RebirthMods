@@ -2566,6 +2566,41 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   the build should hold a second traced bounce as an option for its cost to decide (or the coarse probes' far field
   bettered). The probes' other failing checks in these runs are theirs, as before (the market's composite measure,
   Kalm's at night, and cost timings: 0.035 against 0.03 ms for the texels' own hysteresis, passed in the suites).
+- *Screen probes, the build (brief, 2026-11-23).* What step 1 gathered with 1,024 rays a pixel, in about 1 ms a frame:
+  Lumen's Screen Probe Gather (Wright, SIGGRAPH 2022 "Lumen: Real-time Global Illumination in Unreal Engine 5"), our
+  cascades as its world-space radiance cache.
+  - Placing (Place): a probe a 16 x 16 pixel tile of the view rect (1080p inside DLSS Performance at 4K: 120 x 68),
+    at a pixel of the tile picked by the frame (a 16 x 16 Halton walk; the sky's pixels skipped, a tile of sky has
+    none), its surface point and G-buffer normal: the probe sits on the surface it lights.
+  - Rays (Trace): 64 a probe, one per texel of an 8 x 8 hemispherical octahedral map in the probe's normal's frame,
+    each jittered in its texel by the frame (mirrored above the geometric surface as step 1's); at a hit what step 1
+    took (its albedo x the sun through a shadow ray + the lamps + the cascades' irradiance), a miss the sky; with
+    `ScreenProbeHits=2` one bounce more traced first (step 1: what the coarse probes leave in the market).
+  - Filtering (Filter): each probe's radiance texels averaged with its 3 x 3 neighbours' same directions, each weighted
+    by how near its point lies to the probe's plane and how alike their normals; then projected to the irradiance of
+    an L2 spherical harmonic (9 coefficients a colour), the cosine lobe convolved in.
+  - The pixels (Integrate): the 4 probes round a pixel, bilinear by tile, each weighted by the pixel's distance from
+    the probe's plane (in its tile's footprint) and their normals; the harmonic at the pixel's normal; where no probe
+    takes it the cascades' light. Then over frames (Temporal): the last frame's light reprojected by our own copy of
+    the last View (camera motion), refused where its depth or normal disagrees, blended at 1/(1 + history) to 1/16.
+    Into B with the kOurs marker (no AO, no multi-bounce factor: the probes' rays have the visibility); whether a
+    short AO for the detail below a tile is needed, measured (stage C).
+  - Stages, each measured before the next: A offline the passes without Temporal, converged over many frames; B the
+    temporal filter and the per-frame noise; C the AO question and the cost; D in the add-on as GiMode 4 (its key's
+    A/B against the cascades, GiMode 3).
+  Checks, set before any data:
+  1. Converged (A): the light at the reference's pixels within 3% of step 1's gather with the same hits at the median
+     tile, 8% at the 10th and 90th percentiles (what the interpolation costs).
+  2. Converged: the market by day as shown (the kOurs path: B as it is), the darkest tenth at most 1.10x, the 90th
+     percentile at most +15%, the 10th at least -22%, the median within 6%; Kalm by day and at night no measure worse
+     than build 12's; the market at night within 25% at the median of its lamp-lit tiles, 50% at the 10th and 90th.
+  3. Noise (B): with a still view, each pixel's light's deviation over 32 frames (after Temporal) over its mean at
+     most 3% at the median lit pixel, 8% at the 90th percentile (DLSS RR takes what is left; in game check 4 is the
+     eye's); the drift at night no more than step 1's 0.42%.
+  4. In game (D): no flicker beyond the cascades' own, an open A/B by its key; the user's eye on the look.
+  5. The cost: at most 1.0 ms more than the cascades alone in game (4K, DLSS Performance), offline on Kalm at 1080p
+     the passes at most 1.0 ms; with the second hit at most 1.5 ms (then the eye and the cost choose its default).
+  6. GPU-based validation clean; every other test prints what its baseline printed.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
