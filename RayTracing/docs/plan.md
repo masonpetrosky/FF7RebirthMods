@@ -2261,7 +2261,8 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
      nothing was wrong).
   5. The cost: the probes' passes within 0.02 ms of build 7's.
   6. GPU-based validation clean; every other test prints what its baseline printed.
-  In game (session 43): at session 42's white line, the user's blind A/B against build 8's add-on (probes build 7):
+  In game (session 43): at session 42's white line, the user's A/B against build 7's rules (the tests' key; in the
+  open, the user, 2026-11-22: "You don't need to do a blind test, I'm not going to lie about it"):
   the teeth gone, nothing new on the deck.
   Built 2026-11-22. The first build, as briefed, failed against the market's own path-traced reference (`probes_test`
   on the market, its whole view; every check's bounds are Kalm's, so its numbers are reported, not judged): the
