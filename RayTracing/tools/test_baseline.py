@@ -20,8 +20,10 @@ OUTPUT = ROOT / "build" / "test_output"
 BASELINES = ROOT / "build" / "test_baseline"
 TIME = re.compile(r"\d+(?:\.\d+)?\s?(?:ms|us)\b")
 BLOCKS = re.compile(r"\(\d+ blocks timed\)")
-# Lines that report a run's times (gi_test's parts are printed without units: "the rays 0.630 and the reuse 0.521").
-TIMED_LINE = re.compile(r"GPU time of our work|GPU time on Kalm's scene|CPU under the capture's lock|the manager's calls")
+# Lines that report a run's times (gi_test's parts are printed without units: "the rays 0.630 and the reuse 0.521";
+# probes_test's cost lines name the unit once for two times: "1.000 and 0.977 ms").
+TIMED_LINE = re.compile(r"GPU time of our work|GPU time on Kalm's scene|CPU under the capture's lock|the manager's calls|"
+                        r"the cost \(the mean of 16 frames")
 # The add-on's log windows in the manager test ("frame N: ...") and the sun test's whole-run counters: when a readback
 # comes back moves their numbers from one frame to the next, so only their wording is compared (the tests' own checks
 # and result lines hold the numbers that must not move).
