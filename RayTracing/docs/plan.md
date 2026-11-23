@@ -2376,6 +2376,105 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   percentile: the raise darkens the high covered places and moves little else. The probes test's cost check for build
   7 now takes the median of five timings of each, interleaved: one timing spread as much as its 0.03 ms bound (build 6's
   code 1.007 and 0.980 ms in one run).
+- *Lamps build 4 (brief, 2026-11-22): what keeps the lamps off.* Off (`ProbesLamps=0`, lamps build 1), our ambient
+  holds no lamp's bounce: at night in Kalm's median lamp-lit tile the bounce is 82% of the reference's light, and
+  lamp-lit interiors read darker than the game's bake (The Hold, session 41). Measured on probes build 9
+  (`captures/lamps4`; `probes_test --lamps`, the new `--lamp-copies k` giving the lamps k times over for the cost):
+  - Kalm at night (7 lamps, 6-10 m in radius, 4-56 m away): the drift 0.44% at the median (the day's bound 0.48%,
+    met since probes build 7); as the eye takes it -5.7% at the median, -23.0% at the 10th percentile, the darkest
+    tenth 0.902x; as the composite shows it -16.2% (bound 10%: lamps build 1's second cause, the composite's AO on
+    one-sided light, is not this build's).
+  - The market at night (18 lamps 46-78 m away, 16 of them 0.4-2 m in radius, in the market building's rooms and The
+    Hold): the drift 1.02% (twice the bound); the probes' own light +70.8% at the median of its 16 lamp-lit tiles. The
+    pictures (`captures/lamps4/market_night.png`, a log grey scale): what looked like a dim glow over the whole square
+    where the reference is dark (measured below under A: nothing), the lit rooms darker than the reference. The 4 m and
+    16 m probes there take those rooms' light through the windows and spread it over their spacing, and a lamp's lit
+    patch a metre or two across is a ray or two of a coarse probe's update (the brightest 1% of an update's rays carry
+    96.5% of the light).
+  - The cost: Kalm's 7 lamps +0.010 ms; given 2, 4 and 8 times over (14, 28, 56) +0.020, +0.046, +0.132 ms; the
+    market's 18, 36, 54 +0.022, +0.054, +0.089 ms. The Hold had 263 lamps in view in session 42, 64 kept.
+  Design, a step at a time, each measured before the next:
+  A. A lamp lights a cascade's rays only where that cascade's probes can hold its light: its radius at least
+     kLampSpacing times the cascade's spacing (0.5: then a probe's 64 rays meet its lit patch a few times an update;
+     swept over 0.25, 0.5 and 1). Kalm's lamps keep the 1 m and 4 m cascades and the 16 m one their 8-10 m ones; the
+     market's small ones light the 1 m cascade alone. The reference keeps every lamp at every bounce.
+  B. Many lamps at a bounded cost: at a hit every lamp's light unshadowed first (its window, spot, N.L and distance,
+     no ray); with at most 4 lighting it each through its shadow ray as now; with more, 4 picked with replacement by
+     their share of that light, each counted by its light over its chance (the mean is every lamp's light).
+  C. A lamp's coming and going followed at once where it lights: the kept list marks a lamp that entered it, left it
+     or changed its colour by more than 2% for the next 64 frames (a lamp gone stays that long with no colour, its mark
+     alone); a probe whose rays meet a marked lamp's reach takes the base hysteresis that update (Trace flags its
+     state, Blend takes the flag as a change), so the rest keep their own pace and the night's drift stays.
+  D. On by default (`ProbesLamps=1`; the add-on's default and the shipped ini).
+  Checks, set before any data:
+  1. No lamps: every probes test picture bit-identical to build 9's.
+  2. Kalm at night: the drift at most 0.48% at the median; as the eye takes it within 10% at the median and 25% at
+     the 10th and 90th percentiles; the converged light within 2% of build 9's at the median lamp-lit tile.
+  3. The market at night: the drift at most 0.48% at the median; the probes' own light within 25% of the reference at
+     the median lamp-lit tile (now +70.8%).
+  4. Many lamps, no bias: Kalm's lamps given 8 times over, converged with 256 rays and hysteresis 0.995: within 2% of 8
+     times the 7 lamps' light at the median tile, 5% at the 10th and 90th percentiles.
+  5. The cost by day: 56 lamps at most 0.10 ms more than none, 7 at most 0.02 ms.
+  6. A lamp switched on and off at night (Kalm, the add-on's schedule): on the tiles it lights 90% of the change within
+     440 frames each way, a change of the sun's light's pace (probes build 7's check 3; amended before any data from
+     120 frames, which the probes' base hysteresis cannot give: 0.97 takes 75 updates to 90%); the other tiles within
+     their A/A.
+  7. GPU-based validation clean; every other test prints what its baseline printed.
+  In game, after (an open A/B, the lamps on and off by the tests' key): a lamp-lit place at night (Kalm, the market),
+  an interior (The Hold, the ship's lounge), the cost in The Hold.
+  A, measured and dropped (`captures/lamps4/a`; kLampSpacing 0.25, 0.5, 1 against 0, every lamp): Kalm as before at
+  every one (its lamps are 6-10 m: the 16 m cascade alone loses some at 1, -16.3% against -16.2% as the composite
+  shows it). The market's lit rooms are 46-78 m off, past the 1 m probes' reach, so the coarse probes are all they
+  have: without the small lamps the probes' own light there -68.8%, -84.5%, -89.6% at the median (against +70.8%), as
+  the composite shows it -84.1%, -91.8%, -96.9% (-13.5%), and the drift worse, 1.53%, 2.04%, 2.36% (1.02%): what is
+  left, the two big spots' light, is rarer still. The size rule darkens what it was to calm. And the glow it was to
+  take away is nothing: measured on the night pictures' 64-pixel tiles (as the composite shows it, a tile lit where the
+  reference is at least a hundredth of its brightest tile's), ours outside the 35 lit tiles is 0.4%
+  of the lit tiles' reference light, 1.39x the reference's own faint light there; the log grey scale of the picture
+  above made it look like a glow. What the market's night does show: its lit rooms at 0.58x the reference as the
+  composite shows it (the tiles' mean) and their drift.
+  C, measured first (`probes_test --lamps`, the new check 6: Kalm's lamp nearest the camera, 4.3 m off, switched on
+  over 495 of its lamp-lit tiles): without marks the median tile was 54% of the way to its light 1,600 frames after
+  the switch, 85% of the way back 1,600 after switching it off (the texels' own pace: a lamp's step is lost in its
+  noise); the market's lamp nearest the camera, off, 1.5% of the way back after 1,600. Built: `lamps::KeptList`
+  marks a lamp for `mark_updates` (640) updates when it comes, goes (given on that long with no colour: `given()`, up
+  to `kMaxGiven` 96 with the kept 64) or changes its colour by more than 2%; `Lamp::marked` the word after its spot
+  scale; at a probe ray's hit within a marked lamp's reach (its window and cone, whatever the facing) Trace sets the
+  probe's `kLampMarked` (an atomic OR into its state's flags), which Blend takes as a change (the base hysteresis) and
+  its state's rewrite clears. Kalm: 90% of the way after 376 frames, back after 392. The market: there after 112;
+  back not measurable: its probes never settle at night (its other 13 lamp-lit tiles wandered 10.75% over the same
+  run), whatever the lamp does.
+  B, measured and dropped: at most 4 shadow rays a hit, more lamps than that picked by their share of the hit's light
+  (systematic, each counted by its light over its chance): no bias (Kalm's lamps given 8 times over, converged with 256
+  rays and the hysteresis 0.995: -0.01% at the median tile, -0.05% and -0.00% at the 10th and 90th), but dearer: 56
+  lamps +0.185 ms, +0.268 ms with the hit's lamps noted for the picks (and the passes slower with none: the notes'
+  registers), against +0.132 ms with every lamp traced. What many lamps cost is going through all of them at every hit,
+  not the shadow rays. Kept: one pass, a lamp outside its radius left after its first 16 bytes; 56 lamps +0.144 ms
+  (7 +0.012 ms). Next for the cost: a grid of the lamps by cell, so a hit goes through the few whose reach holds it.
+  D, not yet: on by default waits for the eye (the checks below that fail are the market's night and many lamps'
+  cost). For that A/B the tests' key has a fifth state, the lamps left out of the probes' rays (with `ProbesLamps=1`),
+  every texel at the base hysteresis a while at each switch so the A/B shows each side at once.
+  Against the checks:
+  1. PASSED as far as measured: with no lamps every measure the probes test prints is build 9's (both suites; its
+     pictures were not compared bit for bit this time). With none the lamps' loop does not run and no probe is marked.
+  2. PASSED: Kalm at night, the drift 0.44% at the median; as the eye takes it -5.7% at the median, -23.0% and -0.0%
+     at the 10th and 90th percentiles; the converged light as build 9's (the same numbers to the digit).
+  3. FAILED: the market at night, the drift 1.02% (bound 0.48%); the probes' own light +70.8% at the median lamp-lit
+     tile (bound 25%): its rooms are past the 1 m probes' reach and its lamps too small for the coarse ones (A).
+  4. PASSED, and now trivially (with B dropped every lamp is traced): -0.01% at the median tile. It stays in the test
+     for whatever bounds the cost next.
+  5. FAILED: 56 lamps +0.144 ms (bound 0.10); 7 lamps +0.012 ms PASSED (bound 0.02). The timings the median of five,
+     interleaved.
+  6. Half: the speed PASSED, Kalm's lamp on 90% of the way after 376 frames, off back after 392 (bound 440); the other
+     tiles FAILED as set, the 15 lamp-lit tiles it barely lights changed 2.38% at the median after both switches (6.75%
+     at the 90th percentile) against 0.48% (2.89%) over as many frames with no switch. The marks are the cause: for
+     their 640 frames every probe whose rays meet the lamp's reach takes the base hysteresis, the night's noisier pace
+     (build 6's drift there 2.9%), and the switch's measure ends while they last. A lamp that comes or goes stirs its
+     surroundings for some seconds; whether the eye sees it is the in-game A/B's to say.
+  7. PASSED: all 24 tests under GPU-based validation and without it; every one prints what its baseline printed but
+     the lamps test, which prints the marks' new checks (all passing: a new lamp marked 640 updates, then not; a lamp
+     gone given with no colour and marked that long, then left out; one gone and drawn again given once, coloured,
+     marked; a colour 1% dimmer not marked, 5% marked).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

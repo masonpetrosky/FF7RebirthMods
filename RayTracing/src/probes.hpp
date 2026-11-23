@@ -112,7 +112,7 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
 // texel takes the base hysteresis for a while, so the probes follow it at build 6's pace.
 void LightChanged();
 
-// A frame's lamps for RecordTrace (src/lamps.hpp; at most lamps::kMaxLamps): the address of a slot of an upload ring
+// A frame's lamps for RecordTrace (src/lamps.hpp; at most lamps::kMaxGiven): the address of a slot of an upload ring
 // that holds them (256 slots: frames in flight use a few), or 0 with none.
 D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count);
 

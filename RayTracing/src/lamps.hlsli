@@ -15,19 +15,22 @@ static const float kLampClearance = 25;  // cm
 
 // The lamps' irradiance at `hit` (translated world) with normal `n`, over pi: `pre` the View's PreViewTranslation
 // (translated = world + pre), the shadow rays started `bias` (cm) off the hit, against the instances `mask` selects.
-float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre) {
+// `marked` set when the hit is within the reach of a lamp the kept list marks, whatever the surface's facing (lamps
+// build 4: its coming, going or a change of its colour is recent); a lamp with no colour (one gone) lights nothing.
+float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inout bool marked) {
   float3 sum = 0;
   for (uint i = 0; i < lamp_count; ++i) {
     const uint at = i * 64;
-    const float4 a = asfloat(LampsIn.Load4(at));       // position (world), inverse radius
-    const float4 b = asfloat(LampsIn.Load4(at + 16));  // colour, source radius
-    const float4 c = asfloat(LampsIn.Load4(at + 32));  // direction (a spot's, toward the light), the outer cosine
+    const float4 a = asfloat(LampsIn.Load4(at));  // position (world), inverse radius
     const float3 to = a.xyz + pre - hit;
     const float d2 = dot(to, to);
     const float x = d2 * a.w * a.w;
+    if (!(x < 1)) continue;  // outside its radius: the rest of its record not read (lamps build 4)
     float window = saturate(1 - x * x);
     window *= window;
+    const float4 b = asfloat(LampsIn.Load4(at + 16));  // colour, source radius
     if (!(window > 0) || d2 < b.w * b.w || !(d2 > 1e-4)) continue;
+    const float4 c = asfloat(LampsIn.Load4(at + 32));  // direction (a spot's, toward the light), the outer cosine
     const float3 l = to * rsqrt(d2);
     float spot = 1;
     if (c.w > -2) {
@@ -35,6 +38,8 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre) {
       spot *= spot;
       if (!(spot > 0)) continue;
     }
+    if (LampsIn.Load(at + 52) != 0) marked = true;
+    if (!any(b.xyz > 0)) continue;  // gone: its mark alone
     float nol = dot(n, l);
     if (b.w > 0) {  // the source sphere's horizon
       const float sin_a = sqrt(saturate(b.w * b.w / max(1.0, d2)));

@@ -80,7 +80,8 @@ void OnReshadeOverlay(effect_runtime*) {
     if (g_probes_test_key != 0 && state != kProbesTestDefault)
       ImGui::TextUnformatted(state == kProbesTestBuild7       ? "Probes test: build 7's rules"
                              : state == kProbesTestEveryProbe ? "Probes test: every probe (DDGI's)"
-                                                              : "Probes test: their share behind the surface shown");
+                             : state == kProbesTestShare      ? "Probes test: their share behind the surface shown"
+                                                              : "Probes test: no lamps in the probes");
   }
   ImGui::End();
 }

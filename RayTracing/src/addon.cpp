@@ -396,8 +396,9 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
         : state == kProbesTestBuild7
             ? "The probes' test state: probes build 7's rules (no probe off near a surface; behind past 0.1 spacings)."
         : state == kProbesTestEveryProbe ? "The probes' test state: DDGI's sampling (every probe round a point)."
-                                         : "The probes' test state: the share of the weight behind the surface shown "
-                                           "as a grey.");
+        : state == kProbesTestShare      ? "The probes' test state: the share of the weight behind the surface shown "
+                                           "as a grey."
+                                         : "The probes' test state: the lamps left out of the probes' rays.");
   }
   {
     const Timer timer(kCbPresent);
@@ -662,13 +663,14 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
       if (draws != last_lamp_draws || w.updates != 0) {
         snprintf(line, sizeof(line),
                  "Lamps (%s): local light draws %llu (uniforms not read %llu), at %u SampleGIs at most %u drawn and "
-                 "%u kept; dropped in view %u, beyond the reach %u, after 30 s %u, past the most %u; no frustum %u; "
-                 "%zu lamps seen. Pipelines: local lights %u, their layouts not understood %u.",
+                 "%u kept, %u of them marked, %u gone still given; dropped in view %u, beyond the reach %u, after 30 s "
+                 "%u, past the most %u; no frustum %u; %zu lamps seen. Pipelines: local lights %u, their layouts not "
+                 "understood %u.",
                  g_probes_lamps ? "at the probes' hits" : "logged only",
                  static_cast<unsigned long long>(draws - last_lamp_draws),
                  static_cast<unsigned long long>(failed - last_failed), w.updates, w.most_drawn, w.most_kept,
-                 w.dropped_in_view, w.dropped_far, w.dropped_old, w.over, w.no_frustum, logged,
-                 g_known_local_lights.load(), g_local_light_layouts_unknown.load());
+                 w.most_marked, w.most_gone, w.dropped_in_view, w.dropped_far, w.dropped_old, w.over, w.no_frustum,
+                 logged, g_known_local_lights.load(), g_local_light_layouts_unknown.load());
         Log(reshade::log::level::info, line);
       }
       last_lamp_draws = draws;

@@ -20,6 +20,13 @@ float Distance(const float a[3], const float b[3]) {
   return std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
 }
 
+// Whether a lamp's colour moved by more than `limit` of its old value in any channel.
+bool ColourChanged(const Lamp& before, const Lamp& now, float limit) {
+  for (int i = 0; i < 3; ++i)
+    if (std::fabs(now.color[i] - before.color[i]) > limit * std::max(before.color[i], 1e-6f)) return true;
+  return false;
+}
+
 }  // namespace
 
 bool FromUniforms(const GameUniforms& u, Lamp* lamp) {
@@ -94,7 +101,9 @@ bool SameLight(const Lamp& a, const Lamp& b) {
 
 void KeptList::Clear() {
   entries_.clear();
+  gone_.clear();
   lamps_.clear();
+  given_.clear();
   stats_ = {};
 }
 
@@ -106,18 +115,20 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     if (std::none_of(drawn.begin(), drawn.end(), [&](const Lamp& d) { return SameLight(d, l); })) drawn.push_back(l);
   stats_.drawn = static_cast<uint32_t>(drawn.size());
   std::vector<bool> matched(drawn.size(), false);
-  std::vector<Entry> next;
+  std::vector<Entry> next, gone_now;  // gone_now: the lamps this update drops (lamps build 4: marked as they go)
   next.reserve(entries_.size() + drawn.size());
   for (Entry e : entries_) {
+    if (e.mark_left > 0) --e.mark_left;
     size_t m = drawn.size();
     for (size_t i = 0; i < drawn.size(); ++i)
       if (!matched[i] && SameLight(e.lamp, drawn[i])) {
         m = i;
         break;
       }
-    if (m < drawn.size()) {  // drawn again: the game's values of this frame
+    if (m < drawn.size()) {  // drawn again: the game's values of this frame, marked anew if its colour moved
       matched[m] = true;
-      next.push_back({drawn[m], now, 0});
+      next.push_back({drawn[m], now, 0,
+                      ColourChanged(e.lamp, drawn[m], settings.colour_change) ? settings.mark_updates : e.mark_left});
       continue;
     }
     float centre[3], radius = 0;
@@ -125,6 +136,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     if (SphereInView(clip, pre, centre, radius)) {
       if (++e.missed >= settings.missed_frames) {  // the view holds it and the game no longer draws it
         ++stats_.dropped_in_view;
+        gone_now.push_back(e);
         continue;
       }
     } else {
@@ -132,16 +144,23 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     }
     if (Distance(camera, centre) - radius > settings.reach) {
       ++stats_.dropped_far;
+      gone_now.push_back(e);
       continue;
     }
     if (now - e.last_drawn > settings.keep_seconds) {
       ++stats_.dropped_old;
+      gone_now.push_back(e);
       continue;
     }
     next.push_back(e);
   }
-  for (size_t i = 0; i < drawn.size(); ++i)
-    if (!matched[i]) next.push_back({drawn[i], now, 0});
+  for (size_t i = 0; i < drawn.size(); ++i) {
+    if (matched[i]) continue;
+    // A new lamp, marked; one lately gone and drawn again is no longer gone.
+    gone_.erase(std::remove_if(gone_.begin(), gone_.end(), [&](const Entry& g) { return SameLight(g.lamp, drawn[i]); }),
+                gone_.end());
+    next.push_back({drawn[i], now, 0, settings.mark_updates});
+  }
   const auto nearness = [&](const Entry& e) {
     float centre[3], radius = 0;
     CullSphere(e.lamp, centre, &radius);
@@ -152,12 +171,36 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   const size_t cap = std::min<size_t>(settings.max_kept, kMaxLamps);
   if (next.size() > cap) {
     stats_.over = static_cast<uint32_t>(next.size() - cap);
+    gone_now.insert(gone_now.end(), next.begin() + static_cast<std::ptrdiff_t>(cap), next.end());
     next.resize(cap);
   }
   entries_ = std::move(next);
+  // The lamps gone: the earlier ones' marks run down, this update's start theirs.
+  std::vector<Entry> gone;
+  for (Entry g : gone_)
+    if (--g.mark_left > 0) gone.push_back(g);
+  for (Entry g : gone_now) {
+    g.mark_left = settings.mark_updates;
+    gone.push_back(g);
+  }
+  gone_ = std::move(gone);
   lamps_.clear();
-  for (const Entry& e : entries_) lamps_.push_back(e.lamp);
+  for (const Entry& e : entries_) {
+    Lamp l = e.lamp;
+    l.marked = e.mark_left > 0 ? 1 : 0;
+    stats_.marked += l.marked;
+    lamps_.push_back(l);
+  }
   stats_.kept = static_cast<uint32_t>(lamps_.size());
+  given_ = lamps_;
+  for (const Entry& g : gone_) {
+    if (given_.size() >= kMaxGiven) break;
+    Lamp l = g.lamp;
+    for (float& c : l.color) c = 0;
+    l.marked = 1;
+    given_.push_back(l);
+  }
+  stats_.gone = static_cast<uint32_t>(gone_.size());
 }
 
 }  // namespace ff7rt::lamps

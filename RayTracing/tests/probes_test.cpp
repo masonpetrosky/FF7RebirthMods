@@ -76,7 +76,12 @@
 //      (src/lamps.hpp): their light on those tiles within 2% of before the turn at the median (reported: the same
 //      given each frame's drawn lamps alone);
 //   4. the cost, by day with the sun and the sky: the probes' passes on the add-on's schedule with the 7 lamps at most
-//      0.10 ms more than with none.
+//      0.10 ms more than with none (--lamp-copies <k>: with the lamps given k times over, at most 64).
+//   Lamps build 4's (docs/plan.md, "Lamps build 4"): 6. the lamp nearest the camera switched on and later off through
+//   a kept list updated every frame (its marks): on the tiles it lights, 90% of the way there and back within 440
+//   frames each, the other lamp-lit tiles against their A/A (as many frames, no switch); 4. the lamps given 8 times
+//   over, converged with 256 rays and the hysteresis 0.995, within 2% of 8 times their light at the median tile; 5. the
+//   cost with them (56) at most 0.10 ms more than none, the 7 at most 0.02 ms (each the median of 5 interleaved).
 //   --images: <prefix>_night_probes.pfm (the probes' light at night as the composite shows it) and
 //   _night_reference.pfm (at every fourth pixel each way), linear, unscaled.
 // Exit code 0 when all of it holds and the debug layer reports no errors.
@@ -143,6 +148,7 @@ int main(int argc, char** argv) {
   float hysteresis = ff7rt::probes::Settings{}.hysteresis;
   std::vector<std::string> more_chains;
   std::string lamps_dir;  // --lamps: the lamps' checks
+  uint32_t lamp_copies = 1;  // --lamp-copies <k>: check 4's cost with the lamps given k times (at most 64)
   bool adaptive = ff7rt::probes::Settings{}.adaptive_hysteresis;  // --fixed-hysteresis: build 6's
   bool one_bounce_diagnosis = false;  // --one-bounce-diagnosis: probes build 7's checks with one bounce (a diagnosis)
   std::string light_only;  // --light-only <prefix>: the converged probes' light and buffers written, no checks
@@ -182,6 +188,8 @@ int main(int argc, char** argv) {
       i += 8;
     }
     if (std::string(argv[i]) == "--lamps" && i + 1 < argc) lamps_dir = argv[++i];
+    if (std::string(argv[i]) == "--lamp-copies" && i + 1 < argc)
+      lamp_copies = static_cast<uint32_t>(std::max(1, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--fixed-hysteresis") adaptive = false;
     if (std::string(argv[i]) == "--one-bounce-diagnosis") one_bounce_diagnosis = true;
     if (std::string(argv[i]) == "--gbv") gbv = true;
@@ -1383,7 +1391,9 @@ int main(int argc, char** argv) {
       ff7rt::lamps::KeptList list;
       const ff7rt::lamps::Settings settings;
       list.Update(drawn_in(clip), clip, pre, camera, 0.0, settings);
-      upload(mode == 2 ? drawn_in(clip) : list.lamps());
+      // Lamps build 4: the marks the lamps came with run out first, so that the turn is all this measures.
+      for (uint32_t i = 0; i < settings.mark_updates; ++i) list.Update(drawn_in(clip), clip, pre, camera, 0.0, settings);
+      upload(mode == 2 ? drawn_in(clip) : list.given());
       update(every, 256, camera);
       run.before = sample_light();
       run.fewest = static_cast<uint32_t>(lamps.size());
@@ -1393,7 +1403,7 @@ int main(int argc, char** argv) {
         turned(degrees, m);
         const std::vector<ff7rt::lamps::Lamp> drawn = drawn_in(m);
         list.Update(drawn, m, pre, camera, (f + 1) / 60.0, settings);
-        const std::vector<ff7rt::lamps::Lamp> given = mode == 2 ? drawn : list.lamps();
+        const std::vector<ff7rt::lamps::Lamp> given = mode == 2 ? drawn : list.given();
         run.fewest = std::min(run.fewest, static_cast<uint32_t>(given.size()));
         upload(given);
         update(game_schedule, 1, camera);
@@ -1420,6 +1430,156 @@ int main(int argc, char** argv) {
     check(!kept_change.empty() && Percentile(kept_change, 0.5) <= 0.02,
           "the probes' lamp light changes by more than 2% over the turn with the kept list");
 
+    // Lamps build 4's 6.: a lamp switched on and off at night. Kalm converged with every lamp (the light it goes to),
+    // then from fresh probes without the lamp nearest the camera; on the add-on's schedule, through a kept list updated
+    // every frame as the add-on's is (its marks), the game drawing that lamp from then on, later no more. On the tiles
+    // it lights (its converged light at least a tenth of the tile's), each tile's way from the light without it to the
+    // light with it, every 8 frames: the frames until the median tile is 90% of the way there, then 90% of the way
+    // back. The other lamp-lit tiles: their change from the light without it after both switches (against the A/A of
+    // 3.: the view held still).
+    {
+      size_t pick = 0;
+      double nearest = 1e30;
+      for (size_t i = 0; i < lamps.size(); ++i) {
+        double d = 0;
+        for (int a = 0; a < 3; ++a) d += (lamps[i].position[a] - camera[a]) * (lamps[i].position[a] - camera[a]);
+        if (d < nearest) {
+          nearest = d;
+          pick = i;
+        }
+      }
+      std::vector<ff7rt::lamps::Lamp> without = lamps;
+      without.erase(without.begin() + static_cast<std::ptrdiff_t>(pick));
+      const auto converged = [&](const std::vector<ff7rt::lamps::Lamp>& given) {
+        std::vector<float> v;
+        if (!fresh_probes()) return v;
+        frame = frame0;
+        upload(given);
+        update(every, 256, camera);
+        return sample_light();
+      };
+      constexpr uint32_t kTile = 64;
+      const uint32_t tiles_x = (width + kTile - 1) / kTile;
+      const auto tile_sums = [&](const std::vector<float>& v) {
+        std::vector<double> s(lamp_lit.size(), 0);
+        if (v.size() < pixels * 4) return s;
+        for (uint32_t y = 0; y < height; ++y)
+          for (uint32_t x = 0; x < width; ++x) {
+            const size_t p = size_t{y} * width + x, t = size_t{y / kTile} * tiles_x + x / kTile;
+            if (t >= s.size() || !fits[p] || v[p * 4 + 3] <= 0) continue;
+            s[t] += Luminance(v[p * 4], v[p * 4 + 1], v[p * 4 + 2]);
+          }
+        return s;
+      };
+      const std::vector<double> s1 = tile_sums(converged(lamps)), s0 = tile_sums(converged(without));
+      std::vector<size_t> its, others;
+      for (size_t t = 0; t < s1.size(); ++t) {
+        if (!(s1[t] > 0)) continue;
+        if (s1[t] - s0[t] >= 0.1 * s1[t])
+          its.push_back(t);
+        else if (lamp_lit[t])
+          others.push_back(t);
+      }
+      const auto way = [&](const std::vector<double>& s, bool back) {
+        std::vector<double> f;
+        for (size_t t : its) {
+          const double w = (s[t] - s0[t]) / (s1[t] - s0[t]);
+          f.push_back(back ? 1 - w : w);
+        }
+        return Percentile(f, 0.5);
+      };
+      // The kept list as the add-on keeps it, a frame an update; the probes stand converged without the lamp, so the
+      // list starts there with its marks run out.
+      ff7rt::lamps::KeptList list;
+      const ff7rt::lamps::Settings settings;
+      for (uint32_t i = 0; i <= settings.mark_updates; ++i) list.Update(without, clip, pre, camera, 0.0, settings);
+      double seconds = 0;
+      const auto frames_drawing = [&](const std::vector<ff7rt::lamps::Lamp>& drawn, uint32_t n) {
+        for (uint32_t i = 0; i < n; ++i) {
+          seconds += 1.0 / 60;
+          list.Update(drawn, clip, pre, camera, seconds, settings);
+          upload(list.given());
+          update(game_schedule, 1, camera);
+        }
+      };
+      constexpr uint32_t kStepFrames = 8, kMaxFrames = 1600;
+      uint32_t on_frames = 0, off_frames = 0;
+      double on_way = 0, off_way = 0;
+      for (uint32_t f = kStepFrames; f <= kMaxFrames && on_frames == 0; f += kStepFrames) {
+        frames_drawing(lamps, kStepFrames);
+        on_way = way(tile_sums(sample_light()), false);
+        if (on_way >= 0.9) on_frames = f;
+      }
+      for (uint32_t f = kStepFrames; f <= kMaxFrames && off_frames == 0; f += kStepFrames) {
+        frames_drawing(without, kStepFrames);
+        off_way = way(tile_sums(sample_light()), true);
+        if (off_way >= 0.9) off_frames = f;
+      }
+      const std::vector<double> s_end = tile_sums(sample_light());
+      std::vector<double> other_change;
+      for (size_t t : others)
+        if (s0[t] > 0) other_change.push_back(std::fabs(s_end[t] / s0[t] - 1));
+      // The A/A of the other tiles: from the same start, as many frames with the lamp never switched.
+      const uint32_t switch_frames = (on_frames > 0 ? on_frames : kMaxFrames) + (off_frames > 0 ? off_frames : kMaxFrames);
+      const std::vector<double> s0_again = tile_sums(converged(without));
+      list.Clear();
+      for (uint32_t i = 0; i <= settings.mark_updates; ++i) list.Update(without, clip, pre, camera, 0.0, settings);
+      frames_drawing(without, switch_frames);
+      const std::vector<double> s_still = tile_sums(sample_light());
+      std::vector<double> other_still;
+      for (size_t t : others)
+        if (s0_again[t] > 0) other_still.push_back(std::fabs(s_still[t] / s0_again[t] - 1));
+      std::printf("lamps build 4's 6. a lamp switched on and off at night (the one %.0f cm from the camera, on %zu tiles "
+                  "it lights): 90%% of the way to its light after %u frames (%s), 90%% of the way back after %u (%s); "
+                  "the other %zu lamp-lit tiles' change after both, at the median and 90th percentile, %.4f %.4f "
+                  "(their A/A, as many frames with no switch: %.4f %.4f)\n",
+                  std::sqrt(nearest), its.size(), on_frames, on_frames > 0 ? "of the add-on's schedule" : "not within 1600",
+                  off_frames, off_frames > 0 ? "of the add-on's schedule" : "not within 1600", other_change.size(),
+                  Percentile(other_change, 0.5), Percentile(other_change, 0.9), Percentile(other_still, 0.5),
+                  Percentile(other_still, 0.9));
+      if (on_frames == 0 || off_frames == 0) {
+        float centre[3], radius = 0;
+        ff7rt::lamps::CullSphere(lamps[pick], centre, &radius);
+        std::printf("  (the median tile's way after 1600 frames: %.3f there, %.3f back; the lamp %s the view's frustum, "
+                    "so the kept list %s)\n",
+                    on_way, off_way, ff7rt::lamps::SphereInView(clip, pre, centre, radius) ? "in" : "out of",
+                    ff7rt::lamps::SphereInView(clip, pre, centre, radius)
+                        ? "drops it after two frames undrawn"
+                        : "keeps it 30 s since its last draw, as a lamp the camera turned from");
+      }
+      check(!its.empty() && on_frames > 0 && on_frames <= 440 && off_frames > 0 && off_frames <= 440,
+            "a lamp switched on or off takes the probes longer than a change of the sun's light (440 frames)");
+
+      // Lamps build 4's 4.: many lamps, no bias. The lamps given 8 times over (a hit in a lamp's reach then has 8 or
+      // more lighting it, so it takes kLampPicks of them by their light), converged with 256 rays and the hysteresis
+      // fixed at 0.995, against 8 times the lamps' light converged alike: per lamp-lit tile, their ratio.
+      std::vector<ff7rt::lamps::Lamp> eight;
+      for (int k = 0; k < 8; ++k) eight.insert(eight.end(), lamps.begin(), lamps.end());
+      ff7rt::probes::Settings slow = every;
+      slow.rays = std::min(256u, ff7rt::probes::kMaxRays);
+      slow.hysteresis = 0.995f;
+      slow.adaptive_hysteresis = false;
+      const auto converged_slow = [&](const std::vector<ff7rt::lamps::Lamp>& given) {
+        std::vector<float> v;
+        if (!fresh_probes()) return v;
+        frame = frame0;
+        upload(given);
+        update(slow, 256, camera);
+        return sample_light();
+      };
+      const std::vector<double> once = tile_sums(converged_slow(lamps)), eightfold = tile_sums(converged_slow(eight));
+      std::vector<double> bias;
+      for (size_t t = 0; t < once.size(); ++t)
+        if (lamp_lit[t] && once[t] > 0) bias.push_back(eightfold[t] / (8 * once[t]) - 1);
+      std::printf("lamps build 4's 4. many lamps, no bias: the lamps given 8 times over (%zu), converged with 256 rays and "
+                  "the hysteresis 0.995, over 8 times their light minus 1 on %zu lamp-lit tiles at the 10th, 50th, 90th "
+                  "percentiles %+.4f %+.4f %+.4f\n",
+                  eight.size(), bias.size(), Percentile(bias, 0.1), Percentile(bias, 0.5), Percentile(bias, 0.9));
+      check(!bias.empty() && std::fabs(Percentile(bias, 0.5)) <= 0.02 && std::fabs(Percentile(bias, 0.1)) <= 0.05 &&
+                std::fabs(Percentile(bias, 0.9)) <= 0.05,
+            "many lamps' light, a few of them picked a hit, is off the light of every one (2% at the median tile)");
+    }
+
     // 4. The cost by day: the probes' passes on the add-on's schedule with none and with the 7 lamps.
     in = day;
     ref_lamp_address = 0;
@@ -1430,9 +1590,19 @@ int main(int argc, char** argv) {
       ID3D12Resource* stamps = gpu.Uav(2 * 8);
       UINT64 ticks = 1;
       gpu.queue()->GetTimestampFrequency(&ticks);
-      const auto timed = [&](bool with_lamps) {
-        if (with_lamps) {
-          upload(lamps);
+      // --lamp-copies: the same lamps given k times over (each hit lights by every copy: the cost of more lamps); and,
+      // lamps build 4's 5., given 8 times over (56 for Kalm's: a hit in their reach takes kLampPicks of them).
+      const auto copies = [&](uint32_t k) {
+        std::vector<ff7rt::lamps::Lamp> v;
+        for (uint32_t c = 0; c < k; ++c)
+          for (const auto& l : lamps)
+            if (v.size() < ff7rt::lamps::kMaxLamps) v.push_back(l);
+        return v;
+      };
+      const std::vector<ff7rt::lamps::Lamp> cost_lamps = copies(lamp_copies), eight = copies(8);
+      const auto timed = [&](const std::vector<ff7rt::lamps::Lamp>* given) {
+        if (given != nullptr) {
+          upload(*given);
         } else {
           lamp_address = 0;
           lamp_count = 0;
@@ -1458,14 +1628,28 @@ int main(int argc, char** argv) {
       };
       if (!fresh_probes()) return 2;
       update(game_schedule, 64, camera);
-      const double none_ms = timed(false), lamps_ms = timed(true), none_again_ms = timed(false);
-      std::printf("lamps' 4. the cost by day (the mean of 16 frames, the add-on's schedule): the probes' passes %.3f ms "
-                  "with none, %.3f ms with the 7 lamps, %.3f ms with none again\n",
-                  none_ms, lamps_ms, none_again_ms);
-      if (gbv)
+      // Five of each, interleaved, and their medians (one timing alone spreads as much as the bounds: probes build 9).
+      std::vector<double> none_runs, lamps_runs, eight_runs;
+      for (int r = 0; r < 5; ++r) {
+        none_runs.push_back(timed(nullptr));
+        lamps_runs.push_back(timed(&cost_lamps));
+        eight_runs.push_back(timed(&eight));
+      }
+      const double none_ms = Percentile(none_runs, 0.5), lamps_ms = Percentile(lamps_runs, 0.5),
+                   eight_ms = Percentile(eight_runs, 0.5);
+      std::printf("lamps' 4. the cost by day (the mean of 16 frames, the add-on's schedule; the median of 5, "
+                  "interleaved): the probes' passes %.3f ms with none (its five %.3f-%.3f), %.3f ms with %zu lamps, "
+                  "%.3f ms with %zu (lamps build 4's 5.)\n",
+                  none_ms, Percentile(none_runs, 0), Percentile(none_runs, 1), lamps_ms, cost_lamps.size(), eight_ms,
+                  eight.size());
+      if (gbv) {
         std::printf("  (not judged under GPU-based validation: its timings spread more than the bound)\n");
-      else
-        check(lamps_ms - std::min(none_ms, none_again_ms) <= 0.10, "the lamps cost the probes more than 0.10 ms");
+      } else {
+        check(lamps_ms - none_ms <= 0.10, "the lamps cost the probes more than 0.10 ms");
+        if (lamp_copies == 1)  // lamps build 4's 5.
+          check(lamps_ms - none_ms <= 0.02, "the lamps cost the probes more than 0.02 ms");
+        check(eight_ms - none_ms <= 0.10, "the lamps given 8 times over cost the probes more than 0.10 ms");
+      }
       queries->Release();
       stamps->Release();
     }

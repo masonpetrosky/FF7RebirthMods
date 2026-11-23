@@ -68,9 +68,18 @@ inline bool g_show_state = false;
 
 // ProbesTestKey (0: none; F16 in the test sessions' ini, a key no keyboard here has, for the tools): cycles the probes'
 // test states (kProbesTest*): the default; probes build 7's rules (no probe off for being near a surface, behind past
-// 0.1 spacings: the A/B of session 42's teeth); DDGI's every probe; their share behind the surface shown.
+// 0.1 spacings: the A/B of session 42's teeth); DDGI's every probe; their share behind the surface shown; the lamps
+// left out of the probes' rays with ProbesLamps on (lamps build 4's A/B; the kept list goes on, so they come back
+// marked).
 inline int g_probes_test_key = 0;
-enum : uint32_t { kProbesTestDefault = 0, kProbesTestBuild7, kProbesTestEveryProbe, kProbesTestShare, kProbesTestStates };
+enum : uint32_t {
+  kProbesTestDefault = 0,
+  kProbesTestBuild7,
+  kProbesTestEveryProbe,
+  kProbesTestShare,
+  kProbesTestNoLamps,
+  kProbesTestStates
+};
 inline std::atomic<uint32_t> g_probes_test_state{kProbesTestDefault};
 
 // ReShade's overlay event, every frame: the label (addon_overlay.cpp).
@@ -393,6 +402,7 @@ inline ff7rt::lamps::KeptList g_kept_lamps;
 struct LampWindow {
   uint32_t updates = 0, most_drawn = 0, most_kept = 0, dropped_in_view = 0, dropped_far = 0, dropped_old = 0,
            over = 0, no_frustum = 0;
+  uint32_t most_marked = 0, most_gone = 0;  // lamps build 4: the kept list's marks
 };
 inline LampWindow g_lamp_window;
 inline std::vector<ff7rt::lamps::Lamp> g_lamps_logged;

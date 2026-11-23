@@ -189,7 +189,9 @@ bool TraceStatic(RayDesc ray, inout RayQuery<RAY_FLAG_NONE> query, out bool fron
       const float bias = normal_bias + normal_scale * length(hit_point - camera);
       float3 n, albedo;
       const float3 sun = HitSunOverPi(query, direction, hit_point, bias, kStatic, n, albedo);
-      const float3 lamps = LampsOverPi(hit_point, n, bias, kStatic, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz);
+      bool marked = false;  // the probes' (lamps build 4); the reference has no averaging to take it
+      const float3 lamps =
+          LampsOverPi(hit_point, n, bias, kStatic, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, marked);
       sum += weight * albedo * (sun + lamps);
       weight *= albedo;
       if (hits >= 2) {  // Russian roulette from the third hit

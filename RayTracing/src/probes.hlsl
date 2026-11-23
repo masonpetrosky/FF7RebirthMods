@@ -124,6 +124,10 @@ static const uint kDistanceBytes = kDistanceSide * kDistanceSide * 4;
 static const uint kStateBytes = 32;
 static const uint kStatic = 0x02;           // InstanceMask bit of the environment alone (draws.hpp)
 static const uint kActive = 1, kLit = 2;    // a probe's flags: not in geometry; blended since it took its cell
+// Lamps build 4: set by Trace when this update's rays meet the reach of a lamp the kept list marks (its coming, going
+// or a change of its colour is recent); Blend then takes the update as a change of light (the base hysteresis), and
+// the state it writes comes back without it.
+static const uint kLampMarked = 4;
 static const uint kOneBounce = 1;           // probe_flags: the probes' own light left out at their hits (a test)
 // Probes build 7 (docs/plan.md): each irradiance texel's hysteresis from its own updates (probe_flags kAdaptive).
 // Per interior texel two running means of d, an update's relative difference from the texel before it: v, of d^2 by
@@ -446,7 +450,9 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
       float3 normal, albedo;
       const float bias = normal_bias + normal_scale * length(hit - camera);
       const float3 sun = HitSunOverPi(query, ray.Direction, hit, bias, kStatic, normal, albedo);
-      const float3 lamps = LampsOverPi(hit, normal, bias, kStatic, pre);
+      bool marked = false;
+      const float3 lamps = LampsOverPi(hit, normal, bias, kStatic, pre, marked);
+      if (marked) State.InterlockedOr(p * kStateBytes + 12, kLampMarked);  // ProbeState's flags (lamps build 4)
       float3 bounced = 0;
       if ((probe_flags & kOneBounce) == 0) ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced);
       radiance = albedo * (sun + lamps + bounced);
@@ -564,7 +570,8 @@ uint2 BorderTexel(uint b, uint side) {
         const float v = f16tof32(word), m = f16tof32(word >> 16);
         const float d = (Luminance(result) - Luminance(old)) / scale;
         const bool learning = s.updates < kLearnUpdates;
-        const bool change = responsive != 0 || (!learning && abs(m) > 3 * sqrt(0.11 * max(v, kSpreadFloor)));
+        const bool change = responsive != 0 || (s.flags & kLampMarked) != 0 ||
+                            (!learning && abs(m) > 3 * sqrt(0.11 * max(v, kSpreadFloor)));
         if (!learning && !change)
           texel_h = min(clamp(1 - 2 * kNoiseTarget * kNoiseTarget / max(v, 1e-8), hysteresis, kMaxHysteresis),
                         float(s.updates) / float(s.updates + 1));

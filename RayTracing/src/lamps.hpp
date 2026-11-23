@@ -54,7 +54,11 @@ struct Lamp {
   float direction[3];
   float spot_cos;  // -2: a point light
   float spot_scale;
-  float padding[3];
+  // Lamps build 4: 1 while its coming, going or a change of its colour is recent (the kept list's marks): a probe
+  // whose rays meet its reach then follows its light at the base hysteresis (probes.hlsl). A lamp gone is given on that
+  // long with no colour, its mark alone.
+  uint32_t marked;
+  float padding[2];
 };
 static_assert(sizeof(Lamp) == 64, "lamps.hlsli's Lamp");
 
@@ -75,6 +79,11 @@ struct Settings {
   double keep_seconds = 30;   // a lamp out of view stays this long since it was last drawn
   float reach = 22400;        // cm: ... and while its sphere is this near the camera (the coarsest cascade's reach)
   uint32_t missed_frames = 2;  // a lamp in view the game has not drawn for this many updates is gone
+  // Lamps build 4: a lamp that comes, goes or changes its colour by more than colour_change (any channel, relative)
+  // is marked for this many updates (frames in the add-on): the probes' change of light's length (probes.cpp's
+  // kResponsiveFrames), so the 4 m and 16 m probes, every 8th frame, get their 75 updates at the base hysteresis.
+  uint32_t mark_updates = 640;
+  float colour_change = 0.02f;
 };
 
 struct Stats {
@@ -82,7 +91,11 @@ struct Stats {
   uint32_t kept = 0;             // after it
   uint32_t dropped_in_view = 0;  // in view and not drawn
   uint32_t dropped_far = 0, dropped_old = 0, over = 0;  // out of reach, kept too long, past max_kept
+  uint32_t marked = 0, gone = 0;  // lamps build 4: kept lamps marked; lamps gone still given (no colour, marked)
 };
+
+// The most lamps a frame sends the probes, the kept ones and those lately gone (probes::UploadLamps).
+constexpr uint32_t kMaxGiven = 96;
 
 // The lamps the probes light by, across frames.
 class KeptList {
@@ -91,7 +104,11 @@ class KeptList {
   // time (s).
   void Update(const std::vector<Lamp>& drawn, const float clip[16], const float pre[3], const float camera[3],
               double now, const Settings& settings);
+  // The kept lamps, the nearest first, each `marked` while its coming or a change of its colour is recent.
   const std::vector<Lamp>& lamps() const { return lamps_; }
+  // What a frame gives the probes (at most kMaxGiven): the kept lamps, then the lamps gone within mark_updates, no
+  // colour, marked (a probe that took their light lets it go at the base hysteresis).
+  const std::vector<Lamp>& given() const { return given_; }
   const Stats& stats() const { return stats_; }
   void Clear();
 
@@ -99,10 +116,12 @@ class KeptList {
   struct Entry {
     Lamp lamp;
     double last_drawn;
-    uint32_t missed;  // updates in view without being drawn
+    uint32_t missed;     // updates in view without being drawn
+    uint32_t mark_left;  // updates it stays marked
   };
   std::vector<Entry> entries_;
-  std::vector<Lamp> lamps_;
+  std::vector<Entry> gone_;  // lamps gone, their marks running out
+  std::vector<Lamp> lamps_, given_;
   Stats stats_;
 };
 

@@ -8,7 +8,10 @@
 //     make Kalm's 7 lamps and the market's 18, the sun's none;
 //   - the kept list's rules on Kalm's view and lamps: drawn lamps kept; one in view not drawn in two updates running
 //     dropped (one miss forgiven); one out of view kept, then dropped 30 s after its last draw or beyond the reach; one
-//     lamp drawn twice kept once; past 64 the farthest left out.
+//     lamp drawn twice kept once; past 64 the farthest left out;
+//   - lamps build 4's marks: a lamp new to the list marked for mark_updates updates, then not; a lamp gone given on
+//     that long with no colour, marked, then not at all; one gone and drawn again given once, with its colour, marked;
+//     a change of colour past 2% marks a kept lamp again, one within it does not.
 // lamps_test <dxcompiler folder> <captures folder>. Exit code 0 when all of it holds.
 // SPDX-License-Identifier: MIT
 
@@ -227,6 +230,67 @@ int main(int argc, char** argv) {
   std::printf("70 lamps drawn: %zu kept (left out %u), the nearest first: %s\n", list.lamps().size(), list.stats().over,
               nearest ? "yes" : "NO");
   Check(nearest && list.stats().over == 6, "past 64 lamps the nearest are not the ones kept");
+
+  // Lamps build 4's marks.
+  const auto marked_count = [](const std::vector<ff7rt::lamps::Lamp>& v) {
+    uint32_t n = 0;
+    for (const auto& l : v) n += l.marked != 0;
+    return n;
+  };
+  const auto coloured = [](const ff7rt::lamps::Lamp& l) { return l.color[0] > 0 || l.color[1] > 0 || l.color[2] > 0; };
+  list.Clear();
+  list.Update(kalm_lamps, clip, pre, camera, 0.0, settings);
+  const uint32_t new_marked = marked_count(list.lamps());
+  for (uint32_t i = 1; i < settings.mark_updates; ++i) list.Update(kalm_lamps, clip, pre, camera, 0.0, settings);
+  const uint32_t last_marked = marked_count(list.lamps());
+  list.Update(kalm_lamps, clip, pre, camera, 0.0, settings);
+  const uint32_t after_marks = marked_count(list.lamps());
+  std::printf("new lamps: %u of 7 marked, %u still on their %u-th update, %u after it\n", new_marked, last_marked,
+              settings.mark_updates, after_marks);
+  Check(new_marked == 7 && last_marked == 7 && after_marks == 0,
+        "a new lamp is not marked for mark_updates updates, then unmarked");
+  // One gone (in view, no longer drawn): given on with no colour, marked, mark_updates updates, then not at all.
+  drawn.assign(kalm_lamps.begin() + 1, kalm_lamps.end());
+  list.Update(drawn, clip, pre, camera, 0.0, settings);
+  list.Update(drawn, clip, pre, camera, 0.0, settings);  // dropped on the second miss
+  const std::vector<ff7rt::lamps::Lamp> given_gone = list.given();
+  const bool gone_given = given_gone.size() == 7 && list.lamps().size() == 6 && !coloured(given_gone.back()) &&
+                          given_gone.back().marked != 0 && ff7rt::lamps::SameLight(given_gone.back(), kalm_lamps[0]);
+  for (uint32_t i = 1; i < settings.mark_updates; ++i) list.Update(drawn, clip, pre, camera, 0.0, settings);
+  const size_t given_last = list.given().size();
+  list.Update(drawn, clip, pre, camera, 0.0, settings);
+  const size_t given_after = list.given().size();
+  std::printf("a lamp gone: given %s; %zu given on the %u-th update since, %zu after it (%u gone)\n",
+              gone_given ? "with no colour, marked" : "WRONG", given_last, settings.mark_updates, given_after,
+              list.stats().gone);
+  Check(gone_given && given_last == 7 && given_after == 6 && list.stats().gone == 0,
+        "a lamp gone is not given with no colour and marked for mark_updates updates, then left out");
+  // Gone and drawn again: given once, with its colour, marked.
+  list.Update(drawn, clip, pre, camera, 0.0, settings);
+  list.Update(drawn, clip, pre, camera, 0.0, settings);
+  list.Update(kalm_lamps, clip, pre, camera, 0.0, settings);
+  uint32_t copies = 0;
+  bool back_marked = false, back_coloured = false;
+  for (const auto& l : list.given())
+    if (ff7rt::lamps::SameLight(l, kalm_lamps[0])) {
+      ++copies;
+      back_marked = l.marked != 0;
+      back_coloured = coloured(l);
+    }
+  std::printf("a lamp gone and drawn again: given %u time(s), %s, %s\n", copies, back_coloured ? "coloured" : "NO COLOUR",
+              back_marked ? "marked" : "NOT MARKED");
+  Check(copies == 1 && back_coloured && back_marked, "a lamp gone and drawn again is not given once, coloured, marked");
+  // A change of colour: past 2% marks it again, within it not.
+  for (uint32_t i = 0; i <= settings.mark_updates; ++i) list.Update(kalm_lamps, clip, pre, camera, 0.0, settings);
+  std::vector<ff7rt::lamps::Lamp> dimmer = kalm_lamps;
+  for (float& c : dimmer[1].color) c *= 0.99f;
+  list.Update(dimmer, clip, pre, camera, 0.0, settings);
+  const uint32_t small_change = marked_count(list.lamps());
+  for (float& c : dimmer[1].color) c *= 0.95f;
+  list.Update(dimmer, clip, pre, camera, 0.0, settings);
+  const uint32_t large_change = marked_count(list.lamps());
+  std::printf("a lamp's colour 1%% dimmer: %u marked; 5%% dimmer again: %u marked\n", small_change, large_change);
+  Check(small_change == 0 && large_change == 1, "a change of a lamp's colour does not mark it past 2% alone");
   if (g_failures == 0) std::printf("PASS\n");
   return g_failures == 0 ? 0 : 1;
 }

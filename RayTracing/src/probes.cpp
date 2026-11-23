@@ -59,11 +59,11 @@ ID3D12Resource* g_distance = nullptr;
 ID3D12Resource* g_state = nullptr;
 ID3D12Resource* g_constants = nullptr;
 uint8_t* g_constants_mapped = nullptr;
-ID3D12Resource* g_lamps = nullptr;  // the lamps' upload ring: kLampSlots slots of lamps::kMaxLamps
+ID3D12Resource* g_lamps = nullptr;  // the lamps' upload ring: kLampSlots slots of lamps::kMaxGiven
 uint8_t* g_lamps_mapped = nullptr;
 uint32_t g_lamps_next = 0;
 constexpr uint32_t kLampSlots = 256;
-constexpr uint64_t kLampSlotBytes = uint64_t{lamps::kMaxLamps} * sizeof(lamps::Lamp);
+constexpr uint64_t kLampSlotBytes = uint64_t{lamps::kMaxGiven} * sizeof(lamps::Lamp);
 uint32_t g_constants_next = 0;
 D3D12_GPU_VIRTUAL_ADDRESS g_constants_last = 0;  // the last update's constants (the blend's and the sampling's)
 D3D12_GPU_VIRTUAL_ADDRESS g_lamps_last = 0;      // ... and its lamps (lamps::Upload's; 0: none)
@@ -241,7 +241,7 @@ D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count) 
   if (g_lamps_mapped == nullptr || lamps == nullptr || count == 0) return 0;
   const uint32_t slot = g_lamps_next;
   g_lamps_next = (g_lamps_next + 1) % kLampSlots;
-  memcpy(g_lamps_mapped + slot * kLampSlotBytes, lamps, std::min(count, lamps::kMaxLamps) * sizeof(lamps::Lamp));
+  memcpy(g_lamps_mapped + slot * kLampSlotBytes, lamps, std::min(count, lamps::kMaxGiven) * sizeof(lamps::Lamp));
   return g_lamps->GetGPUVirtualAddress() + slot * kLampSlotBytes;
 }
 
@@ -303,7 +303,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   memcpy(k.centre, camera, sizeof(k.centre));
   k.normal_lift = settings.normal_lift;
   k.view_lift = settings.view_lift;
-  k.lamp_count = lamps != 0 ? std::min(lamp_count, lamps::kMaxLamps) : 0;
+  k.lamp_count = lamps != 0 ? std::min(lamp_count, lamps::kMaxGiven) : 0;
   k.too_near = settings.too_near;
   k.behind_margin = settings.behind_margin;
   {

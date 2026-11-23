@@ -387,7 +387,13 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiRays);
         ff7rt::probes::RecordBegin(list);
         ff7rt::probes::Settings settings = g_probe_settings;
-        switch (g_probes_test_state.load(std::memory_order_relaxed)) {  // the tests' key (addon.cpp)
+        // The lamps left out or given back by the tests' key (lamps build 4's A/B): every texel follows at the base
+        // hysteresis a while, as for a change of the sun's light.
+        static std::atomic<uint32_t> last_test_state{kProbesTestDefault};
+        const uint32_t test_state = g_probes_test_state.load(std::memory_order_relaxed);
+        if ((last_test_state.exchange(test_state) == kProbesTestNoLamps) != (test_state == kProbesTestNoLamps))
+          ff7rt::probes::LightChanged();
+        switch (test_state) {  // the tests' key (addon.cpp)
           case kProbesTestBuild7:
             settings.too_near = 0;
             settings.behind_margin = 0.1f;
@@ -898,6 +904,8 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
     ++w.updates;
     w.most_drawn = std::max(w.most_drawn, s.drawn);
     w.most_kept = std::max(w.most_kept, s.kept);
+    w.most_marked = std::max(w.most_marked, s.marked);
+    w.most_gone = std::max(w.most_gone, s.gone);
     w.dropped_in_view += s.dropped_in_view;
     w.dropped_far += s.dropped_far;
     w.dropped_old += s.dropped_old;
@@ -925,9 +933,12 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
                                : "");
       lines.push_back(line);
     }
-    if (g_probes_lamps && !g_kept_lamps.lamps().empty()) {
-      *count = static_cast<uint32_t>(g_kept_lamps.lamps().size());
-      *address = ff7rt::probes::UploadLamps(g_kept_lamps.lamps().data(), *count);
+    // The kept lamps and those lately gone (lamps build 4: their marks let the probes follow a lamp's coming and going);
+    // none in the tests' key's no-lamps state.
+    if (g_probes_lamps && g_probes_test_state.load(std::memory_order_relaxed) != kProbesTestNoLamps &&
+        !g_kept_lamps.given().empty()) {
+      *count = static_cast<uint32_t>(g_kept_lamps.given().size());
+      *address = ff7rt::probes::UploadLamps(g_kept_lamps.given().data(), *count);
       if (*address == 0) *count = 0;
     }
   }
