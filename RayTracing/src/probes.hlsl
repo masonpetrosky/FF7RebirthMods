@@ -85,7 +85,8 @@ struct Cascade {
   uint update_count;  // its probes updated this frame
   uint period;        // a probe updates on the frames its index modulo `period` is `phase`
   uint phase;
-  uint3 padding;
+  int z_shift;        // probes build 9: its lattice stands this many cells higher than centred on the camera's cell
+  uint2 padding;
 };
 cbuffer ProbeConstants : register(b2) {
   Cascade cascades[3];
@@ -116,7 +117,8 @@ static const uint kCascades = 3;
 static const uint kIrradianceSide = 8, kIrradianceInside = 6;  // texels: with a texel of border, inside it
 static const uint kDistanceSide = 16, kDistanceInside = 14;
 static const uint kIrradianceBytes = kIrradianceSide * kIrradianceSide * 8;
-static const uint kTexelMoments = 49152 * kIrradianceBytes;  // probes.hpp's kProbes maps, then 144 bytes a probe
+// Every probe's irradiance map (probes.hpp's kProbes of them), then each probe's texels' moments.
+static const uint kTexelMoments = kCascades * uint(kDims.x * kDims.y * kDims.z) * kIrradianceBytes;
 static const uint kMomentsBytes = 6 * 6 * 16;
 static const uint kDistanceBytes = kDistanceSide * kDistanceSide * 4;
 static const uint kStateBytes = 32;
@@ -312,7 +314,9 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
 // two cells; false where none does or none of their probes there is lit. A cascade's reach is measured from `centre`
 // (cells, each way: half its probes less two), not from its lattice: the lattice moves by whole cells, the camera
 // smoothly, and the reach stays a cell inside the lattice wherever the camera is in its cell (the plane of probes just
-// scrolled in is never reached; with the lift, the 8 probes round a point within it are all inside the lattice).
+// scrolled in is never reached; with the lift, the 8 probes round a point within it are all inside the lattice). A
+// lattice raised by z_shift cells reaches that much further up and less far down (probes build 9; ao.hlsl's RadiusAt
+// measures it alike).
 // `plane`: the surface's flat normal, for the pixels' sampling's probes behind it (CascadeIrradiance).
 static const float kShowLevel = 2000;  // nits over pi: the share view's white
 
@@ -322,7 +326,9 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3
   [unroll] for (uint ci = 0; ci < kCascades; ++ci) {
     if (taken >= 1) break;
     const Cascade c = cascades[ci];
-    const float3 reach = float3(kDims / 2 - 2) - abs(world - centre) / c.spacing;
+    const float3 offset = world - centre;
+    float3 reach = float3(kDims / 2 - 2) - abs(offset) / c.spacing;
+    reach.z += offset.z >= 0 ? c.z_shift : -c.z_shift;
     const float edge = min(min(reach.x, reach.y), reach.z);
     if (edge < 0.5) continue;
     const CascadeSums r = CascadeIrradiance(ci, world, n, v, plane);

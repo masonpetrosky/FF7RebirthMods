@@ -2310,6 +2310,72 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   Session 43 (docs/recon.md), PASSED: at session 42's white line the user: "Yeah the spikes are gone now"; the
   recording at the spot shows the teeth back with build 7's rules and the line clean with build 8 (the paint darkened
   below 0.8 of its median: 21% against 2.4%); the cost as before (our ambient light 0.845 ms).
+- *Probes build 9 (brief, 2026-11-22): the market's covered places.* As the composite shows it the market's darkest
+  tenth of the tiles is 1.197x the reference (Kalm 1.055x) and its 90th percentile +16.5% (the probes test's bounds on
+  Kalm 1.09x and +15%; this brief first said 1.15x). Where (`captures/covered_f7739`): rooms seen through the market
+  building's windows on both floors, The Hold's windows, inside the steel truss; the facades match. Why (the CPU
+  sampling over those tiles' 10,221 reference pixels): the 4 m probes carry 56% of their light and the 16 m probes
+  44%, because those rooms are 10-20 m above the camera and the 4 m cascade hands over to the 16 m one between 14 and
+  22 m up (32 x 32 x 16 probes a cascade: 6 cells of reach up and down, the last two a fade). The 4 m probes alone
+  would give 1.069x there, the 16 m alone 1.317x: probes 16 m apart cannot hold a room.
+  Candidates, measured before one is chosen: (a) deeper cascades, 32 x 32 x 24 or 32 x 32 x 32 (50% or 100% more probes
+  and update cost at the same periods); (b) the same probes with their vertical centre raised above the camera (more
+  reach up than down: what a camera sees is mostly at or above it); (c) (a) with the coarser cascades updated half as
+  often.
+  Checks, set before any data:
+  1. The market as the composite shows it: the darkest tenth at most 1.10x, the 90th percentile at most +15%, the 10th
+     at least -22%, the median within 6%.
+  2. Kalm: every check of the probes test within its bounds; the converged light within 2% of build 8's at the median
+     tile; the darkest tenth no worse than build 8's 1.055x by more than 0.02.
+  3. The cost: the probes' passes at most 0.15 ms more than build 8's on Kalm (the add-on's schedule).
+  4. The teeth stay gone: the market's panels' check (the 1st percentile at least 0.9 of the median).
+  5. GPU-based validation clean; every other test prints what its baseline printed.
+  Built 2026-11-22: (b), the 4 m cascade's lattice one cell higher (`kZShift` {0, 1, 0} in probes.hpp: Place, and each
+  cascade's reach in ProbesIrradiance and in the AO's RadiusAt that many cells longer up and shorter down). The
+  candidates first (`captures/covered_f7739`; the market as the composite shows it at the tiles' 10th, 50th and 90th
+  percentiles and the darkest tenth; the cost the probes' passes on the add-on's schedule):
+  - (a) and (c) fail the cost: on Kalm 1.40 ms with 32 x 32 x 24 probes a cascade, 1.63 ms with 32 x 32 x 32, 1.12 ms
+    with 32 x 32 x 24 and the coarser cascades every 16th frame, against 0.95 ms (check 3 allows 0.15 ms more). Their
+    light was not measured: the tests converge every probe every frame, a dispatch takes at most 65,535 groups (Trace a
+    row of groups a probe, Blend a group), and with 73,728 or 98,304 probes every probe stayed off without an error
+    (their timings were taken so, which makes them rough). `probes::Initialize` now refuses more probes a frame than a
+    dispatch takes.
+  - (b), one cell and two: the market -16.7%, -1.5%, +13.6%, 1.170x and -17.1%, -2.1%, +12.6%, 1.147x (build 8
+    -15.4%, -0.2%, +16.5%, 1.197x); the probes' own light in the darkest tenth 1.646x and 1.582x (build 8 1.810x); Kalm
+    as build 8 to three digits with either (-21.5%, -4.4%, +8.9%, 1.055x); the cost the same (the market 0.700 ms
+    raised one cell or two, 0.706 ms not raised, in one session).
+  - Looking down (`probes_test --probes-up 1000`: the probes' centre 10 m above the camera, so that the market's
+    surfaces lie below it as from a higher camera; the probes' own light the measure, since the AO still follows the
+    View): the darkest tenth 1.582x not raised, 1.583x raised one cell, 1.657x raised two. Raised two cells the 4 m
+    cascade's full share reaches only 6 m below the camera (14 m not raised, 10 m raised one): a view from above hands
+    what lies below it to the 16 m probes.
+  - The AO's radius instead (ProbesAoSpacing 1.25 and 1.5, raised two cells): the market's darkest tenth 1.104x and
+    1.049x, but Kalm's 10th percentile -24.9% and -27.9% (the probes test's bound -25%; build 8 -21.5%): the longer AO
+    darkens Kalm's tiles that are already too dark as much as the market's covered places.
+  Chosen: one cell; two take 2.3 points more off the market's darkest tenth at the price of the views from above.
+  The darkest tenth taken apart again (its 10,221 reference pixels, the CPU sampling of the converged probes with the
+  test's AO picture): the 4 m probes carry 73% of the light there (build 8 56%), the probes' own light 1.61x the
+  reference (1.80x), as the composite shows it 1.17x (1.19x). The composite gains less than the probes because the AO's
+  radius follows them down to 4 m, so it darkens those rooms less (with the AO alone, 1.11x against 1.14x). Where the
+  4 m probes' share is still under 1 (55% of those pixels; 78% in build 8), the reach sideways is the limit at 40% of
+  them (build 8 29%: the 4 m probes' full share ends 46 m off along x or y, and 19% of the pixels lie past 54 m,
+  beyond them) and the height at 15% (build 8 49%; the brief's "why" above saw only the height). The 4 m probes alone,
+  where they reach, would give 1.13x.
+  Against the checks:
+  1. FAILED as set: the market's darkest tenth 1.170x (bound 1.10x; build 8 1.197x). The rest PASSED: the 90th
+     percentile +13.6% (bound +15%; build 8 +16.5%), the 10th -16.7% (bound -22%), the median -1.5% (bound 6%). What is
+     left is mostly the reach sideways, which neither a raise nor deeper cascades give.
+  2. PASSED: Kalm, every check of the probes test passes; the converged light 1.0000 of build 8's at the median tile
+     (0.9999 and 1.0001 at the 10th and 90th percentiles, no pixel moved by 1%), the darkest tenth 1.055x (the same).
+  3. PASSED: the probes' passes on Kalm 0.946 ms raised, 0.938 ms not raised, 0.947 ms raised again (one session).
+  4. PASSED: the market's panels, the light's 1st percentile 0.985 of its median (build 8 0.985).
+  5. PASSED: all 24 tests under GPU-based validation and without it; every other test prints what its baseline
+     printed, the probes test what the raise moves (39 more of Kalm's 4 m probes moved off a surface, its measures in
+     the fourth digit) and its cost check's new form.
+  Also: the market's converged light (the probes' own) 0.992 of build 8's at the median tile, 0.936 at the 10th
+  percentile: the raise darkens the high covered places and moves little else. The probes test's cost check for build
+  7 now takes the median of five timings of each, interleaved: one timing spread as much as its 0.03 ms bound (build 6's
+  code 1.007 and 0.980 ms in one run).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

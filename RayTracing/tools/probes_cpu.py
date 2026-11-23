@@ -29,10 +29,13 @@ class Dump:
         # The probes' behind margin (probes build 8's Settings; a dump before it: build 7's 0.1).
         self.behind_margin = float(self.info["behind_margin"][0]) if "behind_margin" in self.info else 0.1
         self.origins = np.zeros((3, 3), np.int64)
+        self.z_shift = np.zeros(3)  # probes build 9's kZShift (a dump before it: none)
         for c in self.info["cascade"]:
             parts = c.split()
             ci = int(parts[0])
             self.origins[ci] = [int(parts[2]), int(parts[3]), int(parts[4])]
+            if "z_shift" in parts:
+                self.z_shift[ci] = float(parts[parts.index("z_shift") + 1])
         st = np.fromfile(prefix + "_state.bin", dtype=np.uint32).reshape(-1, 8)
         self.offset = st[:, 0:3].view(np.float32).astype(np.float64)
         self.flags = st[:, 3]
@@ -137,7 +140,9 @@ def irradiance(dump, world, n, v, plane, all_probes=False, keep_terms=False):
     taken = np.zeros(N)
     first_terms = None
     for ci in range(3):
-        reach = (KDIMS // 2 - 2) - np.abs(world - dump.camera) / SPACING[ci]
+        off = world - dump.camera
+        reach = (KDIMS // 2 - 2) - np.abs(off) / SPACING[ci]
+        reach[..., 2] += np.where(off[..., 2] >= 0, dump.z_shift[ci], -dump.z_shift[ci])  # probes build 9
         edge = reach.min(-1)
         live = (edge >= 0.5) & (taken < 1)
         front, front_w, behind, behind_w, terms = cascade(dump, ci, world, n, v, plane, all_probes, keep_terms)

@@ -46,6 +46,11 @@
 //   the market's: tools/export_chains_f7739.sh, its other inputs as its header says]
 //   [--too-near <cm>] [--behind-margin <spacings>]: probes build 8's settings (probes::Settings; 0 and 0.1 are build
 //   7's rules)
+//   [--ao-spacing <k>]: the AO's radius k times the probes' spacing (the add-on's ProbesAoSpacing, 1.0) wherever the
+//   light is measured as the composite shows it
+//   [--probes-up <cm>]: the probes placed round a point that far above the camera, the pixels, the AO and the
+//   references as they are: the view's surfaces below the probes' centre as from a higher camera (probes build 9's
+//   raised lattices looking down); the probes' own light is the measure then, since the AO still follows the View
 //   [--light-only <prefix> [--above <name> <x0> <y0> <z> <step> <columns> <rows> <down|up[-normals]>]...]: no checks;
 //   the probes converged, then their light at every pixel (<prefix>_light.bin, _ddgi.bin, _behind.bin: float4 E / pi
 //   and .w), their buffers (_state.bin, _distance.bin, _irradiance.bin, the last update's _fixed_rays.bin) and what
@@ -150,11 +155,15 @@ int main(int argc, char** argv) {
     uint32_t columns, rows, up;
   };
   std::vector<AboveGrid> above;
-  // Probes build 8's settings (probes::Settings), for experiments: --too-near <cm> (0: none, build 7's),
-  // --behind-margin <spacings> (build 7's 0.1).
+  // For experiments (the header's): probes build 8's settings (--too-near, --behind-margin), the AO's radius
+  // (--ao-spacing), the probes' centre raised (--probes-up, below at the camera).
   ff7rt::probes::Settings build8;
+  float ao_spacing = 1.0f;
+  float probes_up = 0.0f;
   for (int i = 11; i < argc; ++i) {
     if (std::string(argv[i]) == "--light-only" && i + 1 < argc) light_only = argv[++i];
+    if (std::string(argv[i]) == "--probes-up" && i + 1 < argc) probes_up = static_cast<float>(std::atof(argv[++i]));
+    if (std::string(argv[i]) == "--ao-spacing" && i + 1 < argc) ao_spacing = static_cast<float>(std::atof(argv[++i]));
     if (std::string(argv[i]) == "--too-near" && i + 1 < argc) build8.too_near = static_cast<float>(std::atof(argv[++i]));
     if (std::string(argv[i]) == "--behind-margin" && i + 1 < argc)
       build8.behind_margin = static_cast<float>(std::atof(argv[++i]));
@@ -275,6 +284,14 @@ int main(int argc, char** argv) {
   }
   for (int a = 0; a < 3; ++a) camera[a] = translated_camera[a] - pre[a];
   std::printf("the camera: %.0f %.0f %.0f cm (world)\n", camera[0], camera[1], camera[2]);
+  // --probes-up <cm>: the probes placed round a point that far above the camera (the pixels, the AO and the references
+  // as they are): the view's surfaces then lie below the probes' centre as from a camera that much higher (probes
+  // build 9's raised lattices, looking down). The probes' own light is the measure then (the AO follows the View).
+  if (probes_up != 0) {
+    camera[2] += probes_up;
+    std::printf("the probes placed round %.0f %.0f %.0f cm (--probes-up %.0f)\n", camera[0], camera[1], camera[2],
+                probes_up);
+  }
 
   // The tests' passes (tests/gi_reference.hlsl): their root signature, the reference of every bounce, the faces the
   // camera sees.
@@ -552,7 +569,7 @@ int main(int argc, char** argv) {
          << "\ngbuffer_b " << argv[6] << "\n";
     for (uint32_t c = 0; c < ff7rt::probes::kCascades; ++c)
       info << "cascade " << c << " origin " << origins[c][0] << " " << origins[c][1] << " " << origins[c][2]
-           << " spacing " << ff7rt::probes::kSpacing[c] << "\n";
+           << " spacing " << ff7rt::probes::kSpacing[c] << " z_shift " << ff7rt::probes::kZShift[c] << "\n";
     written = written && info.good();
     std::printf("--light-only: the converged light (the default, DDGI's, the share behind) and the probes' buffers %s "
                 "%s_*\n",
@@ -960,8 +977,8 @@ int main(int argc, char** argv) {
     ao.ao_trace_mask = mask;
     memcpy(ao.alpha_limits, in.alpha_limits, sizeof(ao.alpha_limits));
     if (spacing_rule) {
-      ao.ao_probe_spacing_factor = 1.0f;  // ProbesAoSpacing's default
-      ff7rt::probes::CascadesForAo(ao.ao_probe_spacings, ao.ao_probe_reach);
+      ao.ao_probe_spacing_factor = ao_spacing;  // ProbesAoSpacing (its default 1.0; --ao-spacing)
+      ff7rt::probes::CascadesForAo(ao.ao_probe_spacings, ao.ao_probe_reach, ao.ao_probe_z_shift);
     }
     return ao;
   };
@@ -994,9 +1011,11 @@ int main(int argc, char** argv) {
         double h[4];
         for (int i = 0; i < 4; ++i) h[i] = ndc[0] * rows[0][i] + ndc[1] * rows[1][i] + z * rows[2][i] + rows[3][i];
         double edge = 1e30;
-        for (int a = 0; a < 3; ++a)
-          edge = std::min(edge, (ff7rt::probes::kDims[a] / 2 - 2) -
-                                    std::fabs(h[a] / h[3] - translated_camera[a]) / ff7rt::probes::kSpacing[0]);
+        for (int a = 0; a < 3; ++a) {
+          const double offset = h[a] / h[3] - translated_camera[a];
+          const int shift = a == 2 ? (offset >= 0 ? ff7rt::probes::kZShift[0] : -ff7rt::probes::kZShift[0]) : 0;
+          edge = std::min(edge, (ff7rt::probes::kDims[a] / 2 - 2 + shift) - std::fabs(offset) / ff7rt::probes::kSpacing[0]);
+        }
         if (rule[p] > fixed[p] + 1e-6f) ++lighter;
         if (edge >= 2.5) {
           ++near_pixels;
@@ -1998,15 +2017,22 @@ int main(int argc, char** argv) {
       }
       return ms;
     };
-    const double fixed_ms = timed(fixed_schedule), adaptive_ms = timed(game_schedule), fixed_again = timed(fixed_schedule);
-    std::printf("probes build 7's 5. the cost (the mean of 16 frames, the add-on's schedule): the probes' passes %.3f "
-                "ms with each texel's own hysteresis, %.3f and %.3f ms with build 6's\n",
-                adaptive_ms, fixed_ms, fixed_again);
+    // Five of each, interleaved, and their medians: one timing alone spreads as much as the bound (probes build 9's
+    // runs: build 6's code timed twice in one run 1.007 and 0.980 ms).
+    std::vector<double> fixed_runs, adaptive_runs;
+    for (int r = 0; r < 5; ++r) {
+      fixed_runs.push_back(timed(fixed_schedule));
+      adaptive_runs.push_back(timed(game_schedule));
+    }
+    const double fixed_ms = Percentile(fixed_runs, 0.5), adaptive_ms = Percentile(adaptive_runs, 0.5);
+    std::printf("probes build 7's 5. the cost (the mean of 16 frames, the add-on's schedule; the median of 5, "
+                "interleaved): the probes' passes %.3f ms with each texel's own hysteresis, %.3f ms with build 6's (its "
+                "five %.3f-%.3f ms)\n",
+                adaptive_ms, fixed_ms, Percentile(fixed_runs, 0), Percentile(fixed_runs, 1));
     if (gbv)
       std::printf("  (not judged under GPU-based validation: its timings spread more than the bound)\n");
     else
-      check(adaptive_ms - std::min(fixed_ms, fixed_again) <= 0.03,
-            "the texels' own hysteresis costs the probes more than 0.03 ms");
+      check(adaptive_ms - fixed_ms <= 0.03, "the texels' own hysteresis costs the probes more than 0.03 ms");
     queries->Release();
     stamps->Release();
   }

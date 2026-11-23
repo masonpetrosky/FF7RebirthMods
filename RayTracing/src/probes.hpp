@@ -18,17 +18,26 @@
 namespace ff7rt::probes {
 
 constexpr uint32_t kCascades = 3;
-constexpr int kDims[3] = {32, 32, 16};  // probes across, across, up
-constexpr uint32_t kProbesPerCascade = 32 * 32 * 16;
+constexpr int kDims[3] = {32, 32, 16};  // probes across, across, up (probes.hlsl's kDims, the same)
+constexpr uint32_t kProbesPerCascade = static_cast<uint32_t>(kDims[0] * kDims[1] * kDims[2]);
 constexpr uint32_t kProbes = kCascades * kProbesPerCascade;
 constexpr float kSpacing[kCascades] = {100.0f, 400.0f, 1600.0f};  // cm
+// Probes build 9 (docs/plan.md, the market's covered places): each cascade's lattice stands kZShift cells higher than
+// centred on the camera's cell, so it reaches that much further up and less far down (what a camera sees is mostly at
+// or above it: the market's upper floors 10-20 m up were in the 4 m cascade's fade to the 16 m one, whose probes
+// cannot hold a room). The 4 m cascade's full share ends 18 m up and 10 m down (centred, 14 m both ways; two cells
+// would leave 6 m below, too little for a view from above). The 1 m and 16 m cascades stay centred.
+constexpr int kZShift[kCascades] = {0, 1, 0};
 static_assert(kCascades == 3, "ao.hlsl's RadiusAt takes three cascades");
 
 // For the AO's radius while the probes light the picture (ao.hlsl, RadiusAt; the probes' build 5): the cascades'
-// spacings (cm) and their reach, kDims / 2 - 2 cells each way from the camera, as probes.hlsl's ProbesIrradiance measures
-// it.
-inline void CascadesForAo(float spacings[kCascades], float reach[3]) {
-  for (uint32_t c = 0; c < kCascades; ++c) spacings[c] = kSpacing[c];
+// spacings (cm), their reach, kDims / 2 - 2 cells each way from the camera, and each one's kZShift (cells added to its
+// reach up, taken from its reach down), as probes.hlsl's ProbesIrradiance measures it.
+inline void CascadesForAo(float spacings[kCascades], float reach[3], float z_shift[kCascades]) {
+  for (uint32_t c = 0; c < kCascades; ++c) {
+    spacings[c] = kSpacing[c];
+    z_shift[c] = static_cast<float>(kZShift[c]);
+  }
   for (int a = 0; a < 3; ++a) reach[a] = static_cast<float>(kDims[a] / 2 - 2);
 }
 constexpr uint32_t kIrradianceBytes = 8 * 8 * 8, kDistanceBytes = 16 * 16 * 4, kStateBytes = 32, kRayBytes = 16;

@@ -447,7 +447,7 @@ int main(int argc, char** argv) {
     // the AO's timing), our AO with it; its GPU time read back.
     if (!ao_expected.empty()) {
       ff7rt::capture::ListWork ao_work;
-      ff7rt::capture::Manager::SceneView ao_scene;
+      ff7rt::capture::Manager::SceneView framed_scene;
       PixelPassResult ao_framed;
       std::string ao_framed_why;
       const uint64_t ao_ns = manager.stats().gpu_ns[ff7rt::capture::Manager::kAoPass];
@@ -456,10 +456,10 @@ int main(int argc, char** argv) {
         ao_framed = CheckPixelPass(
             gpu, game.arena, stand_in, ao_in, depth, gbuffer, gbuffer_b, nullptr, ao_texture, width, height, &ao_framed_why,
             [&](ID3D12GraphicsCommandList* list, ff7rt::screen::Inputs* pass_in) {
-              if (!manager.AtLightDraw(list, &ao_work, ao_in.view, key, &ao_scene, &ao_framed_why,
+              if (!manager.AtLightDraw(list, &ao_work, ao_in.view, key, &framed_scene, &ao_framed_why,
                                        ff7rt::capture::Manager::kAoPass))
                 return false;
-              pass_in->TakeScene(ao_scene);
+              pass_in->TakeScene(framed_scene);
               return true;
             },
             [&](ID3D12GraphicsCommandList* list, ff7rt::screen::Inputs*) {

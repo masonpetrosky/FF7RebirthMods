@@ -43,6 +43,7 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
     memcpy(constants + 13, in.ao_probe_spacings, 12);
     memcpy(constants + 16, in.ao_probe_reach, 12);
     constants[19] = in.ao_trace_mask;
+    memcpy(constants + 20, in.ao_probe_z_shift, 12);
   }
   memcpy(constants + 5, in.alpha_limits, sizeof(in.alpha_limits));
   constants[10] = in.sample_cell;

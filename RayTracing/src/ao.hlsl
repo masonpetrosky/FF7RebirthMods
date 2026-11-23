@@ -65,6 +65,7 @@ cbuffer Constants : register(b0, space99) {  // src/screen_pass.cpp, PackConstan
   float3 probe_spacings;  // cm, the cascades' from the finest
   float3 probe_reach;     // cells each way from the camera (the probes' centre): kDims / 2 - 2
   uint trace_mask;        // the instances the rays meet: 0 what casts (kCasters); the tests' 0x02, the environment alone
+  float3 probe_z_shift;   // cells each cascade's lattice stands higher (probes.hpp's kZShift): more reach up, less down
 };
 
 #include "alpha.hlsli"
@@ -82,12 +83,15 @@ static const uint kCasters = 0x01;  // InstanceMask bit of what casts (draws.hpp
 // Where the finest alone serves (the near field) it is exactly probe_spacing_factor times its spacing.
 float RadiusAt(float3 surface) {
   if (!(probe_spacing_factor > 0)) return radius;
-  const float3 away = abs(surface - ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz);
+  const float3 offset = surface - ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float3 away = abs(offset);
   const float spacings[3] = {probe_spacings.x, probe_spacings.y, probe_spacings.z};
+  const float shifts[3] = {probe_z_shift.x, probe_z_shift.y, probe_z_shift.z};
   float spacing = 0, taken = 0;
   [unroll] for (uint c = 0; c < 3; ++c) {
     if (taken >= 1) break;
-    const float3 reach = probe_reach - away / spacings[c];
+    float3 reach = probe_reach - away / spacings[c];
+    reach.z += offset.z >= 0 ? shifts[c] : -shifts[c];
     const float edge = min(min(reach.x, reach.y), reach.z);
     if (edge < 0.5) continue;
     const float share = saturate((edge - 0.5) * 0.5) * (1 - taken);

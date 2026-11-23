@@ -20,7 +20,8 @@ struct CascadeConstants {
   int32_t origin[3];
   float spacing;
   uint32_t first_probe, update_first, update_count, period, phase;
-  uint32_t padding[3];
+  int32_t z_shift;  // probes build 9: kZShift's
+  uint32_t padding[2];
 };
 static_assert(sizeof(CascadeConstants) == 48, "probes.hlsl's Cascade");
 struct ProbeConstants {
@@ -134,6 +135,14 @@ void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_
 
 bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, std::string* error) {
   Shutdown();
+  // A frame's probes are one dispatch's groups (Trace: a row of groups a probe; Blend: a group a probe), so at most
+  // 65535 of them (probes build 9: deeper cascades, every probe updated a frame as the tests converge them, left every
+  // probe off without a word).
+  if (max_updated > D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION) {
+    *error = "the probes updated a frame (" + std::to_string(max_updated) + ") are more than a dispatch's " +
+             std::to_string(D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION) + " groups";
+    return false;
+  }
   static const D3D12_DESCRIPTOR_RANGE1 ranges[4] = {
       {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, kVolatile, 0},
       {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, kVolatile, 0},
@@ -167,8 +176,8 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_rays = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT,
                                uint64_t{max_updated} * (g_max_rays + kFixedRays) * kRayBytes, uav,
                                D3D12_RESOURCE_STATE_COMMON);
-  // The irradiance maps, then each probe's texels' moments (probes.hlsl, kTexelMoments: probes build 7).
-  static_assert(kProbes == 49152, "probes.hlsl's kTexelMoments");
+  // The irradiance maps, then each probe's texels' moments (probes.hlsl, kTexelMoments, from the same kDims: probes
+  // build 7).
   g_irradiance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT,
                                      uint64_t{kProbes} * (kIrradianceBytes + kMomentsBytes), uav,
                                      D3D12_RESOURCE_STATE_COMMON);
@@ -250,7 +259,7 @@ uint32_t UpdatedCount(const Settings& settings) {
 void Place(const float camera[3], int origins[kCascades][3]) {
   for (uint32_t c = 0; c < kCascades; ++c)
     for (int a = 0; a < 3; ++a)
-      origins[c][a] = static_cast<int>(std::floor(camera[a] / kSpacing[c])) - kDims[a] / 2;
+      origins[c][a] = static_cast<int>(std::floor(camera[a] / kSpacing[c])) - kDims[a] / 2 + (a == 2 ? kZShift[c] : 0);
 }
 
 void RecordBegin(ID3D12GraphicsCommandList* list) {
@@ -274,6 +283,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
     const uint32_t period = std::max(settings.periods[c], 1u);
     CascadeConstants& cc = k.cascades[c];
     memcpy(cc.origin, origins[c], sizeof(cc.origin));
+    cc.z_shift = kZShift[c];
     cc.spacing = kSpacing[c];
     cc.first_probe = c * kProbesPerCascade;
     cc.update_first = first;

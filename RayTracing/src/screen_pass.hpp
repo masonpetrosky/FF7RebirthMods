@@ -66,8 +66,8 @@ struct Inputs {
   uint32_t ao_rays = 2, ao_frame = 0;
   // kAo while stage 5's probes light the picture (the probes' build 5): the radius ao_probe_spacing_factor times the
   // spacing of the probe cascades that serve each point (ao.hlsl's RadiusAt; their spacings and their reach, kDims / 2
-  // - 2 cells each way, from src/probes.hpp's CascadesForAo); 0: ao_radius.
-  float ao_probe_spacing_factor = 0.0f, ao_probe_spacings[3] = {}, ao_probe_reach[3] = {};
+  // - 2 cells each way, and each cascade's z shift, from src/probes.hpp's CascadesForAo); 0: ao_radius.
+  float ao_probe_spacing_factor = 0.0f, ao_probe_spacings[3] = {}, ao_probe_reach[3] = {}, ao_probe_z_shift[3] = {};
   // kAo: the instances its rays meet (0: what casts, the add-on's; the tests' 0x02: the environment alone).
   uint32_t ao_trace_mask = 0;
   // A rectangle of its own (kAo: the game's resolve's viewport, scissored to it): our triangle covers what the resolve
@@ -104,9 +104,9 @@ struct Inputs {
 
 // The shaders' constants (b0 space99): sun_shadow.hlsl's eight, or ao.hlsl's ten, then the sampling's two ([10] the
 // cell, [11] the slots); [4] (out_pitch, the compute forms' only) is 0; then ao.hlsl's probe cascades ([12] the spacing
-// factor, [13-15] the spacings, [16-18] the reach, [19] the trace mask). The offline test's compute forms take the same
-// with their pitch in [4].
-constexpr uint32_t kConstants = 20;
+// factor, [13-15] the spacings, [16-18] the reach, [19] the trace mask, [20-22] the cascades' z shifts). The offline
+// test's compute forms take the same with their pitch in [4].
+constexpr uint32_t kConstants = 23;
 void PackConstants(const Inputs& in, uint32_t constants[kConstants]);
 
 class Pass {

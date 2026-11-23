@@ -976,7 +976,7 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   in.ao_radius = g_ao_radius;
   if (ProbesLight()) {  // the probes hold the larger enclosures: the AO the occlusion finer than they are at each point
     in.ao_probe_spacing_factor = g_probes_ao_spacing;
-    ff7rt::probes::CascadesForAo(in.ao_probe_spacings, in.ao_probe_reach);
+    ff7rt::probes::CascadesForAo(in.ao_probe_spacings, in.ao_probe_reach, in.ao_probe_z_shift);
   }
   in.ao_normal_bias = g_ao_normal_bias;
   in.ao_normal_scale = g_ao_normal_scale;

@@ -1705,7 +1705,8 @@ distance, irradiance, the last update's fixed rays), and `--above` traces our en
 or up (`tests/gi_reference.hlsl`, Above: the hit's height and normal or its faces). `tools/probes_cpu.py` samples the
 probes on the CPU from such a dump, every probe's terms kept: on 115,000 deck pixels it gives the GPU's light to 1e-7
 at the median (`tools/probes_validate.py`); `tools/probes_surface_map.py` maps the light on an `--above` grid's real
-surfaces and takes a point apart (`--pick`).
+surfaces and takes a point apart (`--pick`), and `tools/probes_pick.py` takes a view pixel apart the same way, cascade
+by cascade (its reach and share, each of its 8 probes' terms).
 - The deck's top is at z = -700.0 cm, the painted bands 1.5 cm higher; -700 is a plane of the 1 m lattice, so the whole
   layer of the finest probes there sits on the floor. Relocation lifts most of them 19-21 or 39-40 cm (its 20 cm steps).
 - The solar panels south of the camera (their tops at -692.8, 8 cm over the deck) hold their layer in the gap: the

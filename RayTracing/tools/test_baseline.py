@@ -118,4 +118,5 @@ def main():
     return 1 if differ else 0
 
 
-sys.exit(main())
+if __name__ == "__main__":  # importable for its normal_lines (a whole test's diff)
+    sys.exit(main())
