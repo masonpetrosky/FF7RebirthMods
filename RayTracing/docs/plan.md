@@ -2685,6 +2685,22 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   one hit against 1.0, 1.635 with two against 1.5), PASSED on the market (0.748, 1.027). 2 still PASSED with two
   hits (the market 1.039x, Kalm 1.001x as stage A converges them). Open: the market's far rooms at night (their
   adaptive probes are not filtered), the clamp's darkening at night, Integrate's 0.33 ms.
+  Stage C, the AO (2026-11-23, `captures/screenprobesC`; stage A's converged light, 32 rays, two hits, as the composite
+  would show it through the probes' path, AO x multi-bounce x B, our AO converged at a fixed radius, against B as it
+  is): Kalm -5.9%, -1.9%, +1.7% and 1.001x with none; -12.3%, -5.0%, -1.0%, 0.953x with 25 cm; -18.6%, -6.7%, -1.9%,
+  0.903x with 50 cm; -25.3%, -8.8%, -2.3%, 0.822x with 100 cm; the market -6.2%, -0.5%, +4.0%, 1.041x with none,
+  -8.2%, -1.6%, +3.0%, 1.023x with 25 cm, darker still with more. The probes' rays see the occlusion; an AO counts it
+  twice. Decided: no AO on the screen probes' light (the composite's kOurs path, B as it is).
+  Stage D, built (2026-11-23): GiMode 4 in the add-on. The probes trace and blend as in GiMode 3 (the screen probes'
+  cache); then at SampleGI's dispatch the screen probes write B (made at the first dispatch for its view rect; a larger
+  view later, or a failure, leaves the probes alone, logged), or with ScreenProbesKey pressed the probes' own pixels'
+  light as in GiMode 3. The composite has two clones, kProbes and kOurs, and the one bound follows which light shows,
+  so the key is an A/B of the two at once; our AO keeps its own radius while the screen probes show (ProbesLight).
+  Their history is taken afresh after a frame without them (Settings::fresh). ini: ScreenProbesKey (0; F1 in test
+  sessions), ScreenProbeRays 32, ScreenProbeHits 2. The label names "ours (screen probes)" or "ours (the probes)".
+  In game next (session 45, an open A/B by F1 with the label on): check 4 (no flicker beyond the probes' own), the
+  cost in the log's "their light at the pixels", and the eye on covered places, rooms seen through windows, the
+  lamps at night, and what moving the camera does to them.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

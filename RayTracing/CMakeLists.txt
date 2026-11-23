@@ -164,7 +164,7 @@ add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp sr
             src/addon_overlay.cpp
             src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
-            src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp
+            src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/screen_probes.cpp
             ${CMAKE_CURRENT_BINARY_DIR}/version.rc
             ${SHADER_HEADERS})
 target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR} third_party/reshade third_party/imgui)

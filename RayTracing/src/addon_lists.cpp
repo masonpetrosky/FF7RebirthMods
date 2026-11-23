@@ -155,9 +155,12 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
   }
   // Stage 5: while our ambient light is on, the composite's clone (its shader patched) after the game's bind; the
   // list's current pipeline the clone, so our passes put it back after theirs.
+  // GiMode=4: the clone for B as it is while the screen probes show (their light takes no AO).
   if (data->current.clone != 0 && data->usable && g_gi_on.load(std::memory_order_relaxed)) {
-    cmd_list->bind_pipeline(stages, reshade::api::pipeline{data->current.clone});
-    data->current_pipeline = data->current.clone;
+    const uint64_t clone =
+        data->current.clone_ours != 0 && ScreenProbesShown() ? data->current.clone_ours : data->current.clone;
+    cmd_list->bind_pipeline(stages, reshade::api::pipeline{clone});
+    data->current_pipeline = clone;
     ++g_clone_binds;
   }
 }

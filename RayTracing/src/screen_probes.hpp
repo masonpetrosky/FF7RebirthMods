@@ -29,6 +29,7 @@ struct Settings {
   bool temporal = true;       // stage B: each pixel's light blended with its last frames' (off: this frame's alone)
   bool fixed_placing = false, fixed_rays = false;  // tests only: the placing or the rays the same every frame
   uint32_t rays = 64;                              // a probe's rays a frame: 64 or 32 (the cost's)
+  bool fresh = false;  // this frame's light without the history (the add-on: the first frame after a frame without)
 };
 
 // One frame's probes and their light at the pixels (in.frame picks the placing and the rays' jitter): into B through

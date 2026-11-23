@@ -136,13 +136,13 @@ const char* GiModeName(ff7rt::gi::Mode mode) {
          : mode == ff7rt::gi::Mode::kLight ? "our first light (one bounce of the sun, and the sky fitted to the bake)"
          : mode == ff7rt::gi::Mode::kProbes
              ? "the probes' light (every bounce of the sun and of the sky fitted to the bake)"
+         : mode == ff7rt::gi::Mode::kScreenProbes
+             ? "the screen probes' light (gathered on the surfaces seen, the probes for the later bounces)"
              : "nothing";
 }
 
-// Our first light and the probes trace the view's scene.
-bool GiTraces() {
-  return g_gi_enabled && (g_gi_mode == ff7rt::gi::Mode::kLight || g_gi_mode == ff7rt::gi::Mode::kProbes);
-}
+// Our first light and the probes (and the screen probes over them) trace the view's scene.
+bool GiTraces() { return g_gi_enabled && (g_gi_mode == ff7rt::gi::Mode::kLight || ProbesMode()); }
 
 // The sky's lowest and highest colour (nits, per channel) over a log window, read at every present: how steady it is
 // while the camera turns (build 2's check).
@@ -301,7 +301,7 @@ void OnInitDevice(device* dev) {
       text += "; the ambient light's pass not available: " + gi_error;
     }
   }
-  if (g_gi_enabled && g_gi_mode == ff7rt::gi::Mode::kProbes && !g_probes_ready) {
+  if (g_gi_enabled && ProbesMode() && !g_probes_ready) {
     std::string probes_error;
     if (ff7rt::probes::Initialize(native, ff7rt::probes::UpdatedCount(g_probe_settings), g_probe_settings.rays,
                                   &probes_error))
@@ -337,6 +337,9 @@ void OnDestroyDevice(device*) {
   ff7rt::survey::Shutdown();
   g_gi_ready = false;
   ff7rt::gi::Shutdown();
+  g_screen_probes_ready = false;  // before the probes: their passes are on the probes' root signature
+  g_screen_probes_failed = false;
+  ff7rt::screen_probes::Shutdown();
   g_probes_ready = false;
   ff7rt::probes::Shutdown();
   g_fit_ready = false;
@@ -385,6 +388,13 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     g_ao_enabled = !g_ao_enabled;
     SceneOnForOurs();
     Log(reshade::log::level::info, g_ao_enabled ? "AO: ours (ray traced)." : "AO: the game's.");
+  }
+  static bool screen_probes_key_down = false;
+  if (g_gi_mode == ff7rt::gi::Mode::kScreenProbes && g_screen_probes_key != 0 &&
+      KeyPressed(g_screen_probes_key, screen_probes_key_down)) {
+    g_screen_probes_on = !g_screen_probes_on;
+    Log(reshade::log::level::info, g_screen_probes_on ? "Our ambient light: the screen probes (over the probes)."
+                                                      : "Our ambient light: the probes alone.");
   }
   static bool probes_test_key_down = false;
   if (g_probes_test_key != 0 && KeyPressed(g_probes_test_key, probes_test_key_down)) {
@@ -742,7 +752,12 @@ void Initialize(HMODULE module) {
   g_gi_enabled = ReadIniInt(L"Gi", 0) != 0;
   g_gi_on = g_gi_enabled && ReadIniInt(L"GiOn", 0) != 0;
   g_gi_key = std::clamp(ReadIniInt(L"GiKey", VK_F2), 0, 255);
-  g_gi_mode = static_cast<ff7rt::gi::Mode>(std::clamp(ReadIniInt(L"GiMode", 1), 0, 3));
+  g_gi_mode = static_cast<ff7rt::gi::Mode>(std::clamp(ReadIniInt(L"GiMode", 1), 0, 4));
+  // GiMode=4's screen probes (stage D): their key (0: none) and settings (32 rays a probe and two traced hits: the
+  // measured cost and the market's covered places; docs/plan.md, "Screen probes, the build").
+  g_screen_probes_key = std::clamp(ReadIniInt(L"ScreenProbesKey", 0), 0, 255);
+  g_screen_settings.rays = ReadIniInt(L"ScreenProbeRays", 32) <= 32 ? 32u : 64u;
+  g_screen_settings.hits = std::clamp(ReadIniInt(L"ScreenProbeHits", 2), 1, 2);
   g_gi_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"GiRays", 1), 1, 16));
   g_gi_reuse = ReadIniInt(L"GiReuse", 1) != 0;
   g_probe_settings.rays = static_cast<uint32_t>(
@@ -785,8 +800,14 @@ void Initialize(HMODULE module) {
                       : std::string("ambient light ") + (g_gi_on ? "ours" : "the game's") + " at the start (key " +
                             std::to_string(g_gi_key) + "), our pass writing " + GiModeName(g_gi_mode) +
                             (!GiTraces() ? std::string()
-                             : g_gi_mode == ff7rt::gi::Mode::kProbes
-                                 ? ", " + std::to_string(ff7rt::probes::UpdatedCount(g_probe_settings)) +
+                             : ProbesMode()
+                                 ? (g_gi_mode == ff7rt::gi::Mode::kScreenProbes
+                                        ? ", a screen probe a 16 x 16 tile, " + std::to_string(g_screen_settings.rays) +
+                                              " rays each, " + std::to_string(g_screen_settings.hits) +
+                                              " bounce(s) traced (key " + std::to_string(g_screen_probes_key) +
+                                              ": the probes alone); over"
+                                        : std::string()) +
+                                       ", " + std::to_string(ff7rt::probes::UpdatedCount(g_probe_settings)) +
                                        " probes a frame of " + std::to_string(ff7rt::probes::kProbes) +
                                        " in three cascades (1, 4 and 16 m apart), " +
                                        std::to_string(g_probe_settings.rays) +

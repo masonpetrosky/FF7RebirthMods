@@ -58,13 +58,9 @@ thread_local bool t_making_clone = false;
 // Stage 5 (docs/plan.md, "Step 1 in game"): the game's ambient composite, its shader patched (composite_patch.hpp)
 // into a clone of its pipeline with the game's root signature (the game makes its pipelines from a pipeline library,
 // which create_pipeline cannot change); 0 when refused, with the reason kept for the log.
-uint64_t MakeCompositeClone(device* dev, pipeline_layout layout, const shader_desc& cs) {
+uint64_t MakeCompositeClone(device* dev, pipeline_layout layout, const shader_desc& cs, ff7rt::composite::Mode mode) {
   std::vector<uint8_t> patched;
   std::string why;
-  // The probes' light takes the place of the game's probe light alone (its AO and steering kept); the others' the
-  // diffuse irradiance whole.
-  const ff7rt::composite::Mode mode =
-      g_gi_mode == ff7rt::gi::Mode::kProbes ? ff7rt::composite::Mode::kProbes : ff7rt::composite::Mode::kOurs;
   if (ff7rt::composite::Patch(g_reflection, cs.code, cs.code_size, mode, &patched, &why)) {
     shader_desc desc = cs;
     desc.code = patched.data();
@@ -91,7 +87,15 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
   if (ff7rt::composite::IsComposite(cs.code, cs.code_size)) {
     info->composite = true;
     ++g_known_composites;
-    if (g_gi_enabled) info->clone = MakeCompositeClone(dev, layout, cs);
+    // The probes' light takes the place of the game's probe light alone (its AO and steering kept); the others' the
+    // diffuse irradiance whole. GiMode=4 both: the screen probes' as it is (their rays see the occlusion: stage C), the
+    // probes' alone for the A/B.
+    if (g_gi_enabled) {
+      info->clone = MakeCompositeClone(dev, layout, cs,
+                                       ProbesMode() ? ff7rt::composite::Mode::kProbes : ff7rt::composite::Mode::kOurs);
+      if (g_gi_mode == ff7rt::gi::Mode::kScreenProbes)
+        info->clone_ours = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kOurs);
+    }
   }
   if (ff7rt::ContainsName(cs.code, cs.code_size, "RWEnvironmentIrradianceBTexture") &&
       ff7rt::ContainsName(cs.code, cs.code_size, "PrecomputedLightProbeSRVs")) {

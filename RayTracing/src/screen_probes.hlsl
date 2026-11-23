@@ -71,8 +71,10 @@ bool TemporalOn() { return (samples_pitch & 0x40000u) == 0; }
 // Tests only: bit 19 the placing the same every frame, bit 20 the rays the same every frame (where noise comes from).
 uint PlacingFrame() { return (samples_pitch & 0x80000u) != 0 ? 0 : rays_and_frame >> 16; }
 uint RaysFrame() { return (samples_pitch & 0x100000u) != 0 ? 0 : rays_and_frame >> 16; }
-// Bit 21: 32 rays a probe instead of kRays (the cost's).
+// Bit 21: 32 rays a probe instead of kRays (the cost's). Bit 22: no history taken this frame (the add-on's first frame
+// after a frame without the screen probes: what the histories hold is older than the last view kept).
 uint RaysUsed() { return (samples_pitch & 0x200000u) != 0 ? kRays / 2 : kRays; }
+bool Fresh() { return (samples_pitch & 0x400000u) != 0; }
 
 uint2 RectSize() { return uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy); }
 uint2 GridSize() { return (RectSize() + kTile - 1) / kTile; }
@@ -516,7 +518,7 @@ bool History(float3 world, float3 n, out float3 light, out float frames, out flo
   spread = 0;
   const uint2 rect = RectSize();
   const uint4 info = ScreenProbes.Load4(kPrevAt + 96);
-  if (!TemporalOn() || info.y == 0 || info.z != (rect.x | (rect.y << 16))) return false;
+  if (!TemporalOn() || Fresh() || info.y == 0 || info.z != (rect.x | (rect.y << 16))) return false;
   const float3 p = world + asfloat(ScreenProbes.Load3(kPrevAt + 64));  // the last frame's translated world
   const float4 c = p.x * asfloat(ScreenProbes.Load4(kPrevAt)) + p.y * asfloat(ScreenProbes.Load4(kPrevAt + 16)) +
                    p.z * asfloat(ScreenProbes.Load4(kPrevAt + 32)) + asfloat(ScreenProbes.Load4(kPrevAt + 48));

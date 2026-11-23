@@ -19,6 +19,9 @@ enum class Mode : uint32_t {
   kMarker = 1,  // B as SampleGI wrote it, marked: the bake without the composite's AO and steering (step 1's check)
   kLight = 2,   // our first light (step 2a): one bounce of the sun plus the sky
   kProbes = 3,  // the probes (probes.hpp; step 2, revised after session 37): every bounce of the sun and the sky
+  // The screen probes (screen_probes.hpp; docs/plan.md, "Screen probes, the build", stage D) over the probes, which
+  // stay their cache; ScreenProbesKey shows the probes alone instead (an A/B), with their own composite patch.
+  kScreenProbes = 4,
 };
 
 bool Initialize(ID3D12Device* device, std::string* error);

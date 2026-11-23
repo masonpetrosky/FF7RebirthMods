@@ -1238,6 +1238,7 @@ int main(int argc, char** argv) {
     std::printf("  %s over step 1's gather minus 1, in %zu tiles at the 10th, 50th, 90th percentiles %+.3f %+.3f %+.3f\n",
                 what, ratios.size(), Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9));
   };
+  std::vector<float> stage_a_screen;  // stage A's converged light, for stage C's AO question below
   if (!lamp_checks && gather) {
     const std::vector<float> raw = gather_raw();
     fitting_report("the screen probes' step 1, the light gathered at the pixels, the probes for the later bounces "
@@ -1245,6 +1246,7 @@ int main(int argc, char** argv) {
                    place_gathered(raw), false);
     if (screen_frames > 0) {
       const std::vector<float> screen = screen_light(screen_frames);
+      stage_a_screen = screen;
       fitting_report("the screen probes' stage A, converged (reported)", screen, false);
       against_gather("the screen probes' stage A", screen, raw);
       std::printf("  the screen probes' stage A: the cascades took %.2f%% of the pixel frames\n",
@@ -2032,6 +2034,26 @@ int main(int argc, char** argv) {
     std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),
                 gbv ? " (GPU-based validation on)" : "", check.wrong == 0 && errors == 0 ? "PASS" : "FAIL");
     return check.wrong == 0 && errors == 0 ? 0 : 1;
+  }
+  if (!stage_a_screen.empty()) {
+    // The screen probes' stage C (reported): their converged light as the composite would show it through the probes'
+    // path (AO x multi-bounce x B, composite_patch's kProbes) with our AO at a short fixed radius, against none (kOurs:
+    // B as it is): whether the detail a 16-pixel tile cannot hold wants an AO.
+    for (const float radius : {25.0f, 50.0f, 100.0f}) {
+      std::vector<float> mean(pixels, 0.0f);
+      for (uint32_t f = 0; f < 4; ++f) {
+        ff7rt::screen::Inputs ao = ao_inputs(false, 32, f, kAoEnvironment);
+        ao.ao_radius = radius;
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          ao_pass.Record(list, ao_scene, ao, ao_out->GetGPUVirtualAddress());
+        });
+        const std::vector<float> a = gpu.ReadArray<float>(ao_out, pixels);
+        for (size_t p = 0; p < pixels; ++p) mean[p] += a[p] / 4;
+      }
+      const std::string what = "the screen probes' stage C, with a " + std::to_string(static_cast<int>(radius)) +
+                               " cm AO as the probes' path shows it (reported)";
+      fitting_report(what.c_str(), as_composite(stage_a_screen, mean), false);
+    }
   }
   {
     fitting_report("as the composite shows it with the fixed 100 cm AO (build 4)", as_composite(light, ao_converged(false)),

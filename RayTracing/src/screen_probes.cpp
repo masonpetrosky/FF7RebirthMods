@@ -117,7 +117,8 @@ void Record(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Se
   k.samples_pitch = std::min(0xFFFFu, static_cast<uint32_t>(settings.plane_share * 10000 + 0.5f)) |
                     (settings.filter ? 0u : 0x10000u) | (settings.adaptive ? 0u : 0x20000u) |
                     (settings.temporal ? 0u : 0x40000u) | (settings.fixed_placing ? 0x80000u : 0u) |
-                    (settings.fixed_rays ? 0x100000u : 0u) | (settings.rays <= 32 ? 0x200000u : 0u);
+                    (settings.fixed_rays ? 0x100000u : 0u) | (settings.rays <= 32 ? 0x200000u : 0u) |
+                    (settings.fresh ? 0x400000u : 0u);
   probes::RecordWithProbes(list, k, g_place, 0, screen, (gx + 7) / 8, (gy + 7) / 8);
   compute::UavBarrier(list);
   mark();

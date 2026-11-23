@@ -34,6 +34,7 @@
 #include "probes.hpp"
 #include "shader_reflection.hpp"
 #include "screen_pass.hpp"
+#include "screen_probes.hpp"
 #include "view_layout.h"
 
 namespace ff7rt::addon {
@@ -132,10 +133,32 @@ inline std::atomic<bool> g_sky_fitted{false};
 
 inline float g_fitted_sky[3] = {};  // the present thread's (and the device's end, after the last present)
 
+// Stage 5's screen probes (GiMode=4; screen_probes.hpp; docs/plan.md, "Screen probes, the build", stage D): over the
+// probes, which run as their cache. ScreenProbesKey (0: none) switches between them and the probes alone (the A/B;
+// each through its own composite clone); their settings (ScreenProbeRays, ScreenProbeHits); made at the first
+// SampleGI's dispatch, for its size (failed: the probes alone, logged).
+inline int g_screen_probes_key = 0;
+inline std::atomic<bool> g_screen_probes_on{true};
+inline std::atomic<bool> g_screen_probes_ready{false}, g_screen_probes_failed{false};
+inline ff7rt::screen_probes::Settings g_screen_settings;
+inline uint32_t g_screen_probes_size[2] = {};  // the view rect they were made for
+
+// The probes trace in both of their modes (the screen probes take them as their cache).
+inline bool ProbesMode() {
+  return g_gi_mode == ff7rt::gi::Mode::kProbes || g_gi_mode == ff7rt::gi::Mode::kScreenProbes;
+}
+
+// Whether the screen probes, rather than the probes alone, give our ambient light now (when it is on).
+inline bool ScreenProbesShown() {
+  return g_gi_mode == ff7rt::gi::Mode::kScreenProbes && g_screen_probes_on.load(std::memory_order_relaxed) &&
+         !g_screen_probes_failed.load(std::memory_order_relaxed);
+}
+
 // Whether the probes light the picture now (ours on, in their mode, made, the sky fitted: session 39, F2 switched our AO
-// to the probes' radius some 25 s before they lit anything).
+// to the probes' radius some 25 s before they lit anything). Not while the screen probes do: their light takes no AO
+// (stage C), so the AO keeps its own radius for the composite's other uses.
 inline bool ProbesLight() {
-  return g_gi_enabled && g_gi_on.load(std::memory_order_relaxed) && g_gi_mode == ff7rt::gi::Mode::kProbes &&
+  return g_gi_enabled && g_gi_on.load(std::memory_order_relaxed) && ProbesMode() && !ScreenProbesShown() &&
          g_gi_ready.load(std::memory_order_relaxed) && g_probes_ready.load(std::memory_order_relaxed) &&
          g_sky_fitted.load(std::memory_order_relaxed);
 }
@@ -213,6 +236,7 @@ struct PipelineInfo {
   // and the register of B's UAV in it, through which our pass writes B.
   bool composite = false;
   uint64_t clone = 0;
+  uint64_t clone_ours = 0;  // GiMode=4: a second clone patched for B as it is (kOurs), bound while the screen probes show
   bool sample_gi = false;
   ff7rt::Binding gi_b{0xFF, 0};
   uint32_t gi_group[2] = {0, 0};  // SampleGI's thread group size, x and y: our pass covers the pixels its groups do

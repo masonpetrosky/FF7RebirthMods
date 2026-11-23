@@ -265,6 +265,34 @@ bool ComputeEntry(device* dev, const ff7rt::Descriptors& descriptors, const Comm
 // manager, then the parts, each timed: the sky's calibration from the bake in B and its level; our rays and the reuse
 // into B, or the probes' rays, their blend and each pixel's light from them into B); then the game's compute state
 // back. True: the original call is skipped, issued here first.
+// GiMode=4: the screen probes made at the first SampleGI's dispatch, for its view rect (after the probes: their root
+// signature); a view larger than that later, or a failure, leaves the probes alone for good (logged once).
+bool ScreenProbesMade(device* dev, uint32_t width, uint32_t height) {
+  static std::mutex mutex;
+  std::lock_guard lock(mutex);
+  if (g_screen_probes_failed.load()) return false;
+  if (!g_screen_probes_ready.load()) {
+    std::string error;
+    if (!ff7rt::screen_probes::Initialize(reinterpret_cast<ID3D12Device*>(dev->get_native()), width, height, &error)) {
+      g_screen_probes_failed = true;
+      Log(reshade::log::level::warning, "The screen probes not made, the probes alone light the picture: " + error + ".");
+      return false;
+    }
+    g_screen_probes_size[0] = width;
+    g_screen_probes_size[1] = height;
+    g_screen_probes_ready = true;
+    Log(reshade::log::level::info, "The screen probes made for a view of " + std::to_string(width) + " x " +
+                                       std::to_string(height) + ".");
+  }
+  if (uint64_t{width} * height > uint64_t{g_screen_probes_size[0]} * g_screen_probes_size[1]) {
+    g_screen_probes_failed = true;
+    Log(reshade::log::level::warning, "A view of " + std::to_string(width) + " x " + std::to_string(height) +
+                                          ", larger than the screen probes were made for: the probes alone from now.");
+    return false;
+  }
+  return true;
+}
+
 bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z) {
   ++g_sample_gi_dispatches;
   if (!g_gi_on.load(std::memory_order_relaxed) || !g_gi_ready || g_gi_mode == ff7rt::gi::Mode::kOff || !data.usable)
@@ -272,7 +300,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   const Timer timer(kCbLight);
   device* dev = cmd_list->get_device();
   const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
-  const bool probes = g_gi_mode == ff7rt::gi::Mode::kProbes;
+  const bool probes = ProbesMode();
   const bool light = g_gi_mode == ff7rt::gi::Mode::kLight || probes;
   std::string why;
   D3D12_GPU_DESCRIPTOR_HANDLE b = {}, depth = {}, gbuffer_a = {}, gbuffer_b = {};
@@ -414,7 +442,15 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
         ff7rt::probes::RecordBlend(list, in);
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiSample);
-        ff7rt::probes::RecordSample(list, in);
+        if (ScreenProbesShown() && ScreenProbesMade(dev, width, height)) {
+          // GiMode=4: the screen probes write B (their own history taken afresh after a frame without them).
+          static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
+          ff7rt::screen_probes::Settings settings_now = g_screen_settings;
+          settings_now.fresh = last_frame.exchange(data.view_frame) + 1 != data.view_frame;
+          ff7rt::screen_probes::Record(list, in, settings_now);
+        } else {
+          ff7rt::probes::RecordSample(list, in);
+        }
         ff7rt::probes::RecordEnd(list);
         ff7rt::gi::RecordEnd(list, in);
         g_manager.AtPassDone(list, &data.work);
