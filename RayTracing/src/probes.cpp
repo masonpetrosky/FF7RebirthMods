@@ -360,4 +360,19 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
 }
 
+ID3D12RootSignature* RootSignature() { return g_root; }
+
+void RecordGather(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* gather,
+                  D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t step) {
+  if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0 || gather == nullptr ||
+      out == 0 || step == 0)
+    return;
+  gi::LightInputs g = in;
+  g.samples_pitch = step;  // Gather's step (a light constant Gather has no other use for)
+  Bind(list, g, g_constants_last, out);
+  list->SetPipelineState(gather);
+  const uint32_t w = (in.width + step / 2 - 1) / step, h = (in.height + step / 2 - 1) / step;  // its pixels
+  list->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+}
+
 }  // namespace ff7rt::probes

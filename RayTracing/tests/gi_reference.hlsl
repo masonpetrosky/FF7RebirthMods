@@ -70,18 +70,6 @@ cbuffer Constants : register(b0, space99) {
 #include "lamps.hlsli"
 #endif
 
-#if REFERENCE || PATHS
-
-// PCG (O'Neill), as Jarzynski and Olano's hash.
-uint Pcg(inout uint state) {
-  state = state * 747796405u + 2891336453u;
-  const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-  return (word >> 22u) ^ word;
-}
-float Random(inout uint state) { return float(Pcg(state) >> 8) * (1.0 / 16777216.0); }
-
-#endif
-
 #if REFERENCE
 
 [numthreads(8, 8, 1)] void Reference(uint3 id : SV_DispatchThreadID) {

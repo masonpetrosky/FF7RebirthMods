@@ -38,6 +38,8 @@
 //       irradiance blended as its square root. B = PreExposure x it, the marker in alpha (composite_patch's
 //       kProbes takes it for the game's probe light); where no cascade holds the point or no probe there is lit, B
 //       stays as SampleGI wrote it (the game's light). ACCUMULATE=1, the tests' form: added into Out (float4, .w 1).
+//   Gather (PROBE_GATHER, tests only): the light gathered at the reference's pixels by rays of their own, the probes
+//       taking every later bounce (the screen probes' brief, step 1).
 // All three do nothing in a frame whose view our scene does not fit (scene_fit.hlsl's verdict, u8) or before the sky's
 // first update (ProbesWork).
 // SPDX-License-Identifier: MIT
@@ -688,6 +690,93 @@ uint2 BorderTexel(uint b, uint side) {
 #else
   EnvironmentIrradianceB[pixel] = float4(irradiance * pre_exposure, 2);
 #endif
+}
+
+#elif PROBE_GATHER
+
+// Tests only (tests/probes_test.cpp --gather; docs/plan.md, stage 5, "Screen probes", step 1): the light gathered at
+// the pixels with the probes for every later bounce, as screen probes would take it. At every `samples_pitch`-th pixel
+// of the view rect each way (the reference's pixels: tests/gi_reference.hlsl, Paths), rays_and_frame's low 16 bits of
+// rays from the pixel's surface as the reference's first ray (uniform over the shading normal's hemisphere, mirrored
+// above the geometric surface, weight 2 cos), into the environment alone; at a front face what a probe's ray takes there
+// (Trace: its albedo x (the sun through a shadow ray + the lamps + the probes' irradiance)), at an opaque back face
+// nothing, at a miss the sky. Sums into Out (float4 a reference pixel, out_pitch a row: .w counts the rays). The
+// probes' constants as the last update's. GATHER_HITS=2: one more bounce traced (cosine-weighted off the first hit, its
+// albedo the weight, as the reference's paths) before the probes take the rest.
+#ifndef GATHER_HITS
+#define GATHER_HITS 1
+#endif
+[numthreads(8, 8, 1)] void Gather(uint3 id : SV_DispatchThreadID) {
+  const uint step = samples_pitch;
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint2 offset = id.xy * step + step / 2;
+  if (offset.x >= rect_size.x || offset.y >= rect_size.y || !ProbesWork()) return;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0)) return;
+  const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const uint samples = rays_and_frame & 0xFFFFu, dispatch = rays_and_frame >> 16;
+  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(dispatch * 0xCB1AB31Fu ^ 0x51E7u)));
+  float3 sum = 0;
+  for (uint i = 0; i < samples; ++i) {
+    const float z = Random(state), phi = 2 * kPi * Random(state);
+    const float r = sqrt(max(0.0, 1 - z * z));
+    float3 direction = normalize(r * cos(phi) * s.tangent + r * sin(phi) * s.bitangent + z * s.normal);
+    const float below = dot(direction, s.geometric);
+    if (below < 0) direction -= 2 * below * s.geometric;
+    float3 weight = 2 * z, origin = s.origin, radiance = 0;
+    float start = s.bias;
+    for (uint hits = 0; hits < GATHER_HITS; ++hits) {
+      RayDesc ray;
+      ray.Origin = origin;
+      ray.Direction = direction;
+      ray.TMin = start;
+      ray.TMax = max_distance;
+      RayQuery<RAY_FLAG_NONE> query;
+      query.TraceRayInline(Scene, RAY_FLAG_NONE, kStatic, ray);
+      float masked_t = -1;
+      while (query.Proceed()) {
+        if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+            EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(),
+                             query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics())) {
+          masked_t = query.CandidateTriangleRayT();
+          query.CommitNonOpaqueTriangleHit();
+        }
+      }
+      if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+        if (sky_on != 0) radiance += weight * SkyShare(direction) * sky;
+        break;
+      }
+      const float t = query.CommittedRayT();
+      if (!query.CommittedTriangleFrontFace() && t != masked_t) break;  // inside geometry: no light
+      const float3 hit = ray.Origin + ray.Direction * t;
+      const float bias = normal_bias + normal_scale * length(hit - camera);
+      float3 normal, albedo;
+      const float3 sun = HitSunOverPi(query, ray.Direction, hit, bias, kStatic, normal, albedo);
+      bool marked = false;
+      const float3 lamps = LampsOverPi(hit, normal, bias, kStatic, pre, marked);
+      radiance += weight * albedo * (sun + lamps);
+      weight *= albedo;
+      if (hits + 1 == GATHER_HITS) {  // the probes take every bounce after the last traced one
+        float3 bounced = 0;
+        if ((probe_flags & kOneBounce) == 0) ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced);
+        radiance += weight * bounced;
+        break;
+      }
+      const float u = Random(state), v = 2 * kPi * Random(state);  // on, cosine-weighted off the hit's normal
+      float3 tb, bb;
+      Basis(normal, tb, bb);
+      direction = normalize(sqrt(u) * cos(v) * tb + sqrt(u) * sin(v) * bb + sqrt(max(0.0, 1 - u)) * normal);
+      origin = hit + normal * bias;
+      start = 0;
+    }
+    if (all(isfinite(radiance))) sum += radiance;
+  }
+  const uint at = (id.y * out_pitch + id.x) * 16;
+  Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(sum, samples)));
 }
 
 #endif

@@ -108,6 +108,14 @@ void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, co
 // `out` (the tests' form, kProbeSampleAccumulate), added into it at in.out_pitch pixels a row.
 void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out = 0);
 
+// Tests only (tests/probes_test.cpp --gather; docs/plan.md, stage 5, "Screen probes", step 1): the light gathered at
+// every `step`-th pixel of the view rect each way, in.rays rays a pixel, the probes for every later bounce (probes.hlsl,
+// Gather), added into `out` at in.out_pitch of those pixels a row; `gather` the tests' pipeline of kProbeGather on
+// RootSignature() (the add-on never makes it).
+ID3D12RootSignature* RootSignature();
+void RecordGather(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* gather,
+                  D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t step);
+
 // Probes build 7: the light given changed in a way RecordTrace does not see from the sun (the lamps, the sky): every
 // texel takes the base hysteresis for a while, so the probes follow it at build 6's pace.
 void LightChanged();

@@ -84,6 +84,12 @@
 //   cost with them (56) at most 0.10 ms more than none, the 7 at most 0.02 ms (each the median of 5 interleaved).
 //   --images: <prefix>_night_probes.pfm (the probes' light at night as the composite shows it) and
 //   _night_reference.pfm (at every fourth pixel each way), linear, unscaled.
+// --gather (docs/plan.md, stage 5, "Screen probes", step 1; reported, no checks): the light gathered at the reference's
+//   pixels by rays of their own, the probes for every later bounce (src/probes.hlsl, Gather: 1,024 rays a pixel, the
+//   same rays every time), measured as the probes' own light is: by day on the pixels the tests' scene holds; with
+//   --lamps at night on the lamp-lit tiles, as the eye takes it, and its drift (the probes' drift through it: the same
+//   rays at each sample, so its own noise drops out).
+//   _night_gathered.pfm with --images. --gather-hits 2: a bounce more traced before the probes take the rest.
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -108,6 +114,8 @@
 #include "kGiPaths.h"
 #include "kGiPathsLong.h"
 #include "kGiPathsOne.h"
+#include "kProbeGather.h"
+#include "kProbeGather2.h"
 #include "probes.hpp"
 #include "view_layout.h"
 
@@ -151,6 +159,8 @@ int main(int argc, char** argv) {
   uint32_t lamp_copies = 1;  // --lamp-copies <k>: check 4's cost with the lamps given k times (at most 64)
   bool adaptive = ff7rt::probes::Settings{}.adaptive_hysteresis;  // --fixed-hysteresis: build 6's
   bool one_bounce_diagnosis = false;  // --one-bounce-diagnosis: probes build 7's checks with one bounce (a diagnosis)
+  bool gather = false;  // --gather: the screen probes' brief's step 1, reported beside the probes' own light
+  int gather_hits = 1;  // --gather-hits 2: a bounce more traced before the probes take the rest
   std::string light_only;  // --light-only <prefix>: the converged probes' light and buffers written, no checks
   // With --light-only, --above <name> <x0> <y0> <z> <step> <columns> <rows> <down|up[-normals]>: our environment on a
   // grid in world cm, a vertical ray per point (tests/gi_reference.hlsl, Above), into <prefix>_above_<name>.bin (float4
@@ -192,6 +202,8 @@ int main(int argc, char** argv) {
       lamp_copies = static_cast<uint32_t>(std::max(1, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--fixed-hysteresis") adaptive = false;
     if (std::string(argv[i]) == "--one-bounce-diagnosis") one_bounce_diagnosis = true;
+    if (std::string(argv[i]) == "--gather") gather = true;
+    if (std::string(argv[i]) == "--gather-hits" && i + 1 < argc) gather_hits = std::clamp(std::atoi(argv[++i]), 1, 2);
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--images" && i + 1 < argc) images = argv[++i];
     if (std::string(argv[i]) == "--rays" && i + 1 < argc)
@@ -823,6 +835,48 @@ int main(int argc, char** argv) {
     sum->Release();
     return values;
   };
+  // The screen probes' brief, step 1 (--gather): the light gathered at the reference's pixels, the probes as they stand
+  // for every later bounce (probes.hlsl, Gather), kRefDispatches dispatches of kRefSamples rays, the same rays at every
+  // call (their seeds the dispatch's); placed at their pixels in a view-sized array (.w the rays) for tiles_of. The
+  // pipeline made anew on the probes' root signature each time (the lamps' checks make the probes afresh).
+  const auto gather_light = [&]() {
+    std::vector<float> placed(pixels * 4, 0.0f);
+    ID3D12PipelineState* pso =
+        gather_hits == 2
+            ? ff7rt::compute::MakePipeline(gpu.device, ff7rt::probes::RootSignature(), kProbeGather2,
+                                           sizeof(kProbeGather2), "the light gathered at the pixels, two hits traced",
+                                           &error)
+            : ff7rt::compute::MakePipeline(gpu.device, ff7rt::probes::RootSignature(), kProbeGather,
+                                           sizeof(kProbeGather), "the light gathered at the pixels", &error);
+    if (pso == nullptr) {
+      std::printf("the gather: %s\n", error.c_str());
+      return placed;
+    }
+    ID3D12Resource* sum = gpu.Uav(size_t{ref_w} * ref_h * 16);
+    for (uint32_t d = 0; d < kRefDispatches; d += 4)
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        ff7rt::probes::RecordBegin(list);
+        list->SetDescriptorHeaps(1, &scene.heap);
+        for (uint32_t e = d; e < d + 4; ++e) {
+          ff7rt::gi::LightInputs li = in;
+          li.rays = kRefSamples;
+          li.frame = e;
+          li.out_pitch = ref_w;
+          ff7rt::probes::RecordGather(list, li, pso, sum->GetGPUVirtualAddress(), kStep);
+          ff7rt::compute::UavBarrier(list);
+        }
+        ff7rt::probes::RecordEnd(list);
+      });
+    const std::vector<float> values = gpu.ReadArray<float>(sum, size_t{ref_w} * ref_h * 4);
+    sum->Release();
+    pso->Release();
+    for (uint32_t j = 0; j < ref_h; ++j)
+      for (uint32_t i = 0; i < ref_w; ++i) {
+        const size_t p = size_t{j * kStep + kStep / 2} * width + i * kStep + kStep / 2;
+        for (int c = 0; c < 4; ++c) placed[p * 4 + c] = values[(size_t{j} * ref_w + i) * 4 + c];
+      }
+    return placed;
+  };
   std::vector<float> ref, ref_long, ref_one;
   if (!lamp_checks) {
     ref = run_reference(paths_pso);
@@ -960,6 +1014,10 @@ int main(int argc, char** argv) {
     return result;
   };
   if (!lamp_checks) fitting_report("1. and 3. the probes' own light (reported)", light, false);
+  if (!lamp_checks && gather)
+    fitting_report("the screen probes' step 1, the light gathered at the pixels, the probes for the later bounces "
+                   "(reported)",
+                   gather_light(), false);
   // The probes' build 5 (docs/plan.md): the AO's radius follows the probes' spacing (src/ao.hlsl's RadiusAt), the
   // add-on's own AO pass (tests/ao_trace.hpp) with it against the fixed 100 cm it took before. The light as the
   // composite shows it (src/composite_patch.hpp, kProbes: AO x multi-bounce x (AmbiguousLightB + m B)): the probes'
@@ -1198,8 +1256,9 @@ int main(int argc, char** argv) {
     night_report("as the composite shows it, the AO the probes' spacing", night_shown, true);
     // As the eye takes it (reported): with the game's own direct light from the lamps added to both (its radial light's
     // diffuse, unshadowed as the game draws it: Color x window x spot x wrapped N.L / max(1, d^2) / pi at the pixel's
-    // surface, by its depth and G-buffer A's normal), ours (as the composite shows it) and the reference, per tile.
-    {
+    // surface, by its depth and G-buffer A's normal), ours (as the composite shows it, or --gather's) and the reference,
+    // per tile.
+    const auto eye_report = [&](const char* what, const std::vector<float>& shown) {
       float rows[4][4] = {}, rect[4] = {};
       memcpy(rows, view.data() + FF7RT_VIEW_CLIP_TO_TRANSLATED_WORLD, sizeof(rows));
       memcpy(rect, view.data() + FF7RT_VIEW_RECT_MIN, 8);
@@ -1262,9 +1321,9 @@ int main(int argc, char** argv) {
           const float* r = night_ref.data() + (size_t{j} * ref_w + i) * 4;
           const uint32_t x = i * kStep + kStep / 2, y = j * kStep + kStep / 2;
           const size_t p = size_t{y} * width + x, t = size_t{y / kTile} * tiles_x + x / kTile;
-          if (r[3] <= 0 || night_shown[p * 4 + 3] <= 0 || !fits[p] || t >= lamp_lit.size() || !lamp_lit[t]) continue;
+          if (r[3] <= 0 || shown[p * 4 + 3] <= 0 || !fits[p] || t >= lamp_lit.size() || !lamp_lit[t]) continue;
           const double direct = direct_at(x, y), reference = Luminance(r[0], r[1], r[2]) / r[3];
-          ours_tile[t] += direct + Luminance(night_shown[p * 4], night_shown[p * 4 + 1], night_shown[p * 4 + 2]);
+          ours_tile[t] += direct + Luminance(shown[p * 4], shown[p * 4 + 1], shown[p * 4 + 2]) / shown[p * 4 + 3];
           ref_tile[t] += direct + reference;
           indirect_tile[t] += reference;
         }
@@ -1282,13 +1341,21 @@ int main(int argc, char** argv) {
           if (references[k] <= dark) dark_ratios.push_back(ratios[k] + 1);
           ++k;
         }
-      std::printf("  as the eye takes it, with the game's direct light from the lamps (reported): in %zu tiles ours "
+      std::printf("  as the eye takes it%s, with the game's direct light from the lamps (reported): in %zu tiles ours "
                   "over the reference minus 1 at the 10th, 50th, 90th percentiles %+.3f %+.3f %+.3f; in the darkest "
                   "tenth %.3f at the median; the bounce's share of the reference's light at the 10th, 50th, 90th "
                   "percentiles of the tiles %.3f %.3f %.3f\n",
-                  ratios.size(), Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9),
+                  what, ratios.size(), Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9),
                   Percentile(dark_ratios, 0.5), Percentile(shares, 0.1), Percentile(shares, 0.5),
                   Percentile(shares, 0.9));
+    };
+    eye_report("", night_shown);
+    std::vector<float> night_gathered;
+    if (gather) {
+      night_gathered = gather_light();
+      night_report("the screen probes' step 1, the light gathered at the pixels, the probes for the later bounces",
+                   night_gathered, false);
+      eye_report(" (step 1, gathered at the pixels)", night_gathered);
     }
     // The drift at night (reported; build 6's measure, session 41's slow waves): 32 samples 8 frames apart of the
     // add-on's schedule with the view still, each pixel's light's std over its mean, on the lamp-lit tiles' pixels the
@@ -1296,8 +1363,13 @@ int main(int argc, char** argv) {
     {
       constexpr uint32_t kSamples = 32, kTile = 64;
       const uint32_t tiles_x = (width + kTile - 1) / kTile;
-      std::vector<double> sum(pixels, 0.0), sum_sq(pixels, 0.0);
-      std::vector<uint32_t> samples(pixels, 0);
+      std::vector<double> sum(pixels, 0.0), sum_sq(pixels, 0.0), g_sum, g_sum_sq;
+      std::vector<uint32_t> samples(pixels, 0), g_samples;
+      if (gather) {
+        g_sum.assign(pixels, 0.0);
+        g_sum_sq.assign(pixels, 0.0);
+        g_samples.assign(pixels, 0);
+      }
       for (uint32_t k = 0; k < kSamples; ++k) {
         update(game_schedule, 8, camera);
         const std::vector<float> v = sample_light();
@@ -1308,6 +1380,29 @@ int main(int argc, char** argv) {
           sum_sq[p] += l * l;
           ++samples[p];
         }
+        if (!gather) continue;
+        const std::vector<float> g = gather_light();  // the same rays each time: the probes' drift alone through it
+        for (size_t p = 0; p < pixels; ++p) {
+          if (g[p * 4 + 3] <= 0) continue;
+          const double l = Luminance(g[p * 4], g[p * 4 + 1], g[p * 4 + 2]) / g[p * 4 + 3];
+          g_sum[p] += l;
+          g_sum_sq[p] += l * l;
+          ++g_samples[p];
+        }
+      }
+      if (gather) {
+        std::vector<double> g_drift;
+        for (size_t p = 0; p < pixels; ++p) {
+          const size_t ti = size_t{static_cast<uint32_t>(p / width) / kTile} * tiles_x + (p % width) / kTile;
+          if (g_samples[p] != kSamples || fits[p] == 0 || ti >= lamp_lit.size() || !lamp_lit[ti]) continue;
+          const double mean = g_sum[p] / kSamples;
+          if (!(mean > 0)) continue;
+          g_drift.push_back(std::sqrt(std::max(0.0, g_sum_sq[p] / kSamples - mean * mean)) / mean);
+        }
+        std::printf("  the drift at night through the screen probes' step 1 (the light gathered at the pixels, the same "
+                    "rays at each sample): on %zu lamp-lit reference pixels %.4f at the median, %.4f at the 90th "
+                    "percentile\n",
+                    g_drift.size(), Percentile(g_drift, 0.5), Percentile(g_drift, 0.9));
       }
       std::vector<double> drift;
       for (size_t p = 0; p < pixels; ++p) {
@@ -1333,6 +1428,17 @@ int main(int argc, char** argv) {
           for (int c = 0; c < 3; ++c) reference[p * 3 + c] = night_ref[p * 4 + c] / night_ref[p * 4 + 3];
       WritePfm(images + "_night_probes.pfm", width, height, rgb);
       WritePfm(images + "_night_reference.pfm", ref_w, ref_h, reference);
+      if (!night_gathered.empty()) {  // at the reference's pixels, as its picture
+        std::vector<float> gathered(size_t{ref_w} * ref_h * 3, 0.0f);
+        for (uint32_t j = 0; j < ref_h; ++j)
+          for (uint32_t i = 0; i < ref_w; ++i) {
+            const size_t p = size_t{j * kStep + kStep / 2} * width + i * kStep + kStep / 2;
+            if (night_gathered[p * 4 + 3] > 0)
+              for (int c = 0; c < 3; ++c)
+                gathered[(size_t{j} * ref_w + i) * 3 + c] = night_gathered[p * 4 + c] / night_gathered[p * 4 + 3];
+          }
+        WritePfm(images + "_night_gathered.pfm", ref_w, ref_h, gathered);
+      }
     }
 
     // 3. The turn, with the kept list and (reported) with each frame's drawn lamps alone.

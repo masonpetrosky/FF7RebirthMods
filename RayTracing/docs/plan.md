@@ -2549,6 +2549,23 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   4. In game at a still view: no flicker beyond the cascades' own (an open A/B by a key).
   5. The cost: at most 1.0 ms more than the cascades alone in game (4K, DLSS Performance).
   6. GPU-based validation clean; every other test prints what its baseline printed.
+  Step 1, measured (2026-11-23, `captures/screenprobes1`; `probes_test --gather`, probes.hlsl's Gather: 1,024 rays at
+  every fourth pixel each way from the reference's start, the probes converged as the add-on's; `--gather-hits 2` a
+  bounce more traced first; on the pixels the tests' scene holds, against the reference of every bounce):
+  | | the probes as the composite shows them | gathered, one bounce traced | two traced |
+  |---|---|---|---|
+  | the market by day: 10th, 50th, 90th; darkest tenth | -16.7%, -1.5%, +13.6%; 1.170x | +1.3%, +2.6%, +8.6%; 1.104x | -0.1%, +0.7%, +1.9%; 1.028x |
+  | Kalm by day | -21.5%, -4.4%, +8.9%; 1.055x | +1.1%, +1.8%, +4.6%; 1.048x | +0.0%, +0.4%, +1.1%; 1.009x |
+  | the market at night, its 16 lamp-lit tiles as the eye takes it | -82.1%, -13.5%, +79.5% | -0.2%, +6.9%, +12.3% | -2.9%, +3.4%, +10.2% |
+  | its drift (the probes' through the gather: the same rays each sample) | 1.02% | 0.42% | 0.13% |
+  | Kalm at night as the eye takes it | -23.0%, -5.7%, -0.0% | -2.5%, -0.1%, +2.1% | |
+  Against checks 1 to 3, converged: one bounce traced meets 2 and 3 and misses 1 by 0.004 (the darkest tenth 1.104x,
+  bound 1.10x; its other three measures well in); two traced meet all three with room. What one bounce leaves is the
+  later bounces' share from the coarse probes, a second traced bounce takes most of it. So: light gathered at the
+  pixels is the design (the market's night errors fall from -82%..+80% to -0%..+12%, the drift under its bound), and
+  the build should hold a second traced bounce as an option for its cost to decide (or the coarse probes' far field
+  bettered). The probes' other failing checks in these runs are theirs, as before (the market's composite measure,
+  Kalm's at night, and cost timings: 0.035 against 0.03 ms for the texels' own hysteresis, passed in the suites).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
