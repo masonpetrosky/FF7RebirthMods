@@ -128,7 +128,10 @@
 #include "kGiPathsOne.h"
 #include "kGiSpecular.h"
 #include "kProbeGather.h"
+#include "kReflectAccumulate.h"
 #include "kReflectAlong.h"
+#include "kReflectClassify.h"
+#include "kReflectRays.h"
 #include "kReflectTrace.h"
 #include "kReflectTrace2.h"
 #include "kProbeGather2.h"
@@ -193,6 +196,7 @@ int main(int argc, char** argv) {
   std::string screen_dump;  // --screen-noise-dump <prefix>: stage B's noise a pixel beside the history, by day and at night
   std::string specular_reference;  // --specular-reference <prefix>: stage 6's reference alone (the test ends after)
   std::string reflections;  // --reflections <prefix>: stage 6's reflections offline, written for the comparison
+  bool screen_along = false;  // the screen probes' light toward the reflection (set by --reflections' step A)
   // --sky <r> <g> <b>: the sky (nits) seeded in place of the calibration's, e.g. one the add-on fitted to the bake in
   // game (its ini's LastSky): the views' calibration finds no votes, and the default first sky is midday's.
   float sky_given[3] = {};
@@ -1134,6 +1138,7 @@ int main(int argc, char** argv) {
     s.filter_adaptive = screen_filter_adaptive;
     s.trace_skip = screen_trace_skip;
     s.hit_lookup = screen_hit_lookup;
+    s.along_reflection = screen_along;
     return s;
   };
   // Stage B (check 3): the screen probes as the add-on would run them (the cascades updated a frame on the add-on's
@@ -1568,12 +1573,14 @@ int main(int argc, char** argv) {
                     screen_cost(1), screen_cost(2));
     }
   }
-  // Stage 6's reflections offline (--reflections <prefix>; docs/plan.md, stage 6, "Our reflections, offline"), the
-  // cascades converged: our R (src/reflections.hlsl) as the composite would show it, R x the game's specular factor at
-  // the reference's pixels (gi_reference.hlsl, Factor), pre-exposed, float32 rgb a reference pixel in rows of ref_w:
-  // <prefix>_h1.bin and _h2.bin (a ray a pixel a frame, one or two traced hits, over 256 frames: the ratio of sums),
-  // _along.bin (the cascades along the reflection); for tools/specular_compare.py against the specular reference. And
-  // each pixel's noise over 32 frames of one ray (two hits), what RR would get.
+  // Stage 6's reflections offline (--reflections <prefix>; docs/plan.md, stage 6, "Our reflections, offline",
+  // "Reflections at budget"), the cascades converged: our R (src/reflections.hlsl) as the composite would show it, R x
+  // the game's specular factor at the reference's pixels (gi_reference.hlsl, Factor), pre-exposed, float32 rgb a
+  // reference pixel in rows of ref_w, <prefix>_<name>.bin, for tools/specular_compare.py against the specular
+  // reference: h1 and h2 (a ray a pixel a frame, one or two traced hits, over 256 frames: the ratio of sums), along
+  // (the cascades along the reflection), screen (the screen probes along it, 64 frames), and each pixel's own rays at a
+  // rate by roughness, their sums kept over frames (Classify, Rays, Accumulate), each over 256 frames, with its noise
+  // over the next 32 frames and its cost.
   if (!reflections.empty()) {
     ID3D12PipelineState* factor_pso = pso(kGiFactor, sizeof(kGiFactor), "the game's specular factor");
     ID3D12Resource* c_buffer = gbuffer_c.size() >= pixels * 4 ? gpu.Default(gbuffer_c.data(), pixels * 4) : nullptr;
@@ -1592,16 +1599,54 @@ int main(int argc, char** argv) {
     }
     if (factor_pso != nullptr) factor_pso->Release();
     if (c_buffer != nullptr) c_buffer->Release();
-    // `frames` frames of a pass into screen_out, summed (each frame's own random numbers), or each frame read back.
-    const auto run_ours = [&](const void* code, size_t size, const char* name, uint32_t frames, uint32_t first,
-                              std::vector<std::vector<float>>* each) {
-      std::vector<float> values;
+    const auto make = [&](const void* code, size_t size, const char* name) {
       ID3D12PipelineState* state =
           ff7rt::compute::MakePipeline(gpu.device, ff7rt::probes::RootSignature(), code, size, name, &error);
-      if (state == nullptr) {
-        std::printf("%s: %s\n", name, error.c_str());
-        return values;
-      }
+      if (state == nullptr) std::printf("%s: %s\n", name, error.c_str());
+      return state;
+    };
+    ID3D12PipelineState* trace1 = make(kReflectTrace, sizeof(kReflectTrace), "our reflections, one hit");
+    ID3D12PipelineState* trace2 = make(kReflectTrace2, sizeof(kReflectTrace2), "our reflections, two hits");
+    ID3D12PipelineState* along = make(kReflectAlong, sizeof(kReflectAlong), "the cascades along the reflection");
+    ID3D12PipelineState* classify = make(kReflectClassify, sizeof(kReflectClassify), "our reflections' list");
+    ID3D12PipelineState* rays_pso = make(kReflectRays, sizeof(kReflectRays), "our reflections' rays");
+    ID3D12PipelineState* accumulate = make(kReflectAccumulate, sizeof(kReflectAccumulate), "our reflections' sums");
+    const size_t rays_bytes = 16 + pixels * 20;  // src/reflections.hlsl: the list, this frame's samples, the sums
+    ID3D12Resource* rays_buffer = gpu.Uav(rays_bytes);
+    ID3D12Resource* rays_zeros = gpu.Upload(std::vector<uint8_t>(rays_bytes, 0));
+    // A frame of a way of ours into screen_out (Out: float4 a pixel added), `settings` its samples_pitch.
+    using Frame = std::function<void(ID3D12GraphicsCommandList*, ff7rt::gi::LightInputs&)>;
+    const auto single = [&](ID3D12PipelineState* state, uint32_t settings) -> Frame {
+      return [&, state, settings](ID3D12GraphicsCommandList* list, ff7rt::gi::LightInputs& li) {
+        li.samples_pitch = settings;
+        ff7rt::probes::RecordWithProbes(list, li, state, screen_out->GetGPUVirtualAddress(), 0, (width + 7) / 8,
+                                        (height + 7) / 8);
+        ff7rt::compute::UavBarrier(list);
+      };
+    };
+    const auto at_rate = [&](uint32_t settings) -> Frame {
+      return [&, settings](ID3D12GraphicsCommandList* list, ff7rt::gi::LightInputs& li) {
+        li.samples_pitch = settings;
+        const D3D12_GPU_VIRTUAL_ADDRESS buffer = rays_buffer->GetGPUVirtualAddress();
+        ff7rt::probes::RecordWithProbes(list, li, classify, 0, buffer, (width + 7) / 8, (height + 7) / 8);
+        ff7rt::compute::UavBarrier(list);
+        ff7rt::probes::RecordWithProbes(list, li, rays_pso, 0, buffer, static_cast<uint32_t>((pixels + 63) / 64), 1);
+        ff7rt::compute::UavBarrier(list);
+        ff7rt::probes::RecordWithProbes(list, li, accumulate, screen_out->GetGPUVirtualAddress(), buffer,
+                                        (width + 7) / 8, (height + 7) / 8);
+        ff7rt::compute::UavBarrier(list);
+      };
+    };
+    // The sums alone, what the passes cost but the list and the rays.
+    const Frame sums_alone = [&](ID3D12GraphicsCommandList* list, ff7rt::gi::LightInputs& li) {
+      li.samples_pitch = 32u << 8 | 64u << 16;
+      ff7rt::probes::RecordWithProbes(list, li, accumulate, screen_out->GetGPUVirtualAddress(),
+                                      rays_buffer->GetGPUVirtualAddress(), (width + 7) / 8, (height + 7) / 8);
+      ff7rt::compute::UavBarrier(list);
+    };
+    // `frames` frames (each its own random numbers) summed into screen_out, or (each) each frame read back alone.
+    const auto run_frames = [&](const Frame& frame, uint32_t frames, uint32_t first,
+                                std::vector<std::vector<float>>* each) {
       const uint32_t batch = each != nullptr ? 1 : 8;
       for (uint32_t f = 0; f < frames; f += batch)
         gpu.Run([&](ID3D12GraphicsCommandList* list) {
@@ -1616,27 +1661,24 @@ int main(int argc, char** argv) {
             ff7rt::gi::LightInputs li = in;
             li.frame = first + g;
             li.out_pitch = width;
-            ff7rt::probes::RecordWithProbes(list, li, state, screen_out->GetGPUVirtualAddress(), 0, (width + 7) / 8,
-                                            (height + 7) / 8);
-            ff7rt::compute::UavBarrier(list);
+            frame(list, li);
           }
           ff7rt::probes::RecordEnd(list);
           if (each != nullptr) each->push_back(gpu.ReadArray<float>(screen_out, pixels * 4));
         });
-      if (each == nullptr) values = gpu.ReadArray<float>(screen_out, pixels * 4);
-      state->Release();
-      return values;
+      return each != nullptr ? std::vector<float>() : gpu.ReadArray<float>(screen_out, pixels * 4);
     };
     // R at a pixel from a sum (rgb w L, w w), as the composite would show it at the reference's pixel r.
     const auto shown = [&](const float* sum, size_t r, int c) {
       return sum[3] > 0 && !factor.empty() ? in.pre_exposure * sum[c] / sum[3] * factor[r * 4 + c] : 0.0f;
     };
+    const auto ref_pixel = [&](uint32_t i, uint32_t j) { return size_t{j * kStep + kStep / 2} * width + i * kStep + kStep / 2; };
     const auto write_ours = [&](const std::string& name, const std::vector<float>& sum) {
       if (sum.empty() || factor.empty()) return;
       std::vector<float> rgb(size_t{ref_w} * ref_h * 3, 0.0f);
       for (uint32_t j = 0; j < ref_h; ++j)
         for (uint32_t i = 0; i < ref_w; ++i) {
-          const size_t r = size_t{j} * ref_w + i, p = size_t{j * kStep + kStep / 2} * width + i * kStep + kStep / 2;
+          const size_t r = size_t{j} * ref_w + i, p = ref_pixel(i, j);
           for (int c = 0; c < 3; ++c) rgb[r * 3 + c] = shown(sum.data() + p * 4, r, c);
         }
       std::ofstream f(reflections + "_" + name + ".bin", std::ios::binary);
@@ -1644,109 +1686,153 @@ int main(int argc, char** argv) {
       check(static_cast<bool>(f), "the reflections' file not written: " + name);
       std::printf("  our reflections (%s) written to %s_%s.bin\n", name.c_str(), reflections.c_str(), name.c_str());
     };
-    write_ours("h1", run_ours(kReflectTrace, sizeof(kReflectTrace), "our reflections, one hit", 256, 13000, nullptr));
-    write_ours("h2", run_ours(kReflectTrace2, sizeof(kReflectTrace2), "our reflections, two hits", 256, 13000, nullptr));
-    write_ours("along", run_ours(kReflectAlong, sizeof(kReflectAlong), "the cascades along the reflection", 1, 0, nullptr));
-    // The noise: 32 frames of one ray a pixel (two hits), each frame's R at the reference's pixels; each pixel's
-    // deviation over the larger of its mean and a tenth of its 64 px tile's mean (stage 5's floored measure), on the
-    // pixels the tests' scene holds, below roughness 0.4 and all.
-    std::vector<std::vector<float>> frames;
-    run_ours(kReflectTrace2, sizeof(kReflectTrace2), "our reflections, two hits", 32, 14000, &frames);
-    if (frames.size() == 32 && !factor.empty()) {
+    // The noise: each frame's R at the reference's pixels, each pixel's deviation over the frames over the larger of
+    // its mean and a tenth of its 64 px tile's mean (stage 5's floored measure), on the pixels the tests' scene holds,
+    // below roughness 0.4 and all.
+    const auto noise = [&](const char* what, const std::vector<std::vector<float>>& frames) {
+      if (frames.empty() || factor.empty()) return;
       constexpr uint32_t kTileRef = 64 / kStep;
       const uint32_t tiles_x = (ref_w + kTileRef - 1) / kTileRef, tiles_y = (ref_h + kTileRef - 1) / kTileRef;
+      const double n = static_cast<double>(frames.size());
       std::vector<double> mean(size_t{ref_w} * ref_h, 0.0), sq(mean.size(), 0.0), tile(size_t{tiles_x} * tiles_y, 0.0);
       std::vector<uint32_t> tile_n(tile.size(), 0);
       for (const std::vector<float>& v : frames)
         for (uint32_t j = 0; j < ref_h; ++j)
           for (uint32_t i = 0; i < ref_w; ++i) {
-            const size_t r = size_t{j} * ref_w + i, p = size_t{j * kStep + kStep / 2} * width + i * kStep + kStep / 2;
-            const float* s = v.data() + p * 4;
+            const size_t r = size_t{j} * ref_w + i;
+            const float* s = v.data() + ref_pixel(i, j) * 4;
             const double l = Luminance(shown(s, r, 0), shown(s, r, 1), shown(s, r, 2));
-            mean[r] += l / 32;
-            sq[r] += l * l / 32;
+            mean[r] += l / n;
+            sq[r] += l * l / n;
           }
       for (uint32_t j = 0; j < ref_h; ++j)
         for (uint32_t i = 0; i < ref_w; ++i) {
-          const size_t r = size_t{j} * ref_w + i, p = size_t{j * kStep + kStep / 2} * width + i * kStep + kStep / 2;
-          if (!fits[p]) continue;
-          tile[size_t{j / kTileRef} * tiles_x + i / kTileRef] += mean[r];
+          if (!fits[ref_pixel(i, j)]) continue;
+          tile[size_t{j / kTileRef} * tiles_x + i / kTileRef] += mean[size_t{j} * ref_w + i];
           ++tile_n[size_t{j / kTileRef} * tiles_x + i / kTileRef];
         }
       std::vector<double> all, smooth;
       for (uint32_t j = 0; j < ref_h; ++j)
         for (uint32_t i = 0; i < ref_w; ++i) {
-          const size_t r = size_t{j} * ref_w + i, p = size_t{j * kStep + kStep / 2} * width + i * kStep + kStep / 2;
-          const size_t t = size_t{j / kTileRef} * tiles_x + i / kTileRef;
+          const size_t r = size_t{j} * ref_w + i, t = size_t{j / kTileRef} * tiles_x + i / kTileRef;
           const double tile_mean = tile[t] / std::max(1u, tile_n[t]);
-          if (!fits[p] || !(tile_mean > 0)) continue;
+          if (!fits[ref_pixel(i, j)] || !(tile_mean > 0)) continue;
           const double d = std::sqrt(std::max(0.0, sq[r] - mean[r] * mean[r])) / std::max(mean[r], 0.1 * tile_mean);
           all.push_back(d);
           if (factor[r * 4 + 3] < 0.4f) smooth.push_back(d);
         }
-      std::printf("  our reflections' noise, one ray a pixel a frame (two hits), each pixel's deviation over 32 frames "
-                  "over the larger of its mean and a tenth of its tile's: below roughness 0.4 %.3f at the median, %.3f "
-                  "at the 90th percentile; all %.3f, %.3f\n",
-                  Percentile(smooth, 0.5), Percentile(smooth, 0.9), Percentile(all, 0.5), Percentile(all, 0.9));
-    }
-    // The cost: the ray pass's GPU time a frame (the median of 5 means of 16 frames, the first 16 a warm-up), every
-    // pixel and with the roughness cutoffs 0.6 and 0.4 (src/reflections.hlsl: rougher pixels trace nothing).
-    if (!gbv) {
-      ID3D12QueryHeap* queries = nullptr;
-      const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 32, 0};
-      gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
-      ID3D12Resource* stamps = gpu.Uav(32 * 8);
-      UINT64 ticks = 1;
-      gpu.queue()->GetTimestampFrequency(&ticks);
-      const auto cost = [&](const void* code, size_t size, float cutoff) {
-        ID3D12PipelineState* state =
-            ff7rt::compute::MakePipeline(gpu.device, ff7rt::probes::RootSignature(), code, size, "our reflections", &error);
-        if (state == nullptr) return -1.0;
-        std::vector<double> means;
-        for (int round = 0; round < 6; ++round) {
-          gpu.Run([&](ID3D12GraphicsCommandList* list) {
-            ff7rt::probes::RecordBegin(list);
-            list->SetDescriptorHeaps(1, &scene.heap);
-            for (uint32_t f = 0; f < 16; ++f) {
-              ff7rt::gi::LightInputs li = in;
-              li.frame = 15000 + round * 16 + f;
-              li.out_pitch = width;
-              memcpy(&li.samples_pitch, &cutoff, 4);
-              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2);
-              ff7rt::probes::RecordWithProbes(list, li, state, screen_out->GetGPUVirtualAddress(), 0, (width + 7) / 8,
-                                              (height + 7) / 8);
-              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2 + 1);
-              ff7rt::compute::UavBarrier(list);
-            }
-            ff7rt::probes::RecordEnd(list);
-            list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 32, stamps, 0);
-          });
-          const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 32);
-          double ms = 0;
-          for (uint32_t f = 0; f < 16; ++f) ms += static_cast<double>(t[f * 2 + 1] - t[f * 2]) * 1000.0 / ticks / 16;
-          if (round > 0) means.push_back(ms);
-        }
-        state->Release();
-        return Percentile(means, 0.5);
-      };
-      size_t below[2] = {}, surface_pixels = 0;
-      for (uint32_t r = 0; r < ref_w * ref_h && !factor.empty(); ++r) {
-        if (!(factor[r * 4 + 3] > 0) && factor[r * 4] == 0) continue;
-        ++surface_pixels;
-        below[0] += factor[r * 4 + 3] < 0.6f;
-        below[1] += factor[r * 4 + 3] < 0.4f;
+      std::printf("  %s: its noise, each pixel's deviation over %zu frames over the larger of its mean and a tenth of "
+                  "its tile's: below roughness 0.4 %.3f at the median, %.3f at the 90th percentile; all %.3f, %.3f\n",
+                  what, frames.size(), Percentile(smooth, 0.5), Percentile(smooth, 0.9), Percentile(all, 0.5),
+                  Percentile(all, 0.9));
+    };
+    // The cost: a frame's GPU time (the median of 5 means of 16 frames, the first 16 a warm-up).
+    ID3D12QueryHeap* queries = nullptr;
+    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 32, 0};
+    gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+    ID3D12Resource* stamps = gpu.Uav(32 * 8);
+    UINT64 ticks = 1;
+    gpu.queue()->GetTimestampFrequency(&ticks);
+    const auto cost = [&](const Frame& frame) {
+      std::vector<double> means;
+      for (int round = 0; round < 6; ++round) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          ff7rt::probes::RecordBegin(list);
+          list->SetDescriptorHeaps(1, &scene.heap);
+          for (uint32_t f = 0; f < 16; ++f) {
+            ff7rt::gi::LightInputs li = in;
+            li.frame = 15000 + round * 16 + f;
+            li.out_pitch = width;
+            list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2);
+            frame(list, li);
+            list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2 + 1);
+          }
+          ff7rt::probes::RecordEnd(list);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 32, stamps, 0);
+        });
+        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 32);
+        double ms = 0;
+        for (uint32_t f = 0; f < 16; ++f) ms += static_cast<double>(t[f * 2 + 1] - t[f * 2]) * 1000.0 / ticks / 16;
+        if (round > 0) means.push_back(ms);
       }
-      std::printf("  our reflections' ray pass a frame at %u x %u (the median of 5 means of 16 frames): one hit %.3f ms "
-                  "every pixel, %.3f below roughness 0.6, %.3f below 0.4; two hits %.3f, %.3f, %.3f (of the surface "
-                  "pixels %.1f%% below 0.6, %.1f%% below 0.4)\n",
-                  width, height, cost(kReflectTrace, sizeof(kReflectTrace), 0.0f),
-                  cost(kReflectTrace, sizeof(kReflectTrace), 0.6f), cost(kReflectTrace, sizeof(kReflectTrace), 0.4f),
-                  cost(kReflectTrace2, sizeof(kReflectTrace2), 0.0f), cost(kReflectTrace2, sizeof(kReflectTrace2), 0.6f),
-                  cost(kReflectTrace2, sizeof(kReflectTrace2), 0.4f), 100.0 * below[0] / std::max<size_t>(1, surface_pixels),
-                  100.0 * below[1] / std::max<size_t>(1, surface_pixels));
-      stamps->Release();
-      queries->Release();
+      return Percentile(means, 0.5);
+    };
+    const auto cutoff = [](float c) {
+      uint32_t bits = 0;
+      memcpy(&bits, &c, 4);
+      return bits;
+    };
+    if (trace1 != nullptr && trace2 != nullptr && along != nullptr) {
+      write_ours("h1", run_frames(single(trace1, 0), 256, 13000, nullptr));
+      write_ours("h2", run_frames(single(trace2, 0), 256, 13000, nullptr));
+      write_ours("along", run_frames(single(along, 0), 1, 0, nullptr));
+      // "Reflections at budget", A: the screen probes toward the reflection lobe's dominant direction, 64 frames each
+      // its own placing and rays, no temporal filter (.w the frames: R the ratio of sums as the rays').
+      screen_along = true;
+      write_ours("screen", screen_light(64));
+      screen_along = false;
+      std::vector<std::vector<float>> frames;
+      run_frames(single(trace2, 0), 32, 14000, &frames);
+      noise("one ray a pixel a frame, two hits", frames);
+      if (!gbv) {
+        size_t below[2] = {}, surface_pixels = 0;
+        for (uint32_t r = 0; r < ref_w * ref_h && !factor.empty(); ++r) {
+          if (!(factor[r * 4 + 3] > 0) && factor[r * 4] == 0) continue;
+          ++surface_pixels;
+          below[0] += factor[r * 4 + 3] < 0.6f;
+          below[1] += factor[r * 4 + 3] < 0.4f;
+        }
+        std::printf("  our reflections' ray pass a frame at %u x %u (the median of 5 means of 16 frames): one hit %.3f "
+                    "ms every pixel, %.3f below roughness 0.6, %.3f below 0.4; two hits %.3f, %.3f, %.3f (of the "
+                    "surface pixels %.1f%% below 0.6, %.1f%% below 0.4)\n",
+                    width, height, cost(single(trace1, 0)), cost(single(trace1, cutoff(0.6f))),
+                    cost(single(trace1, cutoff(0.4f))), cost(single(trace2, 0)), cost(single(trace2, cutoff(0.6f))),
+                    cost(single(trace2, cutoff(0.4f))), 100.0 * below[0] / std::max<size_t>(1, surface_pixels),
+                    100.0 * below[1] / std::max<size_t>(1, surface_pixels));
+      }
     }
+    // B and C: each pixel's own rays at a rate by roughness, their sums kept over frames (src/reflections.hlsl;
+    // samples_pitch, below). Each from a cleared buffer: 256 frames summed, then the noise of the 32 after, then the
+    // cost.
+    if (classify != nullptr && rays_pso != nullptr && accumulate != nullptr) {
+      struct Variant {
+        const char* name;
+        uint32_t settings;
+        const char* what;
+      };
+      // Settings: rates (bits 0-1 the smooth, 2-3 the rough below 0.6, 24-25 above: 0 every frame, 1 a checkerboard, 2
+      // one frame in four, 3 one in eight), one hit (bit 4 the smooth, 5 the rough, 6 the rougher), history frames
+      // (bits 8-15 the smooth, 16-23 the rough).
+      const Variant variants[] = {
+          {"rate_all", 32u << 8 | 32u << 16, "every pixel every frame, two hits, 32 frames kept"},
+          {"rate_c", 1 | 2u << 2 | 2u << 24 | 32u << 8 | 64u << 16,
+           "smooth every other frame; rough one frame in four; two hits; 32 and 64 kept"},
+          {"rate_e", 1 | 2u << 2 | 3u << 24 | 0x40u | 32u << 8 | 64u << 16,
+           "smooth every other frame; rough one in four, rougher one in eight with one hit; 32 and 64 kept"},
+          {"rate_f", 1 | 2u << 2 | 3u << 24 | 32u << 8 | 64u << 16,
+           "smooth every other frame; rough one in four, rougher one in eight; two hits; 32 and 64 kept"},
+          {"rate_g", 1 | 3u << 2 | 3u << 24 | 32u << 8 | 96u << 16,
+           "smooth every other frame; rough and rougher one in eight; two hits; 32 and 96 kept"},
+          {"rate_h", 1 | 3u << 2 | 3u << 24 | 48u << 8 | 96u << 16,
+           "smooth every other frame; rough and rougher one in eight; two hits; 48 and 96 kept"},
+      };
+      for (const Variant& variant : variants) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) { list->CopyBufferRegion(rays_buffer, 0, rays_zeros, 0, rays_bytes); });
+        const Frame variant_frame = at_rate(variant.settings);
+        write_ours(variant.name, run_frames(variant_frame, 256, 13000, nullptr));
+        std::vector<std::vector<float>> frames;
+        run_frames(variant_frame, 32, 14000, &frames);
+        noise(variant.what, frames);
+        if (!gbv) std::printf("  %s: %.3f ms a frame (the rays and the sums)\n", variant.what, cost(variant_frame));
+      }
+      if (!gbv) std::printf("  the sums alone (no list, no rays): %.3f ms a frame\n", cost(sums_alone));
+    }
+    stamps->Release();
+    queries->Release();
+    rays_buffer->Release();
+    rays_zeros->Release();
+    for (ID3D12PipelineState* p : {trace1, trace2, along, classify, rays_pso, accumulate})
+      if (p != nullptr) p->Release();
   }
   // The probes' build 5 (docs/plan.md): the AO's radius follows the probes' spacing (src/ao.hlsl's RadiusAt), the
   // add-on's own AO pass (tests/ao_trace.hpp) with it against the fixed 100 cm it took before. The light as the

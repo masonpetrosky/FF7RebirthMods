@@ -11,6 +11,7 @@
 #include "kScreenHarmonics.h"
 #include "kScreenIntegrate.h"
 #include "kScreenIntegrateAccumulate.h"
+#include "kScreenIntegrateAlong.h"
 #include "kScreenPlace.h"
 #include "kScreenRemember.h"
 #include "kScreenTrace.h"
@@ -36,6 +37,7 @@ ID3D12PipelineState* g_place = nullptr;
 ID3D12PipelineState* g_adapt[2] = {};
 ID3D12PipelineState* g_trace[2] = {};
 ID3D12PipelineState* g_trace_parts[2] = {};  // tests only (Settings::trace_skip), made at their first use
+ID3D12PipelineState* g_integrate_along = nullptr;  // tests only (Settings::along_reflection), likewise
 ID3D12PipelineState* g_harmonics = nullptr;
 ID3D12PipelineState* g_filter = nullptr;
 ID3D12PipelineState* g_integrate = nullptr;
@@ -95,8 +97,8 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
 
 void Shutdown() {
   for (ID3D12PipelineState** p : {&g_place, &g_adapt[0], &g_adapt[1], &g_trace[0], &g_trace[1], &g_trace_parts[0],
-                                  &g_trace_parts[1], &g_harmonics, &g_filter, &g_integrate, &g_integrate_accumulate,
-                                  &g_remember}) {
+                                  &g_trace_parts[1], &g_integrate_along, &g_harmonics, &g_filter, &g_integrate,
+                                  &g_integrate_accumulate, &g_remember}) {
     compute::Release(*p);
     *p = nullptr;
   }
@@ -167,7 +169,21 @@ void Record(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Se
   probes::RecordWithProbes(list, k, g_filter, 0, screen, (slots + 63) / 64, 1);
   compute::UavBarrier(list);
   mark();
-  probes::RecordWithProbes(list, k, out != 0 ? g_integrate_accumulate : g_integrate, out, screen,
+  ID3D12PipelineState* integrate = out != 0 ? g_integrate_accumulate : g_integrate;
+  if (settings.along_reflection && out != 0) {
+    if (g_integrate_along == nullptr) {
+      ID3D12Device* device = nullptr;
+      std::string error;
+      if (SUCCEEDED(list->GetDevice(IID_PPV_ARGS(&device)))) {
+        g_integrate_along = compute::MakePipeline(device, probes::RootSignature(), kScreenIntegrateAlong,
+                                                  sizeof(kScreenIntegrateAlong),
+                                                  "the screen probes' light along the reflection", &error);
+        device->Release();
+      }
+    }
+    if (g_integrate_along != nullptr) integrate = g_integrate_along;
+  }
+  probes::RecordWithProbes(list, k, integrate, out, screen,
                            (in.width + 7) / 8, (in.height + 7) / 8);
   compute::UavBarrier(list);
   mark();

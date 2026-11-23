@@ -33,6 +33,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "probes_common.hlsli"
+#if INTEGRATE_ALONG
+#include "path_trace.hlsli"
+#endif
 
 static const uint kTile = 16;
 static const uint kSide = 8;
@@ -532,15 +535,6 @@ void TakeNeighbour(ScreenProbe p, uint index, uint n_index, float tolerance, flo
 
 #elif SCREEN_INTEGRATE
 
-// A value of at least 0 as a half, rounded to one of the two halves round it at random, the nearer the likelier: right
-// on average whichever way f32tof16 rounds.
-uint RandomHalf(float v, inout uint state) {
-  v = max(v, 0);
-  uint h = f32tof16(v);
-  if (f16tof32(h) > v && h > 0) --h;  // the half at or below v
-  const float lo = f16tof32(h), hi = f16tof32(h + 1);
-  return hi > lo && Random(state) < (v - lo) / (hi - lo) ? h + 1 : h;
-}
 
 // The history this frame writes, at a pixel of the view rect.
 uint HistoryWriteAt(uint2 offset) {
@@ -618,11 +612,22 @@ static const float kNoiseShare = 0.02, kLongestHistory = 256;
 #endif
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
   const Taken t = ProbesAt(id.xy, s, AdaptOn(), AdaptOn());
+#if INTEGRATE_ALONG
+  // Tests (stage 6, "Reflections at budget", A): the light toward the reflection lobe's dominant direction (the normal
+  // and the mirror direction blended by the roughness, Unreal's GetSpecularDominantDir), not the normal's.
+  const float4 gbuffer_b = GBufferB.Load(int3(pixel, 0));
+  const float r = GameRoughness(gbuffer_b.b, uint(round(saturate(gbuffer_b.a) * 255)) & 15u), a = r * r;
+  const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
+  const float3 mirror = 2 * dot(v, s.normal) * s.normal - v;
+  const float3 toward = normalize(lerp(s.normal, mirror, (1 - a) * (sqrt(1 - a) + a)));
+#else
+  const float3 toward = s.normal;
+#endif
   float3 irradiance;
   const bool fallback = !(t.weights > 1e-3);
   if (!fallback) {
     float b[9];
-    HarmonicBasis(s.normal, b);
+    HarmonicBasis(toward, b);
     float3 sum = 0;
     for (uint i = 0; i < t.count; ++i) {
       float3 c[9];
@@ -635,7 +640,7 @@ static const float kNoiseShare = 0.02, kLongestHistory = 256;
   } else {
     const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
     const float3 toward_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
-    if (!ProbesIrradiance(s.surface - pre, s.normal, toward_camera, s.geometric, irradiance)) {
+    if (!ProbesIrradiance(s.surface - pre, toward, toward_camera, s.geometric, irradiance)) {
       ScreenProbes.Store4(history_at, uint4(0, 0, f32tof16(-1.0), 0));
       return;
     }

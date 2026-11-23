@@ -167,6 +167,26 @@ float GgxAlbedoQuadrature(float alpha, float nov, uint nx, uint nphi) {
   return sum / (float(nx) * nphi);
 }
 
+// GGX's normal distribution at N.H.
+float GgxD(float noh, float alpha) {
+  const float a2 = alpha * alpha, d = noh * noh * (a2 - 1) + 1;
+  return a2 / (kPi * d * d);
+}
+
+// The visible-normal sample's pdf over the light directions: D(H) G1(V) / (4 N.V) (Heitz 2018 with the reflection's
+// Jacobian 1 / (4 V.H)).
+float GgxVndfPdf(float noh, float nov, float alpha) {
+  return GgxD(noh, alpha) / ((1 + SmithLambda(nov, alpha)) * 4 * nov);
+}
+
+// The BRDF x cos for a light direction: F(V.H) D(H) G2(V, L) / (4 N.V).
+float3 GgxBrdfCos(float3 f0, float alpha, float nov, float nol, float noh, float voh) {
+  const float m = 1 - saturate(voh), m2 = m * m;
+  const float3 fresnel = f0 + (1 - f0) * (m2 * m2 * m);
+  const float g2 = 1 / (1 + SmithLambda(nov, alpha) + SmithLambda(nol, alpha));
+  return fresnel * (GgxD(noh, alpha) * g2 / (4 * nov));
+}
+
 // A visible-normal sample's weight, the BRDF x cos / pdf: F(V.H) G2(V, L) / G1(V).
 float3 GgxSampleWeight(float3 f0, float alpha, float nov, float nol, float voh) {
   const float lv = SmithLambda(nov, alpha), ll = SmithLambda(nol, alpha);

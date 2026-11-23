@@ -38,6 +38,8 @@ struct Settings {
   // Tests, with trace_skip at least 0: the cascades' lookup at a ray's hit without its visibility test (1: cheaper, but
   // light through walls), with the fade between two cascades as before 2026-11-23 (2), or both (3).
   uint32_t hit_lookup = 0;
+  // Tests (stage 6, rough reflections; the tests' form): the light toward the reflection lobe's dominant direction.
+  bool along_reflection = false;
 };
 
 // One frame's probes and their light at the pixels (in.frame picks the placing and the rays' jitter): into B through

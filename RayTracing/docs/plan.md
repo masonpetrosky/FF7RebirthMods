@@ -3044,6 +3044,58 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   times their offline cost in game, so two hits below 0.6 would be about 1.6 ms there, over check 4's 1.0 ms. Next:
   what the cost asks (rays for the rough at a lower rate, then a spatial and temporal filter before RR, the cutoff),
   then the game form (the SSR texture at weight 1, the composite's clone for the specular occlusion).
+- *Reflections at budget (brief, 2026-11-23).* One ray a pixel a frame with two hits is 1.6-2.6 ms offline: check 4
+  (1.0 ms in game, so about 0.6 offline at the screen probes' ratio) asks for fewer and cheaper rays, and their noise
+  (one ray: 122-159% a pixel at the median) for reuse before RR. Lumen's way (Wright 2022): rays below a roughness
+  (0.4 by default), the screen probes' light above it; the rays traced at a lower rate where the lobe is wide, each
+  pixel's light rebuilt from its neighbours' rays weighted by its own BRDF (Stachowiak 2015's ratio estimator), then
+  over frames. In steps, each measured:
+  A. Rough surfaces from the screen probes: their harmonics evaluated toward the lobe's dominant direction (the
+     cascades there were 24-45% off; the screen probes held the covered places the cascades could not).
+  B. The rays at a rate by roughness (every pixel, every other in a checkerboard, one in a 2 x 2 turning each frame)
+     and with one or two hits by roughness; stored (direction, light, the sample's pdf), then a resolve: each pixel's
+     R from the rays of its neighbours within a radius growing with its roughness, each weighted by the pixel's own
+     F G2 D / pdf of the ray's direction, with its depth and normal for a check.
+  C. Over frames: R blended with the last frame's at the reprojected surface (the screen probes' history's way, its
+     length from its own noise).
+  Checks (before any data; Kalm and the market by day, the skies as the reference's):
+  1. The light over frames (B and C on) within the converged rays' bounds: 5% of the reference at the median 64 px tile,
+     15% at the 10th and 90th percentiles, in each roughness class (below 0.4, 0.4-0.6, above 0.6).
+  2. Noise after C, each pixel's deviation over 32 frames (floored at a tenth of its tile's): at most 10% at the median,
+     30% at the 90th percentile, below 0.4 and overall.
+  3. The cost, every pass of ours a frame offline at 1920 x 1080: at most 0.6 ms on both views.
+  4. GPU-based validation clean; every other test prints what its baseline printed.
+  Measured (2026-11-23; `probes_test --reflections`, `captures/specular`; per 64 px tile, ours over the reference
+  minus 1 at the 10th, 50th, 90th percentiles; costs a frame offline at 1080p, the median of 5 means of 16 frames):
+  - A, the screen probes toward the dominant direction: above 0.6 Kalm -2.1%, +10.0%, +27.4%, the market -18.8%,
+    -1.6%, +39.0% (the cascades there +31% and +24% at the median; the rays +1.1% and +0.3%). Dropped: rays at every
+    roughness.
+  - B as briefed, the neighbours' rays reused (8 a pixel, a radius of 1.5-8 px by roughness, each weighted by the
+    pixel's F D G2 / (4 N.V) over the ray's own pdf): every pixel traced then reused, Kalm +9-15% at the median tile
+    by roughness, the market +5-9%. Two causes, one fixed: a frame's ratio of 8 unevenly weighted rays is biased
+    (kept as sums over frames, the median came to +2-9%); the rest is the contact detail, a neighbour's ray lending
+    the light it found where this pixel's is occluded (the deck's seams lit like their planks: +18% and +37% at the
+    90th percentile below 0.4). Turning a neighbour's ray toward its hit point or not changed little. Dropped: each
+    pixel's own rays only, over frames.
+  - B and C as built: each pixel traces at a rate by its roughness (every frame, every other frame in a
+    checkerboard, one frame in four or eight in turn over a block), the pixels due packed into a list a wave at a
+    time so the rays run in full waves (a thread a 2 x 2 block tracing its pixels due, no list, ran 5-15% slower);
+    each pixel keeps R and the sum of its rays' weights over frames, decaying by 1 - 1 / its history's frames (the
+    ratio of sums: no bias however few the rays a frame). As float4s the pass over the sums cost 0.23 ms; as halves
+    (R rounded at random, as the screen probes' history) 0.16.
+  | (two hits unless said; frames kept smooth / rough) | Kalm: below 0.4 / 0.4-0.6 / above 0.6 | the market | noise below 0.4; all (median, 90th) | ms, Kalm; the market |
+  |---|---|---|---|---|
+  | every pixel every frame (32) | -1.5, +0.3, +2.8 / -2.1, +1.1, +3.5 / -1.1, +1.2, +3.3 | -1.5, +0.7, +4.4 / -3.7, -0.3, +4.8 / -2.1, +0.2, +3.5 | 8.3%, 16%; 8.2%, 17% (the market 9.4%, 21%; 9.2%, 19%) | 2.92; 1.78 |
+  | smooth every other, rough one in four (32/64) | as above within 1.2 points | as above within 2 points | 11.6%, 22%; 9.0%, 18% (12.9%, 27%; 10.5%, 23%) | 1.00; 0.74 |
+  | the same, above 0.6 one in eight with one hit | +0.5, +4.0, +8.4 above 0.6 | -2.7, +2.4, +10.9 above 0.6 | 11.5%, 22%; 10.9%, 22% | 0.71; 0.66 |
+  | smooth every other, rough one in eight (32/96) | -1.8, +0.5, +3.6 / -3.6, +1.8, +7.0 / -1.8, +1.8, +5.4 | -1.5, +0.7, +4.9 / -6.8, -0.2, +6.4 / -4.0, +0.2, +6.4 | 11.5%, 22%; 9.1%, 19% (12.9%, 27%; 10.4%, 23%) | 0.69; 0.63 |
+  | the same, the smooth kept 48 frames (48/96) | as above | as above | 8.1%, 16%; 8.8%, 18% (9.1%, 19%; 9.3%, 20%) | 0.69; 0.63 |
+  Against the checks (the last row, the build's default): 1 PASSED (every class on both views within 2% at the
+  median tile, 7% at the edges); 2 PASSED (the noise below 0.4 8.1% and 9.1% at the median, 16% and 19% at the 90th;
+  all 8.8% and 9.3%, 18% and 20%); 3 FAILED by 0.09 and 0.03 ms (0.69 and 0.63 against 0.6; the tests' form adds
+  its Out's read and write a pixel, which the game form's write of the SSR texture replaces); 4 below. Open for the
+  game form: the history's reprojection as the camera moves (a mirror's reflection moves with its hit's distance,
+  not its surface: Lumen reprojects reflections by the hit), the specular hit distance for RR, and the cost in game.
 
 **Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
 

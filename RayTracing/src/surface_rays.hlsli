@@ -32,6 +32,16 @@ uint Pcg(inout uint state) {
 }
 float Random(inout uint state) { return float(Pcg(state) >> 8) * (1.0 / 16777216.0); }
 
+// A value of at least 0 as a half, rounded to one of the two halves round it at random, the nearer the likelier: right
+// on average whichever way f32tof16 rounds.
+uint RandomHalf(float v, inout uint state) {
+  v = max(v, 0);
+  uint h = f32tof16(v);
+  if (f16tof32(h) > v && h > 0) --h;  // the half at or below v
+  const float lo = f16tof32(h), hi = f16tof32(h + 1);
+  return hi > lo && Random(state) < (v - lo) / (hi - lo) ? h + 1 : h;
+}
+
 // An orthonormal basis around n (Duff et al. 2017).
 void Basis(float3 n, out float3 t, out float3 b) {
   const float s = n.z >= 0 ? 1.0 : -1.0;

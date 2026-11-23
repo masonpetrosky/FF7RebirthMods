@@ -143,12 +143,18 @@ shader(kScreenHarmonics screen_probes.hlsl cs_6_5 Harmonics SCREEN_HARMONICS=1)
 shader(kScreenFilter screen_probes.hlsl cs_6_5 Filter SCREEN_FILTER=1)
 shader(kScreenIntegrate screen_probes.hlsl cs_6_5 Integrate SCREEN_INTEGRATE=1 PIXEL_SAMPLING=1)
 shader(kScreenIntegrateAccumulate screen_probes.hlsl cs_6_5 Integrate SCREEN_INTEGRATE=1 PIXEL_SAMPLING=1 ACCUMULATE=1)
+# Tests only (stage 6, rough reflections): the light toward the reflection lobe's dominant direction.
+shader(kScreenIntegrateAlong screen_probes.hlsl cs_6_5 Integrate SCREEN_INTEGRATE=1 PIXEL_SAMPLING=1 ACCUMULATE=1
+       INTEGRATE_ALONG=1)
 shader(kScreenRemember screen_probes.hlsl cs_6_5 Remember SCREEN_REMEMBER=1)
 # Stage 6, our reflections (src/reflections.hlsl), the tests' form for now: a ray a pixel (one or two traced hits),
 # and the cascades along the reflection.
 shader(kReflectTrace reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=1 ACCUMULATE=1)
 shader(kReflectTrace2 reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=2 ACCUMULATE=1)
 shader(kReflectAlong reflections.hlsl cs_6_5 Along REFLECT_ALONG=1 ACCUMULATE=1)
+shader(kReflectClassify reflections.hlsl cs_6_5 Classify REFLECT_CLASSIFY=1)  # who traces this frame
+shader(kReflectRays reflections.hlsl cs_6_5 ListRays REFLECT_RAYS=1)  # their rays, full waves
+shader(kReflectAccumulate reflections.hlsl cs_6_5 Accumulate REFLECT_ACCUMULATE=1 ACCUMULATE=1)  # over frames
 # tests/gi_test.cpp's own passes: the reference and the hit normals.
 shader(kGiReference ../tests/gi_reference.hlsl cs_6_5 Reference REFERENCE=1)
 shader(kGiNormals ../tests/gi_reference.hlsl cs_6_5 Normals NORMALS=1)

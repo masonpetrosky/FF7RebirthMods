@@ -380,10 +380,13 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
 // `hits`-th traced hit its albedo x the cascades' irradiance there too; between traced hits on, cosine-weighted off
 // the hit's normal, the albedo the path's weight (as the reference's paths); an opaque back face ends it (inside
 // geometry: no light); a miss sees the sky (`sky`: Level's colour).
-float3 GatherRay(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state) {
+// `first_t`: the first traced hit's distance (cm), -1 at a miss of the first ray (the reflections' reuse needs it).
+float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state,
+                   out float first_t) {
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float3 weight = 1, radiance = 0;
+  first_t = -1;
   for (uint h = 0; h < hits; ++h) {
     RayDesc ray;
     ray.Origin = origin;
@@ -406,6 +409,7 @@ float3 GatherRay(float3 origin, float start, float3 direction, uint hits, float3
       break;
     }
     const float t = query.CommittedRayT();
+    if (h == 0) first_t = t;
     if (!query.CommittedTriangleFrontFace() && t != masked_t) break;
     const float3 hit = ray.Origin + ray.Direction * t;
     const float bias = normal_bias + normal_scale * length(hit - camera);
@@ -455,6 +459,11 @@ float3 GatherRay(float3 origin, float start, float3 direction, uint hits, float3
     start = 0;
   }
   return all(isfinite(radiance)) ? radiance : 0;
+}
+
+float3 GatherRay(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state) {
+  float first_t;
+  return GatherRayAt(origin, start, direction, hits, sky, state, first_t);
 }
 
 #endif  // FF7RT_PROBES_COMMON_HLSLI
