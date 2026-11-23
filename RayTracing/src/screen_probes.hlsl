@@ -9,11 +9,11 @@
 //       weight (another surface: a room seen through a window, an edge), an adaptive probe there (Lumen's), its index
 //       counted out from kMaxProbes (at most kMaxAdaptive) and noted in the level's cell map.
 //   Trace (SCREEN_TRACE): a group a probe (the uniform, then the adaptive slots, those past the count idle), a thread
-//       a ray: kRays rays, one a texel of a kSide x kSide equal-area map of the hemisphere round the probe's shading
-//       normal (Shirley and Chiu's concentric disk lifted to the hemisphere: each texel the same solid angle),
-//       jittered in it by the frame and mirrored above the geometric surface as the reference's; what each brings back
-//       (probes_common.hlsli, GatherRay: the first SCREEN_HITS bounces traced, the cascades the rest), with its
-//       direction.
+//       a ray: kRays rays, stratified over an equal-area map of the hemisphere round the probe's shading normal
+//       (Shirley and Chiu's concentric disk lifted to the hemisphere), jittered by the frame and mirrored above the
+//       geometric surface as the reference's; where lamps' lit patches lie in reach, half of them drawn toward those
+//       (the lamps' rays, above Trace), each weighted by the balance heuristic; what each brings back (probes_common.hlsli,
+//       GatherRay: the first SCREEN_HITS bounces traced, the cascades the rest) times its weight, with its direction.
 //   Harmonics (SCREEN_HARMONICS): a group a probe: its rays' radiance projected to an L2 spherical harmonic (the
 //       hemisphere it saw; nothing below it), the cosine lobe convolved in: irradiance over pi (Ramamoorthi and
 //       Hanrahan 2001), 9 coefficients a colour.
@@ -41,7 +41,7 @@ static const uint kMaxAdaptive = kMaxProbes;
 static const uint kSlots = kMaxProbes + kMaxAdaptive;
 static const uint kRecordBytes = 32;
 static const uint kRaysAt = kSlots * kRecordBytes;
-static const uint kHarmonicsBytes = 9 * 16;
+static const uint kHarmonicsBytes = 64;  // 27 halves (9 coefficients, rgb), scaled by kHarmonicScale
 static const uint kHarmonicsAt = kRaysAt + kSlots * kRays * 16;
 static const uint kFilteredAt = kHarmonicsAt + kSlots * kHarmonicsBytes;
 static const uint kCountAt = kFilteredAt + kSlots * kHarmonicsBytes;  // the adaptive probes this frame (16 bytes)
@@ -50,7 +50,8 @@ static const uint kMap4At = kMap8At + (3840 / 8) * (2160 / 8) * 4;      // a wor
 // Stage B's temporal filter: the last frame's view as Remember kept it (its TranslatedWorldToClip's rows, its
 // PreViewTranslation, its camera, then parity, valid, the rect's size packed), then two histories of the pixels of the
 // view rect, the one Integrate reads this frame and the one it writes (16 bytes a pixel: the light and its frames as
-// halves, the distance from the camera, the normal packed; a distance below 0: none).
+// halves, the distance from the camera in metres and the light's spread as halves, the normal packed; a distance
+// below 0: none).
 static const uint kPrevAt = kMap4At + (3840 / 4) * (2160 / 4) * 4;
 static const uint kHistoryAt = kPrevAt + 128;
 static const float kHistoryFrames = 16;  // the history's weight at most (15 of 16)
@@ -67,6 +68,11 @@ float PlaneShare() {
 bool FilterOn() { return (samples_pitch & 0x10000u) == 0; }
 bool AdaptOn() { return (samples_pitch & 0x20000u) == 0; }
 bool TemporalOn() { return (samples_pitch & 0x40000u) == 0; }
+// Tests only: bit 19 the placing the same every frame, bit 20 the rays the same every frame (where noise comes from).
+uint PlacingFrame() { return (samples_pitch & 0x80000u) != 0 ? 0 : rays_and_frame >> 16; }
+uint RaysFrame() { return (samples_pitch & 0x100000u) != 0 ? 0 : rays_and_frame >> 16; }
+// Bit 21: 32 rays a probe instead of kRays (the cost's).
+uint RaysUsed() { return (samples_pitch & 0x200000u) != 0 ? kRays / 2 : kRays; }
 
 uint2 RectSize() { return uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy); }
 uint2 GridSize() { return (RectSize() + kTile - 1) / kTile; }
@@ -130,8 +136,40 @@ float Halton(uint i, uint base) {
 
 // A pixel of a `cell` x `cell` square the frame picks (k: the k-th try).
 uint2 PickedPixel(uint2 square, uint cell, uint k) {
-  const uint i = ((rays_and_frame >> 16) * 4 + k) % 256 + 1;
+  const uint i = (PlacingFrame() * 4 + k) % 256 + 1;
   return square * cell + min(uint2(Halton(i, 2) * cell, Halton(i, 3) * cell), cell - 1);
+}
+
+// A probe's harmonic as halves (stage B: Integrate read 144 bytes a probe as floats, up to six probes a pixel), scaled
+// so that a sunlit surface's light stays well inside a half's range.
+static const float kHarmonicScale = 1.0 / 64;
+
+void StoreHarmonic(uint at, float3 c[9]) {
+  float h[28];
+  [unroll] for (uint k = 0; k < 9; ++k) {
+    h[3 * k] = c[k].r * kHarmonicScale;
+    h[3 * k + 1] = c[k].g * kHarmonicScale;
+    h[3 * k + 2] = c[k].b * kHarmonicScale;
+  }
+  h[27] = 0;
+  uint w[14];
+  [unroll] for (uint i = 0; i < 14; ++i) w[i] = f32tof16(h[2 * i]) | (f32tof16(h[2 * i + 1]) << 16);
+  ScreenProbes.Store4(at, uint4(w[0], w[1], w[2], w[3]));
+  ScreenProbes.Store4(at + 16, uint4(w[4], w[5], w[6], w[7]));
+  ScreenProbes.Store4(at + 32, uint4(w[8], w[9], w[10], w[11]));
+  ScreenProbes.Store2(at + 48, uint2(w[12], w[13]));
+}
+
+void LoadHarmonic(uint at, out float3 c[9]) {
+  const uint4 a = ScreenProbes.Load4(at), b = ScreenProbes.Load4(at + 16), d = ScreenProbes.Load4(at + 32);
+  const uint2 e = ScreenProbes.Load2(at + 48);
+  const uint w[14] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, d.x, d.y, d.z, d.w, e.x, e.y};
+  float h[28];
+  [unroll] for (uint i = 0; i < 14; ++i) {
+    h[2 * i] = f16tof32(w[i]);
+    h[2 * i + 1] = f16tof32(w[i] >> 16);
+  }
+  [unroll] for (uint k = 0; k < 9; ++k) c[k] = float3(h[3 * k], h[3 * k + 1], h[3 * k + 2]) / kHarmonicScale;
 }
 
 // The real L2 spherical harmonics at a unit direction.
@@ -287,28 +325,105 @@ float3 HemisphereEqualArea(float2 u) {
   return float3(d * sqrt(max(0.0, 2 - r2)), 1 - r2);
 }
 
+// The lamps' rays (stage B, after its first build: a probe's 64 rays met a lamp's lit patch by chance, and its light
+// at night was mostly noise). A lamp lights the surfaces within its radius r of it, so from a probe d away its lit
+// patch lies within the cone of half-angle asin(r / d) round the lamp: where some lamp's cone reaches above the probe's
+// surface, half its rays are drawn in those cones (a lamp picked by its weight, its luminance over max(d, r)^2: its lit
+// patch's share of the probe's light; then uniformly in its cone), the other half uniformly over the hemisphere
+// (stratified 8 x 4), each ray weighted by the balance heuristic (Veach: 1 / (n_u p_u + n_g p_g) at its direction,
+// both strategies' densities), so the sum stays the light's whatever the lamps' weights. A probe within a lamp's
+// radius leaves that lamp to the uniform rays (its lit patch is all round). kMaxGuideLamps at most (lamps::kMaxGiven).
+static const uint kMaxGuideLamps = 96;
+groupshared float4 g_cone[kMaxGuideLamps];  // the cone's axis, the cosine of its half-angle
+groupshared float g_cdf[kMaxGuideLamps];    // the lamps' weights summed up to each
+groupshared float g_total;
+
 [numthreads(64, 1, 1)] void Trace(uint3 group : SV_GroupID, uint t : SV_GroupIndex) {
   uint index;
   ScreenProbe p;
-  if (!SlotProbe(group.x, index) || !LoadProbe(index, p)) return;  // Harmonics leaves it too
-  const uint frame = rays_and_frame >> 16;
+  if (!SlotProbe(group.x, index) || !LoadProbe(index, p)) return;  // Harmonics leaves it too (the whole group)
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const uint lamps = min(lamp_count, kMaxGuideLamps);
+  for (uint j = t; j < lamps; j += 64) {
+    const float4 a = asfloat(LampsIn.Load4(j * 64));  // position (world), inverse radius
+    const float3 color = asfloat(LampsIn.Load3(j * 64 + 16));
+    const float3 to = a.xyz + pre - p.position;
+    const float d = length(to), r = 1 / max(a.w, 1e-6);
+    const float sin_cone = r / max(d, 1e-3);
+    float w = 0;
+    float4 cone = float4(0, 0, 1, 1);
+    if (sin_cone < 0.95) {  // outside its reach (within it the uniform rays find its light)
+      cone = float4(to / d, sqrt(1 - sin_cone * sin_cone));
+      if (dot(cone.xyz, p.normal) > -sin_cone)  // some of the cone above the surface
+        w = (0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b) / (max(d, r) * max(d, r));
+    }
+    g_cone[j] = cone;
+    g_cdf[j] = w;
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (t == 0) {
+    float sum = 0;
+    for (uint j = 0; j < lamps; ++j) {
+      sum += g_cdf[j];
+      g_cdf[j] = sum;
+    }
+    g_total = sum;
+  }
+  GroupMemoryBarrierWithGroupSync();
+  const float total = g_total;
+  const uint used = RaysUsed();
+  if (t >= used) {  // a ray this setting does not trace: nothing in the sum
+    ScreenProbes.Store4(kRaysAt + (index * kRays + t) * 16, uint4(0, 0, 0, PackDirection(p.normal)));
+    return;
+  }
+  const uint guided = total > 0 ? used / 2 : 0, uniform_rays = used - guided;
+  const uint frame = RaysFrame();
   uint state = Hash(index * 0x8DA6B343u ^ Hash(t * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x5C2Eu)));
-  const float2 u = (float2(t % kSide, t / kSide) + float2(Random(state), Random(state))) / kSide;
-  const float3 local = HemisphereEqualArea(u);
   float3 tangent, bitangent;
   Basis(p.normal, tangent, bitangent);
-  float3 direction = normalize(local.x * tangent + local.y * bitangent + local.z * p.normal);
-  const float below = dot(direction, p.geometric);
-  if (below < 0) direction -= 2 * below * p.geometric;  // mirrored above the geometric surface, as the reference's
-  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + p.offset;
-  const SurfaceRays s = SurfaceRaysAt(pixel, Depth.Load(int3(pixel, 0)), normal_bias, normal_scale);
-  const float3 radiance = GatherRay(s.origin, s.bias, direction, SCREEN_HITS, asfloat(SkyLevelIn.Load3(0)), state);
+  float3 direction;
+  if (t < uniform_rays) {  // stratified over the equal-area square: 8 x 8, or 8 x 4 beside the lamps' rays
+    const float rows = uniform_rays / kSide;
+    const float2 u = float2((t % kSide + Random(state)) / kSide, (t / kSide + Random(state)) / rows);
+    const float3 local = HemisphereEqualArea(u);
+    direction = normalize(local.x * tangent + local.y * bitangent + local.z * p.normal);
+  } else {  // a lamp by its weight (stratified over the sum), then uniformly in its cone
+    const float pick = (t - uniform_rays + Random(state)) / guided * total;
+    uint j = 0;
+    while (j + 1 < lamps && g_cdf[j] <= pick) ++j;
+    const float4 cone = g_cone[j];
+    const float cos_a = 1 - Random(state) * (1 - cone.w), phi = 2 * kPi * Random(state);
+    const float sin_a = sqrt(max(0.0, 1 - cos_a * cos_a));
+    float3 ct, cb;
+    Basis(cone.xyz, ct, cb);
+    direction = normalize(sin_a * cos(phi) * ct + sin_a * sin(phi) * cb + cos_a * cone.xyz);
+  }
+  // The ray's weight: 1 / (n_u p_u + n_g p_g), over the hemisphere round the shading normal (none outside it).
+  float3 radiance = 0;
+  if (dot(direction, p.normal) > 0) {
+    float guide = 0;
+    for (uint j = 0; j < lamps && guided > 0; ++j) {
+      const float4 cone = g_cone[j];
+      const float share = (g_cdf[j] - (j > 0 ? g_cdf[j - 1] : 0)) / total;
+      if (share > 0 && dot(direction, cone.xyz) >= cone.w) guide += share / (2 * kPi * (1 - cone.w));
+    }
+    const float weight = 1 / (uniform_rays / (2 * kPi) + guided * guide);
+    float3 traced = direction;
+    const float below = dot(traced, p.geometric);
+    if (below < 0) traced -= 2 * below * p.geometric;  // mirrored above the geometric surface, as the reference's
+    const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + p.offset;
+    const SurfaceRays s = SurfaceRaysAt(pixel, Depth.Load(int3(pixel, 0)), normal_bias, normal_scale);
+    radiance = weight * GatherRay(s.origin, s.bias, traced, SCREEN_HITS, asfloat(SkyLevelIn.Load3(0)), state);
+    direction = traced;
+  }
+  // Its light already weighted: Harmonics sums them as they are.
   ScreenProbes.Store4(kRaysAt + (index * kRays + t) * 16, uint4(asuint(radiance), PackDirection(direction)));
 }
 
 #elif SCREEN_HARMONICS
 
 groupshared float3 g_terms[kRays][9];
+groupshared float3 g_coefficients[9];
 
 [numthreads(64, 1, 1)] void Harmonics(uint3 group : SV_GroupID, uint t : SV_GroupIndex) {
   uint index;
@@ -319,13 +434,18 @@ groupshared float3 g_terms[kRays][9];
   HarmonicBasis(UnpackDirection(ray.w), b);
   [unroll] for (uint k = 0; k < 9; ++k) g_terms[t][k] = asfloat(ray.xyz) * b[k];
   GroupMemoryBarrierWithGroupSync();
-  if (t >= 9) return;
-  float3 sum = 0;
-  for (uint i = 0; i < kRays; ++i) sum += g_terms[i][t];
-  // Each ray the same solid angle 2 pi / kRays; the cosine lobe's A_l over pi: 1, 2/3, 1/4 (l = 0, 1, 2).
-  const float lobe = t == 0 ? 1.0 : (t < 4 ? 2.0 / 3.0 : 0.25);
-  ScreenProbes.Store4(kHarmonicsAt + index * kHarmonicsBytes + t * 16,
-                      asuint(float4(sum * (2 * kPi / kRays) * lobe, 0)));
+  if (t < 9) {
+    float3 sum = 0;
+    for (uint i = 0; i < kRays; ++i) sum += g_terms[i][t];
+    // Each ray's light already over its density (Trace's weight; all uniform: 2 pi / kRays); the cosine lobe's A_l
+    // over pi: 1, 2/3, 1/4 (l = 0, 1, 2).
+    g_coefficients[t] = sum * (t == 0 ? 1.0 : (t < 4 ? 2.0 / 3.0 : 0.25));
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (t != 0) return;
+  float3 c[9];
+  [unroll] for (uint k = 0; k < 9; ++k) c[k] = g_coefficients[k];
+  StoreHarmonic(kHarmonicsAt + index * kHarmonicsBytes, c);
 }
 
 #elif SCREEN_FILTER
@@ -335,8 +455,7 @@ groupshared float3 g_terms[kRays][9];
   ScreenProbe p;
   if (!SlotProbe(id.x, index) || !LoadProbe(index, p)) return;
   float3 sum[9];
-  [unroll] for (uint k = 0; k < 9; ++k)
-    sum[k] = asfloat(ScreenProbes.Load3(kHarmonicsAt + index * kHarmonicsBytes + k * 16));
+  LoadHarmonic(kHarmonicsAt + index * kHarmonicsBytes, sum);
   float weights = 1;
   if (index < kMaxProbes && FilterOn()) {  // a uniform probe: with its 3 x 3 uniform neighbours
     const uint2 grid = GridSize(), tile = uint2(index % grid.x, index / grid.x);
@@ -352,13 +471,30 @@ groupshared float3 g_terms[kRays][9];
         const float alike = saturate(dot(p.normal, n.normal)), alike2 = alike * alike, alike4 = alike2 * alike2;
         const float w = alike4 * alike4 * PlaneWeight(p.normal, p.position, n.position, tolerance);
         if (!(w > 0)) continue;
-        [unroll] for (uint k = 0; k < 9; ++k)
-          sum[k] += w * asfloat(ScreenProbes.Load3(kHarmonicsAt + n_index * kHarmonicsBytes + k * 16));
+        // Each sees the other (stage B, after the filter spread the market's lit rooms into the next ones behind the
+        // same facade: their back walls one plane, the wall between them in the way): a ray between the two points,
+        // each lifted off its surface as its rays start, through the environment.
+        const float lift = normal_bias + normal_scale * length(p.position - camera);
+        const float3 from = p.position + p.geometric * lift, to = n.position + n.geometric * lift;
+        const float gap = length(to - from);
+        if (gap > 1) {
+          RayDesc ray;
+          ray.Origin = from;
+          ray.Direction = (to - from) / gap;
+          ray.TMin = 0;
+          ray.TMax = gap;
+          RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+          TraceScene(query, ray, kStatic);
+          if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) continue;
+        }
+        float3 c[9];
+        LoadHarmonic(kHarmonicsAt + n_index * kHarmonicsBytes, c);
+        [unroll] for (uint k = 0; k < 9; ++k) sum[k] += w * c[k];
         weights += w;
       }
   }
-  [unroll] for (uint k = 0; k < 9; ++k)
-    ScreenProbes.Store4(kFilteredAt + index * kHarmonicsBytes + k * 16, asuint(float4(sum[k] / weights, 0)));
+  [unroll] for (uint k = 0; k < 9; ++k) sum[k] /= weights;
+  StoreHarmonic(kFilteredAt + index * kHarmonicsBytes, sum);
 }
 
 #elif SCREEN_INTEGRATE
@@ -370,12 +506,14 @@ uint HistoryWriteAt(uint2 offset) {
   return kHistoryAt + (parity ^ 1) * rect.x * rect.y * 16 + (offset.y * rect.x + offset.x) * 16;
 }
 
-// The last frame's light at this pixel's surface (`world`: world cm, its normal `n`, its distance `distance` from
-// this frame's camera): its four history pixels round where the last view saw the point, bilinear, each taken only
-// where its distance from the last camera and its normal agree. False where none does.
-bool History(float3 world, float3 n, out float3 light, out float frames) {
+// The last frame's light at this pixel's surface (`world`: world cm, its normal `n`): its four history pixels round
+// where the last view saw the point, bilinear, each taken only where its distance from the last camera and its normal
+// agree; with its frames and the spread of its frames' light (the running mean of each frame's relative difference
+// from the history before it, squared). False where none agrees.
+bool History(float3 world, float3 n, out float3 light, out float frames, out float spread) {
   light = 0;
   frames = 0;
+  spread = 0;
   const uint2 rect = RectSize();
   const uint4 info = ScreenProbes.Load4(kPrevAt + 96);
   if (!TemporalOn() || info.y == 0 || info.z != (rect.x | (rect.y << 16))) return false;
@@ -395,20 +533,29 @@ bool History(float3 world, float3 n, out float3 light, out float frames) {
     const int2 q = base + corner;
     if (any(q < 0) || any(q >= int2(rect))) continue;
     const uint4 h = ScreenProbes.Load4(read_at + (q.y * rect.x + q.x) * 16);
-    const float distance = asfloat(h.z);
+    const float distance = f16tof32(h.z) * 100;  // kept in metres
     if (!(distance > 0) || abs(distance - expected) > kPlaneShare * expected + kPlaneFloor) continue;
     if (dot(UnpackDirection(h.w), n) < 0.9) continue;
     const float2 bilinear = lerp(1 - a, a, float2(corner));
     const float w = bilinear.x * bilinear.y;
     light += w * float3(f16tof32(h.x), f16tof32(h.x >> 16), f16tof32(h.y));
     frames += w * f16tof32(h.y >> 16);
+    spread += w * f16tof32(h.z >> 16);
     weights += w;
   }
   if (!(weights > 0.05)) return false;
   light /= weights;
   frames /= weights;
+  spread /= weights;
   return true;
 }
+
+// Stage B, the history's length from each pixel's own noise (as the cascades' texels since probes build 7): long
+// enough that what a frame's noise leaves is about kNoiseShare of the light (at most kLongestHistory frames, at least
+// kHistoryFrames); a frame further than 4 times its own spread from the history (and 5%) a change of light: the
+// history cut to 4 frames, so the light follows within a few frames. During a history's first 8 frames no change is
+// called (its spread is still being learnt).
+static const float kNoiseShare = 0.02, kLongestHistory = 256;
 
 [numthreads(8, 8, 1)] void Integrate(uint3 id : SV_DispatchThreadID) {
   const uint2 rect = RectSize();
@@ -417,12 +564,12 @@ bool History(float3 world, float3 n, out float3 light, out float frames) {
   const float device_z = Depth.Load(int3(pixel, 0));
   const uint history_at = HistoryWriteAt(id.xy);
   if (!(device_z > 0)) {  // the sky
-    ScreenProbes.Store4(history_at, uint4(0, 0, asuint(-1.0), 0));
+    ScreenProbes.Store4(history_at, uint4(0, 0, f32tof16(-1.0), 0));
     return;
   }
 #if !ACCUMULATE
   if (EnvironmentIrradianceB[pixel].a == 0) {  // SampleGI's not valid here: left as it is
-    ScreenProbes.Store4(history_at, uint4(0, 0, asuint(-1.0), 0));
+    ScreenProbes.Store4(history_at, uint4(0, 0, f32tof16(-1.0), 0));
     return;
   }
 #endif
@@ -435,9 +582,10 @@ bool History(float3 world, float3 n, out float3 light, out float frames) {
     HarmonicBasis(s.normal, b);
     float3 sum = 0;
     for (uint i = 0; i < t.count; ++i) {
+      float3 c[9];
+      LoadHarmonic(kFilteredAt + t.index[i] * kHarmonicsBytes, c);
       float3 e = 0;
-      [unroll] for (uint k = 0; k < 9; ++k)
-        e += b[k] * asfloat(ScreenProbes.Load3(kFilteredAt + t.index[i] * kHarmonicsBytes + k * 16));
+      [unroll] for (uint k = 0; k < 9; ++k) e += b[k] * c[k];
       sum += t.weight[i] * max(e, 0);
     }
     irradiance = sum / t.weights;
@@ -445,22 +593,35 @@ bool History(float3 world, float3 n, out float3 light, out float frames) {
     const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
     const float3 toward_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
     if (!ProbesIrradiance(s.surface - pre, s.normal, toward_camera, s.geometric, irradiance)) {
-      ScreenProbes.Store4(history_at, uint4(0, 0, asuint(-1.0), 0));
+      ScreenProbes.Store4(history_at, uint4(0, 0, f32tof16(-1.0), 0));
       return;
     }
   }
-  // Stage B: over frames, the last frame's light at the same surface blended in (its frames' share, at most 15 of 16).
+  // Stage B: over frames, the last frame's light at the same surface blended in, its share from the pixel's noise.
   float3 last;
-  float frames = 0;
-  if (History(s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, s.normal, last, frames)) {
-    frames = min(frames + 1, kHistoryFrames);
+  float frames = 0, spread = 0;
+  if (History(s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, s.normal, last, frames, spread)) {
+    const float mean = dot(last, float3(0.2126, 0.7152, 0.0722));
+    const float d = (dot(irradiance, float3(0.2126, 0.7152, 0.0722)) - mean) / max(mean, 1e-4);
+    const float sigma = max(sqrt(spread), 0.05);
+    const bool learnt = frames >= 8;
+    // An outlier halves the history (a lasting change halves it every frame, so the light follows within a few) and is
+    // taken only up to 3 spreads off the history (a rare bright ray, a firefly, would pulse at a short history's
+    // weight); its full difference still feeds the spread.
+    if (learnt && abs(d) > 4 * sigma) frames = max(frames * 0.5, 4);
+    frames = min(frames + 1, clamp(spread / (2 * kNoiseShare * kNoiseShare), kHistoryFrames, kLongestHistory));
+    spread = lerp(spread, min(d * d, 100), max(1 / frames, 1.0 / 32));
+    const float taken = learnt ? clamp(d, -min(3 * sigma, 1.0), 3 * sigma) : d;
+    if (abs(d) > 1e-6) irradiance = last + (irradiance - last) * (taken / d);
     irradiance = lerp(last, irradiance, 1 / frames);
   } else {
     frames = 1;
+    spread = 0;
   }
   irradiance = min(irradiance, kMaxIrradiance);
   ScreenProbes.Store4(history_at, uint4(f32tof16(irradiance.r) | (f32tof16(irradiance.g) << 16),
-                                        f32tof16(irradiance.b) | (f32tof16(frames) << 16), asuint(s.distance),
+                                        f32tof16(irradiance.b) | (f32tof16(frames) << 16),
+                                        f32tof16(s.distance / 100) | (f32tof16(spread) << 16),
                                         PackDirection(s.normal)));
 #if ACCUMULATE
   const uint at = (id.y * out_pitch + id.x) * 16;

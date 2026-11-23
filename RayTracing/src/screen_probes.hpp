@@ -22,18 +22,22 @@ void Shutdown();
 struct Settings {
   uint32_t hits = 1;          // the bounces traced before the cascades take the rest (1 or 2)
   float plane_share = 0.02f;  // a point's tolerance off a probe's plane: this share of its distance (+ 2 cm)
-  // The probes' harmonics averaged with their 3 x 3 neighbours': off, stage A (docs/plan.md) found it spreads a lit
-  // room's light into the next room behind the same facade (their back walls one plane); stage B's noise decides.
-  bool filter = false;
+  // The probes' harmonics averaged with their 3 x 3 neighbours' that they see (stage A found it spread a lit room's
+  // light into the next behind the same facade, their back walls one plane; stage B added a ray between the two).
+  bool filter = true;
   bool adaptive = true;       // adaptive probes where the uniform ones take a cell's point with no weight
   bool temporal = true;       // stage B: each pixel's light blended with its last frames' (off: this frame's alone)
+  bool fixed_placing = false, fixed_rays = false;  // tests only: the placing or the rays the same every frame
+  uint32_t rays = 64;                              // a probe's rays a frame: 64 or 32 (the cost's)
 };
 
 // One frame's probes and their light at the pixels (in.frame picks the placing and the rays' jitter): into B through
 // in.b (the game form), or with `out` added into it, in.out_pitch pixels a row (the tests' form). After the probes'
 // update (their constants and lamps the last update's). Once a frame: the temporal filter keeps this frame's view.
+// `stamps` (tests): a timestamp before the first pass and after each (kPasses + 1, from index 0).
+constexpr uint32_t kPasses = 8;  // Place, Adapt 8, Adapt 4, Trace, Harmonics, Filter, Integrate, Remember
 void Record(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
-            D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+            D3D12_GPU_VIRTUAL_ADDRESS out = 0, ID3D12QueryHeap* stamps = nullptr);
 
 // The buffer (the tests read the records).
 ID3D12Resource* Buffer();

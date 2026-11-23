@@ -93,11 +93,13 @@
 // --screen-probes N (with --gather; docs/plan.md, stage 5, "Screen probes, the build", stage A; reported): N frames of
 //   the screen probes (src/screen_probes.hpp) on the probes as they stand, their light summed, against the reference
 //   and against the gather with the same hits (--gather-hits), and the share of the pixel frames the cascades took;
-//   --screen-plane X their plane tolerance, --screen-filter their filter on, --screen-no-adaptive no adaptive probes.
+//   --screen-plane X their plane tolerance, --screen-no-filter their filter off, --screen-no-adaptive no adaptive probes.
 //   Stage B (the temporal filter on: the converged sums above have it off): run as the add-on would (the cascades a
-//   frame on its schedule, then the screen probes), each pixel's light's deviation over its mean over 32 frames and
-//   over 32 samples 8 frames apart (at night on the lamp-lit tiles), and by day the passes' GPU time with one and two
-//   traced hits.
+//   frame on its schedule, then the screen probes; 160 frames of warm-up), each pixel's light's deviation over its mean
+//   over 32 frames and over 32 samples 8 frames apart (at night on the lamp-lit tiles), the light over those samples
+//   against the reference, and by day each pass's GPU time with one and two traced hits. --screen-rays 32 half the
+//   rays a probe; --screen-fixed-placing and --screen-fixed-rays hold the placing or the rays still (where noise
+//   comes from).
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -172,8 +174,10 @@ int main(int argc, char** argv) {
   int gather_hits = 1;  // --gather-hits 2: a bounce more traced before the probes take the rest
   uint32_t screen_frames = 0;  // --screen-probes N: the screen probes' stage A over N frames (needs --gather)
   float screen_plane = 0;      // --screen-plane X: their plane tolerance's share of the distance (0: the default)
-  bool screen_filter = false;  // --screen-filter: their harmonics averaged with their neighbours' (off by default)
+  bool screen_filter = true;   // --screen-no-filter: their harmonics not averaged with their neighbours'
   bool screen_adaptive = true; // --screen-no-adaptive: no adaptive probes
+  bool screen_fixed_placing = false, screen_fixed_rays = false;  // --screen-fixed-placing, --screen-fixed-rays (stage B)
+  uint32_t screen_rays = 64;  // --screen-rays 32: half the rays a probe (stage B, the cost)
   std::string light_only;  // --light-only <prefix>: the converged probes' light and buffers written, no checks
   // With --light-only, --above <name> <x0> <y0> <z> <step> <columns> <rows> <down|up[-normals]>: our environment on a
   // grid in world cm, a vertical ray per point (tests/gi_reference.hlsl, Above), into <prefix>_above_<name>.bin (float4
@@ -216,11 +220,14 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--fixed-hysteresis") adaptive = false;
     if (std::string(argv[i]) == "--one-bounce-diagnosis") one_bounce_diagnosis = true;
     if (std::string(argv[i]) == "--gather") gather = true;
+    if (std::string(argv[i]) == "--screen-fixed-placing") screen_fixed_placing = true;
+    if (std::string(argv[i]) == "--screen-fixed-rays") screen_fixed_rays = true;
+    if (std::string(argv[i]) == "--screen-rays" && i + 1 < argc) screen_rays = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--screen-probes" && i + 1 < argc)
       screen_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--screen-plane" && i + 1 < argc)
       screen_plane = static_cast<float>(std::atof(argv[++i]));
-    if (std::string(argv[i]) == "--screen-filter") screen_filter = true;
+    if (std::string(argv[i]) == "--screen-no-filter") screen_filter = false;
     if (std::string(argv[i]) == "--screen-no-adaptive") screen_adaptive = false;
     if (std::string(argv[i]) == "--gather-hits" && i + 1 < argc) gather_hits = std::clamp(std::atoi(argv[++i]), 1, 2);
     if (std::string(argv[i]) == "--gbv") gbv = true;
@@ -913,6 +920,9 @@ int main(int argc, char** argv) {
     if (screen_plane > 0) s.plane_share = screen_plane;
     s.filter = screen_filter;
     s.adaptive = screen_adaptive;
+    s.fixed_placing = screen_fixed_placing;
+    s.fixed_rays = screen_fixed_rays;
+    s.rays = screen_rays;
     return s;
   };
   // Stage B (check 3): the screen probes as the add-on would run them (the cascades updated a frame on the add-on's
@@ -921,6 +931,7 @@ int main(int argc, char** argv) {
   // tests' scene holds, of the tiles `lit` marks (all: empty). Its medians and 90th percentiles: noise then drift.
   struct ScreenSteadiness {
     double noise_median = 0, noise_p90 = 0, drift_median = 0, drift_p90 = 0;
+    std::vector<float> mean;  // the light over the drift's samples (rgb, .w 1): the temporal filter's bias, if any
   };
   const auto screen_steadiness = [&](uint32_t warmup, const std::vector<uint8_t>& lit) {
     ScreenSteadiness result;
@@ -947,8 +958,8 @@ int main(int argc, char** argv) {
       });
       return read ? gpu.ReadArray<float>(screen_out, pixels * 4) : std::vector<float>();
     };
-    const auto deviation = [&](uint32_t every, double* median, double* p90) {
-      std::vector<double> sum(pixels, 0.0), sum_sq(pixels, 0.0);
+    const auto deviation = [&](uint32_t every, double* median, double* p90, std::vector<float>* mean_light) {
+      std::vector<double> sum(pixels, 0.0), sum_sq(pixels, 0.0), rgb(pixels * 3, 0.0);
       std::vector<uint32_t> samples(pixels, 0);
       for (uint32_t k = 0; k < kSamples; ++k) {
         for (uint32_t skip = 1; skip < every; ++skip) frame_light(false);
@@ -958,8 +969,17 @@ int main(int argc, char** argv) {
           const double l = Luminance(v[p * 4], v[p * 4 + 1], v[p * 4 + 2]);
           sum[p] += l;
           sum_sq[p] += l * l;
+          for (int c = 0; c < 3; ++c) rgb[p * 3 + c] += v[p * 4 + c];
           ++samples[p];
         }
+      }
+      if (mean_light != nullptr) {
+        mean_light->assign(pixels * 4, 0.0f);
+        for (size_t p = 0; p < pixels; ++p)
+          if (samples[p] == kSamples) {
+            for (int c = 0; c < 3; ++c) (*mean_light)[p * 4 + c] = static_cast<float>(rgb[p * 3 + c] / kSamples);
+            (*mean_light)[p * 4 + 3] = 1;
+          }
       }
       std::vector<double> d;
       for (size_t p = 0; p < pixels; ++p) {
@@ -972,8 +992,8 @@ int main(int argc, char** argv) {
       *p90 = Percentile(d, 0.9);
     };
     for (uint32_t w = 0; w < warmup; ++w) frame_light(false);
-    deviation(1, &result.noise_median, &result.noise_p90);
-    deviation(8, &result.drift_median, &result.drift_p90);
+    deviation(1, &result.noise_median, &result.noise_p90, nullptr);
+    deviation(8, &result.drift_median, &result.drift_p90, &result.mean);
     ff7rt::screen_probes::Shutdown();
     return result;
   };
@@ -982,33 +1002,42 @@ int main(int argc, char** argv) {
     if (!ff7rt::screen_probes::Initialize(gpu.device, width, height, &error)) return -1.0;
     ff7rt::screen_probes::Settings settings = screen_settings();
     settings.hits = hits;
+    constexpr uint32_t kStamps = ff7rt::screen_probes::kPasses + 1;
     ID3D12QueryHeap* queries = nullptr;
-    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kStamps, 0};
     gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
-    ID3D12Resource* stamps = gpu.Uav(2 * 8);
+    ID3D12Resource* stamps = gpu.Uav(kStamps * 8);
     UINT64 ticks = 1;
     gpu.queue()->GetTimestampFrequency(&ticks);
-    std::vector<double> runs;
+    std::vector<double> runs, pass_runs[ff7rt::screen_probes::kPasses];
     uint32_t g = 0;
     for (int r = 0; r < 6; ++r) {
-      double ms = 0;
+      double ms = 0, pass_ms[ff7rt::screen_probes::kPasses] = {};
       for (uint32_t f = 0; f < 16; ++f) {
         gpu.Run([&](ID3D12GraphicsCommandList* list) {
           list->SetDescriptorHeaps(1, &scene.heap);
           ff7rt::probes::RecordBegin(list);
-          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
           ff7rt::gi::LightInputs li = in;
           li.frame = 11000 + g++;
-          ff7rt::screen_probes::Record(list, li, settings, screen_out->GetGPUVirtualAddress());
-          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+          ff7rt::screen_probes::Record(list, li, settings, screen_out->GetGPUVirtualAddress(), queries);
           ff7rt::probes::RecordEnd(list);
-          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, kStamps, stamps, 0);
         });
-        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
-        ms += static_cast<double>(t[1] - t[0]) * 1000.0 / static_cast<double>(ticks) / 16;
+        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, kStamps);
+        const double to_ms = 1000.0 / static_cast<double>(ticks) / 16;
+        ms += static_cast<double>(t[kStamps - 1] - t[0]) * to_ms;
+        for (uint32_t k = 0; k < ff7rt::screen_probes::kPasses; ++k)
+          pass_ms[k] += static_cast<double>(t[k + 1] - t[k]) * to_ms;
       }
-      if (r > 0) runs.push_back(ms);  // the first warms up
+      if (r == 0) continue;  // the first warms up
+      runs.push_back(ms);
+      for (uint32_t k = 0; k < ff7rt::screen_probes::kPasses; ++k) pass_runs[k].push_back(pass_ms[k]);
     }
+    std::printf("  the screen probes' passes with %u traced hit(s), each (the median of 5): place %.3f, adapt 8 %.3f, "
+                "adapt 4 %.3f, trace %.3f, harmonics %.3f, filter %.3f, integrate %.3f, remember %.3f ms\n",
+                hits, Percentile(pass_runs[0], 0.5), Percentile(pass_runs[1], 0.5), Percentile(pass_runs[2], 0.5),
+                Percentile(pass_runs[3], 0.5), Percentile(pass_runs[4], 0.5), Percentile(pass_runs[5], 0.5),
+                Percentile(pass_runs[6], 0.5), Percentile(pass_runs[7], 0.5));
     stamps->Release();
     queries->Release();
     ff7rt::screen_probes::Shutdown();
@@ -1220,11 +1249,12 @@ int main(int argc, char** argv) {
       against_gather("the screen probes' stage A", screen, raw);
       std::printf("  the screen probes' stage A: the cascades took %.2f%% of the pixel frames\n",
                   100 * fallback_share(screen, {}));
-      const ScreenSteadiness st = screen_steadiness(32, {});
+      const ScreenSteadiness st = screen_steadiness(160, {});
       std::printf("  the screen probes' stage B, the temporal filter on, the cascades on the add-on's schedule: each "
                   "pixel's light's deviation over its mean over 32 frames %.4f at the median, %.4f at the 90th "
                   "percentile; over 32 samples 8 frames apart %.4f, %.4f\n",
                   st.noise_median, st.noise_p90, st.drift_median, st.drift_p90);
+      fitting_report("the screen probes' stage B, its light over those samples (reported)", st.mean, false);
       if (!gbv)
         std::printf("  the screen probes' passes (the median of 5 means of 16 frames): %.3f ms with one traced hit, "
                     "%.3f ms with two\n",
@@ -1578,11 +1608,12 @@ int main(int argc, char** argv) {
         std::printf("  at night, the screen probes' stage A: the cascades took %.2f%% of the pixel frames on the "
                     "lamp-lit tiles, %.2f%% on all\n",
                     100 * fallback_share(night_screen, lamp_lit), 100 * fallback_share(night_screen, {}));
-        const ScreenSteadiness st = screen_steadiness(32, lamp_lit);
+        const ScreenSteadiness st = screen_steadiness(160, lamp_lit);
         std::printf("  at night, the screen probes' stage B on the lamp-lit tiles, the temporal filter on: each pixel's "
                     "light's deviation over its mean over 32 frames %.4f at the median, %.4f at the 90th percentile; "
                     "over 32 samples 8 frames apart (the drift) %.4f, %.4f\n",
                     st.noise_median, st.noise_p90, st.drift_median, st.drift_p90);
+        night_report("the screen probes' stage B, its light over those samples", st.mean, false);
       }
     }
     // The drift at night (reported; build 6's measure, session 41's slow waves): 32 samples 8 frames apart of the

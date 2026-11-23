@@ -2653,6 +2653,38 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   market's rooms); the history's length from each pixel's own noise (as the cascades' texels since probes build 7);
   for the cost, the adaptive slots dispatched as counted (an indirect dispatch: now twice the uniform probes' groups
   run, most of them idle) and each pass timed.
+  Stage B, second round (2026-11-23, `captures/screenprobesB/*`; two traced hits unless said; noise after 160 frames
+  of warm-up from here on, a view held a few seconds):
+  - The rays steered at the lamps (half a probe's rays drawn in the cones round the lamps whose lit patch it can see,
+    a lamp by its luminance over max(d, r)^2; the balance heuristic): Kalm at night 5.9%, 11.5% (no better), the
+    market 13.9%, 42.9% (from 19.0%, 45.7%), its accuracy better (+3.9% at the median lamp-lit tile, +10.1% at the
+    90th, from +6.5% and +25.7%). Kept.
+  - Where the noise comes from (the placing held still, the rays held still, both): Kalm at night 5.6% with only
+    the rays changing, 4.0% with only the placing, 0.0% with neither; the market 13.2%, 9.0%, 0.1%. Both, about alike.
+  - The history's length from each pixel's own noise (as the cascades' texels since probes build 7: long enough that
+    a frame's noise leaves 2% of the light, 16 to 256 frames; an outlier beyond 4 of its spreads halves the history
+    and is taken only up to 3 spreads, a rare bright ray being a firefly; cut to 4 first, it pulsed): Kalm by day
+    0.65%, 1.2%; the market 0.82%, 1.5%; Kalm at night 0.81%, 1.8%; the market at night 3.8%, 13.8%. Its cost in
+    light (the clamp's), the mean over the samples against stage A's converged: -0.9 and -1.2 points by day at the
+    median tile, -3.9 (Kalm) and -6.3 (the market) at night.
+  - The neighbour filter back, a ray between the two probes (each lifted off its surface) required: Kalm by day
+    0.48%, 1.0%; the market 0.69%, 1.3%; Kalm at night 0.71%, 1.5%; the market at night 2.8%, 11.9%; stage A's
+    accuracy as without it but the market's night 90th percentile +16.8% (no filter +10.1%, the first filter
+    +27.6%). On by default.
+  - The passes timed one by one (Kalm, 64 rays, one hit): place 0.011, adapt 0.027, trace 0.879, harmonics 0.046,
+    filter 0.092, integrate 0.275 ms. The rays are the cost; the idle adaptive slots are not (harmonics 0.05 ms).
+    32 rays a probe (`Settings::rays`; stratified 8 x 4, or 8 x 2 beside 16 lamps' rays): Kalm 1.095 ms with one
+    hit, 1.635 with two (trace 0.60, 1.15); the market 0.748, 1.027; the noise little more (Kalm by day 0.61%,
+    1.2%; at night 0.76%, 2.0%; the market by day 0.80%, 1.5%; at night 3.2-3.4%, 12-16%: its 90th percentile
+    moves from run to run on a handful of far rooms). The harmonics as halves (64 bytes a probe, from 144) took
+    nothing off Integrate (0.33 ms on Kalm: it waits on its own work, not on those reads); kept for the memory.
+  Against the checks now (32 rays): 3, the deviation over 32 frames, PASSED on Kalm by day and at night and on the
+  market by day; FAILED on the market at night (3.2-3.4% at the median against 3%, 12-16% at the 90th against 8%).
+  The drift's clause (0.42% at night) FAILED everywhere (Kalm 1.8%): it was set from the cascades' drift alone
+  through step 1's gather and a screen probe's own noise was never in it. 5, the cost: FAILED on Kalm (1.095 ms with
+  one hit against 1.0, 1.635 with two against 1.5), PASSED on the market (0.748, 1.027). 2 still PASSED with two
+  hits (the market 1.039x, Kalm 1.001x as stage A converges them). Open: the market's far rooms at night (their
+  adaptive probes are not filtered), the clamp's darkening at night, Integrate's 0.33 ms.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

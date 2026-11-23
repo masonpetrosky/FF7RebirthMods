@@ -22,7 +22,7 @@ namespace {
 
 // screen_probes.hlsl's layout: per probe slot (kMaxProbes uniform, as many adaptive) its record, its rays (64 float4),
 // its harmonics as traced and as filtered; the adaptive count (16 bytes); the 8 x 8 and 4 x 4 cell maps (4K's cells).
-constexpr uint64_t kSlots = 2 * uint64_t{kMaxProbes}, kRays = 64, kHarmonicsBytes = 9 * 16;
+constexpr uint64_t kSlots = 2 * uint64_t{kMaxProbes}, kRays = 64, kHarmonicsBytes = 64;  // halves
 // ... then the last frame's view (128 bytes) and the two histories, 16 bytes a pixel of the view rect.
 constexpr uint64_t kHistoryAt = kSlots * (kRecordBytes + kRays * 16 + 2 * kHarmonicsBytes) + 16 +
                                 (3840 / 8) * (2160 / 8) * 4 + (3840 / 4) * (2160 / 4) * 4 + 128;
@@ -101,36 +101,49 @@ void Shutdown() {
 ID3D12Resource* Buffer() { return g_buffer; }
 
 void Record(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
-            D3D12_GPU_VIRTUAL_ADDRESS out) {
+            D3D12_GPU_VIRTUAL_ADDRESS out, ID3D12QueryHeap* stamps) {
   if (g_buffer == nullptr || in.width == 0 || in.height == 0 || in.width > 3840 || in.height > 2160 ||
       uint64_t{in.width} * in.height > g_max_pixels)
     return;
+  uint32_t stamp = 0;
+  const auto mark = [&]() {
+    if (stamps != nullptr) list->EndQuery(stamps, D3D12_QUERY_TYPE_TIMESTAMP, stamp++);
+  };
+  mark();
   const uint32_t gx = (in.width + kTile - 1) / kTile, gy = (in.height + kTile - 1) / kTile;
   const uint32_t uniform = gx * gy, slots = uniform + std::min(kMaxProbes, 2 * uniform);  // AdaptiveLimit()
   const D3D12_GPU_VIRTUAL_ADDRESS screen = g_buffer->GetGPUVirtualAddress();
   gi::LightInputs k = in;  // screen_probes.hlsl's settings in samples_pitch
   k.samples_pitch = std::min(0xFFFFu, static_cast<uint32_t>(settings.plane_share * 10000 + 0.5f)) |
                     (settings.filter ? 0u : 0x10000u) | (settings.adaptive ? 0u : 0x20000u) |
-                    (settings.temporal ? 0u : 0x40000u);
+                    (settings.temporal ? 0u : 0x40000u) | (settings.fixed_placing ? 0x80000u : 0u) |
+                    (settings.fixed_rays ? 0x100000u : 0u) | (settings.rays <= 32 ? 0x200000u : 0u);
   probes::RecordWithProbes(list, k, g_place, 0, screen, (gx + 7) / 8, (gy + 7) / 8);
   compute::UavBarrier(list);
+  mark();
   for (uint32_t level = 0; level < 2; ++level) {  // 8 x 8 cells, then 4 x 4
     const uint32_t cell = level == 0 ? 8 : 4;
     const uint32_t cx = (in.width + cell - 1) / cell, cy = (in.height + cell - 1) / cell;
     probes::RecordWithProbes(list, k, g_adapt[level], 0, screen, (cx + 7) / 8, (cy + 7) / 8);
     compute::UavBarrier(list);
+    mark();
   }
   probes::RecordWithProbes(list, k, g_trace[settings.hits >= 2 ? 1 : 0], 0, screen, slots, 1);
   compute::UavBarrier(list);
+  mark();
   probes::RecordWithProbes(list, k, g_harmonics, 0, screen, slots, 1);
   compute::UavBarrier(list);
+  mark();
   probes::RecordWithProbes(list, k, g_filter, 0, screen, (slots + 63) / 64, 1);
   compute::UavBarrier(list);
+  mark();
   probes::RecordWithProbes(list, k, out != 0 ? g_integrate_accumulate : g_integrate, out, screen,
                            (in.width + 7) / 8, (in.height + 7) / 8);
   compute::UavBarrier(list);
+  mark();
   probes::RecordWithProbes(list, k, g_remember, 0, screen, 1, 1);
   compute::UavBarrier(list);
+  mark();
 }
 
 }  // namespace ff7rt::screen_probes
