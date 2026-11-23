@@ -1740,6 +1740,19 @@ tower at sunset, 16 frames with the default, then 16 with build 7's rules by the
 - The cost as session 42's at that spot: our work 2.35-2.38 ms a present, our ambient light 0.845 (the sky 0.11, the
   rays 0.33, the blend 0.21, each pixel's light 0.20). The check within 1% on 99.4%.
 
+## Session 44 (2026-11-23 08:53-09:16, 99bbedf, then d77a184): the lamps at a bar; a palm the game hides
+
+Two open A/Bs of the lamps in the probes at a lamp-lit bar at night the user chose (its results and lamps build 5,
+which the first run's log led to, are in the plan, stage 5, "Session 44"). What the game showed there:
+- Lamps: 236-237 local lights drawn every frame (the most yet; Kalm's view 7, the market's 18), 115,000-124,000 light
+  draws in a 10 s window at 48 fps. The 64 nearest lit the probes for 0.074 ms (the rays 0.465 ms against 0.393).
+- The check named one prop in every window, nearer than the game's depth on 10% of its samples: a potted palm about
+  1.8 m from the camera, in the corner of the view (`check_37.png`: ours shows its fronds over the floor, the game's
+  depth the floor behind them). The game takes props this near the camera out of its view and still draws them into
+  its sun's shadow passes, where our batch takes them, so the palm is in our scene (its shadow and occlusion as in the
+  game's world: the game's own shadow keeps it too). Not a capture fault; a check naming a prop within a couple of
+  metres of the camera is this.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on

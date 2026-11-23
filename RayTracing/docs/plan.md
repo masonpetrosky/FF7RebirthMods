@@ -2496,7 +2496,28 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   4's code (at most 36 gone, 96 given, 32 marked for good) and PASS on build 5's. All 24 tests pass under GPU-based
   validation and without it, each printing its baseline's lines but the lamps test's two new ones (the albedo test's
   rounds split 6 and 96 instead of 8 and 94, the same 102, when the readbacks came back: `tools/test_baseline.py` now
-  leaves those two counts to the test's own check). Next: session 44 again at the same bar on build 5, settled 16 s.
+  leaves those two counts to the test's own check). Build 12 (d77a184) installed.
+  Session 44 again (2026-11-23 ~09:14), build 12 at the same bar, settled 16 s (`captures/session44/lamps2`); the log:
+  236 lamps drawn, 64 kept, 0 gone given (was 173).
+  - The A/A holds: the two all-on ends agree to 0.06% over the frame (0.9994; the first run 0.9884).
+  - The lamps' light: +3.2% over the frame (10.96 against 10.62 nits). On the picture's still 32 px tiles (the ends
+    within 3% of each other and the lamps-out states too: 30% of the lit tiles; people and the party move): +2.4% in
+    all, +2.7% at the median tile, -0.0% and +7.5% at the 10th and 90th percentiles, +18% at the 99th, against the
+    middle all-on state over the ends' mean (not in the mask) at -0.5%, -2.8%, +1.5% and +11.8%. 23% of the still
+    tiles brighten past 5% (A/A 8.4% past it either way), 5.6% past 10% (2.6%). Where: the plants and the bar's far
+    side under the hanging lamps, the stairs' foot, the deck's front edge by its floor lights; the open floor little
+    (crops `s44b-stairs.png`, `s44b-deck-edge.png`).
+  - Flicker (noise_session's deviation, on the still tiles): lamps in 0.00071, 0.00067, 0.00059; out 0.00077,
+    0.00076; on the still tiles the lamps brighten 5% or more, in 0.00061-0.00073, out 0.00071-0.00073: none added.
+  - Cost, from the log windows (one 10 s window wholly in the lamps-out state): our ambient light 0.975 ms with none,
+    1.049 with the 64 lamps, all of it in the rays (0.393 against 0.465): 0.074 ms. The probes test's 56 lamps cost
+    +0.144 ms (check 5) on the same schedule, but they are Kalm's 7 given 8 times over, so every lamp-lit hit is in
+    the reach of 8 at once (a shadow ray each); the bar's 64 are spread out, a hit in the reach of few.
+  D, decided on these: `ProbesLamps` on by default (the code's default and the shipped ini, 2026-11-23). Open: the
+  market's lit rooms at night still drift (check 3), only through the coarse probes; the lamp grid waits for a place
+  where the cost shows.
+  Seen in the same log: the scene check at this bar names one prop (instance 17985, section dd01c61f75fbe352, 10228
+  triangles, from the batch at the sun's draw) nearer than the game's depth on 10% of its samples, every window.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

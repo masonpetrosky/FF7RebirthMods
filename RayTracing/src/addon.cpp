@@ -749,7 +749,7 @@ void Initialize(HMODULE module) {
       std::clamp(ReadIniInt(L"ProbeRays", static_cast<int>(g_probe_settings.rays)), 16,
                  static_cast<int>(ff7rt::probes::kMaxRays)));
   g_probes_ao_spacing = std::clamp(ReadIniFloat(L"ProbesAoSpacing", 1.0f), 0.1f, 4.0f);
-  g_probes_lamps = ReadIniInt(L"ProbesLamps", 0) != 0;
+  g_probes_lamps = ReadIniInt(L"ProbesLamps", 1) != 0;  // on by default since session 44 (docs/plan.md, lamps build 5)
   g_probe_settings.adaptive_hysteresis = ReadIniInt(L"ProbesAdaptive", 1) != 0;  // probes build 7
   g_settings.frame_scene = g_sun_enabled || g_ao_enabled || GiTraces();
   g_settings.character_rebuild_frames =
