@@ -2301,6 +2301,12 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   6. PASSED: all 24 tests under GPU-based validation and without it; every other test prints what its baseline
      printed. Under validation the probes test's cost bounds are no longer judged, only reported (there the same code's
      two timings in one run differed by 0.11 ms, against bounds of 0.03-0.15).
+  Correction (after session 43): the market's numbers "as the composite shows it" above were the probes' own light: the
+  test read G-buffer C by Kalm's texture name, found none on the market and left the light as it was (it now takes the
+  composite's GBufferCTexture by name and fails without it). Measured again: as the composite shows it, with the AO
+  the probes' spacing, build 8 -15.4%, -0.2%, +16.5% at the tiles' 10th, 50th and 90th percentiles, the darkest tenth
+  1.197x; build 7's rules -16.2%, -0.3%, +15.4%, 1.181x. The market's covered places stay brighter than Kalm's (1.06x),
+  in both builds.
   Session 43 (docs/recon.md), PASSED: at session 42's white line the user: "Yeah the spikes are gone now"; the
   recording at the spot shows the teeth back with build 7's rules and the line clean with build 8 (the paint darkened
   below 0.8 of its median: 21% against 2.4%); the cost as before (our ambient light 0.845 ms).

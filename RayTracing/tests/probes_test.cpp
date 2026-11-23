@@ -1016,9 +1016,22 @@ int main(int argc, char** argv) {
           "the AO with the probes' spacing is not the fixed 100 cm one's where the finest cascade alone serves");
   }
   // Build 5's check 2, the light as the composite shows it: the AO converged (4 runs of 32 rays a pixel), the
-  // environment alone as the reference.
-  const std::vector<uint8_t> gbuffer_c =
-      ff7rt::test::ReadFile(std::filesystem::path(argv[7]).parent_path() / "tex2317_s0_m0.bin");
+  // environment alone as the reference. G-buffer C is the texture the composite's dump binds as GBufferCTexture (its
+  // state.txt: Kalm's tex2317, the market's tex2304; the market's first runs read Kalm's name, found none, and the
+  // composite's measure came out the probes' own light).
+  std::vector<uint8_t> gbuffer_c;
+  {
+    std::ifstream state(std::filesystem::path(argv[7]).parent_path() / "state.txt");
+    std::string line;
+    while (std::getline(state, line)) {
+      const size_t at = line.find("SRV GBufferCTexture"), tex = line.find(" tex");
+      if (at == std::string::npos || tex == std::string::npos) continue;
+      const std::string id = line.substr(tex + 4, line.find(' ', tex + 4) - (tex + 4));
+      gbuffer_c = ff7rt::test::ReadFile(std::filesystem::path(argv[7]).parent_path() / ("tex" + id + "_s0_m0.bin"));
+      break;
+    }
+  }
+  check(gbuffer_c.size() >= pixels * 4, "no G-buffer C in the composite's dump: the light as the composite shows it");
   const auto as_composite = [&](const std::vector<float>& values, const std::vector<float>& ao) {
     std::vector<float> result = values;
     if (gbuffer_c.size() < pixels * 4) return result;
