@@ -2701,6 +2701,20 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   In game next (session 45, an open A/B by F1 with the label on): check 4 (no flicker beyond the probes' own), the
   cost in the log's "their light at the pixels", and the eye on covered places, rooms seen through windows, the
   lamps at night, and what moving the camera does to them.
+  Session 45 (2026-11-23 ~12:46, build 13, 485ed24; the ship's deck at the Midship Market at sunset, 1920 x 1080 inside
+  DLSS, about 51 fps; `captures/session45/ab`, noise_session `--toggle probesalone=0x70 --settle 16 --rounds 2`):
+  the screen probes made and running at once (512 passes a window, none skipped).
+  - The cost (the log's windows wholly in one state): our ambient light 2.80 ms with the screen probes, 0.98 with the
+    probes alone; "their light at the pixels" 2.07 against 0.25 ms. The screen probes add 1.82 ms here (32 rays, two
+    hits): check 5 (1.5 ms with two hits) FAILED.
+  - The light: over the frame x0.990 of the probes alone; on the still 32 px tiles (84% of the lit ones) x0.997 at the
+    median, x0.885 and x1.106 at the 10th and 90th percentiles (the screen probes' own A/A x0.987 and x1.020). Darker:
+    the shop under the deck behind the market's sign (the covered place the probes alone left too bright offline);
+    brighter: the deck just before it and the stair treads' edges (`s45-ratio.png`, `s45-shop.png`).
+  - Flicker on those still tiles (noise_session's deviation): the screen probes 0.00065-0.00067 mean, 0.0045-0.0050 at
+    the 99th percentile; the probes alone 0.00054-0.00058 and 0.0009-0.0017. As the probes' at the median; on their
+    worst tiles a few times more (check 4 as set: FAILED at the 99th percentile, passed at the mean and 90th).
+  The user's eye: asked.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

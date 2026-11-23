@@ -1753,6 +1753,17 @@ which the first run's log led to, are in the plan, stage 5, "Session 44"). What 
   game's world: the game's own shadow keeps it too). Not a capture fault; a check naming a prop within a couple of
   metres of the camera is this.
 
+## Session 45 (2026-11-23 12:45-12:48, 485ed24): the screen probes in game
+
+Build 13, GiMode 4, at the ship's deck by the Midship Market at sunset (the user's spot), an open A/B by F1 (the screen
+probes or the probes alone, the label naming which); its measures are in the plan (stage 5, "Session 45"). What the
+game showed:
+- The screen probes were made at the first SampleGI's dispatch after F2, for a view rect of 1920 x 1080 (DLSS
+  Performance at 4K), and ran every frame (512 of 512 dispatches in a window at about 51 fps). The composite took
+  each clone as the light switched (kOurs for the screen probes, kProbes for the probes alone).
+- Their passes cost 2.07 ms there against the probes' own pixels' light 0.25 ms; offline the same settings took
+  1.03 ms on the market's capture and 1.64 ms on Kalm's: the deck's view costs more a ray.
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on
