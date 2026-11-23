@@ -120,10 +120,12 @@
 #include "lamps.hpp"
 #include "kGiAbove.h"
 #include "kGiFacing.h"
+#include "kGiFurnace.h"
 #include "kGiOurDepth.h"
 #include "kGiPaths.h"
 #include "kGiPathsLong.h"
 #include "kGiPathsOne.h"
+#include "kGiSpecular.h"
 #include "kProbeGather.h"
 #include "kProbeGather2.h"
 #include "probes.hpp"
@@ -185,6 +187,11 @@ int main(int argc, char** argv) {
   bool screen_diagnosis = false;  // --screen-scroll-floor: the screen probes' scroll measure's floor (a diagnosis)
   uint32_t screen_frame_base = 0;  // --screen-frame-base N: the screen probes' stage A and B frames from N on (another draw)
   std::string screen_dump;  // --screen-noise-dump <prefix>: stage B's noise a pixel beside the history, by day and at night
+  std::string specular_reference;  // --specular-reference <prefix>: stage 6's reference alone (the test ends after)
+  // --sky <r> <g> <b>: the sky (nits) seeded in place of the calibration's, e.g. one the add-on fitted to the bake in
+  // game (its ini's LastSky): the views' calibration finds no votes, and the default first sky is midday's.
+  float sky_given[3] = {};
+  bool sky_from_args = false;
   std::string light_only;  // --light-only <prefix>: the converged probes' light and buffers written, no checks
   // With --light-only, --above <name> <x0> <y0> <z> <step> <columns> <rows> <down|up[-normals]>: our environment on a
   // grid in world cm, a vertical ray per point (tests/gi_reference.hlsl, Above), into <prefix>_above_<name>.bin (float4
@@ -237,6 +244,11 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--screen-scroll-floor") screen_diagnosis = true;
     if (std::string(argv[i]) == "--screen-frame-base" && i + 1 < argc) screen_frame_base = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--screen-noise-dump" && i + 1 < argc) screen_dump = argv[++i];
+    if (std::string(argv[i]) == "--specular-reference" && i + 1 < argc) specular_reference = argv[++i];
+    if (std::string(argv[i]) == "--sky" && i + 3 < argc) {
+      for (float& c : sky_given) c = static_cast<float>(std::atof(argv[++i]));
+      sky_from_args = true;
+    }
     if (std::string(argv[i]) == "--screen-probes" && i + 1 < argc)
       screen_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--screen-plane" && i + 1 < argc)
@@ -330,10 +342,16 @@ int main(int argc, char** argv) {
     return sky_frame(0);
   };
   if (!fit_sky() || !seed_if_unfitted()) return 1;
+  if (sky_from_args) {
+    ff7rt::gi::SeedSky(sky_given);
+    if (!sky_frame(0)) return 1;
+  }
   const std::vector<float> sky_words = gpu.ReadArray<float>(ff7rt::gi::LevelBuffer(), 3);
   const float sky[3] = {sky_words[0], sky_words[1], sky_words[2]};
   std::printf("the sky: %.0f %.0f %.0f nits%s\n", sky[0], sky[1], sky[2],
-              sky_seeded ? " (the calibration found no votes in 64 frames: seeded with it, as LastSky seeds it)" : "");
+              sky_from_args ? " (given by --sky)"
+              : sky_seeded  ? " (the calibration found no votes in 64 frames: seeded with it, as LastSky seeds it)"
+                            : "");
 
   // The camera's world point: the View's translated world camera origin less its PreViewTranslation.
   const std::vector<uint8_t> view = ff7rt::test::ReadFile(argv[3]);
@@ -365,6 +383,8 @@ int main(int argc, char** argv) {
   constexpr UINT kTestConstants = ff7rt::gi::kLightConstants + 7;  // ... + 6: lamp_count (PATHS)
   params.push_back(ff7rt::compute::RootConstants(0, 99, kTestConstants));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 12, 0, none));  // the lamps (PATHS)
+  params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 13, 0, none));  // G-buffer C (SPECULAR)
+  params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 14, 0, none));  // E's table (SPECULAR)
   ID3D12RootSignature* test_root = ff7rt::compute::MakeRootSignature(gpu.device, params, "the paths'", &error);
   const auto pso = [&](const void* code, size_t size, const char* name) {
     return test_root == nullptr ? nullptr : ff7rt::compute::MakePipeline(gpu.device, test_root, code, size, name, &error);
@@ -383,6 +403,8 @@ int main(int argc, char** argv) {
   // The lamps the probes (lamp_address, lamp_count: probes::UploadLamps's) and the reference (ref_lamp_*) light by
   // (none but in the lamps' checks).
   D3D12_GPU_VIRTUAL_ADDRESS lamp_address = 0, ref_lamp_address = 0;
+  // The specular reference's G-buffer C and E's table (none: placeholders).
+  D3D12_GPU_VIRTUAL_ADDRESS gbuffer_c_address = 0, e_table_address = 0;
   uint32_t lamp_count = 0, ref_lamp_count = 0;
   // The tests' passes' bindings: `target` u1, after Light's constants the reference's own (the sky's colour).
   // `sky_words`: the three words after `seed` when not the sky's colour (Above's grid corner).
@@ -408,6 +430,8 @@ int main(int argc, char** argv) {
     constants[ff7rt::gi::kLightConstants + 6] = ref_lamp_address != 0 ? ref_lamp_count : 0;
     list->SetComputeRoot32BitConstants(11, kTestConstants, constants, 0);
     list->SetComputeRootShaderResourceView(12, ref_lamp_address != 0 ? ref_lamp_address : li.records);
+    list->SetComputeRootShaderResourceView(13, gbuffer_c_address != 0 ? gbuffer_c_address : li.records);
+    list->SetComputeRootShaderResourceView(14, e_table_address != 0 ? e_table_address : li.records);
   };
 
   std::vector<float> facing;  // kept for --images
@@ -492,6 +516,23 @@ int main(int argc, char** argv) {
   };
   ID3D12Resource* out = gpu.Uav(pixels * 16);
   ID3D12Resource* zeros = gpu.Upload(std::vector<uint8_t>(pixels * 16, 0));
+  // The test's end, wherever it ends: what every part shares released, the debug layer's errors and the verdict.
+  const auto finish = [&]() {
+    for (IUnknown* r : {static_cast<IUnknown*>(out), static_cast<IUnknown*>(zeros),
+                        static_cast<IUnknown*>(paths_pso), static_cast<IUnknown*>(paths_long_pso),
+                        static_cast<IUnknown*>(paths_one_pso), static_cast<IUnknown*>(facing_pso),
+                        static_cast<IUnknown*>(our_depth_pso), static_cast<IUnknown*>(above_pso),
+                        static_cast<IUnknown*>(test_root)})
+      r->Release();
+    ff7rt::probes::Shutdown();
+    ff7rt::gi::Shutdown();
+    ff7rt::scene_fit::Shutdown();
+    scene.kalm.manager.Shutdown();
+    const UINT64 errors = gpu.DebugErrors();
+    std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),
+                gbv ? " (GPU-based validation on)" : "", check.wrong == 0 && errors == 0 ? "PASS" : "FAIL");
+    return check.wrong == 0 && errors == 0 ? 0 : 1;
+  };
   // The probes' light at every pixel (Out cleared first): E / pi, .w 1 where a cascade holds the point.
   const auto sample_light = [&]() {
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
@@ -635,21 +676,7 @@ int main(int argc, char** argv) {
                 "%s_*\n",
                 written ? "written to" : "NOT written to", light_only.c_str());
     check(written, "--light-only's files not written");
-    out->Release();
-    zeros->Release();
-    for (IUnknown* r : {static_cast<IUnknown*>(paths_pso), static_cast<IUnknown*>(paths_long_pso),
-                        static_cast<IUnknown*>(paths_one_pso), static_cast<IUnknown*>(facing_pso),
-                        static_cast<IUnknown*>(our_depth_pso), static_cast<IUnknown*>(above_pso),
-                        static_cast<IUnknown*>(test_root)})
-      r->Release();
-    ff7rt::probes::Shutdown();
-    ff7rt::gi::Shutdown();
-    ff7rt::scene_fit::Shutdown();
-    scene.kalm.manager.Shutdown();
-    const UINT64 errors = gpu.DebugErrors();
-    std::printf("debug layer errors: %llu\n%s\n", static_cast<unsigned long long>(errors),
-                check.wrong == 0 && errors == 0 ? "PASS" : "FAIL");
-    return check.wrong == 0 && errors == 0 ? 0 : 1;
+    return finish();
   }
 
   // Build 2's check 1, still state: 64 frames of the add-on's schedule with the view still; after each, the probes whose
@@ -854,6 +881,22 @@ int main(int argc, char** argv) {
     check(fitting >= pixels / 10, "too few pixels whose surface the tests' scene holds to report on them");
   }
 
+  // G-buffer C, the texture the composite's dump binds as GBufferCTexture (its state.txt: Kalm's tex2317, the market's
+  // tex2304; the market's first runs read Kalm's name, found none, and the composite's measure came out the probes' own
+  // light): build 5's check 2 and the specular reference read it.
+  std::vector<uint8_t> gbuffer_c;
+  {
+    std::ifstream state(std::filesystem::path(argv[7]).parent_path() / "state.txt");
+    std::string line;
+    while (std::getline(state, line)) {
+      const size_t at = line.find("SRV GBufferCTexture"), tex = line.find(" tex");
+      if (at == std::string::npos || tex == std::string::npos) continue;
+      const std::string id = line.substr(tex + 4, line.find(' ', tex + 4) - (tex + 4));
+      gbuffer_c = ff7rt::test::ReadFile(std::filesystem::path(argv[7]).parent_path() / ("tex" + id + "_s0_m0.bin"));
+      break;
+    }
+  }
+
   // The reference of every bounce at every fourth pixel each way: 32 dispatches of 32 paths, to the brief's 6 hits; and
   // to 16 (the light past the sixth bounce, reported).
   constexpr uint32_t kStep = 4, kRefDispatches = 32, kRefSamples = 32;
@@ -875,6 +918,150 @@ int main(int argc, char** argv) {
     sum->Release();
     return values;
   };
+  // Stage 6's reference (--specular-reference <prefix>; docs/plan.md, stage 6, "The path tracer's first piece"): the
+  // furnace (its check 2), then the specular light at the reference's pixels twice, 1,024 paths a pixel each run with
+  // its own seed (check 3), its multiple-scattering compensation's E from the furnace's quadratures; written for the
+  // comparison with the game's (tools/specular_compare.py):
+  // <prefix>_specular.bin, float32 x 8 a reference pixel in rows of ref_w (the first run's light, pre-exposed rgb; the
+  // roughness the composite shades with; the second run's; 1 where the tests' scene holds the pixel), and with
+  // --images the mean as a picture. Then the test ends: the rest of its checks are not run.
+  if (!specular_reference.empty()) {
+    ID3D12PipelineState* furnace_pso = pso(kGiFurnace, sizeof(kGiFurnace), "the GGX sampling's furnace");
+    ID3D12PipelineState* specular_pso = pso(kGiSpecular, sizeof(kGiSpecular), "the specular reference");
+    if (furnace_pso == nullptr || specular_pso == nullptr) {
+      std::printf("%s\n", error.c_str());
+      return 2;
+    }
+    // Check 2 and E's table: 64 x 64 cells of roughness by N.V, the sampling's mean of 16 x 65,535 samples a cell, the
+    // quadrature and the game's fit (gi_reference.hlsl, Furnace). The sampling judged against the quadrature on the
+    // brief's range (roughness 0.05-1, N.V 0.1-1); the game's fit reported against it (the brief first judged the
+    // sampling against the fit, which proved up to 6% high at grazing angles: 2026-11-23, docs/plan.md).
+    constexpr uint32_t kCells = 64;
+    ID3D12Resource* e_table = gpu.Uav(kCells * kCells * 16);
+    {
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        ff7rt::gi::LightInputs li = in;
+        li.rays = 0xFFFF;
+        li.frame = 0;
+        bind_test(list, furnace_pso, e_table, li, kCells, 0, 0x51F7u);
+        list->Dispatch((kCells + 7) / 8, (kCells + 7) / 8, 1);
+      });
+      const std::vector<float> f = gpu.ReadArray<float>(e_table, kCells * kCells * 4);
+      std::vector<double> sampling_off, fit_off;
+      double worst = 0, worst_signed = 0, worst_roughness = 0, worst_nov = 0, fit_worst = 0, fit_signed = 0;
+      double fit_roughness = 0, fit_nov = 0;
+      for (uint32_t j = 0; j < kCells; ++j)
+        for (uint32_t i = 0; i < kCells; ++i) {
+          const float* c = f.data() + (size_t{j} * kCells + i) * 4;
+          const double roughness = static_cast<double>(i) / (kCells - 1), nov = 0.02 + 0.98 * j / (kCells - 1);
+          if (roughness < 0.05 || nov < 0.1) continue;
+          const double d = c[0] / std::max(1e-9f, c[1]) - 1, e = c[2] / std::max(1e-9f, c[1]) - 1;
+          sampling_off.push_back(std::fabs(d));
+          fit_off.push_back(std::fabs(e));
+          if (std::fabs(d) > worst) {
+            worst = std::fabs(d);
+            worst_signed = d;
+            worst_roughness = roughness;
+            worst_nov = nov;
+          }
+          if (std::fabs(e) > fit_worst) {
+            fit_worst = std::fabs(e);
+            fit_signed = e;
+            fit_roughness = roughness;
+            fit_nov = nov;
+          }
+        }
+      std::printf("the furnace (stage 6's reference, check 2): GGX's directional albedo with Fresnel 1 on %zu cells of "
+                  "roughness 0.05-1 by N.V 0.1-1: the sampling's mean weight over the quadrature minus 1, at the median "
+                  "|%.4f|, the 90th percentile |%.4f|, the worst %+.4f (roughness %.2f, N.V %.2f); the game's fit over "
+                  "the quadrature minus 1 (reported) |%.4f|, |%.4f|, the worst %+.4f (roughness %.2f, N.V %.2f)\n",
+                  sampling_off.size(), Percentile(sampling_off, 0.5), Percentile(sampling_off, 0.9), worst_signed,
+                  worst_roughness, worst_nov, Percentile(fit_off, 0.5), Percentile(fit_off, 0.9), fit_signed,
+                  fit_roughness, fit_nov);
+      check(worst <= 0.01, "the GGX sampling's mean weight is more than 1% off the quadrature (the furnace)");
+    }
+    e_table_address = e_table->GetGPUVirtualAddress();
+    // The reference, twice (check 3).
+    check(gbuffer_c.size() >= pixels * 4, "no G-buffer C in the composite's dump: the specular reference");
+    ID3D12Resource* c_buffer = gbuffer_c.size() >= pixels * 4 ? gpu.Default(gbuffer_c.data(), pixels * 4) : nullptr;
+    gbuffer_c_address = c_buffer != nullptr ? c_buffer->GetGPUVirtualAddress() : 0;
+    const auto specular_run = [&](uint32_t seed) {
+      ID3D12Resource* sum = gpu.Uav(size_t{ref_w} * ref_h * 16);
+      for (uint32_t d = 0; d < kRefDispatches; d += 4)
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          for (uint32_t e = d; e < d + 4; ++e) {
+            ff7rt::gi::LightInputs li = in;
+            li.rays = kRefSamples;
+            li.frame = e;
+            bind_test(list, specular_pso, sum, li, kStep, ref_w, seed);
+            list->Dispatch((ref_w + 7) / 8, (ref_h + 7) / 8, 1);
+            ff7rt::compute::UavBarrier(list);
+          }
+        });
+      std::vector<float> values = gpu.ReadArray<float>(sum, size_t{ref_w} * ref_h * 4);
+      sum->Release();
+      return values;
+    };
+    const std::vector<float> first = specular_run(0x5EC1u), second = specular_run(0x5EC2u);
+    gbuffer_c_address = 0;
+    e_table_address = 0;
+    if (c_buffer != nullptr) c_buffer->Release();
+    e_table->Release();
+    // The roughness the composite shades with (path_trace.hlsli's GameRoughness), from G-buffer B's bytes.
+    const std::vector<uint8_t> gbuffer_b = ff7rt::test::ReadFile(argv[6]);
+    std::vector<float> written(size_t{ref_w} * ref_h * 8, 0.0f), mean_rgb(size_t{ref_w} * ref_h * 3, 0.0f);
+    std::vector<double> tile_first, tile_second;
+    constexpr uint32_t kTileRef = 64 / kStep;  // reference pixels a 64 px tile's side
+    const uint32_t tiles_x = (ref_w + kTileRef - 1) / kTileRef, tiles_y = (ref_h + kTileRef - 1) / kTileRef;
+    tile_first.assign(size_t{tiles_x} * tiles_y, 0.0);
+    tile_second.assign(tile_first.size(), 0.0);
+    for (uint32_t j = 0; j < ref_h; ++j)
+      for (uint32_t i = 0; i < ref_w; ++i) {
+        const size_t r = size_t{j} * ref_w + i;
+        const uint32_t x = i * kStep + kStep / 2, y = j * kStep + kStep / 2;
+        const size_t p = size_t{y} * width + x;
+        float* o = written.data() + r * 8;
+        if (p * 4 + 3 < gbuffer_b.size()) {
+          const uint32_t model = gbuffer_b[p * 4 + 3] & 15u;
+          const float blue = gbuffer_b[p * 4] / 255.0f;
+          o[3] = model == 3 ? blue * 0.93655f : model == 7 ? 0.48f : blue;
+        }
+        o[7] = fits[p] ? 1.0f : 0.0f;
+        if (first[r * 4 + 3] <= 0 || second[r * 4 + 3] <= 0) continue;
+        for (int c = 0; c < 3; ++c) {
+          o[c] = in.pre_exposure * first[r * 4 + c] / first[r * 4 + 3];
+          o[4 + c] = in.pre_exposure * second[r * 4 + c] / second[r * 4 + 3];
+          mean_rgb[r * 3 + c] = (o[c] + o[4 + c]) / 2;
+        }
+        if (!fits[p]) continue;
+        const size_t t = size_t{j / kTileRef} * tiles_x + i / kTileRef;
+        tile_first[t] += Luminance(o[0], o[1], o[2]);
+        tile_second[t] += Luminance(o[4], o[5], o[6]);
+      }
+    std::vector<double> ratios;
+    double brightest = 0;
+    for (double v : tile_second) brightest = std::max(brightest, v);
+    for (size_t t = 0; t < tile_first.size(); ++t)
+      if (tile_second[t] > brightest * 1e-3) ratios.push_back(tile_first[t] / tile_second[t] - 1);
+    const double p10 = Percentile(ratios, 0.1), p50 = Percentile(ratios, 0.5), p90 = Percentile(ratios, 0.9);
+    std::printf("the specular reference (stage 6, check 3): two runs of %u paths a pixel, the first over the second "
+                "minus 1 in %zu tiles of 64 x 64 with light at the 10th, 50th, 90th percentiles %+.4f %+.4f %+.4f\n",
+                kRefDispatches * kRefSamples, ratios.size(), p10, p50, p90);
+    check(std::fabs(p50) <= 0.02 && std::fabs(p10) <= 0.05 && std::fabs(p90) <= 0.05,
+          "the specular reference's two runs differ (not converged)");
+    {
+      std::ofstream f(specular_reference + "_specular.bin", std::ios::binary);
+      f.write(reinterpret_cast<const char*>(written.data()), static_cast<std::streamsize>(written.size() * 4));
+      check(static_cast<bool>(f), "the specular reference's file not written");
+      std::printf("  written to %s_specular.bin (%u x %u reference pixels, 8 floats each)\n",
+                  specular_reference.c_str(), ref_w, ref_h);
+    }
+    if (!images.empty()) WritePfm(images + "_specular.pfm", ref_w, ref_h, mean_rgb);
+    furnace_pso->Release();
+    specular_pso->Release();
+    return finish();
+  }
+
   // The screen probes' brief, step 1 (--gather): the light gathered at the reference's pixels, the probes as they stand
   // for every later bounce (probes.hlsl, Gather), kRefDispatches dispatches of kRefSamples rays, the same rays at every
   // call (their seeds the dispatch's); placed at their pixels in a view-sized array (.w the rays) for tiles_of. The
@@ -1458,21 +1645,7 @@ int main(int argc, char** argv) {
           "the AO with the probes' spacing is not the fixed 100 cm one's where the finest cascade alone serves");
   }
   // Build 5's check 2, the light as the composite shows it: the AO converged (4 runs of 32 rays a pixel), the
-  // environment alone as the reference. G-buffer C is the texture the composite's dump binds as GBufferCTexture (its
-  // state.txt: Kalm's tex2317, the market's tex2304; the market's first runs read Kalm's name, found none, and the
-  // composite's measure came out the probes' own light).
-  std::vector<uint8_t> gbuffer_c;
-  {
-    std::ifstream state(std::filesystem::path(argv[7]).parent_path() / "state.txt");
-    std::string line;
-    while (std::getline(state, line)) {
-      const size_t at = line.find("SRV GBufferCTexture"), tex = line.find(" tex");
-      if (at == std::string::npos || tex == std::string::npos) continue;
-      const std::string id = line.substr(tex + 4, line.find(' ', tex + 4) - (tex + 4));
-      gbuffer_c = ff7rt::test::ReadFile(std::filesystem::path(argv[7]).parent_path() / ("tex" + id + "_s0_m0.bin"));
-      break;
-    }
-  }
+  // environment alone as the reference.
   check(gbuffer_c.size() >= pixels * 4, "no G-buffer C in the composite's dump: the light as the composite shows it");
   const auto as_composite = [&](const std::vector<float>& values, const std::vector<float>& ao) {
     std::vector<float> result = values;
@@ -2136,19 +2309,7 @@ int main(int argc, char** argv) {
       stamps->Release();
     }
     ao_out->Release();
-    for (IUnknown* r : {static_cast<IUnknown*>(out), static_cast<IUnknown*>(zeros),
-                        static_cast<IUnknown*>(paths_pso), static_cast<IUnknown*>(paths_long_pso),
-                        static_cast<IUnknown*>(paths_one_pso), static_cast<IUnknown*>(facing_pso),
-                        static_cast<IUnknown*>(our_depth_pso), static_cast<IUnknown*>(test_root)})
-      r->Release();
-    ff7rt::probes::Shutdown();
-    ff7rt::gi::Shutdown();
-    ff7rt::scene_fit::Shutdown();
-    scene.kalm.manager.Shutdown();
-    const UINT64 errors = gpu.DebugErrors();
-    std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),
-                gbv ? " (GPU-based validation on)" : "", check.wrong == 0 && errors == 0 ? "PASS" : "FAIL");
-    return check.wrong == 0 && errors == 0 ? 0 : 1;
+    return finish();
   }
   if (!stage_a_screen.empty()) {
     // The screen probes' stage C (reported): their converged light as the composite would show it through the probes'
@@ -2806,18 +2967,5 @@ int main(int argc, char** argv) {
     }
   }
 
-  for (IUnknown* r : {static_cast<IUnknown*>(out), static_cast<IUnknown*>(zeros),
-                      static_cast<IUnknown*>(paths_pso), static_cast<IUnknown*>(paths_long_pso),
-                      static_cast<IUnknown*>(paths_one_pso),
-                      static_cast<IUnknown*>(facing_pso), static_cast<IUnknown*>(our_depth_pso),
-                      static_cast<IUnknown*>(above_pso), static_cast<IUnknown*>(test_root)})
-    r->Release();
-  ff7rt::probes::Shutdown();
-  ff7rt::gi::Shutdown();
-  ff7rt::scene_fit::Shutdown();
-  scene.kalm.manager.Shutdown();
-  const UINT64 errors = gpu.DebugErrors();
-  std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),
-              gbv ? " (GPU-based validation on)" : "", check.wrong == 0 && errors == 0 ? "PASS" : "FAIL");
-  return check.wrong == 0 && errors == 0 ? 0 : 1;
+  return finish();
 }

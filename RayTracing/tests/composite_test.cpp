@@ -110,11 +110,16 @@ std::vector<uint8_t> Marked(const std::vector<uint8_t>* rgb, size_t texels) {
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc < 3) {
-    std::printf("usage: composite_test <dxc folder> <manifest> [--gbv]\n");
+    std::printf("usage: composite_test <dxc folder> <manifest> [--gbv] [--specular-out <file>]\n");
     return 2;
   }
   const std::filesystem::path manifest = argv[2];
-  const bool gbv = argc > 3 && std::string(argv[3]) == "--gbv";
+  bool gbv = false;
+  std::string specular_out;  // stage 6 (docs/plan.md, "The path tracer's first piece"): the game's specular alone
+  for (int i = 3; i < argc; ++i) {
+    if (std::string(argv[i]) == "--gbv") gbv = true;
+    if (std::string(argv[i]) == "--specular-out" && i + 1 < argc) specular_out = argv[++i];
+  }
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(gbv)) return 2;
   std::string error;
@@ -147,6 +152,44 @@ int main(int argc, char** argv) {
 
   // 1. The game's composite, as it is.
   const std::vector<uint8_t> game = run(composite.shader(), "the game's composite");
+
+  // --specular-out: the game's specular as the composite adds it (pre-exposed), its output less the same with SSR
+  // (0, 0, 0, 1), which takes the reflection R to nothing (its log-space blend toward SSR's colour at weight 1): float32
+  // rgb a texel, then the test ends.
+  if (!specular_out.empty()) {
+    const uint32_t ssr_id = composite.TextureAt(0, 9);  // ScreenSpaceReflectionsTexture, t9
+    const std::vector<uint8_t> ssr = composite.TextureTexels(ssr_id);
+    if (ssr_id == 0 || ssr.size() != game.size()) {
+      std::printf("SSR (t9) is not in the dump\n");
+      return 1;
+    }
+    std::vector<uint8_t> none(ssr.size(), 0);
+    for (size_t t = 0; t < none.size() / 8; ++t) {
+      const uint16_t one = 0x3C00;
+      memcpy(none.data() + t * 8 + 6, &one, 2);
+    }
+    if (!composite.SetTexture(ssr_id, none, &error)) {
+      std::printf("SSR: %s\n", error.c_str());
+      return 1;
+    }
+    const std::vector<uint8_t> without = run(composite.shader(), "the game's composite with no reflection");
+    std::vector<float> specular(game.size() / 8 * 3, 0.0f);
+    double sum = 0;
+    for (size_t t = 0; t < game.size() / 8; ++t)
+      for (int c = 0; c < 3; ++c) {
+        specular[t * 3 + c] = Channel(game, t, c) - Channel(without, t, c);
+        sum += specular[t * 3 + c];
+      }
+    std::ofstream f(specular_out, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(specular.data()), static_cast<std::streamsize>(specular.size() * 4));
+    std::printf("the game's specular (%u x %u, float32 rgb) written to %s: its mean %.4g a channel\n", composite.width(),
+                static_cast<unsigned>(game.size() / 8 / composite.width()), specular_out.c_str(),
+                sum / static_cast<double>(specular.size()));
+    const UINT64 errors = gpu.DebugErrors();
+    std::printf("debug layer errors: %llu\n%s\n", static_cast<unsigned long long>(errors),
+                f && errors == 0 ? "PASS" : "FAIL");
+    return f && errors == 0 ? 0 : 1;
+  }
   const Difference run_to_run = Compare(game, run(composite.shader(), "the game's composite, again"));
   std::printf("the game's composite twice offline: %zu texels unlike\n", run_to_run.differing);
   check(run_to_run.differing == 0, "two runs of the game's composite differ");

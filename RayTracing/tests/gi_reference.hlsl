@@ -12,8 +12,20 @@
 //       pixels, the probes' reference: paths from the pixel's surface as Reference's first ray, then cosine-weighted
 //       off each hit's normal with its albedo as the path's weight, the sun's light through a shadow ray at every
 //       front-face hit and the game's lamps through one each (lamps.hlsli: `lamp_count` of LampsIn), the sky at a
-//       miss, ended at an opaque back face (inside geometry) or after kPathHits hits, Russian roulette from the third; every ray into the environment alone (kStatic, as the probes'). `samples`
-//       paths a dispatch (rays_and_frame's low 16 bits), their light summed into Out.
+//       miss, ended at an opaque back face (inside geometry) or after kPathHits hits, Russian roulette from the third;
+//       every ray into the environment alone (as the probes'; the path itself src/path_trace.hlsli's AddPathLight).
+//       `samples` paths a dispatch (rays_and_frame's low 16 bits), their light summed into Out.
+//   Specular (SPECULAR=1; tests/probes_test.cpp --specular-reference; docs/plan.md, stage 6, "The path tracer's first
+//       piece"): the specular light at the reference's pixels, the stage's reference: paths from the pixel's surface
+//       in the GGX lobe of its G-buffer (path_trace.hlsli: the game's roughness and F0; G-buffer C, the base colour,
+//       as B8G8R8A8 sRGB bytes a pixel of the view rect in GBufferC), each weighted F G2 / G1, a direction below the
+//       geometric surface or the shading one ending it, then as Paths; times the multiple-scattering compensation the
+//       game multiplies in, with E from ETable (Furnace's quadratures, bilinear) rather than the game's fit. `samples`
+//       paths a dispatch, their light summed into Out as Paths'.
+//   Furnace (FURNACE=1; probes_test --specular-reference): on a grid of `step` x `step` cells, roughness i / (step - 1)
+//       by N.V 0.02 + 0.98 j / (step - 1), GGX's directional albedo with Fresnel 1 (E) three ways: the GGX sampling's
+//       mean weight with every ray's light 1 (16 x `samples` a cell), a quadrature (path_trace.hlsli's
+//       GgxAlbedoQuadrature, 2048 x 256), and the game's fit: float4 a cell (those three, 0), in rows of roughness.
 //   Facing (FACING=1; tests/probes_test.cpp): per pixel of the view rect, the face of our environment the camera's ray
 //       meets: what DXR's front-face flag calls it, whether the instance mirrors, whether the triangle's winding normal
 //       faces the camera (the probes tell inside from outside by the faces their rays meet).
@@ -40,8 +52,13 @@ ByteAddressBuffer AlbedoRecords : register(t7);
 ByteAddressBuffer AlbedoTiles : register(t8);
 ByteAddressBuffer SectionAlbedo : register(t9);
 ByteAddressBuffer Soup : register(t10);
-#if PATHS
+#if PATHS || SPECULAR
 ByteAddressBuffer LampsIn : register(t12);  // lamps.hlsli's: the game's lamps
+#define PATH_LAMPS 1
+#endif
+#if SPECULAR
+ByteAddressBuffer GBufferC : register(t13);  // the base colour: B8G8R8A8 sRGB bytes a pixel of the view rect
+ByteAddressBuffer ETable : register(t14);    // Furnace's output on its kETableSide x kETableSide grid (its .y, E)
 #endif
 RWByteAddressBuffer Out : register(u1);
 
@@ -56,7 +73,7 @@ cbuffer Constants : register(b0, space99) {
   uint ref_pitch;        // reference pixels per row in Out
   uint seed;
   float3 sky_color;      // the sky's colour (nits), as Level found it
-#if PATHS
+#if PATHS || SPECULAR
   uint lamp_count;       // lamps.hlsli's
 #endif
 };
@@ -66,8 +83,11 @@ cbuffer Constants : register(b0, space99) {
 #include "scene_rays.hlsli"
 #include "surface_rays.hlsli"
 #include "gi_light.hlsli"
-#if PATHS
+#if PATHS || SPECULAR
 #include "lamps.hlsli"
+#endif
+#if PATHS || SPECULAR || FURNACE
+#include "path_trace.hlsli"
 #endif
 
 #if REFERENCE
@@ -112,30 +132,10 @@ cbuffer Constants : register(b0, space99) {
 
 #elif PATHS
 
-static const uint kStatic = 0x02;  // InstanceMask bit of the environment alone (draws.hpp), as the probes'
 #ifndef PATH_HITS
 #define PATH_HITS 6  // the brief's; 16 for the light past the sixth bounce, 1 for one bounce (tests/probes_test.cpp)
 #endif
 static const uint kPathHits = PATH_HITS;
-
-// A ray into the environment alone, a masked surface's back taken as a front (two-sided foliage, as the probes'):
-// whether it hit, and at a front face.
-bool TraceStatic(RayDesc ray, inout RayQuery<RAY_FLAG_NONE> query, out bool front) {
-  query.TraceRayInline(Scene, RAY_FLAG_NONE, kStatic, ray);
-  float masked_t = -1;
-  while (query.Proceed()) {
-    if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-        EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
-                         query.CandidateTriangleBarycentrics())) {
-      masked_t = query.CandidateTriangleRayT();
-      query.CommitNonOpaqueTriangleHit();
-    }
-  }
-  front = false;
-  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
-  front = query.CommittedTriangleFrontFace() || query.CommittedRayT() == masked_t;
-  return true;
-}
 
 [numthreads(8, 8, 1)] void Paths(uint3 id : SV_DispatchThreadID) {
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
@@ -145,7 +145,6 @@ bool TraceStatic(RayDesc ray, inout RayQuery<RAY_FLAG_NONE> query, out bool fron
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return;
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
-  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const uint samples = rays_and_frame & 0xFFFFu, dispatch = rays_and_frame >> 16;
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(dispatch * 0xCB1AB31Fu ^ seed)));
   float3 sum = 0;
@@ -157,47 +156,95 @@ bool TraceStatic(RayDesc ray, inout RayQuery<RAY_FLAG_NONE> query, out bool fron
     float3 direction = normalize(r * cos(phi) * s.tangent + r * sin(phi) * s.bitangent + z * s.normal);
     const float below = dot(direction, s.geometric);
     if (below < 0) direction -= 2 * below * s.geometric;
-    float3 weight = 2 * z;
-    float3 origin = s.origin;
-    float start = s.bias;
-    for (uint hits = 0; hits < kPathHits; ++hits) {
-      RayDesc ray;
-      ray.Origin = origin;
-      ray.Direction = direction;
-      ray.TMin = start;
-      ray.TMax = max_distance;
-      RayQuery<RAY_FLAG_NONE> query;
-      bool front;
-      if (!TraceStatic(ray, query, front)) {
-        if (sky_on != 0) sum += weight * SkyShare(direction) * sky_color;
-        break;
-      }
-      if (!front) break;  // inside geometry: no light
-      const float3 hit_point = ray.Origin + ray.Direction * query.CommittedRayT();
-      const float bias = normal_bias + normal_scale * length(hit_point - camera);
-      float3 n, albedo;
-      const float3 sun = HitSunOverPi(query, direction, hit_point, bias, kStatic, n, albedo);
-      bool marked = false;  // the probes' (lamps build 4); the reference has no averaging to take it
-      const float3 lamps =
-          LampsOverPi(hit_point, n, bias, kStatic, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, marked);
-      sum += weight * albedo * (sun + lamps);
-      weight *= albedo;
-      if (hits >= 2) {  // Russian roulette from the third hit
-        const float keep = min(max(max(weight.r, weight.g), weight.b), 0.95);
-        if (!(Random(state) < keep)) break;
-        weight /= keep;
-      }
-      // On, cosine-weighted off the hit's normal (its weight the albedo, taken above).
-      const float u = Random(state), v = 2 * kPi * Random(state);
-      float3 t, b;
-      Basis(n, t, b);
-      direction = normalize(sqrt(u) * cos(v) * t + sqrt(u) * sin(v) * b + sqrt(max(0.0, 1 - u)) * n);
-      origin = hit_point + n * bias;
-      start = 0;
-    }
+    AddPathLight(s.origin, s.bias, direction, 2 * z, kPathHits, sky_color, state, sum);
   }
   const uint at = (id.y * ref_pitch + id.x) * 16;
   Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(sum, samples)));
+}
+
+#elif SPECULAR
+
+static const uint kPathHits = 6;
+static const uint kETableSide = 64;  // tests/probes_test.cpp's Furnace grid
+
+// E at `roughness` and `nov`, bilinear in Furnace's grid (roughness i / 63, N.V 0.02 + 0.98 j / 63).
+float TableE(float roughness, float nov) {
+  const float2 f = float2(saturate(roughness), saturate((nov - 0.02) / 0.98)) * (kETableSide - 1);
+  const uint2 a = min(uint2(f), kETableSide - 2);
+  const float2 t = saturate(f - float2(a));
+  const float e00 = asfloat(ETable.Load(((a.y * kETableSide) + a.x) * 16 + 4));
+  const float e10 = asfloat(ETable.Load(((a.y * kETableSide) + a.x + 1) * 16 + 4));
+  const float e01 = asfloat(ETable.Load((((a.y + 1) * kETableSide) + a.x) * 16 + 4));
+  const float e11 = asfloat(ETable.Load((((a.y + 1) * kETableSide) + a.x + 1) * 16 + 4));
+  return lerp(lerp(e00, e10, t.x), lerp(e01, e11, t.x), t.y);
+}
+
+[numthreads(8, 8, 1)] void Specular(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint2 offset = id.xy * step + step / 2;
+  if (offset.x >= rect_size.x || offset.y >= rect_size.y) return;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0)) return;
+  const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+  // The surface as the composite reads it.
+  const float4 a = GBufferA.Load(int3(pixel, 0)), b = GBufferB.Load(int3(pixel, 0));
+  const uint model = uint(round(saturate(b.a) * 255)) & 15u;
+  const uint c_word = GBufferC.Load((offset.y * rect_size.x + offset.x) * 4);
+  float3 base_color;
+  [unroll] for (uint c = 0; c < 3; ++c) {
+    const float v = float((c_word >> (16 - 8 * c)) & 0xFFu) / 255;  // B8G8R8A8: red the third byte
+    base_color[c] = v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+  }
+  const float roughness = GameRoughness(b.b, model), alpha = max(roughness * roughness, 1e-4);
+  const float3 f0 = GameF0(a.a, b.r, model, base_color);
+  const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
+  const float nov = max(1e-5, abs(dot(s.normal, v)));
+  const float3 v_local = float3(dot(v, s.tangent), dot(v, s.bitangent), nov);
+  const uint samples = rays_and_frame & 0xFFFFu, dispatch = rays_and_frame >> 16;
+  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(dispatch * 0xCB1AB31Fu ^ seed)));
+  float3 sum = 0;
+  for (uint i = 0; i < samples; ++i) {
+    const float2 u = float2(Random(state), Random(state));
+    const float3 h_local = SampleGgxVndf(v_local, alpha, u);
+    const float3 h = h_local.x * s.tangent + h_local.y * s.bitangent + h_local.z * s.normal;
+    const float voh = dot(v, h);
+    const float3 l = 2 * voh * h - v;
+    const float nol = dot(s.normal, l);
+    if (!(nol > 0) || !(dot(l, s.geometric) > 0)) continue;  // below the surface: no light, the sample counted
+    AddPathLight(s.origin, s.bias, l, GgxSampleWeight(f0, alpha, nov, nol, voh), kPathHits, sky_color, state, sum);
+  }
+  sum *= MultiScatterCompensation(f0, TableE(roughness, nov));
+  const uint at = (id.y * ref_pitch + id.x) * 16;
+  Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(sum, samples)));
+}
+
+#elif FURNACE
+
+[numthreads(8, 8, 1)] void Furnace(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= step || id.y >= step) return;
+  const float roughness = float(id.x) / max(1u, step - 1), nov = 0.02 + 0.98 * id.y / max(1u, step - 1);
+  const float alpha = max(roughness * roughness, 1e-4);
+  const float3 v = float3(sqrt(max(0.0, 1 - nov * nov)), 0, nov);
+  // kFurnaceRounds x `samples` (65,535 at most: rays_and_frame's 16 bits): at E 0.3 one round's mean is 0.6% noisy.
+  static const uint kFurnaceRounds = 16;
+  const uint samples = rays_and_frame & 0xFFFFu;
+  uint state = Hash(id.x * 0x8DA6B343u ^ Hash(id.y * 0xD8163841u ^ seed));
+  float mean = 0;
+  for (uint round = 0; round < kFurnaceRounds; ++round) {
+    float sum = 0;
+    for (uint i = 0; i < samples; ++i) {
+      const float2 u = float2(Random(state), Random(state));
+      const float3 h = SampleGgxVndf(v, alpha, u);
+      const float voh = dot(v, h);
+      const float3 l = 2 * voh * h - v;
+      if (l.z > 0) sum += GgxSampleWeight(1, alpha, nov, l.z, voh).x;
+    }
+    mean += sum / max(1u, samples) / kFurnaceRounds;
+  }
+  float e, bias;
+  GameDfgFit(roughness, nov, e, bias);
+  Out.Store4((id.y * step + id.x) * 16, asuint(float4(mean, GgxAlbedoQuadrature(alpha, nov, 2048, 256), e, 0)));
 }
 
 #elif FACING

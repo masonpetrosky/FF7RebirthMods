@@ -2930,6 +2930,66 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
 4. The cost in game: at most 1.0 ms at 1080p inside DLSS Performance at the deck and the market.
 5. With our reflections off the composite's picture bit-identical to the game's; GPU-based validation clean; every
    other test prints what its baseline printed.
+- *The path tracer's first piece: the specular reference (brief, 2026-11-23).* The user wants a path-traced mode
+  (stage 7) anyway, so check 1's reference is built as its core: `src/path_trace.hlsli`, shared by the tests'
+  references now and the mode later.
+  - The radiance arriving along a ray: the diffuse reference's path (tests/gi_reference.hlsl, Paths) moved there:
+    into our environment, the sun through a shadow ray and the lamps at each front-face hit, onward cosine-weighted
+    with the albedo, the sky at a miss, Russian roulette from the third hit, 6 hits.
+  - The pixel's surface as the composite reads it (its DXIL; NPC Motion's rr_guides.hlsl): roughness GBufferB.b (hair
+    0.48, skin x 0.93655), metallic .r (0 for eyes), the dielectric F0 from GBufferA.a, F0 = dielectric + metallic x
+    (base colour - dielectric) (the wet and underwater variants off in these captures).
+  - GGX: the visible normals sampled (Heitz 2018) at alpha = roughness^2, each path weighted F(V.H) G2 / G1 (Schlick,
+    Smith), a direction below the geometric surface ending its path; times the game's multiple-scattering
+    compensation (1 + F0 (1 - E) / E, E the game's fit, transcribed from the composite), so the reference has the
+    energy the game's model gives.
+  - Known limit: the hits are Lambert only (a hit's own specular needs materials stage 4 does not read: roughness,
+    metallic), so a reflected shiny surface shows only its diffuse; the mode will need them.
+  - The reference: at every fourth pixel each way, 1,024 paths from the pixel's lobe; its specular pre-exposed as the
+    composite adds it, with no specular occlusion (the paths see their occluders). The game's: the composite run
+    offline on its captured inputs (tests/composite_test.cpp's harness) as captured and with SSR (0, 0, 0, 1) (R then
+    nothing), the difference.
+  Checks (before any data):
+  1. The move: the diffuse reference prints what it printed (the same paths, the same seeds).
+  2. A furnace: every ray's radiance 1, the GGX sampling's mean weight (F0 = 1) against the game's E within 3% over
+     roughness 0.05-1 and N.V 0.1-1 (the sampling, the weights and the transcription together).
+  3. Converged: two runs of different seeds within 2% of each other at the median 64 px tile, 5% at the 10th and
+     90th percentiles.
+  Then reported: the game's specular over the reference's on Kalm and the market by day, per 64 px tile, on the pixels
+  below roughness 0.4, 0.6 and on all, at the 10th, 50th and 90th percentiles; the pictures side by side.
+  Built (2026-11-23): `src/path_trace.hlsli` (the path, the game's surface and environment BRDF, GGX); the tests'
+  Specular and Furnace passes (tests/gi_reference.hlsl; its Paths now through the core); `probes_test
+  --specular-reference <prefix>` (the furnace, the reference twice, `<prefix>_specular.bin`; the test ends after) and
+  `--sky <r> <g> <b>`; `composite_test --specular-out <file>` (the game's specular); `tools/specular_compare.py`. The
+  whole run (the scene, the furnace, two references of 1,024 paths a pixel) 13 s on Kalm.
+  1. PASSED: every test prints what its baseline printed (the probes test's reference of every bounce through the
+     core, the same paths).
+  2. FAILED as written, the cause the game's fit, not the sampling: the fit is up to 5.5% high at grazing angles
+     (roughness 0.29, N.V 0.11; 2.2% at the 90th percentile of the cells), against a quadrature over the half vector
+     (`GgxAlbedoQuadrature`, 2048 x 256, itself within 0.5% of a fine one, and a Monte Carlo of the same sampling
+     within 0.06% of the fine one: scratchpad Python, 2026-11-23). Judged against the quadrature instead (16 x 65,535
+     samples a cell; one round's 65,535 left 0.6% of noise where E is 0.3, and a cell 1.07% off): the median cell
+     0.03%, the 90th percentile 0.08%, the worst 0.32%: PASSED as revised. The reference's compensation takes E from
+     the quadrature (a 64 x 64 table, bilinear), not from the game's fit.
+  3. PASSED: Kalm -0.54%, +0.05%, +0.67% at the 10th, 50th, 90th percentile tiles; the market -0.82%, -0.02%, +0.84%.
+  The sky: the tests' whole views give the sky's calibration no votes, so both references were first lit by the
+  default first sky (4,100 4,600 6,400 nits, midday's): the market's sunset 7.4 times too bright, and the game's
+  specular came out -84% against it. The add-on had fitted the sky to the bake in game at the deck by the Midship
+  Market at sunset (the installed ini's LastSky, 937 549 467 nits); Kalm's was fitted in step 2a (3,466 3,947 5,822).
+  With those (`--sky`), reported, the game's specular over the reference minus 1 (pixels the tests' scene holds, per
+  64 px tile at the 10th, 50th, 90th percentiles; and over all the class's pixels):
+  | | roughness below 0.4 | below 0.6 | all |
+  |---|---|---|---|
+  | Kalm (8.9%, 25.9%, all of its pixels) | -42%, -3%, +143%; -18% | -37%, +12%, +166%; -5% | -25%, +36%, +175%; +23% |
+  | the market (37.7%, 55.9%) | -52%, +15%, +194%; -9% | -48%, +10%, +143%; -9% | -40%, +11%, +112%; -5% |
+  Right on the whole, two to three times off tile by tile both ways (`captures/specular/*_side.png`: the reference,
+  the game's, the game's over the reference): too bright where the cubemaps see open sky that the place does not
+  (the market's facade, its pillars and the structure's underside; Kalm's far walls), too dark on the market's smooth
+  deck at grazing angles and in Kalm's cobbles' gaps and road.
+  The reference's limits now: hits Lambert only; the environment alone (characters and props are not in its scene);
+  the sky uniform at the fitted level (no sunset gradient, no glow round the sun); the game's thin-film term left out.
+  Next: our reflections offline (a ray a pixel below the roughness cutoff, its hit lit as the screen probes' rays),
+  against this reference (check 1 of the stage's brief).
 
 **Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
 
