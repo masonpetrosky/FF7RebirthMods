@@ -2517,7 +2517,38 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   market's lit rooms at night still drift (check 3), only through the coarse probes; the lamp grid waits for a place
   where the cost shows.
   Seen in the same log: the scene check at this bar names one prop (instance 17985, section dd01c61f75fbe352, 10228
-  triangles, from the batch at the sun's draw) nearer than the game's depth on 10% of its samples, every window.
+  triangles, from the batch at the sun's draw) nearer than the game's depth on 10% of its samples, every window: a
+  palm 1.8 m from the camera the game hides from its view and keeps in its shadow passes (docs/recon.md, session 44).
+- *Screen probes (brief, 2026-11-23): what the cascades cannot hold far off.* Stage 5's two open faults have one
+  cause: past the 4 m probes' reach (their full share ends 46 m off sideways, 18 m up) a surface's light comes from
+  probes 16 m apart, which cannot hold a room.
+  - By day, the market's covered places: the darkest tenth 1.170x (bound 1.10x); 40% of those pixels lie past the 4 m
+    probes' sideways reach (probes build 9).
+  - At night, the market's lamp-lit rooms (46-78 m off, lit there only by the bounce): as the eye takes it -13.5% at
+    the median lit tile but -82% and +80% at the 10th and 90th percentiles (`captures/lamps4/market_night.png`: two or
+    three lit rooms' light spread over the building's windows), and the drift 1.02% (bound 0.48%): a coarse probe's 64
+    rays meet a small lamp's lit patch a few times an update.
+  More cascade probes cost too much (probes build 9: 32 x 32 x 24 +0.45 ms); keeping small lamps out of the coarse
+  probes darkens those rooms 69-97% (lamps build 4's A). Per-pixel rays (step 2a, GiMode 2) hold any place but were
+  too noisy at one ray a pixel (session 37). Lumen's answer between the two: probes on the visible surfaces themselves
+  (its Screen Probe Gather: a probe every 16 pixels placed on the G-buffer, its rays traced every frame and steered by
+  the last frame's light, filtered between neighbouring probes and over frames, the far field from a world-space
+  radiance cache), our cascades being that cache.
+  Step 1, before any build: whether light gathered at the pixels holds those places. Offline, converged (many rays a
+  pixel, the first bounce traced: the sun by a shadow ray, the lamps, the sky; the later bounces from the cascades at
+  the hit, as screen probes would take them): the market by day (the darkest tenth and the 10th, 50th, 90th
+  percentiles) and at night (its lit tiles and the drift), Kalm by day and at night. If it meets the checks below,
+  screen probes are the design (their own noise and cost are then the build's to settle); if not, the error is in
+  the later bounces and the cascades' far field comes first.
+  Checks, set before any data (for the build after step 1; step 1 must meet 1 to 3 converged):
+  1. The market by day as the composite shows it: the darkest tenth at most 1.10x, the 90th percentile at most +15%,
+     the 10th at least -22%, the median within 6%.
+  2. The market at night, its lamp-lit tiles as the eye takes it: within 25% at the median, 50% at the 10th and 90th
+     percentiles; the drift at most 0.48% at the median.
+  3. Kalm by day and at night: every probes test check within its bounds, and no measure worse than build 12's.
+  4. In game at a still view: no flicker beyond the cascades' own (an open A/B by a key).
+  5. The cost: at most 1.0 ms more than the cascades alone in game (4K, DLSS Performance).
+  6. GPU-based validation clean; every other test prints what its baseline printed.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
