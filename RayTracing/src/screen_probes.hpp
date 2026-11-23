@@ -30,6 +30,8 @@ struct Settings {
   bool fixed_placing = false, fixed_rays = false;  // tests only: the placing or the rays the same every frame
   uint32_t rays = 64;                              // a probe's rays a frame: 64 or 32 (the cost's)
   bool fresh = false;  // this frame's light without the history (the add-on: the first frame after a frame without)
+  uint32_t outlier_cap = 0;  // tests: the temporal filter's cap on an outlier, 3 (0), 4 (1), 6 (2) spreads, none (3)
+  bool filter_adaptive = true;  // tests: the adaptive probes filtered with their neighbouring cells' too
 };
 
 // One frame's probes and their light at the pixels (in.frame picks the placing and the rays' jitter): into B through

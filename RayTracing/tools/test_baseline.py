@@ -39,6 +39,9 @@ def normal(line):
     # So does how the albedo test's rounds split between the capture and the 400 frames after it (2026-11-23: 8 and 94
     # in the baseline, 6 and 96 in a run of the same code; the test checks at least 4 later rounds).
     line = re.sub(r"^albedo: \d+ rounds", "albedo: N rounds", line)
+    # The masks' rounds alike (2026-11-23: 4 in the baseline, 5 in a run with the masks' code untouched; what they
+    # claim and mask is still compared).
+    line = re.sub(r"^masks: \d+ rounds", "masks: N rounds", line)
     line = re.sub(r"^the pool after \d+ later rounds", "the pool after N later rounds", line)
     if TIMED_LINE.search(line):
         line = re.sub(r"\d+\.\d+", "T", line)

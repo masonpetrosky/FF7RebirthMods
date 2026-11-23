@@ -178,6 +178,8 @@ int main(int argc, char** argv) {
   bool screen_adaptive = true; // --screen-no-adaptive: no adaptive probes
   bool screen_fixed_placing = false, screen_fixed_rays = false;  // --screen-fixed-placing, --screen-fixed-rays (stage B)
   uint32_t screen_rays = 64;  // --screen-rays 32: half the rays a probe (stage B, the cost)
+  uint32_t screen_cap = 0;     // --screen-cap 0-3: the temporal filter's outlier cap, 3, 4, 6 spreads or none
+  bool screen_filter_adaptive = true;  // --screen-no-adaptive-filter: the adaptive probes not filtered
   std::string light_only;  // --light-only <prefix>: the converged probes' light and buffers written, no checks
   // With --light-only, --above <name> <x0> <y0> <z> <step> <columns> <rows> <down|up[-normals]>: our environment on a
   // grid in world cm, a vertical ray per point (tests/gi_reference.hlsl, Above), into <prefix>_above_<name>.bin (float4
@@ -223,6 +225,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--screen-fixed-placing") screen_fixed_placing = true;
     if (std::string(argv[i]) == "--screen-fixed-rays") screen_fixed_rays = true;
     if (std::string(argv[i]) == "--screen-rays" && i + 1 < argc) screen_rays = static_cast<uint32_t>(std::atoi(argv[++i]));
+    if (std::string(argv[i]) == "--screen-cap" && i + 1 < argc) screen_cap = static_cast<uint32_t>(std::atoi(argv[++i]));
+    if (std::string(argv[i]) == "--screen-no-adaptive-filter") screen_filter_adaptive = false;
     if (std::string(argv[i]) == "--screen-probes" && i + 1 < argc)
       screen_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--screen-plane" && i + 1 < argc)
@@ -923,6 +927,8 @@ int main(int argc, char** argv) {
     s.fixed_placing = screen_fixed_placing;
     s.fixed_rays = screen_fixed_rays;
     s.rays = screen_rays;
+    s.outlier_cap = screen_cap;
+    s.filter_adaptive = screen_filter_adaptive;
     return s;
   };
   // Stage B (check 3): the screen probes as the add-on would run them (the cascades updated a frame on the add-on's
@@ -1257,6 +1263,8 @@ int main(int argc, char** argv) {
                   "percentile; over 32 samples 8 frames apart %.4f, %.4f\n",
                   st.noise_median, st.noise_p90, st.drift_median, st.drift_p90);
       fitting_report("the screen probes' stage B, its light over those samples (reported)", st.mean, false);
+      fitting_report("the screen probes' stage A again after those frames (the probes as they then stood; reported)",
+                     screen_light(screen_frames), false);
       if (!gbv)
         std::printf("  the screen probes' passes (the median of 5 means of 16 frames): %.3f ms with one traced hit, "
                     "%.3f ms with two\n",
@@ -1616,6 +1624,8 @@ int main(int argc, char** argv) {
                     "over 32 samples 8 frames apart (the drift) %.4f, %.4f\n",
                     st.noise_median, st.noise_p90, st.drift_median, st.drift_p90);
         night_report("the screen probes' stage B, its light over those samples", st.mean, false);
+        night_report("the screen probes' stage A again after those frames (the probes as they then stood)",
+                     screen_light(screen_frames), false);
       }
     }
     // The drift at night (reported; build 6's measure, session 41's slow waves): 32 samples 8 frames apart of the

@@ -2742,6 +2742,23 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   at high by 0.02 ms (+1.52 against 1.5); 4 PASSED here (no flicker beyond the probes' own at the 90th percentile,
   the 99th within the recordings' spread). Decided: high stays the default, the nearest the reference for its cost
   (ultra gives nothing measurable by day; it is for the noisy night).
+  The night's light (2026-11-23, offline: the user cannot reach night in the story now, and the captures' nights are
+  exact for the reference; `captures/screenprobesN`; 32 rays, two hits):
+  - The temporal filter's outlier cap swept (3, 4, 6 spreads, none): its light over the samples at Kalm's night
+    -6.0%, -5.5%, -5.3%, -5.2% at the median tile against stage A's converged -2.3%; the market's -1.1%, -0.5%, +2.0%,
+    +9.7% against +3.6% (with no cap the outliers' halved history weighs the bright frames up). So the cap was not
+    what darkened Kalm's night. Stage A measured again after stage B's frames gave stage A's own numbers (-2.3%): not
+    the probes' schedule either.
+  - The cause: the history's light was stored as halves, and f32tof16 rounds one way, so each store lost part of a
+    half's step and a long history settled low (about 256 frames x a quarter step; the probes met the same in build
+    7). Rounded at random instead, up or down by nearness (RandomHalf: right on average): Kalm by day -1.8% (stage A
+    -1.9%; before -2.7%), at night -2.1% (-2.3%; before -5.9%), the market's night +2.3% (+3.4%; before -1.1%);
+    the noise a little lower (Kalm's night 0.73%, 1.82%; the market's 2.97%, 14.0%). The cap stays at 3 spreads.
+  - The adaptive probes filtered too (with the adaptive probes of the 3 x 3 cells round theirs at both levels and the
+    tiles' probes, the same plane, normal and visibility tests): the market's night 2.98%, 13.7% against 3.05%, 14.3%
+    without, its light alike. Kept (on).
+  Against check 3 now: PASSED at the market's night median (2.97% against 3%), FAILED at its 90th percentile (14%
+  against 8%: its far rooms, 46-78 m off); Kalm at night PASSED (0.73%, 1.82%).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
