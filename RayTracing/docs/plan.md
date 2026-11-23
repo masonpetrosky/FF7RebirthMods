@@ -2854,6 +2854,25 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   the old line stays as written). By it check 1 above PASSED in every draw; by the old one it FAILED, as before,
   carried by pixels the reference holds black. Checks 2-4 had nothing to judge: the light was not changed. Nothing
   installed (the add-on's light is build 16's).
+- *Stage 5, where it stands (2026-11-23, closed for now; build 16 installed, GiMode 4 at High).* The screen
+  probes build's checks against the latest runs (`captures/screenprobesL/final`, `captures/screenprobesF/tile`; two
+  hits, 32 rays):
+  1. Against step 1's gather (3% at the median tile, 8% at the 10th and 90th): by day PASSED (Kalm -6.5%, -2.2%,
+     +1.3%; the market -6.6%, -1.5%, +2.5%); at night FAILED at the edges (Kalm -8.6%, -2.1%, +4.4%; the market one
+     draw of 18 tiles -10.0%, +2.4%, +15.3%).
+  2. Against the reference: PASSED by day (the market's covered places 1.027x, -6.2%, -0.9%, +3.5%; Kalm 1.004x) and
+     at the market's night (+8.8% at the median tile, -8.6% and +22.6%: within 25% and 50%); Kalm's night as the eye
+     takes it -6.8%, -0.3%, +3.4%, 1.009x against build 12's -23.0%, -5.7%, -0.0%, 0.902x: nearer on every measure
+     but the 90th percentile, where build 12's too dark light sat at 0 (FAILED as written).
+  3. Noise: PASSED everywhere by the floored measure (the market's night above); the drift clause (0.42%) FAILED
+     everywhere, set from the cascades' drift alone, before a screen probe's own noise was in the light.
+  4. In game: PASSED in sessions 45-46 (flicker on still tiles at the recording's floor at the 90th percentile; the
+     user left the look to the reference).
+  5. The cost in game: Medium +0.83 ms over Low (PASSED), High +1.52 ms (FAILED by 0.02 ms in session 46; build 16's
+     lookup takes 0.03-0.04 ms off its rays, not measured in game).
+  6. PASSED.
+  Left open, none of it blocking: the nights' edges against the gather (1), High's cost in game (5), The Hold's lamps
+  past the 64 kept (263 in view in session 42), Integrate's 0.22-0.28 ms. Next: stage 6.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
@@ -2864,6 +2883,53 @@ for the same reasons. With them the translucent surfaces: glass is drawn after t
 pass from the game's own shadow maps, so our sun shadows and AO never reach it (session 30: the cruise ship's big
 windows kept the game's soft shadow from afar, docs/recon.md). Ours there needs rays from the glass's own surface
 (its depth is not in the depth buffer): its sun visibility, and what it reflects and lets through.
+
+*What the game does now (2026-11-23; the composite's DXIL, `captures/lighting_f8775/eid_14568/shader_Compute.txt`; the
+SSR textures as the composite reads them, `captures/reflections_f8775` and `_f7739`).*
+- Where reflections enter: the composite reads `ScreenSpaceReflectionsTexture` (RGBA16F, its colour pre-exposed, its
+  alpha a weight) and blends it with D, its reflection captures (bindless cubemaps picked per pixel through
+  `PLESceneInfo`, sampled at the roughness's mip, steered by `EnvironmentIrradianceA`'s luminance), in log space:
+  R = exp2(lerp(log2(max(D, 1e-9)), log2(max(SSR.rgb / PreExposure, 1e-9)), SSR.a)). With SSR.a = 1, R is SSR's
+  colour exactly, so our reflections need no patch to enter. Then the specular is (AmbiguousLightA + R) x the specular
+  occlusion x the specular factor, and adds to the diffuse. The specular occlusion is Lagarde's,
+  saturate(pow(N.V + ao, exp2(-16 roughness - 1)) - 1 + ao), from the shaped AO (the SSAO texture, which our AO
+  writes, with the material's AO): traced reflections see their own occluders, so that would count them twice, as
+  the AO did the screen probes' light (stage C). The specular factor (default lit) is the game's own analytic
+  environment BRDF, a fitted DFG with multiple-scattering compensation (1 + F0 (1 - E) / E), plus a thin-film term
+  (`View_ThinFilmTableTexture`); so R is pre-filtered radiance, as a cubemap sample is, the BRDF multiplied in after.
+- What it reflects today: Kalm's surfaces are rough (roughness 0.40, 0.74, 0.91 at the 10th, 50th, 90th percentiles;
+  8.7% of the frame below 0.4), its SSR's mean weight on them 0.006 (0.4% of pixels above 0.5); the market's are
+  smoother (0.23, 0.54, 0.90; 27% below 0.4, 9.4% metallic), its SSR's mean weight 0.016 (1.2% above 0.5). So the
+  game's reflections are almost all the baked cubemaps: no characters, no lamps as they change, the bake's own time
+  of day and the capture points' parallax.
+- The G-buffer as the game decodes it (NPC Motion's `rr_guides.hlsl`): roughness GBufferB.b, metallic .r, the
+  dielectric F0 from GBufferA.a (clamp(s < 2/3 ? 0.06 s : 0.36 s - 0.20, 0, 0.16)); hair 0.48, skin x 0.93655. NPC
+  Motion already gives DLSS Ray Reconstruction its specular albedo (EnvBRDFApprox2) and roughness; not RR's optional
+  specular hit distance (`NpcMotion/docs/ray-reconstruction.md`), which our rays would know.
+*Design (to be refined at the build's start):*
+- Rays: per pixel below a roughness cutoff (Lumen traces to 0.4 by default; 0.4 and 0.6 measured), one ray a pixel
+  drawn from the GGX lobe's visible normals (a mirror ray near 0), the hit lit as the screen probes' rays are
+  (`GatherRay`: the albedo x the sun through a shadow ray, the lamps, the cascades' irradiance; a miss the sky); R the
+  lobe's pre-filtered radiance (the composite multiplies the BRDF back).
+- Above the cutoff: the screen probes' irradiance in the reflection's direction (a lobe that wide is near a cosine
+  lobe), against the game's cubemaps, each measured against the reference.
+- Into the SSR texture at its weight's full, our marker for the composite's clone (as B's): there R is ours and the
+  specular occlusion 1; elsewhere the game's path unchanged (off is the switch, as for the diffuse).
+- Denoising: Ray Reconstruction, as the AO's and the diffuse's; its specular hit distance from our rays a handoff
+  to NPC Motion (to design: the two add-ons share only the game's resources now).
+- Glass after the opaque reflections (its own pass, from its own surface).
+*Checks (set before any data):*
+1. Offline, a path-traced reference of the specular (Kalm and the market by day, the market at night; per pixel many
+   rays from the GGX lobe, each hit path-traced as the diffuse reference's): ours converged, as the composite would
+   show it (R x the specular factor, no specular occlusion), within 5% at the median 64 px tile of the pixels below
+   the cutoff and 15% at the 10th and 90th percentiles; the game's (its cubemaps and SSR as captured, x its specular
+   occlusion) measured the same way, ours nearer on every measure.
+2. Above the cutoff: whichever of the two is nearer the reference, by the same measures.
+3. Noise (before RR, still view): each pixel's specular deviation over 32 frames, floored at a tenth of its tile's
+   (check 3 of stage 5's measure): reported, for RR to take; in game the eye's, an open A/B by a key.
+4. The cost in game: at most 1.0 ms at 1080p inside DLSS Performance at the deck and the market.
+5. With our reflections off the composite's picture bit-identical to the game's; GPU-based validation clean; every
+   other test prints what its baseline printed.
 
 **Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
 
