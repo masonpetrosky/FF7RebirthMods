@@ -2167,6 +2167,18 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   much drift the eye takes (build 6's 0.41%, the bar) sets what the lamps need. Ideas not yet tried: the lamps' light in
   maps of its own with a far longer hysteresis (lamps mostly stand still) and a blur across neighbouring probes; a
   per-pixel term for the near field.
+- *What a longer average gives the lamps (2026-11-22, Kalm at night, lamps build 1's probes, `probes_test --lamps
+  captures/lights_f8775 --hysteresis h`).* The drift at the median of the lamp-lit pixels: 2.87% at 0.97 (today's),
+  1.07% at 0.99, 0.57% at 0.995, 0.45% at 0.999 (the measure runs 256 updates in, so the running mean holds that one
+  near 0.997: the true 0.999 would be lower); the probes' own light -8.6%, -10.0%, -10.5%, -10.6% at the median. So
+  the lamps' noise is averaging's to take: about 0.995 and slower meets the day's bound. The price is lag: at 0.995 a
+  probe's memory is about 200 updates, 13 s for the finest at the add-on's schedule, too slow for the sun and the
+  sky (the day turns, clouds) but not for lamps, which mostly stand still. Two designs, to choose after session 42
+  says how much drift the eye takes: (a) the lamps' light in maps of its own (their rays' hits lit by the lamps and
+  by the lamp maps' own light, the sun's and sky's as now), blended at about 0.995, the sum read by the pixels;
+  (b) one map, each texel's hysteresis set by its own updates' spread (the running variance of their luminance:
+  slow where the updates scatter, as at night or inside the bar, 0.97 where they agree), which would also take the
+  bar's slow waves by day if build 6 has not.
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
