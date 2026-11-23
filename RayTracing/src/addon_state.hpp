@@ -67,10 +67,11 @@ inline int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT, g_gi_key = VK_F2;
 inline bool g_show_state = false;
 
 // ProbesTestKey (0: none; F16 in the test sessions' ini, a key no keyboard here has, for the tools): cycles the probes'
-// pixel sampling (probes.hpp, Settings::sample_mode: the default, those behind a surface left out where those in front
-// light it; DDGI's every probe; their share shown), the A/B of session 40's wedges along the deck's seams.
+// test states (kProbesTest*): the default; probes build 7's rules (no probe off for being near a surface, behind past
+// 0.1 spacings: the A/B of session 42's teeth); DDGI's every probe; their share behind the surface shown.
 inline int g_probes_test_key = 0;
-inline std::atomic<uint32_t> g_probe_sample_mode{0};
+enum : uint32_t { kProbesTestDefault = 0, kProbesTestBuild7, kProbesTestEveryProbe, kProbesTestShare, kProbesTestStates };
+inline std::atomic<uint32_t> g_probes_test_state{kProbesTestDefault};
 
 // ReShade's overlay event, every frame: the label (addon_overlay.cpp).
 void OnReshadeOverlay(effect_runtime* runtime);

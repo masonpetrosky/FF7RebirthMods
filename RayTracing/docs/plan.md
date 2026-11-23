@@ -2224,6 +2224,82 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   lamps' noise had pulled the light down too. Not yet: the sky's slow refit after a load or between places goes
   without the signal (only the texels whose own mean shows it follow at once); the lamps' kept list should call
   LightChanged when the lamps are on.
+- *Probes build 8 (brief, 2026-11-22): the deck's teeth.* Session 42 (docs/recon.md): at the white line on the deck
+  under the black tower, four dark saw-tooth teeth about 13 pixels apart along the line's edge, their edges flickering, with the
+  default sampling and with DDGI's alike (the user's crop found in the recording). That part of the deck is not in our
+  captures; the market capture 7739, made an offline scene of its own for this (docs/recon.md, "The deck's teeth
+  offline"), and the pixels' sampling copied on the CPU (exact to 1e-7 against the GPU) show what makes such teeth on
+  the ship's deck:
+  1. The deck's top is at z = -700 cm, exactly a plane of the 1 m lattice: the whole layer of probes sits on the floor
+     (the game's floors are at round heights). Relocation lifts most 19-40 cm.
+  2. Where something low covers the floor (the solar panels, their tops 8 cm above the deck), the probes stay in the
+     gap, on, unmoved: a probe on the deck, the panel 2.6 cm over it, its farthest face 81 cm off sideways; the move
+     toward it is refused because that direction leans 0.16 toward the nearest face (RTXGI's rule: no move that could
+     pass through the nearest face). On the panels' tops four such probes 7.2 cm below take a third of a point's weight
+     through a Chebyshev test the gap's mixed distances leave half open: spiky dark stars (a point's light 1040 against
+     1950 from the probes above). 136 of the 10,979 finest probes on in the market's lattice have a surface within
+     0.05 spacings (61 and 16 of the coarser cascades').
+  3. The default sampling counts them in front: kBehindMargin (0.1 spacings) takes in probes up to 10 cm below a
+     surface.
+  4. Relocation can push a probe through a gap between planks to below the deck (one 9.3 cm under, the planks'
+     underside 10 cm over it), where it reads the deck through the gaps, also within the margin.
+  Design:
+  - The lattice offset: a cell's probe at (cell + d) x spacing, d = (0.37, 0.43, 0.31), so that no layer lies on a floor
+    at a round height (nor a column of probes in a wall at round x or y). Place and every cell-to-world step (the
+    rays' start, the pixels' lattice coordinates) take it; a cascade's reach stays measured from the camera.
+  - Too near: once its relocation is over, a probe whose nearest front face (its fixed rays) is nearer than 0.05
+    spacings is off, as one in geometry: on a surface or in a gap it could not leave, it lights nothing well.
+  - Behind: kBehindMargin 0.02 spacings (build 4 planned 0.02; its steadiness was the same at 0.02, 0.1 and 0.15).
+  Checks, set before any data:
+  1. The market's solar panels (their real tops, `probes_test --above`, the CPU sampling): no stars: the light's 1st
+     percentile at least 0.9 of its median over the panels' tops (build 7: 0.38).
+  2. The probes on surfaces: of the probes on (every cascade), none with a front face within 0.05 spacings by its
+     fixed rays (build 7 on the market: 136, 61, 16).
+  3. Kalm: every check of the probes test, build 7's included, within its bounds; the converged light within 2% of
+     build 7's at the median tile (every probe moved).
+  4. The market's view: the converged light at its pixels within 2% of build 7's at the median (nothing changed where
+     nothing was wrong).
+  5. The cost: the probes' passes within 0.02 ms of build 7's.
+  6. GPU-based validation clean; every other test prints what its baseline printed.
+  In game (session 43): at session 42's white line, the user's blind A/B against build 8's add-on (probes build 7):
+  the teeth gone, nothing new on the deck.
+  Built 2026-11-22. The first build, as briefed, failed against the market's own path-traced reference (`probes_test`
+  on the market, its whole view; every check's bounds are Kalm's, so its numbers are reported, not judged): the
+  darkest tenth of the tiles 2.68x the reference against build 7's 1.79x. So the three changes went into the probes'
+  settings (`Settings::too_near`, `behind_margin`; the offset as one per cascade) and each was measured alone on the
+  market (`captures/teeth_f7739/sweep`; the probes' own light against the reference at the 10th, 50th, 90th percentiles
+  of the tiles, the darkest tenth; the panels' check):
+  - build 7's settings: -3.6%, +8.7%, +67.7%, 1.793x; panels 0.365 (the harness reproduces build 7 to the digit);
+  - the lattice offset alone: +8.9%, +81.5%, 2.264x; panels 0.985. On the finest cascade alone (with the other two
+    changes) it changes nothing (to three digits); on the coarser ones it moves every 4 m and 16 m probe by 1.2-6 m,
+    and the covered places' leak moves with them, here for the worse;
+  - the 0.02 margin alone: +9.0%, +68.8%, 1.808x; panels 0.985 (the probes under the panels are behind their tops);
+  - too near, 0.05 spacings, alone: +10.7%, +70.4%, 1.805x; panels 0.985. In every cascade that is 5, 20 and 80 cm,
+    and the coarser cascades' probes within 20-80 cm of a surface light their cells well enough: the median 2 points
+    further over the reference;
+  - too near, 5 cm in every cascade, alone: +9.9%, +67.6%, 1.794x; panels 0.985; with the 0.02 margin: +10.2%, +68.9%,
+    1.810x; panels 0.985.
+  Built (the design changed by the data): no lattice offset; too near 5 cm, every cascade; the margin 0.02 spacings.
+  The margin also covers what too near cannot: a probe 5-10 cm under a surface (pushed through the planks' gaps).
+  The tests' key (`ProbesTestKey`, F16 in the test sessions' ini) cycles four states now: the default, build 7's rules
+  (none off near a surface, behind past 0.1), DDGI's sampling, the share behind; session 43's A/B takes the first two.
+  Against the checks (the census and the panels by the CPU sampling of `--light-only` dumps):
+  1. PASSED: the light's 1st percentile 0.985 of its median over the panels' tops (bound 0.9; build 7 0.365).
+  2. PASSED, the check amended to 5 cm (from 0.05 spacings, by the sweep above): of the probes on, none within 5 cm of
+     a front face (build 7: 136, 21 and 1).
+  3. PASSED: Kalm, every check of the probes test passes; as the composite shows it -21.5%, -4.4%, +8.9% at the
+     tiles' 10th, 50th and 90th percentiles, the darkest tenth 1.055x (build 7 -21.5%, -4.6%, +7.6%, 1.047x); steady
+     0.08% RMS, 0.71% at the 99.9th (0.66%); scrolling 0.94% a frame (0.92%); the drift 0.23% and 0.18% (the same); a
+     change of light at 90% in 440 frames (the same). 179 of the finest probes and 63 of the 4 m ones are off for
+     being within 5 cm of a surface (Kalm's lattice moved 2,095 of the finest off a surface, as before).
+  4. PASSED: the market's light at its pixels 1.0003 of build 7's at the median (the 10th and 90th percentiles 1.000
+     and 1.004; 4.1% of the pixels move by more than 5%, where the two rules act).
+  5. Within the timings' noise: the probes' passes 0.975 ms on Kalm (build 7 0.946; the same code timed three times in
+     one run spreads 0.031 ms), 0.729 on the market (build 7 0.771). Nothing in the change costs a measurable time (a
+     comparison a probe update, a constant a lookup).
+  6. PASSED: all 24 tests under GPU-based validation and without it; every other test prints what its baseline
+     printed. Under validation the probes test's cost bounds are no longer judged, only reported (there the same code's
+     two timings in one run differed by 0.11 ms, against bounds of 0.03-0.15).
 - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,

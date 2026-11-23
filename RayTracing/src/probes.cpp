@@ -33,8 +33,9 @@ struct ProbeConstants {
   float normal_lift, view_lift;
   uint32_t lamp_count;  // lamps.hlsli's: the lamps at kLamps
   uint32_t responsive;  // probes build 7: the light given changed lately (every texel at the base hysteresis)
+  float too_near, behind_margin;  // probes build 8: Settings's (cm; spacings)
 };
-static_assert(sizeof(ProbeConstants) == 240, "probes.hlsl's ProbeConstants");
+static_assert(sizeof(ProbeConstants) == 248, "probes.hlsl's ProbeConstants (a 256-byte slot)");
 constexpr uint32_t kOneBounce = 1, kAllProbes = 2, kShowBehind = 4, kShowOff = 8,
                    kAdaptive = 16;  // probes.hlsl's probe_flags
 constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped for good (frames in flight use a few)
@@ -238,6 +239,7 @@ D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count) 
 ID3D12Resource* IrradianceBuffer() { return g_irradiance; }
 ID3D12Resource* StateBuffer() { return g_state; }
 ID3D12Resource* RaysBuffer() { return g_rays; }
+ID3D12Resource* DistanceBuffer() { return g_distance; }
 
 uint32_t UpdatedCount(const Settings& settings) {
   uint32_t n = 0;
@@ -292,6 +294,8 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   k.normal_lift = settings.normal_lift;
   k.view_lift = settings.view_lift;
   k.lamp_count = lamps != 0 ? std::min(lamp_count, lamps::kMaxLamps) : 0;
+  k.too_near = settings.too_near;
+  k.behind_margin = settings.behind_margin;
   {
     const auto luminance = [](const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
     if (g_sun_noted) {

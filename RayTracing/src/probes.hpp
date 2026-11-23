@@ -58,6 +58,12 @@ struct Settings {
   // probe round it, 2 the share of the weight behind the surface shown as a grey; 3 (the tests' alone, not the key's)
   // the share of the trilinear weight on probes switched off (in geometry) as a grey.
   uint32_t sample_mode = 0;
+  // Probes build 8 (docs/plan.md, the deck's teeth): a probe nearer a front face than too_near cm is off, as one in
+  // geometry (on a surface, or in a gap it could not leave: under the ship's solar panels); a probe counts as behind a
+  // point's flat surface past behind_margin spacings (the pixels' sampling: build 4's 0.1 took in probes 7-10 cm under
+  // the panels and the deck).
+  float too_near = 5.0f;
+  float behind_margin = 0.02f;
 };
 
 // The buffers for `max_updated` probes a frame of up to `max_rays` rays (the rays' buffer), the pipelines.
@@ -105,5 +111,6 @@ D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count);
 ID3D12Resource* IrradianceBuffer();
 ID3D12Resource* StateBuffer();
 ID3D12Resource* RaysBuffer();
+ID3D12Resource* DistanceBuffer();
 
 }  // namespace ff7rt::probes

@@ -121,15 +121,31 @@ inline ID3D12Resource* PixelTexture(Gpu& gpu, const std::vector<uint8_t>& raw, u
   return UploadTexture(gpu, format, width, height, {raw});
 }
 
+// The scene depth a depth folder holds, its path without the extension (.json its size, .bin the D32S8 data):
+// tools/rdc_depth_state.py's depth_<eid>, Kalm's 11450 where the folder has it (it holds several events), else the
+// folder's only one (the market's 16382); empty when there is none to choose.
+inline std::filesystem::path SceneDepthStem(const std::filesystem::path& folder) {
+  const std::filesystem::path kalm = folder / "depth_11450";
+  if (std::filesystem::exists(kalm.string() + ".json")) return kalm;
+  std::vector<std::filesystem::path> found;
+  std::error_code ec;
+  for (const auto& e : std::filesystem::directory_iterator(folder, ec))
+    if (e.path().extension() == ".json" && e.path().stem().string().rfind("depth_", 0) == 0)
+      found.push_back(folder / e.path().stem());
+  return found.size() == 1 ? found[0] : std::filesystem::path();
+}
+
 // The saved D32S8 depth (8 bytes a pixel: float depth, stencil, padding) as an R32_FLOAT texture in
-// NON_PIXEL_SHADER_RESOURCE state, the depth plane's state at the base pass.
+// NON_PIXEL_SHADER_RESOURCE state, the depth plane's state at the base pass (SceneDepthStem's).
 inline ID3D12Resource* DepthTexture(Gpu& gpu, const std::filesystem::path& folder, uint32_t* width,
                                     uint32_t* height) {
-  const std::vector<uint8_t> info = ReadFile(folder / "depth_11450.json");
+  const std::filesystem::path stem = SceneDepthStem(folder);
+  if (stem.empty()) return nullptr;
+  const std::vector<uint8_t> info = ReadFile(stem.string() + ".json");
   const std::string json(info.begin(), info.end());
   *width = JsonNumber(json, "width");
   *height = JsonNumber(json, "height");
-  const std::vector<uint8_t> raw = ReadFile(folder / "depth_11450.bin");
+  const std::vector<uint8_t> raw = ReadFile(stem.string() + ".bin");
   if (*width == 0 || raw.size() < size_t{*width} * *height * 8) return nullptr;
   std::vector<uint8_t> depth(size_t{*width} * *height * 4);
   for (size_t i = 0; i < size_t{*width} * *height; ++i) memcpy(depth.data() + i * 4, raw.data() + i * 8, 4);

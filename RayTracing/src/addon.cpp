@@ -388,13 +388,16 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
   }
   static bool probes_test_key_down = false;
   if (g_probes_test_key != 0 && KeyPressed(g_probes_test_key, probes_test_key_down)) {
-    const uint32_t mode = (g_probe_sample_mode.load() + 1) % 3;
-    g_probe_sample_mode = mode;
-    Log(reshade::log::level::info, mode == 0   ? "The probes' sampling: those behind a surface left out where those "
-                                                 "in front light it (the default)."
-                                   : mode == 1 ? "The probes' sampling: DDGI's (every probe round a point)."
-                                               : "The probes' sampling: the share of the weight behind the surface "
-                                                 "shown as a grey.");
+    const uint32_t state = (g_probes_test_state.load() + 1) % kProbesTestStates;
+    g_probes_test_state = state;
+    Log(reshade::log::level::info,
+        state == kProbesTestDefault ? "The probes' test state: the default (those behind a surface left out where those "
+                                      "in front light it; probes near a surface off)."
+        : state == kProbesTestBuild7
+            ? "The probes' test state: probes build 7's rules (no probe off near a surface; behind past 0.1 spacings)."
+        : state == kProbesTestEveryProbe ? "The probes' test state: DDGI's sampling (every probe round a point)."
+                                         : "The probes' test state: the share of the weight behind the surface shown "
+                                           "as a grey.");
   }
   {
     const Timer timer(kCbPresent);

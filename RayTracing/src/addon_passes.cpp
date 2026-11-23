@@ -387,7 +387,20 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiRays);
         ff7rt::probes::RecordBegin(list);
         ff7rt::probes::Settings settings = g_probe_settings;
-        settings.sample_mode = g_probe_sample_mode.load(std::memory_order_relaxed);  // the tests' key (addon.cpp)
+        switch (g_probes_test_state.load(std::memory_order_relaxed)) {  // the tests' key (addon.cpp)
+          case kProbesTestBuild7:
+            settings.too_near = 0;
+            settings.behind_margin = 0.1f;
+            break;
+          case kProbesTestEveryProbe:
+            settings.sample_mode = 1;
+            break;
+          case kProbesTestShare:
+            settings.sample_mode = 2;
+            break;
+          default:
+            break;
+        }
         D3D12_GPU_VIRTUAL_ADDRESS lamps = 0;
         uint32_t lamp_count = 0;
         UpdateLamps(data, view_range, &lamps, &lamp_count);  // stage 5's lamps: this list's, kept

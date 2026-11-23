@@ -24,7 +24,8 @@
 //       a bilinear lookup never wraps; the turned rays alone (fixed
 //       directions blended in every update would print their pattern into the maps). Its state, from the fixed rays
 //       alone, so a still scene answers it the same way every update: classification (off while more than a quarter of
-//       them meet back faces: in geometry) and, during its first kRelocateUpdates updates in its cell, relocation
+//       them meet back faces: in geometry, or while one meets a front face nearer than too_near cm: on a surface or in
+//       a gap) and, during its first kRelocateUpdates updates in its cell, relocation
 //       (Majercik 2021: out through the nearest back face when inside; off a front face nearer than kMinFrontFace
 //       spacings, toward the farthest front face; back toward its cell's point when nothing is near; a move kept only
 //       within kMaxOffset spacings); then it stays put.
@@ -99,6 +100,8 @@ cbuffer ProbeConstants : register(b2) {
   float view_lift;            // and toward the camera (or a ray's start)
   uint lamp_count;            // lamps.hlsli's: the lamps in LampsIn
   uint responsive;            // probes build 7: the light given changed lately: every texel takes the base hysteresis
+  float too_near;             // probes build 8, cm: a probe still this near a front face is off
+  float behind_margin;        // probes build 8, spacings: behind a point's flat surface past this (the pixels' sampling)
 };
 
 #include "alpha.hlsli"
@@ -237,14 +240,14 @@ struct CascadeSums {
 // the weight rises from 0 to kFrontShare, so a probe behind a floor lights it only where nothing in front can (session
 // 40: the probes below the deck's planks, through the gaps between them, drew the saw-tooth along the seams; judged by
 // the G-buffer's normal-mapped normal the test blotched the planks, so by the depth's flat one). Behind means more than
-// kBehindMargin spacings behind its plane (relocation keeps a probe 0.2 spacings off a front face; how far below the
-// deck's planks its probes sit is not measured yet). On the pixels whose surface Kalm's test scene holds, nearer the
-// reference than DDGI's every probe (the median -1.2% against -2.4%, the darkest tenth 1.056x against 1.054x), at a
-// little steadiness: the probes behind averaged their noise in (relative RMS +3%, the 99.9th percentile +7%; build 4,
-// docs/plan.md). Left out at the probes' own rays' hits too it was further (1.122x), so those keep every probe.
-// probe_flags (the tests' key in game): kAllProbes, DDGI's every probe; kShowBehind, the share of the weight behind
-// as a grey of kShowLevel.
-static const float kFrontShare = 0.25, kBehindMargin = 0.1;
+// behind_margin spacings behind its plane (probes build 8, probes.hpp's Settings: build 4's 0.1 counted in front the
+// probes left 7-10 cm under the ship's solar panels and deck, which drew session 42's teeth). On the pixels whose surface Kalm's test scene
+// holds, nearer the reference than DDGI's every probe (the median -1.2% against -2.4%, the darkest tenth 1.056x against
+// 1.054x), at a little steadiness: the probes behind averaged their noise in (relative RMS +3%, the 99.9th percentile
+// +7%; build 4, docs/plan.md). Left out at the probes' own rays' hits too it was further (1.122x), so those keep every
+// probe. probe_flags (the tests' key in game): kAllProbes, DDGI's every probe; kShowBehind, the share of the weight
+// behind as a grey of kShowLevel.
+static const float kFrontShare = 0.25;
 static const uint kAllProbes = 2, kShowBehind = 4, kShowOff = 8;
 
 CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 plane) {
@@ -287,7 +290,7 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
     weight *= trilinear.x * trilinear.y * trilinear.z;
     const float3 root = sqrt(max(SampleIrradiance(index, n), 0));
 #if PROBE_SAMPLE  // the pixels' sampling: the two sums, behind by the flat normal
-    if (dot(probe - world, plane) < -kBehindMargin * c.spacing) {
+    if (dot(probe - world, plane) < -behind_margin * c.spacing) {
       sum_behind += weight * root;
       weights_behind += weight;
       continue;
@@ -639,7 +642,10 @@ uint2 BorderTexel(uint b, uint side) {
       }
       if (all(abs(offset) <= kMaxOffset * c.spacing)) n.offset = offset;  // a move kept only within kMaxOffset
     }
-    n.flags = kLit | (inside ? 0 : kActive);
+    // Off while in geometry or too near a front face (probes build 8), judged from where this update's fixed rays
+    // started: a probe that relocation moves clear is on from its next update; one that cannot leave stays off.
+    const bool near_surface = nearest_front < too_near;
+    n.flags = kLit | (inside || near_surface ? 0 : kActive);
     n.cell = cell;
     n.updates = n.updates + 1;
     StoreState(p, n);

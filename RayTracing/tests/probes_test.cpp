@@ -42,7 +42,16 @@
 //   [--fixed-hysteresis: build 6's, every texel at --hysteresis (probes build 7's own is the default)]
 //   [--one-bounce-diagnosis: probes build 7's checks below with one bounce (a diagnosis, not a check)]
 //   [--more-chains <survey reference>[,<survey reference>...]: the frame's other environment chains
-//   (tools/export_chains_f8775.sh; tests/gi_scene.hpp's more_surveys), so that the tests' scene holds the whole view]
+//   (tools/export_chains_f8775.sh; tests/gi_scene.hpp's more_surveys), so that the tests' scene holds the whole view;
+//   the market's: tools/export_chains_f7739.sh, its other inputs as its header says]
+//   [--too-near <cm>] [--behind-margin <spacings>]: probes build 8's settings (probes::Settings; 0 and 0.1 are build
+//   7's rules)
+//   [--light-only <prefix> [--above <name> <x0> <y0> <z> <step> <columns> <rows> <down|up[-normals]>]...]: no checks;
+//   the probes converged, then their light at every pixel (<prefix>_light.bin, _ddgi.bin, _behind.bin: float4 E / pi
+//   and .w), their buffers (_state.bin, _distance.bin, _irradiance.bin, the last update's _fixed_rays.bin) and what
+//   placed them (_info.txt), for tools that take a pixel's light apart probe by probe (docs/recon.md, "The deck's teeth
+//   offline"); each --above traces our environment on a world grid straight down or up (tests/gi_reference.hlsl,
+//   Above) into _above_<name>.bin
 //   --images: PFM pictures (linear RGB): <prefix>_probes.pfm (PreExposure x the probes' light), _one_bounce.pfm,
 //   _every_probe.pfm (DDGI's sampling, the tests' key's mode 1), _behind.pfm (mode 2: the share of the weight behind
 //   the surface, 1 white), _reference.pfm (the reference of every bounce, at every fourth pixel each way) and
@@ -83,6 +92,7 @@
 #include "ao_trace.hpp"
 #include "gi_scene.hpp"
 #include "lamps.hpp"
+#include "kGiAbove.h"
 #include "kGiFacing.h"
 #include "kGiOurDepth.h"
 #include "kGiPaths.h"
@@ -130,7 +140,38 @@ int main(int argc, char** argv) {
   std::string lamps_dir;  // --lamps: the lamps' checks
   bool adaptive = ff7rt::probes::Settings{}.adaptive_hysteresis;  // --fixed-hysteresis: build 6's
   bool one_bounce_diagnosis = false;  // --one-bounce-diagnosis: probes build 7's checks with one bounce (a diagnosis)
+  std::string light_only;  // --light-only <prefix>: the converged probes' light and buffers written, no checks
+  // With --light-only, --above <name> <x0> <y0> <z> <step> <columns> <rows> <down|up[-normals]>: our environment on a
+  // grid in world cm, a vertical ray per point (tests/gi_reference.hlsl, Above), into <prefix>_above_<name>.bin (float4
+  // a point: the hit's z, then its faces' flags, normal z and instance, or with -normals its normal).
+  struct AboveGrid {
+    std::string name;
+    float x0, y0, z, step;
+    uint32_t columns, rows, up;
+  };
+  std::vector<AboveGrid> above;
+  // Probes build 8's settings (probes::Settings), for experiments: --too-near <cm> (0: none, build 7's),
+  // --behind-margin <spacings> (build 7's 0.1).
+  ff7rt::probes::Settings build8;
   for (int i = 11; i < argc; ++i) {
+    if (std::string(argv[i]) == "--light-only" && i + 1 < argc) light_only = argv[++i];
+    if (std::string(argv[i]) == "--too-near" && i + 1 < argc) build8.too_near = static_cast<float>(std::atof(argv[++i]));
+    if (std::string(argv[i]) == "--behind-margin" && i + 1 < argc)
+      build8.behind_margin = static_cast<float>(std::atof(argv[++i]));
+    if (std::string(argv[i]) == "--above" && i + 8 < argc) {
+      AboveGrid g;
+      g.name = argv[i + 1];
+      g.x0 = static_cast<float>(std::atof(argv[i + 2]));
+      g.y0 = static_cast<float>(std::atof(argv[i + 3]));
+      g.z = static_cast<float>(std::atof(argv[i + 4]));
+      g.step = static_cast<float>(std::atof(argv[i + 5]));
+      g.columns = static_cast<uint32_t>(std::atoi(argv[i + 6]));
+      g.rows = static_cast<uint32_t>(std::atoi(argv[i + 7]));
+      const std::string how = argv[i + 8];  // down, up, down-normals or up-normals (Above's seed bits)
+      g.up = (how.rfind("up", 0) == 0 ? 1u : 0u) | (how.find("normals") != std::string::npos ? 2u : 0u);
+      above.push_back(g);
+      i += 8;
+    }
     if (std::string(argv[i]) == "--lamps" && i + 1 < argc) lamps_dir = argv[++i];
     if (std::string(argv[i]) == "--fixed-hysteresis") adaptive = false;
     if (std::string(argv[i]) == "--one-bounce-diagnosis") one_bounce_diagnosis = true;
@@ -256,8 +297,9 @@ int main(int argc, char** argv) {
   ID3D12PipelineState* paths_one_pso = pso(kGiPathsOne, sizeof(kGiPathsOne), "the reference of one bounce");
   ID3D12PipelineState* facing_pso = pso(kGiFacing, sizeof(kGiFacing), "the faces the camera sees");
   ID3D12PipelineState* our_depth_pso = pso(kGiOurDepth, sizeof(kGiOurDepth), "the depth our scene gives");
+  ID3D12PipelineState* above_pso = pso(kGiAbove, sizeof(kGiAbove), "our environment on a grid");
   if (paths_pso == nullptr || paths_long_pso == nullptr || paths_one_pso == nullptr || facing_pso == nullptr ||
-      our_depth_pso == nullptr) {
+      our_depth_pso == nullptr || above_pso == nullptr) {
     std::printf("%s\n", error.c_str());
     return 2;
   }
@@ -266,8 +308,10 @@ int main(int argc, char** argv) {
   D3D12_GPU_VIRTUAL_ADDRESS lamp_address = 0, ref_lamp_address = 0;
   uint32_t lamp_count = 0, ref_lamp_count = 0;
   // The tests' passes' bindings: `target` u1, after Light's constants the reference's own (the sky's colour).
+  // `sky_words`: the three words after `seed` when not the sky's colour (Above's grid corner).
   const auto bind_test = [&](ID3D12GraphicsCommandList* list, ID3D12PipelineState* state, ID3D12Resource* target,
-                             const ff7rt::gi::LightInputs& li, uint32_t step, uint32_t ref_pitch, uint32_t seed) {
+                             const ff7rt::gi::LightInputs& li, uint32_t step, uint32_t ref_pitch, uint32_t seed,
+                             const float* sky_words = nullptr) {
     list->SetDescriptorHeaps(1, &scene.heap);
     list->SetComputeRootSignature(test_root);
     list->SetPipelineState(state);
@@ -283,7 +327,7 @@ int main(int argc, char** argv) {
     constants[ff7rt::gi::kLightConstants] = step;
     constants[ff7rt::gi::kLightConstants + 1] = ref_pitch;
     constants[ff7rt::gi::kLightConstants + 2] = seed;
-    memcpy(&constants[ff7rt::gi::kLightConstants + 3], sky, 12);
+    memcpy(&constants[ff7rt::gi::kLightConstants + 3], sky_words != nullptr ? sky_words : sky, 12);
     constants[ff7rt::gi::kLightConstants + 6] = ref_lamp_address != 0 ? ref_lamp_count : 0;
     list->SetComputeRoot32BitConstants(11, kTestConstants, constants, 0);
     list->SetComputeRootShaderResourceView(12, ref_lamp_address != 0 ? ref_lamp_address : li.records);
@@ -350,11 +394,14 @@ int main(int argc, char** argv) {
   every.sample_mode = sample_mode;
   every.hysteresis = hysteresis;
   every.adaptive_hysteresis = adaptive;
+  every.too_near = build8.too_near;
+  every.behind_margin = build8.behind_margin;
   ff7rt::probes::Settings game_schedule = every;  // the add-on's
   for (uint32_t c = 0; c < ff7rt::probes::kCascades; ++c) game_schedule.periods[c] = ff7rt::probes::Settings{}.periods[c];
   std::printf("the probes: %u rays an update, a point lifted %.3f spacings along its normal and %.3f toward the camera; "
-              "the pixels' sampling %s\n",
-              rays, lift[0], lift[1], sample_mode == 0 ? "the default" : "DDGI's every probe (--sample-mode 1)");
+              "the pixels' sampling %s; off within %.1f cm of a front face; behind past %.3f spacings\n",
+              rays, lift[0], lift[1], sample_mode == 0 ? "the default" : "DDGI's every probe (--sample-mode 1)",
+              every.too_near, every.behind_margin);
   uint32_t frame = 0;
   const auto update = [&](const ff7rt::probes::Settings& s, uint32_t frames_count, const float* at) {
     for (uint32_t f = 0; f < frames_count; f += 8)
@@ -405,18 +452,127 @@ int main(int argc, char** argv) {
   one.one_bounce = true;
   std::vector<float> one_light, light;
   if (!lamp_checks) {
-    update(one, 256, camera);
-    probe_census("one bounce, converged");
-    one_light = sample_light();
-    // Every bounce, converged: fresh probes (the buffers made again).
-    ff7rt::probes::Shutdown();
-    if (!ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) {
-      std::printf("the probes: %s\n", error.c_str());
-      return 2;
+    if (light_only.empty()) {
+      update(one, 256, camera);
+      probe_census("one bounce, converged");
+      one_light = sample_light();
+      // Every bounce, converged: fresh probes (the buffers made again).
+      ff7rt::probes::Shutdown();
+      if (!ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) {
+        std::printf("the probes: %s\n", error.c_str());
+        return 2;
+      }
     }
     update(every, 256, camera);
     probe_census("every bounce, converged");
     light = sample_light();
+  }
+
+  // --light-only: the converged probes' light (each pixel's E / pi and .w, float4) in the default sampling, DDGI's and
+  // the share behind (after an update each to switch the mode), the probes' buffers as the default's sampling read them
+  // (state, distance, irradiance) and what placed them, for tools that take a pixel's light apart probe by probe; no
+  // checks.
+  if (!light_only.empty() && !lamp_checks) {
+    const auto write = [&](const std::string& name, const void* data, size_t bytes) {
+      std::ofstream f(light_only + name, std::ios::binary);
+      f.write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
+      return f.good();
+    };
+    bool written = write("_light.bin", light.data(), light.size() * 4);
+    const std::vector<uint32_t> state =
+        gpu.ReadArray<uint32_t>(ff7rt::probes::StateBuffer(), size_t{ff7rt::probes::kProbes} * 8);
+    const std::vector<uint32_t> distance = gpu.ReadArray<uint32_t>(
+        ff7rt::probes::DistanceBuffer(), size_t{ff7rt::probes::kProbes} * ff7rt::probes::kDistanceBytes / 4);
+    const std::vector<uint32_t> irradiance = gpu.ReadArray<uint32_t>(
+        ff7rt::probes::IrradianceBuffer(), size_t{ff7rt::probes::kProbes} * ff7rt::probes::kIrradianceBytes / 4);
+    written = written && write("_state.bin", state.data(), state.size() * 4) &&
+              write("_distance.bin", distance.data(), distance.size() * 4) &&
+              write("_irradiance.bin", irradiance.data(), irradiance.size() * 4);
+    // The last update's fixed rays (every probe updated in it, k = the probe's index): their signed distances, what
+    // the state's classification and relocation decided from (probes.hlsl, Blend), kFixedRays floats a probe.
+    {
+      const uint32_t stride = rays + ff7rt::probes::kFixedRays;
+      const std::vector<float> all_rays =
+          gpu.ReadArray<float>(ff7rt::probes::RaysBuffer(), size_t{ff7rt::probes::kProbes} * stride * 4);
+      std::vector<float> fixed(size_t{ff7rt::probes::kProbes} * ff7rt::probes::kFixedRays);
+      for (size_t k = 0; k < ff7rt::probes::kProbes; ++k)
+        for (uint32_t f = 0; f < ff7rt::probes::kFixedRays; ++f)
+          fixed[k * ff7rt::probes::kFixedRays + f] = all_rays[(k * stride + rays + f) * 4 + 3];
+      written = written && write("_fixed_rays.bin", fixed.data(), fixed.size() * 4);
+    }
+    ff7rt::probes::Settings modes = game_schedule;
+    modes.sample_mode = 1;
+    update(modes, 1, camera);
+    const std::vector<float> ddgi = sample_light();
+    modes.sample_mode = 2;
+    update(modes, 1, camera);
+    const std::vector<float> behind = sample_light();
+    written = written && write("_ddgi.bin", ddgi.data(), ddgi.size() * 4) &&
+              write("_behind.bin", behind.data(), behind.size() * 4);
+    for (const AboveGrid& g : above) {
+      const size_t points = size_t{g.columns} * g.rows;
+      if (const HRESULT removed = gpu.device->GetDeviceRemovedReason(); FAILED(removed)) {
+        std::printf("--above %s: the device was removed before it (0x%08lx)\n", g.name.c_str(),
+                    static_cast<unsigned long>(removed));
+        written = false;
+        break;
+      }
+      // Rows padded to the thread groups' 8: Above checks the columns, not the rows, and writes through a root UAV (no
+      // bounds): a grid of 700 rows wrote 4 rows past a buffer of 700 and the device was removed.
+      ID3D12Resource* grid = gpu.Uav(size_t{g.columns} * ((g.rows + 7) / 8 * 8) * 16);
+      if (grid == nullptr) {
+        std::printf("--above %s: no buffer for it\n", g.name.c_str());
+        written = false;
+        break;
+      }
+      uint32_t step_bits;
+      memcpy(&step_bits, &g.step, 4);
+      const float corner[3] = {g.x0, g.y0, g.z};
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        bind_test(list, above_pso, grid, in, step_bits, g.columns, g.up, corner);
+        list->Dispatch((g.columns + 7) / 8, (g.rows + 7) / 8, 1);
+      });
+      const std::vector<float> values = gpu.ReadArray<float>(grid, points * 4);
+      grid->Release();
+      if (const HRESULT removed = gpu.device->GetDeviceRemovedReason(); FAILED(removed))
+        std::printf("--above %s: the device was removed by it (0x%08lx): its values are not to be trusted\n",
+                    g.name.c_str(), static_cast<unsigned long>(removed));
+      written = written && write("_above_" + g.name + ".bin", values.data(), values.size() * 4);
+      std::printf("--above %s: %u x %u points from %.1f %.1f %.1f cm, %.2f cm apart, %s%s\n", g.name.c_str(),
+                  g.columns, g.rows, g.x0, g.y0, g.z, g.step, (g.up & 1) != 0 ? "up" : "down",
+                  (g.up & 2) != 0 ? ", normals" : "");
+    }
+    int origins[ff7rt::probes::kCascades][3];
+    ff7rt::probes::Place(camera, origins);
+    std::ofstream info(light_only + "_info.txt");
+    info << "width " << width << "\nheight " << height << "\npre_exposure " << scene.pre_exposure << "\ncamera "
+         << camera[0] << " " << camera[1] << " " << camera[2] << "\npre " << pre[0] << " " << pre[1] << " " << pre[2]
+         << "\nlift " << lift[0] << " " << lift[1] << "\ntoo_near " << every.too_near << "\nbehind_margin "
+         << every.behind_margin << "\nview " << argv[3] << "\ndepth " << argv[2] << "\ngbuffer_a " << argv[5]
+         << "\ngbuffer_b " << argv[6] << "\n";
+    for (uint32_t c = 0; c < ff7rt::probes::kCascades; ++c)
+      info << "cascade " << c << " origin " << origins[c][0] << " " << origins[c][1] << " " << origins[c][2]
+           << " spacing " << ff7rt::probes::kSpacing[c] << "\n";
+    written = written && info.good();
+    std::printf("--light-only: the converged light (the default, DDGI's, the share behind) and the probes' buffers %s "
+                "%s_*\n",
+                written ? "written to" : "NOT written to", light_only.c_str());
+    check(written, "--light-only's files not written");
+    out->Release();
+    zeros->Release();
+    for (IUnknown* r : {static_cast<IUnknown*>(paths_pso), static_cast<IUnknown*>(paths_long_pso),
+                        static_cast<IUnknown*>(paths_one_pso), static_cast<IUnknown*>(facing_pso),
+                        static_cast<IUnknown*>(our_depth_pso), static_cast<IUnknown*>(above_pso),
+                        static_cast<IUnknown*>(test_root)})
+      r->Release();
+    ff7rt::probes::Shutdown();
+    ff7rt::gi::Shutdown();
+    ff7rt::scene_fit::Shutdown();
+    scene.kalm.manager.Shutdown();
+    const UINT64 errors = gpu.DebugErrors();
+    std::printf("debug layer errors: %llu\n%s\n", static_cast<unsigned long long>(errors),
+                check.wrong == 0 && errors == 0 ? "PASS" : "FAIL");
+    return check.wrong == 0 && errors == 0 ? 0 : 1;
   }
 
   // Build 2's check 1, still state: 64 frames of the add-on's schedule with the view still; after each, the probes whose
@@ -605,7 +761,8 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> fits(pixels, 0);
   size_t fitting = 0, surfaces = 0;
   {
-    const std::vector<uint8_t> raw = ff7rt::test::ReadFile(std::filesystem::path(argv[2]) / "depth_11450.bin");
+    const std::vector<uint8_t> raw =
+        ff7rt::test::ReadFile(ff7rt::test::SceneDepthStem(argv[2]).string() + ".bin");
     for (size_t p = 0; p < pixels && raw.size() >= pixels * 8 && p < our_depth.size(); ++p) {
       float game_z = 0;
       memcpy(&game_z, raw.data() + p * 8, 4);
@@ -822,7 +979,8 @@ int main(int argc, char** argv) {
     memcpy(rows, view.data() + FF7RT_VIEW_CLIP_TO_TRANSLATED_WORLD, sizeof(rows));
     memcpy(rect, view.data() + FF7RT_VIEW_RECT_MIN, 8);
     memcpy(rect + 2, view.data() + FF7RT_VIEW_SIZE_AND_INV_SIZE, 8);
-    const std::vector<uint8_t> raw = ff7rt::test::ReadFile(std::filesystem::path(argv[2]) / "depth_11450.bin");
+    const std::vector<uint8_t> raw =
+        ff7rt::test::ReadFile(ff7rt::test::SceneDepthStem(argv[2]).string() + ".bin");
     const std::vector<float> fixed = ao_run(false, 32, 0, 0), rule = ao_run(true, 32, 0, 0);
     size_t near_pixels = 0, near_differ = 0, lighter = 0, far_pixels = 0;
     double far_fixed = 0, far_rule = 0;
@@ -1006,7 +1164,8 @@ int main(int argc, char** argv) {
       memcpy(rows, view.data() + FF7RT_VIEW_CLIP_TO_TRANSLATED_WORLD, sizeof(rows));
       memcpy(rect, view.data() + FF7RT_VIEW_RECT_MIN, 8);
       memcpy(rect + 2, view.data() + FF7RT_VIEW_SIZE_AND_INV_SIZE, 8);
-      const std::vector<uint8_t> raw = ff7rt::test::ReadFile(std::filesystem::path(argv[2]) / "depth_11450.bin");
+      const std::vector<uint8_t> raw =
+        ff7rt::test::ReadFile(ff7rt::test::SceneDepthStem(argv[2]).string() + ".bin");
       const auto direct_at = [&](uint32_t x, uint32_t y) {
         const size_t p = size_t{y} * width + x;
         float z = 0;
@@ -1271,7 +1430,10 @@ int main(int argc, char** argv) {
       std::printf("lamps' 4. the cost by day (the mean of 16 frames, the add-on's schedule): the probes' passes %.3f ms "
                   "with none, %.3f ms with the 7 lamps, %.3f ms with none again\n",
                   none_ms, lamps_ms, none_again_ms);
-      check(lamps_ms - std::min(none_ms, none_again_ms) <= 0.10, "the lamps cost the probes more than 0.10 ms");
+      if (gbv)
+        std::printf("  (not judged under GPU-based validation: its timings spread more than the bound)\n");
+      else
+        check(lamps_ms - std::min(none_ms, none_again_ms) <= 0.10, "the lamps cost the probes more than 0.10 ms");
       queries->Release();
       stamps->Release();
     }
@@ -1331,7 +1493,10 @@ int main(int argc, char** argv) {
     std::printf("build 5's 3. the AO pass at 2 rays a pixel on Kalm's view (%u x %u): with the probes' spacing %.3f ms, "
                 "the fixed 100 cm %.3f ms\n",
                 width, height, ms[1], ms[0]);
-    check(ms[1] - ms[0] <= 0.15, "the AO with the probes' spacing costs more than 0.15 ms over the fixed 100 cm");
+    if (gbv)
+      std::printf("  (not judged under GPU-based validation: its timings spread more than the bound)\n");
+    else
+      check(ms[1] - ms[0] <= 0.15, "the AO with the probes' spacing costs more than 0.15 ms over the fixed 100 cm");
     queries->Release();
     stamps->Release();
   }
@@ -1824,8 +1989,11 @@ int main(int argc, char** argv) {
     std::printf("probes build 7's 5. the cost (the mean of 16 frames, the add-on's schedule): the probes' passes %.3f "
                 "ms with each texel's own hysteresis, %.3f and %.3f ms with build 6's\n",
                 adaptive_ms, fixed_ms, fixed_again);
-    check(adaptive_ms - std::min(fixed_ms, fixed_again) <= 0.03,
-          "the texels' own hysteresis costs the probes more than 0.03 ms");
+    if (gbv)
+      std::printf("  (not judged under GPU-based validation: its timings spread more than the bound)\n");
+    else
+      check(adaptive_ms - std::min(fixed_ms, fixed_again) <= 0.03,
+            "the texels' own hysteresis costs the probes more than 0.03 ms");
     queries->Release();
     stamps->Release();
   }
@@ -1867,7 +2035,7 @@ int main(int argc, char** argv) {
                       static_cast<IUnknown*>(paths_pso), static_cast<IUnknown*>(paths_long_pso),
                       static_cast<IUnknown*>(paths_one_pso),
                       static_cast<IUnknown*>(facing_pso), static_cast<IUnknown*>(our_depth_pso),
-                      static_cast<IUnknown*>(test_root)})
+                      static_cast<IUnknown*>(above_pso), static_cast<IUnknown*>(test_root)})
     r->Release();
   ff7rt::probes::Shutdown();
   ff7rt::gi::Shutdown();

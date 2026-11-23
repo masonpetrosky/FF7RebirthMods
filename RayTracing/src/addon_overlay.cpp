@@ -76,10 +76,11 @@ void OnReshadeOverlay(effect_runtime*) {
       ImGui::TextUnformatted(KeyName(keys[i]).c_str());
     }
     if (unfit && any_ours) ImGui::TextUnformatted("This view: the game's (our scene does not fit it)");
-    const uint32_t mode = g_probe_sample_mode.load(std::memory_order_relaxed);
-    if (g_probes_test_key != 0 && mode != 0)
-      ImGui::TextUnformatted(mode == 1 ? "Probes test: every probe (DDGI's)"
-                                       : "Probes test: their share behind the surface shown");
+    const uint32_t state = g_probes_test_state.load(std::memory_order_relaxed);
+    if (g_probes_test_key != 0 && state != kProbesTestDefault)
+      ImGui::TextUnformatted(state == kProbesTestBuild7       ? "Probes test: build 7's rules"
+                             : state == kProbesTestEveryProbe ? "Probes test: every probe (DDGI's)"
+                                                              : "Probes test: their share behind the surface shown");
   }
   ImGui::End();
 }

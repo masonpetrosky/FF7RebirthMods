@@ -20,6 +20,11 @@
 //   OurDepth (OUR_DEPTH=1; tests/probes_test.cpp, the scene's fit): per pixel of the view rect the depth our scene
 //       gives (the camera's ray through the pixel's centre into every instance; at a hit the device depth whose point
 //       lies that far along it, by bisection through Unproject; else 0, the sky): a depth our scene fits by its making.
+//   Above (ABOVE=1; tests/probes_test.cpp --above, the deck's teeth): our environment (kStatic, the probes' view) on a
+//       grid in world space, a vertical ray per point: from sky_color = (x0, y0, z) world cm, `step` (a float's bits)
+//       cm apart, ref_pitch points a row (x rising, rows y falling), straight down (seed bit 0 clear) or up (set). Out
+//       per point: the hit's world z (or -1e9: none), then (seed bit 1 clear) 1 a front face (DXR's flag) + 2 a masked
+//       surface's, the hit normal's z (HitNormal), the instance index; or (set) the hit normal.
 // SPDX-License-Identifier: MIT
 
 #include "view_layout.h"
@@ -304,6 +309,42 @@ static const float kDegrees = 57.2957795;
     }
   }
   Out.Store4(at, asuint(result));
+}
+
+#elif ABOVE
+
+static const uint kStatic = 0x02;  // InstanceMask bit of the environment alone (draws.hpp), as the probes'
+
+[numthreads(8, 8, 1)] void Above(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= ref_pitch) return;
+  const float spacing = asfloat(step);
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  RayDesc ray;
+  ray.Origin = float3(sky_color.x + id.x * spacing, sky_color.y - id.y * spacing, sky_color.z) + pre;
+  ray.Direction = float3(0, 0, (seed & 1) == 0 ? -1 : 1);
+  ray.TMin = 0;
+  ray.TMax = 1e5;
+  RayQuery<RAY_FLAG_NONE> query;
+  query.TraceRayInline(Scene, RAY_FLAG_NONE, kStatic, ray);
+  float masked_t = -1;
+  while (query.Proceed()) {
+    if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+        EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
+                         query.CandidateTriangleBarycentrics())) {
+      masked_t = query.CandidateTriangleRayT();
+      query.CommitNonOpaqueTriangleHit();
+    }
+  }
+  float4 result = float4(-1e9, 0, 0, -1);
+  if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    const float t = query.CommittedRayT();
+    const float3 n = HitNormal(query, ray.Direction);
+    const float z = ray.Origin.z - pre.z + ray.Direction.z * t;
+    result = (seed & 2) != 0 ? float4(z, n)
+                             : float4(z, (query.CommittedTriangleFrontFace() ? 1 : 0) + (t == masked_t ? 2 : 0), n.z,
+                                      float(query.CommittedInstanceIndex()));
+  }
+  Out.Store4((id.y * ref_pitch + id.x) * 16, asuint(result));
 }
 
 #endif

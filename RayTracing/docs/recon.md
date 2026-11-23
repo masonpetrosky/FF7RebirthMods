@@ -1669,6 +1669,61 @@ read the view's light list (`ForwardLightData`); `captures/lights_f<frame>` (`li
   panels glow and the deck round them is near black. What those panels are (props or not, how bright) and The Hold's
   lights (session 41: ours 0.193 PQ against the game's 0.226 there) need captures of those places.
 
+## Session 42 (2026-11-22 20:21-20:29, 92dc246): the wedges blind, the bar's waves, the lamps logged
+
+Installed at the user's OK ("you can swap in whatever you want": build 7's add-on in
+`Backups\FF7Rebirth\2026-11-22-before-raytracing-build8`): 92dc246, probes build 7 (each texel's own hysteresis) with
+the lamps logged; the ini as session 41's (`Gi=1`, `GiMode=3`, `ShowState=1`, `ProbesTestKey=127`, `GpuCrashReport=1`,
+`DumpFolder` this session's; the add-on wrote `LastSky=951.6 558.8 476.8`). The deck under the black tower at sunset, then The Hold.
+`captures\session42`: the log, `wedges` (the scratchpad's `wedge_ab.py` at the white line right of Cloud, in the tower's
+shade: part 1 DDGI's sampling, part 2 the default, 16 frames each, the user not told which) and `waves_bar`.
+- The wedges, not gone: the user: "They all showed spikes", then sent a crop of them, found in part 1 (DDGI's) at
+  0.997 correlation. The 16-frame means show them in both parts at that spot: four dark saw-tooth triangles about 13
+  pixels apart (4K) along the white line's right edge, a little fainter with the default (the window's mean 72.3
+  against 66.9 of 255); the flicker maps light their edges (the "pulsing"). So session 41's "no wedges with the default"
+  (measured, not seen by the user) did not hold here.
+- The bar's slow waves, gone: over 8 s the median pixel's PQ std 0.00080 with ours, 0.00068 again, 0.00047 with the
+  game's (session 41: 0.0059 against 0.00055; probes builds 6 and 7). The user: "I don't see any waves anymore. I
+  think it looks believable but I don't really know if I would trust what I think".
+- The lamps (logged only): none on that deck at sunset. In The Hold up to 263 local-light draws in a view, the
+  kept list at its cap of 64 every window (about 80,000 drops a window past the most), 256 lamps logged (the log's
+  cap): spots of 40-130 cm radius and points of 75-250 cm. The bar needs more than 64 lamps, or a choice by what each
+  gives, not by distance alone.
+- The cost: our work 2.4 ms a present at the white line (our ambient light 0.86: the sky 0.10, the rays 0.34), 3.9 ms
+  in The Hold (its crowd's characters and props 1.49 ms). The check within 1% on 98.5-99.5% throughout.
+
+## The deck's teeth offline (2026-11-22, the market capture 7739)
+
+Session 42's spot is not in our captures, so the market's (by the Midship Market, sunset, the same deck and its white
+lines) became a whole view for the offline tests: `tools/export_chains_f7739.sh` (its six culling chains, from
+`tools/rdc_group_map.py`'s `captures/group_map_f7739.json`: chain 1735 drawn at 16350; 1866, the flat 1985 and 2086
+together at 16382; 2226 at 16419; 1634 only by the depth prepass), the scene depth at 16382, SampleGI 23834, the
+composite 23865, the sun's draw 23712, the base pass's characters and props (17625-23198), 238 materials' albedo.
+`probes_test` runs on it as on Kalm (its depth found by `tests/textures.hpp`'s SceneDepthStem; 96.4% of the view's
+pixels within 1% of the game's depth); `--light-only <prefix>` writes the converged probes' light and buffers (state,
+distance, irradiance, the last update's fixed rays), and `--above` traces our environment on a world grid straight down
+or up (`tests/gi_reference.hlsl`, Above: the hit's height and normal or its faces). `tools/probes_cpu.py` samples the
+probes on the CPU from such a dump, every probe's terms kept: on 115,000 deck pixels it gives the GPU's light to 1e-7
+at the median (`tools/probes_validate.py`); `tools/probes_surface_map.py` maps the light on an `--above` grid's real
+surfaces and takes a point apart (`--pick`).
+- The deck's top is at z = -700.0 cm, the painted bands 1.5 cm higher; -700 is a plane of the 1 m lattice, so the whole
+  layer of the finest probes there sits on the floor. Relocation lifts most of them 19-21 or 39-40 cm (its 20 cm steps).
+- The solar panels south of the camera (their tops at -692.8, 8 cm over the deck) hold their layer in the gap: the
+  probe of cell (-70, 31, -7) is on the deck (its downward fixed rays meet it at 0.001 cm), a panel 2.6 cm over it, its
+  farthest face 81 cm off sideways; the move toward that face is refused because the direction leans 0.16 toward the
+  nearest face (RTXGI's rule against moving through it). It stays on, unmoved. On the panels' tops four such probes
+  7.2 cm below a point take a third of its weight through Chebyshev tests the gap's mixed distances leave half open
+  (visibility 0.05-0.53), their light 103 56 25 against the layer above's 1950 2128 2926: spiky dark stars round each
+  probe, the light's 1st percentile over the panels' tops 0.365 of its median. 136 of the 10,979 finest probes on (61
+  and 16 of the coarser) have a front face within 0.05 spacings.
+- The default sampling counts such probes in front: kBehindMargin (0.1 spacings) takes in a probe up to 10 cm below a
+  surface. And relocation can push a probe through a gap between planks to below the deck (cell (-62, 48, -7): 9.3 cm
+  under, the planks' underside 10 cm over it), where it too is within the margin.
+- Not found offline: teeth on the white line itself (the band and its bevelled edge by the capture's camera read clean
+  light; the session's stretch of line is elsewhere on the deck). A whole grid in one dispatch once removed the device:
+  Above checked its columns, not its rows, and a grid of 700 rows wrote 4 rows past its buffer (fixed by padding the
+  buffer to the thread groups).
+
 ## The plan's first designs, as they were (2026-11-08 to 2026-11-21)
 
 Moved here verbatim from `docs/plan.md` on 2026-11-15 when superseded (the plan keeps the designs as built), and on
