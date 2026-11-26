@@ -63,8 +63,10 @@ void SeedSky(const float rgb[3]);
 
 // Our first light's inputs (gi.hlsl, Light: its Constants and bindings).
 struct LightInputs {
-  // The game's descriptors in the bound heap: the scene depth, G-buffers A and B, and B's UAV (the game form).
-  D3D12_GPU_DESCRIPTOR_HANDLE depth{}, gbuffer_a{}, gbuffer_b{}, b{};
+  // The game's descriptors in the bound heap: the scene depth, G-buffers A and B, and B's UAV (the game form); the
+  // game's motion vectors (GBufferVelocityTexture, stage 6's reflections at the composite: the SSR draw's; the probes'
+  // root signature's t13 table, none in Light's).
+  D3D12_GPU_DESCRIPTOR_HANDLE depth{}, gbuffer_a{}, gbuffer_b{}, b{}, velocity{};
   D3D12_GPU_VIRTUAL_ADDRESS view = 0;  // the View constant buffer
   // Ours, in a shader-readable state: the scene and what its rays read, the sky.
   D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0, albedo_records = 0, albedo_tiles = 0,

@@ -279,6 +279,17 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
         if (g_reflection.DescribeResources(ps->code, ps->code_size, names, 2, infos)) {
           info.ssr = true;
           ++g_known_ssr;
+          const char* inputs[4] = {"SceneDepthTexture", "GBufferATexture", "GBufferBTexture", "GBufferVelocityTexture"};
+          ff7rt::ResourceInfo found[4];
+          if (g_reflection.DescribeResources(ps->code, ps->code_size, inputs, 4, found)) {
+            info.ssr_inputs = true;
+            info.ssr_depth = found[0].binding;
+            info.ssr_gbuffer_a = found[1].binding;
+            info.ssr_gbuffer_b = found[2].binding;
+            info.ssr_velocity = found[3].binding;
+          } else {
+            NoteLayout("The SSR draw's inputs, for our reflections' motion vectors", "not all declared");
+          }
         }
       }
       if (ps_has("SceneTexturesStruct_ScreenSpaceAOTexture")) {

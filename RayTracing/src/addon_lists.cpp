@@ -40,6 +40,7 @@ void OnResetCommandList(command_list* cmd_list) {
   data->ao_pending = false;
   data->ssr_texture = nullptr;
   data->ssr_state = D3D12_RESOURCE_STATE_COMMON;
+  data->ssr_depth = data->ssr_gbuffer_a = data->ssr_gbuffer_b = data->ssr_velocity = {};
   data->reflections_pending = false;
   data->drawn_lamps.clear();
   data->viewport_count = data->scissor_count = 0;

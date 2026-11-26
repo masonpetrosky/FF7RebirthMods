@@ -224,7 +224,7 @@ bool ReplaceOperand(std::string& line, const std::string& operand, const std::st
 // Stage 6's specular path (composite_patch.hpp): the edits, as lines inserted before lines, and operands replaced.
 bool PatchSpecular(const Ir& ir, std::vector<std::string>& lines, std::map<size_t, std::vector<std::string>>& before,
                    std::string* why) {
-  std::string ssr[4], scaled[3], r[3];
+  std::string ssr[4], scaled[3], r[3], captures[3];
   if (!LoadChannels(ir, "ScreenSpaceReflectionsTexture", 4, ssr, why)) return false;
   size_t sum_line[3] = {}, occluded_line[3] = {};
   std::string occlusion;
@@ -237,6 +237,19 @@ bool PatchSpecular(const Ir& ir, std::vector<std::string>& lines, std::map<size_
     if (log.empty()) return Fail(why, "SSR's channel " + n + " is not taken to log2 once");
     const std::vector<Use> sub = BinaryUses(ir, log, "fsub", 0);
     if (sub.size() != 1) return Fail(why, "SSR's log2 of channel " + n + " is not the minuend of one fsub");
+    // The captures' side: the fsub's subtrahend is Log(FMax(1e-9, D)); its argument is max(D, 1e-9).
+    const auto captures_log = ir.def.find(sub[0].other);
+    if (captures_log != ir.def.end()) {
+      const std::string& line = ir.lines[captures_log->second];
+      static const std::string kLog = "@dx.op.unary.f32(i32 23, float ";
+      const size_t at = line.find(kLog);
+      if (at != std::string::npos) {
+        const size_t start = at + kLog.size(), end = line.find(')', start);
+        if (end != std::string::npos) captures[c] = line.substr(start, end - start);
+      }
+    }
+    if (captures[c].empty() || captures[c][0] != '%')
+      return Fail(why, "the captures' side of the blend of channel " + n + " is not a Log of a value");
     const std::vector<Use> weighted = BinaryUses(ir, sub[0].defined, "fmul", 0);
     if (weighted.size() != 1 || weighted[0].other != ssr[3])
       return Fail(why, "the blend's difference of channel " + n + " is not weighted by SSR's alpha once");
@@ -254,10 +267,16 @@ bool PatchSpecular(const Ir& ir, std::vector<std::string>& lines, std::map<size_
     sum_line[c] = sum[0].line;
     occluded_line[c] = occluded[0].line;
   }
-  before[sum_line[0]].push_back("  %ff7rt.ssr = fcmp fast ogt float " + ssr[3] + ", 1.500000e+00");
+  // Ours where SSR's alpha is our marker: our colour plus (alpha - 2) x the captures' D (defined before every channel's
+  // sum: the first sum line).
+  const size_t first_sum = std::min({sum_line[0], sum_line[1], sum_line[2]});
+  before[first_sum].push_back("  %ff7rt.ssr = fcmp fast ogt float " + ssr[3] + ", 1.500000e+00");
+  before[first_sum].push_back("  %ff7rt.sky = fadd fast float " + ssr[3] + ", -2.000000e+00");
   for (int c = 0; c < 3; ++c) {
-    const std::string mine = "%ff7rt.r." + std::to_string(c);
-    before[sum_line[c]].push_back("  " + mine + " = select i1 %ff7rt.ssr, float " + scaled[c] + ", float " + r[c]);
+    const std::string n = std::to_string(c), mine = "%ff7rt.r." + n;
+    before[sum_line[c]].push_back("  %ff7rt.d." + n + " = fmul fast float %ff7rt.sky, " + captures[c]);
+    before[sum_line[c]].push_back("  %ff7rt.ours." + n + " = fadd fast float " + scaled[c] + ", %ff7rt.d." + n);
+    before[sum_line[c]].push_back("  " + mine + " = select i1 %ff7rt.ssr, float %ff7rt.ours." + n + ", float " + r[c]);
     if (!ReplaceOperand(lines[sum_line[c]], r[c], mine)) return Fail(why, "R's operand not found in its sum");
   }
   before[occluded_line[0]].push_back("  %ff7rt.so = select i1 %ff7rt.ssr, float 1.000000e+00, float " + occlusion);

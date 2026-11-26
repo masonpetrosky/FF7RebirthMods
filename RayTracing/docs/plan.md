@@ -3166,6 +3166,79 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   - Found on the way: probes_test's run_frames read each frame's output inside the frame's own recording, so it read
     the frame before (the budget run's noise was 31 frames and the 256 frames' sum before them); fixed. The GiMode=4
     composite clone was never destroyed with its pipeline; fixed.
+  Session 47 (2026-11-25, build 17 c2364c9, the cruise ship's deck at sunset; perf_session --only 9, noise_session
+  --toggle gamerefl=0x80, orbit_session, and frames recorded while the user ran about):
+  - Works in game every frame (695 of 695 a window, none skipped); both composite clones took the specular patch.
+  - Cost: 0.61-0.76 ms a frame by our timestamps (0.49 at SampleGI, 0.12 at the composite); switching ours off saved
+    0.60 ms of frame time in both rounds. Check 4's cost PASSED at the deck.
+  - At rest no flicker added (what goes away with ours off 0.00013 and 0.00019 PQ, the A/A floor 0.00094); the camera
+    turned by injected mouse moves (orbit_session works) showed no smear on the deck.
+  - FAILED on the look, the user's verdict ("It looks quite bad. It's easiest to see in motion but the sword also
+    looks odd at rest") and the frames': running, Cloud's clothes, sword and hair are covered in blotchy noise and the
+    deck round and behind him takes a frosted grain (the game's clean); the glossy dance floor loses the sunset's
+    golden glow (-79% at the brightest tile toward the sun: our rays' misses see one uniform sky, SkyShare, fitted to
+    the bake for the ambient light) and the dancers mirrored in it (the rays see the environment alone, kStatic); the
+    sword at rest mirrors the deck as a coppery brown. Ours switched off in game (F17); the ini to Reflections=0 until
+    the rework below.
+  - Why the motion: a pixel's history follows the camera, not a moving character (Cloud starts from one ray a frame);
+    while the camera moves the glossy wood's history is cut by the view's turn and the rough classes trace one frame
+    in eight, so a pixel has a few rays behind it, ~30% spatial error at the 12 rays of the rough's full history and
+    far more at 3; at rest the history grows long and RR smooths the rest, which is all the still-view checks saw.
+    Every production pipeline of ray-traced reflections denoises spatially for this; ours does not.
+- *Reflections in motion (brief, 2026-11-25).* The rework, each part measured offline before the game:
+  A. What motion leaves, offline: the passes from a cleared history for K = 1, 2, 4, 8 frames at the game's rates (the
+     first frame every pixel traces), each pixel's R against the converged reference (rate_all over 256 frames),
+     floored at a tenth of its 64 px tile's (the noise measure's floor), by class: the case the still views missed.
+  B. A spatial filter after the history (Lumen's and NRD's way): each pixel's output R the mean of its neighbours' on
+     its surface (their points near its plane, normals and roughness alike), over a radius growing with roughness and
+     with how few rays its history holds; the history keeps the unfiltered sums (the filter's blur never feeds back).
+  C. Moving objects' history by the game's motion vectors (GBufferVelocityTexture, which the SSR draw reads): the rays'
+     passes move to the composite's dispatch, after the SSR draw, whose bindings give the velocity.
+  D. The sky at a miss from the game's reflection captures: the output's alpha 2 + the share of the lobe's weight
+     whose first ray reached the sky, the composite's clone adding that share of its own D (the captures in the
+     reflection's direction) to our R from the hits; characters and props in the reflection rays' first hit.
+  Checks (before any data):
+  1. A at K = 4 (a running camera's history on glossy wood), with B: the error at most 20% at the median, 50% at the
+     90th percentile, in every class, on Kalm and the market.
+  2. B's bias at rest: the converged R with the filter against without within 2% at the median 64 px tile, 5% at the
+     10th and 90th percentiles, in every class (the deck's seams keep their contact detail).
+  3. The still-view checks as before (the light within 2% of the reference at the median tile; check 2 of the game
+     form; GPU-based validation and the baselines).
+  4. In game: the run-around capture, ours against the game's: no blotches on Cloud, no grain on the deck while
+     running (full-resolution crops), the dance floor's glow and the dancers mirrored; the cost at most 1.0 ms.
+  Built (2026-11-25; `probes_test --reflections`, Kalm and the market by day):
+  - A, the measure: from a cleared history at the game's rates, each pixel's error against the converged R, by class.
+    Without any of the rest: after 1, 4 and 8 frames 99%, 92% and 73% at the median, 161%, 163% and 132% at the 90th
+    percentile (Kalm; the market alike): session 47's grain. The error mixes noise with the filter's blur, so it is
+    reported beside the grain alone: the same frames run again with other random numbers, the two runs' difference
+    over root 2 (the blur, alike in both, drops out).
+  - B, the filter (reflections.hlsl, Filter): where a pixel's history holds fewer rays than the target (8), 24 taps
+    on a golden-angle spiral turned at random, within 1-6 px by roughness times the root of how many rays short, each
+    by its plane distance (the histories' tolerance), normal (cos^64 smooth to cos^4 rough) and roughness, times its
+    sum of w; the history unfiltered. A history with fewer than 2 rays traces every frame (a disocclusion's second ray
+    came 8 frames on); a pixel with no weight at all keeps the game's SSR (it showed black: a dark speckle).
+    The history record repacked for it: the normal in 24 bits, the roughness (7), the sky's share (8), the rays (8).
+  - Check 2 (bias at rest, the frame after 256, with the filter against without): PASSED: 0.0% at the median tile, at
+    most 1.0% at the 10th and 90th percentiles in every class on both views (the filter idles on full histories).
+  - Check 1 (K = 4): the error at the median 16.5%, 18.2%, 18.5% by class on Kalm, 17.9%, 21.8%, 18.2% on the market
+    (the filter cut it from 59-67%); its grain 12-17%. The 90th percentiles 57-77% (grain 41-69%): FAILED as written
+    there (a pixel whose lobe sees a little sky has 10% of ~48 pooled rays bright: ~43% left). In game RR's own
+    temporal filter follows; the run-around capture judges it. A target of 16 rays was no better (more blur).
+  - D: the composite patch adds (SSR's alpha - 2) x max(D, 1e-9) to our colour, D the captures' side of its blend
+    (composite_test check 7: with SSR (0, 0, 0, 2.5) ours adds half the game's D, the same where the occlusion is 1,
+    nowhere less: PASSED); our rays' first hit sees characters and props (their back faces taken as fronts), and a
+    first ray reaching the sky brings back nothing, its w carried negative into the sky's share.
+  - C: the probes' root signature's 64th word a table at t13, the game's motion vectors; the SSR draw's scene depth,
+    G-buffers and GBufferVelocityTexture located at its draw, the rays moved from SampleGI to the composite's dispatch
+    (SampleGI keeps the inputs); Classify takes a moving pixel's last position from them as the game's SSR does
+    (decoded (texel - 32768/65535) x 4.00018 within +-2, the last clip position the current less it; its DXIL).
+  - Check 3: GPU-based validation clean on both views (a frame with a descriptor bound as the motion vectors among
+    them) and on the whole suite; every test prints its baseline's lines but composite_test's new one.
+  - The cost offline at 1080p (the game form, its rays at the game's settings, characters in them): at rest 0.946 ms
+    (Kalm) and 0.882 ms (the market), the filter idle (build 17's 0.75 and 0.70); a frame without history (the first,
+    a cut, a switch: every pixel traces and is filtered, two frames while each history takes its second ray) 3.64 and
+    2.39 ms. The filter's taps step the near plane's point by its two gradients (an unprojection a tap cost a third of
+    the filter).
 
 **Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
 

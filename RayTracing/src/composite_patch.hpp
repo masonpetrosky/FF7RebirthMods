@@ -11,9 +11,11 @@
 // Stage 6 (docs/plan.md, "Reflections, the game form"): its specular is (AmbiguousLightA + R) x the specular occlusion
 // x the shading model's specular factor, R the reflection captures blended toward ScreenSpaceReflectionsTexture in
 // log space by SSR's alpha. With `reflections`, where SSR's alpha is our marker (more than 1.5; the game's SSR writes at
-// most 1), R is SSR's colour as it is (times OneOverPreExposure, as the composite reads SSR) and the occlusion 1 (our
-// rays have the occlusion); elsewhere the game's. Found by its structure: SSR's load and its scaling, the blend (FMax,
-// Log, the fsub, the alpha's fmul, the fadd, Exp), R's sum with AmbiguousLightA, that sum's product with the occlusion.
+// most 1), R is SSR's colour (times OneOverPreExposure, as the composite reads SSR) plus (alpha - 2) x the captures' D
+// (the share of our rays that reached the sky, which the captures hold: "Reflections in motion", D), and the occlusion
+// 1 (our rays have the occlusion); elsewhere the game's. Found by its structure: SSR's load and its scaling, the blend
+// (FMax, Log, the fsub, the alpha's fmul, the fadd, Exp; the fsub's other side the Log of FMax(1e-9, D)), R's sum with
+// AmbiguousLightA, that sum's product with the occlusion.
 // SPDX-License-Identifier: MIT
 
 #pragma once

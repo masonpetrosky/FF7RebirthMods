@@ -245,18 +245,23 @@ void NoteGiSkip(const std::string& why) {
 
 // The GPU handle of a table entry of the game's compute bindings: the descriptor of `kind` (an SRV or a UAV) at register
 // `b`; false when no bound table holds it or its heap is unknown.
-bool ComputeEntry(device* dev, const ff7rt::Descriptors& descriptors, const CommandListData& data,
-                  const ff7rt::Binding& b, bool unordered_access, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
+// The same of the graphics bindings (`stage` pixel: a draw's pixel shader), or of the compute ones.
+bool BoundEntry(device* dev, const ff7rt::Descriptors& descriptors, const Bound& bound, shader_stage stage,
+                const ff7rt::Binding& b, bool unordered_access, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
   ff7rt::Descriptors::Slot slot;
   const bool found =
       b.reg != 0xFF &&
-      (unordered_access ? descriptors.LocateUnorderedAccess(data.compute.layout, data.compute.tables,
-                                                            shader_stage::compute, b.reg, b.space, &slot)
-                        : descriptors.LocateShaderResource(data.compute.layout, data.compute.tables,
-                                                           shader_stage::compute, b.reg, b.space, &slot));
-  if (!found || slot.param >= data.compute.tables.size() || data.compute.tables[slot.param].handle == 0) return false;
-  handle->ptr = data.compute.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
+      (unordered_access
+           ? descriptors.LocateUnorderedAccess(bound.layout, bound.tables, stage, b.reg, b.space, &slot)
+           : descriptors.LocateShaderResource(bound.layout, bound.tables, stage, b.reg, b.space, &slot));
+  if (!found || slot.param >= bound.tables.size() || bound.tables[slot.param].handle == 0) return false;
+  handle->ptr = bound.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
   return HeapOf(dev, handle->ptr) != nullptr;
+}
+
+bool ComputeEntry(device* dev, const ff7rt::Descriptors& descriptors, const CommandListData& data,
+                  const ff7rt::Binding& b, bool unordered_access, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
+  return BoundEntry(dev, descriptors, data.compute, shader_stage::compute, b, unordered_access, handle);
 }
 
 // Stage 5 (docs/plan.md, "Step 1 in game", "Step 2"): at SampleGI's dispatch, while our ambient light is on, the
@@ -469,18 +474,15 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         } else {
           ff7rt::probes::RecordSample(list, in);
         }
-        // Stage 6: our reflections' history moved to this view, the pixels due listed and their rays traced; the rest
-        // at the composite's dispatch (AtComposite), with the game's SSR then written.
+        // Stage 6: our reflections' inputs kept for the composite's dispatch (AtComposite), where their passes run after
+        // the game's SSR draw, whose bindings give the game's motion vectors ("Reflections in motion", C).
         if (ReflectionsWanted() && Made(g_reflections_made, dev, width, height)) {
-          g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectRays);
           static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
           ff7rt::reflections::Settings reflect;
           reflect.fresh = last_frame.exchange(data.view_frame) + 1 != data.view_frame;
-          ff7rt::reflections::RecordRays(list, in, reflect);
           data.reflections_pending = true;
           data.reflections_in = in;
           data.reflections_settings = reflect;
-          ++g_reflection_rays;
         }
         ff7rt::probes::RecordEnd(list);
         ff7rt::gi::RecordEnd(list, in);
@@ -518,10 +520,12 @@ void NoteReflectionSkip(const std::string& why) {
   g_reflections_skip_why = why;
 }
 
-// Stage 6 (docs/plan.md, "Reflections, the game form"): at the composite's dispatch, after our rays at this list's
-// SampleGI and with our clone patched for the specular path bound: the game's SSR texture through our sums
-// (reflections.hpp, RecordResolve: copied into our output, ours over it where we have a surface, copied back), then the
-// game's compute state back for the composite's own dispatch.
+// Stage 6 (docs/plan.md, "Reflections, the game form", "Reflections in motion"): at the composite's dispatch, with the
+// inputs this list's SampleGI kept and our clone patched for the specular path bound: our rays (reflections.hpp,
+// RecordRays: with the SSR draw's scene depth, G-buffers and motion vectors where they were found, else SampleGI's
+// descriptors and no motion vectors), then the game's SSR texture through our sums (RecordResolve: copied into our
+// output, ours over it where we have a surface, copied back), then the game's compute state back for the composite's
+// own dispatch.
 void AtComposite(command_list* cmd_list, CommandListData& data) {
   data.reflections_pending = false;
   const Timer timer(kCbLight);
@@ -540,12 +544,25 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
   else
     CanRestore(*descriptors, data.compute, &why);
   if (!why.empty()) return NoteReflectionSkip(why);
+  ff7rt::gi::LightInputs in = data.reflections_in;
+  ff7rt::reflections::Settings settings = data.reflections_settings;
+  if (data.ssr_depth.ptr != 0 && data.ssr_gbuffer_a.ptr != 0 && data.ssr_gbuffer_b.ptr != 0 &&
+      data.ssr_velocity.ptr != 0) {
+    in.depth = data.ssr_depth;
+    in.gbuffer_a = data.ssr_gbuffer_a;
+    in.gbuffer_b = data.ssr_gbuffer_b;
+    in.velocity = data.ssr_velocity;
+    settings.velocity = true;
+  }
+  in.b = {};  // our passes write no B
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   Mark(list, Marker::kAmbientPass);
-  g_manager.BeginPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectResolve);
+  g_manager.BeginPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectRays);
   ff7rt::probes::RecordBegin(list);
-  const bool done = ff7rt::reflections::RecordResolve(list, data.reflections_in, data.reflections_settings,
-                                                      data.ssr_texture, data.ssr_state, &why);
+  ff7rt::reflections::RecordRays(list, in, settings);
+  ++g_reflection_rays;
+  g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectResolve);
+  const bool done = ff7rt::reflections::RecordResolve(list, in, settings, data.ssr_texture, data.ssr_state, &why);
   ff7rt::probes::RecordEnd(list);
   g_manager.AtPassDone(list, &data.work);
   RestoreCompute(list, data.compute);
@@ -1123,10 +1140,24 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
 void NoteSsr(command_list* cmd_list, CommandListData& data) {
   ++g_ssr_draws;
   if (data.rtv_count == 0) return;
-  ID3D12Resource* texture = PlainTarget(cmd_list->get_device(), data.rtvs[0]);
+  device* dev = cmd_list->get_device();
+  ID3D12Resource* texture = PlainTarget(dev, data.rtvs[0]);
   if (texture == nullptr) return;
   data.ssr_texture = texture;
   data.ssr_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  // Its scene depth, G-buffers and motion vectors for our reflections' passes at the composite (all or none).
+  data.ssr_depth = data.ssr_gbuffer_a = data.ssr_gbuffer_b = data.ssr_velocity = {};
+  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  if (!data.current.ssr_inputs || descriptors == nullptr) return;
+  D3D12_GPU_DESCRIPTOR_HANDLE handles[4] = {};
+  const ff7rt::Binding bindings[4] = {data.current.ssr_depth, data.current.ssr_gbuffer_a, data.current.ssr_gbuffer_b,
+                                      data.current.ssr_velocity};
+  for (int i = 0; i < 4; ++i)
+    if (!BoundEntry(dev, *descriptors, data.graphics, shader_stage::pixel, bindings[i], false, &handles[i])) return;
+  data.ssr_depth = handles[0];
+  data.ssr_gbuffer_a = handles[1];
+  data.ssr_gbuffer_b = handles[2];
+  data.ssr_velocity = handles[3];
 }
 
 // At a draw: the sun's and the AO's notes and passes (stage 2 and 3), the SSR's note (stage 6). True when the draw is a

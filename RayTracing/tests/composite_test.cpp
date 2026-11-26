@@ -576,6 +576,9 @@ int main(int argc, char** argv) {
   //    (the output less the same with SSR (0, 0, 0, 2)) against the game's with SSR (C, 1) (its output less the same with
   //    SSR (0, 0, 0, 1)), whose R is C as well: ours has no specular occlusion, so it is nowhere less than the game's, and
   //    the game's where the occlusion is 1 (the AO texture's and the material's AO both 1), within the output's halves.
+  //    The sky our rays reached ("Reflections in motion", D): SSR (0, 0, 0, 2.5) adds half the captures' D to ours (its
+  //    specular less the same with SSR (0, 0, 0, 2)), the game's with SSR alpha 0 (R the captures' D alone, less the
+  //    same with SSR (0, 0, 0, 1)) halved: the same where the occlusion is 1, nowhere more than ours.
   {
     std::vector<uint8_t> reflections;
     if (!ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kOurs, &reflections, &why,
@@ -599,13 +602,14 @@ int main(int argc, char** argv) {
     };
     const float none[3] = {0, 0, 0};
     const float colour[3] = {2000 * pre_exposure, 1500 * pre_exposure, 1000 * pre_exposure};
-    std::vector<uint8_t> outputs[4];
+    std::vector<uint8_t> outputs[6];
     const struct {
       const float* rgb;
       float alpha;
       bool patched;
-    } runs[4] = {{colour, 2, true}, {none, 2, true}, {colour, 1, false}, {none, 1, false}};
-    for (int i = 0; i < 4; ++i) {
+    } runs[6] = {{colour, 2, true}, {none, 2, true}, {colour, 1, false}, {none, 1, false}, {none, 2.5f, true},
+                 {none, 0, false}};
+    for (int i = 0; i < 6; ++i) {
       if (!composite.SetTexture(ssr_id, filled(runs[i].rgb, runs[i].alpha), &error)) {
         std::printf("SSR: %s\n", error.c_str());
         return 1;
@@ -637,6 +641,26 @@ int main(int argc, char** argv) {
                 specular_lit, less, open, open_unlike, largest);
     check(specular_lit > game_texels / 2 && less == 0 && open >= 500 && open_unlike <= open / 10000,
           "the specular path is not the game's R without its occlusion");
+    size_t sky_lit = 0, sky_less = 0, sky_open = 0, sky_open_unlike = 0;
+    double sky_largest = 0;
+    for (size_t t = 0; t < game_texels; ++t) {
+      const double mine = lum(outputs[4], t) - lum(outputs[1], t), theirs = 0.5 * (lum(outputs[5], t) - lum(outputs[3], t));
+      const double tolerance = std::ldexp(std::max(lum(outputs[4], t), lum(outputs[5], t)), -9) + 1e-7;
+      if (!(theirs > tolerance)) continue;
+      ++sky_lit;
+      sky_less += theirs > mine + tolerance;
+      if (t < ao.size() && t * 4 + 3 < gbuffer_c.size() && ao[t] == 255 && gbuffer_c[t * 4 + 3] == 255) {
+        ++sky_open;
+        const double off = std::fabs(theirs - mine);
+        sky_largest = std::max(sky_largest, off / theirs);
+        sky_open_unlike += off > tolerance;
+      }
+    }
+    std::printf("  SSR ours (0, 2.5) against half the game's captures (SSR alpha 0): on %zu texels, the game's above "
+                "ours on %zu; where the occlusion is 1 (%zu) unlike on %zu (largest relative difference %.2g)\n",
+                sky_lit, sky_less, sky_open, sky_open_unlike, sky_largest);
+    check(sky_lit > game_texels / 2 && sky_less == 0 && sky_open >= 500 && sky_open_unlike <= sky_open / 10000,
+          "the sky's share is not the captures' D without its occlusion");
   }
 
   const UINT64 errors = gpu.DebugErrors();

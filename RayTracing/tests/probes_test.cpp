@@ -1798,23 +1798,138 @@ int main(int argc, char** argv) {
         ff7rt::reflections::Settings settings;
         const char* what;
       };
-      ff7rt::reflections::Settings every_frame;
+      // The game's settings (the defaults: characters and props in the first hit, the sky left to the composite, the
+      // filter), and as the references see the scene (the environment alone, our sky in R) for the accuracy runs.
+      const ff7rt::reflections::Settings game_settings;
+      ff7rt::reflections::Settings as_reference = game_settings;
+      as_reference.characters = false;
+      as_reference.sky_to_composite = false;
+      ff7rt::reflections::Settings every_frame = as_reference;
       every_frame.smooth_rate = every_frame.rough_rate = every_frame.rougher_rate = 0;
       every_frame.smooth_frames = every_frame.rough_frames = 32;
-      const ff7rt::reflections::Settings game_settings;
+      every_frame.filter_target = 0;
+      ff7rt::reflections::Settings unfiltered = as_reference;
+      unfiltered.filter_target = 0;
       const Variant variants[] = {
-          {"rate_all", every_frame, "every pixel every frame, two hits, 32 frames kept"},
-          {"rate_h", game_settings,
-           "the game's: smooth every other frame; rough and rougher one in eight; two hits; 48 and 96 kept"},
+          {"rate_all", every_frame, "every pixel every frame, two hits, 32 frames kept, no filter"},
+          {"rate_h", unfiltered,
+           "the game's rates: smooth every other frame; rough and rougher one in eight; two hits; 48 and 96 kept; no "
+           "filter"},
+          {"rate_hf", as_reference, "the same with the filter (its target 8 rays)"},
       };
+      std::vector<float> unfiltered_last;  // rate_h's frame after its 256: the filter's bias at rest is measured on it
+      std::vector<float> converged;  // every pixel every frame over 256 frames: what the motion check measures against
       for (const Variant& variant : variants) {
         clear_reflections();
         const Frame variant_frame = at_rate(variant.settings);
-        write_ours(variant.name, run_frames(variant_frame, 256, 13000, nullptr));
+        std::vector<float> sums = run_frames(variant_frame, 256, 13000, nullptr);
+        write_ours(variant.name, sums);
+        // The frame after the 256 alone: the histories of the variants without and with the filter are the same (the
+        // filter never feeds back), so their outputs differ by the filter alone.
+        std::vector<std::vector<float>> after;
+        run_frames(variant_frame, 1, 13256, &after);
+        if (std::string(variant.name) == "rate_h") unfiltered_last = after[0];
+        if (std::string(variant.name) == "rate_hf" && !unfiltered_last.empty() && !factor.empty()) {
+          // "Reflections in motion", check 2: the filter's bias at rest, per 64 px tile the mean shown R with the filter
+          // over without minus 1 on the frame after the 256, by class.
+          constexpr uint32_t kTileRef = 64 / kStep;
+          const uint32_t tiles_x = (ref_w + kTileRef - 1) / kTileRef, tiles_y = (ref_h + kTileRef - 1) / kTileRef;
+          std::vector<double> with[3], without[3];
+          for (int c = 0; c < 3; ++c) with[c].assign(size_t{tiles_x} * tiles_y, 0.0), without[c] = with[c];
+          for (uint32_t j = 0; j < ref_h; ++j)
+            for (uint32_t i = 0; i < ref_w; ++i) {
+              const size_t r = size_t{j} * ref_w + i, t = size_t{j / kTileRef} * tiles_x + i / kTileRef;
+              if (!fits[ref_pixel(i, j)]) continue;
+              const float roughness = factor[r * 4 + 3];
+              const int c = roughness < 0.4f ? 0 : roughness < 0.6f ? 1 : 2;
+              const float* a = after[0].data() + ref_pixel(i, j) * 4;
+              const float* b = unfiltered_last.data() + ref_pixel(i, j) * 4;
+              with[c][t] += Luminance(shown(a, r, 0), shown(a, r, 1), shown(a, r, 2));
+              without[c][t] += Luminance(shown(b, r, 0), shown(b, r, 1), shown(b, r, 2));
+            }
+          std::printf("  the filter's bias at rest (the frame after 256), each 64 px tile's mean with it over without "
+                      "minus 1 at the 10th, 50th, 90th percentiles:");
+          const char* names[3] = {"below 0.4", "0.4-0.6", "above 0.6"};
+          for (int c = 0; c < 3; ++c) {
+            std::vector<double> v;
+            for (size_t t = 0; t < with[c].size(); ++t)
+              if (without[c][t] > 0) v.push_back(with[c][t] / without[c][t] - 1);
+            std::printf(" %s %+.3f %+.3f %+.3f (%zu tiles);", names[c], Percentile(v, 0.1), Percentile(v, 0.5),
+                        Percentile(v, 0.9), v.size());
+          }
+          std::printf("\n");
+        }
+        if (converged.empty()) converged = std::move(sums);
         std::vector<std::vector<float>> frames;
         run_frames(variant_frame, 32, 14000, &frames);
         noise(variant.what, frames);
         if (!gbv) std::printf("  %s: %.3f ms a frame (the rays and the sums)\n", variant.what, cost(variant_frame));
+      }
+      // "Reflections in motion", A: what motion leaves a pixel. From a cleared history (the first frame every pixel
+      // traces), K frames at the game's rates; each pixel's R then against the converged R (every pixel every frame
+      // over 256 frames), as the composite would show them (R x the specular factor, pre-exposed), its luminance's
+      // difference over the larger of the converged one and a tenth of its 64 px tile's mean, at the reference's pixels
+      // the tests' scene holds, by class; and its grain alone: the same K frames again with other random numbers (frame
+      // numbers 10,000 on: the rates' turns alike), the two runs' difference over root 2 (the filter's blur, the same in
+      // both, drops out). K = 1 is a moving character's every frame (its history never kept), K = 4 a running camera's
+      // history on glossy wood.
+      const auto motion_error = [&](uint32_t k, const std::vector<float>& sums, const std::vector<float>& again) {
+        if (sums.empty() || converged.empty() || factor.empty()) return;
+        constexpr uint32_t kTileRef = 64 / kStep;
+        const uint32_t tiles_x = (ref_w + kTileRef - 1) / kTileRef, tiles_y = (ref_h + kTileRef - 1) / kTileRef;
+        std::vector<double> tile(size_t{tiles_x} * tiles_y, 0.0);
+        std::vector<uint32_t> tile_n(tile.size(), 0);
+        const auto lum = [&](const std::vector<float>& v, uint32_t i, uint32_t j) {
+          const size_t r = size_t{j} * ref_w + i;
+          const float* s = v.data() + ref_pixel(i, j) * 4;
+          return Luminance(shown(s, r, 0), shown(s, r, 1), shown(s, r, 2));
+        };
+        for (uint32_t j = 0; j < ref_h; ++j)
+          for (uint32_t i = 0; i < ref_w; ++i) {
+            if (!fits[ref_pixel(i, j)]) continue;
+            tile[size_t{j / kTileRef} * tiles_x + i / kTileRef] += lum(converged, i, j);
+            ++tile_n[size_t{j / kTileRef} * tiles_x + i / kTileRef];
+          }
+        std::vector<double> classes[4], grain[4];  // below 0.4, 0.4-0.6, above 0.6, all
+        for (uint32_t j = 0; j < ref_h; ++j)
+          for (uint32_t i = 0; i < ref_w; ++i) {
+            const size_t r = size_t{j} * ref_w + i, t = size_t{j / kTileRef} * tiles_x + i / kTileRef;
+            const double tile_mean = tile[t] / std::max(1u, tile_n[t]), want = lum(converged, i, j);
+            if (!fits[ref_pixel(i, j)] || !(tile_mean > 0)) continue;
+            const double floor = std::max(want, 0.1 * tile_mean), a = lum(sums, i, j);
+            const double e = std::fabs(a - want) / floor, g = std::fabs(a - lum(again, i, j)) / std::sqrt(2.0) / floor;
+            const float roughness = factor[r * 4 + 3];
+            const int c = roughness < 0.4f ? 0 : roughness < 0.6f ? 1 : 2;
+            classes[c].push_back(e);
+            classes[3].push_back(e);
+            grain[c].push_back(g);
+            grain[3].push_back(g);
+          }
+        std::printf("  in motion, %u frame%s from a cleared history, each pixel's error against the converged R | its "
+                    "grain, at the median and 90th percentile: below 0.4 %.3f %.3f | %.3f %.3f, 0.4-0.6 %.3f %.3f | "
+                    "%.3f %.3f, above 0.6 %.3f %.3f | %.3f %.3f, all %.3f %.3f | %.3f %.3f\n",
+                    k, k == 1 ? "" : "s", Percentile(classes[0], 0.5), Percentile(classes[0], 0.9),
+                    Percentile(grain[0], 0.5), Percentile(grain[0], 0.9), Percentile(classes[1], 0.5),
+                    Percentile(classes[1], 0.9), Percentile(grain[1], 0.5), Percentile(grain[1], 0.9),
+                    Percentile(classes[2], 0.5), Percentile(classes[2], 0.9), Percentile(grain[2], 0.5),
+                    Percentile(grain[2], 0.9), Percentile(classes[3], 0.5), Percentile(classes[3], 0.9),
+                    Percentile(grain[3], 0.5), Percentile(grain[3], 0.9));
+      };
+      for (const uint32_t target : {0u, 8u, 16u}) {
+        ff7rt::reflections::Settings motion = as_reference;
+        motion.filter_target = target;
+        std::printf("  the filter's target %u rays%s:\n", target, target == 0 ? " (no filter)" : "");
+        for (const uint32_t k : {1u, 2u, 4u, 8u}) {
+          const Frame motion_frame = at_rate(motion);
+          std::vector<std::vector<float>> last[2];
+          for (int run = 0; run < 2; ++run) {
+            const uint32_t first = 17000 + run * 10000;
+            clear_reflections();
+            if (k > 1) run_frames(motion_frame, k - 1, first, nullptr);
+            run_frames(motion_frame, 1, first + k - 1, &last[run]);
+          }
+          motion_error(k, last[0][0], last[1][0]);
+        }
       }
       // The sums alone: what the passes cost but the history's move, the list and the rays.
       const Frame sums_alone = [&](ID3D12GraphicsCommandList* list, ff7rt::gi::LightInputs& li) {
@@ -1892,6 +2007,28 @@ int main(int argc, char** argv) {
           });
         check(resolved, "the game form not recorded: " + why);
         const std::vector<uint16_t> game = gpu.ReadArray<uint16_t>(read_rows, rows.size() / 2);
+        // The motion vectors' path ("Reflections in motion", C), for the debug layer and GPU-based validation only: a
+        // frame with G-buffer A's descriptor bound as the motion vectors (its values taken as motion: nothing is
+        // measured).
+        if (texture != nullptr)
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            ff7rt::compute::Transition(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                       D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+            ff7rt::probes::RecordBegin(list);
+            list->SetDescriptorHeaps(1, &scene.heap);
+            ff7rt::gi::LightInputs li = in;
+            li.frame = 16032;
+            li.velocity = scene.Slot(1);
+            ff7rt::reflections::Settings moving = game_settings;
+            moving.velocity = true;
+            std::string unused;
+            ff7rt::reflections::RecordRays(list, li, moving);
+            ff7rt::reflections::RecordResolve(list, li, moving, texture, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                                              &unused);
+            ff7rt::probes::RecordEnd(list);
+            ff7rt::compute::Transition(list, texture, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                                       D3D12_RESOURCE_STATE_COPY_SOURCE);
+          });
         const auto half = [](uint16_t h) {
           const uint32_t sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
           uint32_t bits = 0;
@@ -1914,7 +2051,7 @@ int main(int argc, char** argv) {
             const uint16_t* g = game.data() + (size_t{y} * row_pitch) / 2 + size_t{x} * 4;
             const uint16_t* c = reinterpret_cast<const uint16_t*>(ssr_capture.data()) + p * 4;
             capture_marked += half(c[3]) > 1.5f;
-            const bool marked = half(g[3]) == 2.0f;
+            const bool marked = half(g[3]) > 1.5f && half(g[3]) <= 3.0f;  // 2 + the sky's share
             ours += marked;
             const float* t = last[0].data() + p * 4;
             if (t[3] > 0) {
@@ -1958,12 +2095,18 @@ int main(int argc, char** argv) {
             ff7rt::compute::Transition(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE,
                                        D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
           });
-          std::printf("  the game form: %.3f ms a frame (the rays, the game's SSR copied in and out, the sums)\n",
+          // At rest: 256 frames first, so every history holds its full count of rays and the filter has nothing to do;
+          // then in motion's worst, a frame with no history (the first, or after a cut: every surface pixel traces and
+          // every one is filtered).
+          clear_reflections();
+          run_frames(at_rate(game_settings), 256, 18000, nullptr);
+          std::printf("  the game form at rest: %.3f ms a frame (the rays, the game's SSR copied in and out, the sums, "
+                      "the filter idle)\n",
                       cost(game_frame));
-          // A frame with no history (the first, or after a cut): every surface pixel traces.
           ff7rt::reflections::Settings fresh = game_settings;
           fresh.fresh = true;
-          std::printf("  a frame without history (every pixel traces): %.3f ms\n", cost(at_rate(fresh)));
+          std::printf("  a frame without history (every pixel traces, every pixel filtered): %.3f ms\n",
+                      cost(at_rate(fresh)));
         }
         for (ID3D12Resource* r : {texture, staging, read_rows})
           if (r != nullptr) r->Release();

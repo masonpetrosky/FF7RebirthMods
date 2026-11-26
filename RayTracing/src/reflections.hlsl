@@ -12,7 +12,8 @@
 //       the mirror direction blended by the roughness, Unreal's GetSpecularDominantDir; the cascades hold it over pi),
 //       no ray: what a wide lobe sees, for rough surfaces. The tests' form adds float4(it, 1).
 // The frame (rays_and_frame's high 16 bits) picks each pixel's random numbers. The passes at a rate by roughness, their
-// history and the game form are the last section's (Begin, Classify, ListRays, Accumulate, Remember).
+// history, their filter and the game form are the last section's (Begin, Classify, ListRays, Accumulate, Filter,
+// Remember).
 // SPDX-License-Identifier: MIT
 
 #include "probes_common.hlsli"
@@ -107,48 +108,56 @@ void AddReflection(uint2 offset, float4 value) {
   AddReflection(id.xy, float4(irradiance, 1));
 }
 
-#elif REFLECT_BEGIN || REFLECT_CLASSIFY || REFLECT_RAYS || REFLECT_ACCUMULATE || REFLECT_REMEMBER
+#elif REFLECT_BEGIN || REFLECT_CLASSIFY || REFLECT_RAYS || REFLECT_ACCUMULATE || REFLECT_FILTER || REFLECT_REMEMBER
 
-// "Reflections at budget" (docs/plan.md, stage 6), B and C, and their game form ("Reflections, the game form"): each
-// pixel traces its own ray at a rate by its roughness (every frame, every other in a checkerboard, or one frame in four
-// or eight), the pixels that trace this frame packed into a list first so the ray pass runs full waves (a thread a 2 x 2
-// block tracing its pixels due, no list, ran 5-15% slower); each pixel's history keeps the sums of its own rays' w L and
-// w over frames (w = F G2 / G1, as Trace's), so its R, their ratio, is the ratio of sums Trace converges to. (Neighbours'
-// rays reused, Stachowiak's way, brightened the contact detail: a deck's seams took their planks' light, +18-37% at the
-// 90th percentile tile; 2026-11-23.) As the camera moves the history follows the surface, as the screen probes' does
-// (the last view kept by Remember; the point's four history pixels there that agree in distance and normal, bilinear),
-// its weight cut by how far the view direction at the point turned against the reflection lobe's width (a mirror's
-// reflection moves with the camera: past its lobe the history holds another reflection); a pixel with no history traces
-// this frame whatever its rate (else a disocclusion would wait up to 8 frames for its first ray).
-// Five passes a frame (src/reflections.cpp). At SampleGI's dispatch in the game (after the screen probes):
+// "Reflections at budget" (docs/plan.md, stage 6), B and C, their game form ("Reflections, the game form") and their
+// motion ("Reflections in motion"): each pixel traces its own ray at a rate by its roughness (every frame, every other
+// in a checkerboard, or one frame in four or eight), the pixels that trace this frame packed into a list first so the
+// ray pass runs full waves (a thread a 2 x 2 block tracing its pixels due, no list, ran 5-15% slower); each pixel's
+// history keeps the sums of its own rays' w L and w over frames (w = F G2 / G1, as Trace's), so its R, their ratio, is
+// the ratio of sums Trace converges to. (Neighbours' rays reused, Stachowiak's way, brightened the contact detail: a
+// deck's seams took their planks' light, +18-37% at the 90th percentile tile; 2026-11-23.) As the camera moves the
+// history follows the surface, as the screen probes' does (the last view kept by Remember; the point's four history
+// pixels there that agree in distance and normal, bilinear), its weight cut by how far the view direction at the point
+// turned against the reflection lobe's width (a mirror's reflection moves with the camera: past its lobe the history
+// holds another reflection); a pixel with no history, or one holding fewer than kYoungRays rays, traces this frame
+// whatever its rate (a disocclusion's second ray no sooner than 8 frames on: "Reflections in motion"). Where a pixel's
+// history holds few rays (in motion: session 47's grain, ~100% a pixel after 1-4 frames), the output is filtered over
+// its neighbours on its surface, the history itself left unfiltered; a pixel with no weight at all, its own or its
+// neighbours', keeps what the output holds (the game's).
+// Six passes a frame (src/reflections.cpp). At SampleGI's dispatch in the game (after the screen probes):
 //   Begin (REFLECT_BEGIN): the list's count 0, and whether the probes work this frame (ProbesWork) kept for the passes
 //       after it, so that those later in the frame read neither the scene's fit nor the sky's level.
 //   Classify (REFLECT_CLASSIFY): a thread a pixel of the view rect: its history reprojected and decayed, written as this
 //       frame's (marked where the pixel traces), and the pixel listed where it traces (a wave's at a time).
-//   ListRays (REFLECT_RAYS): a thread a listed pixel: its ray (ReflectRay), its sample (half4: w L, w) stored.
+//   ListRays (REFLECT_RAYS): a thread a listed pixel: its ray (ReflectRay), its sample (half4: w L, w; w negative where
+//       the first ray reached the sky) stored.
 // Then (in the game at the composite's dispatch, after the game's SSR, which the add-on has copied into the output):
-//   Accumulate (REFLECT_ACCUMULATE): a thread a pixel: this frame's sample added into its history; R pre-exposed with our
-//       marker (alpha 2: composite_patch.hpp) into the output (the game form: what the SSR texture takes), or float4(R w,
-//       w) added into Out (ACCUMULATE, the tests'). The sky's pixels, and every pixel in a frame the probes do not work
-//       in, keep what the output holds (the game's SSR).
+//   Accumulate (REFLECT_ACCUMULATE): a thread a pixel: this frame's sample added into its history.
+//   Filter (REFLECT_FILTER): a thread a pixel: its R, or where its history holds fewer rays than the filter's target the
+//       mean of its neighbours' on its surface (FilterAt), pre-exposed with our marker into the output (alpha 2, plus
+//       the share of its weight whose first ray reached the sky when the composite takes that sky: composite_patch.hpp),
+//       what the SSR texture takes (the game form); or float4(R w, w) added into Out (ACCUMULATE, the tests'). The
+//       sky's pixels, and every pixel in a frame the probes do not work in, keep what the output holds (the game's SSR).
 //   Remember (REFLECT_REMEMBER): this frame's view kept and the histories' parity turned (none kept in a frame the
 //       probes did not work in: the next frame starts afresh).
 // The u9 buffer (ScreenProbes' register; the reflections' own bound there): the list's count and the frame's verdict (16
 // bytes), the last view (RememberView's, 128), the list (a word a pixel of the view rect: x | y << 16), this frame's
-// samples (8 bytes a pixel; read only where the history marks a trace), two histories (16 bytes a pixel: R as halves
-// rounded at random (RandomHalf, so a long history keeps its small steps; as float4s the pass over the sums alone cost
-// 0.23 ms a frame at 1080p, its memory), the sum of w as a half, the distance from the camera in metres as a half (below
-// 0: the sky) | kTraced where the pixel traces this frame, the shading normal packed), each over the view rect's pixels
-// in rows. The output (u1, the game form): half4 a pixel of the SSR texture, in rows of out_pitch pixels.
+// samples (8 bytes a pixel; read only where the history marks a trace), two histories (History, 16 bytes a pixel), each
+// over the view rect's pixels in rows. The output (u1, the game form): half4 a pixel of the SSR texture.
 // samples_pitch: the rates, the smooth pixels' (bits 0-1), the rough's below kReflectRougher (bits 2-3), the rougher's
 // (bits 24-25): 0 every frame, 1 every other in a checkerboard, 2 one frame in four (a 2 x 2 block's pixels in turn), 3
 // one in eight (a 2 x 4 block's); one traced hit (else two) for the smooth (bit 4), the rough (bit 5), the rougher (bit
-// 6); the history's length in frames, the smooth pixels' (bits 8-15) and the rough's and rougher's (bits 16-23): its
-// sums decay by 1 - 1 / it (0: this frame's alone); bit 26: no history taken this frame (the add-on's first frame after
-// frames without ours).
+// 6); bit 7 characters and props in the first hit (the reference's paths see the environment alone); the history's
+// length in frames, the smooth pixels' (bits 8-15) and the rough's and rougher's (bits 16-23): its sums decay by 1 - 1 /
+// it (0: this frame's alone); bit 26: no history taken this frame (the add-on's first frame after frames without ours);
+// bit 27: a first ray's sky left to the composite (the reference's sky is ours); bits 28-30: the filter's target, a
+// quarter of the rays a history holds before its pixel stands alone (0: no filter); bit 31: the game's motion vectors
+// bound (t13: the add-on's, at the composite; a moving object's history follows them).
 static const float kReflectCutoff = 0.4, kReflectRougher = 0.6;
 static const uint kCountAt = 0, kWorkedAt = 4, kPrevAt = 16, kListAt = kPrevAt + 128;
 static const uint kTraced = 1u << 16;  // in a history's third word: the pixel traces this frame
+static const float kYoungRays = 2;     // a history holding fewer rays traces every frame
 
 uint2 RectSize() { return uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy); }
 uint ReflectPixels() { return RectSize().x * RectSize().y; }
@@ -159,10 +168,59 @@ uint ReflectIndex(uint2 offset) { return offset.y * RectSize().x + offset.x; }
 uint WriteParity() { return (ScreenProbes.Load(kPrevAt + 96) & 1) ^ 1; }
 bool Fresh() { return (samples_pitch & (1u << 26)) != 0; }
 bool Worked() { return ScreenProbes.Load(kWorkedAt) != 0; }  // Begin's verdict
+bool Characters() { return (samples_pitch & 0x80u) != 0; }
+bool SkyToComposite() { return (samples_pitch & (1u << 27)) != 0; }
+float FilterTarget() { return float((samples_pitch >> 28) & 7u) * 4; }
+bool VelocityBound() { return (samples_pitch & (1u << 31)) != 0; }
 
-// This frame's sample at a pixel, as halves.
+// A pixel's history: R and the sum of w; the distance from the camera (cm; below 0 the sky); whether it traces this
+// frame; the composite's roughness; the share of w whose first ray reached the sky; the shading normal; the rays behind
+// it (decayed as w). Packed in 16 bytes: R as halves rounded at random (RandomHalf: a long history keeps its small
+// steps), w a half; the distance in metres a half, kTraced, the roughness in 7 bits, the sky's share in 8 rounded at
+// random; the normal on the octahedron in 12 bits an axis, the rays in 8 rounded at random.
+struct History {
+  float3 r;
+  float w;
+  float distance;
+  bool traced;
+  float roughness;
+  float sky;
+  float3 n;
+  float rays;
+};
+
+History UnpackHistory(uint4 v) {
+  History h;
+  h.r = float3(f16tof32(v.x), f16tof32(v.x >> 16), f16tof32(v.y));
+  h.w = f16tof32(v.y >> 16);
+  h.distance = f16tof32(v.z) * 100;
+  h.traced = (v.z & kTraced) != 0;
+  h.roughness = float((v.z >> 17) & 127u) / 127;
+  h.sky = float(v.z >> 24) / 255;
+  h.n = DirectionFromOct(float2(v.w & 0xFFFu, (v.w >> 12) & 0xFFFu) / 4095 * 2 - 1);
+  h.rays = float(v.w >> 24);
+  return h;
+}
+
+// A value in [0, top] as a whole number, up or down at random by how near each is (right on average).
+uint RandomRound(float v, float top, inout uint state) {
+  v = clamp(v, 0, top);
+  const float lo = floor(v);
+  return uint(lo) + (Random(state) < v - lo ? 1u : 0u);
+}
+
+uint4 PackHistory(History h, inout uint state) {
+  const uint2 q = uint2(saturate(OctFromDirection(h.n) * 0.5 + 0.5) * 4095 + 0.5);
+  return uint4(RandomHalf(h.r.r, state) | (RandomHalf(h.r.g, state) << 16),
+               RandomHalf(h.r.b, state) | (f32tof16(min(h.w, 60000)) << 16),
+               f32tof16(h.distance / 100) | (h.traced ? kTraced : 0u) | (uint(round(saturate(h.roughness) * 127)) << 17) |
+                   (min(RandomRound(h.sky * 255, 255, state), 255u) << 24),
+               q.x | (q.y << 12) | (min(RandomRound(h.rays, 255, state), 255u) << 24));
+}
+
+// This frame's sample at a pixel, as halves (w negative where the first ray reached the sky).
 void StoreSample(uint2 offset, float4 value) {
-  value = all(isfinite(value)) ? min(value, 60000) : 0;
+  value = all(isfinite(value)) ? clamp(value, -60000, 60000) : 0;
   ScreenProbes.Store2(FrameAt() + ReflectIndex(offset) * 8,
                       uint2(f32tof16(value.r) | (f32tof16(value.g) << 16), f32tof16(value.b) | (f32tof16(value.w) << 16)));
 }
@@ -179,7 +237,8 @@ bool ReflectTraces(uint2 offset, float roughness) {
   return ((offset.x & 1) | ((offset.y & 3) << 1)) == kTurn8[frame & 7];
 }
 
-// The pixel's ray this frame: float4(w L, w), w = F G2 / G1 (0 below the shading surface; L 0 below the geometric).
+// The pixel's ray this frame: float4(w L, w), w = F G2 / G1 (0 below the shading surface; L 0 below the geometric);
+// with the sky left to the composite, a first ray that reaches it brings back no sky and its w is given negative.
 float4 ReflectRay(uint2 offset) {
   SurfaceRays s;
   float roughness, nov;
@@ -200,7 +259,11 @@ float4 ReflectRay(uint2 offset) {
     value.w = GgxSampleWeight(ReflectF0(offset), alpha, nov, nol, voh).x;
     if (dot(l, s.geometric) > 0) {
       const uint hits = ((samples_pitch >> hit_bit) & 1u) != 0 ? 1 : 2;
-      value.rgb = value.w * GatherRay(s.origin, s.bias, l, hits, asfloat(SkyLevelIn.Load3(0)), state);
+      const bool sky_out = SkyToComposite();
+      float first_t;
+      value.rgb = value.w * GatherRayAt(s.origin, s.bias, l, hits, asfloat(SkyLevelIn.Load3(0)), state, first_t,
+                                        Characters() ? 0xFFu : kStatic, !sky_out);
+      if (sky_out && first_t < 0) value.w = -value.w;
     }
   }
   return value;
@@ -212,42 +275,60 @@ float4 ReflectRay(uint2 offset) {
 
 #elif REFLECT_CLASSIFY
 
-// The last frames' R and the sum of their weights w at the surface point `world` (world, cm; its shading normal `n`,
-// `v` toward the camera, `roughness` the composite's): the history written last, at its four pixels round where the
-// last view saw the point that agree with it (HistoryAgrees), bilinear over the sums (R w and w: a pixel without weight
-// lends no R); w then times what the view direction's turn since leaves of the reflection lobe's width. False where no
-// pixel agrees.
-bool ReflectHistory(float3 world, float3 n, float3 v, float roughness, out float3 r, out float w) {
-  r = 0;
-  w = 0;
+// The game's motion vectors (GBufferVelocityTexture, the SSR draw's): a moving object's own motion in clip space, 0
+// where the camera's alone moves the pixel. As the game's SSR decodes them (its DXIL, Kalm 14550): (texel - 32768 /
+// 65535) x 4.00018, within +-2; the last frame saw the pixel's surface at its clip position less that.
+Texture2D<float2> Velocity : register(t13);
+
+// The last frames' history at the surface point `world` (world, cm; its shading normal `n`, `v` toward the camera,
+// `roughness` the composite's; `offset` its pixel, `distance` its distance from the camera): the history written last,
+// at its four pixels round where the last view saw the point (the game's motion vectors where they say it moved, else
+// the last view's own projection of it) that agree with it (HistoryAgrees), bilinear over the sums (R w, the sky's share
+// w and w: a pixel without weight lends no R), the rays bilinear; w and the rays then times what the view direction's
+// turn since leaves of the reflection lobe's width. False where no pixel agrees.
+bool ReflectHistory(float3 world, float3 n, float3 v, float roughness, uint2 offset, float distance,
+                    out History out_h) {
+  out_h = (History)0;
   float2 f;
   float expected;
   uint parity;
   if (Fresh() || !LastViewPixel(kPrevAt, world, f, expected, parity)) return false;
+  if (VelocityBound()) {
+    const float2 e = Velocity.Load(int3(uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset, 0));
+    if (e.x != 0) {  // a moving object: where its surface was, at about the distance it is now
+      const float2 motion = clamp((e - 32768.0 / 65535.0) * 4.00018310546875, -2, 2);
+      const float2 rect = float2(RectSize());
+      const float2 uv = (float2(offset) + 0.5) / rect;
+      const float2 last = float2(uv.x * 2 - 1, 1 - uv.y * 2) - motion;
+      f = float2(last.x * 0.5 + 0.5, 0.5 - last.y * 0.5) * rect - 0.5;
+      expected = distance;
+    }
+  }
   const uint2 rect = RectSize();
   const int2 base = int2(floor(f));
   const float2 a = f - float2(base);
   const uint read_at = HistoryAt(parity);
   float3 sum = 0, plain = 0;
-  float weights = 0;
+  float sky_sum = 0, plain_sky = 0, w = 0, rays = 0, weights = 0;
   [unroll] for (uint i = 0; i < 4; ++i) {
     const int2 corner = int2(i & 1, i >> 1);
     const int2 q = base + corner;
     if (any(q < 0) || any(q >= int2(rect))) continue;
-    const uint4 h = ScreenProbes.Load4(read_at + (q.y * rect.x + q.x) * 16);
-    if (!HistoryAgrees(f16tof32(h.z) * 100, expected, UnpackDirection(h.w), n)) continue;  // kept in metres
+    const History g = UnpackHistory(ScreenProbes.Load4(read_at + (q.y * rect.x + q.x) * 16));
+    if (!HistoryAgrees(g.distance, expected, g.n, n)) continue;
     const float2 bilinear = lerp(1 - a, a, float2(corner));
     const float b = bilinear.x * bilinear.y;
-    const float3 kept = float3(f16tof32(h.x), f16tof32(h.x >> 16), f16tof32(h.y));
-    const float kept_w = f16tof32(h.y >> 16);
-    sum += b * kept_w * kept;
-    plain += b * kept;
-    w += b * kept_w;
+    sum += b * g.w * g.r;
+    plain += b * g.r;
+    sky_sum += b * g.w * g.sky;
+    plain_sky += b * g.sky;
+    w += b * g.w;
+    rays += b * g.rays;
     weights += b;
   }
   if (!(weights > 0.05)) return false;
-  r = w > 0 ? sum / w : plain / weights;
-  w /= weights;
+  out_h.r = w > 0 ? sum / w : plain / weights;
+  out_h.sky = w > 0 ? sky_sum / w : plain_sky / weights;
   // The view direction's turn at the point since the last view (the camera's move: its turn alone changes none), against
   // the lobe's width: twice the half-angle holding 75% of GGX's normals (atan(3 alpha): Frostbite's course notes, NRD's
   // GetSpecularLobeHalfAngle), the reflected directions spreading twice as far as the normals.
@@ -255,7 +336,9 @@ bool ReflectHistory(float3 world, float3 n, float3 v, float roughness, out float
   const float3 last_v = normalize(last_camera - (world + asfloat(ScreenProbes.Load3(kPrevAt + 64))));
   const float turned = 2 * asin(saturate(0.5 * length(last_v - v)));
   const float alpha = roughness * roughness;
-  w *= saturate(1 - turned / max(2 * atan(3 * alpha), 1e-4));
+  const float keep = saturate(1 - turned / max(2 * atan(3 * alpha), 1e-4));
+  out_h.w = w / weights * keep;
+  out_h.rays = rays / weights * keep;
   return true;
 }
 
@@ -279,16 +362,20 @@ bool ReflectHistory(float3 world, float3 n, float3 v, float roughness, out float
       // The shading normal as SurfaceRaysAt takes it (hair's toward the camera; a back face's, its viewer's side).
       float3 n = model == kHair ? v : normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
       if (dot(n, v) < 0) n = -n;
-      float3 r;
-      float w;
-      const bool kept = ReflectHistory(surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, n, v, roughness, r, w);
+      History h;
+      const bool kept = ReflectHistory(surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, n, v, roughness, id.xy,
+                                       distance, h);
       const uint frames = (samples_pitch >> (roughness >= kReflectCutoff ? 16 : 8)) & 0xFFu;
-      w *= frames > 0 ? 1 - 1.0 / frames : 0;
-      traces = !kept || ReflectTraces(id.xy, roughness);
+      const float decay = frames > 0 ? 1 - 1.0 / frames : 0;
+      h.w *= decay;
+      h.rays *= decay;
+      traces = !kept || h.rays < kYoungRays || ReflectTraces(id.xy, roughness);
+      h.traced = traces;
+      h.distance = distance;
+      h.roughness = roughness;
+      h.n = n;
       uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash((rays_and_frame >> 16) * 0xCB1AB31Fu ^ 0xC1A5u)));
-      ScreenProbes.Store4(write_at, uint4(RandomHalf(r.r, state) | (RandomHalf(r.g, state) << 16),
-                                          RandomHalf(r.b, state) | (f32tof16(min(w, 60000)) << 16),
-                                          f32tof16(distance / 100) | (traces ? kTraced : 0u), PackDirection(n)));
+      ScreenProbes.Store4(write_at, PackHistory(h, state));
     }
   }
   // Appended a wave at a time: one atomic a wave.
@@ -315,38 +402,101 @@ static const uint kRayGroupsWide = 1024;
 
 #elif REFLECT_ACCUMULATE
 
+[numthreads(8, 8, 1)] void Accumulate(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect = RectSize();
+  if (any(id.xy >= rect) || !Worked()) return;
+  const uint at = HistoryAt(WriteParity()) + ReflectIndex(id.xy) * 16;
+  History h = UnpackHistory(ScreenProbes.Load4(at));
+  if (!(h.distance > 0) || !h.traced) return;  // the sky, or no ray this frame
+  const uint2 s2 = ScreenProbes.Load2(FrameAt() + ReflectIndex(id.xy) * 8);
+  const float4 sample = float4(f16tof32(s2.x), f16tof32(s2.x >> 16), f16tof32(s2.y), f16tof32(s2.y >> 16));
+  const float w = abs(sample.w), weights = h.w + w;
+  if (weights > 0) {
+    h.r = (h.r * h.w + sample.rgb) / weights;
+    h.sky = (h.sky * h.w + (sample.w < 0 ? w : 0)) / weights;
+  }
+  h.w = weights;
+  h.rays += 1;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash((rays_and_frame >> 16) * 0xCB1AB31Fu ^ 0xA11Cu)));
+  ScreenProbes.Store4(at, PackHistory(h, state));
+}
+
+#elif REFLECT_FILTER
+
 #if !ACCUMULATE
 // The game form: half4 a pixel of the SSR texture; out_pitch its pixels a row (low 16 bits) and its rows (high 16).
 RWByteAddressBuffer Output : register(u1);
 #endif
 
-[numthreads(8, 8, 1)] void Accumulate(uint3 id : SV_DispatchThreadID) {
+// The filter ("Reflections in motion", B; Lumen's and NRD's way): where a pixel's history holds fewer rays than the
+// target, its R the mean of its neighbours' on its surface, kFilterTaps of them on a golden-angle spiral turned at
+// random a pixel and frame, within a radius growing with its roughness (the reflection's own blur: FilterBase) and as
+// the root of how many rays short it is; each taken by how near its point lies to the pixel's plane (the histories'
+// tolerance), how alike its normal (the closer the smoother the pixel) and its roughness, times its own sum of w (the
+// ratio of sums over the neighbourhood: a neighbour with more rays counts more).
+static const uint kFilterTaps = 24;
+static const float kFilterMaxRadius = 24;  // pixels
+
+float FilterBase(float roughness) { return lerp(1.0, 6.0, smoothstep(0.05, 0.6, roughness)); }
+
+// The near plane's point through the centre of pixel `offset` of the view rect (reverse Z: device depth 1). It is affine
+// in the pixel, so the taps step from the pixel's own by its two gradients (an unprojection a tap cost a third of the
+// filter).
+float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset, 1.0); }
+
+[numthreads(8, 8, 1)] void Filter(uint3 id : SV_DispatchThreadID) {
   const uint2 rect = RectSize();
   if (any(id.xy >= rect) || !Worked()) return;  // the output keeps what it holds (the game's SSR)
-  const uint at = HistoryAt(WriteParity()) + ReflectIndex(id.xy) * 16;
-  const uint3 h = ScreenProbes.Load3(at);
-  if (!(f16tof32(h.z) > 0)) return;  // the sky
-  float3 r = float3(f16tof32(h.x), f16tof32(h.x >> 16), f16tof32(h.y));
-  float w = f16tof32(h.y >> 16);
-  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
-  if ((h.z & kTraced) != 0) {
-    const uint2 s2 = ScreenProbes.Load2(FrameAt() + ReflectIndex(id.xy) * 8);
-    const float4 sample = float4(f16tof32(s2.x), f16tof32(s2.x >> 16), f16tof32(s2.y), f16tof32(s2.y >> 16));
-    const float weights = w + sample.w;
-    if (weights > 0) r = (r * w + sample.rgb) / weights;
-    w = weights;
-    uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash((rays_and_frame >> 16) * 0xCB1AB31Fu ^ 0xA11Cu)));
-    ScreenProbes.Store2(at, uint2(RandomHalf(r.r, state) | (RandomHalf(r.g, state) << 16),
-                                  RandomHalf(r.b, state) | (f32tof16(min(w, 60000)) << 16)));
+  const uint read_at = HistoryAt(WriteParity());
+  const History h = UnpackHistory(ScreenProbes.Load4(read_at + ReflectIndex(id.xy) * 16));
+  if (!(h.distance > 0)) return;  // the sky
+  float3 sum = h.r * h.w;
+  float weights = h.w, sky = h.sky * h.w;
+  const float target = FilterTarget();
+  if (target > 0 && h.rays < target) {
+    const float radius = min(FilterBase(h.roughness) * sqrt(target / max(h.rays, 1.0)), kFilterMaxRadius);
+    const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+    const float3 near = NearPoint(int2(id.xy)), near_x = NearPoint(int2(id.xy) + int2(1, 0)) - near,
+                 near_y = NearPoint(int2(id.xy) + int2(0, 1)) - near;
+    const float3 p = camera + normalize(near - camera) * h.distance;
+    const float tolerance = kHistoryShare * h.distance + kHistoryFloor;
+    const float sharpness = lerp(64.0, 4.0, saturate(h.roughness / 0.6));
+    const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+    uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash((rays_and_frame >> 16) * 0xCB1AB31Fu ^ 0xF11Eu)));
+    const float turn = Random(state) * 6.2831853;
+    [loop] for (uint i = 0; i < kFilterTaps; ++i) {
+      const float r = radius * sqrt((i + 0.5) / kFilterTaps), angle = turn + i * 2.39996323;
+      const int2 q = int2(id.xy) + int2(round(r * float2(cos(angle), sin(angle))));
+      if (any(q < 0) || any(q >= int2(rect)) || all(q == int2(id.xy))) continue;
+      const History g = UnpackHistory(ScreenProbes.Load4(read_at + ReflectIndex(uint2(q)) * 16));
+      if (!(g.distance > 0) || !(g.w > 0)) continue;
+      const int2 step = q - int2(id.xy);
+      const float3 q_near = near + near_x * step.x + near_y * step.y;
+      const float plane = abs(dot(camera + normalize(q_near - camera) * g.distance - p, h.n));
+      const float k = saturate(1 - plane / tolerance) * pow(saturate(dot(g.n, h.n)), sharpness) *
+                      saturate(1 - abs(g.roughness - h.roughness) * 8) * g.w;
+      sum += k * g.r;
+      sky += k * g.sky;
+      weights += k;
+    }
   }
+  if (!(weights > 0)) return;  // nothing known here: the output keeps the game's
+  const float3 r = sum / weights;
+  const float f = sky / weights;
 #if ACCUMULATE
-  AddReflection(id.xy, float4(r * w, w));  // the tests' form: the sums, their ratio R
+  // The tests' form: R with the pixel's own sum of w (their sums over frames the ratio Trace converges to), a token
+  // weight where it has none (its R its neighbours': a frame read alone still shows it).
+  const float own = h.w > 0 ? h.w : 1e-6;
+  AddReflection(id.xy, float4(r * own, own));
 #else
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   const uint pitch = out_pitch & 0xFFFFu, rows = out_pitch >> 16;
   const float3 c = min(r * pre_exposure, 60000);
+  const float alpha = SkyToComposite() ? 2 + saturate(f) : 2;
   if (pixel.x < pitch && pixel.y < rows)  // a view rect past the texture: its pixels there not written
     Output.Store2((pixel.y * pitch + pixel.x) * 8,
-                  uint2(f32tof16(c.r) | (f32tof16(c.g) << 16), f32tof16(c.b) | (f32tof16(2.0) << 16)));
+                  uint2(f32tof16(c.r) | (f32tof16(c.g) << 16), f32tof16(c.b) | (f32tof16(alpha) << 16)));
 #endif
 }
 

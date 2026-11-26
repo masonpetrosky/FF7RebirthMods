@@ -281,8 +281,11 @@ struct PipelineInfo {
   // Stage 6: each clone patched for the specular path too (composite_patch.hpp: SSR's alpha above 1.5 ours, taken whole).
   bool clone_reflects = false, clone_ours_reflects = false;
   // The game's SSR draw (ScreenSpaceReflectionsPS: SSRParams, HZBUvFactorAndInvFactor, HZB and SceneColor): its render
-  // target is the ScreenSpaceReflectionsTexture the composite reads.
-  bool ssr = false;
+  // target is the ScreenSpaceReflectionsTexture the composite reads; its pixel shader's scene depth, G-buffers A and B
+  // and motion vectors (GBufferVelocityTexture), which our reflections' passes at the composite read ("Reflections in
+  // motion", C), when it declares them all.
+  bool ssr = false, ssr_inputs = false;
+  ff7rt::Binding ssr_depth{0xFF, 0}, ssr_gbuffer_a{0xFF, 0}, ssr_gbuffer_b{0xFF, 0}, ssr_velocity{0xFF, 0};
   bool sample_gi = false;
   ff7rt::Binding gi_b{0xFF, 0};
   uint32_t gi_group[2] = {0, 0};  // SampleGI's thread group size, x and y: our pass covers the pixels its groups do
@@ -397,6 +400,8 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   // from there), and our reflections' rays recorded at this list's SampleGI with their inputs, for the composite.
   ID3D12Resource* ssr_texture = nullptr;
   D3D12_RESOURCE_STATES ssr_state = D3D12_RESOURCE_STATE_COMMON;
+  // The SSR draw's descriptors of the scene depth, G-buffers A and B and the motion vectors (0: not found).
+  D3D12_GPU_DESCRIPTOR_HANDLE ssr_depth{}, ssr_gbuffer_a{}, ssr_gbuffer_b{}, ssr_velocity{};
   bool reflections_pending = false;
   ff7rt::gi::LightInputs reflections_in;
   ff7rt::reflections::Settings reflections_settings;

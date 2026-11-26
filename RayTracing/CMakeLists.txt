@@ -156,8 +156,9 @@ shader(kReflectAlong reflections.hlsl cs_6_5 Along REFLECT_ALONG=1 ACCUMULATE=1)
 shader(kReflectBegin reflections.hlsl cs_6_5 Begin REFLECT_BEGIN=1)  # the list emptied, the frame's verdict kept
 shader(kReflectClassify reflections.hlsl cs_6_5 Classify REFLECT_CLASSIFY=1)  # the history moved, who traces
 shader(kReflectRays reflections.hlsl cs_6_5 ListRays REFLECT_RAYS=1)  # their rays, full waves
-shader(kReflectAccumulate reflections.hlsl cs_6_5 Accumulate REFLECT_ACCUMULATE=1)  # over frames, into the output
-shader(kReflectAccumulateTests reflections.hlsl cs_6_5 Accumulate REFLECT_ACCUMULATE=1 ACCUMULATE=1)  # into Out
+shader(kReflectAccumulate reflections.hlsl cs_6_5 Accumulate REFLECT_ACCUMULATE=1)  # the frame's rays into the history
+shader(kReflectFilter reflections.hlsl cs_6_5 Filter REFLECT_FILTER=1)  # in motion over the neighbours, into the output
+shader(kReflectFilterTests reflections.hlsl cs_6_5 Filter REFLECT_FILTER=1 ACCUMULATE=1)  # the same into Out
 shader(kReflectRemember reflections.hlsl cs_6_5 Remember REFLECT_REMEMBER=1)  # the view kept
 # tests/gi_test.cpp's own passes: the reference and the hit normals.
 shader(kGiReference ../tests/gi_reference.hlsl cs_6_5 Reference REFERENCE=1)

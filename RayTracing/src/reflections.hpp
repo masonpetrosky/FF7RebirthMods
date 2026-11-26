@@ -31,6 +31,13 @@ struct Settings {
   bool smooth_one_hit = false, rough_one_hit = false, rougher_one_hit = false;  // one traced hit, else two
   uint32_t smooth_frames = 48, rough_frames = 96;  // the history's length: its sums decay by 1 - 1 / it (0: none)
   bool fresh = false;  // no history taken this frame (the add-on's first frame after frames without ours)
+  // "Reflections in motion" (docs/plan.md): characters and props in the rays' first hit, and the sky a first ray
+  // reaches left to the composite's reflection captures (the game's; the tests' references see the environment alone
+  // under our sky, so their accuracy runs turn both off); the filter's target, the rays a history holds before its
+  // pixel stands alone (0: no filter; a multiple of 4, at most 28). `velocity`: in.velocity holds the game's motion
+  // vectors (the add-on's, at the composite), which a moving object's history follows.
+  bool characters = true, sky_to_composite = true, velocity = false;
+  uint32_t filter_target = 8;
 };
 uint32_t Pack(const Settings& settings);
 
@@ -40,7 +47,7 @@ uint32_t Pack(const Settings& settings);
 void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings);
 
 // Later in the frame (the game: at the composite's dispatch), the same inputs: each pixel's sample into its history, R
-// written, this frame's view kept for the next.
+// written (filtered where the history holds few rays), this frame's view kept for the next.
 // The game form: `ssr` (the game's ScreenSpaceReflectionsTexture, R16G16B16A16, in `ssr_state` now) copied into our
 // output, R pre-exposed with our marker written over it at each pixel ours covers (not the sky; none in a frame the
 // probes do not work in), and the output copied back; the texture left in `ssr_state`. False, with why, when it cannot
@@ -55,6 +62,6 @@ void RecordResolveTests(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
 // rows, R16G16B16A16 at its row pitch, 256-byte aligned).
 ID3D12Resource* Buffer();
 ID3D12Resource* Output();
-constexpr uint32_t kRayPasses = 3, kResolvePasses = 2;  // Begin, Classify, ListRays; Accumulate, Remember
+constexpr uint32_t kRayPasses = 3, kResolvePasses = 3;  // Begin, Classify, ListRays; Accumulate, Filter, Remember
 
 }  // namespace ff7rt::reflections

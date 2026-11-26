@@ -45,7 +45,7 @@ constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped fo
 enum Param : UINT {
   kDepth = 0, kGBufferA, kGBufferB, kB, kTlas, kRecords, kUvSoup, kMasks, kAlbedoRecords, kAlbedoTiles,
   kSectionAlbedo, kSoup, kSkyLevel, kView, kConstants, kOut, kRays, kIrradiance, kDistance, kState, kProbeConstants,
-  kFit, kLamps, kScreen,
+  kFit, kLamps, kScreen, kVelocity,
 };
 
 ID3D12RootSignature* g_root = nullptr;
@@ -112,6 +112,7 @@ void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_
   if (in.gbuffer_a.ptr != 0) list->SetComputeRootDescriptorTable(kGBufferA, in.gbuffer_a);
   if (in.gbuffer_b.ptr != 0) list->SetComputeRootDescriptorTable(kGBufferB, in.gbuffer_b);
   if (in.b.ptr != 0) list->SetComputeRootDescriptorTable(kB, in.b);
+  if (in.velocity.ptr != 0) list->SetComputeRootDescriptorTable(kVelocity, in.velocity);
   const D3D12_GPU_VIRTUAL_ADDRESS views[9] = {in.tlas,         in.records,        in.uv_soup, in.masks, in.albedo_records,
                                               in.albedo_tiles, in.section_albedo, in.soup,    in.sky_level};
   for (UINT i = 0; i < 9; ++i) list->SetComputeRootShaderResourceView(kTlas + i, views[i]);
@@ -151,6 +152,9 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
       {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0, kVolatile, 0},
       {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, kVolatile, 0},
   };
+  // The game's motion vectors (t13: stage 6's reflections at the composite), after every other parameter: the root
+  // signature's 64th word.
+  static const D3D12_DESCRIPTOR_RANGE1 velocity_range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 13, 0, kVolatile, 0};
   std::vector<D3D12_ROOT_PARAMETER1> params;
   for (const D3D12_DESCRIPTOR_RANGE1& r : ranges) params.push_back(compute::RootTable(&r));
   for (UINT t = 3; t <= 11; ++t) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, t));
@@ -162,6 +166,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 8));  // the scene's fit (scene_fit.hpp)
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 12));  // the lamps (lamps.hlsli)
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 9));   // the screen probes' (screen_probes.hpp)
+  params.push_back(compute::RootTable(&velocity_range));
   g_root = compute::MakeRootSignature(device, params, "the probes'", error);
   if (g_root == nullptr) return false;
   g_trace = compute::MakePipeline(device, g_root, kProbeTrace, sizeof(kProbeTrace), "the probes' rays", error);

@@ -8,9 +8,10 @@
 
 #include "compute.hpp"
 #include "kReflectAccumulate.h"
-#include "kReflectAccumulateTests.h"
 #include "kReflectBegin.h"
 #include "kReflectClassify.h"
+#include "kReflectFilter.h"
+#include "kReflectFilterTests.h"
 #include "kReflectRays.h"
 #include "kReflectRemember.h"
 #include "probes.hpp"
@@ -30,7 +31,8 @@ ID3D12PipelineState* g_begin = nullptr;
 ID3D12PipelineState* g_classify = nullptr;
 ID3D12PipelineState* g_rays = nullptr;
 ID3D12PipelineState* g_accumulate = nullptr;
-ID3D12PipelineState* g_accumulate_tests = nullptr;
+ID3D12PipelineState* g_filter = nullptr;
+ID3D12PipelineState* g_filter_tests = nullptr;
 ID3D12PipelineState* g_remember = nullptr;
 ID3D12Resource* g_buffer = nullptr;
 // The output (the SSR texture's rows), and those made before it for a smaller texture, kept until Shutdown (a list in
@@ -92,7 +94,9 @@ void Barriers(ID3D12GraphicsCommandList* list, ID3D12Resource* a, D3D12_RESOURCE
 uint32_t Pack(const Settings& s) {
   return (s.smooth_rate & 3u) | ((s.rough_rate & 3u) << 2) | ((s.rougher_rate & 3u) << 24) |
          (s.smooth_one_hit ? 0x10u : 0u) | (s.rough_one_hit ? 0x20u : 0u) | (s.rougher_one_hit ? 0x40u : 0u) |
-         (std::min(s.smooth_frames, 255u) << 8) | (std::min(s.rough_frames, 255u) << 16) | (s.fresh ? 1u << 26 : 0u);
+         (std::min(s.smooth_frames, 255u) << 8) | (std::min(s.rough_frames, 255u) << 16) | (s.fresh ? 1u << 26 : 0u) |
+         (s.characters ? 0x80u : 0u) | (s.sky_to_composite ? 1u << 27 : 0u) | (std::min(s.filter_target / 4, 7u) << 28) |
+         (s.velocity ? 1u << 31 : 0u);
 }
 
 bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, std::string* error) {
@@ -118,8 +122,8 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
       {&g_classify, kReflectClassify, sizeof(kReflectClassify), "our reflections' history and list"},
       {&g_rays, kReflectRays, sizeof(kReflectRays), "our reflections' rays"},
       {&g_accumulate, kReflectAccumulate, sizeof(kReflectAccumulate), "our reflections' sums"},
-      {&g_accumulate_tests, kReflectAccumulateTests, sizeof(kReflectAccumulateTests),
-       "our reflections' sums (tests' form)"},
+      {&g_filter, kReflectFilter, sizeof(kReflectFilter), "our reflections' filter"},
+      {&g_filter_tests, kReflectFilterTests, sizeof(kReflectFilterTests), "our reflections' filter (tests' form)"},
       {&g_remember, kReflectRemember, sizeof(kReflectRemember), "our reflections' view kept"},
   };
   for (const Made& m : made) {
@@ -141,7 +145,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
 }
 
 void Shutdown() {
-  for (ID3D12PipelineState** p : {&g_begin, &g_classify, &g_rays, &g_accumulate, &g_accumulate_tests, &g_remember}) {
+  for (ID3D12PipelineState** p : {&g_begin, &g_classify, &g_rays, &g_accumulate, &g_filter, &g_filter_tests, &g_remember}) {
     compute::Release(*p);
     *p = nullptr;
   }
@@ -182,7 +186,9 @@ void RecordResolveTests(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   if (!Fits(in) || out == 0) return;
   const gi::LightInputs k = ResolveInputs(in, settings);
   const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
-  probes::RecordWithProbes(list, k, g_accumulate_tests, out, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
+  probes::RecordWithProbes(list, k, g_accumulate, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
+  compute::UavBarrier(list);
+  probes::RecordWithProbes(list, k, g_filter_tests, out, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
   compute::UavBarrier(list);
   probes::RecordWithProbes(list, k, g_remember, 0, buffer, 1, 1);
   compute::UavBarrier(list);
@@ -238,7 +244,9 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
   gi::LightInputs k = ResolveInputs(in, settings);
   k.out_pitch = (pitch / 8) | (height << 16);  // the output's pixels a row and its rows (reflections.hlsl, Accumulate)
   const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
-  probes::RecordWithProbes(list, k, g_accumulate, output->GetGPUVirtualAddress(), buffer, (in.width + 7) / 8,
+  probes::RecordWithProbes(list, k, g_accumulate, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
+  compute::UavBarrier(list);
+  probes::RecordWithProbes(list, k, g_filter, output->GetGPUVirtualAddress(), buffer, (in.width + 7) / 8,
                            (in.height + 7) / 8);
   compute::UavBarrier(list);
   probes::RecordWithProbes(list, k, g_remember, 0, buffer, 1, 1);
