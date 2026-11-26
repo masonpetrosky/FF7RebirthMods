@@ -7,6 +7,13 @@
 // steered toward EnvironmentIrradianceB by luminance, m the View's environment light modifier (1 where a pixel's flag
 // does not ask for it). The patch finds that product by the values it is made of, from the three resources it reads
 // (EnvironmentIrradianceBTexture, AmbiguousLightBTexture, OutTextureColor), and refuses a shader of another shape.
+//
+// Stage 6 (docs/plan.md, "Reflections, the game form"): its specular is (AmbiguousLightA + R) x the specular occlusion
+// x the shading model's specular factor, R the reflection captures blended toward ScreenSpaceReflectionsTexture in
+// log space by SSR's alpha. With `reflections`, where SSR's alpha is our marker (more than 1.5; the game's SSR writes at
+// most 1), R is SSR's colour as it is (times OneOverPreExposure, as the composite reads SSR) and the occlusion 1 (our
+// rays have the occlusion); elsewhere the game's. Found by its structure: SSR's load and its scaling, the blend (FMax,
+// Log, the fsub, the alpha's fmul, the fadd, Exp), R's sum with AmbiguousLightA, that sum's product with the occlusion.
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -45,11 +52,12 @@ enum class Mode {
 // The game's composite by the names it declares (a quick test on the container, before any disassembly).
 bool IsComposite(const void* code, size_t size);
 
-// Edits the composite's disassembly for `mode`; false, with the reason, when its shape is not the one known.
-bool PatchText(std::string& text, Mode mode, std::string* why);
+// Edits the composite's disassembly for `mode` (and, for kOurs and kProbes, with `reflections` the specular path);
+// false, with the reason, when its shape is not the one known.
+bool PatchText(std::string& text, Mode mode, std::string* why, bool reflections = false);
 
 // Disassembled, patched and assembled again.
 bool Patch(const ShaderReflection& dxc, const void* code, size_t size, Mode mode, std::vector<uint8_t>* patched,
-           std::string* why);
+           std::string* why, bool reflections = false);
 
 }  // namespace ff7rt::composite

@@ -265,33 +265,51 @@ bool ComputeEntry(device* dev, const ff7rt::Descriptors& descriptors, const Comm
 // manager, then the parts, each timed: the sky's calibration from the bake in B and its level; our rays and the reuse
 // into B, or the probes' rays, their blend and each pixel's light from them into B); then the game's compute state
 // back. True: the original call is skipped, issued here first.
-// GiMode=4: the screen probes made at the first SampleGI's dispatch, for its view rect (after the probes: their root
-// signature); a view larger than that later, or a failure, leaves the probes alone for good (logged once).
-bool ScreenProbesMade(device* dev, uint32_t width, uint32_t height) {
-  static std::mutex mutex;
-  std::lock_guard lock(mutex);
-  if (g_screen_probes_failed.load()) return false;
-  if (!g_screen_probes_ready.load()) {
+// Passes made at the first SampleGI's dispatch, for its view rect (after the probes: their root signature): GiMode=4's
+// screen probes, stage 6's reflections. A view larger than that later, or a failure, leaves them off for good (logged
+// once, with what the picture keeps without them).
+struct MadeAtSampleGi {
+  const char* name;     // "the screen probes"
+  const char* without;  // "the probes alone light the picture"
+  bool (*initialize)(ID3D12Device*, uint32_t, uint32_t, std::string*);
+  std::atomic<bool>* ready;
+  std::atomic<bool>* failed;
+  uint32_t* size;  // the view rect they were made for
+  std::mutex mutex;
+};
+
+bool Made(MadeAtSampleGi& m, device* dev, uint32_t width, uint32_t height) {
+  std::lock_guard lock(m.mutex);
+  if (m.failed->load()) return false;
+  std::string name = m.name;
+  name[0] = static_cast<char>(toupper(name[0]));
+  if (!m.ready->load()) {
     std::string error;
-    if (!ff7rt::screen_probes::Initialize(reinterpret_cast<ID3D12Device*>(dev->get_native()), width, height, &error)) {
-      g_screen_probes_failed = true;
-      Log(reshade::log::level::warning, "The screen probes not made, the probes alone light the picture: " + error + ".");
+    if (!m.initialize(reinterpret_cast<ID3D12Device*>(dev->get_native()), width, height, &error)) {
+      *m.failed = true;
+      Log(reshade::log::level::warning, name + " not made, " + m.without + ": " + error + ".");
       return false;
     }
-    g_screen_probes_size[0] = width;
-    g_screen_probes_size[1] = height;
-    g_screen_probes_ready = true;
-    Log(reshade::log::level::info, "The screen probes made for a view of " + std::to_string(width) + " x " +
-                                       std::to_string(height) + ".");
+    m.size[0] = width;
+    m.size[1] = height;
+    *m.ready = true;
+    Log(reshade::log::level::info,
+        name + " made for a view of " + std::to_string(width) + " x " + std::to_string(height) + ".");
   }
-  if (uint64_t{width} * height > uint64_t{g_screen_probes_size[0]} * g_screen_probes_size[1]) {
-    g_screen_probes_failed = true;
+  if (uint64_t{width} * height > uint64_t{m.size[0]} * m.size[1]) {
+    *m.failed = true;
     Log(reshade::log::level::warning, "A view of " + std::to_string(width) + " x " + std::to_string(height) +
-                                          ", larger than the screen probes were made for: the probes alone from now.");
+                                          ", larger than " + m.name + " were made for: " + m.without + " from now.");
     return false;
   }
   return true;
 }
+
+MadeAtSampleGi g_screen_probes_made = {"the screen probes", "the probes alone light the picture",
+                                       ff7rt::screen_probes::Initialize, &g_screen_probes_ready,
+                                       &g_screen_probes_failed, g_screen_probes_size, {}};
+MadeAtSampleGi g_reflections_made = {"our reflections", "the game's reflections stay", ff7rt::reflections::Initialize,
+                                     &g_reflections_ready, &g_reflections_failed, g_reflections_size, {}};
 
 bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z) {
   ++g_sample_gi_dispatches;
@@ -442,7 +460,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
         ff7rt::probes::RecordBlend(list, in);
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiSample);
-        if (ScreenProbesShown() && ScreenProbesMade(dev, width, height)) {
+        if (ScreenProbesShown() && Made(g_screen_probes_made, dev, width, height)) {
           // GiMode=4: the screen probes write B (their own history taken afresh after a frame without them).
           static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
           ff7rt::screen_probes::Settings settings_now = ScreenSettingsFor(g_ambient_quality.load());
@@ -450,6 +468,19 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
           ff7rt::screen_probes::Record(list, in, settings_now);
         } else {
           ff7rt::probes::RecordSample(list, in);
+        }
+        // Stage 6: our reflections' history moved to this view, the pixels due listed and their rays traced; the rest
+        // at the composite's dispatch (AtComposite), with the game's SSR then written.
+        if (ReflectionsWanted() && Made(g_reflections_made, dev, width, height)) {
+          g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectRays);
+          static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
+          ff7rt::reflections::Settings reflect;
+          reflect.fresh = last_frame.exchange(data.view_frame) + 1 != data.view_frame;
+          ff7rt::reflections::RecordRays(list, in, reflect);
+          data.reflections_pending = true;
+          data.reflections_in = in;
+          data.reflections_settings = reflect;
+          ++g_reflection_rays;
         }
         ff7rt::probes::RecordEnd(list);
         ff7rt::gi::RecordEnd(list, in);
@@ -481,6 +512,51 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   return true;
 }
 
+void NoteReflectionSkip(const std::string& why) {
+  ++g_reflections_skipped;
+  std::lock_guard lock(g_reflections_mutex);
+  g_reflections_skip_why = why;
+}
+
+// Stage 6 (docs/plan.md, "Reflections, the game form"): at the composite's dispatch, after our rays at this list's
+// SampleGI and with our clone patched for the specular path bound: the game's SSR texture through our sums
+// (reflections.hpp, RecordResolve: copied into our output, ours over it where we have a surface, copied back), then the
+// game's compute state back for the composite's own dispatch.
+void AtComposite(command_list* cmd_list, CommandListData& data) {
+  data.reflections_pending = false;
+  const Timer timer(kCbLight);
+  const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
+  std::string why;
+  const bool reflects = (data.current_pipeline == data.current.clone && data.current.clone_reflects) ||
+                        (data.current_pipeline == data.current.clone_ours && data.current.clone_ours_reflects);
+  if (!reflects)
+    why = "the composite bound is no clone of ours with the specular path";
+  else if (data.ssr_texture == nullptr)
+    why = "no SSR draw before the composite in its command list";
+  else if ((data.ssr_state & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) == 0)
+    why = "the SSR texture is in no state the composite reads it in (" + std::to_string(data.ssr_state) + ")";
+  else if (descriptors == nullptr)
+    why = "no descriptor tracking";
+  else
+    CanRestore(*descriptors, data.compute, &why);
+  if (!why.empty()) return NoteReflectionSkip(why);
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  Mark(list, Marker::kAmbientPass);
+  g_manager.BeginPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectResolve);
+  ff7rt::probes::RecordBegin(list);
+  const bool done = ff7rt::reflections::RecordResolve(list, data.reflections_in, data.reflections_settings,
+                                                      data.ssr_texture, data.ssr_state, &why);
+  ff7rt::probes::RecordEnd(list);
+  g_manager.AtPassDone(list, &data.work);
+  RestoreCompute(list, data.compute);
+  list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
+  Mark(list, Marker::kBackToGame);
+  if (done)
+    ++g_reflection_resolves;
+  else
+    NoteReflectionSkip(why);
+}
+
 }  // namespace
 
 bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
@@ -488,6 +564,10 @@ bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
   if (data == nullptr) return false;
   if (data->current.ao_reader && data->ao_pending) AtAoReader(cmd_list, *data, true);
   if (data->current.sample_gi) return AtSampleGi(cmd_list, *data, x, y, z);
+  if (data->current.composite && data->reflections_pending) {
+    AtComposite(cmd_list, *data);
+    return false;  // the game's composite, our clone bound
+  }
   if (!IsChain(data->current.pass)) return false;
   const Timer timer(kCbChain);
   AtChainDispatch(cmd_list, *data);
@@ -1038,13 +1118,25 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
     SkipAo(why);
 }
 
-// At a draw: the sun's and the AO's notes and passes (stage 2 and 3). True when the draw is a sun shadow projection
-// (nothing else of ours is at it).
+// Stage 6: the game's SSR draw: its render target 0 is the SSR texture the composite reads (R16G16B16A16 in Kalm), in
+// RENDER_TARGET now.
+void NoteSsr(command_list* cmd_list, CommandListData& data) {
+  ++g_ssr_draws;
+  if (data.rtv_count == 0) return;
+  ID3D12Resource* texture = PlainTarget(cmd_list->get_device(), data.rtvs[0]);
+  if (texture == nullptr) return;
+  data.ssr_texture = texture;
+  data.ssr_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+}
+
+// At a draw: the sun's and the AO's notes and passes (stage 2 and 3), the SSR's note (stage 6). True when the draw is a
+// sun shadow projection (nothing else of ours is at it).
 bool AtLightingDraw(command_list* cmd_list, CommandListData& data) {
   if (data.current.sun_projection) {
     NoteAttenuation(cmd_list, data);
     return true;
   }
+  if (data.current.ssr) NoteSsr(cmd_list, data);
   if (data.current.ao_resolve) NoteAoResolve(cmd_list, data);
   if (data.current.local_light) NoteLamp(cmd_list, data);
   if (data.current.ao_reader && data.ao_pending) AtAoReader(cmd_list, data, false);

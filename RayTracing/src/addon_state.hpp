@@ -32,6 +32,7 @@
 #include "gi.hpp"
 #include "lamps.hpp"
 #include "probes.hpp"
+#include "reflections.hpp"
 #include "shader_reflection.hpp"
 #include "screen_pass.hpp"
 #include "screen_probes.hpp"
@@ -169,6 +170,31 @@ inline bool ScreenProbesShown() {
          !g_screen_probes_failed.load(std::memory_order_relaxed);
 }
 
+// Stage 6's reflections (docs/plan.md, "Reflections, the game form"; reflections.hpp): Reflections in the ini (the
+// composite's clones patched for the specular path at all), ours now (switched by ReflectionsKey, 0: no key; F17 in the
+// test sessions' ini), made at the first SampleGI's dispatch for its view rect (failed: off for good, logged). They need
+// the probes (GiMode 3 or 4) and our ambient light on: their rays take the cascades for the light past their hits.
+inline bool g_reflections_enabled = true;
+inline std::atomic<bool> g_reflections_on{true};
+inline int g_reflections_key = 0;
+inline std::atomic<bool> g_reflections_ready{false}, g_reflections_failed{false};
+inline uint32_t g_reflections_size[2] = {};  // the view rect they were made for
+// The game's SSR pipelines known, their draws, our reflections' rays at SampleGI and their resolves at the composite,
+// those skipped (the last reason), the composite clones made with the specular path and those it was refused for (the
+// last reason).
+inline std::atomic<uint32_t> g_known_ssr{0}, g_specular_clones{0}, g_specular_refused{0};
+inline std::atomic<uint64_t> g_ssr_draws{0}, g_reflection_rays{0}, g_reflection_resolves{0}, g_reflections_skipped{0};
+inline std::mutex g_reflections_mutex;
+inline std::string g_reflections_skip_why, g_specular_why;
+
+// Whether ours replace the game's reflections now (when our ambient light is on): not before a composite clone with the
+// specular path is made (no composite would take what the rays bring).
+inline bool ReflectionsWanted() {
+  return g_reflections_enabled && g_reflections_on.load(std::memory_order_relaxed) && ProbesMode() &&
+         !g_reflections_failed.load(std::memory_order_relaxed) &&
+         g_specular_clones.load(std::memory_order_relaxed) > 0;
+}
+
 // Whether the probes light the picture now (ours on, in their mode, made, the sky fitted: session 39, F2 switched our AO
 // to the probes' radius some 25 s before they lit anything). Not while the screen probes do: their light takes no AO
 // (stage C), so the AO keeps its own radius for the composite's other uses.
@@ -252,6 +278,11 @@ struct PipelineInfo {
   bool composite = false;
   uint64_t clone = 0;
   uint64_t clone_ours = 0;  // GiMode=4: a second clone patched for B as it is (kOurs), bound while the screen probes show
+  // Stage 6: each clone patched for the specular path too (composite_patch.hpp: SSR's alpha above 1.5 ours, taken whole).
+  bool clone_reflects = false, clone_ours_reflects = false;
+  // The game's SSR draw (ScreenSpaceReflectionsPS: SSRParams, HZBUvFactorAndInvFactor, HZB and SceneColor): its render
+  // target is the ScreenSpaceReflectionsTexture the composite reads.
+  bool ssr = false;
   bool sample_gi = false;
   ff7rt::Binding gi_b{0xFF, 0};
   uint32_t gi_group[2] = {0, 0};  // SampleGI's thread group size, x and y: our pass covers the pixels its groups do
@@ -362,6 +393,13 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   ff7rt::capture::ListWork work;
   // The lamps this list's local light draws drew (their uniforms read at the draws), taken at its SampleGI.
   std::vector<ff7rt::lamps::Lamp> drawn_lamps;
+  // Stage 6: the SSR texture (RT0 of the game's SSR draw in this list, its state followed through the list's barriers
+  // from there), and our reflections' rays recorded at this list's SampleGI with their inputs, for the composite.
+  ID3D12Resource* ssr_texture = nullptr;
+  D3D12_RESOURCE_STATES ssr_state = D3D12_RESOURCE_STATE_COMMON;
+  bool reflections_pending = false;
+  ff7rt::gi::LightInputs reflections_in;
+  ff7rt::reflections::Settings reflections_settings;
 };
 
 inline std::atomic<uint64_t> g_runs[ff7rt::kPassKinds];

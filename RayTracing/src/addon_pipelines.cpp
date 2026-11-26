@@ -57,11 +57,25 @@ thread_local bool t_making_clone = false;
 
 // Stage 5 (docs/plan.md, "Step 1 in game"): the game's ambient composite, its shader patched (composite_patch.hpp)
 // into a clone of its pipeline with the game's root signature (the game makes its pipelines from a pipeline library,
-// which create_pipeline cannot change); 0 when refused, with the reason kept for the log.
-uint64_t MakeCompositeClone(device* dev, pipeline_layout layout, const shader_desc& cs, ff7rt::composite::Mode mode) {
+// which create_pipeline cannot change); 0 when refused, with the reason kept for the log. Stage 6: with our reflections
+// in the ini and the probes' modes, the specular path patched too (`reflects` set); where that is refused, the clone
+// without it (the reason logged) and our reflections never written for it.
+uint64_t MakeCompositeClone(device* dev, pipeline_layout layout, const shader_desc& cs, ff7rt::composite::Mode mode,
+                            bool* reflects) {
   std::vector<uint8_t> patched;
   std::string why;
-  if (ff7rt::composite::Patch(g_reflection, cs.code, cs.code_size, mode, &patched, &why)) {
+  *reflects = false;
+  if (g_reflections_enabled && ProbesMode()) {
+    std::string specular_why;
+    if (ff7rt::composite::Patch(g_reflection, cs.code, cs.code_size, mode, &patched, &specular_why, true)) {
+      *reflects = true;
+    } else {
+      ++g_specular_refused;
+      std::lock_guard lock(g_reflections_mutex);
+      g_specular_why = specular_why;
+    }
+  }
+  if (*reflects || ff7rt::composite::Patch(g_reflection, cs.code, cs.code_size, mode, &patched, &why)) {
     shader_desc desc = cs;
     desc.code = patched.data();
     desc.code_size = patched.size();
@@ -72,9 +86,11 @@ uint64_t MakeCompositeClone(device* dev, pipeline_layout layout, const shader_de
     t_making_clone = false;
     if (made && clone.handle != 0) {
       ++g_composite_clones;
+      if (*reflects) ++g_specular_clones;
       return clone.handle;
     }
     why = "its patched pipeline was not made";
+    *reflects = false;
   }
   ++g_composite_refused;
   std::lock_guard lock(g_gi_mutex);
@@ -92,9 +108,11 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
     // probes' alone for the A/B.
     if (g_gi_enabled) {
       info->clone = MakeCompositeClone(dev, layout, cs,
-                                       ProbesMode() ? ff7rt::composite::Mode::kProbes : ff7rt::composite::Mode::kOurs);
+                                       ProbesMode() ? ff7rt::composite::Mode::kProbes : ff7rt::composite::Mode::kOurs,
+                                       &info->clone_reflects);
       if (g_gi_mode == ff7rt::gi::Mode::kScreenProbes)
-        info->clone_ours = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kOurs);
+        info->clone_ours =
+            MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kOurs, &info->clone_ours_reflects);
     }
   }
   if (ff7rt::ContainsName(cs.code, cs.code_size, "RWEnvironmentIrradianceBTexture") &&
@@ -252,6 +270,17 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
         info.ao_resolve = true;
         ++g_known_ao_resolves;
       }
+      // Stage 6: the game's SSR draw (Kalm 14550: a full-screen triangle into ScreenSpaceReflectionsTexture), by its
+      // pixel shader's SSRParams and its textures named HZB and SceneColor exactly (the shader reflection's names; UE's
+      // SSR stencil pass reads neither).
+      if (ps_has("SSRParams") && ps_has("HZBUvFactorAndInvFactor")) {
+        const char* names[2] = {"HZB", "SceneColor"};
+        ff7rt::ResourceInfo infos[2];
+        if (g_reflection.DescribeResources(ps->code, ps->code_size, names, 2, infos)) {
+          info.ssr = true;
+          ++g_known_ssr;
+        }
+      }
       if (ps_has("SceneTexturesStruct_ScreenSpaceAOTexture")) {
         info.ao_reader = true;
         ++g_known_ao_readers;
@@ -273,7 +302,7 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
   }
   if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.shadow_depth && !info.sun_projection &&
       !info.sun_light && !info.ao_resolve && !info.ao_reader && !info.composite && !info.sample_gi &&
-      !info.local_light)
+      !info.local_light && !info.ssr)
     return;
   if (info.shadow_depth) ++g_known_shadow_depth;
   if (info.draw != Draw::none) {
@@ -291,16 +320,18 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
 }
 
 void OnDestroyPipeline(device* dev, pipeline pipeline) {
-  uint64_t clone = 0;
+  uint64_t clones[2] = {};
   {
     std::unique_lock lock(g_pipelines_mutex);
     const auto it = g_pipelines.find(pipeline.handle);
     if (it == g_pipelines.end()) return;
-    clone = it->second.clone;
+    clones[0] = it->second.clone;
+    clones[1] = it->second.clone_ours;
     g_pipelines.erase(it);
   }
-  // The game destroys a pipeline once the GPU is done with it, so with the clone bound in its place too.
-  if (clone != 0) dev->destroy_pipeline(reshade::api::pipeline{clone});
+  // The game destroys a pipeline once the GPU is done with it, so with the clones bound in its place too.
+  for (const uint64_t clone : clones)
+    if (clone != 0) dev->destroy_pipeline(reshade::api::pipeline{clone});
 }
 
 }  // namespace ff7rt::addon

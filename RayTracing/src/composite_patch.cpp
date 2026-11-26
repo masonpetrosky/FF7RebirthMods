@@ -202,6 +202,71 @@ bool MaterialAo(const Ir& ir, const std::string& factor, std::string* material) 
   return false;
 }
 
+// The one line reading `value` that contains `marker` (a dx.op call's name and opcode), its defined value; empty when
+// not exactly one.
+std::string OnlyUseWith(const Ir& ir, const std::string& value, const char* marker) {
+  const std::vector<size_t> uses = UsesWith(ir, value, marker);
+  return uses.size() == 1 ? Defined(ir.lines[uses[0]]) : std::string();
+}
+
+// `operand` replaced by `with` on a line where it stands as a whole operand (followed by ',', ')' or the line's end).
+bool ReplaceOperand(std::string& line, const std::string& operand, const std::string& with) {
+  for (size_t at = line.find(operand); at != std::string::npos; at = line.find(operand, at + 1)) {
+    const size_t end = at + operand.size();
+    if (at == 0 || line[at - 1] != ' ') continue;
+    if (end < line.size() && line[end] != ',' && line[end] != ')' && line[end] != ' ') continue;
+    line.replace(at, operand.size(), with);
+    return true;
+  }
+  return false;
+}
+
+// Stage 6's specular path (composite_patch.hpp): the edits, as lines inserted before lines, and operands replaced.
+bool PatchSpecular(const Ir& ir, std::vector<std::string>& lines, std::map<size_t, std::vector<std::string>>& before,
+                   std::string* why) {
+  std::string ssr[4], scaled[3], r[3];
+  if (!LoadChannels(ir, "ScreenSpaceReflectionsTexture", 4, ssr, why)) return false;
+  size_t sum_line[3] = {}, occluded_line[3] = {};
+  std::string occlusion;
+  for (int c = 0; c < 3; ++c) {
+    const std::string n = std::to_string(c);
+    if (!Scaled(ir, ssr[c], &scaled[c], why)) return false;
+    // The log-space blend: exp2(log2(max(1e-9, D)) + (log2(max(1e-9, SSR)) - log2(max(1e-9, D))) x SSR's alpha).
+    const std::string high = OnlyUseWith(ir, scaled[c], "@dx.op.binary.f32(i32 35, ");  // FMax
+    const std::string log = high.empty() ? "" : OnlyUseWith(ir, high, "@dx.op.unary.f32(i32 23, ");  // Log
+    if (log.empty()) return Fail(why, "SSR's channel " + n + " is not taken to log2 once");
+    const std::vector<Use> sub = BinaryUses(ir, log, "fsub", 0);
+    if (sub.size() != 1) return Fail(why, "SSR's log2 of channel " + n + " is not the minuend of one fsub");
+    const std::vector<Use> weighted = BinaryUses(ir, sub[0].defined, "fmul", 0);
+    if (weighted.size() != 1 || weighted[0].other != ssr[3])
+      return Fail(why, "the blend's difference of channel " + n + " is not weighted by SSR's alpha once");
+    const std::vector<Use> added = BinaryUses(ir, weighted[0].defined, "fadd", 0);
+    if (added.size() != 1) return Fail(why, "the blend's weighted difference of channel " + n + " is not added once");
+    r[c] = OnlyUseWith(ir, added[0].defined, "@dx.op.unary.f32(i32 21, ");  // Exp
+    if (r[c].empty()) return Fail(why, "the blend of channel " + n + " is not exp2'd once");
+    // (AmbiguousLightA + R), then times the specular occlusion (the same in every channel).
+    const std::vector<Use> sum = BinaryUses(ir, r[c], "fadd", 1);
+    if (sum.size() != 1) return Fail(why, "R of channel " + n + " is not added to AmbiguousLightA once");
+    const std::vector<Use> occluded = BinaryUses(ir, sum[0].defined, "fmul", 0);
+    if (occluded.size() != 1) return Fail(why, "the specular sum of channel " + n + " is not occluded once");
+    if (c == 0) occlusion = occluded[0].other;
+    if (occluded[0].other != occlusion) return Fail(why, "the specular occlusion differs between channels");
+    sum_line[c] = sum[0].line;
+    occluded_line[c] = occluded[0].line;
+  }
+  before[sum_line[0]].push_back("  %ff7rt.ssr = fcmp fast ogt float " + ssr[3] + ", 1.500000e+00");
+  for (int c = 0; c < 3; ++c) {
+    const std::string mine = "%ff7rt.r." + std::to_string(c);
+    before[sum_line[c]].push_back("  " + mine + " = select i1 %ff7rt.ssr, float " + scaled[c] + ", float " + r[c]);
+    if (!ReplaceOperand(lines[sum_line[c]], r[c], mine)) return Fail(why, "R's operand not found in its sum");
+  }
+  before[occluded_line[0]].push_back("  %ff7rt.so = select i1 %ff7rt.ssr, float 1.000000e+00, float " + occlusion);
+  for (int c = 0; c < 3; ++c)
+    if (!ReplaceOperand(lines[occluded_line[c]], occlusion, "%ff7rt.so"))
+      return Fail(why, "the occlusion's operand not found in its product");
+  return true;
+}
+
 std::string Join(const std::vector<std::string>& lines) {
   std::string out;
   for (const std::string& l : lines) out += l + "\n";
@@ -217,7 +282,7 @@ bool IsComposite(const void* code, size_t size) {
   return true;
 }
 
-bool PatchText(std::string& text, Mode mode, std::string* why) {
+bool PatchText(std::string& text, Mode mode, std::string* why, bool reflections) {
   const Ir ir = Parse(text);
   // B: its colour scaled to the composite's units, and its alpha (our marker).
   std::string b[4], b_scaled[3], amb[4];
@@ -284,6 +349,7 @@ bool PatchText(std::string& text, Mode mode, std::string* why) {
       if (at == std::string::npos) return Fail(why, "the diffuse line's operand not found");
       line.replace(at + 7, product[c].size(), diffuse);
     }
+    if (reflections && !PatchSpecular(ir, lines, before, why)) return false;
   } else {
     // The sum of diffuse and specular, then pre-exposed into the output: the product (or the sum before its AO and
     // multi-bounce factor) alone instead.
@@ -335,10 +401,10 @@ bool PatchText(std::string& text, Mode mode, std::string* why) {
 }
 
 bool Patch(const ShaderReflection& dxc, const void* code, size_t size, Mode mode, std::vector<uint8_t>* patched,
-           std::string* why) {
+           std::string* why, bool reflections) {
   std::string text;
   if (!dxc.Disassemble(code, size, &text, why)) return false;
-  if (!PatchText(text, mode, why)) return false;
+  if (!PatchText(text, mode, why, reflections)) return false;
   return dxc.Assemble(text, patched, why);
 }
 

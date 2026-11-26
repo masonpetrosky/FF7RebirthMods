@@ -363,6 +363,58 @@ bool ProbesWork() {
   return sky_on == 0 || SkyLevelIn.Load(12) != 0;  // Level's update count after the sky's colour
 }
 
+// The last frame's view as a Remember pass keeps it in the u9 buffer at `at` (screen_probes.hlsl's and
+// reflections.hlsl's, each in its own buffer): View_TranslatedWorldToClip's rows (64 bytes), its PreViewTranslation
+// (+64), its camera (+80), then at +96 the parity of the history written last, whether it was kept (`worked`: the probes
+// worked that frame, so the history was written) and the view rect packed. Called once a frame after the history's
+// writes: their parity turns.
+void RememberView(uint at, bool worked) {
+  const uint2 rect = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint parity = ScreenProbes.Load(at + 96) & 1;
+  [unroll] for (uint r = 0; r < 4; ++r)
+    ScreenProbes.Store4(at + r * 16, asuint(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + r]));
+  ScreenProbes.Store3(at + 64, asuint(ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz));
+  ScreenProbes.Store3(at + 80, asuint(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz));
+  ScreenProbes.Store4(at + 96, uint4(worked ? parity ^ 1 : parity, worked ? 1 : 0, rect.x | (rect.y << 16), 0));
+}
+
+// Where the last frame's view (RememberView's at `at`) saw the world point `world` (cm): its position in the view rect
+// in pixels, centres at whole numbers (a bilinear base: floor, and the fraction), the point's distance from that view's
+// camera, and the parity of the history written then. False when that view was not kept, had another rect, or the point
+// lies behind it.
+bool LastViewPixel(uint at, float3 world, out float2 f, out float expected, out uint parity) {
+  const uint2 rect = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint4 info = ScreenProbes.Load4(at + 96);
+  f = 0;
+  expected = 0;
+  parity = info.x & 1;
+  if (info.y == 0 || info.z != (rect.x | (rect.y << 16))) return false;
+  const float3 p = world + asfloat(ScreenProbes.Load3(at + 64));  // the last frame's translated world
+  const float4 c = p.x * asfloat(ScreenProbes.Load4(at)) + p.y * asfloat(ScreenProbes.Load4(at + 16)) +
+                   p.z * asfloat(ScreenProbes.Load4(at + 32)) + asfloat(ScreenProbes.Load4(at + 48));
+  if (!(c.w > 0)) return false;
+  const float2 ndc = c.xy / c.w;
+  f = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * float2(rect) - 0.5;
+  expected = length(p - asfloat(ScreenProbes.Load3(at + 80)));
+  return true;
+}
+
+// A direction in 32 bits (the octahedron's square, 16 bits an axis): the histories' normals.
+uint PackDirection(float3 d) {
+  const uint2 q = uint2(saturate(OctFromDirection(d) * 0.5 + 0.5) * 65535 + 0.5);
+  return q.x | (q.y << 16);
+}
+float3 UnpackDirection(uint v) { return DirectionFromOct(float2(v & 0xFFFFu, v >> 16) / 65535 * 2 - 1); }
+
+// Whether a history pixel's surface is the point's (the screen probes' and the reflections' reprojection): its
+// distance from the last camera (cm; 0 or less: none kept there) within kHistoryShare of the point's `expected` and
+// kHistoryFloor, and its normal within 25 degrees of the point's.
+static const float kHistoryShare = 0.02, kHistoryFloor = 2;
+bool HistoryAgrees(float distance, float expected, float3 kept_normal, float3 n) {
+  return distance > 0 && abs(distance - expected) <= kHistoryShare * expected + kHistoryFloor &&
+         dot(kept_normal, n) >= 0.9;
+}
+
 // The k-th probe updated this frame: its cascade, its index within it and in the buffers, the cell it now holds.
 void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
   ci = 0;

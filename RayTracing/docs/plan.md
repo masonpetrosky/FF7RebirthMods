@@ -3096,6 +3096,76 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   its Out's read and write a pixel, which the game form's write of the SSR texture replaces); 4 below. Open for the
   game form: the history's reprojection as the camera moves (a mirror's reflection moves with its hit's distance,
   not its surface: Lumen reprojects reflections by the hit), the specular hit distance for RR, and the cost in game.
+- *Reflections, the game form (brief, 2026-11-25).* What the capture says (Kalm, `captures/ssr_state_f8775`,
+  `captures/ssr_ps_f8775`): the game's SSR is a full-screen draw (14550) rendering `ScreenSpaceReflectionsTexture`
+  (res3905, RGBA16F) as a render target, its pixel shader reading the last frame's SceneColor, the HZB, G-buffers A, B,
+  E and the velocity; the composite (14568, one list with SampleGI and the SSR draw) reads it as a shader resource
+  after a barrier (14567: ALL_SHADER_RESOURCE). No UAV of it in the game's heap, so ours is not written through one:
+  - Our passes at SampleGI's dispatch, after the screen probes (the same scene, cascades and View): the rays at their
+    rates into our buffer, then Accumulate writing R pre-exposed with alpha our marker (2) into a buffer laid out as
+    the texture's rows (1920 x 8 bytes a row: already a multiple of 256, a copy's row pitch).
+  - At the composite's dispatch, with our clone bound: our buffer copied into the SSR texture (the barriers round the
+    copy; no descriptor, no pipeline state touched). The SSR draw recognized by its pixel shader's names (HZB,
+    SceneColor, the velocity G-buffer, the blue noise), its render target noted as the texture for this list.
+  - The composite's clones patched for the specular too (composite_patch.cpp beside B's path): where SSR's alpha is
+    more than 1.5, R is SSR's colour times OneOverPreExposure and the specular occlusion 1 (our rays have the
+    occlusion); elsewhere the game's (SSR's alpha the game's own at most 1). Found by its structure, as B's: SSR's
+    load and its scaling, the log-space blend to R (FMax, Log, the fsub, the alpha's fmul, the fadd, Exp), R's sum
+    with AmbiguousLightA, that sum's product with the occlusion. A shader of another shape: the diffuse patched alone
+    and our reflections off (logged).
+  - The history over frames as the camera moves: the pixel's surface reprojected by our own copy of the last View (as
+    the screen probes' history: distance and normal checks), the history's R and weight bilinear; a pixel with no
+    history traces this frame whatever its rate (else a disocclusion would wait up to 8 frames). Mirrors' reflections
+    move with their hit, not their surface (Lumen reprojects them by the hit's distance): measured in game first, the
+    hit's reprojection the next step if they smear.
+  - RR's specular hit distance (NPC Motion's guides) is a later step: our two add-ons share only the game's
+    resources now.
+  - Settings: `Reflections` (1 on; needs our ambient light's probes, GiMode 3 or 4), `ReflectionsKey` (0: none; F17
+    in test sessions); the label names them.
+  Checks (before any data):
+  1. Offline, composite_test: the patched composite with SSR as captured prints the game's output bit for bit; with
+     SSR our marker and a colour C (pre-exposed), its specular where the game's specular occlusion is 1 equals the
+     game's with SSR (C, alpha 1) within half-float rounding, and nowhere less than it.
+  2. Offline, probes_test --reflections: the game form's R (still view, Accumulate's output buffer read back) equals the
+     tests' form's within half-float rounding.
+  3. GPU-based validation clean; every other test prints what its baseline printed.
+  4. In game (an open A/B by the key, the label on): the reflections show (the cubemaps' brightness under structures
+     gone, the deck's grazing reflections there), no flicker beyond RR's, no smear on smooth floors as the camera
+     turns (or the hit's reprojection next), and the cost: at most 1.0 ms at the deck and in the market.
+  Built (2026-11-25; `probes_test --reflections`, `captures/specular`, Kalm and the market by day):
+  - The game form (`src/reflections.hpp`): at SampleGI's dispatch, after the screen probes, Begin (the list emptied,
+    the frame's verdict kept for the passes after it, which then read neither the scene's fit nor the sky's level),
+    Classify (each pixel's history moved to this view and decayed, written as this frame's, marked where the pixel
+    traces) and ListRays (in rows of 1,024 groups: 4K's pixels are 129,600 groups of 64, past a dispatch's 65,535 a
+    side); at the composite's dispatch the game's SSR texture copied into our output (a buffer in its rows), Accumulate
+    (the sample into the history, R pre-exposed with our marker over the output where ours has a surface), Remember,
+    and the output copied back into the texture. Every pixel ours does not cover (the sky; every pixel in a frame the
+    probes do not work in) keeps the game's SSR bit for bit. The composite's clones get the specular path while the
+    ini's Reflections is on (the diffuse path alone where it is refused, logged); ReflectionsKey switches ours and the
+    game's (they need our ambient light on); the label has a row for them; the log a line a window and their GPU time
+    at SampleGI and at the composite.
+  - The history as the camera moves: the screen probes' reprojection, shared now (probes_common.hlsli: LastViewPixel,
+    HistoryAgrees), bilinear over the sums (R w and w: a pixel without weight lends no R), its weight times what the
+    view direction's turn at the point since the last view leaves of the lobe's width (twice atan(3 alpha), the
+    half-angle of 75% of GGX's normals: Frostbite's, NRD's GetSpecularLobeHalfAngle); a turn of the camera alone
+    changes no view direction. A pixel without a history traces this frame.
+  - Check 1 (composite_test): PASSED: bit for bit with SSR as captured; ours where the game's specular occlusion is 1
+    (1,079 texels) equal to the game's with SSR (C, 1), nowhere below it (2,073,029 texels with specular).
+  - Check 2: PASSED on both views: R within half rounding on every channel (the largest relative difference 0.00098),
+    our marker on every pixel with a surface, the market's 526,667 sky pixels the game's SSR bit for bit (the captures'
+    own SSR alpha never above 1.5: the marker's premise holds).
+  - Check 3: PASSED: GPU-based validation clean on the reflections' run (the game form's copies and barriers in it)
+    and on the whole suite; every other test prints its baseline's lines but the two the change adds (composite_test's
+    check 7, the log's GPU time line with the reflections' parts).
+  - The light and the noise are the budget run's: rate_h over the reference minus 1 at the median 64 px tile +1.3% on
+    Kalm (+0.5%, +1.4%, +1.4% by class), +0.5% on the market; noise below roughness 0.4 7.7% and 8.4% at the median,
+    14.8% and 17.7% at the 90th percentile (all 7.6% and 8.1%, 15.2% and 17.2%).
+  - The cost offline at 1080p: 0.754 ms (Kalm) and 0.695 ms (the market) a frame, the rays, the history's move, the
+    copies and the sums (the budget run's 0.69 and 0.63 had no history to move and Out's read and write for the
+    output); a frame without a history (the first, after a cut or a switch: every pixel traces) 2.87 and 1.88 ms.
+  - Found on the way: probes_test's run_frames read each frame's output inside the frame's own recording, so it read
+    the frame before (the budget run's noise was 31 frames and the 256 frames' sum before them); fixed. The GiMode=4
+    composite clone was never destroyed with its pipeline; fixed.
 
 **Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
 

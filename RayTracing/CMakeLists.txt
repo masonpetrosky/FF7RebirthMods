@@ -147,14 +147,18 @@ shader(kScreenIntegrateAccumulate screen_probes.hlsl cs_6_5 Integrate SCREEN_INT
 shader(kScreenIntegrateAlong screen_probes.hlsl cs_6_5 Integrate SCREEN_INTEGRATE=1 PIXEL_SAMPLING=1 ACCUMULATE=1
        INTEGRATE_ALONG=1)
 shader(kScreenRemember screen_probes.hlsl cs_6_5 Remember SCREEN_REMEMBER=1)
-# Stage 6, our reflections (src/reflections.hlsl), the tests' form for now: a ray a pixel (one or two traced hits),
-# and the cascades along the reflection.
+# Stage 6, our reflections (src/reflections.hlsl). The tests' own: a ray a pixel (one or two traced hits), and the
+# cascades along the reflection.
 shader(kReflectTrace reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=1 ACCUMULATE=1)
 shader(kReflectTrace2 reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=2 ACCUMULATE=1)
 shader(kReflectAlong reflections.hlsl cs_6_5 Along REFLECT_ALONG=1 ACCUMULATE=1)
-shader(kReflectClassify reflections.hlsl cs_6_5 Classify REFLECT_CLASSIFY=1)  # who traces this frame
+# The game's (src/reflections.cpp): each pixel's rays at a rate by roughness, their sums over frames.
+shader(kReflectBegin reflections.hlsl cs_6_5 Begin REFLECT_BEGIN=1)  # the list emptied, the frame's verdict kept
+shader(kReflectClassify reflections.hlsl cs_6_5 Classify REFLECT_CLASSIFY=1)  # the history moved, who traces
 shader(kReflectRays reflections.hlsl cs_6_5 ListRays REFLECT_RAYS=1)  # their rays, full waves
-shader(kReflectAccumulate reflections.hlsl cs_6_5 Accumulate REFLECT_ACCUMULATE=1 ACCUMULATE=1)  # over frames
+shader(kReflectAccumulate reflections.hlsl cs_6_5 Accumulate REFLECT_ACCUMULATE=1)  # over frames, into the output
+shader(kReflectAccumulateTests reflections.hlsl cs_6_5 Accumulate REFLECT_ACCUMULATE=1 ACCUMULATE=1)  # into Out
+shader(kReflectRemember reflections.hlsl cs_6_5 Remember REFLECT_REMEMBER=1)  # the view kept
 # tests/gi_test.cpp's own passes: the reference and the hit normals.
 shader(kGiReference ../tests/gi_reference.hlsl cs_6_5 Reference REFERENCE=1)
 shader(kGiNormals ../tests/gi_reference.hlsl cs_6_5 Normals NORMALS=1)
@@ -182,6 +186,7 @@ add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp sr
             src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/screen_probes.cpp
+            src/reflections.cpp
             ${CMAKE_CURRENT_BINARY_DIR}/version.rc
             ${SHADER_HEADERS})
 target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR} third_party/reshade third_party/imgui)
@@ -311,4 +316,4 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 # light before its AO (units), and the pass in game form after SampleGI.
 gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp)
 gpu_test(probes_test tests/probes_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
-         src/gi.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/screen_probes.cpp)
+         src/gi.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/screen_probes.cpp src/reflections.cpp)

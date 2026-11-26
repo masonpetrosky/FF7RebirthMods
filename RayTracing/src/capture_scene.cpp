@@ -352,6 +352,13 @@ void Manager::NextPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, Ti
   work->pass_kind = next;
 }
 
+void Manager::BeginPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, TimingKind kind) {
+  std::lock_guard lock(mutex_);
+  if (work->pass_timing != kNoWord) EndTiming(list, work, work->pass_timing, static_cast<TimingKind>(work->pass_kind));
+  work->pass_timing = BeginTiming(list);
+  work->pass_kind = kind;
+}
+
 void Manager::AtPassDone(ID3D12GraphicsCommandList* list, ListWork* work) {
   std::lock_guard lock(mutex_);
   if (work->pass_timing == kNoWord) return;

@@ -208,10 +208,12 @@ class Manager {
   // a light draw (environment instances and the TLAS); kSunPass: the sun's pass in game; kAoPass: the AO's (stage 3);
   // our ambient light's at SampleGI's dispatch (stage 5; these every frame) in its parts: kGiSky its sky (the
   // calibration, every 8th frame, and the level), kGiRays its rays (with the reuse its records, else its light; the
-  // probes' rays), kGiReuse the reuse, kGiBlend the probes' blend, kGiSample each pixel's light from the probes.
+  // probes' rays), kGiReuse the reuse, kGiBlend the probes' blend, kGiSample each pixel's light from the probes; our
+  // reflections' (stage 6): kReflectRays at SampleGI's dispatch (their history moved, the list, the rays), kReflectResolve
+  // at the composite's (the game's SSR copied in, the sums, the copy back).
   enum TimingKind : uint8_t {
     kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kScene, kSunPass, kAoPass, kGiSky, kGiRays,
-    kGiReuse, kGiBlend, kGiSample, kTimingKinds
+    kGiReuse, kGiBlend, kGiSample, kReflectRays, kReflectResolve, kTimingKinds
   };
   // Our CPU work by kind, timed under the lock (the add-on's own times include waiting for it): a list's close, the
   // light draws (the sun's, the AO's), a list's submission, a present; and of them the characters' and props'
@@ -312,6 +314,9 @@ class Manager {
                 SceneView* scene, std::string* why);
   // The pass's timing so far ended (as its kind), the next part's begun as `next` (the ambient light's parts).
   void NextPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, TimingKind next);
+  // A pass's timing begun as `kind` outside the light draws and SampleGI (stage 6's part at the composite's dispatch;
+  // one still running ended first); AtPassDone ends it.
+  void BeginPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, TimingKind kind);
   void AtPassDone(ID3D12GraphicsCommandList* list, ListWork* work);
   // The scene every frame switched on and off (on while the sun's shadows or the AO are ours: the add-on's keys): off,
   // the characters and props are no longer processed every frame (only in a check's frame) and no scene is built, so

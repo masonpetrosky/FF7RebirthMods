@@ -104,12 +104,6 @@ bool SlotProbe(uint i, out uint index) {
   return i < tiles || i - tiles < AdaptiveCount();
 }
 
-uint PackDirection(float3 d) {
-  const uint2 q = uint2(saturate(OctFromDirection(d) * 0.5 + 0.5) * 65535 + 0.5);
-  return q.x | (q.y << 16);
-}
-float3 UnpackDirection(uint v) { return DirectionFromOct(float2(v & 0xFFFFu, v >> 16) / 65535 * 2 - 1); }
-
 struct ScreenProbe {
   uint2 offset;     // its pixel in the view rect
   float3 position;  // its surface point, translated world
@@ -552,27 +546,20 @@ bool History(float3 world, float3 n, out float3 light, out float frames, out flo
   frames = 0;
   spread = 0;
   const uint2 rect = RectSize();
-  const uint4 info = ScreenProbes.Load4(kPrevAt + 96);
-  if (!TemporalOn() || Fresh() || info.y == 0 || info.z != (rect.x | (rect.y << 16))) return false;
-  const float3 p = world + asfloat(ScreenProbes.Load3(kPrevAt + 64));  // the last frame's translated world
-  const float4 c = p.x * asfloat(ScreenProbes.Load4(kPrevAt)) + p.y * asfloat(ScreenProbes.Load4(kPrevAt + 16)) +
-                   p.z * asfloat(ScreenProbes.Load4(kPrevAt + 32)) + asfloat(ScreenProbes.Load4(kPrevAt + 48));
-  if (!(c.w > 0)) return false;
-  const float2 ndc = c.xy / c.w;
-  const float2 f = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * float2(rect) - 0.5;
+  float2 f;
+  float expected;
+  uint parity;
+  if (!TemporalOn() || Fresh() || !LastViewPixel(kPrevAt, world, f, expected, parity)) return false;
   const int2 base = int2(floor(f));
   const float2 a = f - float2(base);
-  const float expected = length(p - asfloat(ScreenProbes.Load3(kPrevAt + 80)));
-  const uint read_at = kHistoryAt + (info.x & 1) * rect.x * rect.y * 16;
+  const uint read_at = kHistoryAt + parity * rect.x * rect.y * 16;
   float weights = 0;
   [unroll] for (uint i = 0; i < 4; ++i) {
     const int2 corner = int2(i & 1, i >> 1);
     const int2 q = base + corner;
     if (any(q < 0) || any(q >= int2(rect))) continue;
     const uint4 h = ScreenProbes.Load4(read_at + (q.y * rect.x + q.x) * 16);
-    const float distance = f16tof32(h.z) * 100;  // kept in metres
-    if (!(distance > 0) || abs(distance - expected) > kPlaneShare * expected + kPlaneFloor) continue;
-    if (dot(UnpackDirection(h.w), n) < 0.9) continue;
+    if (!HistoryAgrees(f16tof32(h.z) * 100, expected, UnpackDirection(h.w), n)) continue;  // kept in metres
     const float2 bilinear = lerp(1 - a, a, float2(corner));
     const float w = bilinear.x * bilinear.y;
     light += w * float3(f16tof32(h.x), f16tof32(h.x >> 16), f16tof32(h.y));
@@ -688,15 +675,6 @@ static const float kNoiseShare = 0.02, kLongestHistory = 256;
 
 // Stage B, after Integrate: this frame's view kept for the next frame's History, and the histories' parity turned
 // (what Integrate wrote is read next); none kept in a frame the probes did not work in.
-[numthreads(1, 1, 1)] void Remember() {
-  const uint2 rect = RectSize();
-  const uint parity = ScreenProbes.Load(kPrevAt + 96) & 1;
-  [unroll] for (uint r = 0; r < 4; ++r)
-    ScreenProbes.Store4(kPrevAt + r * 16, asuint(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + r]));
-  ScreenProbes.Store3(kPrevAt + 64, asuint(ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz));
-  ScreenProbes.Store3(kPrevAt + 80, asuint(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz));
-  const bool worked = ProbesWork();
-  ScreenProbes.Store4(kPrevAt + 96, uint4(worked ? parity ^ 1 : parity, worked ? 1 : 0, rect.x | (rect.y << 16), 0));
-}
+[numthreads(1, 1, 1)] void Remember() { RememberView(kPrevAt, ProbesWork()); }
 
 #endif

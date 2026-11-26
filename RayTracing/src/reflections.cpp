@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: MIT
+
+#include "reflections.hpp"
+
+#include <algorithm>
+#include <mutex>
+#include <vector>
+
+#include "compute.hpp"
+#include "kReflectAccumulate.h"
+#include "kReflectAccumulateTests.h"
+#include "kReflectBegin.h"
+#include "kReflectClassify.h"
+#include "kReflectRays.h"
+#include "kReflectRemember.h"
+#include "probes.hpp"
+
+namespace ff7rt::reflections {
+namespace {
+
+// reflections.hlsl's layout: the list's count and the frame's verdict (16 bytes), the last view (128), then a word (the
+// list), 8 bytes (the frame's samples) and two histories of 16 bytes a pixel of the view rect.
+constexpr uint64_t kListAt = 16 + 128, kBytesPerPixel = 4 + 8 + 2 * 16;
+// ListRays's groups (64 threads a listed pixel each) in rows of kRayGroupsWide (a dispatch takes at most 65535 a side;
+// 4K's pixels are 129,600 groups).
+constexpr uint32_t kRayGroupsWide = 1024;
+uint64_t g_max_pixels = 0;
+
+ID3D12PipelineState* g_begin = nullptr;
+ID3D12PipelineState* g_classify = nullptr;
+ID3D12PipelineState* g_rays = nullptr;
+ID3D12PipelineState* g_accumulate = nullptr;
+ID3D12PipelineState* g_accumulate_tests = nullptr;
+ID3D12PipelineState* g_remember = nullptr;
+ID3D12Resource* g_buffer = nullptr;
+// The output (the SSR texture's rows), and those made before it for a smaller texture, kept until Shutdown (a list in
+// flight may still copy through them).
+std::mutex g_output_mutex;
+ID3D12Resource* g_output = nullptr;
+uint64_t g_output_bytes = 0;
+std::vector<ID3D12Resource*> g_old_outputs;
+
+bool Fits(const gi::LightInputs& in) {
+  return g_buffer != nullptr && in.width != 0 && in.height != 0 && in.width <= 3840 && in.height <= 2160 &&
+         uint64_t{in.width} * in.height <= g_max_pixels;
+}
+
+// An output of at least `bytes` (made larger when a texture needs more).
+ID3D12Resource* OutputOf(ID3D12Device* device, uint64_t bytes) {
+  std::lock_guard lock(g_output_mutex);
+  if (g_output != nullptr && bytes <= g_output_bytes) return g_output;
+  ID3D12Resource* made = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, bytes,
+                                             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  if (made == nullptr) return nullptr;
+  made->SetName(L"FF7RT reflections output");
+  if (g_output != nullptr) g_old_outputs.push_back(g_output);
+  g_output = made;
+  g_output_bytes = bytes;
+  return made;
+}
+
+// The inputs of the passes later in the frame (Accumulate, Remember): they read none of the game's descriptors, so
+// SampleGI's tables are not bound (the game may have bound another heap by then).
+gi::LightInputs ResolveInputs(const gi::LightInputs& in, const Settings& settings) {
+  gi::LightInputs k = in;
+  k.depth = k.gbuffer_a = k.gbuffer_b = k.b = {};
+  k.samples_pitch = Pack(settings);
+  return k;
+}
+
+void Barriers(ID3D12GraphicsCommandList* list, ID3D12Resource* a, D3D12_RESOURCE_STATES a_before,
+              D3D12_RESOURCE_STATES a_after, ID3D12Resource* b, D3D12_RESOURCE_STATES b_before,
+              D3D12_RESOURCE_STATES b_after) {
+  D3D12_RESOURCE_BARRIER barriers[2] = {};
+  UINT n = 0;
+  const auto add = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+    if (r == nullptr || before == after) return;
+    D3D12_RESOURCE_BARRIER& t = barriers[n++];
+    t.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    t.Transition.pResource = r;
+    t.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    t.Transition.StateBefore = before;
+    t.Transition.StateAfter = after;
+  };
+  add(a, a_before, a_after);
+  add(b, b_before, b_after);
+  if (n > 0) list->ResourceBarrier(n, barriers);
+}
+
+}  // namespace
+
+uint32_t Pack(const Settings& s) {
+  return (s.smooth_rate & 3u) | ((s.rough_rate & 3u) << 2) | ((s.rougher_rate & 3u) << 24) |
+         (s.smooth_one_hit ? 0x10u : 0u) | (s.rough_one_hit ? 0x20u : 0u) | (s.rougher_one_hit ? 0x40u : 0u) |
+         (std::min(s.smooth_frames, 255u) << 8) | (std::min(s.rough_frames, 255u) << 16) | (s.fresh ? 1u << 26 : 0u);
+}
+
+bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, std::string* error) {
+  Shutdown();
+  ID3D12RootSignature* root = probes::RootSignature();
+  if (root == nullptr) {
+    *error = "the probes are not made";
+    return false;
+  }
+  if (max_width == 0 || max_height == 0 || max_width > 3840 || max_height > 2160) {
+    *error = "a view rect of " + std::to_string(max_width) + " x " + std::to_string(max_height) + " (at most 3840 x 2160)";
+    return false;
+  }
+  g_max_pixels = uint64_t{max_width} * max_height;
+  struct Made {
+    ID3D12PipelineState** pso;
+    const void* code;
+    size_t size;
+    const char* name;
+  };
+  const Made made[] = {
+      {&g_begin, kReflectBegin, sizeof(kReflectBegin), "our reflections' start"},
+      {&g_classify, kReflectClassify, sizeof(kReflectClassify), "our reflections' history and list"},
+      {&g_rays, kReflectRays, sizeof(kReflectRays), "our reflections' rays"},
+      {&g_accumulate, kReflectAccumulate, sizeof(kReflectAccumulate), "our reflections' sums"},
+      {&g_accumulate_tests, kReflectAccumulateTests, sizeof(kReflectAccumulateTests),
+       "our reflections' sums (tests' form)"},
+      {&g_remember, kReflectRemember, sizeof(kReflectRemember), "our reflections' view kept"},
+  };
+  for (const Made& m : made) {
+    *m.pso = compute::MakePipeline(device, root, m.code, m.size, m.name, error);
+    if (*m.pso == nullptr) {
+      Shutdown();
+      return false;
+    }
+  }
+  g_buffer = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kListAt + g_max_pixels * kBytesPerPixel,
+                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  if (g_buffer == nullptr) {
+    *error = "our reflections' buffer";
+    Shutdown();
+    return false;
+  }
+  g_buffer->SetName(L"FF7RT reflections");
+  return true;
+}
+
+void Shutdown() {
+  for (ID3D12PipelineState** p : {&g_begin, &g_classify, &g_rays, &g_accumulate, &g_accumulate_tests, &g_remember}) {
+    compute::Release(*p);
+    *p = nullptr;
+  }
+  compute::Release(g_buffer);
+  g_buffer = nullptr;
+  std::lock_guard lock(g_output_mutex);
+  compute::Release(g_output);
+  g_output = nullptr;
+  g_output_bytes = 0;
+  for (ID3D12Resource* r : g_old_outputs) compute::Release(r);
+  g_old_outputs.clear();
+}
+
+ID3D12Resource* Buffer() { return g_buffer; }
+
+ID3D12Resource* Output() {
+  std::lock_guard lock(g_output_mutex);
+  return g_output;
+}
+
+void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings) {
+  if (!Fits(in)) return;
+  gi::LightInputs k = in;
+  k.samples_pitch = Pack(settings);
+  const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
+  probes::RecordWithProbes(list, k, g_begin, 0, buffer, 1, 1);
+  compute::UavBarrier(list);
+  probes::RecordWithProbes(list, k, g_classify, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
+  compute::UavBarrier(list);
+  const uint32_t groups = static_cast<uint32_t>((uint64_t{in.width} * in.height + 63) / 64);
+  probes::RecordWithProbes(list, k, g_rays, 0, buffer, std::min(groups, kRayGroupsWide),
+                           (groups + kRayGroupsWide - 1) / kRayGroupsWide);
+  compute::UavBarrier(list);
+}
+
+void RecordResolveTests(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
+                        D3D12_GPU_VIRTUAL_ADDRESS out) {
+  if (!Fits(in) || out == 0) return;
+  const gi::LightInputs k = ResolveInputs(in, settings);
+  const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
+  probes::RecordWithProbes(list, k, g_accumulate_tests, out, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
+  compute::UavBarrier(list);
+  probes::RecordWithProbes(list, k, g_remember, 0, buffer, 1, 1);
+  compute::UavBarrier(list);
+}
+
+bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
+                   ID3D12Resource* ssr, D3D12_RESOURCE_STATES ssr_state, std::string* why) {
+  if (!Fits(in)) {
+    *why = g_buffer == nullptr ? "not made" : "the view is larger than they were made for";
+    return false;
+  }
+  if (ssr == nullptr) {
+    *why = "no SSR texture";
+    return false;
+  }
+  const D3D12_RESOURCE_DESC desc = ssr->GetDesc();
+  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
+      desc.DepthOrArraySize != 1 ||
+      (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT && desc.Format != DXGI_FORMAT_R16G16B16A16_TYPELESS) ||
+      desc.Width > 0xFFFF || desc.Height > 0xFFFF) {
+    *why = "the SSR texture is not a single-sample 2D R16G16B16A16 texture (format " + std::to_string(desc.Format) +
+           ")";
+    return false;
+  }
+  const uint32_t width = static_cast<uint32_t>(desc.Width), height = desc.Height;
+  const uint32_t pitch = (width * 8 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+  ID3D12Device* device = nullptr;
+  if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) {
+    *why = "no device";
+    return false;
+  }
+  ID3D12Resource* output = OutputOf(device, uint64_t{pitch} * height);
+  device->Release();
+  if (output == nullptr) {
+    *why = "the output buffer was not made";
+    return false;
+  }
+  D3D12_TEXTURE_COPY_LOCATION texture = {};
+  texture.pResource = ssr;
+  texture.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  texture.SubresourceIndex = 0;
+  D3D12_TEXTURE_COPY_LOCATION rows = {};
+  rows.pResource = output;
+  rows.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+  rows.PlacedFootprint.Offset = 0;
+  rows.PlacedFootprint.Footprint = {desc.Format, width, height, 1, pitch};
+  // The game's SSR into the output, so that every pixel ours does not cover keeps it.
+  Barriers(list, ssr, ssr_state, D3D12_RESOURCE_STATE_COPY_SOURCE, output, D3D12_RESOURCE_STATE_COMMON,
+           D3D12_RESOURCE_STATE_COPY_DEST);
+  list->CopyTextureRegion(&rows, 0, 0, 0, &texture, nullptr);
+  Barriers(list, output, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+           D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON);
+  gi::LightInputs k = ResolveInputs(in, settings);
+  k.out_pitch = (pitch / 8) | (height << 16);  // the output's pixels a row and its rows (reflections.hlsl, Accumulate)
+  const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
+  probes::RecordWithProbes(list, k, g_accumulate, output->GetGPUVirtualAddress(), buffer, (in.width + 7) / 8,
+                           (in.height + 7) / 8);
+  compute::UavBarrier(list);
+  probes::RecordWithProbes(list, k, g_remember, 0, buffer, 1, 1);
+  compute::UavBarrier(list);
+  // Ours back into the texture, which is left as it was found.
+  Barriers(list, output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE, ssr,
+           D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+  list->CopyTextureRegion(&texture, 0, 0, 0, &rows, nullptr);
+  Barriers(list, ssr, D3D12_RESOURCE_STATE_COPY_DEST, ssr_state, output, D3D12_RESOURCE_STATE_COPY_SOURCE,
+           D3D12_RESOURCE_STATE_COMMON);
+  return true;
+}
+
+}  // namespace ff7rt::reflections

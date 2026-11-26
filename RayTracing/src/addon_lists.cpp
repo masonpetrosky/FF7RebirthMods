@@ -38,6 +38,9 @@ void OnResetCommandList(command_list* cmd_list) {
   data->ao = nullptr;
   data->ao_state = D3D12_RESOURCE_STATE_COMMON;
   data->ao_pending = false;
+  data->ssr_texture = nullptr;
+  data->ssr_state = D3D12_RESOURCE_STATE_COMMON;
+  data->reflections_pending = false;
   data->drawn_lamps.clear();
   data->viewport_count = data->scissor_count = 0;
   data->view_address = data->view_key = 0;
@@ -130,7 +133,8 @@ D3D12_RESOURCE_STATES StatesOf(resource_usage usage) {
 
 }  // namespace
 
-// Also: the light attenuation texture's and the AO texture's states after the game's barriers on them.
+// Also: the light attenuation texture's, the AO texture's and the SSR texture's states after the game's barriers on
+// them.
 void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage*,
                const resource_usage* new_states) {
   auto* data = cmd_list->get_private_data<CommandListData>();
@@ -141,6 +145,7 @@ void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources
     if (data->work.depth.depth != nullptr && r == data->work.depth.depth) data->work.depth_touched = true;
     if (r == data->attenuation && new_states != nullptr) data->attenuation_state = StatesOf(new_states[i]);
     if (r == data->ao && new_states != nullptr) data->ao_state = StatesOf(new_states[i]);
+    if (r == data->ssr_texture && new_states != nullptr) data->ssr_state = StatesOf(new_states[i]);
   }
 }
 

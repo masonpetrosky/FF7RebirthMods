@@ -62,6 +62,19 @@ float HalfToFloat(uint16_t h) {
   return sign != 0 ? -value : value;
 }
 
+// A float as a half, rounded to the nearest (zero and the normal range: the colours and alphas the checks write).
+uint16_t FloatToHalf(float value) {
+  uint32_t bits = 0;
+  memcpy(&bits, &value, 4);
+  const uint32_t sign = (bits >> 16) & 0x8000u;
+  const int exponent = static_cast<int>((bits >> 23) & 0xFF) - 127 + 15;
+  if ((bits & 0x7FFFFFFFu) == 0 || exponent <= 0) return static_cast<uint16_t>(sign);
+  if (exponent >= 31) return static_cast<uint16_t>(sign | 0x7C00u);
+  uint32_t half = sign | (static_cast<uint32_t>(exponent) << 10) | ((bits >> 13) & 0x3FFu);
+  if ((bits & 0x1FFFu) > 0x1000u || ((bits & 0x1FFFu) == 0x1000u && (half & 1u))) ++half;  // to the nearest, ties even
+  return static_cast<uint16_t>(half);
+}
+
 float Channel(const std::vector<uint8_t>& image, size_t texel, int c) {
   uint16_t h;
   memcpy(&h, image.data() + texel * 8 + c * 2, 2);
@@ -556,6 +569,74 @@ int main(int argc, char** argv) {
                 percentile(ao_open, 0.05), percentile(ao_open, 0.5), percentile(ao_open, 0.95),
                 percentile(ao_shaded, 0.05), percentile(ao_shaded, 0.5), percentile(ao_shaded, 0.95));
     ff7rt::gi::Shutdown();
+  }
+
+  // 7. Stage 6 (docs/plan.md, "Reflections, the game form"): the clone with the specular path (kOurs, reflections). SSR
+  //    as captured: the game's output bit for bit. SSR our marker (alpha 2) with a colour C, pre-exposed: its specular
+  //    (the output less the same with SSR (0, 0, 0, 2)) against the game's with SSR (C, 1) (its output less the same with
+  //    SSR (0, 0, 0, 1)), whose R is C as well: ours has no specular occlusion, so it is nowhere less than the game's, and
+  //    the game's where the occlusion is 1 (the AO texture's and the material's AO both 1), within the output's halves.
+  {
+    std::vector<uint8_t> reflections;
+    if (!ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kOurs, &reflections, &why,
+                                 true)) {
+      std::printf("the specular patch: %s\n", why.c_str());
+      return 1;
+    }
+    const uint32_t ssr_id = composite.TextureAt(0, 9);  // ScreenSpaceReflectionsTexture, t9
+    const std::vector<uint8_t> ssr = composite.TextureTexels(ssr_id);
+    const Difference same = Compare(run(reflections, "the specular patch, SSR the game's"), game);
+    std::printf("the clone with the specular path, SSR as the game left it: %zu texels unlike the game's\n",
+                same.differing);
+    check(same.differing == 0, "the specular path with SSR unmarked is not the game's composite bit for bit");
+    const auto filled = [&](const float rgb[3], float alpha) {
+      std::vector<uint8_t> texels(ssr.size(), 0);
+      uint16_t h[4];
+      for (int c = 0; c < 3; ++c) h[c] = FloatToHalf(rgb[c]);
+      h[3] = FloatToHalf(alpha);
+      for (size_t t = 0; t < texels.size() / 8; ++t) memcpy(texels.data() + t * 8, h, 8);
+      return texels;
+    };
+    const float none[3] = {0, 0, 0};
+    const float colour[3] = {2000 * pre_exposure, 1500 * pre_exposure, 1000 * pre_exposure};
+    std::vector<uint8_t> outputs[4];
+    const struct {
+      const float* rgb;
+      float alpha;
+      bool patched;
+    } runs[4] = {{colour, 2, true}, {none, 2, true}, {colour, 1, false}, {none, 1, false}};
+    for (int i = 0; i < 4; ++i) {
+      if (!composite.SetTexture(ssr_id, filled(runs[i].rgb, runs[i].alpha), &error)) {
+        std::printf("SSR: %s\n", error.c_str());
+        return 1;
+      }
+      outputs[i] = run(runs[i].patched ? reflections : code, "the specular checks");
+    }
+    if (!composite.SetTexture(ssr_id, ssr, &error)) std::printf("SSR: %s\n", error.c_str());
+    const std::vector<uint8_t> ao = composite.TextureTexels(composite.TextureAt(0, 10));  // AmbientOcclusionTexture
+    const auto lum = [](const std::vector<uint8_t>& image, size_t t) {
+      return 0.2126 * Channel(image, t, 0) + 0.7152 * Channel(image, t, 1) + 0.0722 * Channel(image, t, 2);
+    };
+    size_t specular_lit = 0, less = 0, open = 0, open_unlike = 0;
+    double largest = 0;
+    for (size_t t = 0; t < game_texels; ++t) {
+      const double mine = lum(outputs[0], t) - lum(outputs[1], t), theirs = lum(outputs[2], t) - lum(outputs[3], t);
+      const double tolerance = std::ldexp(std::max(lum(outputs[0], t), lum(outputs[2], t)), -9) + 1e-7;
+      if (!(mine > tolerance)) continue;
+      ++specular_lit;
+      less += theirs > mine + tolerance;
+      if (t < ao.size() && t * 4 + 3 < gbuffer_c.size() && ao[t] == 255 && gbuffer_c[t * 4 + 3] == 255) {
+        ++open;
+        const double off = std::fabs(theirs - mine);
+        largest = std::max(largest, off / mine);
+        open_unlike += off > tolerance;
+      }
+    }
+    std::printf("  SSR ours (C, 2) against the game's (C, 1): specular on %zu texels, the game's above ours on %zu; "
+                "where the occlusion is 1 (%zu) unlike on %zu (largest relative difference %.2g)\n",
+                specular_lit, less, open, open_unlike, largest);
+    check(specular_lit > game_texels / 2 && less == 0 && open >= 500 && open_unlike <= open / 10000,
+          "the specular path is not the game's R without its occlusion");
   }
 
   const UINT64 errors = gpu.DebugErrors();

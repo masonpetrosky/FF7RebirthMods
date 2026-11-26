@@ -128,14 +128,12 @@
 #include "kGiPathsOne.h"
 #include "kGiSpecular.h"
 #include "kProbeGather.h"
-#include "kReflectAccumulate.h"
 #include "kReflectAlong.h"
-#include "kReflectClassify.h"
-#include "kReflectRays.h"
 #include "kReflectTrace.h"
 #include "kReflectTrace2.h"
 #include "kProbeGather2.h"
 #include "probes.hpp"
+#include "reflections.hpp"
 #include "screen_probes.hpp"
 #include "view_layout.h"
 
@@ -893,17 +891,20 @@ int main(int argc, char** argv) {
 
   // G-buffer C, the texture the composite's dump binds as GBufferCTexture (its state.txt: Kalm's tex2317, the market's
   // tex2304; the market's first runs read Kalm's name, found none, and the composite's measure came out the probes' own
-  // light): build 5's check 2 and the specular reference read it.
-  std::vector<uint8_t> gbuffer_c;
+  // light): build 5's check 2 and the specular reference read it. And the game's SSR as the composite read it
+  // (ScreenSpaceReflectionsTexture, R16G16B16A16: stage 6's game form starts from it).
+  std::vector<uint8_t> gbuffer_c, ssr_capture;
   {
     std::ifstream state(std::filesystem::path(argv[7]).parent_path() / "state.txt");
     std::string line;
     while (std::getline(state, line)) {
-      const size_t at = line.find("SRV GBufferCTexture"), tex = line.find(" tex");
-      if (at == std::string::npos || tex == std::string::npos) continue;
+      const bool c = line.find("SRV GBufferCTexture") != std::string::npos;
+      const bool ssr = line.find("SRV ScreenSpaceReflectionsTexture") != std::string::npos;
+      const size_t tex = line.find(" tex");
+      if ((!c && !ssr) || tex == std::string::npos) continue;
       const std::string id = line.substr(tex + 4, line.find(' ', tex + 4) - (tex + 4));
-      gbuffer_c = ff7rt::test::ReadFile(std::filesystem::path(argv[7]).parent_path() / ("tex" + id + "_s0_m0.bin"));
-      break;
+      (c ? gbuffer_c : ssr_capture) =
+          ff7rt::test::ReadFile(std::filesystem::path(argv[7]).parent_path() / ("tex" + id + "_s0_m0.bin"));
     }
   }
 
@@ -1579,8 +1580,9 @@ int main(int argc, char** argv) {
   // reference pixel in rows of ref_w, <prefix>_<name>.bin, for tools/specular_compare.py against the specular
   // reference: h1 and h2 (a ray a pixel a frame, one or two traced hits, over 256 frames: the ratio of sums), along
   // (the cascades along the reflection), screen (the screen probes along it, 64 frames), and each pixel's own rays at a
-  // rate by roughness, their sums kept over frames (Classify, Rays, Accumulate), each over 256 frames, with its noise
-  // over the next 32 frames and its cost.
+  // rate by roughness, their sums kept over frames, as the game runs them (src/reflections.hpp), each over 256 frames,
+  // with its noise over the next 32 frames and its cost; then "Reflections, the game form"'s check 2 (the game form
+  // into an R16G16B16A16 texture holding the game's SSR as captured, against the tests' form) and its cost.
   if (!reflections.empty()) {
     ID3D12PipelineState* factor_pso = pso(kGiFactor, sizeof(kGiFactor), "the game's specular factor");
     ID3D12Resource* c_buffer = gbuffer_c.size() >= pixels * 4 ? gpu.Default(gbuffer_c.data(), pixels * 4) : nullptr;
@@ -1608,12 +1610,6 @@ int main(int argc, char** argv) {
     ID3D12PipelineState* trace1 = make(kReflectTrace, sizeof(kReflectTrace), "our reflections, one hit");
     ID3D12PipelineState* trace2 = make(kReflectTrace2, sizeof(kReflectTrace2), "our reflections, two hits");
     ID3D12PipelineState* along = make(kReflectAlong, sizeof(kReflectAlong), "the cascades along the reflection");
-    ID3D12PipelineState* classify = make(kReflectClassify, sizeof(kReflectClassify), "our reflections' list");
-    ID3D12PipelineState* rays_pso = make(kReflectRays, sizeof(kReflectRays), "our reflections' rays");
-    ID3D12PipelineState* accumulate = make(kReflectAccumulate, sizeof(kReflectAccumulate), "our reflections' sums");
-    const size_t rays_bytes = 16 + pixels * 20;  // src/reflections.hlsl: the list, this frame's samples, the sums
-    ID3D12Resource* rays_buffer = gpu.Uav(rays_bytes);
-    ID3D12Resource* rays_zeros = gpu.Upload(std::vector<uint8_t>(rays_bytes, 0));
     // A frame of a way of ours into screen_out (Out: float4 a pixel added), `settings` its samples_pitch.
     using Frame = std::function<void(ID3D12GraphicsCommandList*, ff7rt::gi::LightInputs&)>;
     const auto single = [&](ID3D12PipelineState* state, uint32_t settings) -> Frame {
@@ -1624,31 +1620,21 @@ int main(int argc, char** argv) {
         ff7rt::compute::UavBarrier(list);
       };
     };
-    const auto at_rate = [&](uint32_t settings) -> Frame {
+    // Each pixel's own rays at a rate by roughness, as the game runs them (src/reflections.hpp), the tests' form: R w
+    // and w added into screen_out.
+    const auto at_rate = [&](const ff7rt::reflections::Settings& settings) -> Frame {
       return [&, settings](ID3D12GraphicsCommandList* list, ff7rt::gi::LightInputs& li) {
-        li.samples_pitch = settings;
-        const D3D12_GPU_VIRTUAL_ADDRESS buffer = rays_buffer->GetGPUVirtualAddress();
-        ff7rt::probes::RecordWithProbes(list, li, classify, 0, buffer, (width + 7) / 8, (height + 7) / 8);
-        ff7rt::compute::UavBarrier(list);
-        ff7rt::probes::RecordWithProbes(list, li, rays_pso, 0, buffer, static_cast<uint32_t>((pixels + 63) / 64), 1);
-        ff7rt::compute::UavBarrier(list);
-        ff7rt::probes::RecordWithProbes(list, li, accumulate, screen_out->GetGPUVirtualAddress(), buffer,
-                                        (width + 7) / 8, (height + 7) / 8);
-        ff7rt::compute::UavBarrier(list);
+        ff7rt::reflections::RecordRays(list, li, settings);
+        ff7rt::reflections::RecordResolveTests(list, li, settings, screen_out->GetGPUVirtualAddress());
       };
     };
-    // The sums alone, what the passes cost but the list and the rays.
-    const Frame sums_alone = [&](ID3D12GraphicsCommandList* list, ff7rt::gi::LightInputs& li) {
-      li.samples_pitch = 32u << 8 | 64u << 16;
-      ff7rt::probes::RecordWithProbes(list, li, accumulate, screen_out->GetGPUVirtualAddress(),
-                                      rays_buffer->GetGPUVirtualAddress(), (width + 7) / 8, (height + 7) / 8);
-      ff7rt::compute::UavBarrier(list);
-    };
-    // `frames` frames (each its own random numbers) summed into screen_out, or (each) each frame read back alone.
+    // `frames` frames (each its own random numbers) summed into screen_out, or (each) each frame read back alone, once
+    // its list has run (until 2026-11-25 the read was recorded with the frame, so it took the frame before: the budget
+    // run's noise was 31 frames and the 256 frames' sum before them).
     const auto run_frames = [&](const Frame& frame, uint32_t frames, uint32_t first,
                                 std::vector<std::vector<float>>* each) {
       const uint32_t batch = each != nullptr ? 1 : 8;
-      for (uint32_t f = 0; f < frames; f += batch)
+      for (uint32_t f = 0; f < frames; f += batch) {
         gpu.Run([&](ID3D12GraphicsCommandList* list) {
           if (f == 0 || each != nullptr) {
             list->CopyBufferRegion(screen_out, 0, zeros, 0, pixels * 16);
@@ -1664,8 +1650,9 @@ int main(int argc, char** argv) {
             frame(list, li);
           }
           ff7rt::probes::RecordEnd(list);
-          if (each != nullptr) each->push_back(gpu.ReadArray<float>(screen_out, pixels * 4));
         });
+        if (each != nullptr) each->push_back(gpu.ReadArray<float>(screen_out, pixels * 4));
+      }
       return each != nullptr ? std::vector<float>() : gpu.ReadArray<float>(screen_out, pixels * 4);
     };
     // R at a pixel from a sum (rgb w L, w w), as the composite would show it at the reference's pixel r.
@@ -1791,33 +1778,37 @@ int main(int argc, char** argv) {
                     100.0 * below[1] / std::max<size_t>(1, surface_pixels));
       }
     }
-    // B and C: each pixel's own rays at a rate by roughness, their sums kept over frames (src/reflections.hlsl;
-    // samples_pitch, below). Each from a cleared buffer: 256 frames summed, then the noise of the 32 after, then the
-    // cost.
-    if (classify != nullptr && rays_pso != nullptr && accumulate != nullptr) {
+    // B and C, the module's passes (src/reflections.hpp; the rates and the history's length its Settings), each from a
+    // cleared buffer: 256 frames summed, then the noise of the 32 after, then the cost. "Reflections at budget" chose
+    // rate_h (the Settings' defaults) among six (docs/plan.md); every pixel every frame, its bound, stays beside it.
+    std::string reflect_error;
+    const bool reflect_made = ff7rt::reflections::Initialize(gpu.device, width, height, &reflect_error);
+    check(reflect_made, "our reflections' passes not made: " + reflect_error);
+    if (reflect_made) {
+      ID3D12Resource* reflect_buffer = ff7rt::reflections::Buffer();
+      const size_t reflect_bytes = static_cast<size_t>(reflect_buffer->GetDesc().Width);
+      ID3D12Resource* reflect_zeros = gpu.Upload(std::vector<uint8_t>(reflect_bytes, 0));
+      const auto clear_reflections = [&]() {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          list->CopyBufferRegion(reflect_buffer, 0, reflect_zeros, 0, reflect_bytes);
+        });
+      };
       struct Variant {
         const char* name;
-        uint32_t settings;
+        ff7rt::reflections::Settings settings;
         const char* what;
       };
-      // Settings: rates (bits 0-1 the smooth, 2-3 the rough below 0.6, 24-25 above: 0 every frame, 1 a checkerboard, 2
-      // one frame in four, 3 one in eight), one hit (bit 4 the smooth, 5 the rough, 6 the rougher), history frames
-      // (bits 8-15 the smooth, 16-23 the rough).
+      ff7rt::reflections::Settings every_frame;
+      every_frame.smooth_rate = every_frame.rough_rate = every_frame.rougher_rate = 0;
+      every_frame.smooth_frames = every_frame.rough_frames = 32;
+      const ff7rt::reflections::Settings game_settings;
       const Variant variants[] = {
-          {"rate_all", 32u << 8 | 32u << 16, "every pixel every frame, two hits, 32 frames kept"},
-          {"rate_c", 1 | 2u << 2 | 2u << 24 | 32u << 8 | 64u << 16,
-           "smooth every other frame; rough one frame in four; two hits; 32 and 64 kept"},
-          {"rate_e", 1 | 2u << 2 | 3u << 24 | 0x40u | 32u << 8 | 64u << 16,
-           "smooth every other frame; rough one in four, rougher one in eight with one hit; 32 and 64 kept"},
-          {"rate_f", 1 | 2u << 2 | 3u << 24 | 32u << 8 | 64u << 16,
-           "smooth every other frame; rough one in four, rougher one in eight; two hits; 32 and 64 kept"},
-          {"rate_g", 1 | 3u << 2 | 3u << 24 | 32u << 8 | 96u << 16,
-           "smooth every other frame; rough and rougher one in eight; two hits; 32 and 96 kept"},
-          {"rate_h", 1 | 3u << 2 | 3u << 24 | 48u << 8 | 96u << 16,
-           "smooth every other frame; rough and rougher one in eight; two hits; 48 and 96 kept"},
+          {"rate_all", every_frame, "every pixel every frame, two hits, 32 frames kept"},
+          {"rate_h", game_settings,
+           "the game's: smooth every other frame; rough and rougher one in eight; two hits; 48 and 96 kept"},
       };
       for (const Variant& variant : variants) {
-        gpu.Run([&](ID3D12GraphicsCommandList* list) { list->CopyBufferRegion(rays_buffer, 0, rays_zeros, 0, rays_bytes); });
+        clear_reflections();
         const Frame variant_frame = at_rate(variant.settings);
         write_ours(variant.name, run_frames(variant_frame, 256, 13000, nullptr));
         std::vector<std::vector<float>> frames;
@@ -1825,13 +1816,164 @@ int main(int argc, char** argv) {
         noise(variant.what, frames);
         if (!gbv) std::printf("  %s: %.3f ms a frame (the rays and the sums)\n", variant.what, cost(variant_frame));
       }
-      if (!gbv) std::printf("  the sums alone (no list, no rays): %.3f ms a frame\n", cost(sums_alone));
+      // The sums alone: what the passes cost but the history's move, the list and the rays.
+      const Frame sums_alone = [&](ID3D12GraphicsCommandList* list, ff7rt::gi::LightInputs& li) {
+        ff7rt::reflections::RecordResolveTests(list, li, game_settings, screen_out->GetGPUVirtualAddress());
+      };
+      if (!gbv) std::printf("  the sums alone (no history moved, no list, no rays): %.3f ms a frame\n", cost(sums_alone));
+
+      // "Reflections, the game form", check 2: the game form (RecordResolve: the game's SSR as captured copied into the
+      // output, ours over it, copied back into an R16G16B16A16 texture in the state the composite reads it in) against
+      // the tests' form on the same frame, 31 frames from a cleared buffer before it in each: R within half rounding
+      // wherever the tests' form has weight, our marker there, and every pixel without it the game's SSR bit for bit.
+      check(ssr_capture.size() >= pixels * 8, "no SSR texture in the composite's dump: the game form's check");
+      if (ssr_capture.size() >= pixels * 8) {
+        D3D12_HEAP_PROPERTIES heap = {};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC td = {};
+        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        td.Width = width;
+        td.Height = height;
+        td.DepthOrArraySize = 1;
+        td.MipLevels = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1;
+        ID3D12Resource* texture = nullptr;
+        check(SUCCEEDED(gpu.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &td,
+                                                            D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                            IID_PPV_ARGS(&texture))),
+              "the game form's texture not made");
+        const uint32_t row_pitch = (width * 8 + 255) & ~255u;
+        std::vector<uint8_t> rows(size_t{row_pitch} * height, 0);
+        for (uint32_t y = 0; y < height; ++y)
+          memcpy(rows.data() + size_t{y} * row_pitch, ssr_capture.data() + size_t{y} * width * 8, size_t{width} * 8);
+        ID3D12Resource* staging = gpu.Upload(rows);
+        ID3D12Resource* read_rows = gpu.Uav(rows.size());
+        const auto footprint = [&](ID3D12Resource* buffer) {
+          D3D12_TEXTURE_COPY_LOCATION l = {};
+          l.pResource = buffer;
+          l.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+          l.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, 1, row_pitch};
+          return l;
+        };
+        D3D12_TEXTURE_COPY_LOCATION subresource = {};
+        subresource.pResource = texture;
+        subresource.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        if (texture != nullptr)
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            const D3D12_TEXTURE_COPY_LOCATION from = footprint(staging);
+            list->CopyTextureRegion(&subresource, 0, 0, 0, &from, nullptr);
+            ff7rt::compute::Transition(list, texture, D3D12_RESOURCE_STATE_COPY_DEST,
+                                       D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+          });
+        const Frame tests_frame = at_rate(game_settings);
+        clear_reflections();
+        run_frames(tests_frame, 31, 16000, nullptr);
+        std::vector<std::vector<float>> last;
+        run_frames(tests_frame, 1, 16031, &last);  // its Out alone
+        clear_reflections();
+        run_frames(tests_frame, 31, 16000, nullptr);
+        std::string why = "no texture";
+        bool resolved = false;
+        if (texture != nullptr)
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            ff7rt::probes::RecordBegin(list);
+            list->SetDescriptorHeaps(1, &scene.heap);
+            ff7rt::gi::LightInputs li = in;
+            li.frame = 16031;
+            ff7rt::reflections::RecordRays(list, li, game_settings);
+            resolved = ff7rt::reflections::RecordResolve(list, li, game_settings, texture,
+                                                         D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, &why);
+            ff7rt::probes::RecordEnd(list);
+            ff7rt::compute::Transition(list, texture, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                                       D3D12_RESOURCE_STATE_COPY_SOURCE);
+            const D3D12_TEXTURE_COPY_LOCATION to = footprint(read_rows);
+            list->CopyTextureRegion(&to, 0, 0, 0, &subresource, nullptr);
+          });
+        check(resolved, "the game form not recorded: " + why);
+        const std::vector<uint16_t> game = gpu.ReadArray<uint16_t>(read_rows, rows.size() / 2);
+        const auto half = [](uint16_t h) {
+          const uint32_t sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
+          uint32_t bits = 0;
+          if (e == 0) {
+            float f = static_cast<float>(m) / 1024.0f / 16384.0f;  // subnormal: m x 2^-24
+            memcpy(&bits, &f, 4);
+            bits |= sign;
+          } else {
+            bits = sign | ((e == 31 ? 255u : e + 112u) << 23) | (m << 13);
+          }
+          float f = 0;
+          memcpy(&f, &bits, 4);
+          return f;
+        };
+        size_t ours = 0, weighted = 0, unmarked = 0, kept = 0, changed = 0, far_off = 0, capture_marked = 0;
+        double worst = 0;
+        for (uint32_t y = 0; y < height && resolved && !last.empty(); ++y)
+          for (uint32_t x = 0; x < width; ++x) {
+            const size_t p = size_t{y} * width + x;
+            const uint16_t* g = game.data() + (size_t{y} * row_pitch) / 2 + size_t{x} * 4;
+            const uint16_t* c = reinterpret_cast<const uint16_t*>(ssr_capture.data()) + p * 4;
+            capture_marked += half(c[3]) > 1.5f;
+            const bool marked = half(g[3]) == 2.0f;
+            ours += marked;
+            const float* t = last[0].data() + p * 4;
+            if (t[3] > 0) {
+              ++weighted;
+              if (!marked) {
+                ++unmarked;
+                continue;
+              }
+              for (int k = 0; k < 3; ++k) {
+                const double want = static_cast<double>(t[k]) / t[3] * in.pre_exposure, got = half(g[k]);
+                const double off = std::fabs(got - want) / std::max(std::fabs(want), 1e-3);
+                worst = std::max(worst, off);
+                if (off > 1.0 / 1024 && ++far_off <= 4)  // a half's rounding is at most 1 / 2048 of the value
+                  std::printf("    at %u,%u channel %d: the tests' form %.6g (R w %.6g, w %.6g, pre-exposure %.6g), "
+                              "the game form %.6g (alpha %.3f)\n",
+                              x, y, k, want, t[k], t[3], in.pre_exposure, got, half(g[3]));
+              }
+            } else if (!marked) {
+              const bool same = memcmp(g, c, 8) == 0;
+              kept += same;
+              changed += !same;
+            }
+          }
+        std::printf("  the game form (32nd frame, into the game's SSR as captured): our marker on %zu texels, the "
+                    "tests' form has weight on %zu (of them unmarked %zu; R beyond half rounding on %zu channels, the "
+                    "largest relative difference %.5f); without our marker %zu kept the game's SSR bit for bit, %zu "
+                    "changed; the capture's own alpha above 1.5 on %zu\n",
+                    ours, weighted, unmarked, far_off, worst, kept, changed, capture_marked);
+        check(resolved && weighted > pixels / 2 && unmarked == 0 && far_off == 0 && changed == 0 &&
+                  capture_marked == 0,
+              "the game form's output is not the tests' R with our marker over the game's SSR");
+        // Its cost: a frame of the game form (the rays, the copies and the sums), against the tests' form's above.
+        if (!gbv && texture != nullptr) {
+          const Frame game_frame = [&](ID3D12GraphicsCommandList* list, ff7rt::gi::LightInputs& li) {
+            std::string unused;
+            ff7rt::reflections::RecordRays(list, li, game_settings);
+            ff7rt::reflections::RecordResolve(list, li, game_settings, texture, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                                              &unused);
+          };
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            ff7rt::compute::Transition(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                       D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+          });
+          std::printf("  the game form: %.3f ms a frame (the rays, the game's SSR copied in and out, the sums)\n",
+                      cost(game_frame));
+          // A frame with no history (the first, or after a cut): every surface pixel traces.
+          ff7rt::reflections::Settings fresh = game_settings;
+          fresh.fresh = true;
+          std::printf("  a frame without history (every pixel traces): %.3f ms\n", cost(at_rate(fresh)));
+        }
+        for (ID3D12Resource* r : {texture, staging, read_rows})
+          if (r != nullptr) r->Release();
+      }
+      reflect_zeros->Release();
+      ff7rt::reflections::Shutdown();
     }
     stamps->Release();
     queries->Release();
-    rays_buffer->Release();
-    rays_zeros->Release();
-    for (ID3D12PipelineState* p : {trace1, trace2, along, classify, rays_pso, accumulate})
+    for (ID3D12PipelineState* p : {trace1, trace2, along})
       if (p != nullptr) p->Release();
   }
   // The probes' build 5 (docs/plan.md): the AO's radius follows the probes' spacing (src/ao.hlsl's RadiusAt), the

@@ -340,6 +340,9 @@ void OnDestroyDevice(device*) {
   g_screen_probes_ready = false;  // before the probes: their passes are on the probes' root signature
   g_screen_probes_failed = false;
   ff7rt::screen_probes::Shutdown();
+  g_reflections_ready = false;  // likewise
+  g_reflections_failed = false;
+  ff7rt::reflections::Shutdown();
   g_probes_ready = false;
   ff7rt::probes::Shutdown();
   g_fit_ready = false;
@@ -399,6 +402,11 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
              : quality == kQualityMedium ? " (the screen probes, 32 rays, one bounce traced)."
              : quality == kQualityHigh   ? " (the screen probes, 32 rays, two bounces traced)."
                                          : " (the screen probes, 64 rays, two bounces traced)."));
+  }
+  static bool reflections_key_down = false;
+  if (g_reflections_enabled && KeyPressed(g_reflections_key, reflections_key_down)) {
+    g_reflections_on = !g_reflections_on;
+    Log(reshade::log::level::info, g_reflections_on ? "Reflections: ours (ray traced)." : "Reflections: the game's.");
   }
   static bool probes_test_key_down = false;
   if (g_probes_test_key != 0 && KeyPressed(g_probes_test_key, probes_test_key_down)) {
@@ -662,6 +670,38 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
       last_skipped = skipped;
       last_binds = binds;
     }
+    if (g_gi_enabled && g_reflections_enabled) {
+      // Stage 6's reflections: the game's SSR draws, our rays at SampleGI and the rest at the composite, those skipped.
+      static uint64_t last_ssr = 0, last_rays = 0, last_resolves = 0, last_skipped = 0;
+      std::string reflect_why, specular_why;
+      {
+        std::lock_guard lock(g_reflections_mutex);
+        reflect_why = g_reflections_skip_why;
+        specular_why = g_specular_why;
+      }
+      const uint64_t ssr = g_ssr_draws.load(), rays = g_reflection_rays.load(), resolves = g_reflection_resolves.load(),
+                     skipped = g_reflections_skipped.load();
+      snprintf(line, sizeof(line),
+               "Reflections (stage 6) %s: the game's SSR draws %llu, our rays %llu, ours into its SSR texture %llu, "
+               "skipped %llu%s%s. Pipelines: the game's SSR %u; composite clones with the specular path %u, refused "
+               "it %u%s%s.",
+               !ProbesMode()                      ? "off (they need GiMode 3 or 4)"
+               : g_reflections_failed.load()      ? "not available"
+               : !g_gi_on                         ? "the game's (with the game's ambient light)"
+               : g_reflections_on                 ? "ours"
+                                                  : "the game's",
+               static_cast<unsigned long long>(ssr - last_ssr), static_cast<unsigned long long>(rays - last_rays),
+               static_cast<unsigned long long>(resolves - last_resolves),
+               static_cast<unsigned long long>(skipped - last_skipped), reflect_why.empty() ? "" : " (last: ",
+               reflect_why.empty() ? "" : (reflect_why + ")").c_str(), g_known_ssr.load(), g_specular_clones.load(),
+               g_specular_refused.load(),
+               specular_why.empty() ? "" : ": ", specular_why.c_str());
+      Log(reshade::log::level::info, line);
+      last_ssr = ssr;
+      last_rays = rays;
+      last_resolves = resolves;
+      last_skipped = skipped;
+    }
     {
       // Stage 5's lamps: the window's most drawn and kept, the drops, the draws and reads.
       static uint64_t last_lamp_draws = 0, last_failed = 0;
@@ -776,6 +816,11 @@ void Initialize(HMODULE module) {
   g_ao_key = std::clamp(ReadIniInt(L"RtAoKey", VK_INSERT), 0, 255);
   g_show_state = ReadIniInt(L"ShowState", 0) != 0;
   g_probes_test_key = std::clamp(ReadIniInt(L"ProbesTestKey", 0), 0, 255);
+  // Stage 6: our reflections (the composite's clones patched for the specular path; on unless the ini says no; they
+  // need the probes, GiMode 3 or 4) and the key that switches ours and the game's (0: none).
+  g_reflections_enabled = ReadIniInt(L"Reflections", 1) != 0;
+  g_reflections_on = g_reflections_enabled;
+  g_reflections_key = std::clamp(ReadIniInt(L"ReflectionsKey", 0), 0, 255);
   g_normal_bias = std::clamp(ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
   g_normal_scale = std::clamp(ReadIniFloat(L"NormalScale", 0.002f), 0.0f, 0.1f);
   g_light_bias = std::clamp(ReadIniFloat(L"LightBias", 1.0f), 0.0f, 50.0f);
@@ -824,8 +869,14 @@ void Initialize(HMODULE module) {
                                        " (ProbesLamps)"
                              : g_gi_reuse ? std::string(", one ray a pixel, each pixel's light reused by its neighbours")
                                           : ", " + std::to_string(g_gi_rays) + " rays a pixel, no reuse");
+    const std::string reflections =
+        !g_gi_enabled || !ProbesMode() ? std::string()
+        : g_reflections_enabled
+            ? "; reflections ours (key " + std::to_string(g_reflections_key) +
+                  "): each pixel's GGX rays at a rate by roughness, their sums over frames, into the game's SSR texture"
+            : std::string("; reflections the game's (Reflections=0)");
     Log(reshade::log::level::info, std::string("Loaded, built from commit " FF7RT_COMMIT "; ") + sun + "; " + ambient +
-                                       "; capture " +
+                                       reflections + "; capture " +
                                        (g_capture_enabled ? "on" : "off") + ", survey every " +
                                        std::to_string(g_settings.survey_every) + " frames, rebuilds at most every " +
                                        std::to_string(g_settings.rebuild_frames) + " frames (" +

@@ -1,0 +1,60 @@
+// Stage 6's reflections (src/reflections.hlsl; docs/plan.md, stage 6, "Reflections at budget", "Reflections, the game
+// form"): each pixel's own GGX rays at a rate by its roughness, their sums kept over frames as the camera moves; R, the
+// reflection lobe's pre-filtered radiance the composite multiplies by its specular factor, written into the game's
+// ScreenSpaceReflectionsTexture with our marker, which the composite's clone takes as it is (composite_patch.hpp). Their
+// passes run on the probes' root signature (the cascades bring the light past the traced hits), so they are made after
+// probes::Initialize (again after each).
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <d3d12.h>
+
+#include <cstdint>
+#include <string>
+
+#include "gi.hpp"
+
+namespace ff7rt::reflections {
+
+// Every pass and the buffer, on probes::RootSignature(), for a view rect of at most max_width x max_height (at most
+// 3840 x 2160).
+bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, std::string* error);
+void Shutdown();
+
+// The rays' rates and the history (reflections.hlsl's samples_pitch). Each roughness class's rate: 0 every frame, 1
+// every other frame in a checkerboard, 2 one frame in four, 3 one in eight; the smooth below 0.4, the rough below 0.6,
+// the rougher above. The defaults are "Reflections at budget"'s choice (docs/plan.md: within 2% of the reference at the
+// median 64 px tile in every class, its noise 8-9% a pixel at the median, 0.69 and 0.63 ms offline at 1080p).
+struct Settings {
+  uint32_t smooth_rate = 1, rough_rate = 3, rougher_rate = 3;
+  bool smooth_one_hit = false, rough_one_hit = false, rougher_one_hit = false;  // one traced hit, else two
+  uint32_t smooth_frames = 48, rough_frames = 96;  // the history's length: its sums decay by 1 - 1 / it (0: none)
+  bool fresh = false;  // no history taken this frame (the add-on's first frame after frames without ours)
+};
+uint32_t Pack(const Settings& settings);
+
+// At SampleGI's dispatch in the game, after the probes' update (and the screen probes), between probes::RecordBegin and
+// RecordEnd, with in.fit the scene's fit: the list emptied, each pixel's history moved to this view, the pixels due this
+// frame listed and their rays traced.
+void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings);
+
+// Later in the frame (the game: at the composite's dispatch), the same inputs: each pixel's sample into its history, R
+// written, this frame's view kept for the next.
+// The game form: `ssr` (the game's ScreenSpaceReflectionsTexture, R16G16B16A16, in `ssr_state` now) copied into our
+// output, R pre-exposed with our marker written over it at each pixel ours covers (not the sky; none in a frame the
+// probes do not work in), and the output copied back; the texture left in `ssr_state`. False, with why, when it cannot
+// (nothing recorded then).
+bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
+                   ID3D12Resource* ssr, D3D12_RESOURCE_STATES ssr_state, std::string* why);
+// The tests' form: float4(R w, w) added into `out` instead (in.out_pitch pixels a row).
+void RecordResolveTests(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
+                        D3D12_GPU_VIRTUAL_ADDRESS out);
+
+// The buffer (the tests clear it and read the histories), and the output RecordResolve used last (the SSR texture's
+// rows, R16G16B16A16 at its row pitch, 256-byte aligned).
+ID3D12Resource* Buffer();
+ID3D12Resource* Output();
+constexpr uint32_t kRayPasses = 3, kResolvePasses = 2;  // Begin, Classify, ListRays; Accumulate, Remember
+
+}  // namespace ff7rt::reflections

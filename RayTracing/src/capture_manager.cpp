@@ -1604,7 +1604,8 @@ std::vector<std::string> Manager::Report() {
            "GPU time of our work: %.3f ms a present (surveys at the culling chains %.3f, base pass surveys and decodes "
            "%.3f, cuts %.3f, BLAS builds %.3f, characters and props %.3f, scenes at the light draws %.3f, the sun's "
            "pass %.3f, the AO's %.3f, our ambient light's %.3f: its sky %.3f, rays %.3f, reuse %.3f, the probes' blend "
-           "%.3f, their light at the pixels %.3f); per check (%llu this window): depth sample and rays %.3f ms against %u "
+           "%.3f, their light at the pixels %.3f; our reflections' %.3f: at SampleGI %.3f, at the composite %.3f); per "
+           "check (%llu this window): depth sample and rays %.3f ms against %u "
            "instances, a scene of its own %.3f ms (%llu checks built one); %llu blocks timed. CPU under the capture's "
            "lock, us a present: "
            "list closes %.1f, light draws %.1f, submissions %.1f, presents %.1f; of them the characters' and props' "
@@ -1612,7 +1613,9 @@ std::vector<std::string> Manager::Report() {
            gpu_total, gpu_ms[kChainSurveys], gpu_ms[kBaseSurveys], gpu_ms[kCuts], gpu_ms[kBlasBuilds], gpu_ms[kDraws],
            gpu_ms[kScene], gpu_ms[kSunPass], gpu_ms[kAoPass],
            gpu_ms[kGiSky] + gpu_ms[kGiRays] + gpu_ms[kGiReuse] + gpu_ms[kGiBlend] + gpu_ms[kGiSample], gpu_ms[kGiSky],
-           gpu_ms[kGiRays], gpu_ms[kGiReuse], gpu_ms[kGiBlend], gpu_ms[kGiSample], checks, gpu_ms[kCheck],
+           gpu_ms[kGiRays], gpu_ms[kGiReuse], gpu_ms[kGiBlend], gpu_ms[kGiSample],
+           gpu_ms[kReflectRays] + gpu_ms[kReflectResolve], gpu_ms[kReflectRays], gpu_ms[kReflectResolve], checks,
+           gpu_ms[kCheck],
            last_check_instances_,
            gpu_ms[kTlas],
            static_cast<unsigned long long>(own_scenes), d(n.gpu_blocks, o.gpu_blocks), cpu_us[kCpuClose],

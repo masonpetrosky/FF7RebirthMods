@@ -48,6 +48,11 @@ void OnReshadeOverlay(effect_runtime*) {
                                                       : kQualityLabels[g_ambient_quality.load() % kQualities])
                         : ProbesMode() ? "ours (the probes)"
                                        : "ours";
+  // Stage 6's reflections, while our ambient light can be on in the probes' modes (they need it).
+  const bool reflections_row = g_gi_enabled && g_reflections_enabled && ProbesMode();
+  const char* reflections = !g_gi_ready || g_reflections_failed || g_specular_clones == 0 ? "not available"
+                            : g_gi_on && g_reflections_on        ? "ours"
+                                                                 : "the game's";
   // Whether our scene fits the view, as a judgement a few frames ago found (scene_fit.hpp).
   ff7rt::scene_fit::Counts fit;
   const bool unfit = g_fit_ready && ff7rt::scene_fit::Read(&fit) && fit.verdict != 0;
@@ -62,10 +67,10 @@ void OnReshadeOverlay(effect_runtime*) {
   if (ImGui::Begin("##FF7RebirthRayTracingState", nullptr, flags)) {
     ImGui::TextUnformatted("Ray tracing");
     // Three columns, each as wide as its widest text and a gap (session 39: the key ran into "ours (the probes)").
-    const int rows = g_gi_enabled ? 3 : 2;
-    const char* whats[3] = {"Sun shadows", "AO", "Ambient light"};
-    const char* states[3] = {sun, ao, ambient};
-    const int keys[3] = {g_sun_key, g_ao_key, g_gi_key};
+    const int rows = g_gi_enabled ? (reflections_row ? 4 : 3) : 2;
+    const char* whats[4] = {"Sun shadows", "AO", "Ambient light", "Reflections"};
+    const char* states[4] = {sun, ao, ambient, reflections};
+    const int keys[4] = {g_sun_key, g_ao_key, g_gi_key, g_reflections_key};
     float what_width = 0, state_width = 0;
     for (int i = 0; i < rows; ++i) {
       what_width = std::max(what_width, ImGui::CalcTextSize(whats[i]).x);
@@ -77,7 +82,7 @@ void OnReshadeOverlay(effect_runtime*) {
       ImGui::SameLine(what_width + gap);
       ImGui::TextUnformatted(states[i]);
       ImGui::SameLine(what_width + state_width + 2 * gap);
-      ImGui::TextUnformatted(KeyName(keys[i]).c_str());
+      ImGui::TextUnformatted(keys[i] != 0 ? KeyName(keys[i]).c_str() : "no key");
     }
     if (unfit && any_ours) ImGui::TextUnformatted("This view: the game's (our scene does not fit it)");
     const uint32_t state = g_probes_test_state.load(std::memory_order_relaxed);
