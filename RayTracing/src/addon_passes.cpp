@@ -480,7 +480,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
             static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
             ff7rt::probes::RecordPixelGuided(list, pixel_in, last_frame.exchange(data.view_frame) + 1 != data.view_frame);
           } else {
-            ff7rt::probes::RecordPixelLight(list, pixel_in, 1, g_rr_hits);
+            ff7rt::probes::RecordPixelLight(list, pixel_in, 1, g_rr_hits, 0,
+                                            g_rr_character_rays_on.load(std::memory_order_relaxed) ? g_rr_character_rays : 0);
           }
         } else if (ScreenProbesShown() && Made(g_screen_probes_made, dev, width, height)) {
           // GiMode=4: the screen probes write B (their own history taken afresh after a frame without them).

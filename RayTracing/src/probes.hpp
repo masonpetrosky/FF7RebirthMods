@@ -114,10 +114,10 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
 // RootSignature() (the add-on never makes it).
 // The RR form of our ambient light ("Every effect as NVIDIA intends", docs/plan.md, stage 6; probes.hlsl, PixelLight):
 // each pixel's own `rays` rays (white noise a pixel, `in.frame` and ray; `hits` traced hits, 1 or 2, the cascades
-// past them) into B with our marker, or float4(E / pi, 1) added into `out` (the tests'). After RecordBlend, as
-// RecordSample.
+// past them) into B with our marker, or float4(E / pi, 1) added into `out` (the tests'); `character_rays` (0: `rays`)
+// where the camera sees a character or prop (session 54: their dots). After RecordBlend, as RecordSample.
 void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
-                      D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+                      D3D12_GPU_VIRTUAL_ADDRESS out = 0, uint32_t character_rays = 0);
 
 // ReSTIR GI for the RR form's ambient light (docs/plan.md, stage 6, "ReSTIR GI for the RR form"; probes.hlsl,
 // RestirInitial, RestirShade): each pixel's ray as RecordPixelLight's, its sample kept in a reservoir, reused from the

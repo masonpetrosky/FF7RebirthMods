@@ -209,6 +209,7 @@ int main(int argc, char** argv) {
   // each frame's noise (check 2), the light the flares carry (a pixel frame past 10x its tile's mean), the noise's
   // correlations (check 3), and the cost (check 4).
   uint32_t guided_frames = 0;
+  uint32_t character_rays = 4;  // --character-rays N: the third mode of --guided, plain rays with N on the characters
   std::string restir_dump;
   float screen_plane = 0;      // --screen-plane X: their plane tolerance's share of the distance (0: the default)
   bool screen_filter = true;   // --screen-no-filter: their harmonics not averaged with their neighbours'
@@ -293,6 +294,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--restir-long" && i + 1 < argc)
       restir_long = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--restir-dump" && i + 1 < argc) restir_dump = argv[++i];
+    if (std::string(argv[i]) == "--character-rays" && i + 1 < argc)
+      character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 127));
     if (std::string(argv[i]) == "--guided" && i + 1 < argc)
       guided_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-tag" && i + 1 < argc)
@@ -1947,7 +1950,15 @@ int main(int argc, char** argv) {
     // history its noise and its excess: the share of the reference's pixels at more than 8x the reference in a frame
     // (fireflies and halos alike) and in at least half the 32 frames (what stays: a halo).
     if (guided_frames > 0) {
-      const auto run = [&](bool guided, uint32_t frames, uint32_t first, std::vector<std::vector<float>>* each,
+      // Mode 0 the plain rays, 1 the guided rays, 2 the plain rays with --character-rays on the characters and props.
+      const auto record = [&](ID3D12GraphicsCommandList* list, const ff7rt::gi::LightInputs& li, int mode, bool fresh) {
+        if (mode == 1)
+          ff7rt::probes::RecordPixelGuided(list, li, fresh, screen_out->GetGPUVirtualAddress());
+        else
+          ff7rt::probes::RecordPixelLight(list, li, 1, 2, screen_out->GetGPUVirtualAddress(),
+                                          mode == 2 ? character_rays : 0);
+      };
+      const auto run = [&](int guided, uint32_t frames, uint32_t first, std::vector<std::vector<float>>* each,
                            bool keep) {
         const uint32_t batch = each != nullptr ? 1 : 8;
         for (uint32_t f = 0; f < frames; f += batch) {
@@ -1962,10 +1973,7 @@ int main(int argc, char** argv) {
             for (uint32_t g = f; g < std::min(f + batch, frames); ++g) {
               ff7rt::gi::LightInputs li = in;
               li.frame = (first + g) & 0xFFFFu;
-              if (guided)
-                ff7rt::probes::RecordPixelGuided(list, li, g == 0 && !keep, screen_out->GetGPUVirtualAddress());
-              else
-                ff7rt::probes::RecordPixelLight(list, li, 1, 2, screen_out->GetGPUVirtualAddress());
+              record(list, li, guided, g == 0 && !keep);
             }
             ff7rt::probes::RecordEnd(list);
           });
@@ -1992,6 +2000,9 @@ int main(int argc, char** argv) {
           }
         for (size_t t = 0; t < tile.size(); ++t) tile[t] /= std::max(1u, tile_n[t]);
         double all[2] = {}, hot[2] = {}, n[2] = {}, hot_n[2] = {};
+        // The characters' and props' by Unreal's shading model (G-buffer B's alpha, its low 4 bits).
+        static const std::vector<uint8_t> gbuffer_b_bytes = ff7rt::test::ReadFile(argv[6]);
+        double m_n[16] = {}, m_hot_n[16] = {}, m_all[16] = {}, m_hot[16] = {};
         for (const auto& v : frames)
           for (uint32_t y = 0; y < height; ++y)
             for (uint32_t x = 0; x < width; ++x) {
@@ -2002,24 +2013,40 @@ int main(int argc, char** argv) {
               const double tm = tile[size_t{y / kT} * tx + x / kT];
               all[who] += l;
               n[who] += 1;
+              const uint32_t model = p * 4 + 3 < gbuffer_b_bytes.size() ? gbuffer_b_bytes[p * 4 + 3] & 15u : 0u;
+              if (who == 1) {
+                m_all[model] += l;
+                m_n[model] += 1;
+              }
               if (tm > 0 && l > 10 * tm) {
                 hot[who] += l;
                 hot_n[who] += 1;
+                if (who == 1) {
+                  m_hot[model] += l;
+                  m_hot_n[model] += 1;
+                }
               }
             }
         std::printf("  %s: the flares (past 10x their tile's mean) %.3f%% of the pixel frames carrying %.1f%% of the light; "
                     "the characters and props %.3f%%, %.1f%%\n",
                     what, 100 * hot_n[0] / std::max(1.0, n[0]), 100 * hot[0] / std::max(1e-9, all[0]),
                     100 * hot_n[1] / std::max(1.0, n[1]), 100 * hot[1] / std::max(1e-9, all[1]));
+        for (int m = 0; m < 16; ++m)
+          if (m_n[m] > 1000 * frames.size() / 64.0)
+            std::printf("    the characters' and props' shading model %d: %.0f pixels, flares %.3f%% of their frames "
+                        "carrying %.1f%% of their light\n",
+                        m, m_n[m] / frames.size(), 100 * m_hot_n[m] / m_n[m], 100 * m_hot[m] / std::max(1e-9, m_all[m]));
       };
-      for (int guided = 0; guided < 2; ++guided) {
-        const char* what = guided ? "the guided rays" : "the plain rays";
+      for (int guided = 0; guided < 3; ++guided) {
+        char mode_name[64];
+        std::snprintf(mode_name, sizeof(mode_name), "the plain rays, %u on the characters", character_rays);
+        const char* what = guided == 1 ? "the guided rays" : guided == 2 ? mode_name : "the plain rays";
         char line[160];
         std::snprintf(line, sizeof(line), "%s over %u frames", what, guided_frames);
-        fitting_report(line, run(guided != 0, guided_frames, 43000, nullptr, false), false);
-        run(guided != 0, 16, 45000, nullptr, false);  // the guides built
+        fitting_report(line, run(guided, guided_frames, 43000, nullptr, false), false);
+        run(guided, 16, 45000, nullptr, false);  // the guides built
         std::vector<std::vector<float>> each;
-        run(guided != 0, 64, 45016, &each, true);
+        run(guided, 64, 45016, &each, true);
         pixel_noise(what, each);
         flares(what, each);
         independence(what, each);
@@ -2039,10 +2066,7 @@ int main(int argc, char** argv) {
               for (uint32_t g = 0; g < 16; ++g) {
                 ff7rt::gi::LightInputs li = in;
                 li.frame = (47000 + round * 16 + g) & 0xFFFFu;
-                if (guided)
-                  ff7rt::probes::RecordPixelGuided(list, li, false, screen_out->GetGPUVirtualAddress());
-                else
-                  ff7rt::probes::RecordPixelLight(list, li, 1, 2, screen_out->GetGPUVirtualAddress());
+                record(list, li, guided, false);
               }
               list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 1);
               ff7rt::probes::RecordEnd(list);

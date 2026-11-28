@@ -451,7 +451,18 @@ float GuideFineShare(SurfaceRays s, uint k) {
   }
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
-  const uint rays = max(rays_and_frame & 0x7FFFu, 1u), frame = rays_and_frame >> 16;
+  // rays_and_frame's bits 0-7: the rays a pixel; 8-14: on the characters and props, where Ray Reconstruction keeps
+  // little history (they move, if only by breathing) and a rare bright ray shows as a dot (session 54), that many
+  // instead (0: the same); the camera's ray says which instance the pixel shows.
+  uint rays = max(rays_and_frame & 0xFFu, 1u);
+  const uint frame = rays_and_frame >> 16, character_rays = (rays_and_frame >> 8) & 0x7Fu;
+#if !PIXEL_GUIDED && !GATHER_TAG
+  if (character_rays > 0) {
+    RayQuery<RAY_FLAG_NONE> camera;
+    if (TraceCameraTo(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances)
+      rays = character_rays;
+  }
+#endif
 #if PIXEL_GUIDED
   float total = 0;
   for (uint c = 0; c < kGuideCoarse; ++c) total += GuideCoarseWeight(s, c);

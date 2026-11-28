@@ -3791,8 +3791,21 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   0.9-2.1, the same as ours (0.97-2.16 over nine recordings). Mapped, those spikes sit on what moves (Cloud turning, the
   seated woman's hair, the dancer's dress), with the game's ambient light as with ours: the measure counts animation,
   and none of our effects carries it. Check 5 FAILED for the guided rays (no gain seen, +1.15 ms): RrFormGuided stays
-  0 (the installed ini back to 0); the code stays behind RrGuidedKey. Whether the characters' fireflies of session 51
-  are still there is the user's eye's to say (the plain rays, RR form on).
+  0 (the installed ini back to 0); the code stays behind RrGuidedKey.
+  The dots seen (2026-11-28, the user: "take like 15 screenshots"; `captures/session54/effects/sheet_*.png`, the
+  seated woman at full resolution, frame by frame): with every effect ours, warm bright dots on her hand, ear, knee and
+  hair, a new place each frame; with the game's reflections, AO or sun still there; with the game's ambient light
+  alone gone. So they are our ambient light's. Offline (`--guided` split by Unreal's shading model, G-buffer B's alpha)
+  skin (3) and hair (7) flare no more than cloth (1, 8): 1.37%, 2.0% of their pixel frames against 1.26%, 1.19%. They
+  show on skin and hair because those are bright (pale skin, white hair: a flare x a dark backpack is too dim to see),
+  and on the characters rather than the scenery because RR keeps little history on what moves (the scenery's flares,
+  as many, are averaged away). The flares are the far field: the sky through the hall's openings.
+  More rays on the characters and props (`RrCharacterRays`, the camera's ray telling a character's pixel; F21 key in
+  the test sessions' ini): 4 rays cut the flares' share of their light from 78% to 69% and their noise's 90th
+  percentile to 0.80x, for +1.6 ms offline: not worth it (default 1).
+  Next (brief to write): the characters' far field from the cascades (they hold the light through the openings
+  averaged over many rays), their near field by their own short rays (Lumen's split of screen traces and its world
+  cache), against the path-traced reference on the characters' pixels.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
