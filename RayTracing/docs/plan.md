@@ -3528,6 +3528,17 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
      traced every frame where the cost allows, so Ray Reconstruction takes the temporal work it is trained for.
   3. If what it is given is still too sparse indoors (rays that seldom meet the small bright places), better samples
      per ray, ReSTIR's (b, above), not more filters of ours.
+  After reading NVIDIA's guide whole (docs/recon.md, "NVIDIA's Ray Reconstruction guide against our inputs"): RR
+  assumes every pixel's samples independent of its neighbours' and of its own last frames' (checkerboard rendering
+  and shared patterns named as what to avoid), and recommends ReSTIR DI and GI for hard lighting. So "RR form" is:
+  - Reflections: every pixel one ray every frame (white noise a pixel and frame), no rates, no history, no filter;
+    its R this frame's sample alone; the specular hit distance (FP16, 65504 at the sky) to NPC Motion's evaluation.
+  - Ambient light: each pixel's own rays (the screen probes' step 1, the light gathered at the pixels, one or two
+    traced bounces then the cascades), no screen probes sharing a tile's rays, no temporal filter of ours.
+  - The AO's directions: white noise a pixel and frame in place of the R2 sequence over frames.
+  Each by a test key against today's, in game, at the lamp-lit spot, in The Hold and running on the deck: the steady
+  pixels' share flickering past 0.01 PQ (scenery and people apart), the fireflies, the cost. Then ReSTIR for the
+  rooms if RR's result is still short there.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
