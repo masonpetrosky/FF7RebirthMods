@@ -838,7 +838,7 @@ void Initialize(HMODULE module) {
   g_rr_form = ReadIniInt(L"RrForm", 0) != 0;
   g_rr_form_key = std::clamp(ReadIniInt(L"RrFormKey", 0), 0, 255);
   g_rr_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormHits", 2), 1, 2));
-  g_rr_restir = ReadIniInt(L"RrFormRestir", 1) != 0;
+  g_rr_restir = ReadIniInt(L"RrFormRestir", 0) != 0;
   g_rr_restir_key = std::clamp(ReadIniInt(L"RrRestirKey", 0), 0, 255);
   g_normal_bias = std::clamp(ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
   g_normal_scale = std::clamp(ReadIniFloat(L"NormalScale", 0.002f), 0.0f, 0.1f);

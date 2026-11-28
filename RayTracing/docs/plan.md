@@ -3725,8 +3725,17 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   0.95 / 2.02 against 1.46 / 4.89); 3 reported (next frame 0.22 with the permutation, 0.65 without); 4 PASSED offline
   only with one hit (4.3 ms against the RR form's 4.5 with two; with two hits more). M stays 8 (RTXDI's GI default:
   a change of light shows within ~8 frames); M to 20 was 20% bright only through the fault above and is now unbiased.
-  Next: session 53, build 22 at the same spot, F19 between the plain rays and ReSTIR: the halo gone, the steady
-  pixels' flicker and the characters' fireflies against the plain rays', the user's eye.
+  Session 53 (2026-11-27, build 22, the same spot; `captures/session53/spot_restir`, F19 between ReSTIR and the plain
+  rays, two rounds): the halo GONE. Check 5 FAILED: after Ray Reconstruction ReSTIR flickers more than the plain rays
+  everywhere. The steady pixels past 0.01 PQ 2.5-3.8% against 1.8-1.9% (session 52: 53%); by region the characters
+  5.3-12.1% against 3.8-5.1%, the clutter at the back 1.7-2.2% against 0.4-0.6%, the wall and potted plant at the left
+  0.4-0.8% against 0. The flicker maps show it as slow wavy smears on the plant, the wall round it and the clutter:
+  the reused samples stay correlated (0.22 frame to frame, and between neighbours through the spatial step), and RR,
+  made for independent samples, keeps them as blotches instead of removing them (NoiseAndBias.md's "too stable" in
+  another form); on the characters the temporal step also lacks their motion vectors. So the plain rays stay the RR
+  form's ambient light (RrFormRestir default 0); ReSTIR stays in the code behind RrRestirKey. The characters'
+  fireflies are now to be found at their source: what the rays from the characters' pixels hit when a pixel flares
+  (offline on 9367, every lamp; the suspect is the lamp fittings, lit at Color / max(1, d^2) a few cm from a bulb).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
