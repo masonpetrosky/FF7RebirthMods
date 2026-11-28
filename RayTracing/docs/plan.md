@@ -3736,6 +3736,31 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   form's ambient light (RrFormRestir default 0); ReSTIR stays in the code behind RrRestirKey. The characters'
   fireflies are now to be found at their source: what the rays from the characters' pixels hit when a pixel flares
   (offline on 9367, every lamp; the suspect is the lamp fittings, lit at Color / max(1, d^2) a few cm from a bulb).
+- *What the fireflies are (2026-11-28).* `probes_test --pixel-tag 64` (a tests-only PixelLight, GATHER_TAG: each pixel's
+  one ray, two traced hits, its largest term: the sun or the lamps at a hit, the sky at a miss, the cascades past the
+  last hit; `captures/f9367_runs/pixel_tag*.txt`): a pixel frame past 10x its 64 px tile's mean is a flare. On 9367
+  with the game's evening sky of session 53 (944 556 473 nits): 1.3% of the characters' pixel frames flare and carry
+  78% of their light (the environment 1.1%, 76%). Of the flares' light the sky seen straight through an opening 59%,
+  the sky after a bounce 18%, the sun after a bounce 10%, the cascades 7%, the lamps 2% (the capture's own day sky:
+  the sky 89%). Not the lamp fittings: the hall is lit through its openings, a small bright target cosine rays find
+  by chance.
+- *Rays guided by the screen probes (brief, 2026-11-28).* Lumen's answer to the same problem (Wright 2022: its screen
+  probes' rays importance-sampled by the last frame's radiance) with the rays our screen probes already keep (64 a
+  16 x 16 tile, each its direction and what it brought back; screen_probes.hlsl, Trace): each pixel's one ray drawn by
+  one-sample MIS (Veach's balance heuristic) between the cosine lobe (share c) and a guide: the nearest screen probe's
+  ray cells on its equal-area hemisphere map, each by its light's luminance (a floor so no direction is impossible),
+  a direction uniform within the chosen cell, below the pixel's surface refused (cosine sample then). The estimate
+  L x cos / pi / pdf with pdf = c cos / pi + (1 - c) p_guide: unbiased whatever the guide. The pixel's own white noise
+  stays (RR's independent samples); the screen probes' Trace runs in the RR form for the guide (its light not shown).
+  Checks (before any data), on 9367 every lamp with both skies, two traced hits:
+  1. Unbiased: over 600 frames within 1 point of the plain rays at the median 64 px tile, 2 at the 10th and 90th.
+  2. Flares: the light the characters' flares carry (pixel tags) at most half the plain rays'; each frame's noise at
+     most 0.6x the plain rays' at the median and the 90th percentile, the characters and props too.
+  3. Independence: the noise's correlation with the next frame and the neighbours within +-0.05 (the guide is shared
+     by a tile; its random numbers are not).
+  4. Cost: at most 0.7 ms over the plain rays offline, the screen probes' Trace included.
+  5. In game at session 53's spot: the steady pixels' and the characters' flicker below the plain rays', the halo
+     check of the flicker maps, the user's eye.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

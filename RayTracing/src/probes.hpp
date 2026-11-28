@@ -129,6 +129,10 @@ struct RestirSettings {
 };
 void RecordRestir(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const RestirSettings& settings,
                   D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+// Tests only: each pixel's one ray (PixelLight's, two traced hits) with what its light was, float4 a pixel written into
+// `out`: the light's luminance, the largest term's kind (0 sun, 1 lamps, 2 sky, 3 the cascades) + 4 x its hit, that
+// term's luminance, for the lamps the brightest lamp's distance (cm).
+void RecordPixelTag(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out);
 // The reservoirs' buffer (the tests' reads: kRestirAt's 144 bytes, then the two arrays of 32-byte reservoirs), or null.
 ID3D12Resource* RestirBuffer();
 

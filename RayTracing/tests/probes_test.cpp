@@ -199,6 +199,11 @@ int main(int argc, char** argv) {
   // passes 1e6 and its pixel, then the run again with that pixel's reservoirs (after the temporal step, after the
   // spatial) over the 40 frames before it.
   uint32_t restir_trace = 0;
+  // --pixel-tag N: what the RR form's fireflies are (docs/plan.md, stage 6, session 53): each pixel's one ray (two
+  // traced hits) over N frames for each pixel's mean, then the same frames again: a pixel past 10x its 64 px tile's mean
+  // is a flare, counted by what brought most of its light (the sun, the lamps, the sky, the cascades; the hit) and for
+  // the lamps how far the brightest lamp was; the characters and props apart from the environment.
+  uint32_t pixel_tag = 0;
   std::string restir_dump;
   float screen_plane = 0;      // --screen-plane X: their plane tolerance's share of the distance (0: the default)
   bool screen_filter = true;   // --screen-no-filter: their harmonics not averaged with their neighbours'
@@ -283,6 +288,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--restir-long" && i + 1 < argc)
       restir_long = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--restir-dump" && i + 1 < argc) restir_dump = argv[++i];
+    if (std::string(argv[i]) == "--pixel-tag" && i + 1 < argc)
+      pixel_tag = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--restir-trace" && i + 1 < argc)
       restir_trace = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-light-hits" && i + 1 < argc)
@@ -1749,6 +1756,89 @@ int main(int argc, char** argv) {
                   Percentile(ms, 0.5));
       st->Release();
       q->Release();
+    }
+  }
+  if (!lamp_checks && pixel_tag > 0) {
+    const auto tag_frame = [&](uint32_t g) {
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->CopyBufferRegion(screen_out, 0, zeros, 0, pixels * 16);
+        ff7rt::compute::Transition(list, screen_out, D3D12_RESOURCE_STATE_COPY_DEST,
+                                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        ff7rt::probes::RecordBegin(list);
+        list->SetDescriptorHeaps(1, &scene.heap);
+        ff7rt::gi::LightInputs li = in;
+        li.frame = (41000 + g) & 0xFFFFu;
+        ff7rt::probes::RecordPixelTag(list, li, screen_out->GetGPUVirtualAddress());
+        ff7rt::probes::RecordEnd(list);
+      });
+      return gpu.ReadArray<float>(screen_out, pixels * 4);
+    };
+    std::vector<double> mean(pixels, 0.0);
+    for (uint32_t g = 0; g < pixel_tag; ++g) {
+      const std::vector<float> v = tag_frame(g);
+      for (size_t p = 0; p < pixels; ++p) mean[p] += v[p * 4] / pixel_tag;
+    }
+    constexpr uint32_t kT = 64;
+    const uint32_t tx = (width + kT - 1) / kT, ty = (height + kT - 1) / kT;
+    std::vector<double> tile(size_t{tx} * ty, 0.0);
+    std::vector<uint32_t> tile_n(tile.size(), 0);
+    for (uint32_t y = 0; y < height; ++y)
+      for (uint32_t x = 0; x < width; ++x) {
+        const size_t p = size_t{y} * width + x;
+        if (!fits[p]) continue;
+        tile[size_t{y / kT} * tx + x / kT] += mean[p];
+        ++tile_n[size_t{y / kT} * tx + x / kT];
+      }
+    for (size_t t = 0; t < tile.size(); ++t) tile[t] /= std::max(1u, tile_n[t]);
+    // [people][kind + 4 x hit]: flares and their light; lamp distances in bins.
+    double flares[2][8] = {}, flare_light[2][8] = {}, all_light[2] = {}, all_n[2] = {};
+    static const float kBins[] = {5, 10, 25, 50, 100, 200, 1e9};
+    double lamp_bins[2][7] = {};
+    for (uint32_t g = 0; g < pixel_tag; ++g) {
+      const std::vector<float> v = tag_frame(g);
+      for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x) {
+          const size_t p = size_t{y} * width + x;
+          if (!fits[p]) continue;
+          const int who = !facing.empty() && facing[p * 3 + 1] > 1.5f ? 1 : 0;
+          const float* t = v.data() + p * 4;
+          all_light[who] += t[0];
+          all_n[who] += 1;
+          const double tm = tile[size_t{y / kT} * tx + x / kT];
+          if (!(tm > 0) || !(t[0] > 10 * tm)) continue;
+          const int k = std::clamp(static_cast<int>(t[1] + 0.5f), 0, 7);
+          flares[who][k] += 1;
+          flare_light[who][k] += t[0];
+          if ((k & 3) == 1) {
+            int b = 0;
+            while (t[3] > kBins[b]) ++b;
+            lamp_bins[who][b] += 1;
+          }
+        }
+    }
+    static const char* kKinds[] = {"the sun", "the lamps", "the sky", "the cascades"};
+    for (int who = 1; who >= 0; --who) {
+      double n = 0, l = 0;
+      for (int k = 0; k < 8; ++k) {
+        n += flares[who][k];
+        l += flare_light[who][k];
+      }
+      std::printf("  pixel tags, %s: %.3f%% of the pixel frames flare (past 10x their tile's mean), carrying %.1f%% of "
+                  "the light\n",
+                  who ? "the characters and props" : "the environment", 100 * n / std::max(1.0, all_n[who]),
+                  100 * l / std::max(1e-9, all_light[who]));
+      for (int k = 0; k < 8; ++k)
+        if (flares[who][k] > 0)
+          std::printf("    %s at hit %d: %.1f%% of the flares, %.1f%% of their light\n", kKinds[k & 3], k / 4 + 1,
+                      100 * flares[who][k] / n, 100 * flare_light[who][k] / std::max(1e-9, l));
+      double lamps = 0;
+      for (int b = 0; b < 7; ++b) lamps += lamp_bins[who][b];
+      if (lamps > 0)
+        std::printf("    the lamps' flares by the brightest lamp's distance: <5 cm %.1f%%, 5-10 %.1f%%, 10-25 %.1f%%, "
+                    "25-50 %.1f%%, 50-100 %.1f%%, 100-200 %.1f%%, farther %.1f%%\n",
+                    100 * lamp_bins[who][0] / lamps, 100 * lamp_bins[who][1] / lamps, 100 * lamp_bins[who][2] / lamps,
+                    100 * lamp_bins[who][3] / lamps, 100 * lamp_bins[who][4] / lamps, 100 * lamp_bins[who][5] / lamps,
+                    100 * lamp_bins[who][6] / lamps);
     }
   }
   // "ReSTIR GI for the RR form" (docs/plan.md, stage 6): its steps (A: the reservoir and shading alone, which must be

@@ -14,6 +14,10 @@
 // SPDX-License-Identifier: MIT
 
 static const float kLampClearance = 25;  // cm
+#if GATHER_TAG
+// Tests only (probes_test --pixel-tag): the brightest lamp of the last LampsOverPi, its share's luminance and distance.
+static float g_tag_lamp_best = 0, g_tag_lamp_d = 0;
+#endif
 
 // The lamps' irradiance at `hit` (translated world) with normal `n`, over pi: `pre` the View's PreViewTranslation
 // (translated = world + pre), the shadow rays started `bias` (cm) off the hit, against the instances `mask` selects.
@@ -21,6 +25,10 @@ static const float kLampClearance = 25;  // cm
 // build 4: its coming, going or a change of its colour is recent); a lamp with no colour (one gone) lights nothing.
 float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inout bool marked) {
   float3 sum = 0;
+#if GATHER_TAG
+  g_tag_lamp_best = 0;
+  g_tag_lamp_d = 0;
+#endif
   if (lamp_count == 0) return 0;
   // The hit's cell: its first entry and count (no grid: every lamp, in order).
   const uint grid = lamp_count * 64;
@@ -78,6 +86,13 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
       if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) continue;
     }
     sum += b.xyz * (window * spot * nol / max(1.0, d2));
+#if GATHER_TAG
+    const float share = dot(b.xyz, float3(0.2126, 0.7152, 0.0722)) * (window * spot * nol / max(1.0, d2));
+    if (share > g_tag_lamp_best) {
+      g_tag_lamp_best = share;
+      g_tag_lamp_d = d;
+    }
+#endif
   }
   return sum * (1 / 3.14159265);
 }

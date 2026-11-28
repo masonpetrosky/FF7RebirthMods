@@ -405,7 +405,13 @@ uint2 BorderTexel(uint b, uint side) {
     sum += GatherRay(s.origin, s.bias, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state);
   }
   const float3 irradiance = sum / rays;
-#if ACCUMULATE
+#if GATHER_TAG
+  // The tests' tags (one ray): the light's luminance, the largest term's kind + 4 x its hit, its luminance, the lamp's
+  // distance; written, not added.
+  const uint at = (id.y * out_pitch + id.x) * 16;
+  Out.Store4(at, asuint(float4(dot(irradiance, float3(0.2126, 0.7152, 0.0722)), float(g_tag_kind + 4 * g_tag_hop),
+                               g_tag_value, g_tag_d)));
+#elif ACCUMULATE
   const uint at = (id.y * out_pitch + id.x) * 16;
   Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(irradiance, 1)));
 #else

@@ -436,8 +436,30 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
 // `first_mask` the instances it sees (theirs: characters and props too; a character's or prop's back face is taken as
 // a front, the environment's winding test not speaking for them), and `first_sky` false brings back nothing where it
 // reaches the sky (they leave that sky to the composite's reflection captures).
+#if GATHER_TAG
+// Tests only (probes_test --pixel-tag): the ray's largest term (0 the sun at a hit, 1 the lamps at a hit, 2 the sky at
+// a miss, 3 the cascades past the last hit), its luminance, the hit it came at, and for the lamps the brightest lamp's
+// distance from that hit (cm).
+static uint g_tag_kind = 0, g_tag_hop = 0;
+static float g_tag_value = 0, g_tag_d = 0;
+void TagTerm(uint kind, uint hop, float3 term, float d) {
+  const float v = dot(term, float3(0.2126, 0.7152, 0.0722));
+  if (v > g_tag_value) {
+    g_tag_value = v;
+    g_tag_kind = kind;
+    g_tag_hop = hop;
+    g_tag_d = d;
+  }
+}
+#endif
 float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state,
                    out float first_t, out float3 first_normal, uint first_mask = kStatic, bool first_sky = true) {
+#if GATHER_TAG
+  g_tag_kind = 0;
+  g_tag_hop = 0;
+  g_tag_value = 0;
+  g_tag_d = 0;
+#endif
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float3 weight = 1, radiance = 0;
@@ -462,6 +484,9 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     }
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
       if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky;
+#if GATHER_TAG
+      if (sky_on != 0 && (h > 0 || first_sky)) TagTerm(2, h, weight * SkyShare(direction) * sky, 0);
+#endif
       break;
     }
     const float t = query.CommittedRayT();
@@ -490,6 +515,10 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     const float3 lamps = LampsOverPi(hit, normal, bias, kStatic, pre, marked);
 #endif
     radiance += weight * albedo * (sun + lamps);
+#if GATHER_TAG
+    TagTerm(0, h, weight * albedo * sun, 0);
+    TagTerm(1, h, weight * albedo * lamps, g_tag_lamp_d);
+#endif
     weight *= albedo;
     if (h == 0) first_normal = normal;
     if (h + 1 == hits) {
@@ -507,6 +536,9 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
         ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false);
 #endif
       radiance += weight * bounced;
+#if GATHER_TAG
+      TagTerm(3, h, weight * bounced, 0);
+#endif
       break;
     }
     const float u = Random(state), v = 2 * kPi * Random(state);

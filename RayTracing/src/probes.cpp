@@ -14,6 +14,7 @@
 #include "kProbePixel1.h"
 #include "kProbePixel1Accumulate.h"
 #include "kProbePixelAccumulate.h"
+#include "kProbePixelTag.h"
 #include "kProbeRestirInitial.h"
 #include "kProbeRestirInitial1.h"
 #include "kProbeRestirRemember.h"
@@ -69,6 +70,7 @@ ID3D12PipelineState* g_pixel1_accumulate = nullptr;
 // asked: kRestirHeader bytes, then two arrays of 32-byte reservoirs a pixel).
 ID3D12PipelineState* g_restir_initial[2] = {};  // one traced hit, two
 ID3D12PipelineState* g_restir_shade = nullptr;
+ID3D12PipelineState* g_pixel_tag = nullptr;  // tests only (RecordPixelTag)
 ID3D12PipelineState* g_restir_shade_accumulate = nullptr;
 ID3D12PipelineState* g_restir_remember = nullptr;
 ID3D12Resource* g_restir = nullptr;
@@ -292,6 +294,8 @@ void Shutdown() {
       nullptr;
   g_restir_initial[0] = g_restir_initial[1] = g_restir_shade = g_restir_shade_accumulate = g_restir_remember = nullptr;
   g_restir = nullptr;
+  compute::Release(g_pixel_tag);
+  g_pixel_tag = nullptr;
   for (ID3D12Resource* r : g_restir_old) compute::Release(r);
   g_restir_old.clear();
   g_restir_pixels = 0;
@@ -431,6 +435,24 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
   Bind(list, in, g_constants_last, out);
   list->SetPipelineState(out != 0 ? g_sample_accumulate : g_sample);
+  list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+}
+
+void RecordPixelTag(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out) {
+  if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0 || out == 0) return;
+  if (g_pixel_tag == nullptr) {  // tests only: made on first use, released with the others
+    ID3D12Device* device = nullptr;
+    if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) return;
+    std::string error;
+    g_pixel_tag = compute::MakePipeline(device, g_root, kProbePixelTag, sizeof(kProbePixelTag),
+                                        "each pixel's light's tags", &error);
+    device->Release();
+    if (g_pixel_tag == nullptr) return;
+  }
+  gi::LightInputs p = in;
+  p.rays = 1;
+  Bind(list, p, g_constants_last, out);
+  list->SetPipelineState(g_pixel_tag);
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
 }
 
