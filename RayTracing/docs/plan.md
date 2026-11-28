@@ -3969,6 +3969,12 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   (A first timing read 22-41 ms: the game was still running on the GPU; check `nvidia-smi` before timing.) In the
   add-on: RrFormDetail=1 by default, RrDetailKey (F23 in the test sessions' ini). Next: session 59, build 28, the palm
   wall with F23 off and on (15-frame crops).
+- *Session 59 (2026-11-28, build 28 6b57199; `captures/session59`: 16 frames each, `pair_*.png`, `palm_crops.png`,
+  `means.png` with session 58's RR on/off above).* The detail pixels on against off, luminance in boxes over the 16
+  frames: the palm 0.76x (its brightest 1% 0.49 -> 0.32), the right frond's glowing tips gone (brightest 1% 0.039 ->
+  0.016), the rivets' crescents dimmer (0.26 -> 0.18), a plain wall unchanged (1.00x, the control); flicker a little
+  lower everywhere. The wall's corner line not touched (1.10x, brightest 0.81 / 0.84): RR off took it away in
+  session 58, so it is something else we hand RR there than our light's noise. Next: what RR gets at that line.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
