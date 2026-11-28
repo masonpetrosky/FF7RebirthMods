@@ -3744,7 +3744,7 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   the sky after a bounce 18%, the sun after a bounce 10%, the cascades 7%, the lamps 2% (the capture's own day sky:
   the sky 89%). Not the lamp fittings: the hall is lit through its openings, a small bright target cosine rays find
   by chance.
-- *Rays guided by the screen probes (brief, 2026-11-28).* Lumen's answer to the same problem (Wright 2022: its screen
+- *Rays guided by the last frame's rays (brief, 2026-11-28; first planned on the screen probes' rays).* Lumen's answer to the same problem (Wright 2022: its screen
   probes' rays importance-sampled by the last frame's radiance) with the rays our screen probes already keep (64 a
   16 x 16 tile, each its direction and what it brought back; screen_probes.hlsl, Trace): each pixel's one ray drawn by
   one-sample MIS (Veach's balance heuristic) between the cosine lobe (share c) and a guide: the nearest screen probe's
@@ -3761,6 +3761,28 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   4. Cost: at most 0.7 ms over the plain rays offline, the screen probes' Trace included.
   5. In game at session 53's spot: the steady pixels' and the characters' flicker below the plain rays', the halo
      check of the flicker maps, the user's eye.
+  Built (2026-11-28) from the last frame's rays instead of the screen probes' (theirs are kept weighted by their own two
+  strategies; a pixel's own last ray is the light per direction, and costs no ray): src/pixel_guide.hlsli, probes.hlsl
+  GuideBuild (a group a tile: the tile's 256 last rays binned by world direction, each cell's mean luminance blended
+  over frames) and PixelLight with PIXEL_GUIDED (one-sample MIS with the exact cosine density, the mirrored fold
+  included); probes::RecordPixelGuided; `probes_test --guided N` (`captures/f9367_runs/guided*_evening.txt`, 9367,
+  every lamp, the game's evening sky, two traced hits):
+  | | light, median tile (10th, 90th) | noise median / 90th | characters | flares: frames, light | ms |
+  |---|---|---|---|---|---|
+  | plain rays | +6.1% (-0.3, +13.8) | 3.48 / 6.76 | 3.52 / 6.87 | 1.06%, 76% | 4.45 |
+  | 8 x 8 guide, cosine share 0.5 | +6.0% | 3.75 / 6.12 | 3.83 / 6.02 | 1.60%, 72% | 4.87 |
+  | 16 x 16 guide | +6.0% | 3.51 / 5.47 | 3.42 / 5.18 | 1.91%, 66% | 5.03 |
+  | 16 x 16, x the pixel's cosine (Lumen's product), share 0.3 | +5.8% | 3.26 / 5.11 | 3.05 / 4.63 | 1.93%, 62% | 5.96 |
+  | the same, its guide kept 20 frames (0.95) | +5.6% | 3.26 / 5.07 | 3.05 / 4.57 | 1.98%, 62% | 5.98 |
+  | 8 x 8 product | +6.0% | 3.63 / 5.87 | 3.64 / 5.61 | 1.63%, 70% | 4.48 |
+  | 16 x 16 product picked in two steps (8 x 8, then 1 of 4) | +5.7% (+0.5, +13.4) | 3.26 / 5.14 | 3.06 / 4.65 | 1.91%, 62% | 5.59 |
+  The last is built in: check 1 PASSED (within 0.4 points), 3 PASSED (correlations 0.000 and -0.016 as the plain
+  rays'), 2 FAILED (0.94x / 0.76x, the characters 0.87x / 0.68x, against 0.6x; the flares' light 62% against at most
+  38%), 4 FAILED (+1.15 ms against 0.7). A guide kept longer changed nothing: the guide's own noise is not the limit;
+  what is left is out of a first ray's reach (the light found after a bounce, a third of the flares') or finer than a
+  cell (openings seen through railings and pipes). But each flare is ~3x smaller (62% of the light over 2.9% of the
+  characters' pixel frames against 78% over 1.3%), and outliers are what RR handles worst: check 5 decides. In the
+  add-on as RrFormGuided (default 0) behind RrGuidedKey (F20 in the test sessions' ini); ReSTIR, where on, first.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

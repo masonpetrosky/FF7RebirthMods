@@ -129,6 +129,12 @@ struct RestirSettings {
 };
 void RecordRestir(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const RestirSettings& settings,
                   D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+// The RR form's ambient light with guided rays (docs/plan.md, stage 6, "Rays guided by the last frame's rays";
+// probes.hlsl, GuideBuild, PixelLight with PIXEL_GUIDED): each pixel's one ray (two traced hits) drawn from the cosine
+// lobe or its tile's guide, made from the last frame's rays; `fresh`: no guide this frame (the add-on's first frame
+// after one without). Into B, or float4(E / pi, 1) added into `out` (the tests').
+void RecordPixelGuided(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh,
+                       D3D12_GPU_VIRTUAL_ADDRESS out = 0);
 // Tests only: each pixel's one ray (PixelLight's, two traced hits) with what its light was, float4 a pixel written into
 // `out`: the light's luminance, the largest term's kind (0 sun, 1 lamps, 2 sky, 3 the cascades) + 4 x its hit, that
 // term's luminance, for the lamps the brightest lamp's distance (cm).

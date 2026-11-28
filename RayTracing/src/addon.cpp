@@ -420,6 +420,12 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     Log(reshade::log::level::info, g_rr_restir ? "The RR form's ambient light: ReSTIR GI."
                                                : "The RR form's ambient light: each pixel's own ray alone.");
   }
+  static bool rr_guided_key_down = false;
+  if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_guided_key, rr_guided_key_down)) {
+    g_rr_guided = !g_rr_guided;
+    Log(reshade::log::level::info, g_rr_guided ? "The RR form's ambient light: guided rays."
+                                               : "The RR form's ambient light: plain rays.");
+  }
   static bool probes_test_key_down = false;
   if (g_probes_test_key != 0 && KeyPressed(g_probes_test_key, probes_test_key_down)) {
     const uint32_t state = (g_probes_test_state.load() + 1) % kProbesTestStates;
@@ -840,6 +846,8 @@ void Initialize(HMODULE module) {
   g_rr_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormHits", 2), 1, 2));
   g_rr_restir = ReadIniInt(L"RrFormRestir", 0) != 0;
   g_rr_restir_key = std::clamp(ReadIniInt(L"RrRestirKey", 0), 0, 255);
+  g_rr_guided = ReadIniInt(L"RrFormGuided", 0) != 0;
+  g_rr_guided_key = std::clamp(ReadIniInt(L"RrGuidedKey", 0), 0, 255);
   g_normal_bias = std::clamp(ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
   g_normal_scale = std::clamp(ReadIniFloat(L"NormalScale", 0.002f), 0.0f, 0.1f);
   g_light_bias = std::clamp(ReadIniFloat(L"LightBias", 1.0f), 0.0f, 50.0f);

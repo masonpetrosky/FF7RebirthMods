@@ -204,6 +204,12 @@ inline uint32_t g_rr_hits = 2;
 // RrRestirKey switches it (0: none; F19 in the test sessions' ini).
 inline std::atomic<bool> g_rr_restir{false};
 inline int g_rr_restir_key = 0;
+// The RR form's ambient light by guided rays (RrFormGuided=1; docs/plan.md, stage 6, "Rays guided by the last frame's
+// rays"): each pixel's ray drawn from the cosine lobe or its tile's guide made from the last frame's rays (unbiased; its
+// flares ~3x smaller offline), two traced hits only (with RrFormHits=1 the plain rays). RrGuidedKey switches it (0:
+// none; F20 in the test sessions' ini). ReSTIR, where on, comes first.
+inline std::atomic<bool> g_rr_guided{false};
+inline int g_rr_guided_key = 0;
 inline bool RrForm(uint32_t effect) {
   return (g_rr_effects & effect) != 0 && g_rr_form.load(std::memory_order_relaxed);
 }

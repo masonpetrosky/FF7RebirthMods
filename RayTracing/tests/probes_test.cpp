@@ -204,6 +204,11 @@ int main(int argc, char** argv) {
   // is a flare, counted by what brought most of its light (the sun, the lamps, the sky, the cascades; the hit) and for
   // the lamps how far the brightest lamp was; the characters and props apart from the environment.
   uint32_t pixel_tag = 0;
+  // --guided N: the RR form's guided rays (docs/plan.md, stage 6, "Rays guided by the last frame's rays") against the
+  // plain rays, two traced hits: over N frames against the reference (check 1), then 64 frames after 16 for the guides:
+  // each frame's noise (check 2), the light the flares carry (a pixel frame past 10x its tile's mean), the noise's
+  // correlations (check 3), and the cost (check 4).
+  uint32_t guided_frames = 0;
   std::string restir_dump;
   float screen_plane = 0;      // --screen-plane X: their plane tolerance's share of the distance (0: the default)
   bool screen_filter = true;   // --screen-no-filter: their harmonics not averaged with their neighbours'
@@ -288,6 +293,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--restir-long" && i + 1 < argc)
       restir_long = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--restir-dump" && i + 1 < argc) restir_dump = argv[++i];
+    if (std::string(argv[i]) == "--guided" && i + 1 < argc)
+      guided_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-tag" && i + 1 < argc)
       pixel_tag = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--restir-trace" && i + 1 < argc)
@@ -1845,7 +1852,7 @@ int main(int argc, char** argv) {
   // the RR form's light; B: temporal reuse; C: and spatial; C without the permutation), each from a fresh buffer over
   // --restir frames: the light against the reference (check 1), each frame's noise over 32 frames, floored at a tenth
   // of its 64 px tile's (check 2; the characters and props apart), its independence (check 3) and its cost (check 4).
-  if (!lamp_checks && (restir_frames > 0 || restir_long > 0 || restir_trace > 0)) {
+  if (!lamp_checks && (restir_frames > 0 || restir_long > 0 || restir_trace > 0 || guided_frames > 0)) {
     const auto restir_run = [&](const ff7rt::probes::RestirSettings& rs, uint32_t frames, uint32_t first,
                                 std::vector<std::vector<float>>* each, bool keep = false) {
       const uint32_t batch = each != nullptr ? 1 : 8;
@@ -1939,6 +1946,117 @@ int main(int argc, char** argv) {
     // The long run: the light over the N frames against the reference, then over the next 32 frames on the same
     // history its noise and its excess: the share of the reference's pixels at more than 8x the reference in a frame
     // (fireflies and halos alike) and in at least half the 32 frames (what stays: a halo).
+    if (guided_frames > 0) {
+      const auto run = [&](bool guided, uint32_t frames, uint32_t first, std::vector<std::vector<float>>* each,
+                           bool keep) {
+        const uint32_t batch = each != nullptr ? 1 : 8;
+        for (uint32_t f = 0; f < frames; f += batch) {
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            if (f == 0 || each != nullptr) {
+              list->CopyBufferRegion(screen_out, 0, zeros, 0, pixels * 16);
+              ff7rt::compute::Transition(list, screen_out, D3D12_RESOURCE_STATE_COPY_DEST,
+                                         D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            }
+            ff7rt::probes::RecordBegin(list);
+            list->SetDescriptorHeaps(1, &scene.heap);
+            for (uint32_t g = f; g < std::min(f + batch, frames); ++g) {
+              ff7rt::gi::LightInputs li = in;
+              li.frame = (first + g) & 0xFFFFu;
+              if (guided)
+                ff7rt::probes::RecordPixelGuided(list, li, g == 0 && !keep, screen_out->GetGPUVirtualAddress());
+              else
+                ff7rt::probes::RecordPixelLight(list, li, 1, 2, screen_out->GetGPUVirtualAddress());
+            }
+            ff7rt::probes::RecordEnd(list);
+          });
+          if (each != nullptr) each->push_back(gpu.ReadArray<float>(screen_out, pixels * 4));
+        }
+        return each != nullptr ? std::vector<float>() : gpu.ReadArray<float>(screen_out, pixels * 4);
+      };
+      // The light the flares carry: a pixel frame past 10x its 64 px tile's mean (over these frames).
+      const auto flares = [&](const char* what, const std::vector<std::vector<float>>& frames) {
+        std::vector<double> mean(pixels, 0.0);
+        for (const auto& v : frames)
+          for (size_t p = 0; p < pixels; ++p)
+            if (v[p * 4 + 3] > 0) mean[p] += Luminance(v[p * 4], v[p * 4 + 1], v[p * 4 + 2]) / v[p * 4 + 3];
+        constexpr uint32_t kT = 64;
+        const uint32_t tx = (width + kT - 1) / kT, ty = (height + kT - 1) / kT;
+        std::vector<double> tile(size_t{tx} * ty, 0.0);
+        std::vector<uint32_t> tile_n(tile.size(), 0);
+        for (uint32_t y = 0; y < height; ++y)
+          for (uint32_t x = 0; x < width; ++x) {
+            const size_t p = size_t{y} * width + x;
+            if (!fits[p]) continue;
+            tile[size_t{y / kT} * tx + x / kT] += mean[p];
+            tile_n[size_t{y / kT} * tx + x / kT] += static_cast<uint32_t>(frames.size());
+          }
+        for (size_t t = 0; t < tile.size(); ++t) tile[t] /= std::max(1u, tile_n[t]);
+        double all[2] = {}, hot[2] = {}, n[2] = {}, hot_n[2] = {};
+        for (const auto& v : frames)
+          for (uint32_t y = 0; y < height; ++y)
+            for (uint32_t x = 0; x < width; ++x) {
+              const size_t p = size_t{y} * width + x;
+              if (!fits[p] || !(v[p * 4 + 3] > 0)) continue;
+              const int who = !facing.empty() && facing[p * 3 + 1] > 1.5f ? 1 : 0;
+              const double l = Luminance(v[p * 4], v[p * 4 + 1], v[p * 4 + 2]) / v[p * 4 + 3];
+              const double tm = tile[size_t{y / kT} * tx + x / kT];
+              all[who] += l;
+              n[who] += 1;
+              if (tm > 0 && l > 10 * tm) {
+                hot[who] += l;
+                hot_n[who] += 1;
+              }
+            }
+        std::printf("  %s: the flares (past 10x their tile's mean) %.3f%% of the pixel frames carrying %.1f%% of the light; "
+                    "the characters and props %.3f%%, %.1f%%\n",
+                    what, 100 * hot_n[0] / std::max(1.0, n[0]), 100 * hot[0] / std::max(1e-9, all[0]),
+                    100 * hot_n[1] / std::max(1.0, n[1]), 100 * hot[1] / std::max(1e-9, all[1]));
+      };
+      for (int guided = 0; guided < 2; ++guided) {
+        const char* what = guided ? "the guided rays" : "the plain rays";
+        char line[160];
+        std::snprintf(line, sizeof(line), "%s over %u frames", what, guided_frames);
+        fitting_report(line, run(guided != 0, guided_frames, 43000, nullptr, false), false);
+        run(guided != 0, 16, 45000, nullptr, false);  // the guides built
+        std::vector<std::vector<float>> each;
+        run(guided != 0, 64, 45016, &each, true);
+        pixel_noise(what, each);
+        flares(what, each);
+        independence(what, each);
+        if (!gbv) {
+          ID3D12QueryHeap* q = nullptr;
+          const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+          gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&q));
+          ID3D12Resource* st = gpu.Uav(16);
+          UINT64 ticks = 1;
+          gpu.queue()->GetTimestampFrequency(&ticks);
+          std::vector<double> ms;
+          for (int round = 0; round < 6; ++round) {
+            gpu.Run([&](ID3D12GraphicsCommandList* list) {
+              ff7rt::probes::RecordBegin(list);
+              list->SetDescriptorHeaps(1, &scene.heap);
+              list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+              for (uint32_t g = 0; g < 16; ++g) {
+                ff7rt::gi::LightInputs li = in;
+                li.frame = (47000 + round * 16 + g) & 0xFFFFu;
+                if (guided)
+                  ff7rt::probes::RecordPixelGuided(list, li, false, screen_out->GetGPUVirtualAddress());
+                else
+                  ff7rt::probes::RecordPixelLight(list, li, 1, 2, screen_out->GetGPUVirtualAddress());
+              }
+              list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+              ff7rt::probes::RecordEnd(list);
+              list->ResolveQueryData(q, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, st, 0);
+            });
+            const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(st, 2);
+            if (round > 0) ms.push_back(static_cast<double>(t[1] - t[0]) * 1000.0 / ticks / 16);
+          }
+          std::printf("  %s: %.3f ms a frame\n", what, Percentile(ms, 0.5));
+          st->Release();
+          q->Release();
+        }
+      }
+    }
     if (restir_trace > 0) {
       const auto half = [](uint32_t h) {
         const uint32_t e = (h >> 10) & 31u, m = h & 1023u, sign = (h >> 15) & 1u;
@@ -2087,7 +2205,7 @@ int main(int argc, char** argv) {
       }
     }
     for (const RestirVariant& v : restir_variants) {
-      if (restir_long > 0) break;
+      if (restir_long > 0 || restir_frames == 0) break;
       fitting_report(v.what, restir_run(v.settings, restir_frames, 31000, nullptr), false);
       std::vector<std::vector<float>> each;
       restir_run(v.settings, 32 + 16, 33000, &each);  // 16 frames for the history to build, then 32 read

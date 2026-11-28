@@ -134,6 +134,9 @@ shader(kProbePixel probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1)  # the RR form: 
 shader(kProbePixelAccumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 ACCUMULATE=1)  # the same into Out (tests)
 shader(kProbePixel1 probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1)  # ... one traced hit
 shader(kProbePixel1Accumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1 ACCUMULATE=1)
+shader(kProbePixelGuided probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 PIXEL_GUIDED=1)  # the RR form's guided rays
+shader(kProbePixelGuidedAccumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 PIXEL_GUIDED=1 ACCUMULATE=1)
+shader(kProbeGuideBuild probes.hlsl cs_6_5 GuideBuild PROBE_GUIDE_BUILD=1)  # their guides from the last frame's rays
 shader(kProbePixelTag probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 ACCUMULATE=1 GATHER_TAG=1)  # what each ray's light was (tests)
 # ReSTIR GI for the RR form's ambient light (docs/plan.md, stage 6): the sample and temporal reuse, the spatial reuse and
 # shading (into B, or Out for the tests), the view kept.

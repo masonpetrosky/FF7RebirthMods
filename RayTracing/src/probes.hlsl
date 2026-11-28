@@ -384,25 +384,132 @@ uint2 BorderTexel(uint b, uint side) {
 // cosine-weighted rays a ray's light is a sample of E / pi itself. B = PreExposure x their mean with our marker (the
 // screen probes' composite clone: their rays see the occlusion, so no AO on it), or float4(E / pi, 1) added into Out
 // (ACCUMULATE, the tests').
+// PIXEL_GUIDED (docs/plan.md, stage 6, "Rays guided by the last frame's rays"; pixel_guide.hlsli): each ray drawn
+// from the cosine lobe (share kGuideCosine) or the pixel's tile's guide, its light L x the cosine density over the two
+// strategies' mixed density (one-sample MIS, the balance heuristic: unbiased whatever the guide); without a guide the
+// plain rays exactly. The first ray's direction and light kept for the next frame's guide (u9).
 #ifndef GATHER_HITS
 #define GATHER_HITS 2
 #endif
-[numthreads(8, 8, 1)] void PixelLight(uint3 id : SV_DispatchThreadID) {
+#if PIXEL_GUIDED
+#include "pixel_guide.hlsli"
+void GuideRecord(uint2 offset, float3 direction, float luminance) {
+  ScreenProbes.Store2(kGuideRecordsAt + (offset.y * GuideRect().x + offset.x) * 8,
+                      uint2(PackDirection(direction), asuint(luminance)));
+}
+groupshared float g_guide_value[kGuideCells];    // the group's tile's cells (an 8 x 8 group lies in one tile)
+groupshared float3 g_guide_centre[kGuideCells];  // their centres' directions
+groupshared float g_guide_coarse[kGuideCoarse];  // the coarse cells' values (their four cells' sum)
+groupshared float3 g_guide_coarse_centre[kGuideCoarse];
+// A cell's weight for this pixel: its value x the pixel's cosine density at its centre; a coarse cell's likewise.
+float GuideWeight(SurfaceRays s, uint k) { return g_guide_value[k] * CosineDensity(s, g_guide_centre[k]); }
+float GuideCoarseWeight(SurfaceRays s, uint c) { return g_guide_coarse[c] * CosineDensity(s, g_guide_coarse_centre[c]); }
+// The probability of cell k given its coarse cell (by the four cells' weights; alike where none has any).
+float GuideFineShare(SurfaceRays s, uint k) {
+  const uint c = GuideCoarseOf(k);
+  float sum = 0;
+  for (uint j = 0; j < 4; ++j) sum += GuideWeight(s, GuideFine(c, j));
+  return sum > 0 ? GuideWeight(s, k) / sum : 0.25;
+}
+#endif
+[numthreads(8, 8, 1)] void PixelLight(uint3 id : SV_DispatchThreadID, uint t : SV_GroupIndex) {
+#if PIXEL_GUIDED
+  {
+    const uint2 grid = GuideGrid();
+    const uint2 at = min(id.xy / kGuideTile, grid - 1);
+    const uint tile = at.y * grid.x + at.x;
+    const bool fresh = GuideFresh();
+    for (uint k = t; k < kGuideCells; k += 64) {
+      const float v = fresh ? 0 : asfloat(ScreenProbes.Load(GuideValuesAt() + (tile * kGuideCells + k) * 4));
+      g_guide_value[k] = v >= 0 && isfinite(v) ? v : 0;
+      g_guide_centre[k] = GuideDirection((float2(k % kGuideSide, k / kGuideSide) + 0.5) / kGuideSide * 2 - 1);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (t < kGuideCoarse) {
+      float v = 0;
+      for (uint j = 0; j < 4; ++j) v += g_guide_value[GuideFine(t, j)];
+      g_guide_coarse[t] = v;
+      g_guide_coarse_centre[t] =
+          GuideDirection((float2(t % kGuideCoarseSide, t / kGuideCoarseSide) + 0.5) / kGuideCoarseSide * 2 - 1);
+    }
+    GroupMemoryBarrierWithGroupSync();
+  }
+#endif
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   if (id.x >= rect_size.x || id.y >= rect_size.y || !ProbesWork()) return;  // the game's light stays
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   const float device_z = Depth.Load(int3(pixel, 0));
-  if (!(device_z > 0)) return;  // the sky
+  bool valid = device_z > 0;  // not the sky
 #if !ACCUMULATE
-  if (EnvironmentIrradianceB[pixel].a == 0) return;  // SampleGI's not valid here: left as it is
+  valid = valid && EnvironmentIrradianceB[pixel].a != 0;  // SampleGI's not valid here: left as it is
 #endif
+  if (!valid) {
+#if PIXEL_GUIDED
+    GuideRecord(id.xy, float3(0, 0, 1), -1);
+#endif
+    return;
+  }
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
-  const uint rays = max(rays_and_frame & 0xFFFFu, 1u), frame = rays_and_frame >> 16;
+  const uint rays = max(rays_and_frame & 0x7FFFu, 1u), frame = rays_and_frame >> 16;
+#if PIXEL_GUIDED
+  float total = 0;
+  for (uint c = 0; c < kGuideCoarse; ++c) total += GuideCoarseWeight(s, c);
+  const bool guide = total > 0 && isfinite(total);
+#endif
   float3 sum = 0;
   for (uint i = 0; i < rays; ++i) {
     uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(i ^ 0x7A11u))));
+#if PIXEL_GUIDED
+    // The strategy and the guide's cell and point by their own white noise (a pixel, frame and ray).
+    const uint g = Hash(pixel.x * 0x9E3779B9u ^ Hash(pixel.y * 0x85EBCA6Bu ^ Hash(frame * 0xC2B2AE35u ^ Hash(i + 0x61DEu))));
+    const uint g1 = Hash(g ^ 0x2545F491u), g2 = Hash(g1), g3 = Hash(g2);
+    float3 direction;
+    if (guide && float(g >> 8) * (1.0 / 16777216.0) >= kGuideCosine) {
+      const float pick = float(g1 >> 8) * (1.0 / 16777216.0) * total;
+      uint c = 0, last = 0;  // the first coarse cell whose running sum passes the pick (rounding short: the last with weight)
+      float run = 0;
+      for (; c < kGuideCoarse; ++c) {
+        const float w = GuideCoarseWeight(s, c);
+        if (w > 0) last = c;
+        run += w;
+        if (run > pick) break;
+      }
+      if (c >= kGuideCoarse) c = last;
+      // Then one of its four by their weights (alike where none has any), by the pick's remainder.
+      float w4[4], sum4 = 0;
+      for (uint j = 0; j < 4; ++j) {
+        w4[j] = GuideWeight(s, GuideFine(c, j));
+        sum4 += w4[j];
+      }
+      const float pick4 = float(Hash(g3) >> 8) * (1.0 / 16777216.0);
+      uint j4 = 0;
+      if (sum4 > 0) {
+        float run4 = w4[0] / sum4;
+        while (j4 < 3 && run4 <= pick4) run4 += w4[++j4] / sum4;
+      } else {
+        j4 = min(uint(pick4 * 4), 3u);
+      }
+      const uint lo = GuideFine(c, j4);
+      const float2 at = (float2(lo % kGuideSide, lo / kGuideSide) + float2(g2 >> 8, g3 >> 8) * (1.0 / 16777216.0)) /
+                        kGuideSide;
+      direction = GuideDirection(at * 2 - 1);
+    } else {
+      direction = RayDirectionWhite(s, pixel, frame, i);
+    }
+    const float rho = CosineDensity(s, direction);
+    float pdf = rho;
+    if (guide) {
+      const uint k = GuideCell(direction);
+      pdf = kGuideCosine * rho + (1 - kGuideCosine) * (GuideCoarseWeight(s, GuideCoarseOf(k)) / total) *
+                                     GuideFineShare(s, k) * (kGuideCells / (4 * kPi));
+    }
+    const float3 light = rho > 0 ? GatherRay(s.origin, s.bias, direction, GATHER_HITS, sky, state) : 0;
+    sum += pdf > 0 ? light * (rho / pdf) : 0;
+    if (i == 0) GuideRecord(id.xy, direction, rho > 0 ? dot(light, float3(0.2126, 0.7152, 0.0722)) : 0);
+#else
     sum += GatherRay(s.origin, s.bias, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state);
+#endif
   }
   const float3 irradiance = sum / rays;
 #if GATHER_TAG
@@ -417,6 +524,46 @@ uint2 BorderTexel(uint b, uint side) {
 #else
   EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000), 2);
 #endif
+}
+
+#elif PROBE_GUIDE_BUILD
+
+// The guides of the RR form's guided rays (pixel_guide.hlsli): a group a 16 x 16 tile, a thread a pixel's last ray;
+// each of the tile's cells its rays' mean luminance blended into its kept value (kGuideKeep; a cell no ray met this
+// frame fades by it). A fresh frame clears them: no guide.
+#include "pixel_guide.hlsli"
+groupshared uint g_guide_cell[kGuideTile * kGuideTile];
+groupshared float g_guide_light[kGuideTile * kGuideTile];
+[numthreads(16, 16, 1)] void GuideBuild(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint t : SV_GroupIndex) {
+  const uint2 grid = GuideGrid(), rect = GuideRect();
+  if (any(group.xy >= grid)) return;  // the whole group
+  const uint tile = group.y * grid.x + group.x;
+  const bool fresh = GuideFresh() || !ProbesWork();
+  const uint2 offset = group.xy * kGuideTile + local.xy;
+  float light = -1;
+  uint cell = 0;
+  if (!fresh && all(offset < rect)) {
+    const uint2 record = ScreenProbes.Load2(kGuideRecordsAt + (offset.y * rect.x + offset.x) * 8);
+    light = asfloat(record.y);
+    if (light >= 0 && isfinite(light)) cell = GuideCell(UnpackDirection(record.x));
+    else light = -1;
+  }
+  g_guide_cell[t] = cell;
+  g_guide_light[t] = light;
+  GroupMemoryBarrierWithGroupSync();
+  for (uint c = t; c < kGuideCells; c += kGuideTile * kGuideTile) {
+    float sum = 0, n = 0;
+    for (uint k = 0; k < kGuideTile * kGuideTile; ++k)
+      if (g_guide_light[k] >= 0 && g_guide_cell[k] == c) {
+        sum += g_guide_light[k];
+        n += 1;
+      }
+    const uint at = GuideValuesAt() + (tile * kGuideCells + c) * 4;
+    const float last = fresh ? 0 : asfloat(ScreenProbes.Load(at));
+    float value = n > 0 ? lerp(sum / n, last, kGuideKeep) : last * kGuideKeep;
+    if (!(value >= 0 && isfinite(value))) value = 0;
+    ScreenProbes.Store(at, asuint(value));
+  }
 }
 
 #elif PROBE_RESTIR_INITIAL || PROBE_RESTIR_SHADE || PROBE_RESTIR_REMEMBER

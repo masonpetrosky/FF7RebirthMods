@@ -476,6 +476,9 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
             restir.hits = g_rr_hits;
             restir.fresh = last_frame.exchange(data.view_frame) + 1 != data.view_frame;
             ff7rt::probes::RecordRestir(list, pixel_in, restir);
+          } else if (g_rr_guided.load(std::memory_order_relaxed) && g_rr_hits >= 2) {  // guided by the last frame's rays
+            static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
+            ff7rt::probes::RecordPixelGuided(list, pixel_in, last_frame.exchange(data.view_frame) + 1 != data.view_frame);
           } else {
             ff7rt::probes::RecordPixelLight(list, pixel_in, 1, g_rr_hits);
           }
