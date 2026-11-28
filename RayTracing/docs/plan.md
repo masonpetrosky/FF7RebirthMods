@@ -3490,6 +3490,44 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   its light in small lamp-lit and sunlit patches). Its light against the reference +6.9% at the median tile (stage A
   converged +9.9%). The passes 1.64 ms offline with two hits (the trace 1.23 ms). So the ambient light's fireflies are
   few and its noise is the slow drift; the reflections' are the fireflies.
+- *The reflections' filter by their noise (brief, 2026-11-27; a, above).* Each pixel's history keeps beside its R the
+  w-weighted mean of its samples' squared light (luminance), its second moment, moved and decayed with it (a side
+  array of halves, a pixel and parity each); the filter takes a pixel's noise as the spread of its samples over the
+  root of the rays behind it, over its light (the relative error of its mean), and where that is past a target it
+  filters the pixel as it does a young one, its radius growing as the root of how far past (the larger of the two
+  radii). The history is never filtered; the filter only spreads a rare bright sample's light over its surface.
+  Settings: noise_target (0: off), passed to the resolve in the rays' constant; measured at 5%, 10% and 20%.
+  Checks (before any data):
+  1. Noise at rest on 9367 (every lamp, the installed sky, the game's rates with the filter) below roughness 0.4: at
+     most 10% at the median, 20% at the 90th percentile (today 13.0%, 30.8%); the characters and props reported.
+  2. Motion at K = 4 on 9367: the grain at the 90th percentile at most half of today's (205%).
+  3. The bias at rest (the filter's measure: the frame after 256, with it over without, per 64 px tile by class):
+     within 3% at the median, 10% at the 10th and 90th percentiles, on 9367, Kalm and the market.
+  4. Against the reference, every class's median tile within 2 points of today's on the three views.
+  5. Cost at rest at most 0.05 ms more offline at 1080p on Kalm and the market.
+  6. GPU-based validation clean; every other test prints its baseline.
+  Measured on 9367 (`captures/specular/f9367_nf_reflections.txt`), REJECTED and taken out: the noise WORSE, below 0.4
+  26%, 24%, 21% at the median past 5%, 10%, 20% (13% without), the characters and props 57%, 54%, 49% (9%), the cost
+  +1.06, +0.73, +0.50 ms. The filter's taps turn at random every frame, so filtering histories that already hold
+  fireflies makes each frame's output leap more; the motion grain unchanged (2.07, 2.05 against 2.05).
+- *Ray Reconstruction, fed as it is built to be (the user, 2026-11-27: "I'm surprised that this isn't something that
+  ray reconstruction is made to handle by itself... That's not something ray reconstruction can decide using AI?").*
+  The user's own direction of 2026-11-20 ("We should use that instead of making our own", stage 3) is the rule this
+  stage drifted from: our reflections and screen probes each keep long histories of their own (48-96 frames, the
+  screen probes' temporal filter) and filters, and hand Ray Reconstruction a signal already averaged, in which a
+  firefly lives for tens of frames and a slow drift wanders over seconds: to its network those are the picture, not
+  noise, so it keeps them. And it gets no specular hit distance (NPC Motion's evaluation passes the colour, depth,
+  motion vectors, the diffuse and specular albedo, the normals with the roughness: not pInSpecularHitDistance), which
+  NVIDIA names the guide reflections need, so it cannot follow a reflection as the camera moves and holds back on it.
+  NVIDIA's own path-traced games feed it one sample a pixel a frame (ReSTIR's, already good samples) and no history.
+  So, in game (Ray Reconstruction runs only there), each an open A/B by a test key with the flicker measured on the
+  scenery and on the people:
+  1. The reflections' specular hit distance to Ray Reconstruction: our first ray's distance a pixel (the history's
+     mean), handed from this add-on to NPC Motion's evaluation (the two add-ons' explicit hand-off, this plan's item 4).
+  2. Our histories short: the reflections' and the screen probes' kept frames cut to a few (and none), every pixel
+     traced every frame where the cost allows, so Ray Reconstruction takes the temporal work it is trained for.
+  3. If what it is given is still too sparse indoors (rays that seldom meet the small bright places), better samples
+     per ray, ReSTIR's (b, above), not more filters of ours.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
