@@ -66,7 +66,8 @@ relative to the repository root unless the doc says otherwise.
   since 2026-11-27), F20 = its RR form's ambient light by guided or plain rays (`RrGuidedKey`, test sessions' ini only,
   since 2026-11-28), F21 = its RR form's characters' far field from the cascades or their rays all the way
   (`RrCharacterKey`, test sessions' ini only, since 2026-11-28), F23 = its RR form's detail pixels (thin leaves, rivets, edges) as
-  the characters or as the rest (`RrDetailKey`, test sessions' ini only, since 2026-11-28), F22 = its RR form's ambient light at the bake's level or our rays'
+  the characters or as the rest (`RrDetailKey`, test sessions' ini only, since 2026-11-28), F24 = its detail pixels shown white
+  in place of the ambient light (`RrDetailViewKey`, test sessions' ini only, since 2026-11-28), F22 = its RR form's ambient light at the bake's level or our rays'
   alone (`RrFloorKey`, test sessions' ini only, since 2026-11-28) (keys the keyboard doesn't have, for scripted tests), Delete =
   our ray tracing's sun shadows, ours or the game's (`..\FF7RebirthRayTracing`, `SunShadowsKey`, since 2026-11-15),
   Insert = its AO, ours or the game's (`RtAoKey`, since 2026-11-20), F2 = its ambient light, ours or the game's
