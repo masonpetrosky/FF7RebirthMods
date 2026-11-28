@@ -3828,6 +3828,13 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   +128%): characters only. A sharper far field (a radiance cache per direction) is the fix for hair if the eye sees it.
   In the add-on: RrCharacterReach (default 3, 1 m), RrCharacterRays (default 1), RrCharacterKey (F21 in the test
   sessions' ini) switching both.
+  Session 55 (2026-11-28, build 24 fd86913, session 53's spot; `captures/session55/characters`, F21 between the far
+  field and the rays all the way, two rounds; `sheet_*.png`, the seated woman at full resolution, 15 frames a state):
+  PASSED: with the rays all the way warm dots on her hand, knee and face in about half the frames (both rounds); with
+  the far field none in all 30 frames. Her shirt reads lighter with the far field (0.010-0.015 against 0.008-0.009 in
+  the recording's units, a box on a figure that moves), her hair no clearer than the spread between rounds: the
+  reference offline (9367, the same hall with her in it) stays the judge of their light (0.98x against 1.05x).
+  Next: the hair's 0.83x (a sharper far field: radiance per direction), then the RR form's cost indoors and the glow.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
