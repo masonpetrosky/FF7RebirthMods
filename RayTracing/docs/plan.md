@@ -3273,6 +3273,23 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
      the lamps (the probes' lamps) and the surfaces' glow where the game draws it.
   2. In game: no flicker beyond the game's in the A/B, no smear on the turn, and the user's eye: nothing indoors that
      looks wrong with ours and right with the game's.
+  Session 49 (2026-11-27, build 18; `captures/session49`: `hold_noise` and `hold_orbit` in The Hold by the bar, `here`
+  on the lamp-lit level above it, the string lights, a wall lantern and the metal pipes):
+  - No flicker added by ours in The Hold (0.00032 and 0.00086 against an A/A floor of 0.00137); the turn recorded.
+  - FAILED on the look. Ours against the game's reflections (our ambient light, AO and shadows on in both), the
+    16-frame means per 120 px tile: the lamp-lit level 0.56x at the median tile (0.25x at the 10th percentile; the
+    mean 0.90x, the lights themselves in it), The Hold 0.76x (0.36x). The metal goes near black with ours (the wall's
+    pipes, the railings); the glossy terrazzo loses the lamps' glints and turns matte; Cloud's sword is brown and
+    covered in white sparkles, his trousers speckled (in the mean of 16 frames: steady, not noise RR smooths), where
+    the game's is clean grey. The user: "It looks too dark here", and "It might not be only the reflections. Could be
+    one of our other effects."
+  - Likely, before any measure: nothing glows in our rays (the string lights' bulbs and the lanterns are props whose
+    base pass writes light; docs/recon.md, "What glows"), so a reflection of a lamp-lit room loses its lamps; the
+    sparkles a lamp at a hit too near, or the characters' own back faces in the first hit.
+  - RenderDoc capture 9367 at the lamp-lit spot (every hook off; `..\FF7RebirthMods\captures\ff7r_frame9367.rdc`): its
+    thumbnail, the game as shipped, is much brighter than ours with every effect on (the wall's mural, the pipes), so
+    our ambient light and AO are suspects too. Next: 9367 as the third whole view (the first indoors), each of ours
+    there (the ambient light, the AO, the reflections) against the path-traced reference with the lamps and the glow.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
