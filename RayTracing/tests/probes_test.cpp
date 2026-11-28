@@ -1820,11 +1820,17 @@ int main(int argc, char** argv) {
     both.spatial = 2;
     ff7rt::probes::RestirSettings unpermuted = both;
     unpermuted.permute = false;
+    ff7rt::probes::RestirSettings long_history = both;
+    long_history.m_cap = 20;
+    ff7rt::probes::RestirSettings more_spatial = both;
+    more_spatial.spatial = 4;
     const RestirVariant restir_variants[] = {
         {"ReSTIR GI step A (the reservoir alone: the RR form's light)", no_reuse},
         {"ReSTIR GI step B (temporal reuse, M to 8, permuted)", temporal},
-        {"ReSTIR GI step C (temporal and 2 spatial, a visibility ray each)", both},
+        {"ReSTIR GI step C (temporal and 2 spatial fed back, a visibility ray each)", both},
         {"ReSTIR GI step C without the permutation", unpermuted},
+        {"ReSTIR GI step C with M to 20", long_history},
+        {"ReSTIR GI step C with 4 spatial", more_spatial},
     };
     for (const RestirVariant& v : restir_variants) {
       fitting_report(v.what, restir_run(v.settings, restir_frames, 31000, nullptr), false);

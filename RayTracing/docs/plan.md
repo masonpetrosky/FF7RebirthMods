@@ -3674,6 +3674,19 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   Next: the spatial result fed into the next frame (RTXDI's spatiotemporal), the M cap and spatial count measured, the
   motion vectors in the temporal step (the reflections' path at the composite has them), then the add-on (a mode of the
   RR form's ambient light) and the in-game A/B.
+  The spatial result fed back (RestirShade writes its reservoir to array 1, which the next frame's temporal reuse
+  takes; `captures/f9367_runs/restir3.txt`):
+  | C, fed back | light, median tile (10th, 90th) | noise median / 90th | characters and props | right, below, next frame | ms offline |
+  |---|---|---|---|---|---|
+  | M to 8, 2 spatial (the default) | +14.6% (+7.4, +26.6) | 0.75 / 1.76 | 0.94 / 2.01 | 0.034, 0.020, 0.068 | 3.88 |
+  | the same, no permutation | +14.5% | 0.55 / 1.20 | 0.60 / 1.22 | 0.227, 0.214, 0.795 | 3.77 |
+  | M to 20 | +19.9% (+7.7, +56.8): biased bright | 0.62 / 1.36 | 0.76 / 1.64 | 0.003, 0.030, 0.045 | 3.92 |
+  | 4 spatial | +16.1% (+7.4, +35.5) | 0.69 / 1.61 | 0.86 / 1.89 | 0.126, 0.073, 0.156 | 5.47 |
+  The default: check 1 PASSED (+14.6% against A's +14.0%), 2 PASSED on the whole view (0.42x A's at the median and
+  the 90th) and on the characters and props at the 90th (0.43x) but not their median (0.56x: their history lost as they
+  move), 3 reported (next frame 0.068: nearly independent, as RR wants; without the permutation 0.80), 4 PASSED (3.9 ms
+  against 4.5). In the add-on: the RR form's ambient light by ReSTIR GI with these settings (ini RrFormRestir=1, the
+  default; the label's "ReSTIR GI"), fresh after a frame without it.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

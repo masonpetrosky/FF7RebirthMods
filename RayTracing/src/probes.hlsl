@@ -428,12 +428,14 @@ uint2 BorderTexel(uint b, uint side) {
 //       and normalized by RTXDI's ray-traced bias correction (1/Z: Z the M of every reservoir taken whose surface could
 //       have produced the selected sample, its target there above 0 and the sample seen from there; 1/M darkened the
 //       room 10 points);
-//       then the shading, E / pi = the sample's light x cos / pi x W, into B with our marker (or Out, the tests'). The
-//       spatial result is not kept (only the temporal one feeds the next frame, as RTXDI's pipeline does).
+//       then the shading, E / pi = the sample's light x cos / pi x W, into B with our marker (or Out, the tests'). Its
+//       reservoir is kept (array 1) and is what the next frame's temporal reuse takes (RTXDI's spatiotemporal reuse:
+//       not fed back, the spatial step added the neighbours' noise without lowering a pixel's own, 2026-11-27).
 //   RestirRemember (1): this frame's view kept, the reservoirs' parity turned.
 // rays_and_frame's low 16 bits: the spatial samples (bits 0-3), the temporal M cap (bits 4-9; 0: no temporal reuse),
 // no history this frame (bit 10), no permutation (bit 11); the frame in the high bits. The u9 buffer (ours): 16 bytes,
-// the last view (RememberView's, 128 bytes) at 16, then two arrays of 32-byte reservoirs a pixel of the view rect.
+// the last view (RememberView's, 128 bytes) at 16, then two arrays of 32-byte reservoirs a pixel of the view rect: 0
+// this frame's after the temporal reuse, 1 this frame's after the spatial reuse (the next frame's history).
 #ifndef GATHER_HITS
 #define GATHER_HITS 2
 #endif
@@ -447,11 +449,11 @@ bool RestirFresh() { return (rays_and_frame & 0x400u) != 0; }
 bool RestirPermute() { return (rays_and_frame & 0x800u) == 0; }
 uint RestirFrame() { return rays_and_frame >> 16; }
 uint2 RestirRect() { return uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy); }
-uint RestirAt(uint parity, uint2 offset) {
+static const uint kTemporal = 0, kSpatial = 1;  // the reservoirs' arrays
+uint RestirAt(uint array, uint2 offset) {
   const uint2 rect = RestirRect();
-  return kRestirAt + (parity * rect.x * rect.y + offset.y * rect.x + offset.x) * 32;
+  return kRestirAt + (array * rect.x * rect.y + offset.y * rect.x + offset.x) * 32;
 }
-uint RestirWriteParity() { return (ScreenProbes.Load(kRestirViewAt + 96) & 1) ^ 1; }
 
 struct Reservoir {
   float3 y;         // the sample's point (world, cm)
@@ -530,7 +532,7 @@ void RestirFinalize(inout Reservoir r, float3 x, float3 n) {
 [numthreads(8, 8, 1)] void RestirInitial(uint3 id : SV_DispatchThreadID) {
   const uint2 rect = RestirRect();
   if (any(id.xy >= rect)) return;
-  const uint write_at = RestirAt(RestirWriteParity(), id.xy);
+  const uint write_at = RestirAt(kTemporal, id.xy);
   if (!ProbesWork()) return;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   const float device_z = Depth.Load(int3(pixel, 0));
@@ -573,7 +575,7 @@ void RestirFinalize(inout Reservoir r, float3 x, float3 n) {
       q ^= int2(p & 1u, p >> 1);
     }
     if (all(q >= 0) && all(q < int2(rect))) {
-      Reservoir last = LoadReservoir(RestirAt(parity, uint2(q)));
+      Reservoir last = LoadReservoir(RestirAt(kSpatial, uint2(q)));
       if (last.M > 0 && HistoryAgrees(last.distance, expected, last.n, s.normal)) {
         last.M = min(last.M, float(cap));
         RestirCombine(r, last, RestirTarget(last, x, s.normal), 1, state);
@@ -591,14 +593,14 @@ void RestirFinalize(inout Reservoir r, float3 x, float3 n) {
   if (any(id.xy >= rect) || !ProbesWork()) return;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   const float device_z = Depth.Load(int3(pixel, 0));
-  if (!(device_z > 0)) return;  // the sky
-#if !ACCUMULATE
-  if (EnvironmentIrradianceB[pixel].a == 0) return;  // SampleGI's not valid here: left as it is
-#endif
+  if (!(device_z > 0)) {  // the sky: no history here for the next frame
+    StoreReservoir(RestirAt(kSpatial, id.xy), EmptyReservoir());
+    return;
+  }
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   const float3 x = s.surface - pre;
-  const uint parity = RestirWriteParity();
+  const uint parity = kTemporal;
   Reservoir mine = LoadReservoir(RestirAt(parity, id.xy));
   Reservoir r = EmptyReservoir();
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(RestirFrame() * 0xCB1AB31Fu ^ 0x5A7Eu)));
@@ -678,6 +680,12 @@ void RestirFinalize(inout Reservoir r, float3 x, float3 n) {
     const float target = RestirTarget(r, x, s.normal);
     r.W = target > 0 && z > 0 ? r.w_sum / (z * target) : 0;
   }
+  r.distance = s.distance;
+  r.n = s.normal;
+  StoreReservoir(RestirAt(kSpatial, id.xy), r);  // the next frame's history
+#if !ACCUMULATE
+  if (EnvironmentIrradianceB[pixel].a == 0) return;  // SampleGI's not valid here: left as it is
+#endif
   // The shading: E / pi of the selected sample, Lambert at this pixel.
   const float3 to = r.y - x;
   const float d = length(to);

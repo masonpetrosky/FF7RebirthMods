@@ -470,7 +470,15 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
           // screen probes and no history; Ray Reconstruction denoises it.
           ff7rt::gi::LightInputs pixel_in = in;
           pixel_in.frame = data.view_frame & 0xFFFFu;
-          ff7rt::probes::RecordPixelLight(list, pixel_in, 1, g_rr_hits);
+          if (g_rr_restir) {  // ReSTIR GI: the rays reused over frames and neighbours
+            static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
+            ff7rt::probes::RestirSettings restir;
+            restir.hits = g_rr_hits;
+            restir.fresh = last_frame.exchange(data.view_frame) + 1 != data.view_frame;
+            ff7rt::probes::RecordRestir(list, pixel_in, restir);
+          } else {
+            ff7rt::probes::RecordPixelLight(list, pixel_in, 1, g_rr_hits);
+          }
         } else if (ScreenProbesShown() && Made(g_screen_probes_made, dev, width, height)) {
           // GiMode=4: the screen probes write B (their own history taken afresh after a frame without them).
           static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};

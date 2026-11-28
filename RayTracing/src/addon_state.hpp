@@ -198,6 +198,10 @@ inline int g_rr_form_key = 0;
 // The RR form's traced hits for the ambient light's and the reflections' rays (RrFormHits: 1 or 2; the cascades past
 // them): two the nearer the reference, one about half the cost.
 inline uint32_t g_rr_hits = 2;
+// The RR form's ambient light by ReSTIR GI (RrFormRestir=1, the default; docs/plan.md, stage 6, "ReSTIR GI for the RR
+// form"): each pixel's ray kept and reused over frames and neighbours (the noise 0.42x the plain rays' offline,
+// unbiased, samples nearly independent for Ray Reconstruction), 0: each pixel's own ray alone.
+inline bool g_rr_restir = true;
 inline bool RrForm(uint32_t effect) {
   return (g_rr_effects & effect) != 0 && g_rr_form.load(std::memory_order_relaxed);
 }
