@@ -91,7 +91,8 @@ def main() -> None:
         if e.get("Type") not in ("PointLightComponent", "SpotLightComponent"):
             continue
         p = e.get("Properties", {})
-        _, _, loc = world(e)
+        rot, _, loc = world(e)
+        forward = rot[:, 0] / max(np.linalg.norm(rot[:, 0]), 1e-9)  # a spot shines along its X axis
         actor = key_of(e["Outer"]["ObjectName"]).split(".")[-1]
         group = re.sub(r"_?\d+$", "", actor)
         dist = np.linalg.norm(dpos - loc, axis=1) if len(drawn) else np.array([1e9])
@@ -99,7 +100,7 @@ def main() -> None:
         rows.append({
             "actor": actor, "group": group, "type": e["Type"][:-14],
             "mobility": str(p.get("Mobility", "(default)")).replace("EComponentMobility::", ""),
-            "x": loc[0], "y": loc[1], "z": loc[2],
+            "x": loc[0], "y": loc[1], "z": loc[2], "fx": forward[0], "fy": forward[1], "fz": forward[2],
             "radius": p.get("AttenuationRadius", "(default)"), "intensity": p.get("Intensity", "(default)"),
             "units": str(p.get("IntensityUnits", "(default)")).replace("ELightUnits::", ""),
             "max_draw": p.get("MaxDrawDistance", 0.0), "visible": p.get("bVisible", True),
