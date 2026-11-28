@@ -3944,6 +3944,16 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   environment's) brings skin and cloth within 10%, hair to 1.20x (its hemisphere faces the camera). The tiles against
   the bake 0.079 / 0.223 (0.091 / 0.258 before); the floor at rest 0.16% a frame at the median. In the add-on:
   RrCharacterRays default 4. Next: session 57 with build 27 (the palm, the wall's corner, the characters).
+- *Session 57 (2026-11-28, build 26 0b428e6: the GeometricNormal guard; `captures/session57`).* The palm's leaflets
+  still lit in pale specks, the wall's corner line still pink, and the rivets along the top of the wall lit as bright
+  crescents; all gone with the game's ambient light (F2), none gone with our reflections, the floor, the characters'
+  far field, our AO or our sun shadows switched off (`toggles.png`). So the guard was not it (it stays: offline
+  neutral). Nor the lamps' fittings: their light clamped at 25 cm (1 / max(625, d^2)) changes ours by 0.6% (0.341x ->
+  0.339x the bake). Offline the same details are not bright (9367's left wall: its rivets and plant in our mean,
+  `rivets_crop.png`). What offline does not run is RR, and these are thin or edge pixels, where RR's history is least
+  stable; the screen probes' smooth light did not show it. Next (session 58, build 27): our raw light there, RR off
+  (NPC Motion's F13) and 16 frames averaged, against RR on: bright in the raw mean -> our light; not -> RR on our noise
+  at thin geometry (then those pixels as the characters: more rays, the far field).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
