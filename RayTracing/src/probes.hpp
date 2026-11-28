@@ -119,6 +119,17 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
 void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
                       D3D12_GPU_VIRTUAL_ADDRESS out = 0);
 
+// ReSTIR GI for the RR form's ambient light (docs/plan.md, stage 6, "ReSTIR GI for the RR form"; probes.hlsl,
+// RestirInitial, RestirShade): each pixel's ray as RecordPixelLight's, its sample kept in a reservoir, reused from the
+// last frame (temporal, its pixel permuted each frame) and from `spatial` neighbours (a visibility ray each), shaded
+// into B (or float4(E / pi, 1) added into `out`, the tests'). `m_cap` 0: no temporal reuse; `fresh`: none this frame.
+struct RestirSettings {
+  uint32_t hits = 1, spatial = 2, m_cap = 8;
+  bool fresh = false, permute = true;
+};
+void RecordRestir(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const RestirSettings& settings,
+                  D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+
 ID3D12RootSignature* RootSignature();
 // A pass of another module's on the probes' root signature (src/screen_probes.cpp): everything the probes' passes bind,
 // the last update's constants, `out` the tests' Out (u1, or 0) and `screen` the screen probes' buffer (u9), then `pso`

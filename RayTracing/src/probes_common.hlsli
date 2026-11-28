@@ -25,7 +25,7 @@ ByteAddressBuffer SkyLevelIn : register(t11);  // Level's: float3 the sky's colo
 ByteAddressBuffer LampsIn : register(t12);     // lamps.hlsli's: the game's lamps, lamp_count of them
 #if ACCUMULATE
 RWByteAddressBuffer Out : register(u1);      // float4 a pixel of the view rect, out_pitch pixels a row
-#elif PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL
+#elif PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL || PROBE_RESTIR_SHADE
 RWTexture2D<float4> EnvironmentIrradianceB : register(u0);
 #endif
 RWByteAddressBuffer Rays : register(u4);        // the updated probes' rays: float4 (radiance, signed distance)
@@ -437,11 +437,12 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
 // a front, the environment's winding test not speaking for them), and `first_sky` false brings back nothing where it
 // reaches the sky (they leave that sky to the composite's reflection captures).
 float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state,
-                   out float first_t, uint first_mask = kStatic, bool first_sky = true) {
+                   out float first_t, out float3 first_normal, uint first_mask = kStatic, bool first_sky = true) {
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float3 weight = 1, radiance = 0;
   first_t = -1;
+  first_normal = -direction;
   for (uint h = 0; h < hits; ++h) {
     RayDesc ray;
     ray.Origin = origin;
@@ -490,6 +491,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
 #endif
     radiance += weight * albedo * (sun + lamps);
     weight *= albedo;
+    if (h == 0) first_normal = normal;
     if (h + 1 == hits) {
       float3 bounced = 0;
       // The finest cascade that holds the hit alone, no fade into the next (2026-11-23, docs/plan.md "Trace's parts"):
@@ -519,7 +521,8 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
 
 float3 GatherRay(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state) {
   float first_t;
-  return GatherRayAt(origin, start, direction, hits, sky, state, first_t);
+  float3 first_normal;
+  return GatherRayAt(origin, start, direction, hits, sky, state, first_t, first_normal);
 }
 
 #endif  // FF7RT_PROBES_COMMON_HLSLI

@@ -3654,6 +3654,26 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   4. Cost: the ambient light with ReSTIR and one traced hit at most the RR form's with two (4.5 ms offline on 9367).
   5. In game: the characters' fireflies and the seams' flicker below the RR form's (the steady pixels' share past 0.01
      PQ, people and scenery apart), the user's eye.
+  Built (2026-11-27, offline only): probes.hlsl RestirInitial (the sample, temporal reuse at the reprojected surface,
+  the reuse pixel permuted by a per-frame offset of 0 or 1 a side), RestirShade (spatial reuse with a visibility ray a
+  neighbour and RTXDI's ray-traced 1/Z normalization, then the shading into B), RestirRemember; probes::RecordRestir,
+  RestirSettings; GatherRayAt gives the first hit's normal. `probes_test --restir N` (`captures/f9367_runs/restir2.txt`;
+  9367, every lamp, one traced hit; each frame's noise floored at a tenth of its tile's):
+  | | light over the reference, median tile (10th, 90th) | noise median / 90th | characters and props | next frame's correlation | ms offline |
+  |---|---|---|---|---|---|
+  | A: the reservoir alone | +14.0% (+4.7, +26.0) (the RR form at one hit +12.8%) | 1.79 / 4.19 | 1.67 / 4.64 | -0.032 | 2.13 |
+  | B: temporal, M to 8, permuted | +12.9% | 0.82 / 2.08 | 1.10 / 2.29 | 0.161 | 2.18 |
+  | C: and 2 spatial, 1/M (first build) | +4.1%: biased dark | 1.00 / 2.06 | 1.19 / 2.25 | 0.113 | 2.68 |
+  | C: and 2 spatial, 1/Z | +13.4% | 1.03 / 2.14 | 1.21 / 2.30 | 0.112 | 3.73 |
+  | C, 1/Z, no permutation | +14.1% | 0.74 / 1.81 | 0.78 / 1.75 | 0.422 | 3.63 |
+  Against the checks: 1 PASSED for A, B and C with 1/Z (within 1.1 points of A); 2 PASSED for B on the whole view
+  (0.46x and 0.50x A's) but not on the characters and props (0.66x, 0.49x: the moving figures lose their history: the
+  temporal step does not yet take the game's motion vectors at SampleGI), FAILED for C (0.58x: its spatial result is not
+  fed back, so it adds the neighbours' noise without lowering its own); 3 reported (the permutation keeps the next
+  frame's correlation 0.11-0.16 against 0.42 without); 4 PASSED (2.2-3.7 ms against 4.5).
+  Next: the spatial result fed into the next frame (RTXDI's spatiotemporal), the M cap and spatial count measured, the
+  motion vectors in the temporal step (the reflections' path at the composite has them), then the add-on (a mode of the
+  RR form's ambient light) and the in-game A/B.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

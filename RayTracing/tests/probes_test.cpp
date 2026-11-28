@@ -188,6 +188,9 @@ int main(int argc, char** argv) {
   // pixel's own ray a frame (probes.hlsl, PixelLight) over N frames against the reference, then its independence.
   uint32_t pixel_frames = 0;
   uint32_t pixel_hits = 2;  // --pixel-light-hits 1: its rays with one traced hit
+  // --restir N: ReSTIR GI for the RR form's ambient light (docs/plan.md, stage 6, "ReSTIR GI for the RR form"), its
+  // steps over N frames each (no reuse, temporal, temporal and spatial, without the permutation), against the RR form.
+  uint32_t restir_frames = 0;
   float screen_plane = 0;      // --screen-plane X: their plane tolerance's share of the distance (0: the default)
   bool screen_filter = true;   // --screen-no-filter: their harmonics not averaged with their neighbours'
   bool screen_adaptive = true; // --screen-no-adaptive: no adaptive probes
@@ -266,6 +269,8 @@ int main(int argc, char** argv) {
       for (float& c : sky_given) c = static_cast<float>(std::atof(argv[++i]));
       sky_from_args = true;
     }
+    if (std::string(argv[i]) == "--restir" && i + 1 < argc)
+      restir_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-light-hits" && i + 1 < argc)
       pixel_hits = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 2));
     if (std::string(argv[i]) == "--pixel-light" && i + 1 < argc)
@@ -1730,6 +1735,133 @@ int main(int argc, char** argv) {
                   Percentile(ms, 0.5));
       st->Release();
       q->Release();
+    }
+  }
+  // "ReSTIR GI for the RR form" (docs/plan.md, stage 6): its steps (A: the reservoir and shading alone, which must be
+  // the RR form's light; B: temporal reuse; C: and spatial; C without the permutation), each from a fresh buffer over
+  // --restir frames: the light against the reference (check 1), each frame's noise over 32 frames, floored at a tenth
+  // of its 64 px tile's (check 2; the characters and props apart), its independence (check 3) and its cost (check 4).
+  if (!lamp_checks && restir_frames > 0) {
+    const auto restir_run = [&](const ff7rt::probes::RestirSettings& rs, uint32_t frames, uint32_t first,
+                                std::vector<std::vector<float>>* each) {
+      const uint32_t batch = each != nullptr ? 1 : 8;
+      for (uint32_t f = 0; f < frames; f += batch) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          if (f == 0 || each != nullptr) {
+            list->CopyBufferRegion(screen_out, 0, zeros, 0, pixels * 16);
+            ff7rt::compute::Transition(list, screen_out, D3D12_RESOURCE_STATE_COPY_DEST,
+                                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          }
+          ff7rt::probes::RecordBegin(list);
+          list->SetDescriptorHeaps(1, &scene.heap);
+          for (uint32_t g = f; g < std::min(f + batch, frames); ++g) {
+            ff7rt::gi::LightInputs li = in;
+            li.frame = (first + g) & 0xFFFFu;
+            ff7rt::probes::RestirSettings now = rs;
+            now.fresh = rs.fresh || g == 0;
+            ff7rt::probes::RecordRestir(list, li, now, screen_out->GetGPUVirtualAddress());
+          }
+          ff7rt::probes::RecordEnd(list);
+        });
+        if (each != nullptr) each->push_back(gpu.ReadArray<float>(screen_out, pixels * 4));
+      }
+      return each != nullptr ? std::vector<float>() : gpu.ReadArray<float>(screen_out, pixels * 4);
+    };
+    // Each pixel's deviation over the frames over the larger of its mean and a tenth of its 64 px tile's mean, at the
+    // median and 90th percentile, on the pixels the tests' scene holds; the characters and props apart.
+    const auto pixel_noise = [&](const char* what, const std::vector<std::vector<float>>& frames) {
+      const double n = static_cast<double>(frames.size());
+      std::vector<double> mean(pixels, 0.0), sq(pixels, 0.0);
+      for (const auto& v : frames)
+        for (size_t p = 0; p < pixels; ++p) {
+          const double l = v[p * 4 + 3] > 0 ? Luminance(v[p * 4] / v[p * 4 + 3], v[p * 4 + 1] / v[p * 4 + 3],
+                                                        v[p * 4 + 2] / v[p * 4 + 3])
+                                            : 0.0;
+          mean[p] += l / n;
+          sq[p] += l * l / n;
+        }
+      constexpr uint32_t kT = 64;
+      const uint32_t tx = (width + kT - 1) / kT, ty = (height + kT - 1) / kT;
+      std::vector<double> tile(size_t{tx} * ty, 0.0);
+      std::vector<uint32_t> tile_n(tile.size(), 0);
+      for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x) {
+          const size_t p = size_t{y} * width + x;
+          if (!fits[p]) continue;
+          tile[size_t{y / kT} * tx + x / kT] += mean[p];
+          ++tile_n[size_t{y / kT} * tx + x / kT];
+        }
+      std::vector<double> all, people;
+      for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x) {
+          const size_t p = size_t{y} * width + x, t = size_t{y / kT} * tx + x / kT;
+          const double tm = tile[t] / std::max(1u, tile_n[t]);
+          if (!fits[p] || !(tm > 0)) continue;
+          const double d = std::sqrt(std::max(0.0, sq[p] - mean[p] * mean[p])) / std::max(mean[p], 0.1 * tm);
+          all.push_back(d);
+          if (!facing.empty() && facing[p * 3 + 1] > 1.5f) people.push_back(d);
+        }
+      std::printf("  %s: each frame's noise (%zu frames) %.3f at the median, %.3f at the 90th percentile; the characters "
+                  "and props (%zu pixels) %.3f, %.3f\n",
+                  what, frames.size(), Percentile(all, 0.5), Percentile(all, 0.9), people.size(), Percentile(people, 0.5),
+                  Percentile(people, 0.9));
+    };
+    struct RestirVariant {
+      const char* what;
+      ff7rt::probes::RestirSettings settings;
+    };
+    ff7rt::probes::RestirSettings no_reuse;
+    no_reuse.hits = pixel_hits;
+    no_reuse.spatial = 0;
+    no_reuse.m_cap = 0;
+    ff7rt::probes::RestirSettings temporal = no_reuse;
+    temporal.m_cap = 8;
+    ff7rt::probes::RestirSettings both = temporal;
+    both.spatial = 2;
+    ff7rt::probes::RestirSettings unpermuted = both;
+    unpermuted.permute = false;
+    const RestirVariant restir_variants[] = {
+        {"ReSTIR GI step A (the reservoir alone: the RR form's light)", no_reuse},
+        {"ReSTIR GI step B (temporal reuse, M to 8, permuted)", temporal},
+        {"ReSTIR GI step C (temporal and 2 spatial, a visibility ray each)", both},
+        {"ReSTIR GI step C without the permutation", unpermuted},
+    };
+    for (const RestirVariant& v : restir_variants) {
+      fitting_report(v.what, restir_run(v.settings, restir_frames, 31000, nullptr), false);
+      std::vector<std::vector<float>> each;
+      restir_run(v.settings, 32 + 16, 33000, &each);  // 16 frames for the history to build, then 32 read
+      each.erase(each.begin(), each.begin() + 16);
+      pixel_noise(v.what, each);
+      independence(v.what, each);
+      if (!gbv) {
+        ID3D12QueryHeap* q = nullptr;
+        const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+        gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&q));
+        ID3D12Resource* st = gpu.Uav(16);
+        UINT64 ticks = 1;
+        gpu.queue()->GetTimestampFrequency(&ticks);
+        std::vector<double> ms;
+        for (int round = 0; round < 6; ++round) {
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            ff7rt::probes::RecordBegin(list);
+            list->SetDescriptorHeaps(1, &scene.heap);
+            list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+            for (uint32_t g = 0; g < 16; ++g) {
+              ff7rt::gi::LightInputs li = in;
+              li.frame = (35000 + round * 16 + g) & 0xFFFFu;
+              ff7rt::probes::RecordRestir(list, li, v.settings, screen_out->GetGPUVirtualAddress());
+            }
+            list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+            ff7rt::probes::RecordEnd(list);
+            list->ResolveQueryData(q, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, st, 0);
+          });
+          const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(st, 2);
+          if (round > 0) ms.push_back(static_cast<double>(t[1] - t[0]) * 1000.0 / ticks / 16);
+        }
+        std::printf("  %s: %.3f ms a frame\n", v.what, Percentile(ms, 0.5));
+        st->Release();
+        q->Release();
+      }
     }
   }
   // Stage 6's reflections offline (--reflections <prefix>; docs/plan.md, stage 6, "Our reflections, offline",

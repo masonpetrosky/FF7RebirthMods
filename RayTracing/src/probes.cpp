@@ -14,6 +14,11 @@
 #include "kProbePixel1.h"
 #include "kProbePixel1Accumulate.h"
 #include "kProbePixelAccumulate.h"
+#include "kProbeRestirInitial.h"
+#include "kProbeRestirInitial1.h"
+#include "kProbeRestirRemember.h"
+#include "kProbeRestirShade.h"
+#include "kProbeRestirShadeAccumulate.h"
 #include "kProbeTrace.h"
 
 namespace ff7rt::probes {
@@ -60,6 +65,16 @@ ID3D12PipelineState* g_pixel = nullptr;             // the RR form's PixelLight,
 ID3D12PipelineState* g_pixel_accumulate = nullptr;  // ... into Out (the tests')
 ID3D12PipelineState* g_pixel1 = nullptr;            // ... one traced hit
 ID3D12PipelineState* g_pixel1_accumulate = nullptr;
+// ReSTIR GI (probes.hlsl, RestirInitial, RestirShade, RestirRemember) and its buffer (made for the largest view rect
+// asked: kRestirHeader bytes, then two arrays of 32-byte reservoirs a pixel).
+ID3D12PipelineState* g_restir_initial[2] = {};  // one traced hit, two
+ID3D12PipelineState* g_restir_shade = nullptr;
+ID3D12PipelineState* g_restir_shade_accumulate = nullptr;
+ID3D12PipelineState* g_restir_remember = nullptr;
+ID3D12Resource* g_restir = nullptr;
+std::vector<ID3D12Resource*> g_restir_old;  // made for a smaller view rect: kept until Shutdown (a list in flight may use it)
+uint64_t g_restir_pixels = 0;
+constexpr uint64_t kRestirHeader = 144;
 ID3D12PipelineState* g_sample_accumulate = nullptr;
 ID3D12Resource* g_rays = nullptr;
 ID3D12Resource* g_irradiance = nullptr;
@@ -194,6 +209,20 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
                                               "each pixel's own light, one hit (tests' form)", error);
   if (g_pixel == nullptr || g_pixel_accumulate == nullptr || g_pixel1 == nullptr || g_pixel1_accumulate == nullptr)
     return false;
+  g_restir_initial[0] = compute::MakePipeline(device, g_root, kProbeRestirInitial1, sizeof(kProbeRestirInitial1),
+                                              "ReSTIR GI's samples, one hit", error);
+  g_restir_initial[1] = compute::MakePipeline(device, g_root, kProbeRestirInitial, sizeof(kProbeRestirInitial),
+                                              "ReSTIR GI's samples", error);
+  g_restir_shade = compute::MakePipeline(device, g_root, kProbeRestirShade, sizeof(kProbeRestirShade),
+                                         "ReSTIR GI's shading", error);
+  g_restir_shade_accumulate = compute::MakePipeline(device, g_root, kProbeRestirShadeAccumulate,
+                                                    sizeof(kProbeRestirShadeAccumulate),
+                                                    "ReSTIR GI's shading (tests' form)", error);
+  g_restir_remember = compute::MakePipeline(device, g_root, kProbeRestirRemember, sizeof(kProbeRestirRemember),
+                                            "ReSTIR GI's view kept", error);
+  if (g_restir_initial[0] == nullptr || g_restir_initial[1] == nullptr || g_restir_shade == nullptr ||
+      g_restir_shade_accumulate == nullptr || g_restir_remember == nullptr)
+    return false;
   g_sample_accumulate = compute::MakePipeline(device, g_root, kProbeSampleAccumulate, sizeof(kProbeSampleAccumulate),
                                               "the probes' light (tests' form)", error);
   if (g_sample_accumulate == nullptr) return false;
@@ -251,6 +280,9 @@ void Shutdown() {
                       static_cast<IUnknown*>(g_sample), static_cast<IUnknown*>(g_sample_accumulate),
                       static_cast<IUnknown*>(g_pixel), static_cast<IUnknown*>(g_pixel_accumulate),
                       static_cast<IUnknown*>(g_pixel1), static_cast<IUnknown*>(g_pixel1_accumulate),
+                      static_cast<IUnknown*>(g_restir_initial[0]), static_cast<IUnknown*>(g_restir_initial[1]),
+                      static_cast<IUnknown*>(g_restir_shade), static_cast<IUnknown*>(g_restir_shade_accumulate),
+                      static_cast<IUnknown*>(g_restir_remember), static_cast<IUnknown*>(g_restir),
                       static_cast<IUnknown*>(g_root),
                       static_cast<IUnknown*>(g_rays), static_cast<IUnknown*>(g_irradiance),
                       static_cast<IUnknown*>(g_distance), static_cast<IUnknown*>(g_state),
@@ -258,6 +290,11 @@ void Shutdown() {
     compute::Release(p);
   g_trace = g_blend = g_sample = g_sample_accumulate = g_pixel = g_pixel_accumulate = g_pixel1 = g_pixel1_accumulate =
       nullptr;
+  g_restir_initial[0] = g_restir_initial[1] = g_restir_shade = g_restir_shade_accumulate = g_restir_remember = nullptr;
+  g_restir = nullptr;
+  for (ID3D12Resource* r : g_restir_old) compute::Release(r);
+  g_restir_old.clear();
+  g_restir_pixels = 0;
   g_root = nullptr;
   g_rays = g_irradiance = g_distance = g_state = g_constants = g_lamps = nullptr;
   g_constants_last = 0;
@@ -406,6 +443,41 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
   list->SetPipelineState(hits <= 1 ? (out != 0 ? g_pixel1_accumulate : g_pixel1)
                                     : (out != 0 ? g_pixel_accumulate : g_pixel));
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+}
+
+void RecordRestir(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const RestirSettings& settings,
+                  D3D12_GPU_VIRTUAL_ADDRESS out) {
+  if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
+  const uint64_t pixels = uint64_t{in.width} * in.height;
+  bool fresh = settings.fresh;
+  if (g_restir == nullptr || g_restir_pixels < pixels) {
+    ID3D12Device* device = nullptr;
+    if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) return;
+    ID3D12Resource* made = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kRestirHeader + pixels * 64,
+                                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    device->Release();
+    if (made == nullptr) return;
+    made->SetName(L"FF7RT ReSTIR GI reservoirs");
+    if (g_restir != nullptr) g_restir_old.push_back(g_restir);
+    g_restir = made;
+    g_restir_pixels = pixels;
+    fresh = true;
+  }
+  gi::LightInputs k = in;
+  k.rays = (std::min(settings.spatial, 15u)) | (std::min(settings.m_cap, 63u) << 4) | (fresh ? 0x400u : 0u) |
+           (settings.permute ? 0u : 0x800u);
+  const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_restir->GetGPUVirtualAddress();
+  Bind(list, k, g_constants_last, 0, buffer);
+  list->SetPipelineState(g_restir_initial[settings.hits <= 1 ? 0 : 1]);
+  list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+  compute::UavBarrier(list);
+  Bind(list, k, g_constants_last, out, buffer);
+  list->SetPipelineState(out != 0 ? g_restir_shade_accumulate : g_restir_shade);
+  list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+  compute::UavBarrier(list);
+  list->SetPipelineState(g_restir_remember);
+  list->Dispatch(1, 1, 1);
+  compute::UavBarrier(list);
 }
 
 ID3D12RootSignature* RootSignature() { return g_root; }

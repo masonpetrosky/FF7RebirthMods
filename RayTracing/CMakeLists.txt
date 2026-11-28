@@ -134,6 +134,13 @@ shader(kProbePixel probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1)  # the RR form: 
 shader(kProbePixelAccumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 ACCUMULATE=1)  # the same into Out (tests)
 shader(kProbePixel1 probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1)  # ... one traced hit
 shader(kProbePixel1Accumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1 ACCUMULATE=1)
+# ReSTIR GI for the RR form's ambient light (docs/plan.md, stage 6): the sample and temporal reuse, the spatial reuse and
+# shading (into B, or Out for the tests), the view kept.
+shader(kProbeRestirInitial probes.hlsl cs_6_5 RestirInitial PROBE_RESTIR_INITIAL=1 GATHER_HITS=2)
+shader(kProbeRestirInitial1 probes.hlsl cs_6_5 RestirInitial PROBE_RESTIR_INITIAL=1 GATHER_HITS=1)
+shader(kProbeRestirShade probes.hlsl cs_6_5 RestirShade PROBE_RESTIR_SHADE=1)
+shader(kProbeRestirShadeAccumulate probes.hlsl cs_6_5 RestirShade PROBE_RESTIR_SHADE=1 ACCUMULATE=1)
+shader(kProbeRestirRemember probes.hlsl cs_6_5 RestirRemember PROBE_RESTIR_REMEMBER=1)
 # Stage 5's screen probes (src/screen_probes.cpp), on the probes' root signature.
 shader(kScreenPlace screen_probes.hlsl cs_6_5 Place SCREEN_PLACE=1)
 shader(kScreenAdapt8 screen_probes.hlsl cs_6_5 Adapt SCREEN_ADAPT=1 ADAPT_CELL=8)

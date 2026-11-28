@@ -267,7 +267,8 @@ float4 ReflectRay(uint2 offset, out float hit) {
       const uint hits = ((samples_pitch >> hit_bit) & 1u) != 0 ? 1 : 2;
       const bool sky_out = SkyToComposite();
       float first_t;
-      value.rgb = value.w * GatherRayAt(s.origin, s.bias, l, hits, asfloat(SkyLevelIn.Load3(0)), state, first_t,
+      float3 first_normal;
+      value.rgb = value.w * GatherRayAt(s.origin, s.bias, l, hits, asfloat(SkyLevelIn.Load3(0)), state, first_t, first_normal,
                                         Characters() ? 0xFFu : kStatic, !sky_out);
       if (sky_out && first_t < 0) value.w = -value.w;
       if (first_t >= 0) hit = first_t;
