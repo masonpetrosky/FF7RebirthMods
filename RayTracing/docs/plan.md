@@ -3254,6 +3254,48 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
     composite): FAILED (budget 1.0 ms). Histories cut by the motion trace every frame below two rays, and the filter
     runs where they hold fewer than eight; at rest the filter idles.
   Next: the cost in motion, offline first (the K-frames runs from a cleared history timed pass by pass), then in game.
+- *Reflections indoors (brief, 2026-11-27; before the cost, at the user's word: "take a look at interiors before you
+  try to reduce cost").* Every measure so far is outdoors: Kalm, the market (half covered), the deck. Indoors what a
+  reflection sees is lit by lamps, and three things there have never been measured: the lamps and glowing surfaces
+  themselves in a reflection (our hits are lit, not glowing: a lamp's shade, a neon sign, a lit window seen in a
+  glossy floor may come back dark, where the game's captures hold them); a first ray that leaves through a gap or a
+  window taking the captures' sky (its share added in the composite, the capture an interior's own or an outdoor
+  one); and our scene's walls and ceilings (a missing one lets the sky in).
+  A. In game (session 49), The Hold and the ship's lounge, the party still: noise_session --toggle gamerefl=0x80
+     --rounds 2 (ours against the game's at rest, full-resolution frames; the flicker), orbit_session --toggle
+     gamerefl=0x80 (a camera turn), the user's eye by F17; the log's windows there (cost).
+  B. A RenderDoc capture of The Hold (tools/launch_rdc.ps1), dumped as the market's (a third whole view, the first
+     indoors): our reflections against the path-traced reference there, by class, as on Kalm and the market; which
+     pixels are off and why (glow missing, the sky's share, the scene).
+  Checks (before any data):
+  1. Offline on The Hold: ours within 5% of the reference at the median 64 px tile and 15% at the 10th and 90th
+     percentiles below roughness 0.4 and 0.6 (stage 6's check 1), nearer than the game's at each; the reference with
+     the lamps (the probes' lamps) and the surfaces' glow where the game draws it.
+  2. In game: no flicker beyond the game's in the A/B, no smear on the turn, and the user's eye: nothing indoors that
+     looks wrong with ours and right with the game's.
+- *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
+  the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
+  when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
+  than two rays (kYoungRays); the filter works where a history holds fewer than eight. The camera's translation alone
+  cuts a smooth history little (a point 3 m off, 7 cm a frame: the view direction turns ~1.3 degrees against the
+  smooth lobe's ~30), so the extra rays are more likely refused reprojections (the deck at grazing angles) and the
+  trails behind moving people, but that is a guess until counted.
+  A. Counts, each frame: the surface pixels, the pixels traced, of them those without a history and those young (kept,
+     fewer than two rays, not due by their rate), and the pixels filtered. In game a line a log window (the means a
+     frame); offline printed beside each run's cost.
+  B. Offline, from a cleared history, frames K = 1, 2, 4, 8: each frame's cost by part (the rays; the resolve) and its
+     counts, at the game's settings: what a history that motion cut costs while it regrows.
+  C. Then by what A shows in game, measured offline as B is: the young at a rate (every other frame) rather than every
+     frame; a refused reprojection retried (the nearest of the four texels that agrees, not all four bilinear); the
+     filter's taps (24) fewer; one traced hit for a pixel without history.
+  Checks (before any data):
+  1. In game, the user running at the deck: our reflections at most 1.0 ms a frame (our timestamps, the log's windows
+     while running), and at rest as build 18 (0.80) or less.
+  2. Offline, motion's error at K = 4 (the "Reflections in motion" measure) no worse than build 18's by more than 2
+     points at the median and 5 at the 90th percentile in any class, on Kalm and the market.
+  3. The still-view checks as before (the light within 2% of the reference at the median tile; the game form's check
+     2; GPU-based validation; every other test prints its baseline).
+  4. In game, the run-around crops against session 48's: no grain or blotches that build 18 did not have.
 
 **Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
 
