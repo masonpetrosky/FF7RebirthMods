@@ -3908,6 +3908,13 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   (`captures/f9367_runs/flm_three.png`, `flh_three.png`: the bake, ours, ours + the floor) show no blocks or seams,
   and in the hall our walls' shading and the darker corners kept. 3 PASSED: at rest each cell 0.19% a frame at the
   median, 1.0% at the 90th (the most 20%, a cell barely seen). 4 PASSED (+0.05 ms at most). GPU-based validation clean.
+  Session 56 (2026-11-28, build 25 7674c9c, the hall's spot; `captures/session56/levels`: F22 the floor off, F2 the
+  game's ambient light and reflections, two rounds; `three_states.png` ours with the floor, without, the game's): check
+  5 PASSED by its measure: ours with the floor over the game's per 120 px tile 1.029x at the median (0.646x, 1.955x at
+  the 10th and 90th: our shape, not the bake's flat field), 0.98x the whole view; without the floor 0.316x at the
+  median, 0.703x the whole view. The steady pixels' flicker past 0.01 PQ with the floor 0.30-1.97% over five
+  recordings, without 0.38-2.57% (the median pixel's spread 0.00057 against 0.00059): the floor adds none. The user's
+  eye on "too dark" asked.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
