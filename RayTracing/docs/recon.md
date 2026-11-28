@@ -2037,3 +2037,9 @@ use it as intended. NVIDIA's "DLSS-RR Integration Guide" (SDK 310.9.1, August 20
 So the inputs, not RR, are where the noise indoors stays: what RR is given must be every pixel's own fresh sample each
 frame (better ones where light is hard: ReSTIR), with the hit distance for reflections, and no history or filter of
 ours in front of it. docs/plan.md, stage 6, "Ray Reconstruction, fed as it is built to be", takes this up.
+Both guides at the SDK we build against (310.9.16: the RR guide byte for byte the 310.9.1 copy above, and the DLSS
+Programming Guide it refers to, March 2026) are fetched with the SDK by FF7RebirthMods' `tools/fetch_dlss_sdk.ps1`
+into `third_party/dlss/doc`. The programming guide's sections the RR guide sends to (motion vectors, jitter, depth,
+the mip bias, scene transitions, biasing the current frame) are the game's own DLSS integration, which NPC Motion
+passes on (its InReset, jitter, motion vector scales); its current-frame bias mask is marked not for the latest
+models. Nothing there changes the above.
