@@ -3592,6 +3592,27 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   averaging Ray Reconstruction cannot see through; the AO's R2 sequence is anti-correlated (-0.48). The cost is the
   open question: two hits for both 7.9 ms offline against today's 3.4; one hit 4.2. The first in-game look at two
   hits (the nearest the reference), its cost weighed after RR's result is seen (check 4).
+  Session 51 (2026-11-27, build 20 7776df1 with NPC Motion 0b65bd5; `captures/session51`), the lamp-lit spot of 9367:
+  - NPC Motion logs the hit distance given the moment the RR form switches on, none when it switches off (check 3).
+  - The steady pixels (the game's own deviation below 0.002 PQ over 16 frames) flickering past 0.01 PQ: today's form
+    2.18% and 1.48%, the RR form 1.38%, the game's 0. The flicker maps (`std_today_over_rr.png`): today's fireflies
+    all over the floor, walls and pipes; with the RR form the scenery clean, what flickers left on the people (their
+    moving and animating figures) and the minimap.
+  - The user: "Looks noise free except there are still some fireflies on the characters themselves".
+  - Light against the game's per 120 px tile at the median: today's 0.35x, the RR form 0.31x (the glow still out).
+  - Cost, our timestamps a frame: everything of ours 6.7 ms today's, 11.3 ms the RR form (the ambient light 2.5 ->
+    5.1 ms, the reflections 1.8 -> 3.7, the sun 0.23, the AO 1.06 alike).
+  The Hold by the bar (`hold_*`): the flicker maps as at the spot: today's fireflies on the floor and Cloud's whole
+  figure and sword flickering, the RR form's scenery clean and on Cloud his moving edges (the sword's rim, his hair)
+  and a lighter speckle on his clothes (the share past 0.01 PQ 1.5-1.8% either way: the people's animation rules it).
+  The deck at sunset (`deck_*`, `deck_run`): still, 1.12% the RR form, 1.21% today's, 0 the game's; the RR form's map
+  has the planks' thin seams and the painted swirls' edges flickering faintly where today's is calm (fresh noise
+  every frame on lines a pixel wide: which effect, offline next); the run (mostly walking) no worse. Cost there 7.5-9.1
+  ms with the RR form (the ambient light 3.1-3.9, the reflections 2.5-3.0).
+  Verdict so far: the RR form is what Ray Reconstruction needs: the scenery's fireflies are gone where our own
+  averaging left them. Left: (1) the characters' fireflies (one sample a frame on moving figures: better samples,
+  ReSTIR's, as the guide recommends), (2) the seams' faint flicker on the deck (which effect), (3) the cost (+4.6 ms
+  indoors at two hits: one hit, or ReSTIR's better samples at fewer rays), (4) the glow (rooms 0.3x the game's).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
