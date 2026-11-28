@@ -452,8 +452,13 @@ void TagTerm(uint kind, uint hop, float3 term, float d) {
   }
 }
 #endif
+// `first_reach` above 0 (the RR form's characters, docs/plan.md, stage 6, "The characters' far field"): the first ray
+// traced that far only; past it, nothing met, the light from the cascades at its end with the ray's direction as the
+// normal (what arrives from round that direction, averaged over their many rays: no rare bright ray), or, where no
+// cascade holds that point, the ray traced on.
 float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state,
-                   out float first_t, out float3 first_normal, uint first_mask = kStatic, bool first_sky = true) {
+                   out float first_t, out float3 first_normal, uint first_mask = kStatic, bool first_sky = true,
+                   float first_reach = 0) {
 #if GATHER_TAG
   g_tag_kind = 0;
   g_tag_hop = 0;
@@ -465,12 +470,13 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
   float3 weight = 1, radiance = 0;
   first_t = -1;
   first_normal = -direction;
+  float reach = first_reach;
   for (uint h = 0; h < hits; ++h) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
     ray.TMin = start;
-    ray.TMax = max_distance;
+    ray.TMax = h == 0 && reach > 0 ? min(reach, max_distance) : max_distance;
     RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(Scene, RAY_FLAG_NONE, h == 0 ? first_mask : kStatic, ray);
     float masked_t = -1;
@@ -481,6 +487,16 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
         masked_t = query.CandidateTriangleRayT();
         query.CommitNonOpaqueTriangleHit();
       }
+    }
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT && h == 0 && reach > 0 && reach < max_distance) {
+      float3 far;
+      if (ProbesIrradiance(origin + direction * reach - pre, direction, -direction, direction, far, true, false)) {
+        radiance += weight * far;
+        break;
+      }
+      reach = 0;  // no cascade there: the ray traced on, from the start
+      h = ~0u;    // (the loop's ++h makes it 0 again)
+      continue;
     }
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
       if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky;
@@ -551,10 +567,11 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
   return all(isfinite(radiance)) ? radiance : 0;
 }
 
-float3 GatherRay(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state) {
+float3 GatherRay(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state,
+                 float first_reach = 0) {
   float first_t;
   float3 first_normal;
-  return GatherRayAt(origin, start, direction, hits, sky, state, first_t, first_normal);
+  return GatherRayAt(origin, start, direction, hits, sky, state, first_t, first_normal, kStatic, true, first_reach);
 }
 
 #endif  // FF7RT_PROBES_COMMON_HLSLI

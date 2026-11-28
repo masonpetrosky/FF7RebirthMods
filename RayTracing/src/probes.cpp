@@ -519,10 +519,11 @@ void RecordPixelGuided(ID3D12GraphicsCommandList* list, const gi::LightInputs& i
 }
 
 void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
-                      D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t character_rays) {
+                      D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t character_rays, uint32_t character_reach) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
   gi::LightInputs p = in;
-  p.rays = std::max(1u, std::min(rays, 255u)) | (std::min(character_rays, 127u) << 8);
+  p.rays = std::max(1u, std::min(rays, 255u)) | (std::min(character_rays, 15u) << 8) |
+           (std::min(character_reach, 7u) << 12);
   Bind(list, p, g_constants_last, out);
   list->SetPipelineState(hits <= 1 ? (out != 0 ? g_pixel1_accumulate : g_pixel1)
                                     : (out != 0 ? g_pixel_accumulate : g_pixel));

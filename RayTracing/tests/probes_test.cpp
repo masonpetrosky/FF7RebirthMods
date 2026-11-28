@@ -210,6 +210,7 @@ int main(int argc, char** argv) {
   // correlations (check 3), and the cost (check 4).
   uint32_t guided_frames = 0;
   uint32_t character_rays = 4;  // --character-rays N: the third mode of --guided, plain rays with N on the characters
+  uint32_t character_reach = 0;  // --character-reach CODE: a fourth mode, the characters' far field from the cascades
   std::string restir_dump;
   float screen_plane = 0;      // --screen-plane X: their plane tolerance's share of the distance (0: the default)
   bool screen_filter = true;   // --screen-no-filter: their harmonics not averaged with their neighbours'
@@ -294,6 +295,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--restir-long" && i + 1 < argc)
       restir_long = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--restir-dump" && i + 1 < argc) restir_dump = argv[++i];
+    if (std::string(argv[i]) == "--character-reach" && i + 1 < argc)
+      character_reach = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 0, 7));
     if (std::string(argv[i]) == "--character-rays" && i + 1 < argc)
       character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 127));
     if (std::string(argv[i]) == "--guided" && i + 1 < argc)
@@ -1956,7 +1959,7 @@ int main(int argc, char** argv) {
           ff7rt::probes::RecordPixelGuided(list, li, fresh, screen_out->GetGPUVirtualAddress());
         else
           ff7rt::probes::RecordPixelLight(list, li, 1, 2, screen_out->GetGPUVirtualAddress(),
-                                          mode == 2 ? character_rays : 0);
+                                          mode == 2 ? character_rays : 0, mode == 3 ? character_reach : 0);
       };
       const auto run = [&](int guided, uint32_t frames, uint32_t first, std::vector<std::vector<float>>* each,
                            bool keep) {
@@ -2037,13 +2040,46 @@ int main(int argc, char** argv) {
                         "carrying %.1f%% of their light\n",
                         m, m_n[m] / frames.size(), 100 * m_hot_n[m] / m_n[m], 100 * m_hot[m] / std::max(1e-9, m_all[m]));
       };
-      for (int guided = 0; guided < 3; ++guided) {
-        char mode_name[64];
-        std::snprintf(mode_name, sizeof(mode_name), "the plain rays, %u on the characters", character_rays);
-        const char* what = guided == 1 ? "the guided rays" : guided == 2 ? mode_name : "the plain rays";
+      for (int guided = 0; guided < 4; ++guided) {
+        if (guided == 3 && character_reach == 0) break;
+        char mode_name[96];
+        if (guided == 3)
+          std::snprintf(mode_name, sizeof(mode_name), "the characters' far field from the cascades past %.0f cm",
+                        25.0 * (1u << (character_reach - 1)));
+        else
+          std::snprintf(mode_name, sizeof(mode_name), "the plain rays, %u on the characters", character_rays);
+        const char* what = guided == 1 ? "the guided rays" : guided >= 2 ? mode_name : "the plain rays";
         char line[160];
         std::snprintf(line, sizeof(line), "%s over %u frames", what, guided_frames);
-        fitting_report(line, run(guided, guided_frames, 43000, nullptr, false), false);
+        const std::vector<float> long_light = run(guided, guided_frames, 43000, nullptr, false);
+        fitting_report(line, long_light, false);
+        // On the characters and props alone, and the environment: the sum of ours over the reference's, at the
+        // reference's pixels; the characters by Unreal's shading model too.
+        {
+          static const std::vector<uint8_t> gb = ff7rt::test::ReadFile(argv[6]);
+          double ours[2] = {}, theirs[2] = {}, m_ours[16] = {}, m_theirs[16] = {};
+          for (uint32_t j = 0; j < ref_h; ++j)
+            for (uint32_t i = 0; i < ref_w; ++i) {
+              const float* r = ref.data() + (size_t{j} * ref_w + i) * 4;
+              const size_t p = size_t{j * kStep + kStep / 2} * width + i * kStep + kStep / 2;
+              const float* v = long_light.data() + p * 4;
+              if (r[3] <= 0 || v[3] <= 0 || !fits[p]) continue;
+              const int who = !facing.empty() && facing[p * 3 + 1] > 1.5f ? 1 : 0;
+              const double o = Luminance(v[0], v[1], v[2]) / v[3], t = Luminance(r[0], r[1], r[2]) / r[3];
+              ours[who] += o;
+              theirs[who] += t;
+              if (who == 1) {
+                const uint32_t m = p * 4 + 3 < gb.size() ? gb[p * 4 + 3] & 15u : 0u;
+                m_ours[m] += o;
+                m_theirs[m] += t;
+              }
+            }
+          std::printf("  %s: over the reference, the environment %.3f, the characters and props %.3f (models: 1 %.3f, "
+                      "3 skin %.3f, 7 hair %.3f, 8 cloth %.3f)\n",
+                      what, ours[0] / std::max(1e-9, theirs[0]), ours[1] / std::max(1e-9, theirs[1]),
+                      m_ours[1] / std::max(1e-9, m_theirs[1]), m_ours[3] / std::max(1e-9, m_theirs[3]),
+                      m_ours[7] / std::max(1e-9, m_theirs[7]), m_ours[8] / std::max(1e-9, m_theirs[8]));
+        }
         run(guided, 16, 45000, nullptr, false);  // the guides built
         std::vector<std::vector<float>> each;
         run(guided, 64, 45016, &each, true);

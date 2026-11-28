@@ -3803,9 +3803,31 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   More rays on the characters and props (`RrCharacterRays`, the camera's ray telling a character's pixel; F21 key in
   the test sessions' ini): 4 rays cut the flares' share of their light from 78% to 69% and their noise's 90th
   percentile to 0.80x, for +1.6 ms offline: not worth it (default 1).
-  Next (brief to write): the characters' far field from the cascades (they hold the light through the openings
-  averaged over many rays), their near field by their own short rays (Lumen's split of screen traces and its world
-  cache), against the path-traced reference on the characters' pixels.
+- *The characters' far field (brief and build, 2026-11-28).* Lumen's split of its short screen traces and its world
+  cache: on the pixels where the camera sees a character or prop (its ray's instance past the environment's), the first
+  ray traced only to a reach R; nothing met within it, the light from the cascades at its end with the ray's direction
+  as the normal (what arrives from round that direction, their many rays averaged: no rare bright ray), and where no
+  cascade holds that point the ray traced on (GatherRayAt's `first_reach`; PixelLight's reach code, rays_and_frame bits
+  12-14). The environment keeps its rays (RR averages its flares away). Checks: on the characters' pixels the noise and
+  the flares' light at most half the plain rays', their light within 5% of the reference by the sum at its pixels
+  (each shading model reported), no cost added; in game the 15-frame crops of the seated woman without dots.
+  `probes_test --guided N --character-reach CODE` (`captures/f9367_runs/nearfar_*.txt`; 9367, the evening sky):
+  | the characters and props | noise median / 90th | flares: frames, light | over the reference (all; skin, hair, cloth) | ms |
+  |---|---|---|---|---|
+  | plain rays | 3.52 / 6.87 | 1.28%, 78.2% | 1.052 (1.070, 1.079, 1.021) | 4.42 |
+  | R 50 cm | 0.55 / 0.91 | 0.11%, 1.3% | 0.979 (0.941, 0.809, 0.898) | 4.08 |
+  | R 1 m (the default) | 0.67 / 1.04 | 0.14%, 1.5% | 0.981 (0.951, 0.827, 0.910) | 4.17 |
+  | R 2 m | 0.85 / 1.32 | 0.22%, 2.2% | 0.981 (0.943, 0.822, 0.950) | 4.30 |
+  | R 4 m | 1.17 / 1.83 | 0.62%, 4.4% | 0.971 (0.933, 0.780, 1.004) | 4.42 |
+  The environment 1.057 in every row. Against the checks: noise and flares PASSED (0.19x / 0.15x; 1.5% against 78%),
+  cost PASSED (cheaper: rays that stop at 1 m), the characters' light PASSED overall (0.981 against the plain rays'
+  1.052) but per model hair FAILED (0.83: the cascades hold irradiance, a cosine-blurred average, not radiance per
+  direction, so looking at a small bright opening they give it averaged with the dark walls round it; hair's hemisphere
+  faces the camera, the room's open side), cloth 0.91, skin 0.95. Looked up at the surface instead of the ray's end:
+  darker (0.920; hair 0.791). Applied to the environment too: leaks (its darkest tiles 2.26x, the 90th percentile
+  +128%): characters only. A sharper far field (a radiance cache per direction) is the fix for hair if the eye sees it.
+  In the add-on: RrCharacterReach (default 3, 1 m), RrCharacterRays (default 1), RrCharacterKey (F21 in the test
+  sessions' ini) switching both.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

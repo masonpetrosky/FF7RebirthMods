@@ -210,12 +210,17 @@ inline int g_rr_restir_key = 0;
 // none; F20 in the test sessions' ini). ReSTIR, where on, comes first.
 inline std::atomic<bool> g_rr_guided{false};
 inline int g_rr_guided_key = 0;
-// The RR form's ambient rays a frame on the characters and props (RrCharacterRays, 1-16, default 1; docs/plan.md,
-// stage 6, session 54): Ray Reconstruction keeps little history there, so a rare bright ray showed as a dot; more rays
-// make each a fraction as bright. RrCharacterRaysKey switches between it and 1 (0: none; F21 in the test sessions' ini).
+// The RR form's ambient light on the characters and props (docs/plan.md, stage 6, "The characters' far field"): Ray
+// Reconstruction keeps little history there, so a rare bright ray (the sky through an opening) showed as a dot
+// (session 54). RrCharacterReach (0-7; 3, 1 m, the default): their first ray traced that far (25 cm x 2^(code - 1)), the
+// far field past it from the cascades (offline their noise 0.19x, their flares' light 78% -> 1.5%, no cost; their light
+// 0.98x the reference against 1.05x, hair 0.83x against 1.08x); 0 their rays all the way. RrCharacterRays (1-15,
+// default 1): their rays a frame (4: the flares' light 78% -> 69% for +1.6 ms). RrCharacterKey switches both off and on
+// (0: none; F21 in the test sessions' ini).
 inline uint32_t g_rr_character_rays = 1;
-inline std::atomic<bool> g_rr_character_rays_on{true};
-inline int g_rr_character_rays_key = 0;
+inline uint32_t g_rr_character_reach = 3;
+inline std::atomic<bool> g_rr_character_on{true};
+inline int g_rr_character_key = 0;
 inline bool RrForm(uint32_t effect) {
   return (g_rr_effects & effect) != 0 && g_rr_form.load(std::memory_order_relaxed);
 }

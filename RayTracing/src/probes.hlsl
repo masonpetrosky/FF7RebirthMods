@@ -451,16 +451,21 @@ float GuideFineShare(SurfaceRays s, uint k) {
   }
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
-  // rays_and_frame's bits 0-7: the rays a pixel; 8-14: on the characters and props, where Ray Reconstruction keeps
-  // little history (they move, if only by breathing) and a rare bright ray shows as a dot (session 54), that many
-  // instead (0: the same); the camera's ray says which instance the pixel shows.
+  // rays_and_frame's bits 0-7: the rays a pixel. On the characters and props, where Ray Reconstruction keeps little
+  // history (they move, if only by breathing) and a rare bright ray shows as a dot (session 54; the camera's ray says
+  // which instance the pixel shows): bits 8-11 that many rays instead (0: the same), bits 12-14 their first ray's reach
+  // (0: all the way; 1-7: 25 cm x 2^(code - 1), up to 16 m), the far field past it from the cascades (GatherRayAt).
   uint rays = max(rays_and_frame & 0xFFu, 1u);
-  const uint frame = rays_and_frame >> 16, character_rays = (rays_and_frame >> 8) & 0x7Fu;
+  const uint frame = rays_and_frame >> 16, character_rays = (rays_and_frame >> 8) & 15u,
+             reach_code = (rays_and_frame >> 12) & 7u;
+  float reach = 0;
 #if !PIXEL_GUIDED && !GATHER_TAG
-  if (character_rays > 0) {
+  if (character_rays > 0 || reach_code > 0) {
     RayQuery<RAY_FLAG_NONE> camera;
-    if (TraceCameraTo(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances)
-      rays = character_rays;
+    if (TraceCameraTo(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances) {
+      if (character_rays > 0) rays = character_rays;
+      if (reach_code > 0) reach = 25.0 * float(1u << (reach_code - 1));
+    }
   }
 #endif
 #if PIXEL_GUIDED
@@ -519,7 +524,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
     sum += pdf > 0 ? light * (rho / pdf) : 0;
     if (i == 0) GuideRecord(id.xy, direction, rho > 0 ? dot(light, float3(0.2126, 0.7152, 0.0722)) : 0);
 #else
-    sum += GatherRay(s.origin, s.bias, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state);
+    sum += GatherRay(s.origin, s.bias, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state, reach);
 #endif
   }
   const float3 irradiance = sum / rays;
