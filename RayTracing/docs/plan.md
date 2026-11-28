@@ -3449,6 +3449,40 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
      history (ReBLUR's and ReLAX's anti-firefly, Lumen's MaxRayIntensity), the energy past it dropped (the bias).
   2. The spatial filter driven by each pixel's measured variance, not only by how young its history is (ReBLUR's): a
      pixel whose history is long but noisy is filtered too.
+  Checks for 1, the hold (before any data; reflections.hlsl's Hold pass after ListRays: a sample's light held to a
+  multiple of the luminance its 5 x 5 neighbourhood's histories hold on its surface, judged where they hold at least 4
+  rays; measured at 4, 8 and 16 times; 9367 with every lamp and the installed sky, then Kalm and the market):
+  1. Noise at rest (32 frames, the game's rates with the filter) on 9367 below roughness 0.4: at most 10% at the median
+     and 20% at the 90th percentile (Kalm's 8% and 16% today; 9367's 13% and 31%); the characters and props reported.
+  2. Motion at K = 4 on 9367: the grain at the 90th percentile at most half of today's (205%).
+  3. The bias: the hold's converged light (256 frames) against without it on every 64 px tile, by class: within 3% at
+     the median, 10% at the 10th and 90th percentiles, on 9367, Kalm and the market; and against the reference, no
+     class's median further from it than without the hold by more than 2 points.
+  4. Cost: the Hold pass at most 0.05 ms offline at 1080p.
+  Measured (2026-11-27; `captures/specular/f9367_hold_*`; the hold built, measured, then taken out):
+  | 9367, every lamp | noise below 0.4, median / 90th | the characters and props | K = 4 grain, 90th | over the reference, all classes' median tile |
+  |---|---|---|---|---|
+  | no hold (the game's) | 13.0% / 30.8% | 9.0% / 38.2% | 205% | +6.3% |
+  | held at 4x | 7.1% / 12.3% | 7.7% / 15.9% | 75% | -75.3% |
+  | held at 8x | 9.9% / 17.5% | 8.7% / 21.8% | 81% | -63.2% |
+  | held at 16x | 11.7% / 24.0% | 9.0% / 26.3% | | -50.1% |
+  1 and 2 PASSED at 4x and 8x, 4 FAILED (+0.14 ms: 25 histories read a traced pixel), and 3 FAILED past any use: the
+  hold drops half to three quarters of the room's reflected light. A held sample lowers its pixel's history, which
+  lowers the next sample's cap: the light spirals down wherever most of it comes in rare bright samples, which is the
+  room's very nature (above). The fireflies there are the light arriving too seldom, not errors to clip; any clamp of
+  them indoors is a large bias. REJECTED; the code taken out (the tests keep the characters' and props' noise apart,
+  and --day-lamps's lamps given again whenever the probes are made again: the run crashed reading a freed upload
+  ring).
+  What keeps the energy and lowers the variance instead, in order of cost:
+  a. The filter where a pixel's light is noisy, not only where its history is young: each pixel's output R the mean of
+     its neighbours' on its surface over a radius from its own measured spread (its history keeps the second moment
+     of its samples' light; SVGF's and ReBLUR's variance-guided filter), the history unfiltered: a rare bright
+     sample's light spread over its surface, not dropped. Its risk is contact detail and slow blotches (the user's
+     "wavy noise" may be such blotches already, from the screen probes).
+  b. The rare bright places sampled more often: rays guided toward where the last frames' rays found the most light
+     (a per-pixel or per-tile record of the brightest directions, or ReSTIR's resampling of neighbours' samples with
+     their own BRDF weights: the bias that sank the earlier spatial reuse, "Reflections at budget", B, was the ratio of
+     a frame's few samples, which ReSTIR's weights avoid).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

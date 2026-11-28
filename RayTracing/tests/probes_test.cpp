@@ -1745,7 +1745,7 @@ int main(int argc, char** argv) {
           tile[size_t{j / kTileRef} * tiles_x + i / kTileRef] += mean[size_t{j} * ref_w + i];
           ++tile_n[size_t{j / kTileRef} * tiles_x + i / kTileRef];
         }
-      std::vector<double> all, smooth;
+      std::vector<double> all, smooth, people;
       for (uint32_t j = 0; j < ref_h; ++j)
         for (uint32_t i = 0; i < ref_w; ++i) {
           const size_t r = size_t{j} * ref_w + i, t = size_t{j / kTileRef} * tiles_x + i / kTileRef;
@@ -1754,11 +1754,14 @@ int main(int argc, char** argv) {
           const double d = std::sqrt(std::max(0.0, sq[r] - mean[r] * mean[r])) / std::max(mean[r], 0.1 * tile_mean);
           all.push_back(d);
           if (factor[r * 4 + 3] < 0.4f) smooth.push_back(d);
+          // The characters and props (the faces' pass: green 2 where the camera's ray meets one), reported apart.
+          if (!facing.empty() && facing[ref_pixel(i, j) * 3 + 1] > 1.5f) people.push_back(d);
         }
       std::printf("  %s: its noise, each pixel's deviation over %zu frames over the larger of its mean and a tenth of "
-                  "its tile's: below roughness 0.4 %.3f at the median, %.3f at the 90th percentile; all %.3f, %.3f\n",
+                  "its tile's: below roughness 0.4 %.3f at the median, %.3f at the 90th percentile; all %.3f, %.3f; "
+                  "the characters and props (%zu pixels) %.3f, %.3f\n",
                   what, frames.size(), Percentile(smooth, 0.5), Percentile(smooth, 0.9), Percentile(all, 0.5),
-                  Percentile(all, 0.9));
+                  Percentile(all, 0.9), people.size(), Percentile(people, 0.5), Percentile(people, 0.9));
     };
     // The cost: a frame's GPU time (the median of 5 means of 16 frames, the first 16 a warm-up).
     ID3D12QueryHeap* queries = nullptr;
@@ -3240,6 +3243,7 @@ int main(int argc, char** argv) {
       std::printf("the probes made again: %s\n", error.c_str());
       return 2;
     }
+    give_day_lamps();  // the probes' upload ring made again: --day-lamps's lamps in it again
     update(game_schedule, 40, camera);
     const std::vector<float> early = sample_light();
     std::vector<double> signed_apart, apart;
@@ -3325,6 +3329,7 @@ int main(int argc, char** argv) {
       std::printf("our passes made again: %s\n", error.c_str());
       return 2;
     }
+    give_day_lamps();  // the probes' upload ring made again: --day-lamps's lamps in it again
     in.sky_level = ff7rt::gi::LevelBuffer()->GetGPUVirtualAddress();
     const auto touched = [&]() {
       const std::vector<uint32_t> state = gpu.ReadArray<uint32_t>(ff7rt::probes::StateBuffer(), ff7rt::probes::kProbes * 8);
@@ -3364,6 +3369,7 @@ int main(int argc, char** argv) {
       std::printf("our passes made again: %s\n", error.c_str());
       return 2;
     }
+    give_day_lamps();  // the probes' upload ring made again: --day-lamps's lamps in it again
     in.sky_level = ff7rt::gi::LevelBuffer()->GetGPUVirtualAddress();
     const float seed[3] = {2 * sky[0], 2 * sky[1], 2 * sky[2]};
     ff7rt::gi::SeedSky(seed);
@@ -3401,6 +3407,7 @@ int main(int argc, char** argv) {
       std::printf("the probes made again: %s\n", error.c_str());
       return 2;
     }
+    give_day_lamps();  // the probes' upload ring made again: --day-lamps's lamps in it again
     update(every, 256, camera);
     std::vector<double> sum(pixels, 0.0), sum_sq(pixels, 0.0);
     std::vector<uint32_t> samples(pixels, 0);
@@ -3464,6 +3471,7 @@ int main(int argc, char** argv) {
     const auto converged = [&](const ff7rt::probes::Settings& e, const ff7rt::probes::Settings& g) {
       ff7rt::probes::Shutdown();
       if (!ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) return false;
+      give_day_lamps();
       update(e, 256, camera);
       update(g, 64, camera);
       return true;
