@@ -3613,6 +3613,47 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   averaging left them. Left: (1) the characters' fireflies (one sample a frame on moving figures: better samples,
   ReSTIR's, as the guide recommends), (2) the seams' faint flicker on the deck (which effect), (3) the cost (+4.6 ms
   indoors at two hits: one hit, or ReSTIR's better samples at fewer rays), (4) the glow (rooms 0.3x the game's).
+  At the user's yes, the installed ini starts with the RR form on (RrForm=1; before it in
+  `Backups\FF7Rebirth\2026-11-27-before-rr-form-on`).
+  (2) The seams, from the session's still recordings (`deck_rr/seams_*.png`, the deck's lower part split by its mean's
+  brightness): not the RR form's: it flickers less than today's on the deck in the sun (0.83% of the pixels past 0.01
+  PQ against 0.99%) and in the tower's shade (1.65% against 1.80%); not the sun's disc (as strong in the shade); not
+  the AO (with F2, the game's ambient light and reflections and our RR form's sun and AO, the deck 0.04%, the seams
+  faint, as the game's own: lines a pixel wide under the jitter). So the ambient light's and the reflections' one
+  sample a pixel on lines a pixel wide (0.22% with them): the same want as the characters' fireflies, better samples.
+- *ReSTIR GI for the RR form (brief, 2026-11-27).* NVIDIA's RR guide (3.5) recommends ReSTIR GI for hard lighting,
+  with the temporal reuse randomized and permutation sampling so RR still sees independent samples; NVIDIA's RTXDI SDK
+  documents it (its Doc folder in `third_party/rtxdi_docs`, git-ignored, NVIDIA's licence: RestirGI.md,
+  ShaderAPI-RestirGI.md, NoiseAndBias.md). What they say we follow:
+  - The input is the forward path tracer we have: each pixel's ray (the RR form's PixelLight; the reflections' GGX ray)
+    gives the secondary surface's position and normal, the ray's solid-angle pdf, and the radiance leaving that surface
+    toward the pixel (GatherRay from the hit: the sun, every lamp, the cascades past it). The secondary surface's
+    radiance is taken as non-directional (Lambertian), as RTXDI's does.
+  - A reservoir a pixel (the sample's position, normal, radiance; its weight sum and M) made from that sample; then
+    temporal resampling with the last frame's reservoir at the reprojected surface (the game's motion vectors for moving
+    objects, M capped, the reuse position permuted each frame: the guide's "randomize the temporal reuse step"); then
+    spatial resampling with 1-2 neighbours on the same surface, more where the history is short ("disocclusion boost"),
+    each sample reconnected to this pixel with its Jacobian and judged by its target here, a visibility ray where bias
+    correction asks; then shading: the reservoir's radiance x the pixel's BRDF (Lambert for B: cos over pi) x its
+    weight. RTXDI's NoiseAndBias.md: a temporal pass alone is "Too stable, in fact" for a denoiser (blotches fading in
+    and out); one or two spatial samples after it break that up. So both, with the permutation.
+  - Low roughness: ReSTIR "doesn't work well on specular surfaces with low roughness" (RestirGI.md): the reflections'
+    smooth pixels keep the RR form's raw ray, their rough ones ReSTIR's, blended by roughness (RTXDI's FinalShading
+    MIS weight).
+  Steps, each measured offline on 9367 (every lamp) and Kalm before the next:
+  A. The reservoir from the initial sample and shading with no resampling: equal to the RR form within half rounding
+     (RTXDI's own first check: "no throughput or visibility term is left behind").
+  B. Temporal resampling (permuted), then C. spatial (1-2 samples, boost), D. the reflections' rough pixels.
+  Checks (before any data):
+  1. Unbiased: over 256 frames within 3 points of the RR form's light against the reference at the median 64 px tile
+     and 6 points at the 10th and 90th percentiles, every roughness class; the characters and props reported.
+  2. Each frame's noise (what RR is given: a pixel's deviation over 32 frames over its light, floored at a tenth of its
+     tile's) at most half the RR form's at the median and the 90th percentile, the characters and props too.
+  3. Independence, reported against the RR form's (0): the frame-to-frame and neighbour correlations of the noise,
+     with the permutation and without; the in-game judge is RR.
+  4. Cost: the ambient light with ReSTIR and one traced hit at most the RR form's with two (4.5 ms offline on 9367).
+  5. In game: the characters' fireflies and the seams' flicker below the RR form's (the steady pixels' share past 0.01
+     PQ, people and scenery apart), the user's eye.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

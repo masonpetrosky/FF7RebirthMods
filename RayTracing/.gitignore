@@ -12,3 +12,4 @@ __pycache__/
 /captures/
 # NVIDIA's DLSS SDK (headers, static library) under NVIDIA's license, downloaded by a fetch script
 /third_party/dlss/
+/third_party/rtxdi_docs/
