@@ -127,8 +127,9 @@ void RecordGather(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID
 void LightChanged();
 
 // A frame's lamps for RecordTrace (src/lamps.hpp; at most lamps::kMaxGiven): the address of a slot of an upload ring
-// that holds them (256 slots: frames in flight use a few), or 0 with none.
-D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count);
+// that holds them and their grid after them (lamps::BuildGrid; `grid` false: none, every lamp tested at a hit, for the
+// tests' check that the grid changes no light), 128 slots (frames in flight use a few), or 0 with none.
+D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid = true);
 
 // For the tests: the buffers (in COMMON between blocks).
 ID3D12Resource* IrradianceBuffer();

@@ -5,9 +5,11 @@
 // saturate((dot(L, Direction) - cos outer) x scale)^2; N.L wrapped over the source sphere's horizon (Unreal's
 // SphereHorizonCosWrap); irradiance = Color x window x spot x N.L / max(1, d^2). Seen through one shadow ray from the
 // hit toward the light, stopped kLampClearance short of its source sphere (a bulb inside a fitting of the environment's
-// geometry would otherwise light nothing: the game draws these lights unshadowed).
+// geometry would otherwise light nothing: the game draws these lights unshadowed). A hit tests only the lamps its cell
+// of the lamps' world grid lists (lamps::BuildGrid, after the lamps in LampsIn; docs/plan.md, stage 6, "Every lamp,
+// through a grid"), in the lamps' order, so its sum is the sum over every lamp; a grid of no cells: every lamp tested.
 // Include after scene_rays.hlsli; the includer declares, before including:
-//   ByteAddressBuffer LampsIn;  // lamps::Lamp records, 64 bytes each
+//   ByteAddressBuffer LampsIn;  // lamps::Lamp records, 64 bytes each, then their grid
 //   uint lamp_count;            // how many
 // SPDX-License-Identifier: MIT
 
@@ -19,7 +21,22 @@ static const float kLampClearance = 25;  // cm
 // build 4: its coming, going or a change of its colour is recent); a lamp with no colour (one gone) lights nothing.
 float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inout bool marked) {
   float3 sum = 0;
-  for (uint i = 0; i < lamp_count; ++i) {
+  if (lamp_count == 0) return 0;
+  // The hit's cell: its first entry and count (no grid: every lamp, in order).
+  const uint grid = lamp_count * 64;
+  const float4 origin = asfloat(LampsIn.Load4(grid));  // origin (world), 1 / the cell's size
+  const uint4 dims = LampsIn.Load4(grid + 16);          // cells along x, y, z; the entries' start
+  uint first = 0, count = lamp_count, entries = 0;
+  if (dims.x != 0) {
+    const int3 cell = int3(floor((hit - pre - origin.xyz) * origin.w));
+    if (any(cell < 0) || any(cell >= int3(dims.xyz))) return 0;  // past every lamp's sphere
+    const uint2 list = LampsIn.Load2(grid + 32 + ((uint(cell.z) * dims.y + uint(cell.y)) * dims.x + uint(cell.x)) * 8);
+    first = list.x;
+    count = list.y;
+    entries = grid + dims.w;
+  }
+  for (uint k = 0; k < count; ++k) {
+    const uint i = dims.x != 0 ? LampsIn.Load(entries + (first + k) * 4) : k;
     const uint at = i * 64;
     const float4 a = asfloat(LampsIn.Load4(at));  // position (world), inverse radius
     const float3 to = a.xyz + pre - hit;

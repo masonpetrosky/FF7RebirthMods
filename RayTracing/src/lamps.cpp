@@ -207,4 +207,77 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   stats_.gone = static_cast<uint32_t>(gone_.size());
 }
 
+void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out) {
+  const size_t start = out->size();
+  out->resize(start + kGridHeaderBytes, 0);
+  if (lamps == nullptr || count == 0) return;
+  float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+  std::vector<float> spheres(size_t{count} * 4);
+  for (uint32_t i = 0; i < count; ++i) {
+    float* c = &spheres[size_t{i} * 4];
+    CullSphere(lamps[i], c, &c[3]);
+    for (int a = 0; a < 3; ++a) {
+      lo[a] = std::min(lo[a], c[a] - c[3]);
+      hi[a] = std::max(hi[a], c[a] + c[3]);
+    }
+  }
+  // The cell: the cube root of the box's volume over the cells allowed, at least kGridMinCell, grown until the cells
+  // along each axis multiply to at most kGridMaxCells.
+  float extent[3];
+  for (int a = 0; a < 3; ++a) extent[a] = std::max(hi[a] - lo[a], 1.0f);
+  float cell = std::max(kGridMinCell, std::cbrt(extent[0] * extent[1] * extent[2] / kGridMaxCells));
+  uint32_t dims[3];
+  for (;;) {
+    uint64_t cells = 1;
+    for (int a = 0; a < 3; ++a) {
+      dims[a] = std::max(1u, static_cast<uint32_t>(std::ceil(extent[a] / cell)));
+      cells *= dims[a];
+    }
+    if (cells <= kGridMaxCells) break;
+    cell *= 1.05f;
+  }
+  const uint32_t cells = dims[0] * dims[1] * dims[2];
+  // Each lamp into the cells its sphere meets (the sphere against the cell's box).
+  std::vector<std::vector<uint32_t>> lists(cells);
+  size_t entries = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    const float* c = &spheres[size_t{i} * 4];
+    int first[3], last[3];
+    for (int a = 0; a < 3; ++a) {
+      first[a] = std::clamp(static_cast<int>(std::floor((c[a] - c[3] - lo[a]) / cell)), 0, static_cast<int>(dims[a]) - 1);
+      last[a] = std::clamp(static_cast<int>(std::floor((c[a] + c[3] - lo[a]) / cell)), 0, static_cast<int>(dims[a]) - 1);
+    }
+    for (int z = first[2]; z <= last[2]; ++z)
+      for (int y = first[1]; y <= last[1]; ++y)
+        for (int x = first[0]; x <= last[0]; ++x) {
+          const int cell_at[3] = {x, y, z};
+          float d2 = 0;
+          for (int a = 0; a < 3; ++a) {
+            const float cell_lo = lo[a] + cell_at[a] * cell, nearest = std::clamp(c[a], cell_lo, cell_lo + cell);
+            d2 += (c[a] - nearest) * (c[a] - nearest);
+          }
+          if (d2 > c[3] * c[3]) continue;
+          lists[(size_t{static_cast<uint32_t>(z)} * dims[1] + y) * dims[0] + x].push_back(i);
+          if (++entries > kGridMaxEntries) return;  // the header alone: every lamp tested
+        }
+  }
+  struct Header {
+    float origin[3];
+    float inv_cell;
+    uint32_t dims[3];
+    uint32_t entries_at;
+  } header = {{lo[0], lo[1], lo[2]}, 1 / cell, {dims[0], dims[1], dims[2]}, kGridHeaderBytes + cells * 8};
+  static_assert(sizeof(Header) == kGridHeaderBytes, "the grid's header");
+  out->resize(start + kGridHeaderBytes + size_t{cells} * 8 + entries * 4);
+  memcpy(out->data() + start, &header, sizeof(header));
+  uint32_t* table = reinterpret_cast<uint32_t*>(out->data() + start + kGridHeaderBytes);
+  uint32_t* list = reinterpret_cast<uint32_t*>(out->data() + start + header.entries_at);
+  uint32_t next = 0;
+  for (uint32_t k = 0; k < cells; ++k) {
+    table[k * 2] = next;
+    table[k * 2 + 1] = static_cast<uint32_t>(lists[k].size());
+    for (uint32_t i : lists[k]) list[next++] = i;
+  }
+}
+
 }  // namespace ff7rt::lamps

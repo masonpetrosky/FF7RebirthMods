@@ -75,7 +75,9 @@ void CullSphere(const Lamp& lamp, float centre[3], float* radius);
 bool SphereInView(const float clip[16], const float pre[3], const float centre[3], float radius);
 
 struct Settings {
-  uint32_t max_kept = 64;     // the nearest kept, the rest left out
+  // The nearest kept, the rest left out. Every lamp since the grid (docs/plan.md, "Every lamp, through a grid"): the
+  // 64 nearest the camera gave capture 9367's room 0.38x its lamps' light (the far ones the large bright ones).
+  uint32_t max_kept = 512;
   double keep_seconds = 30;   // a lamp out of view stays this long since it was last drawn
   float reach = 22400;        // cm: ... and while its sphere is this near the camera (the coarsest cascade's reach)
   uint32_t missed_frames = 2;  // a lamp in view the game has not drawn for this many updates is gone
@@ -95,7 +97,7 @@ struct Stats {
 };
 
 // The most lamps a frame sends the probes, the kept ones and those lately gone (probes::UploadLamps).
-constexpr uint32_t kMaxGiven = 96;
+constexpr uint32_t kMaxGiven = 640;
 
 // The lamps the probes light by, across frames.
 class KeptList {
@@ -133,6 +135,21 @@ class KeptList {
 bool SameLight(const Lamp& a, const Lamp& b);
 
 // The most lamps a frame sends the probes (probes::UploadLamps).
-constexpr uint32_t kMaxLamps = 64;
+constexpr uint32_t kMaxLamps = 512;
+
+// The lamps' world grid (docs/plan.md, stage 6, "Every lamp, through a grid"): written after a frame's lamps in their
+// upload slot, so that a hit tests only the lamps whose cull sphere meets its cell (lamps.hlsli, LampsOverPi; capture
+// 9367: at most 6 of 125 lamps reach a point). Its bytes, in words: origin (world, cm, float3), 1 / the cell's size
+// (float); the cells along x, y, z (uint3; 0: no grid, every lamp tested), the entries' start in bytes from the grid's
+// start (uint); then a uint2 a cell (its first entry, its count), x fastest; then the entries (a lamp's index, uint).
+constexpr uint32_t kGridHeaderBytes = 32;
+constexpr uint32_t kGridMaxCells = 4096;
+constexpr uint32_t kGridMaxEntries = 16384;
+constexpr float kGridMinCell = 50;  // cm
+constexpr uint64_t kGridMaxBytes = kGridHeaderBytes + uint64_t{kGridMaxCells} * 8 + uint64_t{kGridMaxEntries} * 4;
+// The grid over `count` lamps' cull spheres (a gone lamp's too: its mark reaches as far), cubic cells of at least
+// kGridMinCell, as many as kGridMaxCells allow; past kGridMaxEntries, the header alone with no cells (every lamp tested).
+// Appends its bytes to `out`.
+void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out);
 
 }  // namespace ff7rt::lamps

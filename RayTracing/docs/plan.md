@@ -3337,6 +3337,39 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
      at a few cm, or the glow).
   Next: the glow's brief and checks, offline on 9367 first (the reference with it against the game's reflections:
   does the four times close?).
+- *Every lamp, through a grid (brief, 2026-11-27; before the glow: it darkens the ambient light and the reflections
+  alike).* On 9367's visible points (every fourth pixel each way) at most 6 of its 125 lamps reach a point (1, 2, 3 at
+  the 10th, 50th, 90th percentiles), and the brightest two carry all of a point's lamp light at the median point, 96%
+  at the 10th percentile: the 130 lamps cost 0.26 ms not for their shadow rays but for the loop that tests every lamp
+  at every hit. So no sampling (no noise, no bias): every lamp kept (kMaxLamps 512; The Hold drew 263), and with each
+  frame's lamps a world grid over their cull spheres, each cell listing the lamps whose sphere meets it; a hit reads its
+  cell's list alone. Built on the CPU with the upload (lamps::BuildGrid: at most 4,096 cells, cubic, at least 50 cm, and
+  16,384 entries; past them no grid, every lamp tested as now), after the lamps in the same upload slot, so every
+  LampsOverPi (the probes, the screen probes' and reflections' GatherRay, the tests' references) reads it unchanged.
+  Checks (before any data):
+  1. lamps_test, on the CPU: for every lamp of Kalm's, the market's and 9367's folders and points on a grid through
+     their spheres, a point's cell lists every lamp whose window is above 0 there (none missing), and the grid's size
+     within its caps.
+  2. Exact: on 9367 at night, the lamps alone, the reference of every bounce and the probes' light with the grid equal
+     to without it (every lamp tested) within 0.1% at the median 64 px tile and 0.5% at the 10th and 90th percentiles.
+  3. Cost: the probes' passes with all of 9367's lamps through the grid at most 0.07 ms over none (the 64 lamps' cost
+     today), by day, the add-on's schedule.
+  4. GPU-based validation clean; every other test prints its baseline but the lamps' lines.
+  5. In game (The Hold and the lamp-lit level): the log's kept lamps equal the drawn ones (none over), and the rooms
+     brighter as the reference says (the in-game A/B by F2 against the game's bake, the label on).
+  Built (2026-11-27): lamps::BuildGrid (lamps.cpp), probes::UploadLamps writing it after the lamps (`grid` false: none,
+  for the tests), LampsOverPi reading the hit's cell (a point outside the grid past every lamp: none), kMaxLamps and
+  the kept list's max_kept 512, kMaxGiven 640, the upload ring 128 slots of 137 KB.
+  1. PASSED (lamps_test): Kalm's 7 lamps 14 x 22 x 13 cells of 311 cm, the market's 18 21 x 14 x 13 of 243 cm, 9367's
+     130 27 x 11 x 11 of 388 cm (3,160 entries, 38,808 bytes; its box stretched by a 17 m light drawn after the
+     composite, which the add-on would not take); of 42,203 lamp-point pairs lit at 52,000 points through 9367's
+     spheres, none missing from the point's cell. The kept list's rules past the cap checked with the cap set to 64.
+  2. PASSED bit for bit: 9367 at night, the lamps alone, the reference with the grid against every lamp tested: 388,800
+     of 388,800 values the same.
+  3. PASSED: the probes' passes by day with all 130 lamps 0.853 ms against 0.846 with none (+0.007 ms; the 64 lamps'
+     loop cost +0.07). (512, the lamps given four times over, 1.028: each cell lists every copy.)
+  With every lamp, at night, the lamps alone: our probes' light over the reference at the median tile +5.9% (as the
+  composite shows it, with the AO: -1.3%, -24.7% and +11.0% at the 10th and 90th percentiles).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

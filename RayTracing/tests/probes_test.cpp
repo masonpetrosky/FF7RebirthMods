@@ -2341,6 +2341,41 @@ int main(int argc, char** argv) {
     ref_lamp_address = lamp_address;
     ref_lamp_count = lamp_count;
     const std::vector<float> night_ref = run_reference(paths_pso);
+    // "Every lamp, through a grid" (docs/plan.md, stage 6), check 2: the same reference with every lamp tested at
+    // each hit (the upload without its grid) prints the same light: a hit's cell lists its lamps in their order, so
+    // the sums are the same sums.
+    {
+      const D3D12_GPU_VIRTUAL_ADDRESS with_grid = ref_lamp_address;
+      ref_lamp_address = ff7rt::probes::UploadLamps(lamps.data(), lamp_count, false);
+      const std::vector<float> no_grid = run_reference(paths_pso);
+      ref_lamp_address = with_grid;
+      constexpr uint32_t kT = 64 / kStep;
+      const uint32_t tx = (ref_w + kT - 1) / kT, ty = (ref_h + kT - 1) / kT;
+      std::vector<double> a(size_t{tx} * ty, 0.0), b(a.size(), 0.0);
+      size_t same = 0, values = 0;
+      for (uint32_t j = 0; j < ref_h; ++j)
+        for (uint32_t i = 0; i < ref_w; ++i) {
+          const size_t r = (size_t{j} * ref_w + i) * 4, t = size_t{j / kT} * tx + i / kT;
+          for (int c = 0; c < 3; ++c) {
+            same += night_ref[r + c] == no_grid[r + c];
+            ++values;
+          }
+          a[t] += Luminance(night_ref[r], night_ref[r + 1], night_ref[r + 2]);
+          b[t] += Luminance(no_grid[r], no_grid[r + 1], no_grid[r + 2]);
+        }
+      double brightest = 0;
+      for (double v : b) brightest = std::max(brightest, v);
+      std::vector<double> ratios;
+      for (size_t t = 0; t < a.size(); ++t)
+        if (b[t] > brightest * 0.01) ratios.push_back(a[t] / b[t] - 1);
+      const double p10 = Percentile(ratios, 0.1), p50 = Percentile(ratios, 0.5), p90 = Percentile(ratios, 0.9);
+      std::printf("the lamps' grid (every lamp through it, check 2): the reference at night with it over the reference "
+                  "testing every lamp minus 1 on %zu lamp-lit tiles at the 10th, 50th, 90th percentiles %+.5f %+.5f "
+                  "%+.5f; %zu of %zu values the same bit for bit\n",
+                  ratios.size(), p10, p50, p90, same, values);
+      check(std::fabs(p50) <= 0.001 && std::fabs(p10) <= 0.005 && std::fabs(p90) <= 0.005,
+            "the lamps' grid changes the reference's light (0.1% at the median tile, 0.5% at the 10th or 90th)");
+    }
     const std::vector<float> night_shown = as_composite(night, ao_converged(true));
     // The tiles the lamps light: the reference's light at least a hundredth of its brightest tile's.
     std::vector<uint8_t> lamp_lit;

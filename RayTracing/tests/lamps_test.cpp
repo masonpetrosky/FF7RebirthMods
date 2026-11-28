@@ -13,7 +13,12 @@
 //     that long with no colour, marked, then not at all; one gone and drawn again given once, with its colour, marked;
 //     a change of colour past 2% marks a kept lamp again, one within it does not;
 //   - lamps build 5, past the cap: 100 lamps drawn every update leave none gone and their marks run out; a kept lamp
-//     pushed past the cap by a nearer one is given as gone for mark_updates updates while drawn past it, then not.
+//     pushed past the cap by a nearer one is given as gone for mark_updates updates while drawn past it, then not (the
+//     cap set to 64 for these, the default before the grid);
+//   - the lamps' world grid (lamps::BuildGrid; docs/plan.md, stage 6, "Every lamp, through a grid", check 1): on the
+//     lamps of Kalm's, the market's and capture 9367's folders (every draw's uniforms that make a lamp, once), at
+//     points through every lamp's sphere and round it, a point's cell lists every lamp that lights it (its window and
+//     spot above 0), and the grid keeps within its caps.
 // lamps_test <dxcompiler folder> <captures folder>. Exit code 0 when all of it holds.
 // SPDX-License-Identifier: MIT
 
@@ -174,6 +179,7 @@ int main(int argc, char** argv) {
               seen, seen_behind);
   Check(seen == 7, "a lamp the game drew is out of its view by our test");
   ff7rt::lamps::Settings settings;
+  settings.max_kept = 64;  // the rules past the cap, as they were written for the cap before the grid
   ff7rt::lamps::KeptList list;
   // Drawn: all kept, a lamp drawn twice once.
   std::vector<ff7rt::lamps::Lamp> drawn = kalm_lamps;
@@ -350,6 +356,102 @@ int main(int argc, char** argv) {
               list.stats().gone);
   Check(pushed_gone && pushed_last == 65 && pushed_after == 64 && list.stats().gone == 0,
         "a kept lamp pushed past the cap is not gone for mark_updates updates, then left out");
+
+  // The lamps' world grid, check 1: every lamp that lights a point in the point's cell's list.
+  for (const char* frame : {"lights_f8775", "lights_f7739", "lights_f9367"}) {
+    std::vector<ff7rt::lamps::Lamp> lamps;
+    for (const auto& entry : std::filesystem::directory_iterator(captures / frame)) {
+      if (entry.path().filename().string().rfind("uniforms_e", 0) != 0) continue;
+      const std::vector<char> bytes = Read(entry.path());
+      ff7rt::lamps::GameUniforms u = {};
+      ff7rt::lamps::Lamp lamp;
+      if (bytes.size() != sizeof(u)) continue;
+      memcpy(&u, bytes.data(), sizeof(u));
+      if (!ff7rt::lamps::FromUniforms(u, &lamp)) continue;
+      if (std::none_of(lamps.begin(), lamps.end(), [&](const auto& l) { return ff7rt::lamps::SameLight(l, lamp); }))
+        lamps.push_back(lamp);
+    }
+    std::vector<uint8_t> grid;
+    ff7rt::lamps::BuildGrid(lamps.data(), static_cast<uint32_t>(lamps.size()), &grid);
+    float origin[3], inv_cell;
+    uint32_t dims[3], entries_at;
+    memcpy(origin, grid.data(), 12);
+    memcpy(&inv_cell, grid.data() + 12, 4);
+    memcpy(dims, grid.data() + 16, 12);
+    memcpy(&entries_at, grid.data() + 28, 4);
+    const uint32_t cells = dims[0] * dims[1] * dims[2];
+    const size_t entries = cells == 0 ? 0 : (grid.size() - entries_at) / 4;
+    // Whether a lamp lights world point p (lamps.hlsli's tests before the shadow ray: its window, the source sphere, a
+    // spot's cone; whatever the surface's facing).
+    const auto lights = [&](const ff7rt::lamps::Lamp& l, const float p[3]) {
+      float to[3], d2 = 0;
+      for (int a = 0; a < 3; ++a) {
+        to[a] = l.position[a] - p[a];
+        d2 += to[a] * to[a];
+      }
+      const float x = d2 * l.inv_radius * l.inv_radius;
+      if (!(x < 1) || d2 < l.source_radius * l.source_radius || !(d2 > 1e-4f)) return false;
+      if (!(l.spot_cos > -2)) return true;
+      const float r = 1 / std::sqrt(d2);
+      const float c = (to[0] * l.direction[0] + to[1] * l.direction[1] + to[2] * l.direction[2]) * r;
+      return (c - l.spot_cos) * l.spot_scale > 0;
+    };
+    uint32_t points = 0, lit_pairs = 0, missing = 0, outside_lit = 0;
+    size_t listed = 0;
+    uint32_t seed = 12345;
+    const auto random = [&]() {
+      seed = seed * 1664525u + 1013904223u;
+      return (seed >> 8) * (1.0f / 16777216.0f);
+    };
+    for (const auto& l : lamps) {
+      const float r = 1 / l.inv_radius;
+      for (int k = 0; k < 400; ++k) {  // points through the lamp's sphere and a little past it
+        float p[3];
+        for (int a = 0; a < 3; ++a) p[a] = l.position[a] + (random() * 2 - 1) * r * 1.2f;
+        ++points;
+        bool in_grid = cells != 0;
+        uint32_t first = 0, count = static_cast<uint32_t>(lamps.size());
+        if (cells != 0) {
+          int cell[3];
+          for (int a = 0; a < 3; ++a) {
+            cell[a] = static_cast<int>(std::floor((p[a] - origin[a]) * inv_cell));
+            in_grid = in_grid && cell[a] >= 0 && cell[a] < static_cast<int>(dims[a]);
+          }
+          if (in_grid) {
+            const size_t at =
+                32 + ((size_t{static_cast<uint32_t>(cell[2])} * dims[1] + cell[1]) * dims[0] + cell[0]) * 8;
+            memcpy(&first, grid.data() + at, 4);
+            memcpy(&count, grid.data() + at + 4, 4);
+          }
+        }
+        for (uint32_t i = 0; i < lamps.size(); ++i) {
+          if (!lights(lamps[i], p)) continue;
+          ++lit_pairs;
+          if (cells != 0 && !in_grid) {
+            ++outside_lit;
+            continue;
+          }
+          bool found = cells == 0;
+          for (uint32_t k2 = 0; k2 < count && !found; ++k2) {
+            uint32_t idx = 0;
+            memcpy(&idx, grid.data() + entries_at + (size_t{first} + k2) * 4, 4);
+            found = idx == i;
+          }
+          missing += !found;
+        }
+        listed += in_grid ? count : 0;
+      }
+    }
+    std::printf("%s's grid: %zu lamps, %u x %u x %u cells of %.0f cm, %zu entries (%zu bytes); at %u points through "
+                "the lamps' spheres a cell lists %.2f lamps on average; %u lamp-point pairs lit, %u not in the "
+                "point's cell's list, %u outside the grid\n",
+                frame, lamps.size(), dims[0], dims[1], dims[2], cells != 0 ? 1 / inv_cell : 0.0f, entries, grid.size(),
+                points, points != 0 ? static_cast<double>(listed) / points : 0.0, lit_pairs, missing, outside_lit);
+    Check(cells != 0 && cells <= ff7rt::lamps::kGridMaxCells && entries <= ff7rt::lamps::kGridMaxEntries &&
+              grid.size() <= ff7rt::lamps::kGridMaxBytes,
+          std::string(frame) + ": the grid is not made or past its caps");
+    Check(missing == 0 && outside_lit == 0, std::string(frame) + ": a lamp that lights a point is not in its cell");
+  }
   if (g_failures == 0) std::printf("PASS\n");
   return g_failures == 0 ? 0 : 1;
 }

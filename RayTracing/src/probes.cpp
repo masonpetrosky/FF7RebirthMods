@@ -59,11 +59,13 @@ ID3D12Resource* g_distance = nullptr;
 ID3D12Resource* g_state = nullptr;
 ID3D12Resource* g_constants = nullptr;
 uint8_t* g_constants_mapped = nullptr;
-ID3D12Resource* g_lamps = nullptr;  // the lamps' upload ring: kLampSlots slots of lamps::kMaxGiven
+// The lamps' upload ring: kLampSlots slots, each lamps::kMaxGiven lamps and their grid (lamps::BuildGrid) after them.
+ID3D12Resource* g_lamps = nullptr;
 uint8_t* g_lamps_mapped = nullptr;
 uint32_t g_lamps_next = 0;
-constexpr uint32_t kLampSlots = 256;
-constexpr uint64_t kLampSlotBytes = uint64_t{lamps::kMaxGiven} * sizeof(lamps::Lamp);
+constexpr uint32_t kLampSlots = 128;
+constexpr uint64_t kLampSlotBytes = uint64_t{lamps::kMaxGiven} * sizeof(lamps::Lamp) + lamps::kGridMaxBytes;
+std::vector<uint8_t> g_grid;  // UploadLamps's grid, built here first
 uint32_t g_constants_next = 0;
 D3D12_GPU_VIRTUAL_ADDRESS g_constants_last = 0;  // the last update's constants (the blend's and the sampling's)
 D3D12_GPU_VIRTUAL_ADDRESS g_lamps_last = 0;      // ... and its lamps (lamps::Upload's; 0: none)
@@ -245,11 +247,18 @@ bool ready() { return g_trace != nullptr && g_blend != nullptr && g_sample != nu
 
 void LightChanged() { g_responsive_left = kResponsiveFrames; }
 
-D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count) {
+D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid) {
   if (g_lamps_mapped == nullptr || lamps == nullptr || count == 0) return 0;
   const uint32_t slot = g_lamps_next;
   g_lamps_next = (g_lamps_next + 1) % kLampSlots;
-  memcpy(g_lamps_mapped + slot * kLampSlotBytes, lamps, std::min(count, lamps::kMaxGiven) * sizeof(lamps::Lamp));
+  count = std::min(count, lamps::kMaxGiven);
+  memcpy(g_lamps_mapped + slot * kLampSlotBytes, lamps, count * sizeof(lamps::Lamp));
+  g_grid.clear();
+  if (grid)
+    lamps::BuildGrid(lamps, count, &g_grid);
+  else
+    g_grid.resize(lamps::kGridHeaderBytes, 0);  // no cells: every lamp tested
+  memcpy(g_lamps_mapped + slot * kLampSlotBytes + count * sizeof(lamps::Lamp), g_grid.data(), g_grid.size());
   return g_lamps->GetGPUVirtualAddress() + slot * kLampSlotBytes;
 }
 
