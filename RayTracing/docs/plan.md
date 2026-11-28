@@ -3687,6 +3687,46 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   move), 3 reported (next frame 0.068: nearly independent, as RR wants; without the permutation 0.80), 4 PASSED (3.9 ms
   against 4.5). In the add-on: the RR form's ambient light by ReSTIR GI with these settings (ini RrFormRestir=1, the
   default; the label's "ReSTIR GI"), fresh after a frame without it.
+  Session 52 (2026-11-27, build 21 in game at session 51's lamp-lit spot): FAILED. `noise_session.py` with F19
+  between the plain rays and ReSTIR (`captures/session52/spot_restir`): the steady pixels past 0.01 PQ 5.2% and then
+  52.9% with ReSTIR against 0.7% and 1.6% with the plain rays; every ReSTIR frame held a saturated halo the size of a
+  doorway round the wall lamp. Switched off in game (F19); the user's ini keeps `RrFormRestir=1` until build 22.
+  The cause, offline (`probes_test --restir-long 600 --restir-dump <prefix>`: N frames then 32 more on the same
+  history, the excess past 8x the reference, the frames as PFM; `--restir-trace 600`: the first pixel past 1e5 and its
+  reservoirs over the 40 frames before; `captures/restir_long*_f9367.txt`): the step checks above read 48 frames, the
+  game ran hundreds. After 600 frames 11649 pixels of step C were past 1e4 (up to 6e25); neither step alone, with or
+  without the permutation, ran away. Two faults, both in the normalization:
+  1. The spatial step's 1/Z (Z: the M of the surfaces that see the selected sample). When the neighbour that produced
+     the sample failed its own visibility ray (its start rebuilt from its stored normal, not as its rays start), Z fell
+     to this pixel's M and W rose by the neighbour's (W 56 to 701 in one hop); fed back as the next frame's history it
+     rose again at every hop.
+  2. The temporal step's 1/M let a sample grazing at the permuted pixel (W ~ 1/cos there) shine at full weight here,
+     where it is not grazing (W 2760: 1.7e5 in a pixel).
+  Fixed as RTXDI's resampling does it (build 22): both steps normalized by pi / piSum (piSum: the selected sample's
+  target at each reservoir's surface, 0 where that surface does not see it, x its M; pi: the target at the surface it
+  came from), so a source that cannot see its own sample drops it instead of multiplying it; each neighbour's surface
+  built as it builds its own (SurfaceRaysAt: its point, normal, the start of its rays); the permuted history taken
+  only where the neighbour is this pixel's surface (normal within ~25 degrees, on this pixel's plane; RTXDI tests its
+  permuted temporal neighbour the same way), reconnected from it (the Jacobian), its MIS term's visibility traced when
+  this pixel's own sample wins, and the history's sample traced from here when it wins (a final visibility ray). Each
+  of the last two alone left the permuted light biased (3 points dark without the first, 11 bright without the second).
+  After the fix (`captures/f9367_runs/restir4.txt`, one traced hit, 256 frames; the long runs: 600 frames, one and two
+  hits, nothing past 1e5 in 600 traced frames, the brightest pixel of a frame 6.5e3 and 8.4e3 against 6.4e3 and 4.6e3
+  without reuse):
+  | | light over the reference, median tile (10th, 90th) | noise median / 90th | next frame's correlation | ms offline |
+  |---|---|---|---|---|
+  | A: the reservoir alone | +15.2% (+2.3, +31.2) | 1.62 / 4.34 | -0.032 | 2.61 |
+  | C: M to 8, 2 spatial, permuted (the default) | +14.6% (+4.8, +28.6) | 0.81 / 1.97 | 0.22 | 4.26 |
+  | C without the permutation | +15.0% | 0.60 / 1.35 | 0.65 | 4.02 |
+  | C with M to 20 | +14.1% | 0.67 / 1.50 | 0.24 | 4.30 |
+  | C with 4 spatial | +14.6% | 0.75 / 1.81 | 0.21 | 5.93 |
+  With two traced hits over 600 frames: A +6.9%, C +6.9%, C's noise 0.43x A's at the median, 0.45x at the 90th.
+  Against the checks: 1 PASSED (within 0.6 points of A); 2 PASSED (0.50x and 0.45x A's; the characters and props
+  0.95 / 2.02 against 1.46 / 4.89); 3 reported (next frame 0.22 with the permutation, 0.65 without); 4 PASSED offline
+  only with one hit (4.3 ms against the RR form's 4.5 with two; with two hits more). M stays 8 (RTXDI's GI default:
+  a change of light shows within ~8 frames); M to 20 was 20% bright only through the fault above and is now unbiased.
+  Next: session 53, build 22 at the same spot, F19 between the plain rays and ReSTIR: the halo gone, the steady
+  pixels' flicker and the characters' fireflies against the plain rays', the user's eye.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

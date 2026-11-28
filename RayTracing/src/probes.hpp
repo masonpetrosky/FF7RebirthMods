@@ -129,6 +129,8 @@ struct RestirSettings {
 };
 void RecordRestir(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const RestirSettings& settings,
                   D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+// The reservoirs' buffer (the tests' reads: kRestirAt's 144 bytes, then the two arrays of 32-byte reservoirs), or null.
+ID3D12Resource* RestirBuffer();
 
 ID3D12RootSignature* RootSignature();
 // A pass of another module's on the probes' root signature (src/screen_probes.cpp): everything the probes' passes bind,

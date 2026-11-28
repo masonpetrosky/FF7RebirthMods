@@ -191,6 +191,15 @@ int main(int argc, char** argv) {
   // --restir N: ReSTIR GI for the RR form's ambient light (docs/plan.md, stage 6, "ReSTIR GI for the RR form"), its
   // steps over N frames each (no reuse, temporal, temporal and spatial, without the permutation), against the RR form.
   uint32_t restir_frames = 0;
+  // --restir-long N: instead of the steps, step A and step C as the game runs them: N frames from a fresh buffer, then
+  // 32 more on the same history (the game's halos round its lamps grew over hundreds of frames, session 52); with
+  // --restir-dump <prefix> the first of those 32 frames as <prefix>_<step>.pfm.
+  uint32_t restir_long = 0;
+  // --restir-trace N: step C from a fresh buffer, frame by frame up to N: the first frame where a reservoir's light x W
+  // passes 1e6 and its pixel, then the run again with that pixel's reservoirs (after the temporal step, after the
+  // spatial) over the 40 frames before it.
+  uint32_t restir_trace = 0;
+  std::string restir_dump;
   float screen_plane = 0;      // --screen-plane X: their plane tolerance's share of the distance (0: the default)
   bool screen_filter = true;   // --screen-no-filter: their harmonics not averaged with their neighbours'
   bool screen_adaptive = true; // --screen-no-adaptive: no adaptive probes
@@ -271,6 +280,11 @@ int main(int argc, char** argv) {
     }
     if (std::string(argv[i]) == "--restir" && i + 1 < argc)
       restir_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
+    if (std::string(argv[i]) == "--restir-long" && i + 1 < argc)
+      restir_long = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
+    if (std::string(argv[i]) == "--restir-dump" && i + 1 < argc) restir_dump = argv[++i];
+    if (std::string(argv[i]) == "--restir-trace" && i + 1 < argc)
+      restir_trace = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-light-hits" && i + 1 < argc)
       pixel_hits = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 2));
     if (std::string(argv[i]) == "--pixel-light" && i + 1 < argc)
@@ -1741,9 +1755,9 @@ int main(int argc, char** argv) {
   // the RR form's light; B: temporal reuse; C: and spatial; C without the permutation), each from a fresh buffer over
   // --restir frames: the light against the reference (check 1), each frame's noise over 32 frames, floored at a tenth
   // of its 64 px tile's (check 2; the characters and props apart), its independence (check 3) and its cost (check 4).
-  if (!lamp_checks && restir_frames > 0) {
+  if (!lamp_checks && (restir_frames > 0 || restir_long > 0 || restir_trace > 0)) {
     const auto restir_run = [&](const ff7rt::probes::RestirSettings& rs, uint32_t frames, uint32_t first,
-                                std::vector<std::vector<float>>* each) {
+                                std::vector<std::vector<float>>* each, bool keep = false) {
       const uint32_t batch = each != nullptr ? 1 : 8;
       for (uint32_t f = 0; f < frames; f += batch) {
         gpu.Run([&](ID3D12GraphicsCommandList* list) {
@@ -1758,7 +1772,7 @@ int main(int argc, char** argv) {
             ff7rt::gi::LightInputs li = in;
             li.frame = (first + g) & 0xFFFFu;
             ff7rt::probes::RestirSettings now = rs;
-            now.fresh = rs.fresh || g == 0;
+            now.fresh = rs.fresh || (g == 0 && !keep);
             ff7rt::probes::RecordRestir(list, li, now, screen_out->GetGPUVirtualAddress());
           }
           ff7rt::probes::RecordEnd(list);
@@ -1832,7 +1846,158 @@ int main(int argc, char** argv) {
         {"ReSTIR GI step C with M to 20", long_history},
         {"ReSTIR GI step C with 4 spatial", more_spatial},
     };
+    // The long run: the light over the N frames against the reference, then over the next 32 frames on the same
+    // history its noise and its excess: the share of the reference's pixels at more than 8x the reference in a frame
+    // (fireflies and halos alike) and in at least half the 32 frames (what stays: a halo).
+    if (restir_trace > 0) {
+      const auto half = [](uint32_t h) {
+        const uint32_t e = (h >> 10) & 31u, m = h & 1023u, sign = (h >> 15) & 1u;
+        float v = e == 0 ? std::ldexp(static_cast<float>(m), -24)
+                  : e == 31 ? (m ? NAN : INFINITY)
+                            : std::ldexp(static_cast<float>(m | 1024u), static_cast<int>(e) - 25);
+        return sign ? -v : v;
+      };
+      struct Res {
+        float y[3], light[3], m, w, distance;
+        uint32_t ny;
+      };
+      const auto load = [&](const std::vector<uint8_t>& b, uint32_t array, size_t p) {
+        const uint8_t* at = b.data() + 144 + (size_t{array} * pixels + p) * 32;
+        uint32_t u[8];
+        memcpy(u, at, 32);
+        Res r;
+        for (int c = 0; c < 3; ++c) memcpy(&r.y[c], &u[c], 4);
+        r.ny = u[3];
+        r.light[0] = half(u[4] & 0xFFFF);
+        r.light[1] = half(u[4] >> 16);
+        r.light[2] = half(u[5] & 0xFFFF);
+        r.m = half(u[5] >> 16);
+        memcpy(&r.w, &u[6], 4);
+        r.distance = half(u[7] & 0xFFFF) * 100;
+        return r;
+      };
+      std::vector<float> shaded;  // the frame's E / pi a pixel (rgba, a the count)
+      const auto frame_of = [&](uint32_t g) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          list->CopyBufferRegion(screen_out, 0, zeros, 0, pixels * 16);
+          ff7rt::compute::Transition(list, screen_out, D3D12_RESOURCE_STATE_COPY_DEST,
+                                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          ff7rt::probes::RecordBegin(list);
+          list->SetDescriptorHeaps(1, &scene.heap);
+          ff7rt::gi::LightInputs li = in;
+          li.frame = (39000 + g) & 0xFFFFu;
+          ff7rt::probes::RestirSettings now = both;
+          now.fresh = g == 0;
+          ff7rt::probes::RecordRestir(list, li, now, screen_out->GetGPUVirtualAddress());
+          ff7rt::probes::RecordEnd(list);
+        });
+        shaded = gpu.ReadArray<float>(screen_out, pixels * 4);
+        return gpu.Read(ff7rt::probes::RestirBuffer(), 144 + pixels * 64);
+      };
+      uint32_t found = UINT32_MAX;
+      size_t at = 0;
+      for (uint32_t g = 0; g < restir_trace && found == UINT32_MAX; ++g) {
+        const std::vector<uint8_t> b = frame_of(g);
+        double most = 0;
+        for (size_t p = 0; p < pixels; ++p) {
+          const double v = Luminance(shaded[p * 4], shaded[p * 4 + 1], shaded[p * 4 + 2]);
+          if (v > most) {
+            most = v;
+            at = p;
+          }
+        }
+        if (g % 25 == 0) std::printf("  trace: frame %u, the most E / pi %.3g at %zu, %zu\n", g, most, at % width, at / width);
+        if (most > 1e5) found = g;
+      }
+      if (found != UINT32_MAX) {
+        std::printf("  trace: past 1e6 at frame %u, pixel %zu, %zu\n", found, at % width, at / width);
+        for (uint32_t g = 0; g <= found; ++g) {
+          const std::vector<uint8_t> b = frame_of(g);
+          if (g + 40 < found) continue;
+          for (uint32_t array = 0; array < 2; ++array) {
+            const Res r = load(b, array, at);
+            std::printf("  trace %u %s: y %.1f %.1f %.1f ny %08x light %.4g %.4g %.4g M %.1f W %.4g dist %.0f E/pi %.4g\n",
+                        g, array == 0 ? "temporal" : "spatial ", r.y[0], r.y[1], r.y[2], r.ny, r.light[0], r.light[1],
+                        r.light[2], r.m, r.w, r.distance,
+                        Luminance(shaded[at * 4], shaded[at * 4 + 1], shaded[at * 4 + 2]));
+          }
+        }
+      }
+    }
+    if (restir_long > 0) {
+      ff7rt::probes::RestirSettings spatial_only = both;
+      spatial_only.m_cap = 0;
+      const RestirVariant long_variants[] = {{"ReSTIR GI step A (no reuse)", no_reuse},
+                                             {"ReSTIR GI step B (temporal alone)", temporal},
+                                             {"ReSTIR GI spatial alone", spatial_only},
+                                             {"ReSTIR GI step C", both},
+                                             {"ReSTIR GI step C without the permutation", unpermuted}};
+      for (const RestirVariant& v : long_variants) {
+        char what[160];
+        std::snprintf(what, sizeof(what), "%s over %u frames", v.what, restir_long);
+        const std::vector<float> long_mean = restir_run(v.settings, restir_long, 37000, nullptr);
+        fitting_report(what, long_mean, false);
+        if (!restir_dump.empty()) {
+          std::vector<float> rgb(pixels * 3, 0.0f);
+          for (size_t p = 0; p < pixels; ++p)
+            if (long_mean[p * 4 + 3] > 0)
+              for (int c = 0; c < 3; ++c) rgb[p * 3 + c] = long_mean[p * 4 + c] / long_mean[p * 4 + 3];
+          const char* name = v.settings.spatial == 0 ? (v.settings.m_cap == 0 ? "_mean_a.pfm" : "_mean_b.pfm")
+                             : v.settings.m_cap == 0 ? "_mean_spatial.pfm"
+                             : v.settings.permute    ? "_mean_c.pfm"
+                                                     : "_mean_c_unpermuted.pfm";
+          WritePfm(restir_dump + name, width, height, rgb);
+        }
+        std::vector<std::vector<float>> each;
+        restir_run(v.settings, 32, 37000 + restir_long, &each, true);
+        std::snprintf(what, sizeof(what), "%s, the 32 frames after %u", v.what, restir_long);
+        pixel_noise(what, each);
+        std::vector<float> sum(pixels * 4, 0.0f);
+        for (const auto& f : each)
+          for (size_t i = 0; i < sum.size(); ++i) sum[i] += f[i];
+        fitting_report(what, sum, false);
+        std::vector<uint32_t> over(size_t{ref_w} * ref_h, 0);
+        std::vector<double> frame_share;
+        size_t seen = 0;
+        for (const auto& f : each) {
+          size_t n = 0, hot = 0;
+          for (uint32_t j = 0; j < ref_h; ++j)
+            for (uint32_t i = 0; i < ref_w; ++i) {
+              const float* r = ref.data() + (size_t{j} * ref_w + i) * 4;
+              const size_t p = size_t{j * kStep + kStep / 2} * width + i * kStep + kStep / 2;
+              const float* x = f.data() + p * 4;
+              if (r[3] <= 0 || x[3] <= 0 || !fits[p]) continue;
+              const double rl = Luminance(r[0], r[1], r[2]) / r[3], xl = Luminance(x[0], x[1], x[2]) / x[3];
+              ++n;
+              if (rl > 0 && xl > 8 * rl) {
+                ++hot;
+                ++over[size_t{j} * ref_w + i];
+              }
+            }
+          frame_share.push_back(n > 0 ? static_cast<double>(hot) / n : 0.0);
+          seen = n;
+        }
+        size_t stays = 0;
+        for (uint32_t c : over) stays += c >= 16 ? 1 : 0;
+        std::printf("  %s: past 8x the reference in a frame %.3f%% of %zu pixels at the median, %.3f%% at the most; in "
+                    "at least 16 of the 32 frames %.3f%%\n",
+                    what, 100 * Percentile(frame_share, 0.5), seen, 100 * Percentile(frame_share, 1.0),
+                    seen > 0 ? 100.0 * stays / seen : 0.0);
+        if (!restir_dump.empty()) {
+          std::vector<float> rgb(pixels * 3, 0.0f);
+          for (size_t p = 0; p < pixels; ++p)
+            if (each[0][p * 4 + 3] > 0)
+              for (int c = 0; c < 3; ++c) rgb[p * 3 + c] = each[0][p * 4 + c] / each[0][p * 4 + 3];
+          const char* name = v.settings.spatial == 0 ? (v.settings.m_cap == 0 ? "_a.pfm" : "_b.pfm")
+                             : v.settings.m_cap == 0 ? "_spatial.pfm"
+                             : v.settings.permute    ? "_c.pfm"
+                                                     : "_c_unpermuted.pfm";
+          WritePfm(restir_dump + name, width, height, rgb);
+        }
+      }
+    }
     for (const RestirVariant& v : restir_variants) {
+      if (restir_long > 0) break;
       fitting_report(v.what, restir_run(v.settings, restir_frames, 31000, nullptr), false);
       std::vector<std::vector<float>> each;
       restir_run(v.settings, 32 + 16, 33000, &each);  // 16 frames for the history to build, then 32 read

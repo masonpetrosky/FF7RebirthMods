@@ -422,12 +422,21 @@ uint2 BorderTexel(uint b, uint side) {
 // reservoir a pixel keeps one such sample with its weight W (an inverse pdf) and the count M of samples behind it:
 //   RestirInitial (8, 8): this frame's sample into a reservoir (M 1), then (temporal reuse) the last frame's reservoir
 //       at the surface reprojected by the last view, its position permuted each frame (the RR guide's "randomize the
-//       temporal reuse step"), where its distance and normal agree, its M capped; written as this frame's.
+//       temporal reuse step"), where its distance and normal agree, its M capped, reconnected from the surface it was
+//       kept at (the pixel the permutation moved to, as this frame holds it: the Jacobian, without which the permuted
+//       history read 3 points dark) and normalized as RTXDI's temporal resampling does (pi / piSum, the history's
+//       target at its own surface, 0 where its surface does not see this pixel's own sample, a ray when the
+//       permutation moved it: without it the permuted history counted where it could not have produced the sample and
+//       read 3 points dark; 1/M let a sample grazing at the permuted pixel, W ~ 1/cos there, shine at full weight
+//       here, 1e5 in a pixel); written as this frame's.
 //   RestirShade (8, 8): (spatial reuse) up to `spatial` neighbours' reservoirs of this frame, within kSpatialRadius on
 //       the same surface, each reconnected to this pixel (the Jacobian of the solid angle, a visibility ray), combined
-//       and normalized by RTXDI's ray-traced bias correction (1/Z: Z the M of every reservoir taken whose surface could
-//       have produced the selected sample, its target there above 0 and the sample seen from there; 1/M darkened the
-//       room 10 points);
+//       and normalized by RTXDI's ray-traced bias correction (RTXDI_GISpatialResampling: pi / piSum, piSum the sum over
+//       the reservoirs taken of the selected sample's target at their surface (0 where it is not seen from there) x
+//       their M, pi its target at the surface it came from; 1/M darkened the room 10 points, and 1/Z (the M of the
+//       surfaces that see it) ran away when the surface it came from failed its own visibility ray: Z fell to this
+//       pixel's M and W rose by the neighbour's, hop after hop, to 1e20 within 600 frames, the halos round the lamps
+//       in game, session 52);
 //       then the shading, E / pi = the sample's light x cos / pi x W, into B with our marker (or Out, the tests'). Its
 //       reservoir is kept (array 1) and is what the next frame's temporal reuse takes (RTXDI's spatiotemporal reuse:
 //       not fed back, the spatial step added the neighbours' noise without lowering a pixel's own, 2026-11-27).
@@ -510,8 +519,9 @@ float RestirTarget(Reservoir s, float3 x, float3 n) {
   return d > 0 ? Luminance(s.light) * max(0.0, dot(n, to / d)) : 0;
 }
 
-// Streams reservoir `s` (its sample's target here `target`, its weight W and count M) into `r`.
-void RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian, inout uint state) {
+// Streams reservoir `s` (its sample's target here `target`, its weight W and count M) into `r`; true when its sample
+// is selected.
+bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian, inout uint state) {
   const float w = target * s.W * s.M * jacobian;
   r.w_sum += w;
   r.M += s.M;
@@ -519,12 +529,9 @@ void RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
     r.y = s.y;
     r.ny = s.ny;
     r.light = s.light;
+    return true;
   }
-}
-
-void RestirFinalize(inout Reservoir r, float3 x, float3 n) {
-  const float target = RestirTarget(r, x, n);
-  r.W = target > 0 && r.M > 0 ? r.w_sum / (r.M * target) : 0;
+  return false;
 }
 
 #if PROBE_RESTIR_INITIAL
@@ -563,26 +570,94 @@ void RestirFinalize(inout Reservoir r, float3 x, float3 n) {
   const float cos_theta = max(dot(s.normal, direction), 1e-4);
   mine.W = kPi / cos_theta;
   RestirCombine(r, mine, RestirTarget(mine, x, s.normal), 1, state);
+  bool took_last = false, had_last = false;
+  Reservoir last = EmptyReservoir();
+  float3 x_last = x, origin_last = s.origin;
+  float bias_last = s.bias;
+  bool moved = false;  // the history kept at another surface (the permutation's)
   // Temporal reuse: the last frame's reservoir at this surface, its pixel permuted.
   float2 f;
   float expected;
   uint parity;
   const uint cap = RestirMCap();
   if (cap > 0 && !RestirFresh() && LastViewPixel(kRestirViewAt, x, f, expected, parity)) {
-    int2 q = int2(round(f));
+    const int2 q0 = int2(round(f));
+    int2 q = q0;
     if (RestirPermute()) {
       const uint p = Hash(frame * 0x2C1B3C6Du ^ 0x51u) & 3u;  // the same offset for the whole frame: a permutation
-      q ^= int2(p & 1u, p >> 1);
+      const int2 permuted = q0 ^ int2(p & 1u, p >> 1);
+      // The surface the history was kept at: this pixel's neighbour by the permutation's offset, as this frame holds
+      // it. Permuted only where that is this pixel's surface (its normal within ~25 degrees, on this pixel's plane):
+      // across the edges of fine geometry (railings, leaves, the stairs) the neighbour's history and visibility are
+      // another surface's, and the permuted light read 11 points bright there (RTXDI tests its permuted temporal
+      // neighbour's surface the same way).
+      const int2 src_offset = int2(id.xy) + (permuted - q0);
+      if (any(permuted != q0) && all(src_offset >= 0) && all(src_offset < int2(rect))) {
+        const int2 src_pixel = int2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + src_offset;
+        const float src_z = Depth.Load(int3(src_pixel, 0));
+        if (src_z > 0) {
+          const SurfaceRays sl = SurfaceRaysAt(uint2(src_pixel), src_z, normal_bias, normal_scale);
+          if (dot(sl.normal, s.normal) > 0.9 && abs(dot(sl.surface - s.surface, s.normal)) < 0.01 * s.distance) {
+            q = permuted;
+            x_last = sl.surface - pre;
+            origin_last = sl.origin;
+            bias_last = sl.bias;
+            moved = true;
+          }
+        }
+      }
     }
     if (all(q >= 0) && all(q < int2(rect))) {
-      Reservoir last = LoadReservoir(RestirAt(kSpatial, uint2(q)));
+      last = LoadReservoir(RestirAt(kSpatial, uint2(q)));
       if (last.M > 0 && HistoryAgrees(last.distance, expected, last.n, s.normal)) {
-        last.M = min(last.M, float(cap));
-        RestirCombine(r, last, RestirTarget(last, x, s.normal), 1, state);
+        // The Jacobian of the solid angle from the history's surface to this one (as the spatial step's).
+        const float3 to_p = x - last.y, to_q = x_last - last.y;
+        const float dp2 = dot(to_p, to_p), dq2 = dot(to_q, to_q);
+        const float cos_p = abs(dot(last.ny, to_p * rsqrt(max(dp2, 1e-8)))),
+                    cos_q = abs(dot(last.ny, to_q * rsqrt(max(dq2, 1e-8))));
+        const float jacobian = cos_q > 1e-4 && dp2 > 0 ? (cos_p / cos_q) * (dq2 / dp2) : 0;
+        if (jacobian > 0.1 && jacobian < 10) {
+          last.M = min(last.M, float(cap));
+          took_last = RestirCombine(r, last, RestirTarget(last, x, s.normal), jacobian, state);
+          had_last = true;
+        }
       }
     }
   }
-  RestirFinalize(r, x, s.normal);
+  // RTXDI's normalization: piSum the selected sample's target at each surface x its M (this pixel's sample M 1; the
+  // history's at its surface, here with its own normal), pi the target at the surface it came from.
+  float target = RestirTarget(r, x, s.normal);
+  if (target > 0 && took_last && moved) {  // the permuted history's sample seen from here? (else nothing of it here)
+    RayDesc ray;
+    ray.Origin = s.origin;
+    const float3 to = r.y + pre - s.origin;
+    const float d = length(to);
+    ray.Direction = to / max(d, 1e-4);
+    ray.TMin = s.bias;
+    ray.TMax = max(d - 2 * s.bias, 0.0);
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+    TraceScene(query, ray, kStatic);
+    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) target = 0;
+  }
+  float pi = target, pi_sum = target * mine.M;
+  if (had_last) {
+    float ps = RestirTarget(r, x_last, last.n);
+    if (ps > 0 && moved && !took_last) {  // this pixel's sample seen from the history's surface? (its own: by its rays)
+      RayDesc ray;
+      ray.Origin = origin_last;
+      const float3 to = r.y + pre - origin_last;
+      const float d = length(to);
+      ray.Direction = to / max(d, 1e-4);
+      ray.TMin = bias_last;
+      ray.TMax = max(d - 2 * bias_last, 0.0);
+      RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+      TraceScene(query, ray, kStatic);
+      if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ps = 0;
+    }
+    pi_sum += ps * last.M;
+    if (took_last) pi = ps;
+  }
+  r.W = target > 0 && pi_sum > 0 ? r.w_sum * pi / (pi_sum * target) : 0;
   StoreReservoir(write_at, r);
 }
 
@@ -616,6 +691,7 @@ void RestirFinalize(inout Reservoir r, float3 x, float3 n) {
   taken_bias[0] = s.bias;
   taken_m[0] = mine.M;
   taken = 1;
+  uint selected = 0;  // the reservoir taken whose sample was selected
   // Spatial reuse: neighbours on the same surface, more where this pixel's history is short (RTXDI's disocclusion boost).
   const uint spatial = min(RestirSpatial() * (mine.M < 4 ? 2 : 1), kMaxTaken - 1);
   [loop] for (uint k = 0; k < spatial; ++k) {
@@ -624,12 +700,13 @@ void RestirFinalize(inout Reservoir r, float3 x, float3 n) {
     if (any(q < 0) || any(q >= int2(rect)) || all(q == int2(id.xy))) continue;
     Reservoir n = LoadReservoir(RestirAt(parity, uint2(q)));
     if (!(n.M > 0) || !HistoryAgrees(n.distance, s.distance, n.n, s.normal)) continue;
-    // The neighbour's receiving point, from the depth there.
+    // The neighbour's surface as it builds its own (its point, normal, the start of its rays): its visibility ray to
+    // its own sample must not fail where its rays found it.
     const uint2 q_pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + uint2(q);
     const float q_z = Depth.Load(int3(q_pixel, 0));
     if (!(q_z > 0)) continue;
-    const float3 xq = SurfaceAt(int2(q_pixel), q_z) - pre;
-    const float q_bias = normal_bias + normal_scale * n.distance;
+    const SurfaceRays sq = SurfaceRaysAt(q_pixel, q_z, normal_bias, normal_scale);
+    const float3 xq = sq.surface - pre;
     // The Jacobian of the solid angle from the neighbour's point to this one (the sample's cosine and distance).
     const float3 to_p = x - n.y, to_q = xq - n.y;
     const float dp2 = dot(to_p, to_p), dq2 = dot(to_q, to_q);
@@ -649,19 +726,21 @@ void RestirFinalize(inout Reservoir r, float3 x, float3 n) {
       TraceScene(query, ray, kStatic);
       if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) target = 0;
     }
-    RestirCombine(r, n, target, jacobian, state);
+    if (RestirCombine(r, n, target, jacobian, state)) selected = taken;
     taken_x[taken] = xq;
-    taken_n[taken] = n.n;
-    taken_origin[taken] = xq + pre + n.n * q_bias;
-    taken_bias[taken] = q_bias;
+    taken_n[taken] = sq.normal;
+    taken_origin[taken] = sq.origin;
+    taken_bias[taken] = sq.bias;
     taken_m[taken] = n.M;
     ++taken;
   }
-  // RTXDI's ray-traced bias correction: Z counts the M of the reservoirs whose surface could have produced the selected
-  // sample (its target there above 0, the sample seen from there; this pixel's own: its target here, seen above).
-  float z = 0;
+  // RTXDI's ray-traced bias correction: piSum the selected sample's target at each reservoir's surface (0 where it is
+  // not seen from there) x its M; pi the target at the surface it came from (this pixel's own: its target here, its
+  // visibility traced above).
+  float pi = 0, pi_sum = 0;
   [loop] for (uint t = 0; t < taken; ++t) {
-    if (!(taken_m[t] > 0) || !(RestirTarget(r, taken_x[t], taken_n[t]) > 0)) continue;
+    float ps = RestirTarget(r, taken_x[t], taken_n[t]);
+    if (!(taken_m[t] > 0) || !(ps > 0)) continue;
     if (t > 0) {
       RayDesc ray;
       ray.Origin = taken_origin[t];
@@ -672,13 +751,14 @@ void RestirFinalize(inout Reservoir r, float3 x, float3 n) {
       ray.TMax = max(d - 2 * taken_bias[t], 0.0);
       RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
       TraceScene(query, ray, kStatic);
-      if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) continue;
+      if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ps = 0;
     }
-    z += taken_m[t];
+    pi_sum += ps * taken_m[t];
+    if (t == selected) pi = ps;
   }
   {
     const float target = RestirTarget(r, x, s.normal);
-    r.W = target > 0 && z > 0 ? r.w_sum / (z * target) : 0;
+    r.W = target > 0 && pi_sum > 0 ? r.w_sum * pi / (pi_sum * target) : 0;
   }
   r.distance = s.distance;
   r.n = s.normal;

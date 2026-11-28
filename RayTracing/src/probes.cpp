@@ -480,6 +480,8 @@ void RecordRestir(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, co
   compute::UavBarrier(list);
 }
 
+ID3D12Resource* RestirBuffer() { return g_restir; }
+
 ID3D12RootSignature* RootSignature() { return g_root; }
 
 void RecordWithProbes(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* pso,
