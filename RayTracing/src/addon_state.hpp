@@ -234,6 +234,12 @@ inline int g_rr_floor_key = 0;
 // in the test sessions' ini).
 inline std::atomic<bool> g_rr_detail{true};
 inline int g_rr_detail_key = 0;
+// RrDetailNormal: a neighbour's normal at a smaller cosine than this marks a detail pixel (default 0.95, ~18 degrees: the
+// rounded bevels too, whose normal turns over several pixels; session 59's wall corner. Build 28 had 0.8, ~37 degrees). RrDetailViewKey (tests, F24): the ambient
+// light shows the detail pixels white and the characters' half as bright, instead of the light.
+inline float g_rr_detail_normal = 0.95f;
+inline std::atomic<bool> g_rr_detail_view{false};
+inline int g_rr_detail_view_key = 0;
 inline bool RrForm(uint32_t effect) {
   return (g_rr_effects & effect) != 0 && g_rr_form.load(std::memory_order_relaxed);
 }

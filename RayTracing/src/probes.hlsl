@@ -395,8 +395,9 @@ uint2 BorderTexel(uint b, uint side) {
 #include "floor.hlsli"
 // A detail pixel (session 58: a palm's leaflets, rivets' rims, a wall's bevelled corner glowed in game; with Ray
 // Reconstruction off they did not: RR keeps a rare bright sample where no neighbour shares the pixel's orientation):
-// a neighbour's shading normal more than ~37 degrees off its own, or its depth more than 5% away.
-bool DetailPixel(uint2 pixel, float3 n, float distance) {
+// a neighbour's shading normal off its own by more than `normal_cos` allows (0.8: ~37 degrees), or its depth more than
+// 5% away.
+bool DetailPixel(uint2 pixel, float3 n, float distance, float normal_cos) {
   const int2 lo = int2(ViewRows[FF7RT_ROW_RECT_MIN].xy);
   const int2 hi = lo + int2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy) - 1;
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
@@ -407,7 +408,7 @@ bool DetailPixel(uint2 pixel, float3 n, float distance) {
     if (abs(length(SurfaceAt(q, z) - camera) - distance) > 0.05 * distance) return true;
     float3 m = normalize(GBufferA.Load(int3(q, 0)).xyz * 2 - 1);
     if (dot(m, camera - SurfaceAt(q, z)) < 0) m = -m;
-    if (dot(m, n) < 0.8) return true;
+    if (dot(m, n) < normal_cos) return true;
   }
   return false;
 }
@@ -489,12 +490,15 @@ float GuideFineShare(SurfaceRays s, uint k) {
   // samples_pitch's bit 0 (this pass has no other use for it): the detail pixels (DetailPixel) as the characters' rays
   // and far field (the environment's floor channel kept).
   const bool detail_on = (samples_pitch & 1u) != 0;
+  // Bits 8-15: DetailPixel's normal threshold, the cosine x 255 (0: 0.8).
+  const uint normal_code = (samples_pitch >> 8) & 0xFFu;
+  const float normal_cos = normal_code == 0 ? 0.8 : float(normal_code) / 255.0;
   uint shown = 0;  // samples_pitch's bit 1 (tests): the output shows 2 a detail pixel, 1 a character's
   if (character_rays > 0 || reach_code > 0 || floor_on) {
     RayQuery<RAY_FLAG_NONE> camera;
     const bool character =
         TraceCameraTo(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances;
-    shown = character ? 1 : detail_on && DetailPixel(pixel, s.normal, s.distance) ? 2 : 0;
+    shown = character ? 1 : detail_on && DetailPixel(pixel, s.normal, s.distance, normal_cos) ? 2 : 0;
     if (shown != 0) {
       if (character_rays > 0) rays = character_rays;
       if (reach_code > 0) reach = 25.0 * float(1u << (reach_code - 1));

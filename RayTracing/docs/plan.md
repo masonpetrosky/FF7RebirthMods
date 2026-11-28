@@ -3975,6 +3975,17 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   0.016), the rivets' crescents dimmer (0.26 -> 0.18), a plain wall unchanged (1.00x, the control); flicker a little
   lower everywhere. The wall's corner line not touched (1.10x, brightest 0.81 / 0.84): RR off took it away in
   session 58, so it is something else we hand RR there than our light's noise. Next: what RR gets at that line.
+- *The corner line (2026-11-28).* RR gets the game's lit picture, our guides (NPC Motion's rr_guides.hlsl: diffuse
+  albedo, specular albedo, normals with roughness), depth, motion and our reflections' hit distance. The hit distance
+  is not it: with the game's reflections none is given and the line stayed (session 57). F13 does not change our light
+  (the RR form does not depend on RR running), so session 58 stands: RR on our light. Why the detail pixels missed it:
+  the corner is a rounded bevel, its normal turning over several pixels, no neighbour 37 degrees off. DetailPixel's
+  normal threshold is now a setting (RrDetailNormal, the cosine; `probes_test --floor-detail-normal`): on 9367 0.95
+  (~18 degrees) flags 11.0% of the view, the pillars' rounded edges and the wall's skirting bevel as wide bands
+  (`mask_view95.png`), 0.98 13.9%, mostly the deck's normal-map specks (`mask_view98.png`). 0.95 against 0.8, two pairs
+  interleaved: the same cost (6.43 / 6.35 ms against 6.41 / 6.39), the level the same (0.988x / 0.987x the bake), the
+  environment's noise 0.749 -> 0.717. Default 0.95; RrDetailViewKey (F24, tests) shows the detail pixels in game. Next:
+  session 60 with build 29, the view at the palm wall (is the line flagged?) and F23 off and on.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

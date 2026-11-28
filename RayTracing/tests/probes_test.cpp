@@ -313,8 +313,11 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--character-rays" && i + 1 < argc)
       character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 127));
     if (std::string(argv[i]) == "--bake") bake = true;
-    if (std::string(argv[i]) == "--floor-details") floor_details = 1;
-    if (std::string(argv[i]) == "--floor-details-mask") floor_details = 3;
+    if (std::string(argv[i]) == "--floor-details") floor_details |= 1;
+    if (std::string(argv[i]) == "--floor-details-mask") floor_details |= 3;
+    if (std::string(argv[i]) == "--floor-detail-normal" && i + 1 < argc)  // the threshold's cosine, e.g. 0.97
+      floor_details = (floor_details & 3u) |
+                      (static_cast<uint32_t>(std::clamp(std::atof(argv[++i]) * 255.0 + 0.5, 1.0, 255.0)) << 8);
     if (std::string(argv[i]) == "--floor-character-rays" && i + 1 < argc)
       floor_character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 0, 15));
     if (std::string(argv[i]) == "--floor-reach" && i + 1 < argc)

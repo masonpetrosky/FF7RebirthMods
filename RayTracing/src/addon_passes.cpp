@@ -316,6 +316,15 @@ MadeAtSampleGi g_screen_probes_made = {"the screen probes", "the probes alone li
 MadeAtSampleGi g_reflections_made = {"our reflections", "the game's reflections stay", ff7rt::reflections::Initialize,
                                      &g_reflections_ready, &g_reflections_failed, g_reflections_size, {}};
 
+// RecordPixelLight's `details` (probes.hpp): on with the characters' treatment, the view key's view, the threshold.
+uint32_t DetailBits(bool characters) {
+  if (!characters) return 0;
+  uint32_t bits = g_rr_detail.load(std::memory_order_relaxed) ? 1u : 0u;
+  if (g_rr_detail_view.load(std::memory_order_relaxed)) bits |= 2u;
+  const uint32_t code = static_cast<uint32_t>(std::clamp(g_rr_detail_normal * 255.0f + 0.5f, 1.0f, 255.0f));
+  return bits | (code << 8);
+}
+
 bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z) {
   ++g_sample_gi_dispatches;
   if (!g_gi_on.load(std::memory_order_relaxed) || !g_gi_ready || g_gi_mode == ff7rt::gi::Mode::kOff || !data.usable)
@@ -485,7 +494,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
             ff7rt::probes::RecordPixelLight(list, pixel_in, 1, g_rr_hits, 0,
                                             characters && g_rr_character_rays > 1 ? g_rr_character_rays : 0,
                                             characters ? g_rr_character_reach : 0, with_floor,
-                                            characters && g_rr_detail.load(std::memory_order_relaxed));
+                                            DetailBits(characters));
             if (with_floor) ff7rt::probes::RecordFloor(list, pixel_in, false);  // the floor for the next frame
           }
         } else if (ScreenProbesShown() && Made(g_screen_probes_made, dev, width, height)) {
