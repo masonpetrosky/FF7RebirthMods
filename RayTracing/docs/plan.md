@@ -3857,6 +3857,33 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   - The bake's shape: 1.2x the reference where the reference is brightest, 6x where darkest: our light plus a near
     constant floor, the flat field session 50 saw. A floor that flat and that bright is art direction (an ambient
     level a room) or many small sources baked as light, not the bounce of the lamps the game draws.
+- *The bake's level, our shape (brief, 2026-11-28).* The user, asked whether our ambient light should take the bake's
+  brightness level and keep our rays' shape (the rooms' exposure, post-process volumes -4.75 to -10.5 EV, was tuned
+  against the bake): "Yes". The model, from the bake against our cascades' light per 64 px tile
+  (`probes_test --bake --images`, scratchpad `level_fit.py`): the hall (9367, every lamp of 40 m) the bake 2.17x ours,
+  and ours + a floor a 512 px region fits it at 0.14 / 0.37 (the error per tile at the median / 90th percentile)
+  against ours x a gain at 0.24 / 0.57 (a floor a whole view 0.32 / 0.60); the market (7739) the bake 1.03x ours (the
+  floor there near none). So: our light plus a floor, smooth, held in the world and fitted to the bake where the camera
+  sees it.
+  A. The floor grid: cells of 2 m round the camera (32 x 32 x 16, toroidal: a cell's key its world coordinates, a
+     cell whose key differs taken afresh), each the floor's colour (absolute: over PreExposure) and its weight.
+  B. The fit, each frame at SampleGI before our light replaces B: at each pixel the bake (B as SampleGI wrote it)
+     minus our cascades' light there (ProbesIrradiance, pre-exposed), added into its cell (fixed point, atomics); then
+     each cell its mean this frame blended into its kept floor (hysteresis 0.95: a cell seen settles in ~1 s and keeps
+     its floor when out of view), the floor used at least 0 a channel.
+  C. Applied in the RR form's PixelLight: the floor at the pixel (trilinear between the cells), times its ray's view of
+     it: 1 where the ray met nothing within 1 m, else 0 (an occlusion of 1 m, as the game's composite occludes the
+     bake; per pixel white noise, which RR denoises; on the characters the same).
+  Checks (before any data):
+  1. Offline (9367 every lamp, 7739): our light (the RR form over 256 frames) + the converged floor against the bake per
+     64 px tile: the error at most 0.20 at the median and 0.45 at the 90th percentile in the hall; in the market no
+     worse than our light alone against the bake (within 0.02), the sums within 5% of the bake's in both.
+  2. The shape kept: the floor field's change between neighbouring cells at most 30% of its level at the median (smooth:
+     no pools of its own), and our light's own pools and shadows unchanged (the floor added, not mixed).
+  3. Stable: at rest each cell's floor changes under 1% a frame once settled; a cell out of view keeps its floor.
+  4. Cost: the fit and the floor at most 0.2 ms offline.
+  5. In game at the hall's spot: F2 between ours and the game's: each 120 px tile's mean light within 15% of the game's
+     at the median; the user's eye ("too dark" gone).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

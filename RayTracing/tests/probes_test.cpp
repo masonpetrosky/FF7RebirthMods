@@ -1542,7 +1542,18 @@ int main(int argc, char** argv) {
     std::printf("the bake over the reference: in %zu tiles %.2fx, %.2fx, %.2fx at the 10th, 50th, 90th percentiles; "
                 "the sums %.2fx\n",
                 ratios.size(), Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9),
-                ref_all > 0 ? game_all / ref_all : 0.0);
+                ref_all > 0 ? game_all / ref_all : 0.0);    if (!images.empty()) {  // the bake as the composite reads it (pre-exposed), <prefix>_bake.pfm
+      std::vector<float> rgb(pixels * 3, 0.0f);
+      for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x) {
+          const size_t q = (size_t{y} * pitch + x) * 8;
+          if (q + 8 > b.size()) continue;
+          uint16_t h[4];
+          memcpy(h, b.data() + q, 8);
+          for (int c = 0; c < 3; ++c) rgb[(size_t{y} * width + x) * 3 + c] = half(h[c]);
+        }
+      WritePfm(images + "_bake.pfm", width, height, rgb);
+    }
   }
 
   // Per 64 x 64 tile with light (the reference's pixels ours covers), ours' luminance over the reference's and the
