@@ -209,6 +209,10 @@ int main(int argc, char** argv) {
   // each frame's noise (check 2), the light the flares carry (a pixel frame past 10x its tile's mean), the noise's
   // correlations (check 3), and the cost (check 4).
   uint32_t guided_frames = 0;
+  // --bake: the game's bake (B after SampleGI, as the capture holds it) over the path-traced reference (pre-exposed),
+  // per 64 px tile at the reference's pixels: what light the bake holds that the reference's scene does not (session 50:
+  // 3.60x in the lamp-lit hall; the lamps off screen, docs/plan.md, stage 6, "The lamps off screen").
+  bool bake = false;
   uint32_t character_rays = 4;  // --character-rays N: the third mode of --guided, plain rays with N on the characters
   uint32_t character_reach = 0;  // --character-reach CODE: a fourth mode, the characters' far field from the cascades
   std::string restir_dump;
@@ -299,6 +303,7 @@ int main(int argc, char** argv) {
       character_reach = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 0, 7));
     if (std::string(argv[i]) == "--character-rays" && i + 1 < argc)
       character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 127));
+    if (std::string(argv[i]) == "--bake") bake = true;
     if (std::string(argv[i]) == "--guided" && i + 1 < argc)
       guided_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-tag" && i + 1 < argc)
@@ -1498,6 +1503,46 @@ int main(int argc, char** argv) {
     ref = run_reference(paths_pso);
     ref_long = run_reference(paths_long_pso);
     ref_one = run_reference(paths_one_pso);
+  }
+  if (bake && !ref.empty()) {
+    const std::vector<uint8_t>& b = sample.expected(0);
+    const uint32_t pitch = sample.width();
+    const auto half = [](uint16_t h) {
+      const uint32_t e = (h >> 10) & 31u, m = h & 1023u;
+      const float v = e == 0 ? std::ldexp(static_cast<float>(m), -24)
+                      : e == 31 ? 0.0f
+                                : std::ldexp(static_cast<float>(m | 1024u), static_cast<int>(e) - 25);
+      return (h & 0x8000u) ? -v : v;
+    };
+    constexpr uint32_t kT = 64;
+    const uint32_t tx = (width + kT - 1) / kT, ty = (height + kT - 1) / kT;
+    std::vector<double> game_t(size_t{tx} * ty, 0.0), ref_t(game_t.size(), 0.0);
+    std::vector<uint32_t> n_t(game_t.size(), 0);
+    double game_all = 0, ref_all = 0;
+    for (uint32_t j = 0; j < ref_h; ++j)
+      for (uint32_t i = 0; i < ref_w; ++i) {
+        const float* r = ref.data() + (size_t{j} * ref_w + i) * 4;
+        const uint32_t x = i * kStep + kStep / 2, y = j * kStep + kStep / 2;
+        const size_t p = size_t{y} * width + x, q = (size_t{y} * pitch + x) * 8;
+        if (r[3] <= 0 || !fits[p] || q + 8 > b.size()) continue;
+        uint16_t h[4];
+        memcpy(h, b.data() + q, 8);
+        const double g = Luminance(half(h[0]), half(h[1]), half(h[2]));
+        const double t = scene.pre_exposure * Luminance(r[0], r[1], r[2]) / r[3];
+        const size_t k = size_t{y / kT} * tx + x / kT;
+        game_t[k] += g;
+        ref_t[k] += t;
+        ++n_t[k];
+        game_all += g;
+        ref_all += t;
+      }
+    std::vector<double> ratios;
+    for (size_t k = 0; k < game_t.size(); ++k)
+      if (n_t[k] >= 64 && ref_t[k] > 0) ratios.push_back(game_t[k] / ref_t[k]);
+    std::printf("the bake over the reference: in %zu tiles %.2fx, %.2fx, %.2fx at the 10th, 50th, 90th percentiles; "
+                "the sums %.2fx\n",
+                ratios.size(), Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9),
+                ref_all > 0 ? game_all / ref_all : 0.0);
   }
 
   // Per 64 x 64 tile with light (the reference's pixels ours covers), ours' luminance over the reference's and the
