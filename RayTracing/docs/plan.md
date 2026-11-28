@@ -3835,6 +3835,28 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   the recording's units, a box on a figure that moves), her hair no clearer than the spread between rounds: the
   reference offline (9367, the same hall with her in it) stays the judge of their light (0.98x against 1.05x).
   Next: the hair's 0.83x (a sharper far field: radiance per direction), then the RR form's cost indoors and the glow.
+- *Is the reference right? The level's lights (2026-11-28).* The user: "it seems too dark in general ... are we sure
+  our path traced reference is correct?" The game's level files read at last: UE4SS v4.0.0 installed for one dump at
+  the user's OK (`..\..\Backups\FF7Rebirth\2026-11-28-before-ue4ss`, removed after) wrote the property map
+  (`..\FF7RebirthMods\gamedata\usmap`); `..\FF7RebirthMods\tools\ue_export` (CUE4Parse) exports a package's objects with
+  every property as JSON; `tools\level_lights.py` places a lighting sublevel's lights in the world;
+  `tools\augment_lamps.py` adds the undrawn ones to a capture's lamps. The cargo ship (`1360-FERRY`): its lights are
+  in `Layout/1360-FERRY_Light` (1,235) and the time of day's `TimeSet_Sunset` (541) or `TimeSet_Night` (1,142);
+  every one Stationary or Movable (none Static: nothing lit only through the bake). 129 of capture 9367's 130 drawn
+  lamps sit within 20 cm of a level light (the spots' directions all minus the light's X axis; the radii equal).
+  - THE LAMPS OFF SCREEN: within 25 m of 9367's camera the sunset sublevel holds 304 lights, 59 drawn; 243 of the 245
+    undrawn lie wholly outside the view (the game draws a light only where its sphere meets the screen). Our lamps
+    are the drawn ones, so every lamp off screen is missing from our bounce light, our reflections and the reference.
+  - Their weight: 9367's lamps with the 325 undrawn within 40 m added (`captures/lights_f9367_all`: each a drawn lamp's
+    uniforms of the same fixture type, radius and intensity where there is one, else type and radius, else type;
+    `probes_test --bake`): the bake over the reference per 64 px tile 3.35x -> 3.08x at the median (1.28x -> 1.17x at
+    the 10th percentile, 7.30x -> 6.14x at the 90th), the sums 2.80x -> 2.55x. Real, ~9%, not the gap.
+  - The bake's settings: the WorldSettings hold no Lightmass settings (stripped in cooking; the bake is Square Enix's
+    own probes, SampleGI, with a PrecomputedLightEnvironment and a PrecomputedBrightnessEnvironment actor a time of
+    day); the 22 post-process volumes set exposure only (ExposureBias -4.75 to -10.5 a room), no indirect intensity.
+  - The bake's shape: 1.2x the reference where the reference is brightest, 6x where darkest: our light plus a near
+    constant floor, the flat field session 50 saw. A floor that flat and that bright is art direction (an ambient
+    level a room) or many small sources baked as light, not the bounce of the lamps the game draws.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
