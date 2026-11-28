@@ -174,6 +174,10 @@ int main(int argc, char** argv) {
   float hysteresis = ff7rt::probes::Settings{}.hysteresis;
   std::vector<std::string> more_chains;
   std::string lamps_dir;  // --lamps: the lamps' checks
+  // --day-lamps <folder>: the lamps of tools/rdc_lights.py's folder given to every pass by day as the add-on gives
+  // them (the nearest lamps::kMaxLamps), the probes', the reflections' and the references' (docs/plan.md, stage 6,
+  // "Reflections indoors": capture 9367's lamp-lit room); without it the day has no lamps.
+  std::string day_lamps_dir;
   uint32_t lamp_copies = 1;  // --lamp-copies <k>: check 4's cost with the lamps given k times (at most 64)
   bool adaptive = ff7rt::probes::Settings{}.adaptive_hysteresis;  // --fixed-hysteresis: build 6's
   bool one_bounce_diagnosis = false;  // --one-bounce-diagnosis: probes build 7's checks with one bounce (a diagnosis)
@@ -236,6 +240,7 @@ int main(int argc, char** argv) {
       i += 8;
     }
     if (std::string(argv[i]) == "--lamps" && i + 1 < argc) lamps_dir = argv[++i];
+    if (std::string(argv[i]) == "--day-lamps" && i + 1 < argc) day_lamps_dir = argv[++i];
     if (std::string(argv[i]) == "--lamp-copies" && i + 1 < argc)
       lamp_copies = static_cast<uint32_t>(std::max(1, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--fixed-hysteresis") adaptive = false;
@@ -414,6 +419,23 @@ int main(int argc, char** argv) {
   // The specular reference's G-buffer C and E's table (none: placeholders).
   D3D12_GPU_VIRTUAL_ADDRESS gbuffer_c_address = 0, e_table_address = 0;
   uint32_t lamp_count = 0, ref_lamp_count = 0;
+  // The lamps of a folder of tools/rdc_lights.py's: every light draw's that makes a lamp, once (the translucency
+  // volume's draws repeat the radial draws' lights; the sun's makes none).
+  const auto load_lamps = [](const std::string& dir) {
+    std::vector<ff7rt::lamps::Lamp> lamps;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+      if (entry.path().filename().string().rfind("uniforms_e", 0) != 0) continue;
+      const std::vector<uint8_t> bytes = ff7rt::test::ReadFile(entry.path());
+      ff7rt::lamps::GameUniforms u = {};
+      ff7rt::lamps::Lamp lamp;
+      if (bytes.size() != sizeof(u)) continue;
+      memcpy(&u, bytes.data(), sizeof(u));
+      if (!ff7rt::lamps::FromUniforms(u, &lamp)) continue;
+      if (std::none_of(lamps.begin(), lamps.end(), [&](const auto& l) { return ff7rt::lamps::SameLight(l, lamp); }))
+        lamps.push_back(lamp);
+    }
+    return lamps;
+  };
   // The tests' passes' bindings: `target` u1, after Light's constants the reference's own (the sky's colour).
   // `sky_words`: the three words after `seed` when not the sky's colour (Above's grid corner).
   const auto bind_test = [&](ID3D12GraphicsCommandList* list, ID3D12PipelineState* state, ID3D12Resource* target,
@@ -495,6 +517,30 @@ int main(int argc, char** argv) {
     std::printf("the probes: %s\n", error.c_str());
     return 2;
   }
+  // --day-lamps: the nearest lamps::kMaxLamps (by distance less their radius, as lamps::Keeper keeps them) given to
+  // the probes and the references for the day's runs; again after the probes are made again (their upload ring).
+  std::vector<ff7rt::lamps::Lamp> day_lamps;
+  if (!day_lamps_dir.empty()) {
+    day_lamps = load_lamps(day_lamps_dir);
+    const auto nearness = [&](const ff7rt::lamps::Lamp& l) {
+      double d = 0;
+      for (int a = 0; a < 3; ++a) d += (l.position[a] - camera[a]) * (l.position[a] - camera[a]);
+      return std::sqrt(d) - 1 / l.inv_radius;
+    };
+    std::stable_sort(day_lamps.begin(), day_lamps.end(),
+                     [&](const auto& a, const auto& b) { return nearness(a) < nearness(b); });
+    const size_t all = day_lamps.size();
+    if (day_lamps.size() > ff7rt::lamps::kMaxLamps) day_lamps.resize(ff7rt::lamps::kMaxLamps);
+    std::printf("the day's lamps: the nearest %zu of %zu from %s\n", day_lamps.size(), all, day_lamps_dir.c_str());
+  }
+  const auto give_day_lamps = [&]() {
+    if (day_lamps.empty()) return;
+    lamp_count = static_cast<uint32_t>(day_lamps.size());
+    lamp_address = ff7rt::probes::UploadLamps(day_lamps.data(), lamp_count);
+    ref_lamp_address = lamp_address;
+    ref_lamp_count = lamp_count;
+  };
+  give_day_lamps();
   ff7rt::probes::Settings every;  // every probe every frame: the convergence
   for (uint32_t& p : every.periods) p = 1;
   every.rays = rays;
@@ -588,6 +634,7 @@ int main(int argc, char** argv) {
         std::printf("the probes: %s\n", error.c_str());
         return 2;
       }
+      give_day_lamps();
     }
     update(every, 256, camera);
     probe_census("every bounce, converged");
@@ -2229,20 +2276,8 @@ int main(int argc, char** argv) {
 
   // The lamps' checks (--lamps; docs/plan.md, stage 5, "Lamps"), then the end: the rest is the day's.
   if (lamp_checks) {
-    // Kalm's lamps from its light draws' uniforms: every draw's that makes a lamp, once (the translucency volume's
-    // draws repeat the radial draws' lights; the sun's makes none).
-    std::vector<ff7rt::lamps::Lamp> lamps;
-    for (const auto& entry : std::filesystem::directory_iterator(lamps_dir)) {
-      if (entry.path().filename().string().rfind("uniforms_e", 0) != 0) continue;
-      const std::vector<uint8_t> bytes = ff7rt::test::ReadFile(entry.path());
-      ff7rt::lamps::GameUniforms u = {};
-      ff7rt::lamps::Lamp lamp;
-      if (bytes.size() != sizeof(u)) continue;
-      memcpy(&u, bytes.data(), sizeof(u));
-      if (!ff7rt::lamps::FromUniforms(u, &lamp)) continue;
-      if (std::none_of(lamps.begin(), lamps.end(), [&](const auto& l) { return ff7rt::lamps::SameLight(l, lamp); }))
-        lamps.push_back(lamp);
-    }
+    // Kalm's lamps from its light draws' uniforms.
+    std::vector<ff7rt::lamps::Lamp> lamps = load_lamps(lamps_dir);
     std::printf("the lamps: %zu from %s\n", lamps.size(), lamps_dir.c_str());
     for (const auto& l : lamps) {
       double d = 0;

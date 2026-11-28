@@ -3290,6 +3290,53 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
     thumbnail, the game as shipped, is much brighter than ours with every effect on (the wall's mural, the pipes), so
     our ambient light and AO are suspects too. Next: 9367 as the third whole view (the first indoors), each of ours
     there (the ambient light, the AO, the reflections) against the path-traced reference with the lamps and the glow.
+  Capture 9367 as a whole view (2026-11-27): `tools/rdc_find_passes.py` (its passes by the names their shaders
+  declare: SampleGI 24334, the composite 24365, the base pass's mesh dispatches 18810 and 18842, the sun's draw 23925,
+  382 light draws), `tools/dump_f9367.sh`, `tools/export_chains_f9367.sh` (six chains; the main survey chain 1776's,
+  flat, with 18810, the only one its base pass draws whole), `tools/run_f9367.sh` (probes_test on it, extra arguments
+  passed on), `tools/specular_f9367.sh` (the reflections' comparison). Our scene holds 98.7% of its pixels within 1%
+  of the game's depth. Of the 382 light draws, 130 are lamps (the rest the same lights again in other passes); the
+  sun at sunset through the windows.
+  - THE LAMP CAP. Our rays light a hit with the 64 lamps nearest the camera (lamps.hpp, kMaxLamps; past them nothing).
+    Here the reference of the lamps' light alone (at night, every bounce) with the 64 is 0.38x the reference with all
+    130 (0.43x at the median 64 px tile, 0.22x at the 10th percentile): the far lamps are the large bright ones (250 cm
+    reach, 1.8 million) that light most of the room. Our probes follow the reference either way (0.376x), so the probes
+    are right and the lamps they are given wrong: indoors our ambient light and every hit our reflections see get
+    under half the lamps' light. (The Hold had up to 263 lamps drawn in a view, session 42.) All 130 cost the probes
+    0.26 ms more than none (64: 0.07), so the fix is a choice of lamps by what each gives at a hit (a light grid, or
+    lamps sampled by their power), not a higher cap. Measured with a test build of kMaxLamps 160, max_kept 160,
+    kMaxGiven 192 (not committed).
+  - Our lamps' units are the game's: `tools/rdc_target_before.py` saved scene colour just before the first lamp's draw
+    (21783) and just before the sun's (23925), the difference what the game's lamps added; `tools/lamp_units.py` set it
+    against our formula (lamps.hlsli's, unshadowed, the diffuse colour over pi) on 43,701 rough non-metal default-lit
+    pixels: the game's over ours 0.993 at the median (0.11 and 0.42 at the 10th and 25th percentiles where the game's
+    shadowed lamps are blocked and the formula is not; 1.13 and 1.69 at the 75th and 90th, the game's specular).
+  - The reflections with every lamp (`probes_test --day-lamps captures/lights_f9367`, the new option: the day's runs
+    given the lamps, the nearest kMaxLamps, as the add-on gives them; with the test build all 130), against the
+    path-traced specular reference with the same lamps (`tools/specular_f9367.sh`, `captures/specular/f9367_all_*`),
+    per 64 px tile at the 10th, 50th, 90th percentiles: ours -9%, +6%, +22% over all classes (below 0.4: -5%, +7%,
+    +27%), the game's +52%, +312%, +977%. The game's reflections about four times the reference, uniformly (the floor,
+    the metal wall, the pipes: `f9367_all_stack.png`, the reference, the game's, ours).
+  - WHAT GLOWS INDOORS: scene colour before the first lamp (the base pass's emissive) holds the string lights' bulbs,
+    the lantern's glass and the bar's light strip on 0.37% of the pixels, at 300-1,160 absolute (the lamp-lit surfaces
+    0.3 at the median: the bulbs 1,000-4,000 times brighter), and their sum on screen 5.7 times the sum of every lamp's
+    light on the surfaces (`captures/lampunits_f9367/emissive.png`). A glossy floor or a metal wall reflects mostly
+    that. The reference, the probes' rays and our reflections' rays see none of it (the environment's materials never
+    glow, docs/recon.md "What glows"; the props that do are averaged as albedo alone). So the reference is not the
+    judge indoors until it has the glow, and the game's four times is mostly the glow its captures hold.
+  Where that leaves the look in game (session 49's 0.56x): two faults of ours and one of the reference.
+  1. The glow, in the reference and in our reflections' hits: each character's and prop's section its average
+     emitted radiance as its albedo average is learned (section_albedo.hlsl's sampling of the screen, from scene
+     colour before the first lamp: the base pass's emissive only), added where a reflection ray hits it. Not in the
+     diffuse rays: a bulb's light on the room is its lamp's, which the game draws (the glow there would count it
+     twice); in a reflection the glow is what the mirror shows, as the game's captures and Lumen's reflections show it.
+     The bulbs are small and very bright, so a reflection ray rarely hits one and then brings back a thousand times
+     the rest: the noise needs its own measure (the K-frame motion runs and the 32-frame noise, as for the sky's share).
+  2. The lamps beyond the 64: chosen by what each gives at a hit, not by nearness to the camera.
+  3. The sword's sparkles: measured on 9367 once the glow and the lamps are in (a near lamp at a hit, inverse square
+     at a few cm, or the glow).
+  Next: the glow's brief and checks, offline on 9367 first (the reference with it against the game's reflections:
+  does the four times close?).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
