@@ -3783,6 +3783,16 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   cell (openings seen through railings and pipes). But each flare is ~3x smaller (62% of the light over 2.9% of the
   characters' pixel frames against 78% over 1.3%), and outliers are what RR handles worst: check 5 decides. In the
   add-on as RrFormGuided (default 0) behind RrGuidedKey (F20 in the test sessions' ini); ReSTIR, where on, first.
+  Session 54 (2026-11-28, build 23, session 53's spot; `captures/session54`): F20 between the guided and the plain
+  rays, two rounds (`spot_guided`), then (`effects`) each of our effects switched to the game's in turn (F17
+  reflections, F2 ambient, Insert AO, Delete sun), two rounds. A firefly counted as a pixel past both its 5 x 5 median
+  and its own value in the frames before and after (0.02 PQ): on the characters 1.89 per 10k pixels with the guided rays
+  (2.11, 1.55, 2.00) against 1.35 with the plain rays (1.10, 0.96; session 53's 2.33, 1.02); with each effect the game's
+  0.9-2.1, the same as ours (0.97-2.16 over nine recordings). Mapped, those spikes sit on what moves (Cloud turning, the
+  seated woman's hair, the dancer's dress), with the game's ambient light as with ours: the measure counts animation,
+  and none of our effects carries it. Check 5 FAILED for the guided rays (no gain seen, +1.15 ms): RrFormGuided stays
+  0 (the installed ini back to 0); the code stays behind RrGuidedKey. Whether the characters' fireflies of session 51
+  are still there is the user's eye's to say (the plain rays, RR form on).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
