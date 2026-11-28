@@ -51,7 +51,10 @@ void Basis(float3 n, out float3 t, out float3 b) {
 }
 
 // The surface's geometric normal from the depth of its neighbours (each axis: the side nearer in depth, so a
-// silhouette's background is not taken), toward the camera; the shading normal when the neighbours give none.
+// silhouette's background is not taken), toward the camera; the shading normal when the neighbours give none, or when
+// an axis's nearer side is still a jump in depth (it runs along the shading normal by more than ~45 degrees: a leaflet
+// a pixel or two wide has its background on both sides, and its normal from them lay sideways: the rays started beside
+// the leaf and lit it from the wall behind; session 56, a palm's glowing leaves in the RR form).
 float3 GeometricNormal(int2 pixel, float device_z, float3 surface, float3 shading, float3 to_camera) {
   const int2 limit = int2(ViewRows[FF7RT_ROW_RECT_MIN].xy + ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy) - 1;
   float3 axis[2];
@@ -61,6 +64,8 @@ float3 GeometricNormal(int2 pixel, float device_z, float3 surface, float3 shadin
     const int2 p1 = clamp(pixel + step, int2(ViewRows[FF7RT_ROW_RECT_MIN].xy), limit);
     const float z0 = Depth.Load(int3(p0, 0)), z1 = Depth.Load(int3(p1, 0));
     axis[a] = abs(z1 - device_z) < abs(device_z - z0) ? SurfaceAt(p1, z1) - surface : surface - SurfaceAt(p0, z0);
+    const float length_sq = dot(axis[a], axis[a]);
+    if (length_sq > 0 && abs(dot(axis[a], shading)) > 0.7071 * sqrt(length_sq)) return shading;
   }
   const float3 n = cross(axis[0], axis[1]);
   if (!(dot(n, n) > 1e-12)) return shading;

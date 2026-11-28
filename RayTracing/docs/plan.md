@@ -3913,8 +3913,22 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   5 PASSED by its measure: ours with the floor over the game's per 120 px tile 1.029x at the median (0.646x, 1.955x at
   the 10th and 90th: our shape, not the bake's flat field), 0.98x the whole view; without the floor 0.316x at the
   median, 0.703x the whole view. The steady pixels' flicker past 0.01 PQ with the floor 0.30-1.97% over five
-  recordings, without 0.38-2.57% (the median pixel's spread 0.00057 against 0.00059): the floor adds none. The user's
-  eye on "too dark" asked.
+  recordings, without 0.38-2.57% (the median pixel's spread 0.00057 against 0.00059): the floor adds none. The user:
+  "Looks much better. This plant is glowing though."
+- *The glowing palm (session 56, 2026-11-28; `captures/session56/plant`).* A potted palm's thin leaflets lit in bright
+  pale stripes, the same in every frame (not noise), and a pink line down the wall's corner beside it. Switched one at a
+  time: there with the floor off (F22), our reflections the game's (F17), the characters' far field off (F21) and the
+  Vegetation and Hair Fix off (F8); gone with the game's ambient light (F2) and with the RR form off (F18: the screen
+  probes' light, which places its rays on stable surfaces and averages them). So the RR form's per-pixel rays on thin
+  geometry. The suspect: GeometricNormal (surface_rays.hlsli), the normal the rays start along, from the neighbours'
+  depth: a leaflet a pixel or two wide has its background on both sides, so even the nearer side is a jump and the
+  normal lay sideways; the rays started beside the leaf and saw the lit wall behind. Fixed: an axis whose nearer side
+  runs along the shading normal by more than ~45 degrees (a jump) gives the shading normal instead. Not reproducible
+  offline (9367's plants are default lit; the palm is likely two-sided foliage); offline neutral (the hall's floor check
+  the same to the third digit; the suites: AO's mean 0.880 -> 0.878 against the reference's, the masked holes' lighter
+  pixels 975 -> 745, the probes' 90th percentile +0.666 -> +0.659, the sky's calibration 5 votes -> 2, its fit 0.3%).
+  Also seen offline, for later: against the bake our light on skin (0.61x) and hair (0.90x) is ~2-2.7x the
+  environment's (0.34x), before the floor. Next: session 57, the palm and the wall's corner with build 26.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
