@@ -3483,6 +3483,13 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
      (a per-pixel or per-tile record of the brightest directions, or ReSTIR's resampling of neighbours' samples with
      their own BRDF weights: the bias that sank the earlier spatial reuse, "Reflections at budget", B, was the ratio of
      a frame's few samples, which ReSTIR's weights avoid).
+  The ambient light's share (the screen probes at High: 32 rays, two traced hits; 9367 with every lamp and the
+  installed sky; `captures/f9367_runs/screen.txt`): each pixel's deviation over 32 frames 1.8% at the median, 5.5% at
+  the 90th percentile; over 32 samples 8 frames apart (the slow drift: the user's "wavy noise") 4.2% and 12.4%
+  (outdoors by day stage B's first build gave Kalm 1.3%, the market 2.4% at the median; this room is like the nights,
+  its light in small lamp-lit and sunlit patches). Its light against the reference +6.9% at the median tile (stage A
+  converged +9.9%). The passes 1.64 ms offline with two hits (the trace 1.23 ms). So the ambient light's fireflies are
+  few and its noise is the slow drift; the reflections' are the fireflies.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
