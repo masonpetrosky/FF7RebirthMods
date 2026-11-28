@@ -3397,6 +3397,25 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   4. Kalm and the market: every reflection measure as before within 1 point (outdoors little glows).
   5. In game, The Hold and the lamp-lit level: no sparkles on the sword, the bulbs in the glossy floor and the metal,
      the A/B by F17 against the game's.
+  Session 50 (2026-11-27, build 19 0166aa3 installed: build 18 with the lamp grid; `captures/session50`, the lamp-lit
+  spot of capture 9367): the log 130 lamps drawn, 130 kept, none past the most (check 5 of the grid: the first half
+  PASSED). Ours against the game's, the 8-frame means per 120 px tile: the reflections 0.69x at the median tile (session
+  49: 0.56x), 0.32x at the 10th percentile; our ambient light and reflections together (F2: the game's switches both)
+  0.35x at the median, 0.11x at the 10th.
+  THE BAKE INDOORS. The game's EnvironmentIrradianceB (the composite's input: the baked probes' light at each pixel)
+  against the path-traced reference of every bounce with every lamp and the installed sky (`probes_test --day-lamps
+  --images`, every fourth pixel), per 64 px tile: the market (7739, mostly open, its sky fitted to the bake) 1.30x at
+  the median (1.05x, 2.0x at the 10th and 90th percentiles), the lamp-lit room 3.60x (1.78x, 7.9x). And the bake there
+  is nearly flat (`captures/f9367_runs/ref_and_bake.png`: walls, floor, ceiling and people one level, no lamp's pool
+  and no shadow; the reference's bounce light varies as light does). A flat field that bright is what a bake of many
+  small sources spread through the room gives: the string lights' bulbs (Unreal's Lightmass bakes emissive surfaces as
+  light when a material asks it). So the assumption of B above (a bulb's light on the room is its lamp's) is unproven
+  and likely wrong here: 130 lamps for that many bulbs, and the glow on screen 5.7x every lamp's light.
+  The brief changes: the glow lights the room too. C first (the reference's paths seeing the characters and props, and
+  their glow as emitted light at any hit): does the reference's bounce light come to the bake's level indoors (3.6x)
+  and stay where it was outdoors? Then A and B for the probes', screen probes' and reflections' rays alike, and the
+  lamps that sit on a glowing bulb counted once (the lamp's light, or the bulb's, not both: measured by the share of
+  the lamps' light that lands where a glowing section's does).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
