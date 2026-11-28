@@ -3370,6 +3370,33 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
      loop cost +0.07). (512, the lamps given four times over, 1.028: each cell lists every copy.)
   With every lamp, at night, the lamps alone: our probes' light over the reference at the median tile +5.9% (as the
   composite shows it, with the AO: -1.3%, -24.7% and +11.0% at the 10th and 90th percentiles).
+- *The glow in reflections, and the small bright things (brief, 2026-11-27).* Two faults of one kind indoors: what
+  glows (the bulbs, the lantern's glass, the bar's strip: 0.37% of 9367's pixels, 5.7x every lamp's light on screen)
+  is in no ray of ours; and the sword's sparkles (session 49), which the reading of GatherRayAt explains: a reflection
+  ray that hits a lantern's frame or a bulb's fitting a few centimetres from its lamp brings back Color / d^2 at a few
+  cm, thousands of times the room (the game lights those fittings as brightly: it is the same small bright thing).
+  A. The glow learned per section of the characters and props, as their albedo is (section_albedo.hlsl's sampling of
+     the screen, each section's running average), from scene colour before the first lamp (the base pass's emissive
+     alone: the environment's materials never glow), over the pre-exposure: absolute radiance. In the add-on scene
+     colour is read at the first lamp's draw of the frame (a copy, or our sampling pass there).
+  B. A reflection ray's first hit on a character or prop adds its section's glow (not the diffuse rays: a bulb's light
+     on the room is its lamp's, which the game draws; the glow there would count it twice).
+  C. The references the same: the specular reference's paths see the characters and props (their albedo averages)
+     and their glow at a first hit (a reference that leaves out what glows cannot judge a room lit by bulbs).
+  D. The small bright things' noise: a sample far brighter than its pixel's history and neighbours (a bulb or a
+     lamp's fitting in a rough lobe) is what the K-frame and 32-frame noise measures will show first; the treatment
+     (Lumen's and NRD's: a sample clamped to a multiple of its neighbourhood's mean before it enters the history, the
+     energy past the clamp lost) chosen by those measures, its bias measured against the converged R.
+  Checks (before any data; capture 9367, every lamp, the installed sky):
+  1. Offline, the reference with C against the game's reflections: the game's 4x (+312% at the median tile) closes
+     (reported: how far the glow explains it).
+  2. Ours (A, B) against the reference with C: within 10% at the median tile, 25% at the 10th and 90th percentiles,
+     in each roughness class.
+  3. Noise (32 frames, floored at a tenth of the tile's mean) and motion (K = 4) on 9367 no worse than Kalm's and the
+     market's before the glow by more than 5 points at the median; D's bias at rest within 3% at the median tile.
+  4. Kalm and the market: every reflection measure as before within 1 point (outdoors little glows).
+  5. In game, The Hold and the lamp-lit level: no sparkles on the sword, the bulbs in the glossy floor and the metal,
+     the A/B by F17 against the game's.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
