@@ -433,6 +433,12 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
                                        ? "The RR form's ambient light on the characters: their far field from the cascades."
                                        : "The RR form's ambient light on the characters: their rays all the way.");
   }
+  static bool rr_floor_key_down = false;
+  if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_floor_key, rr_floor_key_down)) {
+    g_rr_floor = !g_rr_floor;
+    Log(reshade::log::level::info, g_rr_floor ? "The RR form's ambient light: the bake's level, our shape."
+                                              : "The RR form's ambient light: our rays' level alone.");
+  }
   static bool probes_test_key_down = false;
   if (g_probes_test_key != 0 && KeyPressed(g_probes_test_key, probes_test_key_down)) {
     const uint32_t state = (g_probes_test_state.load() + 1) % kProbesTestStates;
@@ -858,6 +864,8 @@ void Initialize(HMODULE module) {
   g_rr_character_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterRays", 1), 1, 15));
   g_rr_character_reach = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterReach", 3), 0, 7));
   g_rr_character_key = std::clamp(ReadIniInt(L"RrCharacterKey", 0), 0, 255);
+  g_rr_floor = ReadIniInt(L"RrFormFloor", 1) != 0;
+  g_rr_floor_key = std::clamp(ReadIniInt(L"RrFloorKey", 0), 0, 255);
   g_normal_bias = std::clamp(ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
   g_normal_scale = std::clamp(ReadIniFloat(L"NormalScale", 0.002f), 0.0f, 0.1f);
   g_light_bias = std::clamp(ReadIniFloat(L"LightBias", 1.0f), 0.0f, 50.0f);

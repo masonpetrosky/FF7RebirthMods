@@ -3849,8 +3849,9 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
     are the drawn ones, so every lamp off screen is missing from our bounce light, our reflections and the reference.
   - Their weight: 9367's lamps with the 325 undrawn within 40 m added (`captures/lights_f9367_all`: each a drawn lamp's
     uniforms of the same fixture type, radius and intensity where there is one, else type and radius, else type;
-    `probes_test --bake`): the bake over the reference per 64 px tile 3.35x -> 3.08x at the median (1.28x -> 1.17x at
-    the 10th percentile, 7.30x -> 6.14x at the 90th), the sums 2.80x -> 2.55x. Real, ~9%, not the gap.
+    `probes_test --bake`): the bake (B, SampleGI's u1) over the reference per 64 px tile 3.95x -> 3.59x at the median
+    (1.88x -> 1.75x at the 10th percentile, 8.11x -> 6.71x at the 90th), the sums 3.35x -> 3.06x. Real, ~10%, not the
+    gap. (First measured on SampleGI's u0 by mistake, another bake 20-40% darker: 3.35x -> 3.08x, the same ~9%.)
   - The bake's settings: the WorldSettings hold no Lightmass settings (stripped in cooking; the bake is Square Enix's
     own probes, SampleGI, with a PrecomputedLightEnvironment and a PrecomputedBrightnessEnvironment actor a time of
     day); the 22 post-process volumes set exposure only (ExposureBias -4.75 to -10.5 a room), no indirect intensity.
@@ -3884,6 +3885,29 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   4. Cost: the fit and the floor at most 0.2 ms offline.
   5. In game at the hall's spot: F2 between ours and the game's: each 120 px tile's mean light within 15% of the game's
      at the median; the user's eye ("too dark" gone).
+  Built (2026-11-28): src/floor.hlsli; the RR form's PixelLight adds the floor (its rays' openness within 1 m) and, on
+  a 4 x 4 stride turning a frame, the fit's sums (the bake minus its own light; its openness); probes.hlsl FloorUpdate
+  sets each cell's floor to the sums' difference over their openness, blended (at least 0.98 its last, a frame's fit
+  from fewer than 64 pixels moving it less); probes::RecordFloor after RecordPixelLight with_floor; the add-on's
+  RrFormFloor (default 1), RrFloorKey (F22 in the test sessions' ini). The steps on the way, each measured
+  (`probes_test --floor N [--images]`, `captures/f9367_runs/floor*_*.txt`): fitted against our cascades' light the
+  floor was a quarter short (ours 0.75x theirs indoors) -> fitted against our own light and its openness; the cells'
+  blend counting a cell behind a wall as none halved the floor on walls (0.72x the bake) -> over the cells that hold
+  one; a window of +-32 m left the far deck without one (0.854x) -> 64 x 64 x 32 cells of 2 m (+-64 m, +-32 m up and
+  down; 4 m cells no smoother outdoors and the hall 0.117); a blend of 0.95 changed a cell 3.8% a frame at the 90th
+  percentile -> 0.98 and weighted by the frame's pixels. (`--bake` and these runs read SampleGI's u1, B; its u0, read
+  first by mistake, is another bake 20-40% darker: the lamps-off-screen numbers above were on it, see below.)
+  Against the checks, 9367 with every lamp of 40 m and the market (7739), 336 frames:
+  | | ours alone vs the bake (tile error median / 90th; sums) | ours + the floor | floor's next-cell change | ms |
+  |---|---|---|---|---|
+  | the hall | 0.706 / 0.841; 0.343x | 0.092 / 0.263; 0.989x | 0.181 / 0.429 | 7.64 -> 7.62 |
+  | the market | 0.226 / 0.509; 0.774x | 0.038 / 0.203; 1.020x | 0.357 / 0.970 | 2.04 -> 2.09 |
+  1 PASSED in both (bounds 0.20 / 0.45, the sums within 5%; the market better than ours alone). 2 PASSED in the hall,
+  FAILED by its number in the market (0.357 against 0.30): outdoors many cells hold none (the bake below ours there:
+  the floor at least 0) beside cells that do, which the measure counts as a whole step; the converged pictures
+  (`captures/f9367_runs/flm_three.png`, `flh_three.png`: the bake, ours, ours + the floor) show no blocks or seams,
+  and in the hall our walls' shading and the darker corners kept. 3 PASSED: at rest each cell 0.19% a frame at the
+  median, 1.0% at the 90th (the most 20%, a cell barely seen). 4 PASSED (+0.05 ms at most). GPU-based validation clean.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

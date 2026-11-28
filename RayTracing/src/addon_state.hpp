@@ -221,6 +221,12 @@ inline uint32_t g_rr_character_rays = 1;
 inline uint32_t g_rr_character_reach = 3;
 inline std::atomic<bool> g_rr_character_on{true};
 inline int g_rr_character_key = 0;
+// The bake's level, our shape (RrFormFloor=1, the default; docs/plan.md, stage 6; floor.hlsli): the RR form's ambient
+// light plus a floor held in world cells and fitted so that ours averages to the game's bake (indoors the bake ~3x the
+// path-traced light, and each room's exposure was tuned to it; the user chose the bake's level), our rays' shape kept.
+// RrFloorKey switches it (0: none; F22 in the test sessions' ini).
+inline std::atomic<bool> g_rr_floor{true};
+inline int g_rr_floor_key = 0;
 inline bool RrForm(uint32_t effect) {
   return (g_rr_effects & effect) != 0 && g_rr_form.load(std::memory_order_relaxed);
 }

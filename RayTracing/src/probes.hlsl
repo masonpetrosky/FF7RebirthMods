@@ -391,6 +391,9 @@ uint2 BorderTexel(uint b, uint side) {
 #ifndef GATHER_HITS
 #define GATHER_HITS 2
 #endif
+#if !PIXEL_GUIDED && !GATHER_TAG
+#include "floor.hlsli"
+#endif
 #if PIXEL_GUIDED
 #include "pixel_guide.hlsli"
 void GuideRecord(uint2 offset, float3 direction, float luminance) {
@@ -460,6 +463,10 @@ float GuideFineShare(SurfaceRays s, uint k) {
              reach_code = (rays_and_frame >> 12) & 7u;
   float reach = 0;
 #if !PIXEL_GUIDED && !GATHER_TAG
+  // Bit 15: the bake's floor added (floor.hlsli; u9 the floor's buffer), where each ray met nothing within
+  // kFloorOcclusion.
+  const bool floor_on = (rays_and_frame & 0x8000u) != 0;
+  float open = 0;
   if (character_rays > 0 || reach_code > 0) {
     RayQuery<RAY_FLAG_NONE> camera;
     if (TraceCameraTo(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances) {
@@ -523,11 +530,39 @@ float GuideFineShare(SurfaceRays s, uint k) {
     const float3 light = rho > 0 ? GatherRay(s.origin, s.bias, direction, GATHER_HITS, sky, state) : 0;
     sum += pdf > 0 ? light * (rho / pdf) : 0;
     if (i == 0) GuideRecord(id.xy, direction, rho > 0 ? dot(light, float3(0.2126, 0.7152, 0.0722)) : 0);
-#else
+#elif GATHER_TAG
     sum += GatherRay(s.origin, s.bias, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state, reach);
+#else
+    float first_t;
+    float3 first_normal;
+    sum += GatherRayAt(s.origin, s.bias, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state, first_t,
+                       first_normal, kStatic, true, reach);
+    open += first_t < 0 || first_t > kFloorOcclusion ? 1 : 0;
 #endif
   }
-  const float3 irradiance = sum / rays;
+  float3 irradiance = sum / rays;
+#if !PIXEL_GUIDED && !GATHER_TAG && !ACCUMULATE
+  if (floor_on) {
+    const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+    // The fit, on a 4 x 4 stride turning a frame: the bake minus our light, and our openness, into the cell's sums.
+    const float4 bake = EnvironmentIrradianceB[pixel];
+    uint cell_i;
+    if ((id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && bake.a != 0 && pre_exposure > 0 &&
+        FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
+      const float3 diff = clamp(bake.rgb / pre_exposure - irradiance, -kFloorClamp, kFloorClamp);
+      if (all(isfinite(diff))) {
+        const int3 q = int3(round(diff * kFloorScale));
+        const uint at = FloorSumsAt(cell_i);
+        ScreenProbes.InterlockedAdd(at, asuint(q.x));
+        ScreenProbes.InterlockedAdd(at + 4, asuint(q.y));
+        ScreenProbes.InterlockedAdd(at + 8, asuint(q.z));
+        ScreenProbes.InterlockedAdd(at + 12, 1u);
+        ScreenProbes.InterlockedAdd(at + 16, uint(round(open / rays * 256)));
+      }
+    }
+    irradiance += FloorAt(world) * (open / rays);
+  }
+#endif
 #if GATHER_TAG
   // The tests' tags (one ray): the light's luminance, the largest term's kind + 4 x its hit, its luminance, the lamp's
   // distance; written, not added.
@@ -540,6 +575,41 @@ float GuideFineShare(SurfaceRays s, uint k) {
 #else
   EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000), 2);
 #endif
+}
+
+#elif PROBE_FLOOR_UPDATE
+
+// The bake's floor's cells (floor.hlsli), after the RR form's PixelLight added this frame's sums: a thread a cell; a
+// cell the window now puts elsewhere taken afresh (none: rays_and_frame's bit 15 too), the sums' difference over their
+// openness blended into its floor, the sums cleared.
+#include "floor.hlsli"
+[numthreads(64, 1, 1)] void FloorUpdate(uint3 id : SV_DispatchThreadID) {
+  const uint i = id.x;
+  if (i >= kFloorCells) return;
+  const uint at = FloorCellAt(i), sums = FloorSumsAt(i);
+  const int3 expected = FloorExpectedCell(i);
+  int3 key = int3(ScreenProbes.Load3(at));
+  float3 floor_rgb = asfloat(ScreenProbes.Load3(at + 12));
+  float weight = asfloat(ScreenProbes.Load(at + 24));
+  if (any(key != expected) || (rays_and_frame & 0x8000u) != 0 || !all(isfinite(floor_rgb))) {
+    key = expected;
+    floor_rgb = 0;
+    weight = 0;
+  }
+  const uint4 s = ScreenProbes.Load4(sums);
+  const float open = float(ScreenProbes.Load(sums + 16)) / 256;  // the rays' openness summed over the pixels
+  if (s.w > 0 && open > 0.05 * float(s.w)) {
+    const float3 fit = float3(int3(s.xyz)) / (kFloorScale * open);
+    // A cell seen by few pixels this frame moves less (its fit is noisier).
+    const float take = (1 - kFloorKeep) * min(1.0, float(s.w) / kFloorFullCount);
+    floor_rgb = weight > 0 ? lerp(floor_rgb, fit, take) : fit;
+    weight = 1;
+  }
+  ScreenProbes.Store3(at, asuint(key));
+  ScreenProbes.Store3(at + 12, asuint(floor_rgb));
+  ScreenProbes.Store(at + 24, asuint(weight));
+  ScreenProbes.Store4(sums, uint4(0, 0, 0, 0));
+  ScreenProbes.Store4(sums + 16, uint4(0, 0, 0, 0));
 }
 
 #elif PROBE_GUIDE_BUILD

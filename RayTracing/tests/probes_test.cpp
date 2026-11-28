@@ -213,6 +213,10 @@ int main(int argc, char** argv) {
   // per 64 px tile at the reference's pixels: what light the bake holds that the reference's scene does not (session 50:
   // 3.60x in the lamp-lit hall; the lamps off screen, docs/plan.md, stage 6, "The lamps off screen").
   bool bake = false;
+  // --floor N: the bake's level, our shape (docs/plan.md, stage 6): the RR form's light into B after SampleGI, without
+  // and with the bake's floor (probes::RecordFloor), over N frames (the first 64 the floor settling); the mean B against
+  // the bake per 64 px tile, and the floor's cells (smooth: the change to a neighbour against its level).
+  uint32_t floor_frames = 0;
   uint32_t character_rays = 4;  // --character-rays N: the third mode of --guided, plain rays with N on the characters
   uint32_t character_reach = 0;  // --character-reach CODE: a fourth mode, the characters' far field from the cascades
   std::string restir_dump;
@@ -304,6 +308,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--character-rays" && i + 1 < argc)
       character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 127));
     if (std::string(argv[i]) == "--bake") bake = true;
+    if (std::string(argv[i]) == "--floor" && i + 1 < argc)
+      floor_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--guided" && i + 1 < argc)
       guided_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-tag" && i + 1 < argc)
@@ -1505,7 +1511,7 @@ int main(int argc, char** argv) {
     ref_one = run_reference(paths_one_pso);
   }
   if (bake && !ref.empty()) {
-    const std::vector<uint8_t>& b = sample.expected(0);
+    const std::vector<uint8_t>& b = sample.expected(1);  // B: SampleGI's u1 (its u0 another bake)
     const uint32_t pitch = sample.width();
     const auto half = [](uint16_t h) {
       const uint32_t e = (h >> 10) & 31u, m = h & 1023u;
@@ -1771,6 +1777,182 @@ int main(int argc, char** argv) {
   // frame (probes.hlsl, PixelLight, two traced hits, the cascades past them, as the add-on's schedule leaves them):
   // over --pixel-light frames against the reference (check 1), then 32 frames read one by one for its independence
   // (check 2), and its cost.
+  if (!lamp_checks && floor_frames > 64) {
+    const auto half = [](uint16_t h) {
+      const uint32_t e = (h >> 10) & 31u, m = h & 1023u;
+      const float v = e == 0 ? std::ldexp(static_cast<float>(m), -24)
+                      : e == 31 ? 0.0f
+                                : std::ldexp(static_cast<float>(m | 1024u), static_cast<int>(e) - 25);
+      return (h & 0x8000u) ? -v : v;
+    };
+    const uint32_t pitch = sample.width();
+    const std::vector<uint8_t>& bake_bytes = sample.expected(1);  // B, SampleGI's u1
+    const auto lum_at = [&](const std::vector<uint8_t>& b, uint32_t x, uint32_t y) {
+      const size_t q = (size_t{y} * pitch + x) * 8;
+      if (q + 8 > b.size()) return 0.0;
+      uint16_t h[4];
+      memcpy(h, b.data() + q, 8);
+      return Luminance(half(h[0]), half(h[1]), half(h[2]));
+    };
+    constexpr uint32_t kT = 64;
+    const uint32_t tx = (width + kT - 1) / kT, ty = (height + kT - 1) / kT;
+    std::vector<double> bake_t(size_t{tx} * ty, 0.0);
+    for (uint32_t y = 0; y < height; ++y)
+      for (uint32_t x = 0; x < width; ++x)
+        if (fits[size_t{y} * width + x]) bake_t[size_t{y / kT} * tx + x / kT] += lum_at(bake_bytes, x, y);
+    std::vector<double> ours_alone;
+    for (int with_floor = 0; with_floor < 2; ++with_floor) {
+      std::vector<double> ours_t(bake_t.size(), 0.0);
+      std::vector<float> mean_rgb(images.empty() ? 0 : pixels * 3, 0.0f);  // --images: B's mean over the frames counted
+      uint32_t counted = 0;
+      for (uint32_t f = 0; f < floor_frames; ++f) {
+        std::vector<uint8_t> out;
+        ff7rt::gi::LightInputs gi = game_in;
+        gi.frame = (51000 + f) & 0xFFFFu;
+        if (!sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
+              ff7rt::probes::RecordBegin(list);
+              ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 0, 0, with_floor != 0);
+              if (with_floor) ff7rt::probes::RecordFloor(list, gi, f == 0);
+              ff7rt::probes::RecordEnd(list);
+            })) {
+          std::printf("the floor's frames: %s\n", error.c_str());
+          break;
+        }
+        if (f < 64) continue;
+        out = sample.UavTexels(1);  // B (Run gives its u0)
+        ++counted;
+        if (!mean_rgb.empty())
+          for (uint32_t y = 0; y < height; ++y)
+            for (uint32_t x = 0; x < width; ++x) {
+              const size_t q = (size_t{y} * pitch + x) * 8;
+              uint16_t h[4];
+              memcpy(h, out.data() + q, 8);
+              for (int c = 0; c < 3; ++c) mean_rgb[(size_t{y} * width + x) * 3 + c] += half(h[c]);
+            }
+        for (uint32_t y = 0; y < height; ++y)
+          for (uint32_t x = 0; x < width; ++x)
+            if (fits[size_t{y} * width + x]) ours_t[size_t{y / kT} * tx + x / kT] += lum_at(out, x, y);
+      }
+      for (double& v : ours_t) v /= std::max(1u, counted);
+      if (!images.empty()) {  // B's mean over the frames counted, <prefix>_floor_b.pfm or _nofloor_b.pfm; the bake, _bake.pfm
+        for (float& v : mean_rgb) v /= std::max(1u, counted);
+        WritePfm(images + (with_floor ? "_floor_b.pfm" : "_nofloor_b.pfm"), width, height, mean_rgb);
+        std::vector<float> bake_rgb(pixels * 3, 0.0f);
+        for (uint32_t y = 0; y < height; ++y)
+          for (uint32_t x = 0; x < width; ++x) {
+            const size_t q = (size_t{y} * pitch + x) * 8;
+            uint16_t g[4];
+            memcpy(g, bake_bytes.data() + q, 8);
+            for (int c = 0; c < 3; ++c) bake_rgb[(size_t{y} * width + x) * 3 + c] = half(g[c]);
+          }
+        WritePfm(images + "_bake.pfm", width, height, bake_rgb);
+      }
+      std::vector<double> err;
+      double ours_sum = 0, bake_sum = 0;
+      for (size_t k = 0; k < bake_t.size(); ++k)
+        if (bake_t[k] > 0 && ours_t[k] > 0) {
+          err.push_back(std::fabs(ours_t[k] - bake_t[k]) / bake_t[k]);
+          ours_sum += ours_t[k];
+          bake_sum += bake_t[k];
+        }
+      std::printf("  the RR form's light in B %s the bake's floor, %u frames: against the bake per 64 px tile |ours - "
+                  "bake| / bake %.3f at the median, %.3f at the 90th percentile (%zu tiles); the sums %.3fx the bake's\n",
+                  with_floor ? "with" : "without", counted, Percentile(err, 0.5), Percentile(err, 0.9), err.size(),
+                  bake_sum > 0 ? ours_sum / bake_sum : 0.0);
+    }
+    // The cost: our light without and with the floor (its fit's atomics and the cells' update), after SampleGI.
+    if (!gbv) {
+      ID3D12QueryHeap* q = nullptr;
+      const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+      gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&q));
+      ID3D12Resource* st = gpu.Uav(16);
+      UINT64 ticks = 1;
+      gpu.queue()->GetTimestampFrequency(&ticks);
+      for (int with_floor = 0; with_floor < 2; ++with_floor) {
+        std::vector<double> ms;
+        for (int round = 0; round < 6; ++round) {
+          std::vector<uint8_t> out;
+          ff7rt::gi::LightInputs gi = game_in;
+          gi.frame = (53000 + round) & 0xFFFFu;
+          sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
+            ff7rt::probes::RecordBegin(list);
+            list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+            ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 0, 0, with_floor != 0);
+            if (with_floor) ff7rt::probes::RecordFloor(list, gi, false);
+            list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+            ff7rt::probes::RecordEnd(list);
+            list->ResolveQueryData(q, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, st, 0);
+          });
+          const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(st, 2);
+          if (round > 0) ms.push_back(static_cast<double>(t[1] - t[0]) * 1000.0 / ticks);
+        }
+        std::printf("  the RR form's light %s the bake's floor: %.3f ms a frame (the median of 5)\n",
+                    with_floor ? "with" : "without", Percentile(ms, 0.5));
+      }
+      st->Release();
+      q->Release();
+    }
+    // Stable (check 3): once settled, each cell's floor over 16 more frames: its change a frame (luminance) over its
+    // level, at the median and 90th percentile of the cells, and the largest.
+    {
+      const auto levels_now = [&]() {
+        const std::vector<uint8_t> c = gpu.Read(ff7rt::probes::FloorBuffer(), 16 + 131072 * 32);
+        std::vector<double> l(131072, -1.0);
+        for (size_t i = 0; i < l.size(); ++i) {
+          float rgb[3], w;
+          memcpy(rgb, c.data() + 16 + i * 32 + 12, 12);
+          memcpy(&w, c.data() + 16 + i * 32 + 24, 4);
+          if (w > 0) l[i] = Luminance(std::max(0.0f, rgb[0]), std::max(0.0f, rgb[1]), std::max(0.0f, rgb[2]));
+        }
+        return l;
+      };
+      std::vector<double> before = levels_now(), changes;
+      for (uint32_t f = 0; f < 16; ++f) {
+        std::vector<uint8_t> out;
+        ff7rt::gi::LightInputs gi = game_in;
+        gi.frame = (51000 + floor_frames + f) & 0xFFFFu;
+        sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
+          ff7rt::probes::RecordBegin(list);
+          ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 0, 0, true);
+          ff7rt::probes::RecordFloor(list, gi, false);
+          ff7rt::probes::RecordEnd(list);
+        });
+        const std::vector<double> after = levels_now();
+        for (size_t i = 0; i < after.size(); ++i)
+          if (before[i] > 0.1 && after[i] >= 0) changes.push_back(std::fabs(after[i] - before[i]) / before[i]);
+        before = after;
+      }
+      std::printf("  the floor at rest: each cell's change a frame over its level %.4f at the median, %.4f at the 90th "
+                  "percentile, %.4f at the most (%zu cell frames)\n",
+                  Percentile(changes, 0.5), Percentile(changes, 0.9), Percentile(changes, 1.0), changes.size());
+    }
+    // The floor's cells: their level and the change to the next cell along x (where both hold one).
+    const std::vector<uint8_t> cells = gpu.Read(ff7rt::probes::FloorBuffer(), 16 + 131072 * 64);
+    std::vector<double> levels, steps;
+    const auto cell = [&](int x, int y, int z, float* rgb) {
+      const size_t at = 16 + ((size_t(z) * 64 + y) * 64 + x) * 32;
+      float w;
+      memcpy(rgb, cells.data() + at + 12, 12);
+      memcpy(&w, cells.data() + at + 24, 4);
+      return w > 0;
+    };
+    for (int z = 0; z < 32; ++z)
+      for (int y = 0; y < 64; ++y)
+        for (int x = 0; x + 1 < 64; ++x) {
+          float a[3], b[3];
+          if (!cell(x, y, z, a)) continue;
+          const double la = Luminance(std::max(0.0f, a[0]), std::max(0.0f, a[1]), std::max(0.0f, a[2]));
+          levels.push_back(la);
+          if (cell(x + 1, y, z, b) && la > 0) {
+            const double lb = Luminance(std::max(0.0f, b[0]), std::max(0.0f, b[1]), std::max(0.0f, b[2]));
+            steps.push_back(std::fabs(lb - la) / std::max(la, lb));
+          }
+        }
+    std::printf("  the floor: %zu cells hold one, their level %.1f %.1f %.1f at the 10th, 50th, 90th percentiles "
+                "(absolute E / pi); the change to the next cell %.3f at the median, %.3f at the 90th\n",
+                levels.size(), Percentile(levels, 0.1), Percentile(levels, 0.5), Percentile(levels, 0.9),
+                Percentile(steps, 0.5), Percentile(steps, 0.9));
+  }
   if (!lamp_checks && pixel_frames > 0) {
     const auto pixel_frame = [&](ID3D12GraphicsCommandList* list, uint32_t frame) {
       ff7rt::gi::LightInputs li = in;

@@ -118,8 +118,16 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
 // character or prop (session 54: their dots): `character_rays` rays (0: `rays`, at most 15), their first ray's reach
 // `character_reach` (0: all the way; 1-7: 25 cm x 2^(code - 1)), the far field past it from the cascades. After
 // RecordBlend, as RecordSample.
+// `with_floor`: the bake's floor added (RecordFloor's, run before in the frame; floor.hlsli).
 void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
-                      D3D12_GPU_VIRTUAL_ADDRESS out = 0, uint32_t character_rays = 0, uint32_t character_reach = 0);
+                      D3D12_GPU_VIRTUAL_ADDRESS out = 0, uint32_t character_rays = 0, uint32_t character_reach = 0,
+                      bool with_floor = false);
+// The bake's level, our shape (docs/plan.md, stage 6; floor.hlsli, probes.hlsl FloorUpdate): after RecordPixelLight
+// with_floor (which adds the floor and, where SampleGI's bake is in B, its own fit's sums), each world cell's floor set
+// from them for the next frame; `fresh`: the floor taken afresh.
+void RecordFloor(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh);
+// The floor's buffer (the tests' reads), or null.
+ID3D12Resource* FloorBuffer();
 
 // ReSTIR GI for the RR form's ambient light (docs/plan.md, stage 6, "ReSTIR GI for the RR form"; probes.hlsl,
 // RestirInitial, RestirShade): each pixel's ray as RecordPixelLight's, its sample kept in a reservoir, reused from the
