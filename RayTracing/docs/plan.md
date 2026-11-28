@@ -3416,6 +3416,20 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   and stay where it was outdoors? Then A and B for the probes', screen probes' and reflections' rays alike, and the
   lamps that sit on a glowing bulb counted once (the lamp's light, or the bulb's, not both: measured by the share of
   the lamps' light that lands where a glowing section's does).
+  THE NOISE INDOORS (the user, session 50: "way too noisy. There are both firefly dots of noise as well as a more
+  general wavy noise"). The session's 8-frame means, each pixel's PQ deviation on the room's static parts (the left
+  wall, the floor, the pipe column; the people walking left out), ours against the game's at the 99.9th percentile:
+  everything of ours 0.0056, 0.0107, 0.0121 against 0.0010, 0.0341 (a walker), 0.0011; the reflections alone 0.0073,
+  0.0122, 0.0118 against 0.0025, 0.0029, 0.0041 (`captures/session50/spot_gi/wall_std.png`: ours dotted all over the
+  riveted metal panels, soft blotches lower; the game's clean). The fireflies come from the reflections and from the
+  ambient light both; the slow wavy noise needs seconds of frames, which 8 do not hold. Offline on 9367 with every lamp
+  (`captures/specular/f9367_all_reflections.txt`) the reflections at the game's rates: each pixel's noise over 32
+  frames 13% at the median, 31% at the 90th percentile below roughness 0.4 (Kalm 8%, 16%; the market 9%, 19%); in
+  motion at K = 4 the error 50% at the median, 174% at the 90th, the grain alone 29% and 205% (Kalm 16-18%, 57-77%):
+  the fireflies, there to be measured and fixed offline. The lamps all lit (build 19) put more small bright things in
+  the rays (a lamp's fitting a few cm from it), and the glow will add the brightest: so the noise comes before the
+  glow. Next: where the fireflies' samples come from (each bright sample's first hit: a lamp near it, a character, the
+  sky's share), the screen probes' noise over seconds on 9367 (the wavy one), then the treatment, measured by both.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
