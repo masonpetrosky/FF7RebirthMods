@@ -470,7 +470,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
           // screen probes and no history; Ray Reconstruction denoises it.
           ff7rt::gi::LightInputs pixel_in = in;
           pixel_in.frame = data.view_frame & 0xFFFFu;
-          if (g_rr_restir) {  // ReSTIR GI: the rays reused over frames and neighbours
+          if (g_rr_restir.load(std::memory_order_relaxed)) {  // ReSTIR GI: the rays reused over frames and neighbours
             static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
             ff7rt::probes::RestirSettings restir;
             restir.hits = g_rr_hits;

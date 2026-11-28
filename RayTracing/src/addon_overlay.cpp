@@ -93,7 +93,7 @@ void OnReshadeOverlay(effect_runtime*) {
       if (g_rr_effects & kRrAmbient) line += " ambient";
       if (g_rr_effects & kRrReflections) line += " reflections";
       line += g_rr_hits <= 1 ? " (one bounce" : " (two bounces";
-      line += (g_rr_effects & kRrAmbient) && g_rr_restir ? ", ReSTIR GI)" : ")";
+      line += (g_rr_effects & kRrAmbient) && g_rr_restir.load(std::memory_order_relaxed) ? ", ReSTIR GI)" : ")";
       if (g_rr_form_key != 0) line += "   " + KeyName(g_rr_form_key);
       ImGui::TextUnformatted(line.c_str());
     } else if (g_rr_effects != 0 && g_rr_form_key != 0) {
