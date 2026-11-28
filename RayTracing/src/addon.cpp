@@ -861,7 +861,7 @@ void Initialize(HMODULE module) {
   g_rr_restir_key = std::clamp(ReadIniInt(L"RrRestirKey", 0), 0, 255);
   g_rr_guided = ReadIniInt(L"RrFormGuided", 0) != 0;
   g_rr_guided_key = std::clamp(ReadIniInt(L"RrGuidedKey", 0), 0, 255);
-  g_rr_character_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterRays", 1), 1, 15));
+  g_rr_character_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterRays", 4), 1, 15));
   g_rr_character_reach = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterReach", 3), 0, 7));
   g_rr_character_key = std::clamp(ReadIniInt(L"RrCharacterKey", 0), 0, 255);
   g_rr_floor = ReadIniInt(L"RrFormFloor", 1) != 0;

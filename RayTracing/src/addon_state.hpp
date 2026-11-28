@@ -215,9 +215,10 @@ inline int g_rr_guided_key = 0;
 // (session 54). RrCharacterReach (0-7; 3, 1 m, the default): their first ray traced that far (25 cm x 2^(code - 1)), the
 // far field past it from the cascades (offline their noise 0.19x, their flares' light 78% -> 1.5%, no cost; their light
 // 0.98x the reference against 1.05x, hair 0.83x against 1.08x); 0 their rays all the way. RrCharacterRays (1-15,
-// default 1): their rays a frame (4: the flares' light 78% -> 69% for +1.6 ms). RrCharacterKey switches both off and on
-// (0: none; F21 in the test sessions' ini).
-inline uint32_t g_rr_character_rays = 1;
+// default 4): their rays a frame (with the far field their rays stop at 1 m: 4 halve their noise, which RR keeps
+// little history of on what moves, for +0.5 ms; rays all the way, 4 cost +1.6 ms). The bake's floor has a channel of
+// their own (floor.hlsli). RrCharacterKey switches both off and on (0: none; F21 in the test sessions' ini).
+inline uint32_t g_rr_character_rays = 4;
 inline uint32_t g_rr_character_reach = 3;
 inline std::atomic<bool> g_rr_character_on{true};
 inline int g_rr_character_key = 0;

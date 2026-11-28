@@ -75,12 +75,12 @@ ID3D12PipelineState* g_pixel_tag = nullptr;  // tests only (RecordPixelTag)
 // buffer (made for the view rect asked; another rect: a new one, the guides fresh).
 ID3D12PipelineState* g_guide_build = nullptr;
 // The bake's floor (the RR form's PixelLight fits it, probes.hlsl FloorUpdate keeps it; floor.hlsli) and its buffer:
-// 16 bytes, a cell 32 bytes and 32 bytes of sums, kFloorCells of them.
+// 16 bytes, a cell 48 bytes and 64 bytes of sums (floor.hlsli's), kFloorCells of them.
 ID3D12PipelineState* g_floor_update = nullptr;
 ID3D12Resource* g_floor = nullptr;
 bool g_floor_fresh = false;  // made and not yet zeroed by an update
 constexpr uint32_t kFloorCells = 64 * 64 * 32;  // floor.hlsli's
-constexpr uint64_t kFloorBytes = 16 + uint64_t{kFloorCells} * (32 + 32);
+constexpr uint64_t kFloorBytes = 16 + uint64_t{kFloorCells} * (48 + 64);
 ID3D12PipelineState* g_pixel_guided = nullptr;
 ID3D12PipelineState* g_pixel_guided_accumulate = nullptr;
 ID3D12Resource* g_guide = nullptr;

@@ -9,9 +9,12 @@
 // share, blended over frames (kFloorKeep): our light + the floor x its openness then averages to the bake. (Fitted
 // against our cascades' light instead, the floor was a quarter short: our light is ~0.75x theirs indoors, near the
 // reference, and the openness cut the rest; ours + it 0.66x the bake.)
-// The buffer (u9; probes.cpp, RecordFloor): 16 bytes, then a cell 32 bytes (key int3, floor float3, weight, -), then a
-// cell 32 bytes of this frame's sums (the difference int3 in kFloorScale fixed point, the count, the openness in
-// 1/256, -).
+// Two floors a cell: the environment's, and the characters' and props' (channel 1: fitted from their pixels alone, whose
+// far light comes from the cascades: on the environment's floor they ran 1.17-1.38x the bake while it sat at 0.985x;
+// where a cell holds none of theirs, the environment's).
+// The buffer (u9; probes.cpp, RecordFloor): 16 bytes, then a cell 48 bytes (key int3; the environment's floor float3,
+// its weight; the characters' floor float3, its weight; -), then a cell 64 bytes of this frame's sums, a channel 32
+// (the difference int3 in kFloorScale fixed point, the count, the openness in 1/256, -).
 // Include after probes_common.hlsli.
 // SPDX-License-Identifier: MIT
 #ifndef FF7RT_FLOOR_HLSLI
@@ -26,8 +29,9 @@ static const float kFloorKeep = 0.98;    // a cell's floor: at least this share 
 static const float kFloorFullCount = 64;  // a frame's fit from this many pixels or more moves a cell's floor fully
 static const float kFloorOcclusion = 100;  // cm: the floor reaches a pixel along a ray that meets nothing this near
 
-uint FloorCellAt(uint i) { return 16 + i * 32; }
-uint FloorSumsAt(uint i) { return 16 + kFloorCells * 32 + i * 32; }
+uint FloorCellAt(uint i) { return 16 + i * 48; }
+uint FloorSumsAt(uint i, uint channel) { return 16 + kFloorCells * 48 + i * 64 + channel * 32; }
+uint FloorValueAt(uint channel) { return channel == 0 ? 12 : 28; }  // within a cell: the floor, its weight 12 past it
 
 int3 FloorCameraCell() {
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
@@ -51,9 +55,10 @@ int3 FloorExpectedCell(uint i) {
   return base + ((m - base) % kFloorDims + kFloorDims) % kFloorDims;
 }
 
-// The floor at a world point, at least 0: trilinear between the cells' centres over the cells that hold one (a cell
-// behind a wall sees no pixel and holds none; counted as none, it halved the floor on the walls: 0.72x the bake).
-float3 FloorAt(float3 world) {
+// The floor of `channel` at a world point, at least 0: trilinear between the cells' centres over the cells that hold
+// one (a cell behind a wall sees no pixel and holds none; counted as none, it halved the floor on the walls: 0.72x the
+// bake); the characters' channel where none of its cells holds one: the environment's.
+float3 FloorOf(float3 world, uint channel, out bool found) {
   const float3 p = world / kFloorCell - 0.5;
   const int3 base = int3(floor(p));
   const float3 f = p - float3(base);
@@ -65,13 +70,20 @@ float3 FloorAt(float3 world) {
     uint i;
     if (!FloorIndex(cell, i)) continue;
     const uint at = FloorCellAt(i);
-    if (any(int3(ScreenProbes.Load3(at)) != cell) || !(asfloat(ScreenProbes.Load(at + 24)) > 0)) continue;
+    const uint value = at + FloorValueAt(channel);
+    if (any(int3(ScreenProbes.Load3(at)) != cell) || !(asfloat(ScreenProbes.Load(value + 12)) > 0)) continue;
     const float3 w3 = lerp(1 - f, f, float3(o));
     const float w = w3.x * w3.y * w3.z;
-    sum += w * max(0.0, asfloat(ScreenProbes.Load3(at + 12)));
+    sum += w * max(0.0, asfloat(ScreenProbes.Load3(value)));
     weights += w;
   }
-  return weights > 1e-4 ? sum / weights : 0;
+  found = weights > 1e-4;
+  return found ? sum / weights : 0;
+}
+float3 FloorAt(float3 world, uint channel = 0) {
+  bool found;
+  const float3 f = FloorOf(world, channel, found);
+  return found || channel == 0 ? f : FloorOf(world, 0, found);
 }
 
 #endif  // FF7RT_FLOOR_HLSLI

@@ -3929,6 +3929,21 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   pixels 975 -> 745, the probes' 90th percentile +0.666 -> +0.659, the sky's calibration 5 votes -> 2, its fit 0.3%).
   Also seen offline, for later: against the bake our light on skin (0.61x) and hair (0.90x) is ~2-2.7x the
   environment's (0.34x), before the floor. Next: session 57, the palm and the wall's corner with build 26.
+- *The characters' noise and level (2026-11-28; the user: "there was still some noise on hair and skin").* Measured as
+  the game runs it (`probes_test --floor N`: the characters' far field, `--floor-reach` 3; B as RR gets it; each pixel's
+  noise over the frames, floored at a tenth of its model's mean; `captures/f9367_runs/charrays_*.txt`, `charfloor.txt`):
+  | | B over the bake: default lit (most), skin, hair, cloth | noise at the median: default lit, skin, hair, cloth | ms |
+  |---|---|---|---|
+  | build 25 (1 ray, one floor) | 0.985, 1.174, 1.381, 1.189 | 0.85, 0.36, 0.27, 0.33 | 4.22 |
+  | 4 rays on the characters | 0.985, 1.175, 1.382, 1.189 | -, 0.18, 0.14, 0.17 | 4.74 |
+  | 4 rays + the characters' own floor channel | 0.987, 1.007, 1.201, 0.912 | 0.97, 0.22, 0.16, 0.20 | 4.80 |
+  The characters' noise was already under the environment's; what shows is RR's short history on what moves, so fewer
+  noisy samples a frame: 4 rays (stopping at 1 m with the far field) halve it for +0.5 ms. Their level ran 17-38% over
+  the bake: their far light comes from the cascades and they took the environment's floor too; a floor channel of
+  their own (floor.hlsli: fitted from their pixels against their own light; where a cell holds none, the
+  environment's) brings skin and cloth within 10%, hair to 1.20x (its hemisphere faces the camera). The tiles against
+  the bake 0.079 / 0.223 (0.091 / 0.258 before); the floor at rest 0.16% a frame at the median. In the add-on:
+  RrCharacterRays default 4. Next: session 57 with build 27 (the palm, the wall's corner, the characters).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

@@ -467,11 +467,13 @@ float GuideFineShare(SurfaceRays s, uint k) {
   // kFloorOcclusion.
   const bool floor_on = (rays_and_frame & 0x8000u) != 0;
   float open = 0;
-  if (character_rays > 0 || reach_code > 0) {
+  uint channel = 0;  // the floor's: 1 on the characters and props
+  if (character_rays > 0 || reach_code > 0 || floor_on) {
     RayQuery<RAY_FLAG_NONE> camera;
     if (TraceCameraTo(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances) {
       if (character_rays > 0) rays = character_rays;
       if (reach_code > 0) reach = 25.0 * float(1u << (reach_code - 1));
+      channel = 1;
     }
   }
 #endif
@@ -552,7 +554,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
       const float3 diff = clamp(bake.rgb / pre_exposure - irradiance, -kFloorClamp, kFloorClamp);
       if (all(isfinite(diff))) {
         const int3 q = int3(round(diff * kFloorScale));
-        const uint at = FloorSumsAt(cell_i);
+        const uint at = FloorSumsAt(cell_i, channel);
         ScreenProbes.InterlockedAdd(at, asuint(q.x));
         ScreenProbes.InterlockedAdd(at + 4, asuint(q.y));
         ScreenProbes.InterlockedAdd(at + 8, asuint(q.z));
@@ -560,7 +562,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
         ScreenProbes.InterlockedAdd(at + 16, uint(round(open / rays * 256)));
       }
     }
-    irradiance += FloorAt(world) * (open / rays);
+    irradiance += FloorAt(world, channel) * (open / rays);
   }
 #endif
 #if GATHER_TAG
@@ -586,30 +588,32 @@ float GuideFineShare(SurfaceRays s, uint k) {
 [numthreads(64, 1, 1)] void FloorUpdate(uint3 id : SV_DispatchThreadID) {
   const uint i = id.x;
   if (i >= kFloorCells) return;
-  const uint at = FloorCellAt(i), sums = FloorSumsAt(i);
+  const uint at = FloorCellAt(i);
   const int3 expected = FloorExpectedCell(i);
-  int3 key = int3(ScreenProbes.Load3(at));
-  float3 floor_rgb = asfloat(ScreenProbes.Load3(at + 12));
-  float weight = asfloat(ScreenProbes.Load(at + 24));
-  if (any(key != expected) || (rays_and_frame & 0x8000u) != 0 || !all(isfinite(floor_rgb))) {
-    key = expected;
-    floor_rgb = 0;
-    weight = 0;
+  const bool afresh = any(int3(ScreenProbes.Load3(at)) != expected) || (rays_and_frame & 0x8000u) != 0;
+  ScreenProbes.Store3(at, asuint(expected));
+  [unroll] for (uint channel = 0; channel < 2; ++channel) {
+    const uint value = at + FloorValueAt(channel), sums = FloorSumsAt(i, channel);
+    float3 floor_rgb = asfloat(ScreenProbes.Load3(value));
+    float weight = asfloat(ScreenProbes.Load(value + 12));
+    if (afresh || !all(isfinite(floor_rgb))) {
+      floor_rgb = 0;
+      weight = 0;
+    }
+    const uint4 s = ScreenProbes.Load4(sums);
+    const float open = float(ScreenProbes.Load(sums + 16)) / 256;  // the rays' openness summed over the pixels
+    if (s.w > 0 && open > 0.05 * float(s.w)) {
+      const float3 fit = float3(int3(s.xyz)) / (kFloorScale * open);
+      // A cell seen by few pixels this frame moves less (its fit is noisier).
+      const float take = (1 - kFloorKeep) * min(1.0, float(s.w) / kFloorFullCount);
+      floor_rgb = weight > 0 ? lerp(floor_rgb, fit, take) : fit;
+      weight = 1;
+    }
+    ScreenProbes.Store3(value, asuint(floor_rgb));
+    ScreenProbes.Store(value + 12, asuint(weight));
+    ScreenProbes.Store4(sums, uint4(0, 0, 0, 0));
+    ScreenProbes.Store4(sums + 16, uint4(0, 0, 0, 0));
   }
-  const uint4 s = ScreenProbes.Load4(sums);
-  const float open = float(ScreenProbes.Load(sums + 16)) / 256;  // the rays' openness summed over the pixels
-  if (s.w > 0 && open > 0.05 * float(s.w)) {
-    const float3 fit = float3(int3(s.xyz)) / (kFloorScale * open);
-    // A cell seen by few pixels this frame moves less (its fit is noisier).
-    const float take = (1 - kFloorKeep) * min(1.0, float(s.w) / kFloorFullCount);
-    floor_rgb = weight > 0 ? lerp(floor_rgb, fit, take) : fit;
-    weight = 1;
-  }
-  ScreenProbes.Store3(at, asuint(key));
-  ScreenProbes.Store3(at + 12, asuint(floor_rgb));
-  ScreenProbes.Store(at + 24, asuint(weight));
-  ScreenProbes.Store4(sums, uint4(0, 0, 0, 0));
-  ScreenProbes.Store4(sums + 16, uint4(0, 0, 0, 0));
 }
 
 #elif PROBE_GUIDE_BUILD

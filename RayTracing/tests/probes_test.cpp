@@ -217,6 +217,8 @@ int main(int argc, char** argv) {
   // and with the bake's floor (probes::RecordFloor), over N frames (the first 64 the floor settling); the mean B against
   // the bake per 64 px tile, and the floor's cells (smooth: the change to a neighbour against its level).
   uint32_t floor_frames = 0;
+  uint32_t floor_reach = 3;
+  uint32_t floor_character_rays = 0;  // --floor-character-rays N: the characters' rays in the --floor runs (0: one)  // --floor-reach CODE: the characters' far field in the --floor runs, as the add-on's default
   uint32_t character_rays = 4;  // --character-rays N: the third mode of --guided, plain rays with N on the characters
   uint32_t character_reach = 0;  // --character-reach CODE: a fourth mode, the characters' far field from the cascades
   std::string restir_dump;
@@ -308,6 +310,10 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--character-rays" && i + 1 < argc)
       character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 127));
     if (std::string(argv[i]) == "--bake") bake = true;
+    if (std::string(argv[i]) == "--floor-character-rays" && i + 1 < argc)
+      floor_character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 0, 15));
+    if (std::string(argv[i]) == "--floor-reach" && i + 1 < argc)
+      floor_reach = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 0, 7));
     if (std::string(argv[i]) == "--floor" && i + 1 < argc)
       floor_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--guided" && i + 1 < argc)
@@ -1804,6 +1810,7 @@ int main(int argc, char** argv) {
     for (int with_floor = 0; with_floor < 2; ++with_floor) {
       std::vector<double> ours_t(bake_t.size(), 0.0);
       std::vector<float> mean_rgb(images.empty() ? 0 : pixels * 3, 0.0f);  // --images: B's mean over the frames counted
+      std::vector<double> l_sum(pixels, 0.0), l_sq(pixels, 0.0);  // each pixel's luminance in B over the frames
       uint32_t counted = 0;
       for (uint32_t f = 0; f < floor_frames; ++f) {
         std::vector<uint8_t> out;
@@ -1811,7 +1818,7 @@ int main(int argc, char** argv) {
         gi.frame = (51000 + f) & 0xFFFFu;
         if (!sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
               ff7rt::probes::RecordBegin(list);
-              ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 0, 0, with_floor != 0);
+              ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, floor_character_rays, floor_reach, with_floor != 0);
               if (with_floor) ff7rt::probes::RecordFloor(list, gi, f == 0);
               ff7rt::probes::RecordEnd(list);
             })) {
@@ -1821,6 +1828,12 @@ int main(int argc, char** argv) {
         if (f < 64) continue;
         out = sample.UavTexels(1);  // B (Run gives its u0)
         ++counted;
+        for (uint32_t y = 0; y < height; ++y)
+          for (uint32_t x = 0; x < width; ++x) {
+            const double l = lum_at(out, x, y);
+            l_sum[size_t{y} * width + x] += l;
+            l_sq[size_t{y} * width + x] += l * l;
+          }
         if (!mean_rgb.empty())
           for (uint32_t y = 0; y < height; ++y)
             for (uint32_t x = 0; x < width; ++x) {
@@ -1834,6 +1847,37 @@ int main(int argc, char** argv) {
             if (fits[size_t{y} * width + x]) ours_t[size_t{y / kT} * tx + x / kT] += lum_at(out, x, y);
       }
       for (double& v : ours_t) v /= std::max(1u, counted);
+      // By Unreal's shading model (G-buffer B's alpha): B's sum over the bake's, and each pixel's noise (its spread over
+      // the frames over its mean, floored at a tenth of the model's mean) at the median and 90th percentile.
+      {
+        static const std::vector<uint8_t> gb = ff7rt::test::ReadFile(argv[6]);
+        double ours_m[16] = {}, bake_m[16] = {};
+        std::vector<double> noise_m[16];
+        double mean_all[16] = {};
+        uint32_t n_m[16] = {};
+        for (size_t p = 0; p < pixels; ++p) {
+          if (!fits[p] || p * 4 + 3 >= gb.size()) continue;
+          const uint32_t m = gb[p * 4 + 3] & 15u;
+          mean_all[m] += l_sum[p] / std::max(1u, counted);
+          ++n_m[m];
+        }
+        for (size_t p = 0; p < pixels; ++p) {
+          if (!fits[p] || p * 4 + 3 >= gb.size()) continue;
+          const uint32_t m = gb[p * 4 + 3] & 15u;
+          const uint32_t x = static_cast<uint32_t>(p % width), y = static_cast<uint32_t>(p / width);
+          const double mean = l_sum[p] / std::max(1u, counted);
+          const double sd = std::sqrt(std::max(0.0, l_sq[p] / std::max(1u, counted) - mean * mean));
+          ours_m[m] += mean;
+          bake_m[m] += lum_at(bake_bytes, x, y);
+          noise_m[m].push_back(sd / std::max(mean, 0.1 * mean_all[m] / std::max(1u, n_m[m])));
+        }
+        for (uint32_t m = 0; m < 16; ++m)
+          if (n_m[m] > 2000)
+            std::printf("    shading model %u (%u pixels): B over the bake %.3f; each pixel's noise %.3f at the median, %.3f "
+                        "at the 90th\n",
+                        m, n_m[m], bake_m[m] > 0 ? ours_m[m] / bake_m[m] : 0.0, Percentile(noise_m[m], 0.5),
+                        Percentile(noise_m[m], 0.9));
+      }
       if (!images.empty()) {  // B's mean over the frames counted, <prefix>_floor_b.pfm or _nofloor_b.pfm; the bake, _bake.pfm
         for (float& v : mean_rgb) v /= std::max(1u, counted);
         WritePfm(images + (with_floor ? "_floor_b.pfm" : "_nofloor_b.pfm"), width, height, mean_rgb);
@@ -1877,7 +1921,7 @@ int main(int argc, char** argv) {
           sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
             ff7rt::probes::RecordBegin(list);
             list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-            ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 0, 0, with_floor != 0);
+            ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, floor_character_rays, floor_reach, with_floor != 0);
             if (with_floor) ff7rt::probes::RecordFloor(list, gi, false);
             list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 1);
             ff7rt::probes::RecordEnd(list);
@@ -1896,12 +1940,12 @@ int main(int argc, char** argv) {
     // level, at the median and 90th percentile of the cells, and the largest.
     {
       const auto levels_now = [&]() {
-        const std::vector<uint8_t> c = gpu.Read(ff7rt::probes::FloorBuffer(), 16 + 131072 * 32);
+        const std::vector<uint8_t> c = gpu.Read(ff7rt::probes::FloorBuffer(), 16 + 131072 * 48);
         std::vector<double> l(131072, -1.0);
         for (size_t i = 0; i < l.size(); ++i) {
           float rgb[3], w;
-          memcpy(rgb, c.data() + 16 + i * 32 + 12, 12);
-          memcpy(&w, c.data() + 16 + i * 32 + 24, 4);
+          memcpy(rgb, c.data() + 16 + i * 48 + 12, 12);
+          memcpy(&w, c.data() + 16 + i * 48 + 24, 4);
           if (w > 0) l[i] = Luminance(std::max(0.0f, rgb[0]), std::max(0.0f, rgb[1]), std::max(0.0f, rgb[2]));
         }
         return l;
@@ -1927,10 +1971,10 @@ int main(int argc, char** argv) {
                   Percentile(changes, 0.5), Percentile(changes, 0.9), Percentile(changes, 1.0), changes.size());
     }
     // The floor's cells: their level and the change to the next cell along x (where both hold one).
-    const std::vector<uint8_t> cells = gpu.Read(ff7rt::probes::FloorBuffer(), 16 + 131072 * 64);
+    const std::vector<uint8_t> cells = gpu.Read(ff7rt::probes::FloorBuffer(), 16 + 131072 * 112);
     std::vector<double> levels, steps;
     const auto cell = [&](int x, int y, int z, float* rgb) {
-      const size_t at = 16 + ((size_t(z) * 64 + y) * 64 + x) * 32;
+      const size_t at = 16 + ((size_t(z) * 64 + y) * 64 + x) * 48;
       float w;
       memcpy(rgb, cells.data() + at + 12, 12);
       memcpy(&w, cells.data() + at + 24, 4);
