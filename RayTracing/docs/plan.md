@@ -3430,6 +3430,14 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   the rays (a lamp's fitting a few cm from it), and the glow will add the brightest: so the noise comes before the
   glow. Next: where the fireflies' samples come from (each bright sample's first hit: a lamp near it, a character, the
   sky's share), the screen probes' noise over seconds on 9367 (the wavy one), then the treatment, measured by both.
+  The people too (the user: "Lighting on people is also quite noisy, so we probably shouldn't just ignore people"):
+  on every pixel steady in the game's frames (its deviation below 0.002 PQ: the scenery and the people standing or
+  seated, 93-97% of the view), 0.99% (everything of ours), 1.28% (our reflections alone) and 0.76% (The Hold) flicker
+  past 0.01 PQ with ours, none with the game's; on the people by the table whole surfaces flicker (a backpack, hair, a
+  dress: `captures/session50/spot_gi/people_std.png`), not only their moving edges. So every noise measure from here
+  is reported on the people apart from the scenery: offline, the pixels of the tests' characters and props (their
+  histories as a moving character's are, cut every frame: K = 1, and at rest); in game, the steady pixels' share
+  flickering past 0.01 PQ, the people's and the scenery's, against the game's (0 now).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
