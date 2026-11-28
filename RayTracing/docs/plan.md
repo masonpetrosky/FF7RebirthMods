@@ -3239,6 +3239,21 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
     a cut, a switch: every pixel traces and is filtered, two frames while each history takes its second ray) 3.64 and
     2.39 ms. The filter's taps step the near plane's point by its two gradients (an unprojection a tap cost a third of
     the filter).
+  Session 48 (2026-11-27, build 18 e6c91aa, the cruise ship's deck by the Midship Market at sunset; perf_session
+  --only 9; orbit_session --toggle gamerefl=0x80 --move W:S --speed 0 (Cloud run forward by an injected W, back by
+  S); orbit_session --manual (10 s a state while the user ran about, ours, the game's, ours); `captures/session48`):
+  - Works every frame (every window: the game's SSR draws = our rays = ours into its texture, none skipped).
+  - The look, judged on full-resolution crops of the runs: Cloud's clothes, hair and sword clean while running (session
+    47's blotches gone), no frosted grain on the deck round him, the sword grey as the game's (not coppery), the dance
+    floor keeps the sunset's glow and shows the dancers' reflections faintly. The scripted run is a weak A/B: S does
+    not bring Cloud back exactly, so two runs of the same state differ as much as ours and the game's (0.06 PQ a
+    frame); the crops were judged on their own.
+  - Cost at rest: switching ours off saved 0.80 and 0.81 ms of frame time (perf_session, two rounds); our timestamps
+    0.80 ms (0.56 at SampleGI, 0.24 at the composite). PASSED at rest.
+  - Cost in motion: 1.20-1.57 ms a frame in the windows while Cloud ran (1.0-1.14 at SampleGI, 0.39-0.44 at the
+    composite): FAILED (budget 1.0 ms). Histories cut by the motion trace every frame below two rays, and the filter
+    runs where they hold fewer than eight; at rest the filter idles.
+  Next: the cost in motion, offline first (the K-frames runs from a cleared history timed pass by pass), then in game.
 
 **Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
 
