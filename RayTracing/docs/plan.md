@@ -3539,6 +3539,31 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   Each by a test key against today's, in game, at the lamp-lit spot, in The Hold and running on the deck: the steady
   pixels' share flickering past 0.01 PQ (scenery and people apart), the fireflies, the cost. Then ReSTIR for the
   rooms if RR's result is still short there.
+- *Every effect as NVIDIA intends it (brief, 2026-11-27; the user: "we should make sure all of our effects are working
+  as intended according to NVIDIA (shadows, AO, GI, and reflections)").* The audit against the guide's rules
+  (independent samples a pixel and frame, no denoising of ours in front of RR, RR's guides; docs/recon.md):
+  | effect | today | as NVIDIA intends ("RR form") |
+  |---|---|---|
+  | sun shadows | one ray a pixel at the sun's centre: hard, no noise | the sun is a disc (the game's SourceRadius 0.00467: 0.54 degrees, Unreal's default source angle): each pixel's ray at a random point of it each frame (white noise), the penumbra soft and RR's to resolve, as a path tracer has it |
+  | AO | 2 rays a pixel, their directions the R2 sequence over frames (rotated a pixel) | the same rays, white noise a pixel and frame |
+  | ambient light | the screen probes: a 16 x 16 tile's pixels lit from one probe's rays, a temporal filter | each pixel's own ray a frame (cosine-weighted), two traced hits, the cascades past them: no tile shared, no history |
+  | reflections | rays at a rate by roughness in checkerboard turns, 48-96 frames of history, a filter | every pixel one ray every frame, no history, no filter (Settings: rates 0, frames 0, filter 0); its first hit's distance to RR as the specular hit distance |
+  | RR's guides | NPC Motion's: as the guide asks (albedos by its appendix, world normals with the roughness, the sky's defaults, 32 jitter phases, preset F) | + pInSpecularHitDistance (FP16, 65504 at the sky; this add-on's texture handed to NPC Motion's evaluation) |
+  One test key (RrFormKey, F18 in test sessions' ini, a key no keyboard here has) switches every effect between today's
+  and the RR form; the ini names which effects it switches (RrFormEffects), for telling them apart.
+  Checks (before any data):
+  1. Offline, unbiased: each effect's RR form averaged over many frames equals today's converged light (and the
+     reference's where there is one) within 2% at the median 64 px tile (the sun's: its penumbra softer by design,
+     reported against a reference of the disc, its umbra and lit areas equal).
+  2. Offline, independent (the guide's 3.5): a frame's noise (the frame less the converged) correlated between
+     neighbouring pixels and between a pixel's successive frames at most 0.1 at the median, each effect.
+  3. The hit distance: the reflections' first hit distance, FP16, 65504 at the sky and where ours has no surface, in
+     NPC Motion's evaluation as pInSpecularHitDistance (its log names it; the dev DLL's overlay not available: our
+     own guide view of it in NPC Motion).
+  4. Cost in game, at the deck and the lamp-lit spot: reported per effect against today's (the budget's question once
+     RR's result is seen).
+  5. In game, the open A/B by the key: the steady pixels' share flickering past 0.01 PQ, scenery and people apart,
+     against today's and the game's; fireflies; the user's eye. Indoors and on the deck, at rest and running.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
