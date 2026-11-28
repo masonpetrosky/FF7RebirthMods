@@ -2005,3 +2005,35 @@ Offline results so far (debug layer on, no errors):
 mesh in UV space and feeds the game's pixel shader, which writes its G-buffer into our textures); (b) a world-space
 cache filled from the G-buffer where surfaces were seen; (c) a constant per material. Check: base colour returned at
 hits against the G-buffer for primary rays (P3R's check: median difference below 0.02).
+
+## NVIDIA's Ray Reconstruction guide against our inputs (2026-11-27)
+
+The user asked whether Ray Reconstruction is not built to take the noise and the history itself, and to make sure we
+use it as intended. NVIDIA's "DLSS-RR Integration Guide" (SDK 310.9.1, August 2026; a copy in FF7RebirthMods'
+`third_party/dlss/doc`, git-ignored, NVIDIA's licence) read whole. What it asks, in our words, and where we stand:
+- **RR is the denoiser.** It calls itself a one-pass denoiser that most of the time lets the other denoising passes be
+  turned off, and its input colour "the noisy ray traced input". Ours is not: the reflections keep 48-96 frames of
+  history a pixel and a spatial filter, the screen probes a temporal filter, so RR is given a signal already averaged.
+- **Independent samples (its section 3.5).** RR assumes each pixel's samples independent of its neighbours' and of
+  its own last frames', and lists what breaks that: checkerboard rendering, correlated hashes, screen-space dithering,
+  one sampling pattern shared across the screen; blue noise only with a long period. Ours break it three ways: the
+  reflections trace at a rate by roughness in a checkerboard and 2 x 2 and 2 x 4 turns (checkerboard is named), their
+  histories carry one sample for tens of frames (a firefly lives that long and reads as picture), and the screen
+  probes light every pixel of a 16 x 16 tile from one probe's rays (neighbours correlated: the slow blotches). The AO's
+  rays follow the R2 sequence over frames (correlated by design; to check). Our hash (lowbias32) is of the kind it
+  recommends.
+- **Better samples, not filters.** It recommends lowering the input's noise with ReSTIR DI and GI, especially in hard
+  lighting (our rooms), with the temporal reuse randomized and permutation sampling so that RR still sees independent
+  samples.
+- **Reflections need the specular hit distance** (or specular motion vectors): the world distance from the primary
+  surface to the reflection ray's hit, FP16, 65504 at the sky, with the world-to-view and view-to-clip matrices, world
+  normals and depth. NPC Motion gives RR neither (it has the matrices, normals and depth).
+- **Guides noise-free and as specified.** NPC Motion's already are (docs/ray-reconstruction.md there): diffuse albedo =
+  base colour x (1 - metallic), specular albedo by the guide's appendix function (EnvBRDFApprox2), world normals with
+  the linear roughness packed in .w, the sky's defaults, at least 32 jitter phases (`JitterPhases=32`), preset F.
+- **Its debug overlay** (the development DLL: Ctrl+Alt+F12 cycles the inputs, hit distance among them) is how an
+  integration checks its guides; the SDK's dev DLL is not in our copies (only the release one), and NPC Motion has its
+  own guide views.
+So the inputs, not RR, are where the noise indoors stays: what RR is given must be every pixel's own fresh sample each
+frame (better ones where light is hard: ReSTIR), with the hit distance for reflections, and no history or filter of
+ours in front of it. docs/plan.md, stage 6, "Ray Reconstruction, fed as it is built to be", takes this up.
