@@ -3438,6 +3438,17 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   is reported on the people apart from the scenery: offline, the pixels of the tests' characters and props (their
   histories as a moving character's are, cut every frame: K = 1, and at rest); in game, the steady pixels' share
   flickering past 0.01 PQ, the people's and the scenery's, against the game's (0 now).
+  Where the fireflies come from: not the lamps. The reflections on 9367 with no lamp at all (the sun through the
+  windows and the sky alone; `captures/specular/f9367_nolamps_reflections.txt`): their noise 12% and 28% at the median
+  and 90th percentile below 0.4 (with every lamp 13%, 31%), and at K = 4 the grain worse (4.4 at the 90th
+  percentile against 2.1-2.4). Indoors the light a surface sees comes from a few small bright places (the sunlit
+  patches through the windows, the sky in a gap, a lamp's pool), so a ray rarely meets one and a pixel's average leaps
+  when it does: the room's nature, which every production denoiser meets with two things our reflections and screen
+  probes lack, both to be measured here (noise, K = 4, the people apart, the bias against the converged light):
+  1. A sample's brightness held to a multiple of what its neighbourhood's history holds before it enters its own
+     history (ReBLUR's and ReLAX's anti-firefly, Lumen's MaxRayIntensity), the energy past it dropped (the bias).
+  2. The spatial filter driven by each pixel's measured variance, not only by how young its history is (ReBLUR's): a
+     pixel whose history is long but noisy is filtered too.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
