@@ -393,6 +393,24 @@ uint2 BorderTexel(uint b, uint side) {
 #endif
 #if !PIXEL_GUIDED && !GATHER_TAG
 #include "floor.hlsli"
+// A detail pixel (session 58: a palm's leaflets, rivets' rims, a wall's bevelled corner glowed in game; with Ray
+// Reconstruction off they did not: RR keeps a rare bright sample where no neighbour shares the pixel's orientation):
+// a neighbour's shading normal more than ~37 degrees off its own, or its depth more than 5% away.
+bool DetailPixel(uint2 pixel, float3 n, float distance) {
+  const int2 lo = int2(ViewRows[FF7RT_ROW_RECT_MIN].xy);
+  const int2 hi = lo + int2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy) - 1;
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  [unroll] for (uint k = 0; k < 4; ++k) {
+    const int2 q = clamp(int2(pixel) + int2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0), lo, hi);
+    const float z = Depth.Load(int3(q, 0));
+    if (!(z > 0)) return true;  // beside the sky
+    if (abs(length(SurfaceAt(q, z) - camera) - distance) > 0.05 * distance) return true;
+    float3 m = normalize(GBufferA.Load(int3(q, 0)).xyz * 2 - 1);
+    if (dot(m, camera - SurfaceAt(q, z)) < 0) m = -m;
+    if (dot(m, n) < 0.8) return true;
+  }
+  return false;
+}
 #endif
 #if PIXEL_GUIDED
 #include "pixel_guide.hlsli"
@@ -468,12 +486,19 @@ float GuideFineShare(SurfaceRays s, uint k) {
   const bool floor_on = (rays_and_frame & 0x8000u) != 0;
   float open = 0;
   uint channel = 0;  // the floor's: 1 on the characters and props
+  // samples_pitch's bit 0 (this pass has no other use for it): the detail pixels (DetailPixel) as the characters' rays
+  // and far field (the environment's floor channel kept).
+  const bool detail_on = (samples_pitch & 1u) != 0;
+  uint shown = 0;  // samples_pitch's bit 1 (tests): the output shows 2 a detail pixel, 1 a character's
   if (character_rays > 0 || reach_code > 0 || floor_on) {
     RayQuery<RAY_FLAG_NONE> camera;
-    if (TraceCameraTo(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances) {
+    const bool character =
+        TraceCameraTo(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances;
+    shown = character ? 1 : detail_on && DetailPixel(pixel, s.normal, s.distance) ? 2 : 0;
+    if (shown != 0) {
       if (character_rays > 0) rays = character_rays;
       if (reach_code > 0) reach = 25.0 * float(1u << (reach_code - 1));
-      channel = 1;
+      if (character) channel = 1;
     }
   }
 #endif
@@ -564,6 +589,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
     }
     irradiance += FloorAt(world, channel) * (open / rays);
   }
+  if ((samples_pitch & 2u) != 0) irradiance = 500.0 * shown;
 #endif
 #if GATHER_TAG
   // The tests' tags (one ray): the light's luminance, the largest term's kind + 4 x its hit, its luminance, the lamp's

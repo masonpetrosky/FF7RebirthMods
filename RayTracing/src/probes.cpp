@@ -562,13 +562,14 @@ void RecordPixelGuided(ID3D12GraphicsCommandList* list, const gi::LightInputs& i
 
 void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
                       D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t character_rays, uint32_t character_reach,
-                      bool with_floor) {
+                      bool with_floor, uint32_t details) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
   if (with_floor) MakeFloor(list);
   gi::LightInputs p = in;
   with_floor = with_floor && g_floor != nullptr;
   p.rays = std::max(1u, std::min(rays, 255u)) | (std::min(character_rays, 15u) << 8) |
            (std::min(character_reach, 7u) << 12) | (with_floor ? 0x8000u : 0u);
+  p.samples_pitch = details & 3u;  // PixelLight's detail pixels (it has no other use for samples_pitch)
   Bind(list, p, g_constants_last, out, with_floor ? g_floor->GetGPUVirtualAddress() : 0);
   list->SetPipelineState(hits <= 1 ? (out != 0 ? g_pixel1_accumulate : g_pixel1)
                                     : (out != 0 ? g_pixel_accumulate : g_pixel));

@@ -217,8 +217,11 @@ int main(int argc, char** argv) {
   // and with the bake's floor (probes::RecordFloor), over N frames (the first 64 the floor settling); the mean B against
   // the bake per 64 px tile, and the floor's cells (smooth: the change to a neighbour against its level).
   uint32_t floor_frames = 0;
-  uint32_t floor_reach = 3;
-  uint32_t floor_character_rays = 0;  // --floor-character-rays N: the characters' rays in the --floor runs (0: one)  // --floor-reach CODE: the characters' far field in the --floor runs, as the add-on's default
+  uint32_t floor_reach = 3;  // --floor-reach CODE: the characters' far field in the --floor runs, as the add-on's default
+  uint32_t floor_character_rays = 0;  // --floor-character-rays N: the characters' rays in the --floor runs (0: one)
+  // --floor-details: the detail pixels as the characters in the --floor runs (1); --floor-details-mask: and B shows
+  // which pixels (1000 a detail pixel, 500 a character's, 0 the rest: 3).
+  uint32_t floor_details = 0;
   uint32_t character_rays = 4;  // --character-rays N: the third mode of --guided, plain rays with N on the characters
   uint32_t character_reach = 0;  // --character-reach CODE: a fourth mode, the characters' far field from the cascades
   std::string restir_dump;
@@ -310,6 +313,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--character-rays" && i + 1 < argc)
       character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 127));
     if (std::string(argv[i]) == "--bake") bake = true;
+    if (std::string(argv[i]) == "--floor-details") floor_details = 1;
+    if (std::string(argv[i]) == "--floor-details-mask") floor_details = 3;
     if (std::string(argv[i]) == "--floor-character-rays" && i + 1 < argc)
       floor_character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 0, 15));
     if (std::string(argv[i]) == "--floor-reach" && i + 1 < argc)
@@ -1818,7 +1823,8 @@ int main(int argc, char** argv) {
         gi.frame = (51000 + f) & 0xFFFFu;
         if (!sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
               ff7rt::probes::RecordBegin(list);
-              ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, floor_character_rays, floor_reach, with_floor != 0);
+              ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, floor_character_rays, floor_reach, with_floor != 0,
+                                              floor_details);
               if (with_floor) ff7rt::probes::RecordFloor(list, gi, f == 0);
               ff7rt::probes::RecordEnd(list);
             })) {
@@ -1921,7 +1927,8 @@ int main(int argc, char** argv) {
           sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
             ff7rt::probes::RecordBegin(list);
             list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-            ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, floor_character_rays, floor_reach, with_floor != 0);
+            ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, floor_character_rays, floor_reach, with_floor != 0,
+                                            floor_details);
             if (with_floor) ff7rt::probes::RecordFloor(list, gi, false);
             list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 1);
             ff7rt::probes::RecordEnd(list);

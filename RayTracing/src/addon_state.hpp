@@ -228,6 +228,12 @@ inline int g_rr_character_key = 0;
 // RrFloorKey switches it (0: none; F22 in the test sessions' ini).
 inline std::atomic<bool> g_rr_floor{true};
 inline int g_rr_floor_key = 0;
+// The detail pixels as the characters (RrFormDetail=1, the default; docs/plan.md, stage 6, session 58): where a pixel's
+// neighbours' normals or depth differ sharply (a palm's leaflets, rivets, a bevelled corner), RR keeps a rare bright
+// sample of our light and they glowed; there the characters' rays and far field. RrDetailKey switches it (0: none; F23
+// in the test sessions' ini).
+inline std::atomic<bool> g_rr_detail{true};
+inline int g_rr_detail_key = 0;
 inline bool RrForm(uint32_t effect) {
   return (g_rr_effects & effect) != 0 && g_rr_form.load(std::memory_order_relaxed);
 }

@@ -484,7 +484,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
             const bool with_floor = g_rr_floor.load(std::memory_order_relaxed);
             ff7rt::probes::RecordPixelLight(list, pixel_in, 1, g_rr_hits, 0,
                                             characters && g_rr_character_rays > 1 ? g_rr_character_rays : 0,
-                                            characters ? g_rr_character_reach : 0, with_floor);
+                                            characters ? g_rr_character_reach : 0, with_floor,
+                                            characters && g_rr_detail.load(std::memory_order_relaxed));
             if (with_floor) ff7rt::probes::RecordFloor(list, pixel_in, false);  // the floor for the next frame
           }
         } else if (ScreenProbesShown() && Made(g_screen_probes_made, dev, width, height)) {

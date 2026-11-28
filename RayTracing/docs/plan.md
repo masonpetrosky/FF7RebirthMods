@@ -3954,6 +3954,21 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   stable; the screen probes' smooth light did not show it. Next (session 58, build 27): our raw light there, RR off
   (NPC Motion's F13) and 16 frames averaged, against RR on: bright in the raw mean -> our light; not -> RR on our noise
   at thin geometry (then those pixels as the characters: more rays, the far field).
+- *Session 58 (2026-11-28, build 27 724ee4d; `captures/session58`).* At the palm wall, 16 frames each with RR on and
+  off (NPC Motion's F13; `rr_on_off.png`): with RR off no bevel line, no rivet crescents, the palm as dark as the wall
+  round it. So our light is not bright there: RR keeps a rare bright sample of our one noisy ray a pixel where no
+  neighbour shares the pixel's orientation (thin leaflets, a rivet's rim, a bevelled edge), and it shows as a glow.
+- *The detail pixels (2026-11-28).* Those pixels treated as the characters: 4 rays, the first stopping at 1 m with
+  the far field from the cascades past it (`DetailPixel` in probes.hlsl: a neighbour's shading normal more than ~37
+  degrees off, its depth more than 5% away, or the sky beside it; the floor's environment channel kept). On 9367 it
+  flags 8.5% of the view (`captures/f9367_runs/mask_view.png`, `probes_test --floor-details-mask`): the palms' and
+  pots' leaves, the rivets, the pipes' flanges, every edge and cord, a few specks of the deck's normal map. Measured
+  on 9367 (`--floor 192 --floor-character-rays 4`, two pairs interleaved, `det_base4_*` / `det_on4_*`): no cost (6.59
+  / 6.61 ms against 6.47 / 6.49: their four rays stop at 1 m, cheaper than one all the way), the level unchanged (the
+  sums 0.987x the bake against 0.988x), the environment's noise at the median 0.836 -> 0.749, at the 90th 4.78 -> 4.68.
+  (A first timing read 22-41 ms: the game was still running on the GPU; check `nvidia-smi` before timing.) In the
+  add-on: RrFormDetail=1 by default, RrDetailKey (F23 in the test sessions' ini). Next: session 59, build 28, the palm
+  wall with F23 off and on (15-frame crops).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
