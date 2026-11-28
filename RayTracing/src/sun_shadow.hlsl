@@ -70,8 +70,9 @@ cbuffer Constants : register(b0, space99) {
   uint alpha_records;   // alpha.hlsli's limits (build 3 (8))
   uint alpha_uv_slots;
   uint alpha_mask_slots;
+  uint sun_flags;  // bit 0, the RR form: each pixel's ray at a random point of the sun's disc a frame
+  uint sun_frame;  // the frame (the RR form's white noise a pixel and frame)
 #if PIXEL
-  uint unused8, unused9;  // the AO's strength and power
   uint sample_cell;    // section_albedo.hlsli
   uint section_slots;
 #endif
@@ -84,6 +85,32 @@ cbuffer Constants : register(b0, space99) {
 #endif
 
 static const uint kVisible = 255, kShadowed = 0, kFacingAway = 2, kSky = 3;
+
+// The RR form's direction toward the sun ("Every effect as NVIDIA intends", docs/plan.md, stage 6): a point of the sun's
+// disc, uniform over it, by white noise a pixel and frame (lowbias32, as NVIDIA's Ray Reconstruction guide asks: each
+// pixel's samples independent of its neighbours' and of its own last frames'). The disc's angular radius is
+// asin(SourceRadius) (Unreal: SourceRadius = sin(SourceAngle / 2); the game's 0.00467, 0.54 degrees). Ray
+// Reconstruction resolves the penumbra's noise.
+uint SunHash(uint x) {
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+
+float3 ToSunDisc(uint2 pixel, float3 to_sun) {
+  const float sin_r = saturate(LightRows[6].x);  // DeferredLightUniforms_SourceRadius
+  if ((sun_flags & 1u) == 0 || !(sin_r > 0)) return to_sun;
+  const uint h = SunHash(pixel.x * 0x8DA6B343u ^ SunHash(pixel.y * 0xD8163841u ^ SunHash(sun_frame * 0xCB1AB31Fu ^ 0x5E7Du)));
+  const float u = float(h >> 8) * (1.0 / 16777216.0), v = float(SunHash(h) >> 8) * (1.0 / 16777216.0);
+  const float tan_r = sin_r / sqrt(max(1 - sin_r * sin_r, 1e-6));
+  const float3 t = normalize(abs(to_sun.z) < 0.999 ? cross(to_sun, float3(0, 0, 1)) : cross(to_sun, float3(1, 0, 0)));
+  const float3 b = cross(to_sun, t);
+  const float r = sqrt(u) * tan_r, a = 6.2831853 * v;
+  return normalize(to_sun + r * (cos(a) * t + sin(a) * b));
+}
 static const uint kCasters = 0x01;  // InstanceMask bit of what casts shadows (draws.hpp)
 
 // Unreal's shading models (G-buffer B), those with their own ray here.
@@ -120,7 +147,7 @@ uint SunVisibility(uint2 pixel, out uint4 detail0, out uint4 detail1) {
   }
   RayDesc ray;
   ray.Origin = origin;
-  ray.Direction = to_sun;
+  ray.Direction = ToSunDisc(pixel, to_sun);
   ray.TMin = 0;
   ray.TMax = 1e7;  // 100 km
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;

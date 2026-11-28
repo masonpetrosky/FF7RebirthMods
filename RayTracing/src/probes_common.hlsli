@@ -25,7 +25,7 @@ ByteAddressBuffer SkyLevelIn : register(t11);  // Level's: float3 the sky's colo
 ByteAddressBuffer LampsIn : register(t12);     // lamps.hlsli's: the game's lamps, lamp_count of them
 #if ACCUMULATE
 RWByteAddressBuffer Out : register(u1);      // float4 a pixel of the view rect, out_pitch pixels a row
-#elif PROBE_SAMPLE || SCREEN_INTEGRATE
+#elif PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL
 RWTexture2D<float4> EnvironmentIrradianceB : register(u0);
 #endif
 RWByteAddressBuffer Rays : register(u4);        // the updated probes' rays: float4 (radiance, signed distance)

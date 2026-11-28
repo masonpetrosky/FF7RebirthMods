@@ -112,6 +112,13 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
 // every `step`-th pixel of the view rect each way, in.rays rays a pixel, the probes for every later bounce (probes.hlsl,
 // Gather), added into `out` at in.out_pitch of those pixels a row; `gather` the tests' pipeline of kProbeGather on
 // RootSignature() (the add-on never makes it).
+// The RR form of our ambient light ("Every effect as NVIDIA intends", docs/plan.md, stage 6; probes.hlsl, PixelLight):
+// each pixel's own `rays` rays (white noise a pixel, `in.frame` and ray; `hits` traced hits, 1 or 2, the cascades
+// past them) into B with our marker, or float4(E / pi, 1) added into `out` (the tests'). After RecordBlend, as
+// RecordSample.
+void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
+                      D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+
 ID3D12RootSignature* RootSignature();
 // A pass of another module's on the probes' root signature (src/screen_probes.cpp): everything the probes' passes bind,
 // the last update's constants, `out` the tests' Out (u1, or 0) and `screen` the screen probes' buffer (u9), then `pso`

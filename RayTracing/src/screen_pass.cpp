@@ -32,10 +32,12 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
   if (in.kind == Kind::kSun) {
     const float biases[4] = {in.normal_bias, in.normal_scale, in.light_bias, in.hair_bias};
     memcpy(constants, biases, sizeof(biases));
+    constants[8] = in.sun_disc ? 1u : 0u;
+    constants[9] = in.sun_frame;
   } else {
     memcpy(constants + 0, &in.ao_normal_bias, 4);
     memcpy(constants + 1, &in.ao_normal_scale, 4);
-    constants[2] = (in.ao_rays & 0xFFFFu) | (in.ao_frame << 16);
+    constants[2] = (in.ao_rays & 0x7FFFu) | (in.ao_white ? 0x8000u : 0u) | (in.ao_frame << 16);
     memcpy(constants + 3, &in.ao_radius, 4);
     memcpy(constants + 8, &in.ao_strength, 4);
     memcpy(constants + 9, &in.ao_power, 4);

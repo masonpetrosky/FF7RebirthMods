@@ -120,12 +120,13 @@ int main(int argc, char** argv) {
   // test's limits 0 keep every candidate); `detail_out`: the detail form (ao.hlsl's SurfaceDetail into it, 16 bytes a
   // pixel), `first_draw` the TLAS's first character or prop instance; `bias_scale`: the biases times that.
   const auto ao_trace = [&](uint32_t rays, uint32_t frame, bool opaque = false, ID3D12Resource* detail_out = nullptr,
-                            uint32_t first_draw = 0, float bias_scale = 1.0f) {
+                            uint32_t first_draw = 0, float bias_scale = 1.0f, bool white = false) {
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       ff7rt::screen::Inputs ao;
       ao.kind = ff7rt::screen::Kind::kAo;
       ao.ao_rays = rays;
       ao.ao_frame = frame;
+      ao.ao_white = white;
       ao.ao_normal_bias *= bias_scale;
       ao.ao_normal_scale *= bias_scale;
       if (!opaque) manager.AlphaLimits(ao.alpha_limits);
@@ -203,6 +204,55 @@ int main(int argc, char** argv) {
                 percentile(dgame, 0.5), m1, percentile(d1, 0.99), m16, p16);
     check(m16 <= 0.02 && p16 <= 0.10, "the AO's 16 frames against the reference: mean " + std::to_string(m16) +
                                           ", 99th percentile " + std::to_string(p16));
+
+    // "Every effect as NVIDIA intends" (docs/plan.md, stage 6): the RR form's AO, white noise a pixel and frame in place
+    // of the R2 sequence. Check 1: its mean over 64 frames of 2 rays against the reference within the 16 frames' bounds
+    // above. Check 2 (NVIDIA's Ray Reconstruction guide, 3.5): each frame's AO less the pixel's mean over 32 frames,
+    // correlated between neighbours and between a pixel's successive frames at most 0.1, beside R2's.
+    {
+      const auto correlations = [&](bool white, double out[3]) {
+        std::vector<std::vector<float>> frames;
+        std::vector<double> mean(pixels, 0.0);
+        for (uint32_t f = 0; f < 32; ++f) {
+          frames.push_back(ao_trace(2, 300 + f, false, nullptr, 0, 1.0f, white));
+          for (size_t i = 0; i < pixels; ++i) mean[i] += frames.back()[i] / 32.0;
+        }
+        const auto corr = [&](int dx, int dy, int df) {
+          double sa = 0, sb = 0, sab = 0, saa = 0, sbb = 0, n = 0;
+          for (size_t f = 0; f + df < frames.size(); ++f)
+            for (uint32_t y = 0; y + dy < height; ++y)
+              for (uint32_t x = 0; x + dx < width; ++x) {
+                const size_t a_at = size_t{y} * width + x, b_at = size_t{y + dy} * width + x + dx;
+                if (sky[a_at] || sky[b_at]) continue;
+                const double a = frames[f][a_at] - mean[a_at], b = frames[f + df][b_at] - mean[b_at];
+                sa += a, sb += b, sab += a * b, saa += a * a, sbb += b * b, ++n;
+              }
+          const double ca = saa - sa * sa / n, cb = sbb - sb * sb / n;
+          return ca > 0 && cb > 0 ? (sab - sa * sb / n) / std::sqrt(ca * cb) : 0.0;
+        };
+        out[0] = corr(1, 0, 0);
+        out[1] = corr(0, 1, 0);
+        out[2] = corr(0, 0, 1);
+      };
+      std::vector<double> white_mean(pixels, 0.0), dw;
+      for (uint32_t f = 0; f < 64; ++f) {
+        const std::vector<float> a = ao_trace(2, 500 + f, false, nullptr, 0, 1.0f, true);
+        for (size_t i = 0; i < pixels; ++i) white_mean[i] += a[i] / 64.0;
+      }
+      for (size_t i = 0; i < pixels; ++i)
+        if (!sky[i]) dw.push_back(std::fabs(white_mean[i] - reference[i]));
+      double r2[3], white[3];
+      correlations(false, r2);
+      correlations(true, white);
+      const double mw = mean_of(dw), pw = percentile(dw, 0.99);
+      std::printf("AO, the RR form (white noise a pixel and frame): 64 frames of 2 rays against the reference "
+                  "|difference| mean %.3f (99th percentile %.3f); each frame's noise correlated with the pixel to the "
+                  "right %.3f, below %.3f, with its next frame %.3f (R2 over frames: %.3f, %.3f, %.3f)\n",
+                  mw, pw, white[0], white[1], white[2], r2[0], r2[1], r2[2]);
+      check(mw <= 0.02 && pw <= 0.10, "the RR form's AO against the reference");
+      check(std::fabs(white[0]) <= 0.1 && std::fabs(white[1]) <= 0.1 && std::fabs(white[2]) <= 0.1,
+            "the RR form's AO noise is correlated across pixels or frames");
+    }
 
     // The plan's other offline checks of the AO (docs/plan.md, "Stage 3", Checks). The masked materials' holes: the
     // same rays with every masked triangle opaque occlude at least as much on every pixel (a hole only lets a ray go

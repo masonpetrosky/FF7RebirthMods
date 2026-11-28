@@ -105,15 +105,28 @@ SurfaceRays SurfaceRaysAt(uint2 pixel, float device_z, float normal_bias, float 
   return s;
 }
 
-// Ray `n` of the pixel's sequence: cosine-weighted around the shading normal, mirrored above the geometric surface.
-float3 RayDirection(SurfaceRays s, uint n) {
-  // R2: frac(0.5 + n * (0.7548776662, 0.5698402910)) in 0.32 fixed point, wrapping as the fraction does.
-  const uint2 q = s.rotation + n * uint2(0xC13FA9A9u, 0x91E10DA6u);
-  const float2 u = float2(q >> 8) * (1.0 / 16777216.0);
+// The direction of the unit square's point `u`: cosine-weighted around the shading normal, mirrored above the
+// geometric surface.
+float3 RayDirectionOf(SurfaceRays s, float2 u) {
   const float phi = 2 * kPi * u.x, r = sqrt(u.y);
   const float3 local = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1 - u.y)));
   float3 direction = normalize(local.x * s.tangent + local.y * s.bitangent + local.z * s.normal);
   const float below = dot(direction, s.geometric);
   if (below < 0) direction -= 2 * below * s.geometric;  // mirrored above the geometric surface
   return direction;
+}
+
+// Ray `n` of the pixel's sequence: R2, frac(0.5 + n * (0.7548776662, 0.5698402910)) in 0.32 fixed point, wrapping as
+// the fraction does, rotated a pixel.
+float3 RayDirection(SurfaceRays s, uint n) {
+  const uint2 q = s.rotation + n * uint2(0xC13FA9A9u, 0x91E10DA6u);
+  return RayDirectionOf(s, float2(q >> 8) * (1.0 / 16777216.0));
+}
+
+// The RR form's ray `i` of the pixel at `frame` ("Every effect as NVIDIA intends", docs/plan.md, stage 6): white noise a
+// pixel, frame and ray (lowbias32 chained), independent of the neighbours' and of the pixel's last frames' as NVIDIA's
+// Ray Reconstruction guide asks, where the R2 sequence over frames is correlated by design.
+float3 RayDirectionWhite(SurfaceRays s, uint2 pixel, uint frame, uint i) {
+  const uint h = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(i + 0xA0E1u))));
+  return RayDirectionOf(s, float2(h >> 8, Hash(h) >> 8) * (1.0 / 16777216.0));
 }

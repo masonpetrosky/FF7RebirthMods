@@ -10,6 +10,10 @@
 #include "kProbeBlend.h"
 #include "kProbeSample.h"
 #include "kProbeSampleAccumulate.h"
+#include "kProbePixel.h"
+#include "kProbePixel1.h"
+#include "kProbePixel1Accumulate.h"
+#include "kProbePixelAccumulate.h"
 #include "kProbeTrace.h"
 
 namespace ff7rt::probes {
@@ -52,6 +56,10 @@ ID3D12RootSignature* g_root = nullptr;
 ID3D12PipelineState* g_trace = nullptr;
 ID3D12PipelineState* g_blend = nullptr;
 ID3D12PipelineState* g_sample = nullptr;
+ID3D12PipelineState* g_pixel = nullptr;             // the RR form's PixelLight, into B (two traced hits)
+ID3D12PipelineState* g_pixel_accumulate = nullptr;  // ... into Out (the tests')
+ID3D12PipelineState* g_pixel1 = nullptr;            // ... one traced hit
+ID3D12PipelineState* g_pixel1_accumulate = nullptr;
 ID3D12PipelineState* g_sample_accumulate = nullptr;
 ID3D12Resource* g_rays = nullptr;
 ID3D12Resource* g_irradiance = nullptr;
@@ -177,6 +185,15 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   if (g_blend == nullptr) return false;
   g_sample = compute::MakePipeline(device, g_root, kProbeSample, sizeof(kProbeSample), "the probes' light", error);
   if (g_sample == nullptr) return false;
+  g_pixel = compute::MakePipeline(device, g_root, kProbePixel, sizeof(kProbePixel), "each pixel's own light", error);
+  g_pixel_accumulate = compute::MakePipeline(device, g_root, kProbePixelAccumulate, sizeof(kProbePixelAccumulate),
+                                             "each pixel's own light (tests' form)", error);
+  g_pixel1 = compute::MakePipeline(device, g_root, kProbePixel1, sizeof(kProbePixel1), "each pixel's own light, one hit",
+                                  error);
+  g_pixel1_accumulate = compute::MakePipeline(device, g_root, kProbePixel1Accumulate, sizeof(kProbePixel1Accumulate),
+                                              "each pixel's own light, one hit (tests' form)", error);
+  if (g_pixel == nullptr || g_pixel_accumulate == nullptr || g_pixel1 == nullptr || g_pixel1_accumulate == nullptr)
+    return false;
   g_sample_accumulate = compute::MakePipeline(device, g_root, kProbeSampleAccumulate, sizeof(kProbeSampleAccumulate),
                                               "the probes' light (tests' form)", error);
   if (g_sample_accumulate == nullptr) return false;
@@ -232,12 +249,15 @@ void Shutdown() {
   g_lamps_mapped = nullptr;
   for (IUnknown* p : {static_cast<IUnknown*>(g_trace), static_cast<IUnknown*>(g_blend),
                       static_cast<IUnknown*>(g_sample), static_cast<IUnknown*>(g_sample_accumulate),
+                      static_cast<IUnknown*>(g_pixel), static_cast<IUnknown*>(g_pixel_accumulate),
+                      static_cast<IUnknown*>(g_pixel1), static_cast<IUnknown*>(g_pixel1_accumulate),
                       static_cast<IUnknown*>(g_root),
                       static_cast<IUnknown*>(g_rays), static_cast<IUnknown*>(g_irradiance),
                       static_cast<IUnknown*>(g_distance), static_cast<IUnknown*>(g_state),
                       static_cast<IUnknown*>(g_constants), static_cast<IUnknown*>(g_lamps)})
     compute::Release(p);
-  g_trace = g_blend = g_sample = g_sample_accumulate = nullptr;
+  g_trace = g_blend = g_sample = g_sample_accumulate = g_pixel = g_pixel_accumulate = g_pixel1 = g_pixel1_accumulate =
+      nullptr;
   g_root = nullptr;
   g_rays = g_irradiance = g_distance = g_state = g_constants = g_lamps = nullptr;
   g_constants_last = 0;
@@ -374,6 +394,17 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
   Bind(list, in, g_constants_last, out);
   list->SetPipelineState(out != 0 ? g_sample_accumulate : g_sample);
+  list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+}
+
+void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
+                      D3D12_GPU_VIRTUAL_ADDRESS out) {
+  if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
+  gi::LightInputs p = in;
+  p.rays = std::max(rays, 1u);
+  Bind(list, p, g_constants_last, out);
+  list->SetPipelineState(hits <= 1 ? (out != 0 ? g_pixel1_accumulate : g_pixel1)
+                                    : (out != 0 ? g_pixel_accumulate : g_pixel));
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
 }
 

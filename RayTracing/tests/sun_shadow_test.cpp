@@ -255,6 +255,69 @@ int main(int argc, char** argv) {
   };
   std::vector<uint32_t> ours = trace();
 
+  // "Every effect as NVIDIA intends" (docs/plan.md, stage 6): the RR form's sun shadows, each pixel's ray at a random
+  // point of the sun's disc a frame (its SourceRadius from the light's uniforms). Over 64 frames: the umbra and the lit
+  // areas as the centre's ray has them (check 1: the disc's majority agrees with the centre's ray on at least 99% of the
+  // pixels with a ray), the penumbra's share reported; check 2 (NVIDIA's Ray Reconstruction guide, 3.5): each frame's
+  // visibility less the pixel's mean over 32 frames, on the penumbra's pixels, correlated between neighbours and
+  // between a pixel's successive frames at most 0.1.
+  {
+    const size_t n = size_t{width} * height;
+    float source_radius = 0;
+    memcpy(&source_radius, light.data() + 96, 4);
+    sun_constants.sun_disc = true;
+    std::vector<double> mean(n, 0.0);
+    std::vector<std::vector<uint8_t>> disc_frames;
+    for (uint32_t f = 0; f < 64; ++f) {
+      sun_constants.sun_frame = 900 + f;
+      const std::vector<uint32_t> v = trace();
+      std::vector<uint8_t> lit(n, 0);
+      for (size_t i = 0; i < n; ++i) {
+        lit[i] = v[i] == 255;
+        mean[i] += lit[i] / 64.0;
+      }
+      if (f < 32) disc_frames.push_back(std::move(lit));
+    }
+    sun_constants.sun_disc = false;
+    sun_constants.sun_frame = 0;
+    size_t rays = 0, agree = 0, penumbra = 0;
+    std::vector<uint8_t> soft(n, 0);
+    for (size_t i = 0; i < n; ++i) {
+      if (ours[i] != 255 && ours[i] != 0) continue;  // facing away or the sky: no ray
+      ++rays;
+      agree += (mean[i] > 0.5) == (ours[i] == 255);
+      soft[i] = mean[i] > 0 && mean[i] < 1;
+      penumbra += soft[i];
+    }
+    const auto corr = [&](int dx, int dy, int df) {
+      double sa = 0, sb = 0, sab = 0, saa = 0, sbb = 0, count = 0;
+      std::vector<double> m32(n, 0.0);
+      for (const auto& fr : disc_frames)
+        for (size_t i = 0; i < n; ++i) m32[i] += fr[i] / static_cast<double>(disc_frames.size());
+      for (size_t f = 0; f + df < disc_frames.size(); ++f)
+        for (uint32_t y = 0; y + dy < height; ++y)
+          for (uint32_t x = 0; x + dx < width; ++x) {
+            const size_t a_at = size_t{y} * width + x, b_at = size_t{y + dy} * width + x + dx;
+            if (!soft[a_at] || !soft[b_at]) continue;
+            const double a = disc_frames[f][a_at] - m32[a_at], b = disc_frames[f + df][b_at] - m32[b_at];
+            sa += a, sb += b, sab += a * b, saa += a * a, sbb += b * b, ++count;
+          }
+      const double ca = saa - sa * sa / count, cb = sbb - sb * sb / count;
+      return count > 1 && ca > 0 && cb > 0 ? (sab - sa * sb / count) / std::sqrt(ca * cb) : 0.0;
+    };
+    const double right = corr(1, 0, 0), below = corr(0, 1, 0), next = corr(0, 0, 1);
+    std::printf("sun, the RR form (the disc's SourceRadius %.5f, %.2f degrees across): over 64 frames the disc's majority "
+                "agrees with the centre's ray on %.2f%% of %zu pixels with a ray; the penumbra (partly lit) on %.2f%%; "
+                "each frame's noise there correlated with the pixel to the right %.3f, below %.3f, with its next frame "
+                "%.3f\n",
+                source_radius, 2 * std::asin(std::min(1.0f, source_radius)) * 57.2957795, rays ? 100.0 * agree / rays : 0.0,
+                rays, rays ? 100.0 * penumbra / rays : 0.0, right, below, next);
+    check(source_radius > 0, "the sun's uniforms give no source radius");
+    check(rays > 0 && agree >= rays * 0.99, "the RR form's sun shadows move the umbra or the lit areas");
+    check(std::fabs(right) <= 0.1 && std::fabs(below) <= 0.1 && std::fabs(next) <= 0.1,
+          "the RR form's sun shadows' noise is correlated across pixels or frames");
+  }
+
   // The sun's shadow passes' casters (stage 2 build 3): a check with them too (their masked ones' masks in), traced
   // again. What only they shadow are the casters the base pass does not draw (Kalm: 54 characters and 26 props out of
   // its view); every pixel shadowed without them stays shadowed (the same characters, through the other pass's draw).

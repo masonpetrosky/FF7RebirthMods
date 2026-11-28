@@ -38,7 +38,21 @@ struct Settings {
   // vectors (the add-on's, at the composite), which a moving object's history follows.
   bool characters = true, sky_to_composite = true, velocity = false;
   uint32_t filter_target = 8;
+  // The RR form's specular hit distance ("Every effect as NVIDIA intends", docs/plan.md, stage 6): RecordResolve also
+  // writes each pixel's first hit distance this frame into HitDistance() (R32_FLOAT, cm, 65504 at the sky), the texture
+  // Ray Reconstruction takes as pInSpecularHitDistance.
+  bool hit_distance = false;
 };
+
+// The RR form ("Every effect as NVIDIA intends"): every pixel one ray every frame, no history, no filter, its hit
+// distance written; the rest of `s` kept.
+inline Settings RrForm(Settings s) {
+  s.smooth_rate = s.rough_rate = s.rougher_rate = 0;
+  s.smooth_frames = s.rough_frames = 0;
+  s.filter_target = 0;
+  s.hit_distance = true;
+  return s;
+}
 uint32_t Pack(const Settings& settings);
 
 // At SampleGI's dispatch in the game, after the probes' update (and the screen probes), between probes::RecordBegin and
@@ -62,6 +76,9 @@ void RecordResolveTests(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
 // rows, R16G16B16A16 at its row pitch, 256-byte aligned).
 ID3D12Resource* Buffer();
 ID3D12Resource* Output();
+// The specular hit distance of the last RecordResolve with hit_distance (R32_FLOAT, the SSR texture's size, left in
+// NON_PIXEL_SHADER_RESOURCE as DLSS reads its inputs), or nullptr; `stamp` counts the resolves that wrote it.
+ID3D12Resource* HitDistance(uint64_t* stamp);
 constexpr uint32_t kRayPasses = 3, kResolvePasses = 3;  // Begin, Classify, ListRays; Accumulate, Filter, Remember
 
 }  // namespace ff7rt::reflections

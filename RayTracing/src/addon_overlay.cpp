@@ -85,6 +85,19 @@ void OnReshadeOverlay(effect_runtime*) {
       ImGui::TextUnformatted(keys[i] != 0 ? KeyName(keys[i]).c_str() : "no key");
     }
     if (unfit && any_ours) ImGui::TextUnformatted("This view: the game's (our scene does not fit it)");
+    // "Every effect as NVIDIA intends" (docs/plan.md): which of ours run in the RR form now (its own key's row).
+    if (g_rr_effects != 0 && g_rr_form.load(std::memory_order_relaxed)) {
+      std::string line = "RR form:";
+      if (g_rr_effects & kRrSun) line += " sun";
+      if (g_rr_effects & kRrAo) line += " AO";
+      if (g_rr_effects & kRrAmbient) line += " ambient";
+      if (g_rr_effects & kRrReflections) line += " reflections";
+      line += g_rr_hits <= 1 ? " (one bounce)" : " (two bounces)";
+      if (g_rr_form_key != 0) line += "   " + KeyName(g_rr_form_key);
+      ImGui::TextUnformatted(line.c_str());
+    } else if (g_rr_effects != 0 && g_rr_form_key != 0) {
+      ImGui::TextUnformatted(("RR form: off (today's)   " + KeyName(g_rr_form_key)).c_str());
+    }
     const uint32_t state = g_probes_test_state.load(std::memory_order_relaxed);
     if (g_probes_test_key != 0 && state != kProbesTestDefault)
       ImGui::TextUnformatted(state == kProbesTestBuild7       ? "Probes test: build 7's rules"

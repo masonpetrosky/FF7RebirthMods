@@ -408,6 +408,12 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     g_reflections_on = !g_reflections_on;
     Log(reshade::log::level::info, g_reflections_on ? "Reflections: ours (ray traced)." : "Reflections: the game's.");
   }
+  static bool rr_form_key_down = false;
+  if (g_rr_effects != 0 && KeyPressed(g_rr_form_key, rr_form_key_down)) {
+    g_rr_form = !g_rr_form;
+    Log(reshade::log::level::info, g_rr_form ? "The RR form: each pixel's own samples a frame, nothing of ours averaged."
+                                             : "Our own averaging (today's form).");
+  }
   static bool probes_test_key_down = false;
   if (g_probes_test_key != 0 && KeyPressed(g_probes_test_key, probes_test_key_down)) {
     const uint32_t state = (g_probes_test_state.load() + 1) % kProbesTestStates;
@@ -821,6 +827,11 @@ void Initialize(HMODULE module) {
   g_reflections_enabled = ReadIniInt(L"Reflections", 1) != 0;
   g_reflections_on = g_reflections_enabled;
   g_reflections_key = std::clamp(ReadIniInt(L"ReflectionsKey", 0), 0, 255);
+  // The RR form (addon_state.hpp, RrForm): which effects, on at the start or not, the key.
+  g_rr_effects = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormEffects", kRrAll), 0, static_cast<int>(kRrAll)));
+  g_rr_form = ReadIniInt(L"RrForm", 0) != 0;
+  g_rr_form_key = std::clamp(ReadIniInt(L"RrFormKey", 0), 0, 255);
+  g_rr_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormHits", 2), 1, 2));
   g_normal_bias = std::clamp(ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
   g_normal_scale = std::clamp(ReadIniFloat(L"NormalScale", 0.002f), 0.0f, 0.1f);
   g_light_bias = std::clamp(ReadIniFloat(L"LightBias", 1.0f), 0.0f, 50.0f);
@@ -896,6 +907,24 @@ void Initialize(HMODULE module) {
 }  // namespace ff7rt::addon
 
 using namespace ff7rt::addon;
+
+// For NPC Motion's Ray Reconstruction (FF7RebirthMods, NpcMotion/src/ray_reconstruction.cpp; docs/plan.md, stage 6,
+// "Every effect as NVIDIA intends"): our reflections' specular hit distance this frame, the texture DLSS takes as
+// pInSpecularHitDistance (R32_FLOAT, world cm from the primary surface to the reflection's first hit, 65504 at the sky;
+// in NON_PIXEL_SHADER_RESOURCE, as DLSS reads its inputs). 1 with the texture and the count of resolves that wrote it
+// (the caller takes it while that count moves on), 0 while the RR form's reflections are off: then none is given.
+extern "C" __declspec(dllexport) int FF7RT_SpecularHitDistance(void** texture, unsigned long long* stamp) {
+  if (texture == nullptr || stamp == nullptr) return 0;
+  *texture = nullptr;
+  *stamp = 0;
+  if (!RrForm(kRrReflections) || !ReflectionsWanted() || !g_gi_on.load(std::memory_order_relaxed)) return 0;
+  uint64_t s = 0;
+  ID3D12Resource* hit = ff7rt::reflections::HitDistance(&s);
+  if (hit == nullptr) return 0;
+  *texture = hit;
+  *stamp = s;
+  return 1;
+}
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
   switch (reason) {

@@ -60,10 +60,15 @@ struct Inputs {
   uint32_t alpha_limits[3] = {};  // their sizes (capture::Manager::AlphaLimits; build 3 (8))
   // kSun: sun_shadow.hlsl's biases.
   float normal_bias = 2.0f, normal_scale = 0.002f, light_bias = 1.0f, hair_bias = 8.0f;
+  // kSun, the RR form ("Every effect as NVIDIA intends", docs/plan.md): each pixel's ray at a random point of the sun's
+  // disc (its SourceRadius in the light's uniforms), white noise a pixel and `sun_frame`; else at its centre.
+  bool sun_disc = false;
+  uint32_t sun_frame = 0;
   // kAo: ao.hlsl's biases along the normal, radius, and its map: 1 - strength * (1 - ao), to the power; its rays a
   // pixel and the frame (the start of the rays' sequence: low 16 bits).
   float ao_normal_bias = 2.0f, ao_normal_scale = 0.002f, ao_radius = 500.0f, ao_strength = 1.0f, ao_power = 1.0f;
   uint32_t ao_rays = 2, ao_frame = 0;
+  bool ao_white = false;  // the RR form: white noise a pixel and frame in place of the R2 sequence (ao.hlsl)
   // kAo while stage 5's probes light the picture (the probes' build 5): the radius ao_probe_spacing_factor times the
   // spacing of the probe cascades that serve each point (ao.hlsl's RadiusAt; their spacings and their reach, kDims / 2
   // - 2 cells each way, and each cascade's z shift, from src/probes.hpp's CascadesForAo); 0: ao_radius.

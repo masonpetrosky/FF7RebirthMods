@@ -163,6 +163,11 @@ uint2 RectSize() { return uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy); }
 uint ReflectPixels() { return RectSize().x * RectSize().y; }
 uint FrameAt() { return kListAt + ReflectPixels() * 4; }
 uint HistoryAt(uint parity) { return FrameAt() + ReflectPixels() * (8 + parity * 16); }
+// Each traced pixel's first hit distance this frame (cm; 65504 where the first ray met the sky or no ray went): the
+// specular hit distance Ray Reconstruction takes ("Every effect as NVIDIA intends", docs/plan.md, stage 6), after the
+// two histories.
+uint HitAt() { return FrameAt() + ReflectPixels() * 40; }
+static const float kNoHit = 65504;  // NVIDIA's guide: FP16's largest at the sky
 uint ReflectIndex(uint2 offset) { return offset.y * RectSize().x + offset.x; }
 // The history this frame writes: the one Remember did not mark as written last.
 uint WriteParity() { return (ScreenProbes.Load(kPrevAt + 96) & 1) ^ 1; }
@@ -239,7 +244,8 @@ bool ReflectTraces(uint2 offset, float roughness) {
 
 // The pixel's ray this frame: float4(w L, w), w = F G2 / G1 (0 below the shading surface; L 0 below the geometric);
 // with the sky left to the composite, a first ray that reaches it brings back no sky and its w is given negative.
-float4 ReflectRay(uint2 offset) {
+float4 ReflectRay(uint2 offset, out float hit) {
+  hit = kNoHit;
   SurfaceRays s;
   float roughness, nov;
   float3 v;
@@ -264,6 +270,7 @@ float4 ReflectRay(uint2 offset) {
       value.rgb = value.w * GatherRayAt(s.origin, s.bias, l, hits, asfloat(SkyLevelIn.Load3(0)), state, first_t,
                                         Characters() ? 0xFFu : kStatic, !sky_out);
       if (sky_out && first_t < 0) value.w = -value.w;
+      if (first_t >= 0) hit = first_t;
     }
   }
   return value;
@@ -397,7 +404,9 @@ static const uint kRayGroupsWide = 1024;
   if (i >= min(ScreenProbes.Load(kCountAt), ReflectPixels())) return;
   const uint packed = ScreenProbes.Load(kListAt + i * 4);
   const uint2 offset = uint2(packed & 0xFFFFu, packed >> 16);
-  StoreSample(offset, ReflectRay(offset));
+  float hit;
+  StoreSample(offset, ReflectRay(offset, hit));
+  ScreenProbes.Store(HitAt() + ReflectIndex(offset) * 4, asuint(hit));
 }
 
 #elif REFLECT_ACCUMULATE
@@ -447,9 +456,23 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
 
 [numthreads(8, 8, 1)] void Filter(uint3 id : SV_DispatchThreadID) {
   const uint2 rect = RectSize();
-  if (any(id.xy >= rect) || !Worked()) return;  // the output keeps what it holds (the game's SSR)
+  if (any(id.xy >= rect)) return;
   const uint read_at = HistoryAt(WriteParity());
   const History h = UnpackHistory(ScreenProbes.Load4(read_at + ReflectIndex(id.xy) * 16));
+#if !ACCUMULATE
+  // The RR form: the specular hit distance (rays_and_frame's low 16 bits the rows' pitch in floats, 0: none), a float
+  // a pixel in rows after the SSR texture's (512-byte aligned), which RecordResolve copies into its R32_FLOAT texture
+  // for Ray Reconstruction: this frame's first hit distance where the pixel traced, kNoHit at the sky and elsewhere.
+  const uint hit_pitch = rays_and_frame & 0xFFFFu;
+  if (hit_pitch != 0) {
+    const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+    const uint hit_at = (((out_pitch & 0xFFFFu) * (out_pitch >> 16) * 8 + 511) & ~511u);
+    const float hit = Worked() && h.distance > 0 && h.traced ? asfloat(ScreenProbes.Load(HitAt() + ReflectIndex(id.xy) * 4))
+                                                             : kNoHit;
+    if (pixel.x < hit_pitch && pixel.y < (out_pitch >> 16)) Output.Store(hit_at + (pixel.y * hit_pitch + pixel.x) * 4, asuint(hit));
+  }
+#endif
+  if (!Worked()) return;  // the output keeps what it holds (the game's SSR)
   if (!(h.distance > 0)) return;  // the sky
   float3 sum = h.r * h.w;
   float weights = h.w, sky = h.sky * h.w;

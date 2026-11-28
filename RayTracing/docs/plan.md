@@ -3564,6 +3564,34 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
      RR's result is seen).
   5. In game, the open A/B by the key: the steady pixels' share flickering past 0.01 PQ, scenery and people apart,
      against today's and the game's; fireflies; the user's eye. Indoors and on the deck, at rest and running.
+  Built (2026-11-27; the ini's RrForm, RrFormKey, RrFormEffects, RrFormHits; the label's "RR form" line): the sun's
+  ray at a random point of its disc (sun_shadow.hlsl, ToSunDisc: the light's own SourceRadius, row 6 of its uniforms);
+  the AO's directions by white noise (surface_rays.hlsli, RayDirectionWhite; ao.hlsl, bit 15 of its rays); the
+  ambient light's own pass (probes.hlsl, PixelLight: a cosine-weighted ray a pixel a frame, one or two traced hits, the
+  cascades past them, into B with the screen probes' composite clone) in place of the screen probes; the reflections'
+  Settings by reflections::RrForm (rates 0, nothing kept, no filter) with the hit distance: each traced pixel's first
+  hit (cm, 65504 at the sky and where ours has nothing) in rows after the SSR texture's, copied into an R32_FLOAT
+  texture left in NON_PIXEL_SHADER_RESOURCE (the DLSS guide's state for inputs), exported as
+  FF7RT_SpecularHitDistance, which NPC Motion's evaluation passes as pInSpecularHitDistance (FF7RebirthMods, its
+  ray_reconstruction.cpp: RayTracingHitDistance, logged when it starts and stops). White noise by NVIDIA's guide
+  (3.5: "high quality hash functions and white noise"; blue noise only "may be fine" with a long period; the
+  user: "Whatever they recommend").
+  Offline (Kalm for the sun and the AO, sun_shadow_test and ao_test; 9367 with every lamp for the ambient light and
+  the reflections, probes_test --pixel-light 256 --reflections; each frame's noise correlated with the pixel to the
+  right, below, and its next frame, over 32 frames: -1/31 = -0.032 is what independent samples give against a
+  32-frame mean):
+  | | check 1 | check 2: right, below, next frame | cost offline at 1080p |
+  |---|---|---|---|
+  | sun | the disc's majority agrees with the centre's ray on 99.15% of the pixels with a ray; penumbra on 8.0% | -0.000, -0.000, -0.033 | |
+  | AO | 64 frames of 2 rays against the reference: mean 0.015, 99th percentile 0.078 (R2's 16 frames 0.018, 0.080) | -0.000, -0.000, -0.032 (R2: next frame -0.481) | |
+  | ambient light, two hits | +6.1% at the median tile (-2.4%, +15.7% at the 10th and 90th; the screen probes' stage B +6.9%) | 0.000, -0.000, -0.033 | 4.51 ms (the screen probes at High 1.64) |
+  | ambient light, one hit | +12.8% (+5.2%, +23.6%) | the same | 2.31 ms |
+  | reflections, two hits | +6.5% at the median tile, -1.1%, +19.3% at the 10th, 90th (today's +6.3%, -6.6%, +21.4%) | 0.000, -0.000, -0.032 (today's: next frame +0.876 to +0.893) | 3.43 ms (today's 1.73) |
+  | reflections, one hit | +14.0% (+3.3%, +44.4%) | the same | 1.92 ms |
+  Checks 1 and 2 PASSED for every effect. Today's reflections' noise, +0.88 correlated from frame to frame, is the
+  averaging Ray Reconstruction cannot see through; the AO's R2 sequence is anti-correlated (-0.48). The cost is the
+  open question: two hits for both 7.9 ms offline against today's 3.4; one hit 4.2. The first in-game look at two
+  hits (the nearest the reference), its cost weighed after RR's result is seen (check 4).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

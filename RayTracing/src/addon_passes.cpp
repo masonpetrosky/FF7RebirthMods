@@ -465,7 +465,13 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
         ff7rt::probes::RecordBlend(list, in);
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiSample);
-        if (ScreenProbesShown() && Made(g_screen_probes_made, dev, width, height)) {
+        if (ScreenProbesShown() && RrForm(kRrAmbient)) {
+          // The RR form ("Every effect as NVIDIA intends", docs/plan.md): each pixel's own ray a frame into B, no
+          // screen probes and no history; Ray Reconstruction denoises it.
+          ff7rt::gi::LightInputs pixel_in = in;
+          pixel_in.frame = data.view_frame & 0xFFFFu;
+          ff7rt::probes::RecordPixelLight(list, pixel_in, 1, g_rr_hits);
+        } else if (ScreenProbesShown() && Made(g_screen_probes_made, dev, width, height)) {
           // GiMode=4: the screen probes write B (their own history taken afresh after a frame without them).
           static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
           ff7rt::screen_probes::Settings settings_now = ScreenSettingsFor(g_ambient_quality.load());
@@ -555,6 +561,12 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
     settings.velocity = true;
   }
   in.b = {};  // our passes write no B
+  // The RR form ("Every effect as NVIDIA intends", docs/plan.md): every pixel's ray every frame, nothing kept or
+  // filtered, its hit distance for Ray Reconstruction (FF7RT_SpecularHitDistance, NPC Motion's evaluation).
+  if (RrForm(kRrReflections)) {
+    settings = ff7rt::reflections::RrForm(settings);
+    settings.smooth_one_hit = settings.rough_one_hit = settings.rougher_one_hit = g_rr_hits <= 1;
+  }
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   Mark(list, Marker::kAmbientPass);
   g_manager.BeginPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectRays);
@@ -897,6 +909,7 @@ bool PassAtLightDraw(command_list* cmd_list, CommandListData& data, ff7rt::scree
   ViewIdentityOf(data, *view);  // the view whose scene the rays trace
   const uint64_t view_key = data.view_key;
   in.ao_frame = data.view_frame & 0xFFFFu;  // the AO's rays move on with the game's frame
+  in.ao_white = RrForm(kRrAo);                // the RR form: white noise a pixel and frame
   // The game's state as it set it in this list.
   ff7rt::screen::GameState game;
   using RootArg = ff7rt::screen::GameState::RootArg;
@@ -1094,6 +1107,9 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   in.normal_scale = g_normal_scale;
   in.light_bias = g_light_bias;
   in.hair_bias = g_hair_bias;
+  // The RR form: each pixel's ray at a random point of the sun's disc a frame (sun_shadow.hlsl).
+  in.sun_disc = RrForm(kRrSun);
+  in.sun_frame = data.view_frame;
   std::string why;
   if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kSunPass, Marker::kSunPass, &why))
     ++g_sun_passes;

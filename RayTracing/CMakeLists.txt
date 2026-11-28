@@ -130,6 +130,10 @@ shader(kProbeSample probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1)
 shader(kProbeSampleAccumulate probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1 ACCUMULATE=1)
 shader(kProbeGather probes.hlsl cs_6_5 Gather PROBE_GATHER=1 ACCUMULATE=1)  # tests only: the screen probes' step 1
 shader(kProbeGather2 probes.hlsl cs_6_5 Gather PROBE_GATHER=1 ACCUMULATE=1 GATHER_HITS=2)  # and a bounce more traced
+shader(kProbePixel probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1)  # the RR form: each pixel's own rays a frame into B
+shader(kProbePixelAccumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 ACCUMULATE=1)  # the same into Out (tests)
+shader(kProbePixel1 probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1)  # ... one traced hit
+shader(kProbePixel1Accumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1 ACCUMULATE=1)
 # Stage 5's screen probes (src/screen_probes.cpp), on the probes' root signature.
 shader(kScreenPlace screen_probes.hlsl cs_6_5 Place SCREEN_PLACE=1)
 shader(kScreenAdapt8 screen_probes.hlsl cs_6_5 Adapt SCREEN_ADAPT=1 ADAPT_CELL=8)

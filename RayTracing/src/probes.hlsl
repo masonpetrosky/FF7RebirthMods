@@ -374,4 +374,43 @@ uint2 BorderTexel(uint b, uint side) {
   Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(sum, samples)));
 }
 
+#elif PROBE_PIXEL
+
+// The RR form of our ambient light ("Every effect as NVIDIA intends", docs/plan.md, stage 6; NVIDIA's Ray
+// Reconstruction guide, docs/recon.md): each pixel's own rays a frame, rays_and_frame's low 16 bits of them, cosine-
+// weighted round its shading normal (mirrored above the geometric surface) by white noise a pixel, frame and ray
+// (surface_rays.hlsli, RayDirectionWhite), GATHER_HITS traced hits and the probes' cascades past them (GatherRay, as the
+// screen probes' rays take it), no tile of pixels sharing them and no history: Ray Reconstruction denoises it. With
+// cosine-weighted rays a ray's light is a sample of E / pi itself. B = PreExposure x their mean with our marker (the
+// screen probes' composite clone: their rays see the occlusion, so no AO on it), or float4(E / pi, 1) added into Out
+// (ACCUMULATE, the tests').
+#ifndef GATHER_HITS
+#define GATHER_HITS 2
+#endif
+[numthreads(8, 8, 1)] void PixelLight(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  if (id.x >= rect_size.x || id.y >= rect_size.y || !ProbesWork()) return;  // the game's light stays
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0)) return;  // the sky
+#if !ACCUMULATE
+  if (EnvironmentIrradianceB[pixel].a == 0) return;  // SampleGI's not valid here: left as it is
+#endif
+  const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const uint rays = max(rays_and_frame & 0xFFFFu, 1u), frame = rays_and_frame >> 16;
+  float3 sum = 0;
+  for (uint i = 0; i < rays; ++i) {
+    uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(i ^ 0x7A11u))));
+    sum += GatherRay(s.origin, s.bias, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state);
+  }
+  const float3 irradiance = sum / rays;
+#if ACCUMULATE
+  const uint at = (id.y * out_pitch + id.x) * 16;
+  Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(irradiance, 1)));
+#else
+  EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000), 2);
+#endif
+}
+
 #endif

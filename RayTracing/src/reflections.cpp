@@ -3,6 +3,7 @@
 #include "reflections.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -21,7 +22,7 @@ namespace {
 
 // reflections.hlsl's layout: the list's count and the frame's verdict (16 bytes), the last view (128), then a word (the
 // list), 8 bytes (the frame's samples) and two histories of 16 bytes a pixel of the view rect.
-constexpr uint64_t kListAt = 16 + 128, kBytesPerPixel = 4 + 8 + 2 * 16;
+constexpr uint64_t kListAt = 16 + 128, kBytesPerPixel = 4 + 8 + 2 * 16 + 4;  // ... and the hit distance
 // ListRays's groups (64 threads a listed pixel each) in rows of kRayGroupsWide (a dispatch takes at most 65535 a side;
 // 4K's pixels are 129,600 groups).
 constexpr uint32_t kRayGroupsWide = 1024;
@@ -41,6 +42,11 @@ std::mutex g_output_mutex;
 ID3D12Resource* g_output = nullptr;
 uint64_t g_output_bytes = 0;
 std::vector<ID3D12Resource*> g_old_outputs;
+// The RR form's specular hit distance texture (R32_FLOAT) and those made before it for another size (kept until
+// Shutdown: a list in flight may still read them), the resolves that wrote it.
+ID3D12Resource* g_hit = nullptr;
+std::vector<ID3D12Resource*> g_old_hits;
+std::atomic<uint64_t> g_hit_stamp{0};
 
 bool Fits(const gi::LightInputs& in) {
   return g_buffer != nullptr && in.width != 0 && in.height != 0 && in.width <= 3840 && in.height <= 2160 &&
@@ -157,6 +163,10 @@ void Shutdown() {
   g_output_bytes = 0;
   for (ID3D12Resource* r : g_old_outputs) compute::Release(r);
   g_old_outputs.clear();
+  compute::Release(g_hit);
+  g_hit = nullptr;
+  for (ID3D12Resource* r : g_old_hits) compute::Release(r);
+  g_old_hits.clear();
 }
 
 ID3D12Resource* Buffer() { return g_buffer; }
@@ -164,6 +174,12 @@ ID3D12Resource* Buffer() { return g_buffer; }
 ID3D12Resource* Output() {
   std::lock_guard lock(g_output_mutex);
   return g_output;
+}
+
+ID3D12Resource* HitDistance(uint64_t* stamp) {
+  std::lock_guard lock(g_output_mutex);
+  if (stamp != nullptr) *stamp = g_hit_stamp.load();
+  return g_hit;
 }
 
 void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings) {
@@ -220,7 +236,37 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
     *why = "no device";
     return false;
   }
-  ID3D12Resource* output = OutputOf(device, uint64_t{pitch} * height);
+  // The RR form's hit distance rows after the SSR's (512-byte aligned for the copy's placed footprint).
+  const uint64_t hit_at = (uint64_t{pitch} * height + 511) & ~uint64_t{511};
+  const uint32_t hit_pitch = (width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+  ID3D12Resource* output = OutputOf(device, settings.hit_distance ? hit_at + uint64_t{hit_pitch} * height
+                                                                  : uint64_t{pitch} * height);
+  ID3D12Resource* hit = nullptr;
+  if (settings.hit_distance) {
+    std::lock_guard lock(g_output_mutex);
+    const D3D12_RESOURCE_DESC have = g_hit != nullptr ? g_hit->GetDesc() : D3D12_RESOURCE_DESC{};
+    if (g_hit == nullptr || have.Width != width || have.Height != height) {
+      D3D12_HEAP_PROPERTIES heap = {};
+      heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+      D3D12_RESOURCE_DESC d = {};
+      d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+      d.Width = width;
+      d.Height = height;
+      d.DepthOrArraySize = 1;
+      d.MipLevels = 1;
+      d.Format = DXGI_FORMAT_R32_FLOAT;
+      d.SampleDesc.Count = 1;
+      ID3D12Resource* made = nullptr;
+      if (SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d,
+                                                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+                                                    IID_PPV_ARGS(&made)))) {
+        made->SetName(L"FF7RT specular hit distance");
+        if (g_hit != nullptr) g_old_hits.push_back(g_hit);
+        g_hit = made;
+      }
+    }
+    hit = g_hit;
+  }
   device->Release();
   if (output == nullptr) {
     *why = "the output buffer was not made";
@@ -243,6 +289,7 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
            D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON);
   gi::LightInputs k = ResolveInputs(in, settings);
   k.out_pitch = (pitch / 8) | (height << 16);  // the output's pixels a row and its rows (reflections.hlsl, Accumulate)
+  k.rays = hit != nullptr ? hit_pitch / 4 : 0;  // the hit distance rows' pitch in floats (Filter; 0: none)
   const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
   probes::RecordWithProbes(list, k, g_accumulate, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
   compute::UavBarrier(list);
@@ -255,6 +302,23 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
   Barriers(list, output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE, ssr,
            D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
   list->CopyTextureRegion(&texture, 0, 0, 0, &rows, nullptr);
+  // The RR form: the hit distance rows into their texture, left where DLSS reads its inputs.
+  if (hit != nullptr) {
+    D3D12_TEXTURE_COPY_LOCATION hit_texture = {};
+    hit_texture.pResource = hit;
+    hit_texture.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION hit_rows = {};
+    hit_rows.pResource = output;
+    hit_rows.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    hit_rows.PlacedFootprint.Offset = hit_at;
+    hit_rows.PlacedFootprint.Footprint = {DXGI_FORMAT_R32_FLOAT, width, height, 1, hit_pitch};
+    Barriers(list, hit, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+             D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON);
+    list->CopyTextureRegion(&hit_texture, 0, 0, 0, &hit_rows, nullptr);
+    Barriers(list, hit, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+             D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON);
+    ++g_hit_stamp;
+  }
   Barriers(list, ssr, D3D12_RESOURCE_STATE_COPY_DEST, ssr_state, output, D3D12_RESOURCE_STATE_COPY_SOURCE,
            D3D12_RESOURCE_STATE_COMMON);
   return true;

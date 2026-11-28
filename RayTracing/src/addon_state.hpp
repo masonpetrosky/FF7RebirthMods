@@ -187,6 +187,21 @@ inline std::atomic<uint64_t> g_ssr_draws{0}, g_reflection_rays{0}, g_reflection_
 inline std::mutex g_reflections_mutex;
 inline std::string g_reflections_skip_why, g_specular_why;
 
+// "Every effect as NVIDIA intends" (docs/plan.md, stage 6; NVIDIA's Ray Reconstruction guide, docs/recon.md): the RR
+// form of the effects RrFormEffects names (a mask: 1 the sun shadows, 2 the AO, 4 the ambient light, 8 the
+// reflections), each pixel's own independent samples a frame with no history or filter of ours in front of Ray
+// Reconstruction; on at the start with RrForm=1, switched by RrFormKey (0: none; F18 in the test sessions' ini).
+enum RrEffect : uint32_t { kRrSun = 1, kRrAo = 2, kRrAmbient = 4, kRrReflections = 8, kRrAll = 15 };
+inline uint32_t g_rr_effects = 0;
+inline std::atomic<bool> g_rr_form{false};
+inline int g_rr_form_key = 0;
+// The RR form's traced hits for the ambient light's and the reflections' rays (RrFormHits: 1 or 2; the cascades past
+// them): two the nearer the reference, one about half the cost.
+inline uint32_t g_rr_hits = 2;
+inline bool RrForm(uint32_t effect) {
+  return (g_rr_effects & effect) != 0 && g_rr_form.load(std::memory_order_relaxed);
+}
+
 // Whether ours replace the game's reflections now (when our ambient light is on): not before a composite clone with the
 // specular path is made (no composite would take what the rays bring).
 inline bool ReflectionsWanted() {

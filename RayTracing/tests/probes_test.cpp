@@ -184,6 +184,10 @@ int main(int argc, char** argv) {
   bool gather = false;  // --gather: the screen probes' brief's step 1, reported beside the probes' own light
   int gather_hits = 1;  // --gather-hits 2: a bounce more traced before the probes take the rest
   uint32_t screen_frames = 0;  // --screen-probes N: the screen probes' stage A over N frames (needs --gather)
+  // --pixel-light N: the RR form of the ambient light ("Every effect as NVIDIA intends", docs/plan.md, stage 6): each
+  // pixel's own ray a frame (probes.hlsl, PixelLight) over N frames against the reference, then its independence.
+  uint32_t pixel_frames = 0;
+  uint32_t pixel_hits = 2;  // --pixel-light-hits 1: its rays with one traced hit
   float screen_plane = 0;      // --screen-plane X: their plane tolerance's share of the distance (0: the default)
   bool screen_filter = true;   // --screen-no-filter: their harmonics not averaged with their neighbours'
   bool screen_adaptive = true; // --screen-no-adaptive: no adaptive probes
@@ -262,6 +266,10 @@ int main(int argc, char** argv) {
       for (float& c : sky_given) c = static_cast<float>(std::atof(argv[++i]));
       sky_from_args = true;
     }
+    if (std::string(argv[i]) == "--pixel-light-hits" && i + 1 < argc)
+      pixel_hits = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 2));
+    if (std::string(argv[i]) == "--pixel-light" && i + 1 < argc)
+      pixel_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--screen-probes" && i + 1 < argc)
       screen_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--screen-plane" && i + 1 < argc)
@@ -1548,6 +1556,49 @@ int main(int argc, char** argv) {
   struct Fitting {
     double p10 = 0, median = 0, p90 = 0, dark = 0;
   };
+  // "Every effect as NVIDIA intends", check 2 (NVIDIA's Ray Reconstruction guide, 3.5: samples independent across
+  // pixels and frames): each frame's light (rgb over .w where .w is above 0) less the pixel's mean over the frames, its
+  // luminance's Pearson correlation between a pixel and its right-hand neighbour, between a pixel and the one below,
+  // and between a pixel's successive frames, on the pixels the tests' scene holds where every frame has light.
+  const auto independence = [&](const char* what, const std::vector<std::vector<float>>& frames) {
+    if (frames.size() < 2) return;
+    const size_t n = frames.size();
+    std::vector<float> lum(n * pixels, 0.0f), mean(pixels, 0.0f);
+    std::vector<uint8_t> ok(pixels, 1);
+    for (size_t f = 0; f < n; ++f)
+      for (size_t p = 0; p < pixels; ++p) {
+        const float* v = frames[f].data() + p * 4;
+        if (!(v[3] > 0) || !fits[p]) {
+          ok[p] = 0;
+          continue;
+        }
+        const float l = static_cast<float>(Luminance(v[0] / v[3], v[1] / v[3], v[2] / v[3]));
+        lum[f * pixels + p] = l;
+        mean[p] += l / static_cast<float>(n);
+      }
+    const auto correlation = [&](int dx, int dy, int df) {
+      double sa = 0, sb = 0, sab = 0, saa = 0, sbb = 0, count = 0;
+      for (size_t f = 0; f + df < n; ++f)
+        for (uint32_t y = 0; y + dy < height; ++y)
+          for (uint32_t x = 0; x + dx < width; ++x) {
+            const size_t p = size_t{y} * width + x, q = size_t{y + dy} * width + x + dx;
+            if (!ok[p] || !ok[q]) continue;
+            const double a = lum[f * pixels + p] - mean[p], b = lum[(f + df) * pixels + q] - mean[q];
+            sa += a;
+            sb += b;
+            sab += a * b;
+            saa += a * a;
+            sbb += b * b;
+            ++count;
+          }
+      if (count < 2) return 0.0;
+      const double ca = saa - sa * sa / count, cb = sbb - sb * sb / count, cab = sab - sa * sb / count;
+      return ca > 0 && cb > 0 ? cab / std::sqrt(ca * cb) : 0.0;
+    };
+    std::printf("  %s: its noise's correlation (%zu frames) with the pixel to the right %.3f, below %.3f, with the same "
+                "pixel's next frame %.3f\n",
+                what, n, correlation(1, 0, 0), correlation(0, 1, 0), correlation(0, 0, 1));
+  };
   const auto fitting_report = [&](const char* what, const std::vector<float>& values, bool checked,
                                   const std::vector<float>* one_values = nullptr) {
     const std::vector<Tile> t = tiles_of(values, ref, &fits),
@@ -1619,6 +1670,66 @@ int main(int argc, char** argv) {
         std::printf("  the screen probes' passes (the median of 5 means of 16 frames): %.3f ms with one traced hit, "
                     "%.3f ms with two\n",
                     screen_cost(1), screen_cost(2));
+    }
+  }
+  // "Every effect as NVIDIA intends" (docs/plan.md, stage 6): the RR form of the ambient light, each pixel's own ray a
+  // frame (probes.hlsl, PixelLight, two traced hits, the cascades past them, as the add-on's schedule leaves them):
+  // over --pixel-light frames against the reference (check 1), then 32 frames read one by one for its independence
+  // (check 2), and its cost.
+  if (!lamp_checks && pixel_frames > 0) {
+    const auto pixel_frame = [&](ID3D12GraphicsCommandList* list, uint32_t frame) {
+      ff7rt::gi::LightInputs li = in;
+      li.frame = frame & 0xFFFFu;
+      ff7rt::probes::RecordPixelLight(list, li, 1, pixel_hits, screen_out->GetGPUVirtualAddress());
+    };
+    const auto pixel_run = [&](uint32_t frames, uint32_t first, std::vector<std::vector<float>>* each) {
+      const uint32_t batch = each != nullptr ? 1 : 8;
+      for (uint32_t f = 0; f < frames; f += batch) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          if (f == 0 || each != nullptr) {
+            list->CopyBufferRegion(screen_out, 0, zeros, 0, pixels * 16);
+            ff7rt::compute::Transition(list, screen_out, D3D12_RESOURCE_STATE_COPY_DEST,
+                                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          }
+          ff7rt::probes::RecordBegin(list);
+          list->SetDescriptorHeaps(1, &scene.heap);
+          for (uint32_t g = f; g < std::min(f + batch, frames); ++g) pixel_frame(list, first + g);
+          ff7rt::probes::RecordEnd(list);
+        });
+        if (each != nullptr) each->push_back(gpu.ReadArray<float>(screen_out, pixels * 4));
+      }
+      return each != nullptr ? std::vector<float>() : gpu.ReadArray<float>(screen_out, pixels * 4);
+    };
+    fitting_report("the RR form's ambient light, each pixel's own ray a frame, over the frames (reported)",
+                   pixel_run(pixel_frames, 21000, nullptr), false);
+    std::vector<std::vector<float>> each;
+    pixel_run(32, 23000, &each);
+    independence("the RR form's ambient light", each);
+    if (!gbv) {
+      ID3D12QueryHeap* q = nullptr;
+      const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+      gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&q));
+      ID3D12Resource* st = gpu.Uav(16);
+      UINT64 ticks = 1;
+      gpu.queue()->GetTimestampFrequency(&ticks);
+      std::vector<double> ms;
+      for (int round = 0; round < 6; ++round) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          ff7rt::probes::RecordBegin(list);
+          list->SetDescriptorHeaps(1, &scene.heap);
+          list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+          for (uint32_t g = 0; g < 16; ++g) pixel_frame(list, 25000 + round * 16 + g);
+          list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+          ff7rt::probes::RecordEnd(list);
+          list->ResolveQueryData(q, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, st, 0);
+        });
+        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(st, 2);
+        if (round > 0) ms.push_back(static_cast<double>(t[1] - t[0]) * 1000.0 / ticks / 16);
+      }
+      std::printf("  the RR form's ambient light: %.3f ms a frame (the median of 5 means of 16 frames)\n",
+                  Percentile(ms, 0.5));
+      st->Release();
+      q->Release();
     }
   }
   // Stage 6's reflections offline (--reflections <prefix>; docs/plan.md, stage 6, "Our reflections, offline",
@@ -1860,12 +1971,17 @@ int main(int argc, char** argv) {
       every_frame.filter_target = 0;
       ff7rt::reflections::Settings unfiltered = as_reference;
       unfiltered.filter_target = 0;
+      ff7rt::reflections::Settings rr_one_hit = ff7rt::reflections::RrForm(as_reference);
+      rr_one_hit.smooth_one_hit = rr_one_hit.rough_one_hit = rr_one_hit.rougher_one_hit = true;
       const Variant variants[] = {
           {"rate_all", every_frame, "every pixel every frame, two hits, 32 frames kept, no filter"},
           {"rate_h", unfiltered,
            "the game's rates: smooth every other frame; rough and rougher one in eight; two hits; 48 and 96 kept; no "
            "filter"},
           {"rate_hf", as_reference, "the same with the filter (its target 8 rays)"},
+          {"rr_form", ff7rt::reflections::RrForm(as_reference),
+           "the RR form: every pixel one ray every frame, no history, no filter"},
+          {"rr_form1", rr_one_hit, "the RR form with one traced hit"},
       };
       std::vector<float> unfiltered_last;  // rate_h's frame after its 256: the filter's bias at rest is measured on it
       std::vector<float> converged;  // every pixel every frame over 256 frames: what the motion check measures against
@@ -1913,6 +2029,7 @@ int main(int argc, char** argv) {
         std::vector<std::vector<float>> frames;
         run_frames(variant_frame, 32, 14000, &frames);
         noise(variant.what, frames);
+        independence(variant.what, frames);
         if (!gbv) std::printf("  %s: %.3f ms a frame (the rays and the sums)\n", variant.what, cost(variant_frame));
       }
       // "Reflections in motion", A: what motion leaves a pixel. From a cleared history (the first frame every pixel

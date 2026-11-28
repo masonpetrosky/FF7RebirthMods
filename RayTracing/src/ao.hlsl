@@ -41,7 +41,7 @@ cbuffer View : register(b1) {
 cbuffer Constants : register(b0, space99) {  // src/screen_pass.cpp, PackConstants
   float normal_bias;    // cm
   float normal_scale;   // per cm of distance from the camera
-  uint rays_and_frame;  // rays a pixel (low 16 bits), the frame (high 16 bits: the sequence's start)
+  uint rays_and_frame;  // rays a pixel (low 15 bits; bit 15 the RR form's white noise), the frame (high 16 bits)
   float radius;         // cm
   uint out_pitch;       // pixels per row in Out (the compute form)
   uint alpha_records;   // alpha.hlsli's limits
@@ -106,13 +106,15 @@ float AmbientOcclusion(uint2 pixel) {
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return 1;  // reverse Z: the sky
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
-  const uint rays = rays_and_frame & 0xFFFFu, first = (rays_and_frame >> 16) * rays;
+  // The RR form ("Every effect as NVIDIA intends", docs/plan.md): white noise a pixel and frame in place of R2.
+  const uint rays = rays_and_frame & 0x7FFFu, frame = rays_and_frame >> 16, first = frame * rays;
+  const bool white = (rays_and_frame & 0x8000u) != 0;
   const float r = RadiusAt(s.surface);
   float occlusion = 0;
   for (uint i = 0; i < rays; ++i) {
     RayDesc ray;
     ray.Origin = s.origin;
-    ray.Direction = RayDirection(s, first + i);
+    ray.Direction = white ? RayDirectionWhite(s, pixel, frame, i) : RayDirection(s, first + i);
     ray.TMin = s.bias;
     ray.TMax = r;
     RayQuery<RAY_FLAG_NONE> query;  // the nearest hit: its distance weighs the occlusion
