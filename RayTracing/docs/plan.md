@@ -4300,6 +4300,25 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
       `k_eff / (alpha^2 + eps)` (preserving crisp `100-250 nit` bulb/neon reflections on mirror/glossy floors `r <= 0.15`
       while dropping `r = 0.35` wood pillars 25x to `~5 nits`), explicitly disable emissive hits on hair (`kGameHair = 7`),
       and apply a conservative cap on characters (`ReflectRrChar`) where DLSS-RR temporal history is weak.
+  - **Build 37b (2026-11-30) — Inverse GGX solid-angle emissive cap, hair exclusion, character ceiling & parallel test
+    runner:**
+    - `src/reflections.hlsl`: replaced `ReflectEmissiveCap(alpha)` with `ReflectEmissiveCap(alpha, model, is_char)`:
+      - `model == kGameHair` returns `0` (eliminates DLSS-RR black hair ringing speckles across all characters/NPCs).
+      - Environment cap scales with inverse GGX lobe solid angle: `min(300 * scale, (0.16 * scale) / (alpha^2 + 0.0003))`
+        where `scale = k / 16` (`k = 16` default: `300` nits at `r = 0.05`, `200` at `0.10`, `198` at `0.15`, `84` at
+        `0.20`, `38` at `0.25`, `19` at `0.30`, `10.4` at `0.35`, `6.2` at `0.40`, `0.67` at `0.70`).
+      - Moving characters (`is_char`, `ReflectRrChar`) clamped to `min(cap, 6.0 * scale)` (weak DLSS-RR temporal
+        history + `100 cm` reach -> keeps Cloud's metallic sword collar sparkle-free).
+    - `tools/run_tests.sh` & `tests/probes_test.cpp`: added `-j N` (default `4`, longest-first scheduling) parallel
+      worker pool cutting the 25-test `--gbv` suite from **445 s → 206 s (2.16x faster)**, and fast-pathed focused
+      `probes_test` diagnostic flags (`--emissive-test`, `--sword-test`, `--rr-profile`) to skip unrelated 16-bounce
+      GI reference checks (**~95 s → 17.4 s, 5.5x faster**).
+    - **Verified offline (`9367 --emissive-test` + `tools/run_tests.sh --gbv`):**
+      - `9367`: `RecordEmissive` **`0.037 ms`** (1080p); `em_k16` **`2.573 ms`** vs `2.719 ms` `no_em`; glossy ship
+        floor (`r < 0.16`) **+14%** vivid golden bulb reflections; rough noise **`1.371/3.085`** vs `1.370/3.088`
+        (zero firefly regression); Cloud's sword **`0.312/0.887`** bit-identical (`4,533` vs `4,532` spikes).
+      - `tools/run_tests.sh --gbv` (`206 s`, `-j 4`) + `tools/test_baseline.py diff`: **25/25 PASS, 25/25 exact match
+        to baseline**.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

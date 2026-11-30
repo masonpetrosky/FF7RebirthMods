@@ -44,19 +44,30 @@ bool ReflectSurface(uint2 offset, out SurfaceRays s, out float roughness, out fl
 
 // F0's luminance at a pixel for the samples' Fresnel weights: the dielectric's from G-buffer A's alpha, a metal's taken
 // as 0.7 (its F0 is its base colour, in G-buffer C, which the probes' root signature does not bind; F hardly varies
-// over a metal's lobe, so the weights barely depend on it).
-float ReflectF0(uint2 offset) {
+// over a metal's lobe, so the weights barely depend on it). Outputs the shading model (G-buffer B's low 4 alpha bits).
+float ReflectF0(uint2 offset, out uint model) {
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset;
   const float4 a = GBufferA.Load(int3(pixel, 0)), b = GBufferB.Load(int3(pixel, 0));
-  return GameF0(a.a, b.r, uint(round(saturate(b.a) * 255)) & 15u, 0.7).x;
+  model = uint(round(saturate(b.a) * 255)) & 15u;
+  return GameF0(a.a, b.r, model, 0.7).x;
 }
 
-float ReflectEmissiveCap(float alpha) {
-  if ((rays_and_frame & 0x80u) == 0) return 0;
+float ReflectF0(uint2 offset) {
+  uint model;
+  return ReflectF0(offset, model);
+}
+
+// Firefly-safe cap on learned emissive fixtures in reflections (linear absolute nits). Scales inversely with GGX lobe
+// solid angle (alpha^2 = r^4) so mirror/glossy floors (r <= 0.15) keep crisp 100-250 nit bulb/neon reflections while
+// medium-rough surfaces (r >= 0.30) stay firefly-free under 1-spp DLSS-RR. Hair (kGameHair) is excluded (thin strands
+// ring dark under DLSS-RR), and moving characters (weak temporal history, 100 cm reach) keep a modest cap.
+float ReflectEmissiveCap(float alpha, uint model, bool is_char) {
+  if ((rays_and_frame & 0x80u) == 0 || model == kGameHair) return 0;
   const uint k_code = (rays_and_frame >> 8) & 0xFFu;
   if (k_code == 255u) return 1e6;
-  const float k = k_code > 0 ? float(k_code) : 16.0;
-  return min(1000.0, k / max(alpha, 0.004));
+  const float scale = (k_code > 0 ? float(k_code) : 16.0) * (1.0 / 16.0);
+  const float cap = min(300.0 * scale, (0.16 * scale) / (alpha * alpha + 0.0003));
+  return is_char ? min(cap, 6.0 * scale) : cap;
 }
 
 void AddReflection(uint2 offset, float4 value) {
@@ -281,7 +292,9 @@ float4 ReflectRay(uint2 offset, out float hit) {
   const bool sky_out = SkyToComposite();
   const bool single_sky_out = sky_out && rays == 1 && reach == 0;
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
-  const float f0 = ReflectF0(offset);
+  uint model = 0;
+  const float f0 = ReflectF0(offset, model);
+  const float emissive_cap = ReflectEmissiveCap(alpha, model, is_char);
   const float3 ray_origin = SafeRayOrigin(s);
   const float3 v_local = float3(dot(v, s.tangent), dot(v, s.bitangent), nov);
   float3 sum_rgb = 0;
@@ -304,7 +317,7 @@ float4 ReflectRay(uint2 offset, out float hit) {
         float3 first_normal;
         const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
                                        Characters() ? 0xFFu : kStatic, !single_sky_out, reach, 0, true,
-                                       ReflectEmissiveCap(alpha));
+                                       emissive_cap);
         sum_rgb += w * rad;
         if (single_sky_out && first_t < 0) single_missed_sky = true;
         if (first_t >= 0) {
@@ -629,7 +642,9 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
   const uint frame = rays_and_frame >> 16;
   const bool single_sky_out = SkyToComposite();
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
-  const float f0 = ReflectF0(id.xy);
+  uint model = 0;
+  const float f0 = ReflectF0(id.xy, model);
+  const float emissive_cap = ReflectEmissiveCap(alpha, model, false);
   const float3 ray_origin = SafeRayOrigin(s);
   const float3 v_local = float3(dot(v, s.tangent), dot(v, s.bitangent), nov);
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x7E1Fu)));
@@ -649,7 +664,7 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
       float3 first_normal;
       const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
                                      Characters() ? 0xFFu : kStatic, !single_sky_out, 0, 0, false,
-                                     ReflectEmissiveCap(alpha));
+                                     emissive_cap);
       value.rgb = w * rad;
       if (single_sky_out && first_t < 0) value.w = -w;
       if (first_t >= 0) hit = first_t;
@@ -688,7 +703,9 @@ static const uint kRayGroupsWide = 1024;
   const float reach = reach_code > 0 ? 25.0 * float(1u << (reach_code - 1)) : 0;
   const bool single_sky_out = SkyToComposite() && rays == 1 && reach == 0;
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
-  const float f0 = ReflectF0(offset);
+  uint model = 0;
+  const float f0 = ReflectF0(offset, model);
+  const float emissive_cap = ReflectEmissiveCap(alpha, model, true);
   const float3 ray_origin = SafeRayOrigin(s);
   const float3 v_local = float3(dot(v, s.tangent), dot(v, s.bitangent), nov);
   float3 sum_rgb = 0;
@@ -711,7 +728,7 @@ static const uint kRayGroupsWide = 1024;
         float3 first_normal;
         const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
                                        Characters() ? 0xFFu : kStatic, !single_sky_out, reach, 0, is_multi,
-                                       ReflectEmissiveCap(alpha));
+                                       emissive_cap);
         sum_rgb += w * rad;
         if (single_sky_out && first_t < 0) single_missed_sky = true;
         if (first_t >= 0) {

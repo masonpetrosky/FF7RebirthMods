@@ -702,11 +702,12 @@ int main(int argc, char** argv) {
 
   // 3's half first: one bounce, converged (by day: not in the lamps' checks, nor what needs it below).
   const bool lamp_checks = !lamps_dir.empty();
+  const bool diag_only = !sword_test.empty() || !emissive_test.empty() || rr_profile;
   ff7rt::probes::Settings one = every;
   one.one_bounce = true;
   std::vector<float> one_light, light;
   if (!lamp_checks) {
-    if (light_only.empty()) {
+    if (light_only.empty() && !diag_only) {
       update(one, 256, camera);
       probe_census("one bounce, converged");
       one_light = sample_light();
@@ -819,7 +820,7 @@ int main(int argc, char** argv) {
   // Build 2's check 1, still state: 64 frames of the add-on's schedule with the view still; after each, the probes whose
   // on/off or position changed since the frame before (session 38: a probe at the market switched itself off and on,
   // and the light it gives the pixels round it pulsed).
-  if (!lamp_checks) {
+  if (!lamp_checks && !diag_only) {
     const auto read_state = [&]() {
       return gpu.ReadArray<uint32_t>(ff7rt::probes::StateBuffer(), ff7rt::probes::kProbes * 8);
     };
@@ -1528,8 +1529,9 @@ int main(int argc, char** argv) {
     }
     return frames > 0 ? fell / frames : 0.0;
   };
+  const bool skip_ref = lamp_checks || diag_only;
   std::vector<float> ref, ref_long, ref_one;
-  if (!lamp_checks) {
+  if (!skip_ref) {
     ref = run_reference(paths_pso);
     ref_long = run_reference(paths_long_pso);
     ref_one = run_reference(paths_one_pso);
@@ -1615,9 +1617,9 @@ int main(int argc, char** argv) {
         tiles[t] = {true, ours_tile[t] / ref_tile[t], ref_tile[t] / count[t]};
     return tiles;
   };
-  const std::vector<Tile> tiles = lamp_checks ? std::vector<Tile>() : tiles_of(light, ref),
-                          one_tiles = lamp_checks ? std::vector<Tile>() : tiles_of(one_light, ref);
-  if (!lamp_checks) {
+  const std::vector<Tile> tiles = skip_ref ? std::vector<Tile>() : tiles_of(light, ref),
+                          one_tiles = skip_ref ? std::vector<Tile>() : tiles_of(one_light, ref);
+  if (!skip_ref) {
     std::vector<double> ratios, references;
     for (const Tile& t : tiles)
       if (t.valid) {
@@ -1758,7 +1760,7 @@ int main(int argc, char** argv) {
           "every bounce is no nearer the reference than one bounce where it is darkest");
     return result;
   };
-  if (!lamp_checks) fitting_report("1. and 3. the probes' own light (reported)", light, false);
+  if (!skip_ref) fitting_report("1. and 3. the probes' own light (reported)", light, false);
   // The screen probes' stage A against step 1's gather with the same hits (their check 1: what the interpolation
   // costs), on the pixels the tests' scene holds, per tile.
   const auto against_gather = [&](const char* what, const std::vector<float>& values, const std::vector<float>& raw) {
