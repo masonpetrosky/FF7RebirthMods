@@ -82,6 +82,7 @@ shader(kSurveyAlbedoFinishAlbedo game_survey.hlsl cs_6_0 AlbedoFinish KIND=6)
 shader(kSectionReset section_albedo.hlsl cs_6_5 Reset)
 shader(kSectionFinalize section_albedo.hlsl cs_6_5 Finalize)
 shader(kSectionSample section_albedo.hlsl cs_6_5 SampleCS)
+shader(kSectionEmissive section_albedo.hlsl cs_6_5 SampleEmissiveCS EMISSIVE=1)
 # The check in game: one group's TLAS instances, then rays through the game's depth samples.
 shader(kGroupInstances group_instances.hlsl cs_6_0 Main)
 shader(kSceneGather scene_gather.hlsl cs_6_0 Gather)

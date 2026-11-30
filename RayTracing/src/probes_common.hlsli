@@ -577,7 +577,7 @@ float3 SafeRayOrigin(SurfaceRays s) {
 // cascade holds that point, the ray traced on.
 float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state,
                    out float first_t, out float3 first_normal, uint first_mask = kStatic, bool first_sky = true,
-                   float first_reach = 0, uint diag_skip = 0, bool exact_far = false) {
+                   float first_reach = 0, uint diag_skip = 0, bool exact_far = false, float emissive_cap = 0) {
 #if GATHER_TAG
   g_tag_kind = 0;
   g_tag_hop = 0;
@@ -674,6 +674,12 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
 #endif
 #endif
     radiance += weight * albedo * (sun + lamps);
+    if (h == 0 && emissive_cap > 0 && query.CommittedInstanceIndex() >= environment_instances) {
+      float3 em = HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex());
+      const float em_peak = max(em.r, max(em.g, em.b));
+      if (em_peak > emissive_cap) em *= emissive_cap / em_peak;
+      radiance += weight * em;
+    }
 #if GATHER_TAG
     TagTerm(0, h, weight * albedo * sun, 0);
     TagTerm(1, h, weight * albedo * lamps, g_tag_lamp_d);

@@ -62,7 +62,7 @@ void Manager::StageDrawsPrep(ListWork* work) {
       ++stats_.draws_other_view;
       continue;
     }
-    if (!d.casts && !noncasters_wanted_) {
+    if (!d.casts && !noncasters_wanted_ && (d.skinned || !noncaster_props_wanted_)) {
       ++stats_.draws_noncasting_left_out;
       continue;
     }
@@ -395,7 +395,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       continue;
     }
     stats_.draws_shadow += d.shadow;
-    if (!d.casts && !noncasters_wanted_) {  // casts nothing in the game, and no check wants it
+    if (!d.casts && !noncasters_wanted_ && (d.skinned || !noncaster_props_wanted_)) {
       ++stats_.draws_noncasting_left_out;
       continue;
     }

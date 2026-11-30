@@ -122,17 +122,28 @@ struct AlbedoRequest {
 };
 void WriteAlbedoRequest(void* destination, const AlbedoRequest& request);
 // The characters' and props' sections (section_albedo.hlsli): a section's albedo record is kAlbedoSection | its slot
-// (kind 2 in AlbedoRecords, where a claim in flight never goes), a slot kSectionBytes: the average (float3, linear) and
-// its weight, then the frame's sums (uint3 at 1 / kSectionSumScale) and their count; the weight stops at
-// kSectionWeightCap. A view's frame samples one cell of a kSectionGrid x kSectionGrid grid: SectionSampleCell.
+// (kind 2 in AlbedoRecords, where a claim in flight never goes), a slot kSectionBytes (64):
+//   +0..15:  albedo average (float3, linear) and weight (float)
+//   +16..31: albedo frame sums (uint3 at 1 / kSectionSumScale) and count
+//   +32..47: emissive average (float3, linear absolute nits) and weight (float)
+//   +48..63: emissive frame sums (uint3 at 1 / kEmissiveSumScale) and count
+// A view's frame samples one cell of a kSectionGrid x kSectionGrid grid for albedo (SectionSampleCell), and one cell
+// of a kEmissiveGrid x kEmissiveGrid grid for pre-lamp SceneColor emissive (SectionEmissiveCell).
 constexpr uint32_t kAlbedoSection = 0x80000000u;
-constexpr uint32_t kSectionBytes = 32, kSectionSumScale = 1024, kSectionWeightCap = 16384, kSectionGrid = 16;
+constexpr uint32_t kSectionBytes = 64, kSectionSumScale = 1024, kSectionWeightCap = 16384, kSectionGrid = 16;
+constexpr uint32_t kEmissiveSumScale = 16, kEmissiveWeightCap = 4096, kEmissiveGrid = 4;
 // The cell (x | y << 8) a view's `n`th sampling takes: n's low 8 bits reversed, so each run of frames spreads over the
 // grid and every 256 cover it.
 constexpr uint32_t SectionSampleCell(uint32_t n) {
   uint32_t r = 0;
   for (uint32_t b = 0; b < 8; ++b) r |= ((n >> b) & 1u) << (7 - b);
   return (r & 15u) | (r >> 4) << 8;
+}
+// 4x4 bit-reversed sub-pixel cell (x | y << 8) for emissive sampling: covers all 16 sub-pixels every 16 frames.
+constexpr uint32_t SectionEmissiveCell(uint32_t n) {
+  const uint32_t x = ((n & 1u) << 1) | ((n >> 2) & 1u);
+  const uint32_t y = ((n >> 1) & 1u) << 1 | ((n >> 3) & 1u);
+  return x | (y << 8);
 }
 constexpr uint32_t kNoSampleCell = 0xFFFFFFFFu;
 

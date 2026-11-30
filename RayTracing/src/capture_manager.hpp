@@ -247,6 +247,10 @@ class Manager {
   // Cheap: whether the base pass's draws of sections that cast nothing in the game are wanted now: only for a check
   // (its depth sees them, the sun's rays do not), from its request until it is traced.
   bool WantsNonCasters() const { return noncasters_wanted_.load(std::memory_order_relaxed); }
+  // Static GPU-scene props that cast no shadow (lamp posts, lanterns, string-light bulbs, neon strips) are still kept
+  // for reflections and emissive learning without kCasters (sun/AO ignore them).
+  void SetWantNonCasterProps(bool want) { noncaster_props_wanted_.store(want, std::memory_order_relaxed); }
+  bool WantsNonCasterProps() const { return noncaster_props_wanted_.load(std::memory_order_relaxed); }
   // Such a draw, for its geometry, a BLAS and its instances: kept at the list's close for its view's batch (build 3
   // (5b)), or processed then when its view's scene is already recorded.
   void AtDraw(ListWork* work, const DrawRecord& record) {
@@ -1270,6 +1274,7 @@ class Manager {
   std::atomic<bool> check_wanted_{false};
   std::atomic<bool> draws_wanted_{false};
   std::atomic<bool> noncasters_wanted_{false};
+  std::atomic<bool> noncaster_props_wanted_{false};
   // The first View frame index a check may sample since it was asked for: two past the newest submitted then, so
   // that every list of that frame closed with the non-casters wanted. kNoWord: none asked, or frames not known.
   uint32_t check_first_frame_ = 0xFFFFFFFFu;

@@ -46,6 +46,10 @@ struct Settings {
   // sword): character_rays (1-15; 0: 1 ray as environment), character_reach (1-7: 25 cm x 2^(code - 1), far field from
   // the cascades past it; 0: full reach).
   uint32_t character_rays = 0, character_reach = 0;
+  // Learned per-section emissive fixtures (string-light bulbs, wall lanterns, neon strips) in reflections; emissive_k
+  // controls roughness-dependent luminance clamping (0: default 16; 255: unclamped).
+  bool emissive = true;
+  uint32_t emissive_k = 0;
 };
 
 // The RR form ("Every effect as NVIDIA intends"): every pixel one ray every frame, no history, no filter, its hit

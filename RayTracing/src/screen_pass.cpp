@@ -7,6 +7,7 @@
 
 #include "compute.hpp"
 #include "kAoPS.h"
+#include "kSectionEmissive.h"
 #include "kSunPS.h"
 #include "kSunVS.h"
 
@@ -90,6 +91,30 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
     return false;
   }
   target_increment_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+  // Pre-lamp SceneColor emissive sampling compute pass (section_albedo.hlsl SampleEmissiveCS): t0 Depth table (game's
+  // already-bound heap), t1 SceneColorRows root SRV, t3 TLAS, t4-t6 alpha buffers, t8 AlbedoRecords, u2 SectionAlbedo,
+  // u3 Fit, b1 View, b0 space99 9 constants.
+  D3D12_DESCRIPTOR_RANGE1 em_depth = {
+      D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0,
+      D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
+  const auto srv_static = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
+  const auto volatile_data = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE;
+  emissive_root_ = compute::MakeRootSignature(
+      device,
+      {compute::RootTable(&em_depth), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, volatile_data),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 3, 0, srv_static),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 4, 0, srv_static),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5, 0, srv_static),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 6, 0, srv_static),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 8, 0, srv_static),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 3, 0, volatile_data),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data), compute::RootConstants(0, 99, 9)},
+      "section emissive", error);
+  if (emissive_root_ == nullptr) return false;
+  emissive_pso_ = compute::MakePipeline(device, emissive_root_, kSectionEmissive, sizeof(kSectionEmissive),
+                                        "section emissive", error);
+  if (emissive_pso_ == nullptr) return false;
   // The pipelines of the game's own formats now, so the first frame does not wait for them.
   return PipelineFor(Kind::kSun, DXGI_FORMAT_B8G8R8A8_UNORM, error) != nullptr &&
          PipelineFor(Kind::kAo, DXGI_FORMAT_R8_UNORM, error) != nullptr;
@@ -98,10 +123,102 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
 void Pass::Shutdown() {
   for (Pipeline& p : pipelines_) compute::Release(p.pso);
   pipelines_.clear();
+  compute::Release(emissive_pso_);
+  compute::Release(emissive_root_);
+  compute::Release(emissive_rows_);
+  for (ID3D12Resource* r : old_emissive_rows_) compute::Release(r);
+  old_emissive_rows_.clear();
+  emissive_pso_ = nullptr;
+  emissive_root_ = nullptr;
+  emissive_rows_ = nullptr;
+  emissive_rows_bytes_ = 0;
   compute::Release(root_);
   compute::Release(targets_);
   root_ = nullptr;
   targets_ = nullptr;
+}
+
+ID3D12Resource* Pass::EmissiveRowsFor(uint64_t bytes) {
+  if (emissive_rows_ != nullptr && bytes <= emissive_rows_bytes_) return emissive_rows_;
+  ID3D12Resource* made = compute::MakeBuffer(device_, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_FLAG_NONE,
+                                             D3D12_RESOURCE_STATE_COMMON);
+  if (made == nullptr) return nullptr;
+  made->SetName(L"FF7RT emissive scene color rows");
+  if (emissive_rows_ != nullptr) old_emissive_rows_.push_back(emissive_rows_);
+  emissive_rows_ = made;
+  emissive_rows_bytes_ = bytes;
+  return made;
+}
+
+bool Pass::RecordEmissive(ID3D12GraphicsCommandList* list, const Inputs& in, ID3D12Resource* scene_color,
+                          D3D12_RESOURCE_STATES scene_color_state, float inv_pre_exposure, uint32_t emissive_cell) {
+  if (emissive_root_ == nullptr || emissive_pso_ == nullptr || scene_color == nullptr || in.depth.ptr == 0 ||
+      in.tlas == 0 || in.records == 0 || in.uv_soup == 0 || in.masks == 0 || in.albedo_records == 0 ||
+      in.sections == 0 || in.fit == 0 || in.view == 0 || in.section_slots == 0 || !(inv_pre_exposure > 0.0f) ||
+      emissive_cell == 0xFFFFFFFFu)
+    return false;
+  const D3D12_RESOURCE_DESC desc = scene_color->GetDesc();
+  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 || desc.DepthOrArraySize != 1 ||
+      (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT && desc.Format != DXGI_FORMAT_R16G16B16A16_TYPELESS) ||
+      desc.Width == 0 || desc.Height == 0 || desc.Width > 0xFFFF || desc.Height > 0xFFFF)
+    return false;
+  const uint32_t width = static_cast<uint32_t>(desc.Width), height = desc.Height;
+  const uint32_t pitch =
+      (width * 8 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+  ID3D12Resource* rows = EmissiveRowsFor(uint64_t{pitch} * height);
+  if (rows == nullptr) return false;
+  auto barrier2 = [&](D3D12_RESOURCE_STATES s0, D3D12_RESOURCE_STATES s1, D3D12_RESOURCE_STATES r0,
+                      D3D12_RESOURCE_STATES r1) {
+    D3D12_RESOURCE_BARRIER b[2] = {};
+    UINT n = 0;
+    if (s0 != s1) {
+      b[n].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+      b[n].Transition = {scene_color, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, s0, s1};
+      ++n;
+    }
+    if (r0 != r1) {
+      b[n].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+      b[n].Transition = {rows, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, r0, r1};
+      ++n;
+    }
+    if (n > 0) list->ResourceBarrier(n, b);
+  };
+  barrier2(scene_color_state, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON,
+           D3D12_RESOURCE_STATE_COPY_DEST);
+  D3D12_TEXTURE_COPY_LOCATION src = {};
+  src.pResource = scene_color;
+  src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  src.SubresourceIndex = 0;
+  D3D12_TEXTURE_COPY_LOCATION dst = {};
+  dst.pResource = rows;
+  dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+  dst.PlacedFootprint.Offset = 0;
+  dst.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, 1, pitch};
+  list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+  barrier2(D3D12_RESOURCE_STATE_COPY_SOURCE, scene_color_state, D3D12_RESOURCE_STATE_COPY_DEST,
+           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  list->SetComputeRootSignature(emissive_root_);
+  list->SetPipelineState(emissive_pso_);
+  list->SetComputeRootDescriptorTable(0, in.depth);
+  list->SetComputeRootShaderResourceView(1, rows->GetGPUVirtualAddress());
+  list->SetComputeRootShaderResourceView(2, in.tlas);
+  list->SetComputeRootShaderResourceView(3, in.records);
+  list->SetComputeRootShaderResourceView(4, in.uv_soup);
+  list->SetComputeRootShaderResourceView(5, in.masks);
+  list->SetComputeRootShaderResourceView(6, in.albedo_records);
+  list->SetComputeRootUnorderedAccessView(7, in.sections);
+  list->SetComputeRootUnorderedAccessView(8, in.fit);
+  list->SetComputeRootConstantBufferView(9, in.view);
+  uint32_t constants[9] = {in.alpha_limits[0], in.alpha_limits[1], in.alpha_limits[2],
+                           emissive_cell,      in.section_slots,   0,
+                           pitch,              width | (height << 16), 0};
+  memcpy(constants + 8, &inv_pre_exposure, 4);
+  list->SetComputeRoot32BitConstants(10, 9, constants, 0);
+  const uint32_t gw = (width + 3) / 4, gh = (height + 3) / 4;
+  list->Dispatch((gw + 7) / 8, (gh + 7) / 8, 1);
+  compute::UavBarrier(list);
+  compute::Transition(list, rows, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+  return true;
 }
 
 ID3D12PipelineState* Pass::PipelineFor(Kind kind, DXGI_FORMAT format, std::string* why) {

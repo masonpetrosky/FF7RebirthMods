@@ -51,6 +51,14 @@ float ReflectF0(uint2 offset) {
   return GameF0(a.a, b.r, uint(round(saturate(b.a) * 255)) & 15u, 0.7).x;
 }
 
+float ReflectEmissiveCap(float alpha) {
+  if ((rays_and_frame & 0x80u) == 0) return 0;
+  const uint k_code = (rays_and_frame >> 8) & 0xFFu;
+  if (k_code == 255u) return 1e6;
+  const float k = k_code > 0 ? float(k_code) : 16.0;
+  return min(1000.0, k / max(alpha, 0.004));
+}
+
 void AddReflection(uint2 offset, float4 value) {
 #if ACCUMULATE
   const uint at = (offset.y * out_pitch + offset.x) * 16;
@@ -295,7 +303,8 @@ float4 ReflectRay(uint2 offset, out float hit) {
         float first_t;
         float3 first_normal;
         const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
-                                       Characters() ? 0xFFu : kStatic, !single_sky_out, reach, 0, true);
+                                       Characters() ? 0xFFu : kStatic, !single_sky_out, reach, 0, true,
+                                       ReflectEmissiveCap(alpha));
         sum_rgb += w * rad;
         if (single_sky_out && first_t < 0) single_missed_sky = true;
         if (first_t >= 0) {
@@ -639,7 +648,8 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
       float first_t;
       float3 first_normal;
       const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
-                                     Characters() ? 0xFFu : kStatic, !single_sky_out, 0);
+                                     Characters() ? 0xFFu : kStatic, !single_sky_out, 0, 0, false,
+                                     ReflectEmissiveCap(alpha));
       value.rgb = w * rad;
       if (single_sky_out && first_t < 0) value.w = -w;
       if (first_t >= 0) hit = first_t;
@@ -700,7 +710,8 @@ static const uint kRayGroupsWide = 1024;
         float first_t;
         float3 first_normal;
         const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
-                                       Characters() ? 0xFFu : kStatic, !single_sky_out, reach, 0, is_multi);
+                                       Characters() ? 0xFFu : kStatic, !single_sky_out, reach, 0, is_multi,
+                                       ReflectEmissiveCap(alpha));
         sum_rgb += w * rad;
         if (single_sky_out && first_t < 0) single_missed_sky = true;
         if (first_t >= 0) {

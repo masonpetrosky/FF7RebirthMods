@@ -611,6 +611,8 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
     settings.velocity = true;
   }
   in.b = {};  // our passes write no B
+  settings.emissive = g_emissive_reflections.load(std::memory_order_relaxed);
+  settings.emissive_k = g_emissive_k.load(std::memory_order_relaxed);
   // The RR form ("Every effect as NVIDIA intends", docs/plan.md): every pixel's ray every frame, nothing kept or
   // filtered, its hit distance for Ray Reconstruction (FF7RT_SpecularHitDistance, NPC Motion's evaluation).
   if (RrForm(kRrReflections)) {
@@ -827,7 +829,7 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
   const uint8_t caster = shadow && !may_mask ? kCastsBit : CasterFlags(r.section);
   r.shadow = shadow;
   r.casts = shadow || (caster & kCastsBit) != 0;
-  if (!r.casts && !g_manager.WantsNonCasters()) {
+  if (!r.casts && !g_manager.WantsNonCasters() && (r.skinned || !g_manager.WantsNonCasterProps())) {
     ++g_draws_noncasting_left_out;
     return;
   }
@@ -1105,9 +1107,22 @@ bool PassAtLightDraw(command_list* cmd_list, CommandListData& data, ff7rt::scree
     return false;
   }
   JudgeFit(list, data, in.depth, in.view, scene);  // our pass discards where our scene does not fit the view
-  if (compute_set) RestoreCompute(list, data.compute);
   in.TakeScene(scene);
   in.fit = ff7rt::scene_fit::Address();
+  // Sample pre-lamp SceneColor (base-pass emissive only) once per view right before the first light draw (AtAoReader).
+  if (in.kind == ff7rt::screen::Kind::kAo && scene.sample_cell != ff7rt::survey::kNoSampleCell &&
+      g_emissive_reflections.load(std::memory_order_relaxed) && data.view_pre_exposure > 0.0f && data.rtv_count > 0) {
+    if (ID3D12Resource* scene_color = PlainTarget(dev, data.rtvs[0])) {
+      static std::atomic<uint32_t> emissive_samplings{0};
+      const uint32_t cell =
+          ff7rt::survey::SectionEmissiveCell(emissive_samplings.fetch_add(1, std::memory_order_relaxed));
+      std::lock_guard lock(g_screen_mutex);
+      if (g_screen_pass.RecordEmissive(list, in, scene_color, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                       1.0f / data.view_pre_exposure, cell))
+        ++g_emissive_passes;
+    }
+  }
+  if (compute_set) RestoreCompute(list, data.compute);
   bool recorded = false;
   Mark(list, marker);
   {

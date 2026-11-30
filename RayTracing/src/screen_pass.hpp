@@ -121,13 +121,24 @@ class Pass {
   // Records the pass and puts the game's state back. False (nothing recorded) when the texture's format has no
   // pipeline of ours.
   bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameState& game, std::string* why);
+  // Samples pre-lamp SceneColor (base-pass emissive only) on a 4x4 grid into SectionAlbedo (+48..+63) using the game's
+  // already-bound descriptor heap (in.depth) and a placed-footprint copy of `scene_color` (no SetDescriptorHeaps call).
+  // Leaves `scene_color` in `scene_color_state`. Caller restores compute state if needed.
+  bool RecordEmissive(ID3D12GraphicsCommandList* list, const Inputs& in, ID3D12Resource* scene_color,
+                      D3D12_RESOURCE_STATES scene_color_state, float inv_pre_exposure, uint32_t emissive_cell);
 
  private:
   ID3D12PipelineState* PipelineFor(Kind kind, DXGI_FORMAT format, std::string* why);
   D3D12_CPU_DESCRIPTOR_HANDLE TargetFor(ID3D12Resource* texture, DXGI_FORMAT format);
+  ID3D12Resource* EmissiveRowsFor(uint64_t bytes);
 
   ID3D12Device* device_ = nullptr;
   ID3D12RootSignature* root_ = nullptr;
+  ID3D12RootSignature* emissive_root_ = nullptr;
+  ID3D12PipelineState* emissive_pso_ = nullptr;
+  ID3D12Resource* emissive_rows_ = nullptr;
+  uint64_t emissive_rows_bytes_ = 0;
+  std::vector<ID3D12Resource*> old_emissive_rows_;
   struct Pipeline {
     Kind kind;
     DXGI_FORMAT format;

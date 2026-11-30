@@ -4240,6 +4240,38 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
     indistinguishable across contact shadows, corners, NPC clothes/faces, and floors; Cloud's swinging sword remains
     razor-clean smooth steel-grey with zero fireflies or streaks across `run_b36`, `run_b36_ao2`, and `run_b36_h1`;
     matte character faces/hair/clothes show zero speckling from stochastic far-field.
+- *Indoor emissive fixtures in reflections (build 37, 2026-11-30).* Indoor string-light bulbs, wall lanterns, bar
+  strips, and glowing fixtures are drawn by GPU-scene props (most of them non-shadow-casters, previously dropped from
+  the TLAS outside check frames) and account for ~5.7x the on-screen light of indoor lamps (`captures/lampunits_f9367/
+  emissive.png`). Build 37 learns each character/prop section's emitted radiance and brings it into reflections:
+  1. `survey.hpp` / `section_albedo.hlsli` / `section_albedo.hlsl` / `albedo.hlsli`: expanded `SectionAlbedo` slots
+     from 32 -> 64 bytes (+512 KB VRAM, zero new root parameters), adding `+32..+47` average emitted radiance (linear
+     absolute nits, `kEmissiveWeightCap = 4096`) and `+48..+63` frame sums (`kEmissiveSumScale = 16`, 2,000-nit clamp),
+     reset/finalized alongside albedo, plus `SampleEmissiveCS` (`kSectionEmissive`, 4x4 bit-reversed grid tracing
+     `kDynamic` first) and `HitEmissive`.
+  2. `screen_pass.hpp` / `screen_pass.cpp` / `addon_passes.cpp`: added `Pass::RecordEmissive`, invoked once per view
+     right before the first light draw (`AtAoReader`, while `RT0` `SceneColor` holds pure base-pass emissive only),
+     copying `SceneColor` to a placed-footprint root SRV buffer (zero `SetDescriptorHeaps` calls) and sampling via the
+     game's already-bound depth SRV.
+  3. `capture_manager.hpp` / `capture_draws.cpp` / `addon_passes.cpp`: added `SetWantNonCasterProps` so non-casting
+     static GPU-scene props (string lights, lanterns, lamp posts, neon strips) stay in the TLAS without `kCasters`
+     (`0xFC`: ignored by sun/AO/probes, visible to reflections and `SampleEmissive`), while skinned non-casters
+     (eyes/lashes/faces) stay skipped.
+  4. `probes_common.hlsli` / `reflections.hpp` / `reflections.cpp` / `reflections.hlsl` / `addon.cpp`: added
+     luminance-preserving roughness-aware emissive radiance clamping (`ReflectEmissiveCap(alpha) = min(1000, k / max(a,
+     0.004))`, default `k = 16`, ini `EmissiveReflections=1` / `EmissiveReflectionsCap=0`, toggleable via `emissive` /
+     `emissive_k` in `CaptureSequence`) on reflection first hits (`CommittedInstanceIndex() >= environment_instances`
+     guard -> zero extra loads on environment hits).
+  - **Verified offline (RTX 5070 Ti 1080p, `9367 --day-lamps --emissive target_21783_before.bin --emissive-test`):**
+    - `RecordEmissive` cost **`0.041 ms`** (`0.048 ms` with GBV); learned all 7 glowing prop sections with ~99.9-100%
+      pixel accuracy (string lights `225-1,161` nits, wall signs `237` nits, bar strip `215` nits, Materia orbs `3.2`
+      nits).
+    - Reflections (`em_k16`): **`2.595 ms`** vs `2.626 ms` without emissive (**zero reflection shader overhead**);
+      smooth reflection energy **+16%** (`em_k32` **+24%**), vivid warm bulb/lantern/strip reflections on floors,
+      columns, and railings; rough noise barely changed (`1.371/3.089 -> 1.402/3.234`); Cloud's sword noise unchanged
+      (`0.287/0.879` vs `0.287/0.873`, `>50` spikes `4,600` vs `4,553`).
+    - `tools/run_tests.sh --gbv` + `tools/test_baseline.py diff`: **25/25 PASS, 25/25 exact match to baseline**, plus
+      0 GBV errors on `9367 --emissive-test --gbv`.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

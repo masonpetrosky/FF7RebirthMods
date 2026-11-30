@@ -132,8 +132,10 @@
 #include "kReflectTrace.h"
 #include "kReflectTrace2.h"
 #include "kProbeGather2.h"
+#include "kSectionFinalize.h"
 #include "probes.hpp"
 #include "reflections.hpp"
+#include "screen_pass.hpp"
 #include "screen_probes.hpp"
 #include "view_layout.h"
 
@@ -240,6 +242,8 @@ int main(int argc, char** argv) {
   std::string specular_reference;  // --specular-reference <prefix>: stage 6's reference alone (the test ends after)
   std::string reflections;  // --reflections <prefix>: stage 6's reflections offline, written for the comparison
   std::string sword_test;   // --sword-test <prefix>: RR reflections on characters & metallic sword (ends after)
+  std::string emissive_bin; // --emissive <target_before.bin>: pre-lamp R16G16B16A16F SceneColor for emissive learning
+  std::string emissive_test;// --emissive-test <prefix>: emissive reflections sweep + Cloud sword + cost (ends after)
   bool rr_profile = false;  // --rr-profile: interleaved GPU cost breakdown of RR PixelLight & Reflections (ends after)
   bool screen_along = false;  // the screen probes' light toward the reflection (set by --reflections' step A)
   // --sky <r> <g> <b>: the sky (nits) seeded in place of the calibration's, e.g. one the add-on fitted to the bake in
@@ -302,6 +306,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--specular-reference" && i + 1 < argc) specular_reference = argv[++i];
     if (std::string(argv[i]) == "--reflections" && i + 1 < argc) reflections = argv[++i];
     if (std::string(argv[i]) == "--sword-test" && i + 1 < argc) sword_test = argv[++i];
+    if (std::string(argv[i]) == "--emissive" && i + 1 < argc) emissive_bin = argv[++i];
+    if (std::string(argv[i]) == "--emissive-test" && i + 1 < argc) emissive_test = argv[++i];
     if (std::string(argv[i]) == "--rr-profile") rr_profile = true;
     if (std::string(argv[i]) == "--sky" && i + 3 < argc) {
       for (float& c : sky_given) c = static_cast<float>(std::atof(argv[++i]));
@@ -3305,6 +3311,278 @@ int main(int argc, char** argv) {
       reflect_zeros->Release();
       ff7rt::reflections::Shutdown();
     }
+    return 0;
+  }
+  if (!emissive_test.empty() && !emissive_bin.empty()) {
+    // Build 37: verify pre-lamp SceneColor emissive learning (screen::Pass::RecordEmissive + Finalize) and sweep
+    // roughness-aware emissive caps in RR reflections (noise, brightness, Cloud's sword, GPU cost).
+    const std::vector<uint8_t> em_raw = ff7rt::test::ReadFile(emissive_bin);
+    check(em_raw.size() >= pixels * 8, "emissive SceneColor binary too small");
+    // Upload R16G16B16A16_FLOAT 2D texture in RENDER_TARGET state (exact game state at AtAoReader).
+    D3D12_RESOURCE_DESC td = {};
+    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.Width = width;
+    td.Height = height;
+    td.DepthOrArraySize = 1;
+    td.MipLevels = 1;
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_HEAP_PROPERTIES hp = {};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    ID3D12Resource* sc_tex = nullptr;
+    check(SUCCEEDED(gpu.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                        nullptr, IID_PPV_ARGS(&sc_tex))),
+          "create SceneColor test texture");
+    const uint32_t row_pitch =
+        (width * 8 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+    std::vector<uint8_t> pitched(size_t{row_pitch} * height, 0);
+    for (uint32_t y = 0; y < height; ++y)
+      memcpy(pitched.data() + size_t{y} * row_pitch, em_raw.data() + size_t{y} * width * 8, size_t{width} * 8);
+    ID3D12Resource* sc_up = gpu.Upload(pitched);
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
+      src.pResource = sc_up;
+      src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+      src.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, 1, row_pitch};
+      dst.pResource = sc_tex;
+      dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+      list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+      ff7rt::compute::Transition(list, sc_tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    });
+    sc_up->Release();
+    ff7rt::screen::Pass screen_pass;
+    std::string pass_err;
+    check(screen_pass.Initialize(gpu.device, &pass_err), "screen_pass.Initialize: " + pass_err);
+    // Make Finalize PSO to flush emissive sums into section averages.
+    ID3D12RootSignature* fin_root = ff7rt::compute::MakeRootSignature(
+        gpu.device,
+        {ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 9, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE),
+         ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE),
+         ff7rt::compute::RootConstants(0, 99, 6)},
+        "emissive finalize", &pass_err);
+    ID3D12PipelineState* fin_pso =
+        fin_root ? ff7rt::compute::MakePipeline(gpu.device, fin_root, kSectionFinalize, sizeof(kSectionFinalize),
+                                                "emissive finalize", &pass_err)
+                 : nullptr;
+    check(fin_pso != nullptr, "finalize pso: " + pass_err);
+    ID3D12QueryHeap* queries = nullptr;
+    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 32, 0};
+    gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+    ID3D12Resource* stamps = gpu.Uav(32 * sizeof(uint64_t));
+    UINT64 ticks = 1;
+    gpu.queue()->GetTimestampFrequency(&ticks);
+    ff7rt::screen::Inputs si;
+    si.depth = scene.Slot(0);
+    si.view = in.view;
+    si.tlas = in.tlas;
+    si.records = in.records;
+    si.uv_soup = in.uv_soup;
+    si.masks = in.masks;
+    memcpy(si.alpha_limits, in.alpha_limits, sizeof(si.alpha_limits));
+    si.albedo_records = in.albedo_records;
+    si.sections = in.section_albedo;
+    si.section_slots = in.section_slots;
+    si.fit = in.fit;
+    // Run 16 frames covering 100% of the 4x4 grid, and time each RecordEmissive pass.
+    std::vector<double> em_ms;
+    for (uint32_t f = 0; f < 16; ++f) {
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->SetDescriptorHeaps(1, &scene.heap);
+        list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+        const bool ok = screen_pass.RecordEmissive(list, si, sc_tex, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                   1.0f / scene.pre_exposure, ff7rt::survey::SectionEmissiveCell(f));
+        check(ok, "RecordEmissive returned false");
+        list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+        list->SetComputeRootSignature(fin_root);
+        list->SetPipelineState(fin_pso);
+        list->SetComputeRootShaderResourceView(0, in.records);  // unused by Finalize
+        list->SetComputeRootUnorderedAccessView(1, in.section_albedo);
+        const uint32_t fc[6] = {0, 0, 0, ff7rt::survey::kNoSampleCell, in.section_slots, 0};
+        list->SetComputeRoot32BitConstants(2, 6, fc, 0);
+        list->Dispatch((in.section_slots + 63) / 64, 1, 1);
+        ff7rt::compute::UavBarrier(list);
+        list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+      });
+      const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
+      em_ms.push_back(static_cast<double>(t[1] - t[0]) * 1000.0 / ticks);
+    }
+    // Read back SectionAlbedo and inspect learned emissive sections.
+    const std::vector<uint8_t> sec_bytes =
+        gpu.Read(scene.kalm.manager.section_albedo(), size_t{in.section_slots} * ff7rt::survey::kSectionBytes);
+    struct EmSec {
+      uint32_t slot;
+      float r, g, b, w, lum;
+    };
+    std::vector<EmSec> glowing;
+    uint32_t sampled_sections = 0;
+    for (uint32_t s = 0; s < in.section_slots; ++s) {
+      float em[4] = {};
+      memcpy(em, sec_bytes.data() + size_t{s} * ff7rt::survey::kSectionBytes + 32, 16);
+      if (em[3] > 0.0f) {
+        ++sampled_sections;
+        const float l = static_cast<float>(Luminance(em[0], em[1], em[2]));
+        if (l > 1.0f) glowing.push_back({s, em[0], em[1], em[2], em[3], l});
+      }
+    }
+    std::sort(glowing.begin(), glowing.end(), [](const EmSec& a, const EmSec& b) { return a.lum > b.lum; });
+    std::printf("EMISSIVE_LEARN: RecordEmissive med=%.3f ms (1080p) | sections sampled=%u glowing(>1 nit)=%zu\n",
+                Percentile(em_ms, 0.5), sampled_sections, glowing.size());
+    for (size_t i = 0; i < std::min<size_t>(glowing.size(), 15); ++i) {
+      const EmSec& e = glowing[i];
+      std::printf("  slot=%4u weight=%6.0f | lum=%7.1f | rgb=(%.1f, %.1f, %.1f)\n", e.slot, e.w, e.lum, e.r, e.g, e.b);
+    }
+    // Sweep emissive cap values in RR reflections (default Build 36 settings: rough_one_hit=1, char_rays=4, char_reach=3).
+    std::string reflect_error;
+    if (ff7rt::reflections::Initialize(gpu.device, width, height, &reflect_error)) {
+      const std::vector<uint8_t> gb_b = ff7rt::test::ReadFile(argv[6]);
+      ID3D12Resource* reflect_buffer = ff7rt::reflections::Buffer();
+      const size_t reflect_bytes = static_cast<size_t>(reflect_buffer->GetDesc().Width);
+      ID3D12Resource* reflect_zeros = gpu.Upload(std::vector<uint8_t>(reflect_bytes, 0));
+      struct EmCase {
+        const char* name;
+        bool emissive;
+        uint32_t k;
+      };
+      const EmCase cases[] = {
+          {"no_em", false, 0},
+          {"em_k4", true, 4},
+          {"em_k8", true, 8},
+          {"em_k16", true, 16},
+          {"em_k32", true, 32},
+          {"em_raw", true, 255},
+      };
+      double base_sm_sum = 0, base_rg_sum = 0, base_sw_sum = 0;
+      for (const EmCase& c : cases) {
+        ff7rt::reflections::Settings s;
+        s = ff7rt::reflections::RrForm(s);
+        s.characters = true;
+        s.sky_to_composite = true;
+        s.rough_one_hit = s.rougher_one_hit = true;
+        s.character_rays = 4;
+        s.character_reach = 3;
+        s.emissive = c.emissive;
+        s.emissive_k = c.k;
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          list->CopyBufferRegion(reflect_buffer, 0, reflect_zeros, 0, reflect_bytes);
+        });
+        constexpr uint32_t kN = 32;
+        std::vector<double> sum(pixels, 0.0), sq(pixels, 0.0), mx(pixels, 0.0);
+        std::vector<float> f0_rgb(pixels * 3, 0.0f), mean_rgb(pixels * 3, 0.0f);
+        size_t sm_gt50 = 0, rg_gt50 = 0, sw_gt50 = 0;
+        for (uint32_t f = 0; f < kN; ++f) {
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            list->CopyBufferRegion(screen_out, 0, zeros, 0, pixels * 16);
+            ff7rt::compute::Transition(list, screen_out, D3D12_RESOURCE_STATE_COPY_DEST,
+                                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            ff7rt::probes::RecordBegin(list);
+            list->SetDescriptorHeaps(1, &scene.heap);
+            ff7rt::gi::LightInputs li = in;
+            li.frame = 20000 + f;
+            li.out_pitch = width;
+            ff7rt::reflections::RecordRays(list, li, s);
+            ff7rt::reflections::RecordResolveTests(list, li, s, screen_out->GetGPUVirtualAddress());
+            ff7rt::probes::RecordEnd(list);
+          });
+          const std::vector<float> v = gpu.ReadArray<float>(screen_out, pixels * 4);
+          for (size_t p = 0; p < pixels; ++p) {
+            const float* t = v.data() + p * 4;
+            const float r = t[3] > 0 ? t[0] / t[3] : 0.0f;
+            const float g = t[3] > 0 ? t[1] / t[3] : 0.0f;
+            const float b = t[3] > 0 ? t[2] / t[3] : 0.0f;
+            const double y = Luminance(r, g, b);
+            sum[p] += y / kN;
+            sq[p] += y * y / kN;
+            if (y > mx[p]) mx[p] = y;
+            mean_rgb[p * 3 + 0] += r / kN;
+            mean_rgb[p * 3 + 1] += g / kN;
+            mean_rgb[p * 3 + 2] += b / kN;
+            if (f == 0) {
+              f0_rgb[p * 3 + 0] = r;
+              f0_rgb[p * 3 + 1] = g;
+              f0_rgb[p * 3 + 2] = b;
+            }
+            if (fits[p] && y > 50.0) {
+              const bool is_char = !facing.empty() && facing[p * 3 + 1] > 1.5f;
+              const float met = p * 4 + 2 < gb_b.size() ? gb_b[p * 4 + 2] / 255.0f : 0.0f;
+              const float rough = p * 4 < gb_b.size() ? gb_b[p * 4] / 255.0f : 1.0f;
+              if (is_char && met > 0.5f)
+                ++sw_gt50;
+              else if (!is_char && rough < 0.4f)
+                ++sm_gt50;
+              else if (!is_char && rough >= 0.4f)
+                ++rg_gt50;
+            }
+          }
+        }
+        std::vector<double> sm_std, rg_std, sw_std;
+        double sm_sum = 0, rg_sum = 0, sw_sum = 0;
+        for (size_t p = 0; p < pixels; ++p) {
+          if (!fits[p]) continue;
+          const bool is_char = !facing.empty() && facing[p * 3 + 1] > 1.5f;
+          const float met = p * 4 + 2 < gb_b.size() ? gb_b[p * 4 + 2] / 255.0f : 0.0f;
+          const float rough = p * 4 < gb_b.size() ? gb_b[p * 4] / 255.0f : 1.0f;
+          const double em_sd = std::sqrt(std::max(0.0, sq[p] - sum[p] * sum[p]));
+          const double rel = em_sd / std::max(sum[p], 0.05);
+          if (is_char && met > 0.5f) {
+            sw_std.push_back(rel);
+            sw_sum += sum[p];
+          } else if (!is_char && rough < 0.4f) {
+            sm_std.push_back(rel);
+            sm_sum += sum[p];
+          } else if (!is_char && rough >= 0.4f) {
+            rg_std.push_back(rel);
+            rg_sum += sum[p];
+          }
+        }
+        if (base_sm_sum == 0) {
+          base_sm_sum = std::max(sm_sum, 1e-9);
+          base_rg_sum = std::max(rg_sum, 1e-9);
+          base_sw_sum = std::max(sw_sum, 1e-9);
+        }
+        std::vector<double> ms;
+        for (int round = 0; round < 4; ++round) {
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            ff7rt::probes::RecordBegin(list);
+            list->SetDescriptorHeaps(1, &scene.heap);
+            for (uint32_t f = 0; f < 16; ++f) {
+              ff7rt::gi::LightInputs li = in;
+              li.frame = 22000 + round * 16 + f;
+              li.out_pitch = width;
+              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2);
+              ff7rt::reflections::RecordRays(list, li, s);
+              ff7rt::reflections::RecordResolveTests(list, li, s, screen_out->GetGPUVirtualAddress());
+              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2 + 1);
+            }
+            ff7rt::probes::RecordEnd(list);
+            list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 32, stamps, 0);
+          });
+          const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 32);
+          double m = 0;
+          for (uint32_t f = 0; f < 16; ++f) m += static_cast<double>(t[f * 2 + 1] - t[f * 2]) * 1000.0 / ticks / 16;
+          if (round > 0) ms.push_back(m);
+        }
+        std::printf("EM_REFL %-7s | sm=%.2fx noise=%.3f/%.3f >50=%6zu | rg=%.2fx noise=%.3f/%.3f >50=%6zu | "
+                    "sw=%.2fx noise=%.3f/%.3f >50=%5zu | %.3f ms\n",
+                    c.name, sm_sum / base_sm_sum, Percentile(sm_std, 0.5), Percentile(sm_std, 0.9), sm_gt50,
+                    rg_sum / base_rg_sum, Percentile(rg_std, 0.5), Percentile(rg_std, 0.9), rg_gt50,
+                    sw_sum / base_sw_sum, Percentile(sw_std, 0.5), Percentile(sw_std, 0.9), sw_gt50,
+                    Percentile(ms, 0.5));
+        if (std::string(c.name) == "no_em" || std::string(c.name) == "em_k8" || std::string(c.name) == "em_k32" ||
+            std::string(c.name) == "em_raw") {
+          WritePfm(emissive_test + "_" + c.name + "_f0.pfm", width, height, f0_rgb);
+          WritePfm(emissive_test + "_" + c.name + "_mean.pfm", width, height, mean_rgb);
+        }
+      }
+      reflect_zeros->Release();
+      ff7rt::reflections::Shutdown();
+    }
+    stamps->Release();
+    queries->Release();
+    fin_pso->Release();
+    fin_root->Release();
+    screen_pass.Shutdown();
+    sc_tex->Release();
     return 0;
   }
   if (rr_profile) {

@@ -13,7 +13,8 @@
 // Every read and write is checked against those sizes (and alpha.hlsli's limits) first.
 // SPDX-License-Identifier: MIT
 
-static const uint kSectionBytes = 32, kSectionSumScale = 1024, kSampleGrid = 16;
+static const uint kSectionBytes = 64, kSectionSumScale = 1024, kSampleGrid = 16;
+static const uint kEmissiveSumScale = 16, kEmissiveGrid = 4;
 static const uint kSectionRecordKind = 2;  // AlbedoRecords: a section's record (survey.hpp kAlbedoSection)
 
 // When `pixel` is this pass's cell of the grid over the view rect: a ray from the camera to the depth's surface (the

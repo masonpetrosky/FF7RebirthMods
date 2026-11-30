@@ -225,6 +225,10 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_rr_rough_one_hit.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "ao_rays") {
     *out = static_cast<int>(g_rr_ao_rays.load(std::memory_order_relaxed));
+  } else if (name == "emissive") {
+    *out = g_emissive_reflections.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "emissive_k") {
+    *out = static_cast<int>(g_emissive_k.load(std::memory_order_relaxed));
   } else if (name == "rr_diag") {
     *out = static_cast<int>(g_rr_diag.load(std::memory_order_relaxed));
   } else if (name == "quality") {
@@ -273,6 +277,11 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_rough_one_hit = value != 0;
   } else if (name == "ao_rays") {
     g_rr_ao_rays = static_cast<uint32_t>(std::clamp(value, 1, 16));
+  } else if (name == "emissive") {
+    g_emissive_reflections = value != 0;
+    g_manager.SetWantNonCasterProps(g_reflections_enabled && g_emissive_reflections.load(std::memory_order_relaxed));
+  } else if (name == "emissive_k") {
+    g_emissive_k = static_cast<uint32_t>(std::clamp(value, 0, 255));
   } else if (name == "rr_diag") {
     g_rr_diag = static_cast<uint32_t>(std::clamp(value, 0, 63));
   } else if (name == "quality") {
@@ -373,6 +382,7 @@ void OnInitDevice(device* dev) {
       g_manager_ready = true;
       SceneOnForOurs();
       if (g_settings.frame_scene) {
+        g_manager.SetWantNonCasterProps(g_reflections_enabled && g_emissive_reflections.load(std::memory_order_relaxed));
         std::string pass_error;
         std::lock_guard lock(g_screen_mutex);
         if (g_screen_pass.Initialize(native, &pass_error))
@@ -857,7 +867,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     }
     if (g_gi_enabled && g_reflections_enabled) {
       // Stage 6's reflections: the game's SSR draws, our rays at SampleGI and the rest at the composite, those skipped.
-      static uint64_t last_ssr = 0, last_rays = 0, last_resolves = 0, last_skipped = 0;
+      static uint64_t last_ssr = 0, last_rays = 0, last_resolves = 0, last_skipped = 0, last_emissive = 0;
       std::string reflect_why, specular_why;
       {
         std::lock_guard lock(g_reflections_mutex);
@@ -865,16 +875,18 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
         specular_why = g_specular_why;
       }
       const uint64_t ssr = g_ssr_draws.load(), rays = g_reflection_rays.load(), resolves = g_reflection_resolves.load(),
-                     skipped = g_reflections_skipped.load();
+                     skipped = g_reflections_skipped.load(), emissive_p = g_emissive_passes.load();
       snprintf(line, sizeof(line),
-               "Reflections (stage 6) %s: the game's SSR draws %llu, our rays %llu, ours into its SSR texture %llu, "
-               "skipped %llu%s%s. Pipelines: the game's SSR %u; composite clones with the specular path %u, refused "
-               "it %u%s%s.",
+               "Reflections (stage 6) %s (emissive %s, %llu passes): the game's SSR draws %llu, our rays %llu, ours "
+               "into its SSR texture %llu, skipped %llu%s%s. Pipelines: the game's SSR %u; composite clones with the "
+               "specular path %u, refused it %u%s%s.",
                !ProbesMode()                      ? "off (they need GiMode 3 or 4)"
                : g_reflections_failed.load()      ? "not available"
                : !g_gi_on                         ? "the game's (with the game's ambient light)"
                : g_reflections_on                 ? "ours"
                                                   : "the game's",
+               g_emissive_reflections.load(std::memory_order_relaxed) ? "on" : "off",
+               static_cast<unsigned long long>(emissive_p - last_emissive),
                static_cast<unsigned long long>(ssr - last_ssr), static_cast<unsigned long long>(rays - last_rays),
                static_cast<unsigned long long>(resolves - last_resolves),
                static_cast<unsigned long long>(skipped - last_skipped), reflect_why.empty() ? "" : " (last: ",
@@ -886,6 +898,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       last_rays = rays;
       last_resolves = resolves;
       last_skipped = skipped;
+      last_emissive = emissive_p;
     }
     {
       // Stage 5's lamps: the window's most drawn and kept, the drops, the draws and reads.
@@ -1013,6 +1026,8 @@ void Initialize(HMODULE module) {
   g_rr_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormHits", 2), 1, 2));
   g_rr_rough_one_hit = ReadIniInt(L"RrRoughOneHit", 1) != 0;
   g_rr_ao_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrAoRays", 1), 1, 16));
+  g_emissive_reflections = ReadIniInt(L"EmissiveReflections", 1) != 0;
+  g_emissive_k = static_cast<uint32_t>(std::clamp(ReadIniInt(L"EmissiveReflectionsCap", 0), 0, 255));
   g_rr_restir = ReadIniInt(L"RrFormRestir", 0) != 0;
   g_rr_restir_key = std::clamp(ReadIniInt(L"RrRestirKey", 0), 0, 255);
   g_rr_guided = ReadIniInt(L"RrFormGuided", 0) != 0;

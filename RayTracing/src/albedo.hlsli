@@ -10,7 +10,7 @@
 //                                     // kAlbedoSection | slot
 //   ByteAddressBuffer AlbedoTiles;    // kAlbedoTileBytes a tile: per texel the base colour sRGB-encoded, 8 bits a
 //                                     // channel, metallic in the top 8 bits, row-major
-//   ByteAddressBuffer SectionAlbedo;  // section_albedo.hlsli's slots (32 bytes: the average, linear, and its weight)
+//   ByteAddressBuffer SectionAlbedo;  // section_albedo.hlsli's slots (64 bytes: albedo average+sums, emissive average+sums)
 //   uint albedo_tiles, section_slots; // their counts
 // The reads are checked against the buffers' sizes as alpha.hlsli's are (a read that would leave its buffer is not
 // made: the neutral grey instead).
@@ -44,7 +44,7 @@ float3 HitAlbedo(uint instance_id, uint geometry, uint primitive, float2 bary) {
   const uint kind = record >> 30, index = record & 0x3FFFFFFFu;
   if (kind == kAlbedoKindSection) {
     if (index >= section_slots) return kNeutralAlbedo;
-    const float4 average = asfloat(SectionAlbedo.Load4(index * 32));
+    const float4 average = asfloat(SectionAlbedo.Load4(index * 64));
     return average.w > 0 ? average.rgb : kNeutralAlbedo;
   }
   if (kind != kAlbedoKindTile || index >= albedo_tiles) return kNeutralAlbedo;
@@ -66,7 +66,7 @@ float3 HitAlbedoFast(uint instance_id, uint geometry, uint primitive, float2 bar
   const uint kind = record >> 30, index = record & 0x3FFFFFFFu;
   if (kind == kAlbedoKindSection) {
     if (index >= section_slots) return kNeutralAlbedo;
-    const float4 average = asfloat(SectionAlbedo.Load4(index * 32));
+    const float4 average = asfloat(SectionAlbedo.Load4(index * 64));
     return average.w > 0 ? average.rgb : kNeutralAlbedo;
   }
   if (kind != kAlbedoKindTile || index >= albedo_tiles) return kNeutralAlbedo;
@@ -78,4 +78,14 @@ float3 HitAlbedoFast(uint instance_id, uint geometry, uint primitive, float2 bar
   const float4 q = float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) * (1.0 / 255.0);
   const float3 lin = q.rgb * (q.rgb * (0.305306011 * q.rgb + 0.682171111) + 0.012522878);
   return lin * (1 - q.a);
+}
+
+// Learned average emitted radiance (linear absolute nits) for a character/prop section; 0 for environment or unlit.
+float3 HitEmissive(uint instance_id, uint geometry) {
+  const uint record = HitAlbedoRecord(instance_id, geometry);
+  if ((record >> 30) != kAlbedoKindSection) return 0;
+  const uint index = record & 0x3FFFFFFFu;
+  if (index >= section_slots) return 0;
+  const float4 em = asfloat(SectionAlbedo.Load4(index * 64 + 32));
+  return em.w > 0 ? em.rgb : 0;
 }

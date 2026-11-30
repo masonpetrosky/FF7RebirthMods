@@ -203,6 +203,9 @@ inline int g_rr_form_key = 0;
 inline std::atomic<uint32_t> g_rr_hits{2};
 inline std::atomic<bool> g_rr_rough_one_hit{true};
 inline std::atomic<uint32_t> g_rr_ao_rays{1};
+inline std::atomic<bool> g_emissive_reflections{true};
+inline std::atomic<uint32_t> g_emissive_k{0};  // 0: default roughness-aware cap (16); 255: unclamped
+inline std::atomic<uint64_t> g_emissive_passes{0};
 // The RR form's ambient light by ReSTIR GI (RrFormRestir=1; docs/plan.md, stage 6, "ReSTIR GI for the RR form"): each
 // pixel's ray kept and reused over frames and neighbours (unbiased, the noise 0.5x the plain rays' offline, but after
 // Ray Reconstruction it flickers more than they do in game: session 53); 0, the default: each pixel's own ray alone.
