@@ -4214,6 +4214,32 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
       (**-0.234 ms**), combined **`-0.579 ms`**.
     - `tools/run_tests.sh --gbv` + `tools/test_baseline.py diff`: **25/25 PASS, 25/25 exact match to baseline**, plus
       0 debug-layer errors on `9367` `--floor --gbv` & `--sword-test --gbv`.
+- *Session 67 (2026-11-30, build 36 34f53b7; `captures/session67`: 64 native 4K HDR10 running frames across 4 steps:
+  `run_b36` [`ao_rays=1`], `run_b36_ao2` [`ao_rays=2`], `run_b36_h1` [`rr_hits=1, ao_rays=1`], `run_game`;
+  `s67_overview.png`, `s67_cloud_1to1_f8.png`, `s67_4steps_4frames.png`, `s67_sword_1to1.png`; `GpuCrashReport=0`).*
+  Build 36 cut crowded-hallway CPU callback overhead by ~40% (and lock hold time by ~2.5-2.8x) while halving RR AO
+  GPU cost with zero visual regression:
+  - **Crowded ship hallway running (`16:16:11`, 0 sky, 1,110 skinned + 372 GPU scene; `16:16:21` capture window, 1,780
+    skinned + 504 GPU scene):**
+    - FPS: **`45.3 FPS`** (vs session 66's `41.6-42.4 FPS` and session 65's `33.3-41.4 FPS`).
+    - Add-on CPU callbacks: **`2.403-2.462 ms/frame`** (vs session 66's `3.76-4.50 ms`, **`-1.3 to -2.0 ms` saved**):
+      `list closes 675-765 us` total (`267-268 us` under lock vs `~750 us` prior), `char/prop draws 474-557 us` (~2x
+      faster), `light draws 758-930 us`.
+    - Add-on GPU time: **`10.638 ms`** (`AO 0.608 ms` vs `1.00-1.11 ms` [-45%], `characters & props 0.598 ms`,
+      `PixelLight 5.202 ms`, `Reflections 2.893 ms [2.774 + 0.119]`, `sun 0.200 ms`).
+  - **Crowded outdoor deck (`16:16:41`, 48,312 sky, 1,779 skinned + 452 GPU scene):** **`49.6 FPS`**, CPU callbacks
+    **`2.942 ms`** (`list closes 918 us` / `329 us` locked), GPU **`8.413 ms`** (`AO 0.509 ms`, `PixelLight 3.542 ms`,
+    `Reflections 2.159 ms`, `chars & props 0.780 ms`).
+  - **Ship corridor & indoor hallway (`16:16:31` & `16:16:51`, 634-837 skinned, 1,130 char instances):**
+    **`58.9-59.3 FPS`**, CPU callbacks **`1.325-1.922 ms`** (`list closes 343-621 us` / `168-259 us` locked), GPU
+    **`6.743-7.060 ms`** (`AO 0.380-0.436 ms`, `PixelLight 3.106-3.373 ms`, `Reflections 1.743-1.785 ms`, `chars &
+    props 0.401-0.446 ms`, `sun 0.068-0.191 ms`).
+  - **Stability & accuracy:** Depth check **`97.8-100.0%`** within 1%, `0` unstaged / `0` dropped / `0` stale decodes /
+    `0` guards / `0` errors / `0` GPU faults with `GpuCrashReport=0`.
+  - **Visuals (1:1 native 4K inspection):** `run_b36` (`ao_rays=1`) and `run_b36_ao2` (`ao_rays=2`) are visually
+    indistinguishable across contact shadows, corners, NPC clothes/faces, and floors; Cloud's swinging sword remains
+    razor-clean smooth steel-grey with zero fireflies or streaks across `run_b36`, `run_b36_ao2`, and `run_b36_h1`;
+    matte character faces/hair/clothes show zero speckling from stochastic far-field.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
