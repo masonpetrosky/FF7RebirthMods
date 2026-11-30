@@ -27,6 +27,11 @@ std::string KeyName(int vk) {
     case VK_END: return "End";
     case VK_PRIOR: return "Page Up";
     case VK_NEXT: return "Page Down";
+    case VK_PAUSE: return "Pause";
+    case VK_SCROLL: return "Scroll Lock";
+    case VK_OEM_4: return "[";
+    case VK_OEM_5: return "\\";
+    case VK_OEM_6: return "]";
     default: break;
   }
   if (vk >= VK_F1 && vk <= VK_F24) return "F" + std::to_string(vk - VK_F1 + 1);
@@ -37,7 +42,10 @@ std::string KeyName(int vk) {
 }  // namespace
 
 void OnReshadeOverlay(effect_runtime*) {
-  if (!g_show_state) return;
+  // Hide our overlay during swapchain frame capture so recorded frames stay clean.
+  if (g_frame_capture.HideOverlay()) return;
+  const std::string capture_status = g_frame_capture.StatusText();
+  if (!g_show_state && capture_status.empty()) return;
   const char* sun = !g_screen_ready ? "not available" : g_sun_enabled ? "ours" : "the game's";
   const char* ao = !g_screen_ready ? "not available" : g_ao_enabled ? "ours" : "the game's";
   static const char* const kQualityLabels[kQualities] = {"ours (low)", "ours (medium)", "ours (high)", "ours (ultra)"};
@@ -65,54 +73,60 @@ void OnReshadeOverlay(effect_runtime*) {
                                  ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav |
                                  ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
   if (ImGui::Begin("##FF7RebirthRayTracingState", nullptr, flags)) {
-    ImGui::TextUnformatted("Ray tracing");
-    // Three columns, each as wide as its widest text and a gap (session 39: the key ran into "ours (the probes)").
-    const int rows = g_gi_enabled ? (reflections_row ? 4 : 3) : 2;
-    const char* whats[4] = {"Sun shadows", "AO", "Ambient light", "Reflections"};
-    const char* states[4] = {sun, ao, ambient, reflections};
-    const int keys[4] = {g_sun_key, g_ao_key, g_gi_key, g_reflections_key};
-    float what_width = 0, state_width = 0;
-    for (int i = 0; i < rows; ++i) {
-      what_width = std::max(what_width, ImGui::CalcTextSize(whats[i]).x);
-      state_width = std::max(state_width, ImGui::CalcTextSize(states[i]).x);
+    if (g_show_state) {
+      ImGui::TextUnformatted("Ray tracing");
+      // Three columns, each as wide as its widest text and a gap (session 39: the key ran into "ours (the probes)").
+      const int rows = g_gi_enabled ? (reflections_row ? 4 : 3) : 2;
+      const char* whats[4] = {"Sun shadows", "AO", "Ambient light", "Reflections"};
+      const char* states[4] = {sun, ao, ambient, reflections};
+      const int keys[4] = {g_sun_key, g_ao_key, g_gi_key, g_reflections_key};
+      float what_width = 0, state_width = 0;
+      for (int i = 0; i < rows; ++i) {
+        what_width = std::max(what_width, ImGui::CalcTextSize(whats[i]).x);
+        state_width = std::max(state_width, ImGui::CalcTextSize(states[i]).x);
+      }
+      const float gap = ImGui::GetFontSize();
+      for (int i = 0; i < rows; ++i) {
+        ImGui::TextUnformatted(whats[i]);
+        ImGui::SameLine(what_width + gap);
+        ImGui::TextUnformatted(states[i]);
+        ImGui::SameLine(what_width + state_width + 2 * gap);
+        ImGui::TextUnformatted(keys[i] != 0 ? KeyName(keys[i]).c_str() : "no key");
+      }
+      if (unfit && any_ours) ImGui::TextUnformatted("This view: the game's (our scene does not fit it)");
+      // "Every effect as NVIDIA intends" (docs/plan.md): which of ours run in the RR form now (its own key's row).
+      if (g_rr_effects != 0 && g_rr_form.load(std::memory_order_relaxed)) {
+        std::string line = "RR form:";
+        if (g_rr_effects & kRrSun) line += " sun";
+        if (g_rr_effects & kRrAo) line += " AO";
+        if (g_rr_effects & kRrAmbient) line += " ambient";
+        if (g_rr_effects & kRrReflections) line += " reflections";
+        line += g_rr_hits <= 1 ? " (one bounce" : " (two bounces";
+        line += !(g_rr_effects & kRrAmbient)                   ? ")"
+                : g_rr_restir.load(std::memory_order_relaxed)   ? ", ReSTIR GI)"
+                : g_rr_guided.load(std::memory_order_relaxed) && g_rr_hits >= 2 ? ", guided rays)"
+                : g_rr_character_on.load(std::memory_order_relaxed) && g_rr_character_reach > 0
+                    ? ", characters' far field cached"
+                    : "";
+        if ((g_rr_effects & kRrAmbient) && !g_rr_restir.load(std::memory_order_relaxed) &&
+            !(g_rr_guided.load(std::memory_order_relaxed) && g_rr_hits >= 2))
+          line += std::string(g_rr_floor.load(std::memory_order_relaxed) ? ", the bake's level)" : ")");
+        if (g_rr_form_key != 0) line += "   " + KeyName(g_rr_form_key);
+        ImGui::TextUnformatted(line.c_str());
+      } else if (g_rr_effects != 0 && g_rr_form_key != 0) {
+        ImGui::TextUnformatted(("RR form: off (today's)   " + KeyName(g_rr_form_key)).c_str());
+      }
+      const uint32_t state = g_probes_test_state.load(std::memory_order_relaxed);
+      if (g_probes_test_key != 0 && state != kProbesTestDefault)
+        ImGui::TextUnformatted(state == kProbesTestBuild7       ? "Probes test: build 7's rules"
+                               : state == kProbesTestEveryProbe ? "Probes test: every probe (DDGI's)"
+                               : state == kProbesTestShare      ? "Probes test: their share behind the surface shown"
+                                                                : "Probes test: no lamps in the probes");
     }
-    const float gap = ImGui::GetFontSize();
-    for (int i = 0; i < rows; ++i) {
-      ImGui::TextUnformatted(whats[i]);
-      ImGui::SameLine(what_width + gap);
-      ImGui::TextUnformatted(states[i]);
-      ImGui::SameLine(what_width + state_width + 2 * gap);
-      ImGui::TextUnformatted(keys[i] != 0 ? KeyName(keys[i]).c_str() : "no key");
-    }
-    if (unfit && any_ours) ImGui::TextUnformatted("This view: the game's (our scene does not fit it)");
-    // "Every effect as NVIDIA intends" (docs/plan.md): which of ours run in the RR form now (its own key's row).
-    if (g_rr_effects != 0 && g_rr_form.load(std::memory_order_relaxed)) {
-      std::string line = "RR form:";
-      if (g_rr_effects & kRrSun) line += " sun";
-      if (g_rr_effects & kRrAo) line += " AO";
-      if (g_rr_effects & kRrAmbient) line += " ambient";
-      if (g_rr_effects & kRrReflections) line += " reflections";
-      line += g_rr_hits <= 1 ? " (one bounce" : " (two bounces";
-      line += !(g_rr_effects & kRrAmbient)                   ? ")"
-              : g_rr_restir.load(std::memory_order_relaxed)   ? ", ReSTIR GI)"
-              : g_rr_guided.load(std::memory_order_relaxed) && g_rr_hits >= 2 ? ", guided rays)"
-              : g_rr_character_on.load(std::memory_order_relaxed) && g_rr_character_reach > 0
-                  ? ", characters' far field cached"
-                  : "";
-      if ((g_rr_effects & kRrAmbient) && !g_rr_restir.load(std::memory_order_relaxed) &&
-          !(g_rr_guided.load(std::memory_order_relaxed) && g_rr_hits >= 2))
-        line += std::string(g_rr_floor.load(std::memory_order_relaxed) ? ", the bake's level)" : ")");
-      if (g_rr_form_key != 0) line += "   " + KeyName(g_rr_form_key);
-      ImGui::TextUnformatted(line.c_str());
-    } else if (g_rr_effects != 0 && g_rr_form_key != 0) {
-      ImGui::TextUnformatted(("RR form: off (today's)   " + KeyName(g_rr_form_key)).c_str());
-    }
-    const uint32_t state = g_probes_test_state.load(std::memory_order_relaxed);
-    if (g_probes_test_key != 0 && state != kProbesTestDefault)
-      ImGui::TextUnformatted(state == kProbesTestBuild7       ? "Probes test: build 7's rules"
-                             : state == kProbesTestEveryProbe ? "Probes test: every probe (DDGI's)"
-                             : state == kProbesTestShare      ? "Probes test: their share behind the surface shown"
-                                                              : "Probes test: no lamps in the probes");
+    if (!capture_status.empty())
+      ImGui::TextUnformatted(capture_status.c_str());
+    else if (g_show_state && g_capture_key != 0)
+      ImGui::TextUnformatted(("Frame capture: ready   " + KeyName(g_capture_key)).c_str());
   }
   ImGui::End();
 }

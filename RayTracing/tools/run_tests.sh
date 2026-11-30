@@ -71,6 +71,7 @@ r probes ./build/probes_test.exe $C/survey_reference_f8775 $C/depth_f8775 \
   $C/composite_f8775/eid_14538/manifest.txt $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin "$D" \
   --more-chains "$MORE" "$@"
 r pass_times ./build/pass_times_test.exe
+r frame_capture ./build/frame_capture_test.exe "$@"
 r view_layout ./build/view_layout_test.exe "$D" $C
 # Stage 5's lamps on the CPU (tools/rdc_lights.py's folders of Kalm and the market): the light draws recognized and read
 # as RenderDoc reads them, the kept list's rules. (The probes' lamp checks, probes_test --lamps captures/lights_f8775,

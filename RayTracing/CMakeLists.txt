@@ -199,7 +199,7 @@ target_include_directories(ff7rt_dxc PUBLIC src PRIVATE third_party/dxc)
 
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
-            src/addon_overlay.cpp
+            src/addon_overlay.cpp src/frame_capture.cpp
             src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/screen_probes.cpp
@@ -334,3 +334,6 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp)
 gpu_test(probes_test tests/probes_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
          src/gi.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/screen_probes.cpp src/reflections.cpp)
+
+# Offline GPU check of the native swapchain A/B frame capturer (tests/frame_capture_test.cpp).
+gpu_test(frame_capture_test tests/frame_capture_test.cpp src/frame_capture.cpp)

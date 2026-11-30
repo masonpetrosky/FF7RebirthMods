@@ -173,6 +173,98 @@ float ReadIniFloat(const wchar_t* key, float fallback) {
   return end != text ? value : fallback;
 }
 
+std::string ReadIniString(const wchar_t* key) {
+  wchar_t text[2048] = {};
+  const DWORD n = GetPrivateProfileStringW(L"FF7RebirthRayTracing", key, L"", text, 2048, g_ini_path.c_str());
+  if (n == 0) return {};
+  const int bytes = WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(n), nullptr, 0, nullptr, nullptr);
+  if (bytes <= 0) return {};
+  std::string out(static_cast<size_t>(bytes), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(n), out.data(), bytes, nullptr, nullptr);
+  return out;
+}
+
+const char* ColorSpaceName(color_space cs) {
+  switch (cs) {
+    case color_space::srgb: return "srgb";
+    case color_space::scrgb: return "scrgb";
+    case color_space::hdr10_pq: return "hdr10_pq";
+    case color_space::hdr10_hlg: return "hdr10_hlg";
+    default: return "unknown";
+  }
+}
+
+bool CaptureGetToggle(const std::string& name, int* out) {
+  if (name == "sun") {
+    *out = g_sun_enabled.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "ao") {
+    *out = g_ao_enabled.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "gi") {
+    *out = g_gi_on.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "reflections") {
+    *out = g_reflections_on.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "rr_form") {
+    *out = g_rr_form.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "rr_restir") {
+    *out = g_rr_restir.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "rr_guided") {
+    *out = g_rr_guided.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "rr_character") {
+    *out = g_rr_character_on.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "rr_floor") {
+    *out = g_rr_floor.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "detail") {
+    *out = g_rr_detail.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "detail_view") {
+    *out = g_rr_detail_view.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "quality") {
+    *out = static_cast<int>(g_ambient_quality.load(std::memory_order_relaxed));
+  } else if (name == "probes_test") {
+    *out = static_cast<int>(g_probes_test_state.load(std::memory_order_relaxed));
+  } else {
+    return false;
+  }
+  return true;
+}
+
+bool CaptureSetToggle(const std::string& name, int value) {
+  if (name == "sun") {
+    g_sun_enabled = value != 0;
+    SceneOnForOurs();
+  } else if (name == "ao") {
+    g_ao_enabled = value != 0;
+    SceneOnForOurs();
+  } else if (name == "gi") {
+    if (g_gi_enabled) {
+      g_gi_on = value != 0;
+      SceneOnForOurs();
+    }
+  } else if (name == "reflections") {
+    g_reflections_on = value != 0;
+  } else if (name == "rr_form") {
+    g_rr_form = value != 0;
+  } else if (name == "rr_restir") {
+    g_rr_restir = value != 0;
+  } else if (name == "rr_guided") {
+    g_rr_guided = value != 0;
+  } else if (name == "rr_character") {
+    g_rr_character_on = value != 0;
+  } else if (name == "rr_floor") {
+    g_rr_floor = value != 0;
+  } else if (name == "detail") {
+    g_rr_detail = value != 0;
+  } else if (name == "detail_view") {
+    g_rr_detail_view = value != 0;
+  } else if (name == "quality") {
+    g_ambient_quality = static_cast<uint32_t>(std::clamp(value, 0, static_cast<int>(kQualities) - 1));
+  } else if (name == "probes_test") {
+    g_probes_test_state = static_cast<uint32_t>(std::clamp(value, 0, static_cast<int>(kProbesTestStates) - 1));
+  } else {
+    return false;
+  }
+  return true;
+}
+
 float g_saved_sky[3] = {};  // LastSky as read at the start or written since
 
 // LastSky in the ini: the fitted sky's three channels in nits, carried from one run of the game to the next (docs/plan.md,
@@ -322,6 +414,7 @@ void OnInitDevice(device* dev) {
 
 void OnDestroyDevice(device*) {
   SaveLastSky();  // the last fitted sky, for the next run
+  g_frame_capture.Shutdown();
   if (g_watcher != nullptr) {
     g_watcher->Stop();
     delete g_watcher;
@@ -373,7 +466,7 @@ bool KeyPressed(int vk, bool& was_down) {
   return process == GetCurrentProcessId();
 }
 
-void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
+void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, uint32_t, const rect*) {
   // The keys first: the manager plans the next frame's work at the present.
   static bool sun_key_down = false, ao_key_down = false, gi_key_down = false;
   if (g_gi_enabled && KeyPressed(g_gi_key, gi_key_down)) {
@@ -464,6 +557,34 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
         : state == kProbesTestShare      ? "The probes' test state: the share of the weight behind the surface shown "
                                            "as a grey."
                                          : "The probes' test state: the lamps left out of the probes' rays.");
+  }
+  static bool capture_key_down = false;
+  if (g_capture_key != 0 && KeyPressed(g_capture_key, capture_key_down)) {
+    if (g_frame_capture.Active()) {
+      g_frame_capture.Cancel("cancelled by CaptureKey");
+    } else {
+      // Re-read DumpFolder and CaptureSequence from the ini on trigger so test sequences can change between runs.
+      wchar_t folder_buf[MAX_PATH] = {};
+      GetPrivateProfileStringW(L"FF7RebirthRayTracing", L"DumpFolder", L"", folder_buf, MAX_PATH, g_ini_path.c_str());
+      const fs::path folder = folder_buf[0] != 0 ? fs::path(folder_buf) : g_dump_folder;
+      const std::string seq = ReadIniString(L"CaptureSequence");
+      ff7rt::frame_capture::Callbacks cb;
+      cb.get_toggle = CaptureGetToggle;
+      cb.set_toggle = CaptureSetToggle;
+      cb.log = [](bool is_error, const std::string& msg) {
+        Log(is_error ? reshade::log::level::warning : reshade::log::level::info, msg);
+      };
+      std::string err;
+      g_frame_capture.Start(folder, seq.empty() ? g_capture_sequence : seq, FF7RT_COMMIT, std::move(cb), &err);
+    }
+  }
+  if (g_frame_capture.Active() && queue != nullptr && sc != nullptr && sc->get_hwnd() != nullptr &&
+      queue->get_device() != nullptr && queue->get_device()->get_api() == device_api::d3d12 &&
+      (static_cast<uint32_t>(queue->get_type()) & static_cast<uint32_t>(command_queue_type::graphics)) != 0) {
+    auto* dev = reinterpret_cast<ID3D12Device*>(queue->get_device()->get_native());
+    auto* native_q = reinterpret_cast<ID3D12CommandQueue*>(queue->get_native());
+    auto* bb = reinterpret_cast<ID3D12Resource*>(sc->get_current_back_buffer().handle);
+    g_frame_capture.AtPresent(dev, native_q, bb, ColorSpaceName(sc->get_color_space()));
   }
   {
     const Timer timer(kCbPresent);
@@ -882,6 +1003,8 @@ void Initialize(HMODULE module) {
   g_rr_detail_key = std::clamp(ReadIniInt(L"RrDetailKey", 0), 0, 255);
   g_rr_detail_normal = std::clamp(ReadIniFloat(L"RrDetailNormal", 0.95f), 0.01f, 1.0f);
   g_rr_detail_view_key = std::clamp(ReadIniInt(L"RrDetailViewKey", 0), 0, 255);
+  g_capture_key = std::clamp(ReadIniInt(L"CaptureKey", 0), 0, 255);
+  g_capture_sequence = ReadIniString(L"CaptureSequence");
   g_normal_bias = std::clamp(ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
   g_normal_scale = std::clamp(ReadIniFloat(L"NormalScale", 0.002f), 0.0f, 0.1f);
   g_light_bias = std::clamp(ReadIniFloat(L"LightBias", 1.0f), 0.0f, 50.0f);

@@ -28,6 +28,7 @@
 #include "descriptors.hpp"
 #include "draw_pipelines.hpp"
 #include "dxil_names.hpp"
+#include "frame_capture.hpp"
 #include "game_passes.hpp"
 #include "gi.hpp"
 #include "lamps.hpp"
@@ -240,6 +241,11 @@ inline int g_rr_detail_key = 0;
 inline float g_rr_detail_normal = 0.95f;
 inline std::atomic<bool> g_rr_detail_view{false};
 inline int g_rr_detail_view_key = 0;
+// Native in-addon swapchain A/B frame capturer (frame_capture.hpp): CaptureKey starts or cancels CaptureSequence into
+// DumpFolder without needing an external screen grabber or synthetic keypresses.
+inline int g_capture_key = 0;
+inline std::string g_capture_sequence;
+inline ff7rt::frame_capture::Recorder g_frame_capture;
 inline bool RrForm(uint32_t effect) {
   return (g_rr_effects & effect) != 0 && g_rr_form.load(std::memory_order_relaxed);
 }
