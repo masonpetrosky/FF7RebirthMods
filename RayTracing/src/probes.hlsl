@@ -405,7 +405,7 @@ bool DetailPixel(uint2 pixel, float device_z, float3 n, float3 to_camera, float 
     const int2 q = clamp(int2(pixel) + int2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0), lo, hi);
     const float z = Depth.Load(int3(q, 0));
     if (!(z > 0)) return true;  // beside the sky
-    if (abs(z - device_z) > 0.05 * min(z, device_z)) return true;
+    if (device_z - z > 0.05 * z) return true;  // foreground silhouette only (reverse-Z: don't outline flat background behind poles/characters)
     float3 m = normalize(GBufferA.Load(int3(q, 0)).xyz * 2 - 1);
     if (dot(m, to_camera) < 0) m = -m;
     if (dot(m, n) < normal_cos) return true;
@@ -496,7 +496,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
     shown = character ? 1 : detail_on && DetailPixel(pixel, device_z, s.normal, to_camera, normal_cos) ? 2 : 0;
     if (shown != 0) {
       if (character_rays > 0) rays = character_rays;
-      if (reach_code > 0) reach = 25.0 * float(1u << (reach_code - 1));
+      if (character && reach_code > 0) reach = 25.0 * float(1u << (reach_code - 1));
       if (character) channel = 1;
     }
   }
@@ -701,7 +701,10 @@ float GuideFineShare(SurfaceRays s, uint k) {
   const uint rays = channel == 0 && detail_rays > 0 ? detail_rays
                   : character_rays > 0              ? character_rays
                                                     : max(rays_and_frame & 0xFFu, 1u);
-  const float reach = reach_code > 0 ? 25.0 * float(1u << (reach_code - 1)) : 0;
+  // Only moving characters (channel != 0, with their own floor channel 1) use reach=100 cm cascade far-field;
+  // static detail pixels share the environment's reach=0 integrator and floor channel 0 so edges/rivets/poles never
+  // pick up the cascades' +33-73% indoor bias or outline adjacent walls/floors.
+  const float reach = channel != 0 && reach_code > 0 ? 25.0 * float(1u << (reach_code - 1)) : 0;
   const bool floor_on = (rays_and_frame & 0x8000u) != 0;
   const uint diag = (samples_pitch >> 16) & 0x3Fu;
   const float3 ray_origin = SafeRayOrigin(s);

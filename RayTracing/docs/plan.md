@@ -4370,6 +4370,39 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
         (`rf_mix_211`) **`2.450 + 0.104 = 2.554 ms`** (vs `2.573 ms` in Build 37b — zero overhead).
       - `tools/run_tests.sh --gbv` (`207 s`, `-j 4`) + `tools/test_baseline.py diff`: **25/25 PASS, 25/25 exact match
         to baseline**.
+    - **In game (session 70, `captures/session70/`, 4K HDR10 with DLSS-RR, `a3a6d81`, `GpuCrashReport=0`):**
+      - **Stability & performance:** Zero GPU faults, zero errors, zero skipped passes; `RecordEmissive` ran on 100% of
+        emissive frames (`415/415`, `448/448`, `454/454`, `460/460`, `428/474` during `run_no_em`). Hallway ran
+        **41.5-47.4 FPS** (CPU callbacks **2.34-2.66 ms**, GPU **9.04-11.44 ms**: `AO+Emissive 0.75-0.83 ms`,
+        `PixelLight 3.90-5.59 ms`, `Reflections 2.69-3.19 ms`; depth check **97.6-98.7%** within 1%).
+      - **Cloud's bare right arm (`arm_f0_3x.png`, `s70_f0_center.png`):** 100% silky-smooth skin with zero orange
+        speckles across single-frame and 16-frame captures (user confirmed resolved).
+      - **Follow-up spotted by user in Session 70:** bright glowing outlines around poles, square rivets, and character
+        silhouettes (thin pole edges `+43-65%` brighter than adjacent wall, `2.77 / 3.82` vs `1.94 / 2.31` nits; bright
+        2-3 px rim around Cloud and NPCs on the floor/wall). Cross-checking Session 65 (`run_no_refl` vs `run_no_char`
+        vs `run_game`) and `9367` (`mask_view95.png` vs `b37c_floor_b.pfm`) isolated it 100% to `DetailPixel` using
+        `reach = 100 cm` (`ProbesIrradiance` cascades, `+33-73%` brighter indoors and pre-averaged vs 1-ray DLSS-RR
+        outlier clipping, plus environment `channel = 0` floor double-dipping) and flagging flat background pixels
+        behind foreground occluders (`abs(z - device_z)` in reverse-Z).
+  - **Build 37d (2026-11-30) — Eliminate bright outlines around poles, rivets, and characters:**
+    - `src/probes.hlsl` (`DetailPixel`, `PixelLight`, `PixelLightExtra`):
+      1. Restricted `reach` (`RrCharacterReach=3`, `100 cm` cascade far-field) to **moving characters only
+         (`channel != 0`)**, so static detail pixels share the exact same `reach = 0` integrator and `channel = 0`
+         floor as neighboring walls/floors (eliminating the `+33-73%` cascade bias and floor double-dipping on edges,
+         poles, and rivets while keeping Build 37c's character skin/arm fix 100% intact).
+      2. Changed `DetailPixel()`'s depth jump check to **foreground silhouettes only** (`device_z - z > 0.05 * z` in
+         reverse-Z) so flat background walls/floors behind poles and characters are never flagged or outlined.
+    - **Verified offline (`9367 --day-lamps captures/lights_f9367` + `tools/run_tests.sh --gbv`):**
+      - `9367 --floor 96 --floor-details --floor-detail-normal 0.95 --floor-reach 3 --floor-character-rays 4`:
+        - Same-surface `detail / env` median dropped from `6.754x` → **`1.685x`** (no floor) and `3.615x` → **`1.281x`**
+          (with floor, 4 rays vs 1 ray; `1.000x` with `detail=0`); all bright pole, pipe, rivet, plant, and character
+          outlines vanished (`b37c_vs_b37d_9367.png`).
+        - Character skin/hair/cloth (`models 3, 7, 8`): **100% bit-identical** to Build 37c (`0.334/0.499`,
+          `0.246/0.341`, `0.286/0.439`).
+      - `--rr-profile` (1080p median of 5 interleaved rounds): fixed `detail=1` (`pl_det95_d2`) **`3.851 ms`** (vs
+        `3.825 ms` in Build 37c); `detail=0` (`pl_no_det`) **`3.474 ms`** (**`-0.38 ms` faster** at 1080p).
+      - `tools/run_tests.sh --gbv` (`207 s`, `-j 4`) + `tools/test_baseline.py diff`: **25/25 PASS, 25/25 exact match
+        to baseline**.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
