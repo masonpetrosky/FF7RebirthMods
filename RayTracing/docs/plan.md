@@ -4272,6 +4272,34 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
       (`0.287/0.879` vs `0.287/0.873`, `>50` spikes `4,600` vs `4,553`).
     - `tools/run_tests.sh --gbv` + `tools/test_baseline.py diff`: **25/25 PASS, 25/25 exact match to baseline**, plus
       0 GBV errors on `9367 --emissive-test --gbv`.
+  - **In game (session 68, `captures/session68/`, 4K HDR10 with DLSS-RR, `GpuCrashReport=0`):**
+    - **Stability & performance:** Zero GPU faults, zero skipped passes, zero unstaged/dropped draws, zero non-caster
+      overflows; `RecordEmissive` ran on 100% of emissive-enabled frames (438-566 passes/10s), adding only ~0.18-0.20 ms
+      to the AO window at native 4K (`AO+Emissive 0.64-0.98 ms`), with static non-caster prop capture reducing skipped
+      non-caster draws from 60k-129k (session 67) down to 3k-27k (skinned non-casters only). Crowded ship hallway ran
+      **43.8-46.7 FPS** (CPU callbacks **2.33-2.99 ms**, GPU **10.50-11.59 ms**, depth check **98.9-99.9%** within 1%),
+      lighter corridor/hall **53.0-61.2 FPS** (CPU **1.74-2.08 ms**, GPU **6.72-8.22 ms**, depth check **97.9-99.0%**).
+    - **Visual & DLSS-RR torture-test findings (`run_b37` `k=16`, `run_b37_k32` `k=32`, `run_b37_h1` `rr_hits=1,k=16`,
+      `run_no_em` `emissive=0`, close-up downward view of Cloud's hair, metallic sword collar/Materia, dark wood pillar,
+      and carpet directly under overhead bulbs):**
+      1. `RecordEmissive` learned warm-gold bulb fixtures (`RGB=(105.2, 75.4, 33.1)`), brightening carpet (`+0.05` nits)
+         and upper hair (`5.42` vs `5.01` nits).
+      2. **Critical DLSS-RR finding — `k / alpha` cap is 10-25x too high on medium-rough surfaces (`r = 0.25-0.48`):**
+         GGX lobe solid angle scales as `alpha^2 = r^4`, not `alpha = r^2`. With `k / alpha`:
+         - Dark varnished wood pillar (`r ~0.35`, normal `0.84` nits, cap `131` nits) got single-frame `19-79 nit`
+           warm-gold bulb firefly pops (`52` firefly pixels at `k=16`, `48` at `k=32`, vs **`0`** in `run_no_em`).
+         - Cloud's brushed-metal sword collar (`r ~0.25-0.34`, cap `138-256` nits at `k=16`, `276-512` at `k=32`) got
+           dozens of pinpoint white-gold sparkles (`ff>10 = 435` at `k=16`, `627` at `k=32`, `895` at `h1`, vs **`52`**
+           in `run_no_em`).
+         - Cloud's hair (`kGameHair = 7`, `GameRoughness = 0.48`, cap `69.4` nits at `k=16`, `138.9` at `k=32`) suffered
+           severe DLSS-RR negative ringing / black pepper speckles (`dark<0.4*med = 1,262/f` at `k=16`, `1,661/f` at
+           `k=32`, `2,949/f` at `h1`, vs **`288/f`** completely clean in `run_no_em`; lower hair darkened `3.78 -> 3.13`).
+      3. **`RrFormHits=1` (`run_b37_h1`) rejected:** introduced visible blocky blotches on Cloud's flat sword blade and
+         doubled hair speckling vs `RrFormHits=2`.
+    - **Next step (Build 37b):** Replace `k / alpha` with physically exact inverse GGX solid-angle scaling
+      `k_eff / (alpha^2 + eps)` (preserving crisp `100-250 nit` bulb/neon reflections on mirror/glossy floors `r <= 0.15`
+      while dropping `r = 0.35` wood pillars 25x to `~5 nits`), explicitly disable emissive hits on hair (`kGameHair = 7`),
+      and apply a conservative cap on characters (`ReflectRrChar`) where DLSS-RR temporal history is weak.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
