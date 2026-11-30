@@ -217,6 +217,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_rr_detail.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "detail_view") {
     *out = g_rr_detail_view.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "rr_diag") {
+    *out = static_cast<int>(g_rr_diag.load(std::memory_order_relaxed));
   } else if (name == "quality") {
     *out = static_cast<int>(g_ambient_quality.load(std::memory_order_relaxed));
   } else if (name == "probes_test") {
@@ -255,6 +257,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_detail = value != 0;
   } else if (name == "detail_view") {
     g_rr_detail_view = value != 0;
+  } else if (name == "rr_diag") {
+    g_rr_diag = static_cast<uint32_t>(std::clamp(value, 0, 63));
   } else if (name == "quality") {
     g_ambient_quality = static_cast<uint32_t>(std::clamp(value, 0, static_cast<int>(kQualities) - 1));
   } else if (name == "probes_test") {

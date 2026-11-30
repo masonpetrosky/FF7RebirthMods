@@ -47,6 +47,9 @@ def pq_decode_nits(v):
     return 10000.0 * np.power(num / den, 1.0 / M1)
 
 
+PQ10_TO_NITS = pq_decode_nits(np.arange(1024, dtype=np.float64) / 1023.0).astype(np.float32)
+
+
 def bt2020_to_bt709(rgb2020):
     r = rgb2020[..., 0]
     g = rgb2020[..., 1]
@@ -85,12 +88,16 @@ def decode_frame_to_scrgb(buf, w, h, fmt, color_space):
         return rgb
     if fmt == DXGI_R10G10B10A2_UNORM:
         u = np.frombuffer(buf, np.uint32).reshape(h, w)
+        if color_space == "hdr10_pq":
+            rgb2020 = np.empty((h, w, 3), dtype=np.float32)
+            rgb2020[..., 0] = PQ10_TO_NITS[u & 0x3FF]
+            rgb2020[..., 1] = PQ10_TO_NITS[(u >> 10) & 0x3FF]
+            rgb2020[..., 2] = PQ10_TO_NITS[(u >> 20) & 0x3FF]
+            return bt2020_to_bt709(rgb2020) * (1.0 / 80.0)
         rgb = np.empty((h, w, 3), dtype=np.float32)
         rgb[..., 0] = (u & 0x3FF) * (1.0 / 1023.0)
         rgb[..., 1] = ((u >> 10) & 0x3FF) * (1.0 / 1023.0)
         rgb[..., 2] = ((u >> 20) & 0x3FF) * (1.0 / 1023.0)
-        if color_space == "hdr10_pq":
-            return bt2020_to_bt709(pq_decode_nits(rgb)) / 80.0
         return srgb_to_linear(rgb)
     if fmt in (DXGI_R8G8B8A8_UNORM, DXGI_R8G8B8A8_UNORM_SRGB, DXGI_B8G8R8A8_UNORM, DXGI_B8G8R8A8_UNORM_SRGB):
         rgba = np.frombuffer(buf, np.uint8).reshape(h, w, 4)

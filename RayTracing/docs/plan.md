@@ -3986,6 +3986,20 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   interleaved: the same cost (6.43 / 6.35 ms against 6.41 / 6.39), the level the same (0.988x / 0.987x the bake), the
   environment's noise 0.749 -> 0.717. Default 0.95; RrDetailViewKey (F24, tests) shows the detail pixels in game. Next:
   session 60 with build 29, the view at the palm wall (is the line flagged?) and F23 off and on.
+- *Session 60 (2026-11-29, build 30 e6f4e8a: build 29 plus native in-addon swapchain A/B frame capturer, `CaptureKey=220`
+  `\`, `CaptureSequence`, `src/frame_capture.*`, `tools/frame_capture.py`; `captures/session60`: 36 native 4K HDR10
+  `R10G10B10A2_UNORM` frames in 5.6 s, `detail_view_mean.png`, `corner_palm_1to1.png`).* `RrDetailNormal=0.95` flags
+  100% of the vertical corner bevel, upper ledge, bottom skirting bevel, rivets and palm (`detail_view_mean.png`). Yet
+  with `detail_on` (4 rays stopping at 1 m + cascades) against `detail_off` (1 ray all the way): the palm 0.719x (p99
+  0.354 -> 0.229, right frond tips gone), the bottom skirting p99 0.045 -> 0.024 (p99.9 0.468 -> 0.339, still pink),
+  upper rivets 0.889x, plain wall/floor controls 0.998x / 1.003x, and the vertical corner bevel 1.013x (ridge 43.1 ->
+  46.5 nits, steady across all 16 frames vs 1.02 nits on the flat wall). Cross-checking sessions 56 and 58
+  (`s58_diff_on_minus_off.png`, `s56_compare.png`): only the right wall (normals facing left/up-left) glows while the
+  identical left wall has zero glow; Screen Probes (`F18` off in session 56) still had pink rivets and skirting
+  (`ridge_mean = 12.7 nits`, max `105.7`); only the game's bake (`F2` off, `0.59 nits`) and DLSS SR (`F13` off in
+  session 58, `0.78 nits` vs `31.6` with RR on) suppressed it. Next: session 61 with build 31 (`rr_diag` term isolation
+  in `PixelLight`: `only_sun`, `only_lamps`, `only_sky`, `only_cascades`, `copy_bake`, `zero_light`, plus `world_probes`
+  and `game_gi`) to isolate which exact term creates the 46-nit pink bevel.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

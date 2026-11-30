@@ -493,6 +493,15 @@ float GuideFineShare(SurfaceRays s, uint k) {
   // Bits 8-15: DetailPixel's normal threshold, the cosine x 255 (0: 0.8).
   const uint normal_code = (samples_pitch >> 8) & 0xFFu;
   const float normal_cos = normal_code == 0 ? 0.8 : float(normal_code) / 255.0;
+  // Bits 16-21 (tests): term isolation (1 no sun, 2 no lamps, 4 no sky, 8 no cascades, 16 copy bake, 32 zero light).
+  const uint diag = (samples_pitch >> 16) & 0x3Fu;
+#if !ACCUMULATE
+  if ((diag & 48u) != 0) {
+    const float4 bake = EnvironmentIrradianceB[pixel];
+    EnvironmentIrradianceB[pixel] = float4((diag & 32u) != 0 ? float3(0, 0, 0) : bake.rgb, 2);
+    return;
+  }
+#endif
   uint shown = 0;  // samples_pitch's bit 1 (tests): the output shows 2 a detail pixel, 1 a character's
   if (character_rays > 0 || reach_code > 0 || floor_on) {
     RayQuery<RAY_FLAG_NONE> camera;
@@ -567,7 +576,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
     float first_t;
     float3 first_normal;
     sum += GatherRayAt(s.origin, s.bias, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state, first_t,
-                       first_normal, kStatic, true, reach);
+                       first_normal, kStatic, true, reach, diag & 15u);
     open += first_t < 0 || first_t > kFloorOcclusion ? 1 : 0;
 #endif
   }

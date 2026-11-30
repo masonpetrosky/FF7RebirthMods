@@ -458,7 +458,7 @@ void TagTerm(uint kind, uint hop, float3 term, float d) {
 // cascade holds that point, the ray traced on.
 float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state,
                    out float first_t, out float3 first_normal, uint first_mask = kStatic, bool first_sky = true,
-                   float first_reach = 0) {
+                   float first_reach = 0, uint diag_skip = 0) {
 #if GATHER_TAG
   g_tag_kind = 0;
   g_tag_hop = 0;
@@ -489,6 +489,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       }
     }
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT && h == 0 && reach > 0 && reach < max_distance) {
+      if ((diag_skip & 8u) != 0) break;
       float3 far;
       if (ProbesIrradiance(origin + direction * reach - pre, direction, -direction, direction, far, true, false)) {
         radiance += weight * far;
@@ -499,9 +500,9 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       continue;
     }
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
-      if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky;
+      if (sky_on != 0 && (diag_skip & 4u) == 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky;
 #if GATHER_TAG
-      if (sky_on != 0 && (h > 0 || first_sky)) TagTerm(2, h, weight * SkyShare(direction) * sky, 0);
+      if (sky_on != 0 && (diag_skip & 4u) == 0 && (h > 0 || first_sky)) TagTerm(2, h, weight * SkyShare(direction) * sky, 0);
 #endif
       break;
     }
@@ -526,9 +527,10 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     bool marked = false;
     const float3 lamps = (skip & 2) != 0 ? 0 : LampsOverPi(hit, normal, bias, kStatic, pre, marked);
 #else
-    const float3 sun = HitSunOverPi(query, ray.Direction, hit, bias, kStatic, normal, albedo);
+    float3 sun = HitSunOverPi(query, ray.Direction, hit, bias, kStatic, normal, albedo);
+    if ((diag_skip & 1u) != 0) sun = 0;
     bool marked = false;
-    const float3 lamps = LampsOverPi(hit, normal, bias, kStatic, pre, marked);
+    const float3 lamps = (diag_skip & 2u) != 0 ? 0 : LampsOverPi(hit, normal, bias, kStatic, pre, marked);
 #endif
     radiance += weight * albedo * (sun + lamps);
 #if GATHER_TAG
@@ -548,7 +550,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
         ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, (samples_pitch & 0x4000000u) == 0,
                          (samples_pitch & 0x8000000u) != 0);
 #else
-      if ((probe_flags & kOneBounce) == 0)
+      if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0)
         ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false);
 #endif
       radiance += weight * bounced;

@@ -241,6 +241,9 @@ inline int g_rr_detail_key = 0;
 inline float g_rr_detail_normal = 0.95f;
 inline std::atomic<bool> g_rr_detail_view{false};
 inline int g_rr_detail_view_key = 0;
+// PixelLight term-isolation diagnostics (tests, CaptureSequence toggle rr_diag=0..63): bit 0 no sun, 1 no lamps,
+// 2 no sky, 3 no cascades, 4 copy bake through Mode::kOurs, 5 zero light through Mode::kOurs.
+inline std::atomic<uint32_t> g_rr_diag{0};
 // Native in-addon swapchain A/B frame capturer (frame_capture.hpp): CaptureKey starts or cancels CaptureSequence into
 // DumpFolder without needing an external screen grabber or synthetic keypresses.
 inline int g_capture_key = 0;
