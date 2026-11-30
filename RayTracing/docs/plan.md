@@ -4342,6 +4342,34 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
              on the riveted wall (`p95 87.29 / 87.75` vs `86.88` nits) with zero fireflies on wall or rivets.
         3. Both `k=16` (default) and `k=32` (`EmissiveReflectionsCap=32`) are completely clean in-game; keeping `k=16`
            as default (or optionally bumping to `k=24..32` via `.ini` for stronger floor reflections).
+        4. **Follow-up spotted by user in Session 69 (`s69_1to1_cloud.png`):** soft warm orange speckles on Cloud's
+           bare right arm, present identically in `run_no_em` (`emissive=0`, so unrelated to emissive reflections).
+  - **Build 37c (2026-11-30) — Eliminate character skin/arm fireflies (all-hop `reach` + exact 8-probe character far-field/bounce):**
+    - **Diagnosis (`9367 --day-lamps captures/lights_f9367 --pixel-tag 16`):** point lamps carried `0.0%` of character
+      flare light; the speckles came from two sources in `GatherRayAt`:
+      1. **Second-bounce sky leaks (`sky at hit 2`: `21.3%` of flares, `20.2%` of flare light):** `reach`
+         (`RrCharacterReach=3` = `100 cm`) only bounded `h == 0`, so rays from Cloud's bare arm hitting a nearby warm
+         wall (`< 100 cm`) traced `h == 1` to infinity straight out open hallway windows into the bright sky.
+      2. **1-probe stochastic cascade lookup on characters (`cascades at hit 2`: `50.5%` of flares):**
+         `ProbesIrradianceStochastic` skipped perceptual sqrt-blending beside bright wall-lantern/window probes,
+         returning unblended bright probe spikes on low-probability rays that skin SSS (`model 3`) blurred into soft
+         orange dots on Cloud's moving arm.
+    - `src/probes_common.hlsli` (`GatherRayAt`, inside `#if !NO_REACH`):
+      1. Extended `reach` (`RrCharacterReach=3`, `100 cm`) to **all hops** (`h == 0` and `h == 1`, retry `h -= 1u` if
+         no cascade covers the endpoint) so second bounces off nearby walls cannot escape out open indoor windows.
+      2. Switched character/detail far-field (`!NO_REACH`, `reach > 0`) and final-hop cascade bounce (`first_reach > 0`)
+         in `PixelLightExtra` and `ReflectRrChar` from `ProbesIrradianceStochastic` to exact 8-probe sqrt-blended
+         `ProbesIrradiance`, while leaving the 95% environment passes (`NO_REACH=1`) on fast `ProbesIrradianceStochastic`.
+    - **Verified offline (`9367 --day-lamps captures/lights_f9367` + `tools/run_tests.sh --gbv`):**
+      - `--guided 16 --character-reach 3` (1 ray, before the game's 4 character rays):
+        - All character flare light (`>10x` tile mean): `0.282%` (`3.0%` light) → **`0.091%`** (**`0.3%`** light, **10x drop**).
+        - Skin (`model 3`) flare light: `0.280%` (`1.1%` light) → **`0.081%`** (**`0.1%`** light, **11x drop**).
+        - Hair (`model 7`) flare light: `0.307%` (`0.9%`) → **`0.066%`** (**`0.2%`**); cloth (`model 8`): `0.010%` (`0.3%`) → **`0.000%`** (**`0.0%`**).
+        - Character per-frame noise (med / p90): `0.794 / 1.211` → **`0.678 / 1.027`** (**-15%**); 1-ray frame cost `3.090 ms` → **`2.559 ms`** (**0.53 ms faster**).
+      - `--rr-profile` (1080p median of 5 interleaved rounds): `PixelLight` (`pl_det95_d2`) **`3.807 ms`**, `Reflections`
+        (`rf_mix_211`) **`2.450 + 0.104 = 2.554 ms`** (vs `2.573 ms` in Build 37b — zero overhead).
+      - `tools/run_tests.sh --gbv` (`207 s`, `-j 4`) + `tools/test_baseline.py diff`: **25/25 PASS, 25/25 exact match
+        to baseline**.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

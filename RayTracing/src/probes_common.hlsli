@@ -598,7 +598,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
 #if NO_REACH
     ray.TMax = max_distance;
 #else
-    ray.TMax = h == 0 && reach > 0 ? min(reach, max_distance) : max_distance;
+    ray.TMax = reach > 0 ? min(reach, max_distance) : max_distance;
 #endif
     RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(Scene, RAY_FLAG_NONE, h == 0 ? first_mask : kStatic, ray);
@@ -612,27 +612,20 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       }
     }
 #if !NO_REACH
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT && h == 0 && reach > 0 && reach < max_distance) {
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT && reach > 0 && reach < max_distance) {
       if ((diag_skip & 8u) != 0) break;
       float3 far;
-#if REFLECT_RR_CHAR || REFLECT_RAYS
-      // Keep exact 8-probe smooth trilinear for glossy/metallic character far-field (Cloud's metallic sword: 0.27 noise),
-      // while 1-ray matte character skin/clothes/hair take the 4x faster stochastic lookup.
+      // Exact 8-probe sqrt-blended Chebyshev far-field on characters & detail (PixelLightExtra + ReflectRrChar):
+      // eliminates 1-probe stochastic spikes beside bright wall-lantern / window probes (11x less skin flare light,
+      // 10x less character flare light) while environment passes (NO_REACH=1) keep the fast 1-probe stochastic path.
       const bool ok_far =
-          exact_far
-              ? ProbesIrradiance(origin + direction * reach - pre, direction, -direction, direction, far, true, false, true)
-              : ProbesIrradianceStochastic(origin + direction * reach - pre, direction, -direction, state, far, true);
-#else
-      // Diffuse hemisphere (PixelLightExtra): 4 wide cosine rays already average out 1-probe variance cleanly.
-      const bool ok_far =
-          ProbesIrradianceStochastic(origin + direction * reach - pre, direction, -direction, state, far, true);
-#endif
+          ProbesIrradiance(origin + direction * reach - pre, direction, -direction, direction, far, true, false, true);
       if (ok_far) {
         radiance += weight * far;
         break;
       }
-      reach = 0;  // no cascade there: the ray traced on, from the start
-      h = ~0u;    // (the loop's ++h makes it 0 again)
+      reach = 0;  // no cascade there: retrace this hop to full max_distance
+      h -= 1u;    // (the loop's ++h retries the same hop h)
       continue;
     }
 #endif
@@ -700,8 +693,14 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0)
         ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false);
 #else
-      if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0)
-        ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, bounced, false);
+      if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0) {
+#if !NO_REACH
+        if (first_reach > 0)
+          ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false);
+        else
+#endif
+          ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, bounced, false);
+      }
 #endif
       radiance += weight * bounced;
 #if GATHER_TAG
