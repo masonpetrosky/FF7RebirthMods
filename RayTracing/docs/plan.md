@@ -4150,7 +4150,30 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   - Accuracy & noise preserved: Kalm 2-hit vs 6-bounce path-traced reference `-5.9% / +0.5% / +2.5%` (darkest tenth
     `0.993x`); `9367` `--floor 96` `0.078 / 0.223` vs bake (`0.994x` sum); Cloud's sword `sw_noise = 0.279` med /
     `1.138` p90; `tools/run_tests.sh --gbv` 25/25 PASS (25/25 exact match to baseline) + 9367 GBV 0 debug errors.
-  Next: session 66 in game with build 35 (comparing running FPS & visual parity against session 65).
+- *Session 66 (2026-11-30, build 35 f99352a; `captures/session66`: 64 native 4K HDR10 running frames across 4 steps:
+  `run_b35`, `run_b35_h1`, `run_b35_full2h`, `run_game`; `s66_overview.png`, `s66_cloud_1to1_f8.png`,
+  `s66_4steps_4frames.png`).* Build 35's RR-form optimizations delivered the expected GPU speedup in game with zero
+  visual regression (apples-to-apples vs session 65, both with `GpuCrashReport=1`):
+  - **Crowded ship hallway running (`ReShade.log` windows `15:15:31`, `15:15:41`, `15:15:51`, `15:16:44`):**
+    - `PixelLight`: `6.275-7.873 ms` (session 65) -> **`4.853-5.381 ms`** (`-1.4 to -2.5 ms`, `-26% to -32%`).
+    - `Reflections` total: `5.309-6.470 ms` (`5.033-6.192` rays + `0.276` resolve) -> **`2.803-3.065 ms`**
+      (`2.692-2.944` rays + `0.112-0.121` resolve) — **2.0x faster (`-47% to -53%`, resolve 2.4x faster)**.
+    - Combined `PixelLight + Reflections`: `11.584-14.343 ms` -> **`7.656-8.446 ms`** (**`-4.0 to -5.9 ms` saved,
+      `-34% to -41%`**).
+    - Total add-on GPU time: `14.521-17.772 ms` -> **`10.690-11.752 ms`** (**`-3.8 to -6.0 ms` saved**); hallway FPS
+      stabilized at **`41.6-42.4 FPS`** (vs session 65's `33.3-41.4 FPS`).
+    - Depth check `96.7-99.9%` within 1%, 0 errors / 0 faults.
+  - **Outdoors on ship deck (`15:16:34`, 35,140 sky samples):** **`57.1 FPS`**, total add-on GPU time **`6.750 ms`**
+    (`PixelLight 2.600 ms`, `Reflections 1.622 ms` [`1.508 + 0.114`], `AO 0.606 ms`, `sun 0.258 ms`).
+  - **Visuals (`s66_overview.png`, `s66_cloud_1to1_f8.png`, `s66_4steps_4frames.png`):** `run_b35`, `run_b35_h1`, and
+    `run_b35_full2h` are all razor-clean. Cloud's swinging sword blade is silky-smooth clean steel-grey with crisp
+    engraving and zero fireflies/sparkles/streaks across consecutive running frames (`f6..f9`) in every build 35 mode
+    (including 1-hit `run_b35_h1`). Skin, hair, clothes, rivets, palm fronds, walls, and wood/carpet floors are clean
+    with rich RT GI shadows vs flat `run_game`.
+  - **Next CPU/GPU headroom noted:** add-on CPU callbacks in the crowded hallway take **`3.76-4.50 ms/frame`** (`list
+    closes 1.37-1.79 ms`, `light draws 1.05-1.19 ms`, `character and prop draws 0.98-1.04 ms`), and `GpuCrashReport=1`
+    still runs DRED overhead; `RrFormHits=1` (`run_b35_h1`) also looks visually indistinguishable while cutting
+    `PixelLight + Reflections` another `~2.4 ms` offline.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
