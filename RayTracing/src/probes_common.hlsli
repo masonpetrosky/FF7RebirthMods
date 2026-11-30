@@ -577,7 +577,7 @@ float3 SafeRayOrigin(SurfaceRays s) {
 // cascade holds that point, the ray traced on.
 float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state,
                    out float first_t, out float3 first_normal, uint first_mask = kStatic, bool first_sky = true,
-                   float first_reach = 0, uint diag_skip = 0) {
+                   float first_reach = 0, uint diag_skip = 0, bool exact_far = false) {
 #if GATHER_TAG
   g_tag_kind = 0;
   g_tag_hop = 0;
@@ -616,9 +616,12 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       if ((diag_skip & 8u) != 0) break;
       float3 far;
 #if REFLECT_RR_CHAR || REFLECT_RAYS
-      // Keep exact 8-probe smooth trilinear for specular free-space far-field (Cloud's metallic sword: 0.27 noise).
+      // Keep exact 8-probe smooth trilinear for glossy/metallic character far-field (Cloud's metallic sword: 0.27 noise),
+      // while 1-ray matte character skin/clothes/hair take the 4x faster stochastic lookup.
       const bool ok_far =
-          ProbesIrradiance(origin + direction * reach - pre, direction, -direction, direction, far, true, false, true);
+          exact_far
+              ? ProbesIrradiance(origin + direction * reach - pre, direction, -direction, direction, far, true, false, true)
+              : ProbesIrradianceStochastic(origin + direction * reach - pre, direction, -direction, state, far, true);
 #else
       // Diffuse hemisphere (PixelLightExtra): 4 wide cosine rays already average out 1-probe variance cleanly.
       const bool ok_far =

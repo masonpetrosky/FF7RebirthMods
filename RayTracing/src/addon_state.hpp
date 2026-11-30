@@ -199,8 +199,10 @@ inline int g_rr_form_key = 0;
 // The RR form's traced hits for the ambient light's and the reflections' rays (RrFormHits: 1 or 2; the cascades past
 // them): two the nearer the reference, one about half the cost. RrRoughOneHit=1 (default): when RrFormHits=2, rough
 // reflections (roughness >= 0.4) trace 1 hit + stochastic cascades (halves rough noise, -0.8 ms Kalm / -0.3 ms hall).
+// RrAoRays=1 (default): AO rays per pixel in RR-form (DLSS-RR denoises 1-spp white noise; halves AO GPU cost).
 inline std::atomic<uint32_t> g_rr_hits{2};
 inline std::atomic<bool> g_rr_rough_one_hit{true};
+inline std::atomic<uint32_t> g_rr_ao_rays{1};
 // The RR form's ambient light by ReSTIR GI (RrFormRestir=1; docs/plan.md, stage 6, "ReSTIR GI for the RR form"): each
 // pixel's ray kept and reused over frames and neighbours (unbiased, the noise 0.5x the plain rays' offline, but after
 // Ray Reconstruction it flickers more than they do in game: session 53); 0, the default: each pixel's own ray alone.
@@ -374,6 +376,7 @@ struct PipelineInfo {
 inline std::shared_mutex g_pipelines_mutex;
 
 inline std::unordered_map<uint64_t, PipelineInfo> g_pipelines;
+inline std::atomic<uint64_t> g_pipelines_generation{1};  // bumped on insert/erase to invalidate per-list caches
 
 inline std::atomic<uint32_t> g_known_passes[ff7rt::kPassKinds];
 
@@ -424,7 +427,43 @@ struct Bound {
 struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData {
   bool usable = false;  // a direct or compute list (not a bundle or copy list)
   PipelineInfo current;
+  bool current_known = false;
   uint64_t current_pipeline = 0;
+  // Direct-mapped per-list pipeline lookup cache (invalidated when g_pipelines_generation changes).
+  uint64_t pipeline_cache_gen = 0;
+  struct PipelineCacheEntry {
+    uint64_t handle = 0;
+    bool known = false;
+    PipelineInfo info;
+  };
+  static constexpr size_t kPipelineCacheMask = 15;
+  PipelineCacheEntry pipeline_cache[kPipelineCacheMask + 1];
+  // Per-list descriptor heap GPU-handle range cache (avoids ReShade's locked get_descriptor_heap_offset per draw).
+  struct HeapRange {
+    ID3D12DescriptorHeap* heap = nullptr;
+    uint64_t start = 0, end = 0;
+  };
+  HeapRange heap_cache[4] = {};
+  uint32_t heap_cache_count = 0;
+  // Per-list upload buffer readability cache for ReadUploaded (NoteLamp / ViewIdentityOf).
+  struct UploadCacheEntry {
+    ID3D12Resource* resource = nullptr;
+    uint64_t width = 0;
+    bool readable = false;
+  };
+  UploadCacheEntry upload_cache[4] = {};
+  uint32_t upload_cache_count = 0;
+  // Per-list resolved draw-binding cache keyed by (pipeline, layout) (avoids Descriptors scans per draw).
+  struct DrawBindCache {
+    uint64_t pipeline = 0, layout = 0;
+    ff7rt::Descriptors::Slot srv = {}, mask = {};
+    uint32_t view_param = 0xFFFFFFFFu, primitive_param = 0xFFFFFFFFu;
+    bool has_srv = false, has_mask = false;
+  };
+  DrawBindCache draw_bind_cache[8] = {};
+  uint32_t draw_bind_next = 0;
+  uint64_t lamp_bind_pipeline = 0, lamp_bind_layout = 0;
+  uint32_t lamp_bind_param = 0xFFFFFFFFu;
   Bound graphics;
   Bound compute;
   uint64_t dsv = 0;  // the depth-stencil view bound for drawing
@@ -461,6 +500,8 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   struct VertexBuffer {
     uint64_t buffer = 0, offset = 0;
     uint32_t stride = 0;
+    uint64_t gpu_va = 0, buffer_size = 0;
+    bool resolved = false;
   };
   VertexBuffer vertex_buffers[16];
   VertexBuffer index_buffer;  // stride: the index size
@@ -511,6 +552,16 @@ inline std::atomic<uint64_t> g_draws_noncasting_left_out{0};  // base pass draws
 inline std::mutex g_casters_mutex;
 
 inline std::unordered_map<uint64_t, uint8_t> g_casters;
+
+// Lock-free open-addressed read cache in front of g_casters (keys are never erased and flag bits only grow 0 -> 1).
+struct CasterSlot {
+  std::atomic<uint64_t> key{0};  // 0 = empty (section key 0 remapped to 1)
+  std::atomic<uint8_t> flags{0};
+};
+inline constexpr size_t kCasterTableMask = 16383;
+inline CasterSlot g_caster_table[kCasterTableMask + 1];
+inline std::atomic<bool> g_caster_table_overflow{false};
+inline std::atomic<bool> g_casters_nonempty{false};
 
 inline std::atomic<uint64_t> g_caster_draws{0};
 
@@ -600,6 +651,7 @@ bool CanRestore(const ff7rt::Descriptors& descriptors, const Bound& bound, std::
                 const char* stage = "compute");
 void RestoreCompute(ID3D12GraphicsCommandList* list, const Bound& bound);
 ID3D12DescriptorHeap* HeapOf(device* dev, uint64_t gpu_handle);
+ID3D12DescriptorHeap* HeapOfCached(device* dev, CommandListData& data, uint64_t gpu_handle);
 bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Bound& bound, ff7rt::PassKind kind,
                   shader_stage stage, ff7rt::survey::GameBindings* game, ID3D12DescriptorHeap** heap,
                   std::string* why, uint32_t groups_register = 2);

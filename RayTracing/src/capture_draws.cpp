@@ -22,32 +22,78 @@ using namespace internal;
 
 // Build 3 (5b), after session 18: what the batches would read through the game's descriptors, staged at the close of
 // the list that drew it, where they are this list's (the game draws with descriptors in several heaps, and hands a
-// heap's descriptors out again once the lists that used them have run). A character's bone rows (as many as its
-// section's view was seen to hold, kMaxBoneRows until then) or a prop's instances' LocalToWorld rows go into a slot of
-// the staging ring, stamped with this list's stamp; a masked section's mask, when due, into the mask pool. Build 3
-// (5c): the slot also takes the draw's View translation and a character's Primitive LocalToWorld (the game's constant
-// buffers, read only in their own lists too). Draws of another view than the list's, and non-casters with no check
-// wanting them, are left as they are (the batch leaves them out). Each draw's heap is bound for its pass, as nothing of
-// the game's follows in the list.
-void Manager::StageDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
+// heap's descriptors out again once the lists that used them have run). Split into StageDrawsPrep (under mutex_:
+// deduplicates repeated characters, allocates staging slots, plans mask copies) and StageDrawsRecord (unlocked:
+// records the batched compute dispatches on this thread's private command list without stalling other worker threads).
+void Manager::StageDrawsPrep(ListWork* work) {
+  work->stage_masks.clear();
   if (stage_ == nullptr || work->draws.empty()) return;
   if (++stage_stamp_ == 0) ++stage_stamp_;
   const uint32_t stamp = stage_stamp_;
   const uint64_t list_view_key = work->draws.front().view_key;
-  const D3D12_GPU_VIRTUAL_ADDRESS stage_va = stage_->GetGPUVirtualAddress();
-  ID3D12DescriptorHeap* bound = nullptr;
-  const auto bind = [&](ID3D12DescriptorHeap* heap) {
-    if (heap == nullptr || heap == bound) return;
-    ID3D12DescriptorHeap* heaps[] = {heap};
-    list->SetDescriptorHeaps(1, heaps);
-    bound = heap;
+  const auto character_key = [](const DrawRecord& d) {
+    return (d.primitive * 0x9E3779B97F4A7C15ull) ^ d.section;
   };
+  const KeptDraws* kept_view = nullptr;
+  for (const KeptDraws& k : kept_)
+    if (k.view_key == list_view_key) {
+      kept_view = &k;
+      break;
+    }
+  const Occurrences* occ_view = nullptr;
+  if (list_view_key != 0) {
+    for (const Occurrences& o : occurrence_views_)
+      if (o.view_key == list_view_key) {
+        occ_view = &o;
+        break;
+      }
+  }
+  stage_seen_.Clear();
   uint32_t copies = 0;
-  bool used = false;
-  for (DrawRecord& d : work->draws) {
+  // Last staged skinned slot in this list: consecutive draws sharing exact (bones, primitive, view, rows) share it.
+  uint64_t last_bones = 0, last_prim = 0, last_view = 0;
+  uint32_t last_stage = DrawRecord::kNoStage, last_rows = 0;
+  size_t out = 0;
+  for (size_t i = 0; i < work->draws.size(); ++i) {
+    DrawRecord& d = work->draws[i];
     d.stage = DrawRecord::kNoStage;
-    if (d.view_key != list_view_key || (!d.casts && !noncasters_wanted_)) continue;  // the batch leaves it out
+    d.stage_reused = false;
+    if (d.view_key != list_view_key) {
+      ++stats_.draws_other_view;
+      continue;
+    }
+    if (!d.casts && !noncasters_wanted_) {
+      ++stats_.draws_noncasting_left_out;
+      continue;
+    }
     if (d.geometry.index_count / 3 == 0 || (!d.skinned && d.instance_count == 0)) continue;
+    // Plan a masked section's mask copy before dropping repeated character draws so no first-frame mask is missed.
+    if (d.masked && d.geometry.uvs != 0 && d.geometry.uv_stride != 0 && d.mask.ptr != 0) {
+      auto m = draw_masks_.find(d.section);
+      if (m == draw_masks_.end() && draw_masks_.size() < kMaxDrawMasks) {
+        Range pool;
+        if (mask_alloc_.Allocate(256, &pool)) m = draw_masks_.emplace(d.section, DrawMask{pool.offset / 256, 0}).first;
+      }
+      if (m == draw_masks_.end()) {
+        ++stats_.draw_masks_no_room;
+      } else if ((m->second.copied == 0 || frame_ - m->second.copied >= kDrawMaskRefresh) &&
+                 copies < kDrawMaskCopiesPerList) {
+        m->second.copied = frame_;
+        ++copies;
+        work->stage_masks.push_back({d.heap, d.mask, m->second.slot});
+        ++stats_.draw_masks_copied;
+      }
+    }
+    // Skip duplicate character draws already staged earlier in this list, in an already-submitted list of this view,
+    // or already taken by an earlier batch of this view (avoids redundant StageBones dispatches and staging VRAM).
+    if (d.skinned && d.primitive != 0) {
+      const uint64_t ck = character_key(d);
+      if (stage_seen_.Contains(ck) || (kept_view != nullptr && kept_view->submitted_characters.Contains(ck)) ||
+          (occ_view != nullptr && occ_view->taken.Contains(ck))) {
+        ++stats_.draws_repeated;
+        continue;
+      }
+    }
     const D3D12_GPU_DESCRIPTOR_HANDLE source = d.skinned ? d.geometry.bones : d.scene;
     uint32_t rows = 0, bytes = 0;
     if (d.skinned) {
@@ -57,22 +103,65 @@ void Manager::StageDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
     } else {
       bytes = draws::PropSlotBytes(d.instance_count);
     }
-    uint32_t offset = 0;
-    if (source.ptr == 0 || d.view == 0 || !AllocateStage(bytes, &offset)) {
+    if (source.ptr == 0 || d.view == 0) {
       ++stats_.draws_unstaged;
       continue;
     }
-    if (!used) {
-      Use(list, stage_, &work->stage, ListWork::State::kUav);
-      used = true;
+    if (d.skinned && last_stage != DrawRecord::kNoStage && d.geometry.bones.ptr == last_bones &&
+        d.primitive == last_prim && d.view == last_view && rows == last_rows) {
+      d.stage = last_stage;
+      d.stage_rows = rows;
+      d.stage_stamp = stamp;
+      d.stage_reused = true;
+    } else {
+      uint32_t offset = 0;
+      if (!AllocateStage(bytes, &offset)) {
+        ++stats_.draws_unstaged;
+        continue;
+      }
+      d.stage = offset;
+      d.stage_rows = rows;
+      d.stage_stamp = stamp;
+      ++stats_.draws_staged;
+      stats_.stage_bytes += bytes;
+      if (d.skinned) {
+        last_bones = d.geometry.bones.ptr;
+        last_prim = d.primitive;
+        last_view = d.view;
+        last_stage = offset;
+        last_rows = rows;
+      }
+    }
+    if (d.skinned && d.primitive != 0) stage_seen_.Insert(character_key(d));
+    if (out != i) work->draws[out] = d;
+    ++out;
+  }
+  work->draws.resize(out);
+}
+
+void Manager::StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12Resource* stage_res,
+                               ID3D12Resource* masks_res) {
+  if (stage_res == nullptr || (work->draws.empty() && work->stage_masks.empty())) return;
+  const D3D12_GPU_VIRTUAL_ADDRESS stage_va = stage_res->GetGPUVirtualAddress();
+  ID3D12DescriptorHeap* bound = nullptr;
+  const auto bind = [&](ID3D12DescriptorHeap* heap) {
+    if (heap == nullptr || heap == bound) return;
+    ID3D12DescriptorHeap* heaps[] = {heap};
+    list->SetDescriptorHeaps(1, heaps);
+    bound = heap;
+  };
+  draws::StageBatch batch;
+  bool used_stage = false;
+  for (const DrawRecord& d : work->draws) {
+    if (d.stage == DrawRecord::kNoStage || d.stage_reused) continue;
+    if (!used_stage) {
+      Use(list, stage_res, &work->stage, ListWork::State::kUav);
+      used_stage = true;
     }
     bind(d.heap);
-    d.stage = offset;
-    d.stage_rows = rows;
-    d.stage_stamp = stamp;
-    const draws::Stage stage = {stage_va, offset, rows, stamp};
+    const draws::Stage stage = {stage_va, d.stage, d.stage_rows, d.stage_stamp};
     if (d.skinned) {
-      draws::RecordStageBones(list, d.geometry.bones, d.primitive, d.view, stage);
+      draws::RecordStageBonesBatched(list, &batch, d.geometry.bones, d.primitive, d.view, stage);
     } else {
       draws::SceneDraw in;
       in.view = d.view;
@@ -81,30 +170,17 @@ void Manager::StageDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
       in.id_bytes = d.id_bytes;
       in.count = d.instance_count;
       in.scene = d.scene;
-      draws::RecordStageScene(list, in, stage);
+      draws::RecordStageSceneBatched(list, &batch, in, stage);
     }
-    ++stats_.draws_staged;
-    stats_.stage_bytes += bytes;
-    // A masked section's mask, new or due again, for the batches from now on (the slot's bits are read only by records
-    // written after it; this list runs before the batch that takes its draws, unless it is late, and then its block is
-    // in no scene).
-    if (!d.masked || d.geometry.uvs == 0 || d.geometry.uv_stride == 0 || d.mask.ptr == 0) continue;
-    auto m = draw_masks_.find(d.section);
-    if (m == draw_masks_.end() && draw_masks_.size() < kMaxDrawMasks) {
-      Range pool;
-      if (mask_alloc_.Allocate(256, &pool)) m = draw_masks_.emplace(d.section, DrawMask{pool.offset / 256, 0}).first;
+  }
+  if (!work->stage_masks.empty() && masks_res != nullptr) {
+    Use(list, masks_res, &work->masks, ListWork::State::kUav);
+    const D3D12_GPU_VIRTUAL_ADDRESS masks_va = masks_res->GetGPUVirtualAddress();
+    for (const ListWork::StageMask& sm : work->stage_masks) {
+      bind(sm.heap);
+      draws::RecordCopyMaskBatched(list, &batch, sm.mask, masks_va, sm.slot);
     }
-    if (m == draw_masks_.end()) {
-      ++stats_.draw_masks_no_room;
-      continue;
-    }
-    if ((m->second.copied != 0 && frame_ - m->second.copied < kDrawMaskRefresh) || copies >= kDrawMaskCopiesPerList)
-      continue;
-    m->second.copied = frame_;
-    ++copies;
-    Use(list, masks_, &work->masks, ListWork::State::kUav);
-    draws::RecordCopyMask(list, d.mask, masks_->GetGPUVirtualAddress(), m->second.slot);
-    ++stats_.draw_masks_copied;
+    work->stage_masks.clear();
   }
 }
 
@@ -292,6 +368,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
   }
   // The view of the records (the first's: a pass, or a batch, of one view); records of another view are left out.
   const uint64_t list_view_key = records.front().view_key;
+  Occurrences& occ = occurrences(records.front());
   using Work = DrawWork;
   using Item = DrawItem;  // its `taken`: character()
   using Member = DrawMember;
@@ -325,7 +402,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     if (d.stage == DrawRecord::kNoStage) continue;  // nothing staged for it at its list's close (counted there)
     // A character already taken in this frame (another list's draw of it, in a shadow pass or the base pass): the first
     // stands for the others (its instance, its BLAS refit once).
-    if (d.skinned && d.primitive != 0 && occurrences(d).taken.Contains(character(d))) {
+    if (d.skinned && d.primitive != 0 && occ.taken.Contains(character(d))) {
       ++stats_.draws_repeated;
       continue;
     }
@@ -360,7 +437,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
         m.mask_record = mask_record;
         m.opaque = mask_record == 0;
         m.taken = character(d);
-        occurrences(d).taken.Insert(m.taken);
+        occ.taken.Insert(m.taken);
         members.push_back(m);
         continue;
       }
@@ -377,7 +454,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     // Its section.
     uint64_t key = d.section;
     if (d.skinned) {
-      const uint32_t before = occurrences(d).counts[d.section]++;
+      const uint32_t before = occ.counts[d.section]++;
       key = (d.section ^ (0x9E3779B97F4A7C15ull * (uint64_t{before} + 1))) * 0xBF58476D1CE4E5B9ull;
     }
     Section& s = sections_[key];
@@ -505,7 +582,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     list_instances += instances;
     if (d.skinned && d.primitive != 0) {
       it.taken = character(d);
-      occurrences(d).taken.Insert(it.taken);
+      occ.taken.Insert(it.taken);
     }
     if (it.work != Work::kBuild) ++s.uses;  // a frame it was taken in (refit or placed), toward its next build
     items.push_back(std::move(it));
@@ -528,7 +605,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     uint64_t identity = 0xCBF29CE484222325ull;  // FNV-1a over its mesh sections, in order
     for (; end < members.size() && members[end].item == members[at].item; ++end)
       identity = (identity ^ members[end].d->section) * 0x100000001B3ull;
-    const uint32_t occurrence = occurrences(*it.d).counts[identity ^ 0x6A09E667F3BCC909ull]++;
+    const uint32_t occurrence = occ.counts[identity ^ 0x6A09E667F3BCC909ull]++;
     it.key = (identity ^ (0x9E3779B97F4A7C15ull * (uint64_t{occurrence} + 1))) * 0xBF58476D1CE4E5B9ull;
     it.c = &characters_[it.key];
     for (size_t k = at; k < end; ++k) {  // its sections, by its key and their mesh section: its own every frame

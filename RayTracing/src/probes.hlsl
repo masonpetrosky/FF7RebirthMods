@@ -491,9 +491,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
   const uint diag = (samples_pitch >> 16) & 0x3Fu;
   uint shown = 0;
   if (character_rays > 0 || reach_code > 0 || floor_on) {
-    RayQuery<RAY_FLAG_NONE> camera;
-    const bool character =
-        TraceCameraToNear(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances;
+    const bool character = IsCharacterSurface(s.surface);
     const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface;
     shown = character ? 1 : detail_on && DetailPixel(pixel, device_z, s.normal, to_camera, normal_cos) ? 2 : 0;
     if (shown != 0) {
@@ -505,7 +503,8 @@ float GuideFineShare(SurfaceRays s, uint k) {
 #endif
 #else
   // Game form (NO_REACH=1): classify character & detail pixels and compact them into kPixelListAt for PixelLightExtra
-  // so this pass runs 100% pure 1-ray full-reach environment pixels with zero 4-ray warp divergence.
+  // (detail from the front, characters from the back) so pass 1 runs pure 1-ray environment warps and pass 2 runs pure
+  // 2-ray detail warps and pure 4-ray character warps with zero mixed-ray divergence.
   uint rays = max(rays_and_frame & 0xFFu, 1u);
   const uint frame = rays_and_frame >> 16, character_rays = (rays_and_frame >> 8) & 15u,
              reach_code = (rays_and_frame >> 12) & 7u;
@@ -528,9 +527,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
     } else {
       s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
       if (character_rays > 0 || reach_code > 0 || floor_on) {
-        RayQuery<RAY_FLAG_NONE> camera;
-        const bool character =
-            TraceCameraToNear(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances;
+        const bool character = IsCharacterSurface(s.surface);
         const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface;
         shown = character ? 1 : detail_on && DetailPixel(pixel, device_z, s.normal, to_camera, normal_cos) ? 2 : 0;
         if (character) channel = 1;
@@ -544,11 +541,22 @@ float GuideFineShare(SurfaceRays s, uint k) {
     }
   }
   if (split) {
-    const uint lanes = WaveActiveCountBits(defer), before = WavePrefixCountBits(defer);
-    uint base = 0;
-    if (WaveIsFirstLane() && lanes > 0) ScreenProbes.InterlockedAdd(kPixelListCountAt, lanes, base);
-    base = WaveReadLaneFirst(base);
-    if (defer) ScreenProbes.Store(kPixelListAt + (base + before) * 4, id.x | (id.y << 15) | (channel << 30));
+    const bool defer_detail = defer && channel == 0;
+    const bool defer_char = defer && channel != 0;
+    const uint d_lanes = WaveActiveCountBits(defer_detail), d_before = WavePrefixCountBits(defer_detail);
+    uint d_base = 0;
+    if (WaveIsFirstLane() && d_lanes > 0) ScreenProbes.InterlockedAdd(kPixelListCountAt, d_lanes, d_base);
+    d_base = WaveReadLaneFirst(d_base);
+    if (defer_detail) ScreenProbes.Store(kPixelListAt + (d_base + d_before) * 4, id.x | (id.y << 15));
+    const uint c_lanes = WaveActiveCountBits(defer_char), c_before = WavePrefixCountBits(defer_char);
+    uint c_base = 0;
+    if (WaveIsFirstLane() && c_lanes > 0) ScreenProbes.InterlockedAdd(kPixelListCountAt + 4, c_lanes, c_base);
+    c_base = WaveReadLaneFirst(c_base);
+    if (defer_char) {
+      const uint max_pixels = rect_size.x * rect_size.y;
+      ScreenProbes.Store(kPixelListAt + (max_pixels - 1u - (c_base + c_before)) * 4,
+                         id.x | (id.y << 15) | (1u << 30));
+    }
   }
   if (!valid || defer) return;
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
@@ -661,7 +669,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
 #elif PROBE_PIXEL_BEGIN
 
 #include "floor.hlsli"
-[numthreads(1, 1, 1)] void PixelBegin() { ScreenProbes.Store(kPixelListCountAt, 0); }
+[numthreads(1, 1, 1)] void PixelBegin() { ScreenProbes.Store2(kPixelListCountAt, uint2(0, 0)); }
 
 #elif PROBE_PIXEL_EXTRA
 
@@ -669,13 +677,18 @@ float GuideFineShare(SurfaceRays s, uint k) {
 #define GATHER_HITS 2
 #endif
 #include "floor.hlsli"
-// Compacted pass 2 of RR-form PixelLight: runs at 100% warp occupancy on character and detail pixels deferred by pass 1.
+// Compacted pass 2 of RR-form PixelLight: runs pure 2-ray detail warps (front of list) and pure 4-ray character warps
+// (back of list) with zero mixed-ray divergence.
 [numthreads(64, 1, 1)] void PixelLightExtra(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   const uint max_pixels = rect_size.x * rect_size.y;
   const uint idx = (group.y * kPixelExtraGroupsWide + group.x) * 64 + lane;
-  if (idx >= min(ScreenProbes.Load(kPixelListCountAt), max_pixels)) return;
-  const uint packed = ScreenProbes.Load(kPixelListAt + idx * 4);
+  const uint2 counts = ScreenProbes.Load2(kPixelListCountAt);
+  const uint detail_count = min(counts.x, max_pixels);
+  const uint total = min(detail_count + counts.y, max_pixels);
+  if (idx >= total) return;
+  const uint slot = idx < detail_count ? idx : (max_pixels - 1u - (idx - detail_count));
+  const uint packed = ScreenProbes.Load(kPixelListAt + slot * 4);
   const uint2 id = uint2(packed & 0x7FFFu, (packed >> 15) & 0x7FFFu);
   const uint channel = packed >> 30;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;

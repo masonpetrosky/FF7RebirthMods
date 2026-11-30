@@ -367,6 +367,7 @@ void Manager::Shutdown() {
   kept_.clear();
   kept_lists_.clear();
   kept_spare_ = {};
+  stage_seen_.Clear();
   draw_items_ = {};
   batch_order_ = {};
   batch_records_ = {};
@@ -734,146 +735,161 @@ bool Manager::AddBulk(uint32_t slot, Bulk::What what, uint64_t fingerprint, uint
 // A list's close, submission and reset
 
 void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
-  std::lock_guard lock(mutex_);
-  const CpuTimer cpu(&stats_.cpu_ns[kCpuClose]);
+  std::unique_lock lock(mutex_);
   if (readback_bytes_ == nullptr) return;
-  // 1. The base pass surveys, with the building generations' size and decode requests (when they or the survey of
-  // every dispatch are due; for the other work below a close is enough).
-  ID3D12DescriptorHeap* bound = nullptr;
-  uint32_t timing = kNoWord;
-  for (size_t b = 0; base_surveys_ && b < work->bases.size(); ++b) {
-    const ListWork::Base& base = work->bases[b];
-    const uint32_t slot = AllocateSlot(Purpose::kSurvey);
-    if (slot == kSlots) break;
-    if (timing == kNoWord) timing = BeginTiming(list);
-    Slot& s = slots_[slot];
-    s.kind = base.game.kind;
-    s.texcoords = base.game.texcoords;
-    uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
-    uint32_t max_meshes = 0, max_entries = 0;
-    for (auto& [fp, g] : groups_) {
-      Generation& n = g.next;
-      const survey::DecodeRequest* r = n.stage == Stage::kSize && n.size.mode == 1     ? &n.size
-                                       : n.stage == Stage::kDecode && n.decode.mode == 2 ? &n.decode
-                                                                                         : nullptr;
-      if (r == nullptr || s.requests.size() == survey::kMaxRequests) continue;
-      // A shadow mesh pass takes a request the base pass has not served for kShadowAfterFrames, and without texture
-      // coordinates a decode only once it has waited stuck_frames for a dispatch with them; the generation is then
-      // UV-less (built again when a pass with them finds it in use).
-      if (base.game.kind == PassKind::kShadowMesh) {
-        if (frame_ - n.since < kShadowAfterFrames) continue;
-        if (r->mode == 2 && !base.game.texcoords) {
-          if (frame_ - n.since < settings_.stuck_frames) continue;
-          n.uv_less = true;
-        }
-      }
-      // A size goes in only with the read of its triangle counts (read in the same list, after it).
-      if (r->mode == 1 &&
-          !AddBulk(slot, Bulk::What::kTriangles, fp, n.serial, {n.mesh_triangles.offset, 4 * r->mesh_count}))
-        continue;
-      survey::WriteDecodeRequest(requests + s.requests.size() * survey::kRequestBytes, *r);
-      s.requests.push_back({fp, r->ticket});
-      if (r->mode == 1)
-        max_meshes = std::max(max_meshes, r->mesh_count);
-      else
-        max_entries = std::max(max_entries, r->entry_count);
-    }
-    if (base.heap != bound) {
-      ID3D12DescriptorHeap* heaps[] = {base.heap};
-      list->SetDescriptorHeaps(1, heaps);
-      bound = base.heap;
-    }
-    Use(list, survey_, &work->survey, ListWork::State::kUav);
-    Use(list, work_, &work->work, ListWork::State::kUav);
-    if (!s.requests.empty()) {
-      Use(list, soup_, &work->soup, ListWork::State::kUav);
-      Use(list, soup_uv_, &work->soup_uv, ListWork::State::kUav);
-    }
-    survey::Outputs out;
-    out.survey = survey_->GetGPUVirtualAddress();
-    out.survey_offset = slot * survey::kRecordStride;
-    out.arena = work_->GetGPUVirtualAddress();
-    out.arena_bytes = work_bytes_;
-    out.requests = upload_->GetGPUVirtualAddress() + uint64_t{slot} * kRequestRegion;
-    out.request_count = static_cast<uint32_t>(s.requests.size());
-    if (!s.requests.empty()) {
-      out.soup = soup_->GetGPUVirtualAddress();
-      out.soup_uv = soup_uv_->GetGPUVirtualAddress();
-      out.soup_triangles = soup_triangles_;
-      out.max_meshes = max_meshes;
-      out.max_entries = max_entries;
-      Use(list, copies_, &work->copies, ListWork::State::kRead);  // the requests' cull data (build 3 (7c))
-      out.copies = copies_->GetGPUVirtualAddress();
-      out.copies_bytes = copies_bytes_;
-    }
-    survey::Record(list, base.game, out);
-    work->records.push_back(slot);
-    ++stats_.surveys[Index(base.game.kind)];
-  }
-  EndTiming(list, work, timing, kBaseSurveys);
-  RecordCaptures(list, work, CaptureKind::kMasks);
-  work->masked.clear();
-  RecordCaptures(list, work, CaptureKind::kAlbedo);
-  work->materials.clear();
-  RecordRecords(list, work);
-  // 2. Cuts due; prefab reads due (read with the records below).
-  timing = kNoWord;
-  uint32_t read_slot = kSlots;
-  for (auto& [fp, g] : groups_) {
-    if (CopiesDone(g) && g.next.stage == Stage::kCopying) {
+  ID3D12Resource* stage_res = stage_;
+  ID3D12Resource* masks_res = masks_;
+  {
+    const CpuTimer cpu(&stats_.cpu_ns[kCpuClose]);
+    // 1. The base pass surveys, with the building generations' size and decode requests (when they or the survey of
+    // every dispatch are due; for the other work below a close is enough).
+    ID3D12DescriptorHeap* bound = nullptr;
+    uint32_t timing = kNoWord;
+    for (size_t b = 0; base_surveys_ && b < work->bases.size(); ++b) {
+      const ListWork::Base& base = work->bases[b];
+      const uint32_t slot = AllocateSlot(Purpose::kSurvey);
+      if (slot == kSlots) break;
       if (timing == kNoWord) timing = BeginTiming(list);
-      RecordCut(list, g, work);
+      Slot& s = slots_[slot];
+      s.kind = base.game.kind;
+      s.texcoords = base.game.texcoords;
+      uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
+      uint32_t max_meshes = 0, max_entries = 0;
+      for (auto& [fp, g] : groups_) {
+        Generation& n = g.next;
+        const survey::DecodeRequest* r = n.stage == Stage::kSize && n.size.mode == 1     ? &n.size
+                                         : n.stage == Stage::kDecode && n.decode.mode == 2 ? &n.decode
+                                                                                           : nullptr;
+        if (r == nullptr || s.requests.size() == survey::kMaxRequests) continue;
+        // A shadow mesh pass takes a request the base pass has not served for kShadowAfterFrames, and without texture
+        // coordinates a decode only once it has waited stuck_frames for a dispatch with them; the generation is then
+        // UV-less (built again when a pass with them finds it in use).
+        if (base.game.kind == PassKind::kShadowMesh) {
+          if (frame_ - n.since < kShadowAfterFrames) continue;
+          if (r->mode == 2 && !base.game.texcoords) {
+            if (frame_ - n.since < settings_.stuck_frames) continue;
+            n.uv_less = true;
+          }
+        }
+        // A size goes in only with the read of its triangle counts (read in the same list, after it).
+        if (r->mode == 1 &&
+            !AddBulk(slot, Bulk::What::kTriangles, fp, n.serial, {n.mesh_triangles.offset, 4 * r->mesh_count}))
+          continue;
+        survey::WriteDecodeRequest(requests + s.requests.size() * survey::kRequestBytes, *r);
+        s.requests.push_back({fp, r->ticket});
+        if (r->mode == 1)
+          max_meshes = std::max(max_meshes, r->mesh_count);
+        else
+          max_entries = std::max(max_entries, r->entry_count);
+      }
+      if (base.heap != bound) {
+        ID3D12DescriptorHeap* heaps[] = {base.heap};
+        list->SetDescriptorHeaps(1, heaps);
+        bound = base.heap;
+      }
+      Use(list, survey_, &work->survey, ListWork::State::kUav);
+      Use(list, work_, &work->work, ListWork::State::kUav);
+      if (!s.requests.empty()) {
+        Use(list, soup_, &work->soup, ListWork::State::kUav);
+        Use(list, soup_uv_, &work->soup_uv, ListWork::State::kUav);
+      }
+      survey::Outputs out;
+      out.survey = survey_->GetGPUVirtualAddress();
+      out.survey_offset = slot * survey::kRecordStride;
+      out.arena = work_->GetGPUVirtualAddress();
+      out.arena_bytes = work_bytes_;
+      out.requests = upload_->GetGPUVirtualAddress() + uint64_t{slot} * kRequestRegion;
+      out.request_count = static_cast<uint32_t>(s.requests.size());
+      if (!s.requests.empty()) {
+        out.soup = soup_->GetGPUVirtualAddress();
+        out.soup_uv = soup_uv_->GetGPUVirtualAddress();
+        out.soup_triangles = soup_triangles_;
+        out.max_meshes = max_meshes;
+        out.max_entries = max_entries;
+        Use(list, copies_, &work->copies, ListWork::State::kRead);  // the requests' cull data (build 3 (7c))
+        out.copies = copies_->GetGPUVirtualAddress();
+        out.copies_bytes = copies_bytes_;
+      }
+      survey::Record(list, base.game, out);
+      work->records.push_back(slot);
+      ++stats_.surveys[Index(base.game.kind)];
     }
-    if (!g.copy[kC].done || g.prefabs_requested) continue;
-    if (g.counts[kC][1] == 0) {  // no prefabs
-      g.prefabs_requested = g.prefabs_known = true;
-      g.lod_prefabs = false;
-      g.prefabs.clear();
-      continue;
+    EndTiming(list, work, timing, kBaseSurveys);
+    RecordCaptures(list, work, CaptureKind::kMasks);
+    work->masked.clear();
+    RecordCaptures(list, work, CaptureKind::kAlbedo);
+    work->materials.clear();
+    RecordRecords(list, work);
+    // 2. Cuts due; prefab reads due (read with the records below).
+    timing = kNoWord;
+    uint32_t read_slot = kSlots;
+    for (auto& [fp, g] : groups_) {
+      if (CopiesDone(g) && g.next.stage == Stage::kCopying) {
+        if (timing == kNoWord) timing = BeginTiming(list);
+        RecordCut(list, g, work);
+      }
+      if (!g.copy[kC].done || g.prefabs_requested) continue;
+      if (g.counts[kC][1] == 0) {  // no prefabs
+        g.prefabs_requested = g.prefabs_known = true;
+        g.lod_prefabs = false;
+        g.prefabs.clear();
+        continue;
+      }
+      if (read_slot == kSlots) {
+        read_slot = AllocateSlot(Purpose::kSurvey);  // a record with no survey: kind none
+        if (read_slot == kSlots) continue;
+        work->records.push_back(read_slot);
+      }
+      if (AddBulk(read_slot, Bulk::What::kPrefabs, fp, 0, {g.copies[kC][1].offset, g.counts[kC][1] * 144}))
+        g.prefabs_requested = true;
     }
-    if (read_slot == kSlots) {
-      read_slot = AllocateSlot(Purpose::kSurvey);  // a record with no survey: kind none
-      if (read_slot == kSlots) continue;
-      work->records.push_back(read_slot);
-    }
-    if (AddBulk(read_slot, Bulk::What::kPrefabs, fp, 0, {g.copies[kC][1].offset, g.counts[kC][1] * 144}))
-      g.prefabs_requested = true;
+    EndTiming(list, work, timing, kCuts);
+    // 3. BLAS builds due; stage draws prep (deduplicate + allocate staging slots under mutex_).
+    RecordBlas(list, work);
+    if (!work->draws.empty()) StageDrawsPrep(work);
   }
-  EndTiming(list, work, timing, kCuts);
-  // 3. BLAS builds due; the characters and props: kept for their view's batch while no scene of the view is recorded
-  // (build 3 (5b): one batch a frame, at its sun's draw), else (the list closed after its view's sun's draw, or their
-  // view is not known) processed here; 4. the check's sample.
-  RecordBlas(list, work);
-  if (!work->draws.empty()) {
-    StageDraws(list, work);  // what the batch reads through the game's descriptors, while they are this list's
-    const uint64_t key = work->draws.front().view_key;
-    bool recorded = key == 0;
-    for (const Scene& sc : scenes_) recorded = recorded || sc.view_key == key;
-    if (recorded) {
-      ++stats_.draw_lists_in_place;
-      ProcessDraws(list, work);
-    } else {
-      KeepDraws(work);
+  // Record the staging GPU dispatches unlocked (100% thread-private to `list` and `work`), avoiding cross-thread lock
+  // contention across Unreal's parallel command-list recording workers.
+  if (!work->draws.empty() || !work->stage_masks.empty()) {
+    lock.unlock();
+    StageDrawsRecord(list, work, stage_res, masks_res);
+    lock.lock();
+    if (readback_bytes_ == nullptr) return;
+  }
+  {
+    const CpuTimer cpu(&stats_.cpu_ns[kCpuClose]);
+    if (!work->draws.empty()) {
+      const uint64_t key = work->draws.front().view_key;
+      bool recorded = key == 0;
+      for (const Scene& sc : scenes_) recorded = recorded || sc.view_key == key;
+      if (recorded) {
+        ++stats_.draw_lists_in_place;
+        ProcessDraws(list, work);
+      } else {
+        KeepDraws(work);
+      }
     }
+    // 4. The check's sample.
+    // The sample only in a frame whose characters and props are being recorded, the non-casters too, in every list of
+    // it: wanted since a present (the check is asked for between presents) and of a frame index at least
+    // check_first_frame_ (lists of the frames before may have closed before the request). Frames not known: as soon as
+    // draws are wanted.
+    const uint32_t sample_frame = work->depth.view_frame;
+    const bool frame_ok = sample_frame == kNoWord || !view_frame_known_ ||
+                          (check_first_frame_ != kNoWord &&
+                           static_cast<int32_t>(sample_frame - check_first_frame_) >= 0);
+    if (check_wanted_ && !check_recorded_ && draws_wanted_ && frame_ok && work->depth.depth != nullptr &&
+        work->depth.view != 0 && work->depth.globals != 0) {
+      if (work->depth_touched)
+        ++stats_.check_skipped_touched;
+      else
+        RecordSample(list, work);
+    }
+    work->bases.clear();
+    // 5. Readbacks: the timings into the list's first record, the records, then the range reads.
+    RecordReadbacks(list, work);
   }
-  // The sample only in a frame whose characters and props are being recorded, the non-casters too, in every list of
-  // it: wanted since a present (the check is asked for between presents) and of a frame index at least
-  // check_first_frame_ (lists of the frames before may have closed before the request). Frames not known: as soon as
-  // draws are wanted.
-  const uint32_t sample_frame = work->depth.view_frame;
-  const bool frame_ok = sample_frame == kNoWord || !view_frame_known_ ||
-                        (check_first_frame_ != kNoWord &&
-                         static_cast<int32_t>(sample_frame - check_first_frame_) >= 0);
-  if (check_wanted_ && !check_recorded_ && draws_wanted_ && frame_ok && work->depth.depth != nullptr &&
-      work->depth.view != 0 && work->depth.globals != 0) {
-    if (work->depth_touched)
-      ++stats_.check_skipped_touched;
-    else
-      RecordSample(list, work);
-  }
-  work->bases.clear();
-  // 5. Readbacks: the timings into the list's first record, the records, then the range reads.
-  RecordReadbacks(list, work);
+  lock.unlock();
   ReturnToCommon(list, work);
 }
 
@@ -894,6 +910,7 @@ void Manager::KeepDraws(ListWork* work) {
     if (!kept_spare_.empty()) {  // a view's vectors from before, with their storage (build 3 (5f))
       fresh.draws.swap(kept_spare_.back().draws);
       fresh.serials.swap(kept_spare_.back().serials);
+      fresh.submitted_characters = std::move(kept_spare_.back().submitted_characters);
       kept_spare_.pop_back();
     }
     kept_.push_back(std::move(fresh));
@@ -918,8 +935,10 @@ void Manager::RecycleKept(KeptDraws& k) {
   KeptDraws spare;
   k.draws.clear();
   k.serials.clear();
+  k.submitted_characters.Clear();
   spare.draws.swap(k.draws);
   spare.serials.swap(k.serials);
+  spare.submitted_characters = std::move(k.submitted_characters);
   kept_spare_.push_back(std::move(spare));
 }
 
@@ -1000,6 +1019,16 @@ void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
       kl->second.submitted = frame_;
       kl->second.queue = queue;
       late(kl->second.draws, "draws (kept for the batch)");
+    }
+    for (KeptDraws& k : kept_) {
+      if (k.view_key != work->draw_view_key) continue;
+      for (size_t i = 0; i < k.draws.size(); ++i) {
+        if (k.serials[i] != work->kept_serial) continue;
+        const DrawRecord& d = k.draws[i];
+        if (d.skinned && d.primitive != 0 && d.stage != DrawRecord::kNoStage)
+          k.submitted_characters.Insert((d.primitive * 0x9E3779B97F4A7C15ull) ^ d.section);
+      }
+      break;
     }
     for (DrawBlock& b : draw_blocks_)
       if (b.serial == work->kept_serial && b.submitted == kNoFrame) b.submitted = frame_;

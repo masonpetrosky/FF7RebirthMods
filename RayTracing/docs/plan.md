@@ -4174,6 +4174,46 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
     closes 1.37-1.79 ms`, `light draws 1.05-1.19 ms`, `character and prop draws 0.98-1.04 ms`), and `GpuCrashReport=1`
     still runs DRED overhead; `RrFormHits=1` (`run_b35_h1`) also looks visually indistinguishable while cutting
     `PixelLight + Reflections` another `~2.4 ms` offline.
+- *CPU callback/lock-contention + remaining GPU optimizations (build 36, 2026-11-30).* Session 66 showed hallway FPS
+  ceiling (`41.6-42.4 FPS`) was bottlenecked by CPU callback & cross-thread mutex contention (`3.76-4.50 ms/frame`)
+  alongside remaining GPU time (`PixelLight`, `Reflections`, `AO`, `StageBones`). Build 36 tackles both:
+  - **Stage A — CPU callbacks & lock contention:**
+    1. `capture_draws.cpp` / `capture_manager.cpp` / `draws.cpp`: split `StageDraws` into `StageDrawsPrep` (under
+       `mutex_`) and `StageDrawsRecord` (**unlocked**, thread-private D3D12 recording) + unlocked `ReturnToCommon`,
+       cutting `mutex_` hold time in `AtClose` across UE4's parallel command-list threads; added batched staging root
+       state (`draws::StageBatch`, minimal root-constant ranges); added pre-staging character deduplication
+       (intra-list `stage_seen_`, submitted-list `submitted_characters`, and already-taken `occurrence_views_`, planning
+       mask copies first and reusing consecutive identical bone slots via `stage_reused`) eliminating ~33% of redundant
+       `StageBones` dispatches & staging VRAM.
+    2. `addon_state.hpp` / `addon_pipelines.cpp` / `addon_lists.cpp` / `addon_passes.cpp`: lock-free 16,384-slot
+       `g_caster_table` in front of `g_casters` (eliminating ~2,434/frame exclusive `g_casters_mutex` locks); per-list
+       caches for descriptor heaps (`HeapOfCached`), lazy direct D3D12 VB/IB VA+size (`ResolveBuffer`), `(pipeline,
+       layout)` draw/lamp descriptor bindings (`draw_bind_cache`, `lamp_bind_param`), direct-mapped `pipeline_cache`
+       (invalidated via `g_pipelines_generation`), and upload buffer heap/width (`upload_cache` + exact `D3D12_RANGE`).
+    3. `lamps.cpp`: axis-reject squared distance in `SameLight`, precomputed 5 frustum planes once per `KeptList::Update`,
+       precomputed sort keys before `stable_sort`, and zero-allocation 2-pass flat counting sort in `BuildGrid`.
+  - **Stage B — Remaining GPU passes:**
+    1. `draws.hpp` / `group_instances.hlsl` / `scene_rays.hlsli`: reserved TLAS mask bit `kDynamic = 0x04` exclusively
+       for characters/props (environment instances use `0xFB`), replacing full-scene `TraceCameraToNear` with exact
+       2-step `IsCharacterSurface` (traces `kDynamic` first so RT cores skip 100% of static environment BVHs on ~90% of
+       pixels, verifying `kStatic` closer only on dynamic hits).
+    2. `probes.hlsl` & `reflections.hlsl` / `probes_common.hlsli`: split compacted extra lists front/back by ray count
+       (`PixelLightExtra`: 2-ray detail front vs 4-ray character back; `ReflectRrChar`: 4-ray glossy/metal front vs
+       1-ray matte character back — zero mixed-ray warps, zero extra VRAM); passed `exact_far = is_multi` in
+       `ReflectRrChar` so glossy/metallic characters keep exact 8-probe `ProbesIrradiance` while 1-ray matte characters
+       use `ProbesIrradianceStochastic`.
+    3. `draw_geometry.hlsl`: guarded 64-triangle fingerprint hash (`t < 64`) and fast-pathed `e2 <= 10000.0` in
+       `SKINNED`.
+    4. `addon.cpp` / `addon_passes.cpp`: added `RrAoRays` ini setting (default `1` when RR AO is on, cutting AO GPU
+       cost in half, ~0.5 ms saved; toggleable via `ao_rays` in `CaptureSequence` for A/B).
+  - **Verified offline (RTX 5070 Ti 1080p):**
+    - `9367` (Ship Hall, `--day-lamps --rr-profile`): `Reflections` (`rf_mix_211`) `2.90 -> 2.478 ms` (**-0.422 ms,
+      -14.6%**; character overhead down to `0.228 ms`); combined `PixelLight + Reflections` **`6.315 ms`** (`4.086 ms`
+      with 1-hit); `9367 --sword-test --gbv`: `c4_r100` `sw_noise = 0.292` med / `1.004` p90, 0 GBV errors.
+    - `8775` (Kalm, `--rr-profile`): `pl_det95_d2` `5.503 -> 5.158 ms` (**-0.345 ms**), `rf_mix_211` `2.273 -> 2.039 ms`
+      (**-0.234 ms**), combined **`-0.579 ms`**.
+    - `tools/run_tests.sh --gbv` + `tools/test_baseline.py diff`: **25/25 PASS, 25/25 exact match to baseline**, plus
+      0 debug-layer errors on `9367` `--floor --gbv` & `--sword-test --gbv`.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

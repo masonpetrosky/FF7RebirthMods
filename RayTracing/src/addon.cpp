@@ -223,6 +223,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_rr_detail_rays.load(std::memory_order_relaxed));
   } else if (name == "rough_one_hit") {
     *out = g_rr_rough_one_hit.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "ao_rays") {
+    *out = static_cast<int>(g_rr_ao_rays.load(std::memory_order_relaxed));
   } else if (name == "rr_diag") {
     *out = static_cast<int>(g_rr_diag.load(std::memory_order_relaxed));
   } else if (name == "quality") {
@@ -269,6 +271,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_detail_rays = static_cast<uint32_t>(std::clamp(value, 0, 15));
   } else if (name == "rough_one_hit") {
     g_rr_rough_one_hit = value != 0;
+  } else if (name == "ao_rays") {
+    g_rr_ao_rays = static_cast<uint32_t>(std::clamp(value, 1, 16));
   } else if (name == "rr_diag") {
     g_rr_diag = static_cast<uint32_t>(std::clamp(value, 0, 63));
   } else if (name == "quality") {
@@ -766,7 +770,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                "AO %s (%u rays a pixel, radius now %s, strength %.2f, power %.2f): the game's resolves %llu, "
                "first readers after them %llu, our passes %llu, skipped %llu%s%s. Pipelines: AO resolves %u, AO "
                "readers %u, their layouts not understood %u.",
-               !g_screen_ready ? "not available" : g_ao_enabled ? "ours" : "the game's", g_ao_rays,
+               !g_screen_ready ? "not available" : g_ao_enabled ? "ours" : "the game's",
+               RrForm(kRrAo) ? g_rr_ao_rays.load(std::memory_order_relaxed) : g_ao_rays,
                ao_radius_now.c_str(),  // as the AO's pass takes it (addon_passes.cpp)
                g_ao_strength, g_ao_power, static_cast<unsigned long long>(resolves - last_resolves),
                static_cast<unsigned long long>(readers - last_readers),
@@ -1007,6 +1012,7 @@ void Initialize(HMODULE module) {
   g_rr_form_key = std::clamp(ReadIniInt(L"RrFormKey", 0), 0, 255);
   g_rr_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormHits", 2), 1, 2));
   g_rr_rough_one_hit = ReadIniInt(L"RrRoughOneHit", 1) != 0;
+  g_rr_ao_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrAoRays", 1), 1, 16));
   g_rr_restir = ReadIniInt(L"RrFormRestir", 0) != 0;
   g_rr_restir_key = std::clamp(ReadIniInt(L"RrRestirKey", 0), 0, 255);
   g_rr_guided = ReadIniInt(L"RrFormGuided", 0) != 0;

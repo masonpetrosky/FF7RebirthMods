@@ -262,8 +262,7 @@ float4 ReflectRay(uint2 offset, out float hit) {
   float reach = 0;
   bool is_char = false;
   if (char_rays > 0 || reach_code > 0) {
-    RayQuery<RAY_FLAG_NONE> camera;
-    if (TraceCameraToNear(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances) {
+    if (IsCharacterSurface(s.surface)) {
       is_char = true;
       const float metallic = GBufferB.Load(int3(pixel, 0)).r;
       if (char_rays > 0 && (metallic > 0.25 || roughness < 0.5)) rays = char_rays;
@@ -296,7 +295,7 @@ float4 ReflectRay(uint2 offset, out float hit) {
         float first_t;
         float3 first_normal;
         const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
-                                       Characters() ? 0xFFu : kStatic, !single_sky_out, reach);
+                                       Characters() ? 0xFFu : kStatic, !single_sky_out, reach, 0, true);
         sum_rgb += w * rad;
         if (single_sky_out && first_t < 0) single_missed_sky = true;
         if (first_t >= 0) {
@@ -322,7 +321,7 @@ float4 ReflectRay(uint2 offset, out float hit) {
 
 #if REFLECT_BEGIN
 
-[numthreads(1, 1, 1)] void Begin() { ScreenProbes.Store2(kCountAt, uint2(0, ProbesWork() ? 1 : 0)); }
+[numthreads(1, 1, 1)] void Begin() { ScreenProbes.Store4(kCountAt, uint4(0, ProbesWork() ? 1 : 0, 0, 0)); }
 
 #elif REFLECT_CLASSIFY
 
@@ -570,12 +569,13 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
 #elif REFLECT_RR
 
 // Direct 2D RR-form reflection pass (no history, no Classify): traces 1 coherent GGX ray per environment pixel
-// in 8x8 tiles (NO_REACH=1) and wave-compacts character pixels into kListAt for ReflectRrChar (zero 4-ray divergence).
+// in 8x8 tiles (NO_REACH=1) and wave-compacts character pixels into kListAt (multi-ray glossy/metal from front, 1-ray
+// matte character pixels from back) for zero mixed-ray divergence in ReflectRrChar.
 [numthreads(8, 8, 1)] void ReflectRr(uint3 id : SV_DispatchThreadID) {
   const uint2 rect = RectSize();
   const uint char_rays = rays_and_frame & 15u, reach_code = (rays_and_frame >> 4) & 7u;
   const bool split = char_rays > 0 || reach_code > 0;
-  bool trace_here = false, defer = false;
+  bool trace_here = false, defer_multi = false, defer_single = false;
   SurfaceRays s = (SurfaceRays)0;
   float roughness = 1, nov = 1;
   float3 v = 0;
@@ -585,20 +585,32 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
       StoreSample(id.xy, 0);
       ScreenProbes.Store(HitAt() + idx * 4, asuint(kNoHit));
     } else {
-      if (split) {
-        RayQuery<RAY_FLAG_NONE> camera;
-        if (TraceCameraToNear(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances)
-          defer = true;
+      bool defer = false;
+      if (split && IsCharacterSurface(s.surface)) {
+        defer = true;
+        const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+        const float metallic = GBufferB.Load(int3(pixel, 0)).r;
+        const bool multi = char_rays > 1 && (metallic > 0.25 || roughness < 0.5);
+        defer_multi = multi;
+        defer_single = !multi;
       }
       trace_here = !defer;
     }
   }
   if (split) {
-    const uint lanes = WaveActiveCountBits(defer), before = WavePrefixCountBits(defer);
-    uint base = 0;
-    if (WaveIsFirstLane() && lanes > 0) ScreenProbes.InterlockedAdd(kCountAt, lanes, base);
-    base = WaveReadLaneFirst(base);
-    if (defer) ScreenProbes.Store(kListAt + (base + before) * 4, id.x | (id.y << 16));
+    const uint m_lanes = WaveActiveCountBits(defer_multi), m_before = WavePrefixCountBits(defer_multi);
+    uint m_base = 0;
+    if (WaveIsFirstLane() && m_lanes > 0) ScreenProbes.InterlockedAdd(kCountAt, m_lanes, m_base);
+    m_base = WaveReadLaneFirst(m_base);
+    if (defer_multi) ScreenProbes.Store(kListAt + (m_base + m_before) * 4, id.x | (id.y << 16));
+    const uint s_lanes = WaveActiveCountBits(defer_single), s_before = WavePrefixCountBits(defer_single);
+    uint s_base = 0;
+    if (WaveIsFirstLane() && s_lanes > 0) ScreenProbes.InterlockedAdd(kCountAt + 8, s_lanes, s_base);
+    s_base = WaveReadLaneFirst(s_base);
+    if (defer_single) {
+      const uint max_pixels = rect.x * rect.y;
+      ScreenProbes.Store(kListAt + (max_pixels - 1u - (s_base + s_before)) * 4, id.x | (id.y << 16));
+    }
   }
   if (!trace_here) return;
   const uint hit_bit = roughness >= kReflectRougher ? 6 : roughness >= kReflectCutoff ? 5 : 4;
@@ -644,8 +656,13 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
 static const uint kRayGroupsWide = 1024;
 [numthreads(64, 1, 1)] void ReflectRrChar(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   const uint i = (group.y * kRayGroupsWide + group.x) * 64 + lane;
-  if (i >= min(ScreenProbes.Load(kCountAt), ReflectPixels())) return;
-  const uint packed = ScreenProbes.Load(kListAt + i * 4);
+  const uint max_pixels = ReflectPixels();
+  const uint c_multi = min(ScreenProbes.Load(kCountAt), max_pixels);
+  const uint c_single = ScreenProbes.Load(kCountAt + 8);
+  if (i >= min(c_multi + c_single, max_pixels)) return;
+  const bool is_multi = i < c_multi;
+  const uint slot = is_multi ? i : (max_pixels - 1u - (i - c_multi));
+  const uint packed = ScreenProbes.Load(kListAt + slot * 4);
   const uint2 offset = uint2(packed & 0xFFFFu, packed >> 16);
   SurfaceRays s;
   float roughness, nov;
@@ -657,8 +674,7 @@ static const uint kRayGroupsWide = 1024;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset;
   const uint frame = rays_and_frame >> 16;
   const uint char_rays = rays_and_frame & 15u, reach_code = (rays_and_frame >> 4) & 7u;
-  const float metallic = GBufferB.Load(int3(pixel, 0)).r;
-  const uint rays = char_rays > 0 && (metallic > 0.25 || roughness < 0.5) ? char_rays : 1;
+  const uint rays = is_multi ? max(char_rays, 1u) : 1u;
   const float reach = reach_code > 0 ? 25.0 * float(1u << (reach_code - 1)) : 0;
   const bool single_sky_out = SkyToComposite() && rays == 1 && reach == 0;
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
@@ -684,7 +700,7 @@ static const uint kRayGroupsWide = 1024;
         float first_t;
         float3 first_normal;
         const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
-                                       Characters() ? 0xFFu : kStatic, !single_sky_out, reach);
+                                       Characters() ? 0xFFu : kStatic, !single_sky_out, reach, 0, is_multi);
         sum_rgb += w * rad;
         if (single_sky_out && first_t < 0) single_missed_sky = true;
         if (first_t >= 0) {

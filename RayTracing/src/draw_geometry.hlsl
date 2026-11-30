@@ -202,13 +202,14 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
   }
   uint bones_out = 0;
   float3 p[3] = {float3(0, 0, 0), float3(0, 0, 0), float3(0, 0, 0)};
-  uint h = Hash(t * 0x9E3779B9u + 1);
+  uint h = t < 64 ? Hash(t * 0x9E3779B9u + 1) : 0;
   bool sane = true;
   if (ok) {  // a vertex is read only when all three are in range
     float3 raw[3];
     [unroll] for (uint k = 0; k < 3; ++k) {
       raw[k] = asfloat(PositionData.Load3(v[k] * 12));
-      h = Hash(h ^ v[k] ^ asuint(raw[k].x) ^ Hash(asuint(raw[k].y) + 0x27D4EB2Fu) ^ Hash(asuint(raw[k].z) + 0x165667B1u));
+      if (t < 64)
+        h = Hash(h ^ v[k] ^ asuint(raw[k].x) ^ Hash(asuint(raw[k].y) + 0x27D4EB2Fu) ^ Hash(asuint(raw[k].z) + 0x165667B1u));
       p[k] = stale ? raw[k] : Skin(v[k], raw[k], bone_count, bones_out);
     }
     // Session 20's fault (docs/plan.md, build 3 (7)): a triangle that is not one of the mesh's is stored inactive, and
@@ -217,11 +218,12 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
     // with an edge past kPropEdge. (NaN fails every comparison.)
     [unroll] for (uint k = 0; k < 3; ++k) {
       const float3 e = p[(k + 1) % 3] - p[k];
+      const float e2 = dot(e, e);
 #if SKINNED
-      sane = sane && all(abs(p[k] - raw[k]) <= kMaxSkinMove) &&
-             dot(e, e) <= Square(kMaxStretch * length(raw[(k + 1) % 3] - raw[k]) + 100);
+      const bool edge_ok = e2 <= 10000.0 || e2 <= Square(kMaxStretch * length(raw[(k + 1) % 3] - raw[k]) + 100);
+      sane = sane && all(abs(p[k] - raw[k]) <= kMaxSkinMove) && edge_ok;
 #else
-      sane = sane && all(abs(p[k]) <= kPropReach) && dot(e, e) <= kPropEdge * kPropEdge;
+      sane = sane && all(abs(p[k]) <= kPropReach) && e2 <= kPropEdge * kPropEdge;
 #endif
     }
   }

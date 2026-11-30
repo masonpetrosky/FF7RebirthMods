@@ -25,7 +25,15 @@ void OnResetCommandList(command_list* cmd_list) {
   if (data == nullptr) return;
   g_manager.AtReset(&data->work);
   data->current = {};
+  data->current_known = false;
   data->current_pipeline = 0;
+  data->heap_cache_count = 0;
+  data->upload_cache_count = 0;
+  for (auto& e : data->draw_bind_cache) e.pipeline = 0;
+  data->draw_bind_next = 0;
+  data->lamp_bind_pipeline = 0;
+  data->lamp_bind_layout = 0;
+  data->lamp_bind_param = 0xFFFFFFFFu;
   data->graphics.Reset();
   data->compute.Reset();
   data->dsv = 0;
@@ -95,13 +103,28 @@ void OnBindVertexBuffers(command_list* cmd_list, uint32_t first, uint32_t count,
                          const uint64_t* offsets, const uint32_t* strides) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr || buffers == nullptr) return;
-  for (uint32_t i = 0; i < count && first + i < 16; ++i)
-    data->vertex_buffers[first + i] = {buffers[i].handle, offsets != nullptr ? offsets[i] : 0,
-                                       strides != nullptr ? strides[i] : 0};
+  for (uint32_t i = 0; i < count && first + i < 16; ++i) {
+    CommandListData::VertexBuffer& dst = data->vertex_buffers[first + i];
+    const uint64_t handle = buffers[i].handle;
+    if (dst.buffer != handle) {
+      dst.buffer = handle;
+      dst.resolved = false;
+    }
+    dst.offset = offsets != nullptr ? offsets[i] : 0;
+    dst.stride = strides != nullptr ? strides[i] : 0;
+  }
 }
 
 void OnBindIndexBuffer(command_list* cmd_list, resource buffer, uint64_t offset, uint32_t index_size) {
-  if (auto* data = cmd_list->get_private_data<CommandListData>()) data->index_buffer = {buffer.handle, offset, index_size};
+  if (auto* data = cmd_list->get_private_data<CommandListData>()) {
+    CommandListData::VertexBuffer& dst = data->index_buffer;
+    if (dst.buffer != buffer.handle) {
+      dst.buffer = buffer.handle;
+      dst.resolved = false;
+    }
+    dst.offset = offset;
+    dst.stride = index_size;
+  }
 }
 
 // The same through a Direct3D 12 render pass.
@@ -153,11 +176,32 @@ void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources
 void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipeline) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return;
+  if (pipeline.handle == data->current_pipeline && data->current.clone == 0) return;
   data->current_pipeline = pipeline.handle;
-  {
+  const uint64_t gen = g_pipelines_generation.load(std::memory_order_acquire);
+  if (data->pipeline_cache_gen != gen) {
+    for (auto& e : data->pipeline_cache) e.handle = 0;
+    data->pipeline_cache_gen = gen;
+  }
+  const size_t slot = ((pipeline.handle >> 6) ^ (pipeline.handle >> 13)) & CommandListData::kPipelineCacheMask;
+  CommandListData::PipelineCacheEntry& entry = data->pipeline_cache[slot];
+  if (entry.handle != pipeline.handle || pipeline.handle == 0) {
     std::shared_lock lock(g_pipelines_mutex);
     const auto it = g_pipelines.find(pipeline.handle);
-    data->current = it != g_pipelines.end() ? it->second : PipelineInfo{};
+    entry.handle = pipeline.handle;
+    if (it != g_pipelines.end()) {
+      entry.known = true;
+      entry.info = it->second;
+    } else {
+      entry.known = false;
+    }
+  }
+  if (entry.known) {
+    data->current = entry.info;
+    data->current_known = true;
+  } else if (data->current_known) {
+    data->current = {};
+    data->current_known = false;
   }
   // Stage 5: while our ambient light is on, the composite's clone (its shader patched) after the game's bind; the
   // list's current pipeline the clone, so our passes put it back after theirs.
@@ -283,6 +327,24 @@ ID3D12DescriptorHeap* HeapOf(device* dev, uint64_t gpu_handle) {
   descriptor_heap heap = {0};
   dev->get_descriptor_heap_offset(descriptor_table{gpu_handle}, 0, 0, &heap, nullptr);
   return reinterpret_cast<ID3D12DescriptorHeap*>(heap.handle);
+}
+
+ID3D12DescriptorHeap* HeapOfCached(device* dev, CommandListData& data, uint64_t gpu_handle) {
+  if (gpu_handle == 0) return nullptr;
+  for (uint32_t i = 0; i < data.heap_cache_count; ++i) {
+    const CommandListData::HeapRange& r = data.heap_cache[i];
+    if (gpu_handle >= r.start && gpu_handle < r.end) return r.heap;
+  }
+  ID3D12DescriptorHeap* h = HeapOf(dev, gpu_handle);
+  if (h != nullptr && g_srv_increment != 0) {
+    const uint64_t start = h->GetGPUDescriptorHandleForHeapStart().ptr;
+    const uint64_t end = start + uint64_t{h->GetDesc().NumDescriptors} * g_srv_increment;
+    if (gpu_handle >= start && gpu_handle < end) {
+      const uint32_t idx = data.heap_cache_count < 4 ? data.heap_cache_count++ : 3;
+      data.heap_cache[idx] = {h, start, end};
+    }
+  }
+  return h;
 }
 
 // The game's descriptors of this dispatch for each resource the kind reads, its constant buffers, and the heap the

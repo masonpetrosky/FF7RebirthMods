@@ -133,6 +133,7 @@ struct DrawRecord {
   // leaves it out), the bone rows it holds and its list's stamp.
   static constexpr uint32_t kNoStage = 0xFFFFFFFFu;
   uint32_t stage = kNoStage, stage_rows = 0, stage_stamp = 0;
+  bool stage_reused = false;  // shares an earlier staged slot in the same list (no GPU dispatch needed)
 };
 
 // What one command list did with us. Lives with the command list (ReShade private data, or the test).
@@ -140,6 +141,11 @@ struct ListWork {
   struct Base {  // a base pass or shadow mesh pass dispatch (game.kind)
     survey::GameBindings game;
     ID3D12DescriptorHeap* heap = nullptr;
+  };
+  struct StageMask {  // a draw mask copy planned under mutex_ and recorded unlocked in StageDrawsRecord
+    ID3D12DescriptorHeap* heap = nullptr;
+    D3D12_GPU_DESCRIPTOR_HANDLE mask = {};
+    uint32_t slot = 0;
   };
   // kReadPixel: read by pixel shaders too (the sun's pass).
   enum class State : uint8_t { kCommon, kUav, kRead, kReadPixel, kCopySource, kCopyDest };
@@ -149,6 +155,7 @@ struct ListWork {
   std::vector<Base> masked;       // masked prepass dispatches: their masks at the close
   std::vector<Base> materials;    // base pass dispatches that bind the materials: their albedo at the close
   std::vector<DrawRecord> draws;  // characters and props drawn: kept at the close for their view's batch, or processed
+  std::vector<StageMask> stage_masks;
   DepthInfo depth;                // the last base pass dispatch's: the check's sample, its view, the $Globals
   bool depth_touched = false;     // a barrier on the depth came after it: no check in this list
   // This list's character and prop instances, a block of the draw ring, and the view they were drawn in (processed
@@ -179,6 +186,7 @@ struct ListWork {
     keep(fresh.masked, masked);
     keep(fresh.materials, materials);
     keep(fresh.draws, draws);
+    keep(fresh.stage_masks, stage_masks);
     *this = std::move(fresh);
   }
   // Whether the manager follows this list at its submission (AtExecute): readbacks, character and prop instances
@@ -759,7 +767,8 @@ class Manager {
     n.since = frame_;
   }
   uint32_t AllocateSlot(Purpose purpose);  // under mutex_; kSlots when none is free
-  void Use(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, ListWork::State* state, ListWork::State wanted);
+  static void Use(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, ListWork::State* state,
+                  ListWork::State wanted);
   uint32_t Ticket();
   uint32_t BeginTiming(ID3D12GraphicsCommandList* list);  // the pair's first query
   void EndTiming(ID3D12GraphicsCommandList* list, ListWork* work, uint32_t query, uint8_t kind);  // kNoWord: none
@@ -794,8 +803,10 @@ class Manager {
                    DrawPath path);
   // Build 3 (5b): at a list's close, through its draws' descriptors (their heaps bound in it), what the batches read:
   // each draw's bone rows or its instances' LocalToWorld rows into a slot of the staging ring (DrawRecord::stage), and
-  // the masks due into the mask pool. Every pass of ours after it reads only our buffers.
-  void StageDraws(ID3D12GraphicsCommandList* list, ListWork* work);
+  // the masks due into the mask pool. Prep runs under mutex_; Record runs unlocked on the caller's command list.
+  void StageDrawsPrep(ListWork* work);
+  static void StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12Resource* stage_res,
+                               ID3D12Resource* masks_res);
   bool AllocateStage(uint32_t bytes, uint32_t* offset);  // in the staging ring; false when it went round too soon
   void DropSections();  // sections not drawn in the last kSectionUnseenFrames draw frames
   // The captures of the groups' materials (Group::Capture): masks at the masked prepass, albedo at the base pass.
@@ -943,6 +954,7 @@ class Manager {
     uint64_t kept = 0;  // our frame the first was kept
     std::vector<DrawRecord> draws;
     std::vector<uint64_t> serials;  // per draw: its list's
+    FlatTable submitted_characters;  // (primitive, section) keys already staged in submitted lists of this view
   };
   std::vector<KeptDraws> kept_;
   static constexpr size_t kMaxKeptViews = 8;
@@ -1101,6 +1113,7 @@ class Manager {
   std::vector<DrawMember> draw_members_;
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> draw_geometries_;  // the characters' BLASes' geometries
   FlatTable draw_character_items_;  // a batch's characters: Primitive buffer -> its item + 1 (within the batch only)
+  FlatTable stage_seen_;            // StageDrawsPrep: characters already staged in the current list
   std::vector<size_t> batch_order_;           // RecordKeptDraws: the kept draws, the submitted lists' first
   std::vector<DrawRecord> batch_records_;     // and those taken, in that order
   std::vector<uint64_t> batch_serials_;

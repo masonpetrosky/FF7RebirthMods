@@ -62,3 +62,31 @@ bool TraceCameraToNear(inout RayQuery<RAY_FLAG_NONE> query, float3 surface) {
   TraceScene(query, ray, 0xFF);
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
+
+// Exact character/prop surface classification: traces only dynamic instances (kDynamic = 0x04) in [d - 10, d + 10],
+// letting hardware RT cores skip all static environment instances on the ~90% of pixels not on a character. Only when
+// a dynamic triangle is hit at t_dyn does it verify no static surface (kStatic = 0x02) lies closer in [d - 10, t_dyn].
+bool IsCharacterSurface(float3 surface) {
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float distance = length(surface - camera);
+  RayDesc ray;
+  ray.Origin = camera;
+  ray.Direction = (surface - camera) / max(distance, 1e-3);
+  ray.TMin = max(0.0, distance - 10.0);
+  ray.TMax = distance + 10.0;
+  RayQuery<RAY_FLAG_NONE> dyn;
+  TraceScene(dyn, ray, 0x04u);
+  if (dyn.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+  ray.TMax = dyn.CommittedRayT();
+  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> env;
+  env.TraceRayInline(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x02u, ray);
+  while (env.Proceed()) {
+    if (env.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+        EnvironmentKeeps(env.CandidateInstanceID(), env.CandidateGeometryIndex(), env.CandidatePrimitiveIndex(),
+                         env.CandidateTriangleBarycentrics())) {
+      env.CommitNonOpaqueTriangleHit();
+      break;
+    }
+  }
+  return env.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+}

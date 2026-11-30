@@ -53,7 +53,7 @@ static const float kMaxPosition = 1e8;  // cm: 1,000 km
   const uint prefab = head.x & 0x3FFFFFFFu;
   const uint4 entry = prefab < prefab_count ? Blases.Load4(prefab * 16) : uint4(0, 0, 0, 0);
   const uint2 blas = entry.xy;
-  const uint mask = (blas.x | blas.y) != 0 ? 0xFFu : 0u;
+  const uint mask = (blas.x | blas.y) != 0 ? 0xFBu : 0u;  // all bits except kDynamic (0x04: characters and props only)
   // Forced opaque unless a mesh's mask can drop a texel (masked or transparent); records past the buffer: opaque.
   bool opaque = entry.w <= kMostMeshes;
   for (uint m = 0; m < entry.w && m < kMostMeshes && opaque; ++m) {

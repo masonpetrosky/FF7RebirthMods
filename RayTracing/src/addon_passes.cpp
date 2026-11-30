@@ -76,22 +76,42 @@ void AtChainDispatch(command_list* cmd_list, CommandListData& data) {
 }
 
 // The first `size` bytes of a constant buffer the game wrote on the CPU (its upload buffer, where single-frame uniform
-// buffers live) into `out`; false when the buffer is not CPU-readable or too small.
-bool ReadUploaded(const buffer_range& range, size_t size, void* out) {
+// buffers live) into `out`; false when the buffer is not CPU-readable or too small. Caches resource heap/width per
+// command list so repeated NoteLamp reads skip GetHeapProperties + GetDesc COM calls.
+bool ReadUploaded(CommandListData& data, const buffer_range& range, size_t size, void* out) {
   auto* r = reinterpret_cast<ID3D12Resource*>(range.buffer.handle);
-  D3D12_HEAP_PROPERTIES heap = {};
-  D3D12_HEAP_FLAGS flags = {};
-  bool readable = r != nullptr && SUCCEEDED(r->GetHeapProperties(&heap, &flags));
-  readable = readable && (heap.Type == D3D12_HEAP_TYPE_UPLOAD || heap.Type == D3D12_HEAP_TYPE_READBACK ||
-                          (heap.Type == D3D12_HEAP_TYPE_CUSTOM &&
-                           heap.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE &&
-                           heap.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_UNKNOWN));
-  if (readable) {
-    const D3D12_RESOURCE_DESC desc = r->GetDesc();
-    readable = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && range.offset + size <= desc.Width;
+  if (r == nullptr) return false;
+  uint64_t width = 0;
+  bool readable = false;
+  bool cached = false;
+  for (uint32_t i = 0; i < data.upload_cache_count; ++i) {
+    if (data.upload_cache[i].resource == r) {
+      width = data.upload_cache[i].width;
+      readable = data.upload_cache[i].readable;
+      cached = true;
+      break;
+    }
   }
+  if (!cached) {
+    D3D12_HEAP_PROPERTIES heap = {};
+    D3D12_HEAP_FLAGS flags = {};
+    readable = SUCCEEDED(r->GetHeapProperties(&heap, &flags)) &&
+               (heap.Type == D3D12_HEAP_TYPE_UPLOAD || heap.Type == D3D12_HEAP_TYPE_READBACK ||
+                (heap.Type == D3D12_HEAP_TYPE_CUSTOM &&
+                 heap.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE &&
+                 heap.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_UNKNOWN));
+    if (readable) {
+      const D3D12_RESOURCE_DESC desc = r->GetDesc();
+      readable = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
+      width = desc.Width;
+    }
+    const uint32_t idx = data.upload_cache_count < 4 ? data.upload_cache_count++ : 3;
+    data.upload_cache[idx] = {r, width, readable};
+  }
+  if (!readable || range.offset + size > width) return false;
+  const D3D12_RANGE read_range = {static_cast<SIZE_T>(range.offset), static_cast<SIZE_T>(range.offset + size)};
   void* p = nullptr;
-  if (!readable || FAILED(r->Map(0, nullptr, &p)) || p == nullptr) return false;
+  if (FAILED(r->Map(0, &read_range, &p)) || p == nullptr) return false;
   memcpy(out, static_cast<const uint8_t*>(p) + range.offset, size);
   const D3D12_RANGE written = {0, 0};
   r->Unmap(0, &written);
@@ -115,7 +135,7 @@ void ViewIdentityOf(CommandListData& data, const buffer_range& range) {
                     FF7RT_VIEW_TRANSLATED_WORLD_CAMERA_ORIGIN + 12 <= FF7RT_VIEW_STATE_FRAME_INDEX + 4,
                 "the View's rows read must lie before its frame index's end");
   uint8_t view[FF7RT_VIEW_STATE_FRAME_INDEX + 4];
-  if (!ReadUploaded(range, sizeof(view), view)) {
+  if (!ReadUploaded(data, range, sizeof(view), view)) {
     ++g_view_frames_unread;
     return;
   }
@@ -688,17 +708,67 @@ uint64_t SectionKey(uint64_t index_buffer, uint64_t first_byte, uint32_t index_c
   return h;
 }
 
+// Lock-free probe of g_caster_table: returns true when `out` is authoritative (hit, or definitive miss with no overflow).
+bool ProbeCasterFast(uint64_t key, uint8_t* out) {
+  const uint64_t k = key != 0 ? key : 1;
+  size_t idx = static_cast<size_t>(k ^ (k >> 30)) & kCasterTableMask;
+  for (size_t probe = 0; probe < 64; ++probe) {
+    const uint64_t slot_k = g_caster_table[idx].key.load(std::memory_order_acquire);
+    if (slot_k == k) {
+      *out = g_caster_table[idx].flags.load(std::memory_order_relaxed);
+      return true;
+    }
+    if (slot_k == 0) {
+      if (!g_caster_table_overflow.load(std::memory_order_acquire)) {
+        *out = 0;
+        return true;
+      }
+      return false;
+    }
+    idx = (idx + 1) & kCasterTableMask;
+  }
+  return false;
+}
+
 void NoteCaster(const CommandListData& data, uint32_t first_index, uint32_t index_count) {
   const CommandListData::VertexBuffer& ib = data.index_buffer;
   if (ib.buffer == 0) return;
   const uint64_t key = SectionKey(ib.buffer, ib.offset + uint64_t{first_index} * ib.stride, index_count);
   ++g_caster_draws;
+  const uint8_t bits = kCastsBit | (data.current.shadow_masked ? kMaskedBit : 0);
+  uint8_t cur = 0;
+  if (g_casters_nonempty.load(std::memory_order_acquire) && ProbeCasterFast(key, &cur) && (cur & bits) == bits) return;
   std::lock_guard lock(g_casters_mutex);
-  g_casters[key] |= kCastsBit | (data.current.shadow_masked ? kMaskedBit : 0);
+  uint8_t& map_flags = g_casters[key];
+  const uint8_t next = map_flags | bits;
+  map_flags = next;
+  const uint64_t k = key != 0 ? key : 1;
+  size_t idx = static_cast<size_t>(k ^ (k >> 30)) & kCasterTableMask;
+  bool stored = false;
+  for (size_t probe = 0; probe < 64; ++probe) {
+    const uint64_t slot_k = g_caster_table[idx].key.load(std::memory_order_relaxed);
+    if (slot_k == k) {
+      g_caster_table[idx].flags.store(next, std::memory_order_release);
+      stored = true;
+      break;
+    }
+    if (slot_k == 0) {
+      g_caster_table[idx].flags.store(next, std::memory_order_relaxed);
+      g_caster_table[idx].key.store(k, std::memory_order_release);
+      stored = true;
+      break;
+    }
+    idx = (idx + 1) & kCasterTableMask;
+  }
+  if (!stored) g_caster_table_overflow.store(true, std::memory_order_release);
+  g_casters_nonempty.store(true, std::memory_order_release);
 }
 
 // A section's flags; before the first shadow pass everything casts.
 uint8_t CasterFlags(uint64_t key) {
+  if (!g_casters_nonempty.load(std::memory_order_acquire)) return kCastsBit;
+  uint8_t flags = 0;
+  if (ProbeCasterFast(key, &flags)) return flags;
   std::lock_guard lock(g_casters_mutex);
   if (g_casters.empty()) return kCastsBit;
   const auto it = g_casters.find(key);
@@ -709,6 +779,19 @@ void SkipDraw(const char* why) {
   ++g_draws_skipped;
   std::lock_guard lock(g_draw_skip_mutex);
   g_draw_skip_why = why;
+}
+
+void ResolveBuffer(CommandListData::VertexBuffer& vb) {
+  if (vb.resolved) return;
+  if (vb.buffer != 0) {
+    auto* r = reinterpret_cast<ID3D12Resource*>(vb.buffer);
+    vb.gpu_va = r->GetGPUVirtualAddress();
+    vb.buffer_size = r->GetDesc().Width;
+  } else {
+    vb.gpu_va = 0;
+    vb.buffer_size = 0;
+  }
+  vb.resolved = true;
 }
 
 // A skinned or GPU scene draw of the base pass, or of a shadow pass (`shadow`: a caster, maybe out of view), in a frame
@@ -722,111 +805,141 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
   device* dev = cmd_list->get_device();
   const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
   if (descriptors == nullptr) return;
-  const auto size_of = [&](uint64_t buffer) {
-    return buffer != 0 ? dev->get_resource_desc(resource{buffer}).buffer.size : 0;
-  };
-  const auto address = [](uint64_t buffer, uint64_t offset) {
-    return reinterpret_cast<ID3D12Resource*>(buffer)->GetGPUVirtualAddress() + offset;
-  };
   ff7rt::capture::DrawRecord r;
   r.skinned = data.current.draw == Draw::skinned;
   ff7rt::draws::Geometry& g = r.geometry;
   // Positions: float3, a stream of their own.
-  const CommandListData::VertexBuffer& pos = data.vertex_buffers[l.pos_slot];
-  const uint64_t pos_size = size_of(pos.buffer);
-  if (pos.buffer == 0 || pos.stride != 12 || pos.offset % 4 != 0 || pos.offset >= pos_size)
+  CommandListData::VertexBuffer& pos = data.vertex_buffers[l.pos_slot];
+  ResolveBuffer(pos);
+  if (pos.buffer == 0 || pos.stride != 12 || pos.offset % 4 != 0 || pos.offset >= pos.buffer_size)
     return SkipDraw("no float3 position stream");
-  g.positions = address(pos.buffer, pos.offset);
-  g.vertex_count = static_cast<uint32_t>(std::min<uint64_t>((pos_size - pos.offset) / 12, 0xFFFFFFFFu));
+  g.positions = pos.gpu_va + pos.offset;
+  g.vertex_count = static_cast<uint32_t>(std::min<uint64_t>((pos.buffer_size - pos.offset) / 12, 0xFFFFFFFFu));
   // Indices: 16 or 32 bits, from a 4-byte aligned address.
-  const CommandListData::VertexBuffer& ib = data.index_buffer;
-  const uint64_t ib_size = size_of(ib.buffer), first = ib.offset + uint64_t{first_index} * ib.stride;
-  if (ib.buffer == 0 || (ib.stride != 2 && ib.stride != 4) || first + uint64_t{index_count} * ib.stride > ib_size ||
-      ib_size - (first & ~uint64_t{3}) > 0xFFFFFFFFu)
+  CommandListData::VertexBuffer& ib = data.index_buffer;
+  ResolveBuffer(ib);
+  const uint64_t first = ib.offset + uint64_t{first_index} * ib.stride;
+  if (ib.buffer == 0 || (ib.stride != 2 && ib.stride != 4) ||
+      first + uint64_t{index_count} * ib.stride > ib.buffer_size || ib.buffer_size - (first & ~uint64_t{3}) > 0xFFFFFFFFu)
     return SkipDraw("no index buffer in range");
   r.section = SectionKey(ib.buffer, first, index_count);
-  const uint8_t caster = CasterFlags(r.section);
+  const bool may_mask = l.uv_slot != 0xFF && l.mask.reg != 0xFF;
+  const uint8_t caster = shadow && !may_mask ? kCastsBit : CasterFlags(r.section);
   r.shadow = shadow;
   r.casts = shadow || (caster & kCastsBit) != 0;
   if (!r.casts && !g_manager.WantsNonCasters()) {
     ++g_draws_noncasting_left_out;
     return;
   }
-  g.indices = address(ib.buffer, first & ~uint64_t{3});
+  g.indices = ib.gpu_va + (first & ~uint64_t{3});
   g.index_byte_offset = static_cast<uint32_t>(first & 3);
-  g.index_bytes = static_cast<uint32_t>(ib_size - (first & ~uint64_t{3}));
+  g.index_bytes = static_cast<uint32_t>(ib.buffer_size - (first & ~uint64_t{3}));
   g.index_count = index_count;
   g.index_size = ib.stride;
   g.base_vertex = vertex_offset;
-  ff7rt::Descriptors::Slot slot;
-  if (!descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::vertex, l.srv.reg,
-                                         l.srv.space, &slot) ||
-      slot.param >= data.graphics.tables.size() || data.graphics.tables[slot.param].handle == 0)
-    return SkipDraw("its BoneMatrices or GPU scene is in no bound table");
+  // Cached descriptor/root-CBV locations for (current_pipeline, graphics.layout) in this command list.
+  const uint64_t pipe_key = data.current_pipeline, layout_key = data.graphics.layout.handle;
+  CommandListData::DrawBindCache* bind = nullptr;
+  for (auto& e : data.draw_bind_cache)
+    if (e.pipeline == pipe_key && e.layout == layout_key && pipe_key != 0) {
+      bind = &e;
+      break;
+    }
+  if (bind == nullptr) {
+    bind = &data.draw_bind_cache[data.draw_bind_next++ & 7u];
+    *bind = {};
+    bind->pipeline = pipe_key;
+    bind->layout = layout_key;
+    bind->has_srv = descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::vertex,
+                                                      l.srv.reg, l.srv.space, &bind->srv);
+    uint32_t param = 0;
+    if (descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::vertex, l.view.reg, l.view.space,
+                                              &param))
+      bind->view_param = param;
+    if (r.skinned && descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::vertex, l.primitive.reg,
+                                                           l.primitive.space, &param))
+      bind->primitive_param = param;
+    if (may_mask)
+      bind->has_mask = descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables,
+                                                         shader_stage::pixel, l.mask.reg, l.mask.space, &bind->mask);
+  }
+  ff7rt::Descriptors::Slot slot = bind->srv;
+  if (!bind->has_srv || slot.param >= data.graphics.tables.size() || data.graphics.tables[slot.param].handle == 0) {
+    if (!descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::vertex, l.srv.reg,
+                                           l.srv.space, &slot) ||
+        slot.param >= data.graphics.tables.size() || data.graphics.tables[slot.param].handle == 0)
+      return SkipDraw("its BoneMatrices or GPU scene is in no bound table");
+    bind->srv = slot;
+    bind->has_srv = true;
+  }
   const D3D12_GPU_DESCRIPTOR_HANDLE srv = {data.graphics.tables[slot.param].handle +
                                            uint64_t{slot.binding} * g_srv_increment};
-  r.heap = HeapOf(dev, srv.ptr);
+  r.heap = HeapOfCached(dev, data, srv.ptr);
   if (r.heap == nullptr) return SkipDraw("its descriptor is in no known heap");
-  const auto root_range = [&](const ff7rt::Binding& b) -> const buffer_range* {
-    uint32_t param = 0;
-    if (!descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::vertex, b.reg, b.space, &param) ||
-        param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
+  const auto param_range = [&](uint32_t param) -> const buffer_range* {
+    if (param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
       return nullptr;
     return &data.graphics.buffers[param].range;
   };
-  const auto root_cbv = [&](const ff7rt::Binding& b) -> D3D12_GPU_VIRTUAL_ADDRESS {
-    const buffer_range* range = root_range(b);
-    return range != nullptr ? Address(*range) : 0;
-  };
-  const buffer_range* view = root_range(l.view);
+  const buffer_range* view = param_range(bind->view_param);
   r.view = view != nullptr ? Address(*view) : 0;
   if (r.view == 0) return SkipDraw("no View constant buffer");
   ViewIdentityOf(data, *view);
   r.view_key = data.view_key;
   r.view_frame = data.view_frame;
   if (r.skinned) {
-    const CommandListData::VertexBuffer& skin = data.vertex_buffers[l.skin_slot];
-    const uint64_t skin_size = size_of(skin.buffer);
+    CommandListData::VertexBuffer& skin = data.vertex_buffers[l.skin_slot];
+    ResolveBuffer(skin);
     if (skin.buffer == 0 || skin.stride == 0 || skin.stride % 4 != 0 || skin.offset % 4 != 0 ||
-        skin.offset >= skin_size || skin_size - skin.offset > 0xFFFFFFFFu)
+        skin.offset >= skin.buffer_size || skin.buffer_size - skin.offset > 0xFFFFFFFFu)
       return SkipDraw("no skin stream");
-    g.skin = address(skin.buffer, skin.offset);
+    g.skin = skin.gpu_va + skin.offset;
     g.skin_stride = skin.stride;
-    g.skin_bytes = static_cast<uint32_t>(skin_size - skin.offset);
+    g.skin_bytes = static_cast<uint32_t>(skin.buffer_size - skin.offset);
     g.index_at = l.index_at;
     g.weight_at = l.weight_at;
     g.extra_index_at = l.extra_index_at;
     g.extra_weight_at = l.extra_weight_at;
     g.bones = srv;
-    r.primitive = root_cbv(l.primitive);
+    const buffer_range* prim = param_range(bind->primitive_param);
+    r.primitive = prim != nullptr ? Address(*prim) : 0;
     if (r.primitive == 0) return SkipDraw("no Primitive constant buffer");
   } else {
-    const CommandListData::VertexBuffer& ids = data.vertex_buffers[l.id_slot];
-    const uint64_t ids_size = size_of(ids.buffer),
-                   at = ids.offset + uint64_t{first_instance} * ids.stride + l.id_offset;
+    CommandListData::VertexBuffer& ids = data.vertex_buffers[l.id_slot];
+    ResolveBuffer(ids);
+    const uint64_t at = ids.offset + uint64_t{first_instance} * ids.stride + l.id_offset;
     if (ids.buffer == 0 || ids.stride < 4 || at % 4 != 0 || instance_count == 0 ||
-        at + uint64_t{instance_count - 1} * ids.stride + 4 > ids_size || ids_size - at > 0xFFFFFFFFu)
+        at + uint64_t{instance_count - 1} * ids.stride + 4 > ids.buffer_size || ids.buffer_size - at > 0xFFFFFFFFu)
       return SkipDraw("no primitive ID stream in range");
-    r.ids = address(ids.buffer, at);
+    r.ids = ids.gpu_va + at;
     r.id_stride = ids.stride;
-    r.id_bytes = static_cast<uint32_t>(ids_size - at);
+    r.id_bytes = static_cast<uint32_t>(ids.buffer_size - at);
     r.instance_count = instance_count;
     r.scene = srv;
   }
   // A section the game's shadow pass cuts out by its mask: the base pass's descriptor of the mask and its UVs.
-  if ((caster & kMaskedBit) != 0 && l.uv_slot != 0xFF && l.mask.reg != 0xFF) {
-    const CommandListData::VertexBuffer& uv = data.vertex_buffers[l.uv_slot];
-    const uint64_t uv_size = size_of(uv.buffer), uv_from = uv.offset + l.uv_at;
-    ff7rt::Descriptors::Slot mask_slot;
-    if (uv.buffer != 0 && uv.stride >= 4 && uv_from % 4 == 0 && uv_from + 4 <= uv_size &&
-        descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::pixel,
-                                          l.mask.reg, l.mask.space, &mask_slot) &&
-        mask_slot.param < data.graphics.tables.size() && data.graphics.tables[mask_slot.param].handle != 0) {
+  if ((caster & kMaskedBit) != 0 && may_mask) {
+    CommandListData::VertexBuffer& uv = data.vertex_buffers[l.uv_slot];
+    ResolveBuffer(uv);
+    const uint64_t uv_from = uv.offset + l.uv_at;
+    ff7rt::Descriptors::Slot mask_slot = bind->mask;
+    bool mask_ok = bind->has_mask && mask_slot.param < data.graphics.tables.size() &&
+                   data.graphics.tables[mask_slot.param].handle != 0;
+    if (!mask_ok) {
+      mask_ok = descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::pixel,
+                                                  l.mask.reg, l.mask.space, &mask_slot) &&
+                mask_slot.param < data.graphics.tables.size() && data.graphics.tables[mask_slot.param].handle != 0;
+      if (mask_ok) {
+        bind->mask = mask_slot;
+        bind->has_mask = true;
+      }
+    }
+    if (uv.buffer != 0 && uv.stride >= 4 && uv_from % 4 == 0 && uv_from + 4 <= uv.buffer_size && mask_ok) {
       r.mask = {data.graphics.tables[mask_slot.param].handle + uint64_t{mask_slot.binding} * g_srv_increment};
-      if (HeapOf(dev, r.mask.ptr) == r.heap) {
-        g.uvs = address(uv.buffer, uv_from);
+      if (HeapOfCached(dev, data, r.mask.ptr) == r.heap) {
+        g.uvs = uv.gpu_va + uv_from;
         g.uv_stride = uv.stride;
-        g.uv_bytes = static_cast<uint32_t>(std::min<uint64_t>(uv_size - uv_from, 0xFFFFFFFFu));
+        g.uv_bytes = static_cast<uint32_t>(std::min<uint64_t>(uv.buffer_size - uv_from, 0xFFFFFFFFu));
         r.masked = true;
       }
     }
@@ -1019,7 +1132,7 @@ void NoteSunLight(command_list* cmd_list, CommandListData& data) {
       param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
     return;
   float uniforms[16];  // DeferredLightUniforms' first 64 bytes
-  if (!ReadUploaded(data.graphics.buffers[param].range, sizeof(uniforms), uniforms)) return;
+  if (!ReadUploaded(data, data.graphics.buffers[param].range, sizeof(uniforms), uniforms)) return;
   SunLight sun;
   memcpy(sun.color, uniforms + 8, 12);
   const float* d = uniforms + 12;
@@ -1036,14 +1149,20 @@ void NoteSunLight(command_list* cmd_list, CommandListData& data) {
 void NoteLamp(command_list* cmd_list, CommandListData& data) {
   ++g_lamp_draws;
   const ff7rt::Binding& u = data.current.light_uniforms;
-  const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
-  uint32_t param = 0;
+  uint32_t param = data.lamp_bind_param;
+  if (data.lamp_bind_pipeline != data.current_pipeline || data.lamp_bind_layout != data.graphics.layout.handle) {
+    const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
+    param = 0xFFFFFFFFu;
+    if (descriptors != nullptr && u.reg != 0xFF)
+      descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, u.reg, u.space, &param);
+    data.lamp_bind_pipeline = data.current_pipeline;
+    data.lamp_bind_layout = data.graphics.layout.handle;
+    data.lamp_bind_param = param;
+  }
   ff7rt::lamps::GameUniforms uniforms;
   ff7rt::lamps::Lamp lamp;
-  if (descriptors == nullptr || u.reg == 0xFF ||
-      !descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, u.reg, u.space, &param) ||
-      param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer ||
-      !ReadUploaded(data.graphics.buffers[param].range, sizeof(uniforms), &uniforms)) {
+  if (param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer ||
+      !ReadUploaded(data, data.graphics.buffers[param].range, sizeof(uniforms), &uniforms)) {
     ++g_lamp_reads_failed;
     return;
   }
@@ -1060,7 +1179,7 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
   static_assert(FF7RT_VIEW_TRANSLATED_WORLD_TO_CLIP == 0, "the View is read from its start");
   uint8_t bytes[FF7RT_VIEW_PRE_VIEW_TRANSLATION + 12];
   float clip[16], pre[3];
-  const bool frustum = data.current.gi_view_clip && ReadUploaded(view, sizeof(bytes), bytes);
+  const bool frustum = data.current.gi_view_clip && ReadUploaded(data, view, sizeof(bytes), bytes);
   if (frustum) {
     memcpy(clip, bytes, sizeof(clip));
     memcpy(pre, bytes + FF7RT_VIEW_PRE_VIEW_TRANSLATION, sizeof(pre));
@@ -1169,7 +1288,7 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   in.kind = ff7rt::screen::Kind::kAo;
   in.target = data.ao;
   in.target_state = data.ao_state;
-  in.ao_rays = g_ao_rays;
+  in.ao_rays = RrForm(kRrAo) ? g_rr_ao_rays.load(std::memory_order_relaxed) : g_ao_rays;
   in.ao_radius = g_ao_radius;
   if (ProbesLight()) {  // the probes hold the larger enclosures: the AO the occlusion finer than they are at each point
     in.ao_probe_spacing_factor = g_probes_ao_spacing;

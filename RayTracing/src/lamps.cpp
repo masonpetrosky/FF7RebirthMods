@@ -15,10 +15,55 @@ bool Finite(const float* v, int n) {
   return true;
 }
 
-float Distance(const float a[3], const float b[3]) {
-  const float d[3] = {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
-  return std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+float DistanceSq(const float a[3], const float b[3]) {
+  const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+  return dx * dx + dy * dy + dz * dz;
 }
+
+float Distance(const float a[3], const float b[3]) { return std::sqrt(DistanceSq(a, b)); }
+
+// Five normalized frustum planes (left, right, bottom, top, near) from clip = (translated, 1) x M.
+struct Frustum {
+  float planes[5][4];
+  float pre[3];
+  bool valid[5];
+
+  Frustum(const float clip[16], const float pre_in[3]) {
+    memcpy(pre, pre_in, sizeof(pre));
+    float x[4], y[4], z[4], w[4];
+    for (int i = 0; i < 4; ++i) {
+      x[i] = clip[i * 4 + 0];
+      y[i] = clip[i * 4 + 1];
+      z[i] = clip[i * 4 + 2];
+      w[i] = clip[i * 4 + 3];
+    }
+    for (int i = 0; i < 4; ++i) {
+      planes[0][i] = w[i] + x[i];  // left
+      planes[1][i] = w[i] - x[i];  // right
+      planes[2][i] = w[i] + y[i];  // bottom
+      planes[3][i] = w[i] - y[i];  // top
+      planes[4][i] = w[i] - z[i];  // near (reversed Z: z <= w)
+    }
+    for (int p = 0; p < 5; ++p) {
+      const float len = std::sqrt(planes[p][0] * planes[p][0] + planes[p][1] * planes[p][1] +
+                                  planes[p][2] * planes[p][2]);
+      valid[p] = len > 0;
+      if (valid[p]) {
+        const float inv = 1.0f / len;
+        for (int i = 0; i < 4; ++i) planes[p][i] *= inv;
+      }
+    }
+  }
+
+  bool Contains(const float centre[3], float radius) const {
+    const float px = centre[0] + pre[0], py = centre[1] + pre[1], pz = centre[2] + pre[2];
+    for (int p = 0; p < 5; ++p) {
+      if (!valid[p]) continue;
+      if (planes[p][0] * px + planes[p][1] * py + planes[p][2] * pz + planes[p][3] < -radius) return false;
+    }
+    return true;
+  }
+};
 
 // Whether a lamp's colour moved by more than `limit` of its old value in any channel.
 bool ColourChanged(const Lamp& before, const Lamp& now, float limit) {
@@ -67,35 +112,17 @@ void CullSphere(const Lamp& lamp, float centre[3], float* radius) {
 }
 
 bool SphereInView(const float clip[16], const float pre[3], const float centre[3], float radius) {
-  const float p[3] = {centre[0] + pre[0], centre[1] + pre[1], centre[2] + pre[2]};
-  // Column j of the matrix is clip component j's plane (clip = (p, 1) x M, M row-major).
-  const auto column = [&](int j, float out[4]) {
-    for (int i = 0; i < 4; ++i) out[i] = clip[i * 4 + j];
-  };
-  float x[4], y[4], z[4], w[4];
-  column(0, x);
-  column(1, y);
-  column(2, z);
-  column(3, w);
-  float planes[5][4];
-  for (int i = 0; i < 4; ++i) {
-    planes[0][i] = w[i] + x[i];  // left
-    planes[1][i] = w[i] - x[i];  // right
-    planes[2][i] = w[i] + y[i];  // bottom
-    planes[3][i] = w[i] - y[i];  // top
-    planes[4][i] = w[i] - z[i];  // near (reversed Z: z <= w)
-  }
-  for (const auto& plane : planes) {
-    const float length = std::sqrt(plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]);
-    if (!(length > 0)) continue;
-    const float d = (plane[0] * p[0] + plane[1] * p[1] + plane[2] * p[2] + plane[3]) / length;
-    if (d < -radius) return false;
-  }
-  return true;
+  return Frustum(clip, pre).Contains(centre, radius);
 }
 
 bool SameLight(const Lamp& a, const Lamp& b) {
-  return Distance(a.position, b.position) <= 1.0f &&
+  const float dx = a.position[0] - b.position[0];
+  if (std::fabs(dx) > 1.0f) return false;
+  const float dy = a.position[1] - b.position[1];
+  if (std::fabs(dy) > 1.0f) return false;
+  const float dz = a.position[2] - b.position[2];
+  if (std::fabs(dz) > 1.0f) return false;
+  return dx * dx + dy * dy + dz * dz <= 1.0f &&
          std::fabs(a.inv_radius - b.inv_radius) <= 0.001f * std::max(a.inv_radius, b.inv_radius);
 }
 
@@ -110,11 +137,13 @@ void KeptList::Clear() {
 void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], const float pre[3],
                       const float camera[3], double now, const Settings& settings) {
   stats_ = {};
+  const Frustum frustum(clip, pre);
   std::vector<Lamp> drawn;
+  drawn.reserve(drawn_in.size());
   for (const Lamp& l : drawn_in)
     if (std::none_of(drawn.begin(), drawn.end(), [&](const Lamp& d) { return SameLight(d, l); })) drawn.push_back(l);
   stats_.drawn = static_cast<uint32_t>(drawn.size());
-  std::vector<bool> matched(drawn.size(), false);
+  std::vector<uint8_t> matched(drawn.size(), 0);
   std::vector<Entry> next, gone_now;  // gone_now: the lamps this update drops (lamps build 4: marked as they go)
   next.reserve(entries_.size() + drawn.size());
   for (Entry e : entries_) {
@@ -126,7 +155,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
         break;
       }
     if (m < drawn.size()) {  // drawn again: the game's values of this frame, marked anew if its colour moved
-      matched[m] = true;
+      matched[m] = 1;
       next.push_back({drawn[m], now, 0,
                       ColourChanged(e.lamp, drawn[m], settings.colour_change) ? settings.mark_updates : e.mark_left,
                       true});
@@ -134,7 +163,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     }
     float centre[3], radius = 0;
     CullSphere(e.lamp, centre, &radius);
-    if (SphereInView(clip, pre, centre, radius)) {
+    if (frustum.Contains(centre, radius)) {
       if (++e.missed >= settings.missed_frames) {  // the view holds it and the game no longer draws it
         ++stats_.dropped_in_view;
         gone_now.push_back(e);
@@ -158,13 +187,22 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   }
   for (size_t i = 0; i < drawn.size(); ++i)  // a new lamp, marked
     if (!matched[i]) next.push_back({drawn[i], now, 0, settings.mark_updates, false});
-  const auto nearness = [&](const Entry& e) {
+  // Precompute each lamp's distance once (avoids O(N log N) CullSphere + sqrt calls inside the comparator).
+  std::vector<std::pair<float, size_t>> order;
+  order.reserve(next.size());
+  for (size_t i = 0; i < next.size(); ++i) {
     float centre[3], radius = 0;
-    CullSphere(e.lamp, centre, &radius);
-    return Distance(camera, centre) - radius;
-  };
-  std::stable_sort(next.begin(), next.end(),
-                   [&](const Entry& a, const Entry& b) { return nearness(a) < nearness(b); });
+    CullSphere(next[i].lamp, centre, &radius);
+    order.push_back({Distance(camera, centre) - radius, i});
+  }
+  std::stable_sort(order.begin(), order.end(),
+                   [](const std::pair<float, size_t>& a, const std::pair<float, size_t>& b) {
+                     return a.first < b.first;
+                   });
+  std::vector<Entry> sorted;
+  sorted.reserve(next.size());
+  for (const auto& [dist, idx] : order) sorted.push_back(next[idx]);
+  next.swap(sorted);
   const size_t cap = std::min<size_t>(settings.max_kept, kMaxLamps);
   if (next.size() > cap) {
     stats_.over = static_cast<uint32_t>(next.size() - cap);
@@ -237,46 +275,82 @@ void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out) {
     cell *= 1.05f;
   }
   const uint32_t cells = dims[0] * dims[1] * dims[2];
-  // Each lamp into the cells its sphere meets (the sphere against the cell's box).
-  std::vector<std::vector<uint32_t>> lists(cells);
+  // Two-pass flat counting sort into `out` (zero per-cell heap allocations, byte-identical to per-cell vectors).
+  const float inv_cell = 1.0f / cell;
+  uint32_t counts[kGridMaxCells];
+  memset(counts, 0, size_t{cells} * sizeof(uint32_t));
+  struct LampBox {
+    int first[3], last[3];
+  };
+  LampBox boxes[kMaxGiven];
+  const uint32_t capped = std::min(count, kMaxGiven);
+  std::vector<LampBox> extra_boxes;
+  LampBox* box_ptr = count <= kMaxGiven ? boxes : (extra_boxes.resize(count), extra_boxes.data());
   size_t entries = 0;
   for (uint32_t i = 0; i < count; ++i) {
     const float* c = &spheres[size_t{i} * 4];
-    int first[3], last[3];
+    const float r = c[3], r2 = r * r;
+    int (&first)[3] = box_ptr[i].first;
+    int (&last)[3] = box_ptr[i].last;
     for (int a = 0; a < 3; ++a) {
-      first[a] = std::clamp(static_cast<int>(std::floor((c[a] - c[3] - lo[a]) / cell)), 0, static_cast<int>(dims[a]) - 1);
-      last[a] = std::clamp(static_cast<int>(std::floor((c[a] + c[3] - lo[a]) / cell)), 0, static_cast<int>(dims[a]) - 1);
+      first[a] = std::clamp(static_cast<int>(std::floor((c[a] - r - lo[a]) * inv_cell)), 0, static_cast<int>(dims[a]) - 1);
+      last[a] = std::clamp(static_cast<int>(std::floor((c[a] + r - lo[a]) * inv_cell)), 0, static_cast<int>(dims[a]) - 1);
     }
-    for (int z = first[2]; z <= last[2]; ++z)
-      for (int y = first[1]; y <= last[1]; ++y)
+    for (int z = first[2]; z <= last[2]; ++z) {
+      const float zlo = lo[2] + z * cell, dz = c[2] - std::clamp(c[2], zlo, zlo + cell), dz2 = dz * dz;
+      if (dz2 > r2) continue;
+      for (int y = first[1]; y <= last[1]; ++y) {
+        const float ylo = lo[1] + y * cell, dy = c[1] - std::clamp(c[1], ylo, ylo + cell), dyz2 = dz2 + dy * dy;
+        if (dyz2 > r2) continue;
+        const size_t row = (size_t{static_cast<uint32_t>(z)} * dims[1] + y) * dims[0];
         for (int x = first[0]; x <= last[0]; ++x) {
-          const int cell_at[3] = {x, y, z};
-          float d2 = 0;
-          for (int a = 0; a < 3; ++a) {
-            const float cell_lo = lo[a] + cell_at[a] * cell, nearest = std::clamp(c[a], cell_lo, cell_lo + cell);
-            d2 += (c[a] - nearest) * (c[a] - nearest);
-          }
-          if (d2 > c[3] * c[3]) continue;
-          lists[(size_t{static_cast<uint32_t>(z)} * dims[1] + y) * dims[0] + x].push_back(i);
+          const float xlo = lo[0] + x * cell, dx = c[0] - std::clamp(c[0], xlo, xlo + cell);
+          if (dyz2 + dx * dx > r2) continue;
+          ++counts[row + x];
           if (++entries > kGridMaxEntries) return;  // the header alone: every lamp tested
         }
+      }
+    }
   }
   struct Header {
     float origin[3];
     float inv_cell;
     uint32_t dims[3];
     uint32_t entries_at;
-  } header = {{lo[0], lo[1], lo[2]}, 1 / cell, {dims[0], dims[1], dims[2]}, kGridHeaderBytes + cells * 8};
+  } header = {{lo[0], lo[1], lo[2]}, inv_cell, {dims[0], dims[1], dims[2]}, kGridHeaderBytes + cells * 8};
   static_assert(sizeof(Header) == kGridHeaderBytes, "the grid's header");
   out->resize(start + kGridHeaderBytes + size_t{cells} * 8 + entries * 4);
   memcpy(out->data() + start, &header, sizeof(header));
   uint32_t* table = reinterpret_cast<uint32_t*>(out->data() + start + kGridHeaderBytes);
   uint32_t* list = reinterpret_cast<uint32_t*>(out->data() + start + header.entries_at);
+  uint32_t write_at[kGridMaxCells];
   uint32_t next = 0;
   for (uint32_t k = 0; k < cells; ++k) {
     table[k * 2] = next;
-    table[k * 2 + 1] = static_cast<uint32_t>(lists[k].size());
-    for (uint32_t i : lists[k]) list[next++] = i;
+    table[k * 2 + 1] = counts[k];
+    write_at[k] = next;
+    next += counts[k];
+  }
+  (void)capped;
+  for (uint32_t i = 0; i < count; ++i) {
+    const float* c = &spheres[size_t{i} * 4];
+    const float r = c[3], r2 = r * r;
+    const int (&first)[3] = box_ptr[i].first;
+    const int (&last)[3] = box_ptr[i].last;
+    for (int z = first[2]; z <= last[2]; ++z) {
+      const float zlo = lo[2] + z * cell, dz = c[2] - std::clamp(c[2], zlo, zlo + cell), dz2 = dz * dz;
+      if (dz2 > r2) continue;
+      for (int y = first[1]; y <= last[1]; ++y) {
+        const float ylo = lo[1] + y * cell, dy = c[1] - std::clamp(c[1], ylo, ylo + cell), dyz2 = dz2 + dy * dy;
+        if (dyz2 > r2) continue;
+        const size_t row = (size_t{static_cast<uint32_t>(z)} * dims[1] + y) * dims[0];
+        for (int x = first[0]; x <= last[0]; ++x) {
+          const float xlo = lo[0] + x * cell, dx = c[0] - std::clamp(c[0], xlo, xlo + cell);
+          if (dyz2 + dx * dx > r2) continue;
+          list[write_at[row + x]++] = i;
+        }
+      }
+    }
   }
 }
 

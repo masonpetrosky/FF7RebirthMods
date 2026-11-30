@@ -130,36 +130,68 @@ void RecordClearCounters(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDR
 
 void RecordStageBones(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE bones,
                       D3D12_GPU_VIRTUAL_ADDRESS primitive, D3D12_GPU_VIRTUAL_ADDRESS view, const Stage& stage) {
+  StageBatch batch;
+  RecordStageBonesBatched(list, &batch, bones, primitive, view, stage);
+}
+
+void RecordStageBonesBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, D3D12_GPU_DESCRIPTOR_HANDLE bones,
+                             D3D12_GPU_VIRTUAL_ADDRESS primitive, D3D12_GPU_VIRTUAL_ADDRESS view, const Stage& stage) {
   if (stage.rows == 0) return;  // nothing staged: the slot keeps no stamp (a refit keeps the pose, an instance unhit)
-  list->SetComputeRootSignature(g_root);
-  list->SetPipelineState(g_stage_bones);
+  if (!batch->root_set) {
+    list->SetComputeRootSignature(g_root);
+    batch->root_set = true;
+  }
+  if (batch->stage_out != stage.buffer) {
+    list->SetComputeRootUnorderedAccessView(kStageOut, stage.buffer);
+    batch->stage_out = stage.buffer;
+  }
+  if (batch->pso != g_stage_bones) {
+    list->SetPipelineState(g_stage_bones);
+    batch->pso = g_stage_bones;
+  }
   list->SetComputeRootDescriptorTable(kBones, bones);
-  if (primitive != 0) list->SetComputeRootConstantBufferView(kPrimitive, primitive);
-  list->SetComputeRootConstantBufferView(kView, view);
-  list->SetComputeRootUnorderedAccessView(kStageOut, stage.buffer);
-  uint32_t constants[kConstants] = {};
-  constants[kStageOffset] = stage.offset;
-  constants[kStageStamp] = stage.stamp;
-  constants[kStageRows] = stage.rows;
-  constants[kStageFlags] = primitive == 0 ? kNoPrimitive : 0;
-  list->SetComputeRoot32BitConstants(kConsts, kConstants, constants, 0);
+  if (primitive != 0 && batch->primitive != primitive) {
+    list->SetComputeRootConstantBufferView(kPrimitive, primitive);
+    batch->primitive = primitive;
+  }
+  if (batch->view != view) {
+    list->SetComputeRootConstantBufferView(kView, view);
+    batch->view = view;
+  }
+  const uint32_t c[4] = {stage.offset, stage.stamp, stage.rows, primitive == 0 ? kNoPrimitive : 0u};
+  list->SetComputeRoot32BitConstants(kConsts, 4, c, kStageOffset);
   list->Dispatch((stage.rows + 63) / 64, 1, 1);
 }
 
 void RecordStageScene(ID3D12GraphicsCommandList* list, const SceneDraw& draw, const Stage& stage) {
-  list->SetComputeRootSignature(g_root);
-  list->SetPipelineState(g_stage_scene);
+  StageBatch batch;
+  RecordStageSceneBatched(list, &batch, draw, stage);
+}
+
+void RecordStageSceneBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, const SceneDraw& draw,
+                             const Stage& stage) {
+  if (!batch->root_set) {
+    list->SetComputeRootSignature(g_root);
+    batch->root_set = true;
+  }
+  if (batch->stage_out != stage.buffer) {
+    list->SetComputeRootUnorderedAccessView(kStageOut, stage.buffer);
+    batch->stage_out = stage.buffer;
+  }
+  if (batch->pso != g_stage_scene) {
+    list->SetPipelineState(g_stage_scene);
+    batch->pso = g_stage_scene;
+  }
   list->SetComputeRootShaderResourceView(kSkin, draw.ids);
   list->SetComputeRootDescriptorTable(kScene, draw.scene);
-  list->SetComputeRootConstantBufferView(kView, draw.view);
-  list->SetComputeRootUnorderedAccessView(kStageOut, stage.buffer);
-  uint32_t constants[kConstants] = {};
-  constants[kIdStride] = draw.id_stride;
-  constants[kInstanceCount] = draw.count;
-  constants[kSkinBytes] = draw.id_bytes;
-  constants[kStageOffset] = stage.offset;
-  constants[kStageStamp] = stage.stamp;
-  list->SetComputeRoot32BitConstants(kConsts, kConstants, constants, 0);
+  if (batch->view != draw.view) {
+    list->SetComputeRootConstantBufferView(kView, draw.view);
+    batch->view = draw.view;
+  }
+  const uint32_t c0[4] = {draw.id_stride, draw.count, 0u, draw.id_bytes};
+  list->SetComputeRoot32BitConstants(kConsts, 4, c0, kIdStride);
+  const uint32_t c1[2] = {stage.offset, stage.stamp};
+  list->SetComputeRoot32BitConstants(kConsts, 2, c1, kStageOffset);
   list->Dispatch((std::max(draw.count, 1u) + 63) / 64, 1, 1);  // one thread at least: the header
 }
 
@@ -253,13 +285,23 @@ void RecordInstances(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS 
 
 uint32_t RecordCopyMask(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE mask,
                         D3D12_GPU_VIRTUAL_ADDRESS masks, uint32_t slot) {
-  list->SetComputeRootSignature(g_root);
-  list->SetPipelineState(g_copy_mask);
+  StageBatch batch;
+  return RecordCopyMaskBatched(list, &batch, mask, masks, slot);
+}
+
+uint32_t RecordCopyMaskBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, D3D12_GPU_DESCRIPTOR_HANDLE mask,
+                               D3D12_GPU_VIRTUAL_ADDRESS masks, uint32_t slot) {
+  if (!batch->root_set) {
+    list->SetComputeRootSignature(g_root);
+    batch->root_set = true;
+  }
+  if (batch->pso != g_copy_mask) {
+    list->SetPipelineState(g_copy_mask);
+    batch->pso = g_copy_mask;
+  }
   list->SetComputeRootDescriptorTable(kMaskTexture, mask);
   list->SetComputeRootUnorderedAccessView(kMasks, masks);
-  uint32_t constants[kConstants] = {};
-  constants[kMaskSlot] = slot;
-  list->SetComputeRoot32BitConstants(kConsts, kConstants, constants, 0);
+  list->SetComputeRoot32BitConstants(kConsts, 1, &slot, kMaskSlot);
   list->Dispatch(kMaskGrid * kMaskGrid / 32 / 64, 1, 1);
   return 0xC0000000u | (kMaskGrid - 1) << 21 | (kMaskGrid - 1) << 12 | (slot & 0xFFFu);
 }

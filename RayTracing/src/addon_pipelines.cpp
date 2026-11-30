@@ -328,6 +328,7 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
   if (info.draw != Draw::none) ++g_known_draws[static_cast<int>(info.draw)];
   std::unique_lock lock(g_pipelines_mutex);
   g_pipelines[pipeline.handle] = info;
+  g_pipelines_generation.fetch_add(1, std::memory_order_release);
 }
 
 void OnDestroyPipeline(device* dev, pipeline pipeline) {
@@ -339,6 +340,7 @@ void OnDestroyPipeline(device* dev, pipeline pipeline) {
     clones[0] = it->second.clone;
     clones[1] = it->second.clone_ours;
     g_pipelines.erase(it);
+    g_pipelines_generation.fetch_add(1, std::memory_order_release);
   }
   // The game destroys a pipeline once the GPU is done with it, so with the clones bound in its place too.
   for (const uint64_t clone : clones)

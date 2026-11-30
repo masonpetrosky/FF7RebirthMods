@@ -17,7 +17,8 @@ namespace ff7rt::draws {
 // asks for everything. A section the game never draws into its shadow maps (faces, eyes, lashes, its lamp posts:
 // docs/recon.md, "What casts the game's shadows") is in the TLAS without kCasters. kStatic: the environment's alone
 // (characters and props move): stage 5's probes trace it, so what walks past a probe does not make it flicker.
-constexpr uint32_t kCasters = 0x01, kStatic = 0x02, kAllInstances = 0xFF;
+// kDynamic: characters and props alone (cleared on environment instances) so camera character checks skip static BVHs.
+constexpr uint32_t kCasters = 0x01, kStatic = 0x02, kDynamic = 0x04, kAllInstances = 0xFF;
 
 // A masked section's mask in the mask pool: the material's mask texture resampled to kMaskGrid x kMaskGrid bits
 // (a slot of survey::kMaskSlotBytes), so its record is known without reading the texture's size.
@@ -118,6 +119,22 @@ void Shutdown();
 // Clears `dwords` counters from `counters` + `offset` (a UAV barrier must follow before the geometry passes).
 void RecordClearCounters(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS counters, uint32_t offset,
                          uint32_t dwords);
+// Staging batch state shared across consecutive RecordStage*Batched calls in one command list (sets root signature,
+// StageOut UAV, pipeline state, View CBV and Primitive CBV only when they change).
+struct StageBatch {
+  ID3D12PipelineState* pso = nullptr;
+  D3D12_GPU_VIRTUAL_ADDRESS stage_out = 0;
+  D3D12_GPU_VIRTUAL_ADDRESS view = 0;
+  D3D12_GPU_VIRTUAL_ADDRESS primitive = 0;
+  bool root_set = false;
+};
+void RecordStageBonesBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, D3D12_GPU_DESCRIPTOR_HANDLE bones,
+                             D3D12_GPU_VIRTUAL_ADDRESS primitive, D3D12_GPU_VIRTUAL_ADDRESS view, const Stage& stage);
+void RecordStageSceneBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, const SceneDraw& draw,
+                             const Stage& stage);
+uint32_t RecordCopyMaskBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, D3D12_GPU_DESCRIPTOR_HANDLE mask,
+                               D3D12_GPU_VIRTUAL_ADDRESS masks, uint32_t slot);
+
 // A character's slot: its bones (BoneMatrices' descriptor), as many rows as its view holds up to `stage.rows`, its
 // Primitive's LocalToWorld (0: none, NaN rows: never hit) and its View's translation.
 void RecordStageBones(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE bones,
