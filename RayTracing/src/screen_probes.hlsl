@@ -421,7 +421,7 @@ groupshared float g_total;
     if (below < 0) traced -= 2 * below * p.geometric;  // mirrored above the geometric surface, as the reference's
     const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + p.offset;
     const SurfaceRays s = SurfaceRaysAt(pixel, Depth.Load(int3(pixel, 0)), normal_bias, normal_scale);
-    radiance = weight * GatherRay(s.origin, s.bias, traced, SCREEN_HITS, asfloat(SkyLevelIn.Load3(0)), state);
+    radiance = weight * GatherRay(SafeRayOrigin(s), 0, traced, SCREEN_HITS, asfloat(SkyLevelIn.Load3(0)), state);
     direction = traced;
   }
   // Its light already weighted: Harmonics sums them as they are.

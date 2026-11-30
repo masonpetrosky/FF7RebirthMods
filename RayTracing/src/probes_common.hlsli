@@ -223,9 +223,15 @@ static const float kFrontShare = 0.25;
 static const uint kAllProbes = 2, kShowBehind = 4, kShowOff = 8;
 
 // `visibility` false (tests: a cheaper lookup at a ray's hit, dropped): no Chebyshev test, the distance maps unread.
-CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 plane, bool visibility = true) {
+// `free_space` true (GatherRayAt's reach endpoint): `world` is at the end of an open ray along `n` (with `v = -n`), not
+// a surface; pull `p` back along the verified-open ray instead of stepping forward into an unseen wall, don't bias probe
+// weights toward `+n` (past a wall), and don't keep a 5% Chebyshev floor on probes behind a wall.
+CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 plane, bool visibility = true,
+                              bool free_space = false) {
   const Cascade c = cascades[ci];
-  const float3 p = world + (n * normal_lift + v * view_lift) * c.spacing;  // lifted off its surface
+  const float3 p =
+      free_space ? world + v * (normal_lift * c.spacing)
+                 : world + (n * normal_lift + v * view_lift) * c.spacing;  // lifted off its surface
   const float3 lattice = p / c.spacing - float3(c.origin);
   const int3 base = int3(floor(lattice));
   const float3 alpha = saturate(lattice - float3(base));
@@ -244,9 +250,12 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
       continue;
     }
     const float3 probe = float3(cell) * c.spacing + s.offset;
-    const float3 to_probe = normalize(probe - world);
-    const float wrap = (dot(to_probe, n) + 1) * 0.5;
-    float weight = wrap * wrap + 0.2;
+    float weight = 1.0;
+    if (!free_space) {
+      const float3 to_probe = normalize(probe - world);
+      const float wrap = (dot(to_probe, n) + 1) * 0.5;
+      weight = wrap * wrap + 0.2;
+    }
     // Chebyshev: the probe's mean distance (and its square) toward the lifted point against the point's.
     if (visibility) {
       const float3 out_of_probe = p - probe;
@@ -256,7 +265,7 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
       if (d > moments.x) {
         const float variance = abs(moments.x * moments.x - moments.y), past = d - moments.x;
         const float chebyshev = variance / (variance + past * past);
-        weight *= max(0.05, chebyshev * chebyshev * chebyshev);
+        weight *= max(free_space ? 1e-4 : 0.05, chebyshev * chebyshev * chebyshev);
       }
     }
     weight = max(1e-6, weight);
@@ -296,7 +305,7 @@ static const float kShowLevel = 2000;  // nits over pi: the share view's white
 // `visibility` false (tests): no Chebyshev test. `blend` false (GatherRay's hits): the finest cascade that holds the
 // point alone, no fade into the next.
 bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3 irradiance, bool visibility = true,
-                      bool blend = true) {
+                      bool blend = true, bool free_space = false) {
   irradiance = 0;
   float taken = 0;
   [unroll] for (uint ci = 0; ci < kCascades; ++ci) {
@@ -308,7 +317,7 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3
     float edge = min(min(reach.x, reach.y), reach.z);
     if (edge < 0.5) continue;
     if (!blend) edge = 2.5;  // its whole share: the next cascade not read
-    const CascadeSums r = CascadeIrradiance(ci, world, n, v, plane, visibility);
+    const CascadeSums r = CascadeIrradiance(ci, world, n, v, plane, visibility, free_space);
 #if PROBE_SAMPLE || PIXEL_SAMPLING
     const float all = r.front_weights + r.behind_weights;
     const float keep = (probe_flags & kAllProbes) != 0 || !(all > 0)
@@ -452,6 +461,22 @@ void TagTerm(uint kind, uint hop, float3 term, float d) {
   }
 }
 #endif
+// The start of a surface's rays: s.origin, clamped short of any opaque front-facing wall along s.geometric between
+// 0.1 * s.bias and s.bias (session 61: at corners, bevels and rivets against a single-sided exterior wall, lifting
+// s.origin by s.bias could poke through the wall into the open sky, while TMin = 0.1 * s.bias skips our own flipped
+// two-sided foliage right at s.surface).
+float3 SafeRayOrigin(SurfaceRays s) {
+  RayDesc lift;
+  lift.Origin = s.surface;
+  lift.Direction = s.geometric;
+  lift.TMin = 0.1 * s.bias;
+  lift.TMax = s.bias;
+  RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_CULL_NON_OPAQUE> q;
+  q.TraceRayInline(Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_CULL_NON_OPAQUE, kStatic, lift);
+  q.Proceed();
+  return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? s.surface + s.geometric * (0.5 * q.CommittedRayT()) : s.origin;
+}
+
 // `first_reach` above 0 (the RR form's characters, docs/plan.md, stage 6, "The characters' far field"): the first ray
 // traced that far only; past it, nothing met, the light from the cascades at its end with the ray's direction as the
 // normal (what arrives from round that direction, averaged over their many rays: no rare bright ray), or, where no
@@ -491,7 +516,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT && h == 0 && reach > 0 && reach < max_distance) {
       if ((diag_skip & 8u) != 0) break;
       float3 far;
-      if (ProbesIrradiance(origin + direction * reach - pre, direction, -direction, direction, far, true, false)) {
+      if (ProbesIrradiance(origin + direction * reach - pre, direction, -direction, direction, far, true, false, true)) {
         radiance += weight * far;
         break;
       }

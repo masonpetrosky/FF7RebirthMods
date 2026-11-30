@@ -4000,6 +4000,47 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   session 58, `0.78 nits` vs `31.6` with RR on) suppressed it. Next: session 61 with build 31 (`rr_diag` term isolation
   in `PixelLight`: `only_sun`, `only_lamps`, `only_sky`, `only_cascades`, `copy_bake`, `zero_light`, plus `world_probes`
   and `game_gi`) to isolate which exact term creates the 46-nit pink bevel.
+- *Session 61 (2026-11-30, build 31 9d4eafd; `captures/session61`: 88 native 4K HDR10 frames across 11 steps,
+  `contact_s61_right.png`, `crop1to1_*.png`).* Term isolation nailed the pink glow 100%:
+  - `only_sun` (corner p99 2.84, skirt p99.9 5.59, palm p99 1.28), `only_lamps` (2.88 / 5.37 / 1.39) and `copy_bake`
+    (3.45 / 4.90 / 1.44) have zero corner/rivet/palm glow.
+  - **`only_sky`** (`rr_diag=11`, `detail=0`, sky alone) reproduces the entire blazing pink glow at full strength:
+    corner 226.1 max / 54.5 p99, skirting 199.8 max / 44.0 p99.9, rivets 6.90, palm 21.13 (`LastSky = 1028 608 523`
+    nits, ~200x brighter than the indoor hall's ~5 nits).
+  - **`only_cascades`** (`rr_diag=7`, `detail=1`, sky off, cascades on) still produces 200.5 max / 57.1 p99 on the
+    vertical corner and 3.62 on the palm, whereas `world_probes` (`ProbesSample` at `s.surface`) is clean (0.74 / 0.23).
+  - **`zero_light`** (`rr_diag=32`, GI zero, our Reflections on) still puts 89.5 max / 4.89 p99.9 (`RGB 60.9, 32.4,
+    31.7` = `LastSky` ratio) on the skirting bevel, upper ledge and rivets, vs `game_bake` (`gi=0`: 0.73 / 0.42 corner,
+    2.37 / 1.59 skirting).
+- *Wall-teleport sky leak and `reach` free-space probe leak (2026-11-30, reproduced offline on `9367`, build 32).*
+  Reproduced identically on `9367`'s far exterior hull wall (`captures/f9367_runs/flh_nofloor_b.pfm`,
+  `det_nofloor_b.pfm`; `captures/session61/expB2C_vs_base.png`): every glowing pixel on that wall has its normal
+  parallel to the exterior wall (`far_corner` 1.67, `far_ledge1` 2.78, `far_ledge2` 2.42, `far_skirt1` 2.12,
+  `far_rcorner` 0.75 vs `far_flatwall` 0.0042), plus the two potted palms standing against it (`far_palm` 0.0778 vs
+  0.0043 without `detail`). Three causes, each isolated and measured on `9367` (`--floor 96 --floor-character-rays 4
+  --floor-details --floor-detail-normal 0.95`):
+  1. **`ray.TMin = s.bias` (3.2-6.0 cm) on rays already started at `s.origin = s.surface + s.geometric * s.bias`:** at
+     bevels, corners, ledges, skirting and rivet sides against a single-sided exterior wall, rays aimed toward the wall
+     crossed it at `t < s.bias`, DXR skipped the wall, and the ray teleported into the exterior sky void (and at
+     `reach = 1 m` landed in exterior sky-lit probes). Setting `start = 0` (`ray.TMin = 0`) in `PixelLight`,
+     `Reflections`, `ScreenProbes`, `RestirInitial` and `Gather` dropped `far_ledge1` 2.78 -> 0.0091 (305x),
+     `far_ledge2` 2.42 -> 0.0134 (181x), `far_skirt1` 2.12 -> 0.0105 (202x), `far_skirt2` 0.387 -> 0.0141 (27x) and
+     `far_rcorner` 0.754 -> 0.0141 (53x).
+  2. **Unguarded `s.origin` lift poking through an adjacent wall (`SafeRayOrigin` in `probes_common.hlsli`):** at
+     `far_corner` (1078, 342), lifting `s.surface` by `s.bias` along `s.geometric` itself crossed the adjacent wall
+     (still 1.83 with `TMin = 0`). Clamping `s.origin` short of any opaque front-facing hit on `[0.1 * s.bias, s.bias]`
+     (`RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_CULL_NON_OPAQUE`, `0.5 * t`) dropped `far_corner` 1.89 -> 0.0078
+     (243x) with zero darkening on two-sided foliage (`fg_plant` `<0.003` 36.8% -> 36.9%, mean 0.0175 unchanged; `TMin =
+     0` on the lift ray had hit flipped two-sided leaves at `t ~ 0` and darkened `fg_plant` to 48.7%).
+  3. **`ProbesIrradiance` at `GatherRayAt`'s `reach` endpoint (`free_space = true` in `probes_common.hlsli`):** calling
+     `ProbesIrradiance(origin + direction * reach - pre, direction, -direction, ...)` stepped `p` forward by
+     `+(0.09 - 0.045) * spacing = +4.5 cm` past the verified-open ray (through any wall just past `reach`), weighted
+     probes toward `+direction` (past the wall), and kept a `0.05` Chebyshev floor that leaked 1000-nit exterior probes
+     through the wall onto the palms (`far_palm` 0.0785 vs 0.0043). With `free_space = true` (`p` pulled back along
+     `v = -direction` by `normal_lift * spacing` onto the verified-open ray, uniform `weight = 1`, Chebyshev floor
+     `1e-4`), `far_palm` dropped 0.0785 -> 0.0159 (`far_palms` box p95 0.0653 -> 0.0241), character noise improved
+     (skin 0.213 -> 0.195, hair 0.153 -> 0.139, cloth 0.199 -> 0.184), tile error vs bake 0.077 / 0.219 (sums 0.994x),
+     and cost without floor dropped 6.28 -> 6.02 ms. Next: session 62 with build 32 at the palm wall.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

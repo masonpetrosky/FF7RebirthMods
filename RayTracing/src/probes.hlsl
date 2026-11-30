@@ -361,6 +361,7 @@ uint2 BorderTexel(uint b, uint side) {
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
   const uint samples = rays_and_frame & 0xFFFFu, dispatch = rays_and_frame >> 16;
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(dispatch * 0xCB1AB31Fu ^ 0x51E7u)));
+  const float3 ray_origin = SafeRayOrigin(s);
   float3 sum = 0;
   for (uint i = 0; i < samples; ++i) {
     const float z = Random(state), phi = 2 * kPi * Random(state);
@@ -368,7 +369,7 @@ uint2 BorderTexel(uint b, uint side) {
     float3 direction = normalize(r * cos(phi) * s.tangent + r * sin(phi) * s.bitangent + z * s.normal);
     const float below = dot(direction, s.geometric);
     if (below < 0) direction -= 2 * below * s.geometric;
-    sum += 2 * z * GatherRay(s.origin, s.bias, direction, GATHER_HITS, sky, state);
+    sum += 2 * z * GatherRay(ray_origin, 0, direction, GATHER_HITS, sky, state);
   }
   const uint at = (id.y * out_pitch + id.x) * 16;
   Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(sum, samples)));
@@ -520,6 +521,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
   for (uint c = 0; c < kGuideCoarse; ++c) total += GuideCoarseWeight(s, c);
   const bool guide = total > 0 && isfinite(total);
 #endif
+  const float3 ray_origin = SafeRayOrigin(s);
   float3 sum = 0;
   for (uint i = 0; i < rays; ++i) {
     uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(i ^ 0x7A11u))));
@@ -567,15 +569,15 @@ float GuideFineShare(SurfaceRays s, uint k) {
       pdf = kGuideCosine * rho + (1 - kGuideCosine) * (GuideCoarseWeight(s, GuideCoarseOf(k)) / total) *
                                      GuideFineShare(s, k) * (kGuideCells / (4 * kPi));
     }
-    const float3 light = rho > 0 ? GatherRay(s.origin, s.bias, direction, GATHER_HITS, sky, state) : 0;
+    const float3 light = rho > 0 ? GatherRay(ray_origin, 0, direction, GATHER_HITS, sky, state) : 0;
     sum += pdf > 0 ? light * (rho / pdf) : 0;
     if (i == 0) GuideRecord(id.xy, direction, rho > 0 ? dot(light, float3(0.2126, 0.7152, 0.0722)) : 0);
 #elif GATHER_TAG
-    sum += GatherRay(s.origin, s.bias, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state, reach);
+    sum += GatherRay(ray_origin, 0, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state, reach);
 #else
     float first_t;
     float3 first_normal;
-    sum += GatherRayAt(s.origin, s.bias, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state, first_t,
+    sum += GatherRayAt(ray_origin, 0, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state, first_t,
                        first_normal, kStatic, true, reach, diag & 15u);
     open += first_t < 0 || first_t > kFloorOcclusion ? 1 : 0;
 #endif
@@ -835,16 +837,17 @@ bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
   const uint frame = RestirFrame();
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x9E57u)));
   // This frame's sample: PixelLight's ray.
+  const float3 ray_origin = SafeRayOrigin(s);
   const float3 direction = RayDirectionWhite(s, pixel, frame, 0);
   float first_t;
   float3 first_normal;
-  const float3 light = GatherRayAt(s.origin, s.bias, direction, GATHER_HITS, asfloat(SkyLevelIn.Load3(0)), state,
-                                   first_t, first_normal);
+  const float3 light =
+      GatherRayAt(ray_origin, 0, direction, GATHER_HITS, asfloat(SkyLevelIn.Load3(0)), state, first_t, first_normal);
   Reservoir r = EmptyReservoir();
   r.distance = s.distance;
   r.n = s.normal;
   Reservoir mine = r;
-  mine.y = first_t >= 0 ? s.origin + direction * first_t - pre : x + direction * kSkyDistance;
+  mine.y = first_t >= 0 ? ray_origin + direction * first_t - pre : x + direction * kSkyDistance;
   mine.ny = first_t >= 0 ? first_normal : -direction;
   mine.light = light;
   mine.M = 1;

@@ -85,7 +85,7 @@ void AddReflection(uint2 offset, float4 value) {
     // directions (F near 1) count as little as the rest (F 0.04), and on Kalm R came out 20% bright.
     value.w = GgxSampleWeight(ReflectF0(id.xy), alpha, nov, nol, voh).x;
     if (dot(l, s.geometric) > 0)
-      value.rgb = value.w * GatherRay(s.origin, s.bias, l, REFLECT_HITS, asfloat(SkyLevelIn.Load3(0)), state);
+      value.rgb = value.w * GatherRay(SafeRayOrigin(s), 0, l, REFLECT_HITS, asfloat(SkyLevelIn.Load3(0)), state);
   }
   AddReflection(id.xy, value);
 }
@@ -268,8 +268,8 @@ float4 ReflectRay(uint2 offset, out float hit) {
       const bool sky_out = SkyToComposite();
       float first_t;
       float3 first_normal;
-      value.rgb = value.w * GatherRayAt(s.origin, s.bias, l, hits, asfloat(SkyLevelIn.Load3(0)), state, first_t, first_normal,
-                                        Characters() ? 0xFFu : kStatic, !sky_out);
+      value.rgb = value.w * GatherRayAt(SafeRayOrigin(s), 0, l, hits, asfloat(SkyLevelIn.Load3(0)), state, first_t,
+                                        first_normal, Characters() ? 0xFFu : kStatic, !sky_out);
       if (sky_out && first_t < 0) value.w = -value.w;
       if (first_t >= 0) hit = first_t;
     }
