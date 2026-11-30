@@ -42,6 +42,10 @@ struct Settings {
   // writes each pixel's first hit distance this frame into HitDistance() (R32_FLOAT, cm, 65504 at the sky), the texture
   // Ray Reconstruction takes as pInSpecularHitDistance.
   bool hit_distance = false;
+  // On characters and props (where Ray Reconstruction keeps little history while running, session 64: Cloud's metallic
+  // sword): character_rays (1-15; 0: 1 ray as environment), character_reach (1-7: 25 cm x 2^(code - 1), far field from
+  // the cascades past it; 0: full reach).
+  uint32_t character_rays = 0, character_reach = 0;
 };
 
 // The RR form ("Every effect as NVIDIA intends"): every pixel one ray every frame, no history, no filter, its hit

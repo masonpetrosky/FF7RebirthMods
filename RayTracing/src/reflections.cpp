@@ -186,6 +186,7 @@ void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
   if (!Fits(in)) return;
   gi::LightInputs k = in;
   k.samples_pitch = Pack(settings);
+  k.rays = (std::min(settings.character_rays, 15u)) | ((std::min(settings.character_reach, 7u)) << 4);
   const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
   probes::RecordWithProbes(list, k, g_begin, 0, buffer, 1, 1);
   compute::UavBarrier(list);

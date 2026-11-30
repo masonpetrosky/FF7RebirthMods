@@ -4082,6 +4082,27 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
     frond tip grazes < 10 cm from the wall, invisible at normal exposure). Depth check 99.6-99.7% within 1%, 0 errors.
   - Note for cleanup before Stage 8: remove temporary `rr_diag` bits (build 31) and reset `CaptureSequence` / `DumpFolder`
     in the release `.ini` when ready.
+- *Cloud's sword noise while running (session 64, 2026-11-30, build 33 82a09a3; `captures/session64`: 64 native 4K HDR10
+  running frames across 4 steps: `run_base`, `run_no_refl`, `run_rr_off`, `run_game`; `s64_cloud_1to1_f8.png`,
+  `s64_4steps_4frames.png`, `s64_run_base_blade_2x.png`).* `run_no_refl` (our reflections off; our sun, AO and RR
+  diffuse GI still on) rendered Cloud's sword completely clean smooth silver, isolating the noise 100% to our reflections
+  (`reflections.hlsl`). In `run_base`, Cloud's blade (`metallic = 1.0`, `roughness = 0.26` in `9367`, so 100% specular /
+  0% diffuse) still fired 1 raw GGX ray/frame with no character far-field or multi-ray treatment (unlike diffuse GI's
+  `RrCharacterRays=4`, `RrCharacterReach=3`), producing 25-117 nit single-ray fireflies on a 0.05 nit dark blade that
+  DLSS-RR smeared into bright streaks along the sword's swing. Offline on `9367` (`sword_9367_compare.png`) and Kalm
+  `8775` (`sword_8775_compare.png`), giving character/prop reflections the same `RrCharacterReach=3` (100 cm cascade far
+  field) and `RrCharacterRays=4` on metallic/smooth character parts (`metallic > 0.25 || roughness < 0.5`, 1 ray on
+  matte cloth), plus reporting `hit = 0` on characters with cascade far-field (so DLSS-RR follows Cloud's sword's own
+  skeletal motion vectors instead of static-world parallax) and on occluded below-geometric rays:
+  - `9367` sword noise: `2.248 -> 0.270` median (**8.3x drop**), `4.153 -> 1.164` p90; `>50` spikes on Cloud's sword
+    `20 -> 0`; single-frame median radiance `0.038 -> 0.461` (no longer crushed dark brown between rare fireflies);
+    all-character noise `2.330 -> 0.969`; cost `+0.21 ms` (`5.241 -> 5.455 ms` at 1080p).
+  - Kalm `8775` sword noise: `1.408 -> 0.135` median (**10.4x drop**), `2.067 -> 0.352` p90; near-field arm/torso
+    reflections intact.
+  - Also noted for follow-up in `FF7RebirthMods/NpcMotion`: `ray_reconstruction.cpp` currently passes
+    `View_TranslatedWorldToView` (zero camera translation in row 3) as `pInWorldToViewMatrix` alongside
+    `pInSpecularHitDistance`; check static-floor reflections in motion after verifying Build 34.
+  Next: session 65 with build 34 running around (`run_base`, `run_no_char`, `run_no_refl`, `run_game`).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

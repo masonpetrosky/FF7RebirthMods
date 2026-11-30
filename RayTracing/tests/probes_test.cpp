@@ -239,6 +239,7 @@ int main(int argc, char** argv) {
   std::string screen_dump;  // --screen-noise-dump <prefix>: stage B's noise a pixel beside the history, by day and at night
   std::string specular_reference;  // --specular-reference <prefix>: stage 6's reference alone (the test ends after)
   std::string reflections;  // --reflections <prefix>: stage 6's reflections offline, written for the comparison
+  std::string sword_test;   // --sword-test <prefix>: RR reflections on characters & metallic sword (ends after)
   bool screen_along = false;  // the screen probes' light toward the reflection (set by --reflections' step A)
   // --sky <r> <g> <b>: the sky (nits) seeded in place of the calibration's, e.g. one the add-on fitted to the bake in
   // game (its ini's LastSky): the views' calibration finds no votes, and the default first sky is midday's.
@@ -299,6 +300,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--screen-noise-dump" && i + 1 < argc) screen_dump = argv[++i];
     if (std::string(argv[i]) == "--specular-reference" && i + 1 < argc) specular_reference = argv[++i];
     if (std::string(argv[i]) == "--reflections" && i + 1 < argc) reflections = argv[++i];
+    if (std::string(argv[i]) == "--sword-test" && i + 1 < argc) sword_test = argv[++i];
     if (std::string(argv[i]) == "--sky" && i + 3 < argc) {
       for (float& c : sky_given) c = static_cast<float>(std::atof(argv[++i]));
       sky_from_args = true;
@@ -3148,6 +3150,160 @@ int main(int argc, char** argv) {
     queries->Release();
     for (ID3D12PipelineState* p : {trace1, trace2, along})
       if (p != nullptr) p->Release();
+  }
+  if (!sword_test.empty()) {
+    // Session 64: RR reflections on characters & metallic sword (noise over 32 frames, spikes, accuracy vs baseline, cost).
+    std::string reflect_error;
+    if (ff7rt::reflections::Initialize(gpu.device, width, height, &reflect_error)) {
+      const std::vector<uint8_t> gb_b = ff7rt::test::ReadFile(argv[6]);
+      ID3D12Resource* reflect_buffer = ff7rt::reflections::Buffer();
+      const size_t reflect_bytes = static_cast<size_t>(reflect_buffer->GetDesc().Width);
+      ID3D12Resource* reflect_zeros = gpu.Upload(std::vector<uint8_t>(reflect_bytes, 0));
+      ID3D12QueryHeap* queries = nullptr;
+      const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 32, 0};
+      gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+      ID3D12Resource* stamps = gpu.Uav(32 * sizeof(uint64_t));
+      UINT64 ticks = 1;
+      gpu.queue()->GetTimestampFrequency(&ticks);
+      struct Case {
+        const char* name;
+        bool chars;
+        bool sky_out;
+        uint32_t char_rays;
+        uint32_t char_reach;
+      };
+      const Case cases[] = {
+          {"b33_base", true, true, 0, 0},
+          {"b33_nosky", true, false, 0, 0},
+          {"b33_nochar", false, false, 0, 0},
+          {"c4_r0", true, true, 4, 0},
+          {"c4_r100", true, true, 4, 3},
+          {"c4_r200", true, true, 4, 4},
+          {"c4_r400", true, true, 4, 5},
+          {"c1_r100", true, true, 1, 3},
+          {"c1_r200", true, true, 1, 4},
+      };
+      std::vector<double> base_mean;
+      for (const Case& c : cases) {
+        ff7rt::reflections::Settings s;
+        s = ff7rt::reflections::RrForm(s);
+        s.characters = c.chars;
+        s.sky_to_composite = c.sky_out;
+        s.character_rays = c.char_rays;
+        s.character_reach = c.char_reach;
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          list->CopyBufferRegion(reflect_buffer, 0, reflect_zeros, 0, reflect_bytes);
+        });
+        constexpr uint32_t kN = 32;
+        std::vector<double> sum(pixels, 0.0), sq(pixels, 0.0), mx(pixels, 0.0);
+        std::vector<float> f0_rgb(pixels * 3, 0.0f), mean_rgb(pixels * 3, 0.0f);
+        size_t sw_zeros = 0, sw_total = 0, sw_gt10 = 0, sw_gt50 = 0;
+        for (uint32_t f = 0; f < kN; ++f) {
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            list->CopyBufferRegion(screen_out, 0, zeros, 0, pixels * 16);
+            ff7rt::compute::Transition(list, screen_out, D3D12_RESOURCE_STATE_COPY_DEST,
+                                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            ff7rt::probes::RecordBegin(list);
+            list->SetDescriptorHeaps(1, &scene.heap);
+            ff7rt::gi::LightInputs li = in;
+            li.frame = 20000 + f;
+            li.out_pitch = width;
+            ff7rt::reflections::RecordRays(list, li, s);
+            ff7rt::reflections::RecordResolveTests(list, li, s, screen_out->GetGPUVirtualAddress());
+            ff7rt::probes::RecordEnd(list);
+          });
+          const std::vector<float> v = gpu.ReadArray<float>(screen_out, pixels * 4);
+          for (size_t p = 0; p < pixels; ++p) {
+            const float* t = v.data() + p * 4;
+            const float r = t[3] > 0 ? t[0] / t[3] : 0.0f;
+            const float g = t[3] > 0 ? t[1] / t[3] : 0.0f;
+            const float b = t[3] > 0 ? t[2] / t[3] : 0.0f;
+            const double y = Luminance(r, g, b);
+            sum[p] += y / kN;
+            sq[p] += y * y / kN;
+            if (y > mx[p]) mx[p] = y;
+            mean_rgb[p * 3 + 0] += r / kN;
+            mean_rgb[p * 3 + 1] += g / kN;
+            mean_rgb[p * 3 + 2] += b / kN;
+            if (f == 0) {
+              f0_rgb[p * 3 + 0] = r;
+              f0_rgb[p * 3 + 1] = g;
+              f0_rgb[p * 3 + 2] = b;
+            }
+            const bool is_char = !facing.empty() && facing[p * 3 + 1] > 1.5f;
+            const float met = p * 4 + 2 < gb_b.size() ? gb_b[p * 4 + 2] / 255.0f : 0.0f;
+            if (is_char && met > 0.5f) {
+              ++sw_total;
+              if (y <= 1e-6) ++sw_zeros;
+              if (y > 10.0) ++sw_gt10;
+              if (y > 50.0) ++sw_gt50;
+            }
+          }
+        }
+        if (base_mean.empty()) base_mean = sum;
+        std::vector<double> sw_std, sw_mean, sw_max, ch_std, env_std, sw_ratio;
+        double sw_sum_got = 0, sw_sum_base = 0;
+        for (size_t p = 0; p < pixels; ++p) {
+          if (!fits[p]) continue;
+          const bool is_char = !facing.empty() && facing[p * 3 + 1] > 1.5f;
+          const float met = p * 4 + 2 < gb_b.size() ? gb_b[p * 4 + 2] / 255.0f : 0.0f;
+          const float rough = p * 4 < gb_b.size() ? gb_b[p * 4] / 255.0f : 1.0f;
+          const double sword_sd = std::sqrt(std::max(0.0, sq[p] - sum[p] * sum[p]));
+          const double rel = sword_sd / std::max(sum[p], 0.05);
+          if (is_char && met > 0.5f) {
+            sw_std.push_back(rel);
+            sw_mean.push_back(sum[p]);
+            sw_max.push_back(mx[p]);
+            sw_sum_got += sum[p];
+            sw_sum_base += base_mean[p];
+            if (base_mean[p] > 0.05) sw_ratio.push_back(sum[p] / base_mean[p]);
+          } else if (is_char) {
+            ch_std.push_back(rel);
+          } else if (rough < 0.4f) {
+            env_std.push_back(rel);
+          }
+        }
+        // Cost (median of 3 runs of 16 frames)
+        std::vector<double> ms;
+        for (int round = 0; round < 4; ++round) {
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            ff7rt::probes::RecordBegin(list);
+            list->SetDescriptorHeaps(1, &scene.heap);
+            for (uint32_t f = 0; f < 16; ++f) {
+              ff7rt::gi::LightInputs li = in;
+              li.frame = 22000 + round * 16 + f;
+              li.out_pitch = width;
+              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2);
+              ff7rt::reflections::RecordRays(list, li, s);
+              ff7rt::reflections::RecordResolveTests(list, li, s, screen_out->GetGPUVirtualAddress());
+              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2 + 1);
+            }
+            ff7rt::probes::RecordEnd(list);
+            list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 32, stamps, 0);
+          });
+          const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 32);
+          double m = 0;
+          for (uint32_t f = 0; f < 16; ++f) m += static_cast<double>(t[f * 2 + 1] - t[f * 2]) * 1000.0 / ticks / 16;
+          if (round > 0) ms.push_back(m);
+        }
+        std::printf("SWORD %-10s | sw_noise med=%.3f p90=%.3f | sw_mean med=%.3f sum=%.3fx | sw_max p95=%.2f max=%.1f | "
+                    "zeros=%.1f%% >10=%zu >50=%zu | ch_noise=%.3f env=%.3f | %.3f ms\n",
+                    c.name, Percentile(sw_std, 0.5), Percentile(sw_std, 0.9), Percentile(sw_mean, 0.5),
+                    sw_sum_got / std::max(sw_sum_base, 1e-9), Percentile(sw_max, 0.95), Percentile(sw_max, 1.0),
+                    100.0 * sw_zeros / std::max<size_t>(1, sw_total), sw_gt10, sw_gt50, Percentile(ch_std, 0.5),
+                    Percentile(env_std, 0.5), Percentile(ms, 0.5));
+        if (std::string(c.name) == "b33_base" || std::string(c.name) == "c4_r100" ||
+            std::string(c.name) == "c4_r200" || std::string(c.name) == "c4_r0") {
+          WritePfm(sword_test + "_" + c.name + "_f0.pfm", width, height, f0_rgb);
+          WritePfm(sword_test + "_" + c.name + "_mean.pfm", width, height, mean_rgb);
+        }
+      }
+      stamps->Release();
+      queries->Release();
+      reflect_zeros->Release();
+      ff7rt::reflections::Shutdown();
+    }
+    return 0;
   }
   // The probes' build 5 (docs/plan.md): the AO's radius follows the probes' spacing (src/ao.hlsl's RadiusAt), the
   // add-on's own AO pass (tests/ao_trace.hpp) with it against the fixed 100 cm it took before. The light as the

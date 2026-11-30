@@ -242,8 +242,10 @@ bool ReflectTraces(uint2 offset, float roughness) {
   return ((offset.x & 1) | ((offset.y & 3) << 1)) == kTurn8[frame & 7];
 }
 
-// The pixel's ray this frame: float4(w L, w), w = F G2 / G1 (0 below the shading surface; L 0 below the geometric);
-// with the sky left to the composite, a first ray that reaches it brings back no sky and its w is given negative.
+// The pixel's ray(s) this frame: float4(w L, w), w = F G2 / G1 (0 below the shading surface; L 0 below the geometric);
+// with the sky left to the composite (1 ray, full reach), a first ray that reaches it brings back no sky and its w is
+// given negative. On characters and props (rays_and_frame bits 0-3: rays for smooth/metallic parts, bits 4-6: reach
+// code), traces up to `reach` with the far field from the cascades (session 64: Cloud's metallic sword while running).
 float4 ReflectRay(uint2 offset, out float hit) {
   hit = kNoHit;
   SurfaceRays s;
@@ -253,27 +255,67 @@ float4 ReflectRay(uint2 offset, out float hit) {
   const uint hit_bit = roughness >= kReflectRougher ? 6 : roughness >= kReflectCutoff ? 5 : 4;
   const float alpha = max(roughness * roughness, 1e-4);
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset;
-  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash((rays_and_frame >> 16) * 0xCB1AB31Fu ^ 0x7E1Fu)));
-  const float2 u = float2(Random(state), Random(state));
-  const float3 h_local = SampleGgxVndf(float3(dot(v, s.tangent), dot(v, s.bitangent), nov), alpha, u);
-  const float3 h = h_local.x * s.tangent + h_local.y * s.bitangent + h_local.z * s.normal;
-  const float voh = dot(v, h);
-  const float3 l = 2 * voh * h - v;
-  const float nol = dot(s.normal, l);
-  float4 value = 0;
-  if (nol > 0) {
-    value.w = GgxSampleWeight(ReflectF0(offset), alpha, nov, nol, voh).x;
-    if (dot(l, s.geometric) > 0) {
-      const uint hits = ((samples_pitch >> hit_bit) & 1u) != 0 ? 1 : 2;
-      const bool sky_out = SkyToComposite();
-      float first_t;
-      float3 first_normal;
-      value.rgb = value.w * GatherRayAt(SafeRayOrigin(s), 0, l, hits, asfloat(SkyLevelIn.Load3(0)), state, first_t,
-                                        first_normal, Characters() ? 0xFFu : kStatic, !sky_out);
-      if (sky_out && first_t < 0) value.w = -value.w;
-      if (first_t >= 0) hit = first_t;
+  const uint frame = rays_and_frame >> 16;
+  const uint char_rays = rays_and_frame & 15u, reach_code = (rays_and_frame >> 4) & 7u;
+  uint rays = 1;
+  float reach = 0;
+  bool is_char = false;
+  if (char_rays > 0 || reach_code > 0) {
+    RayQuery<RAY_FLAG_NONE> camera;
+    if (TraceCameraTo(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances) {
+      is_char = true;
+      const float metallic = GBufferB.Load(int3(pixel, 0)).r;
+      if (char_rays > 0 && (metallic > 0.25 || roughness < 0.5)) rays = char_rays;
+      if (reach_code > 0) reach = 25.0 * float(1u << (reach_code - 1));
     }
   }
+  const uint hits = ((samples_pitch >> hit_bit) & 1u) != 0 ? 1 : 2;
+  const bool sky_out = SkyToComposite();
+  const bool single_sky_out = sky_out && rays == 1 && reach == 0;
+  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float f0 = ReflectF0(offset);
+  const float3 ray_origin = SafeRayOrigin(s);
+  const float3 v_local = float3(dot(v, s.tangent), dot(v, s.bitangent), nov);
+  float3 sum_rgb = 0;
+  float sum_w = 0, hit_sum = 0, hit_w = 0;
+  bool single_missed_sky = false;
+  [loop] for (uint i = 0; i < rays; ++i) {
+    uint state = Hash(pixel.x * 0x8DA6B343u ^
+                      Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ (0x7E1Fu + i * 0x9E3779B9u))));
+    const float2 u = float2(Random(state), Random(state));
+    const float3 h_local = SampleGgxVndf(v_local, alpha, u);
+    const float3 h = h_local.x * s.tangent + h_local.y * s.bitangent + h_local.z * s.normal;
+    const float voh = dot(v, h);
+    const float3 l = 2 * voh * h - v;
+    const float nol = dot(s.normal, l);
+    if (nol > 0) {
+      const float w = GgxSampleWeight(f0, alpha, nov, nol, voh).x;
+      sum_w += w;
+      if (dot(l, s.geometric) > 0) {
+        float first_t;
+        float3 first_normal;
+        const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
+                                       Characters() ? 0xFFu : kStatic, !single_sky_out, reach);
+        sum_rgb += w * rad;
+        if (single_sky_out && first_t < 0) single_missed_sky = true;
+        if (first_t >= 0) {
+          hit_sum += w * first_t;
+          hit_w += w;
+        }
+      } else {
+        hit_w += w;  // below geometric surface: self-occluded at t = 0, not sky at kNoHit
+      }
+    }
+  }
+  // On moving characters with cascade far-field, report hit = 0 so DLSS-RR follows the character's own motion vectors
+  // instead of projecting a static-world parallax point across a swinging sword or limb (session 64).
+  if (is_char && reach > 0)
+    hit = 0;
+  else if (hit_w > 0)
+    hit = hit_sum / hit_w;
+  const float inv = 1.0 / float(rays);
+  float4 value = float4(sum_rgb * inv, sum_w * inv);
+  if (single_missed_sky) value.w = -value.w;
   return value;
 }
 

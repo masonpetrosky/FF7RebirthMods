@@ -594,6 +594,10 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
   if (RrForm(kRrReflections)) {
     settings = ff7rt::reflections::RrForm(settings);
     settings.smooth_one_hit = settings.rough_one_hit = settings.rougher_one_hit = g_rr_hits <= 1;
+    if (g_rr_character_on.load(std::memory_order_relaxed)) {
+      settings.character_rays = g_rr_character_rays > 1 ? g_rr_character_rays : 0;
+      settings.character_reach = g_rr_character_reach;
+    }
   }
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   Mark(list, Marker::kAmbientPass);
