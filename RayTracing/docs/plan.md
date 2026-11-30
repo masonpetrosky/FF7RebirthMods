@@ -4041,6 +4041,31 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
      `1e-4`), `far_palm` dropped 0.0785 -> 0.0159 (`far_palms` box p95 0.0653 -> 0.0241), character noise improved
      (skin 0.213 -> 0.195, hair 0.153 -> 0.139, cloth 0.199 -> 0.184), tile error vs bake 0.077 / 0.219 (sums 0.994x),
      and cost without floor dropped 6.28 -> 6.02 ms. Next: session 62 with build 32 at the palm wall.
+- *Session 62 (2026-11-30, build 32 9890087; `captures/session62`: 56 native 4K HDR10 frames across 6 steps,
+  `s61_vs_s62_compare.png`, `palm_microscope.png`, `s62_rivets_1to1.png`).* Build 32 completely eliminated the pink
+  vertical corner line, the pink bottom skirting line on both walls, the upper horizontal ledge line, and the reflection
+  skirting leak:
+  - Corner p99: `base_floor` 56.7 -> 2.1 nits (27x), `base` 54.1 -> 0.41 nits (132x), `only_sky` 54.5 -> 1.24 (44x),
+    `only_cascades` 57.1 -> 1.38 (41x).
+  - Skirting p99.9: `base_floor` 30.3 -> 2.87 nits (10.5x), `base` 30.4 -> 0.27 (113x), `only_sky` 44.0 -> 2.84 (15.5x),
+    `zero_light` (reflections only) 4.89 -> 0.02 nits (245x).
+  - Rivets p99.5: `base_floor` 2.12 -> 0.94 nits (vs `game_bake` 0.81), `only_sky` 6.90 -> 0.84 (8.2x), `zero_light`
+    0.25 -> 0.03 (9.3x).
+  Two residual 1-px artifacts stayed (`palm_microscope.png`, `s62_rivets_1to1.png`):
+  1. Silhouette pixels on the grazing right wall caught in 1-px gaps between/beside thin palm leaflets (glowing
+     cyan-blue `(139, 154, 195)` over blue wave stripes and orange-red `(267, 81, 53)` over red stripes — the wall's
+     own albedo times 1028-nit sky!): the right wall is viewed at ~60 deg (`dot(to_camera, wall_normal) ~ 0.50 <
+     0.7071`), so session 56's `0.7071` jump guard in `GeometricNormal` missed the 40 cm jump to the palm leaf,
+     producing `g` pointing backwards through the wall and lifting `s.origin` outside the hull. Fixed in
+     `surface_rays.hlsli`: a same-side depth jump on both neighbours (`(z0 - device_z) * (z1 - device_z) > 0 &&
+     min(d0, d1) > 0.02 * device_z`) falls back to `shading` (continuous grazing planes always have `z0` and `z1`
+     straddling `device_z`, so Kalm's receding ground, sky calibration and AO stay untouched while GI reuse improves
+     slightly: p99.9 3.29 -> 3.20, outliers 1295 -> 1220).
+  2. A 1-px rim on each rivet where the rivet sits < `0.1 * s.bias` (3 mm) from the right wall, so `SafeRayOrigin`'s
+     `lift.TMin = 0.1 * s.bias` skipped the wall. Fixed in `probes_common.hlsli` (`SafeRayOrigin` pulls `base` slightly
+     toward the camera first by `min(0.5, 0.25 * s.bias)` — always inside the room and past flipped two-sided foliage —
+     then traces `lift` from `TMin = 0`; offline on `9367`, `fg_plant` `<0.003` 37.0% vs 36.9%, `far_corner` 0.0076,
+     `far_palms` unchanged). Next: session 63 with build 33 at the palm wall.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

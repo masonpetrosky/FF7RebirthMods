@@ -63,7 +63,12 @@ float3 GeometricNormal(int2 pixel, float device_z, float3 surface, float3 shadin
     const int2 p0 = clamp(pixel - step, int2(ViewRows[FF7RT_ROW_RECT_MIN].xy), limit);
     const int2 p1 = clamp(pixel + step, int2(ViewRows[FF7RT_ROW_RECT_MIN].xy), limit);
     const float z0 = Depth.Load(int3(p0, 0)), z1 = Depth.Load(int3(p1, 0));
-    axis[a] = abs(z1 - device_z) < abs(device_z - z0) ? SurfaceAt(p1, z1) - surface : surface - SurfaceAt(p0, z0);
+    const float d0 = abs(device_z - z0), d1 = abs(z1 - device_z);
+    // Same-side depth jump on both neighbours (thin leaflet in front of a wall, or a wall pixel in a 1-px gap between
+    // leaflets/rivets): on a continuous grazing plane z0 and z1 straddle device_z, while a 1-px silhouette jumps to the
+    // same side on both neighbours even at grazing wall angles where dot(view, shading) < 0.7071 (session 62).
+    if ((z0 - device_z) * (z1 - device_z) > 0 && min(d0, d1) > 0.02 * device_z) return shading;
+    axis[a] = d1 < d0 ? SurfaceAt(p1, z1) - surface : surface - SurfaceAt(p0, z0);
     const float length_sq = dot(axis[a], axis[a]);
     if (length_sq > 0 && abs(dot(axis[a], shading)) > 0.7071 * sqrt(length_sq)) return shading;
   }

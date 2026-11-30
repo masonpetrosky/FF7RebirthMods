@@ -461,20 +461,22 @@ void TagTerm(uint kind, uint hop, float3 term, float d) {
   }
 }
 #endif
-// The start of a surface's rays: s.origin, clamped short of any opaque front-facing wall along s.geometric between
-// 0.1 * s.bias and s.bias (session 61: at corners, bevels and rivets against a single-sided exterior wall, lifting
-// s.origin by s.bias could poke through the wall into the open sky, while TMin = 0.1 * s.bias skips our own flipped
-// two-sided foliage right at s.surface).
+// The start of a surface's rays: pull slightly toward the camera first (always inside the room and clear of our own
+// flipped two-sided foliage at s.surface), then lift along s.geometric clamped short of any opaque front-facing wall
+// from TMin = 0 so even 1-3 mm rivet/bevel edges cannot poke through an adjacent single-sided wall (sessions 61-62).
 float3 SafeRayOrigin(SurfaceRays s) {
+  const float3 cam_dir = (ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface) / max(s.distance, 1e-3);
+  const float3 base = s.surface + cam_dir * min(0.5, 0.25 * s.bias);
   RayDesc lift;
-  lift.Origin = s.surface;
+  lift.Origin = base;
   lift.Direction = s.geometric;
-  lift.TMin = 0.1 * s.bias;
+  lift.TMin = 0;
   lift.TMax = s.bias;
   RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_CULL_NON_OPAQUE> q;
   q.TraceRayInline(Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_CULL_NON_OPAQUE, kStatic, lift);
   q.Proceed();
-  return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? s.surface + s.geometric * (0.5 * q.CommittedRayT()) : s.origin;
+  return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? base + s.geometric * (0.5 * q.CommittedRayT())
+                                                       : base + s.geometric * s.bias;
 }
 
 // `first_reach` above 0 (the RR form's characters, docs/plan.md, stage 6, "The characters' far field"): the first ray
