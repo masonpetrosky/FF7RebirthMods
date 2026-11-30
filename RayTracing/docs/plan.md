@@ -4102,7 +4102,22 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   - Also noted for follow-up in `FF7RebirthMods/NpcMotion`: `ray_reconstruction.cpp` currently passes
     `View_TranslatedWorldToView` (zero camera translation in row 3) as `pInWorldToViewMatrix` alongside
     `pInSpecularHitDistance`; check static-floor reflections in motion after verifying Build 34.
-  Next: session 65 with build 34 running around (`run_base`, `run_no_char`, `run_no_refl`, `run_game`).
+- *Session 65 (2026-11-30, build 34 159611e; `captures/session65`: 64 native 4K HDR10 running frames across 4 steps:
+  `run_base`, `run_no_char`, `run_no_refl`, `run_game`; `s65_overview.png`, `s65_cloud_1to1_f8.png`,
+  `s65_4steps_4frames.png`, `s65_blade_2x_base_vs_nochar.png`).* Build 34 completely eliminated Cloud's sword noise
+  while running:
+  - `run_base` (`rr_character=1`): Cloud's swinging blade is razor-clean, silky-smooth medium steel-grey with crisp
+    engraving and zero fireflies, sparkles, or streaks across every captured frame (`f0..f12`, verified at 2x native
+    4K zoom with `gain=5.5x`; blade-box `max = 6.85-8.30 nits`, `lap_p99 = 0.252-0.299`).
+  - `run_no_char` (`rr_character=0`, build 33 behavior): immediately reverts to a crushed dark blade covered in bright
+    gold firefly streaks and pink fireflies on Cloud's arms.
+  - Note vs `run_no_refl` / `run_game`: build 34's blade is clean medium steel-grey rather than the game's bright
+    silver indoor cubemap because indoor emissive fixtures (string lights, bulbs, bar strip) are not yet in our
+    reflections (`The glow in reflections`, above).
+  - Running performance in the crowded ship hallway (`ReShade.log` windows `14:07:46-14:08:06`, 33.3-41.4 FPS, depth
+    check 97.6-99.8% within 1%, 0 errors): our GPU time was **14.5-17.8 ms/present**, of which **~79%** was just two
+    RR-form ray passes: `PixelLight` (`6.28-7.87 ms`) and `Reflections` rays (`5.03-6.19 ms`), plus AO (`0.98-1.11 ms`)
+    and everything else combined (`~2.2-2.6 ms`). Clear top target for performance optimization next.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
