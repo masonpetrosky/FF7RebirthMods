@@ -4066,6 +4066,22 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
      toward the camera first by `min(0.5, 0.25 * s.bias)` — always inside the room and past flipped two-sided foliage —
      then traces `lift` from `TMin = 0`; offline on `9367`, `fg_plant` `<0.003` 37.0% vs 36.9%, `far_corner` 0.0076,
      `far_palms` unchanged). Next: session 63 with build 33 at the palm wall.
+- *Session 63 (2026-11-30, build 33 82a09a3; `captures/session63`: 56 native 4K HDR10 frames across 6 steps,
+  `s63_palm_microscope.png`, `s63_rwall_rivets_1to1.png`, `s63_rwall_lower_1to1.png`, `zoom_2807_930.png`).* Build 33
+  eliminated both residual 1-px artifacts, closing out the pink-bevel / glowing-palm / glowing-rivet investigation:
+  - Whole-frame non-HUD peaks (linear nits): `base_floor` `max 153.47 -> 15.85` (`>10 nits`: `2389 -> 6`, `>50`: `401 -> 0`),
+    `base` `196.65 -> 16.44` (`>10`: `2036 -> 2`, `>50`: `453 -> 0`), `only_sky` `232.04 -> 10.73` (`>10`: `5021 -> 2`,
+    `>50`: `2031 -> 0`), `only_cascades` `207.72 -> 7.41` (`>10`: `1889 -> 0`, `>50`: `369 -> 0`), `zero_light`
+    `50.85 -> 4.41` (`>10`: `389 -> 0`, `>50`: `2 -> 0`).
+  - Right-wall rivets (`rwall_rivets`): `base_floor` `max 55.52 -> 0.99` (56x, vs `game_bake 1.22`), `only_sky`
+    `177.18 -> 0.75` (236x), `only_cascades` `67.58 -> 1.03` (66x), `zero_light` `50.85 -> 0.06` (848x); zero pixels
+    above 5 nits in any step (`391 / 640 / 389 / 333 -> 0`).
+  - Palm silhouettes (`palm_area`): `base_floor` `p99.9 20.88 -> 2.04`, `only_sky` `p99.9 65.53 -> 1.95`,
+    `only_cascades` `max 207.72 -> 2.36` (88x, `>5`: `2059 -> 0`), `zero_light` `max 39.39 -> 0.29` (`>5`: `321 -> 0`).
+    Only 6 pixels in the entire 8.3M-pixel frame exceeded 10 nits (`15.85 nits` max at `(2807, 930)`, a 1-px gap where a
+    frond tip grazes < 10 cm from the wall, invisible at normal exposure). Depth check 99.6-99.7% within 1%, 0 errors.
+  - Note for cleanup before Stage 8: remove temporary `rr_diag` bits (build 31) and reset `CaptureSequence` / `DumpFolder`
+    in the release `.ini` when ready.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
