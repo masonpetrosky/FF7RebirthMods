@@ -108,7 +108,8 @@ void AddReflection(uint2 offset, float4 value) {
   AddReflection(id.xy, float4(irradiance, 1));
 }
 
-#elif REFLECT_BEGIN || REFLECT_CLASSIFY || REFLECT_RAYS || REFLECT_ACCUMULATE || REFLECT_FILTER || REFLECT_REMEMBER
+#elif REFLECT_BEGIN || REFLECT_CLASSIFY || REFLECT_RAYS || REFLECT_ACCUMULATE || REFLECT_FILTER || REFLECT_REMEMBER || \
+    REFLECT_RR || REFLECT_RR_CHAR || REFLECT_RR_OUT
 
 // "Reflections at budget" (docs/plan.md, stage 6), B and C, their game form ("Reflections, the game form") and their
 // motion ("Reflections in motion"): each pixel traces its own ray at a rate by its roughness (every frame, every other
@@ -262,7 +263,7 @@ float4 ReflectRay(uint2 offset, out float hit) {
   bool is_char = false;
   if (char_rays > 0 || reach_code > 0) {
     RayQuery<RAY_FLAG_NONE> camera;
-    if (TraceCameraTo(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances) {
+    if (TraceCameraToNear(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances) {
       is_char = true;
       const float metallic = GBufferB.Load(int3(pixel, 0)).r;
       if (char_rays > 0 && (metallic > 0.25 || roughness < 0.5)) rays = char_rays;
@@ -561,6 +562,187 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
   const float3 c = min(r * pre_exposure, 60000);
   const float alpha = SkyToComposite() ? 2 + saturate(f) : 2;
   if (pixel.x < pitch && pixel.y < rows)  // a view rect past the texture: its pixels there not written
+    Output.Store2((pixel.y * pitch + pixel.x) * 8,
+                  uint2(f32tof16(c.r) | (f32tof16(c.g) << 16), f32tof16(c.b) | (f32tof16(alpha) << 16)));
+#endif
+}
+
+#elif REFLECT_RR
+
+// Direct 2D RR-form reflection pass (no history, no Classify): traces 1 coherent GGX ray per environment pixel
+// in 8x8 tiles (NO_REACH=1) and wave-compacts character pixels into kListAt for ReflectRrChar (zero 4-ray divergence).
+[numthreads(8, 8, 1)] void ReflectRr(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect = RectSize();
+  const uint char_rays = rays_and_frame & 15u, reach_code = (rays_and_frame >> 4) & 7u;
+  const bool split = char_rays > 0 || reach_code > 0;
+  bool trace_here = false, defer = false;
+  SurfaceRays s = (SurfaceRays)0;
+  float roughness = 1, nov = 1;
+  float3 v = 0;
+  if (all(id.xy < rect) && Worked()) {
+    const uint idx = ReflectIndex(id.xy);
+    if (!ReflectSurface(id.xy, s, roughness, v, nov)) {
+      StoreSample(id.xy, 0);
+      ScreenProbes.Store(HitAt() + idx * 4, asuint(kNoHit));
+    } else {
+      if (split) {
+        RayQuery<RAY_FLAG_NONE> camera;
+        if (TraceCameraToNear(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances)
+          defer = true;
+      }
+      trace_here = !defer;
+    }
+  }
+  if (split) {
+    const uint lanes = WaveActiveCountBits(defer), before = WavePrefixCountBits(defer);
+    uint base = 0;
+    if (WaveIsFirstLane() && lanes > 0) ScreenProbes.InterlockedAdd(kCountAt, lanes, base);
+    base = WaveReadLaneFirst(base);
+    if (defer) ScreenProbes.Store(kListAt + (base + before) * 4, id.x | (id.y << 16));
+  }
+  if (!trace_here) return;
+  const uint hit_bit = roughness >= kReflectRougher ? 6 : roughness >= kReflectCutoff ? 5 : 4;
+  const uint hits = ((samples_pitch >> hit_bit) & 1u) != 0 ? 1 : 2;
+  const float alpha = max(roughness * roughness, 1e-4);
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+  const uint frame = rays_and_frame >> 16;
+  const bool single_sky_out = SkyToComposite();
+  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float f0 = ReflectF0(id.xy);
+  const float3 ray_origin = SafeRayOrigin(s);
+  const float3 v_local = float3(dot(v, s.tangent), dot(v, s.bitangent), nov);
+  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x7E1Fu)));
+  const float2 u = float2(Random(state), Random(state));
+  const float3 h_local = SampleGgxVndf(v_local, alpha, u);
+  const float3 h = h_local.x * s.tangent + h_local.y * s.bitangent + h_local.z * s.normal;
+  const float voh = dot(v, h);
+  const float3 l = 2 * voh * h - v;
+  const float nol = dot(s.normal, l);
+  float4 value = 0;
+  float hit = kNoHit;
+  if (nol > 0) {
+    const float w = GgxSampleWeight(f0, alpha, nov, nol, voh).x;
+    value.w = w;
+    if (dot(l, s.geometric) > 0) {
+      float first_t;
+      float3 first_normal;
+      const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
+                                     Characters() ? 0xFFu : kStatic, !single_sky_out, 0);
+      value.rgb = w * rad;
+      if (single_sky_out && first_t < 0) value.w = -w;
+      if (first_t >= 0) hit = first_t;
+    } else {
+      hit = 0;  // below geometric surface: self-occluded at t = 0
+    }
+  }
+  StoreSample(id.xy, value);
+  ScreenProbes.Store(HitAt() + ReflectIndex(id.xy) * 4, asuint(hit));
+}
+
+#elif REFLECT_RR_CHAR
+
+static const uint kRayGroupsWide = 1024;
+[numthreads(64, 1, 1)] void ReflectRrChar(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+  const uint i = (group.y * kRayGroupsWide + group.x) * 64 + lane;
+  if (i >= min(ScreenProbes.Load(kCountAt), ReflectPixels())) return;
+  const uint packed = ScreenProbes.Load(kListAt + i * 4);
+  const uint2 offset = uint2(packed & 0xFFFFu, packed >> 16);
+  SurfaceRays s;
+  float roughness, nov;
+  float3 v;
+  if (!ReflectSurface(offset, s, roughness, v, nov)) return;
+  const uint hit_bit = roughness >= kReflectRougher ? 6 : roughness >= kReflectCutoff ? 5 : 4;
+  const uint hits = ((samples_pitch >> hit_bit) & 1u) != 0 ? 1 : 2;
+  const float alpha = max(roughness * roughness, 1e-4);
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset;
+  const uint frame = rays_and_frame >> 16;
+  const uint char_rays = rays_and_frame & 15u, reach_code = (rays_and_frame >> 4) & 7u;
+  const float metallic = GBufferB.Load(int3(pixel, 0)).r;
+  const uint rays = char_rays > 0 && (metallic > 0.25 || roughness < 0.5) ? char_rays : 1;
+  const float reach = reach_code > 0 ? 25.0 * float(1u << (reach_code - 1)) : 0;
+  const bool single_sky_out = SkyToComposite() && rays == 1 && reach == 0;
+  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float f0 = ReflectF0(offset);
+  const float3 ray_origin = SafeRayOrigin(s);
+  const float3 v_local = float3(dot(v, s.tangent), dot(v, s.bitangent), nov);
+  float3 sum_rgb = 0;
+  float sum_w = 0, hit_sum = 0, hit_w = 0;
+  bool single_missed_sky = false;
+  [loop] for (uint r = 0; r < rays; ++r) {
+    uint state = Hash(pixel.x * 0x8DA6B343u ^
+                      Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ (0x7E1Fu + r * 0x9E3779B9u))));
+    const float2 u = float2(Random(state), Random(state));
+    const float3 h_local = SampleGgxVndf(v_local, alpha, u);
+    const float3 h = h_local.x * s.tangent + h_local.y * s.bitangent + h_local.z * s.normal;
+    const float voh = dot(v, h);
+    const float3 l = 2 * voh * h - v;
+    const float nol = dot(s.normal, l);
+    if (nol > 0) {
+      const float w = GgxSampleWeight(f0, alpha, nov, nol, voh).x;
+      sum_w += w;
+      if (dot(l, s.geometric) > 0) {
+        float first_t;
+        float3 first_normal;
+        const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
+                                       Characters() ? 0xFFu : kStatic, !single_sky_out, reach);
+        sum_rgb += w * rad;
+        if (single_sky_out && first_t < 0) single_missed_sky = true;
+        if (first_t >= 0) {
+          hit_sum += w * first_t;
+          hit_w += w;
+        }
+      } else {
+        hit_w += w;
+      }
+    }
+  }
+  float hit = kNoHit;
+  if (reach > 0)
+    hit = 0;
+  else if (hit_w > 0)
+    hit = hit_sum / hit_w;
+  const float inv = 1.0 / float(rays);
+  float4 value = float4(sum_rgb * inv, sum_w * inv);
+  if (single_missed_sky) value.w = -value.w;
+  StoreSample(offset, value);
+  ScreenProbes.Store(HitAt() + ReflectIndex(offset) * 4, asuint(hit));
+}
+
+#elif REFLECT_RR_OUT
+
+#if !ACCUMULATE
+RWByteAddressBuffer Output : register(u1);
+#endif
+[numthreads(8, 8, 1)] void ReflectRrOut(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect = RectSize();
+  if (any(id.xy >= rect)) return;
+  const uint idx = ReflectIndex(id.xy);
+  const bool worked = Worked();
+#if !ACCUMULATE
+  const uint hit_pitch = rays_and_frame & 0xFFFFu;
+  if (hit_pitch != 0) {
+    const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+    const uint hit_at = (((out_pitch & 0xFFFFu) * (out_pitch >> 16) * 8 + 511) & ~511u);
+    const float hit = worked ? asfloat(ScreenProbes.Load(HitAt() + idx * 4)) : kNoHit;
+    if (pixel.x < hit_pitch && pixel.y < (out_pitch >> 16))
+      Output.Store(hit_at + (pixel.y * hit_pitch + pixel.x) * 4, asuint(hit));
+  }
+#endif
+  if (!worked) return;
+  const uint2 s2 = ScreenProbes.Load2(FrameAt() + idx * 8);
+  const float4 sample = float4(f16tof32(s2.x), f16tof32(s2.x >> 16), f16tof32(s2.y), f16tof32(s2.y >> 16));
+  const float w = abs(sample.w);
+  if (!(w > 0)) return;
+#if ACCUMULATE
+  AddReflection(id.xy, float4(sample.rgb, w));
+#else
+  const float3 r = sample.rgb / w;
+  const float f = sample.w < 0 ? 1.0 : 0.0;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+  const uint pitch = out_pitch & 0xFFFFu, rows = out_pitch >> 16;
+  const float3 c = min(r * pre_exposure, 60000);
+  const float alpha = SkyToComposite() ? 2 + f : 2;
+  if (pixel.x < pitch && pixel.y < rows)
     Output.Store2((pixel.y * pitch + pixel.x) * 8,
                   uint2(f32tof16(c.r) | (f32tof16(c.g) << 16), f32tof16(c.b) | (f32tof16(alpha) << 16)));
 #endif

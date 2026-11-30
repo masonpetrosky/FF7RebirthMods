@@ -197,8 +197,10 @@ inline uint32_t g_rr_effects = 0;
 inline std::atomic<bool> g_rr_form{false};
 inline int g_rr_form_key = 0;
 // The RR form's traced hits for the ambient light's and the reflections' rays (RrFormHits: 1 or 2; the cascades past
-// them): two the nearer the reference, one about half the cost.
-inline uint32_t g_rr_hits = 2;
+// them): two the nearer the reference, one about half the cost. RrRoughOneHit=1 (default): when RrFormHits=2, rough
+// reflections (roughness >= 0.4) trace 1 hit + stochastic cascades (halves rough noise, -0.8 ms Kalm / -0.3 ms hall).
+inline std::atomic<uint32_t> g_rr_hits{2};
+inline std::atomic<bool> g_rr_rough_one_hit{true};
 // The RR form's ambient light by ReSTIR GI (RrFormRestir=1; docs/plan.md, stage 6, "ReSTIR GI for the RR form"): each
 // pixel's ray kept and reused over frames and neighbours (unbiased, the noise 0.5x the plain rays' offline, but after
 // Ray Reconstruction it flickers more than they do in game: session 53); 0, the default: each pixel's own ray alone.
@@ -239,6 +241,9 @@ inline int g_rr_detail_key = 0;
 // rounded bevels too, whose normal turns over several pixels; session 59's wall corner. Build 28 had 0.8, ~37 degrees). RrDetailViewKey (tests, F24): the ambient
 // light shows the detail pixels white and the characters' half as bright, instead of the light.
 inline float g_rr_detail_normal = 0.95f;
+// RrDetailRays (0-15, default 2; 0: same as RrCharacterRays): rays per static detail pixel (leaves, rivets, edges)
+// while moving characters still take full RrCharacterRays (4). Cuts Kalm PixelLight by ~1.2 ms with 1 m far-field kept.
+inline std::atomic<uint32_t> g_rr_detail_rays{2};
 inline std::atomic<bool> g_rr_detail_view{false};
 inline int g_rr_detail_view_key = 0;
 // PixelLight term-isolation diagnostics (tests, CaptureSequence toggle rr_diag=0..63): bit 0 no sun, 1 no lamps,

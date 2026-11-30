@@ -130,10 +130,13 @@ shader(kProbeSample probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1)
 shader(kProbeSampleAccumulate probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1 ACCUMULATE=1)
 shader(kProbeGather probes.hlsl cs_6_5 Gather PROBE_GATHER=1 ACCUMULATE=1)  # tests only: the screen probes' step 1
 shader(kProbeGather2 probes.hlsl cs_6_5 Gather PROBE_GATHER=1 ACCUMULATE=1 GATHER_HITS=2)  # and a bounce more traced
-shader(kProbePixel probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1)  # the RR form: each pixel's own rays a frame into B
+shader(kProbePixel probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 NO_REACH=1)  # the RR form: pass 1 (environment, 1 ray)
 shader(kProbePixelAccumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 ACCUMULATE=1)  # the same into Out (tests)
-shader(kProbePixel1 probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1)  # ... one traced hit
+shader(kProbePixel1 probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1 NO_REACH=1)  # ... one traced hit
 shader(kProbePixel1Accumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1 ACCUMULATE=1)
+shader(kProbePixelBegin probes.hlsl cs_6_5 PixelBegin PROBE_PIXEL_BEGIN=1)  # zeroes compacted char/detail list
+shader(kProbePixelExtra probes.hlsl cs_6_5 PixelLightExtra PROBE_PIXEL_EXTRA=1)  # pass 2 on compacted char/detail pixels
+shader(kProbePixelExtra1 probes.hlsl cs_6_5 PixelLightExtra PROBE_PIXEL_EXTRA=1 GATHER_HITS=1)  # ... one traced hit
 shader(kProbePixelGuided probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 PIXEL_GUIDED=1)  # the RR form's guided rays
 shader(kProbePixelGuidedAccumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 PIXEL_GUIDED=1 ACCUMULATE=1)
 shader(kProbeGuideBuild probes.hlsl cs_6_5 GuideBuild PROBE_GUIDE_BUILD=1)
@@ -176,6 +179,10 @@ shader(kReflectAccumulate reflections.hlsl cs_6_5 Accumulate REFLECT_ACCUMULATE=
 shader(kReflectFilter reflections.hlsl cs_6_5 Filter REFLECT_FILTER=1)  # in motion over the neighbours, into the output
 shader(kReflectFilterTests reflections.hlsl cs_6_5 Filter REFLECT_FILTER=1 ACCUMULATE=1)  # the same into Out
 shader(kReflectRemember reflections.hlsl cs_6_5 Remember REFLECT_REMEMBER=1)  # the view kept
+shader(kReflectRr reflections.hlsl cs_6_5 ReflectRr REFLECT_RR=1 NO_REACH=1)  # direct 2D RR-form (environment, 1 ray)
+shader(kReflectRrChar reflections.hlsl cs_6_5 ReflectRrChar REFLECT_RR_CHAR=1)  # compacted character RR reflections
+shader(kReflectRrOut reflections.hlsl cs_6_5 ReflectRrOut REFLECT_RR_OUT=1)  # direct RR output (SSR + hit distance)
+shader(kReflectRrOutTests reflections.hlsl cs_6_5 ReflectRrOut REFLECT_RR_OUT=1 ACCUMULATE=1)  # ... tests' form
 # tests/gi_test.cpp's own passes: the reference and the hit normals.
 shader(kGiReference ../tests/gi_reference.hlsl cs_6_5 Reference REFERENCE=1)
 shader(kGiNormals ../tests/gi_reference.hlsl cs_6_5 Normals NORMALS=1)

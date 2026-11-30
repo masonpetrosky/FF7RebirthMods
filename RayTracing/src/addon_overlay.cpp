@@ -101,15 +101,16 @@ void OnReshadeOverlay(effect_runtime*) {
         if (g_rr_effects & kRrAo) line += " AO";
         if (g_rr_effects & kRrAmbient) line += " ambient";
         if (g_rr_effects & kRrReflections) line += " reflections";
-        line += g_rr_hits <= 1 ? " (one bounce" : " (two bounces";
+        const uint32_t rr_hits = g_rr_hits.load(std::memory_order_relaxed);
+        line += rr_hits <= 1 ? " (one bounce" : " (two bounces";
         line += !(g_rr_effects & kRrAmbient)                   ? ")"
                 : g_rr_restir.load(std::memory_order_relaxed)   ? ", ReSTIR GI)"
-                : g_rr_guided.load(std::memory_order_relaxed) && g_rr_hits >= 2 ? ", guided rays)"
+                : g_rr_guided.load(std::memory_order_relaxed) && rr_hits >= 2 ? ", guided rays)"
                 : g_rr_character_on.load(std::memory_order_relaxed) && g_rr_character_reach > 0
                     ? ", characters' far field cached"
                     : "";
         if ((g_rr_effects & kRrAmbient) && !g_rr_restir.load(std::memory_order_relaxed) &&
-            !(g_rr_guided.load(std::memory_order_relaxed) && g_rr_hits >= 2))
+            !(g_rr_guided.load(std::memory_order_relaxed) && rr_hits >= 2))
           line += std::string(g_rr_floor.load(std::memory_order_relaxed) ? ", the bake's level)" : ")");
         if (g_rr_form_key != 0) line += "   " + KeyName(g_rr_form_key);
         ImGui::TextUnformatted(line.c_str());

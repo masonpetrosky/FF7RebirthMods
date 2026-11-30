@@ -4118,6 +4118,39 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
     check 97.6-99.8% within 1%, 0 errors): our GPU time was **14.5-17.8 ms/present**, of which **~79%** was just two
     RR-form ray passes: `PixelLight` (`6.28-7.87 ms`) and `Reflections` rays (`5.03-6.19 ms`), plus AO (`0.98-1.11 ms`)
     and everything else combined (`~2.2-2.6 ms`). Clear top target for performance optimization next.
+- *RR-form GPU optimization (build 35, 2026-11-30; `probes_test --rr-profile` on `9367` ship hall & `8775` Kalm,
+  RTX 5070 Ti 1080p, median of 5 interleaved rounds).* Profiling Build 34 broke down the `10.73 ms` (`9367`) and
+  `11.82 ms` (`8775`) combined `PixelLight` + `Reflections` cost into four main bottlenecks: inline 4-ray warp
+  divergence on scattered `DetailPixel` + character pixels (`1.75 ms` hall / `3.74 ms` Kalm), 80-load software
+  bilinear `ProbesIrradiance` cascade lookups (`2.03 ms` / `3.34 ms` in `PixelLight` + `~1.0 ms` in `Reflections`),
+  per-lamp shadow rays in `LampsOverPi` (`1.27 ms` / `0.95 ms`), and the 6-pass history pipeline (`Begin`/`Classify`/
+  1D scrambled `ListRays`/`Accumulate`/`Filter`/`Remember`) running even in RR-form.
+  Build 35 fixes all four plus fast bounce albedo and separate static-detail ray count / rough-reflection hits:
+  1. `probes_common.hlsli`: wide `Load4`/`Load2` horizontal bilinear loads (exact everywhere), unified single-loop
+     `ProbesIrradianceStochastic` (1-probe trilinear pick with dominant-normal retry and full 8-probe Chebyshev
+     fallback; exact 8-probe kept for specular `free_space` on Cloud's sword), `[loop]` instead of `[unroll]` (cuts
+     DXIL bloat by >1 MB), and `NO_REACH=1` pass-1 specialization.
+  2. `lamps.hlsli`: unbiased 1-lamp RIS importance sampling (`LampsOverPiStochastic`) in `GatherRayAt` with 2-scalar
+     live state via algebraic cancellation (at most 1 shadow ray per hit instead of N; exact `LampsOverPi` kept for
+     `ProbeTrace` and reference paths).
+  3. `albedo.hlsli` / `gi_light.hlsli` / `scene_rays.hlsli` / `floor.hlsli`: `HitAlbedoFast` (1-tap nearest + cubic
+     sRGB polynomial in `GatherRayAt`), night `SunSeen` guard, 20 cm `TraceCameraToNear`, zero-unprojection reverse-Z
+     `DetailPixel`, merged `Load4` in `FloorOf`, and sparse writes in `FloorUpdate`.
+  4. `probes.hlsl` / `probes.cpp`: 2-pass stream compaction for RR `PixelLight` (Pass 1 runs pure 1-ray full-reach
+     environment pixels with `NO_REACH=1`; Pass 2 `PixelLightExtra` compacts character & detail pixels into 100%-full
+     warps) + `RrDetailRays=2` default for static detail pixels while moving characters keep `RrCharacterRays=4`.
+  5. `reflections.hlsl` / `reflections.cpp` / `addon_passes.cpp`: direct 2D RR-form path (`ReflectRr` 8x8 coherent
+     environment + compacted `ReflectRrChar` + single-pass `ReflectRrOut`, skipping `Classify`/`History`/`Accumulate`/
+     `Filter`/`Remember`) + `RrRoughOneHit=1` default (2 hits smooth `<0.4`, 1 hit rough `>=0.4`, halving rough noise).
+  Offline results (1080p, RTX 5070 Ti):
+  - **`9367` (Ship Hall):** `PixelLight` `5.91 -> 3.76 ms` (-36.4%), `Reflections` `4.82 -> 2.90 ms` (-39.8%);
+    combined **`10.73 -> 6.66 ms` (-37.9%, 1.61x faster)** (with `RrFormHits=1`: **`4.25 ms`, -60.4%, 2.52x faster**).
+  - **`8775` (Kalm):** `PixelLight` `7.51 -> 4.24 ms` (-43.5%), `Reflections` `4.31 -> 2.37 ms` (-44.9%);
+    combined **`11.82 -> 6.61 ms` (-44.0%, 1.79x faster)** (with `RrFormHits=1`: **`4.79 ms`, -59.4%, 2.47x faster**).
+  - Accuracy & noise preserved: Kalm 2-hit vs 6-bounce path-traced reference `-5.9% / +0.5% / +2.5%` (darkest tenth
+    `0.993x`); `9367` `--floor 96` `0.078 / 0.223` vs bake (`0.994x` sum); Cloud's sword `sw_noise = 0.279` med /
+    `1.138` p90; `tools/run_tests.sh --gbv` 25/25 PASS (25/25 exact match to baseline) + 9367 GBV 0 debug errors.
+  Next: session 66 in game with build 35 (comparing running FPS & visual parity against session 65).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer

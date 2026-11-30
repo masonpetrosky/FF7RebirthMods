@@ -48,3 +48,17 @@ bool TraceCameraTo(inout RayQuery<RAY_FLAG_NONE> query, float3 surface) {
   TraceScene(query, ray, 0xFF);
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT && query.CommittedRayT() >= distance - 10;
 }
+
+// Same surface identification restricted to the 20 cm window [distance - 10, distance + 10] around the Z-buffer surface:
+// skips intermediate BVH traversal from the camera when the depth buffer already guarantees visibility at `surface`.
+bool TraceCameraToNear(inout RayQuery<RAY_FLAG_NONE> query, float3 surface) {
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float distance = length(surface - camera);
+  RayDesc ray;
+  ray.Origin = camera;
+  ray.Direction = (surface - camera) / max(distance, 1e-3);
+  ray.TMin = max(0.0, distance - 10.0);
+  ray.TMax = distance + 10.0;
+  TraceScene(query, ray, 0xFF);
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}

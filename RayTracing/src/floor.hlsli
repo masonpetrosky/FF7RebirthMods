@@ -70,11 +70,12 @@ float3 FloorOf(float3 world, uint channel, out bool found) {
     uint i;
     if (!FloorIndex(cell, i)) continue;
     const uint at = FloorCellAt(i);
-    const uint value = at + FloorValueAt(channel);
-    if (any(int3(ScreenProbes.Load3(at)) != cell) || !(asfloat(ScreenProbes.Load(value + 12)) > 0)) continue;
+    if (any(int3(ScreenProbes.Load3(at)) != cell)) continue;
+    const float4 v = asfloat(ScreenProbes.Load4(at + FloorValueAt(channel)));
+    if (!(v.w > 0)) continue;
     const float3 w3 = lerp(1 - f, f, float3(o));
     const float w = w3.x * w3.y * w3.z;
-    sum += w * max(0.0, asfloat(ScreenProbes.Load3(value)));
+    sum += w * max(0.0, v.xyz);
     weights += w;
   }
   found = weights > 1e-4;
@@ -85,5 +86,12 @@ float3 FloorAt(float3 world, uint channel = 0) {
   const float3 f = FloorOf(world, channel, found);
   return found || channel == 0 ? f : FloorOf(world, 0, found);
 }
+
+// Compact worklist after the floor's cells & sums in the same u9 buffer (probes.hlsl PixelLight -> PixelLightExtra):
+// count at kPixelListCountAt (16 bytes), packed (x | y<<15 | channel<<30) at kPixelListAt.
+static const uint kFloorBytes = 16 + kFloorCells * 112;
+static const uint kPixelListCountAt = kFloorBytes;
+static const uint kPixelListAt = kFloorBytes + 16;
+static const uint kPixelExtraGroupsWide = 1024;
 
 #endif  // FF7RT_FLOOR_HLSLI

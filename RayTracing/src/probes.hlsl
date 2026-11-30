@@ -397,18 +397,17 @@ uint2 BorderTexel(uint b, uint side) {
 // A detail pixel (session 58: a palm's leaflets, rivets' rims, a wall's bevelled corner glowed in game; with Ray
 // Reconstruction off they did not: RR keeps a rare bright sample where no neighbour shares the pixel's orientation):
 // a neighbour's shading normal off its own by more than `normal_cos` allows (0.8: ~37 degrees), or its depth more than
-// 5% away.
-bool DetailPixel(uint2 pixel, float3 n, float distance, float normal_cos) {
+// 5% away (tested directly in reverse-Z without unprojecting neighbours).
+bool DetailPixel(uint2 pixel, float device_z, float3 n, float3 to_camera, float normal_cos) {
   const int2 lo = int2(ViewRows[FF7RT_ROW_RECT_MIN].xy);
   const int2 hi = lo + int2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy) - 1;
-  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   [unroll] for (uint k = 0; k < 4; ++k) {
     const int2 q = clamp(int2(pixel) + int2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0), lo, hi);
     const float z = Depth.Load(int3(q, 0));
     if (!(z > 0)) return true;  // beside the sky
-    if (abs(length(SurfaceAt(q, z) - camera) - distance) > 0.05 * distance) return true;
+    if (abs(z - device_z) > 0.05 * min(z, device_z)) return true;
     float3 m = normalize(GBufferA.Load(int3(q, 0)).xyz * 2 - 1);
-    if (dot(m, camera - SurfaceAt(q, z)) < 0) m = -m;
+    if (dot(m, to_camera) < 0) m = -m;
     if (dot(m, n) < normal_cos) return true;
   }
   return false;
@@ -459,13 +458,17 @@ float GuideFineShare(SurfaceRays s, uint k) {
   }
 #endif
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
-  if (id.x >= rect_size.x || id.y >= rect_size.y || !ProbesWork()) return;  // the game's light stays
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
-  const float device_z = Depth.Load(int3(pixel, 0));
-  bool valid = device_z > 0;  // not the sky
+  bool valid = id.x < rect_size.x && id.y < rect_size.y && ProbesWork();
+  float device_z = 0;
+  if (valid) {
+    device_z = Depth.Load(int3(pixel, 0));
+    valid = device_z > 0;  // not the sky
 #if !ACCUMULATE
-  valid = valid && EnvironmentIrradianceB[pixel].a != 0;  // SampleGI's not valid here: left as it is
+    valid = valid && EnvironmentIrradianceB[pixel].a != 0;  // SampleGI's not valid here: left as it is
 #endif
+  }
+#if PIXEL_GUIDED || GATHER_TAG || ACCUMULATE
   if (!valid) {
 #if PIXEL_GUIDED
     GuideRecord(id.xy, float3(0, 0, 1), -1);
@@ -474,47 +477,82 @@ float GuideFineShare(SurfaceRays s, uint k) {
   }
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
-  // rays_and_frame's bits 0-7: the rays a pixel. On the characters and props, where Ray Reconstruction keeps little
-  // history (they move, if only by breathing) and a rare bright ray shows as a dot (session 54; the camera's ray says
-  // which instance the pixel shows): bits 8-11 that many rays instead (0: the same), bits 12-14 their first ray's reach
-  // (0: all the way; 1-7: 25 cm x 2^(code - 1), up to 16 m), the far field past it from the cascades (GatherRayAt).
   uint rays = max(rays_and_frame & 0xFFu, 1u);
   const uint frame = rays_and_frame >> 16, character_rays = (rays_and_frame >> 8) & 15u,
              reach_code = (rays_and_frame >> 12) & 7u;
   float reach = 0;
 #if !PIXEL_GUIDED && !GATHER_TAG
-  // Bit 15: the bake's floor added (floor.hlsli; u9 the floor's buffer), where each ray met nothing within
-  // kFloorOcclusion.
   const bool floor_on = (rays_and_frame & 0x8000u) != 0;
   float open = 0;
-  uint channel = 0;  // the floor's: 1 on the characters and props
-  // samples_pitch's bit 0 (this pass has no other use for it): the detail pixels (DetailPixel) as the characters' rays
-  // and far field (the environment's floor channel kept).
+  uint channel = 0;
   const bool detail_on = (samples_pitch & 1u) != 0;
-  // Bits 8-15: DetailPixel's normal threshold, the cosine x 255 (0: 0.8).
   const uint normal_code = (samples_pitch >> 8) & 0xFFu;
   const float normal_cos = normal_code == 0 ? 0.8 : float(normal_code) / 255.0;
-  // Bits 16-21 (tests): term isolation (1 no sun, 2 no lamps, 4 no sky, 8 no cascades, 16 copy bake, 32 zero light).
   const uint diag = (samples_pitch >> 16) & 0x3Fu;
-#if !ACCUMULATE
-  if ((diag & 48u) != 0) {
-    const float4 bake = EnvironmentIrradianceB[pixel];
-    EnvironmentIrradianceB[pixel] = float4((diag & 32u) != 0 ? float3(0, 0, 0) : bake.rgb, 2);
-    return;
-  }
-#endif
-  uint shown = 0;  // samples_pitch's bit 1 (tests): the output shows 2 a detail pixel, 1 a character's
+  uint shown = 0;
   if (character_rays > 0 || reach_code > 0 || floor_on) {
     RayQuery<RAY_FLAG_NONE> camera;
     const bool character =
-        TraceCameraTo(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances;
-    shown = character ? 1 : detail_on && DetailPixel(pixel, s.normal, s.distance, normal_cos) ? 2 : 0;
+        TraceCameraToNear(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances;
+    const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface;
+    shown = character ? 1 : detail_on && DetailPixel(pixel, device_z, s.normal, to_camera, normal_cos) ? 2 : 0;
     if (shown != 0) {
       if (character_rays > 0) rays = character_rays;
       if (reach_code > 0) reach = 25.0 * float(1u << (reach_code - 1));
       if (character) channel = 1;
     }
   }
+#endif
+#else
+  // Game form (NO_REACH=1): classify character & detail pixels and compact them into kPixelListAt for PixelLightExtra
+  // so this pass runs 100% pure 1-ray full-reach environment pixels with zero 4-ray warp divergence.
+  uint rays = max(rays_and_frame & 0xFFu, 1u);
+  const uint frame = rays_and_frame >> 16, character_rays = (rays_and_frame >> 8) & 15u,
+             reach_code = (rays_and_frame >> 12) & 7u;
+  const bool floor_on = (rays_and_frame & 0x8000u) != 0;
+  const bool detail_on = (samples_pitch & 1u) != 0;
+  const uint normal_code = (samples_pitch >> 8) & 0xFFu;
+  const float normal_cos = normal_code == 0 ? 0.8 : float(normal_code) / 255.0;
+  const uint diag = (samples_pitch >> 16) & 0x3Fu;
+  const bool split = (character_rays > 1 || reach_code > 0) && (samples_pitch & 2u) == 0;
+  float open = 0;
+  uint channel = 0;
+  uint shown = 0;
+  bool defer = false;
+  SurfaceRays s = (SurfaceRays)0;
+  if (valid) {
+    if ((diag & 48u) != 0) {
+      const float4 bake = EnvironmentIrradianceB[pixel];
+      EnvironmentIrradianceB[pixel] = float4((diag & 32u) != 0 ? float3(0, 0, 0) : bake.rgb, 2);
+      valid = false;
+    } else {
+      s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+      if (character_rays > 0 || reach_code > 0 || floor_on) {
+        RayQuery<RAY_FLAG_NONE> camera;
+        const bool character =
+            TraceCameraToNear(camera, s.surface) && camera.CommittedInstanceIndex() >= environment_instances;
+        const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface;
+        shown = character ? 1 : detail_on && DetailPixel(pixel, device_z, s.normal, to_camera, normal_cos) ? 2 : 0;
+        if (character) channel = 1;
+        if (split && shown != 0) defer = true;
+      }
+      if ((samples_pitch & 2u) != 0) {
+        const float v = min(500.0 * shown * pre_exposure, 60000);
+        EnvironmentIrradianceB[pixel] = float4(v, v, v, 2);
+        valid = false;
+      }
+    }
+  }
+  if (split) {
+    const uint lanes = WaveActiveCountBits(defer), before = WavePrefixCountBits(defer);
+    uint base = 0;
+    if (WaveIsFirstLane() && lanes > 0) ScreenProbes.InterlockedAdd(kPixelListCountAt, lanes, base);
+    base = WaveReadLaneFirst(base);
+    if (defer) ScreenProbes.Store(kPixelListAt + (base + before) * 4, id.x | (id.y << 15) | (channel << 30));
+  }
+  if (!valid || defer) return;
+  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float reach = 0;
 #endif
 #if PIXEL_GUIDED
   float total = 0;
@@ -620,6 +658,73 @@ float GuideFineShare(SurfaceRays s, uint k) {
 #endif
 }
 
+#elif PROBE_PIXEL_BEGIN
+
+#include "floor.hlsli"
+[numthreads(1, 1, 1)] void PixelBegin() { ScreenProbes.Store(kPixelListCountAt, 0); }
+
+#elif PROBE_PIXEL_EXTRA
+
+#ifndef GATHER_HITS
+#define GATHER_HITS 2
+#endif
+#include "floor.hlsli"
+// Compacted pass 2 of RR-form PixelLight: runs at 100% warp occupancy on character and detail pixels deferred by pass 1.
+[numthreads(64, 1, 1)] void PixelLightExtra(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint max_pixels = rect_size.x * rect_size.y;
+  const uint idx = (group.y * kPixelExtraGroupsWide + group.x) * 64 + lane;
+  if (idx >= min(ScreenProbes.Load(kPixelListCountAt), max_pixels)) return;
+  const uint packed = ScreenProbes.Load(kPixelListAt + idx * 4);
+  const uint2 id = uint2(packed & 0x7FFFu, (packed >> 15) & 0x7FFFu);
+  const uint channel = packed >> 30;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const uint frame = rays_and_frame >> 16;
+  const uint character_rays = (rays_and_frame >> 8) & 15u, reach_code = (rays_and_frame >> 12) & 7u;
+  const uint detail_rays = (samples_pitch >> 2) & 15u;
+  const uint rays = channel == 0 && detail_rays > 0 ? detail_rays
+                  : character_rays > 0              ? character_rays
+                                                    : max(rays_and_frame & 0xFFu, 1u);
+  const float reach = reach_code > 0 ? 25.0 * float(1u << (reach_code - 1)) : 0;
+  const bool floor_on = (rays_and_frame & 0x8000u) != 0;
+  const uint diag = (samples_pitch >> 16) & 0x3Fu;
+  const float3 ray_origin = SafeRayOrigin(s);
+  float3 sum = 0;
+  float open = 0;
+  [loop] for (uint i = 0; i < rays; ++i) {
+    uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(i ^ 0x7A11u))));
+    float first_t;
+    float3 first_normal;
+    sum += GatherRayAt(ray_origin, 0, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state, first_t,
+                       first_normal, kStatic, true, reach, diag & 15u);
+    open += first_t < 0 || first_t > kFloorOcclusion ? 1 : 0;
+  }
+  float3 irradiance = sum / rays;
+  if (floor_on) {
+    const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+    const float4 bake = EnvironmentIrradianceB[pixel];
+    uint cell_i;
+    if ((id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && bake.a != 0 && pre_exposure > 0 &&
+        FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
+      const float3 diff = clamp(bake.rgb / pre_exposure - irradiance, -kFloorClamp, kFloorClamp);
+      if (all(isfinite(diff))) {
+        const int3 q = int3(round(diff * kFloorScale));
+        const uint at = FloorSumsAt(cell_i, channel);
+        ScreenProbes.InterlockedAdd(at, asuint(q.x));
+        ScreenProbes.InterlockedAdd(at + 4, asuint(q.y));
+        ScreenProbes.InterlockedAdd(at + 8, asuint(q.z));
+        ScreenProbes.InterlockedAdd(at + 12, 1u);
+        ScreenProbes.InterlockedAdd(at + 16, uint(round(open / rays * 256)));
+      }
+    }
+    irradiance += FloorAt(world, channel) * (open / rays);
+  }
+  EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000), 2);
+}
+
 #elif PROBE_FLOOR_UPDATE
 
 // The bake's floor's cells (floor.hlsli), after the RR form's PixelLight added this frame's sums: a thread a cell; a
@@ -632,16 +737,20 @@ float GuideFineShare(SurfaceRays s, uint k) {
   const uint at = FloorCellAt(i);
   const int3 expected = FloorExpectedCell(i);
   const bool afresh = any(int3(ScreenProbes.Load3(at)) != expected) || (rays_and_frame & 0x8000u) != 0;
-  ScreenProbes.Store3(at, asuint(expected));
+  if (afresh) ScreenProbes.Store3(at, asuint(expected));
   [unroll] for (uint channel = 0; channel < 2; ++channel) {
     const uint value = at + FloorValueAt(channel), sums = FloorSumsAt(i, channel);
-    float3 floor_rgb = asfloat(ScreenProbes.Load3(value));
-    float weight = asfloat(ScreenProbes.Load(value + 12));
-    if (afresh || !all(isfinite(floor_rgb))) {
-      floor_rgb = 0;
-      weight = 0;
-    }
     const uint4 s = ScreenProbes.Load4(sums);
+    if (!afresh && s.w == 0) continue;
+    float3 floor_rgb = 0;
+    float weight = 0;
+    if (!afresh) {
+      const float4 v = asfloat(ScreenProbes.Load4(value));
+      if (all(isfinite(v.xyz))) {
+        floor_rgb = v.xyz;
+        weight = v.w;
+      }
+    }
     const float open = float(ScreenProbes.Load(sums + 16)) / 256;  // the rays' openness summed over the pixels
     if (s.w > 0 && open > 0.05 * float(s.w)) {
       const float3 fit = float3(int3(s.xyz)) / (kFloorScale * open);
@@ -650,8 +759,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
       floor_rgb = weight > 0 ? lerp(floor_rgb, fit, take) : fit;
       weight = 1;
     }
-    ScreenProbes.Store3(value, asuint(floor_rgb));
-    ScreenProbes.Store(value + 12, asuint(weight));
+    ScreenProbes.Store4(value, asuint(float4(floor_rgb, weight)));
     ScreenProbes.Store4(sums, uint4(0, 0, 0, 0));
     ScreenProbes.Store4(sums + 16, uint4(0, 0, 0, 0));
   }

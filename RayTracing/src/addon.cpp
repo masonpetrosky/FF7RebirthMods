@@ -217,6 +217,12 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_rr_detail.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "detail_view") {
     *out = g_rr_detail_view.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "rr_hits") {
+    *out = static_cast<int>(g_rr_hits.load(std::memory_order_relaxed));
+  } else if (name == "detail_rays") {
+    *out = static_cast<int>(g_rr_detail_rays.load(std::memory_order_relaxed));
+  } else if (name == "rough_one_hit") {
+    *out = g_rr_rough_one_hit.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "rr_diag") {
     *out = static_cast<int>(g_rr_diag.load(std::memory_order_relaxed));
   } else if (name == "quality") {
@@ -257,6 +263,12 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_detail = value != 0;
   } else if (name == "detail_view") {
     g_rr_detail_view = value != 0;
+  } else if (name == "rr_hits") {
+    g_rr_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
+  } else if (name == "detail_rays") {
+    g_rr_detail_rays = static_cast<uint32_t>(std::clamp(value, 0, 15));
+  } else if (name == "rough_one_hit") {
+    g_rr_rough_one_hit = value != 0;
   } else if (name == "rr_diag") {
     g_rr_diag = static_cast<uint32_t>(std::clamp(value, 0, 63));
   } else if (name == "quality") {
@@ -994,6 +1006,7 @@ void Initialize(HMODULE module) {
   g_rr_form = ReadIniInt(L"RrForm", 0) != 0;
   g_rr_form_key = std::clamp(ReadIniInt(L"RrFormKey", 0), 0, 255);
   g_rr_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormHits", 2), 1, 2));
+  g_rr_rough_one_hit = ReadIniInt(L"RrRoughOneHit", 1) != 0;
   g_rr_restir = ReadIniInt(L"RrFormRestir", 0) != 0;
   g_rr_restir_key = std::clamp(ReadIniInt(L"RrRestirKey", 0), 0, 255);
   g_rr_guided = ReadIniInt(L"RrFormGuided", 0) != 0;
@@ -1006,6 +1019,7 @@ void Initialize(HMODULE module) {
   g_rr_detail = ReadIniInt(L"RrFormDetail", 1) != 0;
   g_rr_detail_key = std::clamp(ReadIniInt(L"RrDetailKey", 0), 0, 255);
   g_rr_detail_normal = std::clamp(ReadIniFloat(L"RrDetailNormal", 0.95f), 0.01f, 1.0f);
+  g_rr_detail_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrDetailRays", 2), 0, 15));
   g_rr_detail_view_key = std::clamp(ReadIniInt(L"RrDetailViewKey", 0), 0, 255);
   g_capture_key = std::clamp(ReadIniInt(L"CaptureKey", 0), 0, 255);
   g_capture_sequence = ReadIniString(L"CaptureSequence");

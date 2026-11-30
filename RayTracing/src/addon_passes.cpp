@@ -316,13 +316,14 @@ MadeAtSampleGi g_screen_probes_made = {"the screen probes", "the probes alone li
 MadeAtSampleGi g_reflections_made = {"our reflections", "the game's reflections stay", ff7rt::reflections::Initialize,
                                      &g_reflections_ready, &g_reflections_failed, g_reflections_size, {}};
 
-// RecordPixelLight's `details` (probes.hpp): on with the characters' treatment, the view key's view, the threshold,
-// and bits 16-21 term-isolation diagnostics (g_rr_diag).
+// RecordPixelLight's `details` (probes.hpp): on with the characters' treatment, the view key's view, detail rays
+// (bits 2-5), the threshold (bits 8-15), and bits 16-21 term-isolation diagnostics (g_rr_diag).
 uint32_t DetailBits(bool characters) {
   uint32_t bits = (g_rr_diag.load(std::memory_order_relaxed) & 0x3Fu) << 16;
   if (!characters) return bits;
   if (g_rr_detail.load(std::memory_order_relaxed)) bits |= 1u;
   if (g_rr_detail_view.load(std::memory_order_relaxed)) bits |= 2u;
+  bits |= (g_rr_detail_rays.load(std::memory_order_relaxed) & 15u) << 2;
   const uint32_t code = static_cast<uint32_t>(std::clamp(g_rr_detail_normal * 255.0f + 0.5f, 1.0f, 255.0f));
   return bits | (code << 8);
 }
@@ -481,19 +482,20 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
           // screen probes and no history; Ray Reconstruction denoises it.
           ff7rt::gi::LightInputs pixel_in = in;
           pixel_in.frame = data.view_frame & 0xFFFFu;
+          const uint32_t rr_hits = g_rr_hits.load(std::memory_order_relaxed);
           if (g_rr_restir.load(std::memory_order_relaxed)) {  // ReSTIR GI: the rays reused over frames and neighbours
             static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
             ff7rt::probes::RestirSettings restir;
-            restir.hits = g_rr_hits;
+            restir.hits = rr_hits;
             restir.fresh = last_frame.exchange(data.view_frame) + 1 != data.view_frame;
             ff7rt::probes::RecordRestir(list, pixel_in, restir);
-          } else if (g_rr_guided.load(std::memory_order_relaxed) && g_rr_hits >= 2) {  // guided by the last frame's rays
+          } else if (g_rr_guided.load(std::memory_order_relaxed) && rr_hits >= 2) {  // guided by the last frame's rays
             static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
             ff7rt::probes::RecordPixelGuided(list, pixel_in, last_frame.exchange(data.view_frame) + 1 != data.view_frame);
           } else {
             const bool characters = g_rr_character_on.load(std::memory_order_relaxed);
             const bool with_floor = g_rr_floor.load(std::memory_order_relaxed);
-            ff7rt::probes::RecordPixelLight(list, pixel_in, 1, g_rr_hits, 0,
+            ff7rt::probes::RecordPixelLight(list, pixel_in, 1, rr_hits, 0,
                                             characters && g_rr_character_rays > 1 ? g_rr_character_rays : 0,
                                             characters ? g_rr_character_reach : 0, with_floor,
                                             DetailBits(characters));
@@ -592,8 +594,11 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
   // The RR form ("Every effect as NVIDIA intends", docs/plan.md): every pixel's ray every frame, nothing kept or
   // filtered, its hit distance for Ray Reconstruction (FF7RT_SpecularHitDistance, NPC Motion's evaluation).
   if (RrForm(kRrReflections)) {
+    const uint32_t rr_hits = g_rr_hits.load(std::memory_order_relaxed);
     settings = ff7rt::reflections::RrForm(settings);
-    settings.smooth_one_hit = settings.rough_one_hit = settings.rougher_one_hit = g_rr_hits <= 1;
+    settings.smooth_one_hit = rr_hits <= 1;
+    settings.rough_one_hit = settings.rougher_one_hit =
+        rr_hits <= 1 || g_rr_rough_one_hit.load(std::memory_order_relaxed);
     if (g_rr_character_on.load(std::memory_order_relaxed)) {
       settings.character_rays = g_rr_character_rays > 1 ? g_rr_character_rays : 0;
       settings.character_reach = g_rr_character_reach;

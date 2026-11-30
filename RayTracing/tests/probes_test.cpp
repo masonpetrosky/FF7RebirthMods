@@ -240,6 +240,7 @@ int main(int argc, char** argv) {
   std::string specular_reference;  // --specular-reference <prefix>: stage 6's reference alone (the test ends after)
   std::string reflections;  // --reflections <prefix>: stage 6's reflections offline, written for the comparison
   std::string sword_test;   // --sword-test <prefix>: RR reflections on characters & metallic sword (ends after)
+  bool rr_profile = false;  // --rr-profile: interleaved GPU cost breakdown of RR PixelLight & Reflections (ends after)
   bool screen_along = false;  // the screen probes' light toward the reflection (set by --reflections' step A)
   // --sky <r> <g> <b>: the sky (nits) seeded in place of the calibration's, e.g. one the add-on fitted to the bake in
   // game (its ini's LastSky): the views' calibration finds no votes, and the default first sky is midday's.
@@ -301,6 +302,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--specular-reference" && i + 1 < argc) specular_reference = argv[++i];
     if (std::string(argv[i]) == "--reflections" && i + 1 < argc) reflections = argv[++i];
     if (std::string(argv[i]) == "--sword-test" && i + 1 < argc) sword_test = argv[++i];
+    if (std::string(argv[i]) == "--rr-profile") rr_profile = true;
     if (std::string(argv[i]) == "--sky" && i + 3 < argc) {
       for (float& c : sky_given) c = static_cast<float>(std::atof(argv[++i]));
       sky_from_args = true;
@@ -3303,6 +3305,190 @@ int main(int argc, char** argv) {
       reflect_zeros->Release();
       ff7rt::reflections::Shutdown();
     }
+    return 0;
+  }
+  if (rr_profile) {
+    // Interleaved GPU profiling of RR-form PixelLight & Reflections across exact game settings and ablations.
+    const std::vector<uint8_t> gb_b = ff7rt::test::ReadFile(argv[6]);
+    size_t n_valid = 0, n_char = 0, n_r04 = 0, n_r06 = 0, n_r08 = 0, n_r10 = 0;
+    for (size_t p = 0; p < pixels; ++p) {
+      if (!fits[p]) continue;
+      ++n_valid;
+      if (!facing.empty() && facing[p * 3 + 1] > 1.5f) ++n_char;
+      const float r = p * 4 < gb_b.size() ? gb_b[p * 4] / 255.0f : 1.0f;
+      if (r < 0.4f)
+        ++n_r04;
+      else if (r < 0.6f)
+        ++n_r06;
+      else if (r < 0.8f)
+        ++n_r08;
+      else
+        ++n_r10;
+    }
+    std::printf("SCENE %ux%u | valid=%zu chars=%.2f%% | rough <0.4=%.1f%% 0.4-0.6=%.1f%% 0.6-0.8=%.1f%% >=0.8=%.1f%%\n",
+                width, height, n_valid, 100.0 * n_char / std::max<size_t>(1, n_valid),
+                100.0 * n_r04 / std::max<size_t>(1, n_valid), 100.0 * n_r06 / std::max<size_t>(1, n_valid),
+                100.0 * n_r08 / std::max<size_t>(1, n_valid), 100.0 * n_r10 / std::max<size_t>(1, n_valid));
+    // Warm up floor buffer once so floor cells exist.
+    {
+      std::vector<uint8_t> prof_out;
+      ff7rt::gi::LightInputs gi = game_in;
+      gi.frame = 50000;
+      sample.Run(sample.shader(), &prof_out, &error, [&](ID3D12GraphicsCommandList* list) {
+        ff7rt::probes::RecordBegin(list);
+        ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 4, 3, true, 1u | (242u << 8));
+        ff7rt::probes::RecordFloor(list, gi, true);
+        ff7rt::probes::RecordEnd(list);
+      });
+    }
+    ID3D12QueryHeap* queries = nullptr;
+    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 64, 0};
+    gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+    ID3D12Resource* stamps = gpu.Uav(64 * sizeof(uint64_t));
+    UINT64 ticks = 1;
+    gpu.queue()->GetTimestampFrequency(&ticks);
+
+    // 1. PixelLight ablations (exact game PSO via sample.Run, interleaved across 6 rounds, round 0 warm-up).
+    struct PlCase {
+      const char* name;
+      uint32_t hits, char_rays, reach;
+      bool floor;
+      uint32_t details;  // bit0 detail, bits8-15 normal_cos*255, bits16-21 diag_skip (2=nolamps, 8=nocascades)
+    };
+    const uint32_t kDet95 = 1u | (242u << 8), kDet80 = 1u | (204u << 8);
+    const PlCase pl_cases[] = {
+        {"pl_full_2h", 2, 4, 3, true, kDet95},
+        {"pl_det95_d2", 2, 4, 3, true, kDet95 | (2u << 2)},
+        {"pl_det95_d1", 2, 4, 3, true, kDet95 | (1u << 2)},
+        {"pl_det80_d4", 2, 4, 3, true, kDet80},
+        {"pl_det80_d2", 2, 4, 3, true, kDet80 | (2u << 2)},
+        {"pl_det80_d1", 2, 4, 3, true, kDet80 | (1u << 2)},
+        {"pl_no_det", 2, 4, 3, true, 0},
+        {"pl_c1_det95", 2, 0, 3, true, kDet95},
+        {"pl_plain_2h", 2, 0, 0, false, 0},
+        {"pl_1h_full", 1, 4, 3, true, kDet95},
+        {"pl_1h_d80_d2", 1, 4, 3, true, kDet80 | (2u << 2)},
+        {"pl_1h_d80_d1", 1, 4, 3, true, kDet80 | (1u << 2)},
+        {"pl_1h_nodet", 1, 4, 3, true, 0},
+        {"pl_1h_plain", 1, 0, 0, false, 0},
+    };
+    constexpr size_t kPlN = sizeof(pl_cases) / sizeof(pl_cases[0]);
+    std::vector<double> pl_ms[kPlN];
+    for (int round = 0; round < 6; ++round) {
+      for (size_t ci = 0; ci < kPlN; ++ci) {
+        const PlCase& c = pl_cases[ci];
+        std::vector<uint8_t> prof_out;
+        ff7rt::gi::LightInputs gi = game_in;
+        gi.frame = (54000 + round * 32 + static_cast<uint32_t>(ci)) & 0xFFFFu;
+        sample.Run(sample.shader(), &prof_out, &error, [&](ID3D12GraphicsCommandList* list) {
+          ff7rt::probes::RecordBegin(list);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+          ff7rt::probes::RecordPixelLight(list, gi, 1, c.hits, 0, c.char_rays, c.reach, c.floor, c.details);
+          if (c.floor) ff7rt::probes::RecordFloor(list, gi, false);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+          ff7rt::probes::RecordEnd(list);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+        });
+        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
+        if (round > 0) pl_ms[ci].push_back(static_cast<double>(t[1] - t[0]) * 1000.0 / ticks);
+      }
+    }
+    const double pl_base = Percentile(pl_ms[0], 0.5);
+    std::printf("\n--- PixelLight (1080p, median of 5 interleaved rounds) ---\n");
+    for (size_t ci = 0; ci < kPlN; ++ci) {
+      const double m = Percentile(pl_ms[ci], 0.5);
+      std::printf("  %-16s : %6.3f ms  (%+6.3f ms, %5.1f%%)  [%.3f..%.3f]\n", pl_cases[ci].name, m, m - pl_base,
+                  100.0 * m / pl_base, Percentile(pl_ms[ci], 0.0), Percentile(pl_ms[ci], 1.0));
+    }
+
+    // 2. Reflections ablations (interleaved across 6 rounds of 8 frames each).
+    std::string reflect_error;
+    if (ff7rt::reflections::Initialize(gpu.device, width, height, &reflect_error)) {
+      ID3D12Resource* reflect_buffer = ff7rt::reflections::Buffer();
+      const size_t reflect_bytes = static_cast<size_t>(reflect_buffer->GetDesc().Width);
+      ID3D12Resource* reflect_zeros = gpu.Upload(std::vector<uint8_t>(reflect_bytes, 0));
+      struct RfCase {
+        const char* name;
+        uint32_t s_rate, r_rate, rr_rate;
+        bool s1, r1, rr1;
+        uint32_t char_rays, char_reach;
+        bool chars;
+      };
+      const RfCase rf_cases[] = {
+          {"rf_full_2h", 0, 0, 0, false, false, false, 4, 3, true},
+          {"rf_c1_r3", 0, 0, 0, false, false, false, 1, 3, true},
+          {"rf_no_char", 0, 0, 0, false, false, false, 0, 0, true},
+          {"rf_no_c_mask", 0, 0, 0, false, false, false, 0, 0, false},
+          {"rf_mix_221", 0, 0, 0, false, false, true, 4, 3, true},
+          {"rf_mix_211", 0, 0, 0, false, true, true, 4, 3, true},
+          {"rf_mix_211_nc", 0, 0, 0, false, true, true, 0, 0, true},
+          {"rf_1h_full", 0, 0, 0, true, true, true, 4, 3, true},
+          {"rf_1h_nochar", 0, 0, 0, true, true, true, 0, 0, true},
+          {"rf_2h_r012", 0, 1, 2, false, false, false, 4, 3, true},
+          {"rf_2h_r023", 0, 2, 3, false, false, false, 4, 3, true},
+          {"rf_1h_r012", 0, 1, 2, true, true, true, 4, 3, true},
+          {"rf_1h_r023", 0, 2, 3, true, true, true, 4, 3, true},
+      };
+      constexpr size_t kRfN = sizeof(rf_cases) / sizeof(rf_cases[0]);
+      std::vector<double> rf_rays_ms[kRfN], rf_res_ms[kRfN];
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->CopyBufferRegion(reflect_buffer, 0, reflect_zeros, 0, reflect_bytes);
+      });
+      for (int round = 0; round < 6; ++round) {
+        for (size_t ci = 0; ci < kRfN; ++ci) {
+          const RfCase& c = rf_cases[ci];
+          ff7rt::reflections::Settings s = ff7rt::reflections::RrForm(ff7rt::reflections::Settings{});
+          s.smooth_rate = c.s_rate;
+          s.rough_rate = c.r_rate;
+          s.rougher_rate = c.rr_rate;
+          s.smooth_one_hit = c.s1;
+          s.rough_one_hit = c.r1;
+          s.rougher_one_hit = c.rr1;
+          s.character_rays = c.char_rays;
+          s.character_reach = c.char_reach;
+          s.characters = c.chars;
+          s.sky_to_composite = true;
+          constexpr uint32_t kF = 8;
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            ff7rt::probes::RecordBegin(list);
+            list->SetDescriptorHeaps(1, &scene.heap);
+            for (uint32_t f = 0; f < kF; ++f) {
+              ff7rt::gi::LightInputs li = in;
+              li.frame = 60000 + round * 16 + f;
+              li.out_pitch = width;
+              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 0);
+              ff7rt::reflections::RecordRays(list, li, s);
+              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 1);
+              ff7rt::reflections::RecordResolveTests(list, li, s, screen_out->GetGPUVirtualAddress());
+              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 2);
+            }
+            ff7rt::probes::RecordEnd(list);
+            list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, kF * 3, stamps, 0);
+          });
+          const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, kF * 3);
+          double mr = 0, mres = 0;
+          for (uint32_t f = 0; f < kF; ++f) {
+            mr += static_cast<double>(t[f * 3 + 1] - t[f * 3 + 0]) * 1000.0 / ticks / kF;
+            mres += static_cast<double>(t[f * 3 + 2] - t[f * 3 + 1]) * 1000.0 / ticks / kF;
+          }
+          if (round > 0) {
+            rf_rays_ms[ci].push_back(mr);
+            rf_res_ms[ci].push_back(mres);
+          }
+        }
+      }
+      const double rf_base = Percentile(rf_rays_ms[0], 0.5);
+      std::printf("\n--- Reflections (1080p, median of 5 interleaved rounds x 8 frames) ---\n");
+      for (size_t ci = 0; ci < kRfN; ++ci) {
+        const double mr = Percentile(rf_rays_ms[ci], 0.5), mres = Percentile(rf_res_ms[ci], 0.5);
+        std::printf("  %-16s : rays=%6.3f ms (%+6.3f, %5.1f%%)  resolve=%5.3f ms  total=%6.3f ms\n", rf_cases[ci].name,
+                    mr, mr - rf_base, 100.0 * mr / rf_base, mres, mr + mres);
+      }
+      reflect_zeros->Release();
+      ff7rt::reflections::Shutdown();
+    }
+    stamps->Release();
+    queries->Release();
     return 0;
   }
   // The probes' build 5 (docs/plan.md): the AO's radius follows the probes' spacing (src/ao.hlsl's RadiusAt), the

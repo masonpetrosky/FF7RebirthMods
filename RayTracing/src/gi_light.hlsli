@@ -80,7 +80,18 @@ float3 HitSunOverPi(inout Query query, float3 direction, float3 hit, float bias,
   albedo = HitAlbedo(query.CommittedInstanceID(), query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(),
                      query.CommittedTriangleBarycentrics());
   const float facing = dot(n, to_sun);
-  if (facing <= 0 || !SunSeen(hit, n, bias, mask)) return 0;
+  if (facing <= 0 || !any(sun_color > 0) || !SunSeen(hit, n, bias, mask)) return 0;
+  return sun_color * (facing / 3.14159265);
+}
+
+template <typename Query>
+float3 HitSunOverPiFast(inout Query query, float3 direction, float3 hit, float bias, uint mask, out float3 n,
+                        out float3 albedo) {
+  n = HitNormal(query, direction);
+  albedo = HitAlbedoFast(query.CommittedInstanceID(), query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(),
+                         query.CommittedTriangleBarycentrics());
+  const float facing = dot(n, to_sun);
+  if (facing <= 0 || !any(sun_color > 0) || !SunSeen(hit, n, bias, mask)) return 0;
   return sun_color * (facing / 3.14159265);
 }
 

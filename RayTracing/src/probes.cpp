@@ -14,6 +14,9 @@
 #include "kProbePixel1.h"
 #include "kProbePixel1Accumulate.h"
 #include "kProbePixelAccumulate.h"
+#include "kProbePixelBegin.h"
+#include "kProbePixelExtra.h"
+#include "kProbePixelExtra1.h"
 #include "kProbePixelTag.h"
 #include "kProbePixelGuided.h"
 #include "kProbePixelGuidedAccumulate.h"
@@ -70,17 +73,23 @@ ID3D12PipelineState* g_pixel = nullptr;             // the RR form's PixelLight,
 ID3D12PipelineState* g_pixel_accumulate = nullptr;  // ... into Out (the tests')
 ID3D12PipelineState* g_pixel1 = nullptr;            // ... one traced hit
 ID3D12PipelineState* g_pixel1_accumulate = nullptr;
+ID3D12PipelineState* g_pixel_begin = nullptr;       // zeroes the compacted character/detail list count
+ID3D12PipelineState* g_pixel_extra = nullptr;       // pass 2 on compacted character/detail pixels (two hits)
+ID3D12PipelineState* g_pixel_extra1 = nullptr;      // ... one hit
 ID3D12PipelineState* g_pixel_tag = nullptr;  // tests only (RecordPixelTag)
 // The RR form's guided rays (probes.hlsl, GuideBuild and PixelLight with PIXEL_GUIDED; pixel_guide.hlsli) and their
 // buffer (made for the view rect asked; another rect: a new one, the guides fresh).
 ID3D12PipelineState* g_guide_build = nullptr;
 // The bake's floor (the RR form's PixelLight fits it, probes.hlsl FloorUpdate keeps it; floor.hlsli) and its buffer:
-// 16 bytes, a cell 48 bytes and 64 bytes of sums (floor.hlsli's), kFloorCells of them.
+// 16 bytes, a cell 48 bytes and 64 bytes of sums (floor.hlsli's), kFloorCells of them, followed by the compacted list.
 ID3D12PipelineState* g_floor_update = nullptr;
 ID3D12Resource* g_floor = nullptr;
+std::vector<ID3D12Resource*> g_floor_old;
+uint64_t g_floor_pixels = 0;
 bool g_floor_fresh = false;  // made and not yet zeroed by an update
 constexpr uint32_t kFloorCells = 64 * 64 * 32;  // floor.hlsli's
 constexpr uint64_t kFloorBytes = 16 + uint64_t{kFloorCells} * (48 + 64);
+constexpr uint32_t kPixelExtraGroupsWide = 1024;
 ID3D12PipelineState* g_pixel_guided = nullptr;
 ID3D12PipelineState* g_pixel_guided_accumulate = nullptr;
 ID3D12Resource* g_guide = nullptr;
@@ -229,7 +238,14 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
                                   error);
   g_pixel1_accumulate = compute::MakePipeline(device, g_root, kProbePixel1Accumulate, sizeof(kProbePixel1Accumulate),
                                               "each pixel's own light, one hit (tests' form)", error);
-  if (g_pixel == nullptr || g_pixel_accumulate == nullptr || g_pixel1 == nullptr || g_pixel1_accumulate == nullptr)
+  g_pixel_begin = compute::MakePipeline(device, g_root, kProbePixelBegin, sizeof(kProbePixelBegin),
+                                        "each pixel's own light's list start", error);
+  g_pixel_extra = compute::MakePipeline(device, g_root, kProbePixelExtra, sizeof(kProbePixelExtra),
+                                        "each pixel's own light, compacted extras", error);
+  g_pixel_extra1 = compute::MakePipeline(device, g_root, kProbePixelExtra1, sizeof(kProbePixelExtra1),
+                                         "each pixel's own light, compacted extras one hit", error);
+  if (g_pixel == nullptr || g_pixel_accumulate == nullptr || g_pixel1 == nullptr || g_pixel1_accumulate == nullptr ||
+      g_pixel_begin == nullptr || g_pixel_extra == nullptr || g_pixel_extra1 == nullptr)
     return false;
   g_guide_build = compute::MakePipeline(device, g_root, kProbeGuideBuild, sizeof(kProbeGuideBuild),
                                         "the guided rays' guides", error);
@@ -313,6 +329,8 @@ void Shutdown() {
                       static_cast<IUnknown*>(g_sample), static_cast<IUnknown*>(g_sample_accumulate),
                       static_cast<IUnknown*>(g_pixel), static_cast<IUnknown*>(g_pixel_accumulate),
                       static_cast<IUnknown*>(g_pixel1), static_cast<IUnknown*>(g_pixel1_accumulate),
+                      static_cast<IUnknown*>(g_pixel_begin), static_cast<IUnknown*>(g_pixel_extra),
+                      static_cast<IUnknown*>(g_pixel_extra1),
                       static_cast<IUnknown*>(g_restir_initial[0]), static_cast<IUnknown*>(g_restir_initial[1]),
                       static_cast<IUnknown*>(g_restir_shade), static_cast<IUnknown*>(g_restir_shade_accumulate),
                       static_cast<IUnknown*>(g_restir_remember), static_cast<IUnknown*>(g_restir),
@@ -322,7 +340,7 @@ void Shutdown() {
                       static_cast<IUnknown*>(g_constants), static_cast<IUnknown*>(g_lamps)})
     compute::Release(p);
   g_trace = g_blend = g_sample = g_sample_accumulate = g_pixel = g_pixel_accumulate = g_pixel1 = g_pixel1_accumulate =
-      nullptr;
+      g_pixel_begin = g_pixel_extra = g_pixel_extra1 = nullptr;
   g_restir_initial[0] = g_restir_initial[1] = g_restir_shade = g_restir_shade_accumulate = g_restir_remember = nullptr;
   g_restir = nullptr;
   compute::Release(g_pixel_tag);
@@ -334,6 +352,9 @@ void Shutdown() {
   for (IUnknown* p : {static_cast<IUnknown*>(g_floor_update), static_cast<IUnknown*>(g_floor)}) compute::Release(p);
   g_floor_update = nullptr;
   g_floor = nullptr;
+  for (ID3D12Resource* r : g_floor_old) compute::Release(r);
+  g_floor_old.clear();
+  g_floor_pixels = 0;
   g_guide = nullptr;
   for (ID3D12Resource* r : g_guide_old) compute::Release(r);
   g_guide_old.clear();
@@ -499,15 +520,20 @@ void RecordPixelTag(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, 
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
 }
 
-void MakeFloor(ID3D12GraphicsCommandList* list) {
-  if (g_floor == nullptr) {
+void MakeFloor(ID3D12GraphicsCommandList* list, uint64_t pixels = 0) {
+  const uint64_t want = std::max<uint64_t>(pixels, g_floor_pixels);
+  if (g_floor == nullptr || pixels > g_floor_pixels) {
     ID3D12Device* device = nullptr;
     if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) return;
-    g_floor = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kFloorBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                  D3D12_RESOURCE_STATE_COMMON);
+    const uint64_t bytes = kFloorBytes + 16 + want * 4;
+    ID3D12Resource* made = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, bytes,
+                                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     device->Release();
-    if (g_floor == nullptr) return;
-    g_floor->SetName(L"FF7RT the bake's floor");
+    if (made == nullptr) return;
+    made->SetName(L"FF7RT the bake's floor");
+    if (g_floor != nullptr) g_floor_old.push_back(g_floor);
+    g_floor = made;
+    g_floor_pixels = want;
     // Zeroed by its first update (keys none: every cell taken afresh, sums cleared) before any read of it.
     g_floor_fresh = true;
   }
@@ -515,7 +541,7 @@ void MakeFloor(ID3D12GraphicsCommandList* list) {
 
 void RecordFloor(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
-  MakeFloor(list);
+  MakeFloor(list, uint64_t{in.width} * in.height);
   if (g_floor == nullptr) return;
   fresh = fresh || g_floor_fresh;
   g_floor_fresh = false;
@@ -564,16 +590,32 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
                       D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t character_rays, uint32_t character_reach,
                       bool with_floor, uint32_t details) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
-  if (with_floor) MakeFloor(list);
+  const bool split = out == 0 && (character_rays > 1 || character_reach > 0) && (details & 2u) == 0;
+  const uint64_t pixels = uint64_t{in.width} * in.height;
+  if (with_floor || split) MakeFloor(list, split ? pixels : 0);
   gi::LightInputs p = in;
   with_floor = with_floor && g_floor != nullptr;
+  const bool do_split = split && g_floor != nullptr;
   p.rays = std::max(1u, std::min(rays, 255u)) | (std::min(character_rays, 15u) << 8) |
            (std::min(character_reach, 7u) << 12) | (with_floor ? 0x8000u : 0u);
-  p.samples_pitch = details & 0x3FFF03u;  // PixelLight's detail pixels + bits 16-21 term-isolation diagnostics
-  Bind(list, p, g_constants_last, out, with_floor ? g_floor->GetGPUVirtualAddress() : 0);
+  p.samples_pitch = details & 0x3FFF3Fu;  // PixelLight's detail pixels + bits 2-5 detail_rays + bits 16-21 diag
+  Bind(list, p, g_constants_last, out, (with_floor || do_split) ? g_floor->GetGPUVirtualAddress() : 0);
+  if (do_split) {
+    list->SetPipelineState(g_pixel_begin);
+    list->Dispatch(1, 1, 1);
+    compute::UavBarrier(list);
+  }
   list->SetPipelineState(hits <= 1 ? (out != 0 ? g_pixel1_accumulate : g_pixel1)
                                     : (out != 0 ? g_pixel_accumulate : g_pixel));
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+  if (do_split) {
+    compute::UavBarrier(list);
+    const uint32_t groups = static_cast<uint32_t>((pixels + 63) / 64);
+    list->SetPipelineState(hits <= 1 ? g_pixel_extra1 : g_pixel_extra);
+    list->Dispatch(std::min(groups, kPixelExtraGroupsWide), (groups + kPixelExtraGroupsWide - 1) / kPixelExtraGroupsWide,
+                   1);
+    compute::UavBarrier(list);
+  }
 }
 
 void RecordRestir(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const RestirSettings& settings,

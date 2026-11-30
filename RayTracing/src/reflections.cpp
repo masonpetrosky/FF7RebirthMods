@@ -15,6 +15,10 @@
 #include "kReflectFilterTests.h"
 #include "kReflectRays.h"
 #include "kReflectRemember.h"
+#include "kReflectRr.h"
+#include "kReflectRrChar.h"
+#include "kReflectRrOut.h"
+#include "kReflectRrOutTests.h"
 #include "probes.hpp"
 
 namespace ff7rt::reflections {
@@ -35,7 +39,16 @@ ID3D12PipelineState* g_accumulate = nullptr;
 ID3D12PipelineState* g_filter = nullptr;
 ID3D12PipelineState* g_filter_tests = nullptr;
 ID3D12PipelineState* g_remember = nullptr;
+ID3D12PipelineState* g_rr = nullptr;
+ID3D12PipelineState* g_rr_char = nullptr;
+ID3D12PipelineState* g_rr_out = nullptr;
+ID3D12PipelineState* g_rr_out_tests = nullptr;
 ID3D12Resource* g_buffer = nullptr;
+
+bool IsDirectRr(const Settings& s) {
+  return s.smooth_rate == 0 && s.rough_rate == 0 && s.rougher_rate == 0 && s.smooth_frames == 0 &&
+         s.rough_frames == 0 && s.filter_target == 0;
+}
 // The output (the SSR texture's rows), and those made before it for a smaller texture, kept until Shutdown (a list in
 // flight may still copy through them).
 std::mutex g_output_mutex;
@@ -131,6 +144,10 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
       {&g_filter, kReflectFilter, sizeof(kReflectFilter), "our reflections' filter"},
       {&g_filter_tests, kReflectFilterTests, sizeof(kReflectFilterTests), "our reflections' filter (tests' form)"},
       {&g_remember, kReflectRemember, sizeof(kReflectRemember), "our reflections' view kept"},
+      {&g_rr, kReflectRr, sizeof(kReflectRr), "our RR reflections"},
+      {&g_rr_char, kReflectRrChar, sizeof(kReflectRrChar), "our RR reflections on characters"},
+      {&g_rr_out, kReflectRrOut, sizeof(kReflectRrOut), "our RR reflections' output"},
+      {&g_rr_out_tests, kReflectRrOutTests, sizeof(kReflectRrOutTests), "our RR reflections' output (tests' form)"},
   };
   for (const Made& m : made) {
     *m.pso = compute::MakePipeline(device, root, m.code, m.size, m.name, error);
@@ -151,7 +168,8 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
 }
 
 void Shutdown() {
-  for (ID3D12PipelineState** p : {&g_begin, &g_classify, &g_rays, &g_accumulate, &g_filter, &g_filter_tests, &g_remember}) {
+  for (ID3D12PipelineState** p : {&g_begin, &g_classify, &g_rays, &g_accumulate, &g_filter, &g_filter_tests,
+                                  &g_remember, &g_rr, &g_rr_char, &g_rr_out, &g_rr_out_tests}) {
     compute::Release(*p);
     *p = nullptr;
   }
@@ -190,6 +208,17 @@ void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
   const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
   probes::RecordWithProbes(list, k, g_begin, 0, buffer, 1, 1);
   compute::UavBarrier(list);
+  if (IsDirectRr(settings)) {
+    probes::RecordWithProbes(list, k, g_rr, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
+    compute::UavBarrier(list);
+    if (settings.character_rays > 0 || settings.character_reach > 0) {
+      const uint32_t groups = static_cast<uint32_t>((uint64_t{in.width} * in.height + 63) / 64);
+      probes::RecordWithProbes(list, k, g_rr_char, 0, buffer, std::min(groups, kRayGroupsWide),
+                               (groups + kRayGroupsWide - 1) / kRayGroupsWide);
+      compute::UavBarrier(list);
+    }
+    return;
+  }
   probes::RecordWithProbes(list, k, g_classify, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
   compute::UavBarrier(list);
   const uint32_t groups = static_cast<uint32_t>((uint64_t{in.width} * in.height + 63) / 64);
@@ -203,6 +232,11 @@ void RecordResolveTests(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   if (!Fits(in) || out == 0) return;
   const gi::LightInputs k = ResolveInputs(in, settings);
   const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
+  if (IsDirectRr(settings)) {
+    probes::RecordWithProbes(list, k, g_rr_out_tests, out, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
+    compute::UavBarrier(list);
+    return;
+  }
   probes::RecordWithProbes(list, k, g_accumulate, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
   compute::UavBarrier(list);
   probes::RecordWithProbes(list, k, g_filter_tests, out, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
@@ -292,13 +326,19 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
   k.out_pitch = (pitch / 8) | (height << 16);  // the output's pixels a row and its rows (reflections.hlsl, Accumulate)
   k.rays = hit != nullptr ? hit_pitch / 4 : 0;  // the hit distance rows' pitch in floats (Filter; 0: none)
   const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
-  probes::RecordWithProbes(list, k, g_accumulate, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
-  compute::UavBarrier(list);
-  probes::RecordWithProbes(list, k, g_filter, output->GetGPUVirtualAddress(), buffer, (in.width + 7) / 8,
-                           (in.height + 7) / 8);
-  compute::UavBarrier(list);
-  probes::RecordWithProbes(list, k, g_remember, 0, buffer, 1, 1);
-  compute::UavBarrier(list);
+  if (IsDirectRr(settings)) {
+    probes::RecordWithProbes(list, k, g_rr_out, output->GetGPUVirtualAddress(), buffer, (in.width + 7) / 8,
+                             (in.height + 7) / 8);
+    compute::UavBarrier(list);
+  } else {
+    probes::RecordWithProbes(list, k, g_accumulate, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
+    compute::UavBarrier(list);
+    probes::RecordWithProbes(list, k, g_filter, output->GetGPUVirtualAddress(), buffer, (in.width + 7) / 8,
+                             (in.height + 7) / 8);
+    compute::UavBarrier(list);
+    probes::RecordWithProbes(list, k, g_remember, 0, buffer, 1, 1);
+    compute::UavBarrier(list);
+  }
   // Ours back into the texture, which is left as it was found.
   Barriers(list, output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE, ssr,
            D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);

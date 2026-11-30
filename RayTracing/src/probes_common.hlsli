@@ -25,7 +25,7 @@ ByteAddressBuffer SkyLevelIn : register(t11);  // Level's: float3 the sky's colo
 ByteAddressBuffer LampsIn : register(t12);     // lamps.hlsli's: the game's lamps, lamp_count of them
 #if ACCUMULATE
 RWByteAddressBuffer Out : register(u1);      // float4 a pixel of the view rect, out_pitch pixels a row
-#elif PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL || PROBE_RESTIR_SHADE
+#elif PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_RESTIR_SHADE
 RWTexture2D<float4> EnvironmentIrradianceB : register(u0);
 #endif
 RWByteAddressBuffer Rays : register(u4);        // the updated probes' rays: float4 (radiance, signed distance)
@@ -180,20 +180,32 @@ float2 DistanceTexel(uint p, uint2 t) {
 }
 
 // Bilinear lookups in a probe's bordered maps (the border keeps the four texels inside the map).
+// Wide loads read both horizontal neighbours in one Load4 / Load2 per row (exact same result, half the loads).
 float3 SampleIrradiance(uint p, float3 d) {
   const float2 x = (OctFromDirection(d) * 0.5 + 0.5) * kIrradianceInside + 0.5;  // texel centres at .5; border at 0
   const uint2 a = uint2(clamp(floor(x), 0, kIrradianceSide - 2));
   const float2 f = saturate(x - a);
-  return lerp(lerp(IrradianceTexel(p, a), IrradianceTexel(p, a + uint2(1, 0)), f.x),
-              lerp(IrradianceTexel(p, a + uint2(0, 1)), IrradianceTexel(p, a + uint2(1, 1)), f.x), f.y);
+  const uint row0 = p * kIrradianceBytes + (a.y * kIrradianceSide + a.x) * 8;
+  const uint4 r0 = Irradiance.Load4(row0);
+  const float3 top = lerp(float3(f16tof32(r0.x), f16tof32(r0.x >> 16), f16tof32(r0.y)),
+                          float3(f16tof32(r0.z), f16tof32(r0.z >> 16), f16tof32(r0.w)), f.x);
+  const uint4 r1 = Irradiance.Load4(row0 + kIrradianceSide * 8);
+  const float3 bot = lerp(float3(f16tof32(r1.x), f16tof32(r1.x >> 16), f16tof32(r1.y)),
+                          float3(f16tof32(r1.z), f16tof32(r1.z >> 16), f16tof32(r1.w)), f.x);
+  return lerp(top, bot, f.y);
 }
 
 float2 SampleDistance(uint p, float3 d) {
   const float2 x = (OctFromDirection(d) * 0.5 + 0.5) * kDistanceInside + 0.5;
   const uint2 a = uint2(clamp(floor(x), 0, kDistanceSide - 2));
   const float2 f = saturate(x - a);
-  return lerp(lerp(DistanceTexel(p, a), DistanceTexel(p, a + uint2(1, 0)), f.x),
-              lerp(DistanceTexel(p, a + uint2(0, 1)), DistanceTexel(p, a + uint2(1, 1)), f.x), f.y);
+  const uint row0 = p * kDistanceBytes + (a.y * kDistanceSide + a.x) * 4;
+  const uint2 r0 = Distance.Load2(row0), r1 = Distance.Load2(row0 + kDistanceSide * 4);
+  const float2 c00 = float2(f16tof32(r0.x), f16tof32(r0.x >> 16));
+  const float2 c10 = float2(f16tof32(r0.y), f16tof32(r0.y >> 16));
+  const float2 c01 = float2(f16tof32(r1.x), f16tof32(r1.x >> 16));
+  const float2 c11 = float2(f16tof32(r1.y), f16tof32(r1.y >> 16));
+  return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
 }
 
 // The probes of cascade `ci` round the world point `world` (its surface's normal `n`, `v` toward the camera or the
@@ -237,7 +249,7 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
   const float3 alpha = saturate(lattice - float3(base));
   float3 sum = 0, sum_behind = 0;
   float weights = 0, weights_behind = 0, off = 0;
-  [unroll] for (uint i = 0; i < 8; ++i) {
+  [loop] for (uint i = 0; i < 8; ++i) {
     const int3 corner = int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
     const int3 cell = c.origin + clamp(base + corner, int3(0, 0, 0), kDims - 1);
     const uint index = IndexOfCell(c, cell);
@@ -308,7 +320,7 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3
                       bool blend = true, bool free_space = false) {
   irradiance = 0;
   float taken = 0;
-  [unroll] for (uint ci = 0; ci < kCascades; ++ci) {
+  [loop] for (uint ci = 0; ci < kCascades; ++ci) {
     if (taken >= 1) break;
     const Cascade c = cascades[ci];
     const float3 offset = world - centre;
@@ -341,6 +353,86 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3
   if (!(taken > 0)) return false;
   irradiance /= taken;
   return true;
+}
+
+// Fast stochastic 1-probe cascade lookup for Monte Carlo ray hits (GatherRayAt) in a SINGLE unified loop (one
+// LoadState / SampleDistance / SampleIrradiance call site to keep VGPR pressure minimal): step 0 tries a corner picked
+// with probability equal to its trilinear weight; step 1 retries on the front side of the dominant normal axis if step
+// 0 was occluded/behind; steps 2..9 fall back to the exact 8-probe Chebyshev weighted blend (zero light leaking).
+bool ProbesIrradianceStochastic(float3 world, float3 n, float3 v, inout uint state, out float3 irradiance,
+                                bool free_space = false) {
+  irradiance = 0;
+  const float r0 = Random(state), r1 = Random(state), r2 = Random(state);
+  [loop] for (uint ci = 0; ci < kCascades; ++ci) {
+    const Cascade c = cascades[ci];
+    const float3 offset = world - centre;
+    float3 reach = float3(kDims / 2 - 2) - abs(offset) / c.spacing;
+    reach.z += offset.z >= 0 ? c.z_shift : -c.z_shift;
+    if (min(min(reach.x, reach.y), reach.z) < 0.5) continue;
+    const float3 p = free_space ? world + v * (normal_lift * c.spacing)
+                                : world + (n * normal_lift + v * view_lift) * c.spacing;
+    const float3 lattice = p / c.spacing - float3(c.origin);
+    const int3 base = int3(floor(lattice));
+    const float3 alpha = saturate(lattice - float3(base));
+    const int3 pick = int3(r0 < alpha.x ? 1 : 0, r1 < alpha.y ? 1 : 0, r2 < alpha.z ? 1 : 0);
+    const float3 an = abs(n);
+    const int3 front = an.x >= an.y && an.x >= an.z ? int3(n.x >= 0 ? 1 : 0, pick.y, pick.z)
+                     : an.y >= an.z                 ? int3(pick.x, n.y >= 0 ? 1 : 0, pick.z)
+                                                    : int3(pick.x, pick.y, n.z >= 0 ? 1 : 0);
+    float3 sum = 0;
+    float weights = 0;
+    [loop] for (uint step = 0; step < 10; ++step) {
+      int3 corner;
+      if (step == 0) {
+        corner = pick;
+      } else if (step == 1) {
+        if (free_space || all(front == pick)) continue;
+        corner = front;
+      } else {
+        const uint i = step - 2;
+        corner = int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+      }
+      const int3 cell = c.origin + clamp(base + corner, int3(0, 0, 0), kDims - 1);
+      const uint index = IndexOfCell(c, cell);
+      const ProbeState s = LoadState(index);
+      if ((s.flags & (kActive | kLit)) != (kActive | kLit) || any(s.cell != cell)) continue;
+      const float3 probe = float3(cell) * c.spacing + s.offset;
+      if (step < 2 && !free_space && dot(probe - world, n) <= 0) continue;
+      const float3 out_of_probe = p - probe;
+      const float distance = length(out_of_probe);
+      const float2 moments = SampleDistance(index, out_of_probe / max(distance, 1e-4));
+      const float d = distance / c.spacing;
+      if (step < 2) {
+        if (d <= moments.x) {
+          irradiance = max(SampleIrradiance(index, n), 0);
+          return true;
+        }
+        continue;
+      }
+      float weight = 1.0;
+      if (!free_space) {
+        const float wrap = (dot(normalize(probe - world), n) + 1) * 0.5;
+        weight = wrap * wrap + 0.2;
+      }
+      if (d > moments.x) {
+        const float variance = abs(moments.x * moments.x - moments.y), past = d - moments.x;
+        const float chebyshev = variance / (variance + past * past);
+        weight *= max(free_space ? 1e-4 : 0.05, chebyshev * chebyshev * chebyshev);
+      }
+      weight = max(1e-6, weight);
+      if (weight < 0.2) weight *= weight * weight / (0.2 * 0.2);
+      const float3 trilinear = lerp(1 - alpha, alpha, float3(corner));
+      weight *= trilinear.x * trilinear.y * trilinear.z;
+      sum += weight * sqrt(max(SampleIrradiance(index, n), 0));
+      weights += weight;
+    }
+    if (weights > 0) {
+      const float3 root = sum / weights;
+      irradiance = root * root;
+      return true;
+    }
+  }
+  return false;
 }
 
 // The i-th of a spherical Fibonacci set of n directions.
@@ -503,7 +595,11 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     ray.Origin = origin;
     ray.Direction = direction;
     ray.TMin = start;
+#if NO_REACH
+    ray.TMax = max_distance;
+#else
     ray.TMax = h == 0 && reach > 0 ? min(reach, max_distance) : max_distance;
+#endif
     RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(Scene, RAY_FLAG_NONE, h == 0 ? first_mask : kStatic, ray);
     float masked_t = -1;
@@ -515,10 +611,20 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
         query.CommitNonOpaqueTriangleHit();
       }
     }
+#if !NO_REACH
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT && h == 0 && reach > 0 && reach < max_distance) {
       if ((diag_skip & 8u) != 0) break;
       float3 far;
-      if (ProbesIrradiance(origin + direction * reach - pre, direction, -direction, direction, far, true, false, true)) {
+#if REFLECT_RR_CHAR || REFLECT_RAYS
+      // Keep exact 8-probe smooth trilinear for specular free-space far-field (Cloud's metallic sword: 0.27 noise).
+      const bool ok_far =
+          ProbesIrradiance(origin + direction * reach - pre, direction, -direction, direction, far, true, false, true);
+#else
+      // Diffuse hemisphere (PixelLightExtra): 4 wide cosine rays already average out 1-probe variance cleanly.
+      const bool ok_far =
+          ProbesIrradianceStochastic(origin + direction * reach - pre, direction, -direction, state, far, true);
+#endif
+      if (ok_far) {
         radiance += weight * far;
         break;
       }
@@ -526,6 +632,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       h = ~0u;    // (the loop's ++h makes it 0 again)
       continue;
     }
+#endif
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
       if (sky_on != 0 && (diag_skip & 4u) == 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky;
 #if GATHER_TAG
@@ -554,10 +661,14 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     bool marked = false;
     const float3 lamps = (skip & 2) != 0 ? 0 : LampsOverPi(hit, normal, bias, kStatic, pre, marked);
 #else
-    float3 sun = HitSunOverPi(query, ray.Direction, hit, bias, kStatic, normal, albedo);
+    float3 sun = HitSunOverPiFast(query, ray.Direction, hit, bias, kStatic, normal, albedo);
     if ((diag_skip & 1u) != 0) sun = 0;
+#if GATHER_TAG
     bool marked = false;
     const float3 lamps = (diag_skip & 2u) != 0 ? 0 : LampsOverPi(hit, normal, bias, kStatic, pre, marked);
+#else
+    const float3 lamps = (diag_skip & 2u) != 0 ? 0 : LampsOverPiStochastic(hit, normal, bias, kStatic, pre, state);
+#endif
 #endif
     radiance += weight * albedo * (sun + lamps);
 #if GATHER_TAG
@@ -576,9 +687,12 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       if ((probe_flags & kOneBounce) == 0 && (skip & 1) == 0)
         ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, (samples_pitch & 0x4000000u) == 0,
                          (samples_pitch & 0x8000000u) != 0);
-#else
+#elif GATHER_TAG
       if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0)
         ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false);
+#else
+      if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0)
+        ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, bounced, false);
 #endif
       radiance += weight * bounced;
 #if GATHER_TAG
