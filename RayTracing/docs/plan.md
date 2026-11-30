@@ -4319,6 +4319,29 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
         (zero firefly regression); Cloud's sword **`0.312/0.887`** bit-identical (`4,533` vs `4,532` spikes).
       - `tools/run_tests.sh --gbv` (`206 s`, `-j 4`) + `tools/test_baseline.py diff`: **25/25 PASS, 25/25 exact match
         to baseline**.
+    - **In game (session 69, `captures/session69/`, 4K HDR10 with DLSS-RR, `651fdd2`, `GpuCrashReport=0`):**
+      - **Stability & performance:** Zero GPU faults, zero errors, zero skipped passes; `RecordEmissive` ran on 100% of
+        emissive frames (`441/441`, `435/435`, `452/452`, `447/447`, `403/449` during `run_no_em`). Crowded ship hallway
+        ran **43.5-45.2 FPS** (CPU callbacks **2.17-2.63 ms**, GPU **10.61-11.35 ms**: `AO+Emissive 0.77-0.86 ms`,
+        `PixelLight 4.99-5.45 ms`, `Reflections 3.03-3.28 ms`; depth check **98.9-99.2%** within 1%).
+      - **Visual verification (`run_b37b` `k=16`, `run_b37b_k32` `k=32`, `run_b37b_k8` `k=8`, `run_no_em` `emissive=0`,
+        cruise ship hallway looking down the polished floor with wall lantern, overhead string lights, dark curved wood
+        pillar, and Cloud's hair/sword in frame):**
+        1. **All 3 Session 68 artifacts completely eliminated:**
+           - **Dark wood pillar (`800x1000`):** literally **`0` fireflies** (`ff>5 = 0, ff>10 = 0, dark_tr = 0`,
+             `temp_std = 0.0063` identical across all 4 runs, vs `78.7-nit` fireflies in Build 37).
+           - **Cloud's hair (`s69_1to1_cloud.png`):** 100% razor-sharp, silky-clean blonde hair with **zero black
+             speckles** across `k=8`, `k=16`, and `k=32` (indistinguishable from `run_no_em`).
+           - **Cloud's sword collar/guard/pauldron:** 100% sparkle-free smooth metal across all runs.
+        2. **Rich, smooth emissive reflections confirmed in-game:**
+           - **Polished hallway floor (`s69_1to1_floor.png`, `s69_signed_b37b_vs_noem.png`):** lush, silky-smooth warm
+             golden specular pool under the chairs & string lights (**+5.1%** mean brightness at `k=16`, **+7.7%** at
+             `k=32`: `7.75` / `7.95` vs `7.38` nits; `9.75-10.31%` of the 4K frame gained `> +0.5 nits`), zero fireflies
+             in 16-frame max.
+           - **Curved wall beside the glowing lantern (`s69_1to1_lantern.png`):** clean, smooth warm lantern reflection
+             on the riveted wall (`p95 87.29 / 87.75` vs `86.88` nits) with zero fireflies on wall or rivets.
+        3. Both `k=16` (default) and `k=32` (`EmissiveReflectionsCap=32`) are completely clean in-game; keeping `k=16`
+           as default (or optionally bumping to `k=24..32` via `.ini` for stronger floor reflections).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
