@@ -4403,6 +4403,24 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
         `3.825 ms` in Build 37c); `detail=0` (`pl_no_det`) **`3.474 ms`** (**`-0.38 ms` faster** at 1080p).
       - `tools/run_tests.sh --gbv` (`207 s`, `-j 4`) + `tools/test_baseline.py diff`: **25/25 PASS, 25/25 exact match
         to baseline**.
+    - **In game (session 71, `captures/session71/`, 4K HDR10 with DLSS-RR, `f14f3d3`, `GpuCrashReport=0`):**
+      - **Stability & performance:** Zero GPU faults, zero errors, zero skipped passes; `RecordEmissive` ran on 100% of
+        emissive frames (`428/428`). Hallway ran **42.8 FPS** (CPU callbacks **2.56 ms**, GPU **10.67 ms**:
+        `AO+Emissive 0.758 ms`, `PixelLight 5.161 ms`, `Reflections 3.033 ms`; depth check **99.1%** within 1%).
+      - **Visual verification (`run_b37d_det1` fixed `detail=1`, `run_b37d_det0` `detail=0`, `run_game` vanilla):**
+        1. **All outlines 100% eliminated (`s71_thin_pole_3x.png`, `s71_npcs_railing_2x.png`, `s71_cloud_1to1.png`,
+           `s71_left_npcs_1to1.png`, `s71_palm_pole_rivets.png`):**
+           - Thin vertical pole & square wall rivets: zero bright halos around the pole or rivets (all square white
+             rivet rings gone).
+           - Thick vertical pole & Cloud + all 7 NPCs (standing trio, seated man, left standing man, sitting girl):
+             razor-clean silhouettes matching `run_game` with zero floor/wall halos; Cloud's bare right arm remains
+             100% smooth and speckle-free.
+        2. **Both potted palms (`s71_palm_pole_rivets.png`, `s71_lantern_palm.png`):** 100% spotless in **both**
+           `run_b37d_det1` and `run_b37d_det0` (`det1 - det0` mean `+0.0006 nits`, `p01..p99 -0.077..+0.080 nits`) —
+           zero glowing leaf tips or fireflies even with `detail=0`.
+        3. **`detail=0` vs fixed `detail=1`:** Visually identical across all 6 regions, with `run_b37d_det0` having
+           slightly lower whole-frame temporal std (`0.3906` vs `0.3989`, close to `run_game`'s `0.3741`) while saving
+           `~0.38 ms` at 1080p (`~0.5 ms` at 4K) — strong candidate to make `RrFormDetail=0` the default.
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
