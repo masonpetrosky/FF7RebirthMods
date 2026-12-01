@@ -236,11 +236,11 @@ inline int g_rr_character_key = 0;
 // RrFloorKey switches it (0: none; F22 in the test sessions' ini).
 inline std::atomic<bool> g_rr_floor{true};
 inline int g_rr_floor_key = 0;
-// The detail pixels as the characters (RrFormDetail=1, the default; docs/plan.md, stage 6, session 58): where a pixel's
-// neighbours' normals or depth differ sharply (a palm's leaflets, rivets, a bevelled corner), RR keeps a rare bright
-// sample of our light and they glowed; there the characters' rays and far field. RrDetailKey switches it (0: none; F23
-// in the test sessions' ini).
-inline std::atomic<bool> g_rr_detail{true};
+// Optional extra rays on static foreground/normal-jump detail pixels (RrFormDetail=0, the default since build 37d /
+// session 71: Builds 32-33 fixed the edge/rivet/palm leaks at the root, and keeping static pixels on one uniform 1-ray
+// reach=0 integrator eliminates all pole/rivet/character outlines while saving ~0.5 ms GPU time at 4K). RrDetailKey
+// switches it (0: none; F23 in the test sessions' ini).
+inline std::atomic<bool> g_rr_detail{false};
 inline int g_rr_detail_key = 0;
 // RrDetailNormal: a neighbour's normal at a smaller cosine than this marks a detail pixel (default 0.95, ~18 degrees: the
 // rounded bevels too, whose normal turns over several pixels; session 59's wall corner. Build 28 had 0.8, ~37 degrees). RrDetailViewKey (tests, F24): the ambient

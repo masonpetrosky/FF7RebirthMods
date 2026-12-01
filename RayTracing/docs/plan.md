@@ -4420,7 +4420,9 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
            zero glowing leaf tips or fireflies even with `detail=0`.
         3. **`detail=0` vs fixed `detail=1`:** Visually identical across all 6 regions, with `run_b37d_det0` having
            slightly lower whole-frame temporal std (`0.3906` vs `0.3989`, close to `run_game`'s `0.3741`) while saving
-           `~0.38 ms` at 1080p (`~0.5 ms` at 4K) — strong candidate to make `RrFormDetail=0` the default.
+           `~0.38 ms` at 1080p (`~0.5 ms` at 4K). Switched `RrFormDetail=0` as the default (Build 37e:
+           `src/addon_state.hpp`, `src/addon.cpp`, `FF7RebirthRayTracing.ini`; 25/25 `--gbv` exact baseline pass in
+           217 s).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame
   when its history was not kept (a disocclusion, a reprojection the distance and normal checks refuse) or holds fewer
