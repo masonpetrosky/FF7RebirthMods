@@ -4099,9 +4099,13 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
     all-character noise `2.330 -> 0.969`; cost `+0.21 ms` (`5.241 -> 5.455 ms` at 1080p).
   - Kalm `8775` sword noise: `1.408 -> 0.135` median (**10.4x drop**), `2.067 -> 0.352` p90; near-field arm/torso
     reflections intact.
-  - Also noted for follow-up in `FF7RebirthMods/NpcMotion`: `ray_reconstruction.cpp` currently passes
-    `View_TranslatedWorldToView` (zero camera translation in row 3) as `pInWorldToViewMatrix` alongside
-    `pInSpecularHitDistance`; check static-floor reflections in motion after verifying Build 34.
+  - Also noted for follow-up in `FF7RebirthMods/NpcMotion`: `ray_reconstruction.cpp` passed
+    `View_TranslatedWorldToView` (zero camera translation in row 3) as `pInWorldToViewMatrix` and jittered
+    `View_ViewToClip` as `pInViewToClipMatrix` alongside `pInSpecularHitDistance`. **Resolved (2026-11-30,
+    `FF7RebirthMods` `906be55`):** `NpcMotion` now computes full `WorldToView = Translation(View_PreViewTranslation) *
+    View_TranslatedWorldToView` (verified `(WorldToView * ViewToClip) == View_WorldToClip` to `0.0` on `9367`) and
+    passes unjittered `View_ViewToClipNoAA` — matching NVIDIA's official UE DLSS-RR plugin (`GetViewMatrix()` +
+    `GetProjectionNoAAMatrix()`). Verified offline via `rr_test.exe` (`0` D3D12 validation errors).
 - *Session 65 (2026-11-30, build 34 159611e; `captures/session65`: 64 native 4K HDR10 running frames across 4 steps:
   `run_base`, `run_no_char`, `run_no_refl`, `run_game`; `s65_overview.png`, `s65_cloud_1to1_f8.png`,
   `s65_4steps_4frames.png`, `s65_blade_2x_base_vs_nochar.png`).* Build 34 completely eliminated Cloud's sword noise
