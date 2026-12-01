@@ -195,7 +195,7 @@ int EvaluateFeatureHook(ID3D12GraphicsCommandList* list, const void* handle, con
   // Ray Reconstruction in place of the game's super resolution, with the same inputs (ray_reconstruction.hpp).
   if (npcmotion::rr::wanted()) {
     npcmotion::rr::Matrices matrices;
-    memcpy(matrices.translated_world_to_view, view.translated_world_to_view, sizeof(matrices.translated_world_to_view));
+    memcpy(matrices.world_to_view, view.world_to_view, sizeof(matrices.world_to_view));
     memcpy(matrices.view_to_clip, view.view_to_clip, sizeof(matrices.view_to_clip));
     if (npcmotion::rr::Evaluate(list, reinterpret_cast<NVSDK_NGX_Parameter*>(const_cast<NgxParameter*>(p)),
                                 GetF(p, "DLSS.Pre.Exposure", 1.0f), view.has_matrices ? &matrices : nullptr)) {

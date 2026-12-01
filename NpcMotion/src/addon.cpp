@@ -63,7 +63,9 @@ constexpr char kCurrentBones[] = "BoneMatrices";
 const char* const kViewVariables[5] = {"View_TemporalAAJitter", "View_TemporalAAParams", "View_MaterialTextureMipBias",
                                        "View_PreExposure", "View_TemporalSamplerBias"};
 // Ray Reconstruction's view matrices, looked up separately: a shader without them keeps the values above.
-const char* const kViewMatrices[2] = {"View_TranslatedWorldToView", "View_ViewToClip"};
+// WorldToView = Translation(PreViewTranslation) * TranslatedWorldToView (Unreal's GetViewMatrix()), and ViewToClipNoAA
+// is the unjittered projection matrix (Unreal's GetProjectionNoAAMatrix()), matching NVIDIA's official UE DLSS-RR plugin.
+const char* const kViewMatrices[3] = {"View_TranslatedWorldToView", "View_ViewToClipNoAA", "View_PreViewTranslation"};
 constexpr char kPreviousBones[] = "PreviousBoneMatrices";
 
 std::atomic<bool> g_enabled{true};
@@ -612,8 +614,8 @@ void CaptureViewValues(device* dev, const npcmotion::Descriptors& descriptors, c
   uint32_t first = *std::min_element(offsets, end), last = *std::max_element(offsets, end) + 16;
   const uint32_t* const matrices = data.registers.matrix_offsets;
   if (data.registers.has_matrices) {
-    first = std::min({first, matrices[0], matrices[1]});
-    last = std::max({last, matrices[0] + 64, matrices[1] + 64});
+    first = std::min({first, matrices[0], matrices[1], matrices[2]});
+    last = std::max({last, matrices[0] + 64, matrices[1] + 64, matrices[2] + 16});
   }
   const buffer_range& range = data.root_cbvs[param];
   void* mapped = nullptr;
@@ -628,21 +630,32 @@ void CaptureViewValues(device* dev, const npcmotion::Descriptors& descriptors, c
   memcpy(&values.pre_exposure, bytes + offsets[3] - first, sizeof(float));
   memcpy(values.sampler_bias, bytes + offsets[4] - first, sizeof(values.sampler_bias));
   if (data.registers.has_matrices) {
-    memcpy(values.translated_world_to_view, bytes + matrices[0] - first, sizeof(values.translated_world_to_view));
+    float tw2v[16], pre[3];
+    memcpy(tw2v, bytes + matrices[0] - first, sizeof(tw2v));
     memcpy(values.view_to_clip, bytes + matrices[1] - first, sizeof(values.view_to_clip));
+    memcpy(pre, bytes + matrices[2] - first, sizeof(pre));
+    // Row-major, left-multiplication: [p_world, 1] * WorldToView = [p_world + PreViewTranslation, 1] * TranslatedWorldToView.
+    memcpy(values.world_to_view, tw2v, sizeof(tw2v));
+    for (int c = 0; c < 3; ++c) {
+      values.world_to_view[12 + c] =
+          tw2v[12 + c] + pre[0] * tw2v[0 + c] + pre[1] * tw2v[4 + c] + pre[2] * tw2v[8 + c];
+    }
+    values.world_to_view[15] = 1.0f;
     values.has_matrices = true;
   }
   dev->unmap_buffer_region(range.buffer);
   npcmotion::dlss_probe::SetViewValues(frame, values);
   static std::once_flag once;
   std::call_once(once, [&] {
-    char line[400];
+    char line[480];
     snprintf(line, sizeof(line),
              "View values read (root parameter %u): pre-exposure %g, material mip bias %g, texture bias (%g, %g, %g, "
-             "%g), jitter sequence %g; view matrices %s (ViewToClip %g %g %g %g / row 3 %g %g %g %g)",
+             "%g), jitter sequence %g; view matrices %s (WorldToView row 3 %g %g %g %g; ViewToClipNoAA %g %g %g %g / "
+             "row 3 %g %g %g %g)",
              param, values.pre_exposure, values.mip_bias, values.sampler_bias[0], values.sampler_bias[1],
              values.sampler_bias[2], values.sampler_bias[3], values.taa_params[1],
-             values.has_matrices ? "read" : "not in the shader's reflection", values.view_to_clip[0],
+             values.has_matrices ? "read" : "not in the shader's reflection", values.world_to_view[12],
+             values.world_to_view[13], values.world_to_view[14], values.world_to_view[15], values.view_to_clip[0],
              values.view_to_clip[5], values.view_to_clip[10], values.view_to_clip[11], values.view_to_clip[12],
              values.view_to_clip[13], values.view_to_clip[14], values.view_to_clip[15]);
     Log(reshade::log::level::info, line);

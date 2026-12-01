@@ -20,10 +20,11 @@ struct NVSDK_NGX_Parameter;
 
 namespace npcmotion::rr {
 
-// The frame's view matrices, as Unreal keeps them in the View uniform buffer (row major, row vectors).
+// The frame's view matrices, as Unreal keeps them (row major, row vectors): WorldToView with camera translation
+// (GetViewMatrix()) and unjittered ViewToClipNoAA (GetProjectionNoAAMatrix()), matching NVIDIA's UE DLSS-RR plugin.
 struct Matrices {
-  float translated_world_to_view[16];  // View_TranslatedWorldToView
-  float view_to_clip[16];              // View_ViewToClip
+  float world_to_view[16];  // Translation(View_PreViewTranslation) * View_TranslatedWorldToView
+  float view_to_clip[16];   // View_ViewToClipNoAA
 };
 
 // Where messages go (0 info, 1 warning, 2 error); addon.cpp passes ReShade's log.

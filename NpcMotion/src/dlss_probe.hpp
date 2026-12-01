@@ -21,8 +21,8 @@ struct ViewValues {
   float pre_exposure = 0;    // View_PreExposure
   float sampler_bias[4] = {};  // View_TemporalSamplerBias: .y is the bias the game's materials sample with
   // For Ray Reconstruction (row major, row vectors), when the shader's reflection has them.
-  float translated_world_to_view[16] = {};  // View_TranslatedWorldToView
-  float view_to_clip[16] = {};              // View_ViewToClip
+  float world_to_view[16] = {};  // Translation(View_PreViewTranslation) * View_TranslatedWorldToView
+  float view_to_clip[16] = {};   // View_ViewToClipNoAA (unjittered)
   bool has_matrices = false;
 };
 

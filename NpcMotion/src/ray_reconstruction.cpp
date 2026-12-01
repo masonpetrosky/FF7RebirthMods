@@ -620,7 +620,7 @@ bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
 
   GuideConstants c = {};
   for (int r = 0; r < 3; ++r)
-    for (int k = 0; k < 4; ++k) c.world_to_view[r][k] = m.translated_world_to_view[r * 4 + k];
+    for (int k = 0; k < 4; ++k) c.world_to_view[r][k] = m.world_to_view[r * 4 + k];
   c.projection_scale[0] = m.view_to_clip[0];
   c.projection_scale[1] = m.view_to_clip[5];
   c.size[0] = width;
@@ -806,7 +806,7 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     return Fallback(why);
 
   float world_to_view[16], view_to_clip[16];
-  memcpy(world_to_view, matrices->translated_world_to_view, sizeof(world_to_view));
+  memcpy(world_to_view, matrices->world_to_view, sizeof(world_to_view));
   memcpy(view_to_clip, matrices->view_to_clip, sizeof(view_to_clip));
   NVSDK_NGX_D3D12_DLSSD_Eval_Params eval = {};
   eval.pInDiffuseAlbedo = g_pass.textures[0].Get();

@@ -460,7 +460,10 @@ int wmain(int argc, wchar_t** argv) {
   NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, 16.7f);
 
   npcmotion::rr::Matrices matrices = {};
-  for (int i = 0; i < 4; ++i) matrices.translated_world_to_view[i * 5] = 1.0f;
+  for (int i = 0; i < 4; ++i) matrices.world_to_view[i * 5] = 1.0f;
+  matrices.world_to_view[12] = -1238.2f;  // representative WorldToView camera translation (cm)
+  matrices.world_to_view[13] = -463.0f;
+  matrices.world_to_view[14] = 2259.6f;
   matrices.view_to_clip[0] = kProjection[0];
   matrices.view_to_clip[5] = kProjection[1];
   matrices.view_to_clip[11] = 1.0f;   // reverse-Z perspective, row vectors
