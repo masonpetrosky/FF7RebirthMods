@@ -2,16 +2,61 @@
 
 #include "screen_pass.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
 #include "compute.hpp"
 #include "kAoPS.h"
+#include "kLocalCompositePS.h"
+#include "kLocalShadowPS.h"
 #include "kSectionEmissive.h"
 #include "kSunPS.h"
 #include "kSunVS.h"
 
 namespace ff7rt::screen {
+
+namespace {
+
+void RestoreGame(ID3D12GraphicsCommandList* list, const GameState& game, bool restore_viewports, bool restore_scissors) {
+  if (restore_viewports && game.viewport_count > 0) list->RSSetViewports(game.viewport_count, game.viewports);
+  if (restore_scissors && game.scissor_count > 0) list->RSSetScissorRects(game.scissor_count, game.scissors);
+  list->OMSetRenderTargets(game.render_target_count, game.render_target_count != 0 ? game.render_targets : nullptr,
+                           FALSE, game.depth_stencil.ptr != 0 ? &game.depth_stencil : nullptr);
+  if (game.root_signature != nullptr) {
+    list->SetGraphicsRootSignature(game.root_signature);
+    for (UINT i = 0; i < game.args.size(); ++i) {
+      const GameState::RootArg& a = game.args[i];
+      switch (a.kind) {
+        case GameState::RootArg::Kind::kTable:
+          list->SetGraphicsRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{a.value});
+          break;
+        case GameState::RootArg::Kind::kCbv: list->SetGraphicsRootConstantBufferView(i, a.value); break;
+        case GameState::RootArg::Kind::kSrv: list->SetGraphicsRootShaderResourceView(i, a.value); break;
+        case GameState::RootArg::Kind::kUav: list->SetGraphicsRootUnorderedAccessView(i, a.value); break;
+        case GameState::RootArg::Kind::kConstants:
+          if (!a.constants.empty())
+            list->SetGraphicsRoot32BitConstants(i, static_cast<UINT>(a.constants.size()), a.constants.data(), 0);
+          break;
+        case GameState::RootArg::Kind::kNone: break;
+      }
+    }
+  }
+  if (game.pipeline != nullptr) list->SetPipelineState(game.pipeline);
+  if (game.topology != D3D_PRIMITIVE_TOPOLOGY_UNDEFINED) list->IASetPrimitiveTopology(game.topology);
+}
+
+const char* KindName(Kind kind) {
+  switch (kind) {
+    case Kind::kSun: return "sun";
+    case Kind::kAo: return "AO";
+    case Kind::kLocal: return "local shadow";
+    case Kind::kLocalComposite: return "local shadow composite";
+  }
+  return "screen";
+}
+
+}  // namespace
 
 DXGI_FORMAT TargetFormat(DXGI_FORMAT format) {
   switch (format) {
@@ -35,6 +80,14 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
     memcpy(constants, biases, sizeof(biases));
     constants[8] = in.sun_disc ? 1u : 0u;
     constants[9] = in.sun_frame;
+    constants[10] = in.sample_cell;
+    constants[11] = in.section_slots;
+  } else if (in.kind == Kind::kLocal || in.kind == Kind::kLocalComposite) {
+    const float biases[4] = {in.normal_bias, in.normal_scale, in.light_bias, in.hair_bias};
+    memcpy(constants, biases, sizeof(biases));
+    constants[8] = in.local_soft ? 1u : 0u;
+    constants[9] = in.local_frame;
+    memcpy(constants + 10, &in.local_clearance, 4);
   } else {
     memcpy(constants + 0, &in.ao_normal_bias, 4);
     memcpy(constants + 1, &in.ao_normal_scale, 4);
@@ -42,6 +95,8 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
     memcpy(constants + 3, &in.ao_radius, 4);
     memcpy(constants + 8, &in.ao_strength, 4);
     memcpy(constants + 9, &in.ao_power, 4);
+    constants[10] = in.sample_cell;
+    constants[11] = in.section_slots;
     memcpy(constants + 12, &in.ao_probe_spacing_factor, 4);
     memcpy(constants + 13, in.ao_probe_spacings, 12);
     memcpy(constants + 16, in.ao_probe_reach, 12);
@@ -49,8 +104,6 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
     memcpy(constants + 20, in.ao_probe_z_shift, 12);
   }
   memcpy(constants + 5, in.alpha_limits, sizeof(in.alpha_limits));
-  constants[10] = in.sample_cell;
-  constants[11] = in.section_slots;
 }
 
 bool Pass::Initialize(ID3D12Device* device, std::string* error) {
@@ -117,7 +170,9 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
   if (emissive_pso_ == nullptr) return false;
   // The pipelines of the game's own formats now, so the first frame does not wait for them.
   return PipelineFor(Kind::kSun, DXGI_FORMAT_B8G8R8A8_UNORM, error) != nullptr &&
-         PipelineFor(Kind::kAo, DXGI_FORMAT_R8_UNORM, error) != nullptr;
+         PipelineFor(Kind::kAo, DXGI_FORMAT_R8_UNORM, error) != nullptr &&
+         PipelineFor(Kind::kLocal, DXGI_FORMAT_B8G8R8A8_UNORM, error) != nullptr &&
+         PipelineFor(Kind::kLocalComposite, DXGI_FORMAT_R16G16B16A16_FLOAT, error) != nullptr;
 }
 
 void Pass::Shutdown() {
@@ -132,6 +187,17 @@ void Pass::Shutdown() {
   emissive_root_ = nullptr;
   emissive_rows_ = nullptr;
   emissive_rows_bytes_ = 0;
+  compute::Release(local_rt_);
+  for (ID3D12Resource* r : old_local_rts_) compute::Release(r);
+  old_local_rts_.clear();
+  local_rt_ = nullptr;
+  local_rt_width_ = local_rt_height_ = 0;
+  local_rt_format_ = DXGI_FORMAT_UNKNOWN;
+  compute::Release(local_rows_);
+  for (ID3D12Resource* r : old_local_rows_) compute::Release(r);
+  old_local_rows_.clear();
+  local_rows_ = nullptr;
+  local_rows_bytes_ = 0;
   compute::Release(root_);
   compute::Release(targets_);
   root_ = nullptr;
@@ -147,6 +213,47 @@ ID3D12Resource* Pass::EmissiveRowsFor(uint64_t bytes) {
   if (emissive_rows_ != nullptr) old_emissive_rows_.push_back(emissive_rows_);
   emissive_rows_ = made;
   emissive_rows_bytes_ = bytes;
+  return made;
+}
+
+ID3D12Resource* Pass::LocalRtFor(uint32_t width, uint32_t height, DXGI_FORMAT format) {
+  if (local_rt_ != nullptr && local_rt_width_ == width && local_rt_height_ == height && local_rt_format_ == format)
+    return local_rt_;
+  D3D12_HEAP_PROPERTIES heap = {};
+  heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+  D3D12_RESOURCE_DESC desc = {};
+  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  desc.Width = width;
+  desc.Height = height;
+  desc.DepthOrArraySize = 1;
+  desc.MipLevels = 1;
+  desc.Format = format;
+  desc.SampleDesc.Count = 1;
+  desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+  D3D12_CLEAR_VALUE clear = {};
+  clear.Format = format;
+  ID3D12Resource* made = nullptr;
+  if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                              &clear, IID_PPV_ARGS(&made))))
+    return nullptr;
+  made->SetName(L"FF7RT local light temp RT");
+  if (local_rt_ != nullptr) old_local_rts_.push_back(local_rt_);
+  local_rt_ = made;
+  local_rt_width_ = width;
+  local_rt_height_ = height;
+  local_rt_format_ = format;
+  return made;
+}
+
+ID3D12Resource* Pass::LocalRowsFor(uint64_t bytes) {
+  if (local_rows_ != nullptr && bytes <= local_rows_bytes_) return local_rows_;
+  ID3D12Resource* made = compute::MakeBuffer(device_, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_FLAG_NONE,
+                                             D3D12_RESOURCE_STATE_COMMON);
+  if (made == nullptr) return nullptr;
+  made->SetName(L"FF7RT local light rows");
+  if (local_rows_ != nullptr) old_local_rows_.push_back(local_rows_);
+  local_rows_ = made;
+  local_rows_bytes_ = bytes;
   return made;
 }
 
@@ -227,11 +334,31 @@ ID3D12PipelineState* Pass::PipelineFor(Kind kind, DXGI_FORMAT format, std::strin
   D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = {};
   pso.pRootSignature = root_;
   pso.VS = {kSunVS, sizeof(kSunVS)};
-  pso.PS = kind == Kind::kSun ? D3D12_SHADER_BYTECODE{kSunPS, sizeof(kSunPS)}
-                              : D3D12_SHADER_BYTECODE{kAoPS, sizeof(kAoPS)};
-  pso.BlendState.RenderTarget[0].RenderTargetWriteMask =
-      static_cast<UINT8>(kind == Kind::kSun ? D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN
-                                            : D3D12_COLOR_WRITE_ENABLE_RED);
+  switch (kind) {
+    case Kind::kSun:
+      pso.PS = {kSunPS, sizeof(kSunPS)};
+      pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN;
+      break;
+    case Kind::kAo:
+      pso.PS = {kAoPS, sizeof(kAoPS)};
+      pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED;
+      break;
+    case Kind::kLocal:
+      pso.PS = {kLocalShadowPS, sizeof(kLocalShadowPS)};
+      pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+      break;
+    case Kind::kLocalComposite:
+      pso.PS = {kLocalCompositePS, sizeof(kLocalCompositePS)};
+      pso.BlendState.RenderTarget[0].BlendEnable = TRUE;
+      pso.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
+      pso.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
+      pso.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+      pso.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+      pso.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
+      pso.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
+      pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+      break;
+  }
   pso.SampleMask = 0xFFFFFFFFu;
   pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
   pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -244,7 +371,7 @@ ID3D12PipelineState* Pass::PipelineFor(Kind kind, DXGI_FORMAT format, std::strin
   pso.SampleDesc.Count = 1;
   ID3D12PipelineState* pipeline = nullptr;
   if (FAILED(device_->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&pipeline)))) {
-    *why = std::string("no ") + (kind == Kind::kSun ? "sun" : "AO") + " pass pipeline for format " +
+    *why = std::string("no ") + KindName(kind) + " pass pipeline for format " +
            std::to_string(static_cast<int>(format));
     pipelines_.push_back({kind, format, nullptr});  // not again
     return nullptr;
@@ -268,7 +395,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE Pass::TargetFor(ID3D12Resource* texture, DXGI_FORMAT
 }
 
 bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameState& game, std::string* why) {
-  const char* texture_name = in.kind == Kind::kSun ? "the light attenuation texture" : "the AO texture";
+  const char* texture_name = in.kind == Kind::kAo ? "the AO texture" : "the light attenuation texture";
   if (root_ == nullptr || in.target == nullptr) {
     *why = "no screen pass";
     return false;
@@ -290,6 +417,8 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
     return false;
   }
   const D3D12_CPU_DESCRIPTOR_HANDLE target = TargetFor(in.target, format);
+  const bool narrow_scissor = !in.own_rect && in.own_scissor && game.scissor_count > 0 &&
+                              in.scissor.right > in.scissor.left && in.scissor.bottom > in.scissor.top;
 
   if (in.own_rect) {
     const D3D12_RECT scissor = {static_cast<LONG>(in.viewport.TopLeftX), static_cast<LONG>(in.viewport.TopLeftY),
@@ -297,6 +426,8 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
                                 static_cast<LONG>(in.viewport.TopLeftY + in.viewport.Height)};
     list->RSSetViewports(1, &in.viewport);
     list->RSSetScissorRects(1, &scissor);
+  } else if (narrow_scissor) {
+    list->RSSetScissorRects(1, &in.scissor);
   }
   if (in.target_state != D3D12_RESOURCE_STATE_RENDER_TARGET)
     compute::Transition(list, in.target, in.target_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -314,12 +445,13 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
   uint32_t constants[kConstants];
   PackConstants(in, constants);
   // Without G-buffer C or the sections' buffers no sampling (their parameters set all the same, never read).
-  const bool sampling = in.gbuffer_c.ptr != 0 && in.albedo_records != 0 && in.sections != 0;
-  if (!sampling) constants[10] = 0xFFFFFFFFu;
+  const bool section_pass = in.kind == Kind::kSun || in.kind == Kind::kAo;
+  const bool sampling = section_pass && in.gbuffer_c.ptr != 0 && in.albedo_records != 0 && in.sections != 0;
+  if (section_pass && !sampling) constants[10] = 0xFFFFFFFFu;
   list->SetGraphicsRoot32BitConstants(9, kConstants, constants, 0);
   list->SetGraphicsRootDescriptorTable(10, sampling ? in.gbuffer_c : in.gbuffer_b);
   list->SetGraphicsRootShaderResourceView(11, sampling ? in.albedo_records : in.records);
-  list->SetGraphicsRootUnorderedAccessView(12, sampling ? in.sections : in.records);
+  list->SetGraphicsRootUnorderedAccessView(12, sampling ? in.sections : in.fit);
   list->SetGraphicsRootUnorderedAccessView(13, in.fit);
   list->SetPipelineState(pipeline);
   list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -327,34 +459,136 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
   if (in.target_state != D3D12_RESOURCE_STATE_RENDER_TARGET)
     compute::Transition(list, in.target, D3D12_RESOURCE_STATE_RENDER_TARGET, in.target_state);
 
-  // The game's state back.
-  if (in.own_rect) {
-    list->RSSetViewports(game.viewport_count, game.viewports);
-    list->RSSetScissorRects(game.scissor_count, game.scissors);
+  RestoreGame(list, game, in.own_rect, in.own_rect || narrow_scissor);
+  return true;
+}
+
+bool Pass::RecordLocalUnshadowed(ID3D12GraphicsCommandList* list, const Inputs& in, const GameState& game,
+                                 ID3D12Resource* scene_color, const D3D12_RECT& box, const DrawCall& draw,
+                                 std::string* why) {
+  if (root_ == nullptr || scene_color == nullptr) {
+    *why = "no screen pass or scene color";
+    return false;
   }
-  list->OMSetRenderTargets(game.render_target_count, game.render_target_count != 0 ? game.render_targets : nullptr,
-                           FALSE, game.depth_stencil.ptr != 0 ? &game.depth_stencil : nullptr);
-  if (game.root_signature != nullptr) {
-    list->SetGraphicsRootSignature(game.root_signature);
-    for (UINT i = 0; i < game.args.size(); ++i) {
-      const GameState::RootArg& a = game.args[i];
-      switch (a.kind) {
-        case GameState::RootArg::Kind::kTable:
-          list->SetGraphicsRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{a.value});
-          break;
-        case GameState::RootArg::Kind::kCbv: list->SetGraphicsRootConstantBufferView(i, a.value); break;
-        case GameState::RootArg::Kind::kSrv: list->SetGraphicsRootShaderResourceView(i, a.value); break;
-        case GameState::RootArg::Kind::kUav: list->SetGraphicsRootUnorderedAccessView(i, a.value); break;
-        case GameState::RootArg::Kind::kConstants:
-          if (!a.constants.empty())
-            list->SetGraphicsRoot32BitConstants(i, static_cast<UINT>(a.constants.size()), a.constants.data(), 0);
-          break;
-        case GameState::RootArg::Kind::kNone: break;
-      }
-    }
+  if (in.fit == 0 || in.view == 0 || in.light == 0) {
+    *why = "missing fit, view or light buffer";
+    return false;
   }
-  if (game.pipeline != nullptr) list->SetPipelineState(game.pipeline);
-  if (game.topology != D3D_PRIMITIVE_TOPOLOGY_UNDEFINED) list->IASetPrimitiveTopology(game.topology);
+  if (game.render_target_count == 0 || game.render_targets[0].ptr == 0 || game.pipeline == nullptr) {
+    *why = "no game SceneColor RTV or pipeline";
+    return false;
+  }
+  const D3D12_RESOURCE_DESC desc = scene_color->GetDesc();
+  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
+      desc.DepthOrArraySize != 1 ||
+      (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT && desc.Format != DXGI_FORMAT_R16G16B16A16_TYPELESS) ||
+      desc.Width == 0 || desc.Height == 0 || desc.Width > 0xFFFF || desc.Height > 0xFFFF) {
+    *why = "SceneColor is not a plain 2D R16G16B16A16_FLOAT texture";
+    return false;
+  }
+  const uint32_t width = static_cast<uint32_t>(desc.Width), height = desc.Height;
+  const LONG x0 = std::clamp<LONG>(box.left, 0, static_cast<LONG>(width));
+  const LONG y0 = std::clamp<LONG>(box.top, 0, static_cast<LONG>(height));
+  const LONG x1 = std::clamp<LONG>(box.right, x0, static_cast<LONG>(width));
+  const LONG y1 = std::clamp<LONG>(box.bottom, y0, static_cast<LONG>(height));
+  if (x1 <= x0 || y1 <= y0) {
+    *why = "empty light box";
+    return false;
+  }
+  const uint32_t box_w = static_cast<uint32_t>(x1 - x0), box_h = static_cast<uint32_t>(y1 - y0);
+  const uint32_t row_pitch =
+      (box_w * 8 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+  const DXGI_FORMAT rt_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  ID3D12PipelineState* composite_pso = PipelineFor(Kind::kLocalComposite, rt_format, why);
+  if (composite_pso == nullptr) return false;
+  ID3D12Resource* temp_rt = LocalRtFor(width, height, rt_format);
+  if (temp_rt == nullptr) {
+    *why = "local light temp RT allocation failed";
+    return false;
+  }
+  ID3D12Resource* rows = LocalRowsFor(uint64_t{row_pitch} * box_h);
+  if (rows == nullptr) {
+    *why = "local light row buffer allocation failed";
+    return false;
+  }
+
+  const D3D12_RECT clamped_box = {x0, y0, x1, y1};
+  const D3D12_CPU_DESCRIPTOR_HANDLE temp_rtv = TargetFor(temp_rt, rt_format);
+  const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  // 1. Clear only the light's bounding box in our scratch RT and run the game's own light draw into it (keeping the
+  //    game's exact root signature, descriptors, VB/IB, read-only DSV, depth bounds, viewport and scissor; restoring
+  //    game.pipeline in case AtLightDraw / JudgeFit ran a compute pass right before us).
+  list->ClearRenderTargetView(temp_rtv, zero, 1, &clamped_box);
+  list->OMSetRenderTargets(1, &temp_rtv, FALSE, game.depth_stencil.ptr != 0 ? &game.depth_stencil : nullptr);
+  list->SetPipelineState(game.pipeline);
+  if (draw.indexed)
+    list->DrawIndexedInstanced(draw.index_count, draw.instance_count, draw.first_index, draw.vertex_offset,
+                               draw.first_instance);
+  else
+    list->DrawInstanced(draw.index_count, draw.instance_count, draw.first_index, draw.first_instance);
+
+  // 2. Copy only `clamped_box` from scratch RT into linear buffer `rows` so LocalCompositePS reads it via root SRV t8
+  //    without switching descriptor heaps.
+  auto barrier2 = [&](ID3D12Resource* a, D3D12_RESOURCE_STATES a0, D3D12_RESOURCE_STATES a1, ID3D12Resource* b,
+                      D3D12_RESOURCE_STATES b0, D3D12_RESOURCE_STATES b1) {
+    D3D12_RESOURCE_BARRIER barriers[2] = {};
+    barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[0].Transition = {a, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a0, a1};
+    barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[1].Transition = {b, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, b0, b1};
+    list->ResourceBarrier(2, barriers);
+  };
+  barrier2(temp_rt, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE, rows,
+           D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+  D3D12_TEXTURE_COPY_LOCATION src = {};
+  src.pResource = temp_rt;
+  src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  src.SubresourceIndex = 0;
+  D3D12_TEXTURE_COPY_LOCATION dst = {};
+  dst.pResource = rows;
+  dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+  dst.PlacedFootprint.Offset = 0;
+  dst.PlacedFootprint.Footprint = {rt_format, box_w, box_h, 1, row_pitch};
+  const D3D12_BOX src_box = {static_cast<UINT>(x0), static_cast<UINT>(y0), 0, static_cast<UINT>(x1),
+                             static_cast<UINT>(y1), 1};
+  list->CopyTextureRegion(&dst, 0, 0, 0, &src, &src_box);
+  barrier2(temp_rt, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET, rows,
+           D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+
+  // 3. Additively composite lit, unshadowed pixels onto the game's SceneColor (RTV0).
+  const bool narrow_scissor = game.scissor_count > 0;
+  if (narrow_scissor) list->RSSetScissorRects(1, &clamped_box);
+  list->OMSetRenderTargets(1, &game.render_targets[0], FALSE, nullptr);
+  list->SetGraphicsRootSignature(root_);
+  list->SetGraphicsRootDescriptorTable(0, in.depth);
+  list->SetGraphicsRootDescriptorTable(1, in.gbuffer_a);
+  list->SetGraphicsRootDescriptorTable(2, in.gbuffer_b);
+  list->SetGraphicsRootShaderResourceView(3, in.tlas);
+  list->SetGraphicsRootShaderResourceView(4, in.records);
+  list->SetGraphicsRootShaderResourceView(5, in.uv_soup);
+  list->SetGraphicsRootShaderResourceView(6, in.masks);
+  list->SetGraphicsRootConstantBufferView(7, in.view);
+  list->SetGraphicsRootConstantBufferView(8, in.light);
+  Inputs composite_in = in;
+  composite_in.kind = Kind::kLocalComposite;
+  uint32_t constants[kConstants];
+  PackConstants(composite_in, constants);
+  constants[4] = row_pitch;
+  constants[11] = static_cast<uint32_t>(x0);
+  constants[12] = static_cast<uint32_t>(y0);
+  constants[13] = box_w;
+  constants[14] = box_h;
+  list->SetGraphicsRoot32BitConstants(9, kConstants, constants, 0);
+  list->SetGraphicsRootDescriptorTable(10, in.gbuffer_b);
+  list->SetGraphicsRootShaderResourceView(11, rows->GetGPUVirtualAddress());
+  list->SetGraphicsRootUnorderedAccessView(12, in.fit);
+  list->SetGraphicsRootUnorderedAccessView(13, in.fit);
+  list->SetPipelineState(composite_pso);
+  list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  list->DrawInstanced(3, 1, 0, 0);
+
+  compute::Transition(list, rows, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+  RestoreGame(list, game, false, narrow_scissor);
   return true;
 }
 

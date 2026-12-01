@@ -63,6 +63,19 @@ inline std::atomic<bool> g_screen_ready{false};
 // Stage 2: our sun shadows (SunShadows in the ini: on at the start), switched by SunShadowsKey.
 inline std::atomic<bool> g_sun_enabled{true};
 
+// Local-light shadows: Tier 1 replaces shadow-mapped local lights via LightAttenuationTexture (LocalShadows=1,
+// LocalShadowsKey); Tier 2 optionally shadows large nearby unshadowed room lamps via scratch RT + additive composite
+// (LocalShadowsUnshadowed=0 by default).
+inline std::atomic<bool> g_local_enabled{true};
+inline int g_local_key = 0;
+inline std::atomic<bool> g_local_unshadowed{false};
+inline std::atomic<int> g_local_soft_override{-1};  // -1: follow RrForm(kRrSun); 0: point ray; 1: area-light soft disc
+inline float g_local_clearance = 0.0f;               // cm stopped short of shadowed light source (Tier 1)
+inline float g_local_unshadowed_clearance = 25.0f;   // cm stopped short of unshadowed light source (Tier 2)
+inline float g_local_unshadowed_min_radius = 250.0f; // cm minimum radius to shadow in Tier 2 (skips small sconces/bulbs)
+inline float g_local_unshadowed_max_dist = 2500.0f;  // cm maximum distance from camera to CullSphere edge in Tier 2
+inline uint32_t g_local_unshadowed_max_count = 16;   // per command list cap for Tier 2
+
 // The keys that switch ours and the game's (virtual-key codes, from the ini): the sun shadows, the AO, the ambient light.
 inline int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT, g_gi_key = VK_F2;
 
@@ -340,8 +353,9 @@ struct PipelineInfo {
   // texture coordinates.
   uint32_t groups_register = 2;
   bool texcoords = true;
-  bool sun_projection = false;  // projects the sun's shadow maps into the light attenuation texture's .x and .y
-  bool sun_light = false;       // the sun's light draw: a full-screen rectangle with the deferred light pixel shader
+  bool sun_projection = false;    // projects the sun's shadow maps into the light attenuation texture's .x and .y
+  bool local_projection = false;  // projects a local light's shadow map into the light attenuation texture's .z and .w
+  bool sun_light = false;         // the sun's light draw: a full-screen rectangle with the deferred light pixel shader
   // Stage 3: the game's AO resolve (ResolvePS: NakedTexture and BlurredTexture -> RT0 the AO texture), and a reader of
   // the AO texture (a pixel shader with ScreenSpaceAOTexture, a compute shader with AmbientOcclusionTexture), whose
   // `lighting` is known (ao_layout: its scene depth, G-buffers and View) when our pass can run at its draw.
@@ -370,9 +384,11 @@ struct PipelineInfo {
   ff7rt::Binding gi_depth{0xFF, 0}, gi_gbuffer_a{0xFF, 0}, gi_gbuffer_b{0xFF, 0}, gi_view{0xFF, 0};
   bool gi_light = false;
   bool gi_view_clip = false;  // its View holds View_TranslatedWorldToClip at +0 (the lamps' frustum)
-  // Stage 5's lamps (docs/plan.md, "Lamps"): a local light's draw (game_passes.hpp, MatchesLocalLight) and the
-  // register of its DeferredLightUniforms.
+  // Stage 5's lamps (docs/plan.md, "Lamps"): a local light's draw (game_passes.hpp, MatchesLocalLight), the register
+  // of its DeferredLightUniforms, and whether its pixel shader bindings (Depth, GBufferA/B, View, DeferredLightUniforms)
+  // are known for our local-light shadow passes (lighting).
   bool local_light = false;
+  bool local_layout = false;
   ff7rt::Binding light_uniforms{0xFF, 0};
 };
 
@@ -479,10 +495,14 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   uint32_t viewport_count = 0, scissor_count = 0;
   D3D12_VIEWPORT viewports[16] = {};
   D3D12_RECT scissors[16] = {};
-  // The light attenuation texture: the render target of the sun's shadow projections in this list, its state
-  // followed through the list's barriers from there.
+  // The light attenuation texture: the render target of the sun's and local lights' shadow projections in this list,
+  // its state followed through the list's barriers from there. `local_attenuation_pending` is set by a local shadow
+  // projection (mask 0xC, or mask 0x3 after the sun's draw) and consumed by the immediately following local-light draw.
   ID3D12Resource* attenuation = nullptr;
   D3D12_RESOURCE_STATES attenuation_state = D3D12_RESOURCE_STATE_COMMON;
+  bool local_attenuation_pending = false;
+  bool sun_drawn_in_list = false;
+  uint32_t local_unshadowed_in_list = 0;
   // The AO texture: RT0 of the game's AO resolve in this list, its state followed through the list's barriers from
   // there, and the resolve's viewport (what it wrote); pending until the first reader after the resolve (our AO pass
   // runs there once).
@@ -496,6 +516,9 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   uint32_t view_frame = 0xFFFFFFFFu;
   float view_pre_exposure = 0;  // its View_PreExposure (0 when not read)
   float view_camera[3] = {};    // its camera's world point (View_TranslatedWorldCameraOrigin - View_PreViewTranslation)
+  float view_clip[16] = {};     // View_TranslatedWorldToClip (row-major, for CullSphere scissor projection)
+  float view_pre_translation[3] = {};
+  bool view_clip_valid = false;
   // The view and frame whose scene's fit this list judged last (scene_fit.hpp): once per view and frame in a list,
   // before the first of our passes that lights it.
   uint64_t fit_view_key = 0;
@@ -583,6 +606,12 @@ inline std::atomic<uint64_t> g_sun_projection_draws{0}, g_sun_draws{0}, g_sun_pa
 inline std::mutex g_sun_skip_mutex;
 
 inline std::string g_sun_skip_why;
+
+inline std::atomic<uint32_t> g_known_local_projections{0};
+inline std::atomic<uint64_t> g_local_projection_draws{0}, g_local_shadowed_draws{0}, g_local_passes{0},
+    g_local_unshadowed_passes{0}, g_local_skipped{0};
+inline std::mutex g_local_skip_mutex;
+inline std::string g_local_skip_why;
 
 // Stage 3: the game's AO resolves, the first readers after them (our passes run there), our passes, and those skipped.
 inline std::atomic<uint64_t> g_ao_resolves{0}, g_ao_first_readers{0}, g_ao_passes{0}, g_ao_skipped{0};

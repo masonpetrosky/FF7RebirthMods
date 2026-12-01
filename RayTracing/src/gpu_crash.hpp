@@ -37,6 +37,7 @@ enum class Marker : uint8_t {
   kAoPass = 8,       // our AO pass
   kAmbientPass = 9,  // our ambient light's pass at SampleGI's dispatch (stage 5)
   kSceneFit = 10,    // whether our scene fits the view (scene_fit.hpp), before our passes light it
+  kLocalPass = 11,   // our local-light shadow pass
 };
 void Mark(ID3D12GraphicsCommandList* list, Marker marker);
 const char* MarkerName(uint32_t run);  // "" when no marker is that many SetMarker operations

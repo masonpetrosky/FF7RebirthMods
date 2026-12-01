@@ -43,6 +43,9 @@ void OnResetCommandList(command_list* cmd_list) {
   data->topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
   data->attenuation = nullptr;
   data->attenuation_state = D3D12_RESOURCE_STATE_COMMON;
+  data->local_attenuation_pending = false;
+  data->sun_drawn_in_list = false;
+  data->local_unshadowed_in_list = 0;
   data->ao = nullptr;
   data->ao_state = D3D12_RESOURCE_STATE_COMMON;
   data->ao_pending = false;
@@ -54,6 +57,7 @@ void OnResetCommandList(command_list* cmd_list) {
   data->viewport_count = data->scissor_count = 0;
   data->view_address = data->view_key = 0;
   data->view_frame = 0xFFFFFFFFu;
+  data->view_clip_valid = false;
   data->fit_view_key = 0;  // a new recording judges its views' fit again
   data->fit_frame = 0xFFFFFFFFu;
   for (CommandListData::VertexBuffer& vb : data->vertex_buffers) vb = {};

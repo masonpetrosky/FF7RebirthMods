@@ -45,25 +45,38 @@ struct GameState {
   D3D12_RECT scissors[16] = {};
 };
 
-enum class Kind : uint8_t { kSun, kAo };
+enum class Kind : uint8_t { kSun, kAo, kLocal, kLocalComposite };
+
+// Arguments for the game's local-light draw executed into our scratch RT (RecordLocalUnshadowed).
+struct DrawCall {
+  bool indexed = true;
+  uint32_t index_count = 0, instance_count = 1, first_index = 0;
+  int32_t vertex_offset = 0;
+  uint32_t first_instance = 0;
+};
 
 // What the pass reads and writes.
 struct Inputs {
   Kind kind = Kind::kSun;
-  ID3D12Resource* target = nullptr;         // kSun: the light attenuation texture; kAo: the AO texture
+  ID3D12Resource* target = nullptr;         // kSun/kLocal: light attenuation texture; kAo: AO texture
   D3D12_RESOURCE_STATES target_state = {};  // its state at the draw (put back after the pass)
   // The scene depth's depth plane, G-buffer A and G-buffer B: descriptors in the game's bound heap.
   D3D12_GPU_DESCRIPTOR_HANDLE depth = {}, gbuffer_a = {}, gbuffer_b = {};
-  // The game's View of the draw, and (kSun) its DeferredLightUniforms (kAo: none needed, 0).
+  // The game's View of the draw, and (kSun/kLocal/kLocalComposite) its DeferredLightUniforms (kAo: none needed, 0).
   D3D12_GPU_VIRTUAL_ADDRESS view = 0, light = 0;
   D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;  // ours (alpha.hlsli), readable
   uint32_t alpha_limits[3] = {};  // their sizes (capture::Manager::AlphaLimits; build 3 (8))
-  // kSun: sun_shadow.hlsl's biases.
+  // kSun/kLocal/kLocalComposite: ray origin biases (cm).
   float normal_bias = 2.0f, normal_scale = 0.002f, light_bias = 1.0f, hair_bias = 8.0f;
   // kSun, the RR form ("Every effect as NVIDIA intends", docs/plan.md): each pixel's ray at a random point of the sun's
   // disc (its SourceRadius in the light's uniforms), white noise a pixel and `sun_frame`; else at its centre.
   bool sun_disc = false;
   uint32_t sun_frame = 0;
+  // kLocal/kLocalComposite: RR soft area-light sampling (SourceRadius disc + SourceLength segment), frame for white
+  // noise, and fixture clearance (cm stopped short of the light source point).
+  bool local_soft = false;
+  uint32_t local_frame = 0;
+  float local_clearance = 0.0f;
   // kAo: ao.hlsl's biases along the normal, radius, and its map: 1 - strength * (1 - ao), to the power; its rays a
   // pixel and the frame (the start of the rays' sequence: low 16 bits).
   float ao_normal_bias = 2.0f, ao_normal_scale = 0.002f, ao_radius = 500.0f, ao_strength = 1.0f, ao_power = 1.0f;
@@ -80,6 +93,10 @@ struct Inputs {
   // scissors (GameState) are put back after it. Otherwise the pass draws over the game's viewport and scissor.
   bool own_rect = false;
   D3D12_VIEWPORT viewport = {};
+  // A narrower scissor rect alone (kLocal: the light's projected CullSphere box, keeping the game's full viewport so
+  // SV_Position stays in RT pixel coordinates); restored from GameState when game.scissor_count > 0.
+  bool own_scissor = false;
+  D3D12_RECT scissor = {};
   // Stage 4 (section_albedo.hlsli): the sections' albedo sampled at one cell of the grid, `sample_cell`
   // (survey::kNoSampleCell: none), from G-buffer C (the game's sRGB view of it, a descriptor in its heap; when the draw
   // binds none, any of its descriptors, never read) through AlbedoRecords into `sections` (`section_slots` of them,
@@ -126,11 +143,20 @@ class Pass {
   // Leaves `scene_color` in `scene_color_state`. Caller restores compute state if needed.
   bool RecordEmissive(ID3D12GraphicsCommandList* list, const Inputs& in, ID3D12Resource* scene_color,
                       D3D12_RESOURCE_STATES scene_color_state, float inv_pre_exposure, uint32_t emissive_cell);
+  // Tier 2 local-light shadows (unshadowed local lights): redirects the game's `draw` to a scratch R16G16B16A16_FLOAT
+  // RT (cleared over `box`), sub-rect copies `box` into a linear root-SRV buffer (no SetDescriptorHeaps), runs
+  // LocalCompositePS additively onto `scene_color` (game RTV0, discarding empty/shadowed pixels), and puts the game's
+  // full graphics state back. False when preconditions fail (nothing recorded; caller lets the game draw normally).
+  bool RecordLocalUnshadowed(ID3D12GraphicsCommandList* list, const Inputs& in, const GameState& game,
+                             ID3D12Resource* scene_color, const D3D12_RECT& box, const DrawCall& draw,
+                             std::string* why);
 
  private:
   ID3D12PipelineState* PipelineFor(Kind kind, DXGI_FORMAT format, std::string* why);
   D3D12_CPU_DESCRIPTOR_HANDLE TargetFor(ID3D12Resource* texture, DXGI_FORMAT format);
   ID3D12Resource* EmissiveRowsFor(uint64_t bytes);
+  ID3D12Resource* LocalRtFor(uint32_t width, uint32_t height, DXGI_FORMAT format);
+  ID3D12Resource* LocalRowsFor(uint64_t bytes);
 
   ID3D12Device* device_ = nullptr;
   ID3D12RootSignature* root_ = nullptr;
@@ -139,6 +165,13 @@ class Pass {
   ID3D12Resource* emissive_rows_ = nullptr;
   uint64_t emissive_rows_bytes_ = 0;
   std::vector<ID3D12Resource*> old_emissive_rows_;
+  ID3D12Resource* local_rt_ = nullptr;
+  uint32_t local_rt_width_ = 0, local_rt_height_ = 0;
+  DXGI_FORMAT local_rt_format_ = DXGI_FORMAT_UNKNOWN;
+  std::vector<ID3D12Resource*> old_local_rts_;
+  ID3D12Resource* local_rows_ = nullptr;
+  uint64_t local_rows_bytes_ = 0;
+  std::vector<ID3D12Resource*> old_local_rows_;
   struct Pipeline {
     Kind kind;
     DXGI_FORMAT format;
@@ -146,7 +179,7 @@ class Pass {
   };
   std::vector<Pipeline> pipelines_;
   ID3D12DescriptorHeap* targets_ = nullptr;  // our render target views (not shader visible), a ring
-  static constexpr uint32_t kTargets = 8;
+  static constexpr uint32_t kTargets = 64;
   uint32_t next_view_ = 0;
   UINT target_increment_ = 0;
 };

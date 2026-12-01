@@ -47,6 +47,10 @@ void OnReshadeOverlay(effect_runtime*) {
   const std::string capture_status = g_frame_capture.StatusText();
   if (!g_show_state && capture_status.empty()) return;
   const char* sun = !g_screen_ready ? "not available" : g_sun_enabled ? "ours" : "the game's";
+  const char* local = !g_screen_ready ? "not available"
+                      : !g_local_enabled ? "the game's"
+                      : g_local_unshadowed ? "ours (all)"
+                                           : "ours";
   const char* ao = !g_screen_ready ? "not available" : g_ao_enabled ? "ours" : "the game's";
   static const char* const kQualityLabels[kQualities] = {"ours (low)", "ours (medium)", "ours (high)", "ours (ultra)"};
   const char* ambient = !g_gi_ready ? "not available"
@@ -64,7 +68,7 @@ void OnReshadeOverlay(effect_runtime*) {
   // Whether our scene fits the view, as a judgement a few frames ago found (scene_fit.hpp).
   ff7rt::scene_fit::Counts fit;
   const bool unfit = g_fit_ready && ff7rt::scene_fit::Read(&fit) && fit.verdict != 0;
-  const bool any_ours = (g_screen_ready && (g_sun_enabled || g_ao_enabled)) || (g_gi_ready && g_gi_on);
+  const bool any_ours = (g_screen_ready && (g_sun_enabled || g_local_enabled || g_ao_enabled)) || (g_gi_ready && g_gi_on);
 
   ImGui::SetNextWindowPos(ImVec2(16, 16), ImGuiCond_Always);
   ImGui::SetNextWindowBgAlpha(0.8f);
@@ -76,10 +80,10 @@ void OnReshadeOverlay(effect_runtime*) {
     if (g_show_state) {
       ImGui::TextUnformatted("Ray tracing");
       // Three columns, each as wide as its widest text and a gap (session 39: the key ran into "ours (the probes)").
-      const int rows = g_gi_enabled ? (reflections_row ? 4 : 3) : 2;
-      const char* whats[4] = {"Sun shadows", "AO", "Ambient light", "Reflections"};
-      const char* states[4] = {sun, ao, ambient, reflections};
-      const int keys[4] = {g_sun_key, g_ao_key, g_gi_key, g_reflections_key};
+      const int rows = g_gi_enabled ? (reflections_row ? 5 : 4) : 3;
+      const char* whats[5] = {"Sun shadows", "Local shadows", "AO", "Ambient light", "Reflections"};
+      const char* states[5] = {sun, local, ao, ambient, reflections};
+      const int keys[5] = {g_sun_key, g_local_key, g_ao_key, g_gi_key, g_reflections_key};
       float what_width = 0, state_width = 0;
       for (int i = 0; i < rows; ++i) {
         what_width = std::max(what_width, ImGui::CalcTextSize(whats[i]).x);

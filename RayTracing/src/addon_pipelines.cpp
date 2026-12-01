@@ -243,14 +243,22 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
       if ((mask & 0xF) == 0x3 && (ps_has("ShadowDepthTexture") || ps_has("StaticShadowDepthTileData"))) {
         info.sun_projection = true;
         ++g_known_sun_projections;
+      } else if ((mask & 0xF) == 0xC && (ps_has("ShadowDepthTexture") || ps_has("StaticShadowDepthTileData"))) {
+        info.local_projection = true;
+        ++g_known_local_projections;
       } else if (!rectangle && vs != nullptr && ps_has("LightAttenuationTexture") &&
                  ps_has("DeferredLightUniforms")) {
-        // A local light's draw (stage 5's lamps): its light volume, its uniforms read at the draw.
+        // A local light's draw (stage 5's lamps & local-light shadows): its light volume, its uniforms read at the draw.
         std::string why;
         if (ff7rt::MatchesLocalLight(g_reflection, vs->code, vs->code_size, ps->code, ps->code_size,
                                      &info.light_uniforms, &why)) {
           info.local_light = true;
           ++g_known_local_lights;
+          std::string lwhy;
+          if (lighting("DeferredLightUniforms", &info.lighting, &lwhy))
+            info.local_layout = true;
+          else
+            NoteLayout("A local light's shadow inputs", lwhy);
         } else {
           ++g_local_light_layouts_unknown;
           NoteLayout("A local light's pipeline", why);
@@ -296,8 +304,8 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
         info.ao_reader = true;
         ++g_known_ao_readers;
         std::string why;
-        if (info.sun_light) {
-          info.ao_layout = true;  // the sun's bindings, read above
+        if (info.sun_light || info.local_layout) {
+          info.ao_layout = true;  // the sun's or local light's bindings, read above
         } else if (lighting(nullptr, &info.lighting, &why)) {
           info.ao_layout = true;
         } else {
@@ -312,8 +320,8 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
     if (cs != nullptr) ClassifyAmbient(dev, layout, *cs, &info);
   }
   if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.shadow_depth && !info.sun_projection &&
-      !info.sun_light && !info.ao_resolve && !info.ao_reader && !info.composite && !info.sample_gi &&
-      !info.local_light && !info.ssr)
+      !info.local_projection && !info.sun_light && !info.ao_resolve && !info.ao_reader && !info.composite &&
+      !info.sample_gi && !info.local_light && !info.ssr)
     return;
   if (info.shadow_depth) ++g_known_shadow_depth;
   if (info.draw != Draw::none) {

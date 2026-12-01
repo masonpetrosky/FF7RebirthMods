@@ -220,8 +220,8 @@ class Manager {
   // reflections' (stage 6): kReflectRays at SampleGI's dispatch (their history moved, the list, the rays), kReflectResolve
   // at the composite's (the game's SSR copied in, the sums, the copy back).
   enum TimingKind : uint8_t {
-    kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kScene, kSunPass, kAoPass, kGiSky, kGiRays,
-    kGiReuse, kGiBlend, kGiSample, kReflectRays, kReflectResolve, kTimingKinds
+    kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kScene, kSunPass, kAoPass, kLocalPass,
+    kGiSky, kGiRays, kGiReuse, kGiBlend, kGiSample, kReflectRays, kReflectResolve, kTimingKinds
   };
   // Our CPU work by kind, timed under the lock (the add-on's own times include waiting for it): a list's close, the
   // light draws (the sun's, the AO's), a list's submission, a present; and of them the characters' and props'

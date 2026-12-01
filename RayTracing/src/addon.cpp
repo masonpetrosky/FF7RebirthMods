@@ -159,7 +159,9 @@ struct SkyRange {
 };
 
 // The scene every frame while any of ours that trace it is on.
-void SceneOnForOurs() { g_manager.SetSceneOn(g_sun_enabled || g_ao_enabled || (GiTraces() && g_gi_on)); }
+void SceneOnForOurs() {
+  g_manager.SetSceneOn(g_sun_enabled || g_local_enabled || g_ao_enabled || (GiTraces() && g_gi_on));
+}
 
 int ReadIniInt(const wchar_t* key, int fallback) {
   return static_cast<int>(GetPrivateProfileIntW(L"FF7RebirthRayTracing", key, fallback, g_ini_path.c_str()));
@@ -197,6 +199,12 @@ const char* ColorSpaceName(color_space cs) {
 bool CaptureGetToggle(const std::string& name, int* out) {
   if (name == "sun") {
     *out = g_sun_enabled.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "local") {
+    *out = g_local_enabled.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "local_unsh") {
+    *out = g_local_unshadowed.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "local_soft") {
+    *out = g_local_soft_override.load(std::memory_order_relaxed);
   } else if (name == "ao") {
     *out = g_ao_enabled.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "gi") {
@@ -245,6 +253,13 @@ bool CaptureSetToggle(const std::string& name, int value) {
   if (name == "sun") {
     g_sun_enabled = value != 0;
     SceneOnForOurs();
+  } else if (name == "local") {
+    g_local_enabled = value != 0;
+    SceneOnForOurs();
+  } else if (name == "local_unsh") {
+    g_local_unshadowed = value != 0;
+  } else if (name == "local_soft") {
+    g_local_soft_override = std::clamp(value, -1, 1);
   } else if (name == "ao") {
     g_ao_enabled = value != 0;
     SceneOnForOurs();
@@ -498,7 +513,7 @@ bool KeyPressed(int vk, bool& was_down) {
 
 void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, uint32_t, const rect*) {
   // The keys first: the manager plans the next frame's work at the present.
-  static bool sun_key_down = false, ao_key_down = false, gi_key_down = false;
+  static bool sun_key_down = false, local_key_down = false, ao_key_down = false, gi_key_down = false;
   if (g_gi_enabled && KeyPressed(g_gi_key, gi_key_down)) {
     g_gi_on = !g_gi_on;
     SceneOnForOurs();
@@ -509,6 +524,11 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     g_sun_enabled = !g_sun_enabled;
     SceneOnForOurs();
     Log(reshade::log::level::info, g_sun_enabled ? "Sun shadows: ours (ray traced)." : "Sun shadows: the game's.");
+  }
+  if (KeyPressed(g_local_key, local_key_down)) {
+    g_local_enabled = !g_local_enabled;
+    SceneOnForOurs();
+    Log(reshade::log::level::info, g_local_enabled ? "Local shadows: ours (ray traced)." : "Local shadows: the game's.");
   }
   if (KeyPressed(g_ao_key, ao_key_down)) {
     g_ao_enabled = !g_ao_enabled;
@@ -764,6 +784,34 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       last_skipped = skipped;
     }
     {
+      static uint64_t last_local_proj = 0, last_local_shad = 0, last_local_passes = 0, last_local_unsh = 0,
+                      last_local_skip = 0;
+      std::string local_why;
+      {
+        std::lock_guard lock(g_local_skip_mutex);
+        local_why = g_local_skip_why;
+      }
+      const uint64_t lproj = g_local_projection_draws.load(), lshad = g_local_shadowed_draws.load(),
+                     lpass = g_local_passes.load(), lunsh = g_local_unshadowed_passes.load(),
+                     lskip = g_local_skipped.load();
+      snprintf(line, sizeof(line),
+               "Local shadows %s (unshadowed %s): shadowed draws %llu, Tier 1 passes %llu, Tier 2 passes %llu, "
+               "skipped %llu%s%s; local projection draws %llu. Pipelines: local projections %u.",
+               !g_screen_ready ? "not available" : g_local_enabled ? "ours" : "the game's",
+               g_local_unshadowed ? "on" : "off", static_cast<unsigned long long>(lshad - last_local_shad),
+               static_cast<unsigned long long>(lpass - last_local_passes),
+               static_cast<unsigned long long>(lunsh - last_local_unsh),
+               static_cast<unsigned long long>(lskip - last_local_skip), local_why.empty() ? "" : " (last: ",
+               local_why.empty() ? "" : (local_why + ")").c_str(),
+               static_cast<unsigned long long>(lproj - last_local_proj), g_known_local_projections.load());
+      Log(reshade::log::level::info, line);
+      last_local_proj = lproj;
+      last_local_shad = lshad;
+      last_local_passes = lpass;
+      last_local_unsh = lunsh;
+      last_local_skip = lskip;
+    }
+    {
       static uint64_t last_resolves = 0, last_readers = 0, last_passes = 0, last_skipped = 0;
       std::string ao_why;
       {
@@ -987,8 +1035,17 @@ void Initialize(HMODULE module) {
   g_settings.mask_slots = static_cast<uint32_t>(std::clamp(ReadIniInt(L"MaskSlots", 2048), 64, 4096));
   g_settings.albedo_tiles = static_cast<uint32_t>(std::clamp(ReadIniInt(L"AlbedoTiles", 4096), 64, 16384));
   g_settings.albedo_sections = static_cast<uint32_t>(std::clamp(ReadIniInt(L"AlbedoSections", 16384), 64, 65536));
-  // Stage 2 and 3: the scene every frame, for our sun shadows and our AO.
+  // Stage 2 and 3: the scene every frame, for our sun shadows, local-light shadows, and AO.
   g_sun_enabled = ReadIniInt(L"SunShadows", 1) != 0;
+  g_local_enabled = ReadIniInt(L"LocalShadows", 1) != 0;
+  g_local_key = std::clamp(ReadIniInt(L"LocalShadowsKey", 0), 0, 255);
+  g_local_unshadowed = ReadIniInt(L"LocalShadowsUnshadowed", 0) != 0;
+  g_local_clearance = std::clamp(ReadIniFloat(L"LocalShadowsClearance", 0.0f), 0.0f, 100.0f);
+  g_local_unshadowed_clearance = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedClearance", 25.0f), 0.0f, 100.0f);
+  g_local_unshadowed_min_radius = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedMinRadius", 250.0f), 0.0f, 5000.0f);
+  g_local_unshadowed_max_dist = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedMaxDist", 2500.0f), 100.0f, 20000.0f);
+  g_local_unshadowed_max_count =
+      static_cast<uint32_t>(std::clamp(ReadIniInt(L"LocalShadowsUnshadowedMaxCount", 16), 0, 128));
   g_ao_enabled = ReadIniInt(L"RtAo", 1) != 0;
   // Stage 5: the ambient light (the composite patched, our pass at SampleGI's dispatch), off unless the ini asks.
   g_gi_enabled = ReadIniInt(L"Gi", 0) != 0;
@@ -1006,7 +1063,7 @@ void Initialize(HMODULE module) {
   g_probes_ao_spacing = std::clamp(ReadIniFloat(L"ProbesAoSpacing", 1.0f), 0.1f, 4.0f);
   g_probes_lamps = ReadIniInt(L"ProbesLamps", 1) != 0;  // on by default since session 44 (docs/plan.md, lamps build 5)
   g_probe_settings.adaptive_hysteresis = ReadIniInt(L"ProbesAdaptive", 1) != 0;  // probes build 7
-  g_settings.frame_scene = g_sun_enabled || g_ao_enabled || GiTraces();
+  g_settings.frame_scene = g_sun_enabled || g_local_enabled || g_ao_enabled || GiTraces();
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
   g_gpu_crash_report = ReadIniInt(L"GpuCrashReport", 0) != 0;
@@ -1058,13 +1115,15 @@ void Initialize(HMODULE module) {
   const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error)) {
-    char sun[384];
+    char sun[448];
     snprintf(sun, sizeof(sun),
-             "sun shadows %s (key %d), biases normal %.2f cm + %.4f/cm, light %.2f cm, hair %.2f cm; AO %s (key %d), "
-             "%u rays a pixel to %.0f cm, biases normal %.2f cm + %.4f/cm, strength %.2f, power %.2f",
-             g_sun_enabled ? "on" : "off", g_sun_key, g_normal_bias, g_normal_scale, g_light_bias, g_hair_bias,
-             g_ao_enabled ? "on" : "off", g_ao_key, g_ao_rays, g_ao_radius, g_ao_normal_bias, g_ao_normal_scale,
-             g_ao_strength, g_ao_power);
+             "sun shadows %s (key %d), local shadows %s (key %d, unshadowed %s, clearance %.0f/%.0f cm), biases normal "
+             "%.2f cm + %.4f/cm, light %.2f cm, hair %.2f cm; AO %s (key %d), %u rays a pixel to %.0f cm, biases "
+             "normal %.2f cm + %.4f/cm, strength %.2f, power %.2f",
+             g_sun_enabled ? "on" : "off", g_sun_key, g_local_enabled ? "on" : "off", g_local_key,
+             g_local_unshadowed ? "on" : "off", g_local_clearance, g_local_unshadowed_clearance, g_normal_bias,
+             g_normal_scale, g_light_bias, g_hair_bias, g_ao_enabled ? "on" : "off", g_ao_key, g_ao_rays, g_ao_radius,
+             g_ao_normal_bias, g_ao_normal_scale, g_ao_strength, g_ao_power);
     const std::string ambient =
         !g_gi_enabled ? "ambient light off"
                       : std::string("ambient light ") + (g_gi_on ? "ours" : "the game's") + " at the start (key " +

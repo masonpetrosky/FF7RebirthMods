@@ -96,9 +96,14 @@ shader(kSunPS sun_shadow.hlsl ps_6_5 SunPS PIXEL=1)
 shader(kAoTrace ao.hlsl cs_6_5 Trace)
 shader(kAoTraceDetail ao.hlsl cs_6_5 Trace DETAIL=1)  # the test's checks: surface points, characters near
 shader(kAoPS ao.hlsl ps_6_5 AoPS PIXEL=1)  # the game's form: into its AO texture, with kSunVS
-# The offline test's stand-in for the game's sun draw (tests/fake_sun.hlsl).
+# Ray-traced local-light shadows (offline compute form, Tier 1 LightAttenuation PS, Tier 2 additive composite PS).
+shader(kLocalVisibility local_shadow.hlsl cs_6_5 Visibility)
+shader(kLocalShadowPS local_shadow.hlsl ps_6_5 LocalShadowPS PIXEL=1)
+shader(kLocalCompositePS local_shadow.hlsl ps_6_5 LocalCompositePS COMPOSITE=1)
+# The offline test's stand-in for the game's sun draw (tests/fake_sun.hlsl) and unshadowed local light draw.
 shader(kFakeSunVS ../tests/fake_sun.hlsl vs_6_0 FakeVS)
 shader(kFakeSunPS ../tests/fake_sun.hlsl ps_6_0 FakePS)
+shader(kFakeLocalPS ../tests/fake_local_light.hlsl ps_6_0 FakeLocalPS)
 shader(kDepthCheckClear depth_check.hlsl cs_6_5 Clear)
 shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
 shader(kDepthCheckSample depth_check.hlsl cs_6_5 Sample)
@@ -326,6 +331,10 @@ gpu_test(shadow_group_test tests/shadow_group_test.cpp ${MANAGER_TEST_SOURCES})
 # Offline check of the sun's visibility by ray tracing on the Kalm frame against the game's shadows
 # (tests/sun_shadow_test.cpp): no false shadows where we find an occluder, no acne where the game is lit.
 gpu_test(sun_shadow_test tests/sun_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp)
+
+# Offline check of ray-traced local-light shadows on frame 9367 (The Hold, tests/local_shadow_test.cpp): Tier 1
+# shadowed local lights, soft area-light RR sampling, and Tier 2 unshadowed local-light compositing.
+gpu_test(local_shadow_test tests/local_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp src/lamps.cpp)
 
 # Offline check of the ray-traced AO on the Kalm frame against a reference of many rays and the game's AO
 # (tests/ao_test.cpp, stage 3): convergence, the masked materials' holes, halos, contact, the pass in game form.

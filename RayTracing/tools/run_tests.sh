@@ -122,6 +122,12 @@ r sun ./build/sun_shadow_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/me
   $C/draws_f8775 $C/lightatten_f8775/gbuffer_14481/tex2315_mip0.bin $C/lightatten_f8775/gbuffer_14481/tex2320_mip0.bin \
   $C/lightatten_f8775/eid_14481/tex3904_mip0.bin $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin \
   --shadow-draws $C/draws_shadow_f8775 "$@"
+MORE9367=$C/survey_reference_f9367_c1874,$C/survey_reference_f9367_c1999,$C/survey_reference_f9367_c2124
+MORE9367=$MORE9367,$C/survey_reference_f9367_c2225,$C/survey_reference_f9367_c2365
+r local_shadow ./build/local_shadow_test.exe $C/survey_reference_f9367_c1776 $C/depth_f9367 \
+  $C/chains_f9367/eid_18810/cb_Mesh_View.bin $C/draws_f9367 $C/composite_f9367/eid_24334/tex2293_s0_m0.bin \
+  $C/composite_f9367/eid_24334/tex2298_s0_m0.bin $C/localshadow_f9367/attenuation_24204.bin \
+  $C/lights_f9367/uniforms_e24204.bin --more-chains "$MORE9367" "$@"
 r ao ./build/ao_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin \
   $C/draws_f8775 $C/lightatten_f8775/gbuffer_14481/tex2315_mip0.bin $C/lightatten_f8775/gbuffer_14481/tex2320_mip0.bin \
   $C/ssao_f8775/textures/tex2294_mip0.bin "$@"

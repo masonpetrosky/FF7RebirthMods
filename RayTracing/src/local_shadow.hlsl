@@ -1,0 +1,221 @@
+// Ray-traced local-light shadows (point and spot lights): per pixel inside a local light's volume, one shadow ray
+// from the scene depth's surface point toward the light (DeferredLightUniforms at b2, read straight from the game's
+// draw) against our TLAS (`kCasters`, masked foliage tested via alpha.hlsli).
+//   - Soft area-light penumbras (RR form, `local_flags & 1`): samples a random point on the light's SourceRadius disc
+//     (and SourceLength capsule segment if > 0) with per-pixel, per-frame, per-light white noise for DLSS-RR.
+//   - Instant early-out (zero rays) for sky, outside the light's radius (1 / InvRadius), inside SourceRadius, outside
+//     the spot cone (SpotAngles.x), and back-facing non-SSS/hair/eye/foliage surfaces (honouring SourceRadius horizon
+//     wrap).
+// Three forms sharing LocalVisibility:
+//   Visibility (cs_6_5, 8x8):        offline test form writing uint visibility to Out (255 visible, 0 shadowed,
+//                                    2 facing away, 3 sky, 4 outside light volume).
+//   LocalShadowPS (PIXEL=1, ps_6_5): Tier 1 game form (shadowed local lights): draws into the game's full-res
+//                                    LightAttenuationTexture (scissored to the light's projected CullSphere), writing
+//                                    (1, 1, vis, vis) with full RGBA write mask so shader5101's `.x * .z == vis`.
+//                                    Discards when Fit != 0 so the game's shadow map stays.
+//   LocalCompositePS (COMPOSITE=1):  Tier 2 game form (unshadowed local lights): reads the game's own light draw
+//                                    captured in LocalRows (t8, packed half4 rows over [box_min, box_min + box_size)),
+//                                    discards immediately where rgba == 0 (zero rays on unlit/culled/other-deck
+//                                    pixels), traces one soft shadow ray where lit, and additively blends onto
+//                                    SceneColor (preserving unshadowed rgba when Fit != 0).
+// SPDX-License-Identifier: MIT
+
+#include "view_layout.h"
+
+Texture2D<float> Depth : register(t0);        // the scene depth's depth plane
+Texture2D<float4> GBufferA : register(t1);    // world normal * 0.5 + 0.5 (hair: strand tangent)
+Texture2D<float4> GBufferB : register(t2);    // alpha: shading model in low 4 bits
+RaytracingAccelerationStructure Scene : register(t3);
+ByteAddressBuffer Records : register(t4);     // alpha.hlsli
+ByteAddressBuffer UvSoup : register(t5);
+ByteAddressBuffer Masks : register(t6);
+#if COMPOSITE
+ByteAddressBuffer LocalRows : register(t8);   // sub-rect copy of scratch R16G16B16A16_FLOAT RT (8 bytes/pixel)
+#endif
+#if PIXEL || COMPOSITE
+RWByteAddressBuffer Fit : register(u3);       // scene_fit.hlsl's verdict: word 0 == 0 when our scene fits the view
+#else
+RWByteAddressBuffer Out : register(u0);
+#endif
+
+cbuffer View : register(b1) {
+  float4 ViewRows[FF7RT_VIEW_ROWS];
+};
+cbuffer Light : register(b2) {                // the game's DeferredLightUniforms (112 bytes)
+  float4 LightRows[7];
+};
+cbuffer Constants : register(b0, space99) {
+  float normal_bias;       // [0] cm
+  float normal_scale;      // [1] per cm of distance from camera
+  float light_bias;        // [2] cm
+  float hair_bias;         // [3] cm, toward the light
+  uint out_pitch;          // [4] compute: pixels/row in Out; COMPOSITE: row pitch in bytes of LocalRows
+  uint alpha_records;      // [5] alpha.hlsli limits
+  uint alpha_uv_slots;     // [6]
+  uint alpha_mask_slots;   // [7]
+  uint local_flags;        // [8] bit 0: RR soft area-light disc/capsule sampling
+  uint local_frame;        // [9] View_StateFrameIndex for white noise
+  float clearance;         // [10] cm stopped short of the light's source point (avoids fixture self-shadowing)
+  uint box_min_x;          // [11] COMPOSITE: sub-rect left (pixels)
+  uint box_min_y;          // [12] COMPOSITE: sub-rect top (pixels)
+  uint box_size_x;         // [13] COMPOSITE: sub-rect width (pixels)
+  uint box_size_y;         // [14] COMPOSITE: sub-rect height (pixels)
+};
+
+#include "alpha.hlsli"
+#include "scene_rays.hlsli"
+
+static const uint kVisible = 255, kShadowed = 0, kFacingAway = 2, kSky = 3, kOutside = 4;
+static const uint kCasters = 0x01;
+static const uint kSubsurface = 2, kPreintegratedSkin = 3, kSubsurfaceProfile = 5, kTwoSidedFoliage = 6, kHair = 7,
+                  kEye = 9;
+
+uint LocalHash(uint x) {
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+
+uint ShadingModel(uint2 pixel) {
+  return uint(round(GBufferB.Load(int3(pixel, 0)).a * 255)) & 15u;
+}
+
+// Picks a point on the light's area source (disc of SourceRadius + segment of SourceLength along Tangent) using
+// independent per-pixel, per-frame, per-light white noise when the RR soft-shadow flag is set.
+float3 SampleLightTarget(uint2 pixel, float3 light_pos, float3 l_dir, float d, float source_radius,
+                         float source_length, float stop) {
+  if ((local_flags & 1u) == 0 || (!(source_radius > 0) && !(source_length > 0))) return light_pos;
+  // Quantize world position to 1 cm so static overlapping lights have decorrelated noise across pixels/lights.
+  const uint lseed = LocalHash(asuint(int(round(LightRows[1].x))) * 0x9E3779B1u ^
+                               LocalHash(asuint(int(round(LightRows[1].y))) * 0x85EBCA77u ^
+                                         asuint(int(round(LightRows[1].z)))));
+  uint h = LocalHash(pixel.x * 0x8DA6B343u ^
+                     LocalHash(pixel.y * 0xD8163841u ^ LocalHash(local_frame * 0xCB1AB31Fu ^ lseed ^ 0x3C6Eu)));
+  float3 target = light_pos;
+  if (source_length > 0) {
+    const float3 tan_raw = LightRows[4].xyz;
+    const float tan_len2 = dot(tan_raw, tan_raw);
+    if (tan_len2 > 1e-6) {
+      const float w = float(h >> 8) * (1.0 / 16777216.0) - 0.5;
+      target += (tan_raw * rsqrt(tan_len2)) * (w * source_length);
+      h = LocalHash(h);
+    }
+  }
+  if (source_radius > 0) {
+    const float u = float(h >> 8) * (1.0 / 16777216.0);
+    const float v = float(LocalHash(h) >> 8) * (1.0 / 16777216.0);
+    // Clamp effective disc radius so samples stay well clear of the shaded surface.
+    const float eff_r = min(source_radius, max(0.0, d - stop) * 0.5);
+    if (eff_r > 0) {
+      const float3 t = normalize(abs(l_dir.z) < 0.999 ? cross(l_dir, float3(0, 0, 1)) : cross(l_dir, float3(1, 0, 0)));
+      const float3 b = cross(l_dir, t);
+      const float r = sqrt(u) * eff_r, a = 6.2831853 * v;
+      target += r * (cos(a) * t + sin(a) * b);
+    }
+  }
+  return target;
+}
+
+uint LocalVisibility(uint2 pixel, bool force_facing) {
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0)) return kSky;
+  const float inv_radius = LightRows[1].w;
+  if (!(inv_radius > 0)) return kOutside;
+  const float3 surface = SurfaceAt(int2(pixel), device_z);
+  const float3 light_pos = LightRows[1].xyz + ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float3 to_light = light_pos - surface;
+  const float d2 = dot(to_light, to_light);
+  if (!(d2 * inv_radius * inv_radius < 1.0) || !(d2 > 1e-4)) return kOutside;
+  const float d = sqrt(d2);
+  const float3 l_dir = to_light / d;
+  const float source_radius = max(0.0, LightRows[6].x);
+  const float source_length = max(0.0, LightRows[6].y);
+  if (d <= source_radius) return kVisible;
+  const float spot_cos = LightRows[5].x;
+  if (spot_cos > -2.0) {
+    const float3 axis_raw = LightRows[3].xyz;
+    const float axis_len2 = dot(axis_raw, axis_raw);
+    if (axis_len2 > 1e-6) {
+      const float3 axis = axis_raw * rsqrt(axis_len2);
+      if (dot(l_dir, axis) <= spot_cos) return kOutside;
+    }
+  }
+  const float cam_dist = length(surface - ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz);
+  const uint model = ShadingModel(pixel);
+  float3 origin;
+  if (model == kHair) {
+    origin = surface + l_dir * (hair_bias + normal_scale * cam_dist);
+  } else {
+    const float3 normal = normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
+    const float facing = dot(normal, l_dir);
+    const float sin_a = saturate(source_radius / max(d, 1.0));
+    const bool lit_behind = model == kSubsurface || model == kPreintegratedSkin || model == kSubsurfaceProfile ||
+                            model == kEye || model == kTwoSidedFoliage;
+    if (!force_facing && facing <= -sin_a && !lit_behind) return kFacingAway;
+    const float side = model == kTwoSidedFoliage && facing < 0 ? -1 : 1;
+    origin = surface + normal * (side * (normal_bias + normal_scale * cam_dist)) + l_dir * light_bias;
+  }
+  // Stop at least 1.2 * SourceRadius short of the target point (the front of the emissive sphere/housing) so disc
+  // samples on lights mounted flush against a ceiling or inside a fixture do not self-shadow open lit floors.
+  const float stop = max(max(0.0, clearance), source_radius * 1.2);
+  const float3 target = SampleLightTarget(pixel, light_pos, l_dir, d, source_radius, source_length, stop);
+  const float3 to_target = target - origin;
+  const float target_d = length(to_target);
+  const float tmax = target_d - stop;
+  if (!(tmax > 0)) return kVisible;
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = to_target / target_d;
+  ray.TMin = 0;
+  ray.TMax = tmax;
+  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+  TraceScene(query, ray, kCasters);
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? kShadowed : kVisible;
+}
+
+#if PIXEL
+
+float4 LocalShadowPS(float4 position : SV_Position) : SV_Target {
+  if (Fit.Load(0) != 0) discard;
+  const uint v = LocalVisibility(uint2(position.xy), false);
+  const float vis = (v == kShadowed || v == kFacingAway) ? 0.0 : 1.0;
+  // Write (1, 1, vis, vis) with RGBA mask so shader5101's `.x * .z == vis` cleanly replaces both static and dynamic
+  // game shadow channels inside the light's scissor box.
+  return float4(1.0, 1.0, vis, vis);
+}
+
+#elif COMPOSITE
+
+float4 LocalCompositePS(float4 position : SV_Position) : SV_Target {
+  // Never execute `discard` before TraceRayInline: divergent helper lanes inside a 2x2 quad hang DXR 1.1 RayQuery
+  // on NVIDIA drivers. Skip tracing via normal control flow and discard once at the end.
+  const uint2 pixel = uint2(position.xy);
+  float4 rgba = float4(0, 0, 0, 0);
+  bool keep = false;
+  if (pixel.x >= box_min_x && pixel.y >= box_min_y) {
+    const uint2 rel = pixel - uint2(box_min_x, box_min_y);
+    if (rel.x < box_size_x && rel.y < box_size_y) {
+      const uint2 raw = LocalRows.Load2(rel.y * out_pitch + rel.x * 8);
+      rgba = float4(f16tof32(raw.x & 0xFFFFu), f16tof32(raw.x >> 16), f16tof32(raw.y & 0xFFFFu),
+                    f16tof32(raw.y >> 16));
+      if (rgba.r > 0 || rgba.g > 0 || rgba.b > 0 || rgba.a > 0)
+        keep = Fit.Load(0) != 0 || LocalVisibility(pixel, true) != kShadowed;
+    }
+  }
+  if (!keep) discard;
+  return rgba;
+}
+
+#else
+
+[numthreads(8, 8, 1)] void Visibility(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  if (id.x >= rect_size.x || id.y >= rect_size.y) return;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+  Out.Store((id.y * out_pitch + id.x) * 4, LocalVisibility(pixel, false));
+}
+
+#endif
