@@ -51,17 +51,18 @@ name, a build or session number) and read only the part you need.
   pixel time their sum as before), to find session 72's +1.4 ms with Tier 2 (`docs/plan.md`, after "Session 78").
 - **Build 43:** the faces cast our shadows behind a test key (`FaceShadows`, off by default): the skinned sections the
   game casts nothing with take kCasters while they are taken every frame (`docs/plan.md`, after "Session 77").
-- **Next:** session 84 (build 52) at the bar's rail: the log's scenes at the light draws back to about 0.23 ms a
-  present (session 83 0.356, session 82 0.218), its copies left out as session 83's (about 107 a scene); the capture
-  sequence's four steps again (contact 3, 1, 3, 1; `tools/step_costs.py`; session 83 1.94 and 1.23 ms). Tier 2 itself
-  costs 0.09-0.14 ms (session 79); it ships on once the man's missing floor shadow is understood (not his caster
-  flag: he casts in session 74's check images).
+- **Next:** the man's missing floor shadow at The Hold (session 72: with Tier 1 the man holding a bottle has none
+  where the game's shadow maps draw a long soft one; not his caster flag, he casts in session 74's check images),
+  offline in capture 8760, which holds him (`docs/plan.md`, "A missing shadow"). Tier 2 (0.09-0.14 ms, session 79)
+  ships on once it is understood.
 - **The bar's offline scene (8760)** cuts its masked plants since 2026-12-05 (`KalmScene::CaptureMasks`); its numbers
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
 - **After that:** the indoor cost (crowded hallway 43-47 fps at 4K, our passes ~10.6 ms of the GPU frame), then
   the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game session:** 83 (2026-12-05, build 51): the doors' big shifts gone ("The big shifts appear to be
+- **Last in-game session:** 84 (2026-12-05, build 52): at the bar's rail the scenes at the light draws 0.226 ms a
+  present (build 51 0.356), the copies left out about 114 a scene, the characters' contact 0.91 ms in a view with
+  more of them than session 83's. Session 83 (build 51): the doors' big shifts gone ("The big shifts appear to be
   fixed"); at the bar's rail the characters' contact 0.71 ms (session 82 about 1.15), the characters' and detail
   pixels' own pass 1.94 ms with it (session 82 3.62), our GPU time 12.5 ms a present (13.9), the presents a second
   the same as session 82's there (38-39); the scenes' time up 0.14 ms (build 52). Session 82: contact shading looked

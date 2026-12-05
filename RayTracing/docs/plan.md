@@ -1900,6 +1900,16 @@ instances inactive. Checks:
   a build, twice (0.032 and 0.034 ms; one of them with build 50's gather), and held at 0.007-0.009 in the 22 others: a
   cold run's timing. 8760 fails the probes' checks tuned on Kalm anyway.
 
+*Session 84 (2026-12-05, build 52; `captures/session84/`).* At the bar's rail again, the same four steps:
+- The scenes at the light draws 0.225-0.229 ms a present (session 83 0.356, session 82 0.218-0.222): build 52's
+  check costs under 0.01 ms in game. The copies left out about 114 a scene (107-115 in the windows' last).
+- The characters' and detail pixels' own pass 2.115 and 2.073 ms with the characters' contact, 1.186 and 1.192 with
+  the environment's alone: the contact 0.91 ms (session 83 0.71); the presents a second 40.4-40.6 against 41.6-41.8,
+  0.71 ms a frame. The view differs again (19 of the environment's groups in our scene, 22 in session 83 and 17 in
+  82; the characters and props 0.62 ms a present against 0.73): the contact follows the characters' pixels in view.
+  Our GPU time 11.98 ms a present with the contact (session 83 12.50), the game's memory 8.0 of 15.2 GB.
+- Build 52's in-game checks pass.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
