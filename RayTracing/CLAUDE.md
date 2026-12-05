@@ -36,6 +36,9 @@ prints each one's verdict (outputs in `build\test_output\`); `tools/run_tests.sh
 validation, which every change passes before it is committed. `tools/test_baseline.py save` keeps a passing run as the
 baseline of its mode (with or without `--gbv`: the frame counts differ) and `diff` compares the next run of that mode
 with it, test by test, the measured times aside: a change that should not move a number shows that it did not.
+The offline tests time our passes on the GPU: never run them, or any timing, with the game running (session 80: 21.8
+ms where 3.1 is right). `tools/no_game.sh` makes the test scripts refuse while it runs; ask the user to close the game
+first and wait until it has.
 Kalm's main view draws its environment in nine chains; `tests/kalm_scene.hpp` replays one (groups 12-13, a third of
 the view's surfaces) unless given the others (`more_surveys`, `tools/export_chains_f8775.sh`), with the add-on's own
 instance cap (the tests' smaller one once dropped most of the view without a word). A measure of the light over the
