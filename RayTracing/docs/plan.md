@@ -1309,6 +1309,25 @@ its scene's run line: `tools/run_f8760.sh` (the sun 34971, 16 lamps the game sha
   of the spread rays, white noise, the spread rays again (the A/A pair), Tier 1 and the game's shadow maps; the check
   images of the same minutes show whether the man casts.
 
+*Session 74 (2026-12-04, build 40, `captures/session74/`).* Two runs of the `\` sequence at The Hold's bar: the first
+(21:31) while Cloud walked, its steps not comparable; the second (21:32, written over it) standing by the bar, the
+bartenders in view but not the man.
+- Still, the five steps are alike: each pixel's spread over its 16 frames 0.0006-0.0008 PQ at the median in every
+  step, and the spread rays and the white noise differ less than the A/A pair does (0.0093 against 0.0134 mean
+  absolute PQ). The user: "pretty calm when it's still but the noise is noticeable in motion".
+- The man casts: the check images of the first run's minutes (`check_8.bin`, 21:31:26, the man by the bar in view)
+  show him white in the casters panel (0.03% of our surfaces there cast nothing). So session 72's missing shadow is
+  not his caster flag; still open (he was not in view with his shadow again).
+- In motion: `..\FF7RebirthMods\tools\orbit_session.py --toggle gamegi=0x71` (F2; a 2 s turn: ours, the game's
+  ambient light, ours; `captures/session74/orbit_gi`). Grain finer than 5 px at 4K is no more with ours than with the
+  game's (32 x 32 tiles, ours over the game's 0.90-0.97 at the median, the A/A pair 1.00). But the bellhop's face
+  behind the bar is brighter with ours and blotched in the turn (cheeks, forehead, nose), where the game's light
+  leaves it smooth. F2 switches our reflections to the game's too, so the blotches are our ambient light or our
+  reflections on skin; a face's specular is one GGX ray a pixel (`ReflectRrChar`'s matte character pixels), the term
+  Ray Reconstruction reprojects worst while the camera moves.
+- Next: our reflections' noise on skin in capture 8760 offline (the counterpart of `--character-flares`), then one
+  orbit with F17 (our reflections alone) to confirm in game.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

@@ -12,12 +12,13 @@ name, a build or session number) and read only the part you need.
   And the depth check's image traces what casts alone too (`tools/check_image.py`'s fourth panel). Build 39's lamp
   shadows as before: Tier 1 (`LocalShadows=1`) on, Tier 2 (`LocalShadowsUnshadowed=0`) off. Session 73's findings:
   `docs/plan.md`, stage 3, after session 72.
-- **Next:** session 74 at The Hold's bar (`docs/plan.md`, the end of session 73's entry): the `\` sequence (spread rays,
-  white noise, spread rays again, Tier 1, the game's shadow maps) with the bellhop's face close and the man with the
-  bottle in view; the check images in `captures\session74` show whether the man casts in game. Then Tier 2's +1.4 ms in
-  the ambient light's timing before Tier 2 ships on, and lamp 36035's false shadows in capture 8760.
+- **Next:** the faces' blotches in motion (session 74, `docs/plan.md` after session 73): with ours the bellhop's face
+  is brighter and blotched while the camera turns, smooth with the game's ambient light and reflections. Measure our
+  reflections' noise on skin offline in capture 8760 (a face's specular is one ray a pixel) beside the ambient light's
+  (`probes_test --character-flares`), fix what is noisy, then one orbit with F17 to confirm. The man's missing floor
+  shadow is not his caster flag (he casts in session 74's check images); still open. Then Tier 2's +1.4 ms in the
+  ambient light's timing before Tier 2 ships on, and lamp 36035's false shadows in capture 8760.
 - **After that:** the indoor cost (crowded hallway 43-47 fps at 4K, our passes ~10.6 ms of the GPU frame), then
   the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game session:** 72 (2026-12-04, build 39, The Hold's bar): lamp shadows calm and no fixture darkened, but
-  dots on a bellhop's face (ambient light) and one character's floor shadow missing with Tier 1. Session 73 was
-  RenderDoc (capture 8760) and offline.
+- **Last in-game session:** 74 (2026-12-04, build 40, The Hold's bar): calm while still, spread and white-noise rays
+  alike; in motion the bellhop's face blotched with ours (our ambient light or our reflections); the man casts.
