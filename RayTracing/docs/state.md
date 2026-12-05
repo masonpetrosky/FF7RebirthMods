@@ -7,6 +7,12 @@ name, a build or session number) and read only the part you need.
 - **Installed in the game:** build 50 (see `git log`) since 2026-12-05, with session 83's ini (session 82's with its
   `DumpFolder` for session 83; its capture sequence contact shading on both, the environment's alone (build 48), none,
   both, then the game's AO and ambient light). Install record and undo: `..\README.md`.
+- **Build 51:** a prop placed once: the scene's gather leaves out an instance the same as one before it (the game
+  draws a prop in its base pass and again in each shadow pass that sees it, and each draw placed it again: the bar's
+  8760 with its shadow passes' draws 165 copies of 963). Offline there the pixel pass 5.30 ms against 5.64, the
+  characters' contact +0.50 ms against +0.70; the log counts the copies a scene. Session 82's "2.2 ms" for the
+  characters' contact was build 49 whole against session 81; its own steps give the contact about 1.15 ms and the 24
+  open tests about 1 ms. `docs/plan.md`, "Build 49's cost in game" and "Build 51".
 - **Build 50:** a group out of view stays in our scene: one with a generation in use whose global slot shows another
   group is kept unseen (session 82: the doors' outdoor groups were dropped 2 s after the camera looked away and built
   again when it turned back, our scene unfit meanwhile and the light switching to the game's and back in one frame
@@ -43,9 +49,9 @@ name, a build or session number) and read only the part you need.
   game casts nothing with take kCasters while they are taken every frame (`docs/plan.md`, after "Session 77").
 - **Next:** session 83 (build 50): running round The Hold's bar, in and out of its doors and turning back to them: no
   instant shift, the scene fitting on 99% of frames or more (the window lines), the flip lines saying what fails if
-  anything does, the depth check's nearer share as before, the capture's memory under its budgets. Then build 49's
-  cost: the characters' contact about 2.2 ms at the bar's rail in session 82 (the characters' and detail pixels' own
-  1.44 -> 3.62 ms), past its +0.94 offline. Tier 2 itself costs 0.09-0.14 ms (session 79); it ships on once the man's
+  anything does, the depth check's nearer share as before, the capture's memory under its budgets. Build 51 at the
+  bar's rail: the capture sequence's four long steps (contact 3, 1, 3, 1; `tools/step_costs.py`) for the contact's
+  cost (session 82 about 1.15 ms), the log's copies left out a scene. Tier 2 itself costs 0.09-0.14 ms (session 79); it ships on once the man's
   missing floor shadow is understood (not his caster flag: he casts in session 74's check images).
 - **The bar's offline scene (8760)** cuts its masked plants since 2026-12-05 (`KalmScene::CaptureMasks`); its numbers
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
@@ -53,6 +59,6 @@ name, a build or session number) and read only the part you need.
 - **After that:** the indoor cost (crowded hallway 43-47 fps at 4K, our passes ~10.6 ms of the GPU frame), then
   the release (stage 8), then the path-traced mode (stage 7).
 - **Last in-game session:** 82 (2026-12-05, build 49): contact shading at the bar's rail (the floor darker under
-  Cloud's soles, along the sofas' bases, under the stools; the characters' own not readable from the frames; the
-  user's eye not given); running round the bar the lamps fade as they should, but going in and out of the doors "a big
+  Cloud's soles, along the sofas' bases, under the stools; the characters' own not readable from the frames; to the
+  user Cloud's feet and the chair in front of him looked grounded); running round the bar the lamps fade as they should, but going in and out of the doors "a big
   instant shift": the scene unfit while dropped outdoor groups were built again (build 50).

@@ -46,6 +46,9 @@ class GiScene {
   // Set before Open: the frame's other environment chains (KalmScene::more_surveys, tools/export_chains_f8775.sh), so
   // that the scene holds the whole view; their materials' albedo and a masked chain's masks are captured too.
   std::vector<std::string> more_surveys;
+  // Set before Open: the shadow passes' draws reference (tools/dump_shadow_draws_f8760.sh), drawn in every frame as
+  // the game's shadow passes draw them, so that the TLAS holds what the game's does (its casters out of view too).
+  std::string shadow_draws;
 
   GiScene() = default;
   GiScene(const GiScene&) = delete;
@@ -67,7 +70,7 @@ class GiScene {
   int Open(char* const* paths, bool gbv) {
     std::string error;
     kalm.more_surveys = more_surveys;
-    if (!kalm.Open(paths[0], paths[1], paths[2], paths[3], gbv, &error)) {
+    if (!kalm.Open(paths[0], paths[1], paths[2], paths[3], gbv, &error, shadow_draws)) {
       std::printf("%s\n", error.c_str());
       return 2;
     }
@@ -120,14 +123,18 @@ class GiScene {
                   more_surveys.size(), drawn, static_cast<unsigned long long>(manager.stats().albedo_tiles),
                   static_cast<unsigned long long>(manager.stats().albedo_none), masks,
                   static_cast<unsigned long long>(manager.stats().masks_masked));
+    if (!shadow_draws.empty()) frames.shadow_draws = &kalm.shadow_draws;
     kalm.CheckWithDraws(8, true);
     if (frames.checks.empty()) {
       std::printf("no check\n");
       return 1;
     }
     traced = frames.checks.back();
-    std::printf("the scene: %u environment instances, %u character and prop instances; albedo tiles %u\n",
-                traced.instances, traced.draw_instances, manager.albedo_tiles());
+    const KalmScene::DrawInstanceCounts placed = kalm.CountDrawInstances(traced);
+    std::printf("the scene: %u environment instances, %u character and prop instances (in the TLAS %u: %u of them "
+                "where another of the same BLAS stands, %u more placed exactly as another BLAS is); albedo tiles %u\n",
+                traced.instances, traced.draw_instances, placed.active, placed.stacked, placed.alike,
+                manager.albedo_tiles());
     // The game's composite and SampleGI of the same frame.
     const std::filesystem::path dirs[] = {paths[9]};
     if (!dxc.Initialize(dirs, 1, &error) || !composite.Load(gpu, paths[6], &error) ||

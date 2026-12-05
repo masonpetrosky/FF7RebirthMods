@@ -154,6 +154,14 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
   // has no block, so a list that never runs leaves only inactive slots.
   const uint64_t table_at = uint64_t{tr} * kTableHalf + kBlockTableAt;
   memset(scene_tables_bytes_ + table_at, 0, 16);
+  // Build 51: a counter of the instances the gather leaves out as copies of one before them, read back with the slot.
+  Range copies;
+  if (!work_alloc_.Allocate(4, &copies)) copies = Range{};
+  Use(list, work_, &work->work, ListWork::State::kUav);
+  if (copies.bytes != 0) {
+    draws::RecordClearCounters(list, work_->GetGPUVirtualAddress(), copies.offset, 1);
+    compute::UavBarrier(list);
+  }
   Use(list, draw_instances_, &work->draw_instances, ListWork::State::kRead);
   Use(list, scene_instances_, &work->scene_instances, ListWork::State::kUav);
   list->SetComputeRootSignature(gather_root_);
@@ -161,10 +169,15 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
   list->SetComputeRootShaderResourceView(0, scene_tables_->GetGPUVirtualAddress() + table_at);
   list->SetComputeRootShaderResourceView(1, draw_instances_->GetGPUVirtualAddress());
   list->SetComputeRootUnorderedAccessView(2, scene_instances_->GetGPUVirtualAddress());
-  const uint32_t gather[2] = {first + environment, kSceneDrawSlots};
-  list->SetComputeRoot32BitConstants(3, 2, gather, 0);
+  list->SetComputeRootUnorderedAccessView(4, work_->GetGPUVirtualAddress());
+  const uint32_t gather[3] = {first + environment, kSceneDrawSlots, copies.bytes != 0 ? copies.offset : kNoWord};
+  list->SetComputeRoot32BitConstants(3, 3, gather, 0);
   list->Dispatch((kSceneDrawSlots + 63) / 64, 1, 1);
   compute::UavBarrier(list);
+  if (copies.bytes != 0) {
+    AddBulk(slot, Bulk::What::kSceneCopies, 0, 0, copies);
+    work_alloc_.Free(copies, frame_);
+  }
   const uint32_t total = environment + kSceneDrawSlots;  // the TLAS's instances, the unfilled slots inactive
   Use(list, scene_instances_, &work->scene_instances, ListWork::State::kRead);
   D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};

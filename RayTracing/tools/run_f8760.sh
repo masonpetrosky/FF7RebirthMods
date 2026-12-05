@@ -1,7 +1,8 @@
 #!/bin/sh
 . "$(dirname "$0")/no_game.sh"
 # probes_test on The Hold's bar capture 8760's whole view (session 73; tools/dump_f8760.sh, tools/export_chains_f8760.sh),
-# extra arguments passed on (--day-lamps captures/lights_f8760, --character-flares N, --pixel-tag N, --images <prefix>).
+# extra arguments passed on (--day-lamps captures/lights_f8760, --character-flares N, --pixel-tag N, --images <prefix>;
+# --shadow-draws captures/draws_shadow_f8760 for the game's scene, what its shadow passes draw too: build 51).
 cd "$(dirname "$0")/.." || exit 2
 D=$(dirname "$(grep '^DXC_EXE:FILEPATH=' build/CMakeCache.txt | cut -d= -f2)")
 C=captures

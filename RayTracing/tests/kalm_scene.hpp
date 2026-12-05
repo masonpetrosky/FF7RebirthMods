@@ -9,7 +9,9 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <cstring>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -150,6 +152,38 @@ class KalmScene {
     return masks;
   }
 
+  // The last check's scene's character and prop instances (after its environment's, `c`'s): those the TLAS holds
+  // (`active`: a BLAS, a mask), those with the BLAS and transform of one before them (`stacked`: the same section
+  // placed twice where it stands, as a prop drawn in the base pass and in shadow passes was before build 51), and
+  // those with only the transform of one before them (`alike`: another BLAS placed exactly so, as a mesh's other
+  // sections are).
+  struct DrawInstanceCounts {
+    uint32_t active = 0, stacked = 0, alike = 0;
+  };
+  DrawInstanceCounts CountDrawInstances(const capture::CheckResult& c) {
+    DrawInstanceCounts n;
+    if (manager.instances() == nullptr || c.draw_instances == 0) return n;
+    const size_t first = static_cast<size_t>(manager.instances_offset() / 64) + c.instances;
+    const std::vector<D3D12_RAYTRACING_INSTANCE_DESC> descs =
+        gpu.ReadArray<D3D12_RAYTRACING_INSTANCE_DESC>(manager.instances(), first + capture::Manager::kSceneDrawSlots);
+    std::set<std::vector<uint32_t>> seen, placed;
+    for (size_t i = first; i < descs.size(); ++i) {
+      const D3D12_RAYTRACING_INSTANCE_DESC& d = descs[i];
+      if (d.InstanceMask == 0 || d.AccelerationStructure == 0) continue;
+      ++n.active;
+      std::vector<uint32_t> key(14);
+      memcpy(key.data(), d.Transform, 48);
+      const bool same_place = !placed.insert(std::vector<uint32_t>(key.begin(), key.begin() + 12)).second;
+      key[12] = static_cast<uint32_t>(d.AccelerationStructure);
+      key[13] = static_cast<uint32_t>(d.AccelerationStructure >> 32);
+      if (!seen.insert(std::move(key)).second)
+        ++n.stacked;
+      else
+        n.alike += same_place;
+    }
+    return n;
+  }
+
   // Whether every masked draw of `d` has its mask copied.
   bool MasksIn(const FakeDraws& d) {
     for (const FakeDraw& f : d.draws)
@@ -158,13 +192,16 @@ class KalmScene {
   }
 
   // Checks (at most `rounds`) until one has the characters and props and, with `masks`, every masked draw's mask is in
-  // (the add-on copies a few a list, and draws are taken in a check's frame). Our passes' rays then trace the last
-  // check's TLAS, before more frames run (its characters' BLASes are still in their quarantine).
+  // (the add-on copies a few a list, and draws are taken in a check's frame; the shadow passes' too when the frames draw
+  // them). Our passes' rays then trace the last check's TLAS, before more frames run (its characters' BLASes are still
+  // in their quarantine).
   void CheckWithDraws(int rounds, bool masks) {
     for (int round = 0; round < rounds; ++round) {
       const size_t before = frames_->checks.size();
       frames_->Check("a check with the characters and props");
-      if (frames_->checks.size() > before && (masks ? MasksIn(draws) : frames_->checks.back().draw_instances != 0))
+      if (frames_->checks.size() > before &&
+          (masks ? MasksIn(draws) && (frames_->shadow_draws == nullptr || MasksIn(*frames_->shadow_draws))
+                 : frames_->checks.back().draw_instances != 0))
         break;
     }
     check(!frames_->checks.empty() && frames_->checks.back().draw_instances != 0,

@@ -44,6 +44,8 @@
 //   [--more-chains <survey reference>[,<survey reference>...]: the frame's other environment chains
 //   (tools/export_chains_f8775.sh; tests/gi_scene.hpp's more_surveys), so that the tests' scene holds the whole view;
 //   the market's: tools/export_chains_f7739.sh, its other inputs as its header says]
+//   [--shadow-draws <draws reference>: the shadow passes' character and prop draws in every frame too, so that the
+//   TLAS holds what the game's does (tools/dump_shadow_draws_f8760.sh)]
 //   [--too-near <cm>] [--behind-margin <spacings>]: probes build 8's settings (probes::Settings; 0 and 0.1 are build
 //   7's rules)
 //   [--ao-spacing <k>]: the AO's radius k times the probes' spacing (the add-on's ProbesAoSpacing, 1.0) wherever the
@@ -180,6 +182,8 @@ int main(int argc, char** argv) {
   uint32_t sample_mode = 0, steady_pairs = 1;
   float hysteresis = ff7rt::probes::Settings{}.hysteresis;
   std::vector<std::string> more_chains;
+  // --shadow-draws <draws reference>: the shadow passes' draws in every frame too (tests/gi_scene.hpp), as in game.
+  std::string shadow_draws;
   std::string lamps_dir;  // --lamps: the lamps' checks
   // --day-lamps <folder>: the lamps of tools/rdc_lights.py's folder given to every pass by day as the add-on gives
   // them (the nearest lamps::kMaxLamps), the probes', the reflections' and the references' (docs/plan.md, stage 6,
@@ -223,7 +227,8 @@ int main(int argc, char** argv) {
   // the same with each ray its own white noise (the rays before session 73's spread), the hits' lamps off, their sun
   // off, the sky off, the floor off and the far field off (which term the dots come from); then build 41's open
   // directions apart (8-16 directions, 2-3 rays; session 74, the faces blotched in motion). Every 16th environment pixel
-  // is reported too (what RR keeps history of), and each variant's pixel light pass timed (timestamps).
+  // is reported too (what RR keeps history of), and each variant's pixel light pass timed (timestamps), its second
+  // dispatch (the characters' and detail pixels' own, PixelLightExtra) apart as the add-on's log gives it.
   // With --images <prefix>: <prefix>_flares_<variant>.pfm, each pixel's share of frames past 4x its median (white 1),
   // and _spread_<variant>.pfm, its noise (its spread over the frames over its mean).
   uint32_t character_flares = 0;
@@ -404,6 +409,7 @@ int main(int argc, char** argv) {
         at = comma + 1;
       }
     }
+    if (std::string(argv[i]) == "--shadow-draws" && i + 1 < argc) shadow_draws = argv[++i];
     if (std::string(argv[i]) == "--steady-pairs" && i + 1 < argc)
       steady_pairs = std::clamp(static_cast<uint32_t>(std::atoi(argv[++i])), 1u, 256u);
     if (std::string(argv[i]) == "--sample-mode" && i + 1 < argc)
@@ -415,6 +421,7 @@ int main(int argc, char** argv) {
   }
   ff7rt::test::GiScene scene;
   scene.more_surveys = more_chains;
+  scene.shadow_draws = shadow_draws;
   if (const int setup = scene.Open(argv + 1, gbv); setup != 0) return setup;
   ff7rt::test::Gpu& gpu = scene.kalm.gpu;
   ff7rt::test::Checks& check = scene.kalm.check;
@@ -2356,9 +2363,9 @@ int main(int argc, char** argv) {
                 static_cast<size_t>(std::count(kind.begin(), kind.end(), 1)),
                 static_cast<size_t>(std::count(kind.begin(), kind.end(), 2)), character_flares);
     ID3D12QueryHeap* queries = nullptr;
-    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 3, 0};
     gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
-    ID3D12Resource* stamps = gpu.Uav(2 * 8);
+    ID3D12Resource* stamps = gpu.Uav(3 * 8);
     UINT64 ticks = 1;
     gpu.queue()->GetTimestampFrequency(&ticks);
     struct Variant {
@@ -2372,7 +2379,11 @@ int main(int argc, char** argv) {
       uint32_t contact = 0;  // details bits 26-27: 1 the environment's first hop meets the characters and props, 2 theirs
       uint32_t hits = 2;     // the hits a ray shades (the add-on's RrHits)
       uint32_t open_tests = 0;  // the directions asked whether they are open (details bits 28-31 x 4; 0: 2 x lookups)
+      uint32_t more = 0;        // further details bits: kAddonDetail, the add-on's detail pixels (its DetailBits)
     };
+    // The add-on's detail pixels (addon_passes.cpp, DetailBits, at the ini's defaults): RrDetailRays 2 (bits 2-5),
+    // RrDetailNormal 0.95 (bits 8-15, 242; the tests' 0 is 0.8, fewer of them).
+    constexpr uint32_t kAddonDetail = 2u << 2 | 242u << 8;
     const Variant variants[] = {{"as the add-on runs it", "game", 0, true},
                                 {"each ray its own white noise (before build 40)", "white", 0, true, true},
                                 {"without the floor", "nofloor", 0, false},
@@ -2394,7 +2405,15 @@ int main(int argc, char** argv) {
                                 {"contact, 8 lookups, 16 tests", "contact3l8t16", 0, true, false, 2, 3, 3, 2, 16},
                                 {"contact, 8 lookups, 24 tests", "contact3l8t24", 0, true, false, 2, 3, 3, 2, 24},
                                 {"contact, 8 lookups, 12 tests", "contact3l8t12", 0, true, false, 2, 3, 3, 2, 12},
-                                {"contact, 4 lookups, 24 tests", "contact3l4t24", 0, true, false, 1, 3, 3, 2, 24}};
+                                {"contact, 4 lookups, 24 tests", "contact3l4t24", 0, true, false, 1, 3, 3, 2, 24},
+                                // The add-on's own form (build 49's defaults, its detail pixels as DetailBits gives them),
+                                // with its contact 3, 1 and 0 (session 82's steps) and with 12 tests.
+                                {"the add-on's form (build 49)", "addon3", 0, true, false, 3, 3, 3, 2, 0, kAddonDetail},
+                                {"the add-on's form, the environment's contact alone", "addon1", 0, true, false, 3, 3, 1, 2,
+                                 0, kAddonDetail},
+                                {"the add-on's form, no contact", "addon0", 0, true, false, 3, 3, 0, 2, 0, kAddonDetail},
+                                {"the add-on's form, 12 tests", "addon3t12", 0, true, false, 3, 3, 3, 2, 12,
+                                 kAddonDetail}};
     if (!images.empty()) {  // which pixels the means below hold: 1 a character's or prop's, 2 skin, 3 the environment's
       std::vector<float> kinds(pixels * 3, 0.0f);
       for (size_t k = 0; k < who.size(); ++k)
@@ -2409,7 +2428,7 @@ int main(int argc, char** argv) {
       const size_t n = who.size();
       std::vector<float> values(size_t{character_flares} * n);
       bool ok = true;
-      double ms = 0;
+      double ms = 0, extra_ms = 0;
       for (uint32_t f = 0; f < 32 + character_flares && ok; ++f) {
         std::vector<uint8_t> frame_out;
         ff7rt::gi::LightInputs gi = game_in;
@@ -2417,19 +2436,30 @@ int main(int argc, char** argv) {
         ok = sample.Run(sample.shader(), &frame_out, &error, [&](ID3D12GraphicsCommandList* list) {
           ff7rt::probes::RecordBegin(list);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-          ff7rt::probes::RecordPixelLight(list, gi, 1, v.hits, 0, v.rays, 3, v.floor,
-                                          v.diag << 16 | (v.white ? 0x40u : 0u) | v.lookups << 22 | v.contact << 26 |
-                                              (v.open_tests / 4) << 28);
+          struct Between {
+            ID3D12GraphicsCommandList* list;
+            ID3D12QueryHeap* queries;
+          } between = {list, queries};
+          ff7rt::probes::RecordPixelLight(
+              list, gi, 1, v.hits, 0, v.rays, 3, v.floor,
+              v.diag << 16 | (v.white ? 0x40u : 0u) | v.lookups << 22 | v.contact << 26 | (v.open_tests / 4) << 28 |
+                  v.more,
+              [](void* c) {
+                auto* b = static_cast<Between*>(c);
+                b->list->EndQuery(b->queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+              },
+              &between);
           ff7rt::compute::UavBarrier(list);
-          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 2);
           if (v.floor) ff7rt::probes::RecordFloor(list, gi, f == 0);
           ff7rt::probes::RecordEnd(list);
-          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, stamps, 0);
         });
         if (!ok) std::printf("  %s: %s\n", v.what, error.c_str());
         if (!ok || f < 32) continue;
-        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
-        ms += static_cast<double>(t[1] - t[0]) * 1000.0 / static_cast<double>(ticks) / character_flares;
+        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 3);
+        ms += static_cast<double>(t[2] - t[0]) * 1000.0 / static_cast<double>(ticks) / character_flares;
+        extra_ms += static_cast<double>(t[2] - t[1]) * 1000.0 / static_cast<double>(ticks) / character_flares;
         frame_out = sample.UavTexels(1);  // B
         float* row = values.data() + size_t{f - 32} * n;
         for (size_t k = 0; k < n; ++k) {
@@ -2491,8 +2521,9 @@ int main(int argc, char** argv) {
       }
       const double total = light_sum[0] / std::max(1.0, frames_n[0]) * double(n);
       if (v.diag == 0 && v.floor && !v.white && v.lookups == 0) game_sum = total;
-      std::printf("  %s: the characters' light %.4fx the add-on's; the pixel light pass %.3f ms\n", v.what,
-                  game_sum > 0 ? total / game_sum : 0.0, ms);
+      std::printf("  %s: the characters' light %.4fx the add-on's; the pixel light pass %.3f ms (the characters' and "
+                  "detail pixels' own %.3f)\n",
+                  v.what, game_sum > 0 ? total / game_sum : 0.0, ms, extra_ms);
       for (int t = 0; t < 3; ++t)
         std::printf("    %s: pixel frames past 2x their median %.3f%%, 4x %.3f%%, 8x %.3f%%; the light past 4x %.1f%%; "
                     "each pixel's noise %.3f at the median, %.3f at the 90th, %.3f at the 99th\n",

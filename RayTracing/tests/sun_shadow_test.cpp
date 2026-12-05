@@ -353,6 +353,12 @@ int main(int argc, char** argv) {
                                           "game: " + std::to_string(newly - newly_game) + " of " +
                                           std::to_string(newly));
     check(lost == 0, "pixels shadowed without the shadow passes' casters and lit with them: " + std::to_string(lost));
+    // Build 51: a prop the base pass and the cascades both draw is placed once (scene_gather.hlsl leaves the copies out).
+    const ff7rt::test::KalmScene::DrawInstanceCounts placed = kalm.CountDrawInstances(checks.back());
+    std::printf("  in the check's TLAS %u of them, %u where another of the same BLAS stands\n", placed.active,
+                placed.stacked);
+    check(placed.active != 0 && placed.stacked == 0,
+          "copies of an instance in the check's scene: " + std::to_string(placed.stacked));
     // What they change against the game's shadows (pixels facing the sun).
     uint64_t missed[2] = {}, false_shadows[2] = {};
     for (size_t i = 0; i < ours.size(); ++i) {

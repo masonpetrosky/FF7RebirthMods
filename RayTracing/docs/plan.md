@@ -1754,7 +1754,8 @@ run round The Hold's bar, in and out of its doors.
   8.7%; the environment's alone 16.9% and 7.0%): a soft dark patch beside and under each of Cloud's soles (none: the
   floor round the boots evenly lit; the game's: a thin dark line under the right sole), the floor along the sofas'
   bases, slightly under the stools. The characters' own contact cannot be read from these frames (they move between
-  the steps, past the A/A spread on every character). The user's eye on it: not given.
+  the steps, past the A/A spread on every character). The user's eye on it (asked after the session whether Cloud's
+  feet and the chair in front of him looked grounded): "Yes".
 - The cost at the spot: our GPU time 13.9 ms, the pixel light 7.2 (session 81 at the rail: 11.9 and 5.1), nearly all
   of it the characters' and detail pixels' own (3.6 ms, was 1.44): build 49's characters' contact costs about 2.2 ms
   here, past its +0.94 offline (8760, 17% of the view people). After the run, at the doors: 15.2-15.4 ms, the pixel
@@ -1810,6 +1811,47 @@ run round The Hold's bar, in and out of its doors.
   chain 2298's) 4 kept, then for room one a present, 2438's last, the 12 groups in view in use throughout; D kept 300
   frames, dropped at 400 for age. Under GBV too. (3) The suite with GBV: all 28 pass; the baseline differs in the
   Capture line's wording alone, and keep_test is new; saved.
+
+*Build 49's cost in game (2026-12-05, after build 50; `captures/f8760_runs/b51/`).* Session 82's "about 2.2 ms" for
+the characters' contact against +0.94 offline compared unlike things:
+- 2.2 was the characters' and detail pixels' own pass at the rail against session 81's there (1.44 -> 3.62 ms), and
+  it holds both of build 49's changes. The 24 open tests run with the contact off too. Session 82's own steps (5 s
+  windows split by the steps' times, `captures/session82/ReShade.log`): the contact on 3.62 ms, the environment's alone
+  about 2.47, none about 2.37-2.48. So the characters' contact costs about 1.15 ms in game, the open tests the rest.
+- The +0.94 was build 49 against build 48's form in the flares test, whose detail pixels are not the add-on's (3 rays
+  and a 0.8 normal threshold; the add-on's DetailBits gives 2 and 0.95). The flares test now has the add-on's form
+  (`addon3`, `addon1`, `addon0`, `addon3t12`) and times the second dispatch apart, as the add-on's log does: 2.625,
+  2.095 and 2.085 ms (12 tests 1.919). So offline the characters' contact is +0.53 ms, the rest 2.09 ms; in game
+  2.2x and 1.15x of those.
+- What the game's scene has that the offline one lacked: what its shadow passes draw. Session 82's TLASes held 995
+  character and prop instances, the offline scene 404 (the camera's draws alone). The bar's shadow-pass draws exported
+  (`tools/dump_shadow_draws_f8760.sh`, 2,049 draws; `probes_test --shadow-draws`, `tests/gi_scene.hpp`): 963
+  instances, and 165 of them stand where another instance of the same BLAS stands (the scene line counts them). A
+  character drawn again is taken once (build 3 (1)), a prop was not: each draw placed its instances again (one mesh
+  drawn 38 times in the shadow passes). A ray near such a prop went through every copy. With them the characters'
+  contact cost 0.82 ms offline (2.724 against 1.871 and 1.944), 1.4x in game, as the rest of the pass.
+
+*Build 51 (2026-12-05): a prop placed once.* The scene's gather (`scene_gather.hlsl`) leaves out an instance that is
+the same as one before it in the scene (its BLAS, transform, InstanceID and mask: a section drawn again where it
+stands) and counts it; the log's Characters and props line gives the copies left out in the window's scenes and the
+last scene's. Checks:
+- Offline on 8760 with its shadow passes' draws: no instance where another of the same BLAS stands (165 before), the
+  others all still there (798), the light the same (the characters' and the pixel pass's), the characters' contact
+  back to the camera-only scene's cost (+0.53 ms, within 0.1).
+- The suite under GBV: what it printed, but for the new counts.
+- In game (session 83): the log's copies at the bar (expected about the 165 here a scene), the characters' and
+  detail pixels' own pass at the rail below session 82's 3.62 ms, the scenes' time (scenes at the light draws, 0.22
+  ms) no higher.
+- Built (2026-12-05): `scene_gather.hlsl` (`Before`: each instance against those before it in the scene, the BLAS
+  compared first), its counter in the work buffer read back with the scene's slot (`Bulk::What::kSceneCopies`), the
+  log's count; the tests' scene line counts the TLAS's instances, those stacked and those placed as another BLAS is
+  (`KalmScene::CountDrawInstances`), and `sun_shadow_test` fails if Kalm's scene with its cascades' casters has a
+  stacked one. Checks: (1) 8760 with its shadow passes' draws: 798 in the TLAS, none stacked (963 and 165 before); 393
+  placed as another BLAS is (a mesh's other sections; no shadow draw takes another level of detail, `docs/recon.md`).
+  (2) Three rounds alternating build 51's gather with one keeping the copies (`captures/f8760_runs/b51/ab/`, the second
+  and third steady): the characters' and detail pixels' own pass 2.26 ms against 2.47-2.51, the whole pixel pass
+  5.29-5.30 against 5.62-5.66; the characters' contact +0.50 ms against +0.68-0.72 (the camera's draws alone: +0.53).
+  The characters' light the same (copies give the same hits: the same triangles and InstanceID). (3) The suite with GBV: all 28 pass; the baseline differs only in the scene lines' new counts (Kalm: 137 in the TLAS, none stacked, 99 placed as another BLAS is) and the sun test's new line (213 with the cascades' casters, none stacked); saved.
 
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a

@@ -416,6 +416,8 @@ class Manager {
     // list never submitted, or no scene could be built).
     uint64_t scene_environments = 0, scene_tlases = 0, scene_no_globals = 0, scene_no_tables = 0, late_draw_lists = 0;
     uint64_t scene_draws_over = 0;  // scenes with more character and prop instances submitted than kSceneDrawSlots
+    // Build 51: instances left out of a scene as copies of one before them (scene_gather.hlsl), in the scenes read back.
+    uint64_t scene_copies = 0, scenes_counted = 0;
     // Environment groups left out of a scene: their control points past Settings::max_instances, or their prefabs'
     // table past the region's room (counted per scene and group).
     uint64_t scene_groups_left_out = 0;
@@ -718,7 +720,7 @@ class Manager {
   enum class Purpose : uint8_t { kSurvey, kCut, kBlas, kCheck, kDraws, kScene };  // kScene: only its timings
   struct Bulk {
     enum class What : uint8_t {
-      kPrefabs, kTriangles, kRuns, kImage, kDrawCounters, kMaskList, kGroupGuards, kAlbedoList
+      kPrefabs, kTriangles, kRuns, kImage, kDrawCounters, kMaskList, kGroupGuards, kAlbedoList, kSceneCopies
     } what = What::kPrefabs;
     uint64_t fingerprint = 0;
     uint32_t serial = 0;         // triangles and runs: the generation
@@ -941,6 +943,7 @@ class Manager {
   ID3D12RootSignature* instance_root_ = nullptr;
   ID3D12PipelineState* instance_pso_ = nullptr;
   ID3D12RootSignature* gather_root_ = nullptr;  // a scene's characters and props (scene_gather.hlsl)
+  uint32_t last_scene_copies_ = 0;  // the copies the last scene read back left out (build 51)
   ID3D12PipelineState* gather_pso_ = nullptr;
   ID3D12RootSignature* check_root_ = nullptr;
   ID3D12PipelineState* check_clear_ = nullptr;

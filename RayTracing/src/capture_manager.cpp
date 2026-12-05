@@ -319,12 +319,13 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5, 0, volatile_data)},
                                   "check", error);
   // The scene's characters and props (scene_gather.hlsl): its block table (written at its list's submission), the
-  // draw ring, the scenes' instances; the first slot and the slots.
+  // draw ring, the scenes' instances; the first slot, the slots and the copies' counter (build 51) in the work buffer.
   gather_root_ = compute::MakeRootSignature(device,
                                    {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
                                     compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, volatile_data),
                                     compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
-                                    compute::RootConstants(0, 0, 2)},
+                                    compute::RootConstants(0, 0, 3),
+                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data)},
                                    "gather", error);
   gather_pso_ = compute::MakePipeline(device, gather_root_, kSceneGather, sizeof(kSceneGather), "gather", error);
   // The sections' albedo (section_albedo.hlsl): the slots to clear, the slots, the constants.
@@ -1241,6 +1242,12 @@ void Manager::Process(uint32_t slot) {
       if (s.table_region != kNoWord) free_table_regions_.push_back(s.table_region);
       // Build 3 (7b): per group, its control points placed nowhere for not being a rigid placement; named.
       for (const Bulk& b : s.bulk) {
+        if (b.what == Bulk::What::kSceneCopies && b.readback.bytes >= 4) {  // build 51: copies left out of the scene
+          memcpy(&last_scene_copies_, bulk_bytes_ + b.readback.offset, 4);
+          stats_.scene_copies += last_scene_copies_;
+          ++stats_.scenes_counted;
+          continue;
+        }
         if (b.what != Bulk::What::kGroupGuards) continue;
         for (size_t k = 0; k < s.guard_groups.size() && (k + 1) * 4 <= b.readback.bytes; ++k) {
           uint32_t count = 0;
@@ -1726,7 +1733,9 @@ std::vector<std::string> Manager::Report() {
              "character already taken in its frame %llu, of non-casters with no check wanted %llu. Scenes: "
              "environment instances written "
              "%llu, TLASes built %llu (the last: %u environment and %u character and prop instances), with more "
-             "character and prop instances than their %u slots %llu; environment groups left out for want of room "
+             "character and prop instances than their %u slots %llu; instances left out as copies of one placed before "
+             "them in their scene (build 51) %llu in %llu scenes read back, the last %u; environment groups left out "
+             "for want of room "
              "(room for %u instances) %llu; with no base "
              "pass $Globals yet %llu, no free table region %llu; character and prop lists submitted after their view's "
              "scene %llu. Checks against the sun's scene %llu, against their own %llu, dropped %llu.",
@@ -1740,7 +1749,9 @@ std::vector<std::string> Manager::Report() {
              d(n.draws_shadow, o.draws_shadow), d(n.draws_repeated, o.draws_repeated),
              d(n.draws_noncasting_left_out, o.draws_noncasting_left_out),
              d(n.scene_environments, o.scene_environments), d(n.scene_tlases, o.scene_tlases), last.environment,
-             last.draws, kSceneDrawSlots, d(n.scene_draws_over, o.scene_draws_over), settings_.max_instances,
+             last.draws, kSceneDrawSlots, d(n.scene_draws_over, o.scene_draws_over),
+             d(n.scene_copies, o.scene_copies), d(n.scenes_counted, o.scenes_counted), last_scene_copies_,
+             settings_.max_instances,
              d(n.scene_groups_left_out, o.scene_groups_left_out),
              d(n.scene_no_globals, o.scene_no_globals), d(n.scene_no_tables, o.scene_no_tables),
              d(n.late_draw_lists, o.late_draw_lists), d(n.checks_sun_scene, o.checks_sun_scene),
