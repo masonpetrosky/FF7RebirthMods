@@ -1,4 +1,5 @@
 #!/bin/sh
+. "$(dirname "$0")/no_game.sh"
 # probes_test on the market capture 7739's whole view (tools/dump_f7739.sh, tools/export_chains_f7739.sh), extra
 # arguments passed on (--images <prefix>, --day-lamps captures/lights_f7739, --sky r g b, --reflections <prefix>).
 cd "$(dirname "$0")/.." || exit 2

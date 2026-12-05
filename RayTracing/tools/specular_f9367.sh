@@ -1,4 +1,5 @@
 #!/bin/sh
+. "$(dirname "$0")/no_game.sh"
 # Stage 6's reflections indoors on capture 9367 (docs/plan.md, "Reflections indoors"): the path-traced specular
 # reference, ours, the game's (the composite run offline), compared per tile by tools/specular_compare.py.
 # specular_f9367.sh <out prefix> [probes_test arguments, e.g. --lamps captures/lights_f9367]; the sky the installed

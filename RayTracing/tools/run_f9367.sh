@@ -1,4 +1,5 @@
 #!/bin/sh
+. "$(dirname "$0")/no_game.sh"
 # probes_test on the lamp-lit capture 9367's whole view (tools/dump_f9367.sh, tools/export_chains_f9367.sh), extra
 # arguments passed on (--reflections <prefix>, --lamps captures/lights_f9367, --light-only <prefix>, --sky r g b).
 cd "$(dirname "$0")/.." || exit 2

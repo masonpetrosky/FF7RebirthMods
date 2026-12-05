@@ -78,6 +78,11 @@ struct Settings {
 // The buffers for `max_updated` probes a frame of up to `max_rays` rays (the rays' buffer), the pipelines.
 bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, std::string* error);
 void Shutdown();
+// Build 46: whether the lamps' ring (UploadLamps) is in video memory, a GPU upload heap (Resizable BAR), where the rays
+// read it fast; else system memory, as before (session 80: a crowd of lamps cost 3 ms more there). The tests'
+// SetLampsInSystemMemory(true), before Initialize, keeps them in system memory.
+bool LampsInVideoMemory();
+void SetLampsInSystemMemory(bool system);
 bool ready();
 
 // The probes `settings` updates a frame (every cascade).

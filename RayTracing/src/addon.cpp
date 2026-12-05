@@ -456,9 +456,13 @@ void OnInitDevice(device* dev) {
   if (g_gi_enabled && ProbesMode() && !g_probes_ready) {
     std::string probes_error;
     if (ff7rt::probes::Initialize(native, ff7rt::probes::UpdatedCount(g_probe_settings), g_probe_settings.rays,
-                                  &probes_error))
+                                  &probes_error)) {
       g_probes_ready = true;
-    else
+      text += ff7rt::probes::LampsInVideoMemory()
+                  ? "; the lamps in video memory (a GPU upload heap)"
+                  : "; the lamps in system memory (no GPU upload heap: Resizable BAR off or an older D3D12), slower "
+                    "where many are kept";
+    } else
       text += "; the probes not available: " + probes_error;
   }
   // Whether our scene fits the view (scene_fit.hpp): our sun, AO and ambient passes read its verdict on the GPU.

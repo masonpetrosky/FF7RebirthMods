@@ -1544,6 +1544,42 @@ any random number or ray, so a hit's sum and its random sequence are as before.
   pixel pass the same in the first half minute as after it, and the log's grid line (entries, coarsened, none). Then
   lamp 36035's contact lines in capture 8760; Tier 2 can ship on once the man's floor shadow is understood.
 
+*Session 80 (2026-12-05, build 45, `captures/session80/`: the log and its `timeline.txt`).* Upstairs at The Hold's
+bar a minute, then down to the bar's floor and still for 7 minutes. Upstairs the pixel pass 4.58-4.76 ms (235 lamps
+drawn, 266 kept). The walk (12:17:25-12:17:45) took the kept lamps to 512, the list's most (`max_kept`), 282 of them
+not drawn; the pixel pass 4.64, 5.52, 7.03, 8.27 ms over the walk's 5 s windows, then 7.74, 7.63, 7.56 standing still,
+6.76 and 5.25 as the 282 left after their 30 s (12:18:03-12:18:13: 104 and 186 dropped), and 4.85-5.05 for the 7
+minutes after. The gone lamps (299 at the end) cost nothing now (build 45); the half minute's 2.7 ms were the lamps kept
+out of view, live. The grid: at most 7,180 entries, 74 lamps in a cell, cells up to 467 cm; never coarsened, never
+none.
+- Offline, what a ray's hit loops over (`lamps_test`, points through 9367's lamps): a point's cell lists 7.7 lamps, 0.8
+  of which light it; cells 8 times finer (32,768) 5.0, 16 times 4.0; a cone test (a cell's bounding sphere against a
+  spot's cone) as well, 3.9 at 8 times. The lists are long, but no finer grid shortens them much.
+- Offline, the cost (`probes_test` on 9367, the RR form's light with the floor, `captures/f9367_runs/s80_*.txt`): no
+  lamps 2.62 ms; its 130 lamps 3.10 (3.14 again); with 390 near-dark live copies beside them (`--gone-lamps 3
+  --gone-live`, 520 live) 6.94. The lamps' ring is an upload heap, system memory: with the ring in a GPU upload heap
+  (video memory the CPU writes, Resizable BAR) the 130 cost the same 3.10 but the 520 3.89; cells 8 times finer 3.32
+  and 7.61 from system memory, 3.68 for the 520 from video memory. The light the same to the last digit in each pair.
+  A crowd of lamps cost its reads across PCIe, not its loop.
+- Two runs of `tools/run_f9367.sh` were first made with the game still running (21.8 ms where 3.1 is right): useless.
+  `tools/no_game.sh` now stops every script that runs the offline tests while the game runs (`ALLOW_GAME=1` to run one
+  that times nothing).
+
+*Build 46 (2026-12-05): the lamps in video memory.* The lamps' ring (`probes::UploadLamps`: the lamps and their grid,
+128 slots) is a GPU upload heap where the device has one (D3D12 options 16, `GPUUploadHeapSupported`: Resizable BAR on
+and a D3D12 of Agility SDK 1.613 or later; the game ships 1.614.1), else an upload heap as before; the log's Device
+line says which (`probes::LampsInVideoMemory`). The CPU writes it as before; nothing else changes. `probes_test
+--lamps-system-memory` keeps the old ring, for its cost.
+- The suite (`tools/run_tests.sh --gbv`, GPU-based validation): 27 of 27; every output as the baseline but the probes
+  test's new line, "the lamps' ring: in video memory"; saved anew.
+- 9367 (`captures/f9367_runs/b46_*.txt`), the RR form's light with the floor: its 130 lamps 3.20, 3.07, 3.05 ms from
+  video memory against 3.11, 3.57, 3.11 from system memory, interleaved (without the floor 2.94-3.12 against 3.00-3.01):
+  the same within the runs' spread; with the 390 near-dark copies 3.87 against 6.99. The light the same to the last
+  digit (the sums over the bake's 1.834x and 1.861x in both).
+- Next (session 81, build 46): the same walk, upstairs at The Hold's bar a minute, down to the bar's floor, still a
+  minute: the pixel pass through the walk near the 4.9 ms it settles at (build 45: 8.27 at the worst), and the log's
+  Device line says video memory.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
@@ -4822,7 +4858,9 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
 
 **Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
 
-**Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK.
+**Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK. Before it: the
+lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each
+frame, where build 46 leaves it in system memory (session 80: a crowd of lamps 3 ms slower there).
 
 ## Risks
 

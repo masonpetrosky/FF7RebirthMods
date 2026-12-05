@@ -1,4 +1,5 @@
 #!/bin/sh
+. "$(dirname "$0")/no_game.sh"
 # Runs every offline test (docs/plan.md says what each one checks) on the Kalm capture's dumps in captures/, after
 # build.ps1. Each test's whole output goes to build/test_output/<name>.txt and its last line is printed here with its
 # exit code. Extra arguments go to the sun, AO, albedo, manager and masked scene tests (--gbv: GPU-based validation, as

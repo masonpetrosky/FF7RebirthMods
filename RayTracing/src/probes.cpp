@@ -113,8 +113,11 @@ ID3D12Resource* g_distance = nullptr;
 ID3D12Resource* g_state = nullptr;
 ID3D12Resource* g_constants = nullptr;
 uint8_t* g_constants_mapped = nullptr;
-// The lamps' upload ring: kLampSlots slots, each lamps::kMaxGiven lamps and their grid (lamps::BuildGrid) after them.
+// The lamps' upload ring: kLampSlots slots, each lamps::kMaxGiven lamps and their grid (lamps::BuildGrid) after them;
+// in video memory where the device has a GPU upload heap (build 46), else in system memory.
 ID3D12Resource* g_lamps = nullptr;
+bool g_lamps_in_video_memory = false;
+bool g_lamps_system_memory_asked = false;  // SetLampsInSystemMemory
 uint8_t* g_lamps_mapped = nullptr;
 uint32_t g_lamps_next = 0;
 constexpr uint32_t kLampSlots = 128;
@@ -292,8 +295,23 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
                                 D3D12_RESOURCE_STATE_COMMON);
   g_constants = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kConstantSlots} * 256,
                                     D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-  g_lamps = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, kLampSlots * kLampSlotBytes, D3D12_RESOURCE_FLAG_NONE,
-                                D3D12_RESOURCE_STATE_GENERIC_READ);
+  // Build 46: the lamps' ring in video memory the CPU writes (a GPU upload heap: Resizable BAR) where the device has
+  // one, in system memory (an upload heap) where not. A ray's hit reads every lamp of its cell, and from system memory
+  // each read crossed PCIe (session 80: 9367's pixel pass with 520 lamps given 6.94 ms, 3.89 from video memory, the
+  // light the same; 130 alone 3.10 either way).
+  D3D12_FEATURE_DATA_D3D12_OPTIONS16 options16 = {};
+  g_lamps_in_video_memory =
+      !g_lamps_system_memory_asked &&
+      SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options16, sizeof(options16))) &&
+      options16.GPUUploadHeapSupported;
+  if (g_lamps_in_video_memory)
+    g_lamps = compute::MakeBuffer(device, D3D12_HEAP_TYPE_GPU_UPLOAD, kLampSlots * kLampSlotBytes,
+                                  D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+  if (g_lamps == nullptr) {
+    g_lamps_in_video_memory = false;
+    g_lamps = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, kLampSlots * kLampSlotBytes,
+                                  D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+  }
   void* mapped = nullptr;
   void* lamps_mapped = nullptr;
   if (g_rays == nullptr || g_irradiance == nullptr || g_distance == nullptr || g_state == nullptr ||
@@ -388,6 +406,9 @@ D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, 
   memcpy(g_lamps_mapped + slot * kLampSlotBytes + count * sizeof(lamps::Lamp), g_grid.data(), g_grid.size());
   return g_lamps->GetGPUVirtualAddress() + slot * kLampSlotBytes;
 }
+
+void SetLampsInSystemMemory(bool system) { g_lamps_system_memory_asked = system; }
+bool LampsInVideoMemory() { return g_lamps != nullptr && g_lamps_in_video_memory; }
 
 ID3D12Resource* IrradianceBuffer() { return g_irradiance; }
 ID3D12Resource* StateBuffer() { return g_state; }

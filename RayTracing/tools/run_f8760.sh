@@ -1,4 +1,5 @@
 #!/bin/sh
+. "$(dirname "$0")/no_game.sh"
 # probes_test on The Hold's bar capture 8760's whole view (session 73; tools/dump_f8760.sh, tools/export_chains_f8760.sh),
 # extra arguments passed on (--day-lamps captures/lights_f8760, --character-flares N, --pixel-tag N, --images <prefix>).
 cd "$(dirname "$0")/.." || exit 2
