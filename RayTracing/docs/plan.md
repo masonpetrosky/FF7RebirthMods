@@ -1464,6 +1464,34 @@ offline path-traced reference traces the environment alone, so it cannot judge c
   anything wrong (eyes black in their sockets, speckles at the shadow's edge); the log's sun and AO GPU time with and
   without. Then the RrFarKey orbit at the bar.
 
+*Session 78 (2026-12-05, build 43, `captures/session78/`).* Build 43's faces A/B with the capture key (`faces_game`,
+`faces_cast`, `faces_game_again`, 16 still frames each; `tools/capture_run.py`, new, presses the key and waits for the
+log's "Capture done"; `tools/frame_capture.py` decodes) at three spots: The Hold's bar (`faces_bar`), townspeople in
+sunlight on the deck (`faces_sun`) and Cloud's face close in sunlight (`faces_cloud`); and the RrFarKey orbit at the bar
+(`orbit_far`).
+- Faces casting changes nothing that shows. Cast against the game's form, the mean |PQ difference| is 0.0045, 0.0194
+  and 0.0074 at the three spots; the A/A pair (game again against game) 0.0047, 0.0193 and 0.0076: all of it people and
+  the camera moving. Cloud's face up close: no nose, brow or cap shadow appears, and nothing goes wrong (no black eyes,
+  no speckles at a shadow's edge). Why: our shadow rays leave the skin 2-3 cm out (`NormalBias` 2 cm + 0.002 a cm,
+  `LightBias` 1 cm), about a nose's height, so a face's shadow on itself is lost; on the ground the heads add to
+  people's shadows only where the game leaves a whole head out, and the deck's crowd moved too much to show it. The
+  log's 5 s windows mix the states (a step is about half a second): no separate GPU time; the faces are 60 sections
+  against 45,000 instances. `FaceShadows` stays 0; the test key stays in the test sessions' ini.
+- RrFarKey orbit (build 41's open directions, build 40's four rays, build 41) on the two bartenders' faces the turn keeps
+  in view (the dark-skinned one and the brown-haired one; the blonde one goes behind the map at once). `orbit_faces.py`
+  now finds each spot again in each state: the switched state's turn ran up to 42 px off the first state's, its crops
+  half off the faces before. Flicker, build 41 / build 40's / build 41 again: the turn's frames 4-9 0.0099 / 0.0111 /
+  0.0118 (dark-skinned) and 0.0126 / 0.0117 / 0.0108 (brown-haired); frames 10-18 0.0138 / 0.0091 / 0.0183 and 0.0112 /
+  0.0094 / 0.0109; still after the turn (brown-haired) 0.0033 / 0.0049 / 0.0034. In the turn within the A/A spread;
+  still, build 41 a third quieter, as offline. By eye the same smooth faces in all three, the brown-haired one's fixed
+  cheek dots in all. Cost at the bar: their light at the pixels 4.14-4.18 ms with build 40's rays, 4.39-4.42 ms with
+  build 41's (+0.25 ms). Build 41 stays.
+- The brown-haired face's flicker in this turn's frames 4-9 (0.011-0.013) is above session 77's (0.006-0.010) at the
+  same spot and in the same form: within one recording the A/A pair spans up to 40%, and the bar's crowd differs; numbers
+  across recordings hold only to about that.
+- Next: Tier 2's unexplained +1.4 ms in the ambient light's pixel pass (session 72), before Tier 2 ships on; then lamp
+  36035's contact lines in capture 8760 (build 40's entry); the man's missing floor shadow stays open.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

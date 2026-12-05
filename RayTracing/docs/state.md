@@ -18,14 +18,12 @@ name, a build or session number) and read only the part you need.
   cascades' far field at its end; 3 traced rays among them bring what they meet within it. The same light (0.9999x),
   skin's noise a third of build 40's (0.182 -> 0.058 at the median, 0.370 -> 0.170 at the 99th), +0.5-0.6 ms in
   capture 8760 (characters and props 17% of the view). `docs/plan.md`, stage 3, after session 74.
-- **Next:** session 78: build 43's faces A/B with the capture key in sunlight and at The Hold's bar (`docs/plan.md`,
-  build 43's Next); an RrFarKey orbit at The Hold's bar (`--toggle rays40=0xDF`) on those faces: whether build 41's +0.5
-  ms shows on faces that now take its path. The man's missing floor shadow is not his caster flag (he casts in session
-  74's check images); still open. Then Tier 2's +1.4 ms in the ambient light's timing before Tier 2 ships on, and lamp
-  36035's false shadows in capture 8760.
+- **Next:** Tier 2's unexplained +1.4 ms in the ambient light's pixel pass (session 72: 4.2 -> 5.6 ms with Tier 2 on),
+  before Tier 2 ships on; then lamp 36035's contact lines in capture 8760 (build 40's entry in `docs/plan.md`). The
+  man's missing floor shadow is not his caster flag (he casts in session 74's check images); still open.
 - **After that:** the indoor cost (crowded hallway 43-47 fps at 4K, our passes ~10.6 ms of the GPU frame), then
   the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game session:** 77 (2026-12-05, build 42, The Hold's bar): every head is on the character path (F24) and
-  the brown-haired bartender's face is smooth in the turn (its flicker about half of session 76's in the turn's first
-  frames, the large patches gone); the characters' GPU time unchanged. Session 76 found the cause: those heads were
-  missing from our scene.
+- **Last in-game session:** 78 (2026-12-05, build 43): the faces casting (`FaceShadows`) changes nothing that shows at
+  the bar, in sunlight or on Cloud's face close (the difference no larger than the A/A pair; our rays' 2-3 cm biases
+  lose a face's shadow on itself), so it stays off; at the bar build 41's open directions against build 40's four rays:
+  the faces as smooth in the turn, a third quieter still, +0.25 ms; build 41 stays.
