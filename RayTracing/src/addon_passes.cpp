@@ -343,15 +343,18 @@ MadeAtSampleGi g_reflections_made = {"our reflections", "the game's reflections 
 
 // RecordPixelLight's `details` (probes.hpp): on with the characters' treatment, the view key's view, detail rays
 // (bits 2-5), each ray its own white noise (bit 6, g_rr_white), the threshold (bits 8-15), bits 16-21
-// term-isolation diagnostics (g_rr_diag), the characters' far field's lookups over 4 (bits 22-25, g_rr_far_lookups),
-// and the environment's first hop meeting the characters and props (bit 26, g_rr_contact).
+// term-isolation diagnostics (g_rr_diag), the characters' far field's lookups over 4 (bits 22-25, g_rr_far_lookups)
+// and their open directions' tests over 4 (bits 28-31, g_rr_open_tests),
+// and the first hop meeting the characters and props, the environment's (bit 26) and the characters' (bit 27,
+// g_rr_contact's bits 1 and 2).
 uint32_t DetailBits(bool characters) {
   uint32_t bits = (g_rr_diag.load(std::memory_order_relaxed) & 0x3Fu) << 16;
   if (g_rr_white.load(std::memory_order_relaxed)) bits |= 0x40u;
-  if (g_rr_contact.load(std::memory_order_relaxed)) bits |= 1u << 26;
+  bits |= (g_rr_contact.load(std::memory_order_relaxed) & 3u) << 26;
   if (!characters) return bits;
   if (g_rr_far_on.load(std::memory_order_relaxed))
-    bits |= (std::min(g_rr_far_lookups.load(std::memory_order_relaxed) / 4u, 15u)) << 22;
+    bits |= (std::min(g_rr_far_lookups.load(std::memory_order_relaxed) / 4u, 15u)) << 22 |
+            (std::min(g_rr_open_tests.load(std::memory_order_relaxed) / 4u, 15u)) << 28;
   if (g_rr_detail.load(std::memory_order_relaxed)) bits |= 1u;
   if (g_rr_detail_view.load(std::memory_order_relaxed)) bits |= 2u;
   bits |= (g_rr_detail_rays.load(std::memory_order_relaxed) & 15u) << 2;

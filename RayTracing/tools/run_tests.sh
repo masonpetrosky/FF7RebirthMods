@@ -100,7 +100,8 @@ r() {
 # Launch longest tests first (probes ~173s, gi ~93s, composite ~89s under --gbv) so all workers stay saturated.
 # Stage 5 step 2, revised after session 37: the probes on Kalm's whole view (its nine chains, tools/export_chains_f8775.sh:
 # against every bounce as the composite shows the light, steady, scrolling, cost; the probes' build 5's AO, build 6's
-# drift; build 48's contact shading, the RR form's light with the characters and props in its first hop).
+# drift; builds 48-49's contact shading, the RR form's light with the characters and props in its first hop, the
+# environment's and the characters' own).
 MORE=$C/survey_reference_f8775_c2642,$C/survey_reference_f8775_c2764,$C/survey_reference_f8775_c2875
 MORE=$MORE,$C/survey_reference_f8775_c3006,$C/survey_reference_f8775_c3129,$C/survey_reference_f8775_c3251
 MORE=$MORE,$C/survey_reference_f8775_c3466,$C/survey_reference_f8775_c3720

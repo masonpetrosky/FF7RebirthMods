@@ -569,6 +569,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
 #endif
   const float3 ray_origin = SafeRayOrigin(s);
   float3 sum = 0;
+  bool met_dynamic = false;  // a first hop met a character or prop (the contact): no fit sample of the floor below
   for (uint i = 0; i < rays; ++i) {
     uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(i ^ 0x7A11u))));
 #if PIXEL_GUIDED
@@ -629,17 +630,20 @@ float GuideFineShare(SurfaceRays s, uint k) {
                        first_normal, (samples_pitch & 0x4000000u) != 0 ? kStatic | kDynamic : kStatic, true, reach,
                        diag & 15u);
     open += first_t < 0 || first_t > kFloorOcclusion ? 1 : 0;
+    met_dynamic = met_dynamic || g_first_dynamic;
 #endif
   }
   float3 irradiance = sum / rays;
 #if !PIXEL_GUIDED && !GATHER_TAG && !ACCUMULATE
   if (floor_on) {
     const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
-    // The fit, on a 4 x 4 stride turning a frame: the bake minus our light, and our openness, into the cell's sums.
+    // The fit, on a 4 x 4 stride turning a frame: the bake minus our light, and our openness, into the cell's sums;
+    // not where a ray met a character or prop (build 49: the bake knows nothing of them, and their light or shade in
+    // the fit went onto the cell's other pixels).
     const float4 bake = EnvironmentIrradianceB[pixel];
     uint cell_i;
-    if ((id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && bake.a != 0 && pre_exposure > 0 &&
-        FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
+    if (!met_dynamic && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && bake.a != 0 &&
+        pre_exposure > 0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
       const float3 diff = clamp(bake.rgb / pre_exposure - irradiance, -kFloorClamp, kFloorClamp);
       if (all(isfinite(diff))) {
         const int3 q = int3(round(diff * kFloorScale));
@@ -721,32 +725,67 @@ float GuideFineShare(SurfaceRays s, uint k) {
   const uint far_samples = ((samples_pitch >> 22) & 15u) * 4u;
   const bool far_average = far_samples > 0 && reach > 0 && reach < max_distance && (diag & 8u) == 0;
   const bool white = (samples_pitch & 0x40u) != 0;  // tests (rr_white=1): each direction its own white noise
+  // Contact shading: the first hop within the reach meets the characters and props too (build 49: the characters'
+  // pixels by details bit 27; the detail pixels, environment pixels, by the environment's bit 26, build 48), so an arm
+  // by the body, a seated person's thighs, a rivet by a boot are shaded by what is near; past the reach the far field
+  // stays the environment's.
+  const bool contact = (samples_pitch & (channel != 0 ? 0x8000000u : 0x4000000u)) != 0;
+  const uint first_mask = contact ? kStatic | kDynamic : kStatic;
   const float3 ray_origin = SafeRayOrigin(s);
   float3 irradiance = 0;
   float open = 0;
+  // The bake's floor is fitted as if the characters and props were not there (the bake knows nothing of them) and
+  // reaches the pixel through what is open with them (build 49: fitted with the contact's closures, it put the light
+  // they took back onto the cell's open pixels, Kalm's characters 1.05x brighter at the median): fit_light and
+  // fit_open, the pixel's light and openness without them, or no fit sample (fit_skip) where those are unknown.
+  float3 fit_light = 0;
+  float fit_open = 0;
+  bool fit_skip = false;
+  // The fit's samples: a 4 x 4 stride turning a frame.
+  const bool fit_here = floor_on && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u);
   if (far_average) {
-    const uint m = max(far_samples, rays);
-    float3 near_sum = 0, far_sum = 0;
-    uint t = 0;
-    [loop] for (uint j = 0; j < m; ++j) {
+    // Build 49 (the characters' contact: a body closes many of its own directions). The light is the open share times
+    // the far field's mean over the open directions plus the closed share times what the closed ones meet, each part
+    // estimated apart: n directions (details bits 28-31 over 4; 0: 2m) over the hemisphere (RayDirectionStratified's
+    // lattice) ask whether they are open within the reach (any-hit rays, cheap beside the far field's exact lookups),
+    // which gives both shares and the floor's openness (within the reach: kFloorOcclusion's 1 m at RrCharacterReach's
+    // default); then up to m of the open ones look up the far field, and up to `rays` of the closed ones are traced for
+    // what they meet, each picked systematically through its kind from a random start. The same expectation as build
+    // 41's (m directions, a fixed `rays` of them traced), whose closed share came from whether those few met
+    // something: with the contact, the light's noise on skin doubled.
+    const uint m = min(max(far_samples, rays), 60u);
+    // Bits 28-31: n / 4 (0: 2m), at most 60 (RayDirectionStratified's lattices).
+    const uint n = min(max((samples_pitch >> 28) != 0 ? (samples_pitch >> 28) * 4u : 2 * m, m), 60u);
+    uint4 closed_bits = 0, static_bits = 0;
+    uint closed = 0, closed_static = 0;
+    [loop] for (uint j = 0; j < n; ++j) {
       const float3 direction = white ? RayDirectionWhite(s, pixel, frame ^ 0xFA4Bu, j)
-                                     : RayDirectionStratified(s, pixel, frame ^ 0xFA4Bu, j, m);
-      bool open_here;
-      if (t < rays && j == (t * m) / rays) {
-        ++t;
-        uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(j ^ 0x7A11u))));
-        float first_t;
-        float3 first_normal;
-        g_far_elsewhere = true;
-        near_sum += GatherRayAt(ray_origin, 0, direction, GATHER_HITS, sky, state, first_t, first_normal, kStatic, true,
-                                reach, diag & 15u);
-        g_far_elsewhere = false;
-        open += first_t < 0 || first_t > kFloorOcclusion ? 1 : 0;
-        open_here = first_t < 0;
-      } else {
-        open_here = FirstHopOpen(ray_origin, direction, reach, kStatic);
+                                     : RayDirectionStratified(s, pixel, frame ^ 0xFA4Bu, j, n);
+      // Closed, then (with the contact, at the floor's fit samples alone) whether the environment alone closes it too:
+      // a second test only there (at every closed direction it cost 0.35 ms more on 8760).
+      if (!FirstHopOpen(ray_origin, direction, reach, first_mask)) {
+        closed_bits[j >> 5] |= 1u << (j & 31u);
+        ++closed;
+        if (!contact || (fit_here && !FirstHopOpen(ray_origin, direction, reach, kStatic))) {
+          static_bits[j >> 5] |= 1u << (j & 31u);
+          ++closed_static;
+        }
       }
-      if (!open_here) continue;
+    }
+    uint4 open_bits = ~closed_bits;
+    [unroll] for (uint w = 0; w < 4; ++w)
+      open_bits[w] &= n >= (w + 1) * 32 ? 0xFFFFFFFFu : n > w * 32 ? (1u << (n - w * 32)) - 1 : 0u;
+    const uint opened = n - closed;
+    uint pick_state = Hash(pixel.x * 0x6C8E9CF5u ^ Hash(pixel.y * 0x7FEB352Du ^ Hash(frame * 0x846CA68Bu)));
+    float3 far_sum = 0;
+    const uint looked = min(m, opened);
+    const float far_start = looked < opened ? Random(pick_state) : 0;
+    [loop] for (uint t = 0; t < looked; ++t) {
+      const uint j = NthSetBit(open_bits, looked < opened ? min(uint((float(t) + far_start) * float(opened) / float(m)),
+                                                                 opened - 1)
+                                                          : t);
+      const float3 direction = white ? RayDirectionWhite(s, pixel, frame ^ 0xFA4Bu, j)
+                                     : RayDirectionStratified(s, pixel, frame ^ 0xFA4Bu, j, n);
       float3 far;
       if (!FarFieldAt(ray_origin, direction, reach, far)) {  // no cascade there: traced on, as GatherRayAt does
         uint state = Hash(pixel.x * 0x9E3779B9u ^ Hash(pixel.y * 0x85EBCA6Bu ^ Hash(frame * 0xC2B2AE35u ^ (j + 0xFA4Bu))));
@@ -757,7 +796,43 @@ float GuideFineShare(SurfaceRays s, uint k) {
       }
       far_sum += far;
     }
-    irradiance = near_sum / rays + far_sum / m;
+    float3 near_sum = 0, near_static_sum = 0;
+    uint near_static = 0;
+    const uint traced = min(rays, closed);
+    const float near_start = traced < closed ? Random(pick_state) : 0;
+    [loop] for (uint t = 0; t < traced; ++t) {
+      const uint j = NthSetBit(closed_bits, traced < closed ? min(uint((float(t) + near_start) * float(closed) /
+                                                                       float(rays)),
+                                                                  closed - 1)
+                                                            : t);
+      const float3 direction = white ? RayDirectionWhite(s, pixel, frame ^ 0xFA4Bu, j)
+                                     : RayDirectionStratified(s, pixel, frame ^ 0xFA4Bu, j, n);
+      uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(j ^ 0x7A11u))));
+      float first_t;
+      float3 first_normal;
+      g_far_elsewhere = true;
+      g_dynamic_ends = true;
+      const float3 met = GatherRayAt(ray_origin, 0, direction, GATHER_HITS, sky, state, first_t, first_normal,
+                                     first_mask, true, reach, diag & 15u);
+      g_far_elsewhere = false;
+      g_dynamic_ends = false;
+      near_sum += met;
+      if ((static_bits[j >> 5] & (1u << (j & 31u))) != 0) {
+        near_static_sum += met;
+        ++near_static;
+      }
+    }
+    const float3 far_mean = looked > 0 ? far_sum / float(looked) : 0;
+    const float3 near_mean = traced > 0 ? near_sum / float(traced) : 0;
+    irradiance = far_mean * (float(opened) / float(n)) + near_mean * (float(closed) / float(n));
+    open = float(opened) / float(n) * float(rays);  // the floor's openness below is open / rays
+    // Without the characters and props: the directions they close open (the far field's mean), the environment's
+    // closed ones what the traced among them met (or all the traced, none of them the environment's); unknown where
+    // they close some direction and no direction is open.
+    fit_open = float(n - closed_static) / float(n);
+    fit_light = far_mean * fit_open +
+                (near_static > 0 ? near_static_sum / float(near_static) : near_mean) * (float(closed_static) / float(n));
+    fit_skip = opened == 0 && closed > closed_static;
   } else {
     [loop] for (uint i = 0; i < rays; ++i) {
       uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(i ^ 0x7A11u))));
@@ -766,19 +841,21 @@ float GuideFineShare(SurfaceRays s, uint k) {
       // The pixel's rays spread over the hemisphere (build 40, session 73: the faces' dots); samples_pitch's bit 6
       // (tests, rr_white=1): each its own white noise, as before.
       const float3 direction = white ? RayDirectionWhite(s, pixel, frame, i) : RayDirectionStratified(s, pixel, frame, i, rays);
-      irradiance += GatherRayAt(ray_origin, 0, direction, GATHER_HITS, sky, state, first_t, first_normal, kStatic, true,
-                                reach, diag & 15u);
+      irradiance += GatherRayAt(ray_origin, 0, direction, GATHER_HITS, sky, state, first_t, first_normal, first_mask,
+                                true, reach, diag & 15u);
       open += first_t < 0 || first_t > kFloorOcclusion ? 1 : 0;
+      fit_skip = fit_skip || g_first_dynamic;  // a ray met a character or prop: no fit sample (as PixelLight's)
     }
     irradiance /= rays;
+    fit_light = irradiance;
+    fit_open = open / rays;
   }
   if (floor_on) {
     const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
     const float4 bake = EnvironmentIrradianceB[pixel];
     uint cell_i;
-    if ((id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && bake.a != 0 && pre_exposure > 0 &&
-        FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
-      const float3 diff = clamp(bake.rgb / pre_exposure - irradiance, -kFloorClamp, kFloorClamp);
+    if (fit_here && !fit_skip && bake.a != 0 && pre_exposure > 0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
+      const float3 diff = clamp(bake.rgb / pre_exposure - fit_light, -kFloorClamp, kFloorClamp);
       if (all(isfinite(diff))) {
         const int3 q = int3(round(diff * kFloorScale));
         const uint at = FloorSumsAt(cell_i, channel);
@@ -786,7 +863,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
         ScreenProbes.InterlockedAdd(at + 4, asuint(q.y));
         ScreenProbes.InterlockedAdd(at + 8, asuint(q.z));
         ScreenProbes.InterlockedAdd(at + 12, 1u);
-        ScreenProbes.InterlockedAdd(at + 16, uint(round(open / rays * 256)));
+        ScreenProbes.InterlockedAdd(at + 16, uint(round(fit_open * 256)));
       }
     }
     irradiance += FloorAt(world, channel) * (open / rays);

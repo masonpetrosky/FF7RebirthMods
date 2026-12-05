@@ -259,10 +259,12 @@ inline int g_rr_character_key = 0;
 // RrFloorKey switches it (0: none; F22 in the test sessions' ini).
 inline std::atomic<bool> g_rr_floor{true};
 inline int g_rr_floor_key = 0;
-// Build 48, contact shading (RrFormContact=1, the default; session 81's end: Cloud's feet and the chairs ungrounded):
-// the RR form's environment pixels' first hop meets the characters and props too, not the environment alone, so what
-// stands on a floor occludes its light and the floor's openness there (RecordPixelLight's details bit 26).
-inline std::atomic<bool> g_rr_contact{true};
+// Contact shading (RrFormContact, a mask; session 81's end: Cloud's feet and the chairs ungrounded): 1 (build 48) the RR
+// form's environment pixels' first hop meets the characters and props too, not the environment alone, so what stands
+// on a floor occludes its light and the floor's openness there (RecordPixelLight's details bit 26); 2 (build 49) the
+// characters' own pixels' first hop within their reach likewise (bit 27: an arm by the body, a seated person). 3, both,
+// the default.
+inline std::atomic<uint32_t> g_rr_contact{3};
 // Optional extra rays on static foreground/normal-jump detail pixels (RrFormDetail=0, the default since build 37d /
 // session 71: Builds 32-33 fixed the edge/rivet/palm leaks at the root, and keeping static pixels on one uniform 1-ray
 // reach=0 integrator eliminates all pole/rivet/character outlines while saving ~0.5 ms GPU time at 4K). RrDetailKey
@@ -291,6 +293,12 @@ inline std::atomic<bool> g_rr_white{false};
 // within it. The same light, skin's noise a third of build 40's (capture 8760), +0.6 ms there. 0: their rays alone,
 // as before (CaptureSequence toggle rr_far=N for an A/B).
 inline std::atomic<uint32_t> g_rr_far_lookups{12};
+// Build 49: RrCharacterOpenTests (0-60, a multiple of 4; 0, the default: twice RrCharacterFarLookups, 24) directions
+// asked whether they are open within the reach, of which RrCharacterFarLookups of the open ones take the far field and
+// RrCharacterRays of the closed ones are traced: the open and closed shares from all of them. With the characters'
+// contact (RrFormContact 2) 24 kept skin's noise at build 48's on 8760 for +0.94 ms there (+0.53 ms on Kalm); 12, 1.4x
+// the noise for +0.37 ms (CaptureSequence toggle open_tests=N for an A/B).
+inline std::atomic<uint32_t> g_rr_open_tests{0};
 // RrFarKey (tests; 223, VK_OEM_8, no key of a US keyboard, in the test sessions' ini; 0: none) switches the characters
 // between those open directions and build 40's form, their four rays alone (an open A/B in motion: the overlay's RR
 // form line names the state).

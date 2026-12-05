@@ -125,7 +125,10 @@ void OnReshadeOverlay(effect_runtime*) {
         if ((g_rr_effects & kRrAmbient) && !g_rr_restir.load(std::memory_order_relaxed) &&
             !(g_rr_guided.load(std::memory_order_relaxed) && rr_hits >= 2))
           line += std::string(g_rr_floor.load(std::memory_order_relaxed) ? ", the bake's level" : "") +
-                  (g_rr_contact.load(std::memory_order_relaxed) ? ", contact)" : ")");
+                  (g_rr_contact.load(std::memory_order_relaxed) == 3   ? ", contact)"
+                   : g_rr_contact.load(std::memory_order_relaxed) == 1 ? ", the environment's contact)"
+                   : g_rr_contact.load(std::memory_order_relaxed) == 2 ? ", the characters' contact)"
+                                                                        : ")");
         if (g_rr_form_key != 0) line += "   " + KeyName(g_rr_form_key);
         ImGui::TextUnformatted(line.c_str());
       } else if (g_rr_effects != 0 && g_rr_form_key != 0) {

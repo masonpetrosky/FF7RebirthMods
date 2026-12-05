@@ -224,7 +224,7 @@ bool CaptureGetToggle(const std::string& name, int* out) {
   } else if (name == "rr_floor") {
     *out = g_rr_floor.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "contact") {
-    *out = g_rr_contact.load(std::memory_order_relaxed) ? 1 : 0;
+    *out = static_cast<int>(g_rr_contact.load(std::memory_order_relaxed));
   } else if (name == "detail") {
     *out = g_rr_detail.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "detail_view") {
@@ -247,6 +247,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_rr_white.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "rr_far") {
     *out = static_cast<int>(g_rr_far_lookups.load(std::memory_order_relaxed));
+  } else if (name == "open_tests") {
+    *out = static_cast<int>(g_rr_open_tests.load(std::memory_order_relaxed));
   } else if (name == "quality") {
     *out = static_cast<int>(g_ambient_quality.load(std::memory_order_relaxed));
   } else if (name == "probes_test") {
@@ -292,7 +294,7 @@ bool CaptureSetToggle(const std::string& name, int value) {
   } else if (name == "rr_floor") {
     g_rr_floor = value != 0;
   } else if (name == "contact") {
-    g_rr_contact = value != 0;
+    g_rr_contact = static_cast<uint32_t>(value) & 3u;
   } else if (name == "detail") {
     g_rr_detail = value != 0;
   } else if (name == "detail_view") {
@@ -316,6 +318,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_white = value != 0;
   } else if (name == "rr_far") {
     g_rr_far_lookups = static_cast<uint32_t>(std::clamp(value, 0, 60) / 4 * 4);
+  } else if (name == "open_tests") {
+    g_rr_open_tests = static_cast<uint32_t>(std::clamp(value, 0, 60) / 4 * 4);
   } else if (name == "quality") {
     g_ambient_quality = static_cast<uint32_t>(std::clamp(value, 0, static_cast<int>(kQualities) - 1));
   } else if (name == "probes_test") {
@@ -1139,10 +1143,11 @@ void Initialize(HMODULE module) {
   g_rr_character_reach = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterReach", 3), 0, 7));
   g_rr_character_key = std::clamp(ReadIniInt(L"RrCharacterKey", 0), 0, 255);
   g_rr_far_lookups = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterFarLookups", 12), 0, 60) / 4 * 4);
+  g_rr_open_tests = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterOpenTests", 0), 0, 60) / 4 * 4);
   g_rr_far_key = std::clamp(ReadIniInt(L"RrFarKey", 0), 0, 255);
   g_rr_floor = ReadIniInt(L"RrFormFloor", 1) != 0;
   g_rr_floor_key = std::clamp(ReadIniInt(L"RrFloorKey", 0), 0, 255);
-  g_rr_contact = ReadIniInt(L"RrFormContact", 1) != 0;
+  g_rr_contact = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormContact", 3), 0, 3));
   g_rr_detail = ReadIniInt(L"RrFormDetail", 0) != 0;
   g_rr_detail_key = std::clamp(ReadIniInt(L"RrDetailKey", 0), 0, 255);
   g_rr_detail_normal = std::clamp(ReadIniFloat(L"RrDetailNormal", 0.95f), 0.01f, 1.0f);

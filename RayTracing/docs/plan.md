@@ -1663,6 +1663,62 @@ bar's rail with it and without (the capturer's sequence), and the user's eye on 
   0.053%; 64 made the probes test, the suite's longest, 114 s longer under GPU-based validation, 24 about 40 s).
 - The suite with GBV as its baseline but for the contact line (the baseline saved).
 
+*Build 49 (2026-12-05): contact shading on the characters too.* Build 48 left the characters' own pixels
+(PixelLightExtra's channel 1) tracing the environment alone, so a seated person's thighs see no seat, an arm by the body
+no body, a coat's inside no coat. Their first hop within the 100 cm reach, and their open directions' FirstHopOpen,
+meet the characters and props too (RecordPixelLight's details bit 27; `RrFormContact` becomes a mask: 1 the
+environment's pixels, build 48's bit 26; 2 the characters'; the default 3 if the checks pass; the capturer's `contact`
+toggle takes 0-3). The detail pixels (channel 0: thin leaves, rivets, edges) follow the environment's bit 26 (build 48
+left them on `kStatic`, so a rivet by a boot stayed lit where the floor round it darkened). The far field past the
+reach (the cascades, or the ray traced on where none holds) stays the environment's. The risks: self-hits where the
+skinned geometry and the raster part (dark speckle on skin; offline both come from one frame, so this shows only in
+game), more noise on skin (a ray meeting the body is a new source of variance), the faces (kDynamic, not kCasters: an
+eye socket, the nose; our AO never met them).
+Checks, offline on 8760 (`probes_test --character-flares 64`: 12 open directions and 3 rays, build 41's form, with
+details 26 against 26 + 27):
+- The characters' and props' light 0.80-1.0x of without, skin's 0.85-1.0x; a bigger drop is self-hits: look.
+- Each pixel's noise on skin at the median, 90th and 99th no more than 1.25x without.
+- The mean light's ratio map in grayscale (with over without): darker where a body part or a prop is near (under an
+  arm, a seated person's thighs and back, a collar), open skin (cheeks, foreheads, the backs of hands) as before, no
+  speckle.
+- The character pass within +0.3 ms.
+- The environment's contact line on Kalm (the suite) as build 48's or darker by the detail pixels alone.
+In game (session 82): the capture sequence at the bar's rail with `contact` 3, 1 and 0, and the user's eye.
+What the measurements changed (8760: `tools/run_f8760.sh --day-lamps captures/lights_f8760 --character-flares 64
+--flares-only <variants>`, `captures/f8760_runs/b49*`; Kalm the same through the suite's arguments,
+`captures/f8775_runs/b49*`; the variants contact1, contact3 and contact<l>l<lookups>t<tests>):
+- The masks alone: the characters' light 0.895x, but skin's noise 0.099/0.194/0.347 at the median, 90th and 99th
+  against build 48's 0.058/0.090/0.171. Build 41 traced a fixed 3 of its 12 directions, so how much a body closed came
+  from whether those 3 met it.
+- The open and the closed apart (PixelLightExtra): every direction asked whether it is open within the reach; up to m
+  (12) of the open ones look up the far field, up to 3 of the closed are traced, each picked systematically through
+  its kind; the shares from all n tests, n = 2m (`RrCharacterOpenTests`, details bits 28-31; 0: 2m). The same
+  expectation; without the contact it alone cut skin's noise to 0.050/0.078/0.129.
+- A closed direction's hit on a character or prop ends there, the cascades' light round it in place of a second hop
+  (`g_dynamic_ends`): skin's 99th 0.286 -> 0.178, 0.1 ms less, the light 0.15% lower.
+- The floor's fit without the characters and props: fitted with the contact's closures, the floor put the light they
+  took back onto the cell's open pixels (Kalm's characters 1.008x, the median pixel 1.05x brighter). Now fitted on the
+  pixel's light and openness without them (a second, environment-only test of the closed directions at the fit's
+  samples alone: at every pixel it cost 0.35 ms on 8760) and applied through the openness with them: Kalm 0.936x.
+  PixelLight's environment pixels and the detail pixels give no fit sample where a first hop met a character or prop
+  (8760 with the floor, build 48's form: the view 3.560x the bake against 3.559x; no change there).
+- The sun at a first hop's hit on a character or prop is shadowed by the characters and props within 3 m too (a body
+  in its own shadow; `SunSeenWithin`): Kalm's skin 99th 0.466 -> 0.431, nothing indoors. The lamps at those hits stay
+  shadowed by the environment alone (with the characters 0.16 ms on 8760 for 0.1% of the light).
+Results:
+- 8760: the characters' and props' light 0.894x, skin's 0.898x; 3.5% of their pixels below 0.5x (between arms and
+  bodies, the seated pair's laps and the stool tops under them, under chins, inside folds), 0.4% above 1.1x; open
+  chests and faces as before (`captures/f8760_runs/b49final/look/final_*.png`, grayscale).
+- Skin's noise 0.062/0.103/0.178 (1.07x, 1.14x, 1.04x build 48's): passed.
+- Cost, over the brief's +0.3 ms: +0.94 ms on 8760 (17% of the view people), +0.53 ms on Kalm (7%), against build
+  48's form. 12 tests: +0.37 and +0.25 ms, skin's noise 0.079/0.132/0.245 (1.36-1.47x). Kept 24: the cost goes with
+  how much of the view is people, which is where faces are largest; `RrCharacterOpenTests=12` is the cheaper form.
+- Kalm (sunlit, no floor, 24 frames; the suite): the characters' light 0.965x, 0.86% of their pixels below 0.5x,
+  1.84% above 1.25x: the undersides of folds over sunlit cloth (Cloud's trousers at the knee, the belt), whose rays
+  meet that cloth, not the ground beyond it.
+- The suite with GBV: all pass; the baseline differs in the contact lines alone (the characters' new line; the
+  environment's 0.9864x -> 0.9856x, the test now giving the characters the add-on's 12 lookups); saved.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

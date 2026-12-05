@@ -103,7 +103,8 @@
 // --contact N (docs/plan.md, "Build 48"; the suite runs it on Kalm): the RR form's light over N frames with the
 //   environment's first hop meeting the characters and props and without: the view's light 0.95-1.0x, at least 0.1%
 //   of the pixels below 0.7x (9 x 9 means: beside what stands on a surface), under 0.2% above 1.25x; with --images
-//   <prefix>_contact_ratio.pfm. --floor-first-dynamic: the --floor runs with it.
+//   <prefix>_contact_ratio.pfm. --floor-first-dynamic: the --floor runs with it; --floor-contact: with the characters'
+//   contact too and their far field's 12 lookups (the add-on's form since build 49).
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -226,6 +227,8 @@ int main(int argc, char** argv) {
   // With --images <prefix>: <prefix>_flares_<variant>.pfm, each pixel's share of frames past 4x its median (white 1),
   // and _spread_<variant>.pfm, its noise (its spread over the frames over its mean).
   uint32_t character_flares = 0;
+  // --flares-only a,b,...: the variants of --character-flares by their files' names alone (build 49's measurements).
+  std::string flares_only;
   // --guided N: the RR form's guided rays (docs/plan.md, stage 6, "Rays guided by the last frame's rays") against the
   // plain rays, two traced hits: over N frames against the reference (check 1), then 64 frames after 16 for the guides:
   // each frame's noise (check 2), the light the flares carry (a pixel frame past 10x its tile's mean), the noise's
@@ -351,6 +354,9 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--floor-details") floor_details |= 1;
     // The RR form's first hop meeting the characters and props too (RecordPixelLight's details bit 26).
     if (std::string(argv[i]) == "--floor-first-dynamic") floor_first_dynamic = 1u << 26;
+    // --floor-contact: the --floor runs as the add-on runs them since build 49 (both contacts, the characters' far
+    // field's 12 lookups).
+    if (std::string(argv[i]) == "--floor-contact") floor_first_dynamic = 3u << 26 | 3u << 22;
     // --contact N: the RR form's light over N frames with and without it (build 48's contact shading).
     if (std::string(argv[i]) == "--contact" && i + 1 < argc)
       contact_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
@@ -370,6 +376,7 @@ int main(int argc, char** argv) {
       pixel_tag = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--character-flares" && i + 1 < argc)
       character_flares = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
+    if (std::string(argv[i]) == "--flares-only" && i + 1 < argc) flares_only = "," + std::string(argv[++i]) + ",";
     if (std::string(argv[i]) == "--restir-trace" && i + 1 < argc)
       restir_trace = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-light-hits" && i + 1 < argc)
@@ -2064,10 +2071,12 @@ int main(int argc, char** argv) {
                 levels.size(), Percentile(levels, 0.1), Percentile(levels, 0.5), Percentile(levels, 0.9),
                 Percentile(steps, 0.5), Percentile(steps, 0.9));
   }
-  // Build 48, contact shading (docs/plan.md, "Build 48"): the RR form's light in B over `contact_frames` frames (its
-  // characters' rays and reach as the add-on's, no floor) with the environment's first hop meeting the characters and
-  // props (RecordPixelLight's details bit 26) and without; per pixel the ratio of the two lights' 9 x 9 means: the
-  // view's light a little lower, the pixels beside what stands on a surface darker, none much brighter.
+  // Builds 48-49, contact shading (docs/plan.md, "Build 48", "Build 49"): the RR form's light in B over
+  // `contact_frames` frames (its characters' rays, reach and far field's lookups as the add-on's, no floor) without,
+  // with the environment's first hop meeting the characters and props (RecordPixelLight's details bit 26), and with the
+  // characters' too (bit 27). The environment's: per pixel the ratio of the first two lights' 9 x 9 means, the view's
+  // light a little lower, the pixels beside what stands on a surface darker, none much brighter. The characters':
+  // their pixels' light (the last two) lower, some of it much lower (an arm by the body), little brighter.
   if (!lamp_checks && contact_frames > 0) {
     const auto half = [](uint16_t h) {
       const uint32_t e = (h >> 10) & 31u, m = h & 1023u;
@@ -2077,8 +2086,9 @@ int main(int argc, char** argv) {
       return (h & 0x8000u) ? -v : v;
     };
     const uint32_t pitch = sample.width();
-    std::vector<double> contact_light[2];
-    for (int on = 0; on < 2; ++on) {
+    std::vector<double> contact_light[3];
+    const uint32_t contact_details[3] = {3u << 22, 3u << 22 | 1u << 26, 3u << 22 | 3u << 26};
+    for (int on = 0; on < 3; ++on) {
       contact_light[on].assign(pixels, 0.0);
       for (uint32_t f = 0; f < contact_frames; ++f) {
         std::vector<uint8_t> out;
@@ -2086,7 +2096,7 @@ int main(int argc, char** argv) {
         gi.frame = (57000 + f) & 0xFFFFu;
         if (!sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
               ff7rt::probes::RecordBegin(list);
-              ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 3, 3, false, on ? 1u << 26 : 0u);
+              ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 3, 3, false, contact_details[on]);
               ff7rt::probes::RecordEnd(list);
             })) {
           check(false, "contact shading's frames: " + error);
@@ -2146,6 +2156,31 @@ int main(int argc, char** argv) {
     check(view_ratio > 0.95 && view_ratio <= 1.0, "contact shading moves the view's light more than a little");
     check(much_darker * share >= 0.1, "contact shading darkens nothing beside the characters and props");
     check(brighter * share < 0.2, "contact shading makes pixels much brighter");
+    // The characters' and props' own pixels, each its own light (no means across their edges).
+    double people_off = 0, people_on = 0;
+    uint32_t people = 0, people_darker = 0, people_much = 0, people_brighter = 0;
+    for (size_t p = 0; p < pixels; ++p) {
+      if (!fits[p] || !(facing[p * 3 + 1] > 1.5f) || !(contact_light[1][p] > 1e-6)) continue;
+      ++people;
+      people_off += contact_light[1][p];
+      people_on += contact_light[2][p];
+      const double r = contact_light[2][p] / contact_light[1][p];
+      people_darker += r < 0.9;
+      people_much += r < 0.5;
+      people_brighter += r > 1.25;
+    }
+    const double people_share = 100.0 / std::max(1u, people);
+    const double people_ratio = people_off > 0 ? people_on / people_off : 0;
+    std::printf("contact shading on the characters and props, %u frames: their light %.4fx with their own first hop "
+                "meeting them too; of %u pixels %.2f%% below 0.9x, %.2f%% below 0.5x, %.3f%% above 1.25x\n",
+                contact_frames, people_ratio, people, people_darker * people_share, people_much * people_share,
+                people_brighter * people_share);
+    // Kalm (24 frames, 2026-12-05): 0.965x, 0.86% below 0.5x (between Cloud's arm and body, behind his knee), 1.84%
+    // above 1.25x: the undersides of folds over sunlit cloth (Cloud's trousers at the knee, the belt), whose rays now
+    // meet that cloth, not the ground beyond it (in sunlight a bounce brighter than the ground's).
+    check(people_ratio > 0.8 && people_ratio < 1.0, "the characters' contact moves their light too much or not at all");
+    check(people_much * people_share >= 0.2, "the characters' contact darkens nothing much");
+    check(people_brighter * people_share < 3.0, "the characters' contact makes their pixels much brighter");
     if (!images.empty()) {
       std::vector<float> ratio(pixels * 3, 1.0f);
       for (size_t p = 0; p < pixels; ++p)
@@ -2334,6 +2369,9 @@ int main(int argc, char** argv) {
       bool white = false;  // each ray its own white noise (RecordPixelLight's details bit 6)
       uint32_t lookups = 0;  // the open directions apart, 4 x this many (details bits 22-25, build 41)
       uint32_t rays = 4;     // the character rays
+      uint32_t contact = 0;  // details bits 26-27: 1 the environment's first hop meets the characters and props, 2 theirs
+      uint32_t hits = 2;     // the hits a ray shades (the add-on's RrHits)
+      uint32_t open_tests = 0;  // the directions asked whether they are open (details bits 28-31 x 4; 0: 2 x lookups)
     };
     const Variant variants[] = {{"as the add-on runs it", "game", 0, true},
                                 {"each ray its own white noise (before build 40)", "white", 0, true, true},
@@ -2346,9 +2384,28 @@ int main(int argc, char** argv) {
                                 {"8 open directions apart, 2 rays", "open8r2", 0, true, false, 2, 2},
                                 {"12 open directions apart, 2 rays", "open12r2", 0, true, false, 3, 2},
                                 {"16 open directions apart, 3 rays", "open16r3", 0, true, false, 4, 3},
-                                {"12 open directions apart, 3 rays, white noise", "open12r3white", 0, true, true, 3, 3}};
+                                {"12 open directions apart, 3 rays, white noise", "open12r3white", 0, true, true, 3, 3},
+                                {"build 41's, the environment's contact (build 48)", "contact1", 0, true, false, 3, 3, 1},
+                                {"build 41's, and the characters' contact (build 49)", "contact3", 0, true, false, 3, 3,
+                                 3},
+                                {"no contact, 12 lookups, 12 tests", "contact1l12t12", 0, true, false, 3, 3, 1, 2, 12},
+                                {"contact, 12 lookups, 12 tests", "contact3l12t12", 0, true, false, 3, 3, 3, 2, 12},
+                                {"contact, 12 lookups, 16 tests", "contact3l12t16", 0, true, false, 3, 3, 3, 2, 16},
+                                {"contact, 8 lookups, 16 tests", "contact3l8t16", 0, true, false, 2, 3, 3, 2, 16},
+                                {"contact, 8 lookups, 24 tests", "contact3l8t24", 0, true, false, 2, 3, 3, 2, 24},
+                                {"contact, 8 lookups, 12 tests", "contact3l8t12", 0, true, false, 2, 3, 3, 2, 12},
+                                {"contact, 4 lookups, 24 tests", "contact3l4t24", 0, true, false, 1, 3, 3, 2, 24}};
+    if (!images.empty()) {  // which pixels the means below hold: 1 a character's or prop's, 2 skin, 3 the environment's
+      std::vector<float> kinds(pixels * 3, 0.0f);
+      for (size_t k = 0; k < who.size(); ++k)
+        for (int c = 0; c < 3; ++c) kinds[size_t{who[k]} * 3 + c] = kind[k] == 2 ? 3.0f : kind[k] == 1 ? 2.0f : 1.0f;
+      WritePfm(images + "_flares_kind.pfm", width, height, kinds);
+    }
     double game_sum = 0;
     for (const Variant& v : variants) {
+      if (!flares_only.empty() && flares_only.find("," + std::string(v.file) + ",") == std::string::npos &&
+          !(v.diag == 0 && v.floor && !v.white && v.lookups == 0))  // the add-on's form always: the ratios' base
+        continue;
       const size_t n = who.size();
       std::vector<float> values(size_t{character_flares} * n);
       bool ok = true;
@@ -2360,8 +2417,9 @@ int main(int argc, char** argv) {
         ok = sample.Run(sample.shader(), &frame_out, &error, [&](ID3D12GraphicsCommandList* list) {
           ff7rt::probes::RecordBegin(list);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-          ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, v.rays, 3, v.floor,
-                                          v.diag << 16 | (v.white ? 0x40u : 0u) | v.lookups << 22);
+          ff7rt::probes::RecordPixelLight(list, gi, 1, v.hits, 0, v.rays, 3, v.floor,
+                                          v.diag << 16 | (v.white ? 0x40u : 0u) | v.lookups << 22 | v.contact << 26 |
+                                              (v.open_tests / 4) << 28);
           ff7rt::compute::UavBarrier(list);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
           if (v.floor) ff7rt::probes::RecordFloor(list, gi, f == 0);
@@ -2385,7 +2443,8 @@ int main(int argc, char** argv) {
       // Per pixel: its median over the frames, its mean, its spread; per pixel frame its ratio to that median.
       double past[3][3] = {}, light_past4[3] = {}, light_sum[3] = {}, frames_n[3] = {};
       std::vector<double> noise[3];
-      std::vector<float> share4(images.empty() ? 0 : pixels * 3, 0.0f), spread(share4.size(), 0.0f);
+      std::vector<float> share4(images.empty() ? 0 : pixels * 3, 0.0f), spread(share4.size(), 0.0f),
+          means(share4.size(), 0.0f);
       std::vector<float> column(character_flares);
       double all_mean = 0;  // the characters' and props' (the environment's pixels apart)
       size_t counted = 0;
@@ -2427,6 +2486,7 @@ int main(int argc, char** argv) {
           for (int c = 0; c < 3; ++c) {
             share4[size_t{who[k]} * 3 + c] = static_cast<float>(over4) / character_flares;
             spread[size_t{who[k]} * 3 + c] = static_cast<float>(deviation / std::max(mean, floor_level));
+            means[size_t{who[k]} * 3 + c] = static_cast<float>(mean);
           }
       }
       const double total = light_sum[0] / std::max(1.0, frames_n[0]) * double(n);
@@ -2444,6 +2504,7 @@ int main(int argc, char** argv) {
       if (!share4.empty()) {
         WritePfm(images + "_flares_" + v.file + ".pfm", width, height, share4);
         WritePfm(images + "_spread_" + v.file + ".pfm", width, height, spread);
+        WritePfm(images + "_mean_" + v.file + ".pfm", width, height, means);
       }
     }
   }

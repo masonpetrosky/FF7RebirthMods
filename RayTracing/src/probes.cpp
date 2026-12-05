@@ -622,8 +622,9 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
   p.rays = std::max(1u, std::min(rays, 255u)) | (std::min(character_rays, 15u) << 8) |
            (std::min(character_reach, 7u) << 12) | (with_floor ? 0x8000u : 0u);
   // PixelLight's detail pixels + bits 2-5 detail_rays + bit 6 + bits 16-21 diag + bits 22-25 the far field's lookups +
-  // bit 26 the first hop meeting the characters and props too
-  p.samples_pitch = details & 0x7FFFF7Fu;
+  // bit 26 the environment's first hop meeting the characters and props too, bit 27 the characters' (build 49), bits
+  // 28-31 the characters' open directions' tests over 4 (build 49; 0: twice the far field's lookups)
+  p.samples_pitch = details & 0xFFFFFF7Fu;
   Bind(list, p, g_constants_last, out, (with_floor || do_split) ? g_floor->GetGPUVirtualAddress() : 0);
   if (do_split) {
     list->SetPipelineState(g_pixel_begin);

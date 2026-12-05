@@ -606,6 +606,40 @@ bool FirstHopOpen(float3 origin, float3 direction, float reach, uint mask) {
 // PixelLightExtra's open directions (build 41): true, GatherRayAt's first hop, meeting nothing within its reach, adds
 // nothing (no far field looked up): the caller takes the open directions' light itself.
 static bool g_far_elsewhere = false;
+// PixelLightExtra's closed directions (build 49): true, a first hop meeting a character or prop (its own body, with the
+// contact) ends there, the light round the hit from the cascades (as at a path's last hit) in place of a second hop:
+// the second hop's random direction from a body was the worst of the contact's noise on skin.
+static bool g_dynamic_ends = false;
+// Set by GatherRayAt: its first hop met a character or prop (the contact's; build 49, the floor's fit leaves it out).
+static bool g_first_dynamic = false;
+
+// Whether the sun is seen from `hit` past what `mask` holds within `within` cm (the characters' own shadows on
+// themselves at the contact's hits, build 49).
+static const float kNearShadow = 300;  // cm
+bool SunSeenWithin(float3 hit, float3 n, float bias, uint mask, float within) {
+  RayDesc shadow;
+  shadow.Origin = hit + n * bias;
+  shadow.Direction = to_sun;
+  shadow.TMin = 0;
+  shadow.TMax = within;
+  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> sun;
+  TraceScene(sun, shadow, mask);
+  return sun.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+}
+
+// The index of the k-th set bit of 128 (k counted from 0; k below countbits of them all).
+uint NthSetBit(uint4 bits, uint k) {
+  [unroll] for (uint w = 0; w < 4; ++w) {
+    const uint c = countbits(bits[w]);
+    if (k < c) {
+      uint word = bits[w];
+      [loop] for (; k > 0; --k) word &= word - 1;
+      return w * 32 + firstbitlow(word);
+    }
+    k -= c;
+  }
+  return 0;
+}
 
 // `first_reach` above 0 (the RR form's characters, docs/plan.md, stage 6, "The characters' far field"): the first ray
 // traced that far only; past it, nothing met, the light from the cascades at its end with the ray's direction as the
@@ -625,6 +659,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
   float3 weight = 1, radiance = 0;
   first_t = -1;
   first_normal = -direction;
+  g_first_dynamic = false;
   float reach = first_reach;
   for (uint h = 0; h < hits; ++h) {
     RayDesc ray;
@@ -673,11 +708,20 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       break;
     }
     const float t = query.CommittedRayT();
-    if (h == 0) first_t = t;
+    if (h == 0) {
+      first_t = t;
+      g_first_dynamic = query.CommittedInstanceIndex() >= environment_instances;
+    }
     if (!query.CommittedTriangleFrontFace() && t != masked_t && query.CommittedInstanceIndex() < environment_instances)
       break;
     const float3 hit = ray.Origin + ray.Direction * t;
     const float bias = normal_bias + normal_scale * length(hit - camera);
+    // A first hop's hit on a character or prop (the contact's, builds 48-49; the reflections' of characters) has its
+    // sun and lamps shadowed by what that hop meets too: a body shades itself (the inside of an arm, under a hat's
+    // brim), where the environment alone lit every face of it turned to the sun (build 49). The sun's by the
+    // environment as before and the characters and props within kNearShadow apart (the whole ray against them cost
+    // 0.35 ms on 8760).
+    const uint shadow_mask = h == 0 && query.CommittedInstanceIndex() >= environment_instances ? first_mask : kStatic;
     float3 normal, albedo;
 #if TRACE_PARTS
     // Tests only (screen_probes.cpp's trace_skip; the light's parts timed one by one): samples_pitch's bits 28-31 skip
@@ -689,15 +733,17 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
                                          query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics());
     const float facing = dot(normal, to_sun);
     float3 sun = 0;
-    if (facing > 0 && ((skip & 4) != 0 || SunSeen(hit, normal, bias, kStatic))) sun = sun_color * (facing / kPi);
+    if (facing > 0 && ((skip & 4) != 0 || SunSeen(hit, normal, bias, shadow_mask))) sun = sun_color * (facing / kPi);
     bool marked = false;
-    const float3 lamps = (skip & 2) != 0 ? 0 : LampsOverPi(hit, normal, bias, kStatic, pre, marked);
+    const float3 lamps = (skip & 2) != 0 ? 0 : LampsOverPi(hit, normal, bias, shadow_mask, pre, marked);
 #else
     float3 sun = HitSunOverPiFast(query, ray.Direction, hit, bias, kStatic, normal, albedo);
     if ((diag_skip & 1u) != 0) sun = 0;
+    if (shadow_mask != kStatic && any(sun > 0) && !SunSeenWithin(hit, normal, bias, shadow_mask & ~kStatic, kNearShadow))
+      sun = 0;
 #if GATHER_TAG
     bool marked = false;
-    const float3 lamps = (diag_skip & 2u) != 0 ? 0 : LampsOverPi(hit, normal, bias, kStatic, pre, marked);
+    const float3 lamps = (diag_skip & 2u) != 0 ? 0 : LampsOverPi(hit, normal, bias, shadow_mask, pre, marked);
 #else
     const float3 lamps = (diag_skip & 2u) != 0 ? 0 : LampsOverPiStochastic(hit, normal, bias, kStatic, pre, state);
 #endif
@@ -715,7 +761,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
 #endif
     weight *= albedo;
     if (h == 0) first_normal = normal;
-    if (h + 1 == hits) {
+    if (h + 1 == hits || (h == 0 && g_dynamic_ends && query.CommittedInstanceIndex() >= environment_instances)) {
       float3 bounced = 0;
       // The finest cascade that holds the hit alone, no fade into the next (2026-11-23, docs/plan.md "Trace's parts"):
       // as near the reference or nearer (the market's covered places 1.027x against 1.032x with two traced hits,

@@ -4,9 +4,15 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
-- **Installed in the game:** build 48 (see `git log`) since 2026-12-05, with session 82's ini (session 81's with its
-  `DumpFolder` for session 82 and the capture sequence contact shading on, off, on, off). Install record and undo:
-  `..\README.md`.
+- **Installed in the game:** build 49 (see `git log`) since 2026-12-05, with session 82's ini (session 81's with its
+  `DumpFolder` for session 82 and the capture sequence contact shading on both, the environment's alone (build 48),
+  none, both). Install record and undo: `..\README.md`.
+- **Build 49:** contact shading on the characters too (`RrFormContact` a mask, default 3: 1 the environment's pixels,
+  2 the characters'; the capturer's `contact` toggle 0-3): an arm by the body, a seated person's lap, a chin over the
+  neck shaded. The characters' open directions estimated apart from their closed ones (`RrCharacterOpenTests`, 0: 24
+  tests), a body's hit ending with the cascades' light, the floor fitted without the characters. Offline on 8760: their
+  light 0.894x, skin's noise as build 48's; +0.94 ms there (17% of the view people), +0.53 ms on Kalm.
+  `docs/plan.md`, "Build 49".
 - **Build 48:** contact shading: the RR form's environment pixels trace their first hop against the characters and
   props too (`RrFormContact`, default 1; the capturer's `contact` toggle), so feet, chairs and stools shade the floor
   they stand on (session 81's end). Offline on 8760: dark under Cloud's boots, the stools and the pot, the characters
@@ -28,12 +34,12 @@ name, a build or session number) and read only the part you need.
   pixel time their sum as before), to find session 72's +1.4 ms with Tier 2 (`docs/plan.md`, after "Session 78").
 - **Build 43:** the faces cast our shadows behind a test key (`FaceShadows`, off by default): the skinned sections the
   game casts nothing with take kCasters while they are taken every frame (`docs/plan.md`, after "Session 77").
-- **Next:** session 82 (build 48): at the bar's rail spot (session 81's end) the capture sequence (contact shading on,
-  off, on, off; `tools/capture_run.py`, then `tools/frame_capture.py`) and the user's eye on Cloud's feet and the
-  chairs; then running round The Hold's bar: no lamp's light popping (build 47), the cost as build 46's
-  (`tools/log_timeline.py`). Then lamp 36035's contact lines in capture 8760 (build 40's entry in `docs/plan.md`); the
-  characters' own pixels still see the environment alone (a character on a sofa, an arm by the body: not yet). Tier 2 itself costs 0.09-0.14 ms (session 79); it ships on once the man's
-  missing floor shadow is understood (not his caster flag: he casts in session 74's check images).
+- **Next:** session 82 (build 49): at the bar's rail spot (session 81's end) the capture sequence (contact 3, 1, 0, 3;
+  `tools/capture_run.py`, then `tools/frame_capture.py`) and the user's eye on Cloud's feet, the chairs and the seated
+  people; then running round The Hold's bar: no lamp's light popping (build 47), the cost as build 46's plus build
+  49's (`tools/log_timeline.py`). Then lamp 36035's contact lines in capture 8760 (build 40's entry in
+  `docs/plan.md`). Tier 2 itself costs 0.09-0.14 ms (session 79); it ships on once the man's missing floor shadow is
+  understood (not his caster flag: he casts in session 74's check images).
 - **After that:** the indoor cost (crowded hallway 43-47 fps at 4K, our passes ~10.6 ms of the GPU frame), then
   the release (stage 8), then the path-traced mode (stage 7).
 - **Last in-game session:** 81 (2026-12-05, build 46): the user ran round The Hold's bar: the lamps' cost settled
