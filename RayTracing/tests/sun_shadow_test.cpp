@@ -550,6 +550,7 @@ int main(int argc, char** argv) {
       uint32_t instances[2] = {};
       uint64_t differ[2] = {};
       bool ran[2] = {};
+      std::vector<uint8_t> sun_after[2];  // the sun's texture after our pass
       std::string frames_why;
       // A lighting list with the sun's draw for frame `view_frame` of view A: the pass against the compute form, and
       // its scene's instances once the list is submitted. `between`, when given, runs after the lighting is recorded
@@ -574,6 +575,7 @@ int main(int argc, char** argv) {
             });
         ran[i] = r.ran;
         differ[i] = r.differ + r.draw_differs;
+        sun_after[i] = r.after;
         instances[i] = r.ran ? manager.SceneInstances(key) : 0;
       };
       // A lighting list with only the scene (any view): its instances once submitted, ~0 when it has none. `between`,
@@ -1186,6 +1188,73 @@ int main(int argc, char** argv) {
               "the skinned non-casters wanted every frame: the scene misses them, or the shadows differ: " + frames_why);
         check(ran[1] && after.sections_dropped > before.sections_dropped && instances[1] == a_frame && differ[1] == 0,
               "the skinned non-casters switched off: not dropped, or the scene or the shadows differ: " + frames_why);
+      }
+
+      // 14. Build 43 (session 77): the faces cast (SetNonCasterSkinnedCast, the add-on's FaceShadows). The skinned
+      // sections the game casts nothing with, taken every frame, take kCasters: the sun's rays meet them, so our
+      // shadows gain the pixels they shade (Kalm's faces on themselves, necks, collars) against the compute form's,
+      // which traces the game's casters alone, and lose none. Not while those sections are taken only for a check (a
+      // check's frame would shadow what the next frame does not); switched off, the game's casters' shadows again.
+      {
+        // Shadow pixels (.x, R) gained and lost against the compute form's.
+        uint32_t box[4] = {width, height, 0, 0};  // the gained pixels' box: x and y least, then most
+        const auto changed = [&](const std::vector<uint8_t>& texture, uint64_t* gained, uint64_t* lost) {
+          *gained = *lost = 0;
+          for (size_t i = 0; i + 3 < texture.size() && i + 3 < sun_expected.size(); i += 4) {
+            const bool gain = sun_expected[i + 2] == 255 && texture[i + 2] != 255;
+            *gained += gain;
+            *lost += sun_expected[i + 2] != 255 && texture[i + 2] == 255;
+            if (!gain) continue;
+            const uint32_t x = static_cast<uint32_t>(i / 4 % width), y = static_cast<uint32_t>(i / 4 / width);
+            box[0] = std::min(box[0], x), box[1] = std::min(box[1], y);
+            box[2] = std::max(box[2], x), box[3] = std::max(box[3], y);
+          }
+        };
+        manager.SetNonCasterSkinnedCast(true);
+        const uint32_t f16 = frames.game_frame++;  // not taken every frame: they cast nothing
+        Recorded a;
+        record(true, ~size_t{0}, f16, &a, view_a);
+        submit({&a});
+        light_frame(0, f16);
+        present();
+        const bool alone_ran = ran[0];
+        const uint64_t alone_differ = differ[0];
+        const uint32_t alone_instances = instances[0];
+        manager.SetWantNonCasterSkinned(true);
+        for (int i = 0; i < 4; ++i) frames.Run();  // built (a frame's build budget may spread them over frames)
+        const uint32_t with_skinned = environment + draws.BatchInstances({{0, draws.draws.size()}}, false, true);
+        const uint32_t f17 = frames.game_frame++;
+        Recorded b;
+        record(true, ~size_t{0}, f17, &b, view_a);
+        submit({&b});
+        light_frame(1, f17);
+        present();
+        uint64_t gained = 0, lost = 0;
+        if (ran[1]) changed(sun_after[1], &gained, &lost);
+        const bool cast_ran = ran[1];
+        const uint32_t cast_instances = instances[1];
+        manager.SetNonCasterSkinnedCast(false);
+        const uint32_t f18 = frames.game_frame++;
+        Recorded c;
+        record(true, ~size_t{0}, f18, &c, view_a);
+        submit({&c});
+        light_frame(0, f18);
+        present();
+        std::printf("the faces cast (build 43): taken only for checks, the scene %u instances (a frame's %u), differing "
+                    "from the compute form on %llu pixels; taken every frame, the scene %u (with them %u), shadow "
+                    "pixels gained %llu (x %u-%u, y %u-%u) and lost %llu; switched off, the scene %u, differing on %llu pixels\n",
+                    alone_instances, a_frame, static_cast<unsigned long long>(alone_differ), cast_instances,
+                    with_skinned, static_cast<unsigned long long>(gained), box[0], box[2], box[1], box[3],
+                    static_cast<unsigned long long>(lost),
+                    instances[0], static_cast<unsigned long long>(differ[0]));
+        check(alone_ran && alone_instances == a_frame && alone_differ == 0,
+              "the faces cast while taken only for checks: " + frames_why);
+        check(cast_ran && cast_instances == with_skinned && gained > 0 && lost == 0,
+              "the faces cast: no shadow gained, or some lost, or the scene differs: " + frames_why);
+        check(ran[0] && instances[0] == with_skinned && differ[0] == 0,
+              "the faces cast, switched off: the shadows are not the game's casters' again: " + frames_why);
+        manager.SetWantNonCasterSkinned(false);
+        for (int i = 0; i < 160; ++i) frames.Run();  // dropped again, as scenario 13 left them
       }
       b_view->Release();
     }

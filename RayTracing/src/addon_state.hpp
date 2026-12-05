@@ -68,6 +68,11 @@ inline std::atomic<bool> g_sun_enabled{true};
 // (LocalShadowsUnshadowed=0 by default).
 inline std::atomic<bool> g_local_enabled{true};
 inline int g_local_key = 0;
+// Build 43 (session 77): the faces cast our shadows (FaceShadows in the ini, 0 at the start; FaceShadowsKey, tests:
+// 225, an OEM key of no US keyboard, in the test sessions' ini). The game leaves the faces, eyes and lashes (and some
+// heads whole) out of its shadow maps; ours can trace them: capture::Manager::SetNonCasterSkinnedCast.
+inline std::atomic<bool> g_face_shadows{false};
+inline int g_face_shadows_key = 0;
 inline std::atomic<bool> g_local_unshadowed{false};
 inline std::atomic<int> g_local_soft_override{-1};  // -1: follow RrForm(kRrSun); 0: point ray; 1: area-light soft disc
 inline float g_local_clearance = 0.0f;               // cm stopped short of shadowed light source (Tier 1)

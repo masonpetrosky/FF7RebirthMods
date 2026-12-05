@@ -259,6 +259,15 @@ class Manager {
   // heads the game leaves out of its shadow maps) kept every frame without kCasters, so the RR form's character test
   // (IsCharacterSurface, kDynamic) finds those faces and our reflections show them; the shadows stay the game's.
   void SetWantNonCasterSkinned(bool want) { noncaster_skinned_wanted_.store(want, std::memory_order_relaxed); }
+  // Build 43 (session 77, FaceShadows): those sections cast our shadows too (the sun's, the lamps' and the AO's rays
+  // meet the faces), while they are taken every frame; off, the casters are the game's.
+  void SetNonCasterSkinnedCast(bool cast) { noncaster_skinned_cast_.store(cast, std::memory_order_relaxed); }
+  // Whether a draw's instances take kCasters: a caster's; a skinned one's that casts nothing in the game while those
+  // are taken every frame and cast (never only in a check's frames, whose shadows would differ from the next frame's).
+  bool CastsNow(bool casts, bool skinned) const {
+    return casts || (skinned && noncaster_skinned_cast_.load(std::memory_order_relaxed) &&
+                     noncaster_skinned_wanted_.load(std::memory_order_relaxed));
+  }
   // Whether a draw's section is taken now: a caster always; one that casts nothing in the game in a check's frames, or
   // every frame when its kind (skinned or a prop) is wanted so.
   bool TakesDraw(bool casts, bool skinned) const {
@@ -1292,6 +1301,7 @@ class Manager {
   std::atomic<bool> noncasters_wanted_{false};
   std::atomic<bool> noncaster_props_wanted_{false};
   std::atomic<bool> noncaster_skinned_wanted_{false};
+  std::atomic<bool> noncaster_skinned_cast_{false};
   // The first View frame index a check may sample since it was asked for: two past the newest submitted then, so
   // that every list of that frame closed with the non-casters wanted. kNoWord: none asked, or frames not known.
   uint32_t check_first_frame_ = 0xFFFFFFFFu;

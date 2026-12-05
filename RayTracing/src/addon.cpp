@@ -201,6 +201,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_sun_enabled.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "local") {
     *out = g_local_enabled.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "faces") {
+    *out = g_face_shadows.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "local_unsh") {
     *out = g_local_unshadowed.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "local_soft") {
@@ -260,6 +262,9 @@ bool CaptureSetToggle(const std::string& name, int value) {
   } else if (name == "local") {
     g_local_enabled = value != 0;
     SceneOnForOurs();
+  } else if (name == "faces") {
+    g_face_shadows = value != 0;
+    g_manager.SetNonCasterSkinnedCast(value != 0);
   } else if (name == "local_unsh") {
     g_local_unshadowed = value != 0;
   } else if (name == "local_soft") {
@@ -407,6 +412,7 @@ void OnInitDevice(device* dev) {
       if (g_settings.frame_scene) {
         g_manager.SetWantNonCasterProps(g_reflections_enabled && g_emissive_reflections.load(std::memory_order_relaxed));
         g_manager.SetWantNonCasterSkinned(true);  // build 42: every face in the scene (session 76)
+        g_manager.SetNonCasterSkinnedCast(g_face_shadows.load(std::memory_order_relaxed));  // build 43
         std::string pass_error;
         std::lock_guard lock(g_screen_mutex);
         if (g_screen_pass.Initialize(native, &pass_error))
@@ -542,6 +548,13 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     g_local_enabled = !g_local_enabled;
     SceneOnForOurs();
     Log(reshade::log::level::info, g_local_enabled ? "Local shadows: ours (ray traced)." : "Local shadows: the game's.");
+  }
+  static bool face_shadows_key_down = false;
+  if (KeyPressed(g_face_shadows_key, face_shadows_key_down)) {
+    g_face_shadows = !g_face_shadows;
+    g_manager.SetNonCasterSkinnedCast(g_face_shadows);
+    Log(reshade::log::level::info, g_face_shadows ? "Faces cast our shadows (every face, eyes and lashes)."
+                                                  : "Faces cast as in the game (most of them nothing).");
   }
   if (KeyPressed(g_ao_key, ao_key_down)) {
     g_ao_enabled = !g_ao_enabled;
@@ -1058,6 +1071,8 @@ void Initialize(HMODULE module) {
   g_sun_enabled = ReadIniInt(L"SunShadows", 1) != 0;
   g_local_enabled = ReadIniInt(L"LocalShadows", 1) != 0;
   g_local_key = std::clamp(ReadIniInt(L"LocalShadowsKey", 0), 0, 255);
+  g_face_shadows = ReadIniInt(L"FaceShadows", 0) != 0;
+  g_face_shadows_key = std::clamp(ReadIniInt(L"FaceShadowsKey", 0), 0, 255);
   g_local_unshadowed = ReadIniInt(L"LocalShadowsUnshadowed", 0) != 0;
   g_local_clearance = std::clamp(ReadIniFloat(L"LocalShadowsClearance", 0.0f), 0.0f, 100.0f);
   g_local_unshadowed_clearance = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedClearance", 25.0f), 0.0f, 100.0f);
@@ -1137,13 +1152,14 @@ void Initialize(HMODULE module) {
   const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error)) {
-    char sun[448];
+    char sun[512];
     snprintf(sun, sizeof(sun),
-             "sun shadows %s (key %d), local shadows %s (key %d, unshadowed %s, clearance %.0f/%.0f cm), biases normal "
-             "%.2f cm + %.4f/cm, light %.2f cm, hair %.2f cm; AO %s (key %d), %u rays a pixel to %.0f cm, biases "
-             "normal %.2f cm + %.4f/cm, strength %.2f, power %.2f",
+             "sun shadows %s (key %d), local shadows %s (key %d, unshadowed %s, clearance %.0f/%.0f cm), faces cast "
+             "%s (key %d), biases normal %.2f cm + %.4f/cm, light %.2f cm, hair %.2f cm; AO %s (key %d), %u rays a "
+             "pixel to %.0f cm, biases normal %.2f cm + %.4f/cm, strength %.2f, power %.2f",
              g_sun_enabled ? "on" : "off", g_sun_key, g_local_enabled ? "on" : "off", g_local_key,
-             g_local_unshadowed ? "on" : "off", g_local_clearance, g_local_unshadowed_clearance, g_normal_bias,
+             g_local_unshadowed ? "on" : "off", g_local_clearance, g_local_unshadowed_clearance,
+             g_face_shadows ? "yes" : "as the game", g_face_shadows_key, g_normal_bias,
              g_normal_scale, g_light_bias, g_hair_bias, g_ao_enabled ? "on" : "off", g_ao_key, g_ao_rays, g_ao_radius,
              g_ao_normal_bias, g_ao_normal_scale, g_ao_strength, g_ao_power);
     const std::string ambient =

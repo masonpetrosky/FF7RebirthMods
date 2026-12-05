@@ -954,7 +954,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     }
     // Characters and props are not static: the probes' rays (kStatic) pass them by.
     const uint32_t moving = draws::kAllInstances & ~draws::kStatic;
-    const uint32_t mask = d.casts ? moving : moving & ~draws::kCasters;
+    const uint32_t mask = CastsNow(d.casts, d.skinned) ? moving : moving & ~draws::kCasters;
     e.id_mask = (id & 0xFFFFFFu) | (mask << 24);
     e.stage_offset = d.stage;
     e.stage_stamp = d.stage_stamp;

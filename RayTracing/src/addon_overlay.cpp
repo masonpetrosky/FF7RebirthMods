@@ -98,6 +98,13 @@ void OnReshadeOverlay(effect_runtime*) {
         ImGui::TextUnformatted(keys[i] != 0 ? KeyName(keys[i]).c_str() : "no key");
       }
       if (unfit && any_ours) ImGui::TextUnformatted("This view: the game's (our scene does not fit it)");
+      // Build 43's test key: whether the faces cast our shadows (an open A/B names its state).
+      if (g_face_shadows_key != 0 || g_face_shadows.load(std::memory_order_relaxed)) {
+        std::string line = g_face_shadows.load(std::memory_order_relaxed) ? "Faces cast: yes (ours)"
+                                                                          : "Faces cast: as the game (no)";
+        if (g_face_shadows_key != 0) line += "   " + KeyName(g_face_shadows_key);
+        ImGui::TextUnformatted(line.c_str());
+      }
       // "Every effect as NVIDIA intends" (docs/plan.md): which of ours run in the RR form now (its own key's row).
       if (g_rr_effects != 0 && g_rr_form.load(std::memory_order_relaxed)) {
         std::string line = "RR form:";

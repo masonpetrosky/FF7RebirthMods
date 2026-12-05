@@ -1444,6 +1444,26 @@ game was closed before the RrFarKey one.
   measurable.
 - Next: build 43, the faces casting behind a test key; the RrFarKey orbit at the bar, as before.
 
+*Build 43 (2026-12-05): the faces cast, behind a test key.* The game leaves every face, the eyes and lashes (and some
+heads whole) out of its shadow maps (`docs/recon.md`, "What casts the game's shadows"); since build 42 they are in our
+scene every frame without kCasters. With `FaceShadows` (ini, 0 by default; `FaceShadowsKey`, tests: 225, an OEM key of
+no US keyboard; the capture sequence's toggle `faces`) they take kCasters (`capture::Manager::SetNonCasterSkinnedCast`,
+`CastsNow`), so the sun's, the lamps' and the AO's rays meet them, but only while they are taken every frame: in a
+check's frames alone they would shadow what the next frame does not. The overlay names the state. Whether faces casting
+looks right (the game's skin shading was tuned without it; eyes deep in their sockets) is the in-game A/B's to say: the
+offline path-traced reference traces the environment alone, so it cannot judge characters.
+- `sun_shadow_test`, scenario 14 (Kalm): the switch alone changes nothing (the scene the casters' 45,222 instances, the
+  shadows the compute form's); with the faces taken every frame the scene 45,282 and our shadows gain 7 pixels (x
+  488-1731, y 310-450: Kalm's faces are small and far) and lose none; off again, the compute form's on every pixel.
+  Mutation check: the mask left as the game's (`d.casts`), it fails (no pixel gained).
+- The suite (`tools/run_tests.sh --gbv`): 27 of 27; every output line for line as the baseline but the sun test's
+  scenarios 13 and 14 (the baseline predated build 42; saved anew).
+- Next (session 78, build 43): in sunlight with a face near and turned to the camera, and at The Hold's bar, the
+  capture key (`\`) runs `faces_game`, `faces_cast`, `faces_game_again` (16 still frames each,
+  `tools/frame_capture.py`): where the faces gain shadows (noses, brows, caps on foreheads, chins on necks) and
+  anything wrong (eyes black in their sockets, speckles at the shadow's edge); the log's sun and AO GPU time with and
+  without. Then the RrFarKey orbit at the bar.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
