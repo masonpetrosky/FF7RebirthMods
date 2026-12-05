@@ -512,6 +512,10 @@ bool KeyPressed(int vk, bool& was_down) {
 }
 
 void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, uint32_t, const rect*) {
+  {
+    std::lock_guard lock(g_local_pick_mutex);  // Tier 2's next frame: its nearest lamps from this one's
+    g_local_pick.EndFrame(g_local_unshadowed_max_count, g_local_unshadowed_max_screens);
+  }
   // The keys first: the manager plans the next frame's work at the present.
   static bool sun_key_down = false, local_key_down = false, ao_key_down = false, gi_key_down = false;
   if (g_gi_enabled && KeyPressed(g_gi_key, gi_key_down)) {
@@ -1043,9 +1047,10 @@ void Initialize(HMODULE module) {
   g_local_clearance = std::clamp(ReadIniFloat(L"LocalShadowsClearance", 0.0f), 0.0f, 100.0f);
   g_local_unshadowed_clearance = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedClearance", 25.0f), 0.0f, 100.0f);
   g_local_unshadowed_min_radius = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedMinRadius", 250.0f), 0.0f, 5000.0f);
-  g_local_unshadowed_max_dist = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedMaxDist", 2500.0f), 100.0f, 20000.0f);
+  g_local_unshadowed_max_dist = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedMaxDist", 10000.0f), 100.0f, 20000.0f);
   g_local_unshadowed_max_count =
-      static_cast<uint32_t>(std::clamp(ReadIniInt(L"LocalShadowsUnshadowedMaxCount", 16), 0, 128));
+      static_cast<uint32_t>(std::clamp(ReadIniInt(L"LocalShadowsUnshadowedMaxCount", 32), 0, 128));
+  g_local_unshadowed_max_screens = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedMaxScreens", 8.0f), 0.0f, 64.0f);
   g_ao_enabled = ReadIniInt(L"RtAo", 1) != 0;
   // Stage 5: the ambient light (the composite patched, our pass at SampleGI's dispatch), off unless the ini asks.
   g_gi_enabled = ReadIniInt(L"Gi", 0) != 0;

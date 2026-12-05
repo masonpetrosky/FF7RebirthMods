@@ -10,3 +10,9 @@ cbuffer LightColor : register(b0) {
 float4 FakeLocalPS(float4 position : SV_Position) : SV_Target {
   return (uint(position.x) & 1u) == 0u ? color : float4(0, 0, 0, 0);
 }
+
+// Tier 2's timing: `color` on every pixel, so its composite traces every pixel within the light's reach (more than a
+// lamp lights: the surfaces facing away from it too), an upper bound of its cost.
+float4 FakeLocalAllPS(float4 position : SV_Position) : SV_Target {
+  return color;
+}

@@ -73,8 +73,12 @@ inline std::atomic<int> g_local_soft_override{-1};  // -1: follow RrForm(kRrSun)
 inline float g_local_clearance = 0.0f;               // cm stopped short of shadowed light source (Tier 1)
 inline float g_local_unshadowed_clearance = 25.0f;   // cm stopped short of unshadowed light source (Tier 2)
 inline float g_local_unshadowed_min_radius = 250.0f; // cm minimum radius to shadow in Tier 2 (skips small sconces/bulbs)
-inline float g_local_unshadowed_max_dist = 2500.0f;  // cm maximum distance from camera to CullSphere edge in Tier 2
-inline uint32_t g_local_unshadowed_max_count = 16;   // per command list cap for Tier 2
+inline float g_local_unshadowed_max_dist = 10000.0f;  // cm maximum distance from camera to CullSphere edge in Tier 2
+// Tier 2's lamps a frame, the nearest (lamps::NearestPick): at most this many and their boxes this many screens.
+inline uint32_t g_local_unshadowed_max_count = 32;
+inline float g_local_unshadowed_max_screens = 8.0f;
+inline std::mutex g_local_pick_mutex;
+inline ff7rt::lamps::NearestPick g_local_pick;
 
 // The keys that switch ours and the game's (virtual-key codes, from the ini): the sun shadows, the AO, the ambient light.
 inline int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT, g_gi_key = VK_F2;
@@ -502,7 +506,6 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   D3D12_RESOURCE_STATES attenuation_state = D3D12_RESOURCE_STATE_COMMON;
   bool local_attenuation_pending = false;
   bool sun_drawn_in_list = false;
-  uint32_t local_unshadowed_in_list = 0;
   // The AO texture: RT0 of the game's AO resolve in this list, its state followed through the list's barriers from
   // there, and the resolve's viewport (what it wrote); pending until the first reader after the resolve (our AO pass
   // runs there once).

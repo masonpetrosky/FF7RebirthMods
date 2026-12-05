@@ -45,7 +45,6 @@ void OnResetCommandList(command_list* cmd_list) {
   data->attenuation_state = D3D12_RESOURCE_STATE_COMMON;
   data->local_attenuation_pending = false;
   data->sun_drawn_in_list = false;
-  data->local_unshadowed_in_list = 0;
   data->ao = nullptr;
   data->ao_state = D3D12_RESOURCE_STATE_COMMON;
   data->ao_pending = false;

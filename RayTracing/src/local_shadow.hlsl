@@ -6,9 +6,13 @@
 //   - Instant early-out (zero rays) for sky, outside the light's radius (1 / InvRadius), inside SourceRadius, outside
 //     the spot cone (SpotAngles.x), and back-facing non-SSS/hair/eye/foliage surfaces (honouring SourceRadius horizon
 //     wrap).
-// Three forms sharing LocalVisibility:
+// Four forms sharing LocalVisibility:
 //   Visibility (cs_6_5, 8x8):        offline test form writing uint visibility to Out (255 visible, 0 shadowed,
 //                                    2 facing away, 3 sky, 4 outside light volume).
+//   Reference (cs_6_5, 8x8):         offline reference (tests/local_shadow_test.cpp, check 2): `ref_samples` rays to
+//                                    the light's source per pixel (local_frame, local_frame + 1, ...), the visible
+//                                    count to Out's first plane, the lamp's unshadowed light at the pixel (LampLight,
+//                                    as lamps.hlsli lights a hit) to its second.
 //   LocalShadowPS (PIXEL=1, ps_6_5): Tier 1 game form (shadowed local lights): draws into the game's full-res
 //                                    LightAttenuationTexture (scissored to the light's projected CullSphere), writing
 //                                    (1, 1, vis, vis) with full RGBA write mask so shader5101's `.x * .z == vis`.
@@ -53,10 +57,11 @@ cbuffer Constants : register(b0, space99) {
   uint alpha_records;      // [5] alpha.hlsli limits
   uint alpha_uv_slots;     // [6]
   uint alpha_mask_slots;   // [7]
-  uint local_flags;        // [8] bit 0: RR soft area-light disc/capsule sampling
+  uint local_flags;        // [8] bit 0: RR soft area-light disc/capsule sampling; bit 1: rays stopped `clearance`
+                           //     short of the source sphere, as the GI's lamps (lamps.hlsli; offline reference only)
   uint local_frame;        // [9] View_StateFrameIndex for white noise
   float clearance;         // [10] cm stopped short of the light's source point (avoids fixture self-shadowing)
-  uint box_min_x;          // [11] COMPOSITE: sub-rect left (pixels)
+  uint box_min_x;          // [11] COMPOSITE: sub-rect left (pixels); Reference: the rays a pixel
   uint box_min_y;          // [12] COMPOSITE: sub-rect top (pixels)
   uint box_size_x;         // [13] COMPOSITE: sub-rect width (pixels)
   uint box_size_y;         // [14] COMPOSITE: sub-rect height (pixels)
@@ -85,7 +90,7 @@ uint ShadingModel(uint2 pixel) {
 
 // Picks a point on the light's area source (disc of SourceRadius + segment of SourceLength along Tangent) using
 // independent per-pixel, per-frame, per-light white noise when the RR soft-shadow flag is set.
-float3 SampleLightTarget(uint2 pixel, float3 light_pos, float3 l_dir, float d, float source_radius,
+float3 SampleLightTarget(uint2 pixel, uint frame, float3 light_pos, float3 l_dir, float d, float source_radius,
                          float source_length, float stop) {
   if ((local_flags & 1u) == 0 || (!(source_radius > 0) && !(source_length > 0))) return light_pos;
   // Quantize world position to 1 cm so static overlapping lights have decorrelated noise across pixels/lights.
@@ -93,7 +98,7 @@ float3 SampleLightTarget(uint2 pixel, float3 light_pos, float3 l_dir, float d, f
                                LocalHash(asuint(int(round(LightRows[1].y))) * 0x85EBCA77u ^
                                          asuint(int(round(LightRows[1].z)))));
   uint h = LocalHash(pixel.x * 0x8DA6B343u ^
-                     LocalHash(pixel.y * 0xD8163841u ^ LocalHash(local_frame * 0xCB1AB31Fu ^ lseed ^ 0x3C6Eu)));
+                     LocalHash(pixel.y * 0xD8163841u ^ LocalHash(frame * 0xCB1AB31Fu ^ lseed ^ 0x3C6Eu)));
   float3 target = light_pos;
   if (source_length > 0) {
     const float3 tan_raw = LightRows[4].xyz;
@@ -119,7 +124,7 @@ float3 SampleLightTarget(uint2 pixel, float3 light_pos, float3 l_dir, float d, f
   return target;
 }
 
-uint LocalVisibility(uint2 pixel, bool force_facing) {
+uint LocalVisibility(uint2 pixel, bool force_facing, uint frame) {
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return kSky;
   const float inv_radius = LightRows[1].w;
@@ -160,8 +165,9 @@ uint LocalVisibility(uint2 pixel, bool force_facing) {
   }
   // Stop at least 1.2 * SourceRadius short of the target point (the front of the emissive sphere/housing) so disc
   // samples on lights mounted flush against a ceiling or inside a fixture do not self-shadow open lit floors.
-  const float stop = max(max(0.0, clearance), source_radius * 1.2);
-  const float3 target = SampleLightTarget(pixel, light_pos, l_dir, d, source_radius, source_length, stop);
+  const float stop = (local_flags & 2u) != 0 ? source_radius + max(0.0, clearance)
+                                             : max(max(0.0, clearance), source_radius * 1.2);
+  const float3 target = SampleLightTarget(pixel, frame, light_pos, l_dir, d, source_radius, source_length, stop);
   const float3 to_target = target - origin;
   const float target_d = length(to_target);
   const float tmax = target_d - stop;
@@ -180,7 +186,7 @@ uint LocalVisibility(uint2 pixel, bool force_facing) {
 
 float4 LocalShadowPS(float4 position : SV_Position) : SV_Target {
   if (Fit.Load(0) != 0) discard;
-  const uint v = LocalVisibility(uint2(position.xy), false);
+  const uint v = LocalVisibility(uint2(position.xy), false, local_frame);
   const float vis = (v == kShadowed || v == kFacingAway) ? 0.0 : 1.0;
   // Write (1, 1, vis, vis) with RGBA mask so shader5101's `.x * .z == vis` cleanly replaces both static and dynamic
   // game shadow channels inside the light's scissor box.
@@ -202,7 +208,7 @@ float4 LocalCompositePS(float4 position : SV_Position) : SV_Target {
       rgba = float4(f16tof32(raw.x & 0xFFFFu), f16tof32(raw.x >> 16), f16tof32(raw.y & 0xFFFFu),
                     f16tof32(raw.y >> 16));
       if (rgba.r > 0 || rgba.g > 0 || rgba.b > 0 || rgba.a > 0)
-        keep = Fit.Load(0) != 0 || LocalVisibility(pixel, true) != kShadowed;
+        keep = Fit.Load(0) != 0 || LocalVisibility(pixel, true, local_frame) != kShadowed;
     }
   }
   if (!keep) discard;
@@ -215,7 +221,52 @@ float4 LocalCompositePS(float4 position : SV_Position) : SV_Target {
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   if (id.x >= rect_size.x || id.y >= rect_size.y) return;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
-  Out.Store((id.y * out_pitch + id.x) * 4, LocalVisibility(pixel, false));
+  Out.Store((id.y * out_pitch + id.x) * 4, LocalVisibility(pixel, false, local_frame));
+}
+
+// The light's unshadowed light at the pixel's surface, luminance, as lamps.hlsli's LampsOverPi lights a hit (x pi): its
+// window, spot and the source sphere's horizon; 0 outside its reach or facing away.
+float LampLight(uint2 pixel) {
+  const float device_z = Depth.Load(int3(pixel, 0));
+  const float inv_radius = LightRows[1].w;
+  if (!(device_z > 0) || !(inv_radius > 0)) return 0;
+  const float3 to = LightRows[1].xyz + ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz - SurfaceAt(int2(pixel), device_z);
+  const float d2 = dot(to, to);
+  const float x = d2 * inv_radius * inv_radius;
+  const float source_radius = max(0.0, LightRows[6].x);
+  if (!(x < 1) || d2 < source_radius * source_radius || !(d2 > 1e-4)) return 0;
+  float window = saturate(1 - x * x);
+  window *= window;
+  const float3 l = to * rsqrt(d2);
+  float spot = 1;
+  if (LightRows[5].x > -2) {
+    const float3 axis_raw = LightRows[3].xyz;
+    spot = saturate((dot(l, axis_raw * rsqrt(max(dot(axis_raw, axis_raw), 1e-12))) - LightRows[5].x) * LightRows[5].y);
+    spot *= spot;
+  }
+  float nol = ShadingModel(pixel) == kHair ? 1 : dot(normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1), l);
+  if (source_radius > 0) {
+    const float sin_a = sqrt(saturate(source_radius * source_radius / max(1.0, d2)));
+    if (sin_a > max(1e-5, nol)) {
+      const float wrap = max(-sin_a, nol) + sin_a;
+      nol = wrap * wrap * 0.25 / sin_a;
+    }
+  }
+  if (!(nol > 0)) return 0;
+  return dot(LightRows[2].xyz, float3(0.2126, 0.7152, 0.0722)) * (window * spot * nol / max(1.0, d2));
+}
+
+[numthreads(8, 8, 1)] void Reference(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  if (id.x >= rect_size.x || id.y >= rect_size.y) return;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+  const float light = LampLight(pixel);
+  uint visible = 0;
+  if (light > 0)
+    for (uint s = 0; s < box_min_x; ++s) visible += LocalVisibility(pixel, false, local_frame + s) == kVisible ? 1 : 0;
+  const uint at = id.y * out_pitch + id.x;
+  Out.Store(at * 4, visible);
+  Out.Store((rect_size.y * out_pitch + at) * 4, asuint(light));
 }
 
 #endif

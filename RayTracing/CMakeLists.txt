@@ -98,12 +98,14 @@ shader(kAoTraceDetail ao.hlsl cs_6_5 Trace DETAIL=1)  # the test's checks: surfa
 shader(kAoPS ao.hlsl ps_6_5 AoPS PIXEL=1)  # the game's form: into its AO texture, with kSunVS
 # Ray-traced local-light shadows (offline compute form, Tier 1 LightAttenuation PS, Tier 2 additive composite PS).
 shader(kLocalVisibility local_shadow.hlsl cs_6_5 Visibility)
+shader(kLocalReference local_shadow.hlsl cs_6_5 Reference)
 shader(kLocalShadowPS local_shadow.hlsl ps_6_5 LocalShadowPS PIXEL=1)
 shader(kLocalCompositePS local_shadow.hlsl ps_6_5 LocalCompositePS COMPOSITE=1)
 # The offline test's stand-in for the game's sun draw (tests/fake_sun.hlsl) and unshadowed local light draw.
 shader(kFakeSunVS ../tests/fake_sun.hlsl vs_6_0 FakeVS)
 shader(kFakeSunPS ../tests/fake_sun.hlsl ps_6_0 FakePS)
 shader(kFakeLocalPS ../tests/fake_local_light.hlsl ps_6_0 FakeLocalPS)
+shader(kFakeLocalAllPS ../tests/fake_local_light.hlsl ps_6_0 FakeLocalAllPS)
 shader(kDepthCheckClear depth_check.hlsl cs_6_5 Clear)
 shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
 shader(kDepthCheckSample depth_check.hlsl cs_6_5 Sample)

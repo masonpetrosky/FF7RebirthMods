@@ -115,6 +115,81 @@ bool SphereInView(const float clip[16], const float pre[3], const float centre[3
   return Frustum(clip, pre).Contains(centre, radius);
 }
 
+bool ScreenBox(const Lamp& lamp, const float* clip, const float pre[3], const float camera[3], const float viewport[4],
+               const Box& bounds, Box* out, float* edge) {
+  float centre[3] = {}, radius = 0.0f;
+  CullSphere(lamp, centre, &radius);
+  *edge = Distance(centre, camera) - radius;
+  if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return false;
+  if (clip == nullptr) {
+    *out = bounds;
+    return true;
+  }
+  const float* m = clip;
+  const float r = radius * 1.02f;
+  if (!SphereInView(m, pre, centre, r)) return false;
+  const float tx = centre[0] + pre[0], ty = centre[1] + pre[1], tz = centre[2] + pre[2];
+  if (tx * m[3] + ty * m[7] + tz * m[11] + m[15] + r <= 1.0f) return false;  // behind the near plane
+  float min_u = 1e9f, max_u = -1e9f, min_v = 1e9f, max_v = -1e9f;
+  for (int ix = -1; ix <= 1; ix += 2) {
+    for (int iy = -1; iy <= 1; iy += 2) {
+      for (int iz = -1; iz <= 1; iz += 2) {
+        const float x = tx + ix * r, y = ty + iy * r, z = tz + iz * r;
+        const float w = x * m[3] + y * m[7] + z * m[11] + m[15];
+        if (w <= 1.0f) {  // the box crosses the near plane
+          *out = bounds;
+          return true;
+        }
+        const float u = 0.5f + 0.5f * ((x * m[0] + y * m[4] + z * m[8] + m[12]) / w);
+        const float v = 0.5f - 0.5f * ((x * m[1] + y * m[5] + z * m[9] + m[13]) / w);
+        min_u = std::min(min_u, u);
+        max_u = std::max(max_u, u);
+        min_v = std::min(min_v, v);
+        max_v = std::max(max_v, v);
+      }
+    }
+  }
+  constexpr int32_t kPad = 4;
+  const auto at = [](float f) { return static_cast<int32_t>(std::clamp(f, -1.0e9f, 1.0e9f)); };
+  out->left = std::clamp(at(std::floor(viewport[0] + min_u * viewport[2])) - kPad, bounds.left, bounds.right);
+  out->top = std::clamp(at(std::floor(viewport[1] + min_v * viewport[3])) - kPad, bounds.top, bounds.bottom);
+  out->right = std::clamp(at(std::ceil(viewport[0] + max_u * viewport[2])) + kPad, bounds.left, bounds.right);
+  out->bottom = std::clamp(at(std::ceil(viewport[1] + max_v * viewport[3])) + kPad, bounds.top, bounds.bottom);
+  return out->right > out->left && out->bottom > out->top;
+}
+
+bool NearestPick::Take(float edge, float screens, uint32_t count, float budget) {
+  if (noted_.size() < 4096) noted_.push_back({edge, screens});
+  // A little over the count and the budget: lamps that cross the bound together in one frame are not cut by the order
+  // the game draws them in (which dropped a near lamp for one frame in local_shadow_test's walk); the next frame's
+  // bound takes the count again.
+  if (taken_ >= count + std::max<uint32_t>(2, count / 8) || !(edge < bound_) || spent_ + screens > budget * 1.25f)
+    return false;
+  ++taken_;
+  spent_ += screens;
+  return true;
+}
+
+void NearestPick::EndFrame(uint32_t count, float budget) {
+  std::sort(noted_.begin(), noted_.end(), [](const Noted& a, const Noted& b) { return a.edge < b.edge; });
+  // The nearest that fit: the first lamp past the count or the budget ends them.
+  size_t fit = 0;
+  float spent = 0.0f;
+  while (fit < noted_.size() && fit < count && spent + noted_[fit].screens <= budget) spent += noted_[fit++].screens;
+  if (fit == noted_.size()) {
+    bound_ = 3.0e38f;
+  } else if (fit == 0) {
+    bound_ = -3.0e38f;
+  } else {
+    const float last = noted_[fit - 1].edge, next = noted_[fit].edge;
+    // Lamps as near as each other at the bound: all of them under it, the first drawn taken.
+    bound_ = next > last ? 0.5f * (last + next) : std::nextafter(last, 3.0e38f);
+  }
+  noted_.clear();
+  taken_ = 0;
+  spent_ = 0.0f;
+}
+
 bool SameLight(const Lamp& a, const Lamp& b) {
   const float dx = a.position[0] - b.position[0];
   if (std::fabs(dx) > 1.0f) return false;

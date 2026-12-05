@@ -1216,6 +1216,37 @@ installed (build 37e is in the game).
   Tier 1 + 2, at rest and running):* flicker on steady pixels at most the A/A floor; no lamp fixture shadowing its own
   light; the cost by the log's windows; the user's eye, each part labelled.
 
+*Build 38's checks, and build 39 (2026-12-04).* Checks 1, 3 and 4 passed; check 2 failed on build 38's choice of
+Tier 2's lamps, which build 39 replaces. Capture 9367 is the lamp-lit deck by The Hold, not the bar inside it.
+- Check 1 (`tools/rdc_attenuation.py` dumps each shadowed lamp's attenuation texture at its draw; the three dumped
+  before came out bit for bit the same). Of 9367's five, only 24204 lights much of the view (23996 6,393 pixels, all
+  in both shadows; 24064 none; 24136 1,278; 24276 396); all five together: we shadow 87,894 pixels, 3.48% of them lit
+  in the game (limit 6%), and 0.006% of 309,017 cleanly lit ones (limit 0.5%). The market's 23776 lights 1,210 pixels
+  50-78 m off: 85 of our 1,127 shadowed are lit in the game (7.5%), on three hanging lanterns its shadow map does not
+  resolve and on edges (median 3 px from its shadow); a lamp with under 5,000 shadowed pixels is judged at 10%.
+- Check 2 (`local_shadow_test --lights`): the reference is every unshadowed lamp through 64 rays to its source, stopped
+  as the GI's lamps stop, its light by lamps.hlsli's formula; per 120 px tile (22 lamp-lit), the distance from it over
+  the tile's unshadowed lamp light. The game: 0.018 at the median, 0.508 in the worst 10%. 93% of the light the shadows
+  take is three ceiling spots 30-34 m off, whose pools under the far overhangs hold real shadows (the truss, the lamps'
+  cables; seen in images of each lamp's light with and without). Build 38 took the first 16 lamps drawn within 25 m:
+  0.017 and 0.165, and left out the lamp whose sphere holds the camera (drawn 18th of the 20 that qualified).
+- Build 39: Tier 2 takes the nearest lamps (`lamps::NearestPick`, the frame before's order, the bound half way to the
+  next lamp) as many as `LocalShadowsUnshadowedMaxCount` (32) and `MaxScreens` (8 screens of their boxes) allow,
+  `MaxDist` 100 m. In 9367 that is all 30 lamps of radius at least 2.5 m, 7.5 screens: 0.000 and 0.007, no tile further
+  from the reference than the game's, none darker than it by over 0.05 (so Tier 2's own stop, 1.2 x the source radius,
+  darkens nothing the GI's 25 cm past the source sphere would not). Walking 80 m to the farthest lamp with half of
+  them taken: 30 lamps came or went, none back the next frame (a first version dropped a near lamp for one frame when
+  two crossed the bound together; count / 8 slack now). The box is the add-on's own (`lamps::ScreenBox`, the test's
+  copy gone).
+- Check 3: Tier 2 at those 30 lamps 1.007 ms (1920 x 1080, what DLSS Performance renders at 4K), every pixel in their
+  reach traced, so an upper bound; about 0.02 ms a lamp and 0.06 ms a screen of boxes, so the caps hold it near 1 ms.
+- Check 4: build 37e's suite against build 38's baseline (under GPU-based validation): every test as before but
+  local_shadow (new) and a new label on the manager's timing line. Build 39's against build 38's:
+  all 27 pass, the same but local_shadow's new lines and local_shadow_f7739 (new); its baseline is now build 39's.
+- Session 72 (build 39, `CaptureSequence` game / Tier 1 / Tier 1 + 2 / Tier 1 + 2 again for the A/A floor): The Hold
+  inside, where the lamps are the main light, and the deck of 9367; the checks as above, and Tier 2's GPU time from the
+  log at both.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

@@ -124,10 +124,22 @@ r sun ./build/sun_shadow_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/me
   --shadow-draws $C/draws_shadow_f8775 "$@"
 MORE9367=$C/survey_reference_f9367_c1874,$C/survey_reference_f9367_c1999,$C/survey_reference_f9367_c2124
 MORE9367=$MORE9367,$C/survey_reference_f9367_c2225,$C/survey_reference_f9367_c2365
+# Local-light shadows (docs/plan.md, stage 3, builds 38 and 39): every shadowed lamp of the lamp-lit deck 9367 and
+# the market's (tools/rdc_attenuation.py's attenuation textures), and Tier 2's lamps against the reference.
+LS=$C/localshadow_f9367
+U9367=$C/lights_f9367
 r local_shadow ./build/local_shadow_test.exe $C/survey_reference_f9367_c1776 $C/depth_f9367 \
   $C/chains_f9367/eid_18810/cb_Mesh_View.bin $C/draws_f9367 $C/composite_f9367/eid_24334/tex2293_s0_m0.bin \
-  $C/composite_f9367/eid_24334/tex2298_s0_m0.bin $C/localshadow_f9367/attenuation_24204.bin \
-  $C/lights_f9367/uniforms_e24204.bin --more-chains "$MORE9367" "$@"
+  $C/composite_f9367/eid_24334/tex2298_s0_m0.bin $LS/attenuation_24204.bin $U9367/uniforms_e24204.bin \
+  --more-chains "$MORE9367" --lamp $U9367/uniforms_e23996.bin,$LS/attenuation_23996.bin \
+  --lamp $U9367/uniforms_e24064.bin,$LS/attenuation_24064.bin --lamp $U9367/uniforms_e24136.bin,$LS/attenuation_24136.bin \
+  --lamp $U9367/uniforms_e24276.bin,$LS/attenuation_24276.bin --lights $U9367 "$@"
+MORE7739=$C/survey_reference_f7739_c1735,$C/survey_reference_f7739_c1985,$C/survey_reference_f7739_c2086
+MORE7739=$MORE7739,$C/survey_reference_f7739_c2226
+r local_shadow_f7739 ./build/local_shadow_test.exe $C/survey_reference_f7739_c1866 $C/depth_f7739 \
+  $C/flatchain_f7739/eid_16382/cb_Mesh_View.bin $C/draws_f7739 $C/composite_f7739/eid_23834/tex2302_s0_m0.bin \
+  $C/composite_f7739/eid_23834/tex2307_s0_m0.bin $C/localshadow_f7739/attenuation_23776.bin \
+  $C/lights_f7739/uniforms_e23776.bin --more-chains "$MORE7739" --compare-only "$@"
 r ao ./build/ao_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin \
   $C/draws_f8775 $C/lightatten_f8775/gbuffer_14481/tex2315_mip0.bin $C/lightatten_f8775/gbuffer_14481/tex2320_mip0.bin \
   $C/ssao_f8775/textures/tex2294_mip0.bin "$@"

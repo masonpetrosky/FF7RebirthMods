@@ -1355,70 +1355,29 @@ void EnsureLightView(command_list* cmd_list, CommandListData& data) {
 // viewport/scissor), plus distance from camera to sphere surface (`edge_dist`, cm). False if behind camera or offscreen.
 bool ProjectCullSphereToScissor(const CommandListData& data, const ff7rt::lamps::Lamp& lamp, uint32_t rt_w,
                                 uint32_t rt_h, D3D12_RECT* out_rect, float* out_edge_dist) {
-  float centre[3] = {}, radius = 0.0f;
-  ff7rt::lamps::CullSphere(lamp, centre, &radius);
-  const float dx = centre[0] - data.view_camera[0];
-  const float dy = centre[1] - data.view_camera[1];
-  const float dz = centre[2] - data.view_camera[2];
-  *out_edge_dist = std::max(0.0f, std::sqrt(dx * dx + dy * dy + dz * dz) - radius);
-
-  const float vp_x = data.viewport_count > 0 ? data.viewports[0].TopLeftX : 0.0f;
-  const float vp_y = data.viewport_count > 0 ? data.viewports[0].TopLeftY : 0.0f;
-  const float vp_w = data.viewport_count > 0 ? data.viewports[0].Width : static_cast<float>(rt_w);
-  const float vp_h = data.viewport_count > 0 ? data.viewports[0].Height : static_cast<float>(rt_h);
-  LONG bound_l = std::clamp<LONG>(static_cast<LONG>(std::floor(vp_x)), 0, static_cast<LONG>(rt_w));
-  LONG bound_t = std::clamp<LONG>(static_cast<LONG>(std::floor(vp_y)), 0, static_cast<LONG>(rt_h));
-  LONG bound_r = std::clamp<LONG>(static_cast<LONG>(std::ceil(vp_x + vp_w)), bound_l, static_cast<LONG>(rt_w));
-  LONG bound_b = std::clamp<LONG>(static_cast<LONG>(std::ceil(vp_y + vp_h)), bound_t, static_cast<LONG>(rt_h));
+  const float viewport[4] = {data.viewport_count > 0 ? data.viewports[0].TopLeftX : 0.0f,
+                             data.viewport_count > 0 ? data.viewports[0].TopLeftY : 0.0f,
+                             data.viewport_count > 0 ? data.viewports[0].Width : static_cast<float>(rt_w),
+                             data.viewport_count > 0 ? data.viewports[0].Height : static_cast<float>(rt_h)};
+  ff7rt::lamps::Box bounds;
+  bounds.left = std::clamp<LONG>(static_cast<LONG>(std::floor(viewport[0])), 0, static_cast<LONG>(rt_w));
+  bounds.top = std::clamp<LONG>(static_cast<LONG>(std::floor(viewport[1])), 0, static_cast<LONG>(rt_h));
+  bounds.right = std::clamp<LONG>(static_cast<LONG>(std::ceil(viewport[0] + viewport[2])), bounds.left,
+                                  static_cast<LONG>(rt_w));
+  bounds.bottom = std::clamp<LONG>(static_cast<LONG>(std::ceil(viewport[1] + viewport[3])), bounds.top,
+                                   static_cast<LONG>(rt_h));
   if (data.scissor_count > 0) {
-    bound_l = std::max(bound_l, data.scissors[0].left);
-    bound_t = std::max(bound_t, data.scissors[0].top);
-    bound_r = std::min(bound_r, data.scissors[0].right);
-    bound_b = std::min(bound_b, data.scissors[0].bottom);
+    bounds.left = std::max<LONG>(bounds.left, data.scissors[0].left);
+    bounds.top = std::max<LONG>(bounds.top, data.scissors[0].top);
+    bounds.right = std::min<LONG>(bounds.right, data.scissors[0].right);
+    bounds.bottom = std::min<LONG>(bounds.bottom, data.scissors[0].bottom);
   }
-  if (bound_r <= bound_l || bound_b <= bound_t) return false;
-  const D3D12_RECT full = {bound_l, bound_t, bound_r, bound_b};
-  if (!data.view_clip_valid) {
-    *out_rect = full;
-    return true;
-  }
-
-  const float* m = data.view_clip;
-  const float r = radius * 1.02f;
-  if (!ff7rt::lamps::SphereInView(m, data.view_pre_translation, centre, r)) return false;
-  const float tx = centre[0] + data.view_pre_translation[0];
-  const float ty = centre[1] + data.view_pre_translation[1];
-  const float tz = centre[2] + data.view_pre_translation[2];
-  const float cw = tx * m[3] + ty * m[7] + tz * m[11] + m[15];
-  if (cw + r <= 1.0f) return false;  // behind camera near plane
-
-  float min_u = 1e9f, max_u = -1e9f, min_v = 1e9f, max_v = -1e9f;
-  for (int ix = -1; ix <= 1; ix += 2) {
-    for (int iy = -1; iy <= 1; iy += 2) {
-      for (int iz = -1; iz <= 1; iz += 2) {
-        const float x = tx + ix * r, y = ty + iy * r, z = tz + iz * r;
-        const float w = x * m[3] + y * m[7] + z * m[11] + m[15];
-        if (w <= 1.0f) {
-          *out_rect = full;  // bounding box crosses near plane: fall back to full viewport/scissor
-          return true;
-        }
-        const float cx = x * m[0] + y * m[4] + z * m[8] + m[12];
-        const float cy = x * m[1] + y * m[5] + z * m[9] + m[13];
-        const float u = 0.5f + 0.5f * (cx / w);
-        const float v = 0.5f - 0.5f * (cy / w);
-        min_u = std::min(min_u, u);
-        max_u = std::max(max_u, u);
-        min_v = std::min(min_v, v);
-        max_v = std::max(max_v, v);
-      }
-    }
-  }
-  const LONG pad = 4;
-  out_rect->left = std::clamp<LONG>(static_cast<LONG>(std::floor(vp_x + min_u * vp_w)) - pad, bound_l, bound_r);
-  out_rect->top = std::clamp<LONG>(static_cast<LONG>(std::floor(vp_y + min_v * vp_h)) - pad, bound_t, bound_b);
-  out_rect->right = std::clamp<LONG>(static_cast<LONG>(std::ceil(vp_x + max_u * vp_w)) + pad, bound_l, bound_r);
-  out_rect->bottom = std::clamp<LONG>(static_cast<LONG>(std::ceil(vp_y + max_v * vp_h)) + pad, bound_t, bound_b);
-  return out_rect->right > out_rect->left && out_rect->bottom > out_rect->top;
+  ff7rt::lamps::Box box;
+  if (!ff7rt::lamps::ScreenBox(lamp, data.view_clip_valid ? data.view_clip : nullptr, data.view_pre_translation,
+                               data.view_camera, viewport, bounds, &box, out_edge_dist))
+    return false;
+  *out_rect = {box.left, box.top, box.right, box.bottom};
+  return true;
 }
 
 // Local-light shadow pass:
@@ -1476,7 +1435,6 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
   if (indexed_draw == nullptr || !have_lamp || !g_local_enabled || !g_local_unshadowed || !g_screen_ready ||
       !g_manager_ready || !data.usable || !data.current.local_layout)
     return false;
-  if (data.local_unshadowed_in_list >= g_local_unshadowed_max_count) return false;
   const float radius = lamp.inv_radius > 0.0f ? 1.0f / lamp.inv_radius : 0.0f;
   if (radius < g_local_unshadowed_min_radius) return false;
   if (data.rtv_count == 0) return false;
@@ -1489,6 +1447,13 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
   if (!ProjectCullSphereToScissor(data, lamp, static_cast<uint32_t>(sc_desc.Width), sc_desc.Height, &box, &edge_dist))
     return false;
   if (edge_dist > g_local_unshadowed_max_dist) return false;
+  {
+    std::lock_guard lock(g_local_pick_mutex);
+    const float screens = float(box.right - box.left) * float(box.bottom - box.top) /
+                          (float(sc_desc.Width) * float(sc_desc.Height));
+    if (!g_local_pick.Take(edge_dist, screens, g_local_unshadowed_max_count, g_local_unshadowed_max_screens))
+      return false;
+  }
 
   const Timer timer(kCbLight);
   ff7rt::screen::Inputs in;
@@ -1520,7 +1485,6 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
     SkipLocal(why);
     return false;
   }
-  ++data.local_unshadowed_in_list;
   ++g_local_unshadowed_passes;
   return true;
 }

@@ -74,6 +74,48 @@ void CullSphere(const Lamp& lamp, float centre[3], float* radius);
 // and the four sides (reversed Z puts the far plane at infinity).
 bool SphereInView(const float clip[16], const float pre[3], const float centre[3], float radius);
 
+// A pixel rectangle, [left, right) x [top, bottom) (D3D12_RECT's layout).
+struct Box {
+  int32_t left, top, right, bottom;
+};
+
+// A local light's box on screen (stage 3's local shadows: Tier 1's scissor, Tier 2's copy): its cull sphere, 1.02 x,
+// projected by `clip` (nullptr: none known, the whole of `bounds`), 4 px wider each way, within `bounds` (the draw's
+// viewport and scissor); `viewport` its x, y, width and height. False when the sphere is out of view or behind the
+// near plane; the whole of `bounds` when its box crosses the near plane. `edge`: the camera's distance to the cull
+// sphere (cm, negative inside it), set whatever the result.
+bool ScreenBox(const Lamp& lamp, const float* clip, const float pre[3], const float camera[3], const float viewport[4],
+               const Box& bounds, Box* out, float* edge);
+
+// Tier 2's lamps (docs/plan.md, stage 3, build 39): the game's unshadowed lamps that qualify, the nearest first (by
+// the distance to their cull sphere, ScreenBox's `edge`), as many as `count` and a budget of their boxes' area allow
+// (`screens`, in screens: Tier 2's cost is about 0.02 ms a lamp and 0.06 ms a screen of boxes). A lamp's draw is
+// decided before the frame's later lamps are drawn, so the nearest are known from the frame before: this frame takes
+// the lamps nearer than the bound half way between the last lamp the frame before's nearest took and the next (half
+// way: a lamp at the bound does not come and go from one frame to the next as the camera moves), at most `count` of
+// them (count / 8 more, at least 2, for lamps that cross the bound together) and 1.25 x the budget. The first frame,
+// or one after a frame whose lamps all fit: those drawn first (build 38 took the first 16 drawn within 25 m: in
+// capture 9367 that left out the lamp whose sphere held the camera, drawn 18th of the 20 that qualified, and the far
+// lamps whose light the shadows change most there).
+class NearestPick {
+ public:
+  // At a qualifying lamp's draw, its box's area in screens: noted for the next frame's bound; true when this frame
+  // shadows it.
+  bool Take(float edge, float screens, uint32_t count, float budget);
+  // At the end of a frame (its present): the next frame's bound from this one's lamps.
+  void EndFrame(uint32_t count, float budget);
+  float bound() const { return bound_; }
+
+ private:
+  struct Noted {
+    float edge, screens;
+  };
+  std::vector<Noted> noted_;
+  float bound_ = 3.0e38f;
+  uint32_t taken_ = 0;
+  float spent_ = 0.0f;
+};
+
 struct Settings {
   // The nearest kept, the rest left out. Every lamp since the grid (docs/plan.md, "Every lamp, through a grid"): the
   // 64 nearest the camera gave capture 9367's room 0.38x its lamps' light (the far ones the large bright ones).
