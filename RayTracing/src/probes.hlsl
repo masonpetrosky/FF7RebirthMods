@@ -623,8 +623,11 @@ float GuideFineShare(SurfaceRays s, uint k) {
 #else
     float first_t;
     float3 first_normal;
+    // The first hop: the environment alone, or (details bit 26) the characters and props too, which then shade what
+    // they stand on (their contact) and the floor's openness.
     sum += GatherRayAt(ray_origin, 0, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state, first_t,
-                       first_normal, kStatic, true, reach, diag & 15u);
+                       first_normal, (samples_pitch & 0x4000000u) != 0 ? kStatic | kDynamic : kStatic, true, reach,
+                       diag & 15u);
     open += first_t < 0 || first_t > kFloorOcclusion ? 1 : 0;
 #endif
   }

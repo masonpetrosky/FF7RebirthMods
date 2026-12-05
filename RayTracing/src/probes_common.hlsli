@@ -89,6 +89,7 @@ static const uint kMomentsBytes = 6 * 6 * 16;
 static const uint kDistanceBytes = kDistanceSide * kDistanceSide * 4;
 static const uint kStateBytes = 32;
 static const uint kStatic = 0x02;           // InstanceMask bit of the environment alone (draws.hpp)
+static const uint kDynamic = 0x04;          // InstanceMask bit of the characters and props alone (draws.hpp)
 static const uint kActive = 1, kLit = 2;    // a probe's flags: not in geometry; blended since it took its cell
 // Lamps build 4: set by Trace when this update's rays meet the reach of a lamp the kept list marks (its coming, going
 // or a change of its colour is recent); Blend then takes the update as a change of light (the base hysteresis), and

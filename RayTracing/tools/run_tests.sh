@@ -100,7 +100,7 @@ r() {
 # Launch longest tests first (probes ~173s, gi ~93s, composite ~89s under --gbv) so all workers stay saturated.
 # Stage 5 step 2, revised after session 37: the probes on Kalm's whole view (its nine chains, tools/export_chains_f8775.sh:
 # against every bounce as the composite shows the light, steady, scrolling, cost; the probes' build 5's AO, build 6's
-# drift).
+# drift; build 48's contact shading, the RR form's light with the characters and props in its first hop).
 MORE=$C/survey_reference_f8775_c2642,$C/survey_reference_f8775_c2764,$C/survey_reference_f8775_c2875
 MORE=$MORE,$C/survey_reference_f8775_c3006,$C/survey_reference_f8775_c3129,$C/survey_reference_f8775_c3251
 MORE=$MORE,$C/survey_reference_f8775_c3466,$C/survey_reference_f8775_c3720
@@ -108,7 +108,7 @@ r probes ./build/probes_test.exe $C/survey_reference_f8775 $C/depth_f8775 \
   $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin $C/draws_f8775 $C/composite_f8775/eid_14538/tex2315_s0_m0.bin \
   $C/composite_f8775/eid_14538/tex2320_s0_m0.bin $C/composite_f8775/eid_14568/manifest.txt \
   $C/composite_f8775/eid_14538/manifest.txt $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin "$D" \
-  --more-chains "$MORE" "$@"
+  --more-chains "$MORE" --contact 24 "$@"
 # Stage 5 step 2a, our first light on Kalm's scene (SampleGI's own G-buffers, its sun's DeferredLightUniforms).
 r gi ./build/gi_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin \
   $C/draws_f8775 $C/composite_f8775/eid_14538/tex2315_s0_m0.bin $C/composite_f8775/eid_14538/tex2320_s0_m0.bin \

@@ -100,6 +100,10 @@
 //   against the reference, and by day each pass's GPU time with one and two traced hits. --screen-rays 32 half the
 //   rays a probe; --screen-fixed-placing and --screen-fixed-rays hold the placing or the rays still (where noise
 //   comes from).
+// --contact N (docs/plan.md, "Build 48"; the suite runs it on Kalm): the RR form's light over N frames with the
+//   environment's first hop meeting the characters and props and without: the view's light 0.95-1.0x, at least 0.1%
+//   of the pixels below 0.7x (9 x 9 means: beside what stands on a surface), under 0.2% above 1.25x; with --images
+//   <prefix>_contact_ratio.pfm. --floor-first-dynamic: the --floor runs with it.
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -239,7 +243,7 @@ int main(int argc, char** argv) {
   uint32_t floor_character_rays = 0;  // --floor-character-rays N: the characters' rays in the --floor runs (0: one)
   // --floor-details: the detail pixels as the characters in the --floor runs (1); --floor-details-mask: and B shows
   // which pixels (1000 a detail pixel, 500 a character's, 0 the rest: 3).
-  uint32_t floor_details = 0;
+  uint32_t floor_details = 0, floor_first_dynamic = 0, contact_frames = 0;
   uint32_t character_rays = 4;  // --character-rays N: the third mode of --guided, plain rays with N on the characters
   uint32_t character_reach = 0;  // --character-reach CODE: a fourth mode, the characters' far field from the cascades
   std::string restir_dump;
@@ -345,6 +349,11 @@ int main(int argc, char** argv) {
       character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 127));
     if (std::string(argv[i]) == "--bake") bake = true;
     if (std::string(argv[i]) == "--floor-details") floor_details |= 1;
+    // The RR form's first hop meeting the characters and props too (RecordPixelLight's details bit 26).
+    if (std::string(argv[i]) == "--floor-first-dynamic") floor_first_dynamic = 1u << 26;
+    // --contact N: the RR form's light over N frames with and without it (build 48's contact shading).
+    if (std::string(argv[i]) == "--contact" && i + 1 < argc)
+      contact_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--floor-details-mask") floor_details |= 3;
     if (std::string(argv[i]) == "--floor-detail-normal" && i + 1 < argc)  // the threshold's cosine, e.g. 0.97
       floor_details = (floor_details & 3u) |
@@ -1875,7 +1884,7 @@ int main(int argc, char** argv) {
         if (!sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
               ff7rt::probes::RecordBegin(list);
               ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, floor_character_rays, floor_reach, with_floor != 0,
-                                              floor_details);
+                                              floor_details | floor_first_dynamic);
               if (with_floor) ff7rt::probes::RecordFloor(list, gi, f == 0);
               ff7rt::probes::RecordEnd(list);
             })) {
@@ -1979,7 +1988,7 @@ int main(int argc, char** argv) {
             ff7rt::probes::RecordBegin(list);
             list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 0);
             ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, floor_character_rays, floor_reach, with_floor != 0,
-                                            floor_details);
+                                            floor_details | floor_first_dynamic);
             if (with_floor) ff7rt::probes::RecordFloor(list, gi, false);
             list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 1);
             ff7rt::probes::RecordEnd(list);
@@ -2054,6 +2063,96 @@ int main(int argc, char** argv) {
                 "(absolute E / pi); the change to the next cell %.3f at the median, %.3f at the 90th\n",
                 levels.size(), Percentile(levels, 0.1), Percentile(levels, 0.5), Percentile(levels, 0.9),
                 Percentile(steps, 0.5), Percentile(steps, 0.9));
+  }
+  // Build 48, contact shading (docs/plan.md, "Build 48"): the RR form's light in B over `contact_frames` frames (its
+  // characters' rays and reach as the add-on's, no floor) with the environment's first hop meeting the characters and
+  // props (RecordPixelLight's details bit 26) and without; per pixel the ratio of the two lights' 9 x 9 means: the
+  // view's light a little lower, the pixels beside what stands on a surface darker, none much brighter.
+  if (!lamp_checks && contact_frames > 0) {
+    const auto half = [](uint16_t h) {
+      const uint32_t e = (h >> 10) & 31u, m = h & 1023u;
+      const float v = e == 0 ? std::ldexp(static_cast<float>(m), -24)
+                      : e == 31 ? 0.0f
+                                : std::ldexp(static_cast<float>(m | 1024u), static_cast<int>(e) - 25);
+      return (h & 0x8000u) ? -v : v;
+    };
+    const uint32_t pitch = sample.width();
+    std::vector<double> contact_light[2];
+    for (int on = 0; on < 2; ++on) {
+      contact_light[on].assign(pixels, 0.0);
+      for (uint32_t f = 0; f < contact_frames; ++f) {
+        std::vector<uint8_t> out;
+        ff7rt::gi::LightInputs gi = game_in;
+        gi.frame = (57000 + f) & 0xFFFFu;
+        if (!sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
+              ff7rt::probes::RecordBegin(list);
+              ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 3, 3, false, on ? 1u << 26 : 0u);
+              ff7rt::probes::RecordEnd(list);
+            })) {
+          check(false, "contact shading's frames: " + error);
+          break;
+        }
+        out = sample.UavTexels(1);  // B
+        for (uint32_t y = 0; y < height; ++y)
+          for (uint32_t x = 0; x < width; ++x) {
+            const size_t q = (size_t{y} * pitch + x) * 8;
+            if (q + 8 > out.size()) continue;
+            uint16_t h[4];
+            memcpy(h, out.data() + q, 8);
+            contact_light[on][size_t{y} * width + x] += Luminance(half(h[0]), half(h[1]), half(h[2]));
+          }
+      }
+    }
+    // 9 x 9 means by summed-area tables.
+    const auto box = [&](const std::vector<double>& l) {
+      std::vector<double> sat(size_t{width + 1} * (height + 1), 0.0), out(pixels, 0.0);
+      for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x)
+          sat[size_t{y + 1} * (width + 1) + x + 1] = l[size_t{y} * width + x] + sat[size_t{y} * (width + 1) + x + 1] +
+                                                     sat[size_t{y + 1} * (width + 1) + x] -
+                                                     sat[size_t{y} * (width + 1) + x];
+      for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x) {
+          const uint32_t x0 = x >= 4 ? x - 4 : 0, y0 = y >= 4 ? y - 4 : 0;
+          const uint32_t x1 = std::min(width, x + 5), y1 = std::min(height, y + 5);
+          const double s = sat[size_t{y1} * (width + 1) + x1] - sat[size_t{y0} * (width + 1) + x1] -
+                           sat[size_t{y1} * (width + 1) + x0] + sat[size_t{y0} * (width + 1) + x0];
+          out[size_t{y} * width + x] = s / ((x1 - x0) * (y1 - y0));
+        }
+      return out;
+    };
+    const std::vector<double> off = box(contact_light[0]), on = box(contact_light[1]);
+    double sum_off = 0, sum_on = 0;
+    uint32_t counted = 0, darker = 0, much_darker = 0, brighter = 0, same = 0;
+    for (size_t p = 0; p < pixels; ++p) {
+      if (!fits[p] || !(off[p] > 1e-6)) continue;
+      ++counted;
+      sum_off += contact_light[0][p];
+      sum_on += contact_light[1][p];
+      same += contact_light[0][p] == contact_light[1][p];
+      const double r = on[p] / off[p];
+      darker += r < 0.9;
+      much_darker += r < 0.7;
+      brighter += r > 1.25;
+    }
+    const double share = 100.0 / std::max(1u, counted);
+    const double view_ratio = sum_off > 0 ? sum_on / sum_off : 0;
+    std::printf("contact shading, %u frames: the view's light %.4fx with the characters and props in the first hop; of "
+                "%u pixels %.2f%% unchanged, %.2f%% below 0.9x (9 x 9 means), %.2f%% below 0.7x, %.3f%% above 1.25x\n",
+                contact_frames, view_ratio, counted, same * share, darker * share, much_darker * share,
+                brighter * share);
+    // Kalm (the suite's view, 24 frames, 2026-12-05): 0.986x, 0.32% below 0.7x, 0.053% above 1.25x; The Hold's bar
+    // (8760, 64 frames): 0.939x, 5.35%, 0.37%.
+    check(view_ratio > 0.95 && view_ratio <= 1.0, "contact shading moves the view's light more than a little");
+    check(much_darker * share >= 0.1, "contact shading darkens nothing beside the characters and props");
+    check(brighter * share < 0.2, "contact shading makes pixels much brighter");
+    if (!images.empty()) {
+      std::vector<float> ratio(pixels * 3, 1.0f);
+      for (size_t p = 0; p < pixels; ++p)
+        if (fits[p] && off[p] > 1e-6)
+          for (int c = 0; c < 3; ++c) ratio[p * 3 + c] = static_cast<float>(on[p] / off[p]);
+      WritePfm(images + "_contact_ratio.pfm", width, height, ratio);
+    }
   }
   if (!lamp_checks && pixel_frames > 0) {
     const auto pixel_frame = [&](ID3D12GraphicsCommandList* list, uint32_t frame) {

@@ -223,6 +223,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_rr_character_on.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "rr_floor") {
     *out = g_rr_floor.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "contact") {
+    *out = g_rr_contact.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "detail") {
     *out = g_rr_detail.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "detail_view") {
@@ -289,6 +291,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_character_on = value != 0;
   } else if (name == "rr_floor") {
     g_rr_floor = value != 0;
+  } else if (name == "contact") {
+    g_rr_contact = value != 0;
   } else if (name == "detail") {
     g_rr_detail = value != 0;
   } else if (name == "detail_view") {
@@ -1138,6 +1142,7 @@ void Initialize(HMODULE module) {
   g_rr_far_key = std::clamp(ReadIniInt(L"RrFarKey", 0), 0, 255);
   g_rr_floor = ReadIniInt(L"RrFormFloor", 1) != 0;
   g_rr_floor_key = std::clamp(ReadIniInt(L"RrFloorKey", 0), 0, 255);
+  g_rr_contact = ReadIniInt(L"RrFormContact", 1) != 0;
   g_rr_detail = ReadIniInt(L"RrFormDetail", 0) != 0;
   g_rr_detail_key = std::clamp(ReadIniInt(L"RrDetailKey", 0), 0, 255);
   g_rr_detail_normal = std::clamp(ReadIniFloat(L"RrDetailNormal", 0.95f), 0.01f, 1.0f);

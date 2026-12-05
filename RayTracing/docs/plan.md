@@ -1645,6 +1645,24 @@ characters and props in) shades only what the game's composite occludes with it.
 characters and props too (`kDynamic` added), offline on 8760 (Cloud on the bar's floor): the floor's light under his
 feet and the props, the cost, the noise; then a test build.
 
+*Build 48 (2026-12-05): contact shading.* The RR form's environment pixels trace their first hop against the
+characters and props too (`kStatic | kDynamic`; RecordPixelLight's details bit 26, the add-on's `RrFormContact`,
+default 1, the frame capturer's `contact` toggle), so what stands on a surface occludes its light and the bake-level
+floor's 1 m openness there; later hops, the probes, the characters' own pixels and the guided and ReSTIR forms as
+before. Checks: offline on 8760 the floor under Cloud's boots, the sailor's feet, the stools' legs and the plant pot
+darker with it, the characters' pixels unchanged, the cost within 0.1 ms; on Kalm (the suite) the view's light
+0.95-1.0x, at least 0.1% of its pixels below 0.7x, under 0.2% above 1.25x; in game (session 82) the user's spot at the
+bar's rail with it and without (the capturer's sequence), and the user's eye on Cloud's feet and the chairs.
+- Offline, 8760 (`probes_test --floor 256 [--floor-first-dynamic]`, `--contact 64`; `captures/f8760_runs/contact_*`):
+  the light in B with the floor 3.586 -> 3.619 ms; the view's light 0.939x, 20.9% of its pixels below 0.9x (9 x 9
+  means), 5.35% below 0.7x, 0.37% above 1.25x. The ratio map (with it over without, smoothed): a dark spot under
+  Cloud's boot sole, dark under the sailor's feet, round the stools' legs and the bar's foot, a soft ring round the plant
+  pot's base, a soft band on the floor where the man by the bar hides the lit counter's bounce; the characters' pixels
+  exactly as before. A few pixels brighter (rays that now meet lamp-lit props behind the bar). Kalm: 0.986x, 2.78% below
+  0.9x, 0.31% below 0.7x, 0.049% above 1.25x (64 frames); the suite runs 24 (`probes_test --contact 24`: 0.986x, 0.32%,
+  0.053%; 64 made the probes test, the suite's longest, 114 s longer under GPU-based validation, 24 about 40 s).
+- The suite with GBV as its baseline but for the contact line (the baseline saved).
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

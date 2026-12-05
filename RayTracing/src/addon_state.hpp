@@ -259,6 +259,10 @@ inline int g_rr_character_key = 0;
 // RrFloorKey switches it (0: none; F22 in the test sessions' ini).
 inline std::atomic<bool> g_rr_floor{true};
 inline int g_rr_floor_key = 0;
+// Build 48, contact shading (RrFormContact=1, the default; session 81's end: Cloud's feet and the chairs ungrounded):
+// the RR form's environment pixels' first hop meets the characters and props too, not the environment alone, so what
+// stands on a floor occludes its light and the floor's openness there (RecordPixelLight's details bit 26).
+inline std::atomic<bool> g_rr_contact{true};
 // Optional extra rays on static foreground/normal-jump detail pixels (RrFormDetail=0, the default since build 37d /
 // session 71: Builds 32-33 fixed the edge/rivet/palm leaks at the root, and keeping static pixels on one uniform 1-ray
 // reach=0 integrator eliminates all pole/rivet/character outlines while saving ~0.5 ms GPU time at 4K). RrDetailKey
