@@ -1175,6 +1175,47 @@ bake: the user (2026-11-21) "If we're adding RTGI anyway, can't we replace the b
 replaces the probe light with ours and the AO's double count goes with it. *Stage 3 is closed as built:* our AO stays
 installed as it is (`RtAo=1`, Insert for the game's) until stage 5 takes over the ambient light.
 
+*Local-light shadows (build 38, 0a7e9f1, 2026-12-01; written up and measured 2026-12-04).* Build 38 was committed
+without an entry here, a brief or checks; this is its record and the checks it still has to pass before it is
+installed (build 37e is in the game).
+- *What the game does (lights_f9367, lights_f7739, lights_f8775).* Each local light is one draw of the light PS
+  (shader5101) with its `DeferredLightUniforms`. Most bind the 1x1 dummy `LightAttenuationTexture`: unshadowed, their
+  light goes through walls, furniture and people. The Hold (9367): 127 unshadowed lamps, 5 shadowed spotlights
+  (23996, 24064, 24136, 24204, 24276; 23925 is the sun), each with a full-screen attenuation texture its shadow-map
+  projections fill. The market (7739): 17 unshadowed, 1 shadowed spotlight (23776). Kalm: 7 unshadowed, none
+  shadowed.
+- *What build 38 does (`src/local_shadow.hlsl`, `screen_pass.cpp` `Kind::kLocal` / `kLocalComposite`).* Tier 1
+  (`LocalShadows=1`, on by default): at a shadowed lamp's draw our pass writes the visibility of one ray to the light
+  into the attenuation texture (`.z`, `.w`; the PS reads `.x * .z`), scissored to the light's projected sphere, the
+  ray's end on the light's `SourceRadius` disc (and `SourceLength` segment) with per-pixel, per-frame white noise for
+  Ray Reconstruction; where our scene does not fit the view the game's shadow map stays. Tier 2
+  (`LocalShadowsUnshadowed=0`, off by default): the game's unshadowed lamps of radius >= 250 cm within 25 m of the
+  camera, at most 16 a frame: the lamp's own draw into a scratch target, then our pass adds it to the scene colour
+  where its ray reaches the lamp (25 cm short of it, so a fixture does not shadow its own bulb). No key
+  (`LocalShadowsKey=0`: every key on FF7RebirthMods' list is taken); `CaptureSequence` switches them by its steps
+  `local`, `local_unsh` and `local_soft`.
+- *Measured offline (`local_shadow_test`, 9367, lamp 24204, 1920 x 1080).* We shadow 81,493 pixels, 96.3% of them in
+  the game's shadow too; on surfaces the game lights cleanly away from any shadow, 18 of 308,775 (0.006%). The game
+  shadows 11,612 pixels we light (12.9% of its shadow): 8,841 of them partly (its filtered edge, values 1-127 of 255),
+  the rest on the characters' bodies, where its shadow map darkens the side turned from the lamp (the four-panel
+  image, `--image`). Soft form over 32 frames: the majority agrees with the centre ray on 99.0% of the pixels, penumbra
+  on 8.75%, noise correlation at most 0.031 (right, below, next frame). The passes in game form: bit-exact against the
+  compute form, the game's draw after them unchanged, its state put back; 26 of 26 tests under GPU-based validation at
+  the commit. Cost (median of 16): Tier 1 0.124 ms one lamp over the whole screen, 0.167 ms four lamps; Tier 2 0.126
+  ms one lamp.
+- *Checks before it goes into the game:*
+  1. Tier 1 on every shadowed lamp of 9367 and the market's 23776, at 24204's bounds: at most 0.5% of the game's
+     cleanly lit pixels shadowed by us, at most 6% of ours lit in the game.
+  2. Tier 2 against the path-traced reference in The Hold (`probes_test`'s reference with the lamps, direct light
+     only): with Tier 2 the lamps' light closer to the reference than the game's unshadowed light at the median 120 px
+     tile and in the worst 10% of tiles; no tile more than 5% further from it.
+  3. Tier 2's cost at 4K with The Hold's lamps: at most 1.0 ms a frame at the cap of 16, else a lower cap.
+  4. The suite at 803e6cb (build 37e) and at build 38 compared test by test: build 38 moves no other test's numbers
+     (the baseline was saved again at its commit, with no comparison recorded).
+- *Then in game (session 72, The Hold and the lamp-lit level above it, `CaptureSequence` steps game / Tier 1 /
+  Tier 1 + 2, at rest and running):* flicker on steady pixels at most the A/A floor; no lamp fixture shadowing its own
+  light; the cost by the log's windows; the user's eye, each part labelled.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
