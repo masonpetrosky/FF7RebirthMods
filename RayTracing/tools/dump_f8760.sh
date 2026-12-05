@@ -8,9 +8,11 @@
 # the chains, the base pass dispatches, SampleGI 36165 and the composite 36196 with their textures, the sun's light
 # draw 34971 (daylight through the windows on the right; 34936 and 34942 draw the same sun), the scene depth at
 # 22800, the environment's batches, the base pass's characters and props (22801-30990, before the first lamp 30997),
-# and the materials' albedo textures. The lamps: tools/rdc_lights.py into captures/lights_f8760 (find_f8760.sh). Then
-# tools/export_chains_f8760.sh and tools/export_dispatch_reference.py on captures/composite_f8760/eid_36165 and
-# eid_36196; the scene's run line: tools/run_f8760.sh.
+# and the materials' albedo textures; the masked prepass (2026-12-05: its main view's prepass draws each chain in a
+# dispatch, 3171-3250; those of chains 2200, 2298 and 2438, 3211, 3224 and 3250, cut masked materials) and the masks
+# it reads (BC4, tools/export_masks_reference.py decodes them). The lamps: tools/rdc_lights.py into
+# captures/lights_f8760 (find_f8760.sh). Then tools/export_chains_f8760.sh and tools/export_dispatch_reference.py on
+# captures/composite_f8760/eid_36165 and eid_36196; the scene's run line: tools/run_f8760.sh.
 cd "$(dirname "$0")/.." || exit 2
 RDC=../FF7RebirthMods/tools/rdc.sh
 PY=../../Tools/Python/analysis/Scripts/python.exe
@@ -38,4 +40,19 @@ RDC_OUT="$W/draws_f8760" RDC_FIRST=22801 RDC_LAST=30990 timeout 1800 $RDC tools/
 step albedo
 IDS=$($PY -I tools/albedo_textures.py captures/batches_f8760.json --ids | tail -1)
 RDC_OUT="$W/albedo_f8760/textures" RDC_IDS="$IDS" RDC_EID=22800 timeout 1800 $RDC tools/rdc_textures.py < /dev/null
+step masked
+RDC_OUT="$W/masked_f8760" RDC_EIDS=3211,3224,3250 RDC_SAVEBUF=67108864 \
+  timeout 1800 $RDC tools/rdc_meshdispatch.py < /dev/null
+step masks
+IDS=$($PY -I - <<'PYEOF'
+import json
+ids = set()
+for e in (3211, 3224, 3250):
+    for r in json.load(open("captures/masked_f8760/eid_%d/bindings.json" % e)):
+        if r.get("name") == "MaterialTextures" and r["kind"] == "SRV" and r.get("stage") == "Pixel":
+            ids.add(r["resource"])
+print(",".join(str(i) for i in sorted(ids)))
+PYEOF
+)
+RDC_OUT="$W/masks_f8760" RDC_IDS="$IDS" RDC_EID=3224 timeout 1800 $RDC tools/rdc_textures.py < /dev/null
 step done

@@ -23,7 +23,14 @@
 //      source, stopped as the GI's lamps stop): Tier 2 nearer the reference than the game at the median lit tile and
 //      in the worst 10%, no tile more than 5% further (of its unshadowed light); build 38's pick (the first drawn)
 //      reported beside it. With --timing, Tier 2's cost at its picked lamps.
-//   Optional --image <file>: 4-panel grayscale raw image (game .z | hard RT | 32-frame soft RT | diff).
+//   Optional --image <file>: 4-panel grayscale raw image (game .z | hard RT | 32-frame soft RT | diff); with
+//      --compare-only the third panel is the hard RT again.
+//   Optional --detail <file>: for the diagnosis, the main lamp's rays (local_shadow.hlsl, DETAIL) and the TLAS's
+//      instances: uint32 width, height, environment instances, character and prop instances, then 128 bytes a pixel
+//      (the shadow ray's hit: instance index, instance ID, geometry, primitive, distance, position; a camera ray's
+//      surface beyond the game's depth and its instance index; N.L; the ray's origin and whether it hit a triangle's
+//      front: 1, its back: 0, no hit: 2; its 4 nearest hits: instance index << 16 | geometry, primitive, distance),
+//      then 64 bytes an instance.
 //   Optional --timing: GPU timestamp benchmarks (no debug layer) for Tier 1 and Tier 2 across the main light and any
 //      --more-lights uniforms.
 // Exit code 0 when all checks pass and the debug layer reports no errors.
@@ -47,6 +54,7 @@
 #include "kFakeLocalPS.h"
 #include "kLocalReference.h"
 #include "kLocalVisibility.h"
+#include "kLocalVisibilityDetail.h"
 #include "kSunVS.h"
 #include "kalm_scene.hpp"
 #include "lamps.hpp"
@@ -160,7 +168,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   bool gbv = false, timing = false;
-  std::string image;
+  std::string image, detail;
   float clearance = 0.0f;
   std::vector<std::string> more_chains, more_lights;
   std::vector<std::vector<std::string>> more_lamps;  // --lamp: uniforms, attenuation
@@ -177,6 +185,7 @@ int main(int argc, char** argv) {
     if (arg == "--gbv") gbv = true;
     else if (arg == "--timing") timing = true;
     else if (arg == "--image" && i + 1 < argc) image = argv[++i];
+    else if (arg == "--detail" && i + 1 < argc) detail = argv[++i];
     else if (arg == "--clearance" && i + 1 < argc) clearance = std::stof(argv[++i]);
     else if (arg == "--more-chains" && i + 1 < argc) more_chains = SplitComma(argv[++i]);
     else if (arg == "--more-lights" && i + 1 < argc) more_lights = SplitComma(argv[++i]);
@@ -234,6 +243,7 @@ int main(int argc, char** argv) {
     return 2;
   }
 
+  scene.CaptureMasks();  // the environment's masked plants cut as the game cuts them (the bar's chains)
   scene.CheckWithDraws(8, true);
 
   // Compute root signature & PSO for kLocalVisibility (matching src/local_shadow.hlsl non-PIXEL bindings).
@@ -246,6 +256,7 @@ int main(int argc, char** argv) {
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, none));
   params.push_back(ff7rt::compute::RootConstants(0, 99, ff7rt::screen::kConstants));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, none));
+  params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, none));  // DETAIL's u1
   ID3D12RootSignature* root = ff7rt::compute::MakeRootSignature(gpu.device, params, "local visibility", &error);
   ID3D12PipelineState* pso =
       root != nullptr ? ff7rt::compute::MakePipeline(gpu.device, root, kLocalVisibility, sizeof(kLocalVisibility),
@@ -255,7 +266,12 @@ int main(int argc, char** argv) {
       pso != nullptr ? ff7rt::compute::MakePipeline(gpu.device, root, kLocalReference, sizeof(kLocalReference),
                                                     "local reference", &error)
                      : nullptr;
-  if (root == nullptr || pso == nullptr || ref_pso == nullptr) {
+  ID3D12PipelineState* detail_pso =
+      pso != nullptr && !detail.empty()
+          ? ff7rt::compute::MakePipeline(gpu.device, root, kLocalVisibilityDetail, sizeof(kLocalVisibilityDetail),
+                                         "local visibility (detail)", &error)
+          : nullptr;
+  if (root == nullptr || pso == nullptr || ref_pso == nullptr || (!detail.empty() && detail_pso == nullptr)) {
     std::printf("%s\n", error.c_str());
     return 2;
   }
@@ -272,6 +288,7 @@ int main(int argc, char** argv) {
   gpu.device->CreateShaderResourceView(gbuffer_b, nullptr, cpu);
 
   ID3D12Resource* out = gpu.Uav(size_t{width} * height * 4);
+  ID3D12Resource* hits = gpu.Uav(detail.empty() ? 256 : size_t{width} * height * 128);
   ID3D12Resource* light_cb = gpu.Upload(light_bytes);
 
   ff7rt::screen::Inputs local_constants;
@@ -303,6 +320,7 @@ int main(int argc, char** argv) {
       if (adjust) adjust(constants);
       list->SetComputeRoot32BitConstants(7, ff7rt::screen::kConstants, constants, 0);
       list->SetComputeRootConstantBufferView(8, cb->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(9, hits->GetGPUVirtualAddress());
       list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     });
   };
@@ -315,6 +333,8 @@ int main(int argc, char** argv) {
   const auto finish = [&]() {
     light_cb->Release();
     out->Release();
+    hits->Release();
+    if (detail_pso != nullptr) detail_pso->Release();
     heap->Release();
     ref_pso->Release();
     pso->Release();
@@ -410,6 +430,45 @@ int main(int argc, char** argv) {
   };
   const std::vector<uint32_t> ours = trace(light_cb);
   const Agreement main_agreement = compare(stem(argv[8]), attenuation, ours);
+  // Optional 4-panel grayscale image: game .z | hard RT | 32-frame soft RT (or the hard again) | diff.
+  const auto write_image = [&](const std::vector<double>& soft_mean) {
+    std::vector<uint8_t> picture(size_t{width} * 4 * height, 0);
+    for (uint32_t y = 0; y < height; ++y) {
+      for (uint32_t x = 0; x < width; ++x) {
+        const size_t i = size_t{y} * width + x;
+        const uint8_t gz = attenuation[i * 4 + 0];
+        const uint32_t v = ours[i];
+        picture[size_t{y} * width * 4 + x] = gz;
+        picture[size_t{y} * width * 4 + width + x] = v == 255 ? 255 : v == 0 ? 0 : v == 2 ? 40 : 128;
+        picture[size_t{y} * width * 4 + 2 * width + x] =
+            (v == 0 || v == 255) ? static_cast<uint8_t>(std::clamp(soft_mean[i] * 255.0 + 0.5, 0.0, 255.0))
+                                 : (v == 2 ? 40 : 128);
+        uint8_t diff = 128;
+        if (v == 0 || v == 255) {
+          const bool lit = gz >= 128;
+          diff = v == 0 && lit ? 0 : v == 255 && !lit ? 200 : 255;
+        }
+        picture[size_t{y} * width * 4 + 3 * width + x] = diff;
+      }
+    }
+    std::ofstream file(image, std::ios::binary);
+    const uint32_t size[2] = {width * 4, height};
+    file.write(reinterpret_cast<const char*>(size), 8);
+    file.write(reinterpret_cast<const char*>(picture.data()), picture.size());
+  };
+  if (!detail.empty()) {  // the main lamp's rays and the instances of the last check's scene
+    dispatch(detail_pso, light_cb, out, nullptr);
+    const uint32_t environment = frames.checks.empty() ? 0 : frames.checks.back().instances;
+    const uint32_t others = frames.checks.empty() ? 0 : frames.checks.back().draw_instances;
+    const std::vector<uint8_t> rays = gpu.Read(hits, size_t{width} * height * 128);
+    const size_t first = manager.instances_offset();
+    const std::vector<uint8_t> all = gpu.Read(manager.instances(), first + size_t{environment + others} * 64);
+    std::ofstream file(detail, std::ios::binary);
+    const uint32_t head[4] = {width, height, environment, others};
+    file.write(reinterpret_cast<const char*>(head), 16);
+    file.write(reinterpret_cast<const char*>(rays.data()), static_cast<std::streamsize>(rays.size()));
+    file.write(reinterpret_cast<const char*>(all.data() + first), static_cast<std::streamsize>(all.size() - first));
+  }
   if (!compare_only) {  // the checks after check 1 need a lamp that lights much of the view (24204)
     check(main_agreement.ours_shadowed > 10000, "too few shadowed pixels for the main lamp");
     check(main_agreement.clean > 100000, "too few cleanly lit pixels for the main lamp");
@@ -494,14 +553,14 @@ int main(int argc, char** argv) {
         picked38.push_back(i);
     // Three frames of the same lamps: the first takes the first drawn, the next two the nearest.
     ff7rt::lamps::NearestPick pick;
-    std::vector<std::vector<size_t>> frames(3);
-    for (std::vector<size_t>& f : frames) {
+    std::vector<std::vector<size_t>> picks(3);
+    for (std::vector<size_t>& f : picks) {
       for (size_t i : qualifying)
         if (pick.Take(drawn[i].edge, drawn[i].Screens(width, height), tier2_max_count, tier2_max_screens))
           f.push_back(i);
       pick.EndFrame(tier2_max_count, tier2_max_screens);
     }
-    picked = frames[1];
+    picked = picks[1];
     const auto names = [&](const std::vector<size_t>& list) {
       std::string text;
       for (size_t i : list) {
@@ -528,7 +587,7 @@ int main(int argc, char** argv) {
                 names(picked38).c_str(), names(picked).c_str());
     check(std::set<size_t>(picked.begin(), picked.end()) == std::set<size_t>(nearest.begin(), nearest.end()),
           "Tier 2's pick is not the nearest lamps");
-    check(frames[2] == frames[1], "Tier 2's pick changed with the same lamps");
+    check(picks[2] == picks[1], "Tier 2's pick changed with the same lamps");
     check(inside_picked == inside, "a lamp whose sphere holds the camera was left out of Tier 2's pick");
 
     // The camera walked 2 cm a frame to the farthest lamp that qualifies (the lamps' edges from it, the lamps that
@@ -696,7 +755,14 @@ int main(int argc, char** argv) {
     check(further == 0, "Tier 2 is further from the reference than the game on " + std::to_string(further) + " tiles");
   }
 
-  if (compare_only) return finish();
+  if (compare_only) {
+    if (!image.empty()) {
+      std::vector<double> hard(ours.size());
+      for (size_t i = 0; i < ours.size(); ++i) hard[i] = ours[i] == 255 ? 1.0 : 0.0;
+      write_image(hard);
+    }
+    return finish();
+  }
 
   // --- Check 2: Soft area-light RR sampling (SourceRadius disc, 32 frames) ---
   const size_t n = size_t{width} * height;
@@ -753,32 +819,7 @@ int main(int argc, char** argv) {
           "soft local shadow noise is correlated across pixels or frames");
   }
 
-  // Optional 4-panel grayscale image: game .z | hard RT | 32-frame soft RT | diff.
-  if (!image.empty()) {
-    std::vector<uint8_t> picture(size_t{width} * 4 * height, 0);
-    for (uint32_t y = 0; y < height; ++y) {
-      for (uint32_t x = 0; x < width; ++x) {
-        const size_t i = size_t{y} * width + x;
-        const uint8_t gz = attenuation[i * 4 + 0];
-        const uint32_t v = ours[i];
-        picture[size_t{y} * width * 4 + x] = gz;
-        picture[size_t{y} * width * 4 + width + x] = v == 255 ? 255 : v == 0 ? 0 : v == 2 ? 40 : 128;
-        picture[size_t{y} * width * 4 + 2 * width + x] =
-            (v == 0 || v == 255) ? static_cast<uint8_t>(std::clamp(soft_mean[i] * 255.0 + 0.5, 0.0, 255.0))
-                                 : (v == 2 ? 40 : 128);
-        uint8_t diff = 128;
-        if (v == 0 || v == 255) {
-          const bool lit = gz >= 128;
-          diff = v == 0 && lit ? 0 : v == 255 && !lit ? 200 : 255;
-        }
-        picture[size_t{y} * width * 4 + 3 * width + x] = diff;
-      }
-    }
-    std::ofstream file(image, std::ios::binary);
-    const uint32_t size[2] = {width * 4, height};
-    file.write(reinterpret_cast<const char*>(size), 8);
-    file.write(reinterpret_cast<const char*>(picture.data()), picture.size());
-  }
+  if (!image.empty()) write_image(soft_mean);
 
   // --- Check 3: Tier 1 screen::Pass::Record (Kind::kLocal, scissored to projected CullSphere + Fit != 0) ---
   D3D12_RECT proj_box = {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};

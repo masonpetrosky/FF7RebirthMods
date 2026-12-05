@@ -37,9 +37,11 @@ name, a build or session number) and read only the part you need.
 - **Next:** session 82 (build 49): at the bar's rail spot (session 81's end) the capture sequence (contact 3, 1, 0, 3;
   `tools/capture_run.py`, then `tools/frame_capture.py`) and the user's eye on Cloud's feet, the chairs and the seated
   people; then running round The Hold's bar: no lamp's light popping (build 47), the cost as build 46's plus build
-  49's (`tools/log_timeline.py`). Then lamp 36035's contact lines in capture 8760 (build 40's entry in
-  `docs/plan.md`). Tier 2 itself costs 0.09-0.14 ms (session 79); it ships on once the man's missing floor shadow is
-  understood (not his caster flag: he casts in session 74's check images).
+  49's (`tools/log_timeline.py`). Tier 2 itself costs 0.09-0.14 ms (session 79); it ships on once the man's missing
+  floor shadow is understood (not his caster flag: he casts in session 74's check images).
+- **The bar's offline scene (8760)** cuts its masked plants since 2026-12-05 (`KalmScene::CaptureMasks`); its numbers
+  before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
+  36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
 - **After that:** the indoor cost (crowded hallway 43-47 fps at 4K, our passes ~10.6 ms of the GPU frame), then
   the release (stage 8), then the path-traced mode (stage 7).
 - **Last in-game session:** 81 (2026-12-05, build 46): the user ran round The Hold's bar: the lamps' cost settled

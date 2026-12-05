@@ -85,41 +85,21 @@ class GiScene {
       std::printf("missing inputs\n");
       return 2;
     }
-    // Stage 4's albedo: the materials the base pass's batch draws captured (tests/albedo_test.cpp), then a check with
-    // the characters and props and every mask in: our rays trace its TLAS, before any more frames run.
-    // Lines of a reference file that begin with `word`.
-    const auto count_lines = [](const std::filesystem::path& file_path, const char* first) {
-      std::ifstream file(file_path);
-      std::string line, word;
-      size_t n = 0;
-      while (std::getline(file, line)) {
-        std::istringstream words(line);
-        n += words >> word && word == first;
-      }
-      return n;
-    };
-    size_t drawn = count_lines(std::filesystem::path(paths[0]) / "albedo" / "expected.txt", "material");
+    // Stage 4's albedo: the materials the base pass's batch draws captured (tests/albedo_test.cpp), the masked chains'
+    // masks (KalmScene::CaptureMasks), then a check with the characters and props and every mask in: our rays trace
+    // its TLAS, before any more frames run.
+    size_t drawn = KalmScene::CountLines(std::filesystem::path(paths[0]) / "albedo" / "expected.txt", "material");
     if (drawn == 0) {
       std::printf("the fake game has no albedo capture (its \"albedo\" folder)\n");
       return 2;
     }
-    size_t masks = 0;
-    for (const std::string& more : more_surveys) {
-      drawn += count_lines(std::filesystem::path(more) / "albedo" / "expected.txt", "material");
-      masks += count_lines(std::filesystem::path(more) / "masked" / "expected.txt", "mask");
-    }
+    for (const std::string& more : more_surveys)
+      drawn += KalmScene::CountLines(std::filesystem::path(more) / "albedo" / "expected.txt", "material");
     frames.RunUntil([&]() { return manager.stats().albedo_tiles + manager.stats().albedo_none >= drawn; },
                     more_surveys.empty() ? 100 : 400, "the materials' albedo captured");
-    if (masks > 0) {  // a masked chain's masks, at its masked prepass (tests/masked_scene_test.cpp)
-      frames.masked = true;
-      frames.RunUntil(
-          [&]() {
-            const capture::Manager::Stats st = manager.stats();
-            return st.masks_masked + st.masks_opaque + st.masks_transparent >= masks;
-          },
-          200, "the masked chains' masks captured");
-    }
-    for (int i = 0; i < 5; ++i) frames.Run();  // the records written at a close after the round's readback
+    const size_t masks = kalm.CaptureMasks();
+    if (masks == 0)
+      for (int i = 0; i < 5; ++i) frames.Run();  // the records written at a close after the round's readback
     {
       const capture::Manager::Stats st = manager.stats();
       std::printf("the capture: %llu BLASes built (%llu triangles), copies done %llu, decodes done %llu, cuts done %llu; "

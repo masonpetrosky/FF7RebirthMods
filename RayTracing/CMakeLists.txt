@@ -98,6 +98,7 @@ shader(kAoTraceDetail ao.hlsl cs_6_5 Trace DETAIL=1)  # the test's checks: surfa
 shader(kAoPS ao.hlsl ps_6_5 AoPS PIXEL=1)  # the game's form: into its AO texture, with kSunVS
 # Ray-traced local-light shadows (offline compute form, Tier 1 LightAttenuation PS, Tier 2 additive composite PS).
 shader(kLocalVisibility local_shadow.hlsl cs_6_5 Visibility)
+shader(kLocalVisibilityDetail local_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis (--detail)
 shader(kLocalReference local_shadow.hlsl cs_6_5 Reference)
 shader(kLocalShadowPS local_shadow.hlsl ps_6_5 LocalShadowPS PIXEL=1)
 shader(kLocalCompositePS local_shadow.hlsl ps_6_5 LocalCompositePS COMPOSITE=1)

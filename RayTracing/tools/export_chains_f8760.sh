@@ -5,7 +5,9 @@
 # three, 2200's one and 2298's eight, 22800 chain 2438's one; chain 1849's group no base pass draws (hidden here). The
 # main survey reference is chain 1950's with 22731, which draws it whole (tests/kalm_scene.hpp waits for every group the
 # main chain culls); 2075 goes with 22763 (which draws 2200's and 2298's groups in its fake game), 2438 with 22800, the
-# rest without. Writes captures/survey_reference_f8760_c<chain>/ (culling, lod, meshlet, base, albedo).
+# rest without. Writes captures/survey_reference_f8760_c<chain>/ (culling, lod, meshlet, base, albedo; 2200, 2298 and
+# 2438 also masked: their masked prepass dispatches 3211, 3224 and 3250 with the masks they read, so that the tests cut
+# the bar's plants as the game does, KalmScene::CaptureMasks).
 cd "$(dirname "$0")/.." || exit 2
 PY=../../Tools/Python/analysis/Scripts/python.exe
 C=captures
@@ -24,3 +26,7 @@ chain 2200 $C/culling_f8760/eid_2200 - $C/culling_f8760/eid_2228 -
 chain 2298 $C/culling_f8760/eid_2298 $C/chains_f8760/eid_2346 $C/chains_f8760/eid_2368 -
 chain 2438 $C/culling_f8760/eid_2438 $C/chains_f8760/eid_2465 $C/chains_f8760/eid_2487 $C/chains_f8760/eid_22800 22800
 chain 1849 $C/culling_f8760/eid_1849 - $C/culling_f8760/eid_1880 -
+for pair in 2200:3211 2298:3224 2438:3250; do
+  $PY -I tools/export_masks_reference.py $C/masked_f8760/eid_${pair#*:} $C/masks_f8760 \
+    $C/survey_reference_f8760_c${pair%:*}/masked > /dev/null
+done

@@ -7,7 +7,10 @@
 #pragma once
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <sstream>
 #include <string>
 
 #include "capture_manager.hpp"
@@ -57,6 +60,7 @@ class KalmScene {
       *error = "no device";
       return false;
     }
+    survey_ = survey;
     if (!game.Build(gpu, survey, error) || !draws.Load(gpu, draws_folder, error, &primitives, false, &game.arena) ||
         (!shadow_folder.empty() && !shadow_draws.Load(gpu, shadow_folder, error, &primitives, true, &game.arena))) {
       *error = "fake game: " + *error;
@@ -113,6 +117,39 @@ class KalmScene {
     return true;
   }
 
+  // Lines of a reference file that begin with `word`.
+  static size_t CountLines(const std::filesystem::path& file_path, const char* first) {
+    std::ifstream file(file_path);
+    std::string line, word;
+    size_t n = 0;
+    while (std::getline(file, line)) {
+      std::istringstream words(line);
+      n += words >> word && word == first;
+    }
+    return n;
+  }
+
+  // The environment's masks, where the survey references have a masked prepass (a "masked" folder,
+  // tools/export_masks_reference.py; Kalm's chain 3720, the bar's 2200, 2298 and 2438): the prepass drawn from here on
+  // (tests/masked_scene_test.cpp), frames until each mask the references list is captured (opaque and transparent
+  // ones too), then the frames that write the mesh records at a close after the round's readback. Without it every
+  // environment instance is forced opaque: a masked plant's cards block rays whole. Returns the masks waited for.
+  size_t CaptureMasks() {
+    size_t masks = CountLines(std::filesystem::path(survey_) / "masked" / "expected.txt", "mask");
+    for (const std::string& more : more_surveys)
+      masks += CountLines(std::filesystem::path(more) / "masked" / "expected.txt", "mask");
+    if (masks == 0) return 0;
+    frames_->masked = true;
+    frames_->RunUntil(
+        [&]() {
+          const capture::Manager::Stats st = manager.stats();
+          return st.masks_masked + st.masks_opaque + st.masks_transparent >= masks;
+        },
+        more_surveys.empty() ? 200 : 400, "the masked chains' masks captured");
+    for (int i = 0; i < 5; ++i) frames_->Run();
+    return masks;
+  }
+
   // Whether every masked draw of `d` has its mask copied.
   bool MasksIn(const FakeDraws& d) {
     for (const FakeDraw& f : d.draws)
@@ -135,6 +172,7 @@ class KalmScene {
   }
 
  private:
+  std::string survey_;                  // Open's main survey reference
   std::unique_ptr<FakeFrames> frames_;  // after the members it refers to: destroyed before them
 };
 

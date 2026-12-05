@@ -1719,6 +1719,33 @@ Results:
 - The suite with GBV: all pass; the baseline differs in the contact lines alone (the characters' new line; the
   environment's 0.9864x -> 0.9856x, the test now giving the characters the add-on's 12 lookups); saved.
 
+*The bar's lamp shadows against the game's (2026-12-05, after build 49).* Build 40's lamp 36035 (16.6% of our
+shadowed pixels lit in the game, past check 1's 6%) and the bar's other 15 shadowed lamps
+(`tools/local_shadow_f8760.sh <lamp> --all`): three fail check 1, none through a fault of our rays.
+- The diagnosis: `local_shadow_test --detail` (local_shadow.hlsl's DETAIL form: per pixel the shadow ray's hit, the
+  4 nearest along it in order, a camera ray's surface against the game's depth, N.L) read by
+  `tools/local_shadow_detail.py`; `--image` now with `--compare-only` too.
+- 36035 (2,166 of 13,074): a rim round the game's shadow on the left pillar's base (3 px wide at the median, 9 at the
+  90th percentile), cast by the pillar itself (off screen) from 60-110 cm, never the other way round (the game
+  shadows nothing we light) and the game's edge hard (95 of the 2,166 in its penumbra): our caster the game's plus
+  1-3 cm all round, as a coarser shadow LOD or the shadow map's bias draws it. No acne: 0.8% of those rays hit within
+  2 cm.
+- 35823 (21,324 of 180,514): the potted palm's leaflets on the floor (a prop, its masks in): ours each leaflet, the
+  game's shadow map blurred, the fronds in the same places; so both ways along the leaflets' edges (16,627 the
+  game's alone, 73% of them within 2 px of ours).
+- 35895 (7,710 of 13,310): the palm tree behind the stairs, an environment instance, solid: the 8760 scene had no
+  masked prepass (Kalm's chain 3720 had one), so every environment instance was forced opaque offline. Now dumped
+  (`tools/dump_f8760.sh`: prepass dispatches 3211, 3224 and 3250, 20 masks) and exported into chains 2200, 2298 and
+  2438 (`tools/export_chains_f8760.sh`, 27 masks), and `KalmScene::CaptureMasks` (moved from GiScene) cuts them in
+  every 8760 test, probes_test's included: 897 of the 17,680 environment instances masked. 35895 then 5,924 of
+  11,409: the fronds shading each other where the game's shadow map leaves them lit (19% of those where our surface
+  lies over 2 cm off the game's, whose foliage this capture dithers). 36035 and 35823 unchanged.
+- Nothing to change in the add-on: the three are a shadow map's limits (bias, blur, coarser casters). Check 1 keeps
+  its bounds for the suite's lamps (9367, 7739).
+- 8760's measurements before this ran with the bar's plants solid; build 49's again with them cut (27 masks, 23
+  masked): the characters' contact 0.894x and skin's noise 0.062/0.103/0.178 as before, every bounce against the
+  reference +0.265 at the median (was +0.278), the darkest tenth 1.679 (1.707); the probe checks' FAILs as before.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

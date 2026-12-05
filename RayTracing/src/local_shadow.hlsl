@@ -8,7 +8,15 @@
 //     wrap).
 // Four forms sharing LocalVisibility:
 //   Visibility (cs_6_5, 8x8):        offline test form writing uint visibility to Out (255 visible, 0 shadowed,
-//                                    2 facing away, 3 sky, 4 outside light volume).
+//                                    2 facing away, 3 sky, 4 outside light volume). DETAIL=1: the test's diagnosis,
+//                                    128 bytes a pixel to Detail (u1): the shadow ray's committed hit (instance
+//                                    index, instance ID, geometry, primitive; its distance and translated world
+//                                    position), then a camera ray's against every instance (how much further our
+//                                    scene's surface is than the game's depth, its instance index) and the surface's
+//                                    N.L, then the shadow ray's origin (translated world) and whether it hit a
+//                                    triangle's front, then the ray's 4 nearest hits in order (instance index << 16 |
+//                                    geometry, primitive, distance; ~0 past the last), to tell what else blocks it.
+//                                    A pixel that needs no ray keeps no hit, no camera ray (1e9, ~0) and side 2.
 //   Reference (cs_6_5, 8x8):         offline reference (tests/local_shadow_test.cpp, check 2): `ref_samples` rays to
 //                                    the light's source per pixel (local_frame, local_frame + 1, ...), the visible
 //                                    count to Out's first plane, the lamp's unshadowed light at the pixel (LampLight,
@@ -40,6 +48,9 @@ ByteAddressBuffer LocalRows : register(t8);   // sub-rect copy of scratch R16G16
 RWByteAddressBuffer Fit : register(u3);       // scene_fit.hlsl's verdict: word 0 == 0 when our scene fits the view
 #else
 RWByteAddressBuffer Out : register(u0);
+#if DETAIL
+RWByteAddressBuffer Detail : register(u1);  // the test's diagnosis: 128 bytes a pixel (Visibility above)
+#endif
 #endif
 
 cbuffer View : register(b1) {
@@ -72,6 +83,9 @@ cbuffer Constants : register(b0, space99) {
 
 static const uint kVisible = 255, kShadowed = 0, kFacingAway = 2, kSky = 3, kOutside = 4;
 static const uint kCasters = 0x01;
+#if DETAIL
+static uint4 g_detail[8];  // LocalVisibility's diagnosis for Visibility (one pixel a thread)
+#endif
 static const uint kSubsurface = 2, kPreintegratedSkin = 3, kSubsurfaceProfile = 5, kTwoSidedFoliage = 6, kHair = 7,
                   kEye = 9;
 
@@ -179,6 +193,47 @@ uint LocalVisibility(uint2 pixel, bool force_facing, uint frame) {
   ray.TMax = tmax;
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
   TraceScene(query, ray, kCasters);
+#if DETAIL
+  if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    const float t = query.CommittedRayT();
+    g_detail[0] = uint4(query.CommittedInstanceIndex(), query.CommittedInstanceID(), query.CommittedGeometryIndex(),
+                        query.CommittedPrimitiveIndex());
+    g_detail[1] = uint4(asuint(t), asuint(ray.Origin + ray.Direction * t));
+    g_detail[3] = uint4(asuint(ray.Origin), query.CommittedTriangleFrontFace() ? 1u : 0u);
+  }
+  {
+    // Everything along the ray, nearest first: each next hit past the one before.
+    uint hits[12] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
+    RayDesc next = ray;
+    [loop] for (uint k = 0; k < 4; ++k) {
+      RayQuery<RAY_FLAG_NONE> nearest;
+      TraceScene(nearest, next, kCasters);
+      if (nearest.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
+      hits[k * 3] = nearest.CommittedInstanceIndex() << 16 | (nearest.CommittedGeometryIndex() & 0xFFFFu);
+      hits[k * 3 + 1] = nearest.CommittedPrimitiveIndex();
+      hits[k * 3 + 2] = asuint(nearest.CommittedRayT());
+      next.TMin = nearest.CommittedRayT() + 0.05;
+    }
+    [unroll] for (uint k = 0; k < 3; ++k)
+      g_detail[4 + k] = uint4(hits[k * 4], hits[k * 4 + 1], hits[k * 4 + 2], hits[k * 4 + 3]);
+  }
+  {
+    // Our scene's surface along the camera's ray through the pixel, against the game's.
+    const float3 eye = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+    const float game_t = length(surface - eye);
+    RayDesc camera;
+    camera.Origin = eye;
+    camera.Direction = (surface - eye) / game_t;
+    camera.TMin = 0;
+    camera.TMax = game_t + 100;
+    RayQuery<RAY_FLAG_NONE> seen;
+    TraceScene(seen, camera, 0xFFu);
+    const bool hit = seen.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    const float3 normal = normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
+    g_detail[2] = uint4(asuint(hit ? seen.CommittedRayT() - game_t : 1e9), hit ? seen.CommittedInstanceIndex() : ~0u,
+                        asuint(dot(normal, l_dir)), 0);
+  }
+#endif
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? kShadowed : kVisible;
 }
 
@@ -221,7 +276,17 @@ float4 LocalCompositePS(float4 position : SV_Position) : SV_Target {
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   if (id.x >= rect_size.x || id.y >= rect_size.y) return;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+#if DETAIL
+  g_detail[0] = uint4(0xFFFFFFFFu, 0, 0, 0);
+  g_detail[1] = 0;
+  g_detail[2] = uint4(asuint(1e9), 0xFFFFFFFFu, 0, 0);
+  g_detail[3] = uint4(0, 0, 0, 2);
+  [unroll] for (uint k = 4; k < 8; ++k) g_detail[k] = ~0u;
+#endif
   Out.Store((id.y * out_pitch + id.x) * 4, LocalVisibility(pixel, false, local_frame));
+#if DETAIL
+  for (uint k = 0; k < 8; ++k) Detail.Store4((id.y * out_pitch + id.x) * 128 + k * 16, g_detail[k]);
+#endif
 }
 
 // The light's unshadowed light at the pixel's surface, luminance, as lamps.hlsli's LampsOverPi lights a hit (x pi): its
