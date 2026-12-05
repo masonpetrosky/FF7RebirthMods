@@ -13,9 +13,10 @@ name, a build or session number) and read only the part you need.
   shadows as before: Tier 1 (`LocalShadows=1`) on, Tier 2 (`LocalShadowsUnshadowed=0`) off. Session 73's findings:
   `docs/plan.md`, stage 3, after session 72.
 - **Next:** the faces' blotches in motion (session 74, `docs/plan.md` after session 73): with ours the bellhop's face
-  is brighter and blotched while the camera turns, smooth with the game's ambient light and reflections. Measure our
-  reflections' noise on skin offline in capture 8760 (a face's specular is one ray a pixel) beside the ambient light's
-  (`probes_test --character-flares`), fix what is noisy, then one orbit with F17 to confirm. The man's missing floor
+  is brighter and blotched while the camera turns, smooth with the game's ambient light and reflections. First one
+  orbit with F17 alone (`orbit_session.py --toggle gamerefl=0x80`: our reflections or the game's, our ambient light
+  both times) to tell which of the two it is; then that term's noise on skin offline in capture 8760 (a face's
+  specular is one GGX ray a pixel, `ReflectRrChar`'s single list, roughness 0.5 and up), and its fix. The man's missing floor
   shadow is not his caster flag (he casts in session 74's check images); still open. Then Tier 2's +1.4 ms in the
   ambient light's timing before Tier 2 ships on, and lamp 36035's false shadows in capture 8760.
 - **After that:** the indoor cost (crowded hallway 43-47 fps at 4K, our passes ~10.6 ms of the GPU frame), then
