@@ -588,7 +588,7 @@ void RecordPixelGuided(ID3D12GraphicsCommandList* list, const gi::LightInputs& i
 
 void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
                       D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t character_rays, uint32_t character_reach,
-                      bool with_floor, uint32_t details) {
+                      bool with_floor, uint32_t details, void (*before_extra)(void*), void* context) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
   const bool split = out == 0 && (character_rays > 1 || character_reach > 0) && (details & 2u) == 0;
   const uint64_t pixels = uint64_t{in.width} * in.height;
@@ -611,6 +611,7 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
   if (do_split) {
     compute::UavBarrier(list);
+    if (before_extra != nullptr) before_extra(context);
     const uint32_t groups = static_cast<uint32_t>((pixels + 63) / 64);
     list->SetPipelineState(hits <= 1 ? g_pixel_extra1 : g_pixel_extra);
     list->Dispatch(std::min(groups, kPixelExtraGroupsWide), (groups + kPixelExtraGroupsWide - 1) / kPixelExtraGroupsWide,

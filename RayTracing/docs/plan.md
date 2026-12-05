@@ -1492,6 +1492,20 @@ sunlight on the deck (`faces_sun`) and Cloud's face close in sunlight (`faces_cl
 - Next: Tier 2's unexplained +1.4 ms in the ambient light's pixel pass (session 72), before Tier 2 ships on; then lamp
   36035's contact lines in capture 8760 (build 40's entry); the man's missing floor shadow stays open.
 
+*Build 44 (2026-12-05): the pixel pass timed in its parts.* Session 72 saw our ambient light's pixel pass go from 4.2
+to 5.6 ms with Tier 2 on, the same view in both steps (`captures/session72`, `cost_*_frame0.png`), and nothing in the
+code ties the two: the lamps are noted before Tier 2 takes a draw (`NoteLamp`, then `AtLocalLight`), so the ambient
+light's lamp list is the same; every light draw comes before SampleGI in the same list on the same queue (`docs/recon.md`,
+the frame's passes), so nothing of Tier 2's runs beside it; video memory is far from its budget (5.6 of 15.2 GB at the
+bar). But that was one step of each, Tier 2's right after the game's shadow maps, with no A/A pair. Build 44 times the
+RR form's parts apart (`kGiExtra`: PixelLightExtra, the characters' and detail pixels' own pass; `kGiFloor`: the
+floor's update; `probes::RecordPixelLight` calls the add-on between its dispatches): the log's "their light at the
+pixels" is their sum as before, with the two in brackets. Nothing else changes.
+- The suite (`tools/run_tests.sh --gbv`): 27 of 27 pass; every output line for line as the baseline but the manager test's GPU time line (its new parts); saved anew.
+- Next (session 79, build 44): at The Hold's bar as in session 72, standing still, the capture key (`\`) runs `tier12`,
+  `tier1`, `tier12_again`, `tier1_again` (Tier 2 on and off by the toggle `local_unsh`, 1500 presents each, about 11 s:
+  two of the log's 5 s windows a step). Whether the pixel pass grows with Tier 2 in both pairs, and in which part.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

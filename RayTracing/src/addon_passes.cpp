@@ -526,11 +526,23 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
             const bool with_floor = g_rr_floor.load(std::memory_order_relaxed);
             // RrFarKey's other state: build 40's form, the characters' four rays alone.
             const uint32_t character_rays = g_rr_far_on.load(std::memory_order_relaxed) ? g_rr_character_rays : 4u;
-            ff7rt::probes::RecordPixelLight(list, pixel_in, 1, rr_hits, 0,
-                                            characters && character_rays > 1 ? character_rays : 0,
-                                            characters ? g_rr_character_reach : 0, with_floor,
-                                            DetailBits(characters));
-            if (with_floor) ff7rt::probes::RecordFloor(list, pixel_in, false);  // the floor for the next frame
+            // Its two dispatches and the floor's update timed apart (build 44).
+            struct Between {
+              ID3D12GraphicsCommandList* list;
+              CommandListData* data;
+            } between = {list, &data};
+            ff7rt::probes::RecordPixelLight(
+                list, pixel_in, 1, rr_hits, 0, characters && character_rays > 1 ? character_rays : 0,
+                characters ? g_rr_character_reach : 0, with_floor, DetailBits(characters),
+                [](void* c) {
+                  auto* b = static_cast<Between*>(c);
+                  g_manager.NextPassTiming(b->list, &b->data->work, ff7rt::capture::Manager::kGiExtra);
+                },
+                &between);
+            if (with_floor) {  // the floor for the next frame
+              g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiFloor);
+              ff7rt::probes::RecordFloor(list, pixel_in, false);
+            }
           }
         } else if (ScreenProbesShown() && Made(g_screen_probes_made, dev, width, height)) {
           // GiMode=4: the screen probes write B (their own history taken afresh after a frame without them).

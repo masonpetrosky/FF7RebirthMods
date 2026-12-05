@@ -220,12 +220,14 @@ class Manager {
   // a light draw (environment instances and the TLAS); kSunPass: the sun's pass in game; kAoPass: the AO's (stage 3);
   // our ambient light's at SampleGI's dispatch (stage 5; these every frame) in its parts: kGiSky its sky (the
   // calibration, every 8th frame, and the level), kGiRays its rays (with the reuse its records, else its light; the
-  // probes' rays), kGiReuse the reuse, kGiBlend the probes' blend, kGiSample each pixel's light from the probes; our
+  // probes' rays), kGiReuse the reuse, kGiBlend the probes' blend, kGiSample each pixel's light from the probes (in the
+  // RR form its first dispatch, PixelLight; kGiExtra the characters' and detail pixels' own, PixelLightExtra; kGiFloor
+  // the bake's floor's update after them: build 44, to find where session 72's +1.4 ms with Tier 2 went); our
   // reflections' (stage 6): kReflectRays at SampleGI's dispatch (their history moved, the list, the rays), kReflectResolve
   // at the composite's (the game's SSR copied in, the sums, the copy back).
   enum TimingKind : uint8_t {
     kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kScene, kSunPass, kAoPass, kLocalPass,
-    kGiSky, kGiRays, kGiReuse, kGiBlend, kGiSample, kReflectRays, kReflectResolve, kTimingKinds
+    kGiSky, kGiRays, kGiReuse, kGiBlend, kGiSample, kGiExtra, kGiFloor, kReflectRays, kReflectResolve, kTimingKinds
   };
   // Our CPU work by kind, timed under the lock (the add-on's own times include waiting for it): a list's close, the
   // light draws (the sun's, the AO's), a list's submission, a present; and of them the characters' and props'
