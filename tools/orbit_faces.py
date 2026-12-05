@@ -11,10 +11,15 @@ gauss(12 px)| of PQ luminance over a SIZE box (features 4-25 px at 4K, the size 
 features add the same to every state), and its bright spots' energy, the mean of max(0, luminance - its 9 px median -
 0.01) in PQ (the blotches are brighter spots; a face's features are mostly darker ones, so this one tells a blotched
 face from a smooth one under different light too), then per anchor and state their means over the frames and the
-ratio of each state
-to the last state named in the folder's order (orbit_session's switched state is the middle one: 0-base, 1-<name>-on,
-2-base). With --sheet: a sheet of the crops, a row per state, a column per frame (shown at twice their size), for the
-eye (brightness only: the blotches are brighter spots).
+ratio of each state to the last state named in the folder's order (orbit_session's switched state is the middle one:
+0-base, 1-<name>-on, 2-base). Both measure the face's own features too, so they compare states within one recording.
+Across recordings (two builds, two sessions) use the third, the flicker: per frame, the mean of |gauss(1 px) -
+gauss(12 px)| of the PQ luminance's change from the frame before, aligned on the spot (phase correlation). A face's
+features cancel, and so do the game's motion blur and the background's parallax, which change little from one frame to
+the next; the turn's blotches, which reshuffle every frame, do not (the A/A pair of base states gives its floor). A
+comparison with the still frame after the turn does not work: the blur and the parallax are as large as the blotches.
+With --sheet: a sheet of the crops, a row per state, a column per frame (shown at twice their size), for the eye
+(brightness only: the blotches are brighter spots).
 """
 import argparse
 import glob
@@ -68,7 +73,7 @@ def main():
     # between neighbouring frames at half size.
     pictures = []
     for i, rgb in enumerate(frames_of(os.path.join(args.folder, states[0] + ".raw"))):
-        if i > last:
+        if i > max([last] + [f for f, _, _ in anchors]):  # an anchor's frame may be past the frames measured
             break
         pictures.append(luminance_pq(rgb)[::2, ::2])
     hw = args.window // 4  # half the window, half-size pixels
@@ -93,12 +98,14 @@ def main():
         print(f"anchor {f}:{ax}:{ay} followed: " + " ".join(
             f"{i}:{at[i][0]},{at[i][1]}" for i in sorted(at) if first <= i <= last))
     half = args.size // 2
+    pad = 24
     energy = {}  # (anchor, state) -> per frame
     bright = {}
     crops = {}
+    boxes = {}  # (anchor, state, frame) -> the spot's PQ luminance with pad px round it, for the flicker
     for s in states:
         for i, rgb in enumerate(frames_of(os.path.join(args.folder, s + ".raw"))):
-            if i < first:
+            if i < first - 1:
                 continue
             if i > last:
                 break
@@ -111,7 +118,11 @@ def main():
                     continue
                 if y is None:
                     y = luminance_pq(rgb)
-                pad = 24
+                if (y0 >= pad and x0 >= pad and y0 + args.size + pad <= y.shape[0]
+                        and x0 + args.size + pad <= y.shape[1]):
+                    boxes[(k, s, i)] = y[y0 - pad:y0 + args.size + pad, x0 - pad:x0 + args.size + pad]
+                if i < first:
+                    continue
                 box = y[max(0, y0 - pad):y0 + args.size + pad, max(0, x0 - pad):x0 + args.size + pad]
                 band = np.abs(ndimage.gaussian_filter(box, 2) - ndimage.gaussian_filter(box, 12))
                 oy, ox = y0 - max(0, y0 - pad), x0 - max(0, x0 - pad)
@@ -133,6 +144,23 @@ def main():
               "; over " + ref + ": " + ", ".join(f"{s} {means[s] / max(means[ref], 1e-9):.2f}" for s in states if s != ref))
         print("  bright spots' energy " + ", ".join(f"{s} {spots[s]:.6f}" for s in states) +
               "; over " + ref + ": " + ", ".join(f"{s} {spots[s] / max(spots[ref], 1e-9):.2f}" for s in states if s != ref))
+        moved = {}  # state -> per frame: the flicker
+        for s in states:
+            for i in frames:
+                box, ref_box = boxes.get((k, s, i)), boxes.get((k, s, i - 1))
+                if box is None or ref_box is None:
+                    continue
+                dx, dy = shift_between(ref_box - ref_box.mean(), box - box.mean())
+                if abs(dx) > pad or abs(dy) > pad:
+                    continue
+                inner = box[pad:pad + args.size, pad:pad + args.size]
+                was = ref_box[pad - dy:pad - dy + args.size, pad - dx:pad - dx + args.size]
+                d = inner - was
+                band = ndimage.gaussian_filter(d, 1, mode="nearest") - ndimage.gaussian_filter(d, 12, mode="nearest")
+                moved.setdefault(s, {})[i] = float(np.abs(band).mean())
+        if moved:
+            print("  flicker: " + ", ".join(
+                f"{s} {np.mean(list(moved[s].values())):.5f} ({len(moved[s])} frames)" for s in states if s in moved))
         print("  per frame " + ref + "-relative: " + " | ".join(
             f"{i}: " + " ".join(f"{energy[(k, s)][i] / max(energy[(k, ref)][i], 1e-9):.2f}" for s in states if s != ref)
             for i in frames))
