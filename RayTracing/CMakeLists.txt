@@ -158,6 +158,10 @@ shader(kProbeRestirInitial1 probes.hlsl cs_6_5 RestirInitial PROBE_RESTIR_INITIA
 shader(kProbeRestirShade probes.hlsl cs_6_5 RestirShade PROBE_RESTIR_SHADE=1)
 shader(kProbeRestirShadeAccumulate probes.hlsl cs_6_5 RestirShade PROBE_RESTIR_SHADE=1 ACCUMULATE=1)
 shader(kProbeRestirRemember probes.hlsl cs_6_5 RestirRemember PROBE_RESTIR_REMEMBER=1)
+shader(kBounceClear probes.hlsl cs_6_5 BounceClear BOUNCE_CLEAR=1)  # the bounce cache: every slot free
+shader(kBounceBegin probes.hlsl cs_6_5 BounceBegin BOUNCE_BEGIN=1)  # its list emptied
+shader(kBounceList probes.hlsl cs_6_5 BounceList BOUNCE_LIST=1)  # its cells freed, taken, listed
+shader(kBounceUpdate probes.hlsl cs_6_5 BounceUpdate BOUNCE_UPDATE=1)  # a ray a listed cell
 # Stage 5's screen probes (src/screen_probes.cpp), on the probes' root signature.
 shader(kScreenPlace screen_probes.hlsl cs_6_5 Place SCREEN_PLACE=1)
 shader(kScreenAdapt8 screen_probes.hlsl cs_6_5 Adapt SCREEN_ADAPT=1 ADAPT_CELL=8)

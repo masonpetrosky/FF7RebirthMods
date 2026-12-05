@@ -45,6 +45,7 @@ for line in open(LOG, encoding="utf-8", errors="replace"):
                          ("ambient", r"our ambient light's ([\d.]+)"), ("rays", r"rays ([\d.]+), reuse"),
                          ("blend", r"blend ([\d.]+)"), ("pixels", r"at the pixels ([\d.]+)"),
                          ("extra", r"detail pixels' own ([\d.]+)"), ("floor", r"floor's update ([\d.]+)"),
+                         ("cache", r"bounce cache's ([\d.]+)"),
                          ("chars", r"characters and props ([\d.]+)"), ("refl", r"our reflections' ([\d.]+)")):
             mm = re.search(pat, line)
             g[key] = float(mm.group(1)) if mm else float("nan")
@@ -53,7 +54,7 @@ if not steps:
     sys.exit("no capture steps in the log")
 bounds = [(steps[i][0], steps[i + 1][0] if i + 1 < len(steps) else (end or 1e9), steps[i][1]) for i in range(len(steps))]
 per = {}
-keys = ("local", "ambient", "rays", "blend", "pixels", "extra", "floor", "chars", "refl", "total")
+keys = ("local", "ambient", "rays", "blend", "pixels", "extra", "floor", "cache", "chars", "refl", "total")
 print("window end  step           " + " ".join(f"{k:>7}" for k in keys))
 for t, g in windows:
     for a, b, name in bounds:

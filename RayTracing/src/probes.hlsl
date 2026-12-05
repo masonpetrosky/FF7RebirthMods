@@ -1323,4 +1323,77 @@ bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
 
 #endif
 
+#elif BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST || BOUNCE_UPDATE
+
+// The bounce cache's passes (bounce_cache.hlsli; probes.cpp, RecordBounceCache).
+#if BOUNCE_CLEAR
+
+// Every slot free and its light 0 (the buffer's first use).
+[numthreads(64, 1, 1)] void BounceClear(uint id : SV_DispatchThreadID) {
+  if (id >= kBounceSlots) return;
+  State.Store(kBounceKeysAt + id * 4, 0);
+  State.Store(kBounceAskedAt + id * 4, 0);
+  State.Store2(kBounceLightAt + id * 8, uint2(0, 0));
+  State.Store2(kBounceNextAt + id * 8, uint2(0, 0));
+  if (id == 0) State.Store4(kBounceCountAt, uint4(0, 0, 0, 0));
+}
+
+#elif BOUNCE_BEGIN
+
+[numthreads(1, 1, 1)] void BounceBegin() { State.Store(kBounceCountAt, 0); }
+
+#elif BOUNCE_LIST
+
+// Each slot: freed (with its light) when no ray asked for it in kBounceKeepFrames; else its last update taken as its
+// light and the slot listed for this frame's.
+[numthreads(64, 1, 1)] void BounceList(uint id : SV_DispatchThreadID) {
+  bool live = false;
+  if (id < kBounceSlots && State.Load(kBounceKeysAt + id * 4) != 0) {
+    if (((BounceFrame() - State.Load(kBounceAskedAt + id * 4)) & 0xFFFFu) > kBounceKeepFrames) {
+      State.Store(kBounceKeysAt + id * 4, 0);
+      State.Store2(kBounceLightAt + id * 8, uint2(0, 0));
+      State.Store2(kBounceNextAt + id * 8, uint2(0, 0));
+    } else {
+      State.Store2(kBounceLightAt + id * 8, State.Load2(kBounceNextAt + id * 8));
+      live = true;
+    }
+  }
+  const uint lanes = WaveActiveCountBits(live), before = WavePrefixCountBits(live);
+  uint base = 0;
+  if (WaveIsFirstLane() && lanes > 0) State.InterlockedAdd(kBounceCountAt, lanes, base);
+  base = WaveReadLaneFirst(base);
+  if (live) State.Store(kBounceListAt + (base + before) * 4, id);
+}
+
+#else  // BOUNCE_UPDATE
+
+// A listed cell's ray: from its point over its normal's hemisphere by the cosine, one traced hit with the sun, the
+// lamps and the cache's light there (this frame's lookups read the light BounceList took, never what this pass
+// writes); its light at that hit is an estimate of the cell's light (the cosine-weighted mean radiance arriving:
+// irradiance over pi, the cascades' `bounced`), mixed into the cell's next light.
+[numthreads(64, 1, 1)] void BounceUpdate(uint id : SV_DispatchThreadID) {
+  if (id >= State.Load(kBounceCountAt) || Fit.Load(0) != 0) return;
+  const uint slot = State.Load(kBounceListAt + id * 4);
+  const uint4 p = State.Load4(kBouncePointsAt + slot * 16);
+  const float3 normal = BounceUnoct(p.w);
+  const float3 at = asfloat(p.xyz) + ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;  // translated world
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float bias = normal_bias + normal_scale * length(at - camera);
+  uint state = Hash(slot * 0x9E3779B9u ^ Hash(BounceFrame() * 0x85EBCA6Bu ^ 0xB0C3u));
+  const float u = Random(state), v = 2 * kPi * Random(state);
+  float3 t, b;
+  Basis(normal, t, b);
+  const float3 direction = normalize(sqrt(u) * cos(v) * t + sqrt(u) * sin(v) * b + sqrt(max(0.0, 1 - u)) * normal);
+  float first_t;
+  float3 first_normal;
+  const float3 estimate = GatherRayAt(at + normal * bias, 0, direction, 1, asfloat(SkyLevelIn.Load3(0)), state,
+                                      first_t, first_normal, kStatic, true);
+  const float4 before = BounceUnpack(State.Load2(kBounceLightAt + slot * 8));
+  const float n = min(max(before.w, 0) + 1, kBounceMaxSamples);
+  const float3 light = clamp(lerp(before.rgb, estimate, 1 / n), 0, 60000);
+  State.Store2(kBounceNextAt + slot * 8, BouncePack(float4(all(isfinite(light)) ? light : before.rgb, n)));
+}
+
+#endif
+
 #endif

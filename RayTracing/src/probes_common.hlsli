@@ -69,6 +69,7 @@ cbuffer ProbeConstants : register(b2) {
   uint responsive;            // probes build 7: the light given changed lately: every texel takes the base hysteresis
   float too_near;             // probes build 8, cm: a probe still this near a front face is off
   float behind_margin;        // probes build 8, spacings: behind a point's flat surface past this (the pixels' sampling)
+  uint bounce_flags;          // bounce_cache.hlsli's kBounceOn: the bounce cache in the RR form's rays
 };
 
 #include "alpha.hlsli"
@@ -641,6 +642,14 @@ uint NthSetBit(uint4 bits, uint k) {
   return 0;
 }
 
+// The bounce cache (bounce_cache.hlsli) in the RR form's rays and its own update.
+#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || REFLECT_RR || REFLECT_RR_CHAR || BOUNCE_UPDATE) && !GATHER_TAG && !TRACE_PARTS
+#define BOUNCE_CACHE 1
+#endif
+#if BOUNCE_CACHE || BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST
+#include "bounce_cache.hlsli"
+#endif
+
 // `first_reach` above 0 (the RR form's characters, docs/plan.md, stage 6, "The characters' far field"): the first ray
 // traced that far only; past it, nothing met, the light from the cascades at its end with the ray's direction as the
 // normal (what arrives from round that direction, averaged over their many rays: no rare bright ray), or, where no
@@ -761,8 +770,18 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
 #endif
     weight *= albedo;
     if (h == 0) first_normal = normal;
-    if (h + 1 == hits || (h == 0 && g_dynamic_ends && query.CommittedInstanceIndex() >= environment_instances)) {
-      float3 bounced = 0;
+    // The bounce cache: an environment hit where it holds light ends the ray, that light for the rest (the sun and the
+    // lamps above as before); where it holds none the cell is claimed and the ray goes on.
+    float3 cached = 0;
+#if BOUNCE_CACHE
+    const bool from_cache = BounceCacheOn() && query.CommittedInstanceIndex() < environment_instances &&
+                            BounceLight(hit, normal, state, cached);
+#else
+    const bool from_cache = false;
+#endif
+    if (from_cache || h + 1 == hits ||
+        (h == 0 && g_dynamic_ends && query.CommittedInstanceIndex() >= environment_instances)) {
+      float3 bounced = cached;
       // The finest cascade that holds the hit alone, no fade into the next (2026-11-23, docs/plan.md "Trace's parts"):
       // as near the reference or nearer (the market's covered places 1.027x against 1.032x with two traced hits,
       // 1.078x against 1.100x with one), 0.03-0.04 ms a pass cheaper, its seam a frame below the cascades' own steps.
@@ -775,7 +794,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0)
         ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false);
 #else
-      if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0) {
+      if (!from_cache && (probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0) {
 #if !NO_REACH
         if (first_reach > 0)
           ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false);

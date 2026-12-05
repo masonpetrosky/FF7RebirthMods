@@ -231,6 +231,10 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_rr_detail_view.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "rr_hits") {
     *out = static_cast<int>(g_rr_hits.load(std::memory_order_relaxed));
+  } else if (name == "bounce") {
+    *out = g_bounce_cache.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "chr_hits") {
+    *out = static_cast<int>(g_rr_character_hits.load(std::memory_order_relaxed));
   } else if (name == "detail_rays") {
     *out = static_cast<int>(g_rr_detail_rays.load(std::memory_order_relaxed));
   } else if (name == "rough_one_hit") {
@@ -301,6 +305,10 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_detail_view = value != 0;
   } else if (name == "rr_hits") {
     g_rr_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
+  } else if (name == "bounce") {
+    g_bounce_cache = value != 0;
+  } else if (name == "chr_hits") {
+    g_rr_character_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
   } else if (name == "detail_rays") {
     g_rr_detail_rays = static_cast<uint32_t>(std::clamp(value, 0, 15));
   } else if (name == "rough_one_hit") {
@@ -560,6 +568,14 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     g_local_enabled = !g_local_enabled;
     SceneOnForOurs();
     Log(reshade::log::level::info, g_local_enabled ? "Local shadows: ours (ray traced)." : "Local shadows: the game's.");
+  }
+  static bool bounce_cache_key_down = false;
+  if (KeyPressed(g_bounce_cache_key, bounce_cache_key_down)) {
+    const bool on = !g_bounce_cache.load(std::memory_order_relaxed);
+    g_bounce_cache = on;
+    g_rr_hits = on ? 1u : 2u;
+    Log(reshade::log::level::info, on ? "RR form: the bounce cache, one traced hit (build 53)."
+                                      : "RR form: no bounce cache, two traced hits (build 52).");
   }
   static bool face_shadows_key_down = false;
   if (KeyPressed(g_face_shadows_key, face_shadows_key_down)) {
@@ -1150,6 +1166,9 @@ void Initialize(HMODULE module) {
   g_rr_form = ReadIniInt(L"RrForm", 0) != 0;
   g_rr_form_key = std::clamp(ReadIniInt(L"RrFormKey", 0), 0, 255);
   g_rr_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormHits", 2), 1, 2));
+  g_bounce_cache = ReadIniInt(L"BounceCache", 0) != 0;
+  g_rr_character_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterHits", 2), 1, 2));
+  g_bounce_cache_key = std::clamp(ReadIniInt(L"BounceCacheKey", 0), 0, 255);
   g_rr_rough_one_hit = ReadIniInt(L"RrRoughOneHit", 1) != 0;
   g_rr_ao_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrAoRays", 1), 1, 16));
   g_emissive_reflections = ReadIniInt(L"EmissiveReflections", 1) != 0;

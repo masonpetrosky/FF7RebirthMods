@@ -1933,6 +1933,80 @@ The Hold's bar (in a vest, by the deck's corner) with the floor round him in vie
 - Tier 2 waited on this alone (its cost 0.09-0.14 ms, session 79): on by default since (`LocalShadowsUnshadowed=1` in
   the shipped ini and the code's default; the installed ini too).
 
+*The indoor cost (2026-12-05): the brief.* At The Hold's bar our GPU time is 11.98 ms a present (session 84; the
+hallway 43-47 fps at 4K). Where it goes, at 8760 with the game's own settings (`--rr-profile`, its first case now the
+game's and the passes timed apart; `captures/f8760_runs/indoor/rr_profile_game.txt`, 1080p, medians of 5 rounds):
+- the environment's pixel pass 3.18 ms: its rays alone 2.23 (two traced hits a pixel), the lamps' shadow rays 0.53,
+  the cascades' lookups 0.50, the sun's ray nothing indoors; with one traced hit 1.78;
+- the characters' pass 2.32 ms: their 24 open tests 0.6 of it (12: 1.70), their contact 0.5;
+- the reflections 2.96 ms; one hit for the smooth too 2.13.
+The second traced hit is the largest part: 1.4 ms in the environment's pass, 0.8 in the reflections'. One hit with the
+cascades at its hit was rejected: +12.8% at the median tile against two hits' +6.1% (the cascades too bright indoors),
+and session 69's blotches on the characters.
+The plan, the bounce cache (AMD's GI-1.0 world cache, NVIDIA's SHaRC): cells in a hash table on the surfaces the rays
+meet, each with its world point and normal and the light arriving there from everything but the sun and the lamps
+(what the cascades give a last hit, `bounced` in GatherRayAt) over the frames. A ray's hit on the environment where
+the cache holds light ends the ray there: its sun and lamps traced as now (their shadows stay sharp in the
+reflections), the cache's light for the rest. Where the cache holds none the hit claims a cell and the ray goes on as
+today. Characters and props are never in it (they move): their hits as now. Each frame one cosine ray from each live
+cell's point, one traced hit with the sun, the lamps and the cache (the cascades where it has nothing) at that hit,
+mixed into the cell's light (1/n, at least 1/32); a cell no ray asked for in 64 frames is freed. Cells 2^k cm across,
+from 1/64 of their distance to the camera (4 cm the least), apart by the normal's main axis; the lookup jittered by up
+to half a cell along the surface, so no blocks.
+Checks:
+1. 9367 with every lamp (`--pixel-light 256 --reflections`): the ambient light at the median tile no further from the
+   reference than two hits' +6.1%, its 10th and 90th percentiles no wider (-2.4%, +15.7%); the reflections the same
+   (+6.5%, -1.1%, +19.3%); the darkest tenth no lighter. 8760 and Kalm reported.
+2. Noise: a pixel's noise correlated with its next frame's below +0.10 (today -0.033); no blocks in the images.
+3. Lag: the lamps switched off once the cache has converged, the median tile within 5% of its new level in 32 frames.
+4. Cost at 8760 (the profile): the pixel passes with the cache's update at least 1.2 ms below today's, the
+   reflections 0.6 ms.
+5. The suite under GBV.
+6. In game: our GPU time at the bar's rail at most 9.5 ms a present; an open A/B by a test key; no blocks or crawl on
+   the hallway's walls and floor as the camera turns.
+
+*Build 53 (2026-12-05): the bounce cache, as built and measured offline.* As the brief, with three findings on the way:
+- The update's own rays only read the cache. While they claimed cells too, each new cell's ray claimed more and the
+  cache spread over every surface those rays reach: 9367 filled its 524,288 slots (521,655 cells live), claims failed
+  and those hits went to the cascades. Since then 262,357 cells there (50%), its update 0.25 ms at 8760 (0.46 before).
+- With the table no longer full, two hits with the cache save too (the first profile's "no saving" was the full
+  table): at 8760 the environment's pass 1.94 ms with two hits and the cache, 1.51 with one, 3.25 today. Two hits with
+  the cache are no nearer the reference than one (below), so the environment's pass and the reflections take one.
+- The characters' pass costs the same with one hit or two (2.23 against 2.25 ms with the cache): it keeps two
+  (`RrCharacterHits`, RecordPixelLight's `extra_hits`), so a ray from a character that meets another character or a
+  cell not filled yet traces on instead of taking the cascades (session 69's blotches).
+Settings: `BounceCache` (0/1), `RrCharacterHits` (1-2, default 2), `BounceCacheKey` (tests: 226 switches build 53's
+form, the cache with one hit, against build 52's, two hits without it); the capturer's toggles `bounce` and
+`chr_hits`; the log's GPU line times "the bounce cache's" update apart. The cache lives in the probes' State buffer
+after their states (46 MB, `probes::kBounceBytes`: 1,048,576 slots, twice the slots these runs had, since Kalm's
+view filled 64% of 524,288 and a wide view outdoors could fill them; a full table only sends its misses to the
+cascades).
+The checks (today = build 52's two hits without the cache; 9367's runs in `captures/f9367_runs/bc/`):
+1. 9367, the ambient light with every lamp: the 10th, 50th and 90th percentiles of a tile over the reference -6.3%,
+   +1.9%, +10.9% (today -2.5%, +6.2%, +16.8%); the darkest tenth 1.025 (1.105). The reflections (all roughness,
+   `tools/specular_compare.py`): -7.5%, +2.0%, +12.5% (today +0.4%, +8.1%, +23.8%). The check's "10th percentile no
+   wider" fails as written (-6.3% against -2.5%), but it was written as if the cache kept today's bias: today's 10th
+   percentile was near the reference only because every tile was 6% too bright. By how far a tile is from the
+   reference (the test now prints it: the median and 90th percentile of |ours/reference - 1|) the cache is nearer:
+   4.7% and 11.6% against today's 6.7% and 16.8%. Two hits with the cache 4.6% and 10.8%: not worth their 0.45 ms. The
+   tiles where the cache is darkest against today are the back of the room behind the seated figure, the reference's
+   grainiest; there too it is nearer the reference than today's +10-25%, with no leaks.
+2. Noise: a pixel's noise against its next frame's -0.033, as today; the tile maps show no blocks.
+3. Lag (`--pixel-lag`, the game's frames: the probes' update, the cache's, the pixels' rays): with the lamps switched
+   off the view's light over its new level 1.053, 1.049, 1.042, 1.017 at frames 1-4, 5-8, 13-16, 29-32 (today 0.995,
+   0.998, 1.003, 0.989): within 5% by the 32nd frame (the light's third bounce on follows at the cache's 1/32 mix).
+4. Cost at 8760 (`--rr-profile`): the pixel passes 4.03 ms with the cache's update against 5.57 (-1.54: the update
+   0.25, the environment 1.51 against 3.25, the characters 2.23 against 2.29); the reflections with one hit and the
+   cache 1.79 ms against 2.75 (-0.96). About 2.5 ms a frame at 1080p.
+   With the table doubled (1,048,576 slots, the build installed): the same within the runs' noise. 9367 a tile 4.7% off
+   the reference at the median and 10.9% at the 90th, the darkest tenth 1.011, the reflections -7.1%, +2.0%, +13.5%;
+   at 8760 the update 0.27 ms, the pixel passes -1.49 ms, the reflections -0.94; Kalm 348,204 cells (33%; 336,325 in
+   the smaller table: about 12,000 claims had failed there).
+5. The suite under GBV: every test passed; against the baseline only the new lines (the cache's report at Kalm: its
+   ambient light with one hit -6.4%, +0.0%, +2.1% at the 10th, 50th, 90th percentiles, the log's "bounce cache's"
+   time). Saved as the new baseline.
+6. In game: session 86.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

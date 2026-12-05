@@ -3,10 +3,15 @@
 #include "probes.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <vector>
 
 #include "compute.hpp"
+#include "kBounceBegin.h"
+#include "kBounceClear.h"
+#include "kBounceList.h"
+#include "kBounceUpdate.h"
 #include "kProbeBlend.h"
 #include "kProbeSample.h"
 #include "kProbeSampleAccumulate.h"
@@ -52,8 +57,10 @@ struct ProbeConstants {
   uint32_t lamp_count;  // lamps.hlsli's: the lamps at kLamps
   uint32_t responsive;  // probes build 7: the light given changed lately (every texel at the base hysteresis)
   float too_near, behind_margin;  // probes build 8: Settings's (cm; spacings)
+  uint32_t bounce_flags;          // bounce_cache.hlsli's kBounceOn
 };
-static_assert(sizeof(ProbeConstants) == 248, "probes.hlsl's ProbeConstants (a 256-byte slot)");
+static_assert(sizeof(ProbeConstants) == 252, "probes.hlsl's ProbeConstants (a 256-byte slot)");
+static_assert(offsetof(ProbeConstants, bounce_flags) == 248, "probes_common.hlsli's bounce_flags");
 constexpr uint32_t kOneBounce = 1, kAllProbes = 2, kShowBehind = 4, kShowOff = 8,
                    kAdaptive = 16;  // probes.hlsl's probe_flags
 constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped for good (frames in flight use a few)
@@ -69,6 +76,12 @@ ID3D12RootSignature* g_root = nullptr;
 ID3D12PipelineState* g_trace = nullptr;
 ID3D12PipelineState* g_blend = nullptr;
 ID3D12PipelineState* g_sample = nullptr;
+ID3D12PipelineState* g_bounce_clear = nullptr;   // the bounce cache's passes (probes.hlsl)
+ID3D12PipelineState* g_bounce_begin = nullptr;
+ID3D12PipelineState* g_bounce_list = nullptr;
+ID3D12PipelineState* g_bounce_update = nullptr;
+uint32_t g_bounce_flags = 0;   // the next RecordTrace's bounce_flags
+bool g_bounce_cleared = false;  // the cache's slots cleared since Initialize
 ID3D12PipelineState* g_pixel = nullptr;             // the RR form's PixelLight, into B (two traced hits)
 ID3D12PipelineState* g_pixel_accumulate = nullptr;  // ... into Out (the tests')
 ID3D12PipelineState* g_pixel1 = nullptr;            // ... one traced hit
@@ -278,6 +291,16 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_sample_accumulate = compute::MakePipeline(device, g_root, kProbeSampleAccumulate, sizeof(kProbeSampleAccumulate),
                                               "the probes' light (tests' form)", error);
   if (g_sample_accumulate == nullptr) return false;
+  g_bounce_clear = compute::MakePipeline(device, g_root, kBounceClear, sizeof(kBounceClear), "the bounce cache's clear",
+                                         error);
+  g_bounce_begin = compute::MakePipeline(device, g_root, kBounceBegin, sizeof(kBounceBegin), "the bounce cache's start",
+                                         error);
+  g_bounce_list = compute::MakePipeline(device, g_root, kBounceList, sizeof(kBounceList), "the bounce cache's list",
+                                        error);
+  g_bounce_update = compute::MakePipeline(device, g_root, kBounceUpdate, sizeof(kBounceUpdate),
+                                          "the bounce cache's rays", error);
+  if (g_bounce_clear == nullptr || g_bounce_begin == nullptr || g_bounce_list == nullptr || g_bounce_update == nullptr)
+    return false;
   g_max_updated = max_updated;
   g_max_rays = std::min(max_rays, kMaxRays);
   const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -291,8 +314,10 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
                                      D3D12_RESOURCE_STATE_COMMON);
   g_distance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kDistanceBytes, uav,
                                    D3D12_RESOURCE_STATE_COMMON);
-  g_state = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kStateBytes, uav,
+  // The probes' states, then the bounce cache (bounce_cache.hlsli).
+  g_state = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kStateBytes + kBounceBytes, uav,
                                 D3D12_RESOURCE_STATE_COMMON);
+  g_bounce_cleared = false;
   g_constants = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kConstantSlots} * 256,
                                     D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
   // Build 46: the lamps' ring in video memory the CPU writes (a GPU upload heap: Resizable BAR) where the device has
@@ -368,6 +393,11 @@ void Shutdown() {
     compute::Release(p);
   g_guide_build = g_pixel_guided = g_pixel_guided_accumulate = nullptr;
   for (IUnknown* p : {static_cast<IUnknown*>(g_floor_update), static_cast<IUnknown*>(g_floor)}) compute::Release(p);
+  for (IUnknown* p : {static_cast<IUnknown*>(g_bounce_clear), static_cast<IUnknown*>(g_bounce_begin),
+                      static_cast<IUnknown*>(g_bounce_list), static_cast<IUnknown*>(g_bounce_update)})
+    compute::Release(p);
+  g_bounce_clear = g_bounce_begin = g_bounce_list = g_bounce_update = nullptr;
+  g_bounce_cleared = false;
   g_floor_update = nullptr;
   g_floor = nullptr;
   for (ID3D12Resource* r : g_floor_old) compute::Release(r);
@@ -471,6 +501,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   k.lamp_count = lamps != 0 ? std::min(lamp_count, lamps::kMaxGiven) : 0;
   k.too_near = settings.too_near;
   k.behind_margin = settings.behind_margin;
+  k.bounce_flags = g_bounce_flags;
   {
     const auto luminance = [](const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
     if (g_sun_noted) {
@@ -501,6 +532,41 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   Bind(list, in, g_constants_last, 0);
   list->SetPipelineState(g_trace);
   list->Dispatch((k.rays + kFixedRays + 63) / 64, k.updated, 1);  // a row of groups a probe (probes.hlsl, Trace)
+  compute::UavBarrier(list);
+}
+
+void SetBounceCache(bool on, bool now) {
+  g_bounce_flags = on ? 1u : 0u;
+  if (now && g_constants_last != 0 && g_constants_mapped != nullptr) {
+    const uint64_t slot = (g_constants_last - g_constants->GetGPUVirtualAddress()) / 256;
+    memcpy(g_constants_mapped + slot * 256 + offsetof(ProbeConstants, bounce_flags), &g_bounce_flags, 4);
+  }
+}
+
+bool BounceCacheOn() { return g_bounce_flags != 0; }
+
+// bounce_cache.hlsli's kBounceCountAt: after the probes' states, the slots' keys, frames, points, lights, next lights
+// and list.
+uint64_t BounceCountOffset() { return uint64_t{kProbes} * kStateBytes + kBounceBytes - 16; }
+
+void RecordBounceCache(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh) {
+  if (!ready() || in.fit == 0 || g_constants_last == 0 || g_bounce_flags == 0) return;
+  Bind(list, in, g_constants_last, 0);
+  const UINT groups = (kBounceSlots + 63) / 64;
+  if (fresh || !g_bounce_cleared) {
+    list->SetPipelineState(g_bounce_clear);
+    list->Dispatch(groups, 1, 1);
+    compute::UavBarrier(list);
+    g_bounce_cleared = true;
+  }
+  list->SetPipelineState(g_bounce_begin);
+  list->Dispatch(1, 1, 1);
+  compute::UavBarrier(list);
+  list->SetPipelineState(g_bounce_list);
+  list->Dispatch(groups, 1, 1);
+  compute::UavBarrier(list);
+  list->SetPipelineState(g_bounce_update);
+  list->Dispatch(groups, 1, 1);  // threads past the list's count return at once
   compute::UavBarrier(list);
 }
 
@@ -611,7 +677,8 @@ void RecordPixelGuided(ID3D12GraphicsCommandList* list, const gi::LightInputs& i
 
 void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
                       D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t character_rays, uint32_t character_reach,
-                      bool with_floor, uint32_t details, void (*before_extra)(void*), void* context) {
+                      bool with_floor, uint32_t details, void (*before_extra)(void*), void* context,
+                      uint32_t extra_hits) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
   const bool split = out == 0 && (character_rays > 1 || character_reach > 0) && (details & 2u) == 0;
   const uint64_t pixels = uint64_t{in.width} * in.height;
@@ -638,7 +705,7 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
     compute::UavBarrier(list);
     if (before_extra != nullptr) before_extra(context);
     const uint32_t groups = static_cast<uint32_t>((pixels + 63) / 64);
-    list->SetPipelineState(hits <= 1 ? g_pixel_extra1 : g_pixel_extra);
+    list->SetPipelineState((extra_hits != 0 ? extra_hits : hits) <= 1 ? g_pixel_extra1 : g_pixel_extra);
     list->Dispatch(std::min(groups, kPixelExtraGroupsWide), (groups + kPixelExtraGroupsWide - 1) / kPixelExtraGroupsWide,
                    1);
     compute::UavBarrier(list);

@@ -114,6 +114,8 @@ void OnReshadeOverlay(effect_runtime*) {
         if (g_rr_effects & kRrReflections) line += " reflections";
         const uint32_t rr_hits = g_rr_hits.load(std::memory_order_relaxed);
         line += rr_hits <= 1 ? " (one bounce" : " (two bounces";
+        if (g_bounce_cache.load(std::memory_order_relaxed)) line += " + bounce cache";
+        if (g_bounce_cache_key != 0) line += " [" + KeyName(g_bounce_cache_key) + "]";
         line += !(g_rr_effects & kRrAmbient)                   ? ")"
                 : g_rr_restir.load(std::memory_order_relaxed)   ? ", ReSTIR GI)"
                 : g_rr_guided.load(std::memory_order_relaxed) && rr_hits >= 2 ? ", guided rays)"

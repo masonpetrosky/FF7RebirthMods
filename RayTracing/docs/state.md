@@ -7,6 +7,14 @@ name, a build or session number) and read only the part you need.
 - **Installed in the game:** build 52 (see `git log`) since 2026-12-05, with session 85's ini (session 84's with its
   `DumpFolder` for session 85, its capture sequence session 85's second run, point and soft rays against the game's
   shadow maps; Tier 2 on, `LocalShadowsUnshadowed=1`, since session 85). Install record and undo: `..\README.md`.
+- **Build 53:** the bounce cache (`BounceCache`, AMD's GI-1.0 world cache, NVIDIA's SHaRC): the RR form's rays end at
+  an environment hit with the light a hash table of cells on the surfaces holds there (one cosine ray a cell a frame,
+  mixed at 1/32), so the environment's pass and the reflections trace one hit (`RrFormHits=1`) and the characters'
+  pass two (`RrCharacterHits`). Offline at The Hold's bar 2.5 ms a frame cheaper (the pixel passes 4.03 ms against
+  5.57, the reflections 1.79 against 2.75); at 9367 nearer the path-traced reference than build 52's two hits (a tile
+  4.7% off at the median against 6.7%, the reflections' median tile +2.0% against +8.1%); 5% too bright for a few
+  frames after the lamps switch off, within 2% by the 32nd. Build 52's form by `BounceCache=0`, `RrFormHits=2`;
+  `BounceCacheKey` switches the two (tests). `docs/plan.md`, "The indoor cost" and "Build 53".
 - **Build 52:** the scene's gather finds the copies with a hash table in group memory (build 51 compared each
   instance with every one before it: session 83's scenes at the light draws 0.356 ms a present against 0.218).
   Offline at the bar the scene's time 0.24 ms against 0.23 without the check and 0.36 with build 51's; the copies and
@@ -54,7 +62,10 @@ name, a build or session number) and read only the part you need.
 - **Tier 2 is on by default** (session 85): the lamps the game never shadows get ours too. The man's missing floor
   shadow that held it back is our soft area sampling of the lamps' 25 cm sources, which fades the far part of a long
   thin shadow as a path tracer does; the game's shadow maps draw it dark to the end (`docs/plan.md`, "Session 85").
-- **Next:** the indoor cost (crowded hallway 43-47 fps at 4K, our passes ~10.6 ms of the GPU frame).
+- **Next:** session 86 at The Hold's bar, build 53's in-game checks (the brief's check 6): our GPU time at the rail
+  (at most 9.5 ms a present; session 84 11.98) by the capture sequence's A/B/A/B of the cache against build 52's form
+  (`tools/step_costs.py`), and the hallway's walls and floor as the camera turns (`tools/orbit_session.py --toggle
+  cache=226`): no blocks or crawl. If they pass, the cache becomes the default (the shipped ini and the code's).
 - **The bar's offline scene (8760)** cuts its masked plants since 2026-12-05 (`KalmScene::CaptureMasks`); its numbers
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".

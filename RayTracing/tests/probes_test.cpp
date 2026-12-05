@@ -204,6 +204,14 @@ int main(int argc, char** argv) {
   // pixel's own ray a frame (probes.hlsl, PixelLight) over N frames against the reference, then its independence.
   uint32_t pixel_frames = 0;
   uint32_t pixel_hits = 2;  // --pixel-light-hits 1: its rays with one traced hit
+  // --bounce-cache: the bounce cache (bounce_cache.hlsli, docs/plan.md "The indoor cost") in the RR form's rays (the
+  // pixel light's and the reflections'), its update each frame, 64 frames of it before each measured run.
+  bool bounce_cache = false;
+  // --pixel-lag (with --pixel-light, the day's lamps): the RR form's ambient light as the game runs it (the probes'
+  // update, the cache's, the pixels' rays each frame) settled with the lamps, then the lamps switched off: the view's
+  // mean light over the next 32 frames against its level once settled without them (docs/plan.md "The indoor cost",
+  // check 3). The lamps back on after.
+  bool pixel_lag = false;
   // --restir N: ReSTIR GI for the RR form's ambient light (docs/plan.md, stage 6, "ReSTIR GI for the RR form"), its
   // steps over N frames each (no reuse, temporal, temporal and spatial, without the permutation), against the RR form.
   uint32_t restir_frames = 0;
@@ -386,6 +394,8 @@ int main(int argc, char** argv) {
       restir_trace = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-light-hits" && i + 1 < argc)
       pixel_hits = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 2));
+    if (std::string(argv[i]) == "--bounce-cache") bounce_cache = true;
+    if (std::string(argv[i]) == "--pixel-lag") pixel_lag = true;
     if (std::string(argv[i]) == "--pixel-light" && i + 1 < argc)
       pixel_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--screen-probes" && i + 1 < argc)
@@ -1785,16 +1795,25 @@ int main(int argc, char** argv) {
                 "pixel's next frame %.3f\n",
                 what, n, correlation(1, 0, 0), correlation(0, 1, 0), correlation(0, 0, 1));
   };
+  // `tiles_image`: with --images, <prefix>_<it>_tiles.pfm, a pixel a tile, ours over the reference (0 no tile).
   const auto fitting_report = [&](const char* what, const std::vector<float>& values, bool checked,
-                                  const std::vector<float>* one_values = nullptr) {
+                                  const std::vector<float>* one_values = nullptr, const char* tiles_image = nullptr) {
     const std::vector<Tile> t = tiles_of(values, ref, &fits),
                             one_t = tiles_of(one_values != nullptr ? *one_values : one_light, ref, &fits);
-    std::vector<double> ratios, references;
+    std::vector<double> ratios, references, off;
     for (const Tile& x : t)
       if (x.valid) {
         ratios.push_back(x.ratio - 1);
         references.push_back(x.reference);
+        off.push_back(std::fabs(x.ratio - 1));
       }
+    if (!images.empty() && tiles_image != nullptr) {
+      const uint32_t tiles_x = (width + 63) / 64, tiles_y = (height + 63) / 64;
+      std::vector<float> rgb(size_t{tiles_x} * tiles_y * 3, 0.0f);
+      for (size_t i = 0; i < t.size() && i < size_t{tiles_x} * tiles_y; ++i)
+        for (int c = 0; c < 3; ++c) rgb[i * 3 + c] = t[i].valid ? static_cast<float>(t[i].ratio) : 0.0f;
+      WritePfm(images + "_" + tiles_image + "_tiles.pfm", tiles_x, tiles_y, rgb);
+    }
     const double dark = Percentile(references, 0.1);
     std::vector<double> dark_ratios, dark_one;
     for (size_t i = 0; i < t.size(); ++i)
@@ -1804,9 +1823,10 @@ int main(int argc, char** argv) {
       }
     std::printf("  %s, on the pixels the tests' scene holds: in %zu tiles ours over the reference minus 1 at the 10th, "
                 "50th, 90th percentiles %+.3f %+.3f %+.3f; in the darkest tenth (%zu tiles) %.3f at the median, one "
-                "bounce %.3f\n",
+                "bounce %.3f; a tile off the reference by %.3f at the median, %.3f at the 90th percentile\n",
                 what, ratios.size(), Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9),
-                dark_ratios.size(), Percentile(dark_ratios, 0.5), Percentile(dark_one, 0.5));
+                dark_ratios.size(), Percentile(dark_ratios, 0.5), Percentile(dark_one, 0.5), Percentile(off, 0.5),
+                Percentile(off, 0.9));
     const Fitting result = {Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9),
                             Percentile(dark_ratios, 0.5)};
     if (!checked) return result;
@@ -2197,9 +2217,11 @@ int main(int argc, char** argv) {
     }
   }
   if (!lamp_checks && pixel_frames > 0) {
+    ff7rt::probes::SetBounceCache(bounce_cache, true);
     const auto pixel_frame = [&](ID3D12GraphicsCommandList* list, uint32_t frame) {
       ff7rt::gi::LightInputs li = in;
       li.frame = frame & 0xFFFFu;
+      ff7rt::probes::RecordBounceCache(list, li);
       ff7rt::probes::RecordPixelLight(list, li, 1, pixel_hits, screen_out->GetGPUVirtualAddress());
     };
     const auto pixel_run = [&](uint32_t frames, uint32_t first, std::vector<std::vector<float>>* each) {
@@ -2220,9 +2242,33 @@ int main(int argc, char** argv) {
       }
       return each != nullptr ? std::vector<float>() : gpu.ReadArray<float>(screen_out, pixels * 4);
     };
-    fitting_report("the RR form's ambient light, each pixel's own ray a frame, over the frames (reported)",
-                   pixel_run(pixel_frames, 21000, nullptr), false);
+    // The bounce cache's cells live after a run (its list's count).
+    const auto bounce_cells = [&]() -> uint32_t {
+      if (!bounce_cache || ff7rt::probes::StateBuffer() == nullptr) return 0;
+      ID3D12Resource* readback = gpu.Uav(16);
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->CopyBufferRegion(readback, 0, ff7rt::probes::StateBuffer(), ff7rt::probes::BounceCountOffset(), 4);
+      });
+      const uint32_t n = gpu.ReadArray<uint32_t>(readback, 1)[0];
+      readback->Release();
+      return n;
+    };
+    if (bounce_cache) pixel_run(64, 21000 - 64, nullptr);  // the cache warm, as in game
+    fitting_report(bounce_cache ? "the RR form's ambient light with the bounce cache, each pixel's own ray a frame, over "
+                                  "the frames (reported)"
+                                : "the RR form's ambient light, each pixel's own ray a frame, over the frames (reported)",
+                   pixel_run(pixel_frames, 21000, nullptr), false, nullptr, "rr_ambient");
+    if (bounce_cache) {
+      const uint32_t cells = bounce_cells();
+      std::printf("  the bounce cache: %u cells live after the frames (%.0f%% of its slots)\n", cells,
+                  100.0 * cells / ff7rt::probes::kBounceSlots);
+      // Kalm (the suite) 336,325 cells, 9367 262,357 (of 2^19 slots then, 64% and 50%) since the update's rays
+      // stopped claiming cells; 9367 filled 2^19 before.
+      check(cells > 0 && cells < ff7rt::probes::kBounceSlots * 0.9,
+            "the bounce cache holds no cells, or its table is nearly full (claims failing)");
+    }
     std::vector<std::vector<float>> each;
+    if (bounce_cache) pixel_run(64, 23000 - 64, nullptr);
     pixel_run(32, 23000, &each);
     independence("the RR form's ambient light", each);
     if (!gbv) {
@@ -2251,6 +2297,66 @@ int main(int argc, char** argv) {
       st->Release();
       q->Release();
     }
+    if (pixel_lag && lamp_count > 0) {
+      // The view's mean light (luminance over the samples) in one frame's pixels the scene holds.
+      const auto view_mean = [&](const std::vector<float>& v) {
+        double sum = 0;
+        size_t n = 0;
+        for (size_t p = 0; p < pixels; ++p)
+          if (fits[p] && v[p * 4 + 3] > 0) {
+            sum += Luminance(v[p * 4], v[p * 4 + 1], v[p * 4 + 2]) / v[p * 4 + 3];
+            ++n;
+          }
+        return n > 0 ? sum / n : 0.0;
+      };
+      uint32_t pixel_at = 40000;
+      // `frames` game frames (the probes' trace and blend with these lamps, then the cache and the pixels' rays), each
+      // frame's view mean into `means` when given (a frame a submission then, else 8).
+      const auto game_frames = [&](uint32_t frames, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamps_n,
+                                   std::vector<double>* means) {
+        const uint32_t batch = means != nullptr ? 1 : 8;
+        for (uint32_t f = 0; f < frames; f += batch) {
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            list->CopyBufferRegion(screen_out, 0, zeros, 0, pixels * 16);
+            ff7rt::compute::Transition(list, screen_out, D3D12_RESOURCE_STATE_COPY_DEST,
+                                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            list->SetDescriptorHeaps(1, &scene.heap);
+            ff7rt::probes::RecordBegin(list);
+            for (uint32_t g = f; g < std::min(f + batch, frames); ++g) {
+              ff7rt::probes::RecordUpdate(list, in, camera, frame++, game_schedule, lamps, lamps_n);
+              list->SetDescriptorHeaps(1, &scene.heap);
+              pixel_frame(list, pixel_at++);
+            }
+            ff7rt::probes::RecordEnd(list);
+          });
+          if (means != nullptr) means->push_back(view_mean(gpu.ReadArray<float>(screen_out, pixels * 4)));
+        }
+      };
+      std::vector<double> lit, after, settled;
+      game_frames(256, lamp_address, lamp_count, nullptr);
+      game_frames(16, lamp_address, lamp_count, &lit);
+      game_frames(32, 0, 0, &after);
+      game_frames(256, 0, 0, nullptr);
+      game_frames(64, 0, 0, &settled);
+      double lit_level = 0, level = 0;
+      for (double m : lit) lit_level += m / lit.size();
+      for (double m : settled) level += m / settled.size();
+      // Four frames' mean at frames 1-4, 5-8, 13-16, 29-32 after the switch, over the settled level.
+      const auto at = [&](size_t last) {
+        double s = 0;
+        for (size_t i = last - 4; i < last; ++i) s += after[i] / 4;
+        return level > 0 ? s / level : 0.0;
+      };
+      std::printf("  the RR form's ambient light%s, the lamps switched off: the view's light %.3fx its level without "
+                  "them before; over that level at frames 1-4, 5-8, 13-16, 29-32 after: %.3f %.3f %.3f %.3f\n",
+                  bounce_cache ? " with the bounce cache" : "", level > 0 ? lit_level / level : 0.0, at(4), at(8),
+                  at(16), at(32));
+      // 9367 (2026-12-05): 1.053 1.049 1.042 1.017 with the cache, 0.995 0.998 1.003 0.989 without.
+      check(std::fabs(at(32) - 1) <= 0.05, "the RR form's ambient light is still 5% off its new level 32 frames after "
+                                           "the lamps switched off");
+      game_frames(256, lamp_address, lamp_count, nullptr);
+    }
+    ff7rt::probes::SetBounceCache(false, true);  // the later parts without it
   }
   if (!lamp_checks && pixel_tag > 0) {
     const auto tag_frame = [&](uint32_t g) {
@@ -3061,6 +3167,7 @@ int main(int argc, char** argv) {
             ff7rt::gi::LightInputs li = in;
             li.frame = first + g;
             li.out_pitch = width;
+            if (bounce_cache) ff7rt::probes::RecordBounceCache(list, li);
             frame(list, li);
           }
           ff7rt::probes::RecordEnd(list);
@@ -3241,9 +3348,13 @@ int main(int argc, char** argv) {
       };
       std::vector<float> unfiltered_last;  // rate_h's frame after its 256: the filter's bias at rest is measured on it
       std::vector<float> converged;  // every pixel every frame over 256 frames: what the motion check measures against
+      ff7rt::probes::SetBounceCache(bounce_cache, true);
       for (const Variant& variant : variants) {
         clear_reflections();
         const Frame variant_frame = at_rate(variant.settings);
+        // The bounce cache warm before the RR form's runs (no history of their own to disturb).
+        const bool warm = bounce_cache && variant.settings.hit_distance;
+        if (warm) run_frames(variant_frame, 64, 13000 - 64, nullptr);
         std::vector<float> sums = run_frames(variant_frame, 256, 13000, nullptr);
         write_ours(variant.name, sums);
         // The frame after the 256 alone: the histories of the variants without and with the filter are the same (the
@@ -3283,6 +3394,7 @@ int main(int argc, char** argv) {
         }
         if (converged.empty()) converged = std::move(sums);
         std::vector<std::vector<float>> frames;
+        if (warm) run_frames(variant_frame, 64, 14000 - 64, nullptr);
         run_frames(variant_frame, 32, 14000, &frames);
         noise(variant.what, frames);
         independence(variant.what, frames);
@@ -4009,57 +4121,113 @@ int main(int argc, char** argv) {
     UINT64 ticks = 1;
     gpu.queue()->GetTimestampFrequency(&ticks);
 
-    // 1. PixelLight ablations (exact game PSO via sample.Run, interleaved across 6 rounds, round 0 warm-up).
+    // 1. PixelLight ablations (exact game PSO via sample.Run, interleaved across 6 rounds, round 0 warm-up). The first
+    // case is the game's own (src/addon.cpp's defaults and DetailBits: two hits, the characters' 3 rays within 100 cm
+    // with the far field's 12 lookups and 24 open tests, the contact on both, no detail pixels, the floor); the
+    // environment's pass (PixelLight), the characters' (PixelLightExtra) and the floor's update timed apart.
     struct PlCase {
       const char* name;
       uint32_t hits, char_rays, reach;
       bool floor;
-      uint32_t details;  // bit0 detail, bits8-15 normal_cos*255, bits16-21 diag_skip (2=nolamps, 8=nocascades)
+      // bit0 detail, bits2-5 detail rays, bits8-15 normal_cos*255, bits16-21 diag_skip (1 no sun, 2 no lamps, 8 no
+      // cascades), bits22-25 far lookups/4, bit26 the environment's contact, bit27 the characters', bits28-31 open
+      // tests/4 (0: twice the lookups)
+      uint32_t details;
+      bool cache = false;  // the bounce cache, its update timed apart
+      uint32_t extra_hits = 0;  // the characters' pass's hits (0: `hits`; the add-on's RrCharacterHits)
     };
-    const uint32_t kDet95 = 1u | (242u << 8), kDet80 = 1u | (204u << 8);
+    const uint32_t kGame = (3u << 26) | (3u << 22) | (2u << 2) | (242u << 8);
     const PlCase pl_cases[] = {
-        {"pl_full_2h", 2, 4, 3, true, kDet95},
-        {"pl_det95_d2", 2, 4, 3, true, kDet95 | (2u << 2)},
-        {"pl_det95_d1", 2, 4, 3, true, kDet95 | (1u << 2)},
-        {"pl_det80_d4", 2, 4, 3, true, kDet80},
-        {"pl_det80_d2", 2, 4, 3, true, kDet80 | (2u << 2)},
-        {"pl_det80_d1", 2, 4, 3, true, kDet80 | (1u << 2)},
-        {"pl_no_det", 2, 4, 3, true, 0},
-        {"pl_c1_det95", 2, 0, 3, true, kDet95},
+        {"pl_game", 2, 3, 3, true, kGame},
+        {"pl_game_cache", 2, 3, 3, true, kGame, true},
+        {"pl_game_cache_1h", 1, 3, 3, true, kGame, true},
+        {"pl_game_cache_1h_c2", 1, 3, 3, true, kGame, true, 2},
+        {"pl_game_nosun", 2, 3, 3, true, kGame | (1u << 16)},
+        {"pl_game_nolamps", 2, 3, 3, true, kGame | (2u << 16)},
+        {"pl_game_nocasc", 2, 3, 3, true, kGame | (8u << 16)},
+        {"pl_game_rays", 2, 3, 3, true, kGame | (11u << 16)},
+        {"pl_game_1h", 1, 3, 3, true, kGame},
+        {"pl_game_1h_rays", 1, 3, 3, true, kGame | (11u << 16)},
+        {"pl_env_contact0", 2, 3, 3, true, kGame & ~(1u << 26)},
+        {"pl_chr_contact0", 2, 3, 3, true, kGame & ~(1u << 27)},
+        {"pl_open12", 2, 3, 3, true, kGame | (3u << 28)},
+        {"pl_far8_open16", 2, 3, 3, true, (kGame & ~(15u << 22)) | (2u << 22) | (4u << 28)},
+        {"pl_chr_rays2", 2, 2, 3, true, kGame},
+        {"pl_no_chr_pass", 2, 0, 0, true, kGame & ~(15u << 22)},
         {"pl_plain_2h", 2, 0, 0, false, 0},
-        {"pl_1h_full", 1, 4, 3, true, kDet95},
-        {"pl_1h_d80_d2", 1, 4, 3, true, kDet80 | (2u << 2)},
-        {"pl_1h_d80_d1", 1, 4, 3, true, kDet80 | (1u << 2)},
-        {"pl_1h_nodet", 1, 4, 3, true, 0},
-        {"pl_1h_plain", 1, 0, 0, false, 0},
+        {"pl_plain_1h", 1, 0, 0, false, 0},
     };
     constexpr size_t kPlN = sizeof(pl_cases) / sizeof(pl_cases[0]);
-    std::vector<double> pl_ms[kPlN];
+    std::vector<double> pl_ms[kPlN], pl_env_ms[kPlN], pl_chr_ms[kPlN], pl_floor_ms[kPlN], pl_cache_ms[kPlN];
+    struct Stamp {
+      ID3D12GraphicsCommandList* list;
+      ID3D12QueryHeap* queries;
+    };
+    // The bounce cache warm (64 frames of the game's case with it, as in game) before the rounds.
+    ff7rt::probes::SetBounceCache(true, true);
+    for (uint32_t f = 0; f < 64; ++f) {
+      std::vector<uint8_t> prof_out;
+      ff7rt::gi::LightInputs gi = game_in;
+      gi.frame = 54000 - 64 + f;
+      sample.Run(sample.shader(), &prof_out, &error, [&](ID3D12GraphicsCommandList* list) {
+        ff7rt::probes::RecordBegin(list);
+        ff7rt::probes::RecordBounceCache(list, gi);
+        ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 3, 3, true, kGame);
+        ff7rt::probes::RecordFloor(list, gi, false);
+        ff7rt::probes::RecordEnd(list);
+      });
+    }
     for (int round = 0; round < 6; ++round) {
       for (size_t ci = 0; ci < kPlN; ++ci) {
         const PlCase& c = pl_cases[ci];
         std::vector<uint8_t> prof_out;
         ff7rt::gi::LightInputs gi = game_in;
         gi.frame = (54000 + round * 32 + static_cast<uint32_t>(ci)) & 0xFFFFu;
+        ff7rt::probes::SetBounceCache(c.cache, true);
         sample.Run(sample.shader(), &prof_out, &error, [&](ID3D12GraphicsCommandList* list) {
           ff7rt::probes::RecordBegin(list);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-          ff7rt::probes::RecordPixelLight(list, gi, 1, c.hits, 0, c.char_rays, c.reach, c.floor, c.details);
+          if (c.cache) ff7rt::probes::RecordBounceCache(list, gi);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 4);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);  // moved to the split by the callback, if any
+          Stamp stamp = {list, queries};
+          ff7rt::probes::RecordPixelLight(
+              list, gi, 1, c.hits, 0, c.char_rays, c.reach, c.floor, c.details,
+              [](void* p) {
+                auto* s = static_cast<Stamp*>(p);
+                s->list->EndQuery(s->queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+              },
+              &stamp, c.extra_hits);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 2);
           if (c.floor) ff7rt::probes::RecordFloor(list, gi, false);
-          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 3);
           ff7rt::probes::RecordEnd(list);
-          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 5, stamps, 0);
         });
-        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
-        if (round > 0) pl_ms[ci].push_back(static_cast<double>(t[1] - t[0]) * 1000.0 / ticks);
+        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 5);
+        const auto ms = [&](int a, int b) { return static_cast<double>(t[b] - t[a]) * 1000.0 / ticks; };
+        if (round > 0) {
+          pl_ms[ci].push_back(ms(0, 3));
+          // Without a split the stamp at 1 stays where it was written, before the pass: the whole pass is the
+          // environment's.
+          const bool split = ms(4, 1) > 0.001;
+          pl_cache_ms[ci].push_back(ms(0, 4));
+          pl_env_ms[ci].push_back(split ? ms(4, 1) : ms(4, 2));
+          pl_chr_ms[ci].push_back(split ? ms(1, 2) : 0.0);
+          pl_floor_ms[ci].push_back(ms(2, 3));
+        }
       }
     }
     const double pl_base = Percentile(pl_ms[0], 0.5);
-    std::printf("\n--- PixelLight (1080p, median of 5 interleaved rounds) ---\n");
+    std::printf("\n--- PixelLight (1080p, median of 5 interleaved rounds; the environment's pass, the characters', the "
+                "floor's update) ---\n");
     for (size_t ci = 0; ci < kPlN; ++ci) {
       const double m = Percentile(pl_ms[ci], 0.5);
-      std::printf("  %-16s : %6.3f ms  (%+6.3f ms, %5.1f%%)  [%.3f..%.3f]\n", pl_cases[ci].name, m, m - pl_base,
-                  100.0 * m / pl_base, Percentile(pl_ms[ci], 0.0), Percentile(pl_ms[ci], 1.0));
+      std::printf("  %-16s : %6.3f ms  (%+6.3f ms, %5.1f%%)  cache %5.3f  env %6.3f  chr %6.3f  floor %5.3f  "
+                  "[%.3f..%.3f]\n",
+                  pl_cases[ci].name, m, m - pl_base, 100.0 * m / pl_base, Percentile(pl_cache_ms[ci], 0.5),
+                  Percentile(pl_env_ms[ci], 0.5), Percentile(pl_chr_ms[ci], 0.5), Percentile(pl_floor_ms[ci], 0.5),
+                  Percentile(pl_ms[ci], 0.0), Percentile(pl_ms[ci], 1.0));
     }
 
     // 2. Reflections ablations (interleaved across 6 rounds of 8 frames each).
@@ -4074,27 +4242,46 @@ int main(int argc, char** argv) {
         bool s1, r1, rr1;
         uint32_t char_rays, char_reach;
         bool chars;
+        bool cache = false;  // the bounce cache (its update before the stamps: the pixel light's)
       };
       const RfCase rf_cases[] = {
-          {"rf_full_2h", 0, 0, 0, false, false, false, 4, 3, true},
-          {"rf_c1_r3", 0, 0, 0, false, false, false, 1, 3, true},
-          {"rf_no_char", 0, 0, 0, false, false, false, 0, 0, true},
-          {"rf_no_c_mask", 0, 0, 0, false, false, false, 0, 0, false},
-          {"rf_mix_221", 0, 0, 0, false, false, true, 4, 3, true},
-          {"rf_mix_211", 0, 0, 0, false, true, true, 4, 3, true},
-          {"rf_mix_211_nc", 0, 0, 0, false, true, true, 0, 0, true},
-          {"rf_1h_full", 0, 0, 0, true, true, true, 4, 3, true},
-          {"rf_1h_nochar", 0, 0, 0, true, true, true, 0, 0, true},
-          {"rf_2h_r012", 0, 1, 2, false, false, false, 4, 3, true},
-          {"rf_2h_r023", 0, 2, 3, false, false, false, 4, 3, true},
-          {"rf_1h_r012", 0, 1, 2, true, true, true, 4, 3, true},
-          {"rf_1h_r023", 0, 2, 3, true, true, true, 4, 3, true},
+          // The game's first (src/addon_passes.cpp: two hits below 0.4, one above; the characters' 3 rays within
+          // 100 cm).
+          {"rf_game", 0, 0, 0, false, true, true, 3, 3, true},
+          {"rf_game_cache", 0, 0, 0, false, true, true, 3, 3, true, true},
+          {"rf_all_2h_cache", 0, 0, 0, false, false, false, 3, 3, true, true},
+          {"rf_game_c1", 0, 0, 0, false, true, true, 0, 3, true},
+          {"rf_game_nochr", 0, 0, 0, false, true, true, 0, 0, true},
+          {"rf_game_nomask", 0, 0, 0, false, true, true, 0, 0, false},
+          {"rf_all_2h", 0, 0, 0, false, false, false, 3, 3, true},
+          {"rf_all_1h", 0, 0, 0, true, true, true, 3, 3, true},
+          {"rf_all_1h_nochr", 0, 0, 0, true, true, true, 0, 0, true},
+          {"rf_all_1h_cache", 0, 0, 0, true, true, true, 3, 3, true, true},
       };
       constexpr size_t kRfN = sizeof(rf_cases) / sizeof(rf_cases[0]);
       std::vector<double> rf_rays_ms[kRfN], rf_res_ms[kRfN];
       gpu.Run([&](ID3D12GraphicsCommandList* list) {
         list->CopyBufferRegion(reflect_buffer, 0, reflect_zeros, 0, reflect_bytes);
       });
+      {  // The bounce cache warm: 64 frames of the pixel light and the reflections with it.
+        ff7rt::probes::SetBounceCache(true, true);
+        ff7rt::reflections::Settings s = ff7rt::reflections::RrForm(ff7rt::reflections::Settings{});
+        s.rough_one_hit = s.rougher_one_hit = true;
+        s.character_rays = 3;
+        s.character_reach = 3;
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          ff7rt::probes::RecordBegin(list);
+          list->SetDescriptorHeaps(1, &scene.heap);
+          for (uint32_t f = 0; f < 64; ++f) {
+            ff7rt::gi::LightInputs li = in;
+            li.frame = 60000 - 64 + f;
+            li.out_pitch = width;
+            ff7rt::probes::RecordBounceCache(list, li);
+            ff7rt::reflections::RecordRays(list, li, s);
+          }
+          ff7rt::probes::RecordEnd(list);
+        });
+      }
       for (int round = 0; round < 6; ++round) {
         for (size_t ci = 0; ci < kRfN; ++ci) {
           const RfCase& c = rf_cases[ci];
@@ -4110,6 +4297,7 @@ int main(int argc, char** argv) {
           s.characters = c.chars;
           s.sky_to_composite = true;
           constexpr uint32_t kF = 8;
+          ff7rt::probes::SetBounceCache(c.cache, true);
           gpu.Run([&](ID3D12GraphicsCommandList* list) {
             ff7rt::probes::RecordBegin(list);
             list->SetDescriptorHeaps(1, &scene.heap);
@@ -4117,6 +4305,7 @@ int main(int argc, char** argv) {
               ff7rt::gi::LightInputs li = in;
               li.frame = 60000 + round * 16 + f;
               li.out_pitch = width;
+              if (c.cache) ff7rt::probes::RecordBounceCache(list, li);
               list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 0);
               ff7rt::reflections::RecordRays(list, li, s);
               list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 1);

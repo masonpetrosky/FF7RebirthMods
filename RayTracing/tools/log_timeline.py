@@ -25,7 +25,8 @@ for line in open(LOG, encoding="utf-8", errors="replace"):
         f = {}
         for key, pat in (("total", r"our work: ([\d.]+) ms"), ("local", r"local shadows ([\d.]+)"),
                          ("pixels", r"at the pixels ([\d.]+)"), ("extra", r"detail pixels' own ([\d.]+)"),
-                         ("floor", r"floor's update ([\d.]+)"), ("refl", r"our reflections' ([\d.]+)")):
+                         ("floor", r"floor's update ([\d.]+)"), ("cache", r"bounce cache's ([\d.]+)"),
+                         ("refl", r"our reflections' ([\d.]+)")):
             m = re.search(pat, line)
             f[key] = m.group(1) if m else "-"
         print(t, "GPU", " ".join(f"{k} {v}" for k, v in f.items()))

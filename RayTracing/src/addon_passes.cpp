@@ -507,9 +507,17 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         D3D12_GPU_VIRTUAL_ADDRESS lamps = 0;
         uint32_t lamp_count = 0;
         UpdateLamps(data, view_range, &lamps, &lamp_count);  // stage 5's lamps: this list's, kept
+        // The bounce cache in this frame's RR form rays (its flag in the constants RecordTrace writes).
+        const bool bounce = g_bounce_cache.load(std::memory_order_relaxed) &&
+                            (RrForm(kRrAmbient) || RrForm(kRrReflections)) && ScreenProbesShown();
+        ff7rt::probes::SetBounceCache(bounce);
         ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count);
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
         ff7rt::probes::RecordBlend(list, in);
+        if (bounce) {
+          g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiCache);
+          ff7rt::probes::RecordBounceCache(list, in);
+        }
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiSample);
         if (ScreenProbesShown() && RrForm(kRrAmbient)) {
           // The RR form ("Every effect as NVIDIA intends", docs/plan.md): each pixel's own ray a frame into B, no
@@ -543,7 +551,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
                   auto* b = static_cast<Between*>(c);
                   g_manager.NextPassTiming(b->list, &b->data->work, ff7rt::capture::Manager::kGiExtra);
                 },
-                &between);
+                &between, g_rr_character_hits.load(std::memory_order_relaxed));
             if (with_floor) {  // the floor for the next frame
               g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiFloor);
               ff7rt::probes::RecordFloor(list, pixel_in, false);

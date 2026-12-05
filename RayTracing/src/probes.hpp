@@ -43,6 +43,11 @@ inline void CascadesForAo(float spacings[kCascades], float reach[3], float z_shi
 constexpr uint32_t kIrradianceBytes = 8 * 8 * 8, kDistanceBytes = 16 * 16 * 4, kStateBytes = 32, kRayBytes = 16;
 constexpr uint32_t kMomentsBytes = 6 * 6 * 16;  // probes build 7: a probe's texels at full precision, their moments
 constexpr uint32_t kMaxRays = 256;
+// The bounce cache (bounce_cache.hlsli, docs/plan.md "The indoor cost"): its slots (the shader's kBounceSlots), in the
+// probes' state buffer after their states: a key, the frame last asked, a point and normal, the light and the next
+// light (half4 each) and a list entry a slot, then the list's count.
+constexpr uint32_t kBounceSlots = 1u << 20;
+constexpr uint64_t kBounceBytes = uint64_t{kBounceSlots} * (4 + 4 + 16 + 8 + 8 + 4) + 16;
 // A probe's rays that never turn, after its turned ones: its state's alone (on or off, its move), so a still scene
 // answers it the same way every update (probes.hlsl; session 38's pulsing probe at the market).
 constexpr uint32_t kFixedRays = 32;
@@ -109,6 +114,18 @@ void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in);
 void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
                   const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0);
 
+// The bounce cache in the RR form's rays (RecordPixelLight, the reflections' RR passes), on or off from the next
+// RecordTrace; with `now` also in the last one's constants (the tests switch it between runs, the GPU idle; never in
+// game, where frames in flight read them).
+void SetBounceCache(bool on, bool now = false);
+bool BounceCacheOn();
+// Its frame, after RecordTrace and before the RR form's rays: its cells nobody asked for lately freed, the others' last
+// update taken, a ray from each into its next light (`in.frame` the frame: the same as the rays'). Nothing while it is
+// off. Cleared first after Initialize, or when `fresh`.
+void RecordBounceCache(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh = false);
+// Tests: where in StateBuffer() its live cells' count is (after the last RecordBounceCache).
+uint64_t BounceCountOffset();
+
 // Each pixel's light from the probes (the last update's placing): into B through `in.b` (the game form), or, with
 // `out` (the tests' form, kProbeSampleAccumulate), added into it at in.out_pitch pixels a row.
 void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out = 0);
@@ -136,7 +153,7 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
 void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
                       D3D12_GPU_VIRTUAL_ADDRESS out = 0, uint32_t character_rays = 0, uint32_t character_reach = 0,
                       bool with_floor = false, uint32_t details = 0, void (*before_extra)(void*) = nullptr,
-                      void* context = nullptr);
+                      void* context = nullptr, uint32_t extra_hits = 0);
 // The bake's level, our shape (docs/plan.md, stage 6; floor.hlsli, probes.hlsl FloorUpdate): after RecordPixelLight
 // with_floor (which adds the floor and, where SampleGI's bake is in B, its own fit's sums), each world cell's floor set
 // from them for the next frame; `fresh`: the floor taken afresh.
