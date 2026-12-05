@@ -1,7 +1,13 @@
 # FF7RebirthRayTracing
 
-Our own ray-traced lighting for FINAL FANTASY VII REBIRTH, a ReShade add-on (started 2026-11-08). `docs/plan.md` is
-the plan with every stage's checks; `docs/recon.md` is the findings log. Read both before working here.
+Our own ray-traced lighting for FINAL FANTASY VII REBIRTH, a ReShade add-on (started 2026-11-08). `docs/state.md`
+says where the project stands and what is next: read it first, and update it at the end of every session, install
+or build. `docs/plan.md` is the plan with every stage's checks and `docs/recon.md` the findings log; both are too
+large to read whole, so search them for the part you need.
+
+Write entries in plan.md and recon.md short: the result and the numbers that decide it first, in a few lines of
+plain prose, with no bold and no per-run tables (a session's own folder in `captures\` holds those). Every later
+reader pays for every line.
 
 ## Relation to FF7RebirthMods
 
