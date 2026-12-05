@@ -78,7 +78,7 @@ def main():
         pictures.append(luminance_pq(rgb)[::2, ::2])
     hw = args.window // 4  # half the window, half-size pixels
 
-    def window(picture, cx, cy):
+    def window(picture, cx, cy, hw=hw):
         h, w = picture.shape
         x0, y0 = int(min(max(cx // 2 - hw, 0), w - 2 * hw)), int(min(max(cy // 2 - hw, 0), h - 2 * hw))
         box = picture[y0:y0 + 2 * hw, x0:x0 + 2 * hw]
@@ -103,6 +103,10 @@ def main():
     bright = {}
     crops = {}
     boxes = {}  # (anchor, state, frame) -> the spot's PQ luminance with pad px round it, for the flicker
+    # The states follow the same scripted turn, but one may run a frame or so ahead of another: in each state after the
+    # first, each spot is found again in every frame, by a window twice the size correlated with the first state's
+    # same frame (session 78: the switched state's turn ran most of a frame late, its crops half off the faces).
+    offsets = {}  # (anchor, state) -> per frame: the spot's (dx, dy) from the first state, full resolution
     for s in states:
         for i, rgb in enumerate(frames_of(os.path.join(args.folder, s + ".raw"))):
             if i < first - 1:
@@ -113,7 +117,16 @@ def main():
             for k in range(len(anchors)):
                 if i not in places[k]:
                     continue
-                x0, y0 = places[k][i][0] - half, places[k][i][1] - half
+                px, py = places[k][i]
+                if s != states[0]:
+                    if y is None:
+                        y = luminance_pq(rgb)
+                    dx, dy = shift_between(window(pictures[i], px, py, 2 * hw), window(y[::2, ::2], px, py, 2 * hw))
+                    if abs(dx) > hw or abs(dy) > hw:  # lost (the spot behind something): no measure this frame
+                        continue
+                    px, py = px + 2 * dx, py + 2 * dy
+                    offsets.setdefault((k, s), {})[i] = (2 * dx, 2 * dy)
+                x0, y0 = px - half, py - half
                 if x0 < 0 or y0 < 0 or x0 + args.size > rgb.shape[1] or y0 + args.size > rgb.shape[0]:
                     continue
                 if y is None:
@@ -144,6 +157,11 @@ def main():
               "; over " + ref + ": " + ", ".join(f"{s} {means[s] / max(means[ref], 1e-9):.2f}" for s in states if s != ref))
         print("  bright spots' energy " + ", ".join(f"{s} {spots[s]:.6f}" for s in states) +
               "; over " + ref + ": " + ", ".join(f"{s} {spots[s] / max(spots[ref], 1e-9):.2f}" for s in states if s != ref))
+        for s in states[1:]:
+            off = offsets.get((k, s), {})
+            if off:
+                print(f"  {s} found again {len(off)} frames, its turn off the first state's by: " + " ".join(
+                    f"{i}:{off[i][0]:+d},{off[i][1]:+d}" for i in sorted(off) if first <= i <= last))
         moved = {}  # state -> per frame: the flicker
         for s in states:
             for i in frames:
