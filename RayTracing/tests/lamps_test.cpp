@@ -15,6 +15,15 @@
 //   - lamps build 5, past the cap: 100 lamps drawn every update leave none gone and their marks run out; a kept lamp
 //     pushed past the cap by a nearer one is given as gone for mark_updates updates while drawn past it, then not (the
 //     cap set to 64 for these, the default before the grid);
+//     (the checks above with the rules before build 47: no fades, 30 s out of view, no margin at the cap)
+//   - build 47, the lamps fading in and out (fade_seconds 1 s, keep_seconds 300, keep_margin 10 m; 40 updates a
+//     second): a new lamp's colour 0 at its first update and the game's after a second, never down between; a lamp
+//     dropped in view given with its colour falling to 0 over a second, then gone for mark_updates updates, then out;
+//     one drawn again half-way out back from its half, given once; out of view kept 299 s, fading from 300 s; past the
+//     cap a kept lamp kept against a new one 5 m nearer, pushed out by one 20 m nearer and fading on while drawn past
+//     the cap; a run past a row of 1,200 lamps at 10 m a second, a third of them drawn for 2 s: no lamp's light
+//     changes by more than the smoothstep's steepest step (1.5 x dt / fade_seconds of its colour) in an update, each
+//     given once at most, the given list within kMaxGiven;
 //   - the lamps' world grid (lamps::BuildGrid; docs/plan.md, stage 6, "Every lamp, through a grid", check 1): on the
 //     lamps of Kalm's, the market's and capture 9367's folders (every draw's uniforms that make a lamp, once), at
 //     points through every lamp's sphere and round it, a point's cell lists every lamp that lights it (its window and
@@ -182,6 +191,10 @@ int main(int argc, char** argv) {
   Check(seen == 7, "a lamp the game drew is out of its view by our test");
   ff7rt::lamps::Settings settings;
   settings.max_kept = 64;  // the rules past the cap, as they were written for the cap before the grid
+  // The rules before build 47 (its own checks below): no fades, 30 s out of view, no margin at the cap.
+  settings.fade_seconds = 0;
+  settings.keep_seconds = 30;
+  settings.keep_margin = 0;
   ff7rt::lamps::KeptList list;
   // Drawn: all kept, a lamp drawn twice once.
   std::vector<ff7rt::lamps::Lamp> drawn = kalm_lamps;
@@ -358,6 +371,291 @@ int main(int argc, char** argv) {
               list.stats().gone);
   Check(pushed_gone && pushed_last == 65 && pushed_after == 64 && list.stats().gone == 0,
         "a kept lamp pushed past the cap is not gone for mark_updates updates, then left out");
+
+  // Build 47: the lamps fade in and out (docs/plan.md, "Build 47"), on the default settings (fade_seconds 1 s,
+  // keep_seconds 300, keep_margin 10 m), 40 updates a second.
+  const ff7rt::lamps::Settings fading;
+  const double tick = 0.025;
+  const float most_change = static_cast<float>(1.5 * tick / fading.fade_seconds) + 1e-4f;  // the smoothstep's steepest
+  // A lamp's share of its colour in what the list gives (0: given with no colour, or not given), how often it is given
+  // and whether marked.
+  const auto share_of = [&](const ff7rt::lamps::Lamp& want, uint32_t* given_copies, bool* given_marked) {
+    float share = 0;
+    uint32_t n = 0;
+    for (const auto& l : list.given())
+      if (ff7rt::lamps::SameLight(l, want)) {
+        ++n;
+        for (int c = 0; c < 3; ++c)
+          if (want.color[c] > 0) share = std::max(share, l.color[c] / want.color[c]);
+        if (given_marked) *given_marked = l.marked != 0;
+      }
+    if (given_copies) *given_copies = n;
+    return share;
+  };
+  // A new lamp: no colour at its first update, the game's after fade_seconds, never down between.
+  double now = 0;
+  list.Clear();
+  list.Update(kalm_lamps, clip, pre, camera, now, fading);
+  const float first_share = share_of(kalm_lamps[0], nullptr, nullptr);
+  const uint32_t first_fading_in = list.stats().fading_in;
+  float previous = first_share;
+  bool rose_only = true, rose_gently = true;
+  for (int i = 0; i < 40; ++i) {
+    list.Update(kalm_lamps, clip, pre, camera, now += tick, fading);
+    const float s = share_of(kalm_lamps[0], nullptr, nullptr);
+    rose_only = rose_only && s + 1e-6f >= previous;
+    rose_gently = rose_gently && s - previous <= most_change;
+    previous = s;
+  }
+  const float at_fade = previous;
+  list.Update(kalm_lamps, clip, pre, camera, now += tick, fading);
+  const float past_fade = share_of(kalm_lamps[0], nullptr, nullptr);
+  std::printf("build 47, a new lamp: %.3f of its colour at its first update (%u of 7 fading in), %.4f after %.0f s, "
+              "%.4f an update later; never down: %s, no step past %.4f: %s\n",
+              first_share, first_fading_in, at_fade, fading.fade_seconds, past_fade, rose_only ? "yes" : "NO",
+              most_change, rose_gently ? "yes" : "NO");
+  Check(first_share == 0 && first_fading_in == 7 && std::fabs(at_fade - 1) < 1e-3f && past_fade == 1 &&
+            list.stats().fading_in == 0 && rose_only && rose_gently,
+        "a new lamp's light does not come in from nothing to the game's over fade_seconds");
+  // One dropped in view: given with its colour falling to 0 over fade_seconds, then gone (no colour, marked) for
+  // mark_updates updates, then out.
+  drawn.assign(kalm_lamps.begin() + 1, kalm_lamps.end());
+  list.Update(drawn, clip, pre, camera, now += tick, fading);  // one miss: kept
+  const float after_miss = share_of(kalm_lamps[0], nullptr, nullptr);
+  uint32_t phase = 0, coloured_updates = 0, gone_updates = 0, drop_dropped = 0, drop_fading_out = 0;
+  bool in_order = true, fell_only = true, fell_gently = true, marked_all = true, once = true;
+  float first_out = 0;
+  previous = after_miss;
+  for (uint32_t i = 0; i < 45 + fading.mark_updates; ++i) {
+    list.Update(drawn, clip, pre, camera, now += tick, fading);
+    if (i == 0) {
+      drop_dropped = list.stats().dropped_in_view;
+      drop_fading_out = list.stats().fading_out;
+    }
+    uint32_t n = 0;
+    bool m = false;
+    const float s = share_of(kalm_lamps[0], &n, &m);
+    if (i == 0) first_out = s;
+    fell_only = fell_only && s <= previous + 1e-6f;
+    fell_gently = fell_gently && previous - s <= most_change;
+    previous = s;
+    once = once && n <= 1;
+    const uint32_t now_phase = n == 0 ? 2 : s > 0 ? 0 : 1;
+    in_order = in_order && now_phase >= phase;
+    phase = now_phase;
+    if (n == 1) marked_all = marked_all && m;
+    coloured_updates += now_phase == 0;
+    gone_updates += now_phase == 1;
+  }
+  std::printf("a lamp dropped in view: %.3f of its colour after one miss, %.4f on the drop (dropped in view %u, %u "
+              "fading out); given coloured %u updates, falling only: %s, no step past %.4f: %s; then gone %u updates "
+              "(%u asked), in that order: %s, marked: %s\n",
+              after_miss, first_out, drop_dropped, drop_fading_out, coloured_updates, fell_only ? "yes" : "NO",
+              most_change, fell_gently ? "yes" : "NO", gone_updates, fading.mark_updates, in_order ? "yes" : "NO",
+              marked_all ? "yes" : "NO");
+  Check(after_miss == 1 && first_out < 1 && first_out > 0.99f && drop_dropped == 1 && drop_fading_out == 1 &&
+            coloured_updates >= 39 && coloured_updates <= 40 && gone_updates == fading.mark_updates && phase == 2 &&
+            in_order && fell_only && fell_gently && marked_all && once,
+        "a lamp dropped in view does not fade out over fade_seconds, then go as gone for mark_updates updates");
+  // One drawn again half-way out: back from its half, given once, marked, rising to the game's.
+  list.Clear();
+  now = 0;
+  list.Update(kalm_lamps, clip, pre, camera, now, fading);
+  for (int i = 0; i < 41; ++i) list.Update(kalm_lamps, clip, pre, camera, now += tick, fading);
+  for (int i = 0; i < 21; ++i) list.Update(drawn, clip, pre, camera, now += tick, fading);  // a miss, then 20 fading
+  const float half_out = share_of(kalm_lamps[0], nullptr, nullptr);
+  list.Update(kalm_lamps, clip, pre, camera, now += tick, fading);
+  uint32_t back_copies = 0;
+  bool back_is_marked = false;
+  const float back_share = share_of(kalm_lamps[0], &back_copies, &back_is_marked);
+  const size_t back_kept = list.lamps().size();
+  previous = back_share;
+  rose_only = true;
+  for (int i = 0; i < 25; ++i) {
+    list.Update(kalm_lamps, clip, pre, camera, now += tick, fading);
+    const float s = share_of(kalm_lamps[0], &back_copies, nullptr);
+    rose_only = rose_only && s + 1e-6f >= previous && s - previous <= most_change && back_copies == 1;
+    previous = s;
+  }
+  std::printf("a lamp drawn again half-way out: %.3f of its colour before, %.3f back (given %u time(s), %s, %zu kept), "
+              "%.4f 25 updates on, rising only: %s\n",
+              half_out, back_share, back_copies, back_is_marked ? "marked" : "NOT MARKED", back_kept, previous,
+              rose_only ? "yes" : "NO");
+  Check(half_out > 0.45f && half_out < 0.55f && back_share > half_out && back_share - half_out <= most_change &&
+            back_copies == 1 && back_is_marked && back_kept == 7 && previous == 1 && rose_only,
+        "a lamp drawn again half-way out does not come back from its half");
+  // Out of view: kept 299 s after its last draw, fading out from 300 s.
+  list.Clear();
+  now = 0;
+  list.Update(kalm_lamps, clip, pre, camera, now, fading);
+  for (int i = 0; i < 41; ++i) list.Update(kalm_lamps, clip, pre, camera, now += tick, fading);
+  const double last_draw = now;
+  list.Update(none, behind, pre, camera, now += tick, fading);
+  list.Update(none, behind, pre, camera, now += tick, fading);
+  list.Update(none, behind, pre, camera, last_draw + 299, fading);
+  const size_t kept_299 = list.lamps().size();
+  list.Update(none, behind, pre, camera, last_draw + 299.975, fading);
+  const size_t kept_300 = list.lamps().size();
+  list.Update(none, behind, pre, camera, last_draw + 300.025, fading);
+  uint32_t going_old = 0, full_old = 0;
+  for (const auto& l : kalm_lamps)
+    if (!in_view(behind, l)) {
+      bool m = false;
+      const float s = share_of(l, nullptr, &m);
+      going_old += s > 0 && s < 1 && m;
+      full_old += s == 1;
+    }
+  const size_t kept_after = list.lamps().size();
+  const uint32_t old_dropped = list.stats().dropped_old, old_fading = list.stats().fading_out;
+  for (int i = 0; i < 44; ++i) list.Update(none, behind, pre, camera, last_draw + 300.025 + (i + 1) * tick, fading);
+  uint32_t still_lit = 0;
+  for (const auto& l : kalm_lamps) still_lit += share_of(l, nullptr, nullptr) > 0;
+  std::printf("out of view (%zu of 7): %zu kept 299 s after their last draw, %zu at 299.975 s; at 300.025 s %zu kept, "
+              "%u dropped as old, %u fading out (%u given part-lit and marked); %u still lit 1.1 s later\n",
+              7 - static_cast<size_t>(seen_behind), kept_299, kept_300, kept_after, old_dropped, old_fading, going_old,
+              still_lit);
+  Check(kept_299 == 7 - seen_behind && kept_300 == kept_299 && kept_after == 0 && old_dropped == kept_299 &&
+            old_fading == kept_299 && going_old == kept_299 && full_old == 0 && still_lit == 0,
+        "lamps out of view are not kept 300 s, then faded out");
+  // Past the cap (64 here): a kept lamp kept against a new one 5 m nearer; pushed out by one 20 m nearer, fading on
+  // while the game draws it past the cap (never stuck half-way).
+  ff7rt::lamps::Settings capped = fading;
+  capped.max_kept = 64;
+  const std::vector<ff7rt::lamps::Lamp> bar64(bar.begin(), bar.begin() + 64);
+  const ff7rt::lamps::Lamp edge = bar64.back();
+  const auto with_one_at = [&](float cm) {
+    std::vector<ff7rt::lamps::Lamp> v = bar64;
+    ff7rt::lamps::Lamp l = kalm_lamps[0];
+    l.position[0] = camera[0] + cm;
+    l.position[1] = camera[1] + 50;  // beside the bar's lamps, not one of them (5,900 and 4,400 cm are bar lamps)
+    l.position[2] = camera[2];
+    v.push_back(l);
+    return v;
+  };
+  list.Clear();
+  now = 0;
+  list.Update(bar64, clip, pre, camera, now, capped);
+  for (int i = 0; i < 41; ++i) list.Update(bar64, clip, pre, camera, now += tick, capped);
+  const std::vector<ff7rt::lamps::Lamp> bar_5m = with_one_at(6400 - 500);
+  uint32_t near5_given = 0;
+  bool edge_full = true;
+  for (int i = 0; i < 41; ++i) {
+    list.Update(bar_5m, clip, pre, camera, now += tick, capped);
+    uint32_t n = 0;
+    share_of(bar_5m.back(), &n, nullptr);
+    near5_given += n;
+    edge_full = edge_full && share_of(edge, nullptr, nullptr) == 1 && list.stats().over == 1;
+  }
+  const std::vector<ff7rt::lamps::Lamp> bar_20m = with_one_at(6400 - 2000);
+  list.Update(bar_20m, clip, pre, camera, now += tick, capped);
+  bool edge_marked = false;
+  uint32_t edge_copies = 0;
+  const float edge_first = share_of(edge, &edge_copies, &edge_marked);
+  bool edge_kept = false;
+  for (const auto& l : list.lamps()) edge_kept = edge_kept || ff7rt::lamps::SameLight(l, edge);
+  const uint32_t edge_fading = list.stats().fading_out;
+  const float near20_first = share_of(bar_20m.back(), nullptr, nullptr);
+  previous = edge_first;
+  fell_only = true;
+  uint32_t edge_lit = 1;
+  for (int i = 0; i < 45; ++i) {
+    list.Update(bar_20m, clip, pre, camera, now += tick, capped);
+    const float s = share_of(edge, nullptr, nullptr);
+    fell_only = fell_only && s <= previous + 1e-6f && previous - s <= most_change;
+    edge_lit += s > 0;
+    previous = s;
+  }
+  const float near20_after = share_of(bar_20m.back(), nullptr, nullptr);
+  std::printf("past the cap: a new lamp 5 m nearer than the farthest kept given %u times in 41 updates, the kept one "
+              "full throughout: %s; one 20 m nearer: the farthest %s, given %.4f of its colour (%s, %u fading out), the "
+              "new one %.4f; drawn on past the cap, the farthest lit %u updates, falling only: %s, then %.3f; the new one "
+              "%.3f\n",
+              near5_given, edge_full ? "yes" : "NO", edge_kept ? "STILL KEPT" : "left out", edge_first,
+              edge_marked ? "marked" : "NOT MARKED", edge_fading, near20_first, edge_lit, fell_only ? "yes" : "NO",
+              previous, near20_after);
+  Check(near5_given == 0 && edge_full, "a kept lamp at the cap yields to a new one less than keep_margin nearer");
+  Check(!edge_kept && edge_copies == 1 && edge_first < 1 && edge_first > 0.99f && edge_marked && edge_fading == 1 &&
+            near20_first > 0 && near20_first < 0.01f && edge_lit >= 39 && edge_lit <= 41 && fell_only &&
+            previous == 0 && near20_after == 1,
+        "a kept lamp pushed past the cap by one keep_margin nearer does not fade out, or sticks half-way");
+  // A run past a row of 1,200 lamps 50 cm apart along the view, 10 m a second, 40 updates a second: the game draws the
+  // lamps in view within 150 m, and from 30 s to 32 s a third of them (session 81: 438 dropped in view at once). No
+  // lamp's light changes by more than the smoothstep's steepest step in an update; each given at most once; the given
+  // list within kMaxGiven.
+  float forward[3] = {clip[3], clip[7], 0};  // the view's depth grows along this (clip w), level
+  const float forward_length = std::sqrt(forward[0] * forward[0] + forward[1] * forward[1]);
+  forward[0] /= forward_length;
+  forward[1] /= forward_length;
+  constexpr int kRow = 1200;
+  std::vector<ff7rt::lamps::Lamp> row(kRow);
+  for (int k = 0; k < kRow; ++k) {
+    row[k] = kalm_lamps[0];
+    row[k].marked = 0;
+    for (int a = 0; a < 3; ++a) row[k].position[a] = camera[a] + forward[a] * (15000.0f + 50.0f * k);
+  }
+  std::vector<float> last_share(kRow, 0.0f), share(kRow, 0.0f);
+  uint32_t jumps = 0, twice = 0, most_kept = 0, most_fading_out = 0, run_dropped_view = 0, run_dropped_far = 0,
+           run_over = 0, worst_update = 0;
+  size_t run_most_given = 0, most_drawn = 0;
+  float worst = 0;
+  list.Clear();
+  const int run_updates = 90 * 40;
+  for (int u = 0; u <= run_updates; ++u) {
+    const double t = u * tick;
+    float cam[3], cam_pre[3];
+    for (int a = 0; a < 3; ++a) {
+      cam[a] = camera[a] + forward[a] * static_cast<float>(1000.0 * t);
+      cam_pre[a] = pre[a] - (cam[a] - camera[a]);
+    }
+    const bool drop_third = t >= 30.0 && t < 32.0;
+    std::vector<ff7rt::lamps::Lamp> run_drawn;
+    for (int k = 0; k < kRow; ++k) {
+      if (drop_third && k % 3 != 0) continue;
+      float c[3], r = 0;
+      ff7rt::lamps::CullSphere(row[k], c, &r);
+      const float d[3] = {row[k].position[0] - cam[0], row[k].position[1] - cam[1], row[k].position[2] - cam[2]};
+      if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= 15000.0f * 15000.0f &&
+          ff7rt::lamps::SphereInView(clip, cam_pre, c, r))
+        run_drawn.push_back(row[k]);
+    }
+    most_drawn = std::max(most_drawn, run_drawn.size());
+    list.Update(run_drawn, clip, cam_pre, cam, t, fading);
+    const ff7rt::lamps::Stats& s = list.stats();
+    most_kept = std::max(most_kept, s.kept);
+    most_fading_out = std::max(most_fading_out, s.fading_out);
+    run_dropped_view += s.dropped_in_view;
+    run_dropped_far += s.dropped_far;
+    run_over += s.over;
+    run_most_given = std::max(run_most_given, list.given().size());
+    std::fill(share.begin(), share.end(), 0.0f);
+    std::vector<uint8_t> seen_k(kRow, 0);
+    for (const auto& l : list.given()) {
+      const float along = (l.position[0] - camera[0]) * forward[0] + (l.position[1] - camera[1]) * forward[1];
+      const int k = static_cast<int>(std::lround((along - 15000.0f) / 50.0f));
+      if (k < 0 || k >= kRow) continue;
+      twice += seen_k[k]++ != 0;
+      for (int c = 0; c < 3; ++c)
+        if (row[k].color[c] > 0) share[k] = std::max(share[k], l.color[c] / row[k].color[c]);
+    }
+    for (int k = 0; k < kRow; ++k) {
+      const float change = std::fabs(share[k] - last_share[k]);
+      if (change > worst) {
+        worst = change;
+        worst_update = static_cast<uint32_t>(u);
+      }
+      jumps += change > most_change;
+    }
+    last_share.swap(share);
+  }
+  std::printf("a run past %d lamps, %d updates: at most %zu drawn, %u kept, %u fading out and %zu given (of %u); "
+              "dropped in view %u, beyond the reach %u, left out past the cap %u; the largest change of a lamp's light "
+              "in an update %.4f of its colour (update %u; at most %.4f), %u past it; given twice %u\n",
+              kRow, run_updates + 1, most_drawn, most_kept, most_fading_out, run_most_given, ff7rt::lamps::kMaxGiven,
+              run_dropped_view, run_dropped_far, run_over, worst, worst_update, most_change, jumps, twice);
+  Check(most_kept == std::min<uint32_t>(fading.max_kept, ff7rt::lamps::kMaxLamps) && run_over > 0 &&
+            run_dropped_view > 0 && run_dropped_far > 0 && run_most_given <= ff7rt::lamps::kMaxGiven && jumps == 0 &&
+            twice == 0,
+        "on a run past a row of lamps a lamp's light switches, or the given list passes kMaxGiven");
 
   // The lamps' world grid, check 1: every lamp that lights a point in the point's cell's list. Build 45: each cell's
   // live lamps (a colour) first and counted in its count's high 16 bits; a grid past kGridMaxEntries coarsened, not

@@ -207,20 +207,47 @@ void KeptList::Clear() {
   lamps_.clear();
   given_.clear();
   stats_ = {};
+  last_now_ = -1;
 }
+
+namespace {
+
+// Build 47: a lamp's share of its colour at fade f (0-1, linear in time): a smoothstep, its steepest 1.5 f a second's.
+float FadeShare(float f) {
+  f = std::clamp(f, 0.0f, 1.0f);
+  return f * f * (3 - 2 * f);
+}
+
+}  // namespace
 
 void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], const float pre[3],
                       const float camera[3], double now, const Settings& settings) {
   stats_ = {};
   const Frustum frustum(clip, pre);
+  // Build 47: how far a fade moves this update (1 with fade_seconds 0: at once, the rule before).
+  const double dt = last_now_ < 0 ? 0.0 : std::max(0.0, now - last_now_);
+  last_now_ = now;
+  const float step = settings.fade_seconds > 0 ? static_cast<float>(dt / settings.fade_seconds) : 1.0f;
   std::vector<Lamp> drawn;
   drawn.reserve(drawn_in.size());
   for (const Lamp& l : drawn_in)
     if (std::none_of(drawn.begin(), drawn.end(), [&](const Lamp& d) { return SameLight(d, l); })) drawn.push_back(l);
   stats_.drawn = static_cast<uint32_t>(drawn.size());
   std::vector<uint8_t> matched(drawn.size(), 0);
-  std::vector<Entry> next, gone_now;  // gone_now: the lamps this update drops (lamps build 4: marked as they go)
+  // next: the lamps staying or coming; leaving: those going (build 47: their light fading out); gone_now: the lamps
+  // this update drops (lamps build 4: marked as they go).
+  std::vector<Entry> next, leaving, gone_now;
   next.reserve(entries_.size() + drawn.size());
+  // A lamp starts going: marked, its fade falling from this update (at once with fade_seconds 0).
+  const auto go = [&](Entry e) {
+    e.leaving = true;
+    e.mark_left = settings.mark_updates;
+    e.fade -= step;
+    if (e.fade > 0)
+      leaving.push_back(e);
+    else
+      gone_now.push_back(e);
+  };
   for (Entry e : entries_) {
     if (e.mark_left > 0) --e.mark_left;
     size_t m = drawn.size();
@@ -231,9 +258,18 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
       }
     if (m < drawn.size()) {  // drawn again: the game's values of this frame, marked anew if its colour moved
       matched[m] = 1;
-      next.push_back({drawn[m], now, 0,
-                      ColourChanged(e.lamp, drawn[m], settings.colour_change) ? settings.mark_updates : e.mark_left,
-                      true});
+      // Build 47: one going comes back from where its fade is, marked (its light changes again); its fade rises below,
+      // once the cap has had its say (one drawn past the cap goes on falling, never stuck half-way).
+      const bool changed = e.leaving || ColourChanged(e.lamp, drawn[m], settings.colour_change);
+      next.push_back({drawn[m], now, 0, changed ? settings.mark_updates : e.mark_left, true, e.fade, false});
+      continue;
+    }
+    if (e.leaving) {  // going on, whatever the view
+      e.fade -= step;
+      if (e.fade > 0)
+        leaving.push_back(e);
+      else
+        gone_now.push_back(e);
       continue;
     }
     float centre[3], radius = 0;
@@ -241,7 +277,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     if (frustum.Contains(centre, radius)) {
       if (++e.missed >= settings.missed_frames) {  // the view holds it and the game no longer draws it
         ++stats_.dropped_in_view;
-        gone_now.push_back(e);
+        go(e);
         continue;
       }
     } else {
@@ -249,26 +285,28 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     }
     if (Distance(camera, centre) - radius > settings.reach) {
       ++stats_.dropped_far;
-      gone_now.push_back(e);
+      go(e);
       continue;
     }
     if (now - e.last_drawn > settings.keep_seconds) {
       ++stats_.dropped_old;
-      gone_now.push_back(e);
+      go(e);
       continue;
     }
     e.was_kept = true;
     next.push_back(e);
   }
-  for (size_t i = 0; i < drawn.size(); ++i)  // a new lamp, marked
-    if (!matched[i]) next.push_back({drawn[i], now, 0, settings.mark_updates, false});
-  // Precompute each lamp's distance once (avoids O(N log N) CullSphere + sqrt calls inside the comparator).
+  // A new lamp, marked; its light coming in from nothing (at once with fade_seconds 0).
+  for (size_t i = 0; i < drawn.size(); ++i)
+    if (!matched[i]) next.push_back({drawn[i], now, 0, settings.mark_updates, false, 0.0f, false});
+  // The nearest first, by distance less radius (each lamp's distance once: no CullSphere or sqrt in the comparator);
+  // build 47: a lamp kept before keep_margin nearer than it is, so a new one takes its place only that much nearer.
   std::vector<std::pair<float, size_t>> order;
   order.reserve(next.size());
   for (size_t i = 0; i < next.size(); ++i) {
     float centre[3], radius = 0;
     CullSphere(next[i].lamp, centre, &radius);
-    order.push_back({Distance(camera, centre) - radius, i});
+    order.push_back({Distance(camera, centre) - radius - (next[i].was_kept ? settings.keep_margin : 0.0f), i});
   }
   std::stable_sort(order.begin(), order.end(),
                    [](const std::pair<float, size_t>& a, const std::pair<float, size_t>& b) {
@@ -281,10 +319,20 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   const size_t cap = std::min<size_t>(settings.max_kept, kMaxLamps);
   if (next.size() > cap) {
     stats_.over = static_cast<uint32_t>(next.size() - cap);
-    // Past the cap: a lamp kept until now goes; a new one was never in the probes (lamps build 5).
+    // Past the cap: a lamp kept until now goes (build 47: fading out); a new one was never in the probes (lamps build
+    // 5).
     for (auto it = next.begin() + static_cast<std::ptrdiff_t>(cap); it != next.end(); ++it)
-      if (it->was_kept) gone_now.push_back(*it);
+      if (it->was_kept) go(*it);
     next.resize(cap);
+  }
+  // The lamps staying or coming: their light rises (build 47).
+  for (Entry& e : next) e.fade = std::min(1.0f, e.fade + step);
+  // A lamp given room only while the given list has it: the kept ones first, then those going; one going past
+  // kMaxGiven goes at once.
+  const size_t room_leaving = kMaxGiven - std::min<size_t>(kMaxGiven, next.size());
+  if (leaving.size() > room_leaving) {
+    for (size_t i = room_leaving; i < leaving.size(); ++i) gone_now.push_back(leaving[i]);
+    leaving.resize(room_leaving);
   }
   // A new lamp kept: one lately gone is no longer gone. (A new lamp past the cap leaves a gone one's mark running.)
   for (const Entry& e : next)
@@ -304,12 +352,25 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   lamps_.clear();
   for (const Entry& e : entries_) {
     Lamp l = e.lamp;
+    const float share = FadeShare(e.fade);
+    for (float& c : l.color) c *= share;
     l.marked = e.mark_left > 0 ? 1 : 0;
     stats_.marked += l.marked;
+    stats_.fading_in += e.fade < 1;
     lamps_.push_back(l);
   }
   stats_.kept = static_cast<uint32_t>(lamps_.size());
   given_ = lamps_;
+  for (const Entry& e : leaving) {
+    Lamp l = e.lamp;
+    const float share = FadeShare(e.fade);
+    for (float& c : l.color) c *= share;
+    l.marked = 1;
+    given_.push_back(l);
+  }
+  stats_.fading_out = static_cast<uint32_t>(leaving.size());
+  // The lamps going stay in the list (entries_ after the kept ones), their fades running on next update.
+  for (const Entry& e : leaving) entries_.push_back(e);
   for (const Entry& g : gone_) {
     if (given_.size() >= kMaxGiven) break;
     Lamp l = g.lamp;

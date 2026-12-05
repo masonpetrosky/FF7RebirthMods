@@ -1583,9 +1583,67 @@ line says which (`probes::LampsInVideoMemory`). The CPU writes it as before; not
   the same within the runs' spread; with the 390 near-dark copies 3.87 against 6.99. The light the same to the last
   digit (the sums over the bake's 1.834x and 1.861x in both).
 - Next (session 81, build 46): the same walk, the first spot at The Hold's bar a minute, a little left to the second,
-  still a
-  minute: the pixel pass through the walk near the 4.9 ms it settles at (build 45: 8.27 at the worst), and the log's
-  Device line says video memory.
+  still a minute: the pixel pass through the walk near the 4.9 ms it settles at (build 45: 8.27 at the worst), and the
+  log's Device line says video memory.
+
+*Session 81 (2026-12-05, build 46; the log in `captures/session81/`).* The user ran round The Hold's bar instead of the
+walk: the kept list full (512) for most of a minute and the pixel pass 2.6-5.3 ms, 5.1-5.6 with 502-512 kept standing
+at one spot against 5.2-5.3 there with 154 once the rest had gone (build 45's walk: 8.27 with 512): the lamps' cost is
+settled. But the user: "noticeable pop in and out of different significant lighting changes as I run around"; with
+the game's ambient light (F2) too, "but definitely not to the same extent". The kept list switched lamps' light on and
+off at once all the while: lamps past the cap (left out 4,604-6,743 times a 5 s window while running; at the list's
+edge they flip as the camera moves), 438 dropped in view in one window (the game drew 22-79 lamps for 10 s), and,
+standing still, 29, 77, 14, 193 and 45 a window dropped 30 s after their last draw. Our ambient light spreads a lamp's
+light into a wide area, so each switch shows more in ours than in the game's baked light.
+
+*Build 47 (brief, 2026-12-05): the lamps fade in and out.* A lamp's light never switches; it fades.
+- A lamp new to the list comes in over `fade_seconds` (1 s, a smoothstep in time); one that leaves for any reason (in
+  view and no longer drawn, beyond the reach, out of view past `keep_seconds`, pushed past the cap) goes out over the
+  same, given while it fades, then gone as before (no colour, its mark running out). One drawn again while it fades
+  comes back from where it is, not from nothing. The marks as before (a lamp coming, going or changing its colour).
+- Out of view a lamp is kept 300 s (was 30): the lamps cost little now (build 46), and every drop is a change of light.
+- Past the cap a kept lamp yields only to a new one 10 m nearer (`keep_margin`): lamps at the list's edge no longer flip
+  as the camera moves a step.
+- `kMaxGiven` 640 -> 1024: the kept lamps and the ones fading out or gone given together.
+- `fade_seconds` 0 is the old rule (instant): the lamps test's old checks run with it; the add-on's path without a
+  frustum (this frame's lamps alone, the list cleared every update) too.
+- Checks (`lamps_test`): a new lamp's colour 0 at its first update, the game's after `fade_seconds`, and in between
+  never down; a lamp dropped in view given with its colour falling to 0 over `fade_seconds`, then gone (no colour,
+  marked) for `mark_updates` updates, then out; one drawn again half-way out comes back from its half, given once; out
+  of view kept 299 s, fading out from 300 s; past the cap a kept lamp kept against a new one 5 m nearer, pushed out
+  (fading) by one 20 m nearer; a run past a row of 1,200 lamps (twice the cap and more, 10 m a second, 40 updates a
+  second): no lamp's light changes by more than 1.5 x dt / `fade_seconds` of its colour in an update (none switches),
+  and the given list within `kMaxGiven`. The suite as before but for these lines.
+- In game (session 82): running round The Hold's bar, no lamp's light popping in our ambient light; the cost as
+  build 46's.
+- Built (2026-12-05): `lamps::Settings` `fade_seconds` 1, `keep_seconds` 300, `keep_margin` 1000 cm; `kMaxGiven` 1024;
+  `KeptList::Update` keeps each lamp's fade (linear in time, given as its smoothstep) and the lamps going (after the
+  kept ones in `entries_`, given marked with their fading colour, then gone as before); the add-on's path without a
+  frustum runs with `fade_seconds` 0; the log's lamps line adds the most lamps fading in and out a window (and
+  `tools/log_timeline.py` reads both forms). A flaw found while writing the checks: a lamp pushed past the cap while
+  the game still draws it matched its own fading entry each update, came back (+ a step) and went again (- a step),
+  stuck part-lit for good; now a fade rises only after the cap has had its say, so one pushed out again falls on.
+  `lamps_test`, every check above: a new lamp 0 at its first update, 1.0000 after 1 s, never down; one dropped in view
+  0.998 on the drop, coloured 40 updates, gone 640, then out; drawn again at half (0.500), back at 0.537, given once;
+  out of view all six kept at 299.975 s, all six fading at 300.025 s, unlit 1.1 s later; at the cap a new lamp 5 m
+  nearer never given, one 20 m nearer pushing the farthest out over 40 updates while the game draws it on; the run
+  past 1,200 lamps (3,601 updates; 64,528 left out past the cap, 174 dropped in view, 349 beyond the reach): the
+  largest change of a lamp's light in an update 0.0375 of its colour (the smoothstep's steepest, 1.5 x 0.025), at
+  most 865 of 1,024 given, none twice. The suite with GBV as its baseline but for those lines (the baseline saved).
+  The old checks run with the rules before (`fade_seconds` 0, `keep_seconds` 30, no margin), unchanged.
+
+*Session 81, at its end (2026-12-05, build 46): contact shading.* The user at the bar's rail (frames in
+`captures/session81/spot_ours/` and `spot_game/`, the frame capturer, the second with Insert and F2 flipped to the
+game's AO and ambient light): "I feel like Cloud's feet aren't grounded very well to the floor, like shouldn't there be
+some shading there? Same comment with under the chair in front of Cloud to the left". The game's frame has a thin dark
+rim under his soles and a darker floor under the blue armchair; ours has neither. The add-on's depth check there
+(`check_345.bin`) has Cloud, the stools and the sofas in our scene (98% of samples within 1% of the game's depth). The
+cause: the RR form's environment pixels trace their first hop with `kStatic` (`probes.hlsl`, PixelLight, from the
+probes' rule that what walks past must not make them flicker), so neither a character nor a prop occludes the floor's
+light, nor the bake-level floor's 1 m openness, which carries most of a room's light here; our AO (kCasters, the
+characters and props in) shades only what the game's composite occludes with it. Next: the first hop meeting the
+characters and props too (`kDynamic` added), offline on 8760 (Cloud on the bar's floor): the floor's light under his
+feet and the props, the cost, the noise; then a test build.
 
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a

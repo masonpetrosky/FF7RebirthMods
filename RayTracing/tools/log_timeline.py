@@ -31,11 +31,13 @@ for line in open(LOG, encoding="utf-8", errors="replace"):
         print(t, "GPU", " ".join(f"{k} {v}" for k, v in f.items()))
     elif "Lamps (at the probes' hits)" in line:
         m = re.search(r"at most (\d+) drawn and (\d+) kept, (\d+) of them marked, (\d+) gone still given; "
-                      r"dropped in view (\d+), beyond the reach (\d+), after 30 s (\d+)", line)
+                      r"(?:at most (\d+) fading in and (\d+) fading out; )?"
+                      r"dropped in view (\d+), beyond the reach (\d+), after \d+ s (\d+)", line)
         g = re.search(r"Their grid: at most (\d+) entries, (\d+) lamps in a cell \((\d+) live\), cells up to (\d+) cm; "
                       r"coarsened to fit at (\d+) updates, none at (\d+)", line)
         if m:
-            print(t, "LAMPS drawn %s kept %s marked %s gone %s dropped view/reach/30s %s/%s/%s" % m.groups(),
+            print(t, "LAMPS drawn %s kept %s marked %s gone %s fading in/out %s/%s dropped view/reach/old %s/%s/%s"
+                  % tuple("-" if v is None else v for v in m.groups()),
                   "| grid entries %s most %s (%s live) cell %s coarsened %s none %s" % g.groups() if g else "")
     elif "Device:" in line and "lamps in" in line:
         m = re.search(r"the lamps in (\w+) memory", line)

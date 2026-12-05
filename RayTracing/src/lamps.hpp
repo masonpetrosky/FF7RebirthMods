@@ -120,7 +120,9 @@ struct Settings {
   // The nearest kept, the rest left out. Every lamp since the grid (docs/plan.md, "Every lamp, through a grid"): the
   // 64 nearest the camera gave capture 9367's room 0.38x its lamps' light (the far ones the large bright ones).
   uint32_t max_kept = 512;
-  double keep_seconds = 30;   // a lamp out of view stays this long since it was last drawn
+  // A lamp out of view stays this long since it was last drawn. Build 47: 300 s (was 30): the lamps cost little since
+  // build 46, and every drop is a change of light (session 81: standing still, 193 dropped in 5 s).
+  double keep_seconds = 300;
   float reach = 22400;        // cm: ... and while its sphere is this near the camera (the coarsest cascade's reach)
   uint32_t missed_frames = 2;  // a lamp in view the game has not drawn for this many updates is gone
   // Lamps build 4: a lamp that comes, goes or changes its colour by more than colour_change (any channel, relative)
@@ -128,6 +130,11 @@ struct Settings {
   // kResponsiveFrames), so the 4 m and 16 m probes, every 8th frame, get their 75 updates at the base hysteresis.
   uint32_t mark_updates = 640;
   float colour_change = 0.02f;
+  // Build 47 (session 81: lamps' light switched on and off as the user ran round The Hold's bar): a lamp's light comes
+  // and goes over fade_seconds, a smoothstep in time (0: at once, the rule before); past the cap a kept lamp yields only
+  // to a new one keep_margin cm nearer, so the lamps at the list's edge do not flip as the camera moves a step.
+  double fade_seconds = 1.0;
+  float keep_margin = 1000;
 };
 
 struct Stats {
@@ -136,10 +143,12 @@ struct Stats {
   uint32_t dropped_in_view = 0;  // in view and not drawn
   uint32_t dropped_far = 0, dropped_old = 0, over = 0;  // out of reach, kept too long, past max_kept
   uint32_t marked = 0, gone = 0;  // lamps build 4: kept lamps marked; lamps gone still given (no colour, marked)
+  uint32_t fading_in = 0, fading_out = 0;  // build 47: kept lamps given with part of their colour; lamps going
 };
 
-// The most lamps a frame sends the probes, the kept ones and those lately gone (probes::UploadLamps).
-constexpr uint32_t kMaxGiven = 640;
+// The most lamps a frame sends the probes, the kept ones, those fading out and those lately gone (probes::UploadLamps).
+// Build 47: 1024 (was 640), the kept lamps' cap and as many going.
+constexpr uint32_t kMaxGiven = 1024;
 
 // The lamps the probes light by, across frames.
 class KeptList {
@@ -148,10 +157,12 @@ class KeptList {
   // time (s).
   void Update(const std::vector<Lamp>& drawn, const float clip[16], const float pre[3], const float camera[3],
               double now, const Settings& settings);
-  // The kept lamps, the nearest first, each `marked` while its coming or a change of its colour is recent.
+  // The kept lamps, the nearest first, each `marked` while its coming or a change of its colour is recent; build 47:
+  // each with its colour times its fade (coming in over fade_seconds).
   const std::vector<Lamp>& lamps() const { return lamps_; }
-  // What a frame gives the probes (at most kMaxGiven): the kept lamps, then the lamps gone within mark_updates, no
-  // colour, marked (a probe that took their light lets it go at the base hysteresis).
+  // What a frame gives the probes (at most kMaxGiven): the kept lamps, the lamps going (build 47: their colour fading
+  // out, marked), then the lamps gone within mark_updates, no colour, marked (a probe that took their light lets it go
+  // at the base hysteresis).
   const std::vector<Lamp>& given() const { return given_; }
   const Stats& stats() const { return stats_; }
   void Clear();
@@ -166,7 +177,12 @@ class KeptList {
     // update and past max_kept never lit them (session 44's bar: 173 lamps beyond the 64 nearest were drawn, cut and
     // counted gone every frame, their marks never running out).
     bool was_kept;
+    // Build 47: how far its light is in, 0-1 (linear in time; given as its smoothstep), and whether it is going (its
+    // fade falling; drawn again it comes back from where it is).
+    float fade;
+    bool leaving;
   };
+  double last_now_ = -1;  // the last update's time (s); below 0, none
   std::vector<Entry> entries_;
   std::vector<Entry> gone_;  // lamps gone, their marks running out
   std::vector<Lamp> lamps_, given_;

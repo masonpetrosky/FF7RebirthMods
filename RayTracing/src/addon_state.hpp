@@ -663,6 +663,7 @@ struct LampWindow {
   uint32_t updates = 0, most_drawn = 0, most_kept = 0, dropped_in_view = 0, dropped_far = 0, dropped_old = 0,
            over = 0, no_frustum = 0;
   uint32_t most_marked = 0, most_gone = 0;  // lamps build 4: the kept list's marks
+  uint32_t most_fading_in = 0, most_fading_out = 0;  // build 47: lamps given with part of their colour
   // Build 45: their grid (lamps::GridStats): the most entries, the most lamps in a cell and live ones, the updates whose
   // grid was coarsened to fit and those with none (every lamp tested at every hit), the largest cell (cm).
   uint32_t grid_entries = 0, grid_most = 0, grid_most_live = 0, grid_coarsened = 0, grid_none = 0;

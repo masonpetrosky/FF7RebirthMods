@@ -1272,11 +1272,13 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
     if (frustum) {
       g_kept_lamps.Update(data.drawn_lamps, clip, pre, data.view_camera, seconds, ff7rt::lamps::Settings{});
     } else {
-      // No frustum to keep lamps out of view by: this frame's alone.
+      // No frustum to keep lamps out of view by: this frame's alone, at once (no fades: the list starts anew).
       const float none[16] = {};
       const float zero[3] = {};
+      ff7rt::lamps::Settings at_once;
+      at_once.fade_seconds = 0;
       g_kept_lamps.Clear();
-      g_kept_lamps.Update(data.drawn_lamps, none, zero, data.view_camera, seconds, ff7rt::lamps::Settings{});
+      g_kept_lamps.Update(data.drawn_lamps, none, zero, data.view_camera, seconds, at_once);
       ++g_lamp_window.no_frustum;
     }
     const ff7rt::lamps::Stats& s = g_kept_lamps.stats();
@@ -1286,6 +1288,8 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
     w.most_kept = std::max(w.most_kept, s.kept);
     w.most_marked = std::max(w.most_marked, s.marked);
     w.most_gone = std::max(w.most_gone, s.gone);
+    w.most_fading_in = std::max(w.most_fading_in, s.fading_in);
+    w.most_fading_out = std::max(w.most_fading_out, s.fading_out);
     w.dropped_in_view += s.dropped_in_view;
     w.dropped_far += s.dropped_far;
     w.dropped_old += s.dropped_old;
