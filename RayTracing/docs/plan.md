@@ -1247,6 +1247,28 @@ Tier 2's lamps, which build 39 replaces. Capture 9367 is the lamp-lit deck by Th
   inside, where the lamps are the main light, and the deck of 9367; the checks as above, and Tier 2's GPU time from the
   log at both.
 
+*Session 72 (2026-12-04, build 39, `captures/session72/`).* One run of the sequence at The Hold's bar (the bellhop,
+Cloud, a man holding a bottle; the deck not done), `rt_all_lamps`, `rt_all_lamps_again`, `rt_shadowed_lamps`,
+`game_shadow_maps`, then about 10 s each of Tier 1 + 2 and Tier 1 alone for the log.
+- Flicker (mean PQ std of the frame): Tier 1 + 2 0.00142 and 0.00115 (the A/A pair), Tier 1 0.00160, the game's
+  0.00173; the NPCs' moving outlines are most of it. Lamp fixtures: none darker than in the game's (the environment's
+  mean within 0.02 PQ; the 3.0% of pixels darker and 2.6% brighter are on the characters). Tier 2 changes this view
+  about as much as the A/A pair differs (1.8% of pixels by over 0.02 PQ either way, against 1.5-1.9%).
+- Cost (5 s windows; one present a rendered frame here): local shadows 0.42 ms with Tier 1, 0.86 ms with Tier 1 + 2
+  (6,400 Tier 2 passes in 5 s, about 20 lamps a frame), in line with the tests. But our ambient light's pixel pass
+  went from 4.2 to 5.6 ms with Tier 2 on (our total 9.95 to 11.9 ms), unexplained: to find before Tier 2 ships on.
+- Dots on faces, the user: "seeing a lot of dots on this guys face" (the bellhop), "I'm pretty sure it's ambient
+  light". Bright blotches on his face that come and go over seconds in every state: calm for the 48 frames of the
+  first three steps, all over his face in the fourth (the game's shadows) and in the last frame (Tier 1 alone). So not
+  the lamp shadows; the characters' ambient rays (4 a pixel, the first 1 m traced) where Ray Reconstruction has little
+  history while he moves, now under many near lamps (build 37c's dots on Cloud's arm were the sky's).
+- A missing shadow: with Tier 1 the man holding a bottle has no shadow on the floor, where the game's shadow maps
+  draw a long soft one. In 9367 the characters cast ours (the misses there are faces and hair, which the game's shadow
+  passes leave out too), so something particular to The Hold: what casts there, or a shadow the game adds to the
+  light's attenuation besides its shadow maps (capsule shadows) that Tier 1 overwrites.
+- Next (session 73): RenderDoc captures at The Hold (the bellhop close, and the man with his shadow) to find both
+  offline.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

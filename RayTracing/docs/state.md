@@ -10,12 +10,12 @@ name, a build or session number) and read only the part you need.
   shadows; Tier 2 (`LocalShadowsUnshadowed=0`, off) shadows the lamps it never shadows, the nearest each frame (at
   most 32 and 8 screens of their boxes). No key; `CaptureSequence` switches them. Build 38's checks and build 39's:
   `docs/plan.md`, end of stage 3, "Build 38's checks, and build 39".
-- **Next:** session 72 at The Hold, inside and on the lamp-lit deck by it (capture 9367's view). Session 72's ini runs
-  `rt_all_lamps`, `rt_all_lamps_again` (the A/A floor), `rt_shadowed_lamps`, `game_shadow_maps`, then about 10 s
-  each of `cost_all_lamps` and `cost_shadowed_lamps` (`LogSeconds=5`: the log's "local shadows" GPU time in each) on
-  `\` into `captures\session72`, a second press overwriting the first (move each spot's files aside). Judge: flicker
-  on steady pixels at most the A/A floor; no lamp fixture shadowing its own light; Tier 2's GPU time; the user's eye,
-  each part labelled. Then decide whether Tier 2 ships on.
+- **Next:** session 73, RenderDoc captures at The Hold's bar (`..\FF7RebirthMods\tools\launch_rdc.ps1`, F12): the
+  bellhop's face close, and the man holding a bottle with his floor shadow. Session 72 (`docs/plan.md`, after build
+  39's checks) found dots on the bellhop's face from the characters' ambient light (the user's read) and, with Tier 1,
+  the man's floor shadow missing; find both offline, then Tier 2's +1.4 ms in the ambient light's timing before Tier 2
+  ships on. The installed ini is session 72's (its `CaptureSequence` still there).
 - **After that:** the indoor cost (crowded hallway 43-47 fps at 4K, our passes ~10.6 ms of the GPU frame), then
   the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game session:** 71 (2026-11-30, build 37d): no outlines, speckles or fireflies left on screen.
+- **Last in-game session:** 72 (2026-12-04, build 39, The Hold's bar): lamp shadows calm and no fixture darkened, but
+  dots on a bellhop's face (ambient light) and one character's floor shadow missing with Tier 1.
