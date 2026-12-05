@@ -4,9 +4,14 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
-- **Installed in the game:** build 44 (see `git log`) since 2026-12-05, with session 79's ini (session 78's with its
-  `DumpFolder` for session 79 and the capture sequence `tier12`, `tier1`, `tier12_again`, `tier1_again`: Tier 2 on and
-  off, 1500 presents each). Install record and undo: `..\README.md`.
+- **Installed in the game:** build 45 (see `git log`) since 2026-12-05, with session 80's ini (session 79's with its
+  `DumpFolder` for session 80; the capture sequence still Tier 2 on, off, on, off). Install record and undo:
+  `..\README.md`.
+- **Build 45:** the gone lamps out of the rays' way: each lamp-grid cell lists its live lamps first and counts them
+  (the count's high 16 bits), a ray's hit (`LampsOverPiStochastic`) reads those alone, the probes' marks every one; past
+  16,384 entries the cells grow until they fit instead of no grid; the log's lamps line gives the grid. Session 79's
+  +1.2 ms after the walk down to the bar, offline: 390 gone beside 9367's 130 lamps 3.25 ms against 3.11 alone (7.07
+  before); the light the same (`docs/plan.md`, after "Session 79").
 - **Build 44:** the RR form's pixel pass timed in its parts (PixelLightExtra and the floor's update apart; the log's
   pixel time their sum as before), to find session 72's +1.4 ms with Tier 2 (`docs/plan.md`, after "Session 78").
 - **Build 43:** the faces cast our shadows behind a test key (`FaceShadows`, off by default): the skinned sections the
@@ -14,20 +19,15 @@ name, a build or session number) and read only the part you need.
 - **Build 42:** every face in the scene: the base pass's skinned sections that cast nothing in the game (faces, eyes,
   lashes) taken every frame without kCasters, so every face takes the RR form's character path and shows in our
   reflections; the shadows as before (`docs/plan.md`, after "Session 76").
-- **Build 41:** the RR form's characters' open directions apart (`probes.hlsl` PixelLightExtra; session 74: their faces
-  blotched while the camera turned, our ambient light's, where RR keeps little history): 12 directions on a rank-1
-  lattice (`surface_rays.hlsli`, `kLatticeStep`), each asked whether it is open within the metre and, open, given the
-  cascades' far field at its end; 3 traced rays among them bring what they meet within it. The same light (0.9999x),
-  skin's noise a third of build 40's (0.182 -> 0.058 at the median, 0.370 -> 0.170 at the 99th), +0.5-0.6 ms in
-  capture 8760 (characters and props 17% of the view). `docs/plan.md`, stage 3, after session 74.
-- **Next:** session 79 (build 44): at The Hold's bar, still, the capture key (`\`) runs Tier 2 on, off, on, off;
-  `tools/step_costs.py` reads the log's 5 s windows per step (local shadows, the pixel pass and its parts). Whether the
-  pixel pass grows with Tier 2 in both pairs, and in which part; then the fix, before Tier 2 ships on. Then lamp 36035's
-  contact lines in capture 8760 (build 40's entry in `docs/plan.md`). The man's missing floor shadow is not his caster
-  flag (he casts in session 74's check images); still open.
+- **Next:** session 80 (build 45): upstairs at The Hold's bar, walk down to the bar's floor and stand still a minute;
+  the log's 5 s windows (`tools/step_costs.py`, or the pixel pass line by line): the pixel pass in the first half minute
+  as after it (build 44: 5.95 -> 4.69 ms), and the lamps line's grid (entries, coarsened, none). Then lamp 36035's
+  contact lines in capture 8760 (build 40's entry in `docs/plan.md`). Tier 2 itself costs 0.09-0.14 ms (session 79);
+  it ships on once the man's missing floor shadow is understood (not his caster flag: he casts in session 74's check
+  images).
 - **After that:** the indoor cost (crowded hallway 43-47 fps at 4K, our passes ~10.6 ms of the GPU frame), then
   the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game session:** 78 (2026-12-05, build 43): the faces casting (`FaceShadows`) changes nothing that shows at
-  the bar, in sunlight or on Cloud's face close (the difference no larger than the A/A pair; our rays' 2-3 cm biases
-  lose a face's shadow on itself), so it stays off; at the bar build 41's open directions against build 40's four rays:
-  the faces as smooth in the turn, a third quieter still, +0.25 ms; build 41 stays.
+- **Last in-game session:** 79 (2026-12-05, build 44): Tier 2 on, off, on, off at two spots at The Hold's bar
+  (`tools/step_costs.py`): local shadows +0.08-0.14 ms with it, the pixel pass alike (4.88-4.98 upstairs, 4.68-4.75 on
+  the floor) but in the first step on the floor, 5.95 falling to 4.69 ms over its first half minute: the walk down,
+  whose 180 gone lamps every ray's hit looped over (build 45).
