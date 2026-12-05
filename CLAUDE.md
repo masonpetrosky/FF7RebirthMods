@@ -69,7 +69,9 @@ relative to the repository root unless the doc says otherwise.
   the characters or as the rest (`RrDetailKey`, test sessions' ini only, since 2026-11-28), F24 = its detail pixels shown white
   in place of the ambient light (`RrDetailViewKey`, test sessions' ini only, since 2026-11-28), `\` (220) = its native
   in-addon swapchain A/B frame capturer (`CaptureKey`, test sessions' ini only, since 2026-11-29), 223 (VK_OEM_8, on no US keyboard) = its RR form's
-  characters' open directions or build 40's four rays (`RrFarKey`, test sessions' ini only, since 2026-12-04), F22 = its RR form's ambient light at the bake's level or our rays'
+  characters' open directions or build 40's four rays (`RrFarKey`, test sessions' ini only, since 2026-12-04), 225 (an
+  OEM key, on no US keyboard) = its faces' casting, as the game (none) or ours (`FaceShadowsKey`, test sessions' ini
+  only, since 2026-12-05), F22 = its RR form's ambient light at the bake's level or our rays'
   alone (`RrFloorKey`, test sessions' ini only, since 2026-11-28) (keys the keyboard doesn't have, for scripted tests), Delete =
   our ray tracing's sun shadows, ours or the game's (`..\FF7RebirthRayTracing`, `SunShadowsKey`, since 2026-11-15),
   Insert = its AO, ours or the game's (`RtAoKey`, since 2026-11-20), F2 = its ambient light, ours or the game's
