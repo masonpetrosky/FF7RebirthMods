@@ -16,15 +16,14 @@ name, a build or session number) and read only the part you need.
   cascades' far field at its end; 3 traced rays among them bring what they meet within it. The same light (0.9999x),
   skin's noise a third of build 40's (0.182 -> 0.058 at the median, 0.370 -> 0.170 at the 99th), +0.5-0.6 ms in
   capture 8760 (characters and props 17% of the view). `docs/plan.md`, stage 3, after session 74.
-- **Next:** session 77 at The Hold's bar: an F24 orbit (`..\FF7RebirthMods\tools\orbit_session.py <out> --toggle
-  charview=0x87`): every head white, the brown-haired bartender's face smooth in the turn, the characters' GPU time in
-  the log near session 76's; then an RrFarKey orbit (`--toggle rays40=0xDF`) on those faces: whether build 41's +0.5 ms
+- **Next:** build 43, the faces casting our shadows behind a test key, then an in-game A/B of it in sunlight and at
+  the bar; an RrFarKey orbit at The Hold's bar (`--toggle rays40=0xDF`) on those faces: whether build 41's +0.5 ms
   shows on faces that now take its path. The man's missing floor shadow is not his caster flag (he casts in session 74's
   check images); still open. Then Tier 2's +1.4 ms in the ambient light's timing before Tier 2 ships on, and lamp
   36035's false shadows in capture 8760.
 - **After that:** the indoor cost (crowded hallway 43-47 fps at 4K, our passes ~10.6 ms of the GPU frame), then
   the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game session:** 76 (2026-12-05, build 41, The Hold's bar): the blotched faces are heads missing from our
-  scene (skinned sections the game casts no shadow with, left out but for the depth check), so they take the
-  environment's one ray; a head in the scene stays smooth in the same turn. Session 75: build 41 changed nothing on
-  them.
+- **Last in-game session:** 77 (2026-12-05, build 42, The Hold's bar): every head is on the character path (F24) and
+  the brown-haired bartender's face is smooth in the turn (its flicker about half of session 76's in the turn's first
+  frames, the large patches gone); the characters' GPU time unchanged. Session 76 found the cause: those heads were
+  missing from our scene.

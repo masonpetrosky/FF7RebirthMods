@@ -1426,6 +1426,24 @@ checks.
   an RrFarKey orbit (`--toggle rays40=0xDF`) on the faces: session 75 measured build 41 on faces off its path, so
   whether its +0.5 ms shows is still open.
 
+*Session 77 (2026-12-05, build 42, `captures/session77/`).* At The Hold's bar, an F24 orbit (`orbit_charview`); the
+game was closed before the RrFarKey one.
+- F24: every head white, the three bartenders' included (two of them dark in session 76): every face is in our scene
+  and on the character path.
+- The brown-haired bartender's face through the turn: session 76's large bright patches are gone. Its flicker (the
+  band-pass change from the frame before on a 40 px box, `..\FF7RebirthMods\tools\orbit_faces.py`) in the turn's
+  frames 4-9 is 0.0099 and 0.0062 in the two base turns, session 76's 0.0239 and 0.0109; still after the turn
+  0.0023-0.0025 (session 76 0.0030-0.0053). orbit_faces' band-pass and bright spots' energies hardly move between the
+  sessions: they hold the face's own features, its cap and the shelves behind, so they compare states within one
+  recording only; the change from the still frame after the turn fails too (the game's motion blur and the
+  background's parallax are as large as the blotches).
+- A small cluster of bright dots on that face's cheek (the picture's left) stays put, still and in the turn, in
+  session 76 too and with F24's white in place of our ambient light: not our ambient light and not new; a highlight
+  (the lamps' or our reflections'), not followed yet.
+- The characters and props pass 0.94-0.97 ms of GPU time at the bar (session 76: 0.93-0.96): the faces cost nothing
+  measurable.
+- Next: build 43, the faces casting behind a test key; the RrFarKey orbit at the bar, as before.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
