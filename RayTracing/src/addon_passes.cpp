@@ -342,9 +342,11 @@ MadeAtSampleGi g_reflections_made = {"our reflections", "the game's reflections 
                                      &g_reflections_ready, &g_reflections_failed, g_reflections_size, {}};
 
 // RecordPixelLight's `details` (probes.hpp): on with the characters' treatment, the view key's view, detail rays
-// (bits 2-5), the threshold (bits 8-15), and bits 16-21 term-isolation diagnostics (g_rr_diag).
+// (bits 2-5), each ray its own white noise (bit 6, g_rr_white), the threshold (bits 8-15), and bits 16-21
+// term-isolation diagnostics (g_rr_diag).
 uint32_t DetailBits(bool characters) {
   uint32_t bits = (g_rr_diag.load(std::memory_order_relaxed) & 0x3Fu) << 16;
+  if (g_rr_white.load(std::memory_order_relaxed)) bits |= 0x40u;
   if (!characters) return bits;
   if (g_rr_detail.load(std::memory_order_relaxed)) bits |= 1u;
   if (g_rr_detail_view.load(std::memory_order_relaxed)) bits |= 2u;

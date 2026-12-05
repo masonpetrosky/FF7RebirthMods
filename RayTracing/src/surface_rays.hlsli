@@ -140,3 +140,19 @@ float3 RayDirectionWhite(SurfaceRays s, uint2 pixel, uint frame, uint i) {
   const uint h = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(i + 0xA0E1u))));
   return RayDirectionOf(s, float2(h >> 8, Hash(h) >> 8) * (1.0 / 16777216.0));
 }
+
+// Ray `i` of the pixel's `n` at `frame`, the RR form's characters (session 73, docs/plan.md, stage 6, "The faces'
+// dots"): still white noise a pixel and frame (a pixel's rays independent of its neighbours' and of its last frames'),
+// but its own n rays spread among themselves: each in its own azimuth sector of n (their start a random turn) and its
+// own band of the cosine's radius (in a random cyclic order, forward or back), jittered within it. Each ray alone is
+// as RayDirectionWhite's (uniform over the square, so the mean is the same); the n together miss no side, which takes
+// most of the noise out of their light where it changes smoothly with direction (a window on one side).
+float3 RayDirectionStratified(SurfaceRays s, uint2 pixel, uint frame, uint i, uint n) {
+  const uint set = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x51A7u)));
+  const uint h = Hash(set ^ Hash(i + 0xA0E1u));
+  const uint turn = Hash(set + 0x3C6EF372u), band = (set % n + ((turn & 1u) != 0 ? i : n - i)) % n;
+  const float2 jitter = float2(h >> 8, Hash(h) >> 8) * (1.0 / 16777216.0);
+  const float2 u = float2(frac(float(turn >> 8) * (1.0 / 16777216.0) + (float(i) + jitter.x) / float(n)),
+                          (float(band) + jitter.y) / float(n));
+  return RayDirectionOf(s, u);
+}

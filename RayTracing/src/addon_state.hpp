@@ -271,6 +271,9 @@ inline int g_rr_detail_view_key = 0;
 // PixelLight term-isolation diagnostics (tests, CaptureSequence toggle rr_diag=0..63): bit 0 no sun, 1 no lamps,
 // 2 no sky, 3 no cascades, 4 copy bake through Mode::kOurs, 5 zero light through Mode::kOurs.
 inline std::atomic<uint32_t> g_rr_diag{0};
+// The RR form's character and detail rays each its own white noise as before build 40 (tests, CaptureSequence toggle
+// rr_white=1; build 40 spreads a pixel's rays over the hemisphere: surface_rays.hlsli, RayDirectionStratified).
+inline std::atomic<bool> g_rr_white{false};
 // Native in-addon swapchain A/B frame capturer (frame_capture.hpp): CaptureKey starts or cancels CaptureSequence into
 // DumpFolder without needing an external screen grabber or synthetic keypresses.
 inline int g_capture_key = 0;

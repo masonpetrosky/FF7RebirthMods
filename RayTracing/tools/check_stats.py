@@ -18,7 +18,8 @@ print(f"{'file':>13} {'surface':>7} {'within':>6} {'farther':>7} {'nearer':>6} {
 for path in files:
     raw = open(path, 'rb').read()
     w, h = np.frombuffer(raw, np.uint32, 2)
-    d = np.frombuffer(raw, np.float32, int(w) * int(h) * 2, 8).reshape(int(h), int(w), 2)
+    values = (len(raw) - 8) // (4 * int(w) * int(h))  # 2 before build 40 (ours, the game's), 3 since (what casts)
+    d = np.frombuffer(raw, np.float32, int(w) * int(h) * values, 8).reshape(int(h), int(w), values)
     ours, game = d[..., 0], d[..., 1]
     surface = game > 0
     both = surface & (ours > 0)

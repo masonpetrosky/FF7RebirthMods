@@ -16,7 +16,9 @@
 // Build 3 (7), after session 20's fault: at +kSuspectsAt the suspects, the TLAS instances behind ours nearer or hitting
 // the sky: their count, then the first kSuspects of them (one sample in kSuspectEvery, by a hash of its place, so that
 // they spread over the picture), for the log to name.
-// Optional image (at image_offset, 8 bytes per sample): our distance and the game's (-1: miss or sky), in cm.
+// Optional image (at image_offset, 12 bytes per sample): our distance, the game's (-1: miss or sky) and, build 40
+// (session 73: a man whose floor shadow our lamps' rays lost), ours against what casts alone (kCasters, the sun's and
+// the lamps' rays; -1: none met), in cm: a surface in our scene that casts nothing shows nearer than what casts.
 // SPDX-License-Identifier: MIT
 
 Texture2D<float> Depth : register(t0);  // Sample: the depth plane (our SRV, R32_FLOAT_X8X24_TYPELESS)
@@ -51,6 +53,7 @@ cbuffer Constants : register(b0, space99) {
 };
 
 static const uint kSuspectsAt = 384, kSuspects = 255, kSuspectEvery = 512;  // capture_manager.hpp
+static const uint kCasters = 0x01;  // InstanceMask bit of what casts (draws.hpp)
 
 void Count(uint at) {
   uint previous;
@@ -58,7 +61,11 @@ void Count(uint at) {
 }
 
 static const uint kAlphaOutOfRange = 288;  // its record's word after the bins: alpha.hlsli's reads out of range
-#define ALPHA_OUT_OF_RANGE() Count(kAlphaOutOfRange)
+static bool g_count_alpha = true;           // the check's own rays' reads alone (not the image's casters ray)
+void CountAlpha() {
+  if (g_count_alpha) Count(kAlphaOutOfRange);
+}
+#define ALPHA_OUT_OF_RANGE() CountAlpha()
 #include "alpha.hlsli"  // after its limits (Constants) and its counter
 #include "scene_rays.hlsli"
 
@@ -136,6 +143,14 @@ bool SamplePixel(uint2 id, out uint2 pixel) {
     Stats.InterlockedAdd(stats_offset + kSuspectsAt, 1, n);
     if (n < kSuspects) Stats.Store(stats_offset + kSuspectsAt + 4 + 4 * n, query.CommittedInstanceIndex());
   }
-  if (image_offset != 0xFFFFFFFFu)
-    Image.Store2(image_offset + (id.y * samples_x + id.x) * 8, asuint(float2(t_ours, sky ? -1.0 : t_game)));
+  if (image_offset != 0xFFFFFFFFu) {
+    float t_casters = -1.0;  // what casts is a part of the scene: where the whole meets nothing, so does it
+    if (hit) {
+      g_count_alpha = false;
+      RayQuery<RAY_FLAG_NONE> casters;
+      TraceScene(casters, ray, kCasters);
+      if (casters.CommittedStatus() == COMMITTED_TRIANGLE_HIT) t_casters = casters.CommittedRayT();
+    }
+    Image.Store3(image_offset + (id.y * samples_x + id.x) * 12, asuint(float3(t_ours, sky ? -1.0 : t_game, t_casters)));
+  }
 }

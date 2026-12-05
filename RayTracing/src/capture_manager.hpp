@@ -196,6 +196,9 @@ struct ListWork {
   }
 };
 
+// The check image's bytes a sample (depth_check.hlsl): three floats.
+inline constexpr uint32_t kCheckImageBytes = 12;
+
 // One window's check (counters as depth_check.hlsl writes them).
 struct CheckResult {
   uint64_t frame = 0;
@@ -204,7 +207,8 @@ struct CheckResult {
   uint32_t bins[64] = {};
   uint32_t alpha_out_of_range = 0;  // build 3 (8): alpha.hlsli's reads that would have left their buffers
   uint32_t samples_x = 0, samples_y = 0;
-  std::vector<float> image;  // per sample: ours, the game's (cm; -1 miss or sky), when check_image
+  std::vector<float> image;  // per sample: ours, the game's, ours against what casts alone (cm; -1 miss or sky; build
+                             // 40), when check_image
   uint32_t groups = 0, instances = 0, draw_instances = 0;
 };
 

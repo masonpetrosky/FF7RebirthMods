@@ -130,12 +130,13 @@ int main(int argc, char** argv) {
             " without");
   // Per sample: a nearer one with the masks was nearer without them.
   uint32_t new_nearer = 0;
+  static constexpr size_t kValues = ff7rt::capture::kCheckImageBytes / 4;  // ours, the game's, what casts (build 40)
   const auto nearer_at = [](const std::vector<float>& image, size_t i) {
-    const float ours = image[2 * i], theirs = image[2 * i + 1];
+    const float ours = image[kValues * i], theirs = image[kValues * i + 1];
     return ours > 0 && theirs > 0 && (ours - theirs) / theirs < -0.01f;
   };
   check(opaque.image.size() == masked.image.size() && !opaque.image.empty(), "no check images");
-  for (size_t i = 0; 2 * i + 1 < masked.image.size() && 2 * i + 1 < opaque.image.size(); ++i)
+  for (size_t i = 0; kValues * i + 1 < masked.image.size() && kValues * i + 1 < opaque.image.size(); ++i)
     new_nearer += nearer_at(masked.image, i) && !nearer_at(opaque.image, i);
   check(new_nearer == 0, std::to_string(new_nearer) + " samples nearer with the masks only");
   std::printf("check without masks: %u samples, within 1%% %u, farther %u, nearer %u, no hit %u\n", opaque.samples,

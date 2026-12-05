@@ -444,7 +444,8 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
   ID3D12GraphicsCommandList* list = OpenOwnList(&check_own_, queue);  // once the GPU is done with its last list
   if (list == nullptr) return;
   Range image;
-  if (settings_.check_image && !work_alloc_.Allocate(pc.samples_x * pc.samples_y * 8, &image)) image = Range{};
+  if (settings_.check_image && !work_alloc_.Allocate(pc.samples_x * pc.samples_y * kCheckImageBytes, &image))
+    image = Range{};
   const uint32_t slot = AllocateSlot(Purpose::kCheck);
   if (slot == kSlots) {
     list->Close();
@@ -516,7 +517,7 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
   s.samples_x = pc.samples_x;
   s.samples_y = pc.samples_y;
   if (image.bytes != 0) {
-    AddBulk(slot, Bulk::What::kImage, 0, 0, {image.offset, pc.samples_x * pc.samples_y * 8});
+    AddBulk(slot, Bulk::What::kImage, 0, 0, {image.offset, pc.samples_x * pc.samples_y * kCheckImageBytes});
     work_alloc_.Free(image, frame_);
   }
   // Readbacks (the timings, the records, the image, a batch's counters), then the list submitted with its records

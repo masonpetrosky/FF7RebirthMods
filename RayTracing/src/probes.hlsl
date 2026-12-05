@@ -714,8 +714,12 @@ float GuideFineShare(SurfaceRays s, uint k) {
     uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(i ^ 0x7A11u))));
     float first_t;
     float3 first_normal;
-    sum += GatherRayAt(ray_origin, 0, RayDirectionWhite(s, pixel, frame, i), GATHER_HITS, sky, state, first_t,
-                       first_normal, kStatic, true, reach, diag & 15u);
+    // The pixel's rays spread over the hemisphere (build 40, session 73: the faces' dots); samples_pitch's bit 6
+    // (tests, rr_white=1): each its own white noise, as before.
+    const float3 direction = (samples_pitch & 0x40u) != 0 ? RayDirectionWhite(s, pixel, frame, i)
+                                                          : RayDirectionStratified(s, pixel, frame, i, rays);
+    sum += GatherRayAt(ray_origin, 0, direction, GATHER_HITS, sky, state, first_t, first_normal, kStatic, true, reach,
+                       diag & 15u);
     open += first_t < 0 || first_t > kFloorOcclusion ? 1 : 0;
   }
   float3 irradiance = sum / rays;

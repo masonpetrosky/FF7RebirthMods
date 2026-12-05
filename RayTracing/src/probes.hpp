@@ -120,8 +120,10 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
 // RecordBlend, as RecordSample.
 // `with_floor`: the bake's floor added (RecordFloor's, run before in the frame; floor.hlsli). `details` bit 0: the
 // detail pixels (thin geometry, bevels, edges: probes.hlsl, DetailPixel) take the characters' rays and reach too; bit 1
-// (tests): the output shows which pixels instead of the light; bits 8-15: their normal threshold, the cosine x 255 (0:
-// 0.8).
+// (tests): the output shows which pixels instead of the light; bits 2-5: the detail pixels' rays; bit 6 (tests): the
+// character and detail pixels' rays each its own white noise, as before build 40 (since: a pixel's rays spread over the
+// hemisphere, surface_rays.hlsli RayDirectionStratified); bits 8-15: their normal threshold, the cosine x 255 (0: 0.8);
+// bits 16-21 (tests): the terms left out (probes.hlsl, PixelLight).
 void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
                       D3D12_GPU_VIRTUAL_ADDRESS out = 0, uint32_t character_rays = 0, uint32_t character_reach = 0,
                       bool with_floor = false, uint32_t details = 0);

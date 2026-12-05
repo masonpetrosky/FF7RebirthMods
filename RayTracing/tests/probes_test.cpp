@@ -206,6 +206,15 @@ int main(int argc, char** argv) {
   // is a flare, counted by what brought most of its light (the sun, the lamps, the sky, the cascades; the hit) and for
   // the lamps how far the brightest lamp was; the characters and props apart from the environment.
   uint32_t pixel_tag = 0;
+  // --character-flares N (session 73, The Hold's bar: dots on a bellhop's face): the RR form's ambient light as the add-on
+  // runs it (two traced hits, 4 character rays, reach code 3, the floor) into B after SampleGI, 32 frames to settle then
+  // N read one by one; on the characters' and props' pixels (skin apart: shading model 3) each pixel frame against the
+  // pixel's own median over the N: the share past 2x, 4x and 8x, the light past 4x carries, and each pixel's noise; then
+  // the same with each ray its own white noise (the rays before session 73's spread), the hits' lamps off, their sun
+  // off, the sky off, the floor off and the far field off (which term the dots come from).
+  // With --images <prefix>: <prefix>_flares_<variant>.pfm, each pixel's share of frames past 4x its median (white 1),
+  // and _spread_<variant>.pfm, its noise (its spread over the frames over its mean).
+  uint32_t character_flares = 0;
   // --guided N: the RR form's guided rays (docs/plan.md, stage 6, "Rays guided by the last frame's rays") against the
   // plain rays, two traced hits: over N frames against the reference (check 1), then 64 frames after 16 for the guides:
   // each frame's noise (check 2), the light the flares carry (a pixel frame past 10x its tile's mean), the noise's
@@ -338,6 +347,8 @@ int main(int argc, char** argv) {
       guided_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-tag" && i + 1 < argc)
       pixel_tag = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
+    if (std::string(argv[i]) == "--character-flares" && i + 1 < argc)
+      character_flares = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--restir-trace" && i + 1 < argc)
       restir_trace = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-light-hits" && i + 1 < argc)
@@ -2156,6 +2167,126 @@ int main(int argc, char** argv) {
                     100 * lamp_bins[who][0] / lamps, 100 * lamp_bins[who][1] / lamps, 100 * lamp_bins[who][2] / lamps,
                     100 * lamp_bins[who][3] / lamps, 100 * lamp_bins[who][4] / lamps, 100 * lamp_bins[who][5] / lamps,
                     100 * lamp_bins[who][6] / lamps);
+    }
+  }
+  if (!lamp_checks && character_flares > 0) {
+    const auto half = [](uint16_t h) {
+      const uint32_t e = (h >> 10) & 31u, m = h & 1023u;
+      const float v = e == 0 ? std::ldexp(static_cast<float>(m), -24)
+                      : e == 31 ? 0.0f
+                                : std::ldexp(static_cast<float>(m | 1024u), static_cast<int>(e) - 25);
+      return (h & 0x8000u) ? -v : v;
+    };
+    const uint32_t pitch = sample.width();
+    const std::vector<uint8_t> gb = ff7rt::test::ReadFile(argv[6]);
+    std::vector<uint32_t> who;  // the characters' and props' pixels the tests' scene holds
+    std::vector<uint8_t> skin;
+    for (size_t p = 0; p < pixels; ++p)
+      if (fits[p] && !facing.empty() && facing[p * 3 + 1] > 1.5f) {
+        who.push_back(static_cast<uint32_t>(p));
+        skin.push_back(p * 4 + 3 < gb.size() && (gb[p * 4 + 3] & 15u) == 3u ? 1 : 0);
+      }
+    std::printf("character flares: %zu pixels of characters and props (%zu skin), %u frames each\n", who.size(),
+                static_cast<size_t>(std::count(skin.begin(), skin.end(), 1)), character_flares);
+    struct Variant {
+      const char* what;
+      const char* file;
+      uint32_t diag;  // PixelLightExtra's: 1 the hits' sun, 2 their lamps, 4 the sky, 8 the far field
+      bool floor;
+      bool white = false;  // each ray its own white noise (RecordPixelLight's details bit 6)
+    };
+    const Variant variants[] = {{"as the add-on runs it", "game", 0, true},
+                                {"each ray its own white noise (before build 40)", "white", 0, true, true},
+                                {"without the floor", "nofloor", 0, false},
+                                {"the hits' lamps off", "nolamps", 2, true},
+                                {"the hits' sun off", "nosun", 1, true},
+                                {"the sky off", "nosky", 4, true},
+                                {"the far field off (past the first 100 cm)", "nofar", 8, true}};
+    double game_sum = 0;
+    for (const Variant& v : variants) {
+      const size_t n = who.size();
+      std::vector<float> values(size_t{character_flares} * n);
+      bool ok = true;
+      for (uint32_t f = 0; f < 32 + character_flares && ok; ++f) {
+        std::vector<uint8_t> frame_out;
+        ff7rt::gi::LightInputs gi = game_in;
+        gi.frame = (61000 + f) & 0xFFFFu;
+        ok = sample.Run(sample.shader(), &frame_out, &error, [&](ID3D12GraphicsCommandList* list) {
+          ff7rt::probes::RecordBegin(list);
+          ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 4, 3, v.floor, v.diag << 16 | (v.white ? 0x40u : 0u));
+          if (v.floor) ff7rt::probes::RecordFloor(list, gi, f == 0);
+          ff7rt::probes::RecordEnd(list);
+        });
+        if (!ok) std::printf("  %s: %s\n", v.what, error.c_str());
+        if (!ok || f < 32) continue;
+        frame_out = sample.UavTexels(1);  // B
+        float* row = values.data() + size_t{f - 32} * n;
+        for (size_t k = 0; k < n; ++k) {
+          const size_t p = who[k], q = ((p / width) * pitch + p % width) * 8;
+          uint16_t h[4] = {};
+          if (q + 8 <= frame_out.size()) memcpy(h, frame_out.data() + q, 8);
+          row[k] = static_cast<float>(Luminance(half(h[0]), half(h[1]), half(h[2])));
+        }
+      }
+      if (!ok) continue;
+      // Per pixel: its median over the frames, its mean, its spread; per pixel frame its ratio to that median.
+      double past[2][3] = {}, light_past4[2] = {}, light_sum[2] = {}, frames_n[2] = {};
+      std::vector<double> noise[2];
+      std::vector<float> share4(images.empty() ? 0 : pixels * 3, 0.0f), spread(share4.size(), 0.0f);
+      std::vector<float> column(character_flares);
+      double all_mean = 0;
+      for (size_t k = 0; k < n; ++k)
+        for (uint32_t f = 0; f < character_flares; ++f) all_mean += values[size_t{f} * n + k];
+      all_mean /= std::max<double>(1.0, double(n) * character_flares);
+      const double floor_level = 0.02 * all_mean;  // a pixel's median below a fiftieth of the mean counts as that
+      for (size_t k = 0; k < n; ++k) {
+        for (uint32_t f = 0; f < character_flares; ++f) column[f] = values[size_t{f} * n + k];
+        std::vector<float> sorted = column;
+        std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
+        const double med = std::max<double>(sorted[sorted.size() / 2], floor_level);
+        double sum = 0, sq = 0;
+        uint32_t over4 = 0;
+        for (float x : column) {
+          sum += x;
+          sq += double(x) * x;
+          const int s = skin[k];
+          for (int t = 0; t < 2; ++t) {
+            if (t == 1 && !s) continue;
+            if (x > 2 * med) past[t][0] += 1;
+            if (x > 4 * med) {
+              past[t][1] += 1;
+              light_past4[t] += x - med;
+            }
+            if (x > 8 * med) past[t][2] += 1;
+            light_sum[t] += x;
+            frames_n[t] += 1;
+          }
+          over4 += x > 4 * med;
+        }
+        const double mean = sum / character_flares;
+        const double deviation = std::sqrt(std::max(0.0, sq / character_flares - mean * mean));
+        noise[0].push_back(deviation / std::max(mean, floor_level));
+        if (skin[k]) noise[1].push_back(deviation / std::max(mean, floor_level));
+        if (!share4.empty())
+          for (int c = 0; c < 3; ++c) {
+            share4[size_t{who[k]} * 3 + c] = static_cast<float>(over4) / character_flares;
+            spread[size_t{who[k]} * 3 + c] = static_cast<float>(deviation / std::max(mean, floor_level));
+          }
+      }
+      const double total = light_sum[0] / std::max(1.0, frames_n[0]) * double(n);
+      if (v.diag == 0 && v.floor && !v.white) game_sum = total;
+      std::printf("  %s: the characters' light %.3fx the add-on's\n", v.what, game_sum > 0 ? total / game_sum : 0.0);
+      for (int t = 0; t < 2; ++t)
+        std::printf("    %s: pixel frames past 2x their median %.3f%%, 4x %.3f%%, 8x %.3f%%; the light past 4x %.1f%%; "
+                    "each pixel's noise %.3f at the median, %.3f at the 90th, %.3f at the 99th\n",
+                    t ? "skin" : "all of them", 100 * past[t][0] / std::max(1.0, frames_n[t]),
+                    100 * past[t][1] / std::max(1.0, frames_n[t]), 100 * past[t][2] / std::max(1.0, frames_n[t]),
+                    100 * light_past4[t] / std::max(1e-9, light_sum[t]), Percentile(noise[t], 0.5),
+                    Percentile(noise[t], 0.9), Percentile(noise[t], 0.99));
+      if (!share4.empty()) {
+        WritePfm(images + "_flares_" + v.file + ".pfm", width, height, share4);
+        WritePfm(images + "_spread_" + v.file + ".pfm", width, height, spread);
+      }
     }
   }
   // "ReSTIR GI for the RR form" (docs/plan.md, stage 6): its steps (A: the reservoir and shading alone, which must be

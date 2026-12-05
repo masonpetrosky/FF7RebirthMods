@@ -1269,6 +1269,46 @@ Cloud, a man holding a bottle; the deck not done), `rt_all_lamps`, `rt_all_lamps
 - Next (session 73): RenderDoc captures at The Hold (the bellhop close, and the man with his shadow) to find both
   offline.
 
+*Session 73 (2026-12-04, RenderDoc, then offline).* One capture at The Hold's bar,
+`..\FF7RebirthMods\captures\ff7r_frame8760.rdc` (the bellhop, Cloud, the man holding a bottle). Its events:
+`tools/find_f8760.sh` and `tools/find2_f8760.sh`; its dumps: `tools/dump_f8760.sh`, `tools/export_chains_f8760.sh`;
+its scene's run line: `tools/run_f8760.sh` (the sun 34971, 16 lamps the game shadows, 35042-36107).
+- The faces' dots. `probes_test --character-flares 64` (new): the RR form's ambient light on the characters as the
+  add-on runs it, on their and the props' 351,869 pixels (32,480 skin), each pixel over 64 frames against its own
+  median, then with each term left out. No term flares: the hits' lamps, sun and sky change nothing measurable here;
+  the far field past the first 100 cm carries 81% of the characters' light (0.187x without it) and nearly all of its
+  noise. On skin the noise (the spread over the frames over the mean) is 0.278 at the median and 0.503 at the 99th
+  percentile, and 0.55% of the pixel frames are past twice their median: 4 rays, each its own white noise, on a far
+  field that changes with direction (the bar's lamps on one side). Where Ray Reconstruction has little history (a
+  face that moves), that is the speckle.
+- Build 40's change for them: a pixel's rays spread over the hemisphere (`surface_rays.hlsli`,
+  `RayDirectionStratified`; the RR form's character and detail rays). Still white noise a pixel and frame, so
+  independent of the neighbours' and of the last frames' as NVIDIA's guide asks, but the pixel's 4 rays each in an
+  azimuth sector of their own (from a random turn) and a band of the cosine's radius of their own (in a random cyclic
+  order), jittered within it; each ray alone is uniform over the square as before. The same light (1.000x), skin's
+  noise 0.181 at the median and 0.370 at the 99th, its pixel frames past twice their median 0.047% (12x fewer); all
+  the characters' and props' 0.285 to 0.183. `rr_white=1` in a `CaptureSequence` step brings back the white noise for
+  an A/B. (The tests' diag bit 16 was already taken, the bake through our output: the switch is RecordPixelLight's
+  details bit 6.)
+- The man's missing shadow. The game draws his two body sections (13,728 and 3,960 indices of one index buffer) into
+  two lamps' shadow passes (events 16546 and 16548, 20261 and 20263, 20588 and 20590; `tools/shadow_casters.py`, now
+  counting only the draws that bind ShadowDepthPass, not the depth prepass) with the base pass's keys: by our rules he
+  casts. Offline Tier 1 (`local_shadow_test`, where every draw casts) draws his floor shadow for 35823 and 35963 as the
+  game's shadow maps do, and session 72's check images have him in our scene. What is left is in game: whether his
+  instance carried kCasters there. Build 40's depth check image adds a third distance, ours against what casts alone
+  (`depth_check.hlsl`; `tools/check_image.py`'s fourth panel: white where our surface casts, black where it casts
+  nothing but something behind it does, the checkerboard where nothing along the ray casts). On Kalm (`manager_test
+  --image`) it shows the lamp posts black, as the game leaves them out of its shadow maps, and every character white.
+  Its casters ray leaves the check's count of alpha reads out of range alone (the check's own rays').
+- Build 40's suite (under GPU-based validation): all 27 tests print what build 39's baseline printed (the masked scene
+  tests now read the image's three values a sample).
+- Also found: 36035, a lamp behind the camera on the left, has 2,166 of our 13,074 shadowed pixels lit in the game
+  (16.6%, past the check's 6%): thin lines along a ledge and the foot of a wall where they meet the floor, the kind of
+  contact a shadow map's bias lights; to look at after session 74.
+- Next (session 74, build 40): at The Hold's bar, the bellhop's face close and the man in view, a `CaptureSequence`
+  of the spread rays, white noise, the spread rays again (the A/A pair), Tier 1 and the game's shadow maps; the check
+  images of the same minutes show whether the man casts.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
