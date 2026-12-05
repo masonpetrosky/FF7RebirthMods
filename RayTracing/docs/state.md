@@ -13,15 +13,15 @@ name, a build or session number) and read only the part you need.
   cascades' far field at its end; 3 traced rays among them bring what they meet within it. The same light (0.9999x),
   skin's noise a third of build 40's (0.182 -> 0.058 at the median, 0.370 -> 0.170 at the 99th), +0.5-0.6 ms in
   capture 8760 (characters and props 17% of the view). `docs/plan.md`, stage 3, after session 74.
-- **Next:** session 76 at The Hold's bar as in session 75 (the bartenders in view): an orbit with F24, the character
-  pixels white (do the faces stay on the character path while the camera moves?
-  `..\FF7RebirthMods\tools\orbit_session.py <out> --toggle charview=0x87`), and one with F22, the bake's floor
-  off (`--toggle nofloor=0x85`); then `tools/orbit_faces.py` on the faces (`docs/plan.md`, "Session 75"). The man's
-  missing floor shadow is not his caster flag (he casts in session 74's check images);
+- **Next:** build 42, the base pass's skinned sections that cast nothing in the game (faces, eyes, lashes) in our
+  scene without kCasters, so every face takes the character path (`docs/plan.md`, "Session 76"); then an F24 orbit at
+  The Hold's bar (`..\FF7RebirthMods\tools\orbit_session.py <out> --toggle charview=0x87`): every head white. The
+  man's missing floor shadow is not his caster flag (he casts in session 74's check images);
   still open. Then Tier 2's +1.4 ms in the ambient light's timing before Tier 2 ships on, and lamp 36035's false
   shadows in capture 8760.
 - **After that:** the indoor cost (crowded hallway 43-47 fps at 4K, our passes ~10.6 ms of the GPU frame), then
   the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game session:** 75 (2026-12-04, build 41, The Hold's bar): in a turn the bartenders' faces as blotched
-  with build 41 as with build 40's four rays (bright spots' energy 1.03-1.16x), though offline build 41 cut their
-  light's noise to a third: what blotches in game is something capture 8760's still view does not show.
+- **Last in-game session:** 76 (2026-12-05, build 41, The Hold's bar): the blotched faces are heads missing from our
+  scene (skinned sections the game casts no shadow with, left out but for the depth check), so they take the
+  environment's one ray; a head in the scene stays smooth in the same turn. Session 75: build 41 changed nothing on
+  them.

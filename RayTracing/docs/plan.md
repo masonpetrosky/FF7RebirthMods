@@ -1389,6 +1389,23 @@ before the F2 orbit; session 74's `orbit_gi` stands in for the game's light.
 - Next (session 76, build 41): the same spot, `orbit_session.py --toggle charview=0x87` (F24) and
   `--toggle nofloor=0x85` (F22).
 
+*Session 76 (2026-12-05, build 41, `captures/session76/`).* At The Hold's bar as in session 75, two orbits: F24
+(`orbit_charview`: the RR form's character pixels white in place of the ambient light) and F22 (`orbit_floor`: the
+bake's floor off). The game was closed before a third (F21).
+- F24: the bartenders' uniforms are on the character path, but two of their three heads are not (the brown-haired and
+  the dark-skinned one: face and cap dark in the white view, still and through the turn); the blonde one's head is,
+  as are the guests' at the tables. In the same turn the blonde one's face stays smooth and the brown-haired one's
+  blotches (frames 4-8). The heads left out are not in our scene: the base pass's skinned sections that cast nothing
+  in the game (faces, eyes, lashes) are taken only in the depth check's frames (`capture_draws.cpp`; session 68 kept
+  the non-casting props and left these out), so `IsCharacterSurface` finds no character there and the face takes the
+  environment's one ray (noise 4.2), which Ray Reconstruction averages only while the view is still. That is the faces'
+  dots since session 72, and why builds 40 and 41, which change the character path, never reached them. Capture 8760
+  has no casters list (`casters.txt`), so its tests take every section as a caster: offline every face was in the
+  scene and on the character path.
+- F22: the brown-haired face blotches as much without the floor (bright spots' energy 0.94-0.95x of with it) and the
+  blonde one stays smooth either way: not the floor.
+- Next: build 42, the skinned non-casters in our scene (kDynamic, without kCasters: the shadows still the game's).
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
