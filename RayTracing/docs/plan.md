@@ -1910,6 +1910,29 @@ instances inactive. Checks:
   Our GPU time 11.98 ms a present with the contact (session 83 12.50), the game's memory 8.0 of 15.2 GB.
 - Build 52's in-game checks pass.
 
+*Session 85 (2026-12-05, build 52; `captures/session85/`): the man's missing floor shadow, understood.* The man at
+The Hold's bar (in a vest, by the deck's corner) with the floor round him in view; two runs of the capture sequence
+(16 frames each; `tools/frame_capture.py`, the floor right of him compared by PQ brightness):
+- `tier1`, `game_shadow_maps`, `tier1_again`, `tier12`: the game's shadow maps darken a long wedge of floor from his
+  legs away from the camera, along the deck; with Tier 1 that floor is lit (up to 0.05 PQ brighter, 0.019 at the
+  median of the wedge), the A/A pair alike there, Tier 2 no different. The check image of the same minutes has him in
+  our scene and casting (`captures/session84/check_117.bin`: the add-on reads `DumpFolder` for its check images at
+  start).
+- `point` (`local_soft=0`: every ray to the lamp's centre), `game_again`, `soft` (`local_soft=1`): in the wedge the
+  point rays are within 0.002 PQ of the game's (its A/A spread), the soft ones 0.019 brighter. So not his casting, our
+  scene or the rays' stop short of the lamp (the point rays stop there too): the soft area sampling.
+- Its size: every lamp the game shadows at the bar has a SourceRadius of 25 cm (`captures/lights_f8760/lights.txt`,
+  35042-36107), 3.2-7.7 m up. A disc 50 cm across a few metres off gives a penumbra wider than a leg and as wide as a
+  torso a few metres past him: the umbra of a long thin shadow ends there and the rest is a faint smear. The game's
+  shadow maps filter the same at every distance and draw it dark to the end. Offline (`local_shadow_test` on 8760
+  without `--compare-only`, lamps 35823 and 35963; 32 frames of the soft rays averaged, no Ray Reconstruction) the
+  man's shadow is dark at his feet and fades along its length as in game: the mean of the disc's rays is the area
+  light's visibility, as Unreal's ray-traced shadows and its path tracer take it, so ours is the nearer to the
+  reference and the game's the approximation. (The test's soft checks fail at 8760, majority 96.3% and 98.0%,
+  penumbra 24.4% and 21.3% of the pixels: bounds tuned on Kalm, not physics.)
+- Tier 2 waited on this alone (its cost 0.09-0.14 ms, session 79): on by default since (`LocalShadowsUnshadowed=1` in
+  the shipped ini and the code's default; the installed ini too).
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

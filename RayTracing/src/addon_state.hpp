@@ -73,7 +73,7 @@ inline int g_local_key = 0;
 // heads whole) out of its shadow maps; ours can trace them: capture::Manager::SetNonCasterSkinnedCast.
 inline std::atomic<bool> g_face_shadows{false};
 inline int g_face_shadows_key = 0;
-inline std::atomic<bool> g_local_unshadowed{false};
+inline std::atomic<bool> g_local_unshadowed{true};
 inline std::atomic<int> g_local_soft_override{-1};  // -1: follow RrForm(kRrSun); 0: point ray; 1: area-light soft disc
 inline float g_local_clearance = 0.0f;               // cm stopped short of shadowed light source (Tier 1)
 inline float g_local_unshadowed_clearance = 25.0f;   // cm stopped short of unshadowed light source (Tier 2)

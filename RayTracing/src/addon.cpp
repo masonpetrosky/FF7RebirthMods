@@ -1107,7 +1107,7 @@ void Initialize(HMODULE module) {
   g_local_key = std::clamp(ReadIniInt(L"LocalShadowsKey", 0), 0, 255);
   g_face_shadows = ReadIniInt(L"FaceShadows", 0) != 0;
   g_face_shadows_key = std::clamp(ReadIniInt(L"FaceShadowsKey", 0), 0, 255);
-  g_local_unshadowed = ReadIniInt(L"LocalShadowsUnshadowed", 0) != 0;
+  g_local_unshadowed = ReadIniInt(L"LocalShadowsUnshadowed", 1) != 0;  // Tier 2, on since session 85
   g_local_clearance = std::clamp(ReadIniFloat(L"LocalShadowsClearance", 0.0f), 0.0f, 100.0f);
   g_local_unshadowed_clearance = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedClearance", 25.0f), 0.0f, 100.0f);
   g_local_unshadowed_min_radius = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedMinRadius", 250.0f), 0.0f, 5000.0f);
