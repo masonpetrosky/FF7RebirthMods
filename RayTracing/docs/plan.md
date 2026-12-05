@@ -1370,6 +1370,25 @@ cascades at its end in its own direction. Tried in turn:
   --toggle rays40=0xDF`: build 41, build 40's form, build 41) and one with F2 (the game's ambient light); the faces'
   band-pass energy in the turn, ours over the game's, against session 74's.
 
+*Session 75 (2026-12-04, build 41, `captures/session75/`).* At The Hold's bar as in session 74, one orbit with
+RrFarKey (`orbit_far`: build 41, build 40's four rays, build 41; the log has both switches). The game was closed
+before the F2 orbit; session 74's `orbit_gi` stands in for the game's light.
+- The three bartenders' faces (`..\FF7RebirthMods\tools\orbit_faces.py`, 56 px boxes followed by 256 px windows):
+  bright spots' energy, build 41 over build 40's form, 1.05 and 1.03 (left), 1.16 and 1.09 (middle), 1.14 and 1.05
+  (right); band-pass energy 0.93-1.05. The sheets agree: the same bright blotches on the left and right faces in all
+  three states (the right face goes behind a plant from frame 10; the three turns line up within tens of pixels).
+  Build 41 changes nothing on the faces in game, where offline it cut their light's noise to a third.
+- So what blotches in game is not what capture 8760's still view measures. Three candidates, each with a key in the
+  installed ini: (1) the faces leave the character path while the camera moves (`IsCharacterSurface`: a ray from the
+  camera that finds a character within 10 cm of the depth; if our copies of the characters lagged the view, the faces
+  would take the environment's one ray, noise 4.2, which RR averages only when still); F24 shows the character pixels
+  white in place of the ambient light. (2) The bake's floor (F22): offline the characters' floor is 0.15% of their
+  light, but in game it is learned over minutes, and it reaches a pixel times its traced rays' openness (0, 1/3, 2/3
+  or 1 with build 41's three rays: noisier than build 40's four, as the ratios lean). (3) Ray Reconstruction's own
+  handling of skin in motion, if neither.
+- Next (session 76, build 41): the same spot, `orbit_session.py --toggle charview=0x87` (F24) and
+  `--toggle nofloor=0x85` (F22).
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
