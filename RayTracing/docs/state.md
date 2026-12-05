@@ -4,9 +4,10 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
-- **Installed in the game:** build 52 (see `git log`) since 2026-12-05, with session 84's ini (session 83's with its
-  `DumpFolder` for session 84; its capture sequence four steps of 1500 presents, the characters' contact on, the
-  environment's alone, on, the environment's alone: `tools/step_costs.py`). Install record and undo: `..\README.md`.
+- **Installed in the game:** build 52 (see `git log`) since 2026-12-05, with session 85's ini (session 84's with its
+  `DumpFolder` for session 85; its capture sequence 16 frames each of the lamps' shadows four ways: Tier 1 (ours for
+  the lamps the game shadows), the game's shadow maps, Tier 1 again, Tier 1 + 2). Install record and undo:
+  `..\README.md`.
 - **Build 52:** the scene's gather finds the copies with a hash table in group memory (build 51 compared each
   instance with every one before it: session 83's scenes at the light draws 0.356 ms a present against 0.218).
   Offline at the bar the scene's time 0.24 ms against 0.23 without the check and 0.36 with build 51's; the copies and
@@ -53,7 +54,9 @@ name, a build or session number) and read only the part you need.
   game casts nothing with take kCasters while they are taken every frame (`docs/plan.md`, after "Session 77").
 - **Next:** the man's missing floor shadow at The Hold (session 72: with Tier 1 the man holding a bottle has none
   where the game's shadow maps draw a long soft one; not his caster flag, he casts in session 74's check images),
-  offline in capture 8760, which holds him (`docs/plan.md`, "A missing shadow"). Tier 2 (0.09-0.14 ms, session 79)
+  offline in capture 8760, which holds him (`docs/plan.md`, "A missing shadow"). Offline he casts (session 73), and
+  in game he is in our casters (session 74), so session 85 looks again with the man and his floor shadow in view:
+  the capture sequence's Tier 1, the game's shadow maps, Tier 1 again, Tier 1 + 2. Tier 2 (0.09-0.14 ms, session 79)
   ships on once it is understood.
 - **The bar's offline scene (8760)** cuts its masked plants since 2026-12-05 (`KalmScene::CaptureMasks`); its numbers
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
