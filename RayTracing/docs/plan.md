@@ -1808,7 +1808,8 @@ run round The Hold's bar, in and out of its doors.
   122 frames out of view and, back in view, in use again 12 frames later (built again as new: the frames session 82
   went without our light, 15-36 there); C with chain 2075 out of view 50 frames earlier (its 3 groups' slots given to
   chain 2298's) 4 kept, then for room one a present, 2438's last, the 12 groups in view in use throughout; D kept 300
-  frames, dropped at 400 for age. Under GBV too. (3) The suite with GBV: all 28 pass; the baseline differs in the Capture line's wording alone, and keep_test is new; saved.
+  frames, dropped at 400 for age. Under GBV too. (3) The suite with GBV: all 28 pass; the baseline differs in the
+  Capture line's wording alone, and keep_test is new; saved.
 
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
