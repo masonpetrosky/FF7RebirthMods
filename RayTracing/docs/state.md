@@ -4,9 +4,9 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
-- **Installed in the game:** build 50 (see `git log`) since 2026-12-05, with session 83's ini (session 82's with its
-  `DumpFolder` for session 83; its capture sequence contact shading on both, the environment's alone (build 48), none,
-  both, then the game's AO and ambient light). Install record and undo: `..\README.md`.
+- **Installed in the game:** build 51 (see `git log`) since 2026-12-05, with session 83's ini (session 82's with its
+  `DumpFolder` for session 83; its capture sequence four steps of 1500 presents, the characters' contact on, the
+  environment's alone, on, the environment's alone: `tools/step_costs.py`). Install record and undo: `..\README.md`.
 - **Build 51:** a prop placed once: the scene's gather leaves out an instance the same as one before it (the game
   draws a prop in its base pass and again in each shadow pass that sees it, and each draw placed it again: the bar's
   8760 with its shadow passes' draws 165 copies of 963). Offline there the pixel pass 5.30 ms against 5.64, the
