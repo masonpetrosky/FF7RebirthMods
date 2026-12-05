@@ -59,11 +59,8 @@ name, a build or session number) and read only the part you need.
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
 - **After that:** the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game session:** 85 (2026-12-05, build 52): the man's floor shadow at The Hold, Tier 1 against the
-  game's with soft and point rays: our soft area sampling fades it (Tier 2 on since). Session 84: at the bar's rail the scenes at the light draws 0.226 ms a
-  present (build 51 0.356), the copies left out about 114 a scene, the characters' contact 0.91 ms in a view with
-  more of them than session 83's. Session 83 (build 51): the doors' big shifts gone ("The big shifts appear to be
-  fixed"); at the bar's rail the characters' contact 0.71 ms (session 82 about 1.15), the characters' and detail
-  pixels' own pass 1.94 ms with it (session 82 3.62), our GPU time 12.5 ms a present (13.9), the presents a second
-  the same as session 82's there (38-39); the scenes' time up 0.14 ms (build 52). Session 82: contact shading looked
-  grounded to the user (Cloud's feet, the chair in front of him). `docs/plan.md`, "Session 83".
+- **Last in-game sessions:** 85 (2026-12-05, build 52): the man's floor shadow at The Hold, our soft area sampling
+  fading it (Tier 2 on since). 84: at the bar's rail the scenes at the light draws 0.226 ms a present (build 51
+  0.356), about 114 copies left out a scene, the characters' contact 0.91 ms. 83 (build 51): the doors' big shifts
+  gone; the characters' contact 0.71 ms (session 82 about 1.15). 82: contact shading looked grounded to the user.
+  `docs/plan.md`, "Session 83" to "Session 85".
