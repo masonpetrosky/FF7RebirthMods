@@ -2005,7 +2005,18 @@ The checks (today = build 52's two hits without the cache; 9367's runs in `captu
 5. The suite under GBV: every test passed; against the baseline only the new lines (the cache's report at Kalm: its
    ambient light with one hit -6.4%, +0.0%, +2.1% at the 10th, 50th, 90th percentiles, the log's "bounce cache's"
    time). Saved as the new baseline.
-6. In game: session 86.
+6. In game, session 86 (2026-12-05, build 53, `captures/session86/`): passed.
+   - At the bar's rail, the capture sequence A/B/A/B of 1500 presents (`tools/step_costs.py`): our GPU time 9.18 and
+     9.35 ms a present with the cache against 11.95 and 11.97 without it (session 84 11.98): -2.7 ms. The pixel
+     passes 4.00-4.11 ms against 5.65-5.67 (the cache's update 0.33 ms in them), the reflections 1.96-1.98 against
+     3.05-3.06; the characters' and detail pixels' pass 2.00-2.09 against 2.10-2.11.
+   - In the crowded hallway, `tools/orbit_session.py --toggle cache=0xE2 --rounds 2` (the same 2 s camera turn three
+     times with the cache, twice without; the overlay names each: "one bounce + bounce cache" or "two bounces"): no
+     blocks on the walls or the floor as the camera turns; with the camera still after the turn the picture changes
+     as much from frame to frame with the cache as without (0.19-0.24 against 0.20-0.22 of 255 on the pillar's wall
+     and the floor), its level 0.996 of the other's. The one difference beyond the camera's small offsets between
+     recordings: a soft patch on the pillar beside the wall lantern a few percent darker with the cache.
+   The cache is the default since (`BounceCache=1`, `RrFormHits=1` in the code and the shipped ini).
 
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a

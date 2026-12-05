@@ -1165,8 +1165,8 @@ void Initialize(HMODULE module) {
   g_rr_effects = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormEffects", kRrAll), 0, static_cast<int>(kRrAll)));
   g_rr_form = ReadIniInt(L"RrForm", 0) != 0;
   g_rr_form_key = std::clamp(ReadIniInt(L"RrFormKey", 0), 0, 255);
-  g_rr_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormHits", 2), 1, 2));
-  g_bounce_cache = ReadIniInt(L"BounceCache", 0) != 0;
+  g_rr_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormHits", 1), 1, 2));
+  g_bounce_cache = ReadIniInt(L"BounceCache", 1) != 0;
   g_rr_character_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterHits", 2), 1, 2));
   g_bounce_cache_key = std::clamp(ReadIniInt(L"BounceCacheKey", 0), 0, 255);
   g_rr_rough_one_hit = ReadIniInt(L"RrRoughOneHit", 1) != 0;

@@ -222,10 +222,10 @@ inline int g_rr_form_key = 0;
 // them): two the nearer the reference, one about half the cost. RrRoughOneHit=1 (default): when RrFormHits=2, rough
 // reflections (roughness >= 0.4) trace 1 hit + stochastic cascades (halves rough noise, -0.8 ms Kalm / -0.3 ms hall).
 // RrAoRays=1 (default): AO rays per pixel in RR-form (DLSS-RR denoises 1-spp white noise; halves AO GPU cost).
-inline std::atomic<uint32_t> g_rr_hits{2};
+inline std::atomic<uint32_t> g_rr_hits{1};
 // The bounce cache (BounceCache; bounce_cache.hlsli, docs/plan.md "The indoor cost"): the RR form's rays end at an
 // environment hit where it holds light, that light for the rest; its update each frame after the probes' blend.
-inline std::atomic<bool> g_bounce_cache{false};
+inline std::atomic<bool> g_bounce_cache{true};
 // RrCharacterHits: the characters' and detail pixels' own pass's traced hits (RecordPixelLight's extra_hits), apart
 // from RrFormHits: with the bounce cache their second hit costs nearly nothing (8760: 2.20 ms against 2.27 with one)
 // and spares them the cascades where a ray meets a character or a cell not filled yet (session 69's blotches).

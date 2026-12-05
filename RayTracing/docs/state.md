@@ -14,8 +14,10 @@ name, a build or session number) and read only the part you need.
   pass two (`RrCharacterHits`). Offline at The Hold's bar 2.5 ms a frame cheaper (the pixel passes 4.03 ms against
   5.57, the reflections 1.79 against 2.75); at 9367 nearer the path-traced reference than build 52's two hits (a tile
   4.7% off at the median against 6.7%, the reflections' median tile +2.0% against +8.1%); 5% too bright for a few
-  frames after the lamps switch off, within 2% by the 32nd. Build 52's form by `BounceCache=0`, `RrFormHits=2`;
-  `BounceCacheKey` switches the two (tests). `docs/plan.md`, "The indoor cost" and "Build 53".
+  frames after the lamps switch off, within 2% by the 32nd. In game (session 86) our GPU time at the bar's rail 9.18
+  and 9.35 ms a present against build 52's 11.95 and 11.97; no blocks or crawl in the hallway as the camera turns.
+  The default since then; build 52's form by `BounceCache=0`, `RrFormHits=2`; `BounceCacheKey` switches the two
+  (tests). `docs/plan.md`, "The indoor cost" and "Build 53".
 - **Build 52:** the scene's gather finds the copies with a hash table in group memory (build 51 compared each
   instance with every one before it: session 83's scenes at the light draws 0.356 ms a present against 0.218).
   Offline at the bar the scene's time 0.24 ms against 0.23 without the check and 0.36 with build 51's; the copies and
@@ -63,16 +65,15 @@ name, a build or session number) and read only the part you need.
 - **Tier 2 is on by default** (session 85): the lamps the game never shadows get ours too. The man's missing floor
   shadow that held it back is our soft area sampling of the lamps' 25 cm sources, which fades the far part of a long
   thin shadow as a path tracer does; the game's shadow maps draw it dark to the end (`docs/plan.md`, "Session 85").
-- **Next:** session 86 at The Hold's bar, build 53's in-game checks (the brief's check 6): our GPU time at the rail
-  (at most 9.5 ms a present; session 84 11.98) by the capture sequence's A/B/A/B of the cache against build 52's form
-  (`tools/step_costs.py`), and the hallway's walls and floor as the camera turns (`tools/orbit_session.py --toggle
-  cache=226`): no blocks or crawl. If they pass, the cache becomes the default (the shipped ini and the code's).
+- **Next:** the characters' and detail pixels' own pass, now the largest of ours at the bar (2.0 ms of 9.2 in session
+  86: the characters' contact about 0.9, their 24 open tests about 0.6).
 - **The bar's offline scene (8760)** cuts its masked plants since 2026-12-05 (`KalmScene::CaptureMasks`); its numbers
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
 - **After that:** the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game sessions:** 85 (2026-12-05, build 52): the man's floor shadow at The Hold, our soft area sampling
-  fading it (Tier 2 on since). 84: at the bar's rail the scenes at the light draws 0.226 ms a present (build 51
+- **Last in-game sessions:** 86 (2026-12-05, build 53): the bounce cache at The Hold, 9.2-9.4 ms a present at the
+  bar's rail against 12.0, no blocks or crawl in the hallway. 85 (build 52): the man's floor shadow at The Hold, our
+  soft area sampling fading it (Tier 2 on since). 84: at the bar's rail the scenes at the light draws 0.226 ms a present (build 51
   0.356), about 114 copies left out a scene, the characters' contact 0.91 ms. 83 (build 51): the doors' big shifts
   gone; the characters' contact 0.71 ms (session 82 about 1.15). 82: contact shading looked grounded to the user.
   `docs/plan.md`, "Session 83" to "Session 85".
