@@ -4,9 +4,10 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
-- **Installed in the game:** build 52 (see `git log`) since 2026-12-05, with session 85's ini (session 84's with its
-  `DumpFolder` for session 85, its capture sequence session 85's second run, point and soft rays against the game's
-  shadow maps; Tier 2 on, `LocalShadowsUnshadowed=1`, since session 85). Install record and undo: `..\README.md`.
+- **Installed in the game:** build 53 (see `git log`) since 2026-12-05, with session 86's ini (session 85's with the
+  bounce cache on, `BounceCache=1`, `RrFormHits=1`, `RrCharacterHits=2`, its test key `BounceCacheKey=226`; its
+  `DumpFolder` for session 86 and its capture sequence build 53's form against build 52's, A/B/A/B of 1500 presents;
+  Tier 2 on since session 85). Install record and undo: `..\README.md`.
 - **Build 53:** the bounce cache (`BounceCache`, AMD's GI-1.0 world cache, NVIDIA's SHaRC): the RR form's rays end at
   an environment hit with the light a hash table of cells on the surfaces holds there (one cosine ray a cell a frame,
   mixed at 1/32), so the environment's pass and the reflections trace one hit (`RrFormHits=1`) and the characters'
