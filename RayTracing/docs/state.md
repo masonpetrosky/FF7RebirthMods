@@ -4,8 +4,8 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
-- **Installed in the game:** build 51 (see `git log`) since 2026-12-05, with session 83's ini (session 82's with its
-  `DumpFolder` for session 83; its capture sequence four steps of 1500 presents, the characters' contact on, the
+- **Installed in the game:** build 52 (see `git log`) since 2026-12-05, with session 84's ini (session 83's with its
+  `DumpFolder` for session 84; its capture sequence four steps of 1500 presents, the characters' contact on, the
   environment's alone, on, the environment's alone: `tools/step_costs.py`). Install record and undo: `..\README.md`.
 - **Build 52:** the scene's gather finds the copies with a hash table in group memory (build 51 compared each
   instance with every one before it: session 83's scenes at the light draws 0.356 ms a present against 0.218).
