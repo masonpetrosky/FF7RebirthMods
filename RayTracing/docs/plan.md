@@ -1867,7 +1867,9 @@ last scene's. Checks:
   environment's contact alone about 2.47 -> 1.23 (its 24 open tests trace the characters and props too, through the
   copies), our ambient light 7.95 -> 6.55, our GPU time 13.9 -> 12.5 ms a present. The presents a second the same
   (38.4-39.2 then, 38.4-39.6 now), so the view or the game's own work differs between the sessions; within one the
-  timings hold (above). Our reflections 3.00 and 3.15 ms, the characters and props 0.81 and 0.73.
+  timings hold (above). Our reflections 3.00 and 3.15 ms, the characters and props 0.81 and 0.73. The view did
+  differ: our scene held 22 of the environment's groups in session 83 against 17 (1.61 M triangles against 1.06),
+  more of the bar and the town seen. Not memory: the game's 10.7 of 15.2 GB in use against 11.5 of 14.7.
 - The log's copies left out: 99-110 in each window's last scene, about 107 a scene (20,573-21,933 in 190-198 scenes);
   offline 165 at 8760 with the shadow passes' draws.
 - The scenes at the light draws 0.356 ms a present against session 82's 0.218 (a scene a present): build 51's gather
