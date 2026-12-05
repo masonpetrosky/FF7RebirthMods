@@ -111,7 +111,9 @@ void OnReshadeOverlay(effect_runtime*) {
                 : g_rr_restir.load(std::memory_order_relaxed)   ? ", ReSTIR GI)"
                 : g_rr_guided.load(std::memory_order_relaxed) && rr_hits >= 2 ? ", guided rays)"
                 : g_rr_character_on.load(std::memory_order_relaxed) && g_rr_character_reach > 0
-                    ? ", characters' far field cached"
+                    ? (g_rr_far_on.load(std::memory_order_relaxed) && g_rr_far_lookups.load(std::memory_order_relaxed) > 0
+                           ? ", characters' open directions"
+                           : ", characters' far field cached")
                     : "";
         if ((g_rr_effects & kRrAmbient) && !g_rr_restir.load(std::memory_order_relaxed) &&
             !(g_rr_guided.load(std::memory_order_relaxed) && rr_hits >= 2))

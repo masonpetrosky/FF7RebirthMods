@@ -211,7 +211,9 @@ int main(int argc, char** argv) {
   // N read one by one; on the characters' and props' pixels (skin apart: shading model 3) each pixel frame against the
   // pixel's own median over the N: the share past 2x, 4x and 8x, the light past 4x carries, and each pixel's noise; then
   // the same with each ray its own white noise (the rays before session 73's spread), the hits' lamps off, their sun
-  // off, the sky off, the floor off and the far field off (which term the dots come from).
+  // off, the sky off, the floor off and the far field off (which term the dots come from); then build 41's open
+  // directions apart (8-16 directions, 2-3 rays; session 74, the faces blotched in motion). Every 16th environment pixel
+  // is reported too (what RR keeps history of), and each variant's pixel light pass timed (timestamps).
   // With --images <prefix>: <prefix>_flares_<variant>.pfm, each pixel's share of frames past 4x its median (white 1),
   // and _spread_<variant>.pfm, its noise (its spread over the frames over its mean).
   uint32_t character_flares = 0;
@@ -2179,21 +2181,37 @@ int main(int argc, char** argv) {
     };
     const uint32_t pitch = sample.width();
     const std::vector<uint8_t> gb = ff7rt::test::ReadFile(argv[6]);
-    std::vector<uint32_t> who;  // the characters' and props' pixels the tests' scene holds
-    std::vector<uint8_t> skin;
+    // The characters' and props' pixels the tests' scene holds (kind 0, skin 1), and every 16th of the environment's
+    // (kind 2: what RR keeps history of, the noise it averages away; build 41's change leaves it alone).
+    std::vector<uint32_t> who;
+    std::vector<uint8_t> kind;
     for (size_t p = 0; p < pixels; ++p)
       if (fits[p] && !facing.empty() && facing[p * 3 + 1] > 1.5f) {
         who.push_back(static_cast<uint32_t>(p));
-        skin.push_back(p * 4 + 3 < gb.size() && (gb[p * 4 + 3] & 15u) == 3u ? 1 : 0);
+        kind.push_back(p * 4 + 3 < gb.size() && (gb[p * 4 + 3] & 15u) == 3u ? 1 : 0);
+      } else if (fits[p] && p % 16 == 0) {
+        who.push_back(static_cast<uint32_t>(p));
+        kind.push_back(2);
       }
-    std::printf("character flares: %zu pixels of characters and props (%zu skin), %u frames each\n", who.size(),
-                static_cast<size_t>(std::count(skin.begin(), skin.end(), 1)), character_flares);
+    std::printf("character flares: %zu pixels of characters and props (%zu skin), %zu of the environment's, %u frames "
+                "each\n",
+                static_cast<size_t>(std::count_if(kind.begin(), kind.end(), [](uint8_t k) { return k != 2; })),
+                static_cast<size_t>(std::count(kind.begin(), kind.end(), 1)),
+                static_cast<size_t>(std::count(kind.begin(), kind.end(), 2)), character_flares);
+    ID3D12QueryHeap* queries = nullptr;
+    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+    gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+    ID3D12Resource* stamps = gpu.Uav(2 * 8);
+    UINT64 ticks = 1;
+    gpu.queue()->GetTimestampFrequency(&ticks);
     struct Variant {
       const char* what;
       const char* file;
       uint32_t diag;  // PixelLightExtra's: 1 the hits' sun, 2 their lamps, 4 the sky, 8 the far field
       bool floor;
       bool white = false;  // each ray its own white noise (RecordPixelLight's details bit 6)
+      uint32_t lookups = 0;  // the open directions apart, 4 x this many (details bits 22-25, build 41)
+      uint32_t rays = 4;     // the character rays
     };
     const Variant variants[] = {{"as the add-on runs it", "game", 0, true},
                                 {"each ray its own white noise (before build 40)", "white", 0, true, true},
@@ -2201,24 +2219,37 @@ int main(int argc, char** argv) {
                                 {"the hits' lamps off", "nolamps", 2, true},
                                 {"the hits' sun off", "nosun", 1, true},
                                 {"the sky off", "nosky", 4, true},
-                                {"the far field off (past the first 100 cm)", "nofar", 8, true}};
+                                {"the far field off (past the first 100 cm)", "nofar", 8, true},
+                                {"12 open directions apart, 3 rays (build 41)", "open12r3", 0, true, false, 3, 3},
+                                {"8 open directions apart, 2 rays", "open8r2", 0, true, false, 2, 2},
+                                {"12 open directions apart, 2 rays", "open12r2", 0, true, false, 3, 2},
+                                {"16 open directions apart, 3 rays", "open16r3", 0, true, false, 4, 3},
+                                {"12 open directions apart, 3 rays, white noise", "open12r3white", 0, true, true, 3, 3}};
     double game_sum = 0;
     for (const Variant& v : variants) {
       const size_t n = who.size();
       std::vector<float> values(size_t{character_flares} * n);
       bool ok = true;
+      double ms = 0;
       for (uint32_t f = 0; f < 32 + character_flares && ok; ++f) {
         std::vector<uint8_t> frame_out;
         ff7rt::gi::LightInputs gi = game_in;
         gi.frame = (61000 + f) & 0xFFFFu;
         ok = sample.Run(sample.shader(), &frame_out, &error, [&](ID3D12GraphicsCommandList* list) {
           ff7rt::probes::RecordBegin(list);
-          ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 4, 3, v.floor, v.diag << 16 | (v.white ? 0x40u : 0u));
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+          ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, v.rays, 3, v.floor,
+                                          v.diag << 16 | (v.white ? 0x40u : 0u) | v.lookups << 22);
+          ff7rt::compute::UavBarrier(list);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
           if (v.floor) ff7rt::probes::RecordFloor(list, gi, f == 0);
           ff7rt::probes::RecordEnd(list);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
         });
         if (!ok) std::printf("  %s: %s\n", v.what, error.c_str());
         if (!ok || f < 32) continue;
+        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
+        ms += static_cast<double>(t[1] - t[0]) * 1000.0 / static_cast<double>(ticks) / character_flares;
         frame_out = sample.UavTexels(1);  // B
         float* row = values.data() + size_t{f - 32} * n;
         for (size_t k = 0; k < n; ++k) {
@@ -2230,14 +2261,18 @@ int main(int argc, char** argv) {
       }
       if (!ok) continue;
       // Per pixel: its median over the frames, its mean, its spread; per pixel frame its ratio to that median.
-      double past[2][3] = {}, light_past4[2] = {}, light_sum[2] = {}, frames_n[2] = {};
-      std::vector<double> noise[2];
+      double past[3][3] = {}, light_past4[3] = {}, light_sum[3] = {}, frames_n[3] = {};
+      std::vector<double> noise[3];
       std::vector<float> share4(images.empty() ? 0 : pixels * 3, 0.0f), spread(share4.size(), 0.0f);
       std::vector<float> column(character_flares);
-      double all_mean = 0;
+      double all_mean = 0;  // the characters' and props' (the environment's pixels apart)
+      size_t counted = 0;
       for (size_t k = 0; k < n; ++k)
-        for (uint32_t f = 0; f < character_flares; ++f) all_mean += values[size_t{f} * n + k];
-      all_mean /= std::max<double>(1.0, double(n) * character_flares);
+        if (kind[k] != 2) {
+          ++counted;
+          for (uint32_t f = 0; f < character_flares; ++f) all_mean += values[size_t{f} * n + k];
+        }
+      all_mean /= std::max<double>(1.0, double(counted) * character_flares);
       const double floor_level = 0.02 * all_mean;  // a pixel's median below a fiftieth of the mean counts as that
       for (size_t k = 0; k < n; ++k) {
         for (uint32_t f = 0; f < character_flares; ++f) column[f] = values[size_t{f} * n + k];
@@ -2249,9 +2284,8 @@ int main(int argc, char** argv) {
         for (float x : column) {
           sum += x;
           sq += double(x) * x;
-          const int s = skin[k];
-          for (int t = 0; t < 2; ++t) {
-            if (t == 1 && !s) continue;
+          for (int t = 0; t < 3; ++t) {
+            if ((t == 0 && kind[k] == 2) || (t > 0 && kind[k] != t)) continue;
             if (x > 2 * med) past[t][0] += 1;
             if (x > 4 * med) {
               past[t][1] += 1;
@@ -2265,8 +2299,8 @@ int main(int argc, char** argv) {
         }
         const double mean = sum / character_flares;
         const double deviation = std::sqrt(std::max(0.0, sq / character_flares - mean * mean));
-        noise[0].push_back(deviation / std::max(mean, floor_level));
-        if (skin[k]) noise[1].push_back(deviation / std::max(mean, floor_level));
+        if (kind[k] != 2) noise[0].push_back(deviation / std::max(mean, floor_level));
+        if (kind[k] != 0) noise[kind[k]].push_back(deviation / std::max(mean, floor_level));
         if (!share4.empty())
           for (int c = 0; c < 3; ++c) {
             share4[size_t{who[k]} * 3 + c] = static_cast<float>(over4) / character_flares;
@@ -2274,12 +2308,14 @@ int main(int argc, char** argv) {
           }
       }
       const double total = light_sum[0] / std::max(1.0, frames_n[0]) * double(n);
-      if (v.diag == 0 && v.floor && !v.white) game_sum = total;
-      std::printf("  %s: the characters' light %.3fx the add-on's\n", v.what, game_sum > 0 ? total / game_sum : 0.0);
-      for (int t = 0; t < 2; ++t)
+      if (v.diag == 0 && v.floor && !v.white && v.lookups == 0) game_sum = total;
+      std::printf("  %s: the characters' light %.4fx the add-on's; the pixel light pass %.3f ms\n", v.what,
+                  game_sum > 0 ? total / game_sum : 0.0, ms);
+      for (int t = 0; t < 3; ++t)
         std::printf("    %s: pixel frames past 2x their median %.3f%%, 4x %.3f%%, 8x %.3f%%; the light past 4x %.1f%%; "
                     "each pixel's noise %.3f at the median, %.3f at the 90th, %.3f at the 99th\n",
-                    t ? "skin" : "all of them", 100 * past[t][0] / std::max(1.0, frames_n[t]),
+                    t == 0 ? "all of them" : t == 1 ? "skin" : "the environment",
+                    100 * past[t][0] / std::max(1.0, frames_n[t]),
                     100 * past[t][1] / std::max(1.0, frames_n[t]), 100 * past[t][2] / std::max(1.0, frames_n[t]),
                     100 * light_past4[t] / std::max(1e-9, light_sum[t]), Percentile(noise[t], 0.5),
                     Percentile(noise[t], 0.9), Percentile(noise[t], 0.99));

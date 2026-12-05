@@ -141,16 +141,26 @@ float3 RayDirectionWhite(SurfaceRays s, uint2 pixel, uint frame, uint i) {
   return RayDirectionOf(s, float2(h >> 8, Hash(h) >> 8) * (1.0 / 16777216.0));
 }
 
+// The rank-1 lattice's step for n directions (build 41): the step k with the largest least distance between the n
+// points (i / n, k i / n mod 1) on the torus, k at most n / 2 (n - k is as good). 1 up to 4 and for 6 (build 40's
+// order); 3 for 8, 5 for 12, 3 for 16.
+static const uint kLatticeStep[61] = {1, 1, 1, 1, 1, 2, 1, 2, 3, 2, 3, 3, 5, 5, 3, 4, 3, 4, 5, 4, 3,
+                                      8, 5, 5, 5, 7, 5, 5, 5, 12, 7, 12, 7, 7, 13, 6, 5, 6, 7, 7, 7,
+                                      9, 5, 12, 7, 19, 7, 7, 7, 9, 7, 7, 7, 8, 7, 16, 9, 16, 17, 9, 7};
+
 // Ray `i` of the pixel's `n` at `frame`, the RR form's characters (session 73, docs/plan.md, stage 6, "The faces'
 // dots"): still white noise a pixel and frame (a pixel's rays independent of its neighbours' and of its last frames'),
 // but its own n rays spread among themselves: each in its own azimuth sector of n (their start a random turn) and its
-// own band of the cosine's radius (in a random cyclic order, forward or back), jittered within it. Each ray alone is
-// as RayDirectionWhite's (uniform over the square, so the mean is the same); the n together miss no side, which takes
-// most of the noise out of their light where it changes smoothly with direction (a window on one side).
+// own band of the cosine's radius, jittered within it. The bands go round a rank-1 lattice (build 41: ray i's band k i
+// mod n from a random start, k from kLatticeStep, forward or back), so the n points spread over the square rather than
+// along its diagonal (build 40's k = 1, the same up to 4 rays). Each ray alone is as RayDirectionWhite's (uniform over
+// the square, so the mean is the same); the n together miss no side, which takes most of the noise out of their light
+// where it changes smoothly with direction (a window on one side).
 float3 RayDirectionStratified(SurfaceRays s, uint2 pixel, uint frame, uint i, uint n) {
   const uint set = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x51A7u)));
   const uint h = Hash(set ^ Hash(i + 0xA0E1u));
-  const uint turn = Hash(set + 0x3C6EF372u), band = (set % n + ((turn & 1u) != 0 ? i : n - i)) % n;
+  const uint k = (kLatticeStep[min(n, 60u)] * i) % n;
+  const uint turn = Hash(set + 0x3C6EF372u), band = (set % n + ((turn & 1u) != 0 ? k : n - k)) % n;
   const float2 jitter = float2(h >> 8, Hash(h) >> 8) * (1.0 / 16777216.0);
   const float2 u = float2(frac(float(turn >> 8) * (1.0 / 16777216.0) + (float(i) + jitter.x) / float(n)),
                           (float(band) + jitter.y) / float(n));

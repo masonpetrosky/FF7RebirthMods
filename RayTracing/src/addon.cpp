@@ -241,6 +241,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_rr_diag.load(std::memory_order_relaxed));
   } else if (name == "rr_white") {
     *out = g_rr_white.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "rr_far") {
+    *out = static_cast<int>(g_rr_far_lookups.load(std::memory_order_relaxed));
   } else if (name == "quality") {
     *out = static_cast<int>(g_ambient_quality.load(std::memory_order_relaxed));
   } else if (name == "probes_test") {
@@ -303,6 +305,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_diag = static_cast<uint32_t>(std::clamp(value, 0, 63));
   } else if (name == "rr_white") {
     g_rr_white = value != 0;
+  } else if (name == "rr_far") {
+    g_rr_far_lookups = static_cast<uint32_t>(std::clamp(value, 0, 60) / 4 * 4);
   } else if (name == "quality") {
     g_ambient_quality = static_cast<uint32_t>(std::clamp(value, 0, static_cast<int>(kQualities) - 1));
   } else if (name == "probes_test") {
@@ -583,6 +587,12 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     Log(reshade::log::level::info, g_rr_character_on
                                        ? "The RR form's ambient light on the characters: their far field from the cascades."
                                        : "The RR form's ambient light on the characters: their rays all the way.");
+  }
+  static bool rr_far_key_down = false;
+  if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_far_key, rr_far_key_down)) {
+    g_rr_far_on = !g_rr_far_on;
+    Log(reshade::log::level::info, g_rr_far_on ? "The RR form's ambient light on the characters: their open directions."
+                                               : "The RR form's ambient light on the characters: build 40's four rays.");
   }
   static bool rr_floor_key_down = false;
   if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_floor_key, rr_floor_key_down)) {
@@ -1098,9 +1108,11 @@ void Initialize(HMODULE module) {
   g_rr_restir_key = std::clamp(ReadIniInt(L"RrRestirKey", 0), 0, 255);
   g_rr_guided = ReadIniInt(L"RrFormGuided", 0) != 0;
   g_rr_guided_key = std::clamp(ReadIniInt(L"RrGuidedKey", 0), 0, 255);
-  g_rr_character_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterRays", 4), 1, 15));
+  g_rr_character_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterRays", 3), 1, 15));
   g_rr_character_reach = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterReach", 3), 0, 7));
   g_rr_character_key = std::clamp(ReadIniInt(L"RrCharacterKey", 0), 0, 255);
+  g_rr_far_lookups = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterFarLookups", 12), 0, 60) / 4 * 4);
+  g_rr_far_key = std::clamp(ReadIniInt(L"RrFarKey", 0), 0, 255);
   g_rr_floor = ReadIniInt(L"RrFormFloor", 1) != 0;
   g_rr_floor_key = std::clamp(ReadIniInt(L"RrFloorKey", 0), 0, 255);
   g_rr_detail = ReadIniInt(L"RrFormDetail", 0) != 0;

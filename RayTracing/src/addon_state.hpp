@@ -240,10 +240,11 @@ inline int g_rr_guided_key = 0;
 // (session 54). RrCharacterReach (0-7; 3, 1 m, the default): their first ray traced that far (25 cm x 2^(code - 1)), the
 // far field past it from the cascades (offline their noise 0.19x, their flares' light 78% -> 1.5%, no cost; their light
 // 0.98x the reference against 1.05x, hair 0.83x against 1.08x); 0 their rays all the way. RrCharacterRays (1-15,
-// default 4): their rays a frame (with the far field their rays stop at 1 m: 4 halve their noise, which RR keeps
-// little history of on what moves, for +0.5 ms; rays all the way, 4 cost +1.6 ms). The bake's floor has a channel of
-// their own (floor.hlsli). RrCharacterKey switches both off and on (0: none; F21 in the test sessions' ini).
-inline uint32_t g_rr_character_rays = 4;
+// default 3 since build 41, 4 before): their rays a frame (with the far field their rays stop at 1 m; with
+// RrCharacterFarLookups they bring only what they meet within it, the open directions' far field coming from those).
+// The bake's floor has a channel of their own (floor.hlsli). RrCharacterKey switches both off and on (0: none; F21 in
+// the test sessions' ini).
+inline uint32_t g_rr_character_rays = 3;
 inline uint32_t g_rr_character_reach = 3;
 inline std::atomic<bool> g_rr_character_on{true};
 inline int g_rr_character_key = 0;
@@ -274,6 +275,18 @@ inline std::atomic<uint32_t> g_rr_diag{0};
 // The RR form's character and detail rays each its own white noise as before build 40 (tests, CaptureSequence toggle
 // rr_white=1; build 40 spreads a pixel's rays over the hemisphere: surface_rays.hlsli, RayDirectionStratified).
 inline std::atomic<bool> g_rr_white{false};
+// The characters' open directions apart (build 41, session 74: their faces blotched while the camera turned, our
+// ambient light's noise where RR keeps little history; probes.hlsl, PixelLightExtra): RrCharacterFarLookups (0-60, a
+// multiple of 4; 12, the default) directions over the hemisphere, each asked whether it is open within the reach and,
+// open, given the far field at its end; their rays (RrCharacterRays of those directions) bring only what they meet
+// within it. The same light, skin's noise a third of build 40's (capture 8760), +0.6 ms there. 0: their rays alone,
+// as before (CaptureSequence toggle rr_far=N for an A/B).
+inline std::atomic<uint32_t> g_rr_far_lookups{12};
+// RrFarKey (tests; 223, VK_OEM_8, no key of a US keyboard, in the test sessions' ini; 0: none) switches the characters
+// between those open directions and build 40's form, their four rays alone (an open A/B in motion: the overlay's RR
+// form line names the state).
+inline std::atomic<bool> g_rr_far_on{true};
+inline int g_rr_far_key = 0;
 // Native in-addon swapchain A/B frame capturer (frame_capture.hpp): CaptureKey starts or cancels CaptureSequence into
 // DumpFolder without needing an external screen grabber or synthetic keypresses.
 inline int g_capture_key = 0;

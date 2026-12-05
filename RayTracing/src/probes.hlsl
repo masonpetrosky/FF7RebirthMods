@@ -707,22 +707,68 @@ float GuideFineShare(SurfaceRays s, uint k) {
   const float reach = channel != 0 && reach_code > 0 ? 25.0 * float(1u << (reach_code - 1)) : 0;
   const bool floor_on = (rays_and_frame & 0x8000u) != 0;
   const uint diag = (samples_pitch >> 16) & 0x3Fu;
+  // The open directions apart (build 41, session 74: the faces blotched in motion, where RR keeps little history): with
+  // the reach, m = max(far_samples, rays) directions over the hemisphere (RayDirectionStratified's lattice), each
+  // traced to its first hit within the reach and, open, the far field at its end (FarFieldAt; no cascade there: the ray
+  // traced on) give the open directions' light; `rays` of them, evenly through the lattice, are the traced rays, which
+  // give what they meet within the reach (their open first hops add nothing there, look nothing up, and answer for
+  // their direction); the others only ask whether their direction is open (FirstHopOpen). The same expectation as the
+  // rays alone (E[open x far] + E[met x near]), the far field's noise (its direction, which directions are open) over
+  // the many directions. samples_pitch bits 22-25, 4 directions each (0: the rays alone, as before).
+  const uint far_samples = ((samples_pitch >> 22) & 15u) * 4u;
+  const bool far_average = far_samples > 0 && reach > 0 && reach < max_distance && (diag & 8u) == 0;
+  const bool white = (samples_pitch & 0x40u) != 0;  // tests (rr_white=1): each direction its own white noise
   const float3 ray_origin = SafeRayOrigin(s);
-  float3 sum = 0;
+  float3 irradiance = 0;
   float open = 0;
-  [loop] for (uint i = 0; i < rays; ++i) {
-    uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(i ^ 0x7A11u))));
-    float first_t;
-    float3 first_normal;
-    // The pixel's rays spread over the hemisphere (build 40, session 73: the faces' dots); samples_pitch's bit 6
-    // (tests, rr_white=1): each its own white noise, as before.
-    const float3 direction = (samples_pitch & 0x40u) != 0 ? RayDirectionWhite(s, pixel, frame, i)
-                                                          : RayDirectionStratified(s, pixel, frame, i, rays);
-    sum += GatherRayAt(ray_origin, 0, direction, GATHER_HITS, sky, state, first_t, first_normal, kStatic, true, reach,
-                       diag & 15u);
-    open += first_t < 0 || first_t > kFloorOcclusion ? 1 : 0;
+  if (far_average) {
+    const uint m = max(far_samples, rays);
+    float3 near_sum = 0, far_sum = 0;
+    uint t = 0;
+    [loop] for (uint j = 0; j < m; ++j) {
+      const float3 direction = white ? RayDirectionWhite(s, pixel, frame ^ 0xFA4Bu, j)
+                                     : RayDirectionStratified(s, pixel, frame ^ 0xFA4Bu, j, m);
+      bool open_here;
+      if (t < rays && j == (t * m) / rays) {
+        ++t;
+        uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(j ^ 0x7A11u))));
+        float first_t;
+        float3 first_normal;
+        g_far_elsewhere = true;
+        near_sum += GatherRayAt(ray_origin, 0, direction, GATHER_HITS, sky, state, first_t, first_normal, kStatic, true,
+                                reach, diag & 15u);
+        g_far_elsewhere = false;
+        open += first_t < 0 || first_t > kFloorOcclusion ? 1 : 0;
+        open_here = first_t < 0;
+      } else {
+        open_here = FirstHopOpen(ray_origin, direction, reach, kStatic);
+      }
+      if (!open_here) continue;
+      float3 far;
+      if (!FarFieldAt(ray_origin, direction, reach, far)) {  // no cascade there: traced on, as GatherRayAt does
+        uint state = Hash(pixel.x * 0x9E3779B9u ^ Hash(pixel.y * 0x85EBCA6Bu ^ Hash(frame * 0xC2B2AE35u ^ (j + 0xFA4Bu))));
+        float first_t;
+        float3 first_normal;
+        far = GatherRayAt(ray_origin, 0, direction, GATHER_HITS, sky, state, first_t, first_normal, kStatic, true, 0,
+                          diag & 15u);
+      }
+      far_sum += far;
+    }
+    irradiance = near_sum / rays + far_sum / m;
+  } else {
+    [loop] for (uint i = 0; i < rays; ++i) {
+      uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(i ^ 0x7A11u))));
+      float first_t;
+      float3 first_normal;
+      // The pixel's rays spread over the hemisphere (build 40, session 73: the faces' dots); samples_pitch's bit 6
+      // (tests, rr_white=1): each its own white noise, as before.
+      const float3 direction = white ? RayDirectionWhite(s, pixel, frame, i) : RayDirectionStratified(s, pixel, frame, i, rays);
+      irradiance += GatherRayAt(ray_origin, 0, direction, GATHER_HITS, sky, state, first_t, first_normal, kStatic, true,
+                                reach, diag & 15u);
+      open += first_t < 0 || first_t > kFloorOcclusion ? 1 : 0;
+    }
+    irradiance /= rays;
   }
-  float3 irradiance = sum / rays;
   if (floor_on) {
     const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
     const float4 bake = EnvironmentIrradianceB[pixel];

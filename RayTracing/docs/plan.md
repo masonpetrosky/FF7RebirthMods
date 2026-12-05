@@ -1327,6 +1327,48 @@ bartenders in view but not the man.
   Ray Reconstruction reprojects worst while the camera moves.
 - Next: our reflections' noise on skin in capture 8760 offline (the counterpart of `--character-flares`), then one
   orbit with F17 (our reflections alone) to confirm in game.
+- F17 alone (`orbit_session.py --toggle gamerefl=0x80`, `captures/session74/orbit_refl`; our ambient light both
+  times): the bartenders' faces blotch as much with the game's reflections as with ours (the turn's frames 4-8 at full
+  resolution), so the blotches are our ambient light's. Band-pass energy (4-25 px) per 32 px tile over the turn, ours
+  over the game's: 1.00 at the median in both orbits; what differs is on the characters alone (Cloud, whom the orbit
+  holds in the frame, and the bartenders), as session 54 found: RR keeps little history on what animates, so the
+  characters' light has to be quiet in each frame on its own.
+
+*Build 41 (2026-12-04): the characters' open directions apart.* Offline on skin (capture 8760, `probes_test
+--character-flares 64`) build 40's noise is the far field's: 4 rays, each open one (most of a face's) taking the
+cascades at its end in its own direction. Tried in turn:
+- The far field's mean from 8-60 cascade lookups, each ray adding only its difference from the far field it stood in
+  for (a control variate): skin's median 0.182 -> 0.094 at 16 and no lower with more (the rays that met something
+  kept the rest), the props' worst pixels worse (all of them, 99th 0.559 -> 0.887: in a shelf the difference is
+  larger than the light), a clamp at zero (+0.25% light) and +1.2 ms. Dropped.
+- M directions each asked whether it is open within the reach (a ray to its first hit, `FirstHopOpen`) and, open,
+  given the far field at its end (`FarFieldAt`, GatherRayAt's own); the traced rays bring only what they meet within
+  the reach (E[open x far] + E[met x near]: the same expectation, nothing negative, no clamp). With build 40's spread
+  (ray i in sector i and band i: along a spiral) 8 directions gave skin 0.111 and 16 gave 0.093; on a jittered grid
+  0.120 and 0.080; on a rank-1 lattice (band k i mod M, `kLatticeStep`'s k the largest least distance on the torus: 3
+  for 8, 5 for 12) 0.085 and 0.045. The lattice is now `RayDirectionStratified`'s (the same as build 40's up to 4
+  rays). The traced rays are every (M / rays)-th of the lattice's directions, their own first hop answering for theirs
+  (12 directions with 3 rays: +0.77 -> +0.61 ms).
+  | directions / traced rays | skin noise median / 90th / 99th | all, 99th | light | pixel light ms |
+  |---|---|---|---|---|
+  | build 40: 4 rays | 0.182 / 0.247 / 0.370 | 0.559 | 1.0000 | 3.39 |
+  | 8 / 2 | 0.085 / 0.126 / 0.230 | 0.466 | 0.9999 | 3.56 |
+  | 12 / 2 | 0.058 / 0.091 / 0.191 | 0.425 | 1.0000 | 3.86 |
+  | 12 / 3 (the default) | 0.058 / 0.089 / 0.170 | 0.361 | 0.9999 | 3.90 |
+  | 16 / 3 | 0.045 / 0.075 / 0.165 | 0.357 | 1.0000 | 4.37 |
+  | 12 / 3, white noise directions | 0.162 / 0.225 / 0.305 | 0.452 | 1.0000 | 3.95 |
+  (`captures/f8760_runs/flares11.txt`, noise maps `b41_spread_*.pfm`; the characters and props are 17% of this view.
+  Every 16th environment pixel, reported too, unchanged: noise 4.2 at the median, which RR averages over its history.)
+  Skin's pixel frames past twice their median 0.047% -> 0.001%.
+- In the add-on: RrCharacterFarLookups (0-60, default 12; CaptureSequence `rr_far=N`), RrCharacterRays 3 (4 before);
+  RrFarKey (tests; 223, VK_OEM_8, on no US keyboard) switches the characters to build 40's four rays alone, the
+  overlay's RR line saying "characters' open directions" or "characters' far field cached".
+- The suite (`tools/run_tests.sh --gbv`): 27 of 27 as the baseline on the second run; on the first, the probes test
+  had one GPU-based validation error (an SRV's texture barrier layout, descriptor 28 of its table) that it did not
+  have run alone or in the second suite: once in three runs, not this change's (its directions are off there).
+- Next (session 75, build 41): at The Hold's bar as in session 74, one orbit with RrFarKey (`orbit_session.py
+  --toggle rays40=0xDF`: build 41, build 40's form, build 41) and one with F2 (the game's ambient light); the faces'
+  band-pass energy in the turn, ours over the game's, against session 74's.
 
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a

@@ -571,6 +571,41 @@ float3 SafeRayOrigin(SurfaceRays s) {
                                                        : base + s.geometric * s.bias;
 }
 
+#if !NO_REACH
+// The far field a ray from `origin` along `direction` takes when it meets nothing within `reach` (GatherRayAt's
+// first_reach): the cascades' light at its end with the ray's direction as the normal, exactly (8 probes, Chebyshev
+// weighted); false and 0 where no cascade holds that point (the ray then traced on). One function for GatherRayAt and
+// PixelLightExtra's open directions (build 41).
+bool FarFieldAt(float3 origin, float3 direction, float reach, out float3 far) {
+  const bool ok = ProbesIrradiance(origin + direction * reach - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, direction,
+                                   -direction, direction, far, true, false, true);
+  if (!ok) far = 0;
+  return ok;
+}
+
+// Whether GatherRayAt's first hop from `origin` along `direction` meets nothing within `reach` (the same mask, alpha
+// test and end: the same answer), traced to its first hit only (PixelLightExtra's open directions, build 41).
+bool FirstHopOpen(float3 origin, float3 direction, float reach, uint mask) {
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = 0;
+  ray.TMax = min(reach, max_distance);
+  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+  query.TraceRayInline(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, mask, ray);
+  while (query.Proceed()) {
+    if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+        EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
+                         query.CandidateTriangleBarycentrics()))
+      query.CommitNonOpaqueTriangleHit();
+  }
+  return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+}
+#endif
+// PixelLightExtra's open directions (build 41): true, GatherRayAt's first hop, meeting nothing within its reach, adds
+// nothing (no far field looked up): the caller takes the open directions' light itself.
+static bool g_far_elsewhere = false;
+
 // `first_reach` above 0 (the RR form's characters, docs/plan.md, stage 6, "The characters' far field"): the first ray
 // traced that far only; past it, nothing met, the light from the cascades at its end with the ray's direction as the
 // normal (what arrives from round that direction, averaged over their many rays: no rare bright ray), or, where no
@@ -618,8 +653,8 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       // Exact 8-probe sqrt-blended Chebyshev far-field on characters & detail (PixelLightExtra + ReflectRrChar):
       // eliminates 1-probe stochastic spikes beside bright wall-lantern / window probes (11x less skin flare light,
       // 10x less character flare light) while environment passes (NO_REACH=1) keep the fast 1-probe stochastic path.
-      const bool ok_far =
-          ProbesIrradiance(origin + direction * reach - pre, direction, -direction, direction, far, true, false, true);
+      if (h == 0 && g_far_elsewhere) break;
+      const bool ok_far = FarFieldAt(origin, direction, reach, far);
       if (ok_far) {
         radiance += weight * far;
         break;
