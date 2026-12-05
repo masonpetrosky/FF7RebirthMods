@@ -172,7 +172,10 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
   list->SetComputeRootUnorderedAccessView(4, work_->GetGPUVirtualAddress());
   const uint32_t gather[3] = {first + environment, kSceneDrawSlots, copies.bytes != 0 ? copies.offset : kNoWord};
   list->SetComputeRoot32BitConstants(3, 3, gather, 0);
-  list->Dispatch((kSceneDrawSlots + 63) / 64, 1, 1);
+  // Build 52: one group takes the scene's instances, its table of them in group memory, and one a 1024 slots
+  // writes those past them inactive (scene_gather.hlsl).
+  static_assert(kSceneDrawSlots <= 4096, "scene_gather.hlsl's table holds about twice the slots");
+  list->Dispatch(1 + (kSceneDrawSlots + 1023) / 1024, 1, 1);
   compute::UavBarrier(list);
   if (copies.bytes != 0) {
     AddBulk(slot, Bulk::What::kSceneCopies, 0, 0, copies);

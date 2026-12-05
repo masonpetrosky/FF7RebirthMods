@@ -1851,7 +1851,52 @@ last scene's. Checks:
   (2) Three rounds alternating build 51's gather with one keeping the copies (`captures/f8760_runs/b51/ab/`, the second
   and third steady): the characters' and detail pixels' own pass 2.26 ms against 2.47-2.51, the whole pixel pass
   5.29-5.30 against 5.62-5.66; the characters' contact +0.50 ms against +0.68-0.72 (the camera's draws alone: +0.53).
-  The characters' light the same (copies give the same hits: the same triangles and InstanceID). (3) The suite with GBV: all 28 pass; the baseline differs only in the scene lines' new counts (Kalm: 137 in the TLAS, none stacked, 99 placed as another BLAS is) and the sun test's new line (213 with the cascades' casters, none stacked); saved.
+  The characters' light the same (copies give the same hits: the same triangles and InstanceID). (3) The suite
+  with GBV: all 28 pass; the baseline differs only in the scene lines' new counts (Kalm: 137 in the TLAS, none
+  stacked, 99 placed as another BLAS is) and the sun test's new line (213 with the cascades' casters, none stacked);
+  saved.
+
+*Session 83 (2026-12-05, build 51; `captures/session83/`: the log, the capture sequence's four frames).*
+- The doors (build 50's check): the user ran in and out of The Hold and turned back to them: "The big shifts appear
+  to be fixed." At the rail our scene was judged to fit every time (194-198 a window, none not).
+- At the bar's rail, the capture sequence's four steps of 1500 presents (`tools/step_costs.py`, 6-7 whole windows
+  each, steady within 0.05 ms): the characters' and detail pixels' own pass 1.946 and 1.935 ms with the characters'
+  contact, 1.228 and 1.242 with the environment's alone, so the characters' contact costs 0.71 ms (session 82 about
+  1.15). The step also moves the presents a second, 38.5 to 39.6: the 0.72 ms its timing says.
+- Against session 82 at the rail (its windows before its sequence, the contact on): that pass 3.62 -> 1.94 ms, the
+  environment's contact alone about 2.47 -> 1.23 (its 24 open tests trace the characters and props too, through the
+  copies), our ambient light 7.95 -> 6.55, our GPU time 13.9 -> 12.5 ms a present. The presents a second the same
+  (38.4-39.2 then, 38.4-39.6 now), so the view or the game's own work differs between the sessions; within one the
+  timings hold (above). Our reflections 3.00 and 3.15 ms, the characters and props 0.81 and 0.73.
+- The log's copies left out: 99-110 in each window's last scene, about 107 a scene (20,573-21,933 in 190-198 scenes);
+  offline 165 at 8760 with the shadow passes' draws.
+- The scenes at the light draws 0.356 ms a present against session 82's 0.218 (a scene a present): build 51's gather
+  compares each instance with every one before it, about n^2/2 loads for a scene's 1000 or so. Build 52.
+
+*Build 52 (2026-12-05): the copies found by a hash table.* Session 83's scenes at the light draws took 0.356 ms a
+present against 0.218: build 51's gather compared each instance with every one before it. `scene_gather.hlsl` now
+gives the scene's instances to one group: each finds its block by halves (the blocks' slot firsts rise) and claims an
+entry of a table in group memory (8191 entries, hashed from its BLAS, transform, InstanceID and mask; past an entry
+another instance holds, the next); one whose entry an instance the same holds is left out (the copies being the same,
+whichever claims first stays; past 64 entries tried, kept). The other groups write the slots past the scene's
+instances inactive. Checks:
+- Offline on 8760 with its shadow passes' draws (`probes_test` prints the scenes' GPU time a scene and the gather's
+  count for the last scene read back, the log's): 798 in the TLAS, none stacked, the count 165; the light as build
+  51's.
+- The scenes' time, rounds alternating, no more than 0.02 ms a scene over a gather without the check.
+- The suite under GBV: what it printed, with the new line.
+- In game (session 84): the scenes at the light draws back to about 0.23 ms a present, the log's copies as session
+  83's (about 107 a scene at the bar).
+- Built (2026-12-05): `scene_gather.hlsl` (`Taken`, `RingIndex`), its dispatch (`1 + kSceneDrawSlots / 1024`
+  groups), `Manager::last_scene_copies`, the tests' scenes' time line. Checks: (1) 8760: 798 in the TLAS, none
+  stacked, the count 165; the characters' light 0.8937x in each of 18 runs of the gathers, the pixel pass alike
+  (`captures/f8760_runs/b52/check.txt`). (2) `captures/f8760_runs/b52/ab/`, `ab2/`, three rounds each: no check (build
+  50's gather) 0.223-0.246 ms a scene, build 51's 0.352-0.367 (its +0.13, as in game), the table in one group with
+  the blocks searched in turn and every slot written by it 0.254-0.263, build 52's 0.239-0.247 against 0.231-0.239
+  alongside (+0.01). (3) The suite with GBV: all 28 pass; the baseline differs only in the scenes' time line, new in the gi and probes tests (Kalm: no copy); saved.
+  `probes_test`'s "the texels' own hysteresis costs the probes more than 0.03 ms" failed at 8760 in the first run after
+  a build, twice (0.032 and 0.034 ms; one of them with build 50's gather), and held at 0.007-0.009 in the 22 others: a
+  cold run's timing. 8760 fails the probes' checks tuned on Kalm anyway.
 
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a

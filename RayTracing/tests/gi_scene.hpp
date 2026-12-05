@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -135,6 +136,15 @@ class GiScene {
                 "where another of the same BLAS stands, %u more placed exactly as another BLAS is); albedo tiles %u\n",
                 traced.instances, traced.draw_instances, placed.active, placed.stacked, placed.alike,
                 manager.albedo_tiles());
+    {
+      // What building a scene costs on the GPU (its environment's and draws' instances gathered, its TLAS built), the
+      // log's "scenes at the light draws" offline: build 51's gather took it from 0.22 to 0.36 ms a present in game.
+      const capture::Manager::Stats st = manager.stats();
+      const uint64_t ns = st.gpu_ns[capture::Manager::kScene] + st.gpu_ns[capture::Manager::kTlas];
+      std::printf("the scenes' GPU time: %.3f ms a scene; the gather's copies left out in the last scene read back %u "
+                  "(the log's count)\n",
+                  ns / 1e6 / std::max<uint64_t>(st.scene_tlases, 1), manager.last_scene_copies());
+    }
     // The game's composite and SampleGI of the same frame.
     const std::filesystem::path dirs[] = {paths[9]};
     if (!dxc.Initialize(dirs, 1, &error) || !composite.Load(gpu, paths[6], &error) ||

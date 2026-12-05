@@ -487,6 +487,7 @@ class Manager {
   // Per mesh record its albedo record (uint each: 0, survey::kAlbedoNone or kAlbedoTile | tile), indexed as records().
   ID3D12Resource* albedo_records() const { return albedo_records_; }
   uint32_t albedo_tiles() const { return albedo_tiles_; }
+  uint32_t last_scene_copies() const { return last_scene_copies_; }  // the log's count, the last scene read back
   // The sections' albedo slots (survey::kSectionBytes each: section_albedo.hlsli) and their count.
   ID3D12Resource* section_albedo() const { return section_albedo_; }
   uint32_t section_slots() const { return section_slots_; }
