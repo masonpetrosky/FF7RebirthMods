@@ -155,6 +155,11 @@ r masked_scene ./build/masked_scene_test.exe $C/survey_reference_masked $C/depth
   $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin "$@"
 r masked_scene_lists ./build/masked_scene_test.exe $C/survey_reference_masked $C/depth_f8775 \
   $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin --split-list "$@"
+# Build 50: a group out of view, its global slot given to another, stays in our scene (The Hold's bar, 8760).
+MORE8760=$C/survey_reference_f8760_c2075,$C/survey_reference_f8760_c2200,$C/survey_reference_f8760_c2298
+MORE8760=$MORE8760,$C/survey_reference_f8760_c2438,$C/survey_reference_f8760_c1849
+r keep ./build/keep_test.exe $C/survey_reference_f8760_c1950 $C/depth_f8760 \
+  $C/chains_f8760/eid_22731/cb_Mesh_View.bin $C/draws_f8760 --more-chains "$MORE8760" "$@"
 r flat_group ./build/flat_group_test.exe $C/survey_reference_f7739_flat $C/depth_f8775 $C/flatchain_f7739/eid_16382/cb_Mesh_View.bin "$@"
 r rt ./build/rt_test.exe $C/rt_reference_f8775
 r draws ./build/draws_test.exe $C/draws_f8775

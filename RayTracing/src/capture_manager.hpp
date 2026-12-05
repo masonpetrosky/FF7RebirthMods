@@ -23,7 +23,8 @@
 // submitted (ReShade's execute event, which comes before the submission) they are tied to that queue, and at the next
 // present we signal a fence on the queue; they are read once the fence has passed. Every buffer's state is tracked
 // per list (implicit promotion from COMMON at first use, explicit transitions after that).
-// A group is kept until the global slot it was seen in shows another group and it has not been seen since.
+// A group is kept until the global slot it was seen in shows another group and it has not been seen since; one with a
+// generation in use is kept out of view then too (build 50), until memory runs short or it has long been unseen.
 // Thread-safe: the game records command lists on several threads.
 // SPDX-License-Identifier: MIT
 
@@ -58,6 +59,13 @@ struct Settings {
   // Work that has waited this long for a pass that does not come (its group out of view) is only offered at the
   // surveys of every dispatch, and a rebuild waiting so no longer counts against max_rebuilding.
   uint32_t stuck_frames = 300;
+  // Build 50 (session 82: the doors' outdoor groups dropped while the camera looked away and built again when it
+  // turned back, our scene unfit for their first build's frames): a group with a generation in use whose global slot
+  // shows another (the game gives its slots to the groups in view) is kept, unseen, until it has been unseen
+  // keep_unseen_frames (0: dropped kReplacedFrames after, build 49's rule) or one of the buffers its generation holds
+  // (copies, work, soup, BLASes, mesh records, the masks' and the albedo's pools) has under keep_free_percent free or
+  // a group waited for room: then the kept group unseen the longest goes, one a present.
+  uint32_t keep_unseen_frames = 18000, keep_free_percent = 12;
   // BLAS builds recorded a frame, at most (at least one: a prefab larger than the triangle budget is built alone).
   uint32_t blas_builds_per_frame = 64, blas_triangles_per_frame = 1u << 19;  // ~1.5 ms of CPU at 64 builds
   // Masks of the environment's masked materials: slots of 32 KB in the pool (survey::kMaskSlotBytes). Session 30 held
@@ -373,6 +381,7 @@ class Manager {
     uint64_t arrays_changed = 0, cuts_recorded = 0, cuts_done = 0, sizes_done = 0, decodes_done = 0;
     uint64_t blas_built = 0, blas_triangles = 0;
     uint64_t groups_new = 0, groups_dropped = 0, checks = 0, check_skipped_touched = 0;
+    uint64_t kept_dropped_age = 0, kept_dropped_room = 0;  // build 50: kept groups dropped, unseen too long or for room
     uint64_t first_builds = 0, rebuilds = 0, rebuilds_done = 0, rebuilds_unchanged = 0;
     uint64_t uv_rebuilds = 0;  // UV-less generations in use found by a pass with the texture coordinates
     uint64_t shadow_decodes = 0;  // decodes run at a shadow mesh pass
@@ -460,6 +469,9 @@ class Manager {
   bool CopyOf(uint64_t fingerprint, PassKind kind, uint32_t array, uint32_t* offset, uint32_t* bytes);
   bool Ready(uint64_t fingerprint);  // a complete generation is in use
   size_t group_count();
+  uint32_t kept_groups();  // build 50: groups kept out of their global slots, unseen
+  // Build 50's keep_test: Settings::keep_unseen_frames and keep_free_percent changed between frames.
+  void SetKeep(uint32_t unseen_frames, uint32_t free_percent);
   uint32_t status_words_in_use();
   // Bytes allocated (quarantined ranges included) in the copies, work, soup (triangles), BLAS and scratch buffers.
   void InUse(uint64_t bytes[5]);
@@ -578,6 +590,7 @@ class Manager {
     void Tick(uint64_t frame);
     uint64_t free_bytes() const;
     uint64_t in_use() const { return total_ - free_bytes(); }
+    uint64_t total() const { return total_; }
 
    private:
     void Insert(const Range& range);
@@ -816,6 +829,17 @@ class Manager {
   void FreeGeneration(Generation& n);  // its own ranges and status words
   void Swap(Group& g);                 // the generation being built is complete: it replaces the one in use
   void Drop(Group& g);
+  // Build 50: a group's work found no room in a buffer (counted; a kept group goes at the next present).
+  void NoRoom() {
+    ++stats_.no_room;
+    short_of_room_ = true;
+  }
+  // Whether memory runs short for kept groups: a buffer a generation holds has under keep_free_percent free, or a
+  // group's work waited for room since the last present.
+  bool MemoryShort() const;
+  // Drops the groups whose global slot shows another group: those with nothing in use kReplacedFrames after, the
+  // kept ones as Settings::keep_unseen_frames says (build 50).
+  void DropReplaced();
   void Advance(Group& g);  // plans the building generation's next request once the previous one is done
   void PlanPrefabs(Group& g);
   void PlanRebuilds();
@@ -1294,6 +1318,10 @@ class Manager {
   std::unordered_map<ID3D12CommandQueue*, Queue> queues_;
   std::unordered_map<uint64_t, Group> groups_;
   std::unordered_map<uint32_t, uint64_t> globals_;  // global slot -> the group last seen there
+  // Build 50: the groups kept out of their slots at the last present's sweep, and whether a group's work waited for
+  // room since (NoRoom: a kept group then goes).
+  uint32_t kept_groups_ = 0;
+  bool short_of_room_ = false;
   uint64_t frame_ = 0;
   uint32_t builds_this_frame_ = 0, most_builds_ = 0;  // most_builds_: in a frame of this log window
   uint64_t triangles_this_frame_ = 0;

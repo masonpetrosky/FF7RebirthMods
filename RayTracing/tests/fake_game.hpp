@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <cstring>
 #include <map>
 #include <set>
 #include <sstream>
@@ -143,7 +144,8 @@ class FakeGame {
         if (!(ki == skip_kind && v.resource == skip_resource && v.element == skip_element))
           gpu.device->CreateShaderResourceView(buffers_[v.path], &srv, cpu);
       }
-      ID3D12Resource* globals = gpu.Upload(ReadFile(root / k.name / "globals.bin"));
+      globals_bytes_[ki] = ReadFile(root / k.name / "globals.bin");
+      ID3D12Resource* globals = gpu.Upload(globals_bytes_[ki]);
       keep_.push_back(globals);
       game.globals = globals->GetGPUVirtualAddress();
       if (k.kind == PassKind::kBase || k.kind == PassKind::kMasked || k.kind == PassKind::kAlbedo ||
@@ -159,6 +161,27 @@ class FakeGame {
       }
     }
     arena = {heap, increment, next, desc.NumDescriptors};
+    return true;
+  }
+
+  // A word of a pass's $Globals (0 when the pass has none, or past its end).
+  uint32_t GlobalsWord(PassKind kind, uint32_t offset) const {
+    const std::vector<uint8_t>& g = globals_bytes_[static_cast<int>(kind)];
+    uint32_t value = 0;
+    if (offset + 4 <= g.size()) memcpy(&value, g.data() + offset, 4);
+    return value;
+  }
+  // That word changed for the frames after (a new upload, bound in the pass's place; the old one kept): build 50's
+  // keep_test gives a chain's meshlet pass another chain's global slots (BatchableCountsParameters.y, +420), as the
+  // game gives its slots to the groups in view.
+  bool SetGlobalsWord(Gpu& gpu, PassKind kind, uint32_t offset, uint32_t value) {
+    const int ki = static_cast<int>(kind);
+    std::vector<uint8_t>& g = globals_bytes_[ki];
+    if (!has[ki] || offset + 4 > g.size()) return false;
+    memcpy(g.data() + offset, &value, 4);
+    ID3D12Resource* globals = gpu.Upload(g);
+    keep_.push_back(globals);
+    bindings[ki].globals = globals->GetGPUVirtualAddress();
     return true;
   }
 
@@ -287,6 +310,7 @@ class FakeGame {
 
   std::map<std::string, ID3D12Resource*> buffers_;
   std::vector<ID3D12Resource*> keep_;
+  std::vector<uint8_t> globals_bytes_[kPassKinds];  // per pass kind its $Globals as uploaded last
 };
 
 }  // namespace ff7rt::test

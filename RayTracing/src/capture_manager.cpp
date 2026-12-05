@@ -85,6 +85,50 @@ void Manager::Allocator::Tick(uint64_t frame) {
   quarantine_.resize(kept);
 }
 
+bool Manager::MemoryShort() const {
+  if (short_of_room_) return true;
+  for (const Allocator* a :
+       {&copies_alloc_, &work_alloc_, &soup_alloc_, &blas_alloc_, &records_alloc_, &mask_alloc_, &albedo_alloc_})
+    if (a->total() != 0 && a->free_bytes() * 100 < a->total() * settings_.keep_free_percent) return true;
+  return false;
+}
+
+void Manager::DropReplaced() {
+  uint64_t oldest = 0;  // the kept group unseen the longest
+  uint64_t oldest_frame = ~uint64_t{0};
+  kept_groups_ = 0;
+  for (auto it = groups_.begin(); it != groups_.end();) {
+    Group& g = it->second;
+    if (g.replaced_frame == 0 || frame_ - g.last_frame < kReplacedFrames ||
+        frame_ - g.replaced_frame < kReplacedFrames) {
+      ++it;
+      continue;
+    }
+    if (g.active.stage == Stage::kComplete) {
+      if (frame_ - g.last_frame < settings_.keep_unseen_frames) {
+        ++kept_groups_;
+        if (g.last_frame < oldest_frame) {
+          oldest_frame = g.last_frame;
+          oldest = it->first;
+        }
+        ++it;
+        continue;
+      }
+      stats_.kept_dropped_age += settings_.keep_unseen_frames != 0;
+    }
+    Drop(g);
+    it = groups_.erase(it);
+  }
+  if (kept_groups_ != 0 && MemoryShort()) {
+    const auto it = groups_.find(oldest);
+    Drop(it->second);
+    groups_.erase(it);
+    --kept_groups_;
+    ++stats_.kept_dropped_room;
+  }
+  short_of_room_ = false;
+}
+
 uint64_t Manager::Allocator::free_bytes() const {
   uint64_t n = 0;
   for (const Range& r : free_) n += r.bytes;
@@ -1504,15 +1548,7 @@ void Manager::AtPresent() {
     a->Tick(frame_);
   copy_words_.Tick(frame_);
   work_words_.Tick(frame_);
-  for (auto it = groups_.begin(); it != groups_.end();) {
-    Group& g = it->second;
-    if (g.replaced_frame == 0 || frame_ - g.last_frame < kReplacedFrames || frame_ - g.replaced_frame < kReplacedFrames) {
-      ++it;
-      continue;
-    }
-    Drop(g);
-    it = groups_.erase(it);
-  }
+  DropReplaced();
   for (auto& [fp, g] : groups_) Advance(g);
   PlanRebuilds();
   if (++presents_since_sweep_ >= kSectionSweepPresents) {
@@ -1544,7 +1580,8 @@ std::vector<std::string> Manager::Report() {
   const auto d = [](uint64_t a, uint64_t b) { return static_cast<unsigned long long>(a - b); };
   char line[1400];
   snprintf(line, sizeof(line),
-           "Capture: %zu groups (%llu new, %llu dropped), %u in use, %u building (%u of them rebuilds); %.2f M "
+           "Capture: %zu groups (%llu new, %llu dropped; kept out of their slots %u, dropped from them unseen too "
+           "long %llu, for room %llu), %u in use, %u building (%u of them rebuilds); %.2f M "
            "triangles in use, BLASes %.0f MB; in use: copies %.1f of %u MB, work %.1f of %u MB, soup %.0f of %u MB, "
            "BLAS memory %.0f of %llu MB, status words %u; UV-less in use %u. This window: surveys culling %llu, LOD "
            "%llu, meshlet %llu, base %llu, shadow mesh %llu (decodes there %llu); rebuilt for their UVs %llu; copy "
@@ -1553,7 +1590,8 @@ std::vector<std::string> Manager::Report() {
            "word %llu, arrays changed %llu); cuts %llu of %llu recorded, sizes %llu, decodes %llu, BLAS builds %llu "
            "(%.2f M triangles, most in a frame %u), checks %llu (skipped, depth touched: %llu); records read %llu "
            "(stale %llu, no free slot %llu, never submitted %llu).",
-           groups_.size(), d(n.groups_new, o.groups_new), d(n.groups_dropped, o.groups_dropped), complete, building,
+           groups_.size(), d(n.groups_new, o.groups_new), d(n.groups_dropped, o.groups_dropped), kept_groups_,
+           d(n.kept_dropped_age, o.kept_dropped_age), d(n.kept_dropped_room, o.kept_dropped_room), complete, building,
            rebuilding, triangles / 1e6, blas_bytes / 1048576.0,
            (copies_bytes_ - kStatusBytes - copies_alloc_.free_bytes()) / 1048576.0, copies_bytes_ >> 20,
            (work_bytes_ - kStatusBytes - work_alloc_.free_bytes()) / 1048576.0, work_bytes_ >> 20,

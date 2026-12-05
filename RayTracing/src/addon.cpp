@@ -703,6 +703,24 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       g_sky_fitted = true;
     }
   }
+  // Build 50: each time our scene stops or starts fitting the view (scene_fit.hpp; session 82's doors: the window's
+  // counts alone did not say what failed), a line with that judgement's points, at most 20 a log window.
+  static uint32_t fit_logged = 0, fit_flips = 0;  // the verdict last logged; lines this window
+  {
+    ff7rt::scene_fit::Counts fit;
+    if (g_fit_ready && ff7rt::scene_fit::Read(&fit) && fit.verdict != fit_logged) {
+      fit_logged = fit.verdict;
+      if (++fit_flips <= 20) {
+        char flip[256];
+        snprintf(flip, sizeof(flip),
+                 "Our scene %s fitting the view: of %u points nearer than 100 m, ours within 1%% %u, nearer %u, "
+                 "farther %u, no hit %u.",
+                 fit.verdict != 0 ? "stopped" : "started", fit.points, fit.within, fit.nearer, fit.farther,
+                 fit.no_hit);
+        Log(reshade::log::level::info, flip);
+      }
+    }
+  }
   const uint64_t now = Now();
   const double seconds = (now - window_start) / frequency;
   if (seconds < g_log_seconds) return;
@@ -1051,6 +1069,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   window_start = now;
   last_frames = frames;
   last_callback_ticks = ticks;
+  fit_flips = 0;
 }
 
 void Initialize(HMODULE module) {

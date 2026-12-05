@@ -1746,6 +1746,70 @@ shadowed pixels lit in the game, past check 1's 6%) and the bar's other 15 shado
   masked): the characters' contact 0.894x and skin's noise 0.062/0.103/0.178 as before, every bounce against the
   reference +0.265 at the median (was +0.278), the darkest tenth 1.679 (1.707); the probe checks' FAILs as before.
 
+*Session 82 (2026-12-05, build 49; `captures/session82/`: `spot/` the capture, the log's windows from 15:28).* At the
+bar's rail the capture sequence with a fifth step, the game's AO and ambient light (`game:1:240:ao=0,gi=0`), then a
+run round The Hold's bar, in and out of its doors.
+- Contact shading (`spot/`, one frame a step; 9 x 9 means of the light, with over without): the floor darker beyond
+  the A/A pair's spread (both over both again: 6.2% of pixels below 0.9x, 2.8% below 0.7x; both over none 20.8% and
+  8.7%; the environment's alone 16.9% and 7.0%): a soft dark patch beside and under each of Cloud's soles (none: the
+  floor round the boots evenly lit; the game's: a thin dark line under the right sole), the floor along the sofas'
+  bases, slightly under the stools. The characters' own contact cannot be read from these frames (they move between
+  the steps, past the A/A spread on every character). The user's eye on it: not given.
+- The cost at the spot: our GPU time 13.9 ms, the pixel light 7.2 (session 81 at the rail: 11.9 and 5.1), nearly all
+  of it the characters' and detail pixels' own (3.6 ms, was 1.44): build 49's characters' contact costs about 2.2 ms
+  here, past its +0.94 offline (8760, 17% of the view people). After the run, at the doors: 15.2-15.4 ms, the pixel
+  light 8.0-8.1, the characters' 4.6-4.7.
+- The lamps (build 47): no lamp's light switches now (up to 70 fading in and 67 out a window while running, 512 kept).
+- But the user: "there is still noticeable light changes. It's most noticeable when I run outside like transitioning
+  from outside to inside and vice versa causes a big instant shift"; with the label on, "it does say 'our scene does
+  not fit it'"; with F2 (the game's ambient light) "I don't think there's a noticeable shift like that"; and "it
+  matters when I run the other direction and then when I turn around and look outside". The log: the scene judged not
+  to fit on 36, 26, 15 and 28 frames in four windows of the run (3.5% of its frames; session 39 asked 1% at most), and
+  in each of them, or the next, outdoor groups dropped and built again from scratch ("New group" 2a35aa6f1c29b8e1 at
+  15:30:00, 15:30:20 (global 18), 15:30:35 (global 17), 15:30:55 (global 18); 5c47a88253685385 at 15:30:05, 15:30:35,
+  15:31:00; 5dec8bd66bdd0d37 twice): the game's global slots go to the groups in view, a group whose slot shows another
+  and unseen for `kReplacedFrames` (120 frames) is dropped (`capture_manager.cpp`), so turning back to the doors finds
+  the outdoor groups gone from our scene for their first build's frames, the fit falls under 80%, and the sun shadows,
+  AO and ambient light switch to the game's in one frame and back in one frame. The palm fronds by the doors in front of
+  the camera (check 30: the game dithers them out near the camera, ours solid at 0.3 m, 14.5% of the points nearer)
+  brought one check to 85% within: under the band's 80% neither alone; left as it is.
+
+*Build 50 (brief, 2026-12-05): a group out of view stays in our scene.* Session 82's instant shifts at the doors.
+- A complete group (a generation in use) whose global slot shows another group is kept, unseen, with all it holds
+  (its copies, soup, BLASes, records, masks and albedo): out of view is no reason to leave the scene (its scenery
+  casts shadows and bounces light, and comes back into view), as stage 1 meant ("kept until its global slot shows
+  another group or memory runs short", `docs/recon.md`, capture session 1). Seen again in any slot, it is in use from
+  that frame: nothing to copy, cut or build.
+- It goes when memory runs short: while any of the capture's buffers (copies, work, soup, BLASes, mesh records, the
+  masks' and the albedo's pools) has under `keep_free_percent` (12.5%) free, the kept group unseen the longest goes,
+  one a present; or once unseen `keep_unseen_frames` (18,000, five minutes at 60 fps). A group never complete whose
+  slot shows another goes after `kReplacedFrames` unseen as before (it holds nothing in use).
+- The log: the Capture line counts the kept groups (out of their slots) and those dropped for room or age; a line
+  each time the scene stops or starts fitting the view (at most 20 a window), with that judgement's points: within,
+  nearer, farther, no hit (session 82 had only the window's counts).
+- Checks (offline, GPU-based validation): (1) `keep_test` on the bar's scene (8760, its six chains): chain 2298's
+  groups complete, then the chain left out of the frames (its groups unseen) and chain 2200's meshlet pass given 2298's
+  global slots (the game's slot reuse): 300 frames on, every 2298 group still in use (with build 49's rule each
+  dropped at 120 frames: the same test with `keep_unseen_frames` 0 shows it), its BLASes the same; the chain back in
+  the frames and 2200 back in its own slots: 2298's groups in use from the first frame, no group new, no copy, cut or
+  BLAS build; (2) with `keep_free_percent` 100 (memory always short) the kept groups go one a present, the longest
+  unseen first, never one in view; with `keep_unseen_frames` 400, at 400 frames; (3) the suite prints what it printed
+  but the Capture line's new counts.
+- In game (session 83): running round The Hold's bar, in and out of its doors and turning back to them, no instant
+  shift; the scene fitting on at least 99% of the frames; the flip lines naming what does not fit if any; the depth
+  check's nearer share as before (a kept group where the game shows something else would stand in front of it); the
+  capture's memory under its budgets.
+- Built (2026-12-05): `Manager::DropReplaced` (the present's sweep), `MemoryShort`, `NoRoom` (a group's copy, cut,
+  size, decode, records or BLAS waiting for room; the BLAS build's scratch, which no group holds, not), the Capture
+  line's kept groups and those dropped for age and room, the flip lines (`addon.cpp`, OnPresent);
+  `keep_free_percent` 12 (not 12.5). Checks: (1) and (2) `keep_test` (`tools/keep_f8760.sh`), PASSED, 14 s: A the
+  group (2a35aa6f1c29b8e1, global 17; chain 2200's meshlet pass given slot 17) in use through 300 frames out of view
+  with the same generation and BLASes, kept 1; back in view nothing new, cut or built; B with build 49's rule dropped
+  122 frames out of view and, back in view, in use again 12 frames later (built again as new: the frames session 82
+  went without our light, 15-36 there); C with chain 2075 out of view 50 frames earlier (its 3 groups' slots given to
+  chain 2298's) 4 kept, then for room one a present, 2438's last, the 12 groups in view in use throughout; D kept 300
+  frames, dropped at 400 for age. Under GBV too. (3) The suite with GBV: all 28 pass; the baseline differs in the Capture line's wording alone, and keep_test is new; saved.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

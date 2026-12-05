@@ -4,9 +4,16 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
-- **Installed in the game:** build 49 (see `git log`) since 2026-12-05, with session 82's ini (session 81's with its
-  `DumpFolder` for session 82 and the capture sequence contact shading on both, the environment's alone (build 48),
-  none, both). Install record and undo: `..\README.md`.
+- **Installed in the game:** build 50 (see `git log`) since 2026-12-05, with session 83's ini (session 82's with its
+  `DumpFolder` for session 83; its capture sequence contact shading on both, the environment's alone (build 48), none,
+  both, then the game's AO and ambient light). Install record and undo: `..\README.md`.
+- **Build 50:** a group out of view stays in our scene: one with a generation in use whose global slot shows another
+  group is kept unseen (session 82: the doors' outdoor groups were dropped 2 s after the camera looked away and built
+  again when it turned back, our scene unfit meanwhile and the light switching to the game's and back in one frame
+  each); it goes when memory runs short (the longest unseen first) or after 18,000 frames unseen. The log names each
+  time the scene stops or starts fitting the view. Offline (`keep_test`, the bar's 8760): kept 300 frames out of view
+  and in use from the first frame back; with build 49's rule dropped at 122 frames, 12 frames to come back.
+  `docs/plan.md`, "Build 50".
 - **Build 49:** contact shading on the characters too (`RrFormContact` a mask, default 3: 1 the environment's pixels,
   2 the characters'; the capturer's `contact` toggle 0-3): an arm by the body, a seated person's lap, a chin over the
   neck shaded. The characters' open directions estimated apart from their closed ones (`RrCharacterOpenTests`, 0: 24
@@ -34,16 +41,18 @@ name, a build or session number) and read only the part you need.
   pixel time their sum as before), to find session 72's +1.4 ms with Tier 2 (`docs/plan.md`, after "Session 78").
 - **Build 43:** the faces cast our shadows behind a test key (`FaceShadows`, off by default): the skinned sections the
   game casts nothing with take kCasters while they are taken every frame (`docs/plan.md`, after "Session 77").
-- **Next:** session 82 (build 49): at the bar's rail spot (session 81's end) the capture sequence (contact 3, 1, 0, 3;
-  `tools/capture_run.py`, then `tools/frame_capture.py`) and the user's eye on Cloud's feet, the chairs and the seated
-  people; then running round The Hold's bar: no lamp's light popping (build 47), the cost as build 46's plus build
-  49's (`tools/log_timeline.py`). Tier 2 itself costs 0.09-0.14 ms (session 79); it ships on once the man's missing
-  floor shadow is understood (not his caster flag: he casts in session 74's check images).
+- **Next:** session 83 (build 50): running round The Hold's bar, in and out of its doors and turning back to them: no
+  instant shift, the scene fitting on 99% of frames or more (the window lines), the flip lines saying what fails if
+  anything does, the depth check's nearer share as before, the capture's memory under its budgets. Then build 49's
+  cost: the characters' contact about 2.2 ms at the bar's rail in session 82 (the characters' and detail pixels' own
+  1.44 -> 3.62 ms), past its +0.94 offline. Tier 2 itself costs 0.09-0.14 ms (session 79); it ships on once the man's
+  missing floor shadow is understood (not his caster flag: he casts in session 74's check images).
 - **The bar's offline scene (8760)** cuts its masked plants since 2026-12-05 (`KalmScene::CaptureMasks`); its numbers
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
 - **After that:** the indoor cost (crowded hallway 43-47 fps at 4K, our passes ~10.6 ms of the GPU frame), then
   the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game session:** 81 (2026-12-05, build 46): the user ran round The Hold's bar: the lamps' cost settled
-  (the pixel pass 2.6-5.6 ms with 512 kept; build 45's walk 8.27), but lamps' light popped as the kept list switched
-  it at once (build 47); at its end Cloud's feet and the chairs looked ungrounded (contact shading, above).
+- **Last in-game session:** 82 (2026-12-05, build 49): contact shading at the bar's rail (the floor darker under
+  Cloud's soles, along the sofas' bases, under the stools; the characters' own not readable from the frames; the
+  user's eye not given); running round the bar the lamps fade as they should, but going in and out of the doors "a big
+  instant shift": the scene unfit while dropped outdoor groups were built again (build 50).

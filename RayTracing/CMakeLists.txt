@@ -323,6 +323,10 @@ gpu_test(manager_test tests/manager_test.cpp ${MANAGER_TEST_SOURCES})
 # masks captured at its masked prepass, and the check against the frame's depth with and without them.
 gpu_test(masked_scene_test tests/masked_scene_test.cpp ${MANAGER_TEST_SOURCES})
 
+# Offline check of build 50 on The Hold's bar capture 8760 (tests/keep_test.cpp): a group out of view, its global slot
+# given to another group, stays in our scene (and goes when memory runs short or after keep_unseen_frames).
+gpu_test(keep_test tests/keep_test.cpp ${MANAGER_TEST_SOURCES})
+
 # Offline check of a group whose prefabs have no LOD hierarchy, built without the LOD pass (tests/flat_group_test.cpp,
 # session 31): the cruise ship's group from capture 7739, copied, cut flat, decoded and given its BLASes.
 gpu_test(flat_group_test tests/flat_group_test.cpp ${MANAGER_TEST_SOURCES})

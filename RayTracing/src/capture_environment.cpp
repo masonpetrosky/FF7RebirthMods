@@ -32,7 +32,7 @@ bool Manager::PlanCopy(Group& g, PassKind kind, uint32_t mask) {
     const uint64_t bytes = uint64_t{g.counts[k][a]} * survey::DwordsPerElement(kind, a) * 4;
     if (bytes > copies_bytes_ || !copies_alloc_.Allocate(static_cast<uint32_t>(bytes), &ranges[a])) {
       for (uint32_t b = 0; b < a; ++b) copies_alloc_.FreeNow(ranges[b]);
-      ++stats_.no_room;
+      NoRoom();
       return false;
     }
     r.destinations[a] = ranges[a].offset;
@@ -160,12 +160,12 @@ void Manager::Advance(Group& g) {
       uint32_t word = kNoWord;
       if (uint64_t{4} * meshes > work_bytes_ || uint64_t{4} * entries > work_bytes_ ||
           !work_alloc_.Allocate(4 * meshes, &triangles)) {
-        ++stats_.no_room;
+        NoRoom();
         return;
       }
       if (!work_alloc_.Allocate(4 * entries, &offsets)) {
         work_alloc_.FreeNow(triangles);
-        ++stats_.no_room;
+        NoRoom();
         return;
       }
       if (!work_words_.Take(&word)) {
@@ -203,12 +203,12 @@ void Manager::Advance(Group& g) {
       Range soup, base;
       uint32_t word = kNoWord;
       if (total > soup_triangles_ || !soup_alloc_.Allocate(static_cast<uint32_t>(total), &soup)) {
-        ++stats_.no_room;
+        NoRoom();
         return;
       }
       if (!work_alloc_.Allocate(4 * meshes, &base)) {
         soup_alloc_.FreeNow(soup);
-        ++stats_.no_room;
+        NoRoom();
         return;
       }
       if (!work_words_.Take(&word)) {
@@ -643,12 +643,12 @@ void Manager::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWork* wor
     Range runs, entries;
     if (uint64_t{16} * in.mesh_count > work_bytes_ || uint64_t{8} * capacity > work_bytes_ ||
         !work_alloc_.Allocate(16 * in.mesh_count, &runs)) {
-      ++stats_.no_room;
+      NoRoom();
       return;
     }
     if (!work_alloc_.Allocate(8 * capacity, &entries)) {
       work_alloc_.FreeNow(runs);
-      ++stats_.no_room;
+      NoRoom();
       return;
     }
     n.runs = runs;
@@ -739,14 +739,14 @@ void Manager::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
       Range blas, scratch;
       if (info.ResultDataMaxSizeInBytes > blas_bytes_ ||
           !blas_alloc_.Allocate(static_cast<uint32_t>(info.ResultDataMaxSizeInBytes), &blas)) {
-        ++stats_.no_room;
+        NoRoom();
         stop = true;
         break;
       }
       if (info.ScratchDataSizeInBytes > scratch_bytes_ ||
           !scratch_alloc_.Allocate(static_cast<uint32_t>(info.ScratchDataSizeInBytes), &scratch)) {
         blas_alloc_.FreeNow(blas);
-        ++stats_.no_room;
+        ++stats_.no_room;  // the build's scratch: no group holds it
         stop = true;
         break;
       }
@@ -1123,6 +1123,17 @@ bool Manager::Ready(uint64_t fingerprint) {
 size_t Manager::group_count() {
   std::lock_guard lock(mutex_);
   return groups_.size();
+}
+
+uint32_t Manager::kept_groups() {
+  std::lock_guard lock(mutex_);
+  return kept_groups_;
+}
+
+void Manager::SetKeep(uint32_t unseen_frames, uint32_t free_percent) {
+  std::lock_guard lock(mutex_);
+  settings_.keep_unseen_frames = unseen_frames;
+  settings_.keep_free_percent = free_percent;
 }
 
 }  // namespace ff7rt::capture
