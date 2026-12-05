@@ -56,3 +56,7 @@ Same rules as FF7RebirthMods: the game locks loaded add-ons, so files in its Win
 closed and a backup in `..\..\Backups\FF7Rebirth\YYYY-MM-DD-before-<change>\`; installs and in-game tests need the
 user's OK and their "ready". Check the keys already taken before adding one. `tools/session_summary.py` reads a
 session's ReShade.log, one line per log window (passes, checks, scenes, GPU and CPU time).
+Before tuning a path for pixels the game shows wrong, check in game that those pixels take it: the RR form's views
+(F24, the character pixels white) and the depth check images show what our scene holds there. Builds 40 and 41 tuned
+the characters' path for faces that were not in our scene at all (session 76): a capture without `casters.txt` (8760)
+takes every section as a caster offline, so its tests hold sections the game's non-caster rules leave out in game.
