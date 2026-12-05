@@ -1406,6 +1406,26 @@ bake's floor off). The game was closed before a third (F21).
   blonde one stays smooth either way: not the floor.
 - Next: build 42, the skinned non-casters in our scene (kDynamic, without kCasters: the shadows still the game's).
 
+*Build 42 (2026-12-05): every face in the scene.* The base pass's skinned sections that cast nothing in the game are
+taken every frame (`capture::Manager::SetWantNonCasterSkinned`, on with the frame's scene in the add-on), each its own
+instance without kCasters, as a check's frame takes them: the RR form's character test (`IsCharacterSurface`,
+kDynamic) finds those faces, our reflections (which see characters with every bit) show them, and the sun's, the
+lamps' and the AO's rays (kCasters) and the probes' (kStatic) are as before. One rule says what a draw's section is
+taken for (`Manager::TakesDraw`, the add-on's draw recording and the manager's two passes over the draws). A section
+taken as a kind of non-caster wanted every frame ages in frames as a caster does (`Section::caster`), no longer in
+checks, which may never come: before, the non-casting props (session 68), wanted every frame, were dropped only by
+checks.
+- `sun_shadow_test`, scenario 13 (Kalm, its casters list): with them wanted a frame's scene 45,282 instances (the
+  casters' 45,222, a check's 45,295: the 13 between are the non-casting props), the shadows the compute form's on every
+  pixel; switched off, 60 sections dropped and the scene the casters' again. Mutation checks, each failing it: the
+  skinned ones not taken every frame (the scene 45,222), taken but aging in checks (none dropped).
+- The suite (`tools/run_tests.sh --gbv`): 27 of 27; every output line for line as the baseline but scenario 13's.
+- Next (session 77, build 42): at The Hold's bar an F24 orbit (`orbit_session.py <out> --toggle charview=0x87`): every
+  head white; the brown-haired bartender's face as smooth as the blonde one's in session 76's turn
+  (`captures/session76/orbit_charview`); the log's characters and props GPU time against session 76's 0.93-0.96 ms. Then
+  an RrFarKey orbit (`--toggle rays40=0xDF`) on the faces: session 75 measured build 41 on faces off its path, so
+  whether its +0.5 ms shows is still open.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

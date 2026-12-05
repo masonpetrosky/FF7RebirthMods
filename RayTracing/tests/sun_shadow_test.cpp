@@ -1150,6 +1150,43 @@ int main(int argc, char** argv) {
         check(ran[1] && instances[1] == a_frame && differ[1] == 0,
               "a late list alone: a section built from its slots before it ran is not sound: " + frames_why);
       }
+
+      // 13. Build 42 (session 76): the skinned sections that cast nothing in the game (Kalm's faces, eyes and lashes
+      // among them) wanted every frame, as the add-on wants them (SetWantNonCasterSkinned): a frame's scene holds them
+      // too, an instance each, and not the props that cast nothing; the sun's rays ask for kCasters, which they lack, so
+      // the shadows are the compute form's. Switched off again they age in frames, as the casters do (not in checks,
+      // which may never come): dropped once not taken for kSectionUnseenFrames, and a frame's scene is the casters' again.
+      {
+        manager.SetWantNonCasterSkinned(true);
+        for (int i = 0; i < 4; ++i) frames.Run();  // built (a frame's build budget may spread them over frames)
+        const uint32_t with_skinned = environment + draws.BatchInstances({{0, draws.draws.size()}}, false, true);
+        const uint32_t f14 = frames.game_frame++;
+        Recorded a;
+        record(true, ~size_t{0}, f14, &a, view_a);
+        submit({&a});
+        light_frame(0, f14);
+        present();
+        manager.SetWantNonCasterSkinned(false);
+        const ff7rt::capture::Manager::Stats before = stats();
+        for (int i = 0; i < 160; ++i) frames.Run();  // not taken for kSectionUnseenFrames and a sweep after: dropped
+        const ff7rt::capture::Manager::Stats after = stats();
+        const uint32_t f15 = frames.game_frame++;
+        Recorded b;
+        record(true, ~size_t{0}, f15, &b, view_a);
+        submit({&b});
+        light_frame(1, f15);
+        present();
+        std::printf("the skinned non-casters wanted every frame (build 42): the scene %u instances (a frame's with them "
+                    "%u, without them %u, a check's %u); it differs from the compute form on %llu pixels; switched off, "
+                    "sections dropped %llu, then the scene %u, differing on %llu pixels\n",
+                    instances[0], with_skinned, a_frame, a_check_frame, static_cast<unsigned long long>(differ[0]),
+                    static_cast<unsigned long long>(after.sections_dropped - before.sections_dropped), instances[1],
+                    static_cast<unsigned long long>(differ[1]));
+        check(ran[0] && with_skinned > a_frame && instances[0] == with_skinned && differ[0] == 0,
+              "the skinned non-casters wanted every frame: the scene misses them, or the shadows differ: " + frames_why);
+        check(ran[1] && after.sections_dropped > before.sections_dropped && instances[1] == a_frame && differ[1] == 0,
+              "the skinned non-casters switched off: not dropped, or the scene or the shadows differ: " + frames_why);
+      }
       b_view->Release();
     }
   }

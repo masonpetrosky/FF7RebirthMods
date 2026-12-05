@@ -809,7 +809,9 @@ void ResolveBuffer(CommandListData::VertexBuffer& vb) {
 
 // A skinned or GPU scene draw of the base pass, or of a shadow pass (`shadow`: a caster, maybe out of view), in a frame
 // whose draws are wanted: what our passes need, all of it checked against the buffers' sizes (our root views have no
-// bounds checks). A base pass section that casts nothing in the game is taken only for a check (WantsNonCasters).
+// bounds checks). A base pass section that casts nothing in the game is taken for a check (WantsNonCasters), or every
+// frame when its kind is wanted so (capture::Manager::TakesDraw: the non-casting props for reflections, the skinned ones
+// for the characters' faces).
 void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_count, uint32_t instance_count,
                 uint32_t first_index, int32_t vertex_offset, uint32_t first_instance, bool shadow) {
   const Timer timer(kCbDraw);
@@ -840,7 +842,7 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
   const uint8_t caster = shadow && !may_mask ? kCastsBit : CasterFlags(r.section);
   r.shadow = shadow;
   r.casts = shadow || (caster & kCastsBit) != 0;
-  if (!r.casts && !g_manager.WantsNonCasters() && (r.skinned || !g_manager.WantsNonCasterProps())) {
+  if (!g_manager.TakesDraw(r.casts, r.skinned)) {
     ++g_draws_noncasting_left_out;
     return;
   }

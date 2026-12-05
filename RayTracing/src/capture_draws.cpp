@@ -62,7 +62,7 @@ void Manager::StageDrawsPrep(ListWork* work) {
       ++stats_.draws_other_view;
       continue;
     }
-    if (!d.casts && !noncasters_wanted_ && (d.skinned || !noncaster_props_wanted_)) {
+    if (!TakesDraw(d.casts, d.skinned)) {
       ++stats_.draws_noncasting_left_out;
       continue;
     }
@@ -395,7 +395,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       continue;
     }
     stats_.draws_shadow += d.shadow;
-    if (!d.casts && !noncasters_wanted_ && (d.skinned || !noncaster_props_wanted_)) {
+    if (!TakesDraw(d.casts, d.skinned)) {
       ++stats_.draws_noncasting_left_out;
       continue;
     }
@@ -459,7 +459,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     }
     Section& s = sections_[key];
     s.last = draw_frames_;
-    s.caster = d.casts;
+    s.caster = d.casts || EveryFrame(d.skinned);
     if (!d.casts) s.last_check = check_serial_;
     // Its mesh record (alpha.hlsli: a masked section's UVs and mask; stage 4: every section's albedo record beside
     // it), one for as long as the section is kept. Without room its instance names none: drawn opaque, no albedo.
@@ -1034,8 +1034,8 @@ void Manager::UndoBuild(Section& s, bool fresh) {
 }
 
 // Sections not drawn in the last kSectionUnseenFrames frames whose draws were processed (draw_frames_), or, for one the
-// game does not cast with (drawn for checks alone), in the last kNonCasterUnseenChecks checks: their triangles, BLAS
-// and record freed (after the quarantine).
+// game does not cast with that was last taken for a check alone (not wanted every frame: Section::caster), in the last
+// kNonCasterUnseenChecks checks: their triangles, BLAS and record freed (after the quarantine).
 void Manager::DropSections() {
   for (auto it = sections_.begin(); it != sections_.end();) {
     Section& s = it->second;

@@ -406,6 +406,7 @@ void OnInitDevice(device* dev) {
       SceneOnForOurs();
       if (g_settings.frame_scene) {
         g_manager.SetWantNonCasterProps(g_reflections_enabled && g_emissive_reflections.load(std::memory_order_relaxed));
+        g_manager.SetWantNonCasterSkinned(true);  // build 42: every face in the scene (session 76)
         std::string pass_error;
         std::lock_guard lock(g_screen_mutex);
         if (g_screen_pass.Initialize(native, &pass_error))

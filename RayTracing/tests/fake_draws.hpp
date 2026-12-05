@@ -292,18 +292,19 @@ class FakeDraws {
   }
 
   // The character and prop instances a batch makes of these draws in lists (first draw and count, in the batch's
-  // order), with the non-casters (a check's frame) or not. Build 3 (5d): a character's sections drawn with its
-  // Primitive buffer as casters make one instance with the others in the list its first is in, and one each in
-  // another list; a section drawn again in its frame (its Primitive buffer and section) counts once; a prop's draw
-  // its instances.
-  uint32_t BatchInstances(const std::vector<std::pair<size_t, size_t>>& lists, bool noncasters) const {
+  // order), with the non-casters (a check's frame), with the skinned ones alone (build 42: wanted every frame), or
+  // with none. Build 3 (5d): a character's sections drawn with its Primitive buffer as casters make one instance with
+  // the others in the list its first is in, and one each in another list; a section drawn again in its frame (its
+  // Primitive buffer and section) counts once; a prop's draw its instances.
+  uint32_t BatchInstances(const std::vector<std::pair<size_t, size_t>>& lists, bool noncasters,
+                          bool skinned_noncasters = false) const {
     std::map<uint64_t, size_t> character_list;
     std::set<std::pair<uint64_t, uint64_t>> taken;
     uint32_t n = 0;
     for (size_t l = 0; l < lists.size(); ++l)
       for (size_t i = lists[l].first; i < draws.size() && i < lists[l].first + lists[l].second; ++i) {
         const capture::DrawRecord d = Record(draws[i]);
-        if (!d.casts && !noncasters) continue;
+        if (!d.casts && !noncasters && !(skinned_noncasters && d.skinned)) continue;
         if (!d.skinned) {
           n += draws[i].instance_count;
           continue;

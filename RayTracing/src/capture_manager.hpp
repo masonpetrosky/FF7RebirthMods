@@ -255,6 +255,18 @@ class Manager {
   // for reflections and emissive learning without kCasters (sun/AO ignore them).
   void SetWantNonCasterProps(bool want) { noncaster_props_wanted_.store(want, std::memory_order_relaxed); }
   bool WantsNonCasterProps() const { return noncaster_props_wanted_.load(std::memory_order_relaxed); }
+  // Build 42 (session 76): the skinned sections that cast no shadow (the heads, eyes and lashes of characters whose
+  // heads the game leaves out of its shadow maps) kept every frame without kCasters, so the RR form's character test
+  // (IsCharacterSurface, kDynamic) finds those faces and our reflections show them; the shadows stay the game's.
+  void SetWantNonCasterSkinned(bool want) { noncaster_skinned_wanted_.store(want, std::memory_order_relaxed); }
+  // Whether a draw's section is taken now: a caster always; one that casts nothing in the game in a check's frames, or
+  // every frame when its kind (skinned or a prop) is wanted so.
+  bool TakesDraw(bool casts, bool skinned) const {
+    return casts || noncasters_wanted_.load(std::memory_order_relaxed) || EveryFrame(skinned);
+  }
+  bool EveryFrame(bool skinned) const {
+    return (skinned ? noncaster_skinned_wanted_ : noncaster_props_wanted_).load(std::memory_order_relaxed);
+  }
   // Such a draw, for its geometry, a BLAS and its instances: kept at the list's close for its view's batch (build 3
   // (5b)), or processed then when its view's scene is already recorded.
   void AtDraw(ListWork* work, const DrawRecord& record) {
@@ -1028,8 +1040,8 @@ class Manager {
     uint32_t uses = 0;           // the frames it was taken in since it was last built
     uint32_t rebuild_after = 0;  // ... after how many it is due to be built again
     uint64_t last = 0;      // the draw frame (draw_frames_) it was last drawn in
-    // Whether the game casts with it; one that does not is drawn for checks alone, so it ages in checks: the check
-    // (check_serial_) it was last drawn in.
+    // Whether it ages in frames: the game casts with it, or it was last taken as a kind of non-caster wanted every frame
+    // (EveryFrame). One taken for checks alone ages in checks: the check (check_serial_) it was last drawn in.
     bool caster = true;
     uint64_t last_check = 0;
     // The list that last built its BLAS (a draw slot and its use): until it is submitted no other list uses that BLAS
@@ -1279,6 +1291,7 @@ class Manager {
   std::atomic<bool> draws_wanted_{false};
   std::atomic<bool> noncasters_wanted_{false};
   std::atomic<bool> noncaster_props_wanted_{false};
+  std::atomic<bool> noncaster_skinned_wanted_{false};
   // The first View frame index a check may sample since it was asked for: two past the newest submitted then, so
   // that every list of that frame closed with the non-casters wanted. kNoWord: none asked, or frames not known.
   uint32_t check_first_frame_ = 0xFFFFFFFFu;
