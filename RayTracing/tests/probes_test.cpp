@@ -181,6 +181,11 @@ int main(int argc, char** argv) {
   // "Reflections indoors": capture 9367's lamp-lit room); without it the day has no lamps.
   std::string day_lamps_dir;
   uint32_t lamp_copies = 1;  // --lamp-copies <k>: check 4's cost with the lamps given k times (at most 64)
+  // --gone-lamps <k> (build 45): the day's lamps given with k copies of each gone beside them (no colour, marked, 3 m
+  // over), as the kept list gives the lamps lately gone (session 79: 180 beside 219 after the walk down to The Hold's
+  // bar); --gone-live: those copies with a colour of 1e-20 instead, live in the grid as every lamp was before build 45.
+  uint32_t gone_lamps = 0;
+  bool gone_live = false;
   bool adaptive = ff7rt::probes::Settings{}.adaptive_hysteresis;  // --fixed-hysteresis: build 6's
   bool one_bounce_diagnosis = false;  // --one-bounce-diagnosis: probes build 7's checks with one bounce (a diagnosis)
   bool gather = false;  // --gather: the screen probes' brief's step 1, reported beside the probes' own light
@@ -301,6 +306,9 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--day-lamps" && i + 1 < argc) day_lamps_dir = argv[++i];
     if (std::string(argv[i]) == "--lamp-copies" && i + 1 < argc)
       lamp_copies = static_cast<uint32_t>(std::max(1, std::atoi(argv[++i])));
+    if (std::string(argv[i]) == "--gone-lamps" && i + 1 < argc)
+      gone_lamps = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
+    if (std::string(argv[i]) == "--gone-live") gone_live = true;
     if (std::string(argv[i]) == "--fixed-hysteresis") adaptive = false;
     if (std::string(argv[i]) == "--one-bounce-diagnosis") one_bounce_diagnosis = true;
     if (std::string(argv[i]) == "--gather") gather = true;
@@ -627,6 +635,18 @@ int main(int argc, char** argv) {
     const size_t all = day_lamps.size();
     if (day_lamps.size() > ff7rt::lamps::kMaxLamps) day_lamps.resize(ff7rt::lamps::kMaxLamps);
     std::printf("the day's lamps: the nearest %zu of %zu from %s\n", day_lamps.size(), all, day_lamps_dir.c_str());
+    const size_t live = day_lamps.size();
+    for (uint32_t copy = 1; copy <= gone_lamps; ++copy)
+      for (size_t i = 0; i < live && day_lamps.size() < ff7rt::lamps::kMaxGiven; ++i) {
+        ff7rt::lamps::Lamp gone = day_lamps[i];
+        for (float& c : gone.color) c = gone_live ? 1e-20f : 0.0f;
+        gone.marked = 1;
+        gone.position[0] += 300.0f * copy;
+        day_lamps.push_back(gone);
+      }
+    if (gone_lamps > 0)
+      std::printf("  and %zu gone beside them (%s)\n", day_lamps.size() - live,
+                  gone_live ? "a colour of 1e-20: live in the grid, as before build 45" : "no colour, marked");
   }
   const auto give_day_lamps = [&]() {
     if (day_lamps.empty()) return;

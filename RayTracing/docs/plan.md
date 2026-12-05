@@ -1506,6 +1506,44 @@ pixels" is their sum as before, with the two in brackets. Nothing else changes.
   `tier1`, `tier12_again`, `tier1_again` (Tier 2 on and off by the toggle `local_unsh`, 1500 presents each, about 11 s:
   two of the log's 5 s windows a step). Whether the pixel pass grows with Tier 2 in both pairs, and in which part.
 
+*Session 79 (2026-12-05, build 44, `captures/session79/`).* Tier 2's cost: the capture key ran Tier 2 on, off, on, off
+(1500 presents each, about 37 s at the 38-40 fps there: 6-7 of the log's 5 s windows a step), `tools/step_costs.py`
+reading the windows per step. Two spots at The Hold's bar.
+- Upstairs, looking down on the bar across the room (`upstairs/`; about 15 Tier 2 lamps a frame): local shadows 0.84 /
+  0.75 / 0.84 / 0.76 ms, the pixel pass 4.88 / 4.96 / 4.96 / 4.98 ms (the characters' and detail pixels' part 1.60-1.61
+  throughout).
+- On the bar's floor in front of it, as session 72 (about 13 a frame): local shadows 0.91 / 0.77 / 0.91 / 0.78 ms; the
+  pixel pass 5.57 / 4.68 / 4.75 / 4.75 ms, but the first step's windows ran from 5.95 down to 4.69 ms in its last
+  half minute, Tier 2 on throughout (the characters' part 0.83 and the floor's 0.02 in every window). Tier 2 costs its
+  own 0.09-0.14 ms here and nothing in the ambient light: session 72's +1.4 ms was its first step's place in time.
+- What that half minute is: the walk down. The kept lamps went from 273 to 399 (162 marked); 30 s after their last
+  draw 180 left the kept list (11:55:14-11:55:24) and were given on as gone (no colour, marked) for their marks' 640
+  updates, about 16 s at 40 fps; the pixel pass fell 1.2 ms as the gone ones left (11:55:34-11:55:44), hardly as they
+  left the kept list. A ray's hit (`LampsOverPiStochastic`) looped over every lamp of its grid cell, the gone ones too,
+  which light nothing; and past 16,384 entries the grid gave way to none, every lamp tested at every hit, which the log
+  never showed.
+
+*Build 45 (2026-12-05): the gone lamps out of the rays' way.* Each grid cell lists its live lamps (a colour above 0)
+first and counts them in its count's high 16 bits (`lamps::BuildGrid`); a ray's hit (`LampsOverPiStochastic`: the RR
+form's pixel pass, the screen probes, the reflections) reads the live ones alone, the probes' marks (`LampsOverPi`)
+every one as before. Past 16,384 entries the grid's cells grow 1.25 times until they fit, where before there was no
+grid. The log's lamps line gives the grid (`lamps::GridStats`: the most entries, the most lamps in a cell and live ones,
+the largest cell; the updates coarsened and those with none). The light is the same: a gone lamp was skipped before
+any random number or ray, so a hit's sum and its random sequence are as before.
+- `lamps_test`: Kalm's, the market's and 9367's grids as before (the same cells, entries and lists); 9367's lamps with
+  as many gone beside them (260, 6,833 entries, at most 33 in a cell, 16 of them live) and 9367's four times over,
+  twice as large (520, coarsened once to 802 cm cells, 11,562 entries: no grid before); in each, every cell's live
+  lamps first and counted, and nothing missing at 208,000 points.
+- Cost, `probes_test` on 9367 with its 130 lamps (`--day-lamps captures/lights_f9367 --floor 96`, new `--gone-lamps K`
+  and `--gone-live`; `captures/f9367_runs/b45_*.txt`), the RR form's light with the floor: 3.11 ms with the 130 alone;
+  with 130 gone beside them 3.14 ms (3.95 with them live in the grid, as before build 45); with 390 gone 3.25 ms (7.07
+  before). The probes' light moves 1.6% with the gone lamps given, alike in both forms: their marks, as meant.
+- The suite (`tools/run_tests.sh --gbv`): 27 of 27; every output line for line as the baseline but the lamps test's
+  grid lines (the same numbers, the new sets added); saved anew.
+- Next (session 80, build 45): upstairs at The Hold's bar, walk down to the bar's floor and stand still a minute: the
+  pixel pass the same in the first half minute as after it, and the log's grid line (entries, coarsened, none). Then
+  lamp 36035's contact lines in capture 8760; Tier 2 can ship on once the man's floor shadow is understood.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

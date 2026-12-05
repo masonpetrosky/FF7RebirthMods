@@ -183,15 +183,27 @@ constexpr uint32_t kMaxLamps = 512;
 // upload slot, so that a hit tests only the lamps whose cull sphere meets its cell (lamps.hlsli, LampsOverPi; capture
 // 9367: at most 6 of 125 lamps reach a point). Its bytes, in words: origin (world, cm, float3), 1 / the cell's size
 // (float); the cells along x, y, z (uint3; 0: no grid, every lamp tested), the entries' start in bytes from the grid's
-// start (uint); then a uint2 a cell (its first entry, its count), x fastest; then the entries (a lamp's index, uint).
+// start (uint); then a uint2 a cell (its first entry; its count in the low 16 bits, and in the high 16 how many of them
+// are live, a colour above 0, listed first), x fastest; then the entries (a lamp's index, uint). Build 45: a ray's hit
+// (LampsOverPiStochastic) reads a cell's live lamps alone; only the probes' marks (LampsOverPi) read the gone ones.
 constexpr uint32_t kGridHeaderBytes = 32;
 constexpr uint32_t kGridMaxCells = 4096;
 constexpr uint32_t kGridMaxEntries = 16384;
 constexpr float kGridMinCell = 50;  // cm
 constexpr uint64_t kGridMaxBytes = kGridHeaderBytes + uint64_t{kGridMaxCells} * 8 + uint64_t{kGridMaxEntries} * 4;
+// What BuildGrid made, for the log and the tests.
+struct GridStats {
+  uint32_t dims[3] = {};  // 0: no cells, every lamp tested at every hit
+  float cell = 0;         // cm
+  uint32_t entries = 0;
+  uint32_t most = 0, most_live = 0;  // the most lamps a cell lists, and the most live ones
+  uint32_t coarsened = 0;            // times its cells were grown to keep within kGridMaxEntries
+};
 // The grid over `count` lamps' cull spheres (a gone lamp's too: its mark reaches as far), cubic cells of at least
-// kGridMinCell, as many as kGridMaxCells allow; past kGridMaxEntries, the header alone with no cells (every lamp tested).
-// Appends its bytes to `out`.
-void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out);
+// kGridMinCell, as many as kGridMaxCells allow; past kGridMaxEntries, cells 1.25 times larger until they fit (build 45:
+// before, the header alone, every lamp tested at every hit; session 79, the walk down to The Hold's bar: 400 lamps given
+// and the ambient light's pixel pass 1.2 ms slower until the 180 gone ones left). The header alone only when every lamp
+// in one cell is past kGridMaxEntries. Appends its bytes to `out`; `stats`, if given, what it made.
+void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, GridStats* stats = nullptr);
 
 }  // namespace ff7rt::lamps

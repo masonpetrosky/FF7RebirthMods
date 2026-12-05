@@ -996,13 +996,15 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
         snprintf(line, sizeof(line),
                  "Lamps (%s): local light draws %llu (uniforms not read %llu), at %u SampleGIs at most %u drawn and "
                  "%u kept, %u of them marked, %u gone still given; dropped in view %u, beyond the reach %u, after 30 s "
-                 "%u, past the most %u; no frustum %u; %zu lamps seen. Pipelines: local lights %u, their layouts not "
-                 "understood %u.",
+                 "%u, past the most %u; no frustum %u; %zu lamps seen. Their grid: at most %u entries, %u lamps in a "
+                 "cell (%u live), cells up to %.0f cm; coarsened to fit at %u updates, none at %u (every lamp tested). "
+                 "Pipelines: local lights %u, their layouts not understood %u.",
                  g_probes_lamps ? "at the probes' hits" : "logged only",
                  static_cast<unsigned long long>(draws - last_lamp_draws),
                  static_cast<unsigned long long>(failed - last_failed), w.updates, w.most_drawn, w.most_kept,
                  w.most_marked, w.most_gone, w.dropped_in_view, w.dropped_far, w.dropped_old, w.over, w.no_frustum,
-                 logged, g_known_local_lights.load(), g_local_light_layouts_unknown.load());
+                 logged, w.grid_entries, w.grid_most, w.grid_most_live, w.grid_cell, w.grid_coarsened, w.grid_none,
+                 g_known_local_lights.load(), g_local_light_layouts_unknown.load());
         Log(reshade::log::level::info, line);
       }
       last_lamp_draws = draws;

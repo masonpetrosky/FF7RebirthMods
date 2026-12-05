@@ -18,7 +18,9 @@
 //   - the lamps' world grid (lamps::BuildGrid; docs/plan.md, stage 6, "Every lamp, through a grid", check 1): on the
 //     lamps of Kalm's, the market's and capture 9367's folders (every draw's uniforms that make a lamp, once), at
 //     points through every lamp's sphere and round it, a point's cell lists every lamp that lights it (its window and
-//     spot above 0), and the grid keeps within its caps.
+//     spot above 0), and the grid keeps within its caps; build 45: each cell's live lamps first and counted, with 9367's
+//     lamps and as many gone beside them, and 9367's lamps four times over, twice as large, a grid coarsened to fit (no
+//     longer none).
 // lamps_test <dxcompiler folder> <captures folder>. Exit code 0 when all of it holds.
 // SPDX-License-Identifier: MIT
 
@@ -357,22 +359,13 @@ int main(int argc, char** argv) {
   Check(pushed_gone && pushed_last == 65 && pushed_after == 64 && list.stats().gone == 0,
         "a kept lamp pushed past the cap is not gone for mark_updates updates, then left out");
 
-  // The lamps' world grid, check 1: every lamp that lights a point in the point's cell's list.
-  for (const char* frame : {"lights_f8775", "lights_f7739", "lights_f9367"}) {
-    std::vector<ff7rt::lamps::Lamp> lamps;
-    for (const auto& entry : std::filesystem::directory_iterator(captures / frame)) {
-      if (entry.path().filename().string().rfind("uniforms_e", 0) != 0) continue;
-      const std::vector<char> bytes = Read(entry.path());
-      ff7rt::lamps::GameUniforms u = {};
-      ff7rt::lamps::Lamp lamp;
-      if (bytes.size() != sizeof(u)) continue;
-      memcpy(&u, bytes.data(), sizeof(u));
-      if (!ff7rt::lamps::FromUniforms(u, &lamp)) continue;
-      if (std::none_of(lamps.begin(), lamps.end(), [&](const auto& l) { return ff7rt::lamps::SameLight(l, lamp); }))
-        lamps.push_back(lamp);
-    }
+  // The lamps' world grid, check 1: every lamp that lights a point in the point's cell's list. Build 45: each cell's
+  // live lamps (a colour) first and counted in its count's high 16 bits; a grid past kGridMaxEntries coarsened, not
+  // dropped. `coarse`: the grid must have been coarsened (and kept).
+  const auto check_grid = [&](const std::string& name, const std::vector<ff7rt::lamps::Lamp>& lamps, bool coarse) {
     std::vector<uint8_t> grid;
-    ff7rt::lamps::BuildGrid(lamps.data(), static_cast<uint32_t>(lamps.size()), &grid);
+    ff7rt::lamps::GridStats stats;
+    ff7rt::lamps::BuildGrid(lamps.data(), static_cast<uint32_t>(lamps.size()), &grid, &stats);
     float origin[3], inv_cell;
     uint32_t dims[3], entries_at;
     memcpy(origin, grid.data(), 12);
@@ -381,6 +374,26 @@ int main(int argc, char** argv) {
     memcpy(&entries_at, grid.data() + 28, 4);
     const uint32_t cells = dims[0] * dims[1] * dims[2];
     const size_t entries = cells == 0 ? 0 : (grid.size() - entries_at) / 4;
+    const auto live = [&](uint32_t i) {
+      return lamps[i].color[0] > 0 || lamps[i].color[1] > 0 || lamps[i].color[2] > 0;
+    };
+    // Every cell: its live lamps first, as many as its high bits say, then the gone ones; the counts sum to the entries.
+    uint32_t bad_order = 0, most = 0, most_live = 0;
+    size_t summed = 0;
+    for (uint32_t k = 0; k < cells; ++k) {
+      uint32_t first = 0, packed = 0;
+      memcpy(&first, grid.data() + 32 + size_t{k} * 8, 4);
+      memcpy(&packed, grid.data() + 32 + size_t{k} * 8 + 4, 4);
+      const uint32_t count = packed & 0xFFFF, lit = packed >> 16;
+      summed += count;
+      most = std::max(most, count);
+      most_live = std::max(most_live, lit);
+      for (uint32_t k2 = 0; k2 < count; ++k2) {
+        uint32_t idx = 0;
+        memcpy(&idx, grid.data() + entries_at + (size_t{first} + k2) * 4, 4);
+        bad_order += idx >= lamps.size() || live(idx) != (k2 < lit);
+      }
+    }
     // Whether a lamp lights world point p (lamps.hlsli's tests before the shadow ray: its window, the source sphere, a
     // spot's cone; whatever the surface's facing).
     const auto lights = [&](const ff7rt::lamps::Lamp& l, const float p[3]) {
@@ -422,6 +435,7 @@ int main(int argc, char** argv) {
                 32 + ((size_t{static_cast<uint32_t>(cell[2])} * dims[1] + cell[1]) * dims[0] + cell[0]) * 8;
             memcpy(&first, grid.data() + at, 4);
             memcpy(&count, grid.data() + at + 4, 4);
+            count &= 0xFFFF;
           }
         }
         for (uint32_t i = 0; i < lamps.size(); ++i) {
@@ -442,15 +456,69 @@ int main(int argc, char** argv) {
         listed += in_grid ? count : 0;
       }
     }
-    std::printf("%s's grid: %zu lamps, %u x %u x %u cells of %.0f cm, %zu entries (%zu bytes); at %u points through "
-                "the lamps' spheres a cell lists %.2f lamps on average; %u lamp-point pairs lit, %u not in the "
-                "point's cell's list, %u outside the grid\n",
-                frame, lamps.size(), dims[0], dims[1], dims[2], cells != 0 ? 1 / inv_cell : 0.0f, entries, grid.size(),
-                points, points != 0 ? static_cast<double>(listed) / points : 0.0, lit_pairs, missing, outside_lit);
+    const size_t live_lamps = static_cast<size_t>(std::count_if(lamps.begin(), lamps.end(), [](const auto& l) {
+      return l.color[0] > 0 || l.color[1] > 0 || l.color[2] > 0;
+    }));
+    std::printf("%s's grid: %zu lamps (%zu live), %u x %u x %u cells of %.0f cm (coarsened %u times), %zu entries (%zu "
+                "bytes), at most %u lamps in a cell (%u live); at %u points through the lamps' spheres a cell lists "
+                "%.2f lamps on average; %u lamp-point pairs lit, %u not in the point's cell's list, %u outside the "
+                "grid; %u entries out of their order\n",
+                name.c_str(), lamps.size(), live_lamps, dims[0], dims[1], dims[2], cells != 0 ? 1 / inv_cell : 0.0f,
+                stats.coarsened, entries, grid.size(), most, most_live, points,
+                points != 0 ? static_cast<double>(listed) / points : 0.0, lit_pairs, missing, outside_lit, bad_order);
     Check(cells != 0 && cells <= ff7rt::lamps::kGridMaxCells && entries <= ff7rt::lamps::kGridMaxEntries &&
               grid.size() <= ff7rt::lamps::kGridMaxBytes,
-          std::string(frame) + ": the grid is not made or past its caps");
-    Check(missing == 0 && outside_lit == 0, std::string(frame) + ": a lamp that lights a point is not in its cell");
+          name + ": the grid is not made or past its caps");
+    Check(missing == 0 && outside_lit == 0, name + ": a lamp that lights a point is not in its cell");
+    Check(bad_order == 0 && summed == entries, name + ": a cell's live lamps not first or not counted");
+    Check(stats.entries == entries && stats.most == most && stats.most_live == most_live &&
+              stats.dims[0] == dims[0] && stats.dims[1] == dims[1] && stats.dims[2] == dims[2],
+          name + ": the grid's stats are not what it holds");
+    Check(coarse == (stats.coarsened != 0), name + (coarse ? ": not coarsened" : ": coarsened"));
+  };
+  std::vector<ff7rt::lamps::Lamp> lamps_9367;
+  for (const char* frame : {"lights_f8775", "lights_f7739", "lights_f9367"}) {
+    std::vector<ff7rt::lamps::Lamp> lamps;
+    for (const auto& entry : std::filesystem::directory_iterator(captures / frame)) {
+      if (entry.path().filename().string().rfind("uniforms_e", 0) != 0) continue;
+      const std::vector<char> bytes = Read(entry.path());
+      ff7rt::lamps::GameUniforms u = {};
+      ff7rt::lamps::Lamp lamp;
+      if (bytes.size() != sizeof(u)) continue;
+      memcpy(&u, bytes.data(), sizeof(u));
+      if (!ff7rt::lamps::FromUniforms(u, &lamp)) continue;
+      if (std::none_of(lamps.begin(), lamps.end(), [&](const auto& l) { return ff7rt::lamps::SameLight(l, lamp); }))
+        lamps.push_back(lamp);
+    }
+    check_grid(frame, lamps, false);
+    if (std::string(frame) == "lights_f9367") lamps_9367 = lamps;
+  }
+  // Session 79's walk down to The Hold's bar, in kind: 9367's lamps given with as many gone (no colour, marked) beside
+  // them, then the crowd past the entries: 9367's lamps four times over (520, past what the add-on gives at once only
+  // in their sizes), each twice as large.
+  {
+    std::vector<ff7rt::lamps::Lamp> lamps = lamps_9367;
+    for (const auto& l : lamps_9367) {
+      ff7rt::lamps::Lamp gone = l;
+      for (float& c : gone.color) c = 0;
+      gone.marked = 1;
+      gone.position[0] += 300;
+      lamps.push_back(gone);
+    }
+    check_grid("lights_f9367 and as many gone", lamps, false);
+    std::vector<ff7rt::lamps::Lamp> crowd;
+    for (int copy = 0; copy < 4; ++copy)
+      for (const auto& l : lamps_9367) {
+        ff7rt::lamps::Lamp big = l;
+        big.inv_radius *= 0.5f;
+        big.position[1] += 100.0f * copy;
+        if (copy == 3) {
+          for (float& c : big.color) c = 0;
+          big.marked = 1;
+        }
+        crowd.push_back(big);
+      }
+    check_grid("lights_f9367 four times over, twice as large", crowd, true);
   }
   if (g_failures == 0) std::printf("PASS\n");
   return g_failures == 0 ? 0 : 1;

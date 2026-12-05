@@ -320,9 +320,11 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   stats_.gone = static_cast<uint32_t>(gone_.size());
 }
 
-void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out) {
+void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, GridStats* stats) {
   const size_t start = out->size();
   out->resize(start + kGridHeaderBytes, 0);
+  GridStats made;
+  if (stats != nullptr) *stats = made;
   if (lamps == nullptr || count == 0) return;
   float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
   std::vector<float> spheres(size_t{count} * 4);
@@ -339,54 +341,67 @@ void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out) {
   float extent[3];
   for (int a = 0; a < 3; ++a) extent[a] = std::max(hi[a] - lo[a], 1.0f);
   float cell = std::max(kGridMinCell, std::cbrt(extent[0] * extent[1] * extent[2] / kGridMaxCells));
-  uint32_t dims[3];
-  for (;;) {
-    uint64_t cells = 1;
-    for (int a = 0; a < 3; ++a) {
-      dims[a] = std::max(1u, static_cast<uint32_t>(std::ceil(extent[a] / cell)));
-      cells *= dims[a];
-    }
-    if (cells <= kGridMaxCells) break;
-    cell *= 1.05f;
-  }
-  const uint32_t cells = dims[0] * dims[1] * dims[2];
-  // Two-pass flat counting sort into `out` (zero per-cell heap allocations, byte-identical to per-cell vectors).
-  const float inv_cell = 1.0f / cell;
-  uint32_t counts[kGridMaxCells];
-  memset(counts, 0, size_t{cells} * sizeof(uint32_t));
+  // A lamp is live with a colour; a gone one (no colour, its mark alone) is listed after a cell's live ones.
+  const auto live = [&](uint32_t i) { return lamps[i].color[0] > 0 || lamps[i].color[1] > 0 || lamps[i].color[2] > 0; };
   struct LampBox {
     int first[3], last[3];
   };
   LampBox boxes[kMaxGiven];
-  const uint32_t capped = std::min(count, kMaxGiven);
   std::vector<LampBox> extra_boxes;
   LampBox* box_ptr = count <= kMaxGiven ? boxes : (extra_boxes.resize(count), extra_boxes.data());
+  uint32_t counts[kGridMaxCells], live_counts[kGridMaxCells];
+  uint32_t dims[3], cells = 0;
   size_t entries = 0;
-  for (uint32_t i = 0; i < count; ++i) {
-    const float* c = &spheres[size_t{i} * 4];
-    const float r = c[3], r2 = r * r;
-    int (&first)[3] = box_ptr[i].first;
-    int (&last)[3] = box_ptr[i].last;
-    for (int a = 0; a < 3; ++a) {
-      first[a] = std::clamp(static_cast<int>(std::floor((c[a] - r - lo[a]) * inv_cell)), 0, static_cast<int>(dims[a]) - 1);
-      last[a] = std::clamp(static_cast<int>(std::floor((c[a] + r - lo[a]) * inv_cell)), 0, static_cast<int>(dims[a]) - 1);
+  // Two-pass flat counting sort into `out` (zero per-cell heap allocations): the cells' counts first, at cells grown
+  // 1.25 times while the entries are past kGridMaxEntries (build 45).
+  for (;;) {
+    for (;;) {
+      uint64_t n = 1;
+      for (int a = 0; a < 3; ++a) {
+        dims[a] = std::max(1u, static_cast<uint32_t>(std::ceil(extent[a] / cell)));
+        n *= dims[a];
+      }
+      if (n <= kGridMaxCells) break;
+      cell *= 1.05f;
     }
-    for (int z = first[2]; z <= last[2]; ++z) {
-      const float zlo = lo[2] + z * cell, dz = c[2] - std::clamp(c[2], zlo, zlo + cell), dz2 = dz * dz;
-      if (dz2 > r2) continue;
-      for (int y = first[1]; y <= last[1]; ++y) {
-        const float ylo = lo[1] + y * cell, dy = c[1] - std::clamp(c[1], ylo, ylo + cell), dyz2 = dz2 + dy * dy;
-        if (dyz2 > r2) continue;
-        const size_t row = (size_t{static_cast<uint32_t>(z)} * dims[1] + y) * dims[0];
-        for (int x = first[0]; x <= last[0]; ++x) {
-          const float xlo = lo[0] + x * cell, dx = c[0] - std::clamp(c[0], xlo, xlo + cell);
-          if (dyz2 + dx * dx > r2) continue;
-          ++counts[row + x];
-          if (++entries > kGridMaxEntries) return;  // the header alone: every lamp tested
+    cells = dims[0] * dims[1] * dims[2];
+    const float inv = 1.0f / cell;
+    memset(counts, 0, size_t{cells} * sizeof(uint32_t));
+    memset(live_counts, 0, size_t{cells} * sizeof(uint32_t));
+    entries = 0;
+    for (uint32_t i = 0; i < count && entries <= kGridMaxEntries; ++i) {
+      const float* c = &spheres[size_t{i} * 4];
+      const float r = c[3], r2 = r * r;
+      const bool lit = live(i);
+      int (&first)[3] = box_ptr[i].first;
+      int (&last)[3] = box_ptr[i].last;
+      for (int a = 0; a < 3; ++a) {
+        first[a] = std::clamp(static_cast<int>(std::floor((c[a] - r - lo[a]) * inv)), 0, static_cast<int>(dims[a]) - 1);
+        last[a] = std::clamp(static_cast<int>(std::floor((c[a] + r - lo[a]) * inv)), 0, static_cast<int>(dims[a]) - 1);
+      }
+      for (int z = first[2]; z <= last[2]; ++z) {
+        const float zlo = lo[2] + z * cell, dz = c[2] - std::clamp(c[2], zlo, zlo + cell), dz2 = dz * dz;
+        if (dz2 > r2) continue;
+        for (int y = first[1]; y <= last[1]; ++y) {
+          const float ylo = lo[1] + y * cell, dy = c[1] - std::clamp(c[1], ylo, ylo + cell), dyz2 = dz2 + dy * dy;
+          if (dyz2 > r2) continue;
+          const size_t row = (size_t{static_cast<uint32_t>(z)} * dims[1] + y) * dims[0];
+          for (int x = first[0]; x <= last[0]; ++x) {
+            const float xlo = lo[0] + x * cell, dx = c[0] - std::clamp(c[0], xlo, xlo + cell);
+            if (dyz2 + dx * dx > r2) continue;
+            ++counts[row + x];
+            live_counts[row + x] += lit;
+            ++entries;
+          }
         }
       }
     }
+    if (entries <= kGridMaxEntries) break;
+    if (cells == 1) return;  // every lamp in one cell is past the entries: the header alone, every lamp tested
+    cell *= 1.25f;
+    ++made.coarsened;
   }
+  const float inv_cell = 1.0f / cell;
   struct Header {
     float origin[3];
     float inv_cell;
@@ -402,12 +417,27 @@ void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out) {
   uint32_t next = 0;
   for (uint32_t k = 0; k < cells; ++k) {
     table[k * 2] = next;
-    table[k * 2 + 1] = counts[k];
+    table[k * 2 + 1] = counts[k] | live_counts[k] << 16;  // counts[k] <= kGridMaxEntries < 65536
     write_at[k] = next;
     next += counts[k];
+    made.most = std::max(made.most, counts[k]);
+    made.most_live = std::max(made.most_live, live_counts[k]);
   }
-  (void)capped;
-  for (uint32_t i = 0; i < count; ++i) {
+  for (int a = 0; a < 3; ++a) made.dims[a] = dims[a];
+  made.cell = cell;
+  made.entries = static_cast<uint32_t>(entries);
+  if (stats != nullptr) *stats = made;
+  // The live lamps first, then the gone ones, each in the lamps' order.
+  uint32_t order[kMaxGiven];
+  std::vector<uint32_t> extra_order;
+  uint32_t* ord = count <= kMaxGiven ? order : (extra_order.resize(count), extra_order.data());
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < count; ++i)
+    if (live(i)) ord[n++] = i;
+  for (uint32_t i = 0; i < count; ++i)
+    if (!live(i)) ord[n++] = i;
+  for (uint32_t k = 0; k < count; ++k) {
+    const uint32_t i = ord[k];
     const float* c = &spheres[size_t{i} * 4];
     const float r = c[3], r2 = r * r;
     const int (&first)[3] = box_ptr[i].first;

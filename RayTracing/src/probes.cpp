@@ -372,17 +372,19 @@ bool ready() { return g_trace != nullptr && g_blend != nullptr && g_sample != nu
 
 void LightChanged() { g_responsive_left = kResponsiveFrames; }
 
-D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid) {
+D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid, lamps::GridStats* stats) {
   if (g_lamps_mapped == nullptr || lamps == nullptr || count == 0) return 0;
   const uint32_t slot = g_lamps_next;
   g_lamps_next = (g_lamps_next + 1) % kLampSlots;
   count = std::min(count, lamps::kMaxGiven);
   memcpy(g_lamps_mapped + slot * kLampSlotBytes, lamps, count * sizeof(lamps::Lamp));
   g_grid.clear();
-  if (grid)
-    lamps::BuildGrid(lamps, count, &g_grid);
-  else
+  if (grid) {
+    lamps::BuildGrid(lamps, count, &g_grid, stats);
+  } else {
     g_grid.resize(lamps::kGridHeaderBytes, 0);  // no cells: every lamp tested
+    if (stats != nullptr) *stats = lamps::GridStats{};
+  }
   memcpy(g_lamps_mapped + slot * kLampSlotBytes + count * sizeof(lamps::Lamp), g_grid.data(), g_grid.size());
   return g_lamps->GetGPUVirtualAddress() + slot * kLampSlotBytes;
 }

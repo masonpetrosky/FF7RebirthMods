@@ -40,7 +40,7 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
     if (any(cell < 0) || any(cell >= int3(dims.xyz))) return 0;  // past every lamp's sphere
     const uint2 list = LampsIn.Load2(grid + 32 + ((uint(cell.z) * dims.y + uint(cell.y)) * dims.x + uint(cell.x)) * 8);
     first = list.x;
-    count = list.y;
+    count = list.y & 0xFFFF;  // every lamp of the cell, the gone ones' marks too
     entries = grid + dims.w;
   }
   for (uint k = 0; k < count; ++k) {
@@ -112,7 +112,7 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
     if (any(cell < 0) || any(cell >= int3(dims.xyz))) return 0;
     const uint2 list = LampsIn.Load2(grid + 32 + ((uint(cell.z) * dims.y + uint(cell.y)) * dims.x + uint(cell.x)) * 8);
     first = list.x;
-    count = list.y;
+    count = list.y >> 16;  // the cell's live lamps alone, listed first (build 45): a gone one lights nothing
     entries = grid + dims.w;
   }
   if (count == 0) return 0;

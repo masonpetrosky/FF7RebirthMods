@@ -1318,8 +1318,17 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
     if (g_probes_lamps && g_probes_test_state.load(std::memory_order_relaxed) != kProbesTestNoLamps &&
         !g_kept_lamps.given().empty()) {
       *count = static_cast<uint32_t>(g_kept_lamps.given().size());
-      *address = ff7rt::probes::UploadLamps(g_kept_lamps.given().data(), *count);
+      ff7rt::lamps::GridStats grid;
+      *address = ff7rt::probes::UploadLamps(g_kept_lamps.given().data(), *count, true, &grid);
       if (*address == 0) *count = 0;
+      if (*address != 0) {  // under g_lamps_mutex, in the window above
+        w.grid_entries = std::max(w.grid_entries, grid.entries);
+        w.grid_most = std::max(w.grid_most, grid.most);
+        w.grid_most_live = std::max(w.grid_most_live, grid.most_live);
+        w.grid_coarsened += grid.coarsened != 0;
+        w.grid_none += grid.dims[0] == 0;
+        w.grid_cell = std::max(w.grid_cell, grid.cell);
+      }
     }
   }
   data.drawn_lamps.clear();
