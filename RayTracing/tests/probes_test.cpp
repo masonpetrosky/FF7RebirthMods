@@ -182,7 +182,7 @@ int main(int argc, char** argv) {
   std::string day_lamps_dir;
   uint32_t lamp_copies = 1;  // --lamp-copies <k>: check 4's cost with the lamps given k times (at most 64)
   // --gone-lamps <k> (build 45): the day's lamps given with k copies of each gone beside them (no colour, marked, 3 m
-  // over), as the kept list gives the lamps lately gone (session 79: 180 beside 219 after the walk down to The Hold's
+  // over), as the kept list gives the lamps lately gone (session 79: 180 beside 219 after a short walk at The Hold's
   // bar); --gone-live: those copies with a colour of 1e-20 instead, live in the grid as every lamp was before build 45.
   uint32_t gone_lamps = 0;
   bool gone_live = false;

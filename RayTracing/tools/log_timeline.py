@@ -1,6 +1,6 @@
 """The log's 5 s windows in time order, one line each: our GPU time and its main parts, and the lamps line (drawn, kept,
 marked, gone, dropped; the grid). For a walk or anything else that changes over time without a capture sequence
-(session 80: the walk down to The Hold's bar, `captures/session80/timeline.txt`); `step_costs.py` matches windows to a
+(session 80: the short walk at The Hold's bar, `captures/session80/timeline.txt`); `step_costs.py` matches windows to a
 capture sequence's steps instead.
 
     log_timeline.py [LOG] [--from HH:MM:SS]   (default: the game's ReShade.log, every window)

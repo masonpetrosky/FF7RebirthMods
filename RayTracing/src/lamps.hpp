@@ -201,7 +201,7 @@ struct GridStats {
 };
 // The grid over `count` lamps' cull spheres (a gone lamp's too: its mark reaches as far), cubic cells of at least
 // kGridMinCell, as many as kGridMaxCells allow; past kGridMaxEntries, cells 1.25 times larger until they fit (build 45:
-// before, the header alone, every lamp tested at every hit; session 79, the walk down to The Hold's bar: 400 lamps given
+// before, the header alone, every lamp tested at every hit; session 79, a short walk at The Hold's bar: 400 lamps given
 // and the ambient light's pixel pass 1.2 ms slower until the 180 gone ones left). The header alone only when every lamp
 // in one cell is past kGridMaxEntries. Appends its bytes to `out`; `stats`, if given, what it made.
 void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, GridStats* stats = nullptr);

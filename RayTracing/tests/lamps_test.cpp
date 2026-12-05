@@ -493,7 +493,7 @@ int main(int argc, char** argv) {
     check_grid(frame, lamps, false);
     if (std::string(frame) == "lights_f9367") lamps_9367 = lamps;
   }
-  // Session 79's walk down to The Hold's bar, in kind: 9367's lamps given with as many gone (no colour, marked) beside
+  // Session 79's short walk at The Hold's bar, in kind: 9367's lamps given with as many gone (no colour, marked) beside
   // them, then the crowd past the entries: 9367's lamps four times over (520, past what the add-on gives at once only
   // in their sizes), each twice as large.
   {

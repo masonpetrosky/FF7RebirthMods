@@ -1509,14 +1509,15 @@ pixels" is their sum as before, with the two in brackets. Nothing else changes.
 *Session 79 (2026-12-05, build 44, `captures/session79/`).* Tier 2's cost: the capture key ran Tier 2 on, off, on, off
 (1500 presents each, about 37 s at the 38-40 fps there: 6-7 of the log's 5 s windows a step), `tools/step_costs.py`
 reading the windows per step. Two spots at The Hold's bar.
-- Upstairs, looking down on the bar across the room (`upstairs/`; about 15 Tier 2 lamps a frame): local shadows 0.84 /
+- The first spot (`upstairs/`, a name given in error: there is no upstairs; on the bar's floor, a short walk right of
+  the second; about 15 Tier 2 lamps a frame): local shadows 0.84 /
   0.75 / 0.84 / 0.76 ms, the pixel pass 4.88 / 4.96 / 4.96 / 4.98 ms (the characters' and detail pixels' part 1.60-1.61
   throughout).
 - On the bar's floor in front of it, as session 72 (about 13 a frame): local shadows 0.91 / 0.77 / 0.91 / 0.78 ms; the
   pixel pass 5.57 / 4.68 / 4.75 / 4.75 ms, but the first step's windows ran from 5.95 down to 4.69 ms in its last
   half minute, Tier 2 on throughout (the characters' part 0.83 and the floor's 0.02 in every window). Tier 2 costs its
   own 0.09-0.14 ms here and nothing in the ambient light: session 72's +1.4 ms was its first step's place in time.
-- What that half minute is: the walk down. The kept lamps went from 273 to 399 (162 marked); 30 s after their last
+- What that half minute is: the short walk between the spots. The kept lamps went from 273 to 399 (162 marked); 30 s after their last
   draw 180 left the kept list (11:55:14-11:55:24) and were given on as gone (no colour, marked) for their marks' 640
   updates, about 16 s at 40 fps; the pixel pass fell 1.2 ms as the gone ones left (11:55:34-11:55:44), hardly as they
   left the kept list. A ray's hit (`LampsOverPiStochastic`) looped over every lamp of its grid cell, the gone ones too,
@@ -1540,18 +1541,23 @@ any random number or ray, so a hit's sum and its random sequence are as before.
   before). The probes' light moves 1.6% with the gone lamps given, alike in both forms: their marks, as meant.
 - The suite (`tools/run_tests.sh --gbv`): 27 of 27; every output line for line as the baseline but the lamps test's
   grid lines (the same numbers, the new sets added); saved anew.
-- Next (session 80, build 45): upstairs at The Hold's bar, walk down to the bar's floor and stand still a minute: the
-  pixel pass the same in the first half minute as after it, and the log's grid line (entries, coarsened, none). Then
-  lamp 36035's contact lines in capture 8760; Tier 2 can ship on once the man's floor shadow is understood.
+- Next (session 80, build 45): at the first spot at The Hold's bar, walk a little left to the second and stand still
+  a minute: the pixel pass the same in the first half minute as after it, and the log's grid line (entries,
+  coarsened, none). Then lamp 36035's contact lines in capture 8760; Tier 2 can ship on once the man's floor shadow is
+  understood.
 
-*Session 80 (2026-12-05, build 45, `captures/session80/`: the log and its `timeline.txt`).* Upstairs at The Hold's
-bar a minute, then down to the bar's floor and still for 7 minutes. Upstairs the pixel pass 4.58-4.76 ms (235 lamps
-drawn, 266 kept). The walk (12:17:25-12:17:45) took the kept lamps to 512, the list's most (`max_kept`), 282 of them
+*Session 80 (2026-12-05, build 45, `captures/session80/`: the log and its `timeline.txt`).* At the first spot at The
+Hold's bar a minute, then a short walk left to the second (session 72's) and still for 7 minutes. At the first the
+pixel pass 4.58-4.76 ms (235 lamps drawn, 266 kept). The walk (12:17:25-12:17:45) took the kept lamps to 512, the list's most (`max_kept`), 282 of them
 not drawn; the pixel pass 4.64, 5.52, 7.03, 8.27 ms over the walk's 5 s windows, then 7.74, 7.63, 7.56 standing still,
 6.76 and 5.25 as the 282 left after their 30 s (12:18:03-12:18:13: 104 and 186 dropped), and 4.85-5.05 for the 7
 minutes after. The gone lamps (299 at the end) cost nothing now (build 45); the half minute's 2.7 ms were the lamps kept
 out of view, live. The grid: at most 7,180 entries, 74 lamps in a cell, cells up to 467 cm; never coarsened, never
 none.
+- A short walk, and 246 more lamps kept: not one lamp kept twice. The log's 256 lamps (its most, all in the first 4 s)
+  are 256 places; the six pairs within 20 cm are a fixture's two lights, a point light of 30-50 cm and a spot of 3-8 m
+  (227 of the 256 spots). Most are small (60 cm 80, 40 cm 71, 130 cm 36): the game draws a small lamp only near the
+  camera, so a few steps change which it draws.
 - Offline, what a ray's hit loops over (`lamps_test`, points through 9367's lamps): a point's cell lists 7.7 lamps, 0.8
   of which light it; cells 8 times finer (32,768) 5.0, 16 times 4.0; a cone test (a cell's bounding sphere against a
   spot's cone) as well, 3.9 at 8 times. The lists are long, but no finer grid shortens them much.
@@ -1576,7 +1582,8 @@ line says which (`probes::LampsInVideoMemory`). The CPU writes it as before; not
   video memory against 3.11, 3.57, 3.11 from system memory, interleaved (without the floor 2.94-3.12 against 3.00-3.01):
   the same within the runs' spread; with the 390 near-dark copies 3.87 against 6.99. The light the same to the last
   digit (the sums over the bake's 1.834x and 1.861x in both).
-- Next (session 81, build 46): the same walk, upstairs at The Hold's bar a minute, down to the bar's floor, still a
+- Next (session 81, build 46): the same walk, the first spot at The Hold's bar a minute, a little left to the second,
+  still a
   minute: the pixel pass through the walk near the 4.9 ms it settles at (build 45: 8.27 at the worst), and the log's
   Device line says video memory.
 
