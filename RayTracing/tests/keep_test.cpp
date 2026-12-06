@@ -598,11 +598,12 @@ int main(int argc, char** argv) {
     check(s5b.groups_new == s5.groups_new && s5b.first_builds == s5.first_builds && s5b.blas_built == s5.blas_built,
           "E5: something built again");
 
-    // E5b (build 63: the menu closed at a camera cut): chain 2075 out of the frames, the cut given at the present of the
-    // first frame without it (as the add-on reads NPC Motion's count, after NoteFit): every group of it in our scene out
-    // at once, no other; none back in the 20 frames after, while the base pass's finds of the frames before the cut are
-    // read; then drawn again: back by the base pass's next survey, nothing built.
-    drop(g2075);
+    // E5b (build 63: the menu closed at a camera cut): the cut given at the present of the run's first frame (as the
+    // add-on reads NPC Motion's count, after NoteFit), chain 2075 drawn in it and in the run's second frame (build 63b:
+    // the game draws the menu's last frames in its reset run, session 99), NoteCutGoesOn at that one's present, then
+    // out of the frames: every group of it in our scene out at once, no other; none back in the 20 frames after, while
+    // the base pass's finds of the run's frames and the frames before are read; then drawn again: back by the base
+    // pass's next survey, nothing built.
     frames.Run();
     const auto s6 = manager.stats();
     const size_t in_before = leaving.size() - out_of_scene(leaving);
@@ -610,6 +611,9 @@ int main(int argc, char** argv) {
     const size_t out_at_cut = out_of_scene(leaving);
     const uint32_t absent_at_cut = manager.absent_groups();
     const uint32_t environment_before = environment;
+    frames.Run();
+    manager.NoteCutGoesOn();
+    drop(g2075);
     for (int i = 0; i < 20; ++i) frames.Run();
     const size_t out_after = out_of_scene(leaving);
     const uint32_t environment_after = environment;
@@ -622,7 +626,8 @@ int main(int argc, char** argv) {
     }
     for (int i = 0; i < 20; ++i) frames.Run();
     const auto s6c = manager.stats();
-    std::printf("E5b, a camera cut as chain 2075 leaves the frames (the depth 5%% farther, not fit): out at the cut %u "
+    std::printf("E5b, a camera cut, chain 2075 drawn in its two frames and then out of the frames (the depth 5%% farther, "
+                "not fit): out at the cut %u "
                 "groups (of its %zu, %zu in our scene before), groups out %u; 20 frames on its out %zu (back %llu), the "
                 "scene's environment instances %u then %u; drawn again: back after %d frames (back %llu), out 20 frames "
                 "on %zu; %s\n",

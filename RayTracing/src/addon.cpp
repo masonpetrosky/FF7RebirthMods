@@ -789,13 +789,17 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   // (Manager::NoteCut), so the first frame after the menu is lit by ours. Without NPC Motion, build 61's rule alone.
   if (g_manager_ready) {
     using CutsFn = unsigned long long (*)();
+    using InCutFn = bool (*)();
     static CutsFn cuts_of = nullptr;
+    static InCutFn in_cut = nullptr;  // build 63b: the run goes on (NPC Motion 2026-12-06 and later)
     static bool looked = false;
     static unsigned long long cuts_seen = 0;
     if (!looked) {
       looked = true;
-      if (const HMODULE npc = GetModuleHandleW(L"FF7RebirthNpcMotion.addon64"))
+      if (const HMODULE npc = GetModuleHandleW(L"FF7RebirthNpcMotion.addon64")) {
         cuts_of = reinterpret_cast<CutsFn>(GetProcAddress(npc, "FF7NM_CameraCuts"));
+        in_cut = reinterpret_cast<InCutFn>(GetProcAddress(npc, "FF7NM_InCameraCut"));
+      }
       Log(reshade::log::level::info, cuts_of != nullptr
                                          ? "The game's camera cuts from NPC Motion (FF7NM_CameraCuts)."
                                          : "No camera cuts from NPC Motion (not loaded, or a build before 2026-12-06).");
@@ -806,6 +810,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       if (cuts != cuts_seen) {
         cuts_seen = cuts;
         g_manager.NoteCut();
+      } else if (in_cut != nullptr && in_cut()) {
+        g_manager.NoteCutGoesOn();
       }
     }
   }

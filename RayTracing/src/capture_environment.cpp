@@ -1246,7 +1246,7 @@ uint32_t Manager::NoteCut() {
     for (const uint64_t f : g.drawn_at) drawn = std::max(drawn, f);
     if (drawn == 0 || drawn + 1 < since) continue;  // not drawn in the view the cut ends
     g.absent = true;
-    g.absent_from = frame_;
+    g.absent_from = frame_ + 2;  // the run's next frame draws it still (NoteCutGoesOn)
     ++stats_.groups_absent;
     ++stats_.groups_cut;
     ++left;
@@ -1254,6 +1254,12 @@ uint32_t Manager::NoteCut() {
          std::to_string(frame_ - drawn) + " frames before, never in a view ours fit.");
   }
   return left;
+}
+
+void Manager::NoteCutGoesOn() {
+  std::lock_guard lock(mutex_);
+  for (auto& [fp, g] : groups_)
+    if (g.absent && g.absent_from != 0) g.absent_from = std::max(g.absent_from, frame_ + 2);
 }
 
 void Manager::SetKeep(uint32_t unseen_frames, uint32_t free_percent) {

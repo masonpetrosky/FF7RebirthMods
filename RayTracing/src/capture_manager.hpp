@@ -508,6 +508,11 @@ class Manager {
   // after the cut brings it back (the finds of the frames before it are read a few frames late). Groups the base pass
   // did not draw in that view (out of view, in the shadow passes alone) stay. Returns how many left.
   uint32_t NoteCut();
+  // Build 63b: the game's run of resets goes on at this present (NPC Motion's FF7NM_InCameraCut): the groups a cut took
+  // out stay out of a base pass find recorded up to the frame after the next (the game draws the view the cut ends in
+  // the run's frames: session 99, the menu's stage in the close's second reset frame brought it back, and our scene
+  // fit only 0.6 s after the close). NoteCut alone keeps them out through the frame after its own.
+  void NoteCutGoesOn();
   uint32_t absent_groups();
   bool CopyOf(uint64_t fingerprint, PassKind kind, uint32_t array, uint32_t* offset, uint32_t* bytes);
   bool Ready(uint64_t fingerprint);  // a complete generation is in use

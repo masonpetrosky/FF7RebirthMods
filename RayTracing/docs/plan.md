@@ -2583,6 +2583,57 @@ no other, the scene's environment instances 17680 then 7357, none back in the 20
 being drawn again, nothing built.
 Check 3 passed: the suite under GBV, 28 tests, no message; the baseline the same but keep's two new lines, the manager's window line (the cuts' counts added) and one reported figure of probes' bounce cache (+0.021 to +0.020 at the 90th percentile, code build 63 does not touch: the cache's inserts are unordered on the GPU). NPC Motion is FF7RebirthMods 7709357.
 
+*Session 97 (2026-12-06, build 63 2fcf37e and NPC Motion 7709357; the bar where the save loads, `captures/session97`).*
+The menu run (`settle1`, session 96's sequence): the stage left our scene at the cut (two groups at the load's cut,
+one at the menu's close: "left our scene at a camera cut"), and our scene fit the view again 0.19 s after the close's
+reset (session 96: 0.6 s). Tiles more than 5% off the bar frame: at rest 17%, c120 28% (session 96: 47%), c240 19%,
+c480 18%. Check 4 FAILED (1.65x the rest's share, 1.5x allowed): Ray Reconstruction did not resume the history from
+before the menu. At the close NPC Motion's line read "the one kept before was 1.8, 2.9e+03 cm from it": the camera it
+reads in a cut's first frame is still the one before the cut (the menu's stage, 29 m from the bar; at the opening the
+bar's), so the first build, which decided at the run's first frame, never found the kept camera. NPC Motion now
+decides at the first frame after the run (FF7RebirthMods, `NpcMotion/docs/ray-reconstruction.md`, "The view before a
+camera cut kept"): as the run starts, the view with the longer history is kept (the bar at the opening and again at
+the close, not the menu) and the run's frames go to the other feature; at the run's end a view kept at an earlier cut
+with the new camera resumes. rr_test gives each cut's first frame the camera before it, as the game does, and runs
+two menus: the pattern 0.183 before, 0.184 and 0.195 after them, 0.000 reset; and a reset with the camera unmoved
+(the game asks that history gone) starts anew (the rule's first draft resumed it).
+
+*Session 98 (2026-12-06, NPC Motion e8c7af8, `captures/session98`).* One menu run: at the close the bar's view (3006
+frames) was kept, but at the run's end the camera read was still 1.8, 29 m from it, as in the run's first frame: the
+screen is black for a few frames after the close (c030 all black), the game draws no character, and NPC Motion reads
+the camera at a character draw, so it keeps the menu stage's. Our scene fit again only 0.59 s after the cut (session
+97: 0.19 s), the world not drawn meanwhile. c120 47%. So NPC Motion (FF7RebirthMods, after e8c7af8) now waits after the
+run for a frame whose camera was read that frame (`view_now`), at most 90 frames, those frames on the run's feature;
+rr_test adds 4 black frames with the stale camera after the close's run: resumed after both menus (0.184, 0.195).
+
+*Session 99 (2026-12-06, NPC Motion 40f3eb3, `captures/session99`).* One menu run. Ray Reconstruction resumed: "the cut
+is back to the view kept 302 evaluations before (its camera within 0, 0 cm, 1 frames after the cut's with no camera
+read): its history of 2943 frames resumes". But tiles off: rest 15%, c060 66%, c120 45%, c240 23%, c480 18%. The log:
+the menu's stage (group d9ac99a9bd7433ad) left at the cut, then "back in our scene: the game draws it again", and left
+again by build 61's rule 25 frames later; our scene fit 0.17 s after the cut, stopped 25 ms later (nearer 508 of 2302
+points) and fit again only at 0.6 s. The game draws the menu's last frames in its reset run (which is why the camera
+read there is the menu's): the stage drawn in the run's second frame, a find recorded after the cut, brought it back.
+
+*Build 63b (2026-12-06; NPC Motion's `FF7NM_InCameraCut`).* The groups a cut takes out stay out of a base pass find
+recorded up to the frame after the next: NoteCut sets that at the cut's present, and each present while NPC Motion says
+the run goes on extends it (`Manager::NoteCutGoesOn`). keep_test E5b now draws chain 2075 in both of the run's frames,
+as the game does, and passes (all 12 out, none back in 20 frames, back 3 frames after being drawn again); with the
+rule as it was (back from the cut's own present) it fails as session 99 did: all 12 back within the 20 frames.
+
+*The hair sparkles (the user's photo, 2026-12-06).* The user photographed white specks on the dark hair of the man in
+the brown sweater in the group by the plants left of the bar (the save's view). Session 96's frames have them: 1-3
+specks on his hair in most frames, 20-50 nits on hair of about 1 nit, 2-5 pixels across at 4K, at other places each
+frame. Session 97 recorded the group (FF7RebirthMods' `tools/noise_session.py --crop 600,480,960,600 --frames 120`,
+the sparkle count added for it), switching six parts twice each, A/B/A. Specks that come and go, at most 16 pixels,
+over 8x and 5 nits above dark surroundings (opened 7 x 7, under 3 nits), where his head moves (the crop's 100-200 x
+120-210): ours 7.7-11.4 a frame in the 13 base states, the game's ambient light 5.4 and 7.2; our reflections against
+the game's 11.8 and 11.4, the characters' far field rays all the way 9.6 and 8.7, the hair fix's soft edges off 10.1
+and 11.7, the bounce cache 12.6 and 10.4, the detail pixels 11.0 and 9.3. Over the whole crop the same: ours 113-134,
+the game's ambient 98 and 101, the rest 108-138. So the specks are our ambient light's: on a moving character Ray
+Reconstruction has little history, and a rare bright ray from his hair shows as a speck (recon.md's lounge, the same
+finding). Next: what those rays hit, offline on the bar's capture (`probes_test --pixel-tag`), then a fix judged by
+the count above.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
