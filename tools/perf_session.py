@@ -154,6 +154,12 @@ def wait_for_game(deadline, what):
 
 def tap(vk, extended, wait_seconds):
     """Presses a key in the game, once it is in front and no modifier is held; False if that never happened."""
+    if vk == 0x1B:
+        # Esc sent this way goes to the whole system, and while the Claude app's computer use is on ("Claude is using
+        # your computer") the app takes any Esc as its Stop: it ended the Claude Code session three times on 2026-12-06
+        # (capture_run's --press-at Esc for the pause menu), each time coming back with Remote Control off.
+        raise RuntimeError("Esc is never sent system-wide (the Claude app takes it as Stop): send it to the game's "
+                           "window alone")
     if not wait_for_game(time.time() + wait_seconds, f"key {vk} (0x{vk:02X})"):
         return False
     scan = user32.MapVirtualKeyW(vk, 0)
