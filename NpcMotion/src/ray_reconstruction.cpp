@@ -13,7 +13,9 @@
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers_dlssd_d3d.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
@@ -250,7 +252,25 @@ std::mutex g_mutex;
 bool g_initialized = false;
 bool g_unavailable = false;
 NVSDK_NGX_Parameter* g_params = nullptr;
-NVSDK_NGX_Handle* g_feature = nullptr;
+// The features (both of the game's creation values, g_key): the one in use, and from the first camera cut a second
+// (RayReconstructionKeepView; FF7RebirthRayTracing's docs/plan.md, "The world's light kept through the menu"). At a cut
+// (a run of the game's history resets: the pause menu's opening is one, its close another) the one in use is kept with
+// its history and its last frame's camera, and the new view goes to the other, its history started anew. At a later
+// cut back to the kept camera the run's frames go to the other one, reset as the game asks, and the kept history
+// resumes at the first frame after the run: the world after the menu as it was before it.
+struct View {
+  NVSDK_NGX_Handle* feature = nullptr;
+  bool reset = true;   // its next evaluation starts its history anew (made, or last another view's)
+  bool kept = false;   // its history was kept at a cut, for a cut back to `camera`
+  Matrices camera{};   // the camera of its last frame
+  uint64_t frames = 0;   // evaluations since its history started
+  uint64_t kept_at = 0;  // g_evaluations when kept
+};
+View g_views[2];
+int g_view = 0;           // the one in use
+bool g_keep_view = true;  // the ini's RayReconstructionKeepView
+bool g_in_cut = false;    // the last evaluation was in a run of the game's resets
+bool g_resume = false;    // that run's camera is the kept view's: it resumes as the run ends
 struct FeatureKey {
   unsigned width = 0, height = 0, out_width = 0, out_height = 0;
   int quality = -1, flags = 0, output_subrects = 0;
@@ -401,14 +421,40 @@ ID3D12Resource* GetR(const NVSDK_NGX_Parameter* p, const char* name) {
   return NVSDK_NGX_SUCCEED(p->Get(name, &r)) ? r : nullptr;
 }
 
+// Every view's feature retired and its history forgotten (the game's DLSS made anew, other sizes, Ray Reconstruction
+// switched off).
+void DropViews() {
+  for (View& v : g_views) {
+    if (v.feature != nullptr) g_retired_features.push_back({v.feature, g_evaluations + kReleaseDelay});
+    v = View();
+  }
+  g_view = 0;
+  g_resume = false;
+}
+
+// The same camera, to what a history can resume at: the matrices' entries within 1e-4 (0.006 degrees), the
+// translation within 1 mm. Out, the most either differs by.
+bool SameCamera(const Matrices& a, const Matrices& b, float* entries, float* translation) {
+  *entries = *translation = 0;
+  for (int i = 0; i < 16; ++i) {
+    const float d = std::fabs(a.world_to_view[i] - b.world_to_view[i]);
+    if (i >= 12 && i < 15)
+      *translation = std::max(*translation, d);
+    else
+      *entries = std::max(*entries, d);
+    *entries = std::max(*entries, std::fabs(a.view_to_clip[i] - b.view_to_clip[i]));
+  }
+  return *entries <= 1e-4f && *translation <= 0.1f;  // NaN fails
+}
+
 bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
   const bool recreated = g_game_recreated.exchange(false);
-  if (g_feature != nullptr && key == g_key && !recreated) return true;
+  View& view = g_views[g_view];
+  if (view.feature != nullptr && key == g_key && !recreated) return true;
   if (g_failed && key == g_failed_key && !recreated) return false;
-  if (g_feature != nullptr) {
-    g_retired_features.push_back({g_feature, g_evaluations + kReleaseDelay});
-    g_feature = nullptr;
-  }
+  if (recreated || !(key == g_key)) DropViews();  // both made for the old values
+  NVSDK_NGX_Handle*& feature = g_views[g_view].feature;
+  const bool second = g_views[1 - g_view].feature != nullptr;
   // The model by name for every mode (rr_preset.hpp): F, "Default model RR2", the newest in NVIDIA's SDK 310.9.16
   // (2026-10-16), on RTX 40 and newer; D, DLSS 4's, on RTX 20 and 30, which run F's FP8 network slowly; or the ini's.
   // By name, so a library whose default is an older model (the game's own 310.3.0 defaults to D) cannot choose.
@@ -435,19 +481,20 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
   // takes the pre-exposure instead.
   create.InFeatureCreateFlags = key.flags & ~static_cast<int>(NVSDK_NGX_DLSS_Feature_Flags_AutoExposure);
   create.InEnableOutputSubrects = key.output_subrects != 0;
-  const NVSDK_NGX_Result result = NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &g_feature, g_params, &create);
-  const bool made = NVSDK_NGX_SUCCEED(result) && g_feature != nullptr;
+  const NVSDK_NGX_Result result = NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &feature, g_params, &create);
+  const bool made = NVSDK_NGX_SUCCEED(result) && feature != nullptr;
   const std::string outcome = made ? "created" : "creation failed " + Hex(result);
   char line[512];
   snprintf(line, sizeof(line),
-           "Ray Reconstruction: feature for %ux%u -> %ux%u, quality mode %d, flags 0x%X, preset %c asked (%s)%s: %s",
-           key.width, key.height, key.out_width, key.out_height, key.quality, create.InFeatureCreateFlags,
-           PresetLetter(g_preset), g_preset_why.c_str(), recreated ? " (the game recreated its DLSS)" : "",
+           "Ray Reconstruction: %sfeature for %ux%u -> %ux%u, quality mode %d, flags 0x%X, preset %c asked (%s)%s: %s",
+           second ? "a second " : "", key.width, key.height, key.out_width, key.out_height, key.quality,
+           create.InFeatureCreateFlags, PresetLetter(g_preset), g_preset_why.c_str(),
+           second ? ", for the views a camera cut keeps" : recreated ? " (the game recreated its DLSS)" : "",
            outcome.c_str());
   Log(made ? 0 : 2, line);
-  if (made) Log(0, "Ray Reconstruction: running from " + LoadedRayReconstruction());
+  if (made && !second) Log(0, "Ray Reconstruction: running from " + LoadedRayReconstruction());
   if (!made) {
-    g_feature = nullptr;
+    feature = nullptr;
     g_key = {};
     // The same values would fail again: wait for the game's next creation before trying.
     g_failed = true;
@@ -456,7 +503,10 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
   }
   g_failed = false;
   g_key = key;
-  g_reset_next = true;
+  View& made_view = g_views[g_view];
+  made_view.reset = true;
+  made_view.kept = false;
+  made_view.frames = 0;
   return true;
 }
 
@@ -693,11 +743,20 @@ void SetLogger(void (*log)(int level, const char* text)) { g_log = log; }
 
 void SetPreset(uint32_t preset) { g_preset_setting = preset; }
 
+void SetKeepView(bool on) {
+  std::lock_guard lock(g_mutex);
+  g_keep_view = on;
+  for (View& v : g_views) v.kept = false;
+  g_resume = false;
+}
+
 void SetWanted(bool on) {
   const bool was = g_wanted.exchange(on);
   if (was == on) return;
   std::lock_guard lock(g_mutex);
   g_reset_next = true;
+  for (View& v : g_views) v.kept = false;  // the world went on without them
+  g_resume = false;
   if (!g_unavailable) g_status = on ? "waiting for the game's DLSS" : "off";
   Log(0, on ? "Ray Reconstruction on." : "Ray Reconstruction off: the game's DLSS super resolution.");
   if (on) Trace(120);
@@ -774,6 +833,51 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     Log(2, "Ray Reconstruction " + g_status + "; the game's DLSS keeps running.");
     return false;
   }
+  const bool game_reset = GetI(game, NVSDK_NGX_Parameter_Reset) != 0;
+  // A camera cut, the first of a run of the game's resets: the view in use is kept, and the new one goes to the other
+  // feature; or the new camera is the kept view's, and that resumes as the run ends (g_views).
+  const bool cut = game_reset && !g_in_cut, run_over = !game_reset && g_in_cut;
+  g_in_cut = game_reset;
+  static int cut_lines = 0;  // at most 40 a session: two a pause menu
+  if (g_keep_view && cut && matrices != nullptr) {
+    View& now = g_views[g_view];
+    View& other = g_views[1 - g_view];
+    float entries = 0, translation = 0;
+    const bool has_camera = other.camera.view_to_clip[11] != 0;  // a view kept or used before
+    const bool same = has_camera && SameCamera(other.camera, *matrices, &entries, &translation);
+    const bool back = other.kept && same;
+    char line[300];
+    if (back) {
+      g_resume = true;  // the run on the view in use, its history reset as the game asks; then the kept one
+      snprintf(line, sizeof(line),
+               "Ray Reconstruction: a camera cut back to the view kept %llu evaluations ago (its camera within %.2g, "
+               "%.2g cm): its history resumes after the cut.",
+               static_cast<unsigned long long>(g_evaluations - other.kept_at), entries, translation);
+    } else {
+      now.kept = now.frames > 0;
+      now.kept_at = g_evaluations;
+      other.kept = false;
+      other.reset = true;
+      g_view = 1 - g_view;
+      g_resume = false;
+      if (has_camera)
+        snprintf(line, sizeof(line),
+                 "Ray Reconstruction: a camera cut; the view before it kept (%llu frames of history), the new one "
+                 "started anew (the one kept before was %.2g, %.2g cm from it).",
+                 static_cast<unsigned long long>(now.frames), entries, translation);
+      else
+        snprintf(line, sizeof(line),
+                 "Ray Reconstruction: a camera cut; the view before it kept (%llu frames of history), the new one "
+                 "started anew.",
+                 static_cast<unsigned long long>(now.frames));
+    }
+    if (cut_lines++ < 40) Log(0, line);
+  } else if (run_over && g_resume) {
+    g_resume = false;
+    g_views[g_view].kept = false;  // the run's: never resumed
+    g_view = 1 - g_view;
+    g_views[g_view].kept = false;
+  }
   if (matrices == nullptr) return Fallback("no View matrices read yet");
 
   ID3D12Resource* const color = GetR(game, NVSDK_NGX_Parameter_Color);
@@ -823,8 +927,8 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   eval.InJitterOffsetX = GetF(game, NVSDK_NGX_Parameter_Jitter_Offset_X, 0.0f);
   eval.InJitterOffsetY = GetF(game, NVSDK_NGX_Parameter_Jitter_Offset_Y, 0.0f);
   eval.InRenderSubrectDimensions = {width, height};
-  const bool game_reset = GetI(game, NVSDK_NGX_Parameter_Reset) != 0;
-  eval.InReset = (game_reset || g_reset_next) ? 1 : 0;
+  View& view = g_views[g_view];
+  eval.InReset = (game_reset || g_reset_next || view.reset) ? 1 : 0;
   {
     // Each history reset the game asks for (its camera cuts: rare), a line as a run of them starts and one as it ends
     // when it lasted more than a frame (FF7RebirthRayTracing, 2026-12-06: whether the pause menu's end is one).
@@ -859,7 +963,7 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     Log(0, hit_distance_given ? "Ray Reconstruction: the specular hit distance from FF7RebirthRayTracing's reflections."
                               : "Ray Reconstruction: no specular hit distance.");
   }
-  const NVSDK_NGX_Result result = NGX_D3D12_EVALUATE_DLSSD_EXT(list, g_feature, g_params, &eval);
+  const NVSDK_NGX_Result result = NGX_D3D12_EVALUATE_DLSSD_EXT(list, view.feature, g_params, &eval);
   if (NVSDK_NGX_FAILED(result)) return Fallback("Ray Reconstruction's evaluation failed " + Hex(result));
 
   const int guide = g_guide_view;
@@ -871,6 +975,9 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     Log(0, line);
   }
   g_reset_next = false;
+  view.reset = false;
+  view.frames = eval.InReset != 0 ? 1 : view.frames + 1;
+  view.camera = *matrices;
   char status[160];
   snprintf(status, sizeof(status), "running: %ux%u -> %ux%u, %llu frames, %llu left to the game's DLSS", width, height,
            key.out_width, key.out_height, static_cast<unsigned long long>(g_ran),
@@ -895,8 +1002,12 @@ std::string Status() {
 void Shutdown() {
   std::lock_guard lock(g_mutex);
   ReleaseRetired(true);
-  if (g_feature != nullptr && g_ngx.release != nullptr) g_ngx.release(g_feature);
-  g_feature = nullptr;
+  for (View& v : g_views) {
+    if (v.feature != nullptr && g_ngx.release != nullptr) g_ngx.release(v.feature);
+    v = View();
+  }
+  g_view = 0;
+  g_resume = g_in_cut = false;
   if (g_params != nullptr && g_ngx.destroy != nullptr) g_ngx.destroy(g_params);
   g_params = nullptr;
   g_pass = Pass();

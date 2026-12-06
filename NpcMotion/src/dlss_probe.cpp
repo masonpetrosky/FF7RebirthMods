@@ -67,6 +67,9 @@ std::atomic<uint64_t> g_pre_exposure_passed{0};
 std::atomic<uint64_t> g_pre_exposure_earlier{0};  // of those, a value read in an earlier frame
 // The previous evaluation was Ray Reconstruction's: the game's super resolution kept no history meanwhile.
 std::atomic<bool> g_rr_ran_last{false};
+// The game's camera cuts (FF7NM_CameraCuts): runs of evaluations with its history reset, counted at each run's first.
+std::atomic<unsigned long long> g_camera_cuts{0};
+bool g_in_cut = false;
 const int32_t* g_taa_samples = nullptr;
 const int32_t* g_taa_method = nullptr;
 
@@ -168,6 +171,12 @@ int EvaluateGame(ID3D12GraphicsCommandList* list, const void* handle, const NgxP
 int EvaluateFeatureHook(ID3D12GraphicsCommandList* list, const void* handle, const NgxParameter* p, void* callback) {
   const uint64_t n = ++g_evaluations;
   const uint64_t frame = g_frame.load();
+  {
+    int reset = 0;
+    p->Get("Reset", &reset);
+    if (reset != 0 && !g_in_cut) g_camera_cuts.fetch_add(1);
+    g_in_cut = reset != 0;
+  }
   // The parameter block keeps the creation's values (size, mode) next to the evaluation's: sampled for the overlay.
   if (n % 30 == 1) {
     g_mode_render = PackSize(GetU(p, "DLSS.Render.Subrect.Dimensions.Width"),
@@ -412,3 +421,10 @@ std::string Mode() {
 }
 
 }  // namespace npcmotion::dlss_probe
+
+// For FF7RebirthRayTracing (its docs/plan.md, "The world's light kept through the menu"), read each present: how many
+// camera cuts the game has made, a cut being a run of DLSS evaluations with the game's history reset (the pause menu's
+// opening is one, its close another), counted as the first of each run is evaluated. 0 until the DLSS hook is in.
+extern "C" __declspec(dllexport) unsigned long long FF7NM_CameraCuts() {
+  return npcmotion::dlss_probe::g_camera_cuts.load();
+}

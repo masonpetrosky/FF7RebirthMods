@@ -187,3 +187,28 @@ motion vectors 0, the colour packed to R11G11B10 as the game's upscaler input, a
 `npcmotion::rr::SetTestHitDistance` (a test hook beside `RayTracingHitDistance()`; `--no-hit-distance` gives none).
 FF7RebirthRayTracing's `probes_test --rr-frames` writes the frames (its CLAUDE.md has the run lines; the results are in
 its docs/plan.md, "Ray Reconstruction offline"). The camera is still: what RR does in motion is not tested here.
+
+## The view before a camera cut kept (2026-12-06)
+
+The game resets DLSS's history at each camera cut: two evaluations as the pause menu opens (the camera to the menu's
+stage) and two as it closes (back to where it was). With our ray tracing's light, a history started again is noisy
+and patchy for a second or two (FF7RebirthRayTracing's docs/plan.md, "Session 96": 47% of the hall's tiles more than
+5% off 1.2 s after the menu, against 16% at rest), although after the menu the world and the camera are as before it.
+So `RayReconstructionKeepView` (default 1; 0: one feature, its history reset at each cut, as before) keeps the view
+before a cut. A second Ray Reconstruction feature is made at the first cut (464 MB of video memory at 1920x1080 ->
+3840x2160, measured by rr_test). At a cut, the feature in use is kept with its history and its last frame's camera
+and the new view goes to the other, its history started anew. At a later cut whose new camera is the kept one's
+(every matrix entry within 1e-4, the translation within 1 mm), the run of reset frames goes to the other feature,
+reset as the game asks, and the kept history resumes at the first frame after the run, with no reset. A history that
+was only a run's is never resumed, so each menu starts afresh. Both are forgotten when the game makes its DLSS anew or
+Ray Reconstruction is switched off. The log has a line at each cut, with how far the kept camera was from the new one.
+
+`FF7NM_CameraCuts` (exported by `src/dlss_probe.cpp`) counts the cuts, a run of the game's evaluations with its
+history reset, as the run's first is evaluated: FF7RebirthRayTracing reads it each present, and at a cut out of a view
+its scene did not fit (the menu) takes the menu's stage out of its scene at once, so that the first frame after the
+menu is lit by our ray tracing and continues the kept history.
+
+rr_test checks it on the game's own Ray Reconstruction: view A's input a fine checkerboard of light under stronger
+noise (no jitter: the pattern is fixed to the render's pixels), 40 frames, a cut to a darker view B 5 m away for 20
+frames, a cut back. After 40 frames the pattern is resolved to 0.183 (0.4 in the input); the first frame after the cut
+back has 0.184 with the view kept, 0.001 with `RayReconstructionKeepView=0`; the level 0.503 and 0.491 (0.5 in).

@@ -969,6 +969,7 @@ void Initialize(HMODULE module) {
   g_rr_guide_key = ReadIniInt(L"RayReconstructionGuideKey", 0);
   npcmotion::rr::SetLogger(RrLog);
   npcmotion::rr::SetGuideView(ReadIniInt(L"RayReconstructionGuide", 0));
+  npcmotion::rr::SetKeepView(ReadIniInt(L"RayReconstructionKeepView", 1) != 0);
   {
     std::string preset;
     for (const wchar_t c : ReadIniString(L"RayReconstructionPreset", L"Auto")) preset += static_cast<char>(c);

@@ -34,6 +34,24 @@ namespace {
 constexpr UINT kUnlitRows = 64;
 constexpr float kProjection[2] = {1.0f, 1.7778f};  // ViewToClip[0][0], [1][1]
 int g_failures = 0;
+std::vector<std::string> g_rr_lines;  // the add-on's log lines, for the checks on what it says
+
+void OnRrLogKept(int level, const char* text) {
+  g_rr_lines.push_back(text);
+  OnRrLog(level, text);
+}
+
+// The process's use of the adapter's own memory (MB).
+double VideoMemoryMb(ID3D12Device* device) {
+  ComPtr<IDXGIFactory4> factory;
+  ComPtr<IDXGIAdapter3> adapter;
+  DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+  if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) ||
+      FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) ||
+      FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
+    return -1;
+  return double(info.CurrentUsage) / (1024.0 * 1024.0);
+}
 
 void Check(bool ok, const std::string& what) {
   printf("%s %s\n", ok ? "  ok  " : "  FAIL", what.c_str());
@@ -231,7 +249,7 @@ int wmain(int argc, wchar_t** argv) {
   matrices.view_to_clip[5] = kProjection[1];
   matrices.view_to_clip[11] = 1.0f;   // reverse-Z perspective, row vectors
   matrices.view_to_clip[14] = 10.0f;  // the near plane
-  npcmotion::rr::SetLogger(OnRrLog);
+  npcmotion::rr::SetLogger(OnRrLogKept);
   // --preset D|E|F: that model asked for (by default the add-on's Auto, by this PC's card).
   for (int i = 3; i + 1 < argc; ++i)
     if (std::wstring(argv[i]) == L"--preset") {
@@ -244,6 +262,7 @@ int wmain(int argc, wchar_t** argv) {
   // before DLSS), the jitter, the evaluation the DLSS hook hands over. With `late_event`, the add-on hears of that
   // transition only after the evaluation, as the game's recording order sometimes has it.
   bool readable = false;  // the G-buffer's state: shader resource or render target
+  float jitter = 1.0f;     // the jitter's scale (0: none, for an input pattern fixed to the render's pixels)
   auto frame = [&](int n, bool base_pass, bool late_event, int guide) {
     if (base_pass) {
       if (readable)
@@ -256,8 +275,8 @@ int wmain(int argc, wchar_t** argv) {
       }
       readable = true;
     }
-    NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_Jitter_Offset_X, 0.25f * float((n % 4) - 1.5f));
-    NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_Jitter_Offset_Y, 0.2f * float((n % 5) - 2));
+    NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_Jitter_Offset_X, jitter * 0.25f * float((n % 4) - 1.5f));
+    NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_Jitter_Offset_Y, jitter * 0.2f * float((n % 5) - 2));
     npcmotion::rr::SetGuideView(guide);
     const bool ran = npcmotion::rr::Evaluate(g.list.Get(), params, 1.0f, &matrices);
     if (base_pass && late_event)
@@ -306,6 +325,106 @@ int wmain(int argc, wchar_t** argv) {
   snprintf(line, sizeof(line), "plain Ray Reconstruction of a flat 0.5 input: mean %.4f, min %.4f, max %.4f, %zu not finite",
            mean, lo, hi, bad);
   Check(bad == 0 && mean > 0.4 && mean < 0.6 && lo > 0.2 && hi < 0.9, line);
+
+  // The world's history kept through a camera cut (RayReconstructionKeepView; FF7RebirthRayTracing's docs/plan.md, "The
+  // world's light kept through the menu"): view A's input a fine checkerboard of light (cells of 2 x 2 pixels, 0.4 and
+  // 0.6) under noise stronger than it (each pixel's grey random a frame, +-50%; no jitter, as the pattern is fixed to
+  // the render's pixels): one frame cannot tell the pattern from the noise, a history of frames can. 40 frames of A, a cut (two frames of the game's reset) to view B 5 m away with a
+  // darker plain input for 20 frames, a cut back to A. The first frame after the run: the view kept, its history
+  // resumes (A's level, its pattern as resolved as before the cut); with RayReconstructionKeepView=0 the history starts
+  // at the run (the same level, the pattern as two frames resolve it).
+  {
+    std::vector<uint32_t> noisy(size_t(kW) * kH);
+    uint32_t seed = 12345;
+    const auto random = [&]() {
+      seed = seed * 1664525u + 1013904223u;
+      return float(seed >> 8) / 16777216.0f;
+    };
+    const auto cell = [](UINT x, UINT y) { return ((x >> 1) + (y >> 1)) & 1; };  // render pixels
+    const auto input = [&](float mean, bool pattern) {  // grey, uniform in its value (1 +- 0.5)
+      for (UINT y = 0; y < kH; ++y)
+        for (UINT x = 0; x < kW; ++x) {
+          const float base = pattern ? mean * (cell(x, y) != 0 ? 1.2f : 0.8f) : mean;
+          const float v = base * (1.0f + (random() - 0.5f));
+          const float rgb[3] = {v, v, v};
+          noisy[size_t(y) * kW + x] = Pack11_11_10(rgb);
+        }
+      Upload(g, color.Get(), noisy.data(), 4, kRead, kRead);
+    };
+    // Over the dielectric half (output pixels at the middle of each cell, 2 x 2 of its 4 x 4): the output's mean, and
+    // the pattern resolved: the bright cells' mean less the dark ones', over the mean (0.4 the pattern itself).
+    struct Measure {
+      double mean = 0, pattern = 0;
+    };
+    const auto measure = [&]() {
+      const std::vector<uint32_t> o = ReadBack(g, output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      double sum[2] = {0, 0};
+      size_t count[2] = {0, 0};
+      for (UINT y = 2 * kUnlitRows + 64; y < kOutH - 64; ++y)
+        for (UINT x = 64; x < kOutW / 2 - 64; ++x) {
+          if ((x & 3) == 0 || (x & 3) == 3 || (y & 3) == 0 || (y & 3) == 3) continue;
+          float c[3];
+          Unpack11_11_10(o[size_t(y) * kOutW + x], c);
+          const int k = cell(x / 2, y / 2);
+          sum[k] += c[0];
+          ++count[k];
+        }
+      Measure m;
+      const double dark = sum[0] / double(count[0]), bright = sum[1] / double(count[1]);
+      m.mean = (dark + bright) / 2;
+      m.pattern = (bright - dark) / m.mean;
+      return m;
+    };
+    const npcmotion::rr::Matrices view_a = matrices;
+    npcmotion::rr::Matrices view_b = matrices;
+    view_b.world_to_view[12] += 500.0f;
+    int n = 100;
+    jitter = 0;
+    const double before_mb = VideoMemoryMb(g.device.Get());  // one feature
+    double after_mb = -1;
+    const auto run = [&](bool keep, Measure* before, Measure* after) {
+      npcmotion::rr::SetKeepView(keep);
+      const auto step = [&](const npcmotion::rr::Matrices& v, float level, bool pattern, bool reset) {
+        matrices = v;
+        input(level, pattern);
+        NVSDK_NGX_Parameter_SetI(params, NVSDK_NGX_Parameter_Reset, reset ? 1 : 0);
+        frame(n++, true, false, 0);
+      };
+      for (int i = 0; i < 40; ++i) step(view_a, 0.5f, true, i == 0);
+      *before = measure();
+      for (int i = 0; i < 20; ++i) step(view_b, 0.2f, false, i < 2);
+      if (keep && after_mb < 0) after_mb = VideoMemoryMb(g.device.Get());
+      step(view_a, 0.5f, true, true);
+      step(view_a, 0.5f, true, true);
+      step(view_a, 0.5f, true, false);
+      *after = measure();
+    };
+    Measure kept_before, kept, reset_before, reset;
+    const size_t lines_before = g_rr_lines.size();
+    run(true, &kept_before, &kept);
+    bool second = false, resumed = false;
+    for (size_t i = lines_before; i < g_rr_lines.size(); ++i) {
+      second = second || g_rr_lines[i].find("a second feature") != std::string::npos;
+      resumed = resumed || g_rr_lines[i].find("its history resumes") != std::string::npos;
+    }
+    run(false, &reset_before, &reset);
+    npcmotion::rr::SetKeepView(true);
+    NVSDK_NGX_Parameter_SetI(params, NVSDK_NGX_Parameter_Reset, 0);
+    jitter = 1.0f;
+    char said[400];
+    snprintf(said, sizeof(said),
+             "a cut to another view and back, the pattern resolved (0.4 in the input) after 40 frames %.3f; the first "
+             "frame after the cut back, the view kept: %.3f, its mean %.4f; started anew (RayReconstructionKeepView=0; "
+             "%.3f before the cut): %.3f, its mean %.4f",
+             kept_before.pattern, kept.pattern, kept.mean, reset_before.pattern, reset.pattern, reset.mean);
+    Check(std::fabs(kept.mean - 0.5) <= 0.05 && std::fabs(reset.mean - 0.5) <= 0.05 &&
+              kept.pattern >= 0.9 * kept_before.pattern && reset.pattern <= 0.7 * reset_before.pattern,
+          said);
+    Check(second && resumed, std::string("the add-on said so: a second feature made ") + (second ? "yes" : "NO") +
+                                 ", the kept history resumed " + (resumed ? "yes" : "NO"));
+    printf("  the second feature's video memory: %.0f MB (the process's use %.0f MB with one, %.0f MB with both)\n",
+           after_mb - before_mb, before_mb, after_mb);
+  }
   printf("Ray Reconstruction status: %s\n", npcmotion::rr::Status().c_str());
 
   npcmotion::rr::Shutdown();
