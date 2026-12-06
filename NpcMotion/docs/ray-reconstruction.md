@@ -216,7 +216,9 @@ camera was).
 `FF7NM_CameraCuts` (exported by `src/dlss_probe.cpp`) counts the cuts, a run of the game's evaluations with its
 history reset, as the run's first is evaluated: FF7RebirthRayTracing reads it each present, and at a cut out of a view
 its scene did not fit (the menu) takes the menu's stage out of its scene at once, so that the first frame after the
-menu is lit by our ray tracing and continues the kept history.
+menu is lit by our ray tracing and continues the kept history. `FF7NM_InCameraCut` says whether the latest evaluation
+had the game's reset (the run still going): the game draws the menu's last frames in its reset run (both frames of the
+close's), and FF7RebirthRayTracing keeps the menu's stage out of its scene until the run is over (its build 63b).
 
 rr_test checks it on the game's own Ray Reconstruction: view A's input a fine checkerboard of light under stronger
 noise (no jitter: the pattern is fixed to the render's pixels), 40 frames after a reset with the camera unmoved, a cut

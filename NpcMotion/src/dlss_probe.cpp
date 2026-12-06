@@ -69,7 +69,7 @@ std::atomic<uint64_t> g_pre_exposure_earlier{0};  // of those, a value read in a
 std::atomic<bool> g_rr_ran_last{false};
 // The game's camera cuts (FF7NM_CameraCuts): runs of evaluations with its history reset, counted at each run's first.
 std::atomic<unsigned long long> g_camera_cuts{0};
-bool g_in_cut = false;
+std::atomic<bool> g_in_cut{false};  // the latest evaluation had the game's history reset (FF7NM_InCameraCut)
 const int32_t* g_taa_samples = nullptr;
 const int32_t* g_taa_method = nullptr;
 
@@ -174,7 +174,7 @@ int EvaluateFeatureHook(ID3D12GraphicsCommandList* list, const void* handle, con
   {
     int reset = 0;
     p->Get("Reset", &reset);
-    if (reset != 0 && !g_in_cut) g_camera_cuts.fetch_add(1);
+    if (reset != 0 && !g_in_cut.load()) g_camera_cuts.fetch_add(1);
     g_in_cut = reset != 0;
   }
   // The parameter block keeps the creation's values (size, mode) next to the evaluation's: sampled for the overlay.
@@ -429,3 +429,8 @@ std::string Mode() {
 extern "C" __declspec(dllexport) unsigned long long FF7NM_CameraCuts() {
   return npcmotion::dlss_probe::g_camera_cuts.load();
 }
+
+// For FF7RebirthRayTracing, read each present: whether the latest DLSS evaluation had the game's history reset, the
+// cut's run still going (the game draws the view the cut ends in the run's frames: the pause menu's stage in both of
+// its close's, session 99).
+extern "C" __declspec(dllexport) bool FF7NM_InCameraCut() { return npcmotion::dlss_probe::g_in_cut.load(); }
