@@ -29,8 +29,8 @@ name, a build or session number) and read only the part you need.
   Cloud runs), blended between 1.5 and 4 pixels of own motion; 3 a debug view of the motion. Offline it is build 56 at
   rest and build 55 when moving, exactly. `docs/plan.md`, "Build 57".
 - **Installed in the game:** build 60 (see `git log`) since 2026-12-06, with session 93's ini (session 92's with its
-  `DumpFolder` for session 93, its capture sequence the skips on and off at the bar, ours off, then the same in
-  the pause menu, and `GlossyMotionLog=0`; `RrGlossyForm=0`, `GlossyFormKey=230` and the on-screen label as
+  `DumpFolder` for session 93's `menu`, its capture sequence the pause menu's five steps alone (the rerun), and
+  `GlossyMotionLog=0`; `RrGlossyForm=0`, `GlossyFormKey=230` and the on-screen label as
   before). Install record and undo: `..\README.md`.
 - **Build 56:** the characters' and props' glossy and metal parts' reflection rays all the way (their matte parts keep
   the reach): build 55's far field past 100 cm, a cosine-wide average, made Cloud's sword matte. Found and judged on
@@ -115,9 +115,13 @@ name, a build or session number) and read only the part you need.
   passes under ours cost 0.85 ms of GPU in all (a frame a second): its SSR, AO, sun projection and lamps' shadow
   maps can go without a visible change (about 0.5 ms of GPU), the sun's shadow atlas cannot (it shadows the hall's
   haze). `docs/plan.md`, "Session 88".
-- **Next:** build 60 in game (session 93, The Hold's bar rail, then the pause menu, all scripted: `docs/plan.md`,
-  "Build 60"): the frame time with the skips against without, the picture the same at the bar and in the menu, the
-  log's counts. Then stage 8's prerequisite, the
+- **Found in session 93: the pause menu's stage stays in our scene after the menu** (`docs/plan.md`, "Session 93").
+  The menu's stone disc and floor are a group of the game's own; after the menu it stands in front of the view, so our
+  scene stops fitting and the game's lighting runs in place of ours until the player goes far enough for the game to
+  give its slot to another group (15+ minutes at the bar). A release blocker.
+- **Next:** build 61, a group the game no longer draws, standing in the view where the game's depth shows something
+  farther, leaves our scene until the game draws it again (brief in `docs/plan.md` to come). Then stage 8's
+  prerequisite, the
   lamps' ring copied into video memory each frame where the device has no GPU upload heap (Resizable BAR off, RTX 20
   cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at the bar goes now (session 87): the
   environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local shadows 0.94, the characters' and
@@ -129,7 +133,9 @@ name, a build or session number) and read only the part you need.
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
 - **After that:** the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game sessions:** 92 (2026-12-06, build 59): the sword smooth as Cloud runs and stops, its glints back
+- **Last in-game sessions:** 93 (2026-12-06, build 60): the skips 0.34 ms of GPU and 0.26 ms of frame less at the
+  bar's rail, the picture the same there and in the pause menu; the menu's stage left in our scene after it. 92
+  (2026-12-06, build 59): the sword smooth as Cloud runs and stops, its glints back
   about 1.5 s after; two stretches at 10-18 frames a second while something else had the foreground. 91 (2026-12-05,
   build 58): no foil as Cloud stops (specks at the floor), traced as
   the camera turns, but the hold never let go as he stood after the run, his sword's sway keeping it: matte again.

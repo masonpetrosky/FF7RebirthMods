@@ -2370,6 +2370,28 @@ menu and pause, by its default keys) and after the capture (`--press-after`), an
 (`--presentmon`), for session 93's checks 3-5: the sequence none / skips / none_again / skips_again / none_end of
 1500 presents at the bar, ours_off (`sun=0,ao=0,reflections=0`, 600), then the same five in the menu (400 each).
 
+*Session 93 (2026-12-06, build 60 3f7e1d4, The Hold's bar rail, frame generation off; `captures/session93`, PresentMon
+in FF7RebirthMods' `captures/perf/2026-12-06-session93`).* Check 3 PASSED: PresentMon (Independent Flip), frame / GPU
+busy in ms: none 22.681 / 20.171, skips 22.390 / 19.788, none_again 22.493 / 20.017, skips_again 22.318 / 19.736,
+none_end 22.681 / 20.126 (ours_off 19.929 / 17.122). With the skips the GPU is 0.34 ms busy less (the three A steps
+within 0.15 of each other) and the frame 0.26 ms shorter (within 0.19), 44.2 to 44.7 frames a second; the log puts a
+frame's draws under the predicate as session 88 skipped them (one SSR, four AO draws, one resolve, three sun
+projections); the pictures the same (skips 0.65% and skips_again 0.43% of the pixels apart from the A steps, whose own
+floor is 0.84-1.78%: only the swaying characters). Check 5 PASSED: in ours_off the window's count under the predicate
+0. Check 4 PASSED at the second try (`menu/`): in the pause menu the verdict "does not fit" throughout; skips 1.50% and
+1.77% apart against a floor of 0.89-3.00%; 116.6-116.9 frames a second either way. The first try's Esc went in the
+second the Claude app took the front and was lost: its frames show the bar with the scene not fitting
+(`bar_notfit/`; there too the skips changed nothing). `tools/capture_run.py` now brings the game in front once, before
+the capture key, then only reports a lost front with the steps it fell in (exit code 2: redo them); a keeper that
+pulled the game back fought the user in the Claude app.
+Found: **the pause menu's stage stays in our scene after the menu.** Opening the menu brings in a group of its own
+(d9ac99a9bd7433ad, 1,728 control points: the stone disc and floor behind Cloud; the check's instances 17,973 to
+19,701). After the menu, at the bar, it stands in front of 22% of the fit judgement's points (the check names its
+control points) though the game draws it no more, and the scene did not fit again: from 14:36:27 to the session's end,
+over 15 minutes, and again after the second menu (14:52:33), the bar lit by the game's passes, not ours. A group
+leaves our scene when the game gives its global slot to another (build 50 keeps even those a while), and no group
+took this one's.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
