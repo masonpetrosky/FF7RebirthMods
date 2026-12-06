@@ -2308,6 +2308,25 @@ motion vectors move but its picture does not: each frame reads the hold a pixel 
 parts' left edges); 4 pixels every fourth frame 1.00 through 44, the fade to 59, 0.00 from 60; the debug view white
 through 46, black from 47.
 
+*Session 92 (2026-12-06, build 59 4dd1c74, The Hold's bar; `captures/session92`).* Session 91's takes, each run
+recording 3 s after the stop, with `GlossyMotionLog` on. At rest (the capturer's sequence): build 59's blade as build
+56's (its brighter half's log2 spread 3.17 against 3.16; its first step moved as Cloud shifted), the debug view black
+on it. Cloud running (`run_b56`): in the second after the stop (frames 21-31, 4K box 1400,800-2500,2000) build 59's
+three base takes steady from frame to frame (their frames' specks 7.2-8.4, 12.8-16.0 and 15.7-17.9 x 1e-4) where build
+56's flicker (12.6-24.2, 19.3-30.4): no foil. Their levels differ from take to take as Cloud ends each run somewhere
+else. From about 1.5 s after the stop build 59's blade has build 56's settled look (a darker face, bright bevels), and
+in `run_debug`'s first debug take the debug view goes black on it about 1.7 s after the stop: session 91's matte stand
+is gone. The log against the takes' times (`tools/glossy_motion.py`, over every glossy pixel in view): while Cloud
+runs, own motion's 90th percentile 4-7.75+ render pixels a frame and 12-30% of the glossy pixels from 1.5; from about
+1.5-2 s after the stop 0.25-1.25 at the 90th, 0-5% from 1.5 and the held form's mean about 0. Two stretches ran at
+10-18 frames a second (13:30:38-13:30:59 and 13:39:20-13:41:01; else 41-45) with our GPU time (9.1-9.4 ms) and
+callbacks (2.6-3.5 ms) as before, both while the session's tools waited for the game to come back in front (or a
+modifier key to be let go): something else on the PC had the foreground (the game ran at 41 behind the Claude app
+afterwards, so not the game's own background limit). In those takes (`run_debug`'s second base and debug takes) the
+same sway moved two to four times as far a frame and the hold stayed on 3 s after the stop: the thresholds are pixels
+a frame, as RR's history meets them. `perf_session.tap` and `orbit_session` now print when they wait for the game, and
+how long. No A/B for the user: in game the recordings and the log judge (the user, 2026-12-06; CLAUDE.md).
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

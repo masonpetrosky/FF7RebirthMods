@@ -93,6 +93,10 @@ own passes count too: where ours replace an effect, the game's version of it may
 Test offline whatever can be, Ray Reconstruction included (the user, 2026-12-05: "quite important to be able to test
 accurately without running the game"): a look the game shows is first reproduced on a capture, then fixed and judged
 there, and the game confirms it (docs/plan.md, "Ray Reconstruction offline").
+In game, judge from recordings, not the user's eye: the capturer's stills, `orbit_session.py` takes, the
+log (e.g. `GlossyMotionLog`) and their numbers say whether a build does what it should (the user, 2026-12-06: "you
+shouldn't need my A/B for anything"). Their part in a session is loading in and letting go of the controls; no
+A/B for them to play and watch.
 Before tuning a path for pixels the game shows wrong, check in game that those pixels take it: the RR form's views
 (F24, the character pixels white) and the depth check images show what our scene holds there. Builds 40 and 41 tuned
 the characters' path for faces that were not in our scene at all (session 76): a capture without `casters.txt` (8760)

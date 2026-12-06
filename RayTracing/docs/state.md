@@ -8,8 +8,10 @@ name, a build or session number) and read only the part you need.
   58's hold never let go as Cloud stands after a run, his sword swaying 0.15-1 pixel a frame, which RR keeps clean all
   the way (build 56), so the sword stayed matte. And `GlossyMotionLog=1`: a line a frame in ReShade.log of the glossy
   parts' own motion (percentiles, shares from 1.5 and 3 pixels) and held form; `orbit_session.py` keeps each take's
-  times to match them. Offline the sway level stays all the way and running holds and fades as build 58.
-  `docs/plan.md`, "Session 91" and "Build 59".
+  times to match them. Offline the sway level stays all the way and running holds and fades as build 58. In game
+  (session 92) no foil as Cloud stops and the sword's glints back about 1.5 s after (the matte stand gone); the log
+  has running at 4-7.75+ pixels a frame at the 90th percentile, standing at 0.25-1.25. `docs/plan.md`, "Session 91",
+  "Build 59" and "Session 92".
 - **Build 58:** build 57's form by own motion with that motion held: a glossy part keeps build 55's form a quarter
   second after it last moved, then turns back to all the way over another (session 90: as Cloud stopped, the sword's
   sway flipped it between the forms and RR showed foil), and own motion without the frames' jitter (the game's motion
@@ -106,18 +108,12 @@ name, a build or session number) and read only the part you need.
   passes under ours cost 0.85 ms of GPU in all (a frame a second): its SSR, AO, sun projection and lamps' shadow
   maps can go without a visible change (about 0.5 ms of GPU), the sun's shadow atlas cannot (it shadows the hall's
   haze). `docs/plan.md`, "Session 88".
-- **Next:** build 59 in game at The Hold's bar (session 92, `GlossyMotionLog=1`): the still capture (builds 59, 56
-  and the debug view), the camera's turn with the debug view, Cloud running with build 56 by key 230 and with the
-  debug view, each recording 3 s after he stops (`orbit_session.py --toggle b56=0xE6 --cycle 3 --presses 1 --move W:S
-  --speed 0 --hold 3`). Passes: in the second after the stop the base takes' specks at the floor (session 91's build 58
-  7.5-9.4 x 1e-4 in the 4K box 1800,900-2400,2000, frames 21-31; build 56 16.7-17.2), and from about 1 s after it the
-  blade like build 56's (its glints back) with the debug view black; the log's own motion (`tools/glossy_motion.py`
-  against the takes' times) far apart while running and standing, else the thresholds move to where it
-  says. Then the user's open A/B. Then the four skips session 88 cleared as the default (ours running and the scene
-  fitting). Then stage 8's prerequisite, the lamps' ring copied into video memory each frame where the device has no
-  GPU upload heap (Resizable BAR off, RTX 20 cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at
-  the bar goes now (session 87): the environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6,
-  local shadows 0.94, the characters' and props' geometry 0.62.
+- **Next:** the four skips session 88 cleared as the default (the game's SSR, AO chain, sun projection and lamps'
+  shadow maps under ours, about 0.5 ms of GPU; ours running and the scene fitting). Then stage 8's prerequisite, the
+  lamps' ring copied into video memory each frame where the device has no GPU upload heap (Resizable BAR off, RTX 20
+  cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at the bar goes now (session 87): the
+  environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local shadows 0.94, the characters' and
+  props' geometry 0.62.
 - **The characters' pass, what is left (2026-12-05):** 24 tests 1.28 ms, 12 far lookups 0.49, 3 traced directions
   with the rest 0.42 on 8760 (before build 54); fewer of any raise skin's noise (build 49's sweep), the tests in two
   rounds save 8-14% for a bias in the contact (left out), and the characters' BLASes built for fast tracing save 3%.
@@ -125,7 +121,9 @@ name, a build or session number) and read only the part you need.
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
 - **After that:** the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game sessions:** 91 (2026-12-05, build 58): no foil as Cloud stops (specks at the floor), traced as
+- **Last in-game sessions:** 92 (2026-12-06, build 59): the sword smooth as Cloud runs and stops, its glints back
+  about 1.5 s after; two stretches at 10-18 frames a second while something else had the foreground. 91 (2026-12-05,
+  build 58): no foil as Cloud stops (specks at the floor), traced as
   the camera turns, but the hold never let go as he stood after the run, his sword's sway keeping it: matte again.
   90 (2026-12-05, build 57): the sword traced at rest and as the camera turns, smooth
   while Cloud runs, but foil now and then in the second after he stops (its sway flipped the forms). 89 (2026-12-05,
