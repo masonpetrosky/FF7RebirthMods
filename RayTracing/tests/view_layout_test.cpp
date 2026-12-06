@@ -31,6 +31,22 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::filesystem::path captures = argv[2];
+  // --find NAME: the offset of the View's member NAME (e.g. View_TemporalAAJitter) in every dumped container that
+  // declares it, for a member's offset before view_layout.h takes it.
+  if (argc > 4 && std::string(argv[3]) == "--find") {
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(captures)) {
+      const std::string name = entry.path().filename().string();
+      if (name.rfind("shader_", 0) != 0 || entry.path().extension() != ".bin") continue;
+      std::ifstream file(entry.path(), std::ios::binary);
+      const std::vector<char> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      if (!ff7rt::ContainsName(code.data(), code.size(), argv[4])) continue;
+      ff7rt::Binding cb;
+      uint32_t offset = 0;
+      if (reflection.FindConstant(code.data(), code.size(), "View", argv[4], &cb, &offset))
+        std::printf("%s: %u\n", std::filesystem::relative(entry.path(), captures).string().c_str(), offset);
+    }
+    return 0;
+  }
   // --all: every dumped container, with whether its View holds every member (what each shader has).
   if (argc > 3 && std::string(argv[3]) == "--all") {
     for (const auto& entry : std::filesystem::recursive_directory_iterator(captures)) {

@@ -25,8 +25,9 @@ namespace ff7rt::reflections {
 namespace {
 
 // reflections.hlsl's layout: the list's count and the frame's verdict (16 bytes), the last view (128), then a word (the
-// list), 8 bytes (the frame's samples) and two histories of 16 bytes a pixel of the view rect.
-constexpr uint64_t kListAt = 16 + 128, kBytesPerPixel = 4 + 8 + 2 * 16 + 4;  // ... and the hit distance
+// list), 8 bytes (the frame's samples), two histories of 16 bytes, the hit distance and two glossy holds (build 58) a
+// pixel of the view rect.
+constexpr uint64_t kListAt = 16 + 128, kBytesPerPixel = 4 + 8 + 2 * 16 + 4 + 2 * 4;
 // ListRays's groups (64 threads a listed pixel each) in rows of kRayGroupsWide (a dispatch takes at most 65535 a side;
 // 4K's pixels are 129,600 groups).
 constexpr uint32_t kRayGroupsWide = 1024;

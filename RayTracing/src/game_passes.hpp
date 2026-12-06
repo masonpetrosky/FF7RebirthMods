@@ -83,7 +83,8 @@ enum ViewMember : uint32_t {
   kViewRectMin = 1u << 3,
   kViewSizeAndInvSize = 1u << 4,
   kViewStateFrameIndex = 1u << 5,
-  kViewAllMembers = (1u << 6) - 1,  // what our shaders and the frames' identity read
+  kViewTemporalAAJitter = 1u << 8,  // build 58: the reflections' own motion (the game's motion vectors are unjittered)
+  kViewAllMembers = ((1u << 6) - 1) | kViewTemporalAAJitter,  // what our shaders and the frames' identity read
   kViewPreExposure = 1u << 6,       // stage 5: SampleGI's View, read on the CPU for our ambient light
   kViewTranslatedWorldToClip = 1u << 7,  // stage 5's lamps: SampleGI's View, its frustum read on the CPU
 };

@@ -49,7 +49,9 @@ struct Settings {
   // keeping its history there (build 56: the far field, a cosine-wide average round the ray's direction, made Cloud's
   // sword matte, docs/plan.md "Ray Reconstruction offline"), and build 55's form (the reach on them too, hit distance 0)
   // as it moves on its own (the sword swinging as Cloud runs: the traced rays' noise showed as crumpled foil), blended
-  // between; 1 build 55's form always; 2 build 56's (all the way) always; 3 the debug view, white where they move.
+  // between, its motion held a moment after it stops (build 58, session 90: the sword's sway as Cloud stopped flipped
+  // it between the forms; reflections.hlsl, HeldMotion); 1 build 55's form always; 2 build 56's (all the way) always;
+  // 3 the debug view, white where they take build 55's form.
   uint32_t character_rays = 0, character_reach = 0;
   uint32_t glossy_form = 0;
   // Learned per-section emissive fixtures (string-light bulbs, wall lanterns, neon strips) in reflections; emissive_k

@@ -66,10 +66,15 @@ view, away from edges, 64 px tiles, a box, its metal's contrast; `--png`). The i
 `captures/lampunits_f9367/target_21783_before.bin`), the bar's (8760) `captures/upscaler_f8760/36949_8848.bin`
 (`captures/lampunits_f8760/target_30997_before.bin`); the View `eid_24334` / `eid_36165` of `captures/composite_f*`,
 depth tex2268 / tex3015, G-buffer A, B there (tex2293, tex2298 / tex3040, tex3045) and C in the second dispatch
-(`eid_24365` tex2295 / `eid_36196` tex3042). The camera is still (motion vectors 0, the capture's jitter every frame).
+(`eid_24365` tex2295 / `eid_36196` tex3042). The camera is still (motion vectors 0, the capture's jitter every frame
+and as the last frame's).
 Indoors give the sky as the game has it (`--sky`, the installed ini's `LastSky`: the bar 1555.6 928.1 814.6, 9367 991.9
 588.5 501.5): with nothing to fit, the sky's fit seeds 4100/4600/6400 nits and made the bar 1.76x the game's. The run
-writes `<folder>/characters.bin` too (a byte a pixel, 1 on the characters and props).
+writes `<folder>/characters.bin` too (a byte a pixel, 1 on the characters and props). `--rr-fake-motion` binds motion
+vectors, every pixel moving on its own, a schedule of pixels and frames (e.g. `6:16,0:48`, moving then still: the
+glossy parts' held form, build 58). Two runs of the same binary and arguments differ by about 0.0005 a pixel's
+luminance over the whole frame (the bounce cache's table fills in whatever order the GPU runs it): compare runs by
+their numbers, not their bytes.
 
 ## Working on the game
 

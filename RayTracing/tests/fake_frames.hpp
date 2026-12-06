@@ -70,6 +70,10 @@ class FakeFrames {
   bool Load(const std::filesystem::path& depth_folder, const std::filesystem::path& view_file) {
     depth = DepthTexture(gpu_, depth_folder, &width, &height);
     view_bytes = ReadFile(view_file);
+    // The frames replay this one view, so the last frame's jitter is this frame's: TemporalAAJitter's .zw = .xy (the
+    // capture's own pair differ; reflections.hlsl's LastPixelByMotion takes their difference off the motion vectors).
+    if (view_bytes.size() >= FF7RT_VIEW_TEMPORAL_AA_JITTER + 16)
+      memcpy(view_bytes.data() + FF7RT_VIEW_TEMPORAL_AA_JITTER + 8, view_bytes.data() + FF7RT_VIEW_TEMPORAL_AA_JITTER, 8);
     view = gpu_.Upload(view_bytes);
     if (depth == nullptr || view == nullptr) return false;
     depth_info.depth = depth;

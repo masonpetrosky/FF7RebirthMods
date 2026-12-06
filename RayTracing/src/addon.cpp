@@ -611,7 +611,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   static bool glossy_form_key_down = false;
   if (KeyPressed(g_glossy_form_key, glossy_form_key_down)) {
     const int form = g_rr_glossy_form.load(std::memory_order_relaxed);
-    const int next = form == 0 ? 2 : form == 2 ? 3 : 0;  // build 57, build 56, the debug view
+    const int next = form == 0 ? 2 : form == 2 ? 3 : 0;  // build 58, build 56, the debug view
     g_rr_glossy_form = next;
     Log(reshade::log::level::info, std::string("Characters' glossy reflections: ") + GlossyFormName(next) + ".");
   }

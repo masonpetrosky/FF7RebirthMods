@@ -2232,6 +2232,46 @@ the test scene's heap slot 3): 0 px build 56's light and noise (0.135 in 8 px bl
 build 55's exactly (0.620 of the light, 0.024, hit distance 0 everywhere); 2.75 px the blend (0.810, 0.060); the debug
 view white at 10 px and black at 0. The matte parts unchanged throughout.
 
+*Session 90 (2026-12-05, build 57 b1d44a5, The Hold's bar; `captures/session90`).* Cloud by the bar's rail, the
+camera behind him. The capturer's sequence (builds 57, 55, 56, the debug view, 57 again, 16 frames each; on the sword,
+4K box 1720,840-2020,1780): at rest builds 57 and 56 alike, the blade dark along its face with bright bevels (the box's
+brighter half's log2 spread 2.92 and 2.68 against build 55's 1.73, its brightest 1% 74 and 111 nits against 65); the
+debug view black on the blade, white only on Cloud's bracers as his arms shifted. The camera's turn (`turn_b56`,
+`turn_debug`): build 56 within the A/A floor of build 57 over the picture (0.033-0.035 PQ a frame against 0.031-0.037),
+the debug view black on the blade throughout. Cloud running (`run_b56`, `run_debug`): build 57's blade smooth, build
+56's crumpled foil (bright specks round Cloud, `specks` over a 4K box 1480,760-2240,1840 in frames 6-24: 14.6 and 14.9
+x 1e-4 against build 57's 9.0-10.3, the three base takes' spread); the debug view white on the whole blade (his hair
+and boots too) while he runs. But as he stops (the second after, frames 20-31 at 10 a second) build 57's blade shows
+foil now and then (frames 24-25 and 30-31 of the first base take, 25 of the second, 28 of the third), and the debug
+view's blade flips between white and black from frame to frame as the sword sways: each turn back to all the way a
+fresh traced signal on a part still moving, which RR shows as foil. Part of why it flips: the game's base pass writes
+its motion vectors without the frames' jitter (the Kalm capture's skinned draw 12361: `TemporalAAJitter.zw - .xy` plus
+this frame's clip position less the last's, both by the jittered projections; `TemporalAAJitter` at View byte 2464,
+`view_layout_test --find`), while `OwnMotion` set them against the jittered pixels, up to a pixel off a frame either
+way: its 1.5-pixel threshold let slow sway through. The user's open A/B waits for build 58.
+
+*Build 58: the glossy parts' motion held, without the jitter (2026-12-05, offline).* Two changes. (1) Own motion
+without the frames' jitter: `LastPixelByMotion` takes this frame's jitter off the game's motion vectors and puts the
+last frame's on (`TemporalAAJitter`, View byte 2464, now among the View members every checked shader must hold at
+their offsets), so a still surface reads about 0 and the thresholds come down from 1.5 and 4 pixels to 0.5 and 1.5;
+the reflections' own history (the game form) finds a moving object's surface through it too. (2) The hold
+(`HeldMotion`): each listed glossy pixel keeps, by the frame's parity, its own motion's share of build 55's form times
+2 this frame, or the hold where its surface was last frame less 1/16, whichever is more, and takes the hold up to 1
+as its form: build 55's form fully from 1 pixel of own motion, kept 16 frames after the part last moved, then all the
+way again over 16 more (a quarter second each at the game's 64 a second), the part still by then so RR keeps its
+history through the turn; hit distance 0 while the hold is 0.5 or more. Two words a pixel after the hit distances,
+by the histories' parity (Remember turns it each frame ours ran, not the game's frame count, which might step by
+two), each the frame's low 16 bits and the hold as a half, the last frame's taken only from 1 or 2 frames back (not
+an older word a pixel kept while it held no glossy part). Offline at the bar (`probes_test --rr-fake-motion`, now a
+schedule; the replayed view's last jitter set to its own, `FakeFrames::Load`, since its frames all share one
+projection while the capture's pair differ by -0.25, +0.33 pixels), the blade's share of build 55's form against
+build 56's per frame: at rest and at 0.4 pixels 0.00 with the hit distance; 0.76 pixels (1 px as encoded is 0.996)
+0.52 with hit distance 0, as the formula has it; 1.2 pixels 1.00; moving 16 frames then still, 1.00 through frame 31,
+then 0.94, 0.88, ... 0.06 through 46 (hit distance 0 through 39) and 0.00 from 47; 2 pixels every fourth frame (the
+sway) 1.00 throughout and 16 frames after its last, then the same fade; the debug view white through 46 and black from
+47. Two runs of the same binary differ by about 0.0005 a pixel's luminance over the whole frame (the bounce cache's
+order), so these compare by numbers, not bytes.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

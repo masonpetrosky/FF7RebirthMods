@@ -175,8 +175,9 @@ void AddReflection(uint2 offset, float4 value) {
 //       probes did not work in: the next frame starts afresh).
 // The u9 buffer (ScreenProbes' register; the reflections' own bound there): the list's count and the frame's verdict (16
 // bytes), the last view (RememberView's, 128), the list (a word a pixel of the view rect: x | y << 16), this frame's
-// samples (8 bytes a pixel; read only where the history marks a trace), two histories (History, 16 bytes a pixel), each
-// over the view rect's pixels in rows. The output (u1, the game form): half4 a pixel of the SSR texture.
+// samples (8 bytes a pixel; read only where the history marks a trace), two histories (History, 16 bytes a pixel), the
+// hit distances (HitAt, 4 bytes a pixel) and two glossy holds (HoldAt, 4 bytes a pixel; build 58), each over the view
+// rect's pixels in rows. The output (u1, the game form): half4 a pixel of the SSR texture.
 // samples_pitch: the rates, the smooth pixels' (bits 0-1), the rough's below kReflectRougher (bits 2-3), the rougher's
 // (bits 24-25): 0 every frame, 1 every other in a checkerboard, 2 one frame in four (a 2 x 2 block's pixels in turn), 3
 // one in eight (a 2 x 4 block's); one traced hit (else two) for the smooth (bit 4), the rough (bit 5), the rougher (bit
@@ -215,25 +216,45 @@ bool VelocityBound() { return (samples_pitch & (1u << 31)) != 0; }
 // 65535) x 4.00018, within +-2; the last frame saw the pixel's surface at its clip position less that.
 Texture2D<float2> Velocity : register(t13);
 
-// How far the surface at `offset` (`translated`: its point, translated world) moved on its own since the last frame, in
-// render pixels (build 57, session 89: Cloud's sword swinging as he runs): where the game's motion vectors put it last
-// frame against where the last view (RememberView's, kPrevAt) saw that point had it held still. 0 where no motion
-// vectors are bound, the game marks the pixel still, or the last view was not kept. The two differ by the frames'
-// jitter too (TranslatedWorldToClip's), up to about a pixel: kStillPixels is above that.
-static const float kStillPixels = 1.5, kMovingPixels = 4;
-float OwnMotion(uint2 offset, float3 translated) {
-  if (!VelocityBound()) return 0;
+// Where the game's motion vectors put the surface at `offset` in the last frame's pixels; false where none are bound or
+// the game marks the pixel still. The game writes them without the frames' jitter (its base pass, e.g. the Kalm
+// capture's skinned draw 12361: TemporalAAJitter.zw - .xy plus this frame's clip position less the last frame's, both
+// by their jittered projections), while a pixel's centre and the last frame's pixels are the jittered images': so this
+// frame's jitter comes off and the last frame's goes on (TemporalAAJitter: the projection's offset in clip space, .xy
+// this frame's, .zw the last's; since build 58, session 90: up to a pixel either way before).
+bool LastPixelByMotion(uint2 offset, out float2 last_pixel) {
+  last_pixel = 0;
+  if (!VelocityBound()) return false;
   const float2 e = Velocity.Load(int3(uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset, 0));
-  if (e.x == 0) return 0;
-  float2 f;
-  float expected;
-  uint parity;
-  if (!LastViewPixel(kPrevAt, translated - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, f, expected, parity)) return 0;
+  if (e.x == 0) return false;
   const float2 motion = clamp((e - 32768.0 / 65535.0) * 4.00018310546875, -2, 2);
+  const float4 jitter = ViewRows[FF7RT_ROW_TEMPORAL_AA_JITTER];
   const float2 rect = float2(RectSize());
   const float2 uv = (float2(offset) + 0.5) / rect;
-  const float2 last = float2(uv.x * 2 - 1, 1 - uv.y * 2) - motion;
-  return length(float2(last.x * 0.5 + 0.5, 0.5 - last.y * 0.5) * rect - 0.5 - f);
+  const float2 last = float2(uv.x * 2 - 1, 1 - uv.y * 2) - motion - (jitter.xy - jitter.zw);
+  last_pixel = float2(last.x * 0.5 + 0.5, 0.5 - last.y * 0.5) * rect - 0.5;
+  return true;
+}
+
+// How far the surface at `offset` (`translated`: its point, translated world) moved on its own since the last frame, in
+// render pixels (build 57, session 89: Cloud's sword swinging as he runs), and where it was then (`last_pixel`, the
+// last frame's pixels): where the game's motion vectors put it (LastPixelByMotion) against where the last view
+// (RememberView's, kPrevAt) saw that point had it held still. False where the last view was not kept; `own` 0 where no
+// motion vectors are bound or the game marks the pixel still (`last_pixel` then the camera's alone). Both jittered
+// since build 58, so a still surface reads about 0 (build 57's up to a pixel, its kStillPixels 1.5 and kMovingPixels 4).
+static const float kStillPixels = 0.5, kMovingPixels = 1.5;
+bool OwnMotion(uint2 offset, float3 translated, out float own, out float2 last_pixel) {
+  own = 0;
+  float expected;
+  uint parity;
+  if (!LastViewPixel(kPrevAt, translated - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, last_pixel, expected, parity))
+    return false;
+  float2 moved;
+  if (LastPixelByMotion(offset, moved)) {
+    own = length(moved - last_pixel);
+    last_pixel = moved;
+  }
+  return true;
 }
 
 // A pixel's history: R and the sum of w; the distance from the camera (cm; below 0 the sky); whether it traces this
@@ -399,16 +420,10 @@ bool ReflectHistory(float3 world, float3 n, float3 v, float roughness, uint2 off
   float expected;
   uint parity;
   if (Fresh() || !LastViewPixel(kPrevAt, world, f, expected, parity)) return false;
-  if (VelocityBound()) {
-    const float2 e = Velocity.Load(int3(uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset, 0));
-    if (e.x != 0) {  // a moving object: where its surface was, at about the distance it is now
-      const float2 motion = clamp((e - 32768.0 / 65535.0) * 4.00018310546875, -2, 2);
-      const float2 rect = float2(RectSize());
-      const float2 uv = (float2(offset) + 0.5) / rect;
-      const float2 last = float2(uv.x * 2 - 1, 1 - uv.y * 2) - motion;
-      f = float2(last.x * 0.5 + 0.5, 0.5 - last.y * 0.5) * rect - 0.5;
-      expected = distance;
-    }
+  float2 moved;
+  if (LastPixelByMotion(offset, moved)) {  // a moving object: where its surface was, at about the distance it is now
+    f = moved;
+    expected = distance;
   }
   const uint2 rect = RectSize();
   const int2 base = int2(floor(f));
@@ -714,6 +729,35 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
 #elif REFLECT_RR_CHAR
 
 static const uint kRayGroupsWide = 1024;
+
+// Build 58 (session 90: as Cloud stopped, the sword's sway flipped it between the two forms, and each turn back to all
+// the way was a fresh traced signal on a part still moving, which RR showed as foil): a glossy part's own motion held.
+// Each listed glossy pixel keeps a hold, in one of two words a pixel after the hit distances by the histories' parity
+// (WriteParity: Remember turns it each frame ours ran), the frame's low 16 bits and the hold as a half: its own
+// motion's share of build 55's form times kHoldMax this frame, or the hold where its surface was last frame less
+// kHoldStep, whichever is more (that word taken only from the frame before: its frame 1 or 2 back, should the game's
+// count step by two, not a pixel that held no glossy part then and kept an older word). The form takes the hold up to
+// 1: a part keeps build 55's form (kHoldMax - 1) / kHoldStep frames after it last moved (16, a quarter second at the
+// game's 64 a second) and then turns back to all the way over 1 / kHoldStep more, still by then, so RR's history holds
+// through the turn.
+static const float kHoldMax = 2, kHoldStep = 1.0 / 16;
+uint HoldAt(uint parity) { return HitAt() + ReflectPixels() * (4 + parity * 4); }
+float HeldMotion(uint2 offset, float3 translated, uint frame) {
+  float own;
+  float2 last;
+  const bool kept = OwnMotion(offset, translated, own, last);
+  float hold = saturate((own - kStillPixels) / (kMovingPixels - kStillPixels)) * kHoldMax;
+  const uint2 rect = RectSize();
+  const int2 q = int2(floor(last + 0.5));
+  const uint write = WriteParity();
+  if (kept && !Fresh() && all(q >= 0) && all(q < int2(rect))) {
+    const uint word = ScreenProbes.Load(HoldAt(write ^ 1u) + (q.y * rect.x + q.x) * 4);
+    const uint age = (frame - (word >> 16)) & 0xFFFFu;
+    if (age == 1 || age == 2) hold = max(hold, f16tof32(word) - kHoldStep);
+  }
+  ScreenProbes.Store(HoldAt(write) + ReflectIndex(offset) * 4, ((frame & 0xFFFFu) << 16) | f32tof16(hold));
+  return saturate(hold);
+}
 [numthreads(64, 1, 1)] void ReflectRrChar(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   const uint i = (group.y * kRayGroupsWide + group.x) * 64 + lane;
   const uint max_pixels = ReflectPixels();
@@ -739,11 +783,10 @@ static const uint kRayGroupsWide = 1024;
   // Build 57 (glossy_form 0, session 89): the glossy and metal parts all the way while their surface holds still (Ray
   // Reconstruction keeps its history there: the sword's glints, build 56), build 55's form as it moves on its own (the
   // sword swinging as Cloud runs, where the traced rays' long-tailed noise showed as crumpled foil: the reach, the
-  // cascades past it, hit distance 0), the two blended between kStillPixels and kMovingPixels.
+  // cascades past it, hit distance 0), the two blended by its motion held (HeldMotion, build 58).
   const uint form = GlossyForm();
   float moving = 0;
-  if (is_multi && reach_code > 0 && (form == 0 || form == 3))
-    moving = saturate((OwnMotion(offset, s.surface) - kStillPixels) / (kMovingPixels - kStillPixels));
+  if (is_multi && reach_code > 0 && (form == 0 || form == 3)) moving = HeldMotion(offset, s.surface, frame);
   const float moving_reach = reach_code > 0 ? 25.0 * float(1u << (reach_code - 1)) : 0;
   const bool single_sky_out = SkyToComposite() && rays == 1 && reach == 0 && moving == 0;
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
@@ -803,8 +846,8 @@ static const uint kRayGroupsWide = 1024;
   const float inv = 1.0 / float(rays);
   float4 value = float4(sum_rgb * inv, sum_w * inv);
   if (single_missed_sky) value.w = -value.w;
-  // glossy_form 3: the glossy and metal parts white as far as they move on their own (their reflection the sky's
-  // level), black where they hold still.
+  // glossy_form 3: the glossy and metal parts white where they take build 55's form at all (their motion held; their
+  // reflection the sky's level), black where they are traced all the way.
   if (form == 3 && is_multi) value.rgb = value.w * moving * max(max(sky.x, sky.y), sky.z);
   StoreSample(offset, value);
   ScreenProbes.Store(HitAt() + ReflectIndex(offset) * 4, asuint(hit));
