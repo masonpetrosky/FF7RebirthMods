@@ -239,7 +239,7 @@ inline int g_bounce_cache_key = 0;
 inline std::atomic<bool> g_props_as_environment{true};
 inline int g_props_key = 0;
 // The characters' glossy and metal parts' reflections (build 56, docs/plan.md "Ray Reconstruction offline"): their
-// rays all the way. RrGlossyFar 1 (or GlossyFarKey, tests: 228, an OEM key on no US keyboard) gives build 55's form,
+// rays all the way. RrGlossyFar 1 (or GlossyFarKey, tests: 230, an OEM key on no US keyboard) gives build 55's form,
 // each ray to RrCharacterReach and the cascades' light past it, whose cosine-wide average made Cloud's sword matte.
 inline std::atomic<bool> g_rr_glossy_far{false};
 inline int g_glossy_far_key = 0;

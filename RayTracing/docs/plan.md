@@ -2175,7 +2175,7 @@ Checks:
   0.939 at the bar), and about 1% on the game's clean frame.
 - Build 56 traces the characters' and props' glossy and metal parts' reflection rays all the way (metallic over 0.25
   or roughness under 0.5, the class that already took `RrCharacterRays`); their matte parts keep the reach.
-  `RrGlossyFar` 1 (tests: `GlossyFarKey`, 228) gives build 55's. Against the path-traced reference on the sword
+  `RrGlossyFar` 1 (tests: `GlossyFarKey`, 230) gives build 55's. Against the path-traced reference on the sword
   (`sword_reference.py`, the reference's own two runs agreeing to 0.97 in 8 px blocks at the bar):
 
   | | the bar: light / reference | contrast (ref. 4.80) | log2 correlation | 9367: light | correlation |

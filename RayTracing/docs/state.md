@@ -5,14 +5,14 @@ Read this first; update it at the end of every session, install or build. `docs/
 name, a build or session number) and read only the part you need.
 
 - **Installed in the game:** build 56 (see `git log`) since 2026-12-05, with session 89's ini (session 88's with its
-  `DumpFolder` for session 89, `GlossyFarKey=228` and its capture sequence the sword's A/B: build 56, build 55's form,
+  `DumpFolder` for session 89, `GlossyFarKey=230` and its capture sequence the sword's A/B: build 56, build 55's form,
   build 56 again, 16 frames each). Install record and undo: `..\README.md`.
 - **Build 56:** the characters' and props' glossy and metal parts' reflection rays all the way (their matte parts keep
   the reach): build 55's far field past 100 cm, a cosine-wide average, made Cloud's sword matte. Found and judged on
   the new offline Ray Reconstruction harness (`probes_test --rr-frames` + FF7RebirthMods' `rr_frames`): on the sword
   1.09x the path-traced reference's light with its contrast (3.97 against 4.80; build 55 0.46x, 2.02), through RR
   contrast 3.56 (build 55 1.52), elsewhere no more change a frame. The blade's own noise has a long tail that RR's
-  history takes in a still view; in motion the game judges. `RrGlossyFar` 1 (tests: `GlossyFarKey` 228) gives build
+  history takes in a still view; in motion the game judges. `RrGlossyFar` 1 (tests: `GlossyFarKey` 230) gives build
   55's. `docs/plan.md`, "Ray Reconstruction offline".
 - **Build 55:** the whole frame in the log (each window's "The frame:" line, its wall clock over its presents;
   `tools/step_costs.py`'s `frame` column and frames a second), and test toggles that skip the game's passes ours
@@ -91,7 +91,7 @@ name, a build or session number) and read only the part you need.
   maps can go without a visible change (about 0.5 ms of GPU), the sun's shadow atlas cannot (it shadows the hall's
   haze). `docs/plan.md`, "Session 88".
 - **Next:** session 89 at The Hold's bar: the sword with build 56 at rest (the capture sequence) and as the camera
-  turns and Cloud runs (`orbit_session.py --toggle glossyfar=0xE4`, base build 56, switched build 55): its glints
+  turns and Cloud runs (`orbit_session.py --toggle glossyfar=0xE6`, base build 56, switched build 55): its glints
   back, and whether it sparkles in motion. Then the four skips session 88 cleared as the default (ours running and the
   scene fitting). Then stage 8's prerequisite, the lamps' ring copied into video memory each frame where the device has no GPU
   upload heap (Resizable BAR off, RTX 20 cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at the
