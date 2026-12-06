@@ -925,7 +925,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
 
 // The guides of the RR form's guided rays (pixel_guide.hlsli): a group a 16 x 16 tile, a thread a pixel's last ray;
 // each of the tile's cells its rays' mean luminance blended into its kept value (kGuideKeep; a cell no ray met this
-// frame fades by it). A fresh frame clears them: no guide.
+// frame fades by it). A fresh frame clears them: no guide; a frame our scene does not fit leaves them.
 #include "pixel_guide.hlsli"
 groupshared uint g_guide_cell[kGuideTile * kGuideTile];
 groupshared float g_guide_light[kGuideTile * kGuideTile];
@@ -933,7 +933,10 @@ groupshared float g_guide_light[kGuideTile * kGuideTile];
   const uint2 grid = GuideGrid(), rect = GuideRect();
   if (any(group.xy >= grid)) return;  // the whole group
   const uint tile = group.y * grid.x + group.x;
-  const bool fresh = GuideFresh() || !ProbesWork();
+  // Where our scene does not fit the view the rays did nothing: the guides stay as they are (build 62; cleared there
+  // before, so the view came back from the pause menu unguided).
+  if (!ProbesWork()) return;  // the whole dispatch
+  const bool fresh = GuideFresh();
   const uint2 offset = group.xy * kGuideTile + local.xy;
   float light = -1;
   uint cell = 0;
@@ -1350,16 +1353,24 @@ bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
 
 #elif BOUNCE_BEGIN
 
-[numthreads(1, 1, 1)] void BounceBegin() { State.Store(kBounceCountAt, 0); }
+// The list's count cleared; the cache's clock on by a frame where our scene fits the view (build 62: in the pause menu
+// it stands still, so no cell ages there).
+[numthreads(1, 1, 1)] void BounceBegin() {
+  State.Store(kBounceCountAt, 0);
+  if (ProbesWork()) State.Store(kBounceClockAt, State.Load(kBounceClockAt) + 1);
+}
 
 #elif BOUNCE_LIST
 
-// Each slot: freed (with its light) when no ray asked for it in kBounceKeepFrames; else its last update taken as its
-// light and the slot listed for this frame's.
+// Each slot: freed (with its light) when no ray asked for it in kBounceKeepFrames of the cache's clock; else its last
+// update taken as its light and the slot listed for this frame's. Where our scene does not fit the view, nothing
+// (build 62: an update's rays would meet what the game shows there, the pause menu's stage; build 61's rule, the game's
+// frame count, kept for the tests, ran it there too).
 [numthreads(64, 1, 1)] void BounceList(uint id : SV_DispatchThreadID) {
   bool live = false;
-  if (id < kBounceSlots && State.Load(kBounceKeysAt + id * 4) != 0) {
-    if (((BounceFrame() - State.Load(kBounceAskedAt + id * 4)) & 0xFFFFu) > kBounceKeepFrames) {
+  const bool work = ProbesWork() || (bounce_flags & kBounceAgeByFrame) != 0;
+  if (work && id < kBounceSlots && State.Load(kBounceKeysAt + id * 4) != 0) {
+    if (((BounceClock() - State.Load(kBounceAskedAt + id * 4)) & 0xFFFFu) > kBounceKeepFrames) {
       State.Store(kBounceKeysAt + id * 4, 0);
       State.Store2(kBounceLightAt + id * 8, uint2(0, 0));
       State.Store2(kBounceNextAt + id * 8, uint2(0, 0));

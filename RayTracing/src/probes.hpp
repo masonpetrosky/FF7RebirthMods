@@ -116,12 +116,15 @@ void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, co
 
 // The bounce cache in the RR form's rays (RecordPixelLight, the reflections' RR passes), on or off from the next
 // RecordTrace; with `now` also in the last one's constants (the tests switch it between runs, the GPU idle; never in
-// game, where frames in flight read them).
-void SetBounceCache(bool on, bool now = false);
+// game, where frames in flight read them). `age_by_frame` (tests): its cells age by the game's frame count, through
+// frames our scene does not fit too (build 61's rule, which emptied it in the pause menu; build 62 ages them by the
+// frames it fits).
+void SetBounceCache(bool on, bool now = false, bool age_by_frame = false);
 bool BounceCacheOn();
 // Its frame, after RecordTrace and before the RR form's rays: its cells nobody asked for lately freed, the others' last
 // update taken, a ray from each into its next light (`in.frame` the frame: the same as the rays'). Nothing while it is
-// off. Cleared first after Initialize, or when `fresh`.
+// off, and nothing on the GPU where our scene does not fit the view (its clock, the frames it fits, stands still: no
+// cell ages, is freed or updated). Cleared first after Initialize, or when `fresh`.
 void RecordBounceCache(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh = false);
 // Tests: where in StateBuffer() its live cells' count is (after the last RecordBounceCache).
 uint64_t BounceCountOffset();

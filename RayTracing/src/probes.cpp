@@ -535,15 +535,15 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   compute::UavBarrier(list);
 }
 
-void SetBounceCache(bool on, bool now) {
-  g_bounce_flags = on ? 1u : 0u;
+void SetBounceCache(bool on, bool now, bool age_by_frame) {
+  g_bounce_flags = on ? (1u | (age_by_frame ? 2u : 0u)) : 0u;
   if (now && g_constants_last != 0 && g_constants_mapped != nullptr) {
     const uint64_t slot = (g_constants_last - g_constants->GetGPUVirtualAddress()) / 256;
     memcpy(g_constants_mapped + slot * 256 + offsetof(ProbeConstants, bounce_flags), &g_bounce_flags, 4);
   }
 }
 
-bool BounceCacheOn() { return g_bounce_flags != 0; }
+bool BounceCacheOn() { return (g_bounce_flags & 1u) != 0; }
 
 // bounce_cache.hlsli's kBounceCountAt: after the probes' states, the slots' keys, frames, points, lights, next lights
 // and list.

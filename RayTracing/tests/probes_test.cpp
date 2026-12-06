@@ -2458,6 +2458,121 @@ int main(int argc, char** argv) {
                                            "the lamps switched off");
       game_frames(256, lamp_address, lamp_count, nullptr);
     }
+    if (bounce_cache) {
+      // Build 62 (docs/plan.md, "Our ambient light after the menu", check 1): the cache through 300 frames our scene
+      // does not fit the view (the pause menu: the RR form's rays do nothing there), then frames that fit. Its cells'
+      // keys and light byte for byte as before the stretch, the cells live within 1%, and the light of the 16 frames
+      // after as near the 16 before as two such windows at rest are (per 64 x 64 tile). Then build 61's rule (its cells
+      // aging by the game's frame count), which must fail it: else this check could not see the bug.
+      ID3D12Resource* unfit = gpu.Uav(256, 1);  // the verdict's first word not 0: our scene does not fit
+      const uint64_t slots = ff7rt::probes::kBounceSlots;
+      const uint64_t keys_at = uint64_t{ff7rt::probes::kProbes} * ff7rt::probes::kStateBytes;
+      const uint64_t light_at = keys_at + slots * (4 + 4 + 16);  // past the keys, the frames asked, the points
+      ID3D12Resource* copy = gpu.Uav(slots * (4 + 8));
+      const auto cache_bytes = [&]() {  // the slots' keys, then their light
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          list->CopyBufferRegion(copy, 0, ff7rt::probes::StateBuffer(), keys_at, slots * 4);
+          list->CopyBufferRegion(copy, slots * 4, ff7rt::probes::StateBuffer(), light_at, slots * 8);
+        });
+        return gpu.ReadArray<uint32_t>(copy, slots * 3);
+      };
+      const auto stretch = [&](uint32_t frames, uint32_t first) {  // frames our scene does not fit
+        for (uint32_t f = 0; f < frames; f += 8) {
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            ff7rt::probes::RecordBegin(list);
+            list->SetDescriptorHeaps(1, &scene.heap);
+            for (uint32_t g = f; g < std::min(f + 8, frames); ++g) {
+              ff7rt::gi::LightInputs li = in;
+              li.frame = (first + g) & 0xFFFFu;
+              li.fit = unfit->GetGPUVirtualAddress();
+              ff7rt::probes::RecordBounceCache(list, li);
+              ff7rt::probes::RecordPixelLight(list, li, 1, pixel_hits, screen_out->GetGPUVirtualAddress());
+            }
+            ff7rt::probes::RecordEnd(list);
+          });
+        }
+      };
+      // Each 64 x 64 tile's mean luminance over the pixels our scene holds (a window's sums over its counts).
+      const uint32_t tiles_x = (width + 63) / 64, tiles_y = (height + 63) / 64;
+      const auto tile_means = [&](const std::vector<float>& v) {
+        std::vector<double> sum(size_t{tiles_x} * tiles_y, 0), n(sum.size(), 0);
+        for (size_t p = 0; p < pixels; ++p)
+          if (fits[p] && v[p * 4 + 3] > 0) {
+            const size_t t = (p / width / 64) * tiles_x + (p % width) / 64;
+            sum[t] += Luminance(v[p * 4], v[p * 4 + 1], v[p * 4 + 2]) / v[p * 4 + 3];
+            n[t] += 1;
+          }
+        for (size_t t = 0; t < sum.size(); ++t) sum[t] = n[t] >= 256 ? sum[t] / n[t] : -1;
+        return sum;
+      };
+      const auto tile_rms = [&](const std::vector<double>& a, const std::vector<double>& b) {
+        double s = 0;
+        size_t n = 0;
+        for (size_t t = 0; t < a.size(); ++t)
+          if (a[t] > 1e-6 && b[t] > 1e-6) {
+            const double d = (b[t] - a[t]) / a[t];
+            s += d * d;
+            ++n;
+          }
+        return n > 0 ? std::sqrt(s / n) : 0.0;
+      };
+      struct Through {
+        uint32_t cells_before, cells_after;
+        bool same;
+        size_t keys_before, keys_after;
+        double rest, after;
+      };
+      const auto through = [&](uint32_t first) {
+        Through r{};
+        const std::vector<double> a = tile_means(pixel_run(16, first, nullptr));
+        const std::vector<double> b = tile_means(pixel_run(16, first + 16, nullptr));
+        r.cells_before = bounce_cells();
+        const std::vector<uint32_t> before = cache_bytes();
+        stretch(300, first + 32);
+        const std::vector<uint32_t> after = cache_bytes();
+        r.same = before == after;
+        for (uint64_t s = 0; s < slots; ++s) {
+          r.keys_before += before[s] != 0;
+          r.keys_after += after[s] != 0;
+        }
+        const std::vector<double> c = tile_means(pixel_run(16, first + 332, nullptr));
+        r.cells_after = bounce_cells();
+        r.rest = tile_rms(a, b);
+        r.after = tile_rms(b, c);
+        return r;
+      };
+      const Through now = through(30000);
+      std::printf("the bounce cache through 300 frames our scene does not fit: its keys and light %s (%zu cells held "
+                  "before, %zu after); %u cells live after the 16 frames before, %u after the 16 after; the tiles' "
+                  "light %.2f%% apart (RMS) across the stretch, %.2f%% between two windows at rest\n",
+                  now.same ? "the same" : "CHANGED", now.keys_before, now.keys_after, now.cells_before,
+                  now.cells_after, 100 * now.after, 100 * now.rest);
+      check(now.same, "the bounce cache changed while our scene did not fit the view");
+      check(now.cells_before > 0 && std::fabs(double(now.cells_after) / now.cells_before - 1) <= 0.01,
+            "the bounce cache's live cells moved more than 1% across a stretch our scene did not fit");
+      check(now.after <= 1.25 * now.rest, "the RR form's ambient light after a stretch our scene did not fit is "
+                                          "further from the light before it than two windows at rest");
+      // Build 61's rule, the cache cleared and warmed under it first.
+      ff7rt::probes::SetBounceCache(true, true, true);
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        ff7rt::probes::RecordBegin(list);
+        list->SetDescriptorHeaps(1, &scene.heap);
+        ff7rt::gi::LightInputs li = in;
+        li.frame = 31000 & 0xFFFFu;
+        ff7rt::probes::RecordBounceCache(list, li, true);
+        ff7rt::probes::RecordEnd(list);
+      });
+      pixel_run(64, 31001, nullptr);
+      const Through old = through(31065);
+      std::printf("  with build 61's rule (aging by the game's frame count): its keys and light %s (%zu cells held "
+                  "before, %zu after); %u cells live, then %u; the tiles' light %.2f%% apart across the stretch, %.2f%% "
+                  "at rest\n",
+                  old.same ? "the same" : "changed", old.keys_before, old.keys_after, old.cells_before, old.cells_after,
+                  100 * old.after, 100 * old.rest);
+      check(old.keys_after == 0, "build 61's rule kept cells through the stretch: the check above cannot see it");
+      unfit->Release();
+      copy->Release();
+    }
     ff7rt::probes::SetBounceCache(false, true);  // the later parts without it
   }
   if (!lamp_checks && pixel_tag > 0) {

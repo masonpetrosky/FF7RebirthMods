@@ -2477,6 +2477,49 @@ takes any Esc as its Stop, which ended the Claude Code session (three times on 2
 time). FF7RebirthMods' `perf_session.tap` now sends Esc only while no Claude window is topmost, and the game is seen
 by ffmpeg grabs and driven by our own key presses, never computer use. Its frames are the bar with the menu shut.
 
+*Our ambient light after the menu (brief, 2026-12-06).* Session 95 (`captures/session95/settle`, the hall where
+session 94's walk left Cloud): frames 0.3, 0.6, 1.2, 2.4 and 4.8 s after Esc closes the menu, against the frame before
+it. The first two are the menu's own fade. At 1.2 s 32% of the hall's 160-pixel tiles are more than 5% off (15% above,
+17% below: no level, the mean 0.997x; the palm's shadows and the floor's grain soft), 15% at 2.4 s, 13% at 4.8 s, as
+two frames at rest; with the game's ambient light 9% at 1.2 s. The floor is not it (off, 58% at 1.2 s). Two of our
+histories restart after any stretch where our scene does not fit the view:
+- The bounce cache frees each cell no ray asked for in 64 frames of the game's frame count, and the menu's frames ask
+  for none (the RR form's rays do nothing there): the hall comes back to an empty cache, its rays going on to the
+  cascades as build 52's two hits did until the cells fill (at 1/n, up to 32 samples, a frame each).
+- GuideBuild clears the guided rays' guides on a frame that does not fit (the guided rays are off by default).
+Ray Reconstruction's history may start over too, if the game marks the menu's end as a camera cut (NPC Motion passes
+the game's Reset on and does not log it).
+Design (build 62):
+- The cache ages by a clock of its own: the frames our scene fits, counted on the GPU (BounceBegin adds one where
+  ProbesWork). A cell's ask and its age go by it, so a stretch that does not fit ages nothing. On such a frame
+  BounceList lists nothing: no cell freed or updated (an update's rays would meet the menu's stage).
+- GuideBuild leaves the guides as they are on a frame that does not fit.
+- NPC Motion logs each reset the game asks Ray Reconstruction for (a line a reset: the game's are camera cuts, rare).
+Checks:
+1. Offline (`probes_test`, the RR form's ambient light with the bounce cache, as the suite runs it): the cache warm,
+   two windows of 16 frames, then 300 frames judged not to fit, then 16 that fit: the cache's keys and light byte for
+   byte as before the stretch, its live cells within 1%, and the light of the 16 frames after as near the 16 before
+   as the two windows at rest are (relative RMS over 64 x 64 tiles, within 1.25x). The same run with build 61's rule
+   (the cells aging by the game's frame count; `probes::SetBounceCache`'s `age_by_frame`) must lose every cell: else
+   the check could not see the bug.
+2. The suite under GBV with no message; the baseline the same but the new lines.
+3. In game (session 96, session 95's spot and sequence with the floor on): 1.2 s after Esc the tiles more than 5%
+   off at most 1.5x the share between two frames at rest (session 95: 32% against 13%); NPC Motion's log says whether
+   the game reset Ray Reconstruction as the menu opened and closed. If it did, what is left is Ray Reconstruction's
+   own start, a step of its own.
+
+*Build 62 (offline, 2026-12-06).* Checks 1 and 2 PASS. Through 300 frames that do not fit, the cache's keys and light
+stay byte for byte as they were (348,941 cells held), its live cells 348,216 before and 348,244 after, and the tiles'
+light 0.62% apart (RMS) across the stretch against 0.59% between two windows at rest (1.05x). Under build 61's rule
+every cell goes (349,382 to none), 276,161 are live again 16 frames later, and the light is 0.90% apart across the
+stretch against 0.54% at rest. So on the tests' scene an emptied cache costs little in the mean: its rays go on to the
+cascades, whose light the cells were built from. The settling session 95 measured (32% of the hall's tiles off at
+1.2 s) is likely more than the cache: session 96 shows how much of it is left, and NPC Motion's log shows whether Ray
+Reconstruction started over. Under GBV the suite passes with no message. The baseline is unchanged apart from the two
+new lines and one reported line that moved by 0.001 (the RR form's light with the cache, its median tile +0.001 to
++0.000): the test jumps the game's frame count between its runs, and the cache's clock no longer ages cells across
+those jumps.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
