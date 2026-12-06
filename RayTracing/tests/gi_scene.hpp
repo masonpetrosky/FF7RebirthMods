@@ -38,7 +38,7 @@ class GiScene {
   std::vector<uint8_t> gbuffer_a_raw;
   ID3D12Resource* gbuffer_a = nullptr;
   ID3D12Resource* gbuffer_b = nullptr;
-  ID3D12DescriptorHeap* heap = nullptr;  // the scene depth (0), G-buffers A (1) and B (2)
+  ID3D12DescriptorHeap* heap = nullptr;  // the scene depth (0), G-buffers A (1) and B (2), motion vectors (3, SetVelocity)
   capture::CheckResult traced;           // the check whose TLAS our rays trace
   float pre_exposure = 0;                // the composite's View_PreExposure
   gi::LightInputs in;
@@ -58,6 +58,13 @@ class GiScene {
     for (IUnknown* p : {static_cast<IUnknown*>(gbuffer_a), static_cast<IUnknown*>(gbuffer_b),
                         static_cast<IUnknown*>(heap)})
       if (p != nullptr) p->Release();
+  }
+
+  // Slot 3: `velocity` (R16G16_UNORM, the game's motion vectors' form; the caller keeps it) as the motion vectors.
+  void SetVelocity(ID3D12Resource* velocity) {
+    D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
+    h.ptr += SIZE_T{3} * increment_;
+    kalm.gpu.device->CreateShaderResourceView(velocity, nullptr, h);
   }
 
   // The GPU handle of the heap's slot `i`.
@@ -169,8 +176,8 @@ class GiScene {
     std::printf("the sun: Color %.0f %.0f %.0f lux, toward it %.3f %.3f %.3f; PreExposure %.3g\n", in.sun_color[0],
                 in.sun_color[1], in.sun_color[2], in.to_sun[0], in.to_sun[1], in.to_sun[2], pre_exposure);
     kalm.check(pre_exposure > 0 && in.sun_color[1] > 0, "no PreExposure or sun");
-    // Our heap: the scene depth, G-buffers A and B.
-    D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3,
+    // Our heap: the scene depth, G-buffers A and B, the motion vectors (none until SetVelocity).
+    D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4,
                                      D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap));
     increment_ = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -182,6 +189,12 @@ class GiScene {
     gpu.device->CreateShaderResourceView(frames.depth, nullptr, cpu_slot(0));
     gpu.device->CreateShaderResourceView(gbuffer_a, nullptr, cpu_slot(1));
     gpu.device->CreateShaderResourceView(gbuffer_b, nullptr, cpu_slot(2));
+    D3D12_SHADER_RESOURCE_VIEW_DESC no_velocity = {};
+    no_velocity.Format = DXGI_FORMAT_R16G16_UNORM;
+    no_velocity.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    no_velocity.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    no_velocity.Texture2D.MipLevels = 1;
+    gpu.device->CreateShaderResourceView(nullptr, &no_velocity, cpu_slot(3));
     // The scene's buffers and the constants of every pass.
     manager.AlphaLimits(in.alpha_limits);
     in.albedo_tile_count = manager.albedo_tiles();

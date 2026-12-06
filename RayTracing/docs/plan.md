@@ -2204,9 +2204,33 @@ and 230 work): both were build 56 throughout, and so was the user's open A/B. `G
 `tools/perf_session.py`'s `tap` fails on a key that does not show as pressed. What they show of build 56: as the
 camera turns the blade stays clean, its bright edges moving with the angle; as Cloud runs (the sword swinging on his
 back) the blade's face is covered in bright specks and wavy streaks, crumpled foil: the traced rays' long-tailed
-noise, which RR cannot hold a history of while the sword's reflection directions change every frame (and RR is given
-a hit distance of 0 on the characters, so it reprojects their reflections with the surface). Next: that noise
-offline (RR with a short history as the stand-in for motion), then the A/B in motion by key 230.
+noise, which RR cannot hold a history of while the sword's reflection directions change every frame (and since build
+56 RR is given their real hit distance, so it moves their reflections as if the world held still while the sword
+swings: session 64 had set it to 0 on the characters for that). Next: that noise offline (RR with a short history as
+the stand-in for motion), then the A/B in motion by key 230.
+
+*Build 57: the glossy parts by their own motion (2026-12-05, offline).* The stand-in for motion: `rr_frames
+--reset-every K` (RR's history reset every K frames, the output kept at each stretch's end; the spread of those
+outputs on the blade is what a short history leaves). At the bar with K = 2: the blade's spread from one output to the
+next 0.109 at the median pixel in build 56's form against 0.020 in build 55's (5x; the walls and the characters' matte
+parts the same in both), which is session 89's crumpled foil. Its source, on the input frames (each 8 px block's
+change over 32 frames): 0.179 at the median block in build 56's form, 0.025 in build 55's; more rays help per pixel at
+the expected rate (0.76, 0.50, 0.39 at 3, 8, 15 rays) but hardly in blocks (0.18, 0.22, 0.16): a long tail of rare
+bright rays. Not the glowing sections (without them 0.108 against 0.109 through RR); the sky, mostly: with the sky off
+the blocks' change falls to 0.081 and its 90th percentile from 0.69 to 0.18, the glossy rays now and then leaving by
+the hall's openings at 1,500 nits, which build 55's far field had averaged away. No middle reach: past 4 m the cascades
+take over and the blade keeps 2.38 of its contrast (build 56 3.41, build 55 1.55) while its blocks still change 0.119.
+So the form follows what Ray Reconstruction can hold: `glossy_form` 0 (the default) traces the glossy and metal parts
+all the way while their surface holds still (RR keeps its history there: at rest and as the camera turns in session 89
+the blade was right and clean) and gives them build 55's form as they move on their own (the reach, the cascades past
+it, hit distance 0, as sessions 64-65 found clean while running), blended between 1.5 and 4 render pixels of own
+motion (`OwnMotion`: where the game's motion vectors put the surface last frame against where the last view, now kept
+in the RR form too, saw that point had it held still; the two differ by the frames' jitter, up to about a pixel).
+1 is build 55's form, 2 build 56's, 3 a debug view (the glossy parts white as far as they move on their own);
+`RrGlossyForm`, and `GlossyFormKey` (230) cycles 0, 2, 3. Offline with made-up motion (`probes_test --rr-fake-motion`,
+the test scene's heap slot 3): 0 px build 56's light and noise (0.135 in 8 px blocks) with its hit distance; 10 px
+build 55's exactly (0.620 of the light, 0.024, hit distance 0 everywhere); 2.75 px the blend (0.810, 0.060); the debug
+view white at 10 px and black at 0. The matte parts unchanged throughout.
 
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a

@@ -238,11 +238,19 @@ inline int g_bounce_cache_key = 0;
 // still); PropsKey (tests: 227, an OEM key on no US keyboard) switches it.
 inline std::atomic<bool> g_props_as_environment{true};
 inline int g_props_key = 0;
-// The characters' glossy and metal parts' reflections (build 56, docs/plan.md "Ray Reconstruction offline"): their
-// rays all the way. RrGlossyFar 1 (or GlossyFarKey, tests: 230, an OEM key on no US keyboard) gives build 55's form,
-// each ray to RrCharacterReach and the cascades' light past it, whose cosine-wide average made Cloud's sword matte.
-inline std::atomic<bool> g_rr_glossy_far{false};
-inline int g_glossy_far_key = 0;
+// The characters' glossy and metal parts' reflections (reflections.hpp, Settings: glossy_form; docs/plan.md "Ray
+// Reconstruction offline", session 89): RrGlossyForm 0 by their own motion (build 57: all the way while still, build
+// 55's form as they move), 1 build 55's (each ray to RrCharacterReach and the cascades' light past it, whose
+// cosine-wide average made Cloud's sword matte), 2 build 56's (all the way: crumpled foil as Cloud runs), 3 the debug
+// view (white where they move on their own). GlossyFormKey (tests: 230, an OEM key on no US keyboard) cycles 0, 2, 3.
+inline std::atomic<int> g_rr_glossy_form{0};
+inline int g_glossy_form_key = 0;
+inline const char* GlossyFormName(int form) {
+  return form == 1   ? "to their reach (build 55)"
+         : form == 2 ? "traced all the way (build 56)"
+         : form == 3 ? "their own motion shown white"
+                     : "by their own motion (build 57)";
+}
 // The game's passes ours replace, skipped (docs/plan.md, "The game's passes ours replace"; capture toggles only, for the
 // whole frame's time with and without): its SSR draw (skip_ssr: its texture cleared to no reflection, ours written
 // over it at the composite as before), its AO chain (skip_ao: the main draw, the blurs and the resolve; the AO texture

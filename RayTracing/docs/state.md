@@ -4,6 +4,10 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
+- **Build 57:** the characters' glossy and metal parts' reflections by their own motion (`RrGlossyForm` 0): all the
+  way while they hold still (build 56's glints), build 55's smooth form as they move on their own (the sword swinging as
+  Cloud runs), blended between 1.5 and 4 pixels of own motion; 3 a debug view of the motion. Offline it is build 56 at
+  rest and build 55 when moving, exactly. `docs/plan.md`, "Build 57".
 - **Installed in the game:** build 56 (see `git log`) since 2026-12-05, with session 89's ini (session 88's with its
   `DumpFolder` for session 89, `GlossyFarKey=230` and its capture sequence the sword's A/B: build 56, build 55's form,
   build 56 again, 16 frames each). Install record and undo: `..\README.md`.
@@ -90,11 +94,9 @@ name, a build or session number) and read only the part you need.
   passes under ours cost 0.85 ms of GPU in all (a frame a second): its SSR, AO, sun projection and lamps' shadow
   maps can go without a visible change (about 0.5 ms of GPU), the sun's shadow atlas cannot (it shadows the hall's
   haze). `docs/plan.md`, "Session 88".
-- **Next:** build 56's sword sparkles while Cloud runs (session 89: crumpled foil, the traced rays' long-tailed noise
-  RR cannot hold while the sword swings; at rest and as the camera turns it is right, the reference's look). Measure
-  that offline (RR with a short history as the stand-in for motion; the harness's camera is still) and cut it (the
-  real hit distance to RR on the glossy character pixels, the tail's few bright rays), keeping the reference's light;
-  then the A/B in motion by key 230 (`orbit_session.py --toggle glossyfar=0xE6`). Then the four skips session 88 cleared as the default (ours running and the
+- **Next:** build 57 in game at The Hold's bar: the still capture (builds 57, 55, 56 and the debug view: black at
+  rest), the camera's turn and Cloud running with build 56 by key 230 (`orbit_session.py --toggle b56=0xE6 --cycle 3
+  --presses 1`) and with the debug view (`--presses 2`: white only while he runs). Then the four skips session 88 cleared as the default (ours running and the
   scene fitting). Then stage 8's prerequisite, the lamps' ring copied into video memory each frame where the device has no GPU
   upload heap (Resizable BAR off, RTX 20 cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at the
   bar goes now (session 87): the environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local

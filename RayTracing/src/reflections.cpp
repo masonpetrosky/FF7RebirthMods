@@ -205,10 +205,10 @@ void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
   gi::LightInputs k = in;
   k.samples_pitch = Pack(settings);
   // reflections.hlsl's: the characters' rays (bits 0-3), their reach (4-6), the emissive (7), its cap (8-13, 63 none),
-  // the glossy parts to the reach too (14).
+  // the glossy parts' form (14-15).
   k.rays = (std::min(settings.character_rays, 15u)) | ((std::min(settings.character_reach, 7u)) << 4) |
            (settings.emissive ? 0x80u : 0u) | (std::min(settings.emissive_k, 63u) << 8) |
-           (settings.glossy_far ? 1u << 14 : 0u);
+           (std::min(settings.glossy_form, 3u) << 14);
   const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
   probes::RecordWithProbes(list, k, g_begin, 0, buffer, 1, 1);
   compute::UavBarrier(list);
@@ -238,6 +238,8 @@ void RecordResolveTests(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
   if (IsDirectRr(settings)) {
     probes::RecordWithProbes(list, k, g_rr_out_tests, out, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
+    compute::UavBarrier(list);
+    probes::RecordWithProbes(list, k, g_remember, 0, buffer, 1, 1);  // the view, for the characters' own motion
     compute::UavBarrier(list);
     return;
   }
@@ -333,6 +335,9 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
   if (IsDirectRr(settings)) {
     probes::RecordWithProbes(list, k, g_rr_out, output->GetGPUVirtualAddress(), buffer, (in.width + 7) / 8,
                              (in.height + 7) / 8);
+    compute::UavBarrier(list);
+    // The view kept (build 57): where the last frame saw a point, for the characters' own motion (OwnMotion).
+    probes::RecordWithProbes(list, k, g_remember, 0, buffer, 1, 1);
     compute::UavBarrier(list);
   } else {
     probes::RecordWithProbes(list, k, g_accumulate, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);

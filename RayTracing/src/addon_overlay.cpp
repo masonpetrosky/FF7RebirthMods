@@ -135,10 +135,9 @@ void OnReshadeOverlay(effect_runtime*) {
           line += std::string(g_props_as_environment.load(std::memory_order_relaxed) ? ", props as the environment"
                                                                                       : ", props as the characters") +
                   " [" + KeyName(g_props_key) + "]";
-        if (g_glossy_far_key != 0)
-          line += std::string(g_rr_glossy_far.load(std::memory_order_relaxed) ? ", glossy reflections to their reach"
-                                                                              : ", glossy reflections traced") +
-                  " [" + KeyName(g_glossy_far_key) + "]";
+        if (g_glossy_form_key != 0)
+          line += std::string(", glossy reflections ") + GlossyFormName(g_rr_glossy_form.load(std::memory_order_relaxed)) +
+                  " [" + KeyName(g_glossy_form_key) + "]";
         if (g_rr_form_key != 0) line += "   " + KeyName(g_rr_form_key);
         ImGui::TextUnformatted(line.c_str());
       } else if (g_rr_effects != 0 && g_rr_form_key != 0) {

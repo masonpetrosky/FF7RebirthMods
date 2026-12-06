@@ -118,7 +118,10 @@
 //   after 64 frames that warm the bounce cache and the floor, and once <folder>/characters.bin (a byte a pixel, 1 where
 //   the characters and props are). --emissive: the pre-lamp SceneColor the add-on learns the
 //   glowing sections from (build 37), which our reflections show. --rr-reach <code> and --rr-rays <n>: the reflections'
-//   character_reach and character_rays in place of the installed 3 and 3; --rr-glossy-far: build 55's form.
+//   character_reach and character_rays in place of the installed 3 and 3; --rr-glossy-form <n>: the glossy parts' form
+//   (reflections.hpp, glossy_form; --rr-glossy-far: 1, build 55's). --rr-fake-motion <pixels>: motion vectors bound as
+//   the game's, every pixel moved that far to the right since the last frame on its own (the camera here is still), for
+//   build 57's glossy form by motion (OwnMotion: all the way below 1.5 pixels, build 55's form from 4).
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -299,7 +302,8 @@ int main(int argc, char** argv) {
   std::string rr_upscaler;    // --rr-upscaler <file>: the capture's upscaler input, our light's change added to it
   uint32_t rr_reflect_reach = 3;  // --rr-reach <code>: the reflections' character_reach there (0: all the way)
   uint32_t rr_reflect_rays = 3;   // --rr-rays <n>: their character_rays
-  bool rr_glossy_far = false;     // --rr-glossy-far: build 55's form (the reach on the glossy parts too)
+  uint32_t rr_glossy_form = 0;    // --rr-glossy-form <n> (--rr-glossy-far: 1, build 55's form): the glossy parts' form
+  float rr_fake_motion = -1;      // --rr-fake-motion <pixels>: motion vectors bound, every pixel moving that far
   bool screen_along = false;  // the screen probes' light toward the reflection (set by --reflections' step A)
   // --sky <r> <g> <b>: the sky (nits) seeded in place of the calibration's, e.g. one the add-on fitted to the bake in
   // game (its ini's LastSky): the views' calibration finds no votes, and the default first sky is midday's.
@@ -376,7 +380,10 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--rr-upscaler" && i + 1 < argc) rr_upscaler = argv[++i];
     if (std::string(argv[i]) == "--rr-reach" && i + 1 < argc) rr_reflect_reach = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--rr-rays" && i + 1 < argc) rr_reflect_rays = static_cast<uint32_t>(std::atoi(argv[++i]));
-    if (std::string(argv[i]) == "--rr-glossy-far") rr_glossy_far = true;
+    if (std::string(argv[i]) == "--rr-glossy-far") rr_glossy_form = 1;
+    if (std::string(argv[i]) == "--rr-glossy-form" && i + 1 < argc)
+      rr_glossy_form = static_cast<uint32_t>(std::atoi(argv[++i]));
+    if (std::string(argv[i]) == "--rr-fake-motion" && i + 1 < argc) rr_fake_motion = static_cast<float>(std::atof(argv[++i]));
     if (std::string(argv[i]) == "--sky" && i + 3 < argc) {
       for (float& c : sky_given) c = static_cast<float>(std::atof(argv[++i]));
       sky_from_args = true;
@@ -3389,11 +3396,11 @@ int main(int argc, char** argv) {
       ff7rt::reflections::Settings rr_char_far = rr_one_hit;
       rr_char_far.character_rays = 3;
       rr_char_far.character_reach = 3;
-      rr_char_far.glossy_far = true;  // build 55's: the reach on their glossy and metal parts too
+      rr_char_far.glossy_form = 1;  // build 55's: the reach on their glossy and metal parts too
       // Build 56's ("Ray Reconstruction offline": the far field's cosine-wide light made the sword's glossy metal
       // matte): the glossy and metal parts' 3 rays all the way, the matte parts' to 100 cm; and every part's all the way.
       ff7rt::reflections::Settings rr_char_glossy = rr_char_far;
-      rr_char_glossy.glossy_far = false;
+      rr_char_glossy.glossy_form = 0;  // build 57's: offline, without motion vectors, build 56's (all the way)
       ff7rt::reflections::Settings rr_char_traced = rr_char_glossy;
       rr_char_traced.character_reach = 0;
       const Variant variants[] = {
@@ -3864,7 +3871,23 @@ int main(int argc, char** argv) {
     reflect.smooth_one_hit = reflect.rough_one_hit = reflect.rougher_one_hit = true;
     reflect.character_rays = rr_reflect_rays;
     reflect.character_reach = rr_reflect_reach;
-    reflect.glossy_far = rr_glossy_far;
+    reflect.glossy_form = rr_glossy_form;
+    ID3D12Resource* fake_velocity = nullptr;
+    if (rr_fake_motion >= 0) {
+      // The game's encoding (reflections.hlsl, Velocity): (texel - 32768 / 65535) x 4.00018 clip-space units; to the
+      // right is +x in clip space, the last frame's position less the motion, so the surface came from the left.
+      const double clip = 2.0 * rr_fake_motion / width;
+      const uint16_t x = static_cast<uint16_t>(std::lround((32768.0 / 65535.0 + clip / 4.00018310546875) * 65535.0));
+      const uint16_t y = 32768;
+      std::vector<uint8_t> texels(pixels * 4);
+      for (size_t p = 0; p < pixels; ++p) {
+        memcpy(texels.data() + p * 4, &x, 2);
+        memcpy(texels.data() + p * 4 + 2, &y, 2);
+      }
+      fake_velocity = ff7rt::test::PixelTexture(gpu, texels, width, height, DXGI_FORMAT_R16G16_UNORM);
+      scene.SetVelocity(fake_velocity);
+      reflect.velocity = true;
+    }
     ff7rt::probes::SetBounceCache(true, true);
     constexpr uint32_t kWarm = 64;
     double change = 0;  // the clone's output less the game's, luminance a pixel, summed over the frames written
@@ -3886,6 +3909,7 @@ int main(int argc, char** argv) {
       ff7rt::gi::LightInputs li = in;
       li.frame = view_frame;
       li.b = {};  // the reflections' passes write no B
+      if (fake_velocity != nullptr) li.velocity = scene.Slot(3);
       reflect.fresh = f == 0;
       bool resolved = false;
       gpu.Run([&](ID3D12GraphicsCommandList* list) {
@@ -3942,6 +3966,7 @@ int main(int argc, char** argv) {
                 "%.4g a pixel's luminance, pre-exposed)\n", rr_frame_count, rr_frames.c_str(), kWarm,
                 emissive_bin.empty() ? "no emissive learning" : "the emissive sections learned",
                 change / std::max<double>(1.0, static_cast<double>(pixels) * rr_frame_count));
+    if (fake_velocity != nullptr) fake_velocity->Release();
     ff7rt::reflections::Shutdown();
     return check.wrong == 0 ? 0 : 1;
   }
@@ -3994,7 +4019,7 @@ int main(int argc, char** argv) {
         s.sky_to_composite = c.sky_out;
         s.character_rays = c.char_rays;
         s.character_reach = c.char_reach;
-        s.glossy_far = !c.glossy_traced;
+        s.glossy_form = c.glossy_traced ? 2 : 1;
         if (c.one_hit) s.smooth_one_hit = s.rough_one_hit = s.rougher_one_hit = true;
         ff7rt::probes::SetBounceCache(c.one_hit && bounce_cache, true);
         gpu.Run([&](ID3D12GraphicsCommandList* list) {
@@ -4191,7 +4216,7 @@ int main(int argc, char** argv) {
         s.rough_one_hit = s.rougher_one_hit = true;
         s.character_rays = 4;
         s.character_reach = 3;
-        s.glossy_far = true;  // build 55's form, as session 70 measured it
+        s.glossy_form = 1;  // build 55's form, as session 70 measured it
         s.emissive = c.emissive;
         s.emissive_k = c.k;
         gpu.Run([&](ID3D12GraphicsCommandList* list) {

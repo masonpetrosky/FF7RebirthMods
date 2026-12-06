@@ -663,7 +663,7 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
     if (g_rr_character_on.load(std::memory_order_relaxed)) {
       settings.character_rays = g_rr_character_rays > 1 ? g_rr_character_rays : 0;
       settings.character_reach = g_rr_character_reach;
-      settings.glossy_far = g_rr_glossy_far.load(std::memory_order_relaxed);
+      settings.glossy_form = static_cast<uint32_t>(g_rr_glossy_form.load(std::memory_order_relaxed));
     }
   }
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());

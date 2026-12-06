@@ -70,10 +70,15 @@ float ReflectEmissiveCap(float alpha, uint model, bool is_char) {
   return is_char ? min(cap, 6.0 * scale) : cap;
 }
 
+// The characters' and props' glossy and metal parts' form (reflections.hpp, Settings: glossy_form; rays_and_frame bits
+// 14-15): 0 by their own motion (build 57, ReflectRrChar), 1 build 55's (the reach), 2 build 56's (all the way), 3 the
+// debug view of their motion.
+uint GlossyForm() { return (rays_and_frame >> 14) & 3u; }
 // A character's or prop's ray's reach (reflections.hpp, Settings: character_reach): 0 (all the way) on their glossy and
-// metal parts unless bit 14 asks for build 55's form; 25 cm x 2^(code - 1) on the rest, the cascades' light past it.
+// metal parts unless glossy_form 1 asks for build 55's form (form 0 blends by motion in ReflectRrChar); 25 cm x
+// 2^(code - 1) on the rest, the cascades' light past it.
 float CharacterReach(uint reach_code, bool glossy) {
-  if (reach_code == 0 || (glossy && (rays_and_frame & (1u << 14)) == 0)) return 0;
+  if (reach_code == 0 || (glossy && GlossyForm() != 1)) return 0;
   return 25.0 * float(1u << (reach_code - 1));
 }
 
@@ -204,6 +209,32 @@ bool Characters() { return (samples_pitch & 0x80u) != 0; }
 bool SkyToComposite() { return (samples_pitch & (1u << 27)) != 0; }
 float FilterTarget() { return float((samples_pitch >> 28) & 7u) * 4; }
 bool VelocityBound() { return (samples_pitch & (1u << 31)) != 0; }
+
+// The game's motion vectors (GBufferVelocityTexture, the SSR draw's): a moving object's own motion in clip space, 0
+// where the camera's alone moves the pixel. As the game's SSR decodes them (its DXIL, Kalm 14550): (texel - 32768 /
+// 65535) x 4.00018, within +-2; the last frame saw the pixel's surface at its clip position less that.
+Texture2D<float2> Velocity : register(t13);
+
+// How far the surface at `offset` (`translated`: its point, translated world) moved on its own since the last frame, in
+// render pixels (build 57, session 89: Cloud's sword swinging as he runs): where the game's motion vectors put it last
+// frame against where the last view (RememberView's, kPrevAt) saw that point had it held still. 0 where no motion
+// vectors are bound, the game marks the pixel still, or the last view was not kept. The two differ by the frames'
+// jitter too (TranslatedWorldToClip's), up to about a pixel: kStillPixels is above that.
+static const float kStillPixels = 1.5, kMovingPixels = 4;
+float OwnMotion(uint2 offset, float3 translated) {
+  if (!VelocityBound()) return 0;
+  const float2 e = Velocity.Load(int3(uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset, 0));
+  if (e.x == 0) return 0;
+  float2 f;
+  float expected;
+  uint parity;
+  if (!LastViewPixel(kPrevAt, translated - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, f, expected, parity)) return 0;
+  const float2 motion = clamp((e - 32768.0 / 65535.0) * 4.00018310546875, -2, 2);
+  const float2 rect = float2(RectSize());
+  const float2 uv = (float2(offset) + 0.5) / rect;
+  const float2 last = float2(uv.x * 2 - 1, 1 - uv.y * 2) - motion;
+  return length(float2(last.x * 0.5 + 0.5, 0.5 - last.y * 0.5) * rect - 0.5 - f);
+}
 
 // A pixel's history: R and the sum of w; the distance from the camera (cm; below 0 the sky); whether it traces this
 // frame; the composite's roughness; the share of w whose first ray reached the sky; the shading normal; the rays behind
@@ -354,11 +385,6 @@ float4 ReflectRay(uint2 offset, out float hit) {
 [numthreads(1, 1, 1)] void Begin() { ScreenProbes.Store4(kCountAt, uint4(0, ProbesWork() ? 1 : 0, 0, 0)); }
 
 #elif REFLECT_CLASSIFY
-
-// The game's motion vectors (GBufferVelocityTexture, the SSR draw's): a moving object's own motion in clip space, 0
-// where the camera's alone moves the pixel. As the game's SSR decodes them (its DXIL, Kalm 14550): (texel - 32768 /
-// 65535) x 4.00018, within +-2; the last frame saw the pixel's surface at its clip position less that.
-Texture2D<float2> Velocity : register(t13);
 
 // The last frames' history at the surface point `world` (world, cm; its shading normal `n`, `v` toward the camera,
 // `roughness` the composite's; `offset` its pixel, `distance` its distance from the camera): the history written last,
@@ -710,7 +736,16 @@ static const uint kRayGroupsWide = 1024;
   const uint char_rays = rays_and_frame & 15u, reach_code = (rays_and_frame >> 4) & 7u;
   const uint rays = is_multi ? max(char_rays, 1u) : 1u;
   const float reach = CharacterReach(reach_code, is_multi);
-  const bool single_sky_out = SkyToComposite() && rays == 1 && reach == 0;
+  // Build 57 (glossy_form 0, session 89): the glossy and metal parts all the way while their surface holds still (Ray
+  // Reconstruction keeps its history there: the sword's glints, build 56), build 55's form as it moves on its own (the
+  // sword swinging as Cloud runs, where the traced rays' long-tailed noise showed as crumpled foil: the reach, the
+  // cascades past it, hit distance 0), the two blended between kStillPixels and kMovingPixels.
+  const uint form = GlossyForm();
+  float moving = 0;
+  if (is_multi && reach_code > 0 && (form == 0 || form == 3))
+    moving = saturate((OwnMotion(offset, s.surface) - kStillPixels) / (kMovingPixels - kStillPixels));
+  const float moving_reach = reach_code > 0 ? 25.0 * float(1u << (reach_code - 1)) : 0;
+  const bool single_sky_out = SkyToComposite() && rays == 1 && reach == 0 && moving == 0;
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
   uint model = 0;
   const float f0 = ReflectF0(offset, model);
@@ -733,11 +768,22 @@ static const uint kRayGroupsWide = 1024;
       const float w = GgxSampleWeight(f0, alpha, nov, nol, voh).x;
       sum_w += w;
       if (dot(l, s.geometric) > 0) {
-        float first_t;
+        float first_t = -1;
         float3 first_normal;
-        const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
-                                       Characters() ? 0xFFu : kStatic, !single_sky_out, reach, 0, is_multi,
-                                       emissive_cap);
+        uint moving_state = state;  // the same random numbers for both forms: their blend no noisier than either
+        float3 rad = 0;
+        if (moving < 1)
+          rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal, Characters() ? 0xFFu : kStatic,
+                            !single_sky_out, reach, 0, is_multi, emissive_cap);
+        if (moving > 0) {
+          float moving_t;
+          float3 moving_normal;
+          const float3 far = GatherRayAt(ray_origin, 0, l, hits, sky, moving_state, moving_t, moving_normal,
+                                         Characters() ? 0xFFu : kStatic, !single_sky_out, moving_reach, 0, is_multi,
+                                         emissive_cap);
+          rad = lerp(rad, far, moving);
+          if (moving >= 1) first_t = moving_t;
+        }
         sum_rgb += w * rad;
         if (single_sky_out && first_t < 0) single_missed_sky = true;
         if (first_t >= 0) {
@@ -750,13 +796,16 @@ static const uint kRayGroupsWide = 1024;
     }
   }
   float hit = kNoHit;
-  if (reach > 0)
+  if (reach > 0 || moving >= 0.5)
     hit = 0;
   else if (hit_w > 0)
     hit = hit_sum / hit_w;
   const float inv = 1.0 / float(rays);
   float4 value = float4(sum_rgb * inv, sum_w * inv);
   if (single_missed_sky) value.w = -value.w;
+  // glossy_form 3: the glossy and metal parts white as far as they move on their own (their reflection the sky's
+  // level), black where they hold still.
+  if (form == 3 && is_multi) value.rgb = value.w * moving * max(max(sky.x, sky.y), sky.z);
   StoreSample(offset, value);
   ScreenProbes.Store(HitAt() + ReflectIndex(offset) * 4, asuint(hit));
 }
