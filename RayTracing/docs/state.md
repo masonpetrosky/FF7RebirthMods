@@ -14,7 +14,9 @@ name, a build or session number) and read only the part you need.
   bar the pixel light 3.58 ms against 4.16 (the characters' pass 1.58 against 2.21), the characters' light and skin's
   noise exactly as before, the props nearer the path-traced reference (a 32 px block off by 0.16 at the median
   against 0.20, 0.45 at the 90th against 0.67). The characters' instances carry 1 in their contribution to the hit
-  group index, which no ray here reads otherwise. `docs/plan.md`, "The characters' pass" and "Build 54".
+  group index, which no ray here reads otherwise. In game (session 87) our GPU time at the bar's rail 9.21 and 9.38 ms
+  a present against build 53's 9.70 and 9.69, and the props as clean as before as the camera turns. `docs/plan.md`,
+  "The characters' pass" and "Build 54".
 - **Build 53:** the bounce cache (`BounceCache`, AMD's GI-1.0 world cache, NVIDIA's SHaRC): the RR form's rays end at
   an environment hit with the light a hash table of cells on the surfaces holds there (one cosine ray a cell a frame,
   mixed at 1/32), so the environment's pass and the reflections trace one hit (`RrFormHits=1`) and the characters'
@@ -72,10 +74,10 @@ name, a build or session number) and read only the part you need.
 - **Tier 2 is on by default** (session 85): the lamps the game never shadows get ours too. The man's missing floor
   shadow that held it back is our soft area sampling of the lamps' 25 cm sources, which fades the far part of a long
   thin shadow as a path tracer does; the game's shadow maps draw it dark to the end (`docs/plan.md`, "Session 85").
-- **Next:** session 87 at The Hold's bar, build 54's in-game checks (`docs/plan.md`, "The characters' pass", check
-  5): our GPU time at the rail at least 0.3 ms a present lower by the capture sequence's A/B/A/B (`tools/step_costs.py`),
-  and the stools, the palm and its pot as the camera turns (`../FF7RebirthMods/tools/orbit_session.py --toggle
-  props=227`): no blotches or crawl on them.
+- **Next:** stage 8's prerequisite, the lamps' ring copied into video memory each frame where the device has no GPU
+  upload heap (Resizable BAR off, RTX 20 cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at the
+  bar goes now (session 87): the environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local
+  shadows 0.94, the characters' and props' geometry 0.62.
 - **The characters' pass, what is left (2026-12-05):** 24 tests 1.28 ms, 12 far lookups 0.49, 3 traced directions
   with the rest 0.42 on 8760 (before build 54); fewer of any raise skin's noise (build 49's sweep), the tests in two
   rounds save 8-14% for a bias in the contact (left out), and the characters' BLASes built for fast tracing save 3%.
@@ -83,8 +85,9 @@ name, a build or session number) and read only the part you need.
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
 - **After that:** the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game sessions:** 86 (2026-12-05, build 53): the bounce cache at The Hold, 9.2-9.4 ms a present at the
-  bar's rail against 12.0, no blocks or crawl in the hallway. 85 (build 52): the man's floor shadow at The Hold, our
+- **Last in-game sessions:** 87 (2026-12-05, build 54): the characters alone in their pass at The Hold's bar, 9.2-9.4
+  ms a present at the rail against 9.7, the props as clean as before as the camera turns. 86 (build 53): the bounce
+  cache at The Hold, 9.2-9.4 ms a present at the bar's rail against 12.0, no blocks or crawl in the hallway. 85 (build 52): the man's floor shadow at The Hold, our
   soft area sampling fading it (Tier 2 on since). 84: at the bar's rail the scenes at the light draws 0.226 ms a present (build 51
   0.356), about 114 copies left out a scene, the characters' contact 0.91 ms. 83 (build 51): the doors' big shifts
   gone; the characters' contact 0.71 ms (session 82 about 1.15). 82: contact shading looked grounded to the user.

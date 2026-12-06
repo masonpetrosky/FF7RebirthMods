@@ -2073,8 +2073,21 @@ reflections keep IsCharacterSurface as before. Results (`captures/f8760_runs/cha
    the hat are characters; the palm, its pot, the stools, the umbrella, the potted trees and the lanterns are props.
 4. The suite under GBV: all 28 pass, each printing what its baseline printed (its tests run the characters' pass
    as before; build 54's form is the profile's `pl_c_chars` and the flares' `addon3chars`): passed.
+5. In game, session 87 (2026-12-05, The Hold's bar rail): our GPU time by the capture sequence (b54, b53,
+   b54_again, b53_again, 1500 presents each; `tools/step_costs.py`) 9.209 and 9.377 ms a present against 9.699 and
+   9.690 (-0.40), the characters' pass 1.578 and 1.673 against 2.085 and 2.072, the environment's 2.17-2.19 in both,
+   the rest the same: passed (at least 0.3). As the camera turns (`../FF7RebirthMods/tools/orbit_session.py --toggle
+   b53=0xE3 --rounds 2`: build 54, 53, 54, 53, 54, 32 frames each, the key switching as the log shows), each spot's
+   blotches (`orbit_faces.py`'s band-pass energy) and flicker in build 53's states within the spread of build 54's own
+   three: the pot by the rail (32 frames) 1.03 and 1.00 of the last build 54 state against 0.99-1.02, the stools (7
+   frames before they leave the view) 0.028 and 0.024 against 0.023-0.040, the palm's leaves, the umbrella's spot, a
+   face and a wall 0.94-1.04 in every state; on the sheet (`captures/session87/props_sheet.png`) the pot, the stools
+   and the bottle in the man's hand clean in every state: passed. The bottle is his (white in `which.png` at 8760: part
+   of his skinned draw), so it stays in the characters' pass. Our GPU time at the rail: local shadows 0.94 ms, the
+   environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, the characters' and props' geometry
+   0.62, the ambient light's rays 0.38, the cache 0.33, the blend 0.21.
 A limit: a prop that moves (a door, a mug in a hand: a rigid mesh, not skinned) now has the environment's rays, whose
-noise RR averages less where it moves; none in these captures.
+noise RR averages less where it moves; none in these captures (the bar's bottles in hand are the characters').
 
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
