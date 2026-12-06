@@ -177,3 +177,13 @@ export it as `FF7RT_SpecularHitDistance`; `RayTracingHitDistance()` in `src/ray_
 add-on's module at each evaluation and passes it as `pInSpecularHitDistance` beside the matrices already given. None
 is given while that add-on is absent, its RR form's reflections are off, or its count of writes has not moved for two
 evaluations; the log says when it starts and stops. rr_test passes unchanged (no ray tracing add-on there: none given).
+
+## Offline on our ray tracing's frames (2026-12-05)
+
+`tests/rr_frames.cpp` (with `rr_test`, sharing `tests/rr_harness.hpp`: the device, NGX initialised as the game's, the
+game's super resolution feature) runs `npcmotion::rr::Evaluate` over colour frames written offline from a RenderDoc
+capture, as the game calls it: the capture's depth, G-buffer A, B and C, its View's matrices, jitter and pre-exposure,
+motion vectors 0, the colour packed to R11G11B10 as the game's upscaler input, and the specular hit distance through
+`npcmotion::rr::SetTestHitDistance` (a test hook beside `RayTracingHitDistance()`; `--no-hit-distance` gives none).
+FF7RebirthRayTracing's `probes_test --rr-frames` writes the frames (its CLAUDE.md has the run lines; the results are in
+its docs/plan.md, "Ray Reconstruction offline"). The camera is still: what RR does in motion is not tested here.

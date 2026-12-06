@@ -56,6 +56,11 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
 // The game created its super resolution feature (again): Ray Reconstruction follows its sizes at the next evaluation.
 void OnGameCreate();
 
+// Tests (tests/rr_frames.cpp, where FF7RebirthRayTracing is not loaded): with `use`, the evaluations from now on are
+// given `texture` (R32_FLOAT, as that add-on's FF7RT_SpecularHitDistance; nullptr: none) as the specular hit distance
+// in place of the export's; without it, the export's again.
+void SetTestHitDistance(bool use, ID3D12Resource* texture);
+
 // One line for the overlay and the log.
 std::string Status();
 // Releases the RR feature, its parameters and the D3D12 objects (the add-on unloads while the game runs).

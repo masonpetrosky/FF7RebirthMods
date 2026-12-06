@@ -16,34 +16,21 @@
 // usage: rr_test.exe <the game's Win64 folder> <scratch folder for NGX's logs>
 // SPDX-License-Identifier: MIT
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-
-#include <d3d12.h>
-#include <d3d12sdklayers.h>
-#include <dxgi1_6.h>
-#include <wrl/client.h>
-
-#include <nvsdk_ngx.h>
 #include <nvsdk_ngx_defs_dlssd.h>
-#include <nvsdk_ngx_helpers.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <filesystem>
 #include <string>
 #include <vector>
 
 #include "ray_reconstruction.hpp"
+#include "rr_harness.hpp"
 
-using Microsoft::WRL::ComPtr;
-namespace fs = std::filesystem;
+using namespace rrtest;
 
 namespace {
 
-constexpr UINT kW = 1920, kH = 1080, kOutW = 3840, kOutH = 2160;
 constexpr UINT kUnlitRows = 64;
 constexpr float kProjection[2] = {1.0f, 1.7778f};  // ViewToClip[0][0], [1][1]
 int g_failures = 0;
@@ -53,169 +40,6 @@ void Check(bool ok, const std::string& what) {
   if (!ok) ++g_failures;
 }
 
-void OnRrLog(int level, const char* text) {
-  printf("  [rr %s] %s\n", level == 0 ? "info" : level == 1 ? "warning" : "error", text);
-}
-
-void NVSDK_CONV OnNgxLog(const char* message, NVSDK_NGX_Logging_Level, NVSDK_NGX_Feature) {
-  std::string line = message;
-  while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
-  if (line.find("rror") != std::string::npos || line.find("arning") != std::string::npos)
-    printf("  [ngx] %s\n", line.c_str());
-}
-
-struct Gpu {
-  ComPtr<ID3D12Device> device;
-  ComPtr<ID3D12CommandQueue> queue;
-  ComPtr<ID3D12CommandAllocator> allocator;
-  ComPtr<ID3D12GraphicsCommandList> list;
-  ComPtr<ID3D12Fence> fence;
-  ComPtr<ID3D12InfoQueue> info;
-  UINT64 value = 0;
-  HANDLE event = nullptr;
-  int errors = 0;
-
-  void Submit() {
-    list->Close();
-    ID3D12CommandList* lists[] = {list.Get()};
-    queue->ExecuteCommandLists(1, lists);
-    queue->Signal(fence.Get(), ++value);
-    fence->SetEventOnCompletion(value, event);
-    WaitForSingleObject(event, INFINITE);
-    allocator->Reset();
-    list->Reset(allocator.Get(), nullptr);
-    Messages();
-  }
-
-  // Prints the debug layer's warnings and errors since the last call.
-  void Messages() {
-    if (info == nullptr) return;
-    const UINT64 n = info->GetNumStoredMessages();
-    for (UINT64 i = 0; i < n; ++i) {
-      SIZE_T size = 0;
-      info->GetMessage(i, nullptr, &size);
-      std::vector<char> buffer(size);
-      auto* m = reinterpret_cast<D3D12_MESSAGE*>(buffer.data());
-      if (FAILED(info->GetMessage(i, m, &size))) continue;
-      if (m->Severity > D3D12_MESSAGE_SEVERITY_WARNING) continue;
-      const bool error = m->Severity <= D3D12_MESSAGE_SEVERITY_ERROR;
-      printf("  [d3d12 %s] %s\n", error ? "error" : "warning", m->pDescription);
-      if (error) ++errors;
-    }
-    info->ClearStoredMessages();
-  }
-};
-
-void Transition(ID3D12GraphicsCommandList* list, ID3D12Resource* r, D3D12_RESOURCE_STATES before,
-                D3D12_RESOURCE_STATES after) {
-  D3D12_RESOURCE_BARRIER b = {};
-  b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-  b.Transition.pResource = r;
-  b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-  b.Transition.StateBefore = before;
-  b.Transition.StateAfter = after;
-  list->ResourceBarrier(1, &b);
-}
-
-ComPtr<ID3D12Resource> Texture(ID3D12Device* device, UINT w, UINT h, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags,
-                               D3D12_RESOURCE_STATES state, const wchar_t* name,
-                               const D3D12_CLEAR_VALUE* clear = nullptr) {
-  const D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
-  D3D12_RESOURCE_DESC desc = {};
-  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-  desc.Width = w;
-  desc.Height = h;
-  desc.DepthOrArraySize = 1;
-  desc.MipLevels = 1;
-  desc.Format = format;
-  desc.SampleDesc.Count = 1;
-  desc.Flags = flags;
-  ComPtr<ID3D12Resource> r;
-  if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, clear, IID_PPV_ARGS(&r)))) {
-    printf("could not create %ls\n", name);
-    exit(2);
-  }
-  r->SetName(name);
-  return r;
-}
-
-ComPtr<ID3D12Resource> Buffer(ID3D12Device* device, UINT64 size, D3D12_HEAP_TYPE type) {
-  const D3D12_HEAP_PROPERTIES heap = {type};
-  D3D12_RESOURCE_DESC desc = {};
-  desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-  desc.Width = size;
-  desc.Height = 1;
-  desc.DepthOrArraySize = 1;
-  desc.MipLevels = 1;
-  desc.SampleDesc.Count = 1;
-  desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-  ComPtr<ID3D12Resource> r;
-  const D3D12_RESOURCE_STATES state =
-      type == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST;
-  device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&r));
-  return r;
-}
-
-// Fills a 32-bit-per-texel texture (created in COPY_DEST) and leaves it in `after`.
-void Upload(Gpu& g, ID3D12Resource* texture, const std::vector<uint32_t>& texels, D3D12_RESOURCE_STATES after) {
-  const D3D12_RESOURCE_DESC desc = texture->GetDesc();
-  D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
-  UINT rows;
-  UINT64 row_size, total;
-  g.device->GetCopyableFootprints(&desc, 0, 1, 0, &fp, &rows, &row_size, &total);
-  ComPtr<ID3D12Resource> upload = Buffer(g.device.Get(), total, D3D12_HEAP_TYPE_UPLOAD);
-  uint8_t* mapped = nullptr;
-  upload->Map(0, nullptr, reinterpret_cast<void**>(&mapped));
-  for (UINT y = 0; y < rows; ++y)
-    memcpy(mapped + fp.Offset + y * fp.Footprint.RowPitch, texels.data() + size_t(y) * desc.Width, desc.Width * 4);
-  upload->Unmap(0, nullptr);
-  D3D12_TEXTURE_COPY_LOCATION dst = {texture, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-  dst.SubresourceIndex = 0;
-  D3D12_TEXTURE_COPY_LOCATION src = {upload.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-  src.PlacedFootprint = fp;
-  g.list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-  Transition(g.list.Get(), texture, D3D12_RESOURCE_STATE_COPY_DEST, after);
-  g.Submit();  // keeps the upload buffer alive until the copy ran
-}
-
-// Reads a 32-bit-per-texel texture back (its state before and after: `state`).
-std::vector<uint32_t> ReadBack(Gpu& g, ID3D12Resource* texture, D3D12_RESOURCE_STATES state) {
-  const D3D12_RESOURCE_DESC desc = texture->GetDesc();
-  D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
-  UINT rows;
-  UINT64 row_size, total;
-  g.device->GetCopyableFootprints(&desc, 0, 1, 0, &fp, &rows, &row_size, &total);
-  ComPtr<ID3D12Resource> readback = Buffer(g.device.Get(), total, D3D12_HEAP_TYPE_READBACK);
-  Transition(g.list.Get(), texture, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-  D3D12_TEXTURE_COPY_LOCATION src = {texture, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-  src.SubresourceIndex = 0;
-  D3D12_TEXTURE_COPY_LOCATION dst = {readback.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-  dst.PlacedFootprint = fp;
-  g.list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-  Transition(g.list.Get(), texture, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
-  g.Submit();
-  std::vector<uint32_t> texels(size_t(desc.Width) * desc.Height);
-  uint8_t* mapped = nullptr;
-  readback->Map(0, nullptr, reinterpret_cast<void**>(&mapped));
-  for (UINT y = 0; y < rows; ++y)
-    memcpy(texels.data() + size_t(y) * desc.Width, mapped + fp.Offset + y * fp.Footprint.RowPitch, desc.Width * 4);
-  readback->Unmap(0, nullptr);
-  return texels;
-}
-
-// R11G11B10_FLOAT.
-float SmallFloat(uint32_t bits, int mantissa_bits) {
-  const uint32_t exponent = bits >> mantissa_bits, mantissa = bits & ((1u << mantissa_bits) - 1);
-  const float m = float(mantissa) / float(1u << mantissa_bits);
-  if (exponent == 0) return std::ldexp(m, -14);
-  if (exponent == 31) return mantissa != 0 ? NAN : INFINITY;
-  return std::ldexp(1.0f + m, int(exponent) - 15);
-}
-void Unpack11_11_10(uint32_t v, float out[3]) {
-  out[0] = SmallFloat(v & 0x7FF, 6);
-  out[1] = SmallFloat((v >> 11) & 0x7FF, 6);
-  out[2] = SmallFloat((v >> 22) & 0x3FF, 5);
-}
 uint32_t Pack11_11_10Half() { return (14u << 6) | ((14u << 6) << 11) | ((14u << 5) << 22); }  // 0.5, 0.5, 0.5
 
 float SrgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
@@ -313,72 +137,32 @@ int wmain(int argc, wchar_t** argv) {
     printf("usage: rr_test.exe <the game's Win64 folder> <scratch folder>\n");
     return 2;
   }
-  const fs::path game = fs::weakly_canonical(fs::path(argv[1]) / ".." / ".." / "..");
+  const GameFolders folders(argv[1]);
   const fs::path scratch = argv[2];
   fs::create_directories(scratch);
-  const fs::path dlss_dir = game / "Engine" / "Plugins" / "DLSSSubset" / "Binaries" / "ThirdParty" / "Win64";
-  const fs::path streamline_dir = game / "Engine" / "Plugins" / "StreamlineSubset" / "Binaries" / "ThirdParty" / "Win64";
-  Check(fs::exists(dlss_dir / "nvngx_dlss.dll"), "the game's DLSS folder has nvngx_dlss.dll");
-  Check(fs::exists(streamline_dir / "nvngx_dlssd.dll"), "the game's Streamline folder has nvngx_dlssd.dll");
+  Check(fs::exists(folders.dlss / "nvngx_dlss.dll"), "the game's DLSS folder has nvngx_dlss.dll");
+  Check(fs::exists(folders.streamline / "nvngx_dlssd.dll"), "the game's Streamline folder has nvngx_dlssd.dll");
 
-  ComPtr<ID3D12Debug> debug;
-  const bool debug_layer = SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)));
-  if (debug_layer) debug->EnableDebugLayer();
-  printf("D3D12 debug layer: %s\n", debug_layer ? "on" : "not available");
-  ComPtr<IDXGIFactory6> factory;
-  ComPtr<IDXGIAdapter1> adapter;
-  CreateDXGIFactory2(0, IID_PPV_ARGS(&factory));
-  factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter));
-  DXGI_ADAPTER_DESC1 ad = {};
-  adapter->GetDesc1(&ad);
-  printf("adapter: %ls\n", ad.Description);
   Gpu g;
-  if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&g.device)))) {
+  if (!g.Create()) {
     printf("no D3D12 device\n");
     return 2;
   }
-  g.device.As(&g.info);
-  const D3D12_COMMAND_QUEUE_DESC qd = {D3D12_COMMAND_LIST_TYPE_DIRECT};
-  g.device->CreateCommandQueue(&qd, IID_PPV_ARGS(&g.queue));
-  g.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&g.allocator));
-  g.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g.allocator.Get(), nullptr, IID_PPV_ARGS(&g.list));
-  g.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g.fence));
-  g.event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
   // NGX as the game initialises it.
-  const std::wstring dlss_path = dlss_dir.wstring(), streamline_path = streamline_dir.wstring();
-  const wchar_t* paths[] = {dlss_path.c_str(), streamline_path.c_str()};
-  auto init = [&](unsigned count) {
-    NVSDK_NGX_FeatureCommonInfo info = {};
-    info.PathListInfo.Path = paths;
-    info.PathListInfo.Length = count;
-    info.LoggingInfo.LoggingCallback = OnNgxLog;
-    info.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_ON;
-    return NVSDK_NGX_D3D12_Init_with_ProjectID("7d3c1e5a-2b4f-4c8e-9a61-f0e2d4b8c917", NVSDK_NGX_ENGINE_TYPE_CUSTOM,
-                                               "1.0", scratch.c_str(), g.device.Get(), &info);
-  };
-  auto rr_available = [] {
-    NVSDK_NGX_Parameter* caps = nullptr;
-    int available = 0;
-    if (NVSDK_NGX_SUCCEED(NVSDK_NGX_D3D12_GetCapabilityParameters(&caps)) && caps != nullptr) {
-      NVSDK_NGX_Parameter_GetI(caps, NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &available);
-      NVSDK_NGX_D3D12_DestroyParameters(caps);
-    }
-    return available != 0;
-  };
-  NVSDK_NGX_Result result = init(1);
+  NVSDK_NGX_Result result = InitNgx(g, folders, 1, scratch);
   if (NVSDK_NGX_SUCCEED(result)) {
     printf("Ray Reconstruction with only the game's DLSS folder on NGX's search path: %s\n",
-           rr_available() ? "AVAILABLE" : "not available (the game would need nvngx_dlssd.dll there)");
+           RrAvailable() ? "AVAILABLE" : "not available (the game would need nvngx_dlssd.dll there)");
     NVSDK_NGX_D3D12_Shutdown1(g.device.Get());
   }
   // --dlss-folder-only: the rest with only the game's DLSS folder too, as the game's own NGX has it, so Ray
   // Reconstruction comes from wherever NGX finds it then (NGX's log names the DLL and the preset it picks).
   const bool dlss_folder_only = argc > 3 && std::wstring(argv[3]) == L"--dlss-folder-only";
-  result = init(dlss_folder_only ? 1 : 2);
+  result = InitNgx(g, folders, dlss_folder_only ? 1 : 2, scratch);
   Check(NVSDK_NGX_SUCCEED(result), dlss_folder_only ? "NGX initialised with only the game's DLSS folder"
                                                     : "NGX initialised with the game's DLSS and Streamline folders");
-  Check(rr_available(), "Ray Reconstruction available");
+  Check(RrAvailable(), "Ray Reconstruction available");
   if (g_failures != 0) return 1;
 
   // The game's DLSS inputs.
@@ -387,8 +171,6 @@ int wmain(int argc, wchar_t** argv) {
   ComPtr<ID3D12Resource> output =
       Texture(g.device.Get(), kOutW, kOutH, DXGI_FORMAT_R11G11B10_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
               D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"test output");
-  constexpr D3D12_RESOURCE_STATES kRead =
-      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
   ComPtr<ID3D12Resource> motion = Texture(g.device.Get(), kW, kH, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE,
                                           kRead, L"test motion vectors");  // committed memory starts zeroed
   D3D12_CLEAR_VALUE clear = {};
@@ -411,8 +193,7 @@ int wmain(int argc, wchar_t** argv) {
   Upload(g, color.Get(), std::vector<uint32_t>(size_t(kW) * kH, Pack11_11_10Half()), kRead);
 
   // The G-buffer, left as render targets like after the base pass.
-  const DXGI_FORMAT formats[3] = {DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM,
-                                  DXGI_FORMAT_B8G8R8A8_UNORM_SRGB};
+  const DXGI_FORMAT* const formats = kGBufferFormats;
   ComPtr<ID3D12Resource> gbuffer[3];
   std::vector<uint32_t> texels[3];
   for (auto& t : texels) t.resize(size_t(kW) * kH);
@@ -431,33 +212,15 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   // The game's super resolution feature, in the parameter block that then carries every evaluation's inputs.
-  NVSDK_NGX_Parameter* params = nullptr;
-  NVSDK_NGX_D3D12_AllocateParameters(&params);
-  NVSDK_NGX_DLSS_Create_Params create = {};
-  create.Feature.InWidth = kW;
-  create.Feature.InHeight = kH;
-  create.Feature.InTargetWidth = kOutW;
-  create.Feature.InTargetHeight = kOutH;
-  create.Feature.InPerfQualityValue = NVSDK_NGX_PerfQuality_Value_MaxPerf;
-  create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
-                                NVSDK_NGX_DLSS_Feature_Flags_DepthInverted | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
   NVSDK_NGX_Handle* super_resolution = nullptr;
-  result = NGX_D3D12_CREATE_DLSS_EXT(g.list.Get(), 1, 1, &super_resolution, params, &create);
-  g.Submit();
-  Check(NVSDK_NGX_SUCCEED(result), "the game's super resolution feature created");
+  NVSDK_NGX_Parameter* const params = GameFeature(g, &super_resolution);
+  Check(params != nullptr, "the game's super resolution feature created");
+  if (params == nullptr) return 1;
   npcmotion::rr::OnGameCreate();
   NVSDK_NGX_Parameter_SetD3d12Resource(params, NVSDK_NGX_Parameter_Color, color.Get());
   NVSDK_NGX_Parameter_SetD3d12Resource(params, NVSDK_NGX_Parameter_Output, output.Get());
   NVSDK_NGX_Parameter_SetD3d12Resource(params, NVSDK_NGX_Parameter_Depth, depth.Get());
   NVSDK_NGX_Parameter_SetD3d12Resource(params, NVSDK_NGX_Parameter_MotionVectors, motion.Get());
-  NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_MV_Scale_X, float(kW));
-  NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_MV_Scale_Y, float(kH));
-  NVSDK_NGX_Parameter_SetI(params, NVSDK_NGX_Parameter_Reset, 0);
-  NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, kW);
-  NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, kH);
-  NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_DLSS_Pre_Exposure, 1.0f);
-  NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_DLSS_Exposure_Scale, 1.0f);
-  NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, 16.7f);
 
   npcmotion::rr::Matrices matrices = {};
   for (int i = 0; i < 4; ++i) matrices.world_to_view[i * 5] = 1.0f;
@@ -550,7 +313,7 @@ int wmain(int argc, wchar_t** argv) {
   NVSDK_NGX_D3D12_DestroyParameters(params);
   NVSDK_NGX_D3D12_Shutdown1(g.device.Get());
   g.Messages();
-  if (debug_layer) Check(g.errors == 0, std::to_string(g.errors) + " D3D12 validation errors");
+  if (g.debug_layer) Check(g.errors == 0, std::to_string(g.errors) + " D3D12 validation errors");
   printf("%s\n", g_failures == 0 ? "PASS" : "FAIL");
   return g_failures == 0 ? 0 : 1;
 }

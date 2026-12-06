@@ -131,6 +131,10 @@ ID3D12Resource* RayTracingHitDistance() {
   return static_cast<ID3D12Resource*>(texture);
 }
 
+// SetTestHitDistance's texture, while it is used.
+std::atomic<bool> g_test_hit_distance_used{false};
+std::atomic<ID3D12Resource*> g_test_hit_distance{nullptr};
+
 void Log(int level, const std::string& text) {
   if (g_log != nullptr) g_log(level, text.c_str());
 }
@@ -834,7 +838,8 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   eval.InExposureScale = GetF(game, NVSDK_NGX_Parameter_DLSS_Exposure_Scale, 1.0f);
   eval.InFrameTimeDeltaInMsec = GetF(game, NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, 0.0f);
   // The specular hit distance from our ray tracing's reflections, with the matrices above (NVIDIA's guide, 3.4.9).
-  ID3D12Resource* const hit_distance = RayTracingHitDistance();
+  ID3D12Resource* const hit_distance =
+      g_test_hit_distance_used.load() ? g_test_hit_distance.load() : RayTracingHitDistance();
   eval.pInSpecularHitDistance = hit_distance;
   static bool hit_distance_given = false;
   if ((hit_distance != nullptr) != hit_distance_given) {
@@ -864,6 +869,11 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
 }
 
 void OnGameCreate() { g_game_recreated = true; }
+
+void SetTestHitDistance(bool use, ID3D12Resource* texture) {
+  g_test_hit_distance = texture;
+  g_test_hit_distance_used = use;
+}
 
 std::string Status() {
   std::lock_guard lock(g_mutex);
