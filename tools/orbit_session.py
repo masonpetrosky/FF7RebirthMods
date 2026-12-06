@@ -13,7 +13,9 @@ Then, per state, <state>-NN.png for every recorded frame (SDR, noise_session.py'
 stay in OUT_DIR for full-size crops: delete them afterwards), and printed: how far the picture moved between the first
 and last frame of the turn (the mean absolute difference of PQ luminance; near 0: the camera did not turn, so the game
 took no injected mouse input), and each frame's mean absolute PQ difference from the same frame of the base state
-before it (where the switched state differs as the camera moves; the two base states give its floor).
+before it (where the switched state differs as the camera moves; the two base states give its floor). orbit.json
+also keeps each state's times (local, to the millisecond, as ReShade.log has them): its recording's start, and the turn's
+(or held key's) start and end, to match an add-on's log lines to the take.
 The ray tracing's reflections (stage 6, ReflectionsKey=128, F17, in its test sessions' ini: ours at the start):
 --toggle gamerefl=0x80 (base ours, gamerefl-on the game's). A key that cycles more than two states: --cycle C (its
 states) and --presses N (the switched state N presses from the base; back the other C - N), e.g. the ray tracing's
@@ -59,12 +61,21 @@ def key(vk, down):
     user32.keybd_event(vk, scan, 0 if down else KEYEVENTF_KEYUP, 0)
 
 
-def move(args, forward):
+def clock():
+    """Local time to the millisecond, as ReShade.log writes it (HH:MM:SS:mmm)."""
+    now = time.time()
+    return time.strftime("%H:%M:%S", time.localtime(now)) + f":{int(now * 1000) % 1000:03d}"
+
+
+def move(args, forward, times=None):
     """The turn (--speed) and, with --move, its key held (the first going, the second coming back); with --manual only
-    the wait while the user plays."""
+    the wait while the user plays. `times` (a dict) gets the turn's start and end."""
+    times = {} if times is None else times
     if args.manual:
         if forward:
+            times["start"] = clock()
             time.sleep(args.seconds)
+            times["end"] = clock()
         return
     held = None
     if args.move:
@@ -72,24 +83,27 @@ def move(args, forward):
         while not game_in_front():
             time.sleep(0.1)
         key(held, True)
+    times["start"] = clock()
     try:
         turn(args.speed if forward else -args.speed, args.seconds)
     finally:
         if held is not None:
             key(held, False)
+        times["end"] = clock()
 
 
-def record_turn(path, args):
+def record_turn(path, args, times):
     """Records while the camera turns (and Cloud runs, with --move) and for --hold seconds after; returns the frames
-    recorded."""
+    recorded. `times` (a dict) gets the recording's start and the turn's start and end."""
     frames = int((args.seconds + args.hold) * args.fps) + 2
     cmd = [FFMPEG[0], "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
            f"ddagrab=output_idx=0:framerate={args.fps}:output_fmt=16bit:dup_frames=0:draw_mouse=0",
            "-vf", "hwdownload,format=rgbaf16le", "-frames:v", str(frames), "-fps_mode", "passthrough",
            "-f", "rawvideo", path]
     recorder = subprocess.Popen(cmd)
+    times["recording"] = clock()
     time.sleep(0.3)  # ffmpeg's first frame
-    move(args, True)
+    move(args, True, times)
     try:
         recorder.wait(timeout=args.hold + 30)
     except subprocess.TimeoutExpired:
@@ -152,10 +166,11 @@ def main():
                 time.sleep(args.settle)
             label = f"{i}-{state}"
             raw = os.path.join(args.out_dir, label + ".raw")
-            n = record_turn(raw, args)
+            times = {}
+            n = record_turn(raw, args, times)
             move(args, False)  # back to the start, not recorded
             time.sleep(1.0)
-            labels.append((label, raw, n))
+            labels.append((label, raw, n, times))
             print(f"{label}: {n} frames", flush=True)
     finally:
         if switched:
@@ -163,14 +178,14 @@ def main():
             press(args.cycle - args.presses)
     report = {}
     base_frames = None
-    for label, raw, n in labels:
+    for label, raw, n, times in labels:
         lum = []
         for j, frame in enumerate(frames_of(raw)):
             Image.fromarray(to_sdr(frame)[::2, ::2]).save(os.path.join(args.out_dir, f"{label}-{j:02d}.png"))
             lum.append(luminance_pq(frame).astype(np.float32))
         turned = int(args.seconds * args.fps)
         moved = float(np.mean(np.abs(lum[min(turned, len(lum) - 1)] - lum[0]))) if lum else 0.0
-        entry = {"frames": n, "moved": moved}
+        entry = {"frames": n, "moved": moved, "times": times}
         if label.endswith("-base"):
             if base_frames is not None:
                 entry["from_base"] = [float(np.mean(np.abs(a - b))) for a, b in zip(lum, base_frames)]
