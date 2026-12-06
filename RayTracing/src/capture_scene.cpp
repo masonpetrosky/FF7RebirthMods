@@ -76,6 +76,10 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
       const Generation& a = g.active;
       if (a.stage != Stage::kComplete || !g.has_origin || g.copies[kC][0].bytes == 0 || a.blas_addresses.empty())
         continue;
+      if (g.absent) {  // build 61: the game draws it no more (NoteFit)
+        ++stats_.scene_groups_absent;
+        continue;
+      }
       const uint32_t cps = g.counts[kC][0];
       const uint32_t table = static_cast<uint32_t>(a.blas_addresses.size() * 16);
       if (environment + cps > settings_.max_instances || table_bytes + table > kResetTableAt) {
@@ -193,9 +197,16 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
   RecordSectionAlbedo(list, work, tr);
   EndTiming(list, work, timing, timing_kind);
   Scene& sc = scenes_[region];
-  sc = {view_key, environment, 0, environment, static_cast<uint32_t>(items.size()), slot, slots_[slot].use, frame_, tr,
-        false};
+  sc = {view_key, environment, 0, environment, static_cast<uint32_t>(items.size()), slot, slots_[slot].use, frame_, 0,
+        tr, false};
   for (const Item& it : items) sc.groups_at.push_back({it.first_instance, it.g->fingerprint});
+  // Build 61: its layout kept by serial, for its fit judgements read later (NoteFit).
+  if (++scene_serial_ == 0) scene_serial_ = 1;  // 0: no layout
+  sc.serial = scene_serial_;
+  Layout& layout = layouts_[sc.serial % kLayouts];
+  layout.serial = sc.serial;
+  layout.environment = environment;
+  layout.groups_at = sc.groups_at;
   ++stats_.scene_tlases;
   return region;
 }
@@ -337,6 +348,8 @@ bool Manager::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12
   scene->sample_cell = samples ? survey::SectionSampleCell(section_samplings_++) : survey::kNoSampleCell;
   stats_.section_samplings += samples;
   scene->environment_instances = scenes_[region].environment;
+  scene->serial = scenes_[region].serial;
+  scene->frame = static_cast<uint32_t>(frame_);
   // The pass's timing (ended in AtPassDone), in a record of this list.
   if (work->records.empty()) {
     const uint32_t slot = AllocateSlot(Purpose::kScene);

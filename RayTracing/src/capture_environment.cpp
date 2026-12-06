@@ -806,6 +806,9 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     }
     return;
   }
+  // Build 61: a frame whose base pass was surveyed (NoteFit asks whether a group was drawn in the frame it judged).
+  if (s.kind == PassKind::kBase && surveyed_[(surveyed_next_ + kSurveyedFrames - 1) % kSurveyedFrames] != s.frame)
+    surveyed_[surveyed_next_++ % kSurveyedFrames] = s.frame;
   for (uint32_t e = 0; e < survey::kElements; ++e) {
     const survey::ElementInfo& info = record.elements[e];
     if (!info.referenced || info.fingerprint == 0) continue;
@@ -850,6 +853,13 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     if (s.kind == PassKind::kBase || s.kind == PassKind::kCulling) {
       memcpy(g.origin, info.origin, sizeof(g.origin));
       g.has_origin = true;
+    }
+    if (s.kind == PassKind::kBase && g.drawn_at[(g.drawn_next + Group::kDrawnFrames - 1) % Group::kDrawnFrames] != s.frame)
+      g.drawn_at[g.drawn_next++ % Group::kDrawnFrames] = s.frame;  // build 61: drawn in the frame the survey was recorded
+    if (s.kind == PassKind::kBase && g.absent) {  // build 61: the game draws it again
+      g.absent = false;
+      ++stats_.groups_back;
+      Note("Group " + Hex(g.fingerprint) + " back in our scene: the game draws it again.");
     }
     if (s.kind == PassKind::kBase || s.kind == PassKind::kShadowMesh) {
       // (A shadow mesh pass's entries name the element itself: its global number is not known there.)
@@ -1081,6 +1091,13 @@ bool Manager::GroupOf(uint64_t fingerprint, GroupView* view) {
   view->has_origin = g.has_origin;
   memcpy(view->origin, g.origin, sizeof(view->origin));
   for (int k = 0; k < kPassKinds; ++k) view->found_ago[k] = g.found_frame[k] == 0 ? ~0ull : frame_ - g.found_frame[k];
+  view->absent = g.absent;
+  view->fit_drawn = g.fit_drawn;
+  view->named = g.named;
+  uint64_t drawn = 0;
+  for (const uint64_t f : g.drawn_at) drawn = std::max(drawn, f);
+  view->drawn_ago = drawn == 0 ? ~0ull : frame_ - drawn;
+  view->named_ago = g.named_frame == 0 ? ~0ull : frame_ - g.named_judged;
   return true;
 }
 
@@ -1128,6 +1145,90 @@ size_t Manager::group_count() {
 uint32_t Manager::kept_groups() {
   std::lock_guard lock(mutex_);
   return kept_groups_;
+}
+
+uint32_t Manager::absent_groups() {
+  std::lock_guard lock(mutex_);
+  uint32_t n = 0;
+  for (const auto& [fp, g] : groups_) n += g.absent;
+  return n;
+}
+
+void Manager::NoteFit(const FitJudgement& j) {
+  std::lock_guard lock(mutex_);
+  if (j.record == last_fit_record_) return;  // read already (no judgement since)
+  last_fit_record_ = j.record;
+  ++stats_.fit_read;
+  // Its frame in ours: it was judged a few frames ago, and kept its frame's low 32 bits.
+  const uint64_t judged = frame_ - static_cast<uint32_t>(static_cast<uint32_t>(frame_) - j.frame);
+  if (j.verdict != 0) {
+    last_unfit_ = std::max(last_unfit_, judged);
+  } else {
+    // (a) Drawn where ours fit: drawn in the frame judged, as the base pass's surveys recorded in it found (or, when
+    // none was, in the last frame before it whose were, up to kDrawnWindow before), with every judgement read from
+    // kDrawnMargin frames before that frame on fitting. By the frames recorded, not those a find was read in: while a
+    // watch runs the base pass finds a group drawn every frame, each read later than the judgement of its frame, and
+    // the pause menu's stage, first drawn in the menu's first frame, is found while the judgements before the menu are
+    // still being read.
+    uint64_t at = 0;
+    for (const uint64_t f : surveyed_)
+      if (f != 0 && f <= judged && f + kDrawnWindow >= judged) at = std::max(at, f);
+    if (at != 0 && last_unfit_ + kDrawnMargin < at)
+      for (auto& [fp, g] : groups_)
+        if (!g.fit_drawn && std::find(std::begin(g.drawn_at), std::end(g.drawn_at), at) != std::end(g.drawn_at))
+          g.fit_drawn = true;
+  }
+  // (b) The groups it names, by the layout of the scene it traced: one never so marked starts a watch (the base pass
+  // surveyed every frame from the next) or makes it go on.
+  const Layout& l = layouts_[j.serial % kLayouts];
+  if (j.serial != 0 && l.serial == j.serial && j.names != nullptr)
+    for (uint32_t r = 0; r < j.count; ++r) {
+      const uint32_t i = j.names[r];
+      if (i >= l.environment) continue;  // none (0xFFFFFFFF), or past the environment's
+      const auto at = std::upper_bound(l.groups_at.begin(), l.groups_at.end(), i,
+                                       [](uint32_t v, const std::pair<uint32_t, uint64_t>& e) { return v < e.first; });
+      if (at == l.groups_at.begin()) continue;
+      ++stats_.fit_names;
+      const auto it = groups_.find(std::prev(at)->second);
+      if (it == groups_.end()) continue;
+      Group& g = it->second;
+      ++g.named;
+      if (g.fit_drawn || g.absent) continue;
+      // Not where the base pass is known to have drawn it in the frame judged or since: our surface nearer than the
+      // game's own there says nothing of the game's drawing it no more (and once out of view it would make a group
+      // that only went out of view leave: build 50 keeps those).
+      uint64_t drawn = 0;
+      for (const uint64_t f : g.drawn_at) drawn = std::max(drawn, f);
+      if (drawn >= judged) continue;
+      if (frame_ > watch_until_) watch_from_ = frame_;
+      watch_until_ = frame_ + kWatchFrames;
+      // It counts only where the base pass's surveys of the frame judged were read and did not find it (a frame not
+      // surveyed, as before a watch, may be the last the game drew it in).
+      if (std::find(std::begin(surveyed_), std::end(surveyed_), judged) == std::end(surveyed_)) continue;
+      g.named_frame = frame_;
+      g.named_judged = judged;
+      g.named_instance = i;
+    }
+  // (c) Once the watch has run kAbsentFrames (a group the game draws has been found within frames since), each group
+  // named during it that the base pass has not found for as long leaves our scene: named once is enough (where every
+  // point is nearer, one a row of them is named: a group few rays meet is named seldom).
+  if (frame_ > watch_until_ || frame_ - watch_from_ < kAbsentFrames) return;
+  for (auto& [fp, g] : groups_) {
+    if (g.fit_drawn || g.absent || g.named_frame == 0 || g.named_frame < watch_from_) continue;
+    // Drawn again since its naming, the naming says nothing more (then gone out of view, it stays: build 50).
+    uint64_t drawn = 0;
+    for (const uint64_t f : g.drawn_at) drawn = std::max(drawn, f);
+    if (g.named_judged <= drawn) continue;
+    const uint64_t b = g.found_frame[kB];
+    if (b != 0 && frame_ - b <= kAbsentFrames) continue;
+    g.absent = true;
+    ++stats_.groups_absent;
+    Note("Group " + Hex(g.fingerprint) + " left our scene: the game has drawn it " +
+         (b == 0 ? std::string("never") : "last " + std::to_string(frame_ - b) + " frames ago") +
+         ", and our rays met it in the view nearer than the game's depth (judged " +
+         std::to_string(frame_ - g.named_judged) + " frames ago, instance " + std::to_string(g.named_instance) +
+         "); never drawn in a view ours fit.");
+  }
 }
 
 void Manager::SetKeep(uint32_t unseen_frames, uint32_t free_percent) {

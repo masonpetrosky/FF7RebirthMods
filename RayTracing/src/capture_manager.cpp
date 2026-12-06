@@ -419,6 +419,12 @@ void Manager::Shutdown() {
   batch_serials_ = {};
   batch_groups_ = {};
   scene_items_ = {};
+  for (Layout& l : layouts_) l = Layout{};
+  scene_serial_ = 0;
+  last_unfit_ = watch_from_ = watch_until_ = 0;
+  last_fit_record_ = ~0ull;
+  for (uint64_t& f : surveyed_) f = 0;
+  surveyed_next_ = 0;
   newest_view_frame_ = 0;
   view_frame_known_ = false;
   draw_ring_next_ = 0;
@@ -1434,7 +1440,9 @@ void Manager::UpdateWants() {
              (n.stage == Stage::kBuild && n.planned && n.unrecorded != 0);
   }
   for (int k = 1; k < kB; ++k) wants_[k] = everything || chains[k];
-  base_surveys_ = everything || decodes;
+  // Build 61: while a group never drawn where ours fit is named nearer than the game's depth (NoteFit's watch), the
+  // base pass every frame, so that a group it draws is known within frames and one it does not leaves.
+  base_surveys_ = everything || decodes || frame_ <= watch_until_;
   // Masks and albedo: rounds due for a group a survey of their pass found lately (planned at the close), or the
   // survey of every dispatch (which finds the groups).
   bool masks_due = false, albedo_due = false;
@@ -1615,6 +1623,21 @@ std::vector<std::string> Manager::Report() {
            d(n.check_skipped_touched, o.check_skipped_touched), d(n.processed, o.processed), d(n.stale, o.stale),
            d(n.no_slot, o.no_slot), d(n.dropped_slots, o.dropped_slots));
   lines.push_back(line);
+  {  // Build 61 (NoteFit)
+    uint32_t absent = 0, fit_drawn = 0;
+    for (const auto& [fp, g] : groups_) {
+      absent += g.absent;
+      fit_drawn += g.fit_drawn;
+    }
+    snprintf(line, sizeof(line),
+             "Groups the game draws no more: out of our scene now %u (this window left %llu, back %llu; left out of "
+             "scenes %llu, per scene and group); drawn where ours fit %u of %zu; fit judgements read %llu, "
+             "environment instances they named %llu; the base pass watched (surveyed every frame) %s.",
+             absent, d(n.groups_absent, o.groups_absent), d(n.groups_back, o.groups_back),
+             d(n.scene_groups_absent, o.scene_groups_absent), fit_drawn, groups_.size(), d(n.fit_read, o.fit_read),
+             d(n.fit_names, o.fit_names), frame_ <= watch_until_ ? "now" : "not now");
+    lines.push_back(line);
+  }
   // Generations in one stage longer than stuck_frames, by what they wait for (session 30: 7 groups building for
   // minutes): copies at a chain pass (and of them, groups that pass never found), the base pass (cut, size, decode),
   // BLAS builds; the first such group in detail.

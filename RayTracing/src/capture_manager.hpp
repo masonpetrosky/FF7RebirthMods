@@ -336,6 +336,9 @@ class Manager {
     uint32_t sample_cell = 0xFFFFFFFFu, section_slots = 0;
     // The TLAS's environment instances (they come first: the rest are characters and props).
     uint32_t environment_instances = 0;
+    // Build 61: the scene's serial and the frame it is used in, for the scene's fit judgement to write back with the
+    // instances it names (NoteFit).
+    uint32_t serial = 0, frame = 0;
     // Stage 5 (AtGiPass): what our light's hits read, all readable: the albedo tiles, the soup's positions (the
     // sections' albedo, readable too then).
     D3D12_GPU_VIRTUAL_ADDRESS albedo_tiles = 0, soup = 0;
@@ -424,6 +427,9 @@ class Manager {
     // Environment groups left out of a scene: their control points past Settings::max_instances, or their prefabs'
     // table past the region's room (counted per scene and group).
     uint64_t scene_groups_left_out = 0;
+    // Build 61: groups that left our scene (the game draws them no more) and came back; scenes they were left out of
+    // (per scene and group); fit judgements read and the environment instances they named.
+    uint64_t groups_absent = 0, groups_back = 0, scene_groups_absent = 0, fit_read = 0, fit_names = 0;
     uint64_t draws_other_view = 0, sections_pending = 0, sections_prior = 0, checks_sun_scene = 0, checks_own_scene = 0;
     uint64_t checks_no_scene = 0;
     // Draws of the shadow passes processed; draws of a character already taken in their frame (the shadow passes and
@@ -469,8 +475,31 @@ class Manager {
     std::vector<std::pair<uint32_t, uint32_t>> prefabs;  // first and last mesh
     std::vector<uint64_t> blas;                          // per prefab the BLAS in use (0: none)
     uint64_t found_ago[kPassKinds] = {};  // per pass kind, frames since its last survey found the group (~0: never)
+    bool absent = false, fit_drawn = false;  // build 61 (NoteFit)
+    uint64_t named = 0;                      // build 61: the judgements read that named it (NoteFit)
+    // Build 61: frames since the last frame the base pass drew it, as its surveys recorded, and since the frame judged
+    // of its last naming that could count (~0: none).
+    uint64_t drawn_ago = ~0ull, named_ago = ~0ull;
   };
   bool GroupOf(uint64_t fingerprint, GroupView* view);
+  // Build 61 (docs/plan.md, "A group the game shows only where ours do not fit leaves our scene once it stops drawing
+  // it"; session 93's pause menu stage): a judgement of the scene's fit (scene_fit.hpp's Named, the newest done on the
+  // GPU, given each present; the same record twice is read once). Where it fits, every group the base pass drew in the
+  // frame it judged (by the base pass's surveys recorded in that frame, or else in the last frame before it they were,
+  // up to kDrawnWindow frames before), with every judgement read from kDrawnMargin frames before that frame on
+  // fitting, is marked drawn where ours fit. Each environment instance it names (one a row of its grid: ours nearer
+  // than the game's depth there) names a group by the layout of the scene it traced; one never so marked starts a
+  // watch (the base pass surveyed every frame until kWatchFrames after the last such naming) and, once the watch has run
+  // kAbsentFrames and the base pass has not found it for as long, leaves our scene (absent: kept, its instances out of
+  // every TLAS) until the base pass finds it again.
+  struct FitJudgement {
+    uint64_t record = 0;
+    uint32_t verdict = 0, serial = 0, frame = 0;
+    const uint32_t* names = nullptr;  // per row of the grid an instance, or 0xFFFFFFFF
+    uint32_t count = 0;
+  };
+  void NoteFit(const FitJudgement& judgement);
+  uint32_t absent_groups();
   bool CopyOf(uint64_t fingerprint, PassKind kind, uint32_t array, uint32_t* offset, uint32_t* bytes);
   bool Ready(uint64_t fingerprint);  // a complete generation is in use
   size_t group_count();
@@ -685,6 +714,18 @@ class Manager {
     uint32_t counts[kPassKinds][5] = {};
     float origin[3] = {};
     bool has_origin = false, logged = false;
+    // Build 61 (NoteFit): out of our scene, the game drawing it no more; drawn by the game in a view ours fit; the
+    // last frames whose base pass surveys found it, as recorded (a ring: a judgement is read some frames after the
+    // frame it judged, and while a watch runs the base pass finds the group every frame since); the judgements read
+    // that named it.
+    bool absent = false, fit_drawn = false;
+    static constexpr uint32_t kDrawnFrames = 16;
+    uint64_t drawn_at[kDrawnFrames] = {};
+    uint32_t drawn_next = 0;
+    uint64_t named = 0;
+    // Its last naming while it was neither: when read, the frame judged, the instance.
+    uint64_t named_frame = 0, named_judged = 0;
+    uint32_t named_instance = 0;
     uint64_t mips_hash = 0;           // the culling survey's latest
     uint64_t copied_mips_hash = 0;    // the mips the latest copy holds
     uint64_t mips_changed_frame = 0;  // when they first differed (0: they do not)
@@ -1225,6 +1266,7 @@ class Manager {
     uint32_t record = 0xFFFFFFFFu;
     uint64_t record_use = 0;
     uint64_t built = 0;  // our frame it was built in
+    uint32_t serial = 0;  // build 61: its layout in layouts_
     uint32_t table_region = 0xFFFFFFFFu;  // its region of scene_tables_ (the block table at kBlockTableAt)
     bool filled = false;                  // its characters and props chosen (FillScene)
     // Build 3 (7), to name its instances: each environment group's first instance and fingerprint, and the blocks
@@ -1329,6 +1371,22 @@ class Manager {
   // room since (NoRoom: a kept group then goes).
   uint32_t kept_groups_ = 0;
   bool short_of_room_ = false;
+  // Build 61 (NoteFit): the last scenes' layouts by serial (a judgement is read 8 records after it traced its scene,
+  // and kSceneRegions are rebuilt every frame); the last judgement read that did not fit; the watch (the base pass
+  // surveyed every frame) from and until; the last judgement read; the last frames whose base pass surveys were read
+  // (a ring, as recorded).
+  static constexpr uint32_t kLayouts = 32;
+  static constexpr uint64_t kDrawnWindow = 64, kDrawnMargin = 16, kWatchFrames = 64, kAbsentFrames = 24;
+  struct Layout {
+    uint32_t serial = 0, environment = 0;  // serial 0: none
+    std::vector<std::pair<uint32_t, uint64_t>> groups_at;  // each group's first instance (rising), its fingerprint
+  };
+  Layout layouts_[kLayouts];
+  uint32_t scene_serial_ = 0;
+  uint64_t last_unfit_ = 0, watch_from_ = 0, watch_until_ = 0, last_fit_record_ = ~0ull;
+  static constexpr uint32_t kSurveyedFrames = 64;
+  uint64_t surveyed_[kSurveyedFrames] = {};
+  uint32_t surveyed_next_ = 0;
   uint64_t frame_ = 0;
   uint32_t builds_this_frame_ = 0, most_builds_ = 0;  // most_builds_: in a frame of this log window
   uint64_t triangles_this_frame_ = 0;

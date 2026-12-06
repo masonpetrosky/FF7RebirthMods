@@ -26,8 +26,9 @@ TIMED_LINE = re.compile(r"GPU time of our work|GPU time on Kalm's scene|CPU unde
                         r"the cost \(the mean of 16 frames")
 # The add-on's log windows in the manager test ("frame N: ...") and the sun test's whole-run counters: when a readback
 # comes back moves their numbers from one frame to the next, so only their wording is compared (the tests' own checks
-# and result lines hold the numbers that must not move).
-RUN_LINE = re.compile(r"^frame \d+: |^  over the whole run: ")
+# and result lines hold the numbers that must not move). So too the keep test's phase E (build 61): which instances the
+# fit judgement names turns with the frame count, which the phases before it reach after waits of varying length.
+RUN_LINE = re.compile(r"^frame \d+: |^  over the whole run: |^E[1-6], |^  named per chain|^  of the \d+ groups only")
 
 
 def normal(line):

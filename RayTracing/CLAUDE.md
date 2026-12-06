@@ -39,8 +39,7 @@ with it, test by test, the measured times aside: a change that should not move a
 One line varies run to run: probes' "RR form's ambient light with the bounce cache", by 0.001 at its 10th percentile
 (build 55: -0.064 and -0.065 from the same binary; the cache's table fills in whatever order the GPU runs it).
 The offline tests time our passes on the GPU: never run them, or any timing, with the game running (session 80: 21.8
-ms where 3.1 is right). `tools/no_game.sh` makes the test scripts refuse while it runs; ask the user to close the game
-first and wait until it has.
+ms where 3.1 is right). `tools/no_game.sh` makes the test scripts refuse while it runs; close the game first (below).
 Kalm's main view draws its environment in nine chains; `tests/kalm_scene.hpp` replays one (groups 12-13, a third of
 the view's surfaces) unless given the others (`more_surveys`, `tools/export_chains_f8775.sh`), with the add-on's own
 instance cap (the tests' smaller one once dropped most of the view without a word). A measure of the light over the
@@ -80,8 +79,11 @@ their numbers, not their bytes.
 ## Working on the game
 
 Same rules as FF7RebirthMods: the game locks loaded add-ons, so files in its Win64 folder change only with the game
-closed and a backup in `..\..\Backups\FF7Rebirth\YYYY-MM-DD-before-<change>\`; installs and in-game tests need the
-user's OK and their "ready". Check the keys already taken before adding one. `tools/session_summary.py` reads a
+closed and a backup in `..\..\Backups\FF7Rebirth\YYYY-MM-DD-before-<change>\`. The sessions are mine to drive (the
+user, 2026-12-06: "You don't have to ask me to close the game. You're driving this now."): close the game when a step
+needs it closed, install the test build, start the game, load in and go to the spot, run the session, all without
+asking; say in the reply what was done. Never fight the user for the front window: bring the game in front once
+before a session's input and report what fell in a stretch it was behind (`tools/capture_run.py`). Check the keys already taken before adding one. `tools/session_summary.py` reads a
 session's ReShade.log, one line per log window (passes, checks, scenes, GPU and CPU time).
 Judge a cost by the whole frame, not by our own passes' timer alone (the user, 2026-12-05: "start looking at total
 frame rate instead of ray tracing frame rate"): `..\FF7RebirthMods\tools\perf_session.py` at the spot (PresentMon's

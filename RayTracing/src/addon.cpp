@@ -776,6 +776,13 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       }
     }
   }
+  // Build 61: the newest judgement done on the GPU, with the instances it named, to the capture manager: a group the
+  // game shows only where ours do not fit leaves our scene once the game stops drawing it (Manager::NoteFit).
+  if (g_fit_ready && g_manager_ready) {
+    ff7rt::scene_fit::Named named;
+    if (ff7rt::scene_fit::ReadNamed(&named))
+      g_manager.NoteFit({named.record, named.verdict, named.serial, named.frame, named.names, ff7rt::scene_fit::kGridY});
+  }
   // Build 59: with GlossyMotionLog, a line a frame of the glossy parts' own motion and form (8 frames late).
   if (g_glossy_motion_log) {
     static uint32_t motion_logged = 0xFFFFFFFFu;

@@ -16,7 +16,10 @@
 namespace ff7rt::scene_fit {
 
 constexpr uint32_t kGridX = 64, kGridY = 36;  // the points judged (scene_fit.hlsl)
-constexpr uint32_t kWords = 16;               // the verdict buffer's (scene_fit.hlsl says what each holds)
+constexpr uint32_t kWords = 64;               // the verdict buffer's (scene_fit.hlsl says what each holds)
+constexpr uint32_t kSerialAt = 14, kFrameAt = 15, kNamesAt = 16;  // build 61: the run's scene, frame, named instances
+constexpr uint32_t kNoName = 0xFFFFFFFFu;
+static_assert(kNamesAt + kGridY <= kWords, "a name a row of the grid");
 
 // What the pass reads.
 struct Inputs {
@@ -24,6 +27,9 @@ struct Inputs {
   D3D12_GPU_VIRTUAL_ADDRESS view = 0;      // the game's View of the frame
   D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;  // the view's scene (alpha.hlsli)
   uint32_t alpha_limits[3] = {};
+  // Build 61: the scene's environment instances (they come first in its TLAS), its serial and the capture manager's
+  // frame (Manager::SceneView's), written back with the instances named.
+  uint32_t environment_instances = 0, scene_serial = 0, frame = 0;
 };
 
 bool Initialize(ID3D12Device* device, std::string* error);
@@ -55,5 +61,15 @@ struct Counts {
   uint32_t verdict = 0, points = 0, within = 0, nearer = 0, farther = 0, no_hit = 0, fitted = 0, unfitted = 0;
 };
 bool Read(Counts* out);
+
+// Build 61: the newest judgement done on the GPU (the readback ring's oldest slot) with what it named: per row of the
+// grid an environment instance our rays met nearer than the game's depth (kNoName: none), the serial of the scene it
+// traced and the frame it was judged in. `record` numbers the judgements: the same one read again has the same.
+struct Named {
+  uint64_t record = 0;
+  uint32_t verdict = 0, serial = 0, frame = 0;
+  uint32_t names[kGridY] = {};
+};
+bool ReadNamed(Named* out);
 
 }  // namespace ff7rt::scene_fit

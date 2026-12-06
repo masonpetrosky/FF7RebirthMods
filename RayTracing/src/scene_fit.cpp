@@ -30,12 +30,12 @@ std::atomic<uint64_t> g_records{0};
 bool Initialize(ID3D12Device* device, std::string* error) {
   Shutdown();
   // scene_fit.hlsl: t0 a one-descriptor table (the game's scene depth), t1-t4 the TLAS, records, UV soup and masks as
-  // root views, b1 the game's View, b0 space99 the alpha limits, u0 the verdict.
+  // root views, b1 the game's View, b0 space99 the alpha limits and build 61's three words, u0 the verdict.
   static const D3D12_DESCRIPTOR_RANGE1 depth = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, kVolatile, 0};
   std::vector<D3D12_ROOT_PARAMETER1> params = {compute::RootTable(&depth)};
   for (UINT t = 1; t <= 4; ++t) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, t));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1));
-  params.push_back(compute::RootConstants(0, 99, 3));
+  params.push_back(compute::RootConstants(0, 99, 6));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0));
   g_root = compute::MakeRootSignature(device, params, "the scene's fit", error);
   if (g_root == nullptr) return false;
@@ -88,7 +88,9 @@ void Record(ID3D12GraphicsCommandList* list, const Inputs& in) {
   const D3D12_GPU_VIRTUAL_ADDRESS views[4] = {in.tlas, in.records, in.uv_soup, in.masks};
   for (UINT i = 0; i < 4; ++i) list->SetComputeRootShaderResourceView(1 + i, views[i]);
   list->SetComputeRootConstantBufferView(5, in.view);
-  list->SetComputeRoot32BitConstants(6, 3, in.alpha_limits, 0);
+  const uint32_t constants[6] = {in.alpha_limits[0],          in.alpha_limits[1], in.alpha_limits[2],
+                                 in.environment_instances, in.scene_serial,     in.frame};
+  list->SetComputeRoot32BitConstants(6, 6, constants, 0);
   list->SetComputeRootUnorderedAccessView(7, g_buffer->GetGPUVirtualAddress());
   list->SetPipelineState(g_pipeline);
   list->Dispatch(1, kGridY, 1);  // a thread group a row of the grid (scene_fit.hlsl)
@@ -126,6 +128,19 @@ bool Read(Counts* out) {
   uint32_t w[kWords];
   memcpy(w, g_mapped + (records % kReadbackSlots) * kBytes, kBytes);  // the oldest slot
   *out = {w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]};
+  return true;
+}
+
+bool ReadNamed(Named* out) {
+  const uint64_t records = g_records.load();
+  if (g_mapped == nullptr || records < kReadbackSlots) return false;
+  uint32_t w[kWords];
+  memcpy(w, g_mapped + (records % kReadbackSlots) * kBytes, kBytes);  // the oldest slot: record - kReadbackSlots
+  out->record = records - kReadbackSlots;
+  out->verdict = w[0];
+  out->serial = w[kSerialAt];
+  out->frame = w[kFrameAt];
+  memcpy(out->names, w + kNamesAt, sizeof(out->names));
   return true;
 }
 

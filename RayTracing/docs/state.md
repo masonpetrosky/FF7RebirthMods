@@ -119,9 +119,11 @@ name, a build or session number) and read only the part you need.
   The menu's stone disc and floor are a group of the game's own; after the menu it stands in front of the view, so our
   scene stops fitting and the game's lighting runs in place of ours until the player goes far enough for the game to
   give its slot to another group (15+ minutes at the bar). A release blocker.
-- **Next:** build 61, a group the game no longer draws, standing in the view where the game's depth shows something
-  farther, leaves our scene until the game draws it again (brief in `docs/plan.md` to come). Then stage 8's
-  prerequisite, the
+- **Build 61 (offline, 2026-12-06):** a group the game no longer draws, met in the view where the game's depth shows
+  something farther, leaves our scene until the game draws it again; one the game has drawn in a view ours fit never
+  does (the menu's guard). On 8760's chains such a group leaves 0.7 s after its last drawing (`docs/plan.md`, "Build
+  61"). Session 94 checks it at the bar's menu.
+- **Next:** session 94 (build 61 in game), then stage 8's prerequisite, the
   lamps' ring copied into video memory each frame where the device has no GPU upload heap (Resizable BAR off, RTX 20
   cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at the bar goes now (session 87): the
   environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local shadows 0.94, the characters' and

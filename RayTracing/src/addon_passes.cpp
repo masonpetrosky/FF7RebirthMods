@@ -43,6 +43,9 @@ void JudgeFit(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_
   in.uv_soup = scene.uv_soup;
   in.masks = scene.masks;
   memcpy(in.alpha_limits, scene.alpha_limits, sizeof(in.alpha_limits));
+  in.environment_instances = scene.environment_instances;  // build 61: what it names, read back (NoteFit)
+  in.scene_serial = scene.serial;
+  in.frame = scene.frame;
   Mark(list, Marker::kSceneFit);
   ff7rt::scene_fit::Record(list, in);
   data.fit_view_key = data.view_key;

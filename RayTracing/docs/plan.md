@@ -2392,6 +2392,68 @@ over 15 minutes, and again after the second menu (14:52:33), the bar lit by the 
 leaves our scene when the game gives its global slot to another (build 50 keeps even those a while), and no group
 took this one's.
 
+*A group the game shows only where ours do not fit leaves our scene once it stops drawing it (brief, 2026-12-06,
+after session 93).* The evidence that a group is not in the world any more is the game's own: it does not draw it
+(its base pass finds the group no more: one group in session 93's log the culling and meshlet passes found every few
+frames, the base pass not for 98,000 frames, so only a base pass find means drawn), and where our rays meet it in the
+view the game's depth shows something farther (nothing of it is there). Out of view is no such evidence (build 50:
+scenery out of view stays). But the same evidence holds for the bar's groups inside the pause menu, and taking them
+out there would let the menu fit with the world's unseen groups still shading the stage (session 38's nearly black
+Cloud); so a group the game has drawn in a view our scene fits never leaves this way. The stage is only ever drawn in
+the menu, a view ours do not fit.
+- The fit judgement names, per row of its grid, one of the environment instances our rays meet nearer than the
+  game's depth (the row's nearer point nearest a column that turns with the frame, so a run of frames names them
+  all): 36 words in its buffer, with the scene's serial and the frame it judged, read back with its counts.
+- Each scene (RecordScene) gets a serial; the last 32 scenes' layouts (each group's first instance) are kept, so a
+  judgement read 8 records late names groups by the scene it traced.
+- Each present the add-on reads the newest judgement done on the GPU and gives it to the capture manager:
+  (a) where it fits, every group the base pass found from shortly before it, with no judgement read since then
+  that did not fit, is marked drawn where ours fit; (b) each group it names that is not so marked: if the base pass
+  has not found it for 24 frames while the base pass was surveyed every frame (it is, for 64 frames after any such
+  naming), it leaves our scene (absent: its BLASes kept, none of its instances in the TLAS), and comes back from the
+  first base pass find.
+- The log: a line when a group leaves or comes back (at most 20 a window); the Capture line counts absent groups.
+Checks:
+1. Offline (`keep_test` E, the bar's capture 8760 with its chains): judged on the capture's depth each frame, chain
+   2438's group drawn only while the judgement is given a depth pushed 5% back (nothing fits), then the chain left
+   out of the frames while the capture's own depth fits (its group not drawn, the others drawn there: marked); then
+   the pushed-back depth again: 2438's group absent within 64 frames and no other group absent (the others drawn or
+   marked); the scene's environment instances fewer by its control points; the chain back in the frames: the group
+   in the scene from the next scene, nothing built again. And the pause menu's guard: a marked chain left out with
+   the pushed-back depth never leaves.
+2. The suite under GBV with no message, the baseline the same but the lines this adds.
+3. In game (session 94, The Hold's bar rail): the pause menu opened and closed: in the menu the verdict "does not
+   fit" (the menu lit as the game lights it) and no world group leaves; after it the stage's group leaves within a
+   second and the scene fits again; the log names no other group leaving while standing and walking at the bar.
+
+*Build 61: a group the game shows only where ours do not fit leaves our scene (2026-12-06, offline).* As the brief,
+but check 1 changed two parts of it:
+- Drawn where ours fit goes by the frame judged, not by when a find was read: a base pass survey slot keeps the frame
+  it was recorded in (the judgement keeps its own), and a group counts as drawn in the frame judged if that frame's
+  surveys found it (else the last frame before it whose were, up to 64 back). The first version compared the frame a
+  find was read in with the frame judged; while a watch runs the base pass finds a drawn group every frame, each read
+  after the judgement of its frame (read 7 frames late), so nothing was ever marked, and the guard's phase saw ten
+  world groups leave.
+- A naming counts against a group only where the base pass's surveys of the frame judged were read and did not find
+  it; once the watch has run 24 frames, a group so named (once is enough) that the base pass has not found for 24
+  frames leaves; drawn again since, its naming counts no more (a group that then only went out of view stays, as build
+  50 keeps those). Any naming of a group not known drawn starts or extends the watch. The first version wanted a
+  naming after those 24 frames (a group few rays meet waited for it) and counted namings of frames not surveyed, the
+  last frame a group was drawn in among them.
+- `GroupView` gives the namings and the frames since the group's last drawing and its last naming that counts.
+Check 1 PASSED: `keep_test` E, rewritten, as no ray of the 64x36 grid meets chain 2438's group: the stage's part goes
+to the 12 groups only chain 2075's base pass draws (2075's own, 2298's and 2200's: those chains have no base pass),
+10 of them met by the grid, 2 in more than half the judgements. E1 (the menu: drawn, the depth 5% farther) not fit,
+none marked or gone; E2 (the world: 2075 out of the frames, the capture's depth) fits, the other 4 groups marked in
+24 frames, 2075's not (4 left already: the capture's depth still holds them, which no frame without them would); E3
+(the menu again) back after 2 frames, nothing built, unmarked; E4 (the menu closed): 9 out 31 frames after the last
+drawing (24 after the base pass's last find, read a few frames late: 0.7 s at the bar's 44 frames a second), the one
+met least at its first naming that counts (71 frames), no other group; the scene's environment instances 17,680 to
+8,131; E5 back after 2 frames with nothing built; E6 the guard: the same 12 marked, then left out with the farther
+depth, all stay though named 740 times more. Check 2 PASSED: the suite under GBV (28 tests) with no message; the
+baseline the same but phase E's lines and the manager test's new window line (phase E's numbers turn with the frame
+count its phase starts at, so `tools/test_baseline.py` compares their wording, as the log windows').
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
