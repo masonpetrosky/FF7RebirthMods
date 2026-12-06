@@ -83,7 +83,11 @@ closed and a backup in `..\..\Backups\FF7Rebirth\YYYY-MM-DD-before-<change>\`. T
 user, 2026-12-06: "You don't have to ask me to close the game. You're driving this now."): close the game when a step
 needs it closed, install the test build, start the game, load in and go to the spot, run the session, all without
 asking; say in the reply what was done. Never fight the user for the front window: bring the game in front once
-before a session's input and report what fell in a stretch it was behind (`tools/capture_run.py`). Check the keys already taken before adding one. `tools/session_summary.py` reads a
+before a session's input and report what fell in a stretch it was behind (`tools/capture_run.py`). See the game
+with one-frame ffmpeg grabs and press its keys with `..\FF7RebirthMods\tools\perf_session.py`'s `tap`, never with
+computer use: while computer use is on the Claude app takes any Esc, a script's too, as its Stop, which ended the
+session three times on 2026-12-06 and came back with Remote Control off (`tap` refuses Esc while a Claude window is
+topmost). Check the keys already taken before adding one. `tools/session_summary.py` reads a
 session's ReShade.log, one line per log window (passes, checks, scenes, GPU and CPU time).
 Judge a cost by the whole frame, not by our own passes' timer alone (the user, 2026-12-05: "start looking at total
 frame rate instead of ray tracing frame rate"): `..\FF7RebirthMods\tools\perf_session.py` at the spot (PresentMon's

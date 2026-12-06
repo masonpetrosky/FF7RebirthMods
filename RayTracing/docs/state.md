@@ -122,8 +122,13 @@ name, a build or session number) and read only the part you need.
 - **Build 61 (offline, 2026-12-06):** a group the game no longer draws, met in the view where the game's depth shows
   something farther, leaves our scene until the game draws it again; one the game has drawn in a view ours fit never
   does (the menu's guard). On 8760's chains such a group leaves 0.7 s after its last drawing (`docs/plan.md`, "Build
-  61"). Session 94 checks it at the bar's menu.
-- **Next:** session 94 (build 61 in game), then stage 8's prerequisite, the
+  61"). Session 94 PASSED: in game the menu's stage leaves 0.5-0.8 s after the menu closes, nothing else leaves
+  standing or walking, and the picture after the menu is the one before it.
+- **Found in session 94: our ambient light takes 1-3 s to settle after the menu**: 1.2 s after Esc 12.9% of the hall's
+  pixels are off, brighter by a median 14 codes, gone 4 s after; with the game's ambient light the closing frame is
+  as settled (`docs/plan.md`, "Session 94").
+- **Next:** why our ambient light comes back bright after the menu (found in session 94), then stage 8's
+  prerequisite, the
   lamps' ring copied into video memory each frame where the device has no GPU upload heap (Resizable BAR off, RTX 20
   cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at the bar goes now (session 87): the
   environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local shadows 0.94, the characters' and
@@ -135,7 +140,9 @@ name, a build or session number) and read only the part you need.
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
 - **After that:** the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game sessions:** 93 (2026-12-06, build 60): the skips 0.34 ms of GPU and 0.26 ms of frame less at the
+- **Last in-game sessions:** 94 (2026-12-06, build 61): the menu's stage leaves 0.5-0.8 s after the menu, nothing
+  else leaves, the picture the same as before the menu; our ambient light 1-3 s settling after it. 93 (2026-12-06,
+  build 60): the skips 0.34 ms of GPU and 0.26 ms of frame less at the
   bar's rail, the picture the same there and in the pause menu; the menu's stage left in our scene after it. 92
   (2026-12-06, build 59): the sword smooth as Cloud runs and stops, its glints back
   about 1.5 s after; two stretches at 10-18 frames a second while something else had the foreground. 91 (2026-12-05,

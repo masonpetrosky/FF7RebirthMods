@@ -2454,6 +2454,29 @@ depth, all stay though named 740 times more. Check 2 PASSED: the suite under GBV
 baseline the same but phase E's lines and the manager test's new window line (phase E's numbers turn with the frame
 count its phase starts at, so `tools/test_baseline.py` compares their wording, as the log windows').
 
+*Session 94 (2026-12-06, build 61 f5308a8, The Hold's bar rail, frame generation off; `captures/session94`).* PASSED.
+The capture sequence bar / menu / closing / settled, Esc pressed as menu and closing start (`menu_ours/`):
+- The stage leaves. The menu brought group d9ac99a9bd7433ad back ("the game draws it again") and the verdict to "does
+  not fit"; after Esc closed it the group left 49 frames after the game's last drawing of it (judged 8 frames before,
+  instance 10860: about 0.5 s at the hall's 100 frames a second), and the next window fitted (206 judgements, 31 not).
+  The same twice more: a menu opened and closed before the run (59 frames), and the run with the game's ambient light
+  (F2, `menu_game/`, 79 frames).
+- Nothing else leaves. Standing, then 3 rounds of walking forward with the camera turning right and back with it
+  turning left, then a full turn each way (16:09:02-16:09:28), and after: every window "out of our scene now 1 (this
+  window left 0, back 0)", the scene fitting throughout (at most 125 of the 2,302 points nearer while walking), drawn
+  where ours fit 15 of 18 and 18 of 19 groups (all but the stage).
+- The picture after the menu is the one before it: settled 0.56% of the pixels apart from the bar frames, whose own
+  floor is 1.23-3.72% (`tools/step_pictures.py`, the other base frames the cut first run's bar and settled: the same
+  view, no menu).
+Found: **our ambient light takes 1-3 s to settle after the menu.** The closing frame (1.2 s after Esc, the stage gone
+and the scene ours again) is 12.9% of the pixels apart from the bar frames, evenly over the whole hall, brighter on
+63% of them by a median 14 codes; by the settled frame (4.2 s after Esc) it is gone. It is ours, not the game's
+exposure: against the bar frame alone, closing 26.5% and settled 8.3% apart with our ambient light, 5.8% and 4.1%
+with the game's. The first run (`menu_cut/`) was cut at its first Esc: the Claude app's computer use, on that turn,
+takes any Esc as its Stop, which ended the Claude Code session (three times on 2026-12-06, Remote Control off each
+time). FF7RebirthMods' `perf_session.tap` now sends Esc only while no Claude window is topmost, and the game is seen
+by ffmpeg grabs and driven by our own key presses, never computer use. Its frames are the bar with the menu shut.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
