@@ -78,11 +78,16 @@ name, a build or session number) and read only the part you need.
 - **Tier 2 is on by default** (session 85): the lamps the game never shadows get ours too. The man's missing floor
   shadow that held it back is our soft area sampling of the lamps' 25 cm sources, which fades the far part of a long
   thin shadow as a path tracer does; the game's shadow maps draw it dark to the end (`docs/plan.md`, "Session 85").
-- **Next:** session 88 at the bar's rail (the skips' frame time and picture), then an offline Ray Reconstruction
-  test on the captures (NPC Motion's RR code driven as the game drives it, our light frame after frame) for Cloud's
+- **The whole frame at the bar's rail (session 88):** 44.5 frames a second, the GPU busy 20.0 ms of 22.4 (ours 9.2,
+  the game's other work about 10.8; the GPU waits 2.4 ms a frame on the game's feeding, ours on or off). The game's
+  passes under ours cost 0.85 ms of GPU in all (a frame a second): its SSR, AO, sun projection and lamps' shadow
+  maps can go without a visible change (about 0.5 ms of GPU), the sun's shadow atlas cannot (it shadows the hall's
+  haze). `docs/plan.md`, "Session 88".
+- **Next:** an offline Ray Reconstruction test on the captures (NPC Motion's RR code driven as the game drives it, our light frame after frame) for Cloud's
   sword, which looks matte in game while our raw reflections on it match the path-traced reference
   (`tools/sword_reference.py` on 9367: 0.81 of its light, its dark-with-glints look; RR is given a hit distance of 0
-  on the characters). Then stage 8's prerequisite, the lamps' ring copied into video memory each frame where the device has no GPU
+  on the characters). With the sword's fix, the four skips session 88 cleared as the default (ours running and the
+  scene fitting). Then stage 8's prerequisite, the lamps' ring copied into video memory each frame where the device has no GPU
   upload heap (Resizable BAR off, RTX 20 cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at the
   bar goes now (session 87): the environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local
   shadows 0.94, the characters' and props' geometry 0.62.
@@ -93,7 +98,8 @@ name, a build or session number) and read only the part you need.
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
 - **After that:** the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game sessions:** 87 (2026-12-05, build 54): the characters alone in their pass at The Hold's bar, 9.2-9.4
+- **Last in-game sessions:** 88 (2026-12-05, build 55): the game's passes under ours at the bar's rail, 0.85 ms of
+  GPU in all, everything but the sun's atlas skippable unseen. 87 (2026-12-05, build 54): the characters alone in their pass at The Hold's bar, 9.2-9.4
   ms a present at the rail against 9.7, the props as clean as before as the camera turns. 86 (build 53): the bounce
   cache at The Hold, 9.2-9.4 ms a present at the bar's rail against 12.0, no blocks or crawl in the hallway. 85 (build 52): the man's floor shadow at The Hold, our
   soft area sampling fading it (Tier 2 on since). 84: at the bar's rail the scenes at the light draws 0.226 ms a present (build 51

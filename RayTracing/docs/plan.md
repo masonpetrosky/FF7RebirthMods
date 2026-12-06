@@ -2110,6 +2110,25 @@ recording). RenderDoc 1.47 gives no timings on this capture (every counter empty
 4. What passes becomes the default, done only in frames where ours replaces it (the sun's projection and the AO also
    only where our scene fits the view: elsewhere ours keep the game's).
 
+*Session 88 (2026-12-05, build 55 399636c, The Hold's bar rail; `captures/session88`, PresentMon in
+`../FF7RebirthMods/captures/perf/2026-12-05-session88`).* The capture sequence (each skip, then all, twice, between
+three steps with none, 1200 presents a step; the log's counts: one SSR draw, the AO's four draws and its resolve,
+three sun projections, about 690 shadow draws into the sun's atlas and 740 into the lamps' maps a frame skipped).
+PresentMon a step (the first 4 s left out), the GPU busy against the three base steps' 19.97, 20.03, 20.09 ms and the
+frame against their 22.41, 22.48, 22.46: SSR -0.10 ms of GPU (-0.17 of frame), AO -0.14 (-0.17), the sun's projection
+-0.10 (-0.13), the sun's atlas -0.32 (-0.17), the lamps' maps -0.20 (-0.01), all -0.85 (-0.48: 44.5 to 45.5 a
+second); the log's frame line the same within 0.1 ms. So the game's passes under ours cost under 1 ms of the 20 of
+GPU, a frame a second; ours are 9.2 ms, the game's other work about 10.8, and the GPU waits 2.4 ms a frame inside it
+with ours on or off (session 87: 2.6 and 3.6; the game's own feeding), so a ms of GPU saved gives about half a ms of
+frame. The picture (`captures/session88/diff`: each step's frame against the three base frames in PQ
+codes, a pixel different where it is more than 16 off all three and they agree within 8): SSR, AO, the sun's
+projection and the lamps' maps differ on 0.2-0.8% of the pixels, under the base frames' own floor (each against the
+other two 0.9-3.2%): no change. The sun's atlas: 21% of the pixels brighter by 35 codes at the median, the hall's far
+half (its stairs, the structure above the bar, the back shelves) more the further it is: the hall's haze, which the
+game lights with the sun through that atlas (ours write every pixel's sun visibility, so not the surfaces); it stays.
+Check 3 passed for the four, failed for the sun's atlas. Check 4 (the four as the default, gated on ours running and
+the scene fitting) waits for the build after the offline RR harness; about 0.5 ms of GPU, 0.6 frames a second.
+
 *Ray Reconstruction offline (brief, 2026-12-05).* The user: "quite important to be able to test accurately without
 running the game". The offline tests stop at our raw light; what RR makes of it has been seen only in game (session
 57's specks at thin geometry, the faces, the sword). Cloud's sword is the case at hand: in game (session 87, the

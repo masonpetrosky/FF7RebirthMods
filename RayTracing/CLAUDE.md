@@ -64,7 +64,9 @@ session's ReShade.log, one line per log window (passes, checks, scenes, GPU and 
 Judge a cost by the whole frame, not by our own passes' timer alone (the user, 2026-12-05: "start looking at total
 frame rate instead of ray tracing frame rate"): `..\FF7RebirthMods\tools\perf_session.py` at the spot (PresentMon's
 frame time, GPU busy and CPU busy, each of our effects switched to the game's in turn) says what limits the frame and
-what a change gives in frames a second; `tools/step_costs.py` then says which of our passes it came from. The game's
+what a change gives in frames a second; `tools/step_costs.py` then says which of our passes it came from (with
+`--presentmon`, PresentMon's frame and GPU busy a capture step, as session 88 ran it), and `tools/step_pictures.py`
+whether a step changed the picture beyond the base frames' own floor. The game's
 own passes count too: where ours replace an effect, the game's version of it may still run in full underneath.
 Test offline whatever can be, Ray Reconstruction included (the user, 2026-12-05: "quite important to be able to test
 accurately without running the game"): a look the game shows is first reproduced on a capture, then fixed and judged
