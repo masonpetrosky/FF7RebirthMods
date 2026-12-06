@@ -382,7 +382,7 @@ int wmain(int argc, wchar_t** argv) {
     jitter = 0;
     const double before_mb = VideoMemoryMb(g.device.Get());  // one feature
     double after_mb = -1;
-    const auto run = [&](bool keep, Measure* before, Measure* after) {
+    const auto run = [&](bool keep, Measure* before, Measure* after, Measure* again) {
       npcmotion::rr::SetKeepView(keep);
       const auto step = [&](const npcmotion::rr::Matrices& v, float level, bool pattern, bool reset) {
         matrices = v;
@@ -390,38 +390,55 @@ int wmain(int argc, wchar_t** argv) {
         NVSDK_NGX_Parameter_SetI(params, NVSDK_NGX_Parameter_Reset, reset ? 1 : 0);
         frame(n++, true, false, 0);
       };
+      // Each cut's first frame with the camera before it, as the game's (session 97: 29 m from the world's at the
+      // pause menu's close, the menu's stage).
+      const auto menu = [&]() {
+        for (int i = 0; i < 20; ++i) step(i == 0 ? view_a : view_b, 0.2f, false, i < 2);
+        if (keep && after_mb < 0) after_mb = VideoMemoryMb(g.device.Get());
+        step(view_b, 0.5f, true, true);
+        step(view_a, 0.5f, true, true);
+        step(view_a, 0.5f, true, false);
+      };
       for (int i = 0; i < 40; ++i) step(view_a, 0.5f, true, i == 0);
       *before = measure();
-      for (int i = 0; i < 20; ++i) step(view_b, 0.2f, false, i < 2);
-      if (keep && after_mb < 0) after_mb = VideoMemoryMb(g.device.Get());
-      step(view_a, 0.5f, true, true);
-      step(view_a, 0.5f, true, true);
-      step(view_a, 0.5f, true, false);
+      menu();
       *after = measure();
+      for (int i = 0; i < 10; ++i) step(view_a, 0.5f, true, false);
+      if (again != nullptr) {
+        menu();  // a second menu: the world's history kept again
+        *again = measure();
+      }
     };
-    Measure kept_before, kept, reset_before, reset;
+    Measure kept_before, kept, kept_again, reset_before, reset;
     const size_t lines_before = g_rr_lines.size();
-    run(true, &kept_before, &kept);
-    bool second = false, resumed = false;
+    run(true, &kept_before, &kept, &kept_again);
+    bool second = false;
+    int resumed = 0, in_place = 0;
     for (size_t i = lines_before; i < g_rr_lines.size(); ++i) {
       second = second || g_rr_lines[i].find("a second feature") != std::string::npos;
-      resumed = resumed || g_rr_lines[i].find("its history resumes") != std::string::npos;
+      resumed += g_rr_lines[i].find("its history of") != std::string::npos ? 1 : 0;
+      in_place += g_rr_lines[i].find("the cut is to the same view") != std::string::npos ? 1 : 0;
     }
-    run(false, &reset_before, &reset);
+    run(false, &reset_before, &reset, nullptr);
     npcmotion::rr::SetKeepView(true);
     NVSDK_NGX_Parameter_SetI(params, NVSDK_NGX_Parameter_Reset, 0);
     jitter = 1.0f;
     char said[400];
     snprintf(said, sizeof(said),
-             "a cut to another view and back, the pattern resolved (0.4 in the input) after 40 frames %.3f; the first "
-             "frame after the cut back, the view kept: %.3f, its mean %.4f; started anew (RayReconstructionKeepView=0; "
-             "%.3f before the cut): %.3f, its mean %.4f",
-             kept_before.pattern, kept.pattern, kept.mean, reset_before.pattern, reset.pattern, reset.mean);
-    Check(std::fabs(kept.mean - 0.5) <= 0.05 && std::fabs(reset.mean - 0.5) <= 0.05 &&
-              kept.pattern >= 0.9 * kept_before.pattern && reset.pattern <= 0.7 * reset_before.pattern,
+             "a cut to another view and back (each cut's first frame with the camera before it), the pattern resolved "
+             "(0.4 in the input) after 40 frames %.3f; the first frame after the cut back, the view kept: %.3f, its "
+             "mean %.4f; after a second such menu %.3f, its mean %.4f; started anew (RayReconstructionKeepView=0; %.3f "
+             "before the cut): %.3f, its mean %.4f",
+             kept_before.pattern, kept.pattern, kept.mean, kept_again.pattern, kept_again.mean, reset_before.pattern,
+             reset.pattern, reset.mean);
+    Check(std::fabs(kept.mean - 0.5) <= 0.05 && std::fabs(kept_again.mean - 0.5) <= 0.05 &&
+              std::fabs(reset.mean - 0.5) <= 0.05 && kept.pattern >= 0.9 * kept_before.pattern &&
+              kept_again.pattern >= 0.9 * kept_before.pattern && reset.pattern <= 0.7 * reset_before.pattern,
           said);
-    Check(second && resumed, std::string("the add-on said so: a second feature made ") + (second ? "yes" : "NO") +
-                                 ", the kept history resumed " + (resumed ? "yes" : "NO"));
+    Check(second && resumed == 2 && in_place == 1,
+          std::string("the add-on said so: a second feature made ") + (second ? "yes" : "NO") +
+              ", the kept history resumed " + std::to_string(resumed) + " times (2 menus), a reset with the camera "
+              "unmoved (the run's first frame) started anew " + std::to_string(in_place) + " times (1)");
     printf("  the second feature's video memory: %.0f MB (the process's use %.0f MB with one, %.0f MB with both)\n",
            after_mb - before_mb, before_mb, after_mb);
   }

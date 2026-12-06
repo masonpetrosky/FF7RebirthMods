@@ -254,10 +254,14 @@ bool g_unavailable = false;
 NVSDK_NGX_Parameter* g_params = nullptr;
 // The features (both of the game's creation values, g_key): the one in use, and from the first camera cut a second
 // (RayReconstructionKeepView; FF7RebirthRayTracing's docs/plan.md, "The world's light kept through the menu"). At a cut
-// (a run of the game's history resets: the pause menu's opening is one, its close another) the one in use is kept with
-// its history and its last frame's camera, and the new view goes to the other, its history started anew. At a later
-// cut back to the kept camera the run's frames go to the other one, reset as the game asks, and the kept history
-// resumes at the first frame after the run: the world after the menu as it was before it.
+// (a run of the game's history resets: the pause menu's opening is one, its close another) the view with the longer
+// history is kept, with its last frame's camera (the world's before the menu; at the menu's close the world's again,
+// not the menu's), and the run's frames go to the other feature, reset as the game asks. The first frame after the run
+// decides, as its camera is the new view's (the run's first frame can still have the camera before the cut: session
+// 97): where the cut began in another view (the menu), a view kept at an earlier cut with that camera resumes its
+// history there (the world after the menu as it was before it); else the new view goes on from the run's frames. A
+// cut that ends where it began (the game's reset with the camera unmoved) starts that view anew as the game asks, and
+// a history kept of it is dropped.
 struct View {
   NVSDK_NGX_Handle* feature = nullptr;
   bool reset = true;   // its next evaluation starts its history anew (made, or last another view's)
@@ -270,7 +274,7 @@ View g_views[2];
 int g_view = 0;           // the one in use
 bool g_keep_view = true;  // the ini's RayReconstructionKeepView
 bool g_in_cut = false;    // the last evaluation was in a run of the game's resets
-bool g_resume = false;    // that run's camera is the kept view's: it resumes as the run ends
+bool g_cut_away = false;  // that run began in another view than the one kept (a view kept at an earlier cut)
 struct FeatureKey {
   unsigned width = 0, height = 0, out_width = 0, out_height = 0;
   int quality = -1, flags = 0, output_subrects = 0;
@@ -429,7 +433,6 @@ void DropViews() {
     v = View();
   }
   g_view = 0;
-  g_resume = false;
 }
 
 // The same camera, to what a history can resume at: the matrices' entries within 1e-4 (0.006 degrees), the
@@ -747,7 +750,6 @@ void SetKeepView(bool on) {
   std::lock_guard lock(g_mutex);
   g_keep_view = on;
   for (View& v : g_views) v.kept = false;
-  g_resume = false;
 }
 
 void SetWanted(bool on) {
@@ -756,7 +758,6 @@ void SetWanted(bool on) {
   std::lock_guard lock(g_mutex);
   g_reset_next = true;
   for (View& v : g_views) v.kept = false;  // the world went on without them
-  g_resume = false;
   if (!g_unavailable) g_status = on ? "waiting for the game's DLSS" : "off";
   Log(0, on ? "Ray Reconstruction on." : "Ray Reconstruction off: the game's DLSS super resolution.");
   if (on) Trace(120);
@@ -834,49 +835,68 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     return false;
   }
   const bool game_reset = GetI(game, NVSDK_NGX_Parameter_Reset) != 0;
-  // A camera cut, the first of a run of the game's resets: the view in use is kept, and the new one goes to the other
-  // feature; or the new camera is the kept view's, and that resumes as the run ends (g_views).
+  // A camera cut, a run of the game's resets (g_views): as it starts, the view with the longer history kept and the
+  // run's frames on the other feature; at the first frame after it, a kept view with its camera resumes.
   const bool cut = game_reset && !g_in_cut, run_over = !game_reset && g_in_cut;
   g_in_cut = game_reset;
-  static int cut_lines = 0;  // at most 40 a session: two a pause menu
-  if (g_keep_view && cut && matrices != nullptr) {
+  static int cut_lines = 0;  // at most 80 a session: four a pause menu
+  if (g_keep_view && cut) {
     View& now = g_views[g_view];
     View& other = g_views[1 - g_view];
-    float entries = 0, translation = 0;
-    const bool has_camera = other.camera.view_to_clip[11] != 0;  // a view kept or used before
-    const bool same = has_camera && SameCamera(other.camera, *matrices, &entries, &translation);
-    const bool back = other.kept && same;
-    char line[300];
-    if (back) {
-      g_resume = true;  // the run on the view in use, its history reset as the game asks; then the kept one
-      snprintf(line, sizeof(line),
-               "Ray Reconstruction: a camera cut back to the view kept %llu evaluations ago (its camera within %.2g, "
-               "%.2g cm): its history resumes after the cut.",
-               static_cast<unsigned long long>(g_evaluations - other.kept_at), entries, translation);
-    } else {
+    const bool keep_other = other.kept && other.frames > now.frames;  // the menu's close: the world's kept
+    View& kept = keep_other ? other : now;
+    View& run = keep_other ? now : other;
+    if (!keep_other) {
       now.kept = now.frames > 0;
       now.kept_at = g_evaluations;
-      other.kept = false;
-      other.reset = true;
       g_view = 1 - g_view;
-      g_resume = false;
-      if (has_camera)
-        snprintf(line, sizeof(line),
-                 "Ray Reconstruction: a camera cut; the view before it kept (%llu frames of history), the new one "
-                 "started anew (the one kept before was %.2g, %.2g cm from it).",
-                 static_cast<unsigned long long>(now.frames), entries, translation);
-      else
-        snprintf(line, sizeof(line),
-                 "Ray Reconstruction: a camera cut; the view before it kept (%llu frames of history), the new one "
-                 "started anew.",
-                 static_cast<unsigned long long>(now.frames));
     }
-    if (cut_lines++ < 40) Log(0, line);
-  } else if (run_over && g_resume) {
-    g_resume = false;
-    g_views[g_view].kept = false;  // the run's: never resumed
-    g_view = 1 - g_view;
-    g_views[g_view].kept = false;
+    const uint64_t dropped = run.frames;
+    run.kept = false;
+    run.reset = true;
+    g_cut_away = keep_other;
+    char line[320];
+    float entries = 0, translation = 0;
+    if (kept.kept && matrices != nullptr) SameCamera(kept.camera, *matrices, &entries, &translation);
+    snprintf(line, sizeof(line),
+             "Ray Reconstruction: a camera cut; %s of %llu frames kept (the cut's first frame's camera %.2g, %.2g cm "
+             "from its), the cut's frames on the other feature (%llu frames of history dropped).",
+             keep_other ? "the view kept at an earlier cut" : "the view before it", static_cast<unsigned long long>(
+                 kept.kept ? kept.frames : 0), entries, translation, static_cast<unsigned long long>(dropped));
+    if (cut_lines++ < 80) Log(0, line);
+  } else if (g_keep_view && run_over) {
+    View& now = g_views[g_view];  // the run's
+    View& other = g_views[1 - g_view];
+    float entries = 0, translation = 0;
+    const bool compared = other.kept && matrices != nullptr;
+    const bool same = compared && SameCamera(other.camera, *matrices, &entries, &translation);
+    const bool back = same && g_cut_away;
+    char line[320];
+    if (same && !back) {
+      other.kept = false;  // the game reset this very view: its history is not to come back
+      snprintf(line, sizeof(line),
+               "Ray Reconstruction: the cut is to the same view (its camera within %.2g, %.2g cm): its history "
+               "started anew as the game asks, the one kept of it dropped.",
+               entries, translation);
+    } else if (back) {
+      now.kept = false;  // only the run's frames
+      other.kept = false;
+      g_view = 1 - g_view;
+      snprintf(line, sizeof(line),
+               "Ray Reconstruction: the cut is back to the view kept %llu evaluations before (its camera within %.2g, "
+               "%.2g cm): its history of %llu frames resumes.",
+               static_cast<unsigned long long>(g_evaluations - other.kept_at), entries, translation,
+               static_cast<unsigned long long>(other.frames));
+    } else if (compared) {
+      snprintf(line, sizeof(line),
+               "Ray Reconstruction: the cut is to a new view, its history from the cut's frames (the view kept is "
+               "%.2g, %.2g cm from it).",
+               entries, translation);
+    } else {
+      snprintf(line, sizeof(line),
+               "Ray Reconstruction: the cut is to a new view, its history from the cut's frames (no view kept).");
+    }
+    if (cut_lines++ < 80) Log(0, line);
   }
   if (matrices == nullptr) return Fallback("no View matrices read yet");
 
@@ -1007,7 +1027,7 @@ void Shutdown() {
     v = View();
   }
   g_view = 0;
-  g_resume = g_in_cut = false;
+  g_in_cut = false;
   if (g_params != nullptr && g_ngx.destroy != nullptr) g_ngx.destroy(g_params);
   g_params = nullptr;
   g_pass = Pass();
