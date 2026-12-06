@@ -58,7 +58,7 @@ KEYEVENTF_KEYUP = 0x0002
 def key(vk, down):
     """A letter key (W, A, S, D) down or up in the game, by its scan code as the keyboard sends it."""
     if vk == 0x1B:
-        raise RuntimeError("Esc is never sent system-wide (the Claude app takes it as Stop): see perf_session.tap")
+        raise RuntimeError("Esc goes through perf_session.tap, which checks the Claude app takes no Esc as its Stop")
     scan = user32.MapVirtualKeyW(vk, 0)
     user32.keybd_event(vk, scan, 0 if down else KEYEVENTF_KEYUP, 0)
 

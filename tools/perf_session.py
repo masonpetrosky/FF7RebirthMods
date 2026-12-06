@@ -66,6 +66,8 @@ user32.GetForegroundWindow.restype = wintypes.HWND
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 user32.MapVirtualKeyW.restype = wintypes.UINT
 user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
                                                 ctypes.POINTER(wintypes.DWORD)]
@@ -99,9 +101,8 @@ def game_in_front():
         kernel32.CloseHandle(handle)
 
 
-def bring_game_to_front():
-    """Restores the game's window if minimized and puts it in front (session 93: the Claude app took the front while
-    a capture ran). True when the game is in front after."""
+def game_windows():
+    """The game's visible top-level windows with a title (its one game window)."""
     out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME}", "/NH", "/FO", "CSV"], capture_output=True,
                          text=True).stdout
     pids = {int(line.split('","')[1]) for line in out.splitlines() if line.lower().startswith(f'"{GAME}"')}
@@ -116,6 +117,13 @@ def bring_game_to_front():
         return True
 
     user32.EnumWindows(each, 0)
+    return found
+
+
+def bring_game_to_front():
+    """Restores the game's window if minimized and puts it in front (session 93: the Claude app took the front while
+    a capture ran). True when the game is in front after."""
+    found = game_windows()
     for hwnd in found:
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, 9)  # SW_RESTORE
@@ -152,14 +160,47 @@ def wait_for_game(deadline, what):
     return True
 
 
+def claude_overlay():
+    """A visible topmost window of the Claude app (Claude.exe), described, or None. While the app's computer use holds
+    the screen it puts topmost windows over everything ("Claude is using your computer", a floating panel, a frame
+    round the screen), and then it takes any Esc, a script's too, as its Stop: on 2026-12-06 capture_run's Esc for the
+    pause menu ended the Claude Code session three times that way, each time coming back with Remote Control off. The
+    app's main window is not topmost (checked that day with no computer use on)."""
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        if not user32.IsWindowVisible(hwnd) or not user32.GetWindowLongPtrW(hwnd, -20) & 0x8:  # WS_EX_TOPMOST
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        handle = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if handle:
+            try:
+                buffer = ctypes.create_unicode_buffer(1024)
+                size = wintypes.DWORD(1024)
+                if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)) and \
+                        os.path.basename(buffer.value).lower() == "claude.exe":
+                    title = ctypes.create_unicode_buffer(256)
+                    user32.GetWindowTextW(hwnd, title, 256)
+                    found.append(f"window {hwnd} {title.value!r}")
+            finally:
+                kernel32.CloseHandle(handle)
+        return True
+
+    user32.EnumWindows(each, 0)
+    return ", ".join(found) or None
+
+
 def tap(vk, extended, wait_seconds):
-    """Presses a key in the game, once it is in front and no modifier is held; False if that never happened."""
+    """Presses a key in the game, once it is in front and no modifier is held; False if that never happened.
+    The game reads keys only from the system's input (posted WM_KEYDOWN messages do nothing, 2026-12-06), so Esc goes
+    to the whole system too, and is refused while the Claude app shows a topmost window (claude_overlay)."""
     if vk == 0x1B:
-        # Esc sent this way goes to the whole system, and while the Claude app's computer use is on ("Claude is using
-        # your computer") the app takes any Esc as its Stop: it ended the Claude Code session three times on 2026-12-06
-        # (capture_run's --press-at Esc for the pause menu), each time coming back with Remote Control off.
-        raise RuntimeError("Esc is never sent system-wide (the Claude app takes it as Stop): send it to the game's "
-                           "window alone")
+        overlay = claude_overlay()
+        if overlay:
+            raise RuntimeError(f"Esc not sent: the Claude app has a topmost window ({overlay}), its computer use, which "
+                               "takes any Esc as its Stop")
     if not wait_for_game(time.time() + wait_seconds, f"key {vk} (0x{vk:02X})"):
         return False
     scan = user32.MapVirtualKeyW(vk, 0)
