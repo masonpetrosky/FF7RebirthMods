@@ -34,7 +34,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from noise_session import FFMPEG, FRAME_BYTES, H, W, frames_of, pq, to_sdr  # noqa: E402
-from perf_session import game_in_front, game_running, tap  # noqa: E402
+from perf_session import game_in_front, game_running, tap, wait_for_game  # noqa: E402
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 MOUSEEVENTF_MOVE = 0x0001
@@ -80,8 +80,7 @@ def move(args, forward, times=None):
     held = None
     if args.move:
         held = ord(args.move.split(":")[0 if forward else 1].upper())
-        while not game_in_front():
-            time.sleep(0.1)
+        wait_for_game(None, f"holding {args.move.split(':')[0 if forward else 1]}")
         key(held, True)
     times["start"] = clock()
     try:

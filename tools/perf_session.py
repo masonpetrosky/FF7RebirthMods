@@ -108,13 +108,29 @@ def modifiers_held():
     return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x10, 0x11, 0x12, 0x5B, 0x5C))  # Shift Ctrl Alt Win
 
 
-def tap(vk, extended, wait_seconds):
-    """Presses a key in the game, once it is in front and no modifier is held; False if that never happened."""
-    deadline = time.time() + wait_seconds
+def wait_for_game(deadline, what):
+    """Waits until the game is in front and no modifier is held, or `deadline` (time.time(), None: no end); prints
+    when it had to wait more than a second, and for how long (a session's output then shows when something else had
+    the foreground). False at the deadline."""
+    start = time.time()
+    said = False
     while not game_in_front() or modifiers_held():
-        if time.time() > deadline:
+        if not said and time.time() - start > 1.0:
+            print(f"{time.strftime('%H:%M:%S')} waiting for the game to come in front (or a modifier key to be let go) "
+                  f"for {what}", flush=True)
+            said = True
+        if deadline is not None and time.time() > deadline:
             return False
         time.sleep(0.25)
+    if said:
+        print(f"{time.strftime('%H:%M:%S')} the game in front again after {time.time() - start:.1f} s", flush=True)
+    return True
+
+
+def tap(vk, extended, wait_seconds):
+    """Presses a key in the game, once it is in front and no modifier is held; False if that never happened."""
+    if not wait_for_game(time.time() + wait_seconds, f"key {vk} (0x{vk:02X})"):
+        return False
     scan = user32.MapVirtualKeyW(vk, 0)
     flags = 1 if extended else 0  # KEYEVENTF_EXTENDEDKEY
     user32.keybd_event(vk, scan, flags, 0)
