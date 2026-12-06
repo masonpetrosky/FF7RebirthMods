@@ -15,7 +15,9 @@ and last frame of the turn (the mean absolute difference of PQ luminance; near 0
 took no injected mouse input), and each frame's mean absolute PQ difference from the same frame of the base state
 before it (where the switched state differs as the camera moves; the two base states give its floor).
 The ray tracing's reflections (stage 6, ReflectionsKey=128, F17, in its test sessions' ini: ours at the start):
---toggle gamerefl=0x80 (base ours, gamerefl-on the game's).
+--toggle gamerefl=0x80 (base ours, gamerefl-on the game's). A key that cycles more than two states: --cycle C (its
+states) and --presses N (the switched state N presses from the base; back the other C - N), e.g. the ray tracing's
+GlossyFormKey (230: build 57, build 56, the debug view): --toggle debug=0xE6 --cycle 3 --presses 2.
 """
 import argparse
 import ctypes
@@ -113,11 +115,23 @@ def main():
                         help="movement keys held while turning, going and coming back (e.g. W:S; default none)")
     parser.add_argument("--manual", action="store_true",
                         help="no injected input: each state records --seconds while the user plays")
+    parser.add_argument("--cycle", type=int, default=2, help="the states the key cycles through (default 2)")
+    parser.add_argument("--presses", type=int, default=1, help="presses from the base to the switched state (default 1)")
     args = parser.parse_args()
 
     name, _, key = args.toggle.partition("=")
     vk_text, _, ext = key.partition(":")
     vk, extended = int(vk_text, 0), ext == "ext"
+    if not 0 < args.presses < args.cycle:
+        sys.exit("--presses must be between 1 and --cycle - 1")
+
+    def press(times):
+        for n in range(times):
+            if n:
+                time.sleep(0.3)  # the add-ons read the key once per frame
+            if not tap(vk, extended, 600):
+                return False
+        return True
     if not FFMPEG:
         sys.exit("ffmpeg (Gyan.FFmpeg.Essentials, winget) not found")
     if not game_running():
@@ -132,7 +146,7 @@ def main():
         for i, state in enumerate(states):
             want_on = state != "base"
             if want_on != switched:
-                if not tap(vk, extended, 600):
+                if not press(args.presses if want_on else args.cycle - args.presses):
                     sys.exit("the game never came back to the front")
                 switched = want_on
                 time.sleep(args.settle)
@@ -146,7 +160,7 @@ def main():
     finally:
         if switched:
             print("switching back", flush=True)
-            tap(vk, extended, 600)
+            press(args.cycle - args.presses)
     report = {}
     base_frames = None
     for label, raw, n in labels:

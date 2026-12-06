@@ -12,10 +12,12 @@
 //   specular hit distance R32_FLOAT, given as the add-on gives it), cycled when --frames asks for more; or one colour
 //   for every frame (--color: the capture's own upscaler input, the check of the plumbing).
 // - The output written at the frames --save names (raw R11G11B10_FLOAT, 3840x2160: <out>_fNNN.r11); with --twice the
-//   whole run again from a reset, its last output against the first run's (Ray Reconstruction deterministic).
+//   whole run again from a reset, its last output against the first run's (Ray Reconstruction deterministic). With
+//   --reset-every K, RR's history reset every K frames: its output with a short history, the stand-in for motion (the
+//   camera here is still; FF7RebirthRayTracing session 89, Cloud's sword sparkling as he runs).
 // usage: rr_frames.exe <the game's Win64 folder> <scratch folder> --view <View cbuffer> --depth <D32S8 texels>
 //          --gbuffer <A> <B> <C> (--frames-dir <folder> | --color <R16G16B16A16 texels>) [--frames N]
-//          [--no-hit-distance] [--save 1,8,32] [--out <prefix>] [--twice]
+//          [--no-hit-distance] [--save 1,8,32] [--out <prefix>] [--twice] [--reset-every K]
 // Exit code 0 when every evaluation ran (and, with --twice, the runs agree) without validation errors.
 // SPDX-License-Identifier: MIT
 
@@ -104,14 +106,14 @@ int wmain(int argc, wchar_t** argv) {
   if (argc < 3) {
     printf("usage: rr_frames.exe <the game's Win64 folder> <scratch folder> --view <file> --depth <file> --gbuffer <A> "
            "<B> <C> (--frames-dir <folder> | --color <file>) [--frames N] [--no-hit-distance] [--save 1,8,32] "
-           "[--out <prefix>] [--twice]\n");
+           "[--out <prefix>] [--twice] [--reset-every K]\n");
     return 2;
   }
   const GameFolders folders(argv[1]);
   const fs::path scratch = argv[2];
   fs::create_directories(scratch);
   fs::path view_path, depth_path, gbuffer_paths[3], frames_dir, color_path, out = scratch / "rr";
-  int frames = 0;
+  int frames = 0, reset_every = 0;
   bool hit_distance = true, twice = false;
   std::set<int> save;
   for (int i = 3; i < argc; ++i) {
@@ -126,6 +128,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (a == L"--frames" && more) frames = _wtoi(argv[++i]);
     else if (a == L"--no-hit-distance") hit_distance = false;
     else if (a == L"--twice") twice = true;
+    else if (a == L"--reset-every" && more) reset_every = _wtoi(argv[++i]);
     else if (a == L"--out" && more) out = argv[++i];
     else if (a == L"--save" && more) {
       std::wstring list = argv[++i];
@@ -257,6 +260,8 @@ int wmain(int argc, wchar_t** argv) {
         }
         loaded = k;
       }
+      if (reset_every > 0 && n > 1 && (n - 1) % reset_every == 0)
+        NVSDK_NGX_Parameter_SetI(params, NVSDK_NGX_Parameter_Reset, 1);
       npcmotion::rr::OnGBuffer(gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get(), kGBufferFormats[0],
                                kGBufferFormats[1], kGBufferFormats[2]);
       const bool ran = npcmotion::rr::Evaluate(g.list.Get(), params, view.pre_exposure, &view.matrices);
