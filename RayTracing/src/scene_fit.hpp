@@ -34,9 +34,21 @@ bool ready();
 D3D12_GPU_VIRTUAL_ADDRESS Address();
 ID3D12Resource* Buffer();
 
-// Judges the view into the buffer: the pass, a barrier, a copy of its counts into the log's readback ring. The buffer
-// starts the list in COMMON (buffers decay to it) and is left in UNORDERED_ACCESS, where our passes read it.
+// Judges the view into the buffer: the pass, a barrier, a copy of its counts into the log's readback ring and of its
+// verdict into the predicate (below). The buffer starts the list in COMMON (buffers decay to it) and is left in
+// UNORDERED_ACCESS, where our passes read it.
 void Record(ID3D12GraphicsCommandList* list, const Inputs& in);
+
+// The verdict as a D3D12 predicate (docs/plan.md, "The game's passes ours replace, as the default"): each judgement
+// copies its verdict into a buffer of 8 bytes (0: fits). Between BeginPredicate and EndPredicate (never in a render
+// pass: they place barriers) commands run only where the last judgement before them on the GPU found our scene not to
+// fit the view (kWhereNotFits: a pass of the game's that ours replace) or only where it found it to fit (kWhereFits:
+// what stands in for that pass); Predicate switches between the two. The buffer rests in COMMON outside them, so a list
+// may use it whatever ran before it.
+enum class Run { kWhereNotFits, kWhereFits };
+void BeginPredicate(ID3D12GraphicsCommandList* list, Run run);
+void Predicate(ID3D12GraphicsCommandList* list, Run run);
+void EndPredicate(ID3D12GraphicsCommandList* list);
 
 // For the log: the buffer as one of the last judgements left it (kWords words; scene_fit.hlsl). False before any.
 struct Counts {

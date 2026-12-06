@@ -2327,6 +2327,49 @@ same sway moved two to four times as far a frame and the hold stayed on 3 s afte
 a frame, as RR's history meets them. `perf_session.tap` and `orbit_session` now print when they wait for the game, and
 how long. No A/B for the user: in game the recordings and the log judge (the user, 2026-12-06; CLAUDE.md).
 
+*The game's passes ours replace, as the default (brief, 2026-12-06, after session 92).* Session 88's check 4: its SSR
+draw, its AO chain and the sun's shadow projections skipped by default where ours replace them, about 0.34 ms of GPU
+and 0.47 of frame at the bar (session 88's steps). The shadow maps keep drawing: the sun's atlas lights the hall's
+haze, and the lamps' maps gave no frame time (-0.01 ms) while the game may keep them from frame to frame (a map
+skipped once would stay wrong where it is read later: the translucents, the pause menu). Where ours replace the game's
+pass: (a) ours ran in the last two frames and are on (the key's state), known on the CPU when the game's pass is
+recorded; (b) our scene fits the view, known only on the GPU (scene_fit.hlsl's verdict, judged at the frame's first
+light pass of ours). Kalm's order (8760's passes): the AO chain (30935-30968) before our first light pass, so it goes
+by the last judgement, the frame before's; the sun's projections (34912-34923) and the SSR (36178) after it, by the
+frame's own. So the skip is a D3D12 predicate: each judgement copies its verdict into a buffer of 8 bytes (0 fits),
+and where (a) holds the add-on records the game's draw itself under SetPredication(EQUAL_ZERO) (it runs where our
+scene does not fit) and what stands in for it under NOT_EQUAL_ZERO (the clears: SSR to 0, the AO texture to 1), the
+original suppressed; nothing in a render pass (no barrier or clear there). The predicate buffer rests in COMMON
+between uses (each use's barriers its own), so any list may use it whatever ran before. Where the view stops fitting
+(the pause menu opening), its first frame has neither the game's AO nor ours. `SkipGamePasses=1` in the ini (0, the
+game's passes as before); the capture toggles `skip_ssr`, `skip_ao`, `skip_sunproj` switch each, `skip_shadows` stays
+a test of the maps. Checks:
+1. Offline (`probes_test`, after each judgement of its fit check): a copy predicated to run where our scene does not
+   fit and one where it fits, after our depth (fits), the 3 m wall (does not), our depth again: each time exactly the
+   one meant runs. Under GBV with no message.
+2. The suite under GBV and the baseline as before.
+3. In game at the bar, the capture sequence with the skips (the default) and without, A/B/A/B: the frame time lower
+   with them by more than its two A steps differ, the picture the same (each step's frames against the other state's no
+   further apart than the two A steps' are), and the log's count of the game's passes recorded under the predicate a
+   frame as session 88's skipped ones (one SSR, the AO's four draws and its resolve, three sun projections).
+4. In the pause menu (our scene does not fit): with and without the skips the same picture (the menu's Cloud lit as
+   the game lights him, session 39's check), the verdict in the log 1 throughout.
+5. Ours switched off by their keys (Delete, Insert, F17): the game's pass back from the next frame (the log's count 0).
+
+*Build 60: the game's passes ours replace, skipped by default (2026-12-06, offline).* As the brief: `SkipGamePasses=1`;
+`scene_fit::Record` copies each verdict into an 8-byte predicate buffer (resting in COMMON) and
+`scene_fit::BeginPredicate`/`Predicate`/`EndPredicate` put commands under it; at the game's SSR draw, AO main draw,
+blurs and resolve and the sun's projections the add-on (`ReplaceWhereFits`) records the draw itself under
+kWhereNotFits and, for SSR and the AO resolve, the clear that stands in for it under kWhereFits, where the effect is
+ours (its key) and ours ran in the last four presents (`OursRanLately`: the present at which the sun's, the AO's and
+the reflections' passes last ran). The log's window line counts the draws put under the predicate. Check 1 PASSED
+(`probes_test`): after our depth only the stand-in ran, after the 3 m wall only the game's, in a list of its own and
+in the judgement's own list alike; the suite under GBV with no message, the baseline the same but that line.
+`tools/capture_run.py` now presses a key as a named step starts (`--press-at menu_none=0x1B`: Esc, the game's main
+menu and pause, by its default keys) and after the capture (`--press-after`), and records PresentMon over it
+(`--presentmon`), for session 93's checks 3-5: the sequence none / skips / none_again / skips_again / none_end of
+1500 presents at the bar, ours_off (`sun=0,ao=0,reflections=0`, 600), then the same five in the menu (400 each).
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

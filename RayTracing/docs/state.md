@@ -4,6 +4,13 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
+- **Build 60:** the game's SSR, AO chain and sun shadow projections no longer drawn under ours (`SkipGamePasses=1`;
+  session 88 measured about 0.34 ms of GPU and 0.47 of frame at the bar): where ours are on and ran lately, the add-on
+  records the game's draw under a D3D12 predicate copied from our scene-fit verdict, so the GPU itself draws the
+  game's pass only where our scene does not fit the view (the pause menu); the AO chain goes by the frame before's
+  verdict (it comes before ours judge). The shadow maps keep drawing (the sun's atlas lights the haze; the lamps' maps
+  gave no frame time). Offline the predicate runs exactly the side meant. `docs/plan.md`, "The game's passes ours
+  replace, as the default" and "Build 60".
 - **Build 59:** build 58's held form from 1.5 render pixels of own motion a frame (was 0.5): session 91 found build
   58's hold never let go as Cloud stands after a run, his sword swaying 0.15-1 pixel a frame, which RR keeps clean all
   the way (build 56), so the sword stayed matte. And `GlossyMotionLog=1`: a line a frame in ReShade.log of the glossy
@@ -108,8 +115,9 @@ name, a build or session number) and read only the part you need.
   passes under ours cost 0.85 ms of GPU in all (a frame a second): its SSR, AO, sun projection and lamps' shadow
   maps can go without a visible change (about 0.5 ms of GPU), the sun's shadow atlas cannot (it shadows the hall's
   haze). `docs/plan.md`, "Session 88".
-- **Next:** the four skips session 88 cleared as the default (the game's SSR, AO chain, sun projection and lamps'
-  shadow maps under ours, about 0.5 ms of GPU; ours running and the scene fitting). Then stage 8's prerequisite, the
+- **Next:** build 60 in game (session 93, The Hold's bar rail, then the pause menu, all scripted: `docs/plan.md`,
+  "Build 60"): the frame time with the skips against without, the picture the same at the bar and in the menu, the
+  log's counts. Then stage 8's prerequisite, the
   lamps' ring copied into video memory each frame where the device has no GPU upload heap (Resizable BAR off, RTX 20
   cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at the bar goes now (session 87): the
   environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local shadows 0.94, the characters' and

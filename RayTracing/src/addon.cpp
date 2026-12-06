@@ -571,6 +571,7 @@ bool KeyPressed(int vk, bool& was_down) {
 }
 
 void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, uint32_t, const rect*) {
+  g_presents.fetch_add(1, std::memory_order_relaxed);  // OursRanLately's clock
   {
     std::lock_guard lock(g_local_pick_mutex);  // Tier 2's next frame: its nearest lamps from this one's
     g_local_pick.EndFrame(g_local_unshadowed_max_count, g_local_unshadowed_max_screens);
@@ -1074,7 +1075,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       last_emissive = emissive_p;
     }
     {
-      // The game's passes ours replace, skipped by the test toggles (docs/plan.md, "The game's passes ours replace").
+      // The game's passes ours replace (docs/plan.md, "The game's passes ours replace" and "..., as the default"): the
+      // draws recorded under our scene's fit predicate (skipped where it fits), and the shadow maps' test.
       static uint64_t last[6] = {};
       const uint64_t skips[6] = {g_skipped_ssr.load(), g_skipped_ao_draws.load(), g_skipped_ao_resolves.load(),
                                g_skipped_sun_projections.load(), g_skipped_shadow_draws.load(),
@@ -1086,13 +1088,14 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       if (on || moved) {
         const char* shadow_maps[4] = {"none", "every map", "the sun's atlas", "the lamps' maps"};
         snprintf(line, sizeof(line),
-                 "The game's passes skipped (tests: SSR %s, AO %s, the sun's projection %s, shadow maps %s): SSR draws "
-                 "%llu, AO main draws and blurs %llu, AO resolves %llu, sun projections %llu, shadow draws %llu, "
-                 "shadow mesh dispatches %llu. Pipelines: AO main draws %u.",
+                 "The game's passes ours replace (SSR %s, AO %s, the sun's projection %s), under our scene's fit "
+                 "predicate: SSR draws %llu, AO main draws and blurs %llu, AO resolves %llu, sun projections %llu. "
+                 "Shadow maps skipped (a test: %s): shadow draws %llu, shadow mesh dispatches %llu. Pipelines: AO main "
+                 "draws %u.",
                  g_skip_ssr ? "on" : "off", g_skip_ao ? "on" : "off", g_skip_sun_projection ? "on" : "off",
-                 shadow_maps[std::min(shadows, 3u)], static_cast<unsigned long long>(skips[0] - last[0]),
-                 static_cast<unsigned long long>(skips[1] - last[1]), static_cast<unsigned long long>(skips[2] - last[2]),
-                 static_cast<unsigned long long>(skips[3] - last[3]), static_cast<unsigned long long>(skips[4] - last[4]),
+                 static_cast<unsigned long long>(skips[0] - last[0]), static_cast<unsigned long long>(skips[1] - last[1]),
+                 static_cast<unsigned long long>(skips[2] - last[2]), static_cast<unsigned long long>(skips[3] - last[3]),
+                 shadow_maps[std::min(shadows, 3u)], static_cast<unsigned long long>(skips[4] - last[4]),
                  static_cast<unsigned long long>(skips[5] - last[5]), g_known_ao_mains.load());
         Log(reshade::log::level::info, line);
       }
@@ -1228,6 +1231,12 @@ void Initialize(HMODULE module) {
   g_ao_key = std::clamp(ReadIniInt(L"RtAoKey", VK_INSERT), 0, 255);
   g_show_state = ReadIniInt(L"ShowState", 0) != 0;
   g_glossy_motion_log = ReadIniInt(L"GlossyMotionLog", 0) != 0;
+  // The game's passes ours replace, under our scene's fit predicate where ours run (docs/plan.md, "The game's passes ours
+  // replace, as the default"); 0, the game's always drawn.
+  {
+    const bool skip = ReadIniInt(L"SkipGamePasses", 1) != 0;
+    g_skip_ssr = g_skip_ao = g_skip_sun_projection = skip;
+  }
   g_probes_test_key = std::clamp(ReadIniInt(L"ProbesTestKey", 0), 0, 255);
   // Stage 6: our reflections (the composite's clones patched for the specular path; on unless the ini says no; they
   // need the probes, GiMode 3 or 4) and the key that switches ours and the game's (0: none).

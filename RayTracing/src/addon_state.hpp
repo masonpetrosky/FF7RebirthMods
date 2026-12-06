@@ -256,15 +256,28 @@ inline const char* GlossyFormName(int form) {
          : form == 3 ? "their own motion shown white"
                      : "by their own motion, held (build 59)";
 }
-// The game's passes ours replace, skipped (docs/plan.md, "The game's passes ours replace"; capture toggles only, for the
-// whole frame's time with and without): its SSR draw (skip_ssr: its texture cleared to no reflection, ours written
-// over it at the composite as before), its AO chain (skip_ao: the main draw, the blurs and the resolve; the AO texture
-// cleared to unoccluded before ours), the sun's shadow projections (skip_sunproj), and the shadow maps' depth drawing
-// (skip_shadows: 1 every map, 2 the sun's atlas, 3 the lamps'; our scene still records each draw first).
-inline std::atomic<bool> g_skip_ssr{false}, g_skip_ao{false}, g_skip_sun_projection{false};
+// The game's passes ours replace (docs/plan.md, "The game's passes ours replace" and "..., as the default"): its SSR
+// draw, its AO chain (the main draw, the blurs, the resolve) and the sun's shadow projections, each on with
+// SkipGamePasses in the ini (1 at the start; the capture toggles skip_ssr, skip_ao and skip_sunproj switch them one by
+// one). Where one is on, ours are on and ran lately (OursRanLately), the add-on records the game's draw under our
+// scene's fit predicate (scene_fit::BeginPredicate), so that it runs only where our scene does not fit the view, and
+// what stands in for it under the other: SSR's texture cleared to no reflection (ours written over it at the
+// composite), the AO texture cleared to unoccluded (ours over it at the first reader); the sun's attenuation starts
+// the frame at 1 and ours write it. skip_shadows (a test only: 1 every map, 2 the sun's atlas, 3 the lamps') skips the
+// shadow maps' depth drawing outright (our scene still records each draw first). The counts: the game's draws
+// recorded under the predicate, the shadow draws and dispatches skipped.
+inline std::atomic<bool> g_skip_ssr{true}, g_skip_ao{true}, g_skip_sun_projection{true};
 inline std::atomic<uint32_t> g_skip_shadows{0};
 inline std::atomic<uint64_t> g_skipped_ssr{0}, g_skipped_ao_draws{0}, g_skipped_ao_resolves{0},
     g_skipped_sun_projections{0}, g_skipped_shadow_draws{0}, g_skipped_shadow_dispatches{0};
+// The presents so far (from 1) and the present at which each of ours last ran (0: never). Ours ran lately when that was
+// this present or one of the last four (with frame generation two presents a rendered frame): a pass of ours that stops
+// running gives the game's back within two rendered frames (switched off by its key, at once: each skip asks the key).
+inline std::atomic<uint64_t> g_presents{1}, g_sun_ran_at{0}, g_ao_ran_at{0}, g_reflections_ran_at{0};
+inline bool OursRanLately(const std::atomic<uint64_t>& ran_at) {
+  const uint64_t ran = ran_at.load(std::memory_order_relaxed);
+  return ran != 0 && g_presents.load(std::memory_order_relaxed) - ran <= 4;
+}
 inline std::atomic<bool> g_rr_rough_one_hit{true};
 inline std::atomic<uint32_t> g_rr_ao_rays{1};
 inline std::atomic<bool> g_emissive_reflections{true};
@@ -592,7 +605,8 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   D3D12_RESOURCE_STATES ao_state = D3D12_RESOURCE_STATE_COMMON;
   D3D12_VIEWPORT ao_viewport = {};
   bool ao_pending = false;
-  bool ao_chain_skipped = false;  // skip_ao: the game's AO main draw skipped in this list, its blurs and resolve next
+  bool ao_chain_skipped = false;  // skip_ao: the game's AO main draw under the predicate in this list, its blurs and
+                                  // resolve next
   // skip_shadows 2 and 3: the depth target last asked about, and whose it is (1 the sun's atlas, 2 a lamp's map).
   uint64_t shadow_dsv = 0;
   uint8_t shadow_dsv_kind = 0;

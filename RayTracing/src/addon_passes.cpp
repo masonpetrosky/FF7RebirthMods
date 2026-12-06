@@ -679,10 +679,12 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
   RestoreCompute(list, data.compute);
   list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
   Mark(list, Marker::kBackToGame);
-  if (done)
+  if (done) {
     ++g_reflection_resolves;
-  else
+    g_reflections_ran_at = g_presents.load(std::memory_order_relaxed);
+  } else {
     NoteReflectionSkip(why);
+  }
 }
 
 }  // namespace
@@ -1386,10 +1388,12 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   in.sun_disc = RrForm(kRrSun);
   in.sun_frame = data.view_frame;
   std::string why;
-  if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kSunPass, Marker::kSunPass, &why))
+  if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kSunPass, Marker::kSunPass, &why)) {
     ++g_sun_passes;
-  else
+    g_sun_ran_at = g_presents.load(std::memory_order_relaxed);
+  } else {
     SkipSun(why);
+  }
 }
 
 bool LocalSoftEnabled() {
@@ -1576,10 +1580,12 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   in.own_rect = true;
   in.viewport = data.ao_viewport;
   std::string why;
-  if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kAoPass, Marker::kAoPass, &why))
+  if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kAoPass, Marker::kAoPass, &why)) {
     ++g_ao_passes;
-  else
+    g_ao_ran_at = g_presents.load(std::memory_order_relaxed);
+  } else {
     SkipAo(why);
+  }
 }
 
 // Stage 6: the game's SSR draw: its render target 0 is the SSR texture the composite reads (R16G16B16A16 in Kalm), in
@@ -1607,26 +1613,43 @@ void NoteSsr(command_list* cmd_list, CommandListData& data) {
   data.ssr_velocity = handles[3];
 }
 
-// skip_ssr, skip_ao: a render target of the game's draw cleared in place of the draw (nothing in a render pass).
-bool ClearInstead(command_list* cmd_list, const CommandListData& data, float value) {
-  if (data.in_render_pass || data.rtv_count == 0) return false;
-  const float color[4] = {value, value, value, value};
-  cmd_list->clear_render_target_view(resource_view{data.rtvs[0]}, color);
+// A pass of the game's that ours replace (docs/plan.md, "The game's passes ours replace, as the default"): its draw
+// recorded by us under our scene's fit predicate, so that it runs only where our scene does not fit the view, and, with
+// `clear` 0 or more, its render target 0 cleared to that in its place where the scene fits; the original then
+// suppressed. False, nothing recorded, in a render pass (the predicate's barriers) or without the scene's fit.
+bool ReplaceWhereFits(command_list* cmd_list, const CommandListData& data, const ff7rt::screen::DrawCall& draw,
+                      float clear) {
+  if (data.in_render_pass || !g_fit_ready.load(std::memory_order_relaxed) || (clear >= 0 && data.rtv_count == 0))
+    return false;
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  ff7rt::scene_fit::BeginPredicate(list, ff7rt::scene_fit::Run::kWhereNotFits);
+  if (draw.indexed)
+    list->DrawIndexedInstanced(draw.index_count, draw.instance_count, draw.first_index, draw.vertex_offset,
+                               draw.first_instance);
+  else
+    list->DrawInstanced(draw.index_count, draw.instance_count, draw.first_index, draw.first_instance);
+  if (clear >= 0) {
+    ff7rt::scene_fit::Predicate(list, ff7rt::scene_fit::Run::kWhereFits);
+    const float color[4] = {clear, clear, clear, clear};
+    list->ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE{static_cast<SIZE_T>(data.rtvs[0])}, color, 0, nullptr);
+  }
+  ff7rt::scene_fit::EndPredicate(list);
   return true;
 }
 
-// At a draw: the sun's, local lights', and AO's notes and passes, and SSR's note. Returns true when the draw is a
-// lighting/projection draw (not a character/prop caster draw). `*suppress_draw` is set true when Tier 2 local shadows
-// already executed the game's draw into our scratch RT and composited it onto SceneColor, and for the game's passes
-// skipped by the test toggles (docs/plan.md, "The game's passes ours replace").
-bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::screen::DrawCall* indexed_draw,
+// At a draw (`draw` its arguments): the sun's, local lights', and AO's notes and passes, and SSR's note. Returns true
+// when the draw is a lighting/projection draw (not a character/prop caster draw). `*suppress_draw` is set true when
+// Tier 2 local shadows already executed the game's draw into our scratch RT and composited it onto SceneColor, and for
+// the game's passes ours replace, recorded under our scene's fit predicate (ReplaceWhereFits).
+bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::screen::DrawCall& draw,
                     bool* suppress_draw) {
   bool scratch = false;
   bool& suppress = suppress_draw != nullptr ? *suppress_draw : scratch;
   if (data.current.sun_projection) {
     NoteAttenuation(cmd_list, data);
-    // The texture starts the frame at 1 (docs/recon.md): skipped, the sun unshadowed until ours.
-    if (g_skip_sun_projection.load(std::memory_order_relaxed)) {
+    // Where ours replace it, the texture starts the frame at 1 (docs/recon.md) until ours write it.
+    if (g_skip_sun_projection.load(std::memory_order_relaxed) && g_sun_enabled && OursRanLately(g_sun_ran_at) &&
+        ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
       ++g_skipped_sun_projections;
       suppress = true;
     }
@@ -1638,31 +1661,36 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   }
   if (data.current.ssr) {
     NoteSsr(cmd_list, data);
-    // Skipped: no reflection of the game's (alpha 0, the composite takes its captures), ours over it as before.
-    if (g_skip_ssr.load(std::memory_order_relaxed) && ClearInstead(cmd_list, data, 0.0f)) {
+    // Where ours replace it: no reflection of the game's (alpha 0, the composite takes its captures), ours over it.
+    if (g_skip_ssr.load(std::memory_order_relaxed) && g_reflections_on && OursRanLately(g_reflections_ran_at) &&
+        ReplaceWhereFits(cmd_list, data, draw, 0.0f)) {
       ++g_skipped_ssr;
       suppress = true;
       return true;
     }
   }
-  if (data.current.ao_main && g_skip_ao.load(std::memory_order_relaxed) && !data.in_render_pass) {
+  // The AO chain goes under the predicate from its main draw (the judgement it meets is the frame before's: ours judge
+  // at the first light pass, after the chain), its blurs with it; its resolve's place, where the scene fits, the AO
+  // texture unoccluded (1), ours over it at the first reader. The resolve's second target, the history the next frame's
+  // main draw reads, keeps what it had there.
+  if (data.current.ao_main && g_skip_ao.load(std::memory_order_relaxed) && g_ao_enabled && OursRanLately(g_ao_ran_at) &&
+      ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
     data.ao_chain_skipped = true;
     ++g_skipped_ao_draws;
     suppress = true;
     return true;
   }
-  if (data.ao_chain_skipped && data.current.ao_blur && !data.current.ao_resolve) {
+  if (data.ao_chain_skipped && data.current.ao_blur && !data.current.ao_resolve &&
+      ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
     ++g_skipped_ao_draws;
     suppress = true;
     return true;
   }
   if (data.current.ao_resolve) {
     NoteAoResolve(cmd_list, data);
-    // Its main draw skipped: the AO texture unoccluded (1) in place of the resolve, ours over it at the first reader.
-    // The resolve's second target, the history the next frame's main draw reads, keeps what it had.
     if (data.ao_chain_skipped) {
       data.ao_chain_skipped = false;
-      if (ClearInstead(cmd_list, data, 1.0f)) {
+      if (ReplaceWhereFits(cmd_list, data, draw, 1.0f)) {
         ++g_skipped_ao_resolves;
         suppress = true;
         return true;
@@ -1675,7 +1703,8 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   if (data.current.local_light) have_lamp = NoteLamp(cmd_list, data, &lamp_uniforms, &lamp);
   if (data.current.ao_reader && data.ao_pending) AtAoReader(cmd_list, data, false);
   if (data.current.local_light) {
-    if (AtLocalLight(cmd_list, data, have_lamp, lamp_uniforms, lamp, indexed_draw) && suppress_draw != nullptr)
+    if (AtLocalLight(cmd_list, data, have_lamp, lamp_uniforms, lamp, draw.indexed ? &draw : nullptr) &&
+        suppress_draw != nullptr)
       *suppress_draw = true;
     return true;
   }
@@ -1707,11 +1736,13 @@ bool SkipShadow(command_list* cmd_list, CommandListData& data) {
 
 }  // namespace
 
-bool OnDraw(command_list* cmd_list, uint32_t, uint32_t, uint32_t, uint32_t) {
+bool OnDraw(command_list* cmd_list, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex,
+            uint32_t first_instance) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
+  const ff7rt::screen::DrawCall draw = {false, vertex_count, instance_count, first_vertex, 0, first_instance};
   bool suppress = false;
-  AtLightingDraw(cmd_list, *data, nullptr, &suppress);
+  AtLightingDraw(cmd_list, *data, draw, &suppress);
   return suppress;
 }
 
@@ -1721,7 +1752,7 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instan
   if (data == nullptr) return false;
   const ff7rt::screen::DrawCall draw = {true, index_count, instance_count, first_index, vertex_offset, first_instance};
   bool suppress = false;
-  if (AtLightingDraw(cmd_list, *data, &draw, &suppress)) return suppress;
+  if (AtLightingDraw(cmd_list, *data, draw, &suppress)) return suppress;
   const bool shadow = data->current.shadow_depth;
   bool skip = false;
   if (shadow) {

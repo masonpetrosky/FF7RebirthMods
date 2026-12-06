@@ -1109,6 +1109,60 @@ int main(int argc, char** argv) {
     check(near_wall[0] != 0 && far_wall[0] != 0, "a wall's depth is judged to fit our scene");
     check(probes_same && lit == 0, "with our scene judged not to fit the view, the probes traced, blended or lit");
     check(w[0] == 0, "the depth our scene gives is not judged to fit it again after the walls");
+    // The predicate each judgement leaves (scene_fit.hpp; docs/plan.md, "The game's passes ours replace, as the
+    // default"): a copy of a 1 under kWhereNotFits (the game's pass) and one under kWhereFits (what stands in for it),
+    // each into a word of its own, in a list after the judgement's (the AO chain's case: the frame before's judgement)
+    // and in the judgement's own list after it (the sun's projections and the SSR). Each time exactly the one meant
+    // runs: after our depth the second, after the 3 m wall the first.
+    {
+      const uint32_t ones[2] = {1, 1};
+      ID3D12Resource* source = gpu.Upload(ones, sizeof(ones));
+      const auto copies = [&](ID3D12GraphicsCommandList* list, ID3D12Resource* into) {
+        ff7rt::scene_fit::BeginPredicate(list, ff7rt::scene_fit::Run::kWhereNotFits);
+        list->CopyBufferRegion(into, 0, source, 0, 4);
+        ff7rt::scene_fit::Predicate(list, ff7rt::scene_fit::Run::kWhereFits);
+        list->CopyBufferRegion(into, 4, source, 4, 4);
+        ff7rt::scene_fit::EndPredicate(list);
+      };
+      // depth: a slot of wall_heap to judge first in the same list, or -1 for none (a list of its own after the last).
+      const auto predicated = [&](int depth) {
+        const uint32_t zeros[2] = {0, 0};
+        ID3D12Resource* into = gpu.Default(zeros, sizeof(zeros));
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          if (depth >= 0) {
+            list->SetDescriptorHeaps(1, &wall_heap);
+            ff7rt::scene_fit::Inputs f = fit_in;
+            f.depth = wall_slot(depth);
+            ff7rt::scene_fit::Record(list, f);
+          }
+          copies(list, into);
+        });
+        const std::vector<uint32_t> ran = gpu.ReadArray<uint32_t>(into, 2);
+        into->Release();
+        return ran;
+      };
+      const std::vector<uint32_t> after_ours = predicated(-1);  // the last judgement: our depth again
+      (void)judge(wall_heap, wall_slot(1));
+      const std::vector<uint32_t> after_wall = predicated(-1);
+      const std::vector<uint32_t> ours_in_list = predicated(0);
+      const std::vector<uint32_t> wall_in_list = predicated(1);
+      const std::vector<uint32_t> ours_again = predicated(0);
+      const auto said = [](const std::vector<uint32_t>& r) {
+        return std::string(r[0] != 0 ? "the game's pass ran" : "the game's pass did not run") +
+               (r[1] != 0 ? ", what stands in for it ran" : ", what stands in for it did not");
+      };
+      std::printf("  the predicate: after our depth (a list of its own) %s; after the 3 m wall %s; in the judgement's "
+                  "own list, our depth %s, the wall %s, our depth again %s\n",
+                  said(after_ours).c_str(), said(after_wall).c_str(), said(ours_in_list).c_str(),
+                  said(wall_in_list).c_str(), said(ours_again).c_str());
+      const auto fits_said = [](const std::vector<uint32_t>& r) { return r[0] == 0 && r[1] == 1; };
+      const auto unfit_said = [](const std::vector<uint32_t>& r) { return r[0] == 1 && r[1] == 0; };
+      check(fits_said(after_ours) && fits_said(ours_in_list) && fits_said(ours_again),
+            "with our scene judged to fit, the predicate ran the game's pass or not what stands in for it");
+      check(unfit_said(after_wall) && unfit_said(wall_in_list),
+            "with our scene judged not to fit, the predicate ran what stands in for the game's pass or not the game's");
+      source->Release();
+    }
     for (IUnknown* r : {static_cast<IUnknown*>(walls[0]), static_cast<IUnknown*>(walls[1]),
                         static_cast<IUnknown*>(walls[2]), static_cast<IUnknown*>(wall_heap),
                         static_cast<IUnknown*>(queries), static_cast<IUnknown*>(stamps)})
