@@ -823,7 +823,19 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   eval.InJitterOffsetX = GetF(game, NVSDK_NGX_Parameter_Jitter_Offset_X, 0.0f);
   eval.InJitterOffsetY = GetF(game, NVSDK_NGX_Parameter_Jitter_Offset_Y, 0.0f);
   eval.InRenderSubrectDimensions = {width, height};
-  eval.InReset = (GetI(game, NVSDK_NGX_Parameter_Reset) != 0 || g_reset_next) ? 1 : 0;
+  const bool game_reset = GetI(game, NVSDK_NGX_Parameter_Reset) != 0;
+  eval.InReset = (game_reset || g_reset_next) ? 1 : 0;
+  {
+    // Each history reset the game asks for (its camera cuts: rare), a line as a run of them starts and one as it ends
+    // when it lasted more than a frame (FF7RebirthRayTracing, 2026-12-06: whether the pause menu's end is one).
+    static uint64_t run = 0;
+    if (game_reset && run++ == 0) {
+      Log(0, "Ray Reconstruction: the game reset its history (a camera cut).");
+    } else if (!game_reset && run > 0) {
+      if (run > 1) Log(0, "Ray Reconstruction: the game's history resets ran " + std::to_string(run) + " frames.");
+      run = 0;
+    }
+  }
   eval.InMVScaleX = GetF(game, NVSDK_NGX_Parameter_MV_Scale_X, 1.0f);
   eval.InMVScaleY = GetF(game, NVSDK_NGX_Parameter_MV_Scale_Y, 1.0f);
   eval.InDepthSubrectBase = {GetU(game, NVSDK_NGX_Parameter_DLSS_Input_Depth_Subrect_Base_X),
