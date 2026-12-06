@@ -611,7 +611,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   static bool glossy_form_key_down = false;
   if (KeyPressed(g_glossy_form_key, glossy_form_key_down)) {
     const int form = g_rr_glossy_form.load(std::memory_order_relaxed);
-    const int next = form == 0 ? 2 : form == 2 ? 3 : 0;  // build 58, build 56, the debug view
+    const int next = form == 0 ? 2 : form == 2 ? 3 : 0;  // build 59, build 56, the debug view
     g_rr_glossy_form = next;
     Log(reshade::log::level::info, std::string("Characters' glossy reflections: ") + GlossyFormName(next) + ".");
   }
@@ -773,6 +773,15 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                  fit.no_hit);
         Log(reshade::log::level::info, flip);
       }
+    }
+  }
+  // Build 59: with GlossyMotionLog, a line a frame of the glossy parts' own motion and form (8 frames late).
+  if (g_glossy_motion_log) {
+    static uint32_t motion_logged = 0xFFFFFFFFu;
+    ff7rt::reflections::MotionCounts motion;
+    if (ff7rt::reflections::ReadMotion(&motion) && motion.frame != motion_logged) {
+      motion_logged = motion.frame;
+      Log(reshade::log::level::info, ff7rt::reflections::DescribeMotion(motion));
     }
   }
   const uint64_t now = Now();
@@ -1218,6 +1227,7 @@ void Initialize(HMODULE module) {
   g_sun_key = std::clamp(ReadIniInt(L"SunShadowsKey", VK_DELETE), 0, 255);
   g_ao_key = std::clamp(ReadIniInt(L"RtAoKey", VK_INSERT), 0, 255);
   g_show_state = ReadIniInt(L"ShowState", 0) != 0;
+  g_glossy_motion_log = ReadIniInt(L"GlossyMotionLog", 0) != 0;
   g_probes_test_key = std::clamp(ReadIniInt(L"ProbesTestKey", 0), 0, 255);
   // Stage 6: our reflections (the composite's clones patched for the specular path; on unless the ini says no; they
   // need the probes, GiMode 3 or 4) and the key that switches ours and the game's (0: none).

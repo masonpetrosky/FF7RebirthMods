@@ -2272,6 +2272,42 @@ sway) 1.00 throughout and 16 frames after its last, then the same fade; the debu
 47. Two runs of the same binary differ by about 0.0005 a pixel's luminance over the whole frame (the bounce cache's
 order), so these compare by numbers, not bytes.
 
+*Session 91 (2026-12-05, build 58 ad2e549, The Hold's bar; `captures/session91`).* Session 90's spot and takes, each
+run recording 2 s after Cloud stops. The capturer's sequence (builds 58, 56, the debug view, 58 again, at rest): build
+58 like build 56 on the blade (its brighter half's log2 spread 3.02 against 2.78), though the debug view was white on
+it all 16 frames (that view is white from 0.02 of build 55's form: a small hold as he shifted). The camera's turn
+(`turn_debug`, after 3 s still): the debug view black on the blade before, through and after the turn. Cloud running:
+in the second after he stops (frames 21-31, 4K box 1800,900-2400,2000) build 58's three base takes' specks 7.5, 9.3 and
+9.4 x 1e-4 (no frame above 10.5) against build 56's 17.2 and 16.7 (frames to 29.5): no foil as he stops, session 90's
+flips gone. But 1.2 to 2 s after the stop (frames 32-41) build 58's blade still had build 55's flat look and the debug
+view was still white on the whole blade, where build 56's had settled clean with its glints: the hold never let go.
+The blade's motion as he stands (Farneback flow on the takes' frames, the blade's pixels by the debug view's white):
+0.8-5.3 render pixels at the median and 1.9-7 at the 90th percentile between recorded frames about 100 ms (six rendered
+frames) apart, so 0.15-0.8 pixels a frame, about 1 at the 90th: around build 58's half-pixel start, where RR keeps
+build 56's form clean. Session 90's debug view (build 57: white from 1.55 pixels with up to a pixel of jitter either
+way) was white on the whole blade in every frame of the run and black on it 0.8 s after the stop: running moves the
+blade well past 1.5 pixels a frame.
+
+*Build 59: the hold from 1.5 pixels, and the glossy parts' motion in the log (2026-12-06, offline).* Own motion from
+1.5 render pixels a frame (`kStillPixels`, was 0.5) to 3 (`kMovingPixels`, was 1.5): the sway as Cloud stands stays
+all the way (build 56's form, which RR keeps clean there), while running, past 1.5 by session 90's debug view, takes
+build 55's form held as before (fully from 2.25 pixels, the hold times kHoldMax). And a measure of it: `Begin` clears
+36 words after the last view (`kMotionAt`; the list and all after it 144 bytes on), the characters' pass counts each
+listed glossy pixel there by its own motion (bins of 0.25 pixels to 7.75 and more, an atomic a bin a wave) with its
+held form, and the add-on copies them into a ring of 8 read back on the CPU; `GlossyMotionLog=1` writes a line a frame
+into ReShade.log (`reflections::DescribeMotion`: the pixels, own motion's 10th to 99th percentiles and largest, the
+shares from 1.5 and 3 pixels, the held form's mean and share at 0.5 or more; 8 frames late), and `probes_test` prints
+it for each written frame where `--rr-fake-motion` is given. `tools/orbit_session.py` now keeps each take's times in
+`orbit.json` (its recording's start, the turn's or held key's start and end, as ReShade.log writes the time), to put
+those lines against a take (`tools/glossy_motion.py`, a take's lines in windows from its key's start). Offline at the bar (the blade's share of build 55's form against build 56's): still and
+at 1.2 pixels 0.00 with the hit distance, 16 frames each (the motion line: all 88,571 glossy pixels at 1.0-1.25
+pixels, none held); 2 pixels (1.99 as encoded) 0.66 with hit distance 0, as the formula has it; 3 pixels 1.00; moving
+6 pixels for 16 frames then still, 1.00 through frame 31, 0.94 ... 0.06 through 46 (hit distance 0 through 39), 0.00
+from 47, as build 58; moving then 1.2 pixels, never back up, traced from frame 40 (sooner than still, as the test's
+motion vectors move but its picture does not: each frame reads the hold a pixel to the left, which drains it from the
+parts' left edges); 4 pixels every fourth frame 1.00 through 44, the fade to 59, 0.00 from 60; the debug view white
+through 46, black from 47.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

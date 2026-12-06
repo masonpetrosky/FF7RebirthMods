@@ -122,8 +122,9 @@
 //   (reflections.hpp, glossy_form; --rr-glossy-far: 1, build 55's). --rr-fake-motion <pixels>[:<frames>][,...]: motion
 //   vectors bound as the game's, every pixel moved that far to the right since the last frame on its own (the camera
 //   here is still), each entry for that many written frames in turn and the last one through the warming and after the
-//   schedule, e.g. 6:16,0:48 (moving, then still): the glossy form by motion (OwnMotion: all the way below 0.5 pixels,
-//   build 55's form from 1.5) and its hold (HeldMotion, build 58).
+//   schedule, e.g. 6:16,0:48 (moving, then still): the glossy form by motion (OwnMotion: all the way below 1.5 pixels,
+//   build 55's form from 3, build 59) and its hold (HeldMotion, build 58); each written frame's line of the glossy
+//   parts' own motion and form (reflections::DescribeMotion, the add-on's GlossyMotionLog).
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -3951,6 +3952,9 @@ int main(int argc, char** argv) {
         return 1;
       }
       if (f < kWarm) continue;
+      ff7rt::reflections::MotionCounts motion;
+      if (!fake_velocity.empty() && ff7rt::reflections::ReadMotion(&motion, true))
+        std::printf("RR frame %u: %s\n", f - kWarm, ff7rt::reflections::DescribeMotion(motion).c_str());
       std::vector<uint8_t> ours;
       if (!composite.SetTexture(b_id, sample.UavTexels(b_uav), &error) || !composite.Run(clone, &ours, &error)) {
         std::printf("the composite's clone: %s\n", error.c_str());

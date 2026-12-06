@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <vector>
 
@@ -24,10 +26,12 @@
 namespace ff7rt::reflections {
 namespace {
 
-// reflections.hlsl's layout: the list's count and the frame's verdict (16 bytes), the last view (128), then a word (the
-// list), 8 bytes (the frame's samples), two histories of 16 bytes, the hit distance and two glossy holds (build 58) a
-// pixel of the view rect.
-constexpr uint64_t kListAt = 16 + 128, kBytesPerPixel = 4 + 8 + 2 * 16 + 4 + 2 * 4;
+// reflections.hlsl's layout: the list's count and the frame's verdict (16 bytes), the last view (128), the glossy parts'
+// motion counts (MotionCounts, build 59), then a word (the list), 8 bytes (the frame's samples), two histories of 16
+// bytes, the hit distance and two glossy holds (build 58) a pixel of the view rect.
+constexpr uint64_t kMotionAt = 16 + 128, kMotionBytes = sizeof(MotionCounts), kListAt = kMotionAt + kMotionBytes,
+                   kBytesPerPixel = 4 + 8 + 2 * 16 + 4 + 2 * 4;
+static_assert(kMotionBytes == 144, "reflections.hlsl's kListAt");
 // ListRays's groups (64 threads a listed pixel each) in rows of kRayGroupsWide (a dispatch takes at most 65535 a side;
 // 4K's pixels are 129,600 groups).
 constexpr uint32_t kRayGroupsWide = 1024;
@@ -45,6 +49,10 @@ ID3D12PipelineState* g_rr_char = nullptr;
 ID3D12PipelineState* g_rr_out = nullptr;
 ID3D12PipelineState* g_rr_out_tests = nullptr;
 ID3D12Resource* g_buffer = nullptr;
+// The motion counts' ring (MotionCounts, a slot a frame the characters' pass ran), mapped.
+ID3D12Resource* g_motion_readback = nullptr;
+const uint8_t* g_motion_mapped = nullptr;
+std::atomic<uint64_t> g_motion_records{0};
 
 bool IsDirectRr(const Settings& s) {
   return s.smooth_rate == 0 && s.rough_rate == 0 && s.rougher_rate == 0 && s.smooth_frames == 0 &&
@@ -165,6 +173,17 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
     return false;
   }
   g_buffer->SetName(L"FF7RT reflections");
+  g_motion_readback = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, kMotionBytes * kMotionSlots,
+                                          D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+  void* mapped = nullptr;
+  if (g_motion_readback == nullptr || FAILED(g_motion_readback->Map(0, nullptr, &mapped)) || mapped == nullptr) {
+    *error = "our reflections' motion counts";
+    Shutdown();
+    return false;
+  }
+  g_motion_mapped = static_cast<const uint8_t*>(mapped);
+  g_motion_records = 0;
+  g_motion_readback->SetName(L"FF7RT reflections motion counts");
   return true;
 }
 
@@ -176,6 +195,13 @@ void Shutdown() {
   }
   compute::Release(g_buffer);
   g_buffer = nullptr;
+  if (g_motion_readback != nullptr && g_motion_mapped != nullptr) {
+    const D3D12_RANGE none = {0, 0};
+    g_motion_readback->Unmap(0, &none);
+  }
+  g_motion_mapped = nullptr;
+  compute::Release(g_motion_readback);
+  g_motion_readback = nullptr;
   std::lock_guard lock(g_output_mutex);
   compute::Release(g_output);
   g_output = nullptr;
@@ -189,6 +215,52 @@ void Shutdown() {
 }
 
 ID3D12Resource* Buffer() { return g_buffer; }
+
+bool ReadMotion(MotionCounts* out, bool newest) {
+  const uint64_t records = g_motion_records.load();
+  if (g_motion_mapped == nullptr || records < (newest ? 1 : kMotionSlots)) return false;
+  const uint64_t slot = (newest ? records - 1 : records) % kMotionSlots;  // else the oldest
+  memcpy(out, g_motion_mapped + slot * kMotionBytes, kMotionBytes);
+  if ((out->frame & 0x10000u) == 0) return false;  // Begin's mark: no count in it
+  out->frame &= 0xFFFFu;
+  return true;
+}
+
+std::string DescribeMotion(const MotionCounts& m) {
+  uint64_t n = 0;
+  for (uint32_t c : m.bins) n += c;
+  const uint64_t pixels = n + m.unkept;
+  // The upper edge of the bin holding the share q of the pixels (the last bin's lower edge and "+").
+  auto at = [&](double q) {
+    uint64_t sum = 0;
+    for (uint32_t b = 0; b < kMotionBins; ++b) {
+      sum += m.bins[b];
+      if (n > 0 && sum >= q * n) {
+        char s[16];
+        if (b + 1 == kMotionBins)
+          snprintf(s, sizeof(s), "%.2f+", b * kMotionBinPixels);
+        else
+          snprintf(s, sizeof(s), "%.2f", (b + 1) * kMotionBinPixels);
+        return std::string(s);
+      }
+    }
+    return std::string("-");
+  };
+  uint64_t from_still = 0, from_moving = 0;  // from 1.5 and from 3 render pixels (build 59's thresholds)
+  for (uint32_t b = 0; b < kMotionBins; ++b) {
+    if (b * kMotionBinPixels >= 1.5f) from_still += m.bins[b];
+    if (b * kMotionBinPixels >= 3.0f) from_moving += m.bins[b];
+  }
+  const double share = pixels > 0 ? 1.0 / pixels : 0;
+  char line[400];
+  snprintf(line, sizeof(line),
+           "Glossy motion, frame %u: %llu pixels (%u without the last view); own motion p10 %s, p50 %s, p90 %s, p99 %s, "
+           "max %s px; %.1f%% from 1.5 px, %.1f%% from 3; held form %.3f on average, %.1f%% at 0.5 or more.",
+           m.frame, static_cast<unsigned long long>(pixels), m.unkept, at(0.1).c_str(), at(0.5).c_str(),
+           at(0.9).c_str(), at(0.99).c_str(), at(1.0).c_str(), 100.0 * from_still / std::max<uint64_t>(n, 1),
+           100.0 * from_moving / std::max<uint64_t>(n, 1), m.held_sum / 256.0 * share, 100.0 * m.held * share);
+  return line;
+}
 
 ID3D12Resource* Output() {
   std::lock_guard lock(g_output_mutex);
@@ -221,6 +293,15 @@ void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
       probes::RecordWithProbes(list, k, g_rr_char, 0, buffer, std::min(groups, kRayGroupsWide),
                                (groups + kRayGroupsWide - 1) / kRayGroupsWide);
       compute::UavBarrier(list);
+      // The frame's motion counts into the ring (from UNORDERED_ACCESS, where the passes promoted the buffer), then
+      // back for the passes after.
+      if (g_motion_mapped != nullptr) {
+        compute::Transition(list, g_buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        const uint64_t record = g_motion_records.fetch_add(1);
+        list->CopyBufferRegion(g_motion_readback, (record % kMotionSlots) * kMotionBytes, g_buffer, kMotionAt,
+                               kMotionBytes);
+        compute::Transition(list, g_buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      }
     }
     return;
   }

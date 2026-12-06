@@ -72,7 +72,8 @@ Indoors give the sky as the game has it (`--sky`, the installed ini's `LastSky`:
 588.5 501.5): with nothing to fit, the sky's fit seeds 4100/4600/6400 nits and made the bar 1.76x the game's. The run
 writes `<folder>/characters.bin` too (a byte a pixel, 1 on the characters and props). `--rr-fake-motion` binds motion
 vectors, every pixel moving on its own, a schedule of pixels and frames (e.g. `6:16,0:48`, moving then still: the
-glossy parts' held form, build 58). Two runs of the same binary and arguments differ by about 0.0005 a pixel's
+glossy parts' held form, builds 58-59; a line a written frame of their own motion and form, as the add-on's
+`GlossyMotionLog` writes). Two runs of the same binary and arguments differ by about 0.0005 a pixel's
 luminance over the whole frame (the bounce cache's table fills in whatever order the GPU runs it): compare runs by
 their numbers, not their bytes.
 

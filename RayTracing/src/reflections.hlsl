@@ -159,7 +159,8 @@ void AddReflection(uint2 offset, float4 value) {
 // neighbours', keeps what the output holds (the game's).
 // Six passes a frame (src/reflections.cpp). At SampleGI's dispatch in the game (after the screen probes):
 //   Begin (REFLECT_BEGIN): the list's count 0, and whether the probes work this frame (ProbesWork) kept for the passes
-//       after it, so that those later in the frame read neither the scene's fit nor the sky's level.
+//       after it, so that those later in the frame read neither the scene's fit nor the sky's level; the glossy
+//       parts' motion counts 0 (build 59).
 //   Classify (REFLECT_CLASSIFY): a thread a pixel of the view rect: its history reprojected and decayed, written as this
 //       frame's (marked where the pixel traces), and the pixel listed where it traces (a wave's at a time).
 //   ListRays (REFLECT_RAYS): a thread a listed pixel: its ray (ReflectRay), its sample (half4: w L, w; w negative where
@@ -173,11 +174,12 @@ void AddReflection(uint2 offset, float4 value) {
 //       sky's pixels, and every pixel in a frame the probes do not work in, keep what the output holds (the game's SSR).
 //   Remember (REFLECT_REMEMBER): this frame's view kept and the histories' parity turned (none kept in a frame the
 //       probes did not work in: the next frame starts afresh).
-// The u9 buffer (ScreenProbes' register; the reflections' own bound there): the list's count and the frame's verdict (16
-// bytes), the last view (RememberView's, 128), the list (a word a pixel of the view rect: x | y << 16), this frame's
-// samples (8 bytes a pixel; read only where the history marks a trace), two histories (History, 16 bytes a pixel), the
-// hit distances (HitAt, 4 bytes a pixel) and two glossy holds (HoldAt, 4 bytes a pixel; build 58), each over the view
-// rect's pixels in rows. The output (u1, the game form): half4 a pixel of the SSR texture.
+// The u9 buffer (ScreenProbes' register; the reflections' own bound there): the list's count and the frame's verdict
+// (16 bytes), the last view (RememberView's, 128), the glossy parts' motion counts (kMotionAt, 144; build 59), the list
+// (a word a pixel of the view rect: x | y << 16), this frame's samples (8 bytes a pixel; read only where the history
+// marks a trace), two histories (History, 16 bytes a pixel), the hit distances (HitAt, 4 bytes a pixel) and two glossy
+// holds (HoldAt, 4 bytes a pixel; build 58), each over the view rect's pixels in rows. The output (u1, the game form):
+// half4 a pixel of the SSR texture.
 // samples_pitch: the rates, the smooth pixels' (bits 0-1), the rough's below kReflectRougher (bits 2-3), the rougher's
 // (bits 24-25): 0 every frame, 1 every other in a checkerboard, 2 one frame in four (a 2 x 2 block's pixels in turn), 3
 // one in eight (a 2 x 4 block's); one traced hit (else two) for the smooth (bit 4), the rough (bit 5), the rougher (bit
@@ -188,7 +190,12 @@ void AddReflection(uint2 offset, float4 value) {
 // quarter of the rays a history holds before its pixel stands alone (0: no filter); bit 31: the game's motion vectors
 // bound (t13: the add-on's, at the composite; a moving object's history follows them).
 static const float kReflectCutoff = 0.4, kReflectRougher = 0.6;
-static const uint kCountAt = 0, kWorkedAt = 4, kPrevAt = 16, kListAt = kPrevAt + 128;
+static const uint kCountAt = 0, kWorkedAt = 4, kPrevAt = 16, kMotionAt = kPrevAt + 128, kListAt = kMotionAt + 144;
+// The glossy parts' own motion this frame (build 59; the log's, GlossyMotionLog), 36 words at kMotionAt: the pixels by
+// their own motion in bins of 0.25 render pixels (words 0-31, the last 7.75 and more); those whose hold is 0.5 or more
+// (32, hit distance 0); the sum of their forms' share of build 55's, 256 the whole (33); those without the last view
+// (34); and 65536 plus the frame's low 16 bits (35, Begin's).
+static const uint kMotionBins = 32, kMotionHeld = 32, kMotionHeldSum = 33, kMotionUnkept = 34, kMotionFrame = 35;
 static const uint kTraced = 1u << 16;  // in a history's third word: the pixel traces this frame
 static const float kYoungRays = 2;     // a history holding fewer rays traces every frame
 
@@ -242,7 +249,10 @@ bool LastPixelByMotion(uint2 offset, out float2 last_pixel) {
 // (RememberView's, kPrevAt) saw that point had it held still. False where the last view was not kept; `own` 0 where no
 // motion vectors are bound or the game marks the pixel still (`last_pixel` then the camera's alone). Both jittered
 // since build 58, so a still surface reads about 0 (build 57's up to a pixel, its kStillPixels 1.5 and kMovingPixels 4).
-static const float kStillPixels = 0.5, kMovingPixels = 1.5;
+// Build 59 (session 91: build 58's 0.5 and 1.5 held the form through the sway as Cloud stands after a run, 0.15-1 pixel
+// a frame on the blade, which RR keeps clean all the way, build 56): from 1.5 pixels, build 55's form fully held from
+// 2.25 (kHoldMax), wholly this frame from 3.
+static const float kStillPixels = 1.5, kMovingPixels = 3;
 bool OwnMotion(uint2 offset, float3 translated, out float own, out float2 last_pixel) {
   own = 0;
   float expected;
@@ -403,7 +413,11 @@ float4 ReflectRay(uint2 offset, out float hit) {
 
 #if REFLECT_BEGIN
 
-[numthreads(1, 1, 1)] void Begin() { ScreenProbes.Store4(kCountAt, uint4(0, ProbesWork() ? 1 : 0, 0, 0)); }
+[numthreads(1, 1, 1)] void Begin() {
+  ScreenProbes.Store4(kCountAt, uint4(0, ProbesWork() ? 1 : 0, 0, 0));
+  [unroll] for (uint i = 0; i < 8; ++i) ScreenProbes.Store4(kMotionAt + i * 16, uint4(0, 0, 0, 0));
+  ScreenProbes.Store4(kMotionAt + 128, uint4(0, 0, 0, 0x10000u | (rays_and_frame >> 16)));
+}
 
 #elif REFLECT_CLASSIFY
 
@@ -742,6 +756,25 @@ static const uint kRayGroupsWide = 1024;
 // through the turn.
 static const float kHoldMax = 2, kHoldStep = 1.0 / 16;
 uint HoldAt(uint parity) { return HitAt() + ReflectPixels() * (4 + parity * 4); }
+// A glossy pixel's own motion and form into the frame's counts (kMotionAt; build 59): an atomic a bin a wave.
+void CountMotion(bool kept, float own, float form) {
+  const uint bin = kept ? min(uint(own * 4), kMotionBins - 1) : kMotionUnkept;
+  bool counted = false;
+  [loop] while (!counted) {
+    const uint first = WaveReadLaneFirst(bin);
+    if (bin == first) {
+      const uint n = WaveActiveCountBits(true);
+      if (WaveIsFirstLane()) ScreenProbes.InterlockedAdd(kMotionAt + first * 4, n);
+      counted = true;
+    }
+  }
+  const uint held = WaveActiveCountBits(form >= 0.5);
+  const uint share = WaveActiveSum(uint(round(form * 256)));
+  if (WaveIsFirstLane()) {
+    if (held > 0) ScreenProbes.InterlockedAdd(kMotionAt + kMotionHeld * 4, held);
+    if (share > 0) ScreenProbes.InterlockedAdd(kMotionAt + kMotionHeldSum * 4, share);
+  }
+}
 float HeldMotion(uint2 offset, float3 translated, uint frame) {
   float own;
   float2 last;
@@ -756,6 +789,7 @@ float HeldMotion(uint2 offset, float3 translated, uint frame) {
     if (age == 1 || age == 2) hold = max(hold, f16tof32(word) - kHoldStep);
   }
   ScreenProbes.Store(HoldAt(write) + ReflectIndex(offset) * 4, ((frame & 0xFFFFu) << 16) | f32tof16(hold));
+  CountMotion(kept, own, saturate(hold));
   return saturate(hold);
 }
 [numthreads(64, 1, 1)] void ReflectRrChar(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
