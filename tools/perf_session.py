@@ -99,6 +99,31 @@ def game_in_front():
         kernel32.CloseHandle(handle)
 
 
+def bring_game_to_front():
+    """Restores the game's window if minimized and puts it in front (session 93: the Claude app took the front while
+    a capture ran). True when the game is in front after."""
+    out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME}", "/NH", "/FO", "CSV"], capture_output=True,
+                         text=True).stdout
+    pids = {int(line.split('","')[1]) for line in out.splitlines() if line.lower().startswith(f'"{GAME}"')}
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value in pids and user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd) > 0:
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(each, 0)
+    for hwnd in found:
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+    time.sleep(0.3)
+    return game_in_front()
+
+
 def game_running():
     out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME}", "/NH"], capture_output=True, text=True).stdout
     return GAME in out.lower()
