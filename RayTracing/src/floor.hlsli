@@ -88,7 +88,7 @@ float3 FloorAt(float3 world, uint channel = 0) {
 }
 
 // Compact worklist after the floor's cells & sums in the same u9 buffer (probes.hlsl PixelLight -> PixelLightExtra):
-// count at kPixelListCountAt (16 bytes), packed (x | y<<15 | channel<<30) at kPixelListAt.
+// count at kPixelListCountAt (16 bytes), packed (x | y<<15 | channel<<30 | a prop's detail pixel<<31) at kPixelListAt.
 static const uint kFloorBytes = 16 + kFloorCells * 112;
 static const uint kPixelListCountAt = kFloorBytes;
 static const uint kPixelListAt = kFloorBytes + 16;

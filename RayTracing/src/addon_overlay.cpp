@@ -131,6 +131,10 @@ void OnReshadeOverlay(effect_runtime*) {
                    : g_rr_contact.load(std::memory_order_relaxed) == 1 ? ", the environment's contact)"
                    : g_rr_contact.load(std::memory_order_relaxed) == 2 ? ", the characters' contact)"
                                                                         : ")");
+        if (g_props_key != 0)
+          line += std::string(g_props_as_environment.load(std::memory_order_relaxed) ? ", props as the environment"
+                                                                                      : ", props as the characters") +
+                  " [" + KeyName(g_props_key) + "]";
         if (g_rr_form_key != 0) line += "   " + KeyName(g_rr_form_key);
         ImGui::TextUnformatted(line.c_str());
       } else if (g_rr_effects != 0 && g_rr_form_key != 0) {

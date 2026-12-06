@@ -4,10 +4,17 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
-- **Installed in the game:** build 53 (see `git log`) since 2026-12-05, with session 86's ini (session 85's with the
-  bounce cache on, `BounceCache=1`, `RrFormHits=1`, `RrCharacterHits=2`, its test key `BounceCacheKey=226`; its
-  `DumpFolder` for session 86 and its capture sequence build 53's form against build 52's, A/B/A/B of 1500 presents;
-  Tier 2 on since session 85). Install record and undo: `..\README.md`.
+- **Installed in the game:** build 54 (see `git log`) since 2026-12-05, with session 87's ini (session 86's with
+  `PropsAsEnvironment=1` and its test key `PropsKey=227`; its `DumpFolder` for session 87 and its capture sequence
+  build 54's form against build 53's, `props_env` 1 and 0, A/B/A/B of 1500 presents). Install record and undo:
+  `..\README.md`.
+- **Build 54:** the characters alone in their own pass (`PropsAsEnvironment`): a prop's pixels (the bar's stools, the
+  palm and its pot, the umbrella, the lanterns: 28% of that pass's pixels on 8760) take the environment's rays, which
+  RR averages as it does the walls', instead of the characters' 24 tests, 12 far lookups and 3 rays. Offline at the
+  bar the pixel light 3.58 ms against 4.16 (the characters' pass 1.58 against 2.21), the characters' light and skin's
+  noise exactly as before, the props nearer the path-traced reference (a 32 px block off by 0.16 at the median
+  against 0.20, 0.45 at the 90th against 0.67). The characters' instances carry 1 in their contribution to the hit
+  group index, which no ray here reads otherwise. `docs/plan.md`, "The characters' pass" and "Build 54".
 - **Build 53:** the bounce cache (`BounceCache`, AMD's GI-1.0 world cache, NVIDIA's SHaRC): the RR form's rays end at
   an environment hit with the light a hash table of cells on the surfaces holds there (one cosine ray a cell a frame,
   mixed at 1/32), so the environment's pass and the reflections trace one hit (`RrFormHits=1`) and the characters'
@@ -65,8 +72,13 @@ name, a build or session number) and read only the part you need.
 - **Tier 2 is on by default** (session 85): the lamps the game never shadows get ours too. The man's missing floor
   shadow that held it back is our soft area sampling of the lamps' 25 cm sources, which fades the far part of a long
   thin shadow as a path tracer does; the game's shadow maps draw it dark to the end (`docs/plan.md`, "Session 85").
-- **Next:** the characters' and detail pixels' own pass, now the largest of ours at the bar (2.0 ms of 9.2 in session
-  86: the characters' contact about 0.9, their 24 open tests about 0.6).
+- **Next:** session 87 at The Hold's bar, build 54's in-game checks (`docs/plan.md`, "The characters' pass", check
+  5): our GPU time at the rail at least 0.3 ms a present lower by the capture sequence's A/B/A/B (`tools/step_costs.py`),
+  and the stools, the palm and its pot as the camera turns (`../FF7RebirthMods/tools/orbit_session.py --toggle
+  props=227`): no blotches or crawl on them.
+- **The characters' pass, what is left (2026-12-05):** 24 tests 1.28 ms, 12 far lookups 0.49, 3 traced directions
+  with the rest 0.42 on 8760 (before build 54); fewer of any raise skin's noise (build 49's sweep), the tests in two
+  rounds save 8-14% for a bias in the contact (left out), and the characters' BLASes built for fast tracing save 3%.
 - **The bar's offline scene (8760)** cuts its masked plants since 2026-12-05 (`KalmScene::CaptureMasks`); its numbers
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".

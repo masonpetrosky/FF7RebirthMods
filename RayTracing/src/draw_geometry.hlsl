@@ -319,7 +319,9 @@ static const uint kFrontCounterClockwise = 0x2;
     Instances.Store4(index * 64 + 16 * r,
                      asuint(float4(rows[0][r], rows[1][r], rows[2][r], rows[3][r] + translation[r])));
   Instances.Store(index * 64 + 48, ok ? id_mask : 0);  // InstanceID, InstanceMask (0: never hit)
-  Instances.Store(index * 64 + 52, kFrontCounterClockwise << 24);  // contribution 0; the game's winding
+  // The game's winding; the contribution to the hit group index (no ray here uses hit groups) 1 on a character's
+  // instance, 0 on a prop's (scene_rays.hlsli, DynamicSurfaceKind).
+  Instances.Store(index * 64 + 52, (kFrontCounterClockwise << 24) | (character ? 1u : 0u));
   Instances.Store2(index * 64 + 56, a.zw);             // the BLAS
   // A section's mesh record, at its InstanceID: its first triangle's UV soup slot and its mask's record (0: opaque);
   // and its albedo record beside it (stage 4).

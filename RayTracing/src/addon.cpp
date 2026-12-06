@@ -235,6 +235,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_bounce_cache.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "chr_hits") {
     *out = static_cast<int>(g_rr_character_hits.load(std::memory_order_relaxed));
+  } else if (name == "props_env") {
+    *out = g_props_as_environment.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "detail_rays") {
     *out = static_cast<int>(g_rr_detail_rays.load(std::memory_order_relaxed));
   } else if (name == "rough_one_hit") {
@@ -309,6 +311,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_bounce_cache = value != 0;
   } else if (name == "chr_hits") {
     g_rr_character_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
+  } else if (name == "props_env") {
+    g_props_as_environment = value != 0;
   } else if (name == "detail_rays") {
     g_rr_detail_rays = static_cast<uint32_t>(std::clamp(value, 0, 15));
   } else if (name == "rough_one_hit") {
@@ -576,6 +580,13 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     g_rr_hits = on ? 1u : 2u;
     Log(reshade::log::level::info, on ? "RR form: the bounce cache, one traced hit (build 53)."
                                       : "RR form: no bounce cache, two traced hits (build 52).");
+  }
+  static bool props_key_down = false;
+  if (KeyPressed(g_props_key, props_key_down)) {
+    const bool on = !g_props_as_environment.load(std::memory_order_relaxed);
+    g_props_as_environment = on;
+    Log(reshade::log::level::info, on ? "Characters' pass: the characters alone, the props the environment's (build 54)."
+                                      : "Characters' pass: the characters and props (build 53).");
   }
   static bool face_shadows_key_down = false;
   if (KeyPressed(g_face_shadows_key, face_shadows_key_down)) {
@@ -1169,6 +1180,8 @@ void Initialize(HMODULE module) {
   g_bounce_cache = ReadIniInt(L"BounceCache", 1) != 0;
   g_rr_character_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterHits", 2), 1, 2));
   g_bounce_cache_key = std::clamp(ReadIniInt(L"BounceCacheKey", 0), 0, 255);
+  g_props_as_environment = ReadIniInt(L"PropsAsEnvironment", 1) != 0;
+  g_props_key = std::clamp(ReadIniInt(L"PropsKey", 0), 0, 255);
   g_rr_rough_one_hit = ReadIniInt(L"RrRoughOneHit", 1) != 0;
   g_rr_ao_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrAoRays", 1), 1, 16));
   g_emissive_reflections = ReadIniInt(L"EmissiveReflections", 1) != 0;

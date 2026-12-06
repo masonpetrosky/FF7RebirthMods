@@ -477,12 +477,13 @@ float GuideFineShare(SurfaceRays s, uint k) {
   }
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
-  uint rays = max(rays_and_frame & 0xFFu, 1u);
+  uint rays = max(rays_and_frame & 0x7Fu, 1u);
   const uint frame = rays_and_frame >> 16, character_rays = (rays_and_frame >> 8) & 15u,
              reach_code = (rays_and_frame >> 12) & 7u;
   float reach = 0;
 #if !PIXEL_GUIDED && !GATHER_TAG
   const bool floor_on = (rays_and_frame & 0x8000u) != 0;
+  const bool characters_only = (rays_and_frame & 0x80u) != 0;
   float open = 0;
   uint channel = 0;
   const bool detail_on = (samples_pitch & 1u) != 0;
@@ -491,7 +492,8 @@ float GuideFineShare(SurfaceRays s, uint k) {
   const uint diag = (samples_pitch >> 16) & 0x3Fu;
   uint shown = 0;
   if (character_rays > 0 || reach_code > 0 || floor_on) {
-    const bool character = IsCharacterSurface(s.surface);
+    const uint kind = DynamicSurfaceKind(s.surface);
+    const bool character = characters_only ? kind == 2 : kind != 0;
     const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface;
     shown = character ? 1 : detail_on && DetailPixel(pixel, device_z, s.normal, to_camera, normal_cos) ? 2 : 0;
     if (shown != 0) {
@@ -504,8 +506,11 @@ float GuideFineShare(SurfaceRays s, uint k) {
 #else
   // Game form (NO_REACH=1): classify character & detail pixels and compact them into kPixelListAt for PixelLightExtra
   // (detail from the front, characters from the back) so pass 1 runs pure 1-ray environment warps and pass 2 runs pure
-  // 2-ray detail warps and pure 4-ray character warps with zero mixed-ray divergence.
-  uint rays = max(rays_and_frame & 0xFFu, 1u);
+  // 2-ray detail warps and pure 4-ray character warps with zero mixed-ray divergence. rays_and_frame bit 7 (build 54):
+  // the characters alone take the characters' form, a prop's pixels the environment's (its rays, its floor channel 0;
+  // no fit sample, as its bake is the game's light on a movable thing): RR keeps the history of what stands still.
+  uint rays = max(rays_and_frame & 0x7Fu, 1u);
+  const bool characters_only = (rays_and_frame & 0x80u) != 0;
   const uint frame = rays_and_frame >> 16, character_rays = (rays_and_frame >> 8) & 15u,
              reach_code = (rays_and_frame >> 12) & 7u;
   const bool floor_on = (rays_and_frame & 0x8000u) != 0;
@@ -517,7 +522,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
   float open = 0;
   uint channel = 0;
   uint shown = 0;
-  bool defer = false;
+  bool defer = false, prop = false;
   SurfaceRays s = (SurfaceRays)0;
   if (valid) {
     if ((diag & 48u) != 0) {
@@ -527,7 +532,9 @@ float GuideFineShare(SurfaceRays s, uint k) {
     } else {
       s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
       if (character_rays > 0 || reach_code > 0 || floor_on) {
-        const bool character = IsCharacterSurface(s.surface);
+        const uint kind = DynamicSurfaceKind(s.surface);
+        const bool character = characters_only ? kind == 2 : kind != 0;
+        prop = characters_only && kind == 1;
         const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface;
         shown = character ? 1 : detail_on && DetailPixel(pixel, device_z, s.normal, to_camera, normal_cos) ? 2 : 0;
         if (character) channel = 1;
@@ -547,7 +554,9 @@ float GuideFineShare(SurfaceRays s, uint k) {
     uint d_base = 0;
     if (WaveIsFirstLane() && d_lanes > 0) ScreenProbes.InterlockedAdd(kPixelListCountAt, d_lanes, d_base);
     d_base = WaveReadLaneFirst(d_base);
-    if (defer_detail) ScreenProbes.Store(kPixelListAt + (d_base + d_before) * 4, id.x | (id.y << 15));
+    // Bit 31: a prop's detail pixel (build 54), which gives the floor's fit no sample.
+    if (defer_detail)
+      ScreenProbes.Store(kPixelListAt + (d_base + d_before) * 4, id.x | (id.y << 15) | (prop ? 0x80000000u : 0u));
     const uint c_lanes = WaveActiveCountBits(defer_char), c_before = WavePrefixCountBits(defer_char);
     uint c_base = 0;
     if (WaveIsFirstLane() && c_lanes > 0) ScreenProbes.InterlockedAdd(kPixelListCountAt + 4, c_lanes, c_base);
@@ -642,7 +651,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
     // the fit went onto the cell's other pixels).
     const float4 bake = EnvironmentIrradianceB[pixel];
     uint cell_i;
-    if (!met_dynamic && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && bake.a != 0 &&
+    if (!met_dynamic && !prop && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && bake.a != 0 &&
         pre_exposure > 0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
       const float3 diff = clamp(bake.rgb / pre_exposure - irradiance, -kFloorClamp, kFloorClamp);
       if (all(isfinite(diff))) {
@@ -697,7 +706,8 @@ float GuideFineShare(SurfaceRays s, uint k) {
   const uint slot = idx < detail_count ? idx : (max_pixels - 1u - (idx - detail_count));
   const uint packed = ScreenProbes.Load(kPixelListAt + slot * 4);
   const uint2 id = uint2(packed & 0x7FFFu, (packed >> 15) & 0x7FFFu);
-  const uint channel = packed >> 30;
+  const uint channel = (packed >> 30) & 1u;
+  const bool prop = (packed >> 31) != 0;  // a prop's detail pixel (build 54): no fit sample
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;
   const float device_z = Depth.Load(int3(pixel, 0));
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
@@ -707,7 +717,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
   const uint detail_rays = (samples_pitch >> 2) & 15u;
   const uint rays = channel == 0 && detail_rays > 0 ? detail_rays
                   : character_rays > 0              ? character_rays
-                                                    : max(rays_and_frame & 0xFFu, 1u);
+                                                    : max(rays_and_frame & 0x7Fu, 1u);
   // Only moving characters (channel != 0, with their own floor channel 1) use reach=100 cm cascade far-field;
   // static detail pixels share the environment's reach=0 integrator and floor channel 0 so edges/rivets/poles never
   // pick up the cascades' +33-73% indoor bias or outline adjacent walls/floors.
@@ -742,7 +752,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
   float fit_open = 0;
   bool fit_skip = false;
   // The fit's samples: a 4 x 4 stride turning a frame.
-  const bool fit_here = floor_on && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u);
+  const bool fit_here = floor_on && !prop && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u);
   if (far_average) {
     // Build 49 (the characters' contact: a body closes many of its own directions). The light is the open share times
     // the far field's mean over the open directions plus the closed share times what the closed ones meet, each part

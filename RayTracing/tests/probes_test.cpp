@@ -2486,6 +2486,7 @@ int main(int argc, char** argv) {
       uint32_t hits = 2;     // the hits a ray shades (the add-on's RrHits)
       uint32_t open_tests = 0;  // the directions asked whether they are open (details bits 28-31 x 4; 0: 2 x lookups)
       uint32_t more = 0;        // further details bits: kAddonDetail, the add-on's detail pixels (its DetailBits)
+      bool characters_only = false;  // the characters alone in their pass, the props the environment's (build 54)
     };
     // The add-on's detail pixels (addon_passes.cpp, DetailBits, at the ini's defaults): RrDetailRays 2 (bits 2-5),
     // RrDetailNormal 0.95 (bits 8-15, 242; the tests' 0 is 0.8, fewer of them).
@@ -2519,7 +2520,21 @@ int main(int argc, char** argv) {
                                  0, kAddonDetail},
                                 {"the add-on's form, no contact", "addon0", 0, true, false, 3, 3, 0, 2, 0, kAddonDetail},
                                 {"the add-on's form, 12 tests", "addon3t12", 0, true, false, 3, 3, 3, 2, 12,
-                                 kAddonDetail}};
+                                 kAddonDetail},
+                                {"the add-on's form, the characters alone in their pass", "addon3chars", 0, true, false, 3,
+                                 3, 3, 2, 0, kAddonDetail, true},
+                                // Which pixels take the characters' pass (details bit 1: 500 a character's, 1000 a
+                                // detail pixel's), with the props and without; the add-on's form without the contact
+                                // and the floor, as the reference sees the scene (the environment alone), with the props
+                                // and without (tools/props_reference.py).
+                                {"which pixels: the characters and props", "kindall", 0, false, false, 3, 3, 3, 2, 0,
+                                 kAddonDetail | 2u},
+                                {"which pixels: the characters alone", "kindchars", 0, false, false, 3, 3, 3, 2, 0,
+                                 kAddonDetail | 2u, true},
+                                {"the add-on's form, no contact or floor", "addon0nf", 0, false, false, 3, 3, 0, 2, 0,
+                                 kAddonDetail},
+                                {"the add-on's form, no contact or floor, the characters alone", "addon0nfchars", 0, false,
+                                 false, 3, 3, 0, 2, 0, kAddonDetail, true}};
     if (!images.empty()) {  // which pixels the means below hold: 1 a character's or prop's, 2 skin, 3 the environment's
       std::vector<float> kinds(pixels * 3, 0.0f);
       for (size_t k = 0; k < who.size(); ++k)
@@ -2554,7 +2569,7 @@ int main(int argc, char** argv) {
                 auto* b = static_cast<Between*>(c);
                 b->list->EndQuery(b->queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
               },
-              &between);
+              &between, 0, v.characters_only);
           ff7rt::compute::UavBarrier(list);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 2);
           if (v.floor) ff7rt::probes::RecordFloor(list, gi, f == 0);
@@ -4135,6 +4150,7 @@ int main(int argc, char** argv) {
       uint32_t details;
       bool cache = false;  // the bounce cache, its update timed apart
       uint32_t extra_hits = 0;  // the characters' pass's hits (0: `hits`; the add-on's RrCharacterHits)
+      bool characters_only = false;  // the characters alone in their pass, the props the environment's (build 54)
     };
     const uint32_t kGame = (3u << 26) | (3u << 22) | (2u << 2) | (242u << 8);
     const PlCase pl_cases[] = {
@@ -4142,6 +4158,17 @@ int main(int argc, char** argv) {
         {"pl_game_cache", 2, 3, 3, true, kGame, true},
         {"pl_game_cache_1h", 1, 3, 3, true, kGame, true},
         {"pl_game_cache_1h_c2", 1, 3, 3, true, kGame, true, 2},
+        // The characters' pass in parts (build 53's form; "The characters' pass", docs/plan.md): its 24 tests to 12, its
+        // 12 far lookups to 4 (24 tests still), its 3 traced closed directions to 1, their hits' lamps off, the contact
+        // off, the far field off (the plain branch: 3 rays to the reach); and build 54's, the characters alone in it.
+        {"pl_c_t12", 1, 3, 3, true, kGame | (3u << 28), true, 2},
+        {"pl_c_f4_t24", 1, 3, 3, true, (kGame & ~(15u << 22)) | (1u << 22) | (6u << 28), true, 2},
+        {"pl_c_f4_t8", 1, 3, 3, true, (kGame & ~(15u << 22)) | (1u << 22), true, 2},
+        {"pl_c_r1", 1, 1, 3, true, kGame, true, 2},
+        {"pl_c_nolamps", 1, 3, 3, true, kGame | (2u << 16), true, 2},
+        {"pl_c_contact0", 1, 3, 3, true, kGame & ~(1u << 27), true, 2},
+        {"pl_c_nofar", 1, 3, 3, true, kGame | (8u << 16), true, 2},
+        {"pl_c_chars", 1, 3, 3, true, kGame, true, 2, true},  // the characters alone in their pass
         {"pl_game_nosun", 2, 3, 3, true, kGame | (1u << 16)},
         {"pl_game_nolamps", 2, 3, 3, true, kGame | (2u << 16)},
         {"pl_game_nocasc", 2, 3, 3, true, kGame | (8u << 16)},
@@ -4197,7 +4224,7 @@ int main(int argc, char** argv) {
                 auto* s = static_cast<Stamp*>(p);
                 s->list->EndQuery(s->queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
               },
-              &stamp, c.extra_hits);
+              &stamp, c.extra_hits, c.characters_only);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 2);
           if (c.floor) ff7rt::probes::RecordFloor(list, gi, false);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 3);

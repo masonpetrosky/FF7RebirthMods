@@ -233,6 +233,11 @@ inline std::atomic<uint32_t> g_rr_character_hits{2};
 // BounceCacheKey (tests: 226, VK_OEM_102, on no US keyboard, in the test sessions' ini): build 53's form (the cache, one
 // hit) against build 52's (no cache, two hits), for an orbit or capture A/B by one key.
 inline int g_bounce_cache_key = 0;
+// PropsAsEnvironment (build 54, docs/plan.md "The characters' pass"): the characters alone (skinned draws) take the
+// characters' and detail pixels' own pass, a prop's pixels the environment's rays (RR keeps the history of what stands
+// still); PropsKey (tests: 227, an OEM key on no US keyboard) switches it.
+inline std::atomic<bool> g_props_as_environment{true};
+inline int g_props_key = 0;
 inline std::atomic<bool> g_rr_rough_one_hit{true};
 inline std::atomic<uint32_t> g_rr_ao_rays{1};
 inline std::atomic<bool> g_emissive_reflections{true};

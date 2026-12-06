@@ -66,7 +66,9 @@ bool TraceCameraToNear(inout RayQuery<RAY_FLAG_NONE> query, float3 surface) {
 // Exact character/prop surface classification: traces only dynamic instances (kDynamic = 0x04) in [d - 10, d + 10],
 // letting hardware RT cores skip all static environment instances on the ~90% of pixels not on a character. Only when
 // a dynamic triangle is hit at t_dyn does it verify no static surface (kStatic = 0x02) lies closer in [d - 10, t_dyn].
-bool IsCharacterSurface(float3 surface) {
+// 0: neither; 1: a prop; 2: a character (a skinned draw: its instance's contribution to the hit group index 1,
+// draw_geometry.hlsl BatchInstances).
+uint DynamicSurfaceKind(float3 surface) {
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float distance = length(surface - camera);
   RayDesc ray;
@@ -76,7 +78,8 @@ bool IsCharacterSurface(float3 surface) {
   ray.TMax = distance + 10.0;
   RayQuery<RAY_FLAG_NONE> dyn;
   TraceScene(dyn, ray, 0x04u);
-  if (dyn.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+  if (dyn.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return 0;
+  const uint kind = (dyn.CommittedInstanceContributionToHitGroupIndex() & 1u) != 0 ? 2 : 1;
   ray.TMax = dyn.CommittedRayT();
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> env;
   env.TraceRayInline(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x02u, ray);
@@ -88,5 +91,7 @@ bool IsCharacterSurface(float3 surface) {
       break;
     }
   }
-  return env.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+  return env.CommittedStatus() != COMMITTED_TRIANGLE_HIT ? kind : 0;
 }
+
+bool IsCharacterSurface(float3 surface) { return DynamicSurfaceKind(surface) != 0; }

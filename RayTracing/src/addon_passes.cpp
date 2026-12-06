@@ -551,7 +551,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
                   auto* b = static_cast<Between*>(c);
                   g_manager.NextPassTiming(b->list, &b->data->work, ff7rt::capture::Manager::kGiExtra);
                 },
-                &between, g_rr_character_hits.load(std::memory_order_relaxed));
+                &between, g_rr_character_hits.load(std::memory_order_relaxed),
+                g_props_as_environment.load(std::memory_order_relaxed));
             if (with_floor) {  // the floor for the next frame
               g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiFloor);
               ff7rt::probes::RecordFloor(list, pixel_in, false);

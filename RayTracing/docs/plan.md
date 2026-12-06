@@ -2018,6 +2018,64 @@ The checks (today = build 52's two hits without the cache; 9367's runs in `captu
      recordings: a soft patch on the pillar beside the wall lantern a few percent darker with the cache.
    The cache is the default since (`BounceCache=1`, `RrFormHits=1` in the code and the shipped ini).
 
+*The characters' pass (brief, 2026-12-05, after session 86).* The characters' and detail pixels' own pass
+(PixelLightExtra) is the largest of ours at the bar: 2.0-2.09 ms of 9.2 in session 86, 2.23 ms offline on 8760. Cut
+it without more noise on skin and without moving anything further from the path-traced reference. Checks, offline on
+8760 (`tools/run_f8760.sh --day-lamps captures/lights_f8760`):
+1. Cost (`--rr-profile`, build 53's form: one hit and the cache, the characters' two): the characters' pass at least
+   20% cheaper, the pixel light as a whole cheaper.
+2. The characters (`--character-flares 64`): their light within 0.5% of today's, skin's noise at the median, 90th and
+   99th within 1.05x.
+3. Whatever changes form is no further from the reference (contact and floor off, as the reference sees the scene):
+   ours over the reference by the sum and by 32 px blocks, the median and 90th |off|.
+4. The suite under GBV passes; the baseline differs only where expected.
+5. In game (session 87): our GPU time at the bar's rail lower by at least 0.3 ms a present (the capture sequence's
+   A/B/A/B by the new toggle); nothing that changed form blotches or crawls as the camera turns (an orbit by its key);
+   the user's eye.
+Where its time goes (`--rr-profile` cases `pl_c_*`, each against `pl_game_cache_1h_c2`, 2.23 ms;
+`captures/f8760_runs/chars/`):
+- 12 tests fewer (`pl_c_t12`) -0.62 ms, 8 lookups fewer (`pl_c_f4_t24`) -0.33, 16 tests and 8 lookups fewer
+  (`pl_c_f4_t8`) -1.21, 2 traced directions fewer (`pl_c_r1`) -0.25, the hits' lamps off -0.09, the contact off
+  (`pl_c_contact0`) -0.58, the far form off (`pl_c_nofar`: 3 rays to the reach, no far field) -1.82. So a test costs
+  0.053 ms, a far lookup 0.041: the 24 tests 1.28 ms, the 12 lookups 0.49, the 3 traced directions with the rest 0.42.
+- The tests' alpha test costs nothing: every candidate forced opaque, 2.217 ms against 2.230 (a diagnostic, since
+  removed).
+- The characters' BLASes built for fast tracing rather than a fast build (`PREFER_FAST_TRACE`, still refit): 2.17 ms
+  against 2.23, 3%, not worth the longer builds in game; with them the first frame's builds needed more than the
+  tests' 128 MB of scratch and every character was left out until that was raised.
+- The tests in two rounds (every third direction first, the other 16 only where those 8 disagree): -0.35 ms
+  (-14%), but skin's noise 1.05x, 1.04x and 1.11x and the characters' light +0.6% (a small closure the first 8 miss
+  counts as open); stopping only where all 8 are open, -0.19 ms (-8%), skin's noise up to 1.05x, the same +0.6%.
+  Left out: a bias in the characters' contact for 8%.
+- The pass took every pixel within 10 cm of a character or prop (IsCharacterSurface): the props too (the palm by the
+  rail, its pot, the stools, the umbrella, the lanterns), 97,600 of its 351,876 pixels on 8760 (28%). The characters'
+  form exists for what moves (RR keeps little history of it: session 74's faces); a prop that stands still is RR's to
+  average as the walls are, and the environment's rays (no cascades past a reach) are the nearer the reference.
+
+*Build 54 (2026-12-05): the characters alone in their pass.* A character's instance (a skinned draw: Cloud with his
+sword, the townspeople, a hat) carries 1 in its contribution to the hit group index (draw_geometry.hlsl
+BatchInstances; no ray here is TraceRay's, every one an inline RayQuery, so nothing else reads it), and PixelLight's
+classification (scene_rays.hlsli `DynamicSurfaceKind`: 0 neither, 1 a prop, 2 a character) sends a prop's pixels to
+the environment's rays: its own ray with the cache, its floor channel 0 (the environment's), and no fit sample (its
+bake is the game's light on a movable thing), nor from a prop's detail pixels in the second pass (bit 31 of the
+pixel list's entry). Setting `PropsAsEnvironment` (default 1), `PropsKey` (tests: 227), the capturer's toggle
+`props_env`; RecordPixelLight's `characters_only` (rays_and_frame bit 7; the rays a pixel now at most 127). The
+reflections keep IsCharacterSurface as before. Results (`captures/f8760_runs/chars/`):
+1. Cost: the pixel light 3.58 ms against 4.16, the characters' pass 1.58 against 2.21 (-29%), the environment's
+   1.67 against 1.61 (it now has the props' pixels): passed.
+2. The characters: their light the same (the sum 1.000x, every pixel 1.000x), skin's noise 0.062/0.103/0.178 as
+   before: passed. (The props' light with the contact and the floor 1.014x today's; their noise now the environment's,
+   a ray a pixel.)
+3. The props against the reference (`tools/props_reference.py`, contact and floor off): their sum 1.004 against 0.933,
+   in 206 blocks of 32 px the median |off| 0.161 against 0.198 and the 90th 0.449 against 0.674 (the 10th, 50th, 90th
+   percentiles -0.310, +0.017, +0.359 against -0.352, -0.099, +0.674): nearer, passed. Which is which
+   (`captures/f8760_runs/chars/img/which.png`, white the characters, grey the props): the people, Cloud's sword and
+   the hat are characters; the palm, its pot, the stools, the umbrella, the potted trees and the lanterns are props.
+4. The suite under GBV: all 28 pass, each printing what its baseline printed (its tests run the characters' pass
+   as before; build 54's form is the profile's `pl_c_chars` and the flares' `addon3chars`): passed.
+A limit: a prop that moves (a door, a mug in a hand: a rigid mesh, not skinned) now has the environment's rays, whose
+noise RR averages less where it moves; none in these captures.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").
