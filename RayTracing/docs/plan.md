@@ -2520,6 +2520,69 @@ new lines and one reported line that moved by 0.001 (the RR form's light with th
 +0.000): the test jumps the game's frame count between its runs, and the cache's clock no longer ages cells across
 those jumps.
 
+*Session 96 (2026-12-06, build 62 008e1d9 and NPC Motion 21f1673 with its reset log; the bar where the save loads,
+`captures/session96`).* Check 3 FAILED, and it found the cause. Two runs of the menu sequence (`settle1`, `settle2`),
+tiles more than 5% off the frame before: at rest 16% and 11%; 0.3 and 0.6 s after Esc the menu's fade; then c120 47%
+and 46%, c240 21% and 23%, c480 14% and 14%. The level holds (the mean 0.99-1.02x): the light is patchy, not brighter.
+The log of each:
+- The game resets Ray Reconstruction's history at the menu's opening and at its close, two frames each time (the
+  camera cuts to the menu's stage and back).
+- At the close (`settle1`: Esc 57.78 s, the reset 58.10 s) our scene fits again only 0.6 s after the reset (58.70 s;
+  `settle2` 0.66 s): build 61 takes the menu's stage out of our scene only once the game has not drawn it for 24 frames,
+  and until then our rays meet it in the hall. So Ray Reconstruction starts its new history on the game's light under
+  the fade-in, and ours replaces it 0.6 s later with no reset: the denoiser mixes one signal's history into the other's.
+- `reset1`, at rest with no menu: Ray Reconstruction switched off and on (F13: its history reset, our light
+  untouched): 35% 0.3 s after, 28% at 0.6 s, 22% at 1.2 s, 18% at 2.4 s, 16% at 4.8 s, against 13% at rest. A clean
+  reset settles faster than the menu's (22% against 47% at the same frame count), so the mix is most of it, and Ray
+  Reconstruction's own restart the rest.
+Build 62's cache is not it: the offline test had already shown an emptied cache costs little.
+
+*The world's light kept through the menu (brief, 2026-12-06; build 63 and NPC Motion).* After the menu the picture
+should be the one before it at once: the world is the same, the camera is where it was, and our light's own histories
+are kept (builds 50-62). Two parts:
+- NPC Motion keeps the world's Ray Reconstruction history through the menu. A second Ray Reconstruction feature, made
+  at the first camera cut (a run of the game's resets). At a cut, the feature in use is kept with its last camera and
+  the new view goes to the other one, reset as the game asks; at a cut whose new camera is the kept one's (every
+  matrix entry within 1e-4, the translation within 1 mm), the run's frames go to the other feature, reset, and the kept
+  history resumes at the first frame after the run, with no reset. The menu's feature is never resumed: each menu starts afresh. Both are
+  dropped when the game makes its DLSS anew or Ray Reconstruction is switched off; `RayReconstructionKeepView=0` in
+  the ini keeps one feature and today's resets. NPC Motion exports the count of the game's cuts (`FF7NM_CameraCuts`).
+- Our add-on takes the menu's stage out at the cut. Each present it reads that count; at a cut that ends a view our
+  scene did not fit (the newest judgement read: not fit), every complete group in our scene that the base pass drew
+  since the cut before and never where ours fit leaves it at once (build 61's absent), and only a base pass find
+  recorded after the cut brings it back (the finds of the frames before it are read a few frames late). Groups the
+  base pass did not draw in that view (out of view, in the shadow passes alone) stay: the base pass's surveys come
+  only every ~60 frames outside a watch, so "drawn since the cut before" and not "drawn in the last 64 frames". Build 61's 24-frame rule stays for the rest (no NPC Motion; a group
+  that goes without a cut). The first frame after the game's two reset frames is lit by ours, and resumes the history
+  of the frame before the menu.
+Checks:
+1. Offline, NPC Motion (`rr_test`, NGX and the game's own Ray Reconstruction on this PC): view A's input a fine
+   checkerboard of light (2 x 2 pixel cells, 0.8 and 1.2 of the mean 0.5) under noise stronger than it (each pixel
+   +-50% a frame; no jitter, the pattern fixed to the render's pixels) for 40 frames, a cut to a darker plain view B
+   5 m away (mean 0.2) for 20 frames, a cut back to A: the first frame after the run within 0.05 of 0.5 (B's light
+   not in it), its pattern (the checkerboard's contrast in the output) at least 0.9x the frame before the cut with the
+   view kept and at most 0.7x with `RayReconstructionKeepView=0` (a reset); the log says the history resumed; the
+   second feature's video memory printed. (First written as the noise's RMS at most 0.7x a reset's: that failed at
+   0.78x and measured nothing, as Ray Reconstruction's spatial pass takes most of the noise out in one frame; a
+   pattern only a history resolves is what a kept history shows.)
+2. Offline, our add-on (`keep_test` E, the bar's capture 8760): a cut after the menu's frames (chain 2075's groups
+   drawn, not fit) with the chain out of the frames: every one of its groups in our scene out at once; none back in
+   the 20 frames after (the earlier frames' finds read meanwhile); back by the base pass's next survey once drawn
+   again, nothing built; a cut after frames that fit takes nothing out.
+3. Both suites with no message (ours under GBV); our baseline the same but the lines this adds.
+4. In game (session 97, the bar where the save loads, session 96's sequence): 1.2 s after Esc the tiles more than 5%
+   off at most 1.5x the share between two frames at rest, in two runs; the log: the stage left at the cut, our scene
+   fit from the first frames after it, and Ray Reconstruction resumed the history of the frame before the menu.
+
+*Build 63's offline result (2026-12-06).* Check 1 passed: the pattern 0.183 after 40 frames of A (0.4 in the input);
+the first frame after the cut back 0.184 with the view kept, 0.001 with one feature reset; the level 0.503 and 0.491;
+the log's "a second feature ... for the views a camera cut keeps" and "its history resumes after the cut"; the second
+feature 464 MB of video memory (1920x1080 -> 3840x2160). Check 2 passed (`keep_test` E2 and E5b): a cut after frames
+that fit took nothing out; at the cut after chain 2075 left the frames all 12 of its groups in our scene out at once,
+no other, the scene's environment instances 17680 then 7357, none back in the 20 frames after, back 2 frames after
+being drawn again, nothing built.
+Check 3 passed: the suite under GBV, 28 tests, no message; the baseline the same but keep's two new lines, the manager's window line (the cuts' counts added) and one reported figure of probes' bounce cache (+0.021 to +0.020 at the 90th percentile, code build 63 does not touch: the cache's inserts are unordered on the GPU). NPC Motion is FF7RebirthMods 7709357.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

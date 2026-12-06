@@ -497,6 +497,12 @@ int main(int argc, char** argv) {
     check(marked(others) == others.size(), "E2: a group the game draws where ours fit not marked so");
     check(marked(leaving) == 0, "E2: a group of chain 2075's (out of the frames) marked drawn where ours fit");
     check(manager.absent_groups() == out_of_scene(leaving), "E2: a group the game draws left our scene");
+    // Build 63: a camera cut after frames that fit takes nothing out.
+    const uint32_t absent2 = manager.absent_groups();
+    const uint32_t cut2 = manager.NoteCut();
+    std::printf("  a camera cut after them: %u groups out at it, groups out %u (before it %u)\n", cut2,
+                manager.absent_groups(), absent2);
+    check(cut2 == 0 && manager.absent_groups() == absent2, "E2: a camera cut after frames that fit took a group out");
 
     // E3 (the menu opened again): chain 2075 back in the frames, the depth 5% farther. Its groups back in our scene by
     // the base pass's next survey with nothing built, still not marked, and they stay (drawn, though our rays meet them
@@ -591,6 +597,49 @@ int main(int argc, char** argv) {
     check(environment == with_all, "E5: the scene's environment instances not as in E1");
     check(s5b.groups_new == s5.groups_new && s5b.first_builds == s5.first_builds && s5b.blas_built == s5.blas_built,
           "E5: something built again");
+
+    // E5b (build 63: the menu closed at a camera cut): chain 2075 out of the frames, the cut given at the present of the
+    // first frame without it (as the add-on reads NPC Motion's count, after NoteFit): every group of it in our scene out
+    // at once, no other; none back in the 20 frames after, while the base pass's finds of the frames before the cut are
+    // read; then drawn again: back by the base pass's next survey, nothing built.
+    drop(g2075);
+    frames.Run();
+    const auto s6 = manager.stats();
+    const size_t in_before = leaving.size() - out_of_scene(leaving);
+    const uint32_t cut = manager.NoteCut();
+    const size_t out_at_cut = out_of_scene(leaving);
+    const uint32_t absent_at_cut = manager.absent_groups();
+    const uint32_t environment_before = environment;
+    for (int i = 0; i < 20; ++i) frames.Run();
+    const size_t out_after = out_of_scene(leaving);
+    const uint32_t environment_after = environment;
+    const auto s6b = manager.stats();
+    frames.more_games.push_back(&g2075);
+    int back6 = 0;
+    while (out_of_scene(leaving) != 0 && back6 < 200) {
+      frames.Run();
+      ++back6;
+    }
+    for (int i = 0; i < 20; ++i) frames.Run();
+    const auto s6c = manager.stats();
+    std::printf("E5b, a camera cut as chain 2075 leaves the frames (the depth 5%% farther, not fit): out at the cut %u "
+                "groups (of its %zu, %zu in our scene before), groups out %u; 20 frames on its out %zu (back %llu), the "
+                "scene's environment instances %u then %u; drawn again: back after %d frames (back %llu), out 20 frames "
+                "on %zu; %s\n",
+                cut, leaving.size(), in_before, absent_at_cut, out_after,
+                static_cast<unsigned long long>(s6b.groups_back - s6.groups_back), environment_before,
+                environment_after, back6, static_cast<unsigned long long>(s6c.groups_back - s6b.groups_back),
+                out_of_scene(leaving), built(s6, s6c).c_str());
+    check(in_before == leaving.size() && cut == leaving.size() && out_at_cut == leaving.size() &&
+              absent_at_cut == leaving.size(),
+          "E5b: chain 2075's groups not all out at the cut, or another group out");
+    check(out_after == leaving.size() && s6b.groups_back == s6.groups_back,
+          "E5b: a group back within 20 frames of the cut (a find of a frame before it)");
+    check(environment_after < with_all, "E5b: the scene's environment instances not fewer after the cut");
+    check(back6 <= 60 + kSightingSlack + 4 && out_of_scene(leaving) == 0 && manager.absent_groups() == 0,
+          "E5b: chain 2075's groups not back by the base pass's next survey once drawn again");
+    check(s6c.groups_new == s6.groups_new && s6c.first_builds == s6.first_builds && s6c.blas_built == s6.blas_built,
+          "E5b: something built again");
 
     // E6: the pause menu's guard. The same groups drawn with the capture's depth until marked drawn where ours fit,
     // then out of the frames again with the depth 5% farther, as in E4 (as the world's groups in the menu, nearer than

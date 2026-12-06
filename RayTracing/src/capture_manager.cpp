@@ -1630,10 +1630,12 @@ std::vector<std::string> Manager::Report() {
       fit_drawn += g.fit_drawn;
     }
     snprintf(line, sizeof(line),
-             "Groups the game draws no more: out of our scene now %u (this window left %llu, back %llu; left out of "
+             "Groups the game draws no more: out of our scene now %u (this window left %llu, %llu of them at the "
+             "game's %llu camera cuts, back %llu; left out of "
              "scenes %llu, per scene and group); drawn where ours fit %u of %zu; fit judgements read %llu, "
              "environment instances they named %llu; the base pass watched (surveyed every frame) %s.",
-             absent, d(n.groups_absent, o.groups_absent), d(n.groups_back, o.groups_back),
+             absent, d(n.groups_absent, o.groups_absent), d(n.groups_cut, o.groups_cut),
+             d(n.camera_cuts, o.camera_cuts), d(n.groups_back, o.groups_back),
              d(n.scene_groups_absent, o.scene_groups_absent), fit_drawn, groups_.size(), d(n.fit_read, o.fit_read),
              d(n.fit_names, o.fit_names), frame_ <= watch_until_ ? "now" : "not now");
     lines.push_back(line);

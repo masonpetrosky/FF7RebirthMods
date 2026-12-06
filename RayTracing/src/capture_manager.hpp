@@ -428,8 +428,10 @@ class Manager {
     // table past the region's room (counted per scene and group).
     uint64_t scene_groups_left_out = 0;
     // Build 61: groups that left our scene (the game draws them no more) and came back; scenes they were left out of
-    // (per scene and group); fit judgements read and the environment instances they named.
+    // (per scene and group); fit judgements read and the environment instances they named. Build 63: camera cuts
+    // given (NoteCut), and of the groups that left those that left at one.
     uint64_t groups_absent = 0, groups_back = 0, scene_groups_absent = 0, fit_read = 0, fit_names = 0;
+    uint64_t camera_cuts = 0, groups_cut = 0;
     uint64_t draws_other_view = 0, sections_pending = 0, sections_prior = 0, checks_sun_scene = 0, checks_own_scene = 0;
     uint64_t checks_no_scene = 0;
     // Draws of the shadow passes processed; draws of a character already taken in their frame (the shadow passes and
@@ -499,6 +501,13 @@ class Manager {
     uint32_t count = 0;
   };
   void NoteFit(const FitJudgement& judgement);
+  // Build 63 (docs/plan.md, "The world's light kept through the menu"): the game cut its camera (NPC Motion's
+  // FF7NM_CameraCuts moved on), given at the present of the cut's first frame, after NoteFit. Where the newest judgement
+  // read did not fit (the view the cut ends: the pause menu), every group in our scene that the base pass drew since the
+  // cut before and never where ours fit (the menu's stage) leaves our scene at once, and only a base pass find recorded
+  // after the cut brings it back (the finds of the frames before it are read a few frames late). Groups the base pass
+  // did not draw in that view (out of view, in the shadow passes alone) stay. Returns how many left.
+  uint32_t NoteCut();
   uint32_t absent_groups();
   bool CopyOf(uint64_t fingerprint, PassKind kind, uint32_t array, uint32_t* offset, uint32_t* bytes);
   bool Ready(uint64_t fingerprint);  // a complete generation is in use
@@ -719,6 +728,7 @@ class Manager {
     // frame it judged, and while a watch runs the base pass finds the group every frame since); the judgements read
     // that named it.
     bool absent = false, fit_drawn = false;
+    uint64_t absent_from = 0;  // build 63: out at a cut, a base pass find recorded before this frame does not bring it back
     static constexpr uint32_t kDrawnFrames = 16;
     uint64_t drawn_at[kDrawnFrames] = {};
     uint32_t drawn_next = 0;
@@ -1384,6 +1394,8 @@ class Manager {
   Layout layouts_[kLayouts];
   uint32_t scene_serial_ = 0;
   uint64_t last_unfit_ = 0, watch_from_ = 0, watch_until_ = 0, last_fit_record_ = ~0ull;
+  uint32_t last_verdict_ = 0;  // build 63: the newest judgement's read (NoteFit), 0 fits
+  uint64_t last_cut_ = 0;      // build 63: frame_ at the last NoteCut
   static constexpr uint32_t kSurveyedFrames = 64;
   uint64_t surveyed_[kSurveyedFrames] = {};
   uint32_t surveyed_next_ = 0;

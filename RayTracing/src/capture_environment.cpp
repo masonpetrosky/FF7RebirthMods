@@ -856,7 +856,7 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     }
     if (s.kind == PassKind::kBase && g.drawn_at[(g.drawn_next + Group::kDrawnFrames - 1) % Group::kDrawnFrames] != s.frame)
       g.drawn_at[g.drawn_next++ % Group::kDrawnFrames] = s.frame;  // build 61: drawn in the frame the survey was recorded
-    if (s.kind == PassKind::kBase && g.absent) {  // build 61: the game draws it again
+    if (s.kind == PassKind::kBase && g.absent && s.frame >= g.absent_from) {  // build 61: the game draws it again
       g.absent = false;
       ++stats_.groups_back;
       Note("Group " + Hex(g.fingerprint) + " back in our scene: the game draws it again.");
@@ -1158,6 +1158,7 @@ void Manager::NoteFit(const FitJudgement& j) {
   std::lock_guard lock(mutex_);
   if (j.record == last_fit_record_) return;  // read already (no judgement since)
   last_fit_record_ = j.record;
+  last_verdict_ = j.verdict;
   ++stats_.fit_read;
   // Its frame in ours: it was judged a few frames ago, and kept its frame's low 32 bits.
   const uint64_t judged = frame_ - static_cast<uint32_t>(static_cast<uint32_t>(frame_) - j.frame);
@@ -1222,6 +1223,7 @@ void Manager::NoteFit(const FitJudgement& j) {
     const uint64_t b = g.found_frame[kB];
     if (b != 0 && frame_ - b <= kAbsentFrames) continue;
     g.absent = true;
+    g.absent_from = 0;
     ++stats_.groups_absent;
     Note("Group " + Hex(g.fingerprint) + " left our scene: the game has drawn it " +
          (b == 0 ? std::string("never") : "last " + std::to_string(frame_ - b) + " frames ago") +
@@ -1229,6 +1231,29 @@ void Manager::NoteFit(const FitJudgement& j) {
          std::to_string(frame_ - g.named_judged) + " frames ago, instance " + std::to_string(g.named_instance) +
          "); never drawn in a view ours fit.");
   }
+}
+
+uint32_t Manager::NoteCut() {
+  std::lock_guard lock(mutex_);
+  ++stats_.camera_cuts;
+  const uint64_t since = last_cut_;  // the view the cut ends began with the cut before (its first frame's, recorded)
+  last_cut_ = frame_;
+  if (last_fit_record_ == ~0ull || last_verdict_ == 0) return 0;  // no judgement read yet, or the view before fit
+  uint32_t left = 0;
+  for (auto& [fp, g] : groups_) {
+    if (g.fit_drawn || g.absent || g.active.stage != Stage::kComplete) continue;
+    uint64_t drawn = 0;
+    for (const uint64_t f : g.drawn_at) drawn = std::max(drawn, f);
+    if (drawn == 0 || drawn + 1 < since) continue;  // not drawn in the view the cut ends
+    g.absent = true;
+    g.absent_from = frame_;
+    ++stats_.groups_absent;
+    ++stats_.groups_cut;
+    ++left;
+    Note("Group " + Hex(g.fingerprint) + " left our scene at a camera cut: the base pass drew it " +
+         std::to_string(frame_ - drawn) + " frames before, never in a view ours fit.");
+  }
+  return left;
 }
 
 void Manager::SetKeep(uint32_t unseen_frames, uint32_t free_percent) {

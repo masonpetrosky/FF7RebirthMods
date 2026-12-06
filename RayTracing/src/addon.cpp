@@ -783,6 +783,32 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     if (ff7rt::scene_fit::ReadNamed(&named))
       g_manager.NoteFit({named.record, named.verdict, named.serial, named.frame, named.names, ff7rt::scene_fit::kGridY});
   }
+  // Build 63: the game's camera cuts, as NPC Motion counts them (its FF7NM_CameraCuts: a run of DLSS evaluations with
+  // the game's history reset, the pause menu's opening and its close one each), read at the present of a cut's first
+  // frame: a cut out of a view ours did not fit takes the groups only that view showed out of our scene at once
+  // (Manager::NoteCut), so the first frame after the menu is lit by ours. Without NPC Motion, build 61's rule alone.
+  if (g_manager_ready) {
+    using CutsFn = unsigned long long (*)();
+    static CutsFn cuts_of = nullptr;
+    static bool looked = false;
+    static unsigned long long cuts_seen = 0;
+    if (!looked) {
+      looked = true;
+      if (const HMODULE npc = GetModuleHandleW(L"FF7RebirthNpcMotion.addon64"))
+        cuts_of = reinterpret_cast<CutsFn>(GetProcAddress(npc, "FF7NM_CameraCuts"));
+      Log(reshade::log::level::info, cuts_of != nullptr
+                                         ? "The game's camera cuts from NPC Motion (FF7NM_CameraCuts)."
+                                         : "No camera cuts from NPC Motion (not loaded, or a build before 2026-12-06).");
+      if (cuts_of != nullptr) cuts_seen = cuts_of();
+    }
+    if (cuts_of != nullptr) {
+      const unsigned long long cuts = cuts_of();
+      if (cuts != cuts_seen) {
+        cuts_seen = cuts;
+        g_manager.NoteCut();
+      }
+    }
+  }
   // Build 59: with GlossyMotionLog, a line a frame of the glossy parts' own motion and form (8 frames late).
   if (g_glossy_motion_log) {
     static uint32_t motion_logged = 0xFFFFFFFFu;
