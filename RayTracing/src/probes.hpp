@@ -153,11 +153,14 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
 // probes.hlsl, PixelLightExtra; 0: their rays alone, as before). `before_extra(context)`, if given, is called between
 // the two dispatches of the split form (the characters' and detail pixels' own pass, PixelLightExtra, after it): the
 // add-on times them apart. `characters_only` (build 54): the characters alone (skinned draws) take the characters'
-// rays and reach, a prop's pixels the environment's.
+// rays and reach, a prop's pixels the environment's. `details` bit 7 (tests): a hair pixel (G-buffer B's shading model)
+// where our scene's camera ray finds no character taken as a character's. `diag_pass` (tests): bits 16-21 in both passes
+// (0), the environment's alone (1) or the characters' alone (2).
 void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
                       D3D12_GPU_VIRTUAL_ADDRESS out = 0, uint32_t character_rays = 0, uint32_t character_reach = 0,
                       bool with_floor = false, uint32_t details = 0, void (*before_extra)(void*) = nullptr,
-                      void* context = nullptr, uint32_t extra_hits = 0, bool characters_only = false);
+                      void* context = nullptr, uint32_t extra_hits = 0, bool characters_only = false,
+                      uint32_t diag_pass = 0);
 // The bake's level, our shape (docs/plan.md, stage 6; floor.hlsli, probes.hlsl FloorUpdate): after RecordPixelLight
 // with_floor (which adds the floor and, where SampleGI's bake is in B, its own fit's sums), each world cell's floor set
 // from them for the next frame; `fresh`: the floor taken afresh.

@@ -2620,6 +2620,18 @@ the run goes on extends it (`Manager::NoteCutGoesOn`). keep_test E5b now draws c
 as the game does, and passes (all 12 out, none back in 20 frames, back 3 frames after being drawn again); with the
 rule as it was (back from the cut's own present) it fails as session 99 did: all 12 back within the 20 frames.
 
+*Session 100 (2026-12-06, build 63b and NPC Motion 99e5787, `captures/session100`).* Two menu runs, the same each: the
+menu's stage left our scene at the close's cut and stayed out ("left our scene at a camera cut: the base pass drew it
+6 frames before, never in a view ours fit", no "back in our scene" after), Ray Reconstruction's history resumed ("the
+cut is back to the view kept 325 evaluations before (its camera within 0, 0 cm, 1 frames after the cut's with no camera
+read): its history of 3000 frames resumes", the second 8321 frames), and our scene fit 0.18 and 0.19 s after the cut
+without stopping again. The light after the menu against `rest` before it, the share of 120 px tiles off by over 5%
+(scratch `tilemap.py`): the A/A floor (`bar` against `rest`, 2.7 s apart) 10% and 12%; after the close run 1 c120 13%,
+c240 12%, c480 16%; run 2 c060 12%, c120 12%, c240 15%, c480 14% (session 99: c060 68%, c120 44%, c240 22%). The tiles
+still off are where people moved (Cloud's outline as he turns at the close, the man with the bottle, the bar's
+customers); the floor and walls, session 99's broad blotches, match. Check 4 passes (c120 within 1.5x the floor): the
+soft, patchy light after the pause menu is fixed.
+
 *The hair sparkles (the user's photo, 2026-12-06).* The user photographed white specks on the dark hair of the man in
 the brown sweater in the group by the plants left of the bar (the save's view). Session 96's frames have them: 1-3
 specks on his hair in most frames, 20-50 nits on hair of about 1 nit, 2-5 pixels across at 4K, at other places each

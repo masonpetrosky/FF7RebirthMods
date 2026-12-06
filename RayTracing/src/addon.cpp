@@ -259,6 +259,10 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_emissive_k.load(std::memory_order_relaxed));
   } else if (name == "rr_diag") {
     *out = static_cast<int>(g_rr_diag.load(std::memory_order_relaxed));
+  } else if (name == "diag_pass") {
+    *out = static_cast<int>(g_rr_diag_pass.load(std::memory_order_relaxed));
+  } else if (name == "hair_kind") {
+    *out = g_rr_hair_kind.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "rr_white") {
     *out = g_rr_white.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "rr_far") {
@@ -346,6 +350,10 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_emissive_k = static_cast<uint32_t>(std::clamp(value, 0, 255));
   } else if (name == "rr_diag") {
     g_rr_diag = static_cast<uint32_t>(std::clamp(value, 0, 63));
+  } else if (name == "diag_pass") {
+    g_rr_diag_pass = static_cast<uint32_t>(std::clamp(value, 0, 2));
+  } else if (name == "hair_kind") {
+    g_rr_hair_kind = value != 0;
   } else if (name == "rr_white") {
     g_rr_white = value != 0;
   } else if (name == "rr_far") {

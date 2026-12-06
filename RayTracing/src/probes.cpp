@@ -678,7 +678,7 @@ void RecordPixelGuided(ID3D12GraphicsCommandList* list, const gi::LightInputs& i
 void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
                       D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t character_rays, uint32_t character_reach,
                       bool with_floor, uint32_t details, void (*before_extra)(void*), void* context,
-                      uint32_t extra_hits, bool characters_only) {
+                      uint32_t extra_hits, bool characters_only, uint32_t diag_pass) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
   const bool split = out == 0 && (character_rays > 1 || character_reach > 0) && (details & 2u) == 0;
   const uint64_t pixels = uint64_t{in.width} * in.height;
@@ -688,10 +688,13 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
   const bool do_split = split && g_floor != nullptr;
   p.rays = std::max(1u, std::min(rays, 127u)) | (characters_only ? 0x80u : 0u) |
            (std::min(character_rays, 15u) << 8) | (std::min(character_reach, 7u) << 12) | (with_floor ? 0x8000u : 0u);
-  // PixelLight's detail pixels + bits 2-5 detail_rays + bit 6 + bits 16-21 diag + bits 22-25 the far field's lookups +
-  // bit 26 the environment's first hop meeting the characters and props too, bit 27 the characters' (build 49), bits
-  // 28-31 the characters' open directions' tests over 4 (build 49; 0: twice the far field's lookups)
-  p.samples_pitch = details & 0xFFFFFF7Fu;
+  // PixelLight's detail pixels + bits 2-5 detail_rays + bit 6 + bit 7 hair the characters' + bits 16-21 diag + bits 22-25
+  // the far field's lookups + bit 26 the environment's first hop meeting the characters and props too, bit 27 the
+  // characters' (build 49), bits 28-31 the characters' open directions' tests over 4 (build 49; 0: twice the far
+  // field's lookups). The diag bits in one pass alone (diag_pass): the characters' pass gets its own samples_pitch.
+  constexpr uint32_t kDiagBits = 0x3Fu << 16;
+  p.samples_pitch = diag_pass == 2 ? details & ~kDiagBits : details;
+  const uint32_t extra_details = diag_pass == 1 ? details & ~kDiagBits : details;
   Bind(list, p, g_constants_last, out, (with_floor || do_split) ? g_floor->GetGPUVirtualAddress() : 0);
   if (do_split) {
     list->SetPipelineState(g_pixel_begin);
@@ -706,6 +709,8 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
     if (before_extra != nullptr) before_extra(context);
     const uint32_t groups = static_cast<uint32_t>((pixels + 63) / 64);
     list->SetPipelineState((extra_hits != 0 ? extra_hits : hits) <= 1 ? g_pixel_extra1 : g_pixel_extra);
+    if (extra_details != p.samples_pitch)  // gi::PackLightConstants' word 20
+      list->SetComputeRoot32BitConstant(kConstants, extra_details, 20);
     list->Dispatch(std::min(groups, kPixelExtraGroupsWide), (groups + kPixelExtraGroupsWide - 1) / kPixelExtraGroupsWide,
                    1);
     compute::UavBarrier(list);

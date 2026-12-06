@@ -338,6 +338,12 @@ inline int g_rr_detail_view_key = 0;
 // PixelLight term-isolation diagnostics (tests, CaptureSequence toggle rr_diag=0..63): bit 0 no sun, 1 no lamps,
 // 2 no sky, 3 no cascades, 4 copy bake through Mode::kOurs, 5 zero light through Mode::kOurs.
 inline std::atomic<uint32_t> g_rr_diag{0};
+// Which of the RR form's two passes g_rr_diag acts in (tests, CaptureSequence toggle diag_pass): 0 both, 1 the
+// environment's alone (PixelLight), 2 the characters' alone (PixelLightExtra); the hair sparkles of 2026-12-06.
+inline std::atomic<uint32_t> g_rr_diag_pass{0};
+// Hair pixels (G-buffer B's shading model) where our scene's camera ray finds no character taken as a character's
+// (tests, CaptureSequence toggle hair_kind=1; RecordPixelLight's details bit 7).
+inline std::atomic<bool> g_rr_hair_kind{false};
 // The RR form's character and detail rays each its own white noise as before build 40 (tests, CaptureSequence toggle
 // rr_white=1; build 40 spreads a pixel's rays over the hemisphere: surface_rays.hlsli, RayDirectionStratified).
 inline std::atomic<bool> g_rr_white{false};

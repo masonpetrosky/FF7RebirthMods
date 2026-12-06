@@ -355,6 +355,7 @@ MadeAtSampleGi g_reflections_made = {"our reflections", "the game's reflections 
 uint32_t DetailBits(bool characters) {
   uint32_t bits = (g_rr_diag.load(std::memory_order_relaxed) & 0x3Fu) << 16;
   if (g_rr_white.load(std::memory_order_relaxed)) bits |= 0x40u;
+  if (g_rr_hair_kind.load(std::memory_order_relaxed)) bits |= 0x80u;
   bits |= (g_rr_contact.load(std::memory_order_relaxed) & 3u) << 26;
   if (!characters) return bits;
   if (g_rr_far_on.load(std::memory_order_relaxed))
@@ -557,7 +558,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
                   g_manager.NextPassTiming(b->list, &b->data->work, ff7rt::capture::Manager::kGiExtra);
                 },
                 &between, g_rr_character_hits.load(std::memory_order_relaxed),
-                g_props_as_environment.load(std::memory_order_relaxed));
+                g_props_as_environment.load(std::memory_order_relaxed),
+                g_rr_diag_pass.load(std::memory_order_relaxed));
             if (with_floor) {  // the floor for the next frame
               g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiFloor);
               ff7rt::probes::RecordFloor(list, pixel_in, false);

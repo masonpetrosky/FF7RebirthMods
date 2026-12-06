@@ -2668,22 +2668,25 @@ int main(int argc, char** argv) {
     };
     const uint32_t pitch = sample.width();
     const std::vector<uint8_t> gb = ff7rt::test::ReadFile(argv[6]);
-    // The characters' and props' pixels the tests' scene holds (kind 0, skin 1), and every 16th of the environment's
-    // (kind 2: what RR keeps history of, the noise it averages away; build 41's change leaves it alone).
+    // The characters' and props' pixels the tests' scene holds (kind 0, skin 1, hair 3: Unreal's shading models 3 and
+    // 7, the hair sparkles of 2026-12-06), and every 16th of the environment's (kind 2: what RR keeps history of, the
+    // noise it averages away; build 41's change leaves it alone).
     std::vector<uint32_t> who;
     std::vector<uint8_t> kind;
     for (size_t p = 0; p < pixels; ++p)
       if (fits[p] && !facing.empty() && facing[p * 3 + 1] > 1.5f) {
         who.push_back(static_cast<uint32_t>(p));
-        kind.push_back(p * 4 + 3 < gb.size() && (gb[p * 4 + 3] & 15u) == 3u ? 1 : 0);
+        const uint32_t model = p * 4 + 3 < gb.size() ? gb[p * 4 + 3] & 15u : 0u;
+        kind.push_back(model == 3u ? 1 : model == 7u ? 3 : 0);
       } else if (fits[p] && p % 16 == 0) {
         who.push_back(static_cast<uint32_t>(p));
         kind.push_back(2);
       }
-    std::printf("character flares: %zu pixels of characters and props (%zu skin), %zu of the environment's, %u frames "
-                "each\n",
+    std::printf("character flares: %zu pixels of characters and props (%zu skin, %zu hair), %zu of the environment's, "
+                "%u frames each\n",
                 static_cast<size_t>(std::count_if(kind.begin(), kind.end(), [](uint8_t k) { return k != 2; })),
                 static_cast<size_t>(std::count(kind.begin(), kind.end(), 1)),
+                static_cast<size_t>(std::count(kind.begin(), kind.end(), 3)),
                 static_cast<size_t>(std::count(kind.begin(), kind.end(), 2)), character_flares);
     ID3D12QueryHeap* queries = nullptr;
     const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 3, 0};
@@ -2704,6 +2707,8 @@ int main(int argc, char** argv) {
       uint32_t open_tests = 0;  // the directions asked whether they are open (details bits 28-31 x 4; 0: 2 x lookups)
       uint32_t more = 0;        // further details bits: kAddonDetail, the add-on's detail pixels (its DetailBits)
       bool characters_only = false;  // the characters alone in their pass, the props the environment's (build 54)
+      uint32_t extra_hits = 0;  // the characters' own hits (the add-on's RrCharacterHits; 0: `hits`)
+      bool bounce = false;      // the bounce cache (build 52; the add-on's BounceCache)
     };
     // The add-on's detail pixels (addon_passes.cpp, DetailBits, at the ini's defaults): RrDetailRays 2 (bits 2-5),
     // RrDetailNormal 0.95 (bits 8-15, 242; the tests' 0 is 0.8, fewer of them).
@@ -2751,11 +2756,30 @@ int main(int argc, char** argv) {
                                 {"the add-on's form, no contact or floor", "addon0nf", 0, false, false, 3, 3, 0, 2, 0,
                                  kAddonDetail},
                                 {"the add-on's form, no contact or floor, the characters alone", "addon0nfchars", 0, false,
-                                 false, 3, 3, 0, 2, 0, kAddonDetail, true}};
+                                 false, 3, 3, 0, 2, 0, kAddonDetail, true},
+                                // Today's form (build 63's ini: one traced hit and the bounce cache, the characters'
+                                // two, 3 rays, 12 lookups, the contact, the props as the environment) and its terms
+                                // left out, for the hair sparkles (2026-12-06).
+                                {"today's form (build 63)", "today", 0, true, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2,
+                                 true},
+                                {"today's, the hits' sun off", "todaynosun", 1, true, false, 3, 3, 3, 1, 0, kAddonDetail,
+                                 true, 2, true},
+                                {"today's, the hits' lamps off", "todaynolamps", 2, true, false, 3, 3, 3, 1, 0,
+                                 kAddonDetail, true, 2, true},
+                                {"today's, the sky off", "todaynosky", 4, true, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2,
+                                 true},
+                                {"today's, the far field off", "todaynofar", 8, true, false, 3, 3, 3, 1, 0, kAddonDetail,
+                                 true, 2, true},
+                                {"today's, without the floor", "todaynofloor", 0, false, false, 3, 3, 3, 1, 0,
+                                 kAddonDetail, true, 2, true},
+                                {"today's, without the bounce cache", "todaynocache", 0, true, false, 3, 3, 3, 1, 0,
+                                 kAddonDetail, true, 2, false},
+                                {"today's, each ray its own white noise", "todaywhite", 0, true, true, 3, 3, 3, 1, 0,
+                                 kAddonDetail, true, 2, true}};
     if (!images.empty()) {  // which pixels the means below hold: 1 a character's or prop's, 2 skin, 3 the environment's
       std::vector<float> kinds(pixels * 3, 0.0f);
       for (size_t k = 0; k < who.size(); ++k)
-        for (int c = 0; c < 3; ++c) kinds[size_t{who[k]} * 3 + c] = kind[k] == 2 ? 3.0f : kind[k] == 1 ? 2.0f : 1.0f;
+        for (int c = 0; c < 3; ++c) kinds[size_t{who[k]} * 3 + c] = kind[k] == 3 ? 4.0f : kind[k] == 2 ? 3.0f : kind[k] == 1 ? 2.0f : 1.0f;
       WritePfm(images + "_flares_kind.pfm", width, height, kinds);
     }
     double game_sum = 0;
@@ -2765,6 +2789,7 @@ int main(int argc, char** argv) {
         continue;
       const size_t n = who.size();
       std::vector<float> values(size_t{character_flares} * n);
+      ff7rt::probes::SetBounceCache(v.bounce, true);
       bool ok = true;
       double ms = 0, extra_ms = 0;
       for (uint32_t f = 0; f < 32 + character_flares && ok; ++f) {
@@ -2786,7 +2811,7 @@ int main(int argc, char** argv) {
                 auto* b = static_cast<Between*>(c);
                 b->list->EndQuery(b->queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
               },
-              &between, 0, v.characters_only);
+              &between, v.extra_hits, v.characters_only);
           ff7rt::compute::UavBarrier(list);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 2);
           if (v.floor) ff7rt::probes::RecordFloor(list, gi, f == 0);
@@ -2809,8 +2834,8 @@ int main(int argc, char** argv) {
       }
       if (!ok) continue;
       // Per pixel: its median over the frames, its mean, its spread; per pixel frame its ratio to that median.
-      double past[3][3] = {}, light_past4[3] = {}, light_sum[3] = {}, frames_n[3] = {};
-      std::vector<double> noise[3];
+      double past[4][3] = {}, light_past4[4] = {}, light_sum[4] = {}, frames_n[4] = {};
+      std::vector<double> noise[4];
       std::vector<float> share4(images.empty() ? 0 : pixels * 3, 0.0f), spread(share4.size(), 0.0f),
           means(share4.size(), 0.0f);
       std::vector<float> column(character_flares);
@@ -2833,7 +2858,7 @@ int main(int argc, char** argv) {
         for (float x : column) {
           sum += x;
           sq += double(x) * x;
-          for (int t = 0; t < 3; ++t) {
+          for (int t = 0; t < 4; ++t) {
             if ((t == 0 && kind[k] == 2) || (t > 0 && kind[k] != t)) continue;
             if (x > 2 * med) past[t][0] += 1;
             if (x > 4 * med) {
@@ -2862,10 +2887,10 @@ int main(int argc, char** argv) {
       std::printf("  %s: the characters' light %.4fx the add-on's; the pixel light pass %.3f ms (the characters' and "
                   "detail pixels' own %.3f)\n",
                   v.what, game_sum > 0 ? total / game_sum : 0.0, ms, extra_ms);
-      for (int t = 0; t < 3; ++t)
+      for (int t = 0; t < 4; ++t)
         std::printf("    %s: pixel frames past 2x their median %.3f%%, 4x %.3f%%, 8x %.3f%%; the light past 4x %.1f%%; "
                     "each pixel's noise %.3f at the median, %.3f at the 90th, %.3f at the 99th\n",
-                    t == 0 ? "all of them" : t == 1 ? "skin" : "the environment",
+                    t == 0 ? "all of them" : t == 1 ? "skin" : t == 2 ? "the environment" : "hair",
                     100 * past[t][0] / std::max(1.0, frames_n[t]),
                     100 * past[t][1] / std::max(1.0, frames_n[t]), 100 * past[t][2] / std::max(1.0, frames_n[t]),
                     100 * light_past4[t] / std::max(1e-9, light_sum[t]), Percentile(noise[t], 0.5),
@@ -2876,6 +2901,7 @@ int main(int argc, char** argv) {
         WritePfm(images + "_mean_" + v.file + ".pfm", width, height, means);
       }
     }
+    ff7rt::probes::SetBounceCache(false, true);  // the later parts without it
   }
   // "ReSTIR GI for the RR form" (docs/plan.md, stage 6): its steps (A: the reservoir and shading alone, which must be
   // the RR form's light; B: temporal reuse; C: and spatial; C without the permutation), each from a fresh buffer over

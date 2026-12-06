@@ -434,6 +434,13 @@ float GuideFineShare(SurfaceRays s, uint k) {
   return sum > 0 ? GuideWeight(s, k) / sum : 0.25;
 }
 #endif
+// What the camera sees at a pixel (DynamicSurfaceKind's: 0 the environment, 1 a prop, 2 a character); samples_pitch bit 7
+// (tests, hair_kind=1; the hair sparkles of 2026-12-06): a hair pixel (G-buffer B's shading model) where our scene's
+// camera ray finds nothing of ours taken as a character's.
+uint PixelSurfaceKind(SurfaceRays s) {
+  const uint kind = DynamicSurfaceKind(s.surface);
+  return kind == 0 && s.hair && (samples_pitch & 0x80u) != 0 ? 2u : kind;
+}
 [numthreads(8, 8, 1)] void PixelLight(uint3 id : SV_DispatchThreadID, uint t : SV_GroupIndex) {
 #if PIXEL_GUIDED
   {
@@ -492,7 +499,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
   const uint diag = (samples_pitch >> 16) & 0x3Fu;
   uint shown = 0;
   if (character_rays > 0 || reach_code > 0 || floor_on) {
-    const uint kind = DynamicSurfaceKind(s.surface);
+    const uint kind = PixelSurfaceKind(s);
     const bool character = characters_only ? kind == 2 : kind != 0;
     const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface;
     shown = character ? 1 : detail_on && DetailPixel(pixel, device_z, s.normal, to_camera, normal_cos) ? 2 : 0;
@@ -532,7 +539,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
     } else {
       s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
       if (character_rays > 0 || reach_code > 0 || floor_on) {
-        const uint kind = DynamicSurfaceKind(s.surface);
+        const uint kind = PixelSurfaceKind(s);
         const bool character = characters_only ? kind == 2 : kind != 0;
         prop = characters_only && kind == 1;
         const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface;
