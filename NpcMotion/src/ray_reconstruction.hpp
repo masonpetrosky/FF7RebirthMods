@@ -55,8 +55,11 @@ void Trace(int lines);
 void TraceMarker(const char* what);
 
 // From the DLSS hook in place of the game's evaluation: true when Ray Reconstruction ran (the game's call is then
-// skipped), false to leave this frame to the game's super resolution. `pre_exposure` is the value the hook passes.
-bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float pre_exposure, const Matrices* matrices);
+// skipped), false to leave this frame to the game's super resolution. `pre_exposure` is the value the hook passes;
+// `camera_now`, whether `matrices` were read this frame (at a character draw before the evaluation) or are an earlier
+// frame's: a camera cut's decision waits for a camera read that frame (g_views).
+bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float pre_exposure, const Matrices* matrices,
+              bool camera_now = true);
 // The game created its super resolution feature (again): Ray Reconstruction follows its sizes at the next evaluation.
 void OnGameCreate();
 

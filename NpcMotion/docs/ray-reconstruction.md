@@ -206,7 +206,10 @@ history with the camera unmoved) starts that view anew as the game asks and drop
 build of this rule resumed it, and rr_test's reset before its menus caught that). The decision waits
 for the run's end because the camera read in its first frame can still be the one before the cut (FF7RebirthRayTracing
 session 97: at the menu's close 29 m from the world's, the menu's stage; the first build decided there and never
-resumed). Both are forgotten when the game makes its DLSS anew or Ray Reconstruction is switched off. The log has a
+resumed), and after the run it waits for a frame whose camera was read that frame (at a character draw before the
+evaluation), at most 90 frames: session 98 found the screen black for a few frames after the close, no character
+drawn, and the camera read still the menu stage's at the run's end; those frames go on in the run's feature. Both are
+forgotten when the game makes its DLSS anew or Ray Reconstruction is switched off. The log has a
 line as each run starts (which view was kept) and one as it ends (resumed, or a new view, with how far the kept
 camera was).
 
@@ -218,6 +221,7 @@ menu is lit by our ray tracing and continues the kept history.
 rr_test checks it on the game's own Ray Reconstruction: view A's input a fine checkerboard of light under stronger
 noise (no jitter: the pattern is fixed to the render's pixels), 40 frames after a reset with the camera unmoved, a cut
 to a darker view B 5 m away for 20 frames, a cut back, and the same menu again; each cut's first frame has the camera
-before it, as the game's. After 40 frames the pattern is resolved to 0.183 (0.4 in the input); the first frame after
+before it, as the game's, and the close's run is followed by 4 black frames whose camera is not read that frame (the
+menu stage's still). After 40 frames the pattern is resolved to 0.183 (0.4 in the input); the first frame after
 the cut back has 0.184 with the view kept, after the second menu 0.195, and 0.000 with `RayReconstructionKeepView=0`;
 the level 0.503 and 0.491 (0.5 in); the log has the reset in place started anew once and the history resumed twice.

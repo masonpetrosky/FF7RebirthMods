@@ -207,7 +207,8 @@ int EvaluateFeatureHook(ID3D12GraphicsCommandList* list, const void* handle, con
     memcpy(matrices.world_to_view, view.world_to_view, sizeof(matrices.world_to_view));
     memcpy(matrices.view_to_clip, view.view_to_clip, sizeof(matrices.view_to_clip));
     if (npcmotion::rr::Evaluate(list, reinterpret_cast<NVSDK_NGX_Parameter*>(const_cast<NgxParameter*>(p)),
-                                GetF(p, "DLSS.Pre.Exposure", 1.0f), view.has_matrices ? &matrices : nullptr)) {
+                                GetF(p, "DLSS.Pre.Exposure", 1.0f), view.has_matrices ? &matrices : nullptr,
+                                view_now)) {
       g_rr_ran_last = true;
       return kNgxSuccess;
     }

@@ -258,7 +258,9 @@ NVSDK_NGX_Parameter* g_params = nullptr;
 // history is kept, with its last frame's camera (the world's before the menu; at the menu's close the world's again,
 // not the menu's), and the run's frames go to the other feature, reset as the game asks. The first frame after the run
 // decides, as its camera is the new view's (the run's first frame can still have the camera before the cut: session
-// 97): where the cut began in another view (the menu), a view kept at an earlier cut with that camera resumes its
+// 97), or the first after it with a camera read that frame, within kPendingFrames (session 98: after the menu's close
+// the screen is black for a few frames, no character drawn, and the camera read stays the menu stage's; those frames
+// go on in the run's feature): where the cut began in another view (the menu), a view kept at an earlier cut with that camera resumes its
 // history there (the world after the menu as it was before it); else the new view goes on from the run's frames. A
 // cut that ends where it began (the game's reset with the camera unmoved) starts that view anew as the game asks, and
 // a history kept of it is dropped.
@@ -275,6 +277,9 @@ int g_view = 0;           // the one in use
 bool g_keep_view = true;  // the ini's RayReconstructionKeepView
 bool g_in_cut = false;    // the last evaluation was in a run of the game's resets
 bool g_cut_away = false;  // that run began in another view than the one kept (a view kept at an earlier cut)
+bool g_pending = false;   // that run is over, its decision waiting for a camera read that frame
+uint32_t g_pending_frames = 0;
+constexpr uint32_t kPendingFrames = 90;  // about 1.5 s: then decided with the camera as read
 struct FeatureKey {
   unsigned width = 0, height = 0, out_width = 0, out_height = 0;
   int quality = -1, flags = 0, output_subrects = 0;
@@ -817,7 +822,7 @@ void OnBarrier(const void* resource, uint32_t old_state, uint32_t new_state) {
 }
 
 bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float pre_exposure,
-              const Matrices* matrices) {
+              const Matrices* matrices, bool camera_now) {
   if (!g_wanted) return false;
   std::lock_guard lock(g_mutex);
   ++g_evaluations;
@@ -855,6 +860,8 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     run.kept = false;
     run.reset = true;
     g_cut_away = keep_other;
+    g_pending = false;
+    g_pending_frames = 0;
     char line[320];
     float entries = 0, translation = 0;
     if (kept.kept && matrices != nullptr) SameCamera(kept.camera, *matrices, &entries, &translation);
@@ -864,7 +871,11 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
              keep_other ? "the view kept at an earlier cut" : "the view before it", static_cast<unsigned long long>(
                  kept.kept ? kept.frames : 0), entries, translation, static_cast<unsigned long long>(dropped));
     if (cut_lines++ < 80) Log(0, line);
-  } else if (g_keep_view && run_over) {
+  } else if (g_keep_view && (run_over || g_pending) && !camera_now && g_pending_frames < kPendingFrames) {
+    g_pending = true;  // the camera is an earlier frame's: the decision waits, these frames on the run's feature
+    ++g_pending_frames;
+  } else if (g_keep_view && (run_over || g_pending)) {
+    g_pending = false;
     View& now = g_views[g_view];  // the run's
     View& other = g_views[1 - g_view];
     float entries = 0, translation = 0;
@@ -884,19 +895,20 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
       g_view = 1 - g_view;
       snprintf(line, sizeof(line),
                "Ray Reconstruction: the cut is back to the view kept %llu evaluations before (its camera within %.2g, "
-               "%.2g cm): its history of %llu frames resumes.",
-               static_cast<unsigned long long>(g_evaluations - other.kept_at), entries, translation,
+               "%.2g cm, %u frames after the cut's with no camera read): its history of %llu frames resumes.",
+               static_cast<unsigned long long>(g_evaluations - other.kept_at), entries, translation, g_pending_frames,
                static_cast<unsigned long long>(other.frames));
     } else if (compared) {
       snprintf(line, sizeof(line),
                "Ray Reconstruction: the cut is to a new view, its history from the cut's frames (the view kept is "
-               "%.2g, %.2g cm from it).",
-               entries, translation);
+               "%.2g, %.2g cm from it; %u frames after the cut's with no camera read%s).",
+               entries, translation, g_pending_frames, camera_now ? "" : ", then decided with the camera as read");
     } else {
       snprintf(line, sizeof(line),
                "Ray Reconstruction: the cut is to a new view, its history from the cut's frames (no view kept).");
     }
     if (cut_lines++ < 80) Log(0, line);
+    g_pending_frames = 0;
   }
   if (matrices == nullptr) return Fallback("no View matrices read yet");
 

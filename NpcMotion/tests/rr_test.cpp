@@ -263,6 +263,7 @@ int wmain(int argc, wchar_t** argv) {
   // transition only after the evaluation, as the game's recording order sometimes has it.
   bool readable = false;  // the G-buffer's state: shader resource or render target
   float jitter = 1.0f;     // the jitter's scale (0: none, for an input pattern fixed to the render's pixels)
+  bool camera_now = true;  // the matrices read this frame (false: an earlier frame's, as in the game's black frames)
   auto frame = [&](int n, bool base_pass, bool late_event, int guide) {
     if (base_pass) {
       if (readable)
@@ -278,7 +279,7 @@ int wmain(int argc, wchar_t** argv) {
     NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_Jitter_Offset_X, jitter * 0.25f * float((n % 4) - 1.5f));
     NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_Jitter_Offset_Y, jitter * 0.2f * float((n % 5) - 2));
     npcmotion::rr::SetGuideView(guide);
-    const bool ran = npcmotion::rr::Evaluate(g.list.Get(), params, 1.0f, &matrices);
+    const bool ran = npcmotion::rr::Evaluate(g.list.Get(), params, 1.0f, &matrices, camera_now);
     if (base_pass && late_event)
       for (auto& r : gbuffer) npcmotion::rr::OnBarrier(r.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kRead);
     g.Submit();
@@ -391,12 +392,16 @@ int wmain(int argc, wchar_t** argv) {
         frame(n++, true, false, 0);
       };
       // Each cut's first frame with the camera before it, as the game's (session 97: 29 m from the world's at the
-      // pause menu's close, the menu's stage).
+      // pause menu's close, the menu's stage); after the close's run, 4 black frames with that camera still, not read
+      // that frame (session 98: no character drawn), then the world's.
       const auto menu = [&]() {
         for (int i = 0; i < 20; ++i) step(i == 0 ? view_a : view_b, 0.2f, false, i < 2);
         if (keep && after_mb < 0) after_mb = VideoMemoryMb(g.device.Get());
-        step(view_b, 0.5f, true, true);
-        step(view_a, 0.5f, true, true);
+        step(view_b, 0.0f, false, true);
+        step(view_b, 0.0f, false, true);
+        camera_now = false;
+        for (int i = 0; i < 4; ++i) step(view_b, 0.0f, false, false);
+        camera_now = true;
         step(view_a, 0.5f, true, false);
       };
       for (int i = 0; i < 40; ++i) step(view_a, 0.5f, true, i == 0);
