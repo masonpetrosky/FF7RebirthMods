@@ -6,7 +6,7 @@ have a hotkey off and on in turn, each for S seconds (A/B/A, N rounds):
   F7  NPC Motion's motion-vector fix   F8  Vegetation and Hair Fix   F6  its soft edges
   Delete  the ray tracing's sun shadows (FF7RebirthRayTracing; switched off, the game's own shadows)
   Insert  the ray tracing's AO (switched off, the game's own AO)
-  F2  the ray tracing's ambient light (stage 5; switched ON, as its ini starts with the game's): only with --only 8
+  F2  the ray tracing's ambient light and with it its reflections (switched off: the game's): only with --only 8
   F17 the ray tracing's reflections (stage 6; ReflectionsKey in its test sessions' ini, a key no keyboard here has;
       switched off: the game's own reflections, with our ambient light on): only with --only 9
 (Switch 1, Shader Injector, stays in the list so the numbers keep their meaning, but the game no longer has it
@@ -50,9 +50,10 @@ SWITCHES = [
     ("NPC Motion's Ray Reconstruction (switched on)", 0x7C, False),  # F13
     ("ray tracing's sun shadows", 0x2E, True),  # Delete: FF7RebirthRayTracing's SunShadowsKey (since 2026-11-15)
     ("ray tracing's AO", 0x2D, True),  # Insert: FF7RebirthRayTracing's RtAoKey (since 2026-11-20)
-    # Switches the ray tracing's ambient light ON (its GiKey, stage 5, with GiOn=0 in the ini: the game's at the
-    # start): its "off" segments are ours. Not in the default run: --only 8.
-    ("ray tracing's ambient light (switched on)", 0x71, False),  # F2 (since 2026-11-21)
+    # Switches the ray tracing's ambient light off (its GiKey, stage 5; ours at the start since its ini has GiOn=1):
+    # its "off" segments are the game's ambient light, and the game's reflections too (ours need our ambient light's
+    # rays). Not in the default run: --only 8.
+    ("ray tracing's ambient light and reflections", 0x71, False),  # F2 (since 2026-11-21)
     # Switches the ray tracing's reflections off (its ReflectionsKey, stage 6, test sessions only: ours at the start
     # while its ambient light is on): its "off" segments are the game's. Not in the default run: --only 9.
     ("ray tracing's reflections", 0x80, False),  # F17 (since 2026-11-25)
