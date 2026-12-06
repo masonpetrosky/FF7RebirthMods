@@ -107,6 +107,18 @@
 //   of the pixels below 0.7x (9 x 9 means: beside what stands on a surface), under 0.2% above 1.25x; with --images
 //   <prefix>_contact_ratio.pfm. --floor-first-dynamic: the --floor runs with it; --floor-contact: with the characters'
 //   contact too and their far field's 12 lookups (the add-on's form since build 49).
+// --rr-frames <folder> <frames> [--rr-upscaler <file>] [--emissive <file>] (docs/plan.md, "Ray Reconstruction
+//   offline"; no checks, the test ends after): Ray Reconstruction's input as the game gives it, a frame at a time, for
+//   ../FF7RebirthMods/NpcMotion's rr_frames. Each frame the add-on's RR form with its installed settings (its defaults)
+//   at SampleGI (the bounce cache, the pixel light into SampleGI's B with our marker, the floor; src/addon_passes.cpp,
+//   AtSampleGi) and at the composite (our reflections' rays and their resolve into the SSR texture with our marker,
+//   AtComposite), the composite's clone (kOurs with the specular path) on that B and SSR, and the upscaler's input (the
+//   capture's TAA InputSceneColor, else the composite's own output) plus the clone's output less the game's composite's:
+//   <folder>/color_NNN.bin (R16G16B16A16_FLOAT) and hit_NNN.bin (the reflections' specular hit distance, R32_FLOAT),
+//   after 64 frames that warm the bounce cache and the floor, and once <folder>/characters.bin (a byte a pixel, 1 where
+//   the characters and props are). --emissive: the pre-lamp SceneColor the add-on learns the
+//   glowing sections from (build 37), which our reflections show. --rr-reach <code> and --rr-rays <n>: the reflections'
+//   character_reach and character_rays in place of the installed 3 and 3; --rr-glossy-far: build 55's form.
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
@@ -120,6 +132,7 @@
 #include <string>
 #include <vector>
 
+#include "composite_patch.hpp"
 #include "compute.hpp"
 #include "gi.hpp"
 #include "ao_trace.hpp"
@@ -281,6 +294,12 @@ int main(int argc, char** argv) {
   std::string emissive_bin; // --emissive <target_before.bin>: pre-lamp R16G16B16A16F SceneColor for emissive learning
   std::string emissive_test;// --emissive-test <prefix>: emissive reflections sweep + Cloud sword + cost (ends after)
   bool rr_profile = false;  // --rr-profile: interleaved GPU cost breakdown of RR PixelLight & Reflections (ends after)
+  std::string rr_frames;      // --rr-frames <folder> <frames>: Ray Reconstruction's input a frame (the header; ends after)
+  uint32_t rr_frame_count = 0;
+  std::string rr_upscaler;    // --rr-upscaler <file>: the capture's upscaler input, our light's change added to it
+  uint32_t rr_reflect_reach = 3;  // --rr-reach <code>: the reflections' character_reach there (0: all the way)
+  uint32_t rr_reflect_rays = 3;   // --rr-rays <n>: their character_rays
+  bool rr_glossy_far = false;     // --rr-glossy-far: build 55's form (the reach on the glossy parts too)
   bool screen_along = false;  // the screen probes' light toward the reflection (set by --reflections' step A)
   // --sky <r> <g> <b>: the sky (nits) seeded in place of the calibration's, e.g. one the add-on fitted to the bake in
   // game (its ini's LastSky): the views' calibration finds no votes, and the default first sky is midday's.
@@ -350,6 +369,14 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--emissive" && i + 1 < argc) emissive_bin = argv[++i];
     if (std::string(argv[i]) == "--emissive-test" && i + 1 < argc) emissive_test = argv[++i];
     if (std::string(argv[i]) == "--rr-profile") rr_profile = true;
+    if (std::string(argv[i]) == "--rr-frames" && i + 2 < argc) {
+      rr_frames = argv[++i];
+      rr_frame_count = static_cast<uint32_t>(std::atoi(argv[++i]));
+    }
+    if (std::string(argv[i]) == "--rr-upscaler" && i + 1 < argc) rr_upscaler = argv[++i];
+    if (std::string(argv[i]) == "--rr-reach" && i + 1 < argc) rr_reflect_reach = static_cast<uint32_t>(std::atoi(argv[++i]));
+    if (std::string(argv[i]) == "--rr-rays" && i + 1 < argc) rr_reflect_rays = static_cast<uint32_t>(std::atoi(argv[++i]));
+    if (std::string(argv[i]) == "--rr-glossy-far") rr_glossy_far = true;
     if (std::string(argv[i]) == "--sky" && i + 3 < argc) {
       for (float& c : sky_given) c = static_cast<float>(std::atof(argv[++i]));
       sky_from_args = true;
@@ -771,7 +798,7 @@ int main(int argc, char** argv) {
 
   // 3's half first: one bounce, converged (by day: not in the lamps' checks, nor what needs it below).
   const bool lamp_checks = !lamps_dir.empty();
-  const bool diag_only = !sword_test.empty() || !emissive_test.empty() || rr_profile;
+  const bool diag_only = !sword_test.empty() || !emissive_test.empty() || rr_profile || !rr_frames.empty();
   ff7rt::probes::Settings one = every;
   one.one_bounce = true;
   std::vector<float> one_light, light;
@@ -3211,8 +3238,9 @@ int main(int argc, char** argv) {
     };
     // The noise: each frame's R at the reference's pixels, each pixel's deviation over the frames over the larger of
     // its mean and a tenth of its 64 px tile's mean (stage 5's floored measure), on the pixels the tests' scene holds,
-    // below roughness 0.4 and all.
-    const auto noise = [&](const char* what, const std::vector<std::vector<float>>& frames) {
+    // below roughness 0.4 and all. Each pixel's deviation (as the composite shows it, unfloored) also written to
+    // <prefix>_<name>_sd.bin (float32 a reference pixel) for tools/sword_reference.py.
+    const auto noise = [&](const char* name, const char* what, const std::vector<std::vector<float>>& frames) {
       if (frames.empty() || factor.empty()) return;
       constexpr uint32_t kTileRef = 64 / kStep;
       const uint32_t tiles_x = (ref_w + kTileRef - 1) / kTileRef, tiles_y = (ref_h + kTileRef - 1) / kTileRef;
@@ -3234,6 +3262,11 @@ int main(int argc, char** argv) {
           tile[size_t{j / kTileRef} * tiles_x + i / kTileRef] += mean[size_t{j} * ref_w + i];
           ++tile_n[size_t{j / kTileRef} * tiles_x + i / kTileRef];
         }
+      std::vector<float> sd(mean.size());
+      for (size_t r = 0; r < sd.size(); ++r)
+        sd[r] = static_cast<float>(std::sqrt(std::max(0.0, sq[r] - mean[r] * mean[r])));
+      std::ofstream(reflections + "_" + name + "_sd.bin", std::ios::binary)
+          .write(reinterpret_cast<const char*>(sd.data()), static_cast<std::streamsize>(sd.size() * 4));
       std::vector<double> all, smooth, people;
       for (uint32_t j = 0; j < ref_h; ++j)
         for (uint32_t i = 0; i < ref_w; ++i) {
@@ -3299,7 +3332,7 @@ int main(int argc, char** argv) {
       screen_along = false;
       std::vector<std::vector<float>> frames;
       run_frames(single(trace2, 0), 32, 14000, &frames);
-      noise("one ray a pixel a frame, two hits", frames);
+      noise("trace2", "one ray a pixel a frame, two hits", frames);
       if (!gbv) {
         size_t below[2] = {}, surface_pixels = 0;
         for (uint32_t r = 0; r < ref_w * ref_h && !factor.empty(); ++r) {
@@ -3356,6 +3389,13 @@ int main(int argc, char** argv) {
       ff7rt::reflections::Settings rr_char_far = rr_one_hit;
       rr_char_far.character_rays = 3;
       rr_char_far.character_reach = 3;
+      rr_char_far.glossy_far = true;  // build 55's: the reach on their glossy and metal parts too
+      // Build 56's ("Ray Reconstruction offline": the far field's cosine-wide light made the sword's glossy metal
+      // matte): the glossy and metal parts' 3 rays all the way, the matte parts' to 100 cm; and every part's all the way.
+      ff7rt::reflections::Settings rr_char_glossy = rr_char_far;
+      rr_char_glossy.glossy_far = false;
+      ff7rt::reflections::Settings rr_char_traced = rr_char_glossy;
+      rr_char_traced.character_reach = 0;
       const Variant variants[] = {
           {"rate_all", every_frame, "every pixel every frame, two hits, 32 frames kept, no filter"},
           {"rate_h", unfiltered,
@@ -3367,6 +3407,11 @@ int main(int argc, char** argv) {
           {"rr_form1", rr_one_hit, "the RR form with one traced hit"},
           {"rr_char_far", rr_char_far,
            "the RR form with one traced hit, on the characters and props 3 rays to 100 cm, the cascades past it"},
+          {"rr_char_glossy", rr_char_glossy,
+           "the RR form with one traced hit, on the characters' and props' glossy parts 3 rays all the way, the rest "
+           "to 100 cm"},
+          {"rr_char_traced", rr_char_traced,
+           "the RR form with one traced hit, on the characters and props every ray all the way"},
       };
       std::vector<float> unfiltered_last;  // rate_h's frame after its 256: the filter's bias at rest is measured on it
       std::vector<float> converged;  // every pixel every frame over 256 frames: what the motion check measures against
@@ -3418,7 +3463,7 @@ int main(int argc, char** argv) {
         std::vector<std::vector<float>> frames;
         if (warm) run_frames(variant_frame, 64, 14000 - 64, nullptr);
         run_frames(variant_frame, 32, 14000, &frames);
-        noise(variant.what, frames);
+        noise(variant.name, variant.what, frames);
         independence(variant.what, frames);
         if (!gbv) std::printf("  %s: %.3f ms a frame (the rays and the sums)\n", variant.what, cost(variant_frame));
       }
@@ -3676,6 +3721,230 @@ int main(int argc, char** argv) {
     for (ID3D12PipelineState* p : {trace1, trace2, along})
       if (p != nullptr) p->Release();
   }
+  // Build 37's emissive learning (src/addon_passes.cpp, AtAoReader): the pre-lamp SceneColor `bin` (R16G16B16A16_FLOAT, as
+  // the game's at its first light draw) through screen::Pass::RecordEmissive and the sections' finalize, 16 frames
+  // (the 4 x 4 grid's every cell), into the scene's section table, which our reflections' hits read; with `queries`,
+  // each RecordEmissive's time into `ms`. False when the SceneColor is too small.
+  const auto learn_emissive = [&](const std::string& bin, ID3D12QueryHeap* queries, ID3D12Resource* stamps,
+                                  UINT64 ticks, std::vector<double>* ms) {
+    const std::vector<uint8_t> em_raw = ff7rt::test::ReadFile(bin);
+    if (em_raw.size() < pixels * 8) return false;
+    // Upload R16G16B16A16_FLOAT 2D texture in RENDER_TARGET state (exact game state at AtAoReader).
+    D3D12_RESOURCE_DESC td = {};
+    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.Width = width;
+    td.Height = height;
+    td.DepthOrArraySize = 1;
+    td.MipLevels = 1;
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_HEAP_PROPERTIES hp = {};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    ID3D12Resource* sc_tex = nullptr;
+    check(SUCCEEDED(gpu.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                        nullptr, IID_PPV_ARGS(&sc_tex))),
+          "create SceneColor test texture");
+    const uint32_t row_pitch =
+        (width * 8 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+    std::vector<uint8_t> pitched(size_t{row_pitch} * height, 0);
+    for (uint32_t y = 0; y < height; ++y)
+      memcpy(pitched.data() + size_t{y} * row_pitch, em_raw.data() + size_t{y} * width * 8, size_t{width} * 8);
+    ID3D12Resource* sc_up = gpu.Upload(pitched);
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
+      src.pResource = sc_up;
+      src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+      src.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, 1, row_pitch};
+      dst.pResource = sc_tex;
+      dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+      list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+      ff7rt::compute::Transition(list, sc_tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    });
+    sc_up->Release();
+    ff7rt::screen::Pass screen_pass;
+    std::string pass_err;
+    check(screen_pass.Initialize(gpu.device, &pass_err), "screen_pass.Initialize: " + pass_err);
+    // Make Finalize PSO to flush emissive sums into section averages.
+    ID3D12RootSignature* fin_root = ff7rt::compute::MakeRootSignature(
+        gpu.device,
+        {ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 9, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE),
+         ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE),
+         ff7rt::compute::RootConstants(0, 99, 6)},
+        "emissive finalize", &pass_err);
+    ID3D12PipelineState* fin_pso =
+        fin_root ? ff7rt::compute::MakePipeline(gpu.device, fin_root, kSectionFinalize, sizeof(kSectionFinalize),
+                                                "emissive finalize", &pass_err)
+                 : nullptr;
+    check(fin_pso != nullptr, "finalize pso: " + pass_err);
+    ff7rt::screen::Inputs si;
+    si.depth = scene.Slot(0);
+    si.view = in.view;
+    si.tlas = in.tlas;
+    si.records = in.records;
+    si.uv_soup = in.uv_soup;
+    si.masks = in.masks;
+    memcpy(si.alpha_limits, in.alpha_limits, sizeof(si.alpha_limits));
+    si.albedo_records = in.albedo_records;
+    si.sections = in.section_albedo;
+    si.section_slots = in.section_slots;
+    si.fit = in.fit;
+    for (uint32_t f = 0; f < 16; ++f) {
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->SetDescriptorHeaps(1, &scene.heap);
+        if (queries != nullptr) list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+        const bool ok = screen_pass.RecordEmissive(list, si, sc_tex, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                   1.0f / scene.pre_exposure, ff7rt::survey::SectionEmissiveCell(f));
+        check(ok, "RecordEmissive returned false");
+        if (queries != nullptr) list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+        list->SetComputeRootSignature(fin_root);
+        list->SetPipelineState(fin_pso);
+        list->SetComputeRootShaderResourceView(0, in.records);  // unused by Finalize
+        list->SetComputeRootUnorderedAccessView(1, in.section_albedo);
+        const uint32_t fc[6] = {0, 0, 0, ff7rt::survey::kNoSampleCell, in.section_slots, 0};
+        list->SetComputeRoot32BitConstants(2, 6, fc, 0);
+        list->Dispatch((in.section_slots + 63) / 64, 1, 1);
+        ff7rt::compute::UavBarrier(list);
+        if (queries != nullptr) list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+      });
+      if (queries != nullptr) {
+        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
+        ms->push_back(static_cast<double>(t[1] - t[0]) * 1000.0 / ticks);
+      }
+    }
+    fin_pso->Release();
+    fin_root->Release();
+    screen_pass.Shutdown();
+    sc_tex->Release();
+    return true;
+  };
+  if (!rr_frames.empty()) {
+    std::string reflect_error;
+    if (!ff7rt::reflections::Initialize(gpu.device, width, height, &reflect_error)) {
+      std::printf("our reflections: %s\n", reflect_error.c_str());
+      return 2;
+    }
+    if (!emissive_bin.empty() && !learn_emissive(emissive_bin, nullptr, nullptr, 1, nullptr)) {
+      std::printf("the emissive learning: %s is no 1920x1080 R16G16B16A16 SceneColor\n", emissive_bin.c_str());
+      return 2;
+    }
+    ff7rt::test::DispatchHarness& composite = scene.composite;
+    const uint32_t b_id = composite.TextureAt(0, 14);   // EnvironmentIrradianceBTexture, t14
+    const uint32_t ssr_id = composite.TextureAt(0, 9);  // ScreenSpaceReflectionsTexture, t9
+    ID3D12Resource* const ssr = composite.InputResource(ssr_id);
+    size_t b_uav = sample.uav_count();  // SampleGI's B, which our pixel light writes through its descriptor
+    for (size_t u = 0; u < sample.uav_count(); ++u)
+      if (sample.UavParam(u) == pu && sample.UavSlot(u) == su) b_uav = u;
+    const std::vector<uint8_t> code = composite.shader();
+    std::vector<uint8_t> clone, game_out;
+    std::string why;
+    const bool patched = ff7rt::composite::Patch(scene.dxc, code.data(), code.size(), ff7rt::composite::Mode::kOurs,
+                                                 &clone, &why, true);
+    const bool ran = patched && composite.Run(code, &game_out, &error);
+    const std::vector<uint8_t> upscaler = rr_upscaler.empty() ? game_out : ff7rt::test::ReadFile(rr_upscaler);
+    if (b_id == 0 || ssr == nullptr || b_uav == sample.uav_count() || !ran || game_out.size() != pixels * 8 ||
+        upscaler.size() != pixels * 8) {
+      std::printf("RR frames: B %u, SSR %u, SampleGI's B %s, the clone %s (%s), the composite %s, the upscaler's input "
+                  "%zu bytes\n", b_id, ssr_id, b_uav == sample.uav_count() ? "missing" : "found",
+                  patched ? "made" : "refused", why.c_str(), ran ? "ran" : error.c_str(), upscaler.size());
+      return 2;
+    }
+    std::filesystem::create_directories(rr_frames);
+    {
+      std::vector<uint8_t> people(pixels, 0);
+      for (size_t p = 0; p < pixels && !facing.empty(); ++p) people[p] = facing[p * 3 + 1] > 1.5f ? 1 : 0;
+      std::ofstream(rr_frames + "/characters.bin", std::ios::binary)
+          .write(reinterpret_cast<const char*>(people.data()), static_cast<std::streamsize>(people.size()));
+    }
+    // The installed settings (the add-on's defaults; docs/state.md): one traced hit with the bounce cache, the
+    // characters' 3 rays to 100 cm with two hits and the props as the environment, the floor, and DetailBits(true)
+    // (src/addon_passes.cpp): both passes' contact, the characters' far field's 12 lookups, 2 detail rays, 0.95.
+    constexpr uint32_t kDetails = (3u << 26) | (3u << 22) | (2u << 2) | (242u << 8);
+    ff7rt::reflections::Settings reflect = ff7rt::reflections::RrForm(ff7rt::reflections::Settings{});
+    reflect.smooth_one_hit = reflect.rough_one_hit = reflect.rougher_one_hit = true;
+    reflect.character_rays = rr_reflect_rays;
+    reflect.character_reach = rr_reflect_reach;
+    reflect.glossy_far = rr_glossy_far;
+    ff7rt::probes::SetBounceCache(true, true);
+    constexpr uint32_t kWarm = 64;
+    double change = 0;  // the clone's output less the game's, luminance a pixel, summed over the frames written
+    for (uint32_t f = 0; f < kWarm + rr_frame_count; ++f) {
+      const uint32_t view_frame = (30000 + f) & 0xFFFFu;
+      ff7rt::gi::LightInputs pixel_in = game_in;
+      pixel_in.frame = view_frame;
+      std::vector<uint8_t> ignored;
+      if (!sample.Run(sample.shader(), &ignored, &error, [&](ID3D12GraphicsCommandList* list) {
+            ff7rt::probes::RecordBegin(list);
+            ff7rt::probes::RecordBounceCache(list, pixel_in);
+            ff7rt::probes::RecordPixelLight(list, pixel_in, 1, 1, 0, 3, 3, true, kDetails, nullptr, nullptr, 2, true);
+            ff7rt::probes::RecordFloor(list, pixel_in, f == 0);
+            ff7rt::probes::RecordEnd(list);
+          })) {
+        std::printf("SampleGI and our pixel light: %s\n", error.c_str());
+        return 1;
+      }
+      ff7rt::gi::LightInputs li = in;
+      li.frame = view_frame;
+      li.b = {};  // the reflections' passes write no B
+      reflect.fresh = f == 0;
+      bool resolved = false;
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        ff7rt::probes::RecordBegin(list);
+        list->SetDescriptorHeaps(1, &scene.heap);
+        ff7rt::reflections::RecordRays(list, li, reflect);
+        resolved = ff7rt::reflections::RecordResolve(list, li, reflect, ssr,
+                                                     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &why);
+        ff7rt::probes::RecordEnd(list);
+      });
+      if (!resolved) {
+        std::printf("our reflections' resolve: %s\n", why.c_str());
+        return 1;
+      }
+      if (f < kWarm) continue;
+      std::vector<uint8_t> ours;
+      if (!composite.SetTexture(b_id, sample.UavTexels(b_uav), &error) || !composite.Run(clone, &ours, &error)) {
+        std::printf("the composite's clone: %s\n", error.c_str());
+        return 1;
+      }
+      std::vector<uint8_t> color(pixels * 8);
+      for (size_t t = 0; t < pixels; ++t) {
+        float delta[3];
+        for (int c = 0; c < 4; ++c) {
+          const auto at = [&](const std::vector<uint8_t>& v) {
+            uint16_t h;
+            memcpy(&h, v.data() + t * 8 + c * 2, 2);
+            return ff7rt::test::HalfToFloat(h);
+          };
+          float v = at(upscaler);
+          if (c < 3) {
+            delta[c] = at(ours) - at(game_out);
+            v = std::max(0.0f, v + delta[c]);
+          }
+          const uint16_t h = ff7rt::test::FloatToHalf(v);
+          memcpy(color.data() + t * 8 + c * 2, &h, 2);
+        }
+        change += Luminance(delta[0], delta[1], delta[2]);
+      }
+      uint64_t stamp = 0;
+      ID3D12Resource* const hit = ff7rt::reflections::HitDistance(&stamp);
+      const std::vector<uint8_t> hits =
+          hit != nullptr ? ff7rt::test::ReadTexture(gpu, hit, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, 4)
+                         : std::vector<uint8_t>(pixels * 4, 0);
+      char name[32];
+      snprintf(name, sizeof(name), "/color_%03u.bin", f - kWarm);
+      std::ofstream(rr_frames + name, std::ios::binary)
+          .write(reinterpret_cast<const char*>(color.data()), static_cast<std::streamsize>(color.size()));
+      snprintf(name, sizeof(name), "/hit_%03u.bin", f - kWarm);
+      std::ofstream(rr_frames + name, std::ios::binary)
+          .write(reinterpret_cast<const char*>(hits.data()), static_cast<std::streamsize>(hits.size()));
+    }
+    std::printf("RR frames: %u written to %s (after %u warming; %s; the clone's output less the game's composite's "
+                "%.4g a pixel's luminance, pre-exposed)\n", rr_frame_count, rr_frames.c_str(), kWarm,
+                emissive_bin.empty() ? "no emissive learning" : "the emissive sections learned",
+                change / std::max<double>(1.0, static_cast<double>(pixels) * rr_frame_count));
+    ff7rt::reflections::Shutdown();
+    return check.wrong == 0 ? 0 : 1;
+  }
   if (!sword_test.empty()) {
     // Session 64: RR reflections on characters & metallic sword (noise over 32 frames, spikes, accuracy vs baseline, cost).
     std::string reflect_error;
@@ -3697,6 +3966,7 @@ int main(int argc, char** argv) {
         uint32_t char_rays;
         uint32_t char_reach;
         bool one_hit = false;  // build 53's form: one traced hit (with --bounce-cache, the cache at it)
+        bool glossy_traced = false;  // build 56's: the glossy and metal parts all the way (else the reach on them too)
       };
       const Case cases[] = {
           {"b33_base", true, true, 0, 0},
@@ -3713,6 +3983,8 @@ int main(int argc, char** argv) {
           {"h1_c3_r100", true, true, 3, 3, true},
           {"h1_c3_r0", true, true, 3, 0, true},
           {"h1_c1_r0", true, true, 1, 0, true},
+          // Build 56's ("Ray Reconstruction offline"): the glossy and metal parts all the way, the rest to 100 cm.
+          {"h1_c3_g100", true, true, 3, 3, true, true},
       };
       std::vector<double> base_mean;
       for (const Case& c : cases) {
@@ -3722,6 +3994,7 @@ int main(int argc, char** argv) {
         s.sky_to_composite = c.sky_out;
         s.character_rays = c.char_rays;
         s.character_reach = c.char_reach;
+        s.glossy_far = !c.glossy_traced;
         if (c.one_hit) s.smooth_one_hit = s.rough_one_hit = s.rougher_one_hit = true;
         ff7rt::probes::SetBounceCache(c.one_hit && bounce_cache, true);
         gpu.Run([&](ID3D12GraphicsCommandList* list) {
@@ -3855,97 +4128,15 @@ int main(int argc, char** argv) {
   if (!emissive_test.empty() && !emissive_bin.empty()) {
     // Build 37: verify pre-lamp SceneColor emissive learning (screen::Pass::RecordEmissive + Finalize) and sweep
     // roughness-aware emissive caps in RR reflections (noise, brightness, Cloud's sword, GPU cost).
-    const std::vector<uint8_t> em_raw = ff7rt::test::ReadFile(emissive_bin);
-    check(em_raw.size() >= pixels * 8, "emissive SceneColor binary too small");
-    // Upload R16G16B16A16_FLOAT 2D texture in RENDER_TARGET state (exact game state at AtAoReader).
-    D3D12_RESOURCE_DESC td = {};
-    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    td.Width = width;
-    td.Height = height;
-    td.DepthOrArraySize = 1;
-    td.MipLevels = 1;
-    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    td.SampleDesc.Count = 1;
-    td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-    D3D12_HEAP_PROPERTIES hp = {};
-    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-    ID3D12Resource* sc_tex = nullptr;
-    check(SUCCEEDED(gpu.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
-                                                        nullptr, IID_PPV_ARGS(&sc_tex))),
-          "create SceneColor test texture");
-    const uint32_t row_pitch =
-        (width * 8 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
-    std::vector<uint8_t> pitched(size_t{row_pitch} * height, 0);
-    for (uint32_t y = 0; y < height; ++y)
-      memcpy(pitched.data() + size_t{y} * row_pitch, em_raw.data() + size_t{y} * width * 8, size_t{width} * 8);
-    ID3D12Resource* sc_up = gpu.Upload(pitched);
-    gpu.Run([&](ID3D12GraphicsCommandList* list) {
-      D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
-      src.pResource = sc_up;
-      src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-      src.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, 1, row_pitch};
-      dst.pResource = sc_tex;
-      dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-      list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-      ff7rt::compute::Transition(list, sc_tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    });
-    sc_up->Release();
-    ff7rt::screen::Pass screen_pass;
-    std::string pass_err;
-    check(screen_pass.Initialize(gpu.device, &pass_err), "screen_pass.Initialize: " + pass_err);
-    // Make Finalize PSO to flush emissive sums into section averages.
-    ID3D12RootSignature* fin_root = ff7rt::compute::MakeRootSignature(
-        gpu.device,
-        {ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 9, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE),
-         ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE),
-         ff7rt::compute::RootConstants(0, 99, 6)},
-        "emissive finalize", &pass_err);
-    ID3D12PipelineState* fin_pso =
-        fin_root ? ff7rt::compute::MakePipeline(gpu.device, fin_root, kSectionFinalize, sizeof(kSectionFinalize),
-                                                "emissive finalize", &pass_err)
-                 : nullptr;
-    check(fin_pso != nullptr, "finalize pso: " + pass_err);
     ID3D12QueryHeap* queries = nullptr;
     const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 32, 0};
     gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
     ID3D12Resource* stamps = gpu.Uav(32 * sizeof(uint64_t));
     UINT64 ticks = 1;
     gpu.queue()->GetTimestampFrequency(&ticks);
-    ff7rt::screen::Inputs si;
-    si.depth = scene.Slot(0);
-    si.view = in.view;
-    si.tlas = in.tlas;
-    si.records = in.records;
-    si.uv_soup = in.uv_soup;
-    si.masks = in.masks;
-    memcpy(si.alpha_limits, in.alpha_limits, sizeof(si.alpha_limits));
-    si.albedo_records = in.albedo_records;
-    si.sections = in.section_albedo;
-    si.section_slots = in.section_slots;
-    si.fit = in.fit;
     // Run 16 frames covering 100% of the 4x4 grid, and time each RecordEmissive pass.
     std::vector<double> em_ms;
-    for (uint32_t f = 0; f < 16; ++f) {
-      gpu.Run([&](ID3D12GraphicsCommandList* list) {
-        list->SetDescriptorHeaps(1, &scene.heap);
-        list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-        const bool ok = screen_pass.RecordEmissive(list, si, sc_tex, D3D12_RESOURCE_STATE_RENDER_TARGET,
-                                                   1.0f / scene.pre_exposure, ff7rt::survey::SectionEmissiveCell(f));
-        check(ok, "RecordEmissive returned false");
-        list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-        list->SetComputeRootSignature(fin_root);
-        list->SetPipelineState(fin_pso);
-        list->SetComputeRootShaderResourceView(0, in.records);  // unused by Finalize
-        list->SetComputeRootUnorderedAccessView(1, in.section_albedo);
-        const uint32_t fc[6] = {0, 0, 0, ff7rt::survey::kNoSampleCell, in.section_slots, 0};
-        list->SetComputeRoot32BitConstants(2, 6, fc, 0);
-        list->Dispatch((in.section_slots + 63) / 64, 1, 1);
-        ff7rt::compute::UavBarrier(list);
-        list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
-      });
-      const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
-      em_ms.push_back(static_cast<double>(t[1] - t[0]) * 1000.0 / ticks);
-    }
+    check(learn_emissive(emissive_bin, queries, stamps, ticks, &em_ms), "the emissive learning");
     // Read back SectionAlbedo and inspect learned emissive sections.
     const std::vector<uint8_t> sec_bytes =
         gpu.Read(scene.kalm.manager.section_albedo(), size_t{in.section_slots} * ff7rt::survey::kSectionBytes);
@@ -4000,6 +4191,7 @@ int main(int argc, char** argv) {
         s.rough_one_hit = s.rougher_one_hit = true;
         s.character_rays = 4;
         s.character_reach = 3;
+        s.glossy_far = true;  // build 55's form, as session 70 measured it
         s.emissive = c.emissive;
         s.emissive_k = c.k;
         gpu.Run([&](ID3D12GraphicsCommandList* list) {
@@ -4118,10 +4310,6 @@ int main(int argc, char** argv) {
     }
     stamps->Release();
     queries->Release();
-    fin_pso->Release();
-    fin_root->Release();
-    screen_pass.Shutdown();
-    sc_tex->Release();
     return 0;
   }
   if (rr_profile) {

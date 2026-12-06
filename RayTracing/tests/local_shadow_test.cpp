@@ -66,6 +66,8 @@
 namespace {
 
 using ff7rt::test::CheckPixelPass;
+using ff7rt::test::FloatToHalf;
+using ff7rt::test::HalfToFloat;
 using ff7rt::test::PassTexture;
 using ff7rt::test::PixelPassResult;
 
@@ -76,39 +78,6 @@ std::vector<std::string> SplitComma(const std::string& s) {
   while (std::getline(ss, item, ','))
     if (!item.empty()) out.push_back(item);
   return out;
-}
-
-uint16_t FloatToHalf(float f) {
-  uint32_t x = 0;
-  memcpy(&x, &f, 4);
-  const uint32_t sign = (x >> 16) & 0x8000u;
-  int32_t exp = static_cast<int32_t>((x >> 23) & 0xFFu) - 127 + 15;
-  uint32_t mant = x & 0x7FFFFFu;
-  if (exp <= 0) return static_cast<uint16_t>(sign);
-  if (exp >= 31) return static_cast<uint16_t>(sign | 0x7C00u);
-  return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) | (mant >> 13));
-}
-
-float HalfToFloat(uint16_t h) {
-  const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16;
-  const uint32_t exp = (h >> 10) & 0x1Fu;
-  const uint32_t mant = h & 0x3FFu;
-  uint32_t x = 0;
-  if (exp == 0) {
-    if (mant == 0)
-      x = sign;
-    else {
-      float v = std::ldexp(static_cast<float>(mant), -24);
-      return sign ? -v : v;
-    }
-  } else if (exp == 31) {
-    x = sign | 0x7F800000u | (mant << 13);
-  } else {
-    x = sign | ((exp + 127 - 15) << 23) | (mant << 13);
-  }
-  float f = 0;
-  memcpy(&f, &x, 4);
-  return f;
 }
 
 // A lamp's box on screen as the add-on gives it (lamps::ScreenBox, src/addon_passes.cpp's ProjectCullSphereToScissor)

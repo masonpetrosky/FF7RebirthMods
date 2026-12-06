@@ -77,17 +77,7 @@
 
 namespace {
 
-float HalfToFloat(uint16_t h) {
-  const uint32_t sign = (h >> 15) & 1, exponent = (h >> 10) & 31, mantissa = h & 1023;
-  float value;
-  if (exponent == 0)
-    value = std::ldexp(static_cast<float>(mantissa), -24);
-  else if (exponent == 31)
-    value = mantissa == 0 ? INFINITY : NAN;
-  else
-    value = std::ldexp(static_cast<float>(mantissa | 1024), static_cast<int>(exponent) - 25);
-  return sign != 0 ? -value : value;
-}
+using ff7rt::test::HalfToFloat;
 
 float Half(const std::vector<uint8_t>& image, size_t texel, int c) {
   uint16_t h;

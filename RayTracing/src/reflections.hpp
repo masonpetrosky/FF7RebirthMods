@@ -43,11 +43,14 @@ struct Settings {
   // Ray Reconstruction takes as pInSpecularHitDistance.
   bool hit_distance = false;
   // On characters and props (where Ray Reconstruction keeps little history while running, session 64: Cloud's metallic
-  // sword): character_rays (1-15; 0: 1 ray as environment), character_reach (1-7: 25 cm x 2^(code - 1), far field from
-  // the cascades past it; 0: full reach).
+  // sword): character_rays (1-15; 0: 1 ray as environment) on their glossy and metal parts, character_reach (1-7: 25 cm
+  // x 2^(code - 1), far field from the cascades past it; 0: full reach) on their matte parts; the glossy and metal
+  // parts' rays go all the way (build 56: the far field, a cosine-wide average round the ray's direction, made Cloud's
+  // sword matte, docs/plan.md "Ray Reconstruction offline") unless glossy_far (build 55's form: the reach on them too).
   uint32_t character_rays = 0, character_reach = 0;
+  bool glossy_far = false;
   // Learned per-section emissive fixtures (string-light bulbs, wall lanterns, neon strips) in reflections; emissive_k
-  // controls roughness-dependent luminance clamping (0: default 16; 255: unclamped).
+  // controls roughness-dependent luminance clamping (0: default 16; 1-62 its scale in 16ths; 63 and up: unclamped).
   bool emissive = true;
   uint32_t emissive_k = 0;
 };

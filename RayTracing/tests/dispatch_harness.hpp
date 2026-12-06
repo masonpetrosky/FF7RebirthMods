@@ -231,6 +231,12 @@ class DispatchHarness {
                        TexelBytes(it->second.format));
   }
 
+  // An input texture's resource (NON_PIXEL_SHADER_RESOURCE between runs), for a pass of ours that writes it where the
+  // add-on writes the game's (our reflections' resolve, through the SSR texture); null for a UAV's or none.
+  ID3D12Resource* InputResource(uint32_t id) const {
+    const auto it = textures_.find(id);
+    return it == textures_.end() || UavOf(id) != nullptr ? nullptr : it->second.resource;
+  }
   uint32_t filled_slots() const { return filled_slots_; }  // slots Load's `filled` gave a view
   const std::vector<uint8_t>& shader() const { return shader_; }
   // UAV `i` before the game's dispatch, and after it (RenderDoc's replay); the first by default.

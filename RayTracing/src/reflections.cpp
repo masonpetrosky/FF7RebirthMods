@@ -204,8 +204,11 @@ void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
   if (!Fits(in)) return;
   gi::LightInputs k = in;
   k.samples_pitch = Pack(settings);
+  // reflections.hlsl's: the characters' rays (bits 0-3), their reach (4-6), the emissive (7), its cap (8-13, 63 none),
+  // the glossy parts to the reach too (14).
   k.rays = (std::min(settings.character_rays, 15u)) | ((std::min(settings.character_reach, 7u)) << 4) |
-           (settings.emissive ? 0x80u : 0u) | ((settings.emissive_k & 0xFFu) << 8);
+           (settings.emissive ? 0x80u : 0u) | (std::min(settings.emissive_k, 63u) << 8) |
+           (settings.glossy_far ? 1u << 14 : 0u);
   const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
   probes::RecordWithProbes(list, k, g_begin, 0, buffer, 1, 1);
   compute::UavBarrier(list);

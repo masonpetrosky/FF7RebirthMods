@@ -54,6 +54,22 @@ taking a pixel's light apart probe by probe (docs/recon.md, "The deck's teeth of
 The game's lamps (stage 5): `tools/rdc_lights.py` dumps each light draw's uniforms and shaders into
 `captures/lights_f<frame>` (Kalm 8775, the market 7739); `lamps_test` reads them, and `probes_test --lamps
 captures/lights_f8775` runs the lamps' light checks (not in `run_tests.sh` while they fail; docs/plan.md, "Lamps").
+Ray Reconstruction offline (docs/plan.md, "Ray Reconstruction offline"): what the player sees of our light, without
+the game. `probes_test --rr-frames <folder> <frames> --rr-upscaler <upscaler input> [--emissive <pre-lamp SceneColor>]`
+(through `tools/run_f9367.sh` or `run_f8760.sh`, the capture's lamps given as usual) writes RR's colour a frame as the
+add-on makes it with the installed settings (the capture's upscaler input plus our composite's change) and our specular
+hit distance; `../FF7RebirthMods/build/NpcMotion/rr_frames.exe` runs NPC Motion's own RR code on them as the game
+calls it (`--frames-dir`, or `--color` for one frame, e.g. the game's own; the View, depth and G-buffer from the
+capture's composite dumps; `--save` the 4K outputs); `tools/rr_compare.py` measures an output against its input (the
+view, away from edges, 64 px tiles, a box, its metal's contrast; `--png`). The inputs: 9367's upscaler input is
+`captures/upscaler_f9367/24748_2354.bin` (TAA's InputSceneColor; its pre-lamp SceneColor
+`captures/lampunits_f9367/target_21783_before.bin`), the bar's (8760) `captures/upscaler_f8760/36949_8848.bin`
+(`captures/lampunits_f8760/target_30997_before.bin`); the View `eid_24334` / `eid_36165` of `captures/composite_f*`,
+depth tex2268 / tex3015, G-buffer A, B there (tex2293, tex2298 / tex3040, tex3045) and C in the second dispatch
+(`eid_24365` tex2295 / `eid_36196` tex3042). The camera is still (motion vectors 0, the capture's jitter every frame).
+Indoors give the sky as the game has it (`--sky`, the installed ini's `LastSky`: the bar 1555.6 928.1 814.6, 9367 991.9
+588.5 501.5): with nothing to fit, the sky's fit seeds 4100/4600/6400 nits and made the bar 1.76x the game's. The run
+writes `<folder>/characters.bin` too (a byte a pixel, 1 on the characters and props).
 
 ## Working on the game
 

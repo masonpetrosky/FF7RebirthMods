@@ -237,6 +237,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_rr_character_hits.load(std::memory_order_relaxed));
   } else if (name == "props_env") {
     *out = g_props_as_environment.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "glossy_far") {
+    *out = g_rr_glossy_far.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "skip_ssr") {
     *out = g_skip_ssr.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "skip_ao") {
@@ -321,6 +323,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_character_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
   } else if (name == "props_env") {
     g_props_as_environment = value != 0;
+  } else if (name == "glossy_far") {
+    g_rr_glossy_far = value != 0;
   } else if (name == "skip_ssr") {
     g_skip_ssr = value != 0;
   } else if (name == "skip_ao") {
@@ -603,6 +607,13 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     g_props_as_environment = on;
     Log(reshade::log::level::info, on ? "Characters' pass: the characters alone, the props the environment's (build 54)."
                                       : "Characters' pass: the characters and props (build 53).");
+  }
+  static bool glossy_far_key_down = false;
+  if (KeyPressed(g_glossy_far_key, glossy_far_key_down)) {
+    const bool on = !g_rr_glossy_far.load(std::memory_order_relaxed);
+    g_rr_glossy_far = on;
+    Log(reshade::log::level::info, on ? "Characters' glossy reflections: to their reach, the cascades past it (build 55)."
+                                      : "Characters' glossy reflections: their rays all the way (build 56).");
   }
   static bool face_shadows_key_down = false;
   if (KeyPressed(g_face_shadows_key, face_shadows_key_down)) {
@@ -1223,6 +1234,8 @@ void Initialize(HMODULE module) {
   g_bounce_cache_key = std::clamp(ReadIniInt(L"BounceCacheKey", 0), 0, 255);
   g_props_as_environment = ReadIniInt(L"PropsAsEnvironment", 1) != 0;
   g_props_key = std::clamp(ReadIniInt(L"PropsKey", 0), 0, 255);
+  g_rr_glossy_far = ReadIniInt(L"RrGlossyFar", 0) != 0;
+  g_glossy_far_key = std::clamp(ReadIniInt(L"GlossyFarKey", 0), 0, 255);
   g_rr_rough_one_hit = ReadIniInt(L"RrRoughOneHit", 1) != 0;
   g_rr_ao_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrAoRays", 1), 1, 16));
   g_emissive_reflections = ReadIniInt(L"EmissiveReflections", 1) != 0;

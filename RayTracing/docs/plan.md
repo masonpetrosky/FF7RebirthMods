@@ -2159,6 +2159,40 @@ Checks:
    by the sum), no more frame-to-frame change elsewhere (the walls' and the faces' RMS change a frame within 1.1x),
    and in game the same at the bar.
 
+*What it found (2026-12-05).* Built: `probes_test --rr-frames` writes the frames, NPC Motion's `rr_frames`
+(FF7RebirthMods 1518855) runs RR on them, `tools/rr_compare.py` and `tools/sword_reference.py` measure.
+- Check 1 holds: the game's own frame through RR comes back within 1.4% at the median pixel and 3.9% at the 90th away
+  from edges on 9367, 1.5% and 4.8% at the bar (8760); two runs the same; no validation errors.
+- Indoors the sky must be given: at the bar the sky's fit has nothing to fit and seeds 4100/4600/6400 nits, which made
+  ours 1.76x the game's. With the installed ini's `LastSky` (`--sky 1555.6 928.1 814.6`) the run is the game's.
+- Check 2 holds at the bar: build 55's form through RR makes the blade the even grey session 87 saw (log2 contrast in
+  8 px blocks 1.52; its input's mean over 64 frames 1.54). RR did not flatten it: our input was already flat. On the
+  characters' pixels each reflection ray went to the reach (100 cm) and then took the cascades' far field with the
+  ray's direction as the normal, a cosine-wide average of the light round it: right for skin and cloth, flat for the
+  blade's glossy metal (roughness about 0.25). The brief's 0.81 of the reference on 9367 was `rr_form1` (every ray
+  traced), not the installed form.
+- RR loses about 5-7% of the light on our noisy frames (its output over the input's mean: 0.93-0.98 by place, the walls
+  0.939 at the bar), and about 1% on the game's clean frame.
+- Build 56 traces the characters' and props' glossy and metal parts' reflection rays all the way (metallic over 0.25
+  or roughness under 0.5, the class that already took `RrCharacterRays`); their matte parts keep the reach.
+  `RrGlossyFar` 1 (tests: `GlossyFarKey`, 228) gives build 55's. Against the path-traced reference on the sword
+  (`sword_reference.py`, the reference's own two runs agreeing to 0.97 in 8 px blocks at the bar):
+
+  | | the bar: light / reference | contrast (ref. 4.80) | log2 correlation | 9367: light | correlation |
+  |---|---|---|---|---|---|
+  | build 55 (`rr_char_far`) | 0.46 | 2.02 | 0.46 | 1.60 | 0.49 |
+  | build 56 (`rr_char_glossy`) | 1.09 | 3.97 | 0.91 | 1.12 | 0.70 |
+  | the game's own specular | 0.39 | 2.20 | 0.36 | 2.56 | 0.13 |
+
+  Every character ray traced (`rr_char_traced`) is the same as build 56 on the sword. Through RR at the bar (check 3):
+  the blade's contrast 3.56 against its input's 3.49 (build 55 1.52), 0.955 of the input's light; RR's change a frame
+  (frames 125-128) on the walls 1.05x build 55's and on the characters' matte parts 1.06x (run-to-run noise: build 55's
+  frames from an earlier run give the walls 0.0394, build 56's 0.0415); on the blade 3.8x (1.7% of its light a frame,
+  build 55's 0.45%): the glints' noise. A frame's noise on the blade has a long tail (its deviation over its mean at the
+  90th percentile 3.8 at the bar, build 55's 0.34; 8 rays help only partly), which RR's history takes in a still view
+  but its first frame is 18% off its 128th: in motion, where RR keeps less history, the blade may sparkle. The game
+  judges that (session 89).
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

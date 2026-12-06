@@ -63,11 +63,18 @@ float ReflectF0(uint2 offset) {
 // ring dark under DLSS-RR), and moving characters (weak temporal history, 100 cm reach) keep a modest cap.
 float ReflectEmissiveCap(float alpha, uint model, bool is_char) {
   if ((rays_and_frame & 0x80u) == 0 || model == kGameHair) return 0;
-  const uint k_code = (rays_and_frame >> 8) & 0xFFu;
-  if (k_code == 255u) return 1e6;
+  const uint k_code = (rays_and_frame >> 8) & 0x3Fu;
+  if (k_code == 63u) return 1e6;
   const float scale = (k_code > 0 ? float(k_code) : 16.0) * (1.0 / 16.0);
   const float cap = min(300.0 * scale, (0.16 * scale) / (alpha * alpha + 0.0003));
   return is_char ? min(cap, 6.0 * scale) : cap;
+}
+
+// A character's or prop's ray's reach (reflections.hpp, Settings: character_reach): 0 (all the way) on their glossy and
+// metal parts unless bit 14 asks for build 55's form; 25 cm x 2^(code - 1) on the rest, the cascades' light past it.
+float CharacterReach(uint reach_code, bool glossy) {
+  if (reach_code == 0 || (glossy && (rays_and_frame & (1u << 14)) == 0)) return 0;
+  return 25.0 * float(1u << (reach_code - 1));
 }
 
 void AddReflection(uint2 offset, float4 value) {
@@ -284,8 +291,9 @@ float4 ReflectRay(uint2 offset, out float hit) {
     if (IsCharacterSurface(s.surface)) {
       is_char = true;
       const float metallic = GBufferB.Load(int3(pixel, 0)).r;
-      if (char_rays > 0 && (metallic > 0.25 || roughness < 0.5)) rays = char_rays;
-      if (reach_code > 0) reach = 25.0 * float(1u << (reach_code - 1));
+      const bool glossy = metallic > 0.25 || roughness < 0.5;
+      if (char_rays > 0 && glossy) rays = char_rays;
+      reach = CharacterReach(reach_code, glossy);
     }
   }
   const uint hits = ((samples_pitch >> hit_bit) & 1u) != 0 ? 1 : 2;
@@ -612,7 +620,8 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
         defer = true;
         const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
         const float metallic = GBufferB.Load(int3(pixel, 0)).r;
-        const bool multi = char_rays > 1 && (metallic > 0.25 || roughness < 0.5);
+        // The glossy and metal parts (their rays all the way, CharacterReach) apart from the matte ones.
+        const bool multi = metallic > 0.25 || roughness < 0.5;
         defer_multi = multi;
         defer_single = !multi;
       }
@@ -700,7 +709,7 @@ static const uint kRayGroupsWide = 1024;
   const uint frame = rays_and_frame >> 16;
   const uint char_rays = rays_and_frame & 15u, reach_code = (rays_and_frame >> 4) & 7u;
   const uint rays = is_multi ? max(char_rays, 1u) : 1u;
-  const float reach = reach_code > 0 ? 25.0 * float(1u << (reach_code - 1)) : 0;
+  const float reach = CharacterReach(reach_code, is_multi);
   const bool single_sky_out = SkyToComposite() && rays == 1 && reach == 0;
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
   uint model = 0;

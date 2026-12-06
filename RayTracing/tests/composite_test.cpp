@@ -50,30 +50,8 @@
 
 namespace {
 
-float HalfToFloat(uint16_t h) {
-  const uint32_t sign = (h >> 15) & 1, exponent = (h >> 10) & 31, mantissa = h & 1023;
-  float value;
-  if (exponent == 0)
-    value = std::ldexp(static_cast<float>(mantissa), -24);
-  else if (exponent == 31)
-    value = mantissa == 0 ? INFINITY : NAN;
-  else
-    value = std::ldexp(static_cast<float>(mantissa | 1024), static_cast<int>(exponent) - 25);
-  return sign != 0 ? -value : value;
-}
-
-// A float as a half, rounded to the nearest (zero and the normal range: the colours and alphas the checks write).
-uint16_t FloatToHalf(float value) {
-  uint32_t bits = 0;
-  memcpy(&bits, &value, 4);
-  const uint32_t sign = (bits >> 16) & 0x8000u;
-  const int exponent = static_cast<int>((bits >> 23) & 0xFF) - 127 + 15;
-  if ((bits & 0x7FFFFFFFu) == 0 || exponent <= 0) return static_cast<uint16_t>(sign);
-  if (exponent >= 31) return static_cast<uint16_t>(sign | 0x7C00u);
-  uint32_t half = sign | (static_cast<uint32_t>(exponent) << 10) | ((bits >> 13) & 0x3FFu);
-  if ((bits & 0x1FFFu) > 0x1000u || ((bits & 0x1FFFu) == 0x1000u && (half & 1u))) ++half;  // to the nearest, ties even
-  return static_cast<uint16_t>(half);
-}
+using ff7rt::test::FloatToHalf;
+using ff7rt::test::HalfToFloat;
 
 float Channel(const std::vector<uint8_t>& image, size_t texel, int c) {
   uint16_t h;
