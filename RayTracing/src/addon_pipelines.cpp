@@ -274,6 +274,14 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
           NoteLayout("The sun's light pipeline", why);
         }
       }
+      // The AO chain before the resolve (skip_ao): its main draw by the history and the closest-depth HZB it reads (8760:
+      // 30935), the blurs by the one texture each reads (30945, 30952, 30959: SourceTexture), taken for the chain's only
+      // between its main draw and its resolve in one list.
+      if (rectangle && ps_has("HistoryTexture") && ps_has("CHZBTexture")) {
+        info.ao_main = true;
+        ++g_known_ao_mains;
+      }
+      if (rectangle && ps_has("SourceTexture")) info.ao_blur = true;
       if (rectangle && ps_has("NakedTexture") && ps_has("BlurredTexture")) {
         info.ao_resolve = true;
         ++g_known_ao_resolves;
@@ -321,7 +329,7 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
   }
   if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.shadow_depth && !info.sun_projection &&
       !info.local_projection && !info.sun_light && !info.ao_resolve && !info.ao_reader && !info.composite &&
-      !info.sample_gi && !info.local_light && !info.ssr)
+      !info.sample_gi && !info.local_light && !info.ssr && !info.ao_main && !info.ao_blur)
     return;
   if (info.shadow_depth) ++g_known_shadow_depth;
   if (info.draw != Draw::none) {

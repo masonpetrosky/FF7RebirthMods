@@ -17,6 +17,8 @@ using ff7rt::gpu_crash::Marker;
 
 namespace {
 
+bool SkipShadow(command_list* cmd_list, CommandListData& data);  // skip_shadows (below)
+
 void NoteSkip(std::atomic<uint64_t>& counter, const std::string& why) {
   ++counter;
   std::lock_guard lock(g_skip_mutex);
@@ -711,6 +713,10 @@ bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
   } else if (data->current.pass == ff7rt::PassKind::kShadowMesh) {
     const Timer timer(kCbEnvironment);
     AtShadowMeshDispatch(cmd_list, *data);
+    if (SkipShadow(cmd_list, *data)) {
+      ++g_skipped_shadow_dispatches;
+      return true;
+    }
   }
   return false;
 }
@@ -731,8 +737,13 @@ bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, res
            (type == indirect_command::dispatch_mesh || type == indirect_command::unknown))
     AtMaskedDispatch(cmd_list, *data);
   else if (kind == ff7rt::PassKind::kShadowMesh &&
-           (type == indirect_command::dispatch_mesh || type == indirect_command::unknown))
+           (type == indirect_command::dispatch_mesh || type == indirect_command::unknown)) {
     AtShadowMeshDispatch(cmd_list, *data);
+    if (SkipShadow(cmd_list, *data)) {
+      ++g_skipped_shadow_dispatches;
+      return true;
+    }
+  }
   return false;
 }
 
@@ -1595,21 +1606,68 @@ void NoteSsr(command_list* cmd_list, CommandListData& data) {
   data.ssr_velocity = handles[3];
 }
 
+// skip_ssr, skip_ao: a render target of the game's draw cleared in place of the draw (nothing in a render pass).
+bool ClearInstead(command_list* cmd_list, const CommandListData& data, float value) {
+  if (data.in_render_pass || data.rtv_count == 0) return false;
+  const float color[4] = {value, value, value, value};
+  cmd_list->clear_render_target_view(resource_view{data.rtvs[0]}, color);
+  return true;
+}
+
 // At a draw: the sun's, local lights', and AO's notes and passes, and SSR's note. Returns true when the draw is a
-// lighting/projection draw (not a character/prop caster draw). `*suppress_draw` is set true only when Tier 2 local
-// shadows already executed the game's draw into our scratch RT and composited it onto SceneColor.
+// lighting/projection draw (not a character/prop caster draw). `*suppress_draw` is set true when Tier 2 local shadows
+// already executed the game's draw into our scratch RT and composited it onto SceneColor, and for the game's passes
+// skipped by the test toggles (docs/plan.md, "The game's passes ours replace").
 bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::screen::DrawCall* indexed_draw,
                     bool* suppress_draw) {
+  bool scratch = false;
+  bool& suppress = suppress_draw != nullptr ? *suppress_draw : scratch;
   if (data.current.sun_projection) {
     NoteAttenuation(cmd_list, data);
+    // The texture starts the frame at 1 (docs/recon.md): skipped, the sun unshadowed until ours.
+    if (g_skip_sun_projection.load(std::memory_order_relaxed)) {
+      ++g_skipped_sun_projections;
+      suppress = true;
+    }
     return true;
   }
   if (data.current.local_projection) {
     NoteLocalProjection(cmd_list, data);
     return true;
   }
-  if (data.current.ssr) NoteSsr(cmd_list, data);
-  if (data.current.ao_resolve) NoteAoResolve(cmd_list, data);
+  if (data.current.ssr) {
+    NoteSsr(cmd_list, data);
+    // Skipped: no reflection of the game's (alpha 0, the composite takes its captures), ours over it as before.
+    if (g_skip_ssr.load(std::memory_order_relaxed) && ClearInstead(cmd_list, data, 0.0f)) {
+      ++g_skipped_ssr;
+      suppress = true;
+      return true;
+    }
+  }
+  if (data.current.ao_main && g_skip_ao.load(std::memory_order_relaxed) && !data.in_render_pass) {
+    data.ao_chain_skipped = true;
+    ++g_skipped_ao_draws;
+    suppress = true;
+    return true;
+  }
+  if (data.ao_chain_skipped && data.current.ao_blur && !data.current.ao_resolve) {
+    ++g_skipped_ao_draws;
+    suppress = true;
+    return true;
+  }
+  if (data.current.ao_resolve) {
+    NoteAoResolve(cmd_list, data);
+    // Its main draw skipped: the AO texture unoccluded (1) in place of the resolve, ours over it at the first reader.
+    // The resolve's second target, the history the next frame's main draw reads, keeps what it had.
+    if (data.ao_chain_skipped) {
+      data.ao_chain_skipped = false;
+      if (ClearInstead(cmd_list, data, 1.0f)) {
+        ++g_skipped_ao_resolves;
+        suppress = true;
+        return true;
+      }
+    }
+  }
   ff7rt::lamps::GameUniforms lamp_uniforms = {};
   ff7rt::lamps::Lamp lamp = {};
   bool have_lamp = false;
@@ -1623,6 +1681,27 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   if (data.current.sun_light && g_gi_enabled) NoteSunLight(cmd_list, data);
   if (data.current.sun_light) AtSunDraw(cmd_list, data);
   return data.current.sun_light;
+}
+
+// skip_shadows: a shadow map's depth draw or dispatch skipped after our scene has recorded it (1 every map, 2 the sun's
+// atlas, 3 the lamps'). Whose map it is by its shape: the sun's cascades share one atlas wider than tall (8760: 4096 x
+// 2048), a lamp's map is square (2048).
+bool SkipShadow(command_list* cmd_list, CommandListData& data) {
+  const uint32_t mode = g_skip_shadows.load(std::memory_order_relaxed);
+  if (mode == 0) return false;
+  if (mode == 1) return true;
+  if (data.dsv == 0) return false;
+  if (data.shadow_dsv != data.dsv) {
+    device* dev = cmd_list->get_device();
+    const resource texture = dev->get_resource_from_view(resource_view{data.dsv});
+    data.shadow_dsv = data.dsv;
+    data.shadow_dsv_kind = 0;
+    if (texture.handle != 0) {
+      const resource_desc desc = dev->get_resource_desc(texture);
+      data.shadow_dsv_kind = desc.texture.width > desc.texture.height ? 1 : 2;
+    }
+  }
+  return data.shadow_dsv_kind == (mode == 2 ? 1 : 2);
 }
 
 }  // namespace
@@ -1643,18 +1722,21 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instan
   bool suppress = false;
   if (AtLightingDraw(cmd_list, *data, &draw, &suppress)) return suppress;
   const bool shadow = data->current.shadow_depth;
+  bool skip = false;
   if (shadow) {
     NoteCaster(*data, first_index, index_count);
     if (data->current.draw == Draw::none) ++g_shadow_draws_other;
+    skip = SkipShadow(cmd_list, *data);
+    if (skip) ++g_skipped_shadow_draws;
   }
-  if (data->current.draw == Draw::none) return false;
+  if (data->current.draw == Draw::none) return skip;
   ++g_draws[static_cast<int>(data->current.draw)];
   // The base pass draws into the G-buffer (seven targets); the shadow passes (ShadowDepthPass) draw every caster near
   // enough to shadow the picture, in view and out of it, with the base pass's View frame and translation (docs/recon.md,
   // "The sun's shadow passes' draws"); prepass and velocity draws bind at most one target and no ShadowDepthPass.
   if (g_manager_ready && data->usable && (data->render_targets >= 4 || shadow) && g_manager.WantsDraws())
     RecordDraw(cmd_list, *data, index_count, instance_count, first_index, vertex_offset, first_instance, shadow);
-  return false;
+  return skip;
 }
 
 // Just before the game closes the command list: the base pass surveys, cuts and readback copies. Nothing of the

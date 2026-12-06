@@ -237,6 +237,14 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_rr_character_hits.load(std::memory_order_relaxed));
   } else if (name == "props_env") {
     *out = g_props_as_environment.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "skip_ssr") {
+    *out = g_skip_ssr.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "skip_ao") {
+    *out = g_skip_ao.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "skip_sunproj") {
+    *out = g_skip_sun_projection.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "skip_shadows") {
+    *out = static_cast<int>(g_skip_shadows.load(std::memory_order_relaxed));
   } else if (name == "detail_rays") {
     *out = static_cast<int>(g_rr_detail_rays.load(std::memory_order_relaxed));
   } else if (name == "rough_one_hit") {
@@ -313,6 +321,14 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_character_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
   } else if (name == "props_env") {
     g_props_as_environment = value != 0;
+  } else if (name == "skip_ssr") {
+    g_skip_ssr = value != 0;
+  } else if (name == "skip_ao") {
+    g_skip_ao = value != 0;
+  } else if (name == "skip_sunproj") {
+    g_skip_sun_projection = value != 0;
+  } else if (name == "skip_shadows") {
+    g_skip_shadows = static_cast<uint32_t>(std::clamp(value, 0, 3));
   } else if (name == "detail_rays") {
     g_rr_detail_rays = static_cast<uint32_t>(std::clamp(value, 0, 15));
   } else if (name == "rough_one_hit") {
@@ -1036,6 +1052,31 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       last_resolves = resolves;
       last_skipped = skipped;
       last_emissive = emissive_p;
+    }
+    {
+      // The game's passes ours replace, skipped by the test toggles (docs/plan.md, "The game's passes ours replace").
+      static uint64_t last[6] = {};
+      const uint64_t skips[6] = {g_skipped_ssr.load(), g_skipped_ao_draws.load(), g_skipped_ao_resolves.load(),
+                               g_skipped_sun_projections.load(), g_skipped_shadow_draws.load(),
+                               g_skipped_shadow_dispatches.load()};
+      bool moved = false;
+      for (int i = 0; i < 6; ++i) moved = moved || skips[i] != last[i];
+      const uint32_t shadows = g_skip_shadows.load(std::memory_order_relaxed);
+      const bool on = g_skip_ssr || g_skip_ao || g_skip_sun_projection || shadows != 0;
+      if (on || moved) {
+        const char* shadow_maps[4] = {"none", "every map", "the sun's atlas", "the lamps' maps"};
+        snprintf(line, sizeof(line),
+                 "The game's passes skipped (tests: SSR %s, AO %s, the sun's projection %s, shadow maps %s): SSR draws "
+                 "%llu, AO main draws and blurs %llu, AO resolves %llu, sun projections %llu, shadow draws %llu, "
+                 "shadow mesh dispatches %llu. Pipelines: AO main draws %u.",
+                 g_skip_ssr ? "on" : "off", g_skip_ao ? "on" : "off", g_skip_sun_projection ? "on" : "off",
+                 shadow_maps[std::min(shadows, 3u)], static_cast<unsigned long long>(skips[0] - last[0]),
+                 static_cast<unsigned long long>(skips[1] - last[1]), static_cast<unsigned long long>(skips[2] - last[2]),
+                 static_cast<unsigned long long>(skips[3] - last[3]), static_cast<unsigned long long>(skips[4] - last[4]),
+                 static_cast<unsigned long long>(skips[5] - last[5]), g_known_ao_mains.load());
+        Log(reshade::log::level::info, line);
+      }
+      for (int i = 0; i < 6; ++i) last[i] = skips[i];
     }
     {
       // Stage 5's lamps: the window's most drawn and kept, the drops, the draws and reads.

@@ -7,7 +7,8 @@ generation) gives two a step, e.g. session 79's Tier 2 A/B/A/B (tier12:1:1500:lo
 
 A window counts for a step when it lies wholly inside the step (from the step's start line to the next step's or the
 end). Prints per window: the step, local shadows, the ambient light's parts, the pixel pass and its two parts, the
-total; then per step the means.
+total, and the whole frame's time a present (`frame`, the window's wall clock over its presents: the game's work and
+ours; build 55 on); then per step the means, with the frame's as frames a second.
 """
 import re
 import sys
@@ -28,6 +29,7 @@ def stamp(line):
 steps = []  # (time, name)
 windows = []  # (time, dict)
 end = None
+frame = float("nan")  # the window's "The frame:" line, logged just before its GPU time line
 for line in open(LOG, encoding="utf-8", errors="replace"):
     t = stamp(line)
     if t is None:
@@ -39,6 +41,9 @@ for line in open(LOG, encoding="utf-8", errors="replace"):
         steps.append((t, m.group(2)))
     if "Capture done" in line or "Frame capture cancelled" in line:
         end = t
+    m = re.search(r"The frame: ([\d.]+) ms a present", line)
+    if m:
+        frame = float(m.group(1))
     if "GPU time of our work" in line:
         g = {}
         for key, pat in (("total", r"our work: ([\d.]+) ms"), ("local", r"local shadows ([\d.]+)"),
@@ -49,12 +54,13 @@ for line in open(LOG, encoding="utf-8", errors="replace"):
                          ("chars", r"characters and props ([\d.]+)"), ("refl", r"our reflections' ([\d.]+)")):
             mm = re.search(pat, line)
             g[key] = float(mm.group(1)) if mm else float("nan")
+        g["frame"], frame = frame, float("nan")
         windows.append((t, g))
 if not steps:
     sys.exit("no capture steps in the log")
 bounds = [(steps[i][0], steps[i + 1][0] if i + 1 < len(steps) else (end or 1e9), steps[i][1]) for i in range(len(steps))]
 per = {}
-keys = ("local", "ambient", "rays", "blend", "pixels", "extra", "floor", "cache", "chars", "refl", "total")
+keys = ("local", "ambient", "rays", "blend", "pixels", "extra", "floor", "cache", "chars", "refl", "total", "frame")
 print("window end  step           " + " ".join(f"{k:>7}" for k in keys))
 for t, g in windows:
     for a, b, name in bounds:
@@ -65,6 +71,8 @@ print("means:")
 for a, b, name in bounds:
     w = per.get(name, [])
     if w:
-        print(f"  {name:14s} ({len(w)}) " + " ".join(f"{k} {sum(x[k] for x in w) / len(w):.3f}" for k in keys))
+        frame_ms = sum(x["frame"] for x in w) / len(w)
+        print(f"  {name:14s} ({len(w)}) " + " ".join(f"{k} {sum(x[k] for x in w) / len(w):.3f}" for k in keys) +
+              f" ({1000.0 / frame_ms:.1f} a second)")
     else:
         print(f"  {name:14s} no whole window ({b - a:.1f} s)")

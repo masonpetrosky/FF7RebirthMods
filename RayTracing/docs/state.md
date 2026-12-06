@@ -4,10 +4,14 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
-- **Installed in the game:** build 54 (see `git log`) since 2026-12-05, with session 87's ini (session 86's with
-  `PropsAsEnvironment=1` and its test key `PropsKey=227`; its `DumpFolder` for session 87 and its capture sequence
-  build 54's form against build 53's, `props_env` 1 and 0, A/B/A/B of 1500 presents). Install record and undo:
-  `..\README.md`.
+- **Installed in the game:** build 55 (see `git log`) since 2026-12-05, with session 88's ini (session 87's with its
+  `DumpFolder` for session 88 and its capture sequence each of the game's passes ours replace skipped in turn, then
+  all, twice, between three steps with none, 1200 presents a step). Install record and undo: `..\README.md`.
+- **Build 55:** the whole frame in the log (each window's "The frame:" line, its wall clock over its presents;
+  `tools/step_costs.py`'s `frame` column and frames a second), and test toggles that skip the game's passes ours
+  replace (`skip_ssr`, `skip_ao`, `skip_sunproj`, `skip_shadows` 1-3, capture sequence only; the log counts what each
+  skipped). At the bar's rail the frame is the GPU's (44.9 a second, ours 9.2 ms of 22.3) and the game's SSR, AO
+  chain, sun projection and shadow maps still run under ours. `docs/plan.md`, "The game's passes ours replace".
 - **Build 54:** the characters alone in their own pass (`PropsAsEnvironment`): a prop's pixels (the bar's stools, the
   palm and its pot, the umbrella, the lanterns: 28% of that pass's pixels on 8760) take the environment's rays, which
   RR averages as it does the walls', instead of the characters' 24 tests, 12 far lookups and 3 rays. Offline at the
@@ -74,7 +78,11 @@ name, a build or session number) and read only the part you need.
 - **Tier 2 is on by default** (session 85): the lamps the game never shadows get ours too. The man's missing floor
   shadow that held it back is our soft area sampling of the lamps' 25 cm sources, which fades the far part of a long
   thin shadow as a path tracer does; the game's shadow maps draw it dark to the end (`docs/plan.md`, "Session 85").
-- **Next:** stage 8's prerequisite, the lamps' ring copied into video memory each frame where the device has no GPU
+- **Next:** session 88 at the bar's rail (the skips' frame time and picture), then an offline Ray Reconstruction
+  test on the captures (NPC Motion's RR code driven as the game drives it, our light frame after frame) for Cloud's
+  sword, which looks matte in game while our raw reflections on it match the path-traced reference
+  (`tools/sword_reference.py` on 9367: 0.81 of its light, its dark-with-glints look; RR is given a hit distance of 0
+  on the characters). Then stage 8's prerequisite, the lamps' ring copied into video memory each frame where the device has no GPU
   upload heap (Resizable BAR off, RTX 20 cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at the
   bar goes now (session 87): the environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local
   shadows 0.94, the characters' and props' geometry 0.62.

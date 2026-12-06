@@ -48,6 +48,9 @@ void OnResetCommandList(command_list* cmd_list) {
   data->ao = nullptr;
   data->ao_state = D3D12_RESOURCE_STATE_COMMON;
   data->ao_pending = false;
+  data->ao_chain_skipped = false;
+  data->shadow_dsv = 0;
+  data->shadow_dsv_kind = 0;
   data->ssr_texture = nullptr;
   data->ssr_state = D3D12_RESOURCE_STATE_COMMON;
   data->ssr_depth = data->ssr_gbuffer_a = data->ssr_gbuffer_b = data->ssr_velocity = {};

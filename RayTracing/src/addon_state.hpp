@@ -238,6 +238,15 @@ inline int g_bounce_cache_key = 0;
 // still); PropsKey (tests: 227, an OEM key on no US keyboard) switches it.
 inline std::atomic<bool> g_props_as_environment{true};
 inline int g_props_key = 0;
+// The game's passes ours replace, skipped (docs/plan.md, "The game's passes ours replace"; capture toggles only, for the
+// whole frame's time with and without): its SSR draw (skip_ssr: its texture cleared to no reflection, ours written
+// over it at the composite as before), its AO chain (skip_ao: the main draw, the blurs and the resolve; the AO texture
+// cleared to unoccluded before ours), the sun's shadow projections (skip_sunproj), and the shadow maps' depth drawing
+// (skip_shadows: 1 every map, 2 the sun's atlas, 3 the lamps'; our scene still records each draw first).
+inline std::atomic<bool> g_skip_ssr{false}, g_skip_ao{false}, g_skip_sun_projection{false};
+inline std::atomic<uint32_t> g_skip_shadows{0};
+inline std::atomic<uint64_t> g_skipped_ssr{0}, g_skipped_ao_draws{0}, g_skipped_ao_resolves{0},
+    g_skipped_sun_projections{0}, g_skipped_shadow_draws{0}, g_skipped_shadow_dispatches{0};
 inline std::atomic<bool> g_rr_rough_one_hit{true};
 inline std::atomic<uint32_t> g_rr_ao_rays{1};
 inline std::atomic<bool> g_emissive_reflections{true};
@@ -412,6 +421,9 @@ struct PipelineInfo {
   // the AO texture (a pixel shader with ScreenSpaceAOTexture, a compute shader with AmbientOcclusionTexture), whose
   // `lighting` is known (ao_layout: its scene depth, G-buffers and View) when our pass can run at its draw.
   bool ao_resolve = false, ao_reader = false, ao_layout = false;
+  // The game's AO main draw (8760's 30935: HistoryTexture and CHZBTexture -> NakedTexture) and what may be one of the
+  // blurs between it and the resolve (a rectangle reading SourceTexture), for skip_ao (taken only between the two).
+  bool ao_main = false, ao_blur = false;
   DrawLayout layout;
   LightLayout lighting;  // the sun's light draw's, or an AO reader's
   // Stage 5: the game's ambient composite (composite::IsComposite) and our clone of its pipeline with its shader patched
@@ -458,6 +470,7 @@ inline std::atomic<uint32_t> g_known_shadow_depth{0};
 inline std::atomic<uint32_t> g_known_sun_projections{0}, g_known_sun_lights{0}, g_sun_layouts_unknown{0};
 
 inline std::atomic<uint32_t> g_known_ao_resolves{0}, g_known_ao_readers{0}, g_ao_layouts_unknown{0};
+inline std::atomic<uint32_t> g_known_ao_mains{0};  // the game's AO main draw's pipelines (skip_ao)
 
 inline std::atomic<uint32_t> g_unmatched{0};  // shaders with an environment pass's names whose declarations differ
 
@@ -561,6 +574,10 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   D3D12_RESOURCE_STATES ao_state = D3D12_RESOURCE_STATE_COMMON;
   D3D12_VIEWPORT ao_viewport = {};
   bool ao_pending = false;
+  bool ao_chain_skipped = false;  // skip_ao: the game's AO main draw skipped in this list, its blurs and resolve next
+  // skip_shadows 2 and 3: the depth target last asked about, and whose it is (1 the sun's atlas, 2 a lamp's map).
+  uint64_t shadow_dsv = 0;
+  uint8_t shadow_dsv_kind = 0;
   // The last View constant buffer read in this list (a base pass dispatch's, a character's or prop's, the sun's) and
   // the frame and view it belongs to (ViewIdentityOf: read once per address).
   uint64_t view_address = 0, view_key = 0;

@@ -2089,6 +2089,57 @@ reflections keep IsCharacterSurface as before. Results (`captures/f8760_runs/cha
 A limit: a prop that moves (a door, a mug in a hand: a rigid mesh, not skinned) now has the environment's rays, whose
 noise RR averages less where it moves; none in these captures (the bar's bottles in hand are the characters').
 
+*The game's passes ours replace (brief, 2026-12-05, after session 87).* The user: "start looking at total frame rate
+instead of ray tracing frame rate". At the bar's rail the frame is the GPU's: 44.9 a second, the GPU busy 19.7 ms of
+22.3 (PresentMon, `../FF7RebirthMods/captures/perf/2026-12-05-bar-rt`), ours 9.2 ms of it; our ambient light and
+reflections switched to the game's give 59.5 (-6.45 ms of GPU). Where ours replace an effect the game's still runs in
+full underneath (8760's passes, `../FF7RebirthMods/captures/survey_f8760`): its SSR (one full-screen draw, 36178, read
+only by the composite, where ours write over it), its AO (the main draw 30935, three half-resolution blurs, the resolve
+30968, whose R8 ours overwrite at the first reader), the sun's shadow projection (into LightAttenuation, which ours
+write), and the shadow maps' depth draws (the sun's 4096x2048 atlas, 793 draws; the lamps' 2048 px maps, about 720),
+which the opaque light no longer needs but the translucency volume's injections and the forward translucent draws after
+the composite still read, and which our scene records its casters from (so only their GPU work can go, not the
+recording). RenderDoc 1.47 gives no timings on this capture (every counter empty), so the game is the measure. Checks:
+1. Each skip a capture toggle, off by default (`skip_ssr`, `skip_ao`, `skip_sunproj`, `skip_shadows`); the log's
+   window gives the whole frame's time a present beside our GPU time, and `tools/step_costs.py` prints it.
+2. The suite under GBV as before (the toggles off change nothing).
+3. In game at the rail, the capture sequence A/B/A/B for each skip (1500 presents a step): the frame time with the
+   skip lower than without by more than its two A steps differ; the picture the same (each step's frames against the
+   other state's no further apart than the two A steps' are), the translucent things too (glasses, smoke, the lamps'
+   haze) for the shadow maps.
+4. What passes becomes the default, done only in frames where ours replaces it (the sun's projection and the AO also
+   only where our scene fits the view: elsewhere ours keep the game's).
+
+*Ray Reconstruction offline (brief, 2026-12-05).* The user: "quite important to be able to test accurately without
+running the game". The offline tests stop at our raw light; what RR makes of it has been seen only in game (session
+57's specks at thin geometry, the faces, the sword). Cloud's sword is the case at hand: in game (session 87, the
+bar) an even grey blade where the game's is darker with a bright bevel, while offline on 9367 our raw reflections on
+it are the path-traced reference's (`tools/sword_reference.py`: 0.81 of its light by the sum, its log2 contrast 3.1
+against the reference's 5.4 and the game's 1.6, dark with glints as the reference), so the flattening comes after
+our rays. RR gets a hit distance of 0 on the characters (reflections.hlsl, since session 64) and a few bright lamp
+glints a frame on a smooth blade. NPC Motion's `rr_test` already runs RR on this PC as the game does (NGX initialised
+as the game's, the game's super resolution parameters, `npcmotion::rr::Evaluate` with its guides pass, the game's
+own `nvngx_dlssd.dll`), but on a made-up picture. The build: the two joined.
+- Inputs, from the RT tests on a capture (9367 first): every frame the colour RR gets in game, the capture's colour
+  at the upscaler's input with the game's composite's light replaced by ours through the patched composite as the
+  add-on runs it (our light into its B with the marker, our reflections into its SSR texture), stored as RR gets it
+  (R11G11B10); our specular hit distance; once, the depth, the G-buffer, the View's matrices, the pre-exposure and
+  the capture's jitter.
+- The run, NPC Motion's `rr_frames` beside `rr_test`: RR over those frames as the game calls it, the camera still
+  (motion vectors 0, the capture's jitter every frame: the G-buffer has one), the 4K output of chosen frames and the
+  output's 2 x 2 means at the render pixels.
+Checks:
+1. The harness: the game's own frame (no noise) through it gives its own light back (2 x 2 means within 2% of the
+   input at the median pixel and 5% at the 90th, where the input is not an edge); two runs the same; no D3D12
+   validation errors.
+2. It shows what the game shows: our noisy frames through it make the blade the even grey session 87 saw (its log2
+   contrast well under the converged input's 3.1), while the walls and floor come out at the converged input's
+   light (within 5% at the median 64 px tile). If the blade keeps its glints offline, the harness misses what the
+   game does (motion, jitter, the camera) and says so before any fix is judged on it.
+3. Then fixes are judged on it: on the blade RR's output nearer the converged input's contrast and light (within 10%
+   by the sum), no more frame-to-frame change elsewhere (the walls' and the faces' RMS change a frame within 1.1x),
+   and in game the same at the bar.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

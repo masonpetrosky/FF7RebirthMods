@@ -3351,6 +3351,11 @@ int main(int argc, char** argv) {
       unfiltered.filter_target = 0;
       ff7rt::reflections::Settings rr_one_hit = ff7rt::reflections::RrForm(as_reference);
       rr_one_hit.smooth_one_hit = rr_one_hit.rough_one_hit = rr_one_hit.rougher_one_hit = true;
+      // The game's form on the characters' and props' pixels (session 64's, the installed ini's RrCharacterRays=3,
+      // RrCharacterReach=3): 3 rays on their metal and smooth parts, each to 100 cm, the cascades' far field past it.
+      ff7rt::reflections::Settings rr_char_far = rr_one_hit;
+      rr_char_far.character_rays = 3;
+      rr_char_far.character_reach = 3;
       const Variant variants[] = {
           {"rate_all", every_frame, "every pixel every frame, two hits, 32 frames kept, no filter"},
           {"rate_h", unfiltered,
@@ -3360,6 +3365,8 @@ int main(int argc, char** argv) {
           {"rr_form", ff7rt::reflections::RrForm(as_reference),
            "the RR form: every pixel one ray every frame, no history, no filter"},
           {"rr_form1", rr_one_hit, "the RR form with one traced hit"},
+          {"rr_char_far", rr_char_far,
+           "the RR form with one traced hit, on the characters and props 3 rays to 100 cm, the cascades past it"},
       };
       std::vector<float> unfiltered_last;  // rate_h's frame after its 256: the filter's bias at rest is measured on it
       std::vector<float> converged;  // every pixel every frame over 256 frames: what the motion check measures against
@@ -3689,6 +3696,7 @@ int main(int argc, char** argv) {
         bool sky_out;
         uint32_t char_rays;
         uint32_t char_reach;
+        bool one_hit = false;  // build 53's form: one traced hit (with --bounce-cache, the cache at it)
       };
       const Case cases[] = {
           {"b33_base", true, true, 0, 0},
@@ -3700,6 +3708,11 @@ int main(int argc, char** argv) {
           {"c4_r400", true, true, 4, 5},
           {"c1_r100", true, true, 1, 3},
           {"c1_r200", true, true, 1, 4},
+          // Today's form (session 87: "Cloud's sword seems a little matte"): one hit, 3 rays on the characters' metal
+          // and smooth parts, to 100 cm with the cascades past it (the installed ini) or all the way.
+          {"h1_c3_r100", true, true, 3, 3, true},
+          {"h1_c3_r0", true, true, 3, 0, true},
+          {"h1_c1_r0", true, true, 1, 0, true},
       };
       std::vector<double> base_mean;
       for (const Case& c : cases) {
@@ -3709,9 +3722,25 @@ int main(int argc, char** argv) {
         s.sky_to_composite = c.sky_out;
         s.character_rays = c.char_rays;
         s.character_reach = c.char_reach;
+        if (c.one_hit) s.smooth_one_hit = s.rough_one_hit = s.rougher_one_hit = true;
+        ff7rt::probes::SetBounceCache(c.one_hit && bounce_cache, true);
         gpu.Run([&](ID3D12GraphicsCommandList* list) {
           list->CopyBufferRegion(reflect_buffer, 0, reflect_zeros, 0, reflect_bytes);
         });
+        if (c.one_hit && bounce_cache) {  // the cache warm, as the game's runs keep it
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            ff7rt::probes::RecordBegin(list);
+            list->SetDescriptorHeaps(1, &scene.heap);
+            for (uint32_t f = 0; f < 64; ++f) {
+              ff7rt::gi::LightInputs li = in;
+              li.frame = 20000 - 64 + f;
+              li.out_pitch = width;
+              ff7rt::probes::RecordBounceCache(list, li);
+              ff7rt::reflections::RecordRays(list, li, s);
+            }
+            ff7rt::probes::RecordEnd(list);
+          });
+        }
         constexpr uint32_t kN = 32;
         std::vector<double> sum(pixels, 0.0), sq(pixels, 0.0), mx(pixels, 0.0);
         std::vector<float> f0_rgb(pixels * 3, 0.0f), mean_rgb(pixels * 3, 0.0f);

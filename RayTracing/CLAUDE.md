@@ -36,6 +36,8 @@ prints each one's verdict (outputs in `build\test_output\`); `tools/run_tests.sh
 validation, which every change passes before it is committed. `tools/test_baseline.py save` keeps a passing run as the
 baseline of its mode (with or without `--gbv`: the frame counts differ) and `diff` compares the next run of that mode
 with it, test by test, the measured times aside: a change that should not move a number shows that it did not.
+One line varies run to run: probes' "RR form's ambient light with the bounce cache", by 0.001 at its 10th percentile
+(build 55: -0.064 and -0.065 from the same binary; the cache's table fills in whatever order the GPU runs it).
 The offline tests time our passes on the GPU: never run them, or any timing, with the game running (session 80: 21.8
 ms where 3.1 is right). `tools/no_game.sh` makes the test scripts refuse while it runs; ask the user to close the game
 first and wait until it has.
@@ -59,6 +61,14 @@ Same rules as FF7RebirthMods: the game locks loaded add-ons, so files in its Win
 closed and a backup in `..\..\Backups\FF7Rebirth\YYYY-MM-DD-before-<change>\`; installs and in-game tests need the
 user's OK and their "ready". Check the keys already taken before adding one. `tools/session_summary.py` reads a
 session's ReShade.log, one line per log window (passes, checks, scenes, GPU and CPU time).
+Judge a cost by the whole frame, not by our own passes' timer alone (the user, 2026-12-05: "start looking at total
+frame rate instead of ray tracing frame rate"): `..\FF7RebirthMods\tools\perf_session.py` at the spot (PresentMon's
+frame time, GPU busy and CPU busy, each of our effects switched to the game's in turn) says what limits the frame and
+what a change gives in frames a second; `tools/step_costs.py` then says which of our passes it came from. The game's
+own passes count too: where ours replace an effect, the game's version of it may still run in full underneath.
+Test offline whatever can be, Ray Reconstruction included (the user, 2026-12-05: "quite important to be able to test
+accurately without running the game"): a look the game shows is first reproduced on a capture, then fixed and judged
+there, and the game confirms it (docs/plan.md, "Ray Reconstruction offline").
 Before tuning a path for pixels the game shows wrong, check in game that those pixels take it: the RR form's views
 (F24, the character pixels white) and the depth check images show what our scene holds there. Builds 40 and 41 tuned
 the characters' path for faces that were not in our scene at all (session 76): a capture without `casters.txt` (8760)

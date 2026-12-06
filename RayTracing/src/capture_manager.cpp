@@ -1674,6 +1674,19 @@ std::vector<std::string> Manager::Report() {
                 : k == kTlas ? ms / std::max<uint64_t>(own_scenes, 1)
                              : ms / frames;
   }
+  // The whole frame: the window's wall clock over its presents (none the first window).
+  const auto now = std::chrono::steady_clock::now();
+  const double window_ms =
+      reported_time_.time_since_epoch().count() == 0
+          ? 0.0
+          : std::chrono::duration<double, std::milli>(now - reported_time_).count();
+  reported_time_ = now;
+  if (window_ms > 0 && frame_ > reported_frame_) {
+    snprintf(line, sizeof(line), "The frame: %.3f ms a present, %.1f presents a second (%llu in %.1f s).",
+             window_ms / frames, 1000.0 * frames / window_ms, static_cast<unsigned long long>(frame_ - reported_frame_),
+             window_ms / 1000.0);
+    lines.push_back(line);
+  }
   snprintf(line, sizeof(line),
            "GPU time of our work: %.3f ms a present (surveys at the culling chains %.3f, base pass surveys and decodes "
            "%.3f, cuts %.3f, BLAS builds %.3f, characters and props %.3f, scenes at the light draws %.3f, the sun's "

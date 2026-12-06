@@ -33,6 +33,7 @@
 #include <d3d12.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -1348,6 +1349,9 @@ class Manager {
   bool check_recorded_ = false;  // one check in flight at a time (sampled, or recorded at the present)
   Stats stats_, reported_;
   uint64_t reported_frame_ = 0;
+  // The window's wall clock at its last report: the frame's own time a present (the whole frame, the game's work and
+  // ours, as PresentMon's frame time; CLAUDE.md, "judge a cost by the whole frame").
+  std::chrono::steady_clock::time_point reported_time_{};
   std::vector<std::string> notes_;
   uint32_t notes_dropped_ = 0;
   std::vector<CheckResult> checks_;
