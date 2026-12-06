@@ -8,9 +8,9 @@ name, a build or session number) and read only the part you need.
   way while they hold still (build 56's glints), build 55's smooth form as they move on their own (the sword swinging as
   Cloud runs), blended between 1.5 and 4 pixels of own motion; 3 a debug view of the motion. Offline it is build 56 at
   rest and build 55 when moving, exactly. `docs/plan.md`, "Build 57".
-- **Installed in the game:** build 56 (see `git log`) since 2026-12-05, with session 89's ini (session 88's with its
-  `DumpFolder` for session 89, `GlossyFarKey=230` and its capture sequence the sword's A/B: build 56, build 55's form,
-  build 56 again, 16 frames each). Install record and undo: `..\README.md`.
+- **Installed in the game:** build 57 (see `git log`) since 2026-12-05, with session 90's ini (session 89's with its
+  `DumpFolder` for session 90, `RrGlossyForm=0`, `GlossyFormKey=230` and its capture sequence builds 57, 55, 56, the
+  motion's debug view and 57 again, 16 frames each; the on-screen label on). Install record and undo: `..\README.md`.
 - **Build 56:** the characters' and props' glossy and metal parts' reflection rays all the way (their matte parts keep
   the reach): build 55's far field past 100 cm, a cosine-wide average, made Cloud's sword matte. Found and judged on
   the new offline Ray Reconstruction harness (`probes_test --rr-frames` + FF7RebirthMods' `rr_frames`): on the sword
