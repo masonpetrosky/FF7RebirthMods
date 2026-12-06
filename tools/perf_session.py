@@ -119,7 +119,13 @@ def tap(vk, extended, wait_seconds):
     flags = 1 if extended else 0  # KEYEVENTF_EXTENDEDKEY
     user32.keybd_event(vk, scan, flags, 0)
     time.sleep(0.08)  # the add-ons read the key once per frame
+    # The add-ons read keys with GetAsyncKeyState, which never sees some keys sent this way: 228 (0xE4) in session 89
+    # switched nothing all session. A key that does not show as down here fails the run instead.
+    seen = (user32.GetAsyncKeyState(vk) & 0x8000) != 0
     user32.keybd_event(vk, scan, flags | 2, 0)  # KEYEVENTF_KEYUP
+    if not seen:
+        raise RuntimeError(f"key {vk} (0x{vk:02X}) sent but never seen as down by GetAsyncKeyState: the add-ons cannot "
+                           "read it; choose another key")
     return True
 
 
