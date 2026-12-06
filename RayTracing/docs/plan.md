@@ -2193,6 +2193,21 @@ Checks:
   but its first frame is 18% off its 128th: in motion, where RR keeps less history, the blade may sparkle. The game
   judges that (session 89).
 
+*Session 89 (2026-12-05, build 56 c701ee5, The Hold's bar; `captures/session89`).* Cloud by the bar's rail, the
+camera behind him. The capturer's sequence (build 56, build 55's form by its toggle, build 56 again, 16 frames each):
+on the sword (4K box 1740,1000-2040,1800) build 55's blade one flat light grey, build 56's dark along its face with
+bright bevels, the reference's look; the box's brighter half's log2 spread 3.96 against 1.83, its brightest 1% 459
+nits against 59; a frame's change on it 1.2x build 55's at rest (4.7 PQ codes against 4.0). Our GPU time 9.25 ms a
+present, as build 55's. The camera's turn and Cloud running (`orbit_session.py`) were meant as A/Bs by key 228, but
+Windows never showed 228 as pressed to the add-on (GetAsyncKeyState misses 0xE4 sent by keybd_event; 223, 225-227
+and 230 work): both were build 56 throughout, and so was the user's open A/B. `GlossyFarKey` is 230 since, and
+`tools/perf_session.py`'s `tap` fails on a key that does not show as pressed. What they show of build 56: as the
+camera turns the blade stays clean, its bright edges moving with the angle; as Cloud runs (the sword swinging on his
+back) the blade's face is covered in bright specks and wavy streaks, crumpled foil: the traced rays' long-tailed
+noise, which RR cannot hold a history of while the sword's reflection directions change every frame (and RR is given
+a hit distance of 0 on the characters, so it reprojects their reflections with the surface). Next: that noise
+offline (RR with a short history as the stand-in for motion), then the A/B in motion by key 230.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

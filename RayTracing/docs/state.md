@@ -90,9 +90,11 @@ name, a build or session number) and read only the part you need.
   passes under ours cost 0.85 ms of GPU in all (a frame a second): its SSR, AO, sun projection and lamps' shadow
   maps can go without a visible change (about 0.5 ms of GPU), the sun's shadow atlas cannot (it shadows the hall's
   haze). `docs/plan.md`, "Session 88".
-- **Next:** session 89 at The Hold's bar: the sword with build 56 at rest (the capture sequence) and as the camera
-  turns and Cloud runs (`orbit_session.py --toggle glossyfar=0xE6`, base build 56, switched build 55): its glints
-  back, and whether it sparkles in motion. Then the four skips session 88 cleared as the default (ours running and the
+- **Next:** build 56's sword sparkles while Cloud runs (session 89: crumpled foil, the traced rays' long-tailed noise
+  RR cannot hold while the sword swings; at rest and as the camera turns it is right, the reference's look). Measure
+  that offline (RR with a short history as the stand-in for motion; the harness's camera is still) and cut it (the
+  real hit distance to RR on the glossy character pixels, the tail's few bright rays), keeping the reference's light;
+  then the A/B in motion by key 230 (`orbit_session.py --toggle glossyfar=0xE6`). Then the four skips session 88 cleared as the default (ours running and the
   scene fitting). Then stage 8's prerequisite, the lamps' ring copied into video memory each frame where the device has no GPU
   upload heap (Resizable BAR off, RTX 20 cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at the
   bar goes now (session 87): the environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local
@@ -104,7 +106,8 @@ name, a build or session number) and read only the part you need.
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
 - **After that:** the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game sessions:** 88 (2026-12-05, build 55): the game's passes under ours at the bar's rail, 0.85 ms of
+- **Last in-game sessions:** 89 (2026-12-05, build 56): the sword's glints back at rest and as the camera turns,
+  crumpled foil while Cloud runs; key 228 never registered (230 since). 88 (2026-12-05, build 55): the game's passes under ours at the bar's rail, 0.85 ms of
   GPU in all, everything but the sun's atlas skippable unseen. 87 (2026-12-05, build 54): the characters alone in their pass at The Hold's bar, 9.2-9.4
   ms a present at the rail against 9.7, the props as clean as before as the camera turns. 86 (build 53): the bounce
   cache at The Hold, 9.2-9.4 ms a present at the bar's rail against 12.0, no blocks or crawl in the hallway. 85 (build 52): the man's floor shadow at The Hold, our
