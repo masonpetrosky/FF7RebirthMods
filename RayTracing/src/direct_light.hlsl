@@ -303,10 +303,12 @@ bool LampVisible(float4 rows[7], uint2 pixel, float3 surface, float cam_dist, Ga
 }
 
 // Soft sun disc visibility (matching sun_shadow.hlsl's SunVisibility + ToSunDisc).
-bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
+// Uses 1 ray on static pixels and 4 stratified sun-disc rays on fast-moving/disoccluded pixels (e.g. characters
+// running through dappled foliage/pergola shadows where DLSS-RR has weak temporal history).
+float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, uint sun_rays) {
   const float3 to_sun_raw = sun_rows[3].xyz;
   const float sun_len2 = dot(to_sun_raw, to_sun_raw);
-  if (!(sun_len2 > 1e-6)) return false;
+  if (!(sun_len2 > 1e-6)) return 0.0;
   const float3 to_sun = to_sun_raw * rsqrt(sun_len2);
   float3 origin;
   if (s.model == kGameHair) {
@@ -315,30 +317,42 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
     const float facing = dot(s.n, to_sun);
     const bool lit_behind = s.model == 2u || s.model == kGamePreintegratedSkin || s.model == kGameSubsurfaceProfile ||
                             s.model == kGameEye || s.model == 6u;
-    if (facing <= 0 && !lit_behind) return false;
+    if (facing <= 0 && !lit_behind) return 0.0;
     const float side = s.model == 6u && facing < 0 ? -1.0 : 1.0;
     origin = surface + s.n * (side * (normal_bias + normal_scale * cam_dist)) + to_sun * light_bias;
   }
-  float3 dir = to_sun;
   const float sin_r = saturate(sun_rows[6].x);
-  if ((flags & kFlagSoftSun) != 0 && sin_r > 0) {
-    const uint h = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x5E7Du)));
-    const float u = float(h >> 8) * (1.0 / 16777216.0);
-    const float v = float(Hash(h) >> 8) * (1.0 / 16777216.0);
-    const float tan_r = sin_r / sqrt(max(1.0 - sin_r * sin_r, 1e-6));
-    const float3 t = normalize(abs(to_sun.z) < 0.999 ? cross(to_sun, float3(0, 0, 1)) : cross(to_sun, float3(1, 0, 0)));
-    const float3 b = cross(to_sun, t);
-    const float r = sqrt(u) * tan_r, a = 6.2831853 * v;
-    dir = normalize(to_sun + r * (cos(a) * t + sin(a) * b));
+  const bool soft = (flags & kFlagSoftSun) != 0 && sin_r > 0;
+  const uint n = soft ? max(sun_rays, 1u) : 1u;
+  float tan_r = 0;
+  float3 t = 0, b = 0;
+  if (soft) {
+    tan_r = sin_r / sqrt(max(1.0 - sin_r * sin_r, 1e-6));
+    t = normalize(abs(to_sun.z) < 0.999 ? cross(to_sun, float3(0, 0, 1)) : cross(to_sun, float3(1, 0, 0)));
+    b = cross(to_sun, t);
   }
-  RayDesc ray;
-  ray.Origin = origin;
-  ray.Direction = dir;
-  ray.TMin = 0;
-  ray.TMax = 1e7;
-  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-  TraceScene(query, ray, kCasters);
-  return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+  uint vis = 0;
+  [loop] for (uint k = 0; k < n; ++k) {
+    float3 dir = to_sun;
+    if (soft) {
+      const uint h =
+          Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ (0x5E7Du + k * 0x9E37u))));
+      const float u = float(h >> 8) * (1.0 / 16777216.0);
+      const float v = float(Hash(h) >> 8) * (1.0 / 16777216.0);
+      const float r = sqrt(n > 1u ? (float(k) + u) / float(n) : u) * tan_r;
+      const float a = (n > 1u ? (float(k) + v) * (6.2831853 / float(n)) : 6.2831853 * v);
+      dir = normalize(to_sun + r * (cos(a) * t + sin(a) * b));
+    }
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = dir;
+    ray.TMin = 0;
+    ray.TMax = 1e7;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+    TraceScene(query, ray, kCasters);
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) ++vis;
+  }
+  return float(vis) / float(n);
 }
 
 [numthreads(8, 8, 1)] void DirectLightPT(uint3 id : SV_DispatchThreadID) {
@@ -368,6 +382,7 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
 
   // --- Local lamps via ReSTIR DI (Form B) ---
   DiReservoir mine = EmptyDiReservoir();
+  bool fast_moving = false;
   if (lamp_count > 0 && (flags & kFlagSunOnly) == 0) {
     uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x4D11u)));
 
@@ -421,6 +436,7 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
         if ((flags & kFlagVelocity) != 0) {
           float2 moved_px;
           if (LastPixelByMotion(p_src, rect_size, moved_px)) {
+            if (length(moved_px - last_px) > 1.0) fast_moving = true;
             last_px = moved_px;
             by_motion = true;
           }
@@ -444,6 +460,7 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
     }
 
     const bool disoccluded = try_temporal && !same_surface;
+    if (disoccluded) fast_moving = true;
     bool two_samples = disoccluded;
     mine.M = 1.0;
     float mine_target = 0.0;
@@ -572,12 +589,13 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
   }
   StoreHistoryEntry(write_base + at * kHistoryEntryBytes, mine, dist_p, s.n, s.model);
 
-  // --- Sun direct light (1 soft-disc shadow ray) ---
+  // --- Sun direct light (1 soft-disc shadow ray; 4 stratified rays on fast-moving/disoccluded pixels) ---
   if ((flags & kFlagHasSun) != 0 && any(sun_rows[2].xyz > 0)) {
-    if (SunVisible(pixel, surface, dist_p, s)) {
+    const float sun_vis = SunVisibility(pixel, surface, dist_p, s, fast_moving ? 4u : 1u);
+    if (sun_vis > 0) {
       float3 sun_diff, sun_spec;
       GameSunRadiance(s, sun_rows, 1.0, sun_diff, sun_spec);
-      total_light += sun_diff + sun_spec;
+      total_light += sun_vis * (sun_diff + sun_spec);
     }
   }
 
