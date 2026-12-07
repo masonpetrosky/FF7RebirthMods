@@ -6,6 +6,8 @@
 
 #include "addon_state.hpp"
 
+#include <deque>
+
 namespace ff7rt::addon {
 
 namespace {
@@ -54,6 +56,156 @@ PipelineInfo Classify(pipeline_subobject_type type, const shader_desc& s) {
 
 // While our clone of a pipeline is being made (its own init_pipeline, if one comes, is not another game pipeline).
 thread_local bool t_making_clone = false;
+
+// Deep copy of a game pipeline layout's parameters (for cloning a water root signature with +1 root SRV at t0, space99).
+struct SavedLayout {
+  std::vector<pipeline_layout_param> params;
+  std::deque<std::vector<descriptor_range>> ranges;
+  std::deque<std::vector<descriptor_range_with_flags>> ranges_flags;
+  std::deque<std::vector<sampler_desc>> samplers;
+};
+
+struct ClonedWaterLayout {
+  uint64_t layout = 0;
+  uint32_t param = 0;
+};
+
+std::mutex g_water_layouts_mutex;
+std::unordered_map<uint64_t, std::unique_ptr<SavedLayout>> g_saved_layouts;
+std::unordered_map<uint64_t, ClonedWaterLayout> g_water_cloned_layouts;
+
+bool IsStaticSamplerParam(const pipeline_layout_param& p) {
+  return (p.type == pipeline_layout_param_type::descriptor_table_with_flags ||
+          p.type == pipeline_layout_param_type::push_descriptors_with_ranges_and_flags) &&
+         p.descriptor_table_with_flags.count > 0 && p.descriptor_table_with_flags.ranges != nullptr &&
+         p.descriptor_table_with_flags.ranges[0].static_samplers != nullptr;
+}
+
+bool CloneWaterLayout(device* dev, pipeline_layout src, ClonedWaterLayout* out, std::string* why) {
+  std::lock_guard lock(g_water_layouts_mutex);
+  if (const auto it = g_water_cloned_layouts.find(src.handle); it != g_water_cloned_layouts.end()) {
+    *out = it->second;
+    return out->layout != 0;
+  }
+  const auto saved = g_saved_layouts.find(src.handle);
+  if (saved == g_saved_layouts.end() || !saved->second) {
+    *why = "source root signature not tracked";
+    return false;
+  }
+  std::vector<pipeline_layout_param> params = saved->second->params;
+  // Insert our root SRV (t0, space99) before any trailing static-sampler parameter so all game root param indices match.
+  size_t insert_at = params.size();
+  while (insert_at > 0 && IsStaticSamplerParam(params[insert_at - 1])) --insert_at;
+
+  descriptor_range extra = {};
+  extra.binding = 0;
+  extra.dx_register_index = ff7rt::water_patch::kReflectSrvRegister;
+  extra.dx_register_space = ff7rt::water_patch::kReflectSrvSpace;
+  extra.count = 1;
+  extra.visibility = shader_stage::pixel;
+  extra.array_size = 1;
+  extra.type = descriptor_type::buffer_shader_resource_view;
+  params.insert(params.begin() + static_cast<ptrdiff_t>(insert_at), pipeline_layout_param(extra));
+
+  pipeline_layout cloned = {0};
+  t_making_clone = true;
+  const bool ok = dev->create_pipeline_layout(static_cast<uint32_t>(params.size()), params.data(), &cloned);
+  t_making_clone = false;
+  if (!ok || cloned.handle == 0) {
+    *why = "create_pipeline_layout(+t0,space99) failed";
+    return false;
+  }
+  const ClonedWaterLayout res = {cloned.handle, static_cast<uint32_t>(insert_at)};
+  g_water_cloned_layouts[src.handle] = res;
+  *out = res;
+  return true;
+}
+
+bool MakeWaterClones(device* dev, pipeline_layout layout, uint32_t count, const pipeline_subobject* subobjects,
+                     const shader_desc& ps, PipelineInfo* info, std::string* why) {
+  ClonedWaterLayout cloned_rs;
+  if (!CloneWaterLayout(dev, layout, &cloned_rs, why)) return false;
+
+  std::vector<uint8_t> gbuf_code, refl_code;
+  if (!ff7rt::water_patch::PatchGbuf(g_reflection, ps.code, ps.code_size, &gbuf_code, why)) return false;
+  if (!ff7rt::water_patch::PatchReflect(g_reflection, ps.code, ps.code_size, &refl_code, why)) return false;
+
+  // 1. WaterGbufPS clone: same root signature, 2 RTVs (R16G16B16A16_FLOAT + R32_FLOAT), opaque blend, depth write OFF.
+  std::vector<pipeline_subobject> gbuf_subs(subobjects, subobjects + count);
+  shader_desc gbuf_ps = ps;
+  gbuf_ps.code = gbuf_code.data();
+  gbuf_ps.code_size = gbuf_code.size();
+  format gbuf_rt_formats[2] = {format::r16g16b16a16_float, format::r32_float};
+  blend_desc gbuf_blend = {};
+  for (uint32_t i = 0; i < 8; ++i) {
+    gbuf_blend.blend_enable[i] = false;
+    gbuf_blend.render_target_write_mask[i] = i < 2 ? 0xFu : 0u;
+  }
+  depth_stencil_desc gbuf_ds = {};
+  bool has_ds = false, has_blend = false, has_rt = false;
+  for (pipeline_subobject& sub : gbuf_subs) {
+    if (sub.type == pipeline_subobject_type::pixel_shader) {
+      sub.data = &gbuf_ps;
+      sub.count = 1;
+    } else if (sub.type == pipeline_subobject_type::render_target_formats) {
+      sub.data = gbuf_rt_formats;
+      sub.count = 2;
+      has_rt = true;
+    } else if (sub.type == pipeline_subobject_type::blend_state) {
+      sub.data = &gbuf_blend;
+      sub.count = 1;
+      has_blend = true;
+    } else if (sub.type == pipeline_subobject_type::depth_stencil_state && sub.data != nullptr) {
+      gbuf_ds = *static_cast<const depth_stencil_desc*>(sub.data);
+      gbuf_ds.depth_write_mask = false;
+      sub.data = &gbuf_ds;
+      has_ds = true;
+    }
+  }
+  if (!has_rt) gbuf_subs.push_back({pipeline_subobject_type::render_target_formats, 2, gbuf_rt_formats});
+  if (!has_blend) gbuf_subs.push_back({pipeline_subobject_type::blend_state, 1, &gbuf_blend});
+  (void)has_ds;
+
+  pipeline gbuf_pso = {0};
+  t_making_clone = true;
+  const bool made_gbuf =
+      dev->create_pipeline(layout, static_cast<uint32_t>(gbuf_subs.size()), gbuf_subs.data(), &gbuf_pso);
+  t_making_clone = false;
+  if (!made_gbuf || gbuf_pso.handle == 0) {
+    *why = "create_pipeline(water_gbuf) failed";
+    return false;
+  }
+
+  // 2. WaterPatchPS clone: cloned root signature (+t0, space99), all other state identical to game water PSO.
+  std::vector<pipeline_subobject> refl_subs(subobjects, subobjects + count);
+  shader_desc refl_ps = ps;
+  refl_ps.code = refl_code.data();
+  refl_ps.code_size = refl_code.size();
+  for (pipeline_subobject& sub : refl_subs) {
+    if (sub.type == pipeline_subobject_type::pixel_shader) {
+      sub.data = &refl_ps;
+      sub.count = 1;
+    }
+  }
+
+  pipeline refl_pso = {0};
+  t_making_clone = true;
+  const bool made_refl = dev->create_pipeline(pipeline_layout{cloned_rs.layout},
+                                              static_cast<uint32_t>(refl_subs.size()), refl_subs.data(), &refl_pso);
+  t_making_clone = false;
+  if (!made_refl || refl_pso.handle == 0) {
+    dev->destroy_pipeline(gbuf_pso);
+    *why = "create_pipeline(water_reflect) failed";
+    return false;
+  }
+
+  info->water = true;
+  info->water_gbuf_pso = gbuf_pso.handle;
+  info->water_reflect_pso = refl_pso.handle;
+  info->water_reflect_layout = cloned_rs.layout;
+  info->water_reflect_param = cloned_rs.param;
+  return true;
+}
 
 // Stage 5 (docs/plan.md, "Step 1 in game"): the game's ambient composite, its shader patched (composite_patch.hpp)
 // into a clone of its pipeline with the game's root signature (the game makes its pipelines from a pipeline library,
@@ -348,6 +500,20 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
           NoteLayout("An AO reader's pipeline", why);
         }
       }
+      // Ray-traced water reflections: TranslucentBasePass water with inline HZB SSR + ReflectionCubemaps.
+      if (ff7rt::water_patch::IsWaterReflectionPS(ps->code, ps->code_size)) {
+        ++g_known_water;
+        if (g_reflections_enabled && ProbesMode()) {
+          std::string water_why;
+          if (MakeWaterClones(dev, layout, count, subobjects, *ps, &info, &water_why)) {
+            ++g_water_clones;
+          } else {
+            ++g_water_refused;
+            std::lock_guard lock(g_water_mutex);
+            g_water_why = water_why;
+          }
+        }
+      }
     } else if (cs != nullptr && ff7rt::ContainsName(cs->code, cs->code_size, "AmbientOcclusionTexture")) {
       info.ao_reader = true;  // our pass cannot run at a dispatch: the game's AO stays when it reads first
       ++g_known_ao_readers;
@@ -356,7 +522,7 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
   }
   if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.shadow_depth && !info.sun_projection &&
       !info.local_projection && !info.sun_light && !info.ao_resolve && !info.ao_reader && !info.composite &&
-      !info.sample_gi && !info.local_light && !info.ssr && !info.ao_main && !info.ao_blur)
+      !info.sample_gi && !info.local_light && !info.ssr && !info.ao_main && !info.ao_blur && !info.water)
     return;
   if (info.shadow_depth) ++g_known_shadow_depth;
   if (info.draw != Draw::none) {
@@ -374,14 +540,73 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
   g_pipelines_generation.fetch_add(1, std::memory_order_release);
 }
 
+void OnInitPipelineLayout(device*, uint32_t count, const pipeline_layout_param* params, pipeline_layout layout) {
+  if (t_making_clone || layout.handle == 0 || params == nullptr) return;
+  auto saved = std::make_unique<SavedLayout>();
+  saved->params.assign(params, params + count);
+  for (pipeline_layout_param& p : saved->params) {
+    if ((p.type == pipeline_layout_param_type::descriptor_table ||
+         p.type == pipeline_layout_param_type::push_descriptors_with_ranges) &&
+        p.descriptor_table.count > 0 && p.descriptor_table.ranges != nullptr) {
+      auto& r = saved->ranges.emplace_back(p.descriptor_table.ranges,
+                                           p.descriptor_table.ranges + p.descriptor_table.count);
+      p.descriptor_table.ranges = r.data();
+    } else if ((p.type == pipeline_layout_param_type::descriptor_table_with_flags ||
+                p.type == pipeline_layout_param_type::push_descriptors_with_ranges_and_flags) &&
+               p.descriptor_table_with_flags.count > 0 && p.descriptor_table_with_flags.ranges != nullptr) {
+      auto& r = saved->ranges_flags.emplace_back(
+          p.descriptor_table_with_flags.ranges,
+          p.descriptor_table_with_flags.ranges + p.descriptor_table_with_flags.count);
+      for (descriptor_range_with_flags& range : r) {
+        if (range.static_samplers != nullptr && range.count > 0) {
+          auto& s = saved->samplers.emplace_back(range.static_samplers, range.static_samplers + range.count);
+          range.static_samplers = s.data();
+        }
+      }
+      p.descriptor_table_with_flags.ranges = r.data();
+    }
+  }
+  std::lock_guard lock(g_water_layouts_mutex);
+  g_saved_layouts[layout.handle] = std::move(saved);
+}
+
+void OnDestroyPipelineLayout(device* dev, pipeline_layout layout) {
+  uint64_t cloned = 0;
+  {
+    std::lock_guard lock(g_water_layouts_mutex);
+    g_saved_layouts.erase(layout.handle);
+    if (const auto it = g_water_cloned_layouts.find(layout.handle); it != g_water_cloned_layouts.end()) {
+      cloned = it->second.layout;
+      g_water_cloned_layouts.erase(it);
+    }
+  }
+  if (cloned != 0 && dev != nullptr) dev->destroy_pipeline_layout(pipeline_layout{cloned});
+}
+
+void ShutdownWaterLayouts(device* dev) {
+  std::vector<uint64_t> cloned;
+  {
+    std::lock_guard lock(g_water_layouts_mutex);
+    g_saved_layouts.clear();
+    for (const auto& [k, v] : g_water_cloned_layouts)
+      if (v.layout != 0) cloned.push_back(v.layout);
+    g_water_cloned_layouts.clear();
+  }
+  if (dev != nullptr) {
+    for (const uint64_t h : cloned) dev->destroy_pipeline_layout(pipeline_layout{h});
+  }
+}
+
 void OnDestroyPipeline(device* dev, pipeline pipeline) {
-  uint64_t clones[2] = {};
+  uint64_t clones[4] = {};
   {
     std::unique_lock lock(g_pipelines_mutex);
     const auto it = g_pipelines.find(pipeline.handle);
     if (it == g_pipelines.end()) return;
     clones[0] = it->second.clone;
     clones[1] = it->second.clone_ours;
+    clones[2] = it->second.water_gbuf_pso;
+    clones[3] = it->second.water_reflect_pso;
     g_pipelines.erase(it);
     g_pipelines_generation.fetch_add(1, std::memory_order_release);
   }

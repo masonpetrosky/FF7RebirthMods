@@ -594,6 +594,10 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
           data.reflections_pending = true;
           data.reflections_in = in;
           data.reflections_settings = reflect;
+          {
+            std::lock_guard lock(g_water_mutex);
+            g_water_last_in = in;
+          }
         }
         // Stage 7 item 3 (PathTraced): initialize direct_light at SampleGI's view size; if we skipped the game's light
         // draws in this list, schedule DirectLightPT for AtComposite (after SSR provides motion vectors).
@@ -833,9 +837,157 @@ bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
   return false;
 }
 
-bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
+namespace {
+
+thread_local bool t_in_water_draw = false;
+
+struct WaterIndirectCtx {
+  bool armed = false;
+  command_list* cmd_list = nullptr;
+  CommandListData* data = nullptr;
+};
+thread_local WaterIndirectCtx t_water_indirect;
+
+using ExecuteIndirectFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12CommandSignature*, UINT,
+                                                   ID3D12Resource*, UINT64, ID3D12Resource*, UINT64);
+constexpr size_t kExecuteIndirectVtblSlot = 59;
+ExecuteIndirectFn g_orig_execute_indirect = nullptr;
+std::once_flag g_execute_indirect_once;
+
+template <typename IssueDraw>
+bool AtWaterDraw(command_list* cmd_list, CommandListData& data, IssueDraw&& issue_draw) {
+  if (t_in_water_draw) return false;
+  ++g_water_draws;
+  if (!g_water_ready.load(std::memory_order_relaxed) || !ReflectionsWanted() ||
+      !g_gi_on.load(std::memory_order_relaxed))
+    return false;
+  if (data.current.water_gbuf_pso == 0 || data.current.water_reflect_pso == 0 ||
+      data.current.water_reflect_layout == 0)
+    return false;
+  auto skip = [&](std::string why) {
+    ++g_water_skipped;
+    std::lock_guard lock(g_water_mutex);
+    g_water_skip_why = std::move(why);
+    return false;
+  };
+  if (!data.usable || data.in_render_pass || data.rtv_count == 0 || data.dsv == 0)
+    return skip("no active render targets or DSV (or inside render pass)");
+  device* dev = cmd_list->get_device();
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (layouts == nullptr) return skip("no layouts");
+  std::string why;
+  if (!CanRestore(*layouts, data.graphics, &why, "graphics")) return skip(why);
+
+  ff7rt::gi::LightInputs water_in = data.reflections_in;
+  if (water_in.tlas == 0 || water_in.fit == 0 || water_in.width == 0 || water_in.height == 0) {
+    std::lock_guard lock(g_water_mutex);
+    water_in = g_water_last_in;
+  }
+  if (water_in.tlas == 0 || water_in.fit == 0 || water_in.width == 0 || water_in.height == 0)
+    return skip("no frame scene / reflections inputs yet");
+
+  const resource rt0 = dev->get_resource_from_view(resource_view{data.rtvs[0]});
+  if (rt0.handle == 0) return skip("RT0 resource unknown");
+  const D3D12_RESOURCE_DESC rt_desc = reinterpret_cast<ID3D12Resource*>(rt0.handle)->GetDesc();
+  const uint32_t rt_w = static_cast<uint32_t>(rt_desc.Width);
+  const uint32_t rt_h = rt_desc.Height;
+  auto* d3d_dev = reinterpret_cast<ID3D12Device*>(dev->get_native());
+  if (!ff7rt::water::EnsureSize(d3d_dev, rt_w, rt_h)) return skip("water resource allocation failed");
+
+  // Collect the game's active descriptor heaps (CBV_SRV_UAV and optional SAMPLER) so we can restore them after
+  // WaterReflectCS binds our own 2-descriptor SRV heap.
+  ID3D12DescriptorHeap* game_srv_heap = nullptr;
+  ID3D12DescriptorHeap* game_smp_heap = nullptr;
+  for (const descriptor_table t : data.graphics.tables) {
+    if (t.handle == 0) continue;
+    ID3D12DescriptorHeap* h = HeapOfCached(dev, data, t.handle);
+    if (h == nullptr) continue;
+    const D3D12_DESCRIPTOR_HEAP_TYPE ht = h->GetDesc().Type;
+    if (ht == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) game_srv_heap = h;
+    else if (ht == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) game_smp_heap = h;
+  }
+  if (game_srv_heap == nullptr) return skip("game SRV descriptor heap not found");
+
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  const D3D12_CPU_DESCRIPTOR_HANDLE dsv{data.dsv};
+
+  t_in_water_draw = true;
+
+  // Pass 1: WaterGbufPS -> WaterGbuf (R.xyz) + WaterDepth (SV_Position.z), depth-tested against game's DSV.
+  ff7rt::water::BeginGbuf(list);
+  const D3D12_CPU_DESCRIPTOR_HANDLE water_rtv = ff7rt::water::RtvStart();
+  list->OMSetRenderTargets(2, &water_rtv, TRUE, &dsv);
+  list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current.water_gbuf_pso));
+  issue_draw();
+
+  // Pass 2: WaterReflectCS -> trace 1 coherent ray per water pixel against our TLAS + sun/lamps/cascades/emissives.
+  ff7rt::water::RecordTrace(list, water_in, g_emissive_reflections.load(std::memory_order_relaxed));
+
+  // Pass 3: Restore game heaps + RTVs + DSV, bind cloned root signature + WaterReflect root SRV (t0, space99) +
+  // WaterPatchPS, and draw the water mesh.
+  ID3D12DescriptorHeap* restore_heaps[2] = {};
+  UINT restore_heap_count = 0;
+  restore_heaps[restore_heap_count++] = game_srv_heap;
+  if (game_smp_heap != nullptr) restore_heaps[restore_heap_count++] = game_smp_heap;
+  list->SetDescriptorHeaps(restore_heap_count, restore_heaps);
+
+  D3D12_CPU_DESCRIPTOR_HANDLE game_rtvs[8] = {};
+  for (uint32_t i = 0; i < data.rtv_count; ++i) game_rtvs[i] = {data.rtvs[i]};
+  list->OMSetRenderTargets(data.rtv_count, game_rtvs, FALSE, &dsv);
+
+  RestoreGraphics(list, data.graphics, reinterpret_cast<ID3D12RootSignature*>(data.current.water_reflect_layout));
+  list->SetGraphicsRootShaderResourceView(data.current.water_reflect_param, ff7rt::water::ReflectVa());
+  list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current.water_reflect_pso));
+  issue_draw();
+
+  ff7rt::water::EndShade(list);
+
+  // Restore game's original graphics root signature, root arguments, and pipeline for any following draws.
+  RestoreGraphics(list, data.graphics);
+  list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
+
+  t_in_water_draw = false;
+  ++g_water_passes;
+  return true;
+}
+
+void STDMETHODCALLTYPE HookedExecuteIndirect(ID3D12GraphicsCommandList* self, ID3D12CommandSignature* sig,
+                                             UINT max_count, ID3D12Resource* arg_buf, UINT64 arg_off,
+                                             ID3D12Resource* count_buf, UINT64 count_off) {
+  if (!t_water_indirect.armed) {
+    g_orig_execute_indirect(self, sig, max_count, arg_buf, arg_off, count_buf, count_off);
+    return;
+  }
+  const WaterIndirectCtx ctx = t_water_indirect;
+  t_water_indirect.armed = false;
+  const bool handled = AtWaterDraw(ctx.cmd_list, *ctx.data, [&] {
+    g_orig_execute_indirect(self, sig, max_count, arg_buf, arg_off, count_buf, count_off);
+  });
+  if (!handled) g_orig_execute_indirect(self, sig, max_count, arg_buf, arg_off, count_buf, count_off);
+}
+
+}  // namespace
+
+void InstallExecuteIndirectHook(ID3D12GraphicsCommandList* native) {
+  if (native == nullptr) return;
+  std::call_once(g_execute_indirect_once, [native]() {
+    void** vtbl = *reinterpret_cast<void***>(native);
+    DWORD old_prot = 0;
+    if (VirtualProtect(&vtbl[kExecuteIndirectVtblSlot], sizeof(void*), PAGE_READWRITE, &old_prot)) {
+      g_orig_execute_indirect = reinterpret_cast<ExecuteIndirectFn>(vtbl[kExecuteIndirectVtblSlot]);
+      vtbl[kExecuteIndirectVtblSlot] = reinterpret_cast<void*>(&HookedExecuteIndirect);
+      DWORD dummy = 0;
+      VirtualProtect(&vtbl[kExecuteIndirectVtblSlot], sizeof(void*), old_prot, &dummy);
+    }
+  });
+}
+
+bool OnDispatchMesh(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
+  if (data->current.water) {
+    if (AtWaterDraw(cmd_list, *data, [&] { cmd_list->dispatch_mesh(x, y, z); })) return true;
+  }
   if (data->current.pass == ff7rt::PassKind::kBase) {
     const Timer timer(kCbEnvironment);
     AtBaseDispatch(cmd_list, *data);
@@ -856,6 +1008,11 @@ bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
 bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource, uint64_t, uint32_t, uint32_t) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
+  if (data->current.water && type != indirect_command::dispatch && g_orig_execute_indirect != nullptr) {
+    // Let ReShade call native ExecuteIndirect so HookedExecuteIndirect gets the exact CommandSignature & CountBuffer.
+    t_water_indirect = {true, cmd_list, data};
+    return false;
+  }
   if (data->current.ao_reader && data->ao_pending) AtAoReader(cmd_list, *data, type != indirect_command::draw &&
                                                                          type != indirect_command::draw_indexed);
   const Timer timer(kCbEnvironment);
@@ -1898,6 +2055,12 @@ bool OnDraw(command_list* cmd_list, uint32_t vertex_count, uint32_t instance_cou
             uint32_t first_instance) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
+  if (data->current.water) {
+    auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+    if (AtWaterDraw(cmd_list, *data,
+                    [&] { list->DrawInstanced(vertex_count, instance_count, first_vertex, first_instance); }))
+      return true;
+  }
   const ff7rt::screen::DrawCall draw = {false, vertex_count, instance_count, first_vertex, 0, first_instance};
   bool suppress = false;
   AtLightingDraw(cmd_list, *data, draw, &suppress);
@@ -1908,6 +2071,13 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instan
                    int32_t vertex_offset, uint32_t first_instance) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
+  if (data->current.water) {
+    auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+    if (AtWaterDraw(cmd_list, *data, [&] {
+          list->DrawIndexedInstanced(index_count, instance_count, first_index, vertex_offset, first_instance);
+        }))
+      return true;
+  }
   const ff7rt::screen::DrawCall draw = {true, index_count, instance_count, first_index, vertex_offset, first_instance};
   bool suppress = false;
   if (AtLightingDraw(cmd_list, *data, draw, &suppress)) return suppress;

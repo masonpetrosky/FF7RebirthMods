@@ -39,6 +39,8 @@
 #include "screen_pass.hpp"
 #include "screen_probes.hpp"
 #include "view_layout.h"
+#include "water.hpp"
+#include "water_patch.hpp"
 
 namespace ff7rt::addon {
 
@@ -516,6 +518,12 @@ struct PipelineInfo {
   bool local_light = false;
   bool local_layout = false;
   ff7r::Binding light_uniforms{0xFF, 0};
+  // Ray-traced water reflections (TranslucentBasePass inline HZB SSR): G-buffer clone + reflect clone + cloned RS.
+  bool water = false;
+  uint64_t water_gbuf_pso = 0;
+  uint64_t water_reflect_pso = 0;
+  uint64_t water_reflect_layout = 0;
+  uint32_t water_reflect_param = 0;
 };
 
 inline std::shared_mutex g_pipelines_mutex;
@@ -795,7 +803,18 @@ inline std::mutex g_gi_mutex;
 
 inline std::string g_composite_why, g_gi_skip_why;
 
+// Ray-traced water reflections (water.hpp, water_patch.hpp).
+inline std::atomic<bool> g_water_ready{false};
+inline std::atomic<uint32_t> g_known_water{0}, g_water_clones{0}, g_water_refused{0};
+inline std::atomic<uint64_t> g_water_draws{0}, g_water_passes{0}, g_water_skipped{0};
+inline std::mutex g_water_mutex;
+inline std::string g_water_why, g_water_skip_why;
+inline ff7rt::gi::LightInputs g_water_last_in;
+
 // In addon_pipelines.cpp.
+void OnInitPipelineLayout(device* dev, uint32_t count, const pipeline_layout_param* params, pipeline_layout layout);
+void OnDestroyPipelineLayout(device* dev, pipeline_layout layout);
+void ShutdownWaterLayouts(device* dev);
 void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const pipeline_subobject* subobjects,
                     pipeline pipeline);
 void OnDestroyPipeline(device* dev, pipeline pipeline);
@@ -827,6 +846,7 @@ void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layou
 D3D12_GPU_VIRTUAL_ADDRESS Address(const buffer_range& range);
 bool CanRestore(const ff7r::Layouts& layouts, const Bound& bound, std::string* why, const char* stage = "compute");
 void RestoreCompute(ID3D12GraphicsCommandList* list, const Bound& bound);
+void RestoreGraphics(ID3D12GraphicsCommandList* list, const Bound& bound, ID3D12RootSignature* override_root = nullptr);
 ID3D12DescriptorHeap* HeapOf(device* dev, uint64_t gpu_handle);
 ID3D12DescriptorHeap* HeapOfCached(device* dev, CommandListData& data, uint64_t gpu_handle);
 bool MakeBindings(device* dev, const ff7r::Layouts& layouts, const Bound& bound, ff7rt::PassKind kind,
@@ -834,6 +854,7 @@ bool MakeBindings(device* dev, const ff7r::Layouts& layouts, const Bound& bound,
                   uint32_t groups_register = 2);
 
 // In addon_passes.cpp.
+void InstallExecuteIndirectHook(ID3D12GraphicsCommandList* native);
 bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z);
 bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t);
 bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource, uint64_t, uint32_t, uint32_t);

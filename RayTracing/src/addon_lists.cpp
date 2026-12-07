@@ -13,6 +13,8 @@ void OnInitCommandList(command_list* cmd_list) {
   auto* native = reinterpret_cast<ID3D12CommandList*>(cmd_list->get_native());
   const D3D12_COMMAND_LIST_TYPE type = native->GetType();
   data->usable = type == D3D12_COMMAND_LIST_TYPE_DIRECT || type == D3D12_COMMAND_LIST_TYPE_COMPUTE;
+  if (type == D3D12_COMMAND_LIST_TYPE_DIRECT)
+    InstallExecuteIndirectHook(reinterpret_cast<ID3D12GraphicsCommandList*>(native));
 }
 
 void OnDestroyCommandList(command_list* cmd_list) {
@@ -332,6 +334,25 @@ void RestoreCompute(ID3D12GraphicsCommandList* list, const Bound& bound) {
   for (UINT i = 0; i < bound.constants.size(); ++i)
     if (!bound.constants[i].empty())
       list->SetComputeRoot32BitConstants(i, static_cast<UINT>(bound.constants[i].size()), bound.constants[i].data(), 0);
+}
+
+void RestoreGraphics(ID3D12GraphicsCommandList* list, const Bound& bound, ID3D12RootSignature* override_root) {
+  list->SetGraphicsRootSignature(override_root != nullptr ? override_root
+                                                          : reinterpret_cast<ID3D12RootSignature*>(bound.layout.handle));
+  for (UINT i = 0; i < bound.tables.size(); ++i)
+    if (bound.tables[i] != 0)
+      list->SetGraphicsRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{bound.tables[i].handle});
+  for (UINT i = 0; i < bound.buffers.size(); ++i) {
+    const RootBuffer& b = bound.buffers[i];
+    const D3D12_GPU_VIRTUAL_ADDRESS address = Address(b.range);
+    if (address == 0) continue;
+    if (b.type == descriptor_type::constant_buffer) list->SetGraphicsRootConstantBufferView(i, address);
+    if (b.type == descriptor_type::buffer_shader_resource_view) list->SetGraphicsRootShaderResourceView(i, address);
+    if (b.type == descriptor_type::buffer_unordered_access_view) list->SetGraphicsRootUnorderedAccessView(i, address);
+  }
+  for (UINT i = 0; i < bound.constants.size(); ++i)
+    if (!bound.constants[i].empty())
+      list->SetGraphicsRoot32BitConstants(i, static_cast<UINT>(bound.constants[i].size()), bound.constants[i].data(), 0);
 }
 
 ID3D12DescriptorHeap* HeapOf(device* dev, uint64_t gpu_handle) {

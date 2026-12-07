@@ -257,6 +257,8 @@ shader(kScreenRemember screen_probes.hlsl cs_6_5 Remember SCREEN_REMEMBER=1)
 test_shader(kReflectTrace reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=1 ACCUMULATE=1)
 test_shader(kReflectTrace2 reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=2 ACCUMULATE=1)
 test_shader(kReflectAlong reflections.hlsl cs_6_5 Along REFLECT_ALONG=1 ACCUMULATE=1)
+# Water reflections (src/water_reflect.hlsl): 1 coherent ray per water pixel on probes' root signature.
+shader(kWaterReflect water_reflect.hlsl cs_6_5 WaterReflect ACCUMULATE=1 NO_REACH=1)
 # The game's (src/reflections.cpp): each pixel's rays at a rate by roughness, their sums over frames.
 shader(kReflectBegin reflections.hlsl cs_6_5 Begin REFLECT_BEGIN=1)  # the list emptied, the frame's verdict kept
 shader(kReflectClassify reflections.hlsl cs_6_5 Classify REFLECT_CLASSIFY=1)  # the history moved, who traces
@@ -296,7 +298,7 @@ add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addo
             src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/screen_probes.cpp
-            src/reflections.cpp src/direct_light.cpp
+            src/reflections.cpp src/direct_light.cpp src/water.cpp src/water_patch.cpp
             ${SHADER_HEADERS})
 target_include_directories(RayTracingPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR}
                            PUBLIC ../third_party/reshade ../third_party/imgui)
@@ -342,6 +344,11 @@ target_include_directories(pass_times_test PRIVATE src)
 add_executable(reflect_test tests/reflect_test.cpp src/dxil_names.cpp)
 target_include_directories(reflect_test PRIVATE src)
 target_link_libraries(reflect_test PRIVATE ff7r_common)
+
+# Offline check of the water reflection DXIL patcher (tests/water_patch_test.cpp).
+add_executable(water_patch_test tests/water_patch_test.cpp src/water_patch.cpp src/dxil_names.cpp)
+target_include_directories(water_patch_test PRIVATE src)
+target_link_libraries(water_patch_test PRIVATE ff7r_common)
 
 # An offline test on the GPU: its sources and the compiled shaders, our src/ and tests/ headers, Direct3D 12.
 function(gpu_test name)

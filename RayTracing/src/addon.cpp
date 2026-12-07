@@ -506,6 +506,13 @@ void OnInitDevice(device* dev) {
     if (ff7rt::probes::Initialize(native, ff7rt::probes::UpdatedCount(g_probe_settings), g_probe_settings.rays,
                                   &probes_error)) {
       g_probes_ready = true;
+      if (g_reflections_enabled && !g_water_ready) {
+        std::string water_error;
+        if (ff7rt::water::Initialize(native, &water_error))
+          g_water_ready = true;
+        else
+          text += "; water reflections not available: " + water_error;
+      }
       switch (ff7rt::probes::LampsWhere()) {
         case ff7rt::probes::LampsMemory::kGpuUploadHeap:
           text += "; the lamps in video memory (a GPU upload heap)";
@@ -534,13 +541,20 @@ void OnInitDevice(device* dev) {
   g_part.Log(reshade::log::level::info, "Device: " + text + ".");
 }
 
-void OnDestroyDevice(device*) {
+void OnDestroyDevice(device* dev) {
   SaveLastSky();  // the last fitted sky, for the next run
   g_frame_capture.Shutdown();
   if (g_watcher != nullptr) {
     g_watcher->Stop();
     delete g_watcher;
     g_watcher = nullptr;
+  }
+  g_water_ready = false;
+  ff7rt::water::Shutdown();
+  ShutdownWaterLayouts(dev);
+  {
+    std::lock_guard lock(g_water_mutex);
+    g_water_last_in = {};
   }
   g_manager_ready = false;
   g_screen_ready = false;
@@ -1021,6 +1035,27 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       last_passes = passes;
       last_skipped = skipped;
     }
+    if (g_known_water.load() > 0) {
+      static uint64_t last_wdraws = 0, last_wpasses = 0, last_wskip = 0;
+      std::string w_why, w_skip_why;
+      {
+        std::lock_guard lock(g_water_mutex);
+        w_why = g_water_why;
+        w_skip_why = g_water_skip_why;
+      }
+      const uint64_t wd = g_water_draws.load(), wp = g_water_passes.load(), ws = g_water_skipped.load();
+      snprintf(line, sizeof(line),
+               "Water reflections: draws %llu, passes %llu, skipped %llu%s%s. Pipelines: known %u, clones %u, "
+               "refused %u%s%s.",
+               static_cast<unsigned long long>(wd - last_wdraws), static_cast<unsigned long long>(wp - last_wpasses),
+               static_cast<unsigned long long>(ws - last_wskip), w_skip_why.empty() ? "" : " (last: ",
+               w_skip_why.empty() ? "" : (w_skip_why + ")").c_str(), g_known_water.load(), g_water_clones.load(),
+               g_water_refused.load(), w_why.empty() ? "" : " (last: ", w_why.empty() ? "" : (w_why + ")").c_str());
+      g_part.Log(reshade::log::level::info, line);
+      last_wdraws = wd;
+      last_wpasses = wp;
+      last_wskip = ws;
+    }
     {
       // Whether our scene fits the views (scene_fit.hpp): the window's judgements (as of a few frames ago) and the
       // last one's points.
@@ -1462,6 +1497,8 @@ void Load(HMODULE) {
   reshade::register_event<reshade::addon_event::create_device>(OnCreateDevice);
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::init_pipeline_layout>(OnInitPipelineLayout);
+  reshade::register_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPipelineLayout);
   reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
   reshade::register_event<reshade::addon_event::destroy_pipeline>(OnDestroyPipeline);
   reshade::register_event<reshade::addon_event::init_command_list>(OnInitCommandList);
@@ -1496,6 +1533,8 @@ void Unload() {
   reshade::unregister_event<reshade::addon_event::create_device>(OnCreateDevice);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::init_pipeline_layout>(OnInitPipelineLayout);
+  reshade::unregister_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPipelineLayout);
   ff7r::Layouts::UnregisterEvents();
 }
 
