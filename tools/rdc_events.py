@@ -52,7 +52,7 @@ def sd_to_text(obj, depth=0, limit=6):
         return ["%s%s = %s" % (pad, name, value)]
     lines = ["%s%s:" % (pad, name)]
     if depth >= limit:
-        return lines + ["%s  ..." % pad]
+        return [*lines, "%s  ..." % pad]
     for i in range(obj.NumChildren()):
         lines.extend(sd_to_text(obj.GetChild(i), depth + 1, limit))
     return lines
@@ -61,7 +61,7 @@ def sd_to_text(obj, depth=0, limit=6):
 def main():
     cap = rd.OpenCaptureFile()
     cap.OpenFile(CAPTURE, "", None)
-    result, controller = cap.OpenCapture(rd.ReplayOptions(), None)
+    _result, controller = cap.OpenCapture(rd.ReplayOptions(), None)
     sf = controller.GetStructuredFile()
     NAMES.update({int(r.resourceId): r.name for r in controller.GetResources()})
 

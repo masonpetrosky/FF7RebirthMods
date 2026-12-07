@@ -22,12 +22,12 @@ Needs the analysis Python (Documents\\Tools\\Python\\analysis: capstone).
 import argparse
 import collections
 import ctypes
-from typing import Any
 import os
 import re
 import struct
 import sys
 from ctypes import wintypes
+from typing import Any
 
 import capstone
 
@@ -155,7 +155,7 @@ class Symbols:
         return self.cache[rva]
 
 
-def main():
+def main():  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("prefix")
     parser.add_argument("build_dll")
@@ -168,7 +168,7 @@ def main():
     module_name = os.path.basename(args.build_dll).lower()
     modules, sampled_path = {}, None
     for line in open(args.prefix + "_modules.tsv", encoding="utf-8").read().splitlines()[1:]:
-        index, base, size, system, path = line.split("\t", 4)
+        index, _base, _size, _system, path = line.split("\t", 4)
         if os.path.basename(path).lower() == module_name:
             modules[index] = path
             sampled_path = path
@@ -204,7 +204,7 @@ def main():
 
     threads: dict[str, dict[str, Any]] = {}
     for line in open(args.prefix + "_threads.tsv", encoding="utf-8").read().splitlines()[1:]:
-        index, tid, name, sampled, busy, cpu_s, samples, copied = line.split("\t")
+        index, tid, name, _sampled, busy, _cpu_s, _samples, _copied = line.split("\t")
         threads[tid] = {"name": name or "(unnamed)", "busy": float(busy), "weight": 0.0, "ours": 0.0,
                         "inclusive": collections.Counter(), "self": collections.Counter(),
                         "calls": collections.Counter(), "lines": collections.Counter(),

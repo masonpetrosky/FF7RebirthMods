@@ -14,7 +14,7 @@ import numpy as np
 def palette(r0, r1):
     r0 = r0.astype(np.int32)
     r1 = r1.astype(np.int32)
-    p = np.zeros(r0.shape + (8,), np.int32)
+    p = np.zeros((*r0.shape, 8), np.int32)
     p[..., 0], p[..., 1] = r0, r1
     gt = r0 > r1
     for i in range(1, 7):  # r0 > r1: six interpolated values

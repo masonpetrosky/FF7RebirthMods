@@ -34,7 +34,7 @@ def flatten(actions, out, depth=0, markers=()):
         if action.children:
             child_markers = markers
             if action.flags & rd.ActionFlags.PushMarker:
-                child_markers = markers + (action.customName or "",)
+                child_markers = (*markers, action.customName or "")
             flatten(action.children, out, depth + 1, child_markers)
 
 

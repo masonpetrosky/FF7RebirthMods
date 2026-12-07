@@ -15,13 +15,13 @@ For each event writes eid_<n>/state.txt (action, stages, bindings with reflectio
 root signature elements, render targets) and per stage shader_<stage>.txt (disassembly) + shader_<stage>.bin
 (the container the game passed), then exits the RenderDoc process.
 """
+import contextlib
 import json
 import os
-from typing import Any
 import traceback
+from typing import Any
 
 import renderdoc as rd
-import contextlib
 
 CAPTURE = os.environ["RDC_FILE"]
 OUT_DIR = os.environ["RDC_OUT"]
@@ -134,7 +134,7 @@ def view_of(desc):
     return view
 
 
-def inspect(controller, eid, textures, buffers, names, targets, actions):
+def inspect(controller, eid, textures, buffers, names, targets, actions):  # noqa: C901
     out = os.path.join(OUT_DIR, "eid_%d" % eid)
     os.makedirs(out, exist_ok=True)
     controller.SetFrameEvent(eid, True)

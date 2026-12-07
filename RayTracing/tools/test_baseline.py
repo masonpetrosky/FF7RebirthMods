@@ -95,7 +95,7 @@ def main():
         if baseline.exists():
             shutil.rmtree(baseline)
         baseline.mkdir(parents=True)
-        for p in outputs + [OUTPUT / "run.txt"]:
+        for p in [*outputs, OUTPUT / "run.txt"]:
             shutil.copyfile(p, baseline / p.name)
         print(f"kept {len(outputs)} tests' outputs as the {mode} baseline")
         return 0

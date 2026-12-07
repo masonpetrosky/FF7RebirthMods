@@ -8,11 +8,11 @@ run and then averaged per label, so run-to-run noise is visible (do several runs
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import statistics
 import sys
 from pathlib import Path
-import contextlib
 
 PERF = Path(__file__).resolve().parents[1] / "work" / "perf"
 HITCH_FACTOR = 2.5   # a hitch is a frame slower than 2.5x the run's median...

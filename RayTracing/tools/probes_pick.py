@@ -9,8 +9,8 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import probes_cpu as pc  # noqa: E402
-import probes_validate as pv  # noqa: E402
+import probes_cpu as pc
+import probes_validate as pv
 
 prefix, view_path, depth_path, gba_path = sys.argv[1:5]
 x, y = int(sys.argv[5]), int(sys.argv[6])

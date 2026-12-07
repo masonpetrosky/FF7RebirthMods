@@ -22,13 +22,13 @@ line: eid, the Primitive constant buffer's resource and offset (0 0 for a prop),
 the byte offset of the draw's first index (with its index count, the add-on's section): what a draw of the base
 pass and a draw of a shadow pass of the same character share.
 """
+import contextlib
 import json
 import os
-from typing import Any
 import traceback
+from typing import Any
 
 import renderdoc as rd
-import contextlib
 
 CAPTURE = os.environ["RDC_FILE"]
 OUT_DIR = os.environ["RDC_OUT"]

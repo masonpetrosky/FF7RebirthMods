@@ -53,7 +53,7 @@ from PIL import Image
 from scipy.ndimage import grey_opening, label
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from perf_session import game_in_front, game_running, tap  # noqa: E402
+from perf_session import game_in_front, game_running, tap
 
 FFMPEG = glob.glob(os.path.join(os.environ["LOCALAPPDATA"], "Microsoft", "WinGet", "Packages",
                                 "Gyan.FFmpeg.Essentials_*", "ffmpeg-*-essentials_build", "bin", "ffmpeg.exe"))
@@ -172,7 +172,7 @@ def analyse(raw_path, out_prefix, size=(W, H)):
             "fixed_highlight_pixels": int(fixed.sum())}
 
 
-def main():
+def main():  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out_dir")
     parser.add_argument("--frames", type=int, default=16, help="frames per state (default 16)")

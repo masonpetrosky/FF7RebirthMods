@@ -10,8 +10,8 @@ local_shadow_test reads them (`--lamp <uniforms>,<attenuation>`).
 """
 import json
 import os
-from typing import Any
 import traceback
+from typing import Any
 
 import renderdoc as rd
 

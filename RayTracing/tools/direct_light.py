@@ -309,7 +309,7 @@ def skin(P, l, falloff, inv_dist, sr, shadow):
     facing = novc * (P["gd"][:, 0] - 1) + 1
     f = pow5(1 - vohc) * (np.minimum(2.32602835 - wet * 2.00667644, 1.0) - f0) + f0
     kd = sat(1 - f0)
-    aoc, sq = P["ao"]
+    _aoc, sq = P["ao"]
     s_ms, d_ms = spec_ms(nol, novc, sq, k_r(r)), diff_ms(nol, sq)
     specular = np.repeat((facing * nol * vis * d * f * falloff * np.minimum(shadow, s_ms))[:, None], 3, -1)
     diffuse = P["diffuse_color"] * (falloff * nol * INV_PI * kd * np.minimum(shadow, d_ms))[:, None]
@@ -626,7 +626,7 @@ def hlsl_check(prefix, cap, tg, s, valid, diffuse, specular):
         entries = json.load(open(os.path.join(CAP, cap["lights"], "lights.json"), encoding="utf-8"))
         idx = np.nonzero(valid)
         sun_d, sun_s = np.zeros((H, W, 3)), np.zeros((H, W, 3))
-        sun_d[idx], sun_s[idx] = sun_light(s, light_of([e for e in entries if e["eid"] == cap["sun"]][0]), idx, False,
+        sun_d[idx], sun_s[idx] = sun_light(s, light_of(next(e for e in entries if e["eid"] == cap["sun"])), idx, False,
                                            np.ones((H, W)))
         sun_planes = np.fromfile(sun_file, np.float32).reshape(2, H, W, 3).astype(np.float64)
         worst = max(worst, against_hlsl("the sun unshadowed", sun_planes, valid, sun_d, sun_s))
@@ -705,7 +705,7 @@ def main():
             if e.get("attenuation") not in (None, [1, 1]):
                 raise SystemExit("lamp %d has a shadow texture: not before the sun" % lt["eid"])
             if lt["shader"] == cap["textured"] and image is None:
-                image = read_exr(os.path.join(folder, [f for f in os.listdir(folder) if f.endswith(".exr")][0]))
+                image = read_exr(os.path.join(folder, next(f for f in os.listdir(folder) if f.endswith(".exr"))))
             to = lt["pos"] - s["world"]
             idx = np.nonzero(valid & (np.sum(to * to, -1) * lt["inv_r"] ** 2 < 1))
             if len(idx[0]) == 0:

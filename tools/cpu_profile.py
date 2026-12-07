@@ -10,8 +10,8 @@ Prints, per busy thread, the share of its running time per owner, then the same 
 """
 import argparse
 import collections
-from typing import Any
 import os
+from typing import Any
 
 PASS_THROUGH = {"Windows", "D3D12 runtime", "NVIDIA driver"}
 WAITS = ("NtWaitFor", "ZwWaitFor", "NtDelayExecution", "ZwDelayExecution", "NtRemoveIoCompletion",
@@ -72,7 +72,7 @@ def main():
 
     modules = {}
     for line in open(args.prefix + "_modules.tsv", encoding="utf-8").read().splitlines()[1:]:
-        index, base, size, system, path = line.split("\t", 4)
+        index, _base, _size, system, path = line.split("\t", 4)
         modules[index] = (category(path, system == "1"), os.path.basename(path))
     symbols = {}
     if os.path.exists(args.prefix + "_symbols.tsv"):
@@ -81,7 +81,7 @@ def main():
             symbols[key] = name
     threads: dict[str, dict[str, Any]] = {}
     for line in open(args.prefix + "_threads.tsv", encoding="utf-8").read().splitlines()[1:]:
-        index, tid, name, sampled, busy, cpu_s, samples, copied = line.split("\t")
+        index, tid, name, sampled, busy, _cpu_s, _samples, _copied = line.split("\t")
         threads[tid] = {"name": name or "(unnamed)", "sampled": sampled == "1", "busy": float(busy),
                         "owners": collections.Counter(), "weight": 0.0, "hot": collections.Counter()}
 

@@ -27,7 +27,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import bc4  # noqa: E402
+import bc4
 
 RESOURCES = [("BatchedMeshletsSRV", "u32x2"), ("BatchedMeshletsOffset0", "u32"),
              ("RearrangedIndirectDispatchMeshInstanceCountSRV", "u32"), ("ControlPointsSRVs", "s32")]

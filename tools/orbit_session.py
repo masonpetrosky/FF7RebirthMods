@@ -34,8 +34,8 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from noise_session import FFMPEG, FRAME_BYTES, frames_of, pq, to_sdr  # noqa: E402
-from perf_session import game_in_front, game_running, tap, wait_for_game  # noqa: E402
+from noise_session import FFMPEG, FRAME_BYTES, frames_of, pq, to_sdr
+from perf_session import game_in_front, game_running, tap, wait_for_game
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 MOUSEEVENTF_MOVE = 0x0001

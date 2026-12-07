@@ -3,7 +3,10 @@ Checks: >-
   bugprone-*,
   clang-analyzer-*,
   misc-unused-using-decls,
+  modernize-use-nullptr,
+  modernize-use-override,
   performance-*,
+  readability-function-cognitive-complexity,
   -bugprone-easily-swappable-parameters,
   -bugprone-narrowing-conversions,
   -bugprone-branch-clone,
@@ -13,6 +16,9 @@ Checks: >-
   -clang-analyzer-deadcode.DeadStores,
   -performance-no-int-to-ptr,
   -performance-avoid-endl
+CheckOptions:
+  - key: readability-function-cognitive-complexity.Threshold
+    value: '50'
 WarningsAsErrors: ''
 HeaderFilterRegex: '^(common|Combined|RayTracing/src|NpcMotion/src|VegetationAndHairFix/src|Anisotropic/src|FrameLimit/src)/'
 FormatStyle: file

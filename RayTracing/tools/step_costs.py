@@ -16,13 +16,13 @@ ours; build 55 on); then per step the means, with the frame's as frames a second
 clock through this PC's counter now: read it on the day of the recording, before a restart.
 """
 import argparse
+import contextlib
 import csv
 import ctypes
 import datetime
 import re
 import sys
 import time
-import contextlib
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("log", nargs="?", default=(

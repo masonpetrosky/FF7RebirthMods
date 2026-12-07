@@ -105,10 +105,10 @@ def _parse_at(d: bytes, pos: int) -> Texture:
         flags = struct.unpack_from("<I", d, pos)[0]
         pos += 4
         if flags & BULKDATA_SIZE_64BIT:
-            count, size, offset = struct.unpack_from("<qqq", d, pos)
+            _count, size, offset = struct.unpack_from("<qqq", d, pos)
             pos += 24
         else:
-            count, size, offset = struct.unpack_from("<iiq", d, pos)
+            _count, size, offset = struct.unpack_from("<iiq", d, pos)
             pos += 16
         payload_pos = -1
         inline = not (flags & (BULKDATA_PAYLOAD_AT_END_OF_FILE | BULKDATA_PAYLOAD_IN_SEPARATE_FILE |

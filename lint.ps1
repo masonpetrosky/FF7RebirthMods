@@ -1,13 +1,15 @@
 # Runs Python (ruff, pyrefly) and C++ (clang-format, optional clang-tidy) checks across FF7RebirthMods.
 # Examples:
-#   .\lint.ps1                     # check Python (ruff + pyrefly) and C++ formatting (changed/specified or all)
-#   .\lint.ps1 -Fix                # auto-fix ruff lint/format and clang-format
-#   .\lint.ps1 -Tidy RayTracing\src\lamps.cpp   # run clang-tidy on specific C++ file(s)
-#   .\lint.ps1 -PythonOnly         # run ruff + pyrefly only
-#   .\lint.ps1 -CppOnly            # run clang-format (and -Tidy if set) only
+#   .\lint.ps1                                  # check Python (ruff + pyrefly) and C++ formatting
+#   .\lint.ps1 -Changed                         # check only git-modified and untracked files (fast pre-commit)
+#   .\lint.ps1 -Changed -Fix                    # auto-fix modified/untracked files
+#   .\lint.ps1 -Changed -Tidy                   # include clang-tidy on modified .cpp files
+#   .\lint.ps1 -Tidy -Paths RayTracing\src\lamps.cpp
+#   .\lint.ps1 -PythonOnly                      # run ruff + pyrefly only
 param(
   [switch]$Fix,
   [switch]$Tidy,
+  [switch]$Changed,
   [switch]$PythonOnly,
   [switch]$CppOnly,
   [string[]]$Paths = @()
@@ -31,27 +33,48 @@ function Find-VsLlvmTool([string]$Name) {
 $failed = 0
 Push-Location $PSScriptRoot
 try {
-  if (-not $CppOnly) {
-    Write-Host '=== ruff check ===' -ForegroundColor Cyan
-    $ruffArgs = @('check')
-    if ($Fix) { $ruffArgs += '--fix' }
-    if ($Paths.Count -gt 0) { $ruffArgs += $Paths }
-    & ruff @ruffArgs
-    if ($LASTEXITCODE -ne 0) { $failed++ }
+  if ($Changed -and $Paths.Count -eq 0) {
+    $raw = @(git status --porcelain)
+    $Paths = @(foreach ($line in $raw) {
+      if ($line.Length -lt 4) { continue }
+      $p = $line.Substring(3).Trim()
+      if ($p -match ' -> (.+)$') { $p = $Matches[1] }
+      $p = $p.Trim('"')
+      if (Test-Path $p) { $p }
+    })
+    if ($Paths.Count -eq 0) {
+      Write-Host 'No modified or untracked files to lint.' -ForegroundColor Green
+      return
+    }
+  }
 
-    if ($Fix) {
-      Write-Host '=== ruff format ===' -ForegroundColor Cyan
-      $fmtArgs = @('format')
-      if ($Paths.Count -gt 0) { $fmtArgs += $Paths }
-      & ruff @fmtArgs
+  $pyFiles = @(if ($Paths.Count -gt 0) {
+    $Paths | Where-Object { $_ -match '\.py$' -and (Test-Path $_) }
+  })
+
+  if (-not $CppOnly) {
+    if ($Paths.Count -eq 0 -or $pyFiles.Count -gt 0) {
+      Write-Host '=== ruff check ===' -ForegroundColor Cyan
+      $ruffArgs = @('check')
+      if ($Fix) { $ruffArgs += '--fix' }
+      if ($pyFiles.Count -gt 0) { $ruffArgs += $pyFiles }
+      & ruff @ruffArgs
+      if ($LASTEXITCODE -ne 0) { $failed++ }
+
+      if ($Fix) {
+        Write-Host '=== ruff format ===' -ForegroundColor Cyan
+        $fmtArgs = @('format')
+        if ($pyFiles.Count -gt 0) { $fmtArgs += $pyFiles }
+        & ruff @fmtArgs
+        if ($LASTEXITCODE -ne 0) { $failed++ }
+      }
+
+      Write-Host '=== pyrefly check ===' -ForegroundColor Cyan
+      $pfArgs = @('check')
+      if ($pyFiles.Count -gt 0) { $pfArgs += $pyFiles }
+      & pyrefly @pfArgs
       if ($LASTEXITCODE -ne 0) { $failed++ }
     }
-
-    Write-Host '=== pyrefly check ===' -ForegroundColor Cyan
-    $pfArgs = @('check')
-    if ($Paths.Count -gt 0) { $pfArgs += $Paths }
-    & pyrefly @pfArgs
-    if ($LASTEXITCODE -ne 0) { $failed++ }
   }
 
   if (-not $PythonOnly) {
@@ -86,7 +109,7 @@ try {
           $Paths | Where-Object { $_ -match '\.cpp$' -and (Test-Path $_) }
         })
         if ($tidyFiles.Count -eq 0) {
-          Write-Host 'Pass one or more .cpp files with -Tidy (e.g. .\lint.ps1 -Tidy RayTracing\src\lamps.cpp).'
+          Write-Host 'Pass -Changed or one or more .cpp files with -Tidy.'
         } else {
           Write-Host ("=== clang-tidy ({0} files) ===" -f $tidyFiles.Count) -ForegroundColor Cyan
           foreach ($f in $tidyFiles) {

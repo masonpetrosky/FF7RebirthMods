@@ -27,7 +27,7 @@ def scan_container(utoc: str) -> list[dict]:
             continue
         try:
             pkg = ZenPackage(data)
-        except Exception as exc:  # noqa: BLE001 - report and keep going
+        except Exception as exc:
             rows.append({"container": reader.name, "path": reader.paths.get(entry, ""), "error": f"package: {exc}"})
             continue
         compression = next((n for n in pkg.names if n.startswith("TC_")), "")
@@ -44,7 +44,7 @@ def scan_container(utoc: str) -> list[dict]:
                            slices=t.num_slices, top_mip_location=locations[0] if locations else "",
                            inline_mips=locations.count("inline"), bulk_mips=locations.count("bulk"),
                            optional_mips=locations.count("optional"))
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 row["error"] = f"texture: {exc}"
             rows.append(row)
     return rows

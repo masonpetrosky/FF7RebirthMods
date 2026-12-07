@@ -56,7 +56,7 @@ def dxgi(name):
     return DXGI[name]
 
 
-def main():
+def main():  # noqa: C901
     if len(sys.argv) != 2:
         fail(__doc__)
     folder = os.path.abspath(sys.argv[1])

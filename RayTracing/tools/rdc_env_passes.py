@@ -15,8 +15,8 @@ declared resource (name, register, space, array size or 0 for unbounded, read-on
 buffer (name, register, its variables with byte offsets).
 """
 import os
-from typing import Any
 import traceback
+from typing import Any
 
 import renderdoc as rd
 

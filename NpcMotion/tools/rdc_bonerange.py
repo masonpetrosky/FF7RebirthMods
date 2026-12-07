@@ -87,8 +87,8 @@ def main():
                     max_bone = max(max_bone, max(vals))
                 desc.append("%s:%s" % (attr.name, fmt.Name()))
             bones = max_bone + 1
-            cur_res, cur_off, cur_size = views["BoneMatrices"]
-            prev_res, prev_off, prev_size = views["PreviousBoneMatrices"]
+            cur_res, cur_off, _cur_size = views["BoneMatrices"]
+            prev_res, prev_off, _prev_size = views["PreviousBoneMatrices"]
             size = bones * 64
             cur = struct.unpack("<%df" % (size // 4), bytes(controller.GetBufferData(cur_res, cur_off, size)))
             prev = struct.unpack("<%df" % (size // 4), bytes(controller.GetBufferData(prev_res, prev_off, size)))

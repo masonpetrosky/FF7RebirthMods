@@ -24,7 +24,7 @@ def log(text):
 def main():
     cap = rd.OpenCaptureFile()
     cap.OpenFile(os.environ["RDC_FILE"], "", None)
-    result, controller = cap.OpenCapture(rd.ReplayOptions(), None)
+    _result, controller = cap.OpenCapture(rd.ReplayOptions(), None)
     buffers = {int(b.resourceId): b for b in controller.GetBuffers()}
     for eid in EIDS:
         controller.SetFrameEvent(eid, True)

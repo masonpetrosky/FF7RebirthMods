@@ -24,8 +24,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
-from perf_session import (GAME, PRESENTMON, SESSION, bring_game_to_front, game_in_front, game_running,  # noqa: E402
-                          tap)
+from perf_session import GAME, PRESENTMON, SESSION, bring_game_to_front, game_in_front, game_running, tap
 
 LOG = (r"C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64"
        r"\ReShade.log")

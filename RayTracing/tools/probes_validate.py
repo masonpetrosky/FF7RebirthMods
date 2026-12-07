@@ -6,7 +6,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, __import__("os").path.dirname(__file__))
-import probes_cpu as pc  # noqa: E402
+import probes_cpu as pc
 
 
 def pixel_inputs(view, depth, gba, xs, ys, w, h):

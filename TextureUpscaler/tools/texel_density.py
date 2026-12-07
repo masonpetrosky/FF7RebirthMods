@@ -82,7 +82,7 @@ def read_header(d: bytes, p: int, max_index: int):
         p += 2
         skip, has_zero, last, num = v & 0x7F, (v >> 7) & 1, (v >> 8) & 1, v >> 9
         index += skip
-        if num == 0 and not last or index + num - 1 > max_index:
+        if (num == 0 and not last) or index + num - 1 > max_index:
             return None
         for _ in range(num):
             present.append(index)

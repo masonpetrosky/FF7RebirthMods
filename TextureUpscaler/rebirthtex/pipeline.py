@@ -12,11 +12,11 @@ from pathlib import Path
 import numpy as np
 
 from . import dds, iostore_writer
-from .texture import mip_size as texture_mip_size
 from .cityhash import ue_hash
 from .game import Game, TexturePackage, file_path_from_package
 from .iostore import BULK_DATA, EXPORT_BUNDLE_DATA, chunk_id
 from .resize import ResizedTexture, add_top_mips
+from .texture import mip_size as texture_mip_size
 
 ROOT = Path(__file__).resolve().parents[1]
 TEXCONV = ROOT / "bin" / "texconv.exe"
@@ -141,7 +141,7 @@ class Pipeline:
                     return Result(package_path, "skipped: flat"), None
                 images = []
                 for level in self.upscaler.upscale_normals(xy, factors):
-                    out = np.zeros(level.shape[:2] + (4,), dtype=np.uint8)
+                    out = np.zeros((*level.shape[:2], 4), dtype=np.uint8)
                     out[..., :2] = np.clip((level + 1.0) * 0.5 * 255.0 + 0.5, 0, 255).astype(np.uint8)
                     out[..., 3] = 255
                     images.append(out)

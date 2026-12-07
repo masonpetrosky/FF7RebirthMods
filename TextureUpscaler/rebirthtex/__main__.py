@@ -62,7 +62,7 @@ def cmd_build(args: argparse.Namespace) -> None:
     for i, path in enumerate(packages, 1):
         try:
             result, r = pipe.process(path, factors.get(path, 2))
-        except Exception as exc:  # noqa: BLE001 - keep going, report at the end
+        except Exception as exc:
             print(f"[{i}/{len(packages)}] FAILED {path}: {exc}", flush=True)
             counts["failed"] = counts.get("failed", 0) + 1
             continue

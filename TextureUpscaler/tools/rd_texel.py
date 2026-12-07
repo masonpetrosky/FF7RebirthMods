@@ -116,7 +116,7 @@ def analyze_pixel(ctl, acts_by_eid, hist_id, tex_info, px, py, view_to_clip):
         return struct.unpack_from("<4f", vb, i * stride + pos_off)
 
     def to_screen(c):
-        x, y, z, w = c
+        x, y, _z, w = c
         return (vp.x + (x / w * 0.5 + 0.5) * vp.width, vp.y + (0.5 - y / w * 0.5) * vp.height, w)
 
     hit = None

@@ -26,7 +26,7 @@ def main():
         parts = line.rstrip("\n").split("\t")
         if len(parts) < 5:
             continue
-        eid, kind, name, markers, details = parts[:5]
+        eid, kind, name, _markers, details = parts[:5]
         if kind not in ("draw", "dispatch", "clear", "copy"):
             continue
         key = (kind, targets(details) if kind == "draw" else ())

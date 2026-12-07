@@ -10,8 +10,8 @@ with depth_<eid>.json (size, format, byte size).
 """
 import json
 import os
-from typing import Any
 import traceback
+from typing import Any
 
 import renderdoc as rd
 

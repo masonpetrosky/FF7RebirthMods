@@ -217,7 +217,7 @@ def tap(vk, extended, wait_seconds):
     return True
 
 
-def main():
+def main():  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out_dir")
     parser.add_argument("--segment", type=float, default=10.0, help="seconds per state (default 10)")

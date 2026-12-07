@@ -12,10 +12,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from rebirthtex import dds, iostore_writer, pipeline, texture  # noqa: E402
-from rebirthtex.game import Game, package_path_from_file  # noqa: E402
-from rebirthtex.iostore import BULK_DATA, CONTAINER_HEADER, EXPORT_BUNDLE_DATA, IoStoreReader, chunk_id, chunk_type  # noqa: E402
-from rebirthtex.zen import ZenPackage  # noqa: E402
+from rebirthtex import dds, iostore_writer, pipeline, texture
+from rebirthtex.game import Game, package_path_from_file
+from rebirthtex.iostore import BULK_DATA, CONTAINER_HEADER, EXPORT_BUNDLE_DATA, IoStoreReader, chunk_id, chunk_type
+from rebirthtex.zen import ZenPackage
 
 
 def decode(pixel_format: str, width: int, height: int, data: bytes, tmp: Path) -> np.ndarray:
@@ -58,7 +58,7 @@ def main(paks: str, utoc: str, limit: str = "0") -> None:
                     old = decode(o.pixel_format, o.width, o.height, orig.mip_data(0), Path(t))
                 small = new[..., :3].astype(np.float32).reshape(o.height, 2, o.width, 2, 3).mean(axis=(1, 3))
                 diffs.append((np.abs(small - old[..., :3]).mean(), path))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             errors.append(f"{path}: {exc}")
     print(f"{len(packages)} textures checked, {len(errors)} errors")
     for e in errors[:20]:

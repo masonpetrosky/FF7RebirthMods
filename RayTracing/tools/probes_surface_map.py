@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(__file__))
-import probes_cpu as pc  # noqa: E402
+import probes_cpu as pc
 
 args = sys.argv[1:]
 prefix, name = args[0], args[1]

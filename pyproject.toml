@@ -16,7 +16,7 @@ extend-exclude = [
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "B", "UP", "SIM"]
+select = ["E", "F", "W", "B", "I", "UP", "SIM", "C901", "RUF"]
 ignore = [
     "E501",   # line length handled by formatter when desired
     "E701",   # multiple statements on one line (common in short scripts)
@@ -26,7 +26,13 @@ ignore = [
     "SIM108", # ternary preference
     "SIM115", # open() without context manager in short analysis scripts
     "UP031",  # printf-style % formatting
+    "RUF001", # ambiguous unicode in prose/comments
+    "RUF002", # ambiguous unicode in docstrings
+    "RUF003", # ambiguous unicode in comments
 ]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 25
 
 [tool.ruff.format]
 quote-style = "double"

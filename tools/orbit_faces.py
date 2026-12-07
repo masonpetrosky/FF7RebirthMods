@@ -32,7 +32,7 @@ from PIL import Image
 from scipy import ndimage
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from noise_session import frames_of, pq, to_sdr  # noqa: E402
+from noise_session import frames_of, pq, to_sdr
 
 
 def luminance_pq(rgb) -> Any:
@@ -53,7 +53,7 @@ def shift_between(a, b):
     return x, y
 
 
-def main():
+def main():  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder")
     parser.add_argument("--anchor", action="append", required=True, help="FRAME:X:Y in the first state")

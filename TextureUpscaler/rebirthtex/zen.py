@@ -27,8 +27,8 @@ class ZenPackage:
 
     def __init__(self, data: bytes):
         self.data = data
-        (name, source_name, self.package_flags, self.cooked_header_size,
-         names_off, names_size, hashes_off, hashes_size, self.import_map_offset, self.export_map_offset,
+        (name, _source_name, self.package_flags, self.cooked_header_size,
+         names_off, names_size, _hashes_off, hashes_size, self.import_map_offset, self.export_map_offset,
          self.export_bundles_offset, self.graph_data_offset, self.graph_data_size, _pad) = self.SUMMARY.unpack_from(data, 0)
         self.names = self._load_names(data[names_off:names_off + names_size], hashes_size // 8 - 1)
         self.name = self.mapped_name(name)

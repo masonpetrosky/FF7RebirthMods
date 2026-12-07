@@ -7,13 +7,13 @@ The first --settle seconds of each segment are left out (default 2): pipelines s
 Then the GPU's memory, load and clock from nvidia-smi, and tools/cpu_profile.py's table if the run sampled the CPU.
 """
 import argparse
+import contextlib
 import csv
 import json
 import os
 import statistics
 import subprocess
 import sys
-import contextlib
 
 
 def load_frames(path):

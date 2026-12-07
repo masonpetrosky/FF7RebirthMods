@@ -15,11 +15,11 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from rebirthtex import iostore_writer as w  # noqa: E402
-from rebirthtex import texture  # noqa: E402
-from rebirthtex.cityhash import ue_hash  # noqa: E402
-from rebirthtex.iostore import BULK_DATA, CONTAINER_HEADER, EXPORT_BUNDLE_DATA, IoStoreReader, chunk_id, chunk_type  # noqa: E402
-from rebirthtex.zen import ZenPackage  # noqa: E402
+from rebirthtex import iostore_writer as w
+from rebirthtex import texture
+from rebirthtex.cityhash import ue_hash
+from rebirthtex.iostore import BULK_DATA, CONTAINER_HEADER, EXPORT_BUNDLE_DATA, IoStoreReader, chunk_id, chunk_type
+from rebirthtex.zen import ZenPackage
 
 WHITE_BC1_BLOCK = bytes.fromhex("ffffffff00000000")
 MOD_NAME = "FF7RebirthTextureUpscaler_Test_P"

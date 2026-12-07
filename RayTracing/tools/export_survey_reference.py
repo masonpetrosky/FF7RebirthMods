@@ -27,7 +27,6 @@ import os
 import struct
 import sys
 
-
 KINDS = {
     "culling": [("NumCulledControlPointsSRV", "u32"), ("CulledControlPointsSRV", "u32"), ("ControlPointsSRVs", "s32"),
                 ("PrimitiveInfosSRVs", "s144"), ("MeshInfosSRVs", "s112"), ("CurrentMeshMipIndicesSRVs", "u32")],

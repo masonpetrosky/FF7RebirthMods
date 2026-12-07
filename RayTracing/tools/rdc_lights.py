@@ -21,9 +21,9 @@ replayed state), then each light draw and the first event of each pipeline that 
 """
 import json
 import os
-from typing import Any
 import struct
 import traceback
+from typing import Any
 
 import renderdoc as rd
 
@@ -82,7 +82,7 @@ def light_names(refl):
     return names
 
 
-def main():
+def main():  # noqa: C901
     cap = rd.OpenCaptureFile()
     if not ok(cap.OpenFile(CAPTURE, "", None)):
         raise RuntimeError("OpenFile failed")

@@ -30,7 +30,7 @@ import time
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from perf_session import GAME, GAME_DIR, PRESENTMON, game_in_front, game_running, qpc, qpc_frequency, tap  # noqa: E402
+from perf_session import GAME, GAME_DIR, PRESENTMON, game_in_front, game_running, qpc, qpc_frequency, tap
 
 SESSION = "FF7RebirthFrameLimitCheck"
 # The combined add-on's ini (docs/one-addon.md, step 4), unless the separate add-on is installed, which keeps its own.

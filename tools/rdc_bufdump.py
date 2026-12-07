@@ -1,6 +1,8 @@
 """Write raw bytes of a buffer range from a RenderDoc capture (RDC_FILE, RDC_OUT file, RDC_BUF id, RDC_OFF, RDC_LEN)."""
 import os
+
 import renderdoc as rd
+
 try:
     cap = rd.OpenCaptureFile()
     cap.OpenFile(os.environ["RDC_FILE"], "", None)

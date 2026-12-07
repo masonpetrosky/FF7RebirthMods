@@ -19,8 +19,8 @@ offset, UV slot (255: none).
 """
 import json
 import os
-from typing import Any
 import traceback
+from typing import Any
 
 import renderdoc as rd
 

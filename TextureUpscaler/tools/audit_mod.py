@@ -24,10 +24,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from rebirthtex import dds, pipeline, texture  # noqa: E402
-from rebirthtex.game import Game, package_path_from_file  # noqa: E402
-from rebirthtex.iostore import BULK_DATA, EXPORT_BUNDLE_DATA, IoStoreReader, chunk_id  # noqa: E402
-from rebirthtex.zen import ZenPackage  # noqa: E402
+from rebirthtex import dds, pipeline, texture
+from rebirthtex.game import Game, package_path_from_file
+from rebirthtex.iostore import BULK_DATA, EXPORT_BUNDLE_DATA, IoStoreReader, chunk_id
+from rebirthtex.zen import ZenPackage
 
 LUMA = np.array([0.2126, 0.7152, 0.0722], np.float32)
 

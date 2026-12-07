@@ -79,7 +79,7 @@ def main():
                 vro, _, _ = names_of(pipe.GetShaderReflection(rd.ShaderStage.Vertex))
                 if "BoneMatrices" in vro:
                     kinds.append("characters")
-            pro, _, pcb = names_of(pipe.GetShaderReflection(rd.ShaderStage.Pixel))
+            _pro, _, pcb = names_of(pipe.GetShaderReflection(rd.ShaderStage.Pixel))
             if "SSRParams" in pcb:
                 kinds.append("SSR")
             if "DeferredLightUniforms" in pcb:
