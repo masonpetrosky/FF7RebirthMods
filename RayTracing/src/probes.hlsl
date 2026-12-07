@@ -439,7 +439,7 @@ float GuideFineShare(SurfaceRays s, uint k) {
 // camera ray finds nothing of ours taken as a character's.
 uint PixelSurfaceKind(SurfaceRays s) {
   const uint kind = DynamicSurfaceKind(s.surface);
-  return kind == 0 && s.hair && (samples_pitch & 0x80u) != 0 ? 2u : kind;
+  return kind == 0 && s.hair ? 2u : kind;
 }
 [numthreads(8, 8, 1)] void PixelLight(uint3 id : SV_DispatchThreadID, uint t : SV_GroupIndex) {
 #if PIXEL_GUIDED
@@ -1505,7 +1505,7 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
   }
   const float p_d = 1.0 - p_s;
 
-  const uint kind = DynamicSurfaceKind(s.surface);
+  const uint kind = model == kGameHair ? 2u : DynamicSurfaceKind(s.surface);
   const uint channel = kind == 2u ? 1u : 0u;
   const bool prop = kind == 1u;
   // Characters (short DLSS-RR history in motion): 1 m far-field reach on diffuse rays (session 54 / build 41).
@@ -1518,9 +1518,17 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
   const float3 ray_origin = SafeRayOrigin(s);
   const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
-  const float emissive_cap =
-      emissive_on ? (emissive_code == 31u ? 1e9 : (emissive_code == 0u ? 16.0 : float(emissive_code)) / max(alpha, 0.04))
-                  : 0.0;
+  // Match ReflectEmissiveCap (reflections.hlsl) so medium-rough specular hits don't boil under 1-spp DLSS-RR.
+  float emissive_cap = 0.0;
+  if (emissive_on && model != kGameHair) {
+    if (emissive_code == 31u) {
+      emissive_cap = 1e6;
+    } else {
+      const float scale = (emissive_code > 0u ? float(emissive_code) : 16.0) * (1.0 / 16.0);
+      const float cap = min(300.0 * scale, (0.16 * scale) / (alpha * alpha + 0.0003));
+      emissive_cap = kind == 2u ? min(cap, 6.0 * scale) : cap;
+    }
+  }
 
   if (chose_spec) {
     float3 t, b;

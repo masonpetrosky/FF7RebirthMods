@@ -643,8 +643,9 @@ uint NthSetBit(uint4 bits, uint k) {
   return 0;
 }
 
-// The bounce cache (bounce_cache.hlsli) in the RR form's rays and its own update.
-#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || REFLECT_RR || REFLECT_RR_CHAR || BOUNCE_UPDATE) && !GATHER_TAG && !TRACE_PARTS
+// The bounce cache (bounce_cache.hlsli) in the RR form's diffuse rays and its own update. Excluded from reflections
+// (REFLECT_RR / REFLECT_RR_CHAR): reflecting slowly updating voxel cells on glossy floors/stairs caused slow boiling.
+#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || BOUNCE_UPDATE) && !GATHER_TAG && !TRACE_PARTS
 #define BOUNCE_CACHE 1
 #endif
 #if BOUNCE_CACHE || BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST
