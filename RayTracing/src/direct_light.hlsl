@@ -436,7 +436,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
         if ((flags & kFlagVelocity) != 0) {
           float2 moved_px;
           if (LastPixelByMotion(p_src, rect_size, moved_px)) {
-            if (length(moved_px - last_px) > 1.0) fast_moving = true;
+            if (length(moved_px - last_px) > 1.0 || length(float2(p_src) + 0.5 - moved_px) > 4.0) fast_moving = true;
             last_px = moved_px;
             by_motion = true;
           }
@@ -466,13 +466,13 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
     float mine_target = 0.0;
     DiReservoir extra = EmptyDiReservoir();
     float extra_target = 0.0;
+    const bool glossy_or_metal = s.gb.b.r > 0.25 || GameRoughness(s.gb.b, s.model) < 0.45;
     uint first, count, entries;
     if (LampCell(surface - pre, true, first, count, entries) && count > 0) {
       // Glossy surfaces in dense lamp cells (e.g. polished wood bar counter under 49 overlapping lamps) or
       // fast-moving metallic/glossy characters (e.g. Cloud's sword running through a 49-lamp room): use 2
       // independent RIS shadow rays, and on fast-moving glossy/metallic pixels scan every lamp in the cell (up to 64)
       // so narrow GGX specular lobes never miss the dominant lamp on 50% of frames.
-      const bool glossy_or_metal = s.gb.b.r > 0.25 || GameRoughness(s.gb.b, s.model) < 0.45;
       if ((flags & kFlagNoGlossyRis) == 0 && try_temporal && glossy_or_metal && (count > 16u || fast_moving))
         two_samples = true;
       const uint base_cand = max(di_candidates, 1u);
@@ -518,7 +518,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
         last.lamp = ~0u;
         last.W = 0;
       }
-      last.M = min(last.M, di_m_cap);
+      last.M = min(last.M, (fast_moving && glossy_or_metal) ? min(di_m_cap, 4.0) : di_m_cap);
       DiReservoir comb = EmptyDiReservoir();
       const float w_mine = mine_target * mine.W * mine.M;
       comb.w_sum = w_mine;
