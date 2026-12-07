@@ -35,3 +35,4 @@ Check this list before adding any key binding. Avoid **F10** (Windows menu key),
 - **226 (VK_OEM_102)**: Ray Tracing `BounceCacheKey`
 - **227**: Ray Tracing `PropsKey`
 - **230**: Ray Tracing `GlossyFormKey`
+- **231**: Ray Tracing `PathTracedKey` (Stage 7 path-traced direct light on/off)
