@@ -253,8 +253,12 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
    by default, is built with its NGX headers, a first in a release). Before the tag, the package's add-on and ini
    traced as a user gets them: fresh, and beside the four released add-ons' inis; the four parts read, take over and
    log as in step 4's packaged trace, and Ray Tracing registers nothing. The published zip's add-on, CI's build,
-   traces line for line as the local one. GitHub marks it Latest. Left: the Nexus page and the four pages' notes,
-   each at the user's OK.
+   traces line for line as the local one. GitHub marks it Latest.
+   *Nexus waits (the user, 2026-12-06, before the page was made: "let's wait until we have the ray tracing and path
+   tracing ready and then we can release everything at once and call it ray tracing/path tracing but then in the
+   description say it has other fixes"):* no Nexus page for the combined add-on and no notes on the four pages now.
+   The Nexus launch comes with Ray Tracing released: one page named for ray tracing and path tracing, its description
+   listing the other parts' fixes too.
 
 ## Decisions for the user
 
@@ -262,5 +266,7 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
   1 is done.
 - **The name** of the add-on, its ini and its Nexus page. Decided 2026-12-06: "FF7 Rebirth Mods",
   `FF7RebirthMods.addon64` and `FF7RebirthMods.ini` (the user: "Yes, go ahead"); step 4 uses it.
-- **The release** (step 5): each public step (the GitHub release's tag, the new Nexus page, the five pages' notes
-  pointing to it) waits for the user's OK for that step.
+- **The release** (step 5): each public step (the GitHub release's tag, the new Nexus page, the four pages' notes
+  pointing to it) waits for the user's OK for that step. Decided 2026-12-06: the Nexus launch waits for Ray Tracing
+  (and its path tracing) to be ready, then one page named for ray tracing and path tracing, with the other fixes in
+  its description (step 5's note above).

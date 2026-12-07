@@ -21,6 +21,11 @@ installed them are in `..\..\Backups\FF7Rebirth\2026-12-06-before-one-addon-comb
 path-hashed names, the suite under GBV passed). Every commit ID changed: the docs name the former ones (builds up to
 64), and `docs/commit-map.txt` gives each one's ID here.
 
+**The release this works towards (the user, 2026-12-06):** the combined add-on's Nexus launch waits for this project,
+ray tracing and path tracing ready; then one Nexus page named for ray tracing and path tracing, the other parts'
+fixes in its description (`..\docs\one-addon.md` step 5). Until then it ships in `FF7RebirthMods.addon64`'s GitHub
+releases off (`Load=0`).
+
 - **Build 64 and the hair sparkles (sessions 101-103):** the sparkles in a man's curly hair at the bar were the
   environment pass's rare sky rays on the pixels behind the Vegetation and Hair Fix's fringe (its edge opacity view:
   his hair nearly all fringe, the G-buffer there the plants behind him), where the moving hair leaves Ray

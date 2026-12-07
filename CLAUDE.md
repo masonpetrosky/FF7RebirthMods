@@ -50,7 +50,8 @@ relative to the repository root unless the doc says otherwise.
   and Hair Fix 0.3.1 and Anisotropic 0.1.0 (published here that day with the same zip as its former repository's
   release, not marked latest; Vegetation and Hair Fix 0.3.0 likewise). Move the mirror at every release. The
   combined add-on releases as `Combined-v<version>` (FF7RebirthMods 0.1.0 on 2026-12-06, from 8a5bfaf; no Nexus
-  page yet: `docs/one-addon.md` step 5). Nexus's
+  page: the user's decision is one Nexus launch, named for ray tracing and path tracing, once those are ready,
+  the other fixes in its description: `docs/one-addon.md` step 5). Nexus's
   Cloudflare check refuses some editor saves from an automated browser tab (media, requirements and mirrors,
   changelogs: 403 "Just a moment..."); those steps go to the user.
 
