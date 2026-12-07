@@ -408,6 +408,8 @@ gpu_test(sun_shadow_test tests/sun_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/s
 # Offline check of ray-traced local-light shadows on frame 9367 (The Hold, tests/local_shadow_test.cpp): Tier 1
 # shadowed local lights, soft area-light RR sampling, and Tier 2 unshadowed local-light compositing.
 gpu_test(local_shadow_test tests/local_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp src/lamps.cpp)
+# Stage 7's direct light (build 66) and ReSTIR DI (build 67) on frame 9367 (tests/direct_light_test.cpp).
+gpu_test(direct_light_test tests/direct_light_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp src/lamps.cpp)
 
 # Offline check of the ray-traced AO on the Kalm frame against a reference of many rays and the game's AO
 # (tests/ao_test.cpp, stage 3): convergence, the masked materials' holes, halos, contact, the pass in game form.

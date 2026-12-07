@@ -136,6 +136,12 @@ r local_shadow ./build/local_shadow_test.exe $C/survey_reference_f9367_c1776 $C/
   $C/composite_f9367/eid_24334/tex2298_s0_m0.bin $LS/attenuation_24204.bin $U9367/uniforms_e24204.bin \
   --more-chains "$MORE9367" --lamp $U9367/uniforms_e23996.bin,$LS/attenuation_23996.bin \
   --lamp $U9367/uniforms_e24064.bin,$LS/attenuation_24064.bin --lamp $U9367/uniforms_e24136.bin,$LS/attenuation_24136.bin \
+  --lamp $U9367/uniforms_e24276.bin,$LS/attenuation_24276.bin --lights $U9367 "$@"
+r direct_light ./build/direct_light_test.exe $C/survey_reference_f9367_c1776 $C/depth_f9367 \
+  $C/chains_f9367/eid_18810/cb_Mesh_View.bin $C/draws_f9367 $C/composite_f9367/eid_24334/tex2293_s0_m0.bin \
+  $C/composite_f9367/eid_24334/tex2298_s0_m0.bin $LS/attenuation_24204.bin $U9367/uniforms_e24204.bin \
+  --more-chains "$MORE9367" --lamp $U9367/uniforms_e23996.bin,$LS/attenuation_23996.bin \
+  --lamp $U9367/uniforms_e24064.bin,$LS/attenuation_24064.bin --lamp $U9367/uniforms_e24136.bin,$LS/attenuation_24136.bin \
   --lamp $U9367/uniforms_e24276.bin,$LS/attenuation_24276.bin --lights $U9367 \
   --direct $O/direct_f9367,$C/lightdraws_f9367/eid_21783,$C/lightdraws_f9367/eid_22417,$C/lampunits_f9367,23925,24276 \
   "$@"
