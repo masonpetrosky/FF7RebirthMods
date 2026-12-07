@@ -66,6 +66,23 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
 3. **Parts as libraries and `common/links.hpp`**, the standalone add-ons built from them.
    *Checks:* the five standalone add-ons byte-identical to before the step (`/Brepro`) except where the links
    changed code paths, and those pass their tests (rr_test, frame_limit_test, Ray Tracing's suite).
+   In three pieces, each committed on its own:
+   - *3a, the links.* `common/links.hpp` holds the four calls. A standalone build finds the other add-on's export once,
+     by module name as today; the combined build will call it directly. The three lookups that do this today (NPC
+     Motion's `ray_reconstruction.cpp` for `FF7RT_SpecularHitDistance` and `FF7VH_ColorBeforeSoftEdges`, Ray
+     Tracing's `addon.cpp` for `FF7NM_CameraCuts` and `FF7NM_InCameraCut`) call it instead. *Checks:* Anisotropic,
+     Frame Limit and the Vegetation and Hair Fix byte-identical (untouched); NPC Motion's rr_test and Ray Tracing's
+     suite under GBV pass and match their baselines; the log lines about the links unchanged.
+   - *3b, the parts.* `ff7r::Part` (log tag, ini section, module) in `common/addon.hpp` in place of the one
+     `ThisAddon()` a DLL has. Each add-on's `DllMain` body becomes its part's `Register(HMODULE)` and
+     `Unregister(HMODULE)`, its sources a static library the standalone add-on links with a two-line `DllMain`.
+     *Checks:* each standalone add-on's exports, imports and ini reads the same (`dumpbin`, a scripted read of every
+     key against today's build); its tests pass and match their baselines. Byte-identical is not expected here (a
+     library changes the link order), so the code is compared function by function where the PDBs allow.
+   - *3c, one copy of the shared code.* DXC's shader reflection (NPC Motion's and Ray Tracing's
+     `shader_reflection.cpp`, each loading its own `dxcompiler.dll`) and ReShade's descriptor tracking (both adapted
+     from ReShade's example) into `common/`. *Checks:* every test suite passes and matches its baseline; Ray Tracing
+     and NPC Motion log the same reflection and descriptor lines in a game session.
 4. **The combined add-on** (`Combined/`), with the overlay and the ini as above.
    *Checks offline:* it loads in rr_test's harness and runs NPC Motion's checks there. *In game* (installed
    alone, the five standalone add-ons moved to a backup, the game closed first): ReShade.log has every part's
@@ -78,7 +95,6 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
 
 ## Decisions for the user
 
-- **Where the source lives.** The combined add-on belongs in this public repository, with CI releasing it, so step
-  1 makes Ray Tracing's source public. Keeping it private means the combined add-on lives in the private repository,
-  and the four released mods' public source here falls behind it. Recommended: public, from step 1.
+- **Where the source lives.** Decided 2026-12-06: public, here (the user: "yes you can make everything public"); step
+  1 is done.
 - **The name** of the add-on, its ini and its Nexus page.
