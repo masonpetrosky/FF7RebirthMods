@@ -48,7 +48,9 @@ relative to the repository root unless the doc says otherwise.
   here (`releases/tag/<Mod>-v<version>`; `releases/latest` would be whichever mod released last), for every
   add-on on Nexus: Frame Limit 0.1.0 (Nexus 2498, 2026-11-08) and, since 2026-11-07, NPC Motion 0.2.0, Vegetation
   and Hair Fix 0.3.1 and Anisotropic 0.1.0 (published here that day with the same zip as its former repository's
-  release, not marked latest; Vegetation and Hair Fix 0.3.0 likewise). Move the mirror at every release. Nexus's
+  release, not marked latest; Vegetation and Hair Fix 0.3.0 likewise). Move the mirror at every release. The
+  combined add-on releases as `Combined-v<version>` (FF7RebirthMods 0.1.0 on 2026-12-06, from 8a5bfaf; no Nexus
+  page yet: `docs/one-addon.md` step 5). Nexus's
   Cloudflare check refuses some editor saves from an automated browser tab (media, requirements and mirrors,
   changelogs: 403 "Just a moment..."); those steps go to the user.
 

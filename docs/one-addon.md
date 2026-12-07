@@ -243,8 +243,18 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
    F7, F8, Delete, Insert, Page Up, F1 and F2 work as before (End logs nothing, as with the five). The Vegetation and
    Hair Fix patched 43 character pipelines against 23 in 3c's session, other characters in view. Not run: the Kalm
    sequence (the bar has every part at work, and each part's code is 3c's but for the changes above).
-5. **Release:** one GitHub release and one new Nexus page for the combined add-on; the five pages point to it. Every
-   public step needs the user's OK for that step (Nexus's Cloudflare check sends some page edits to the user).
+5. **Release:** one GitHub release and one new Nexus page for the combined add-on; the four released add-ons' pages
+   (Nexus 2441-2443 and 2498) point to it. Every public step needs the user's OK for that step (Nexus's Cloudflare
+   check sends some page edits to the user). Ray Tracing ships in it off (`Load=0`, with a note that it is not
+   released) until it is released, its section kept, as a part with no `Load` key is loaded.
+   *GitHub release done 2026-12-06* (the user: "Yes, push the tag"): `Combined-v0.1.0` from 8a5bfaf, "FF7RebirthMods
+   v0.1.0", its zip `FF7RebirthMods-v0.1.0.zip` (the add-on, `FF7RebirthMods.ini` with Ray Tracing's `Load=0`,
+   `FF7RebirthMods\dxcompiler.dll` and the licences, the DLSS SDK's among them: NPC Motion's Ray Reconstruction, off
+   by default, is built with its NGX headers, a first in a release). Before the tag, the package's add-on and ini
+   traced as a user gets them: fresh, and beside the four released add-ons' inis; the four parts read, take over and
+   log as in step 4's packaged trace, and Ray Tracing registers nothing. The published zip's add-on, CI's build,
+   traces line for line as the local one. GitHub marks it Latest. Left: the Nexus page and the four pages' notes,
+   each at the user's OK.
 
 ## Decisions for the user
 
