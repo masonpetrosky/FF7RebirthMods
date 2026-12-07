@@ -12,6 +12,7 @@ FF7RebirthAnisotropic, FF7RebirthTextureUpscaler, all archived).
 | [Anisotropic Filtering](Anisotropic) | 16x anisotropic filtering instead of the game's fixed 4x | 0.1.0 | [2442](https://www.nexusmods.com/finalfantasy7rebirth/mods/2442) |
 | [Frame Limit](FrameLimit) | Replaces the game's 30/60/90/120 limit on rendered frames with one limit on the frames the display shows, frame generation included (3 below the refresh rate by default), and NVIDIA Reflex without frame generation | 0.1.0 | [2498](https://www.nexusmods.com/finalfantasy7rebirth/mods/2498) |
 | [Texture Upscaler](TextureUpscaler) | AI texture upscaling that builds a `~mods` package from your own install | source only | [2440](https://www.nexusmods.com/finalfantasy7rebirth/mods/2440) |
+| [Ray Tracing](RayTracing) | Ray-traced sun shadows, ambient occlusion, ambient light and reflections built from the game's own geometry, denoised by DLSS Ray Reconstruction through NPC Motion | in development, no release yet | |
 
 All but the Texture Upscaler are ReShade add-ons: they need ReShade 6.x with add-on support, and each zip is extracted
 into `FINAL FANTASY VII REBIRTH\End\Binaries\Win64`. The add-ons work together and with RenoDX HDR and Shader
@@ -26,7 +27,8 @@ Visual Studio 2022 or newer with the C++ x64 tools (CMake and Ninja come with it
 .\package.ps1 NpcMotion     # one mod's release zip: dist\FF7RebirthNpcMotion-v<version>.zip
 ```
 
-The Texture Upscaler is Python; see its README. A tag `<Mod>-v<version>`, such as `NpcMotion-v0.2.0`, builds that mod
+The Ray Tracing builds on its own for now (`RayTracing\build.ps1`, its offline tests in `RayTracing\tests`). The
+Texture Upscaler is Python; see its README. A tag `<Mod>-v<version>`, such as `NpcMotion-v0.2.0`, builds that mod
 on GitHub and publishes its zip as a release.
 
 ## Layout
