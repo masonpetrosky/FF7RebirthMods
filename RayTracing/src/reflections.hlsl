@@ -670,17 +670,26 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
       StoreSample(id.xy, 0);
       ScreenProbes.Store(HitAt() + idx * 4, asuint(kNoHit));
     } else {
-      bool defer = false;
-      if (split && IsCharacterSurface(s.surface)) {
-        defer = true;
-        const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
-        const float metallic = GBufferB.Load(int3(pixel, 0)).r;
-        // The glossy and metal parts (their rays all the way, CharacterReach) apart from the matte ones.
-        const bool multi = metallic > 0.25 || roughness < 0.5;
-        defer_multi = multi;
-        defer_single = !multi;
+      const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+      const float4 gb_b = GBufferB.Load(int3(pixel, 0));
+      const uint model = uint(round(saturate(gb_b.a) * 255)) & 15u;
+      if (model == kGameHair) {
+        // Hair stores strand tangent (not surface normal) in GBufferA and has GameRoughness=0.48 (<0.5); skip GGX
+        // specular tracing (matching PathIndirect) so full-reach sky rays don't cause dancing white/blue hair sparkles.
+        StoreSample(id.xy, float4(0, 0, 0, 1));
+        ScreenProbes.Store(HitAt() + idx * 4, asuint(kNoHit));
+      } else {
+        bool defer = false;
+        if (split && IsCharacterSurface(s.surface)) {
+          defer = true;
+          const float metallic = gb_b.r;
+          // The glossy and metal parts (their rays all the way, CharacterReach) apart from the matte ones.
+          const bool multi = metallic > 0.25 || roughness < 0.5;
+          defer_multi = multi;
+          defer_single = !multi;
+        }
+        trace_here = !defer;
       }
-      trace_here = !defer;
     }
   }
   if (split) {
