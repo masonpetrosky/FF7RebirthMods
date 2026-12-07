@@ -214,8 +214,8 @@ shader(kGiAbove ../tests/gi_reference.hlsl cs_6_5 Above ABOVE=1)  # our environm
 # never be written and every build would link it again.
 # dxcompiler.dll's reflection, disassembler and assembler, with the open-source DXIL hash that signs what it assembles
 # (src/shader_reflection.cpp): one library for the add-on and the tests that recognize or patch the game's shaders.
-add_library(ff7rt_dxc STATIC src/shader_reflection.cpp third_party/dxc/DxilHash.cpp)
-target_include_directories(ff7rt_dxc PUBLIC src PRIVATE third_party/dxc)
+add_library(ff7rt_dxc STATIC src/shader_reflection.cpp ../third_party/dxc/DxilHash.cpp)
+target_include_directories(ff7rt_dxc PUBLIC src PRIVATE ../third_party/dxc)
 
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
@@ -226,7 +226,7 @@ add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp sr
             src/reflections.cpp
             ${CMAKE_CURRENT_BINARY_DIR}/version.rc
             ${SHADER_HEADERS})
-target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR} third_party/reshade third_party/imgui)
+target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR} ../third_party/reshade ../third_party/imgui)
 # build_info.h: the commit the add-on is built from, for its log (cmake/build_info.cmake, run at every build).
 add_custom_target(build_info
   COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/build_info.h
@@ -301,7 +301,7 @@ target_link_libraries(view_layout_test PRIVATE ff7rt_dxc)
 # shaders and input layouts (tests/draw_pipelines_test.cpp, the folders from tools/rdc_draw_pipelines.py).
 add_executable(draw_pipelines_test tests/draw_pipelines_test.cpp src/draw_pipelines.cpp src/dxil_names.cpp
                src/game_passes.cpp)
-target_include_directories(draw_pipelines_test PRIVATE src third_party/reshade)
+target_include_directories(draw_pipelines_test PRIVATE src ../third_party/reshade)
 target_link_libraries(draw_pipelines_test PRIVATE ff7rt_dxc)
 
 # Offline check of our passes at the game's environment passes on fake game tables built from the Kalm capture's

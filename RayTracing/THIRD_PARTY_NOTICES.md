@@ -1,7 +1,7 @@
 # Third-party notices
 
 FF7 Rebirth Ray Tracing is MIT licensed (see `LICENSE` at the repository's root). It includes the following
-third-party components.
+third-party components, from the repository's `third_party/` (shared by all our add-ons).
 
 ## ReShade add-on headers and descriptor tracking
 

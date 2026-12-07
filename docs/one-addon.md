@@ -60,6 +60,9 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
 2. **One `third_party/`:** Ray Tracing builds against the shared ReShade, ImGui and DXC sources.
    *Checks:* the same byte-identical builds where the sources are the same version; where a version differs, the
    newer one for all, and every test suite passes.
+   *Done 2026-12-06.* Every file of the ray tracing's copy was the same as the shared one (line endings aside), so no
+   version changed. With `/Brepro`, all 27 tests byte-identical to the build before, the add-on but for its commit
+   stamp. Its git-ignored RTXDI docs moved to the shared `third_party/rtxdi_docs`.
 3. **Parts as libraries and `common/links.hpp`**, the standalone add-ons built from them.
    *Checks:* the five standalone add-ons byte-identical to before the step (`/Brepro`) except where the links
    changed code paths, and those pass their tests (rr_test, frame_limit_test, Ray Tracing's suite).

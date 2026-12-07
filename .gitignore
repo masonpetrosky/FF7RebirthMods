@@ -14,3 +14,5 @@ __pycache__/
 /gamedata/
 # NVIDIA's DLSS SDK (headers, static library) under NVIDIA's license: tools/fetch_dlss_sdk.ps1 downloads it
 /third_party/dlss/
+# NVIDIA's RTXDI documentation (its Doc folder, NVIDIA's licence), which the ray tracing's ReSTIR follows
+/third_party/rtxdi_docs/

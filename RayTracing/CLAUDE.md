@@ -13,7 +13,8 @@ reader pays for every line.
 
 This folder is the ray tracing's part of FF7RebirthMods, with our other FF7 Rebirth mods (it joined on 2026-12-06
 with its history, from the former private repository FF7RebirthRayTracing). The root CLAUDE.md covers the game:
-folders, keys already taken, backups, RenderDoc. This part uses the game-wide tools in `..\tools` (`launch_rdc.ps1`,
+folders, keys already taken, backups, RenderDoc. It builds against the repository's `..\third_party` (ReShade, Dear ImGui, DXC's DXIL hash; also the git-ignored DLSS
+SDK and NVIDIA's RTXDI docs), and uses the game-wide tools in `..\tools` (`launch_rdc.ps1`,
 `rdc.sh` and the `rdc_*.py` scripts, `noise_session.py`, `perf_session.py`) and reads the captures in `..\captures`
 in place (several GB each; don't copy them). DLSS Ray Reconstruction runs in NPC Motion
 (`..\NpcMotion\src\ray_reconstruction.cpp`), which this add-on feeds through its exports; `..\docs\one-addon.md`
@@ -28,7 +29,6 @@ lists them and is the plan to make the add-ons one.
 | `docs/` | plan and findings |
 | `tools/` | this project's recon and analysis scripts (RenderDoc scripts run with `..\tools\rdc.sh`), `run_tests.sh`, `session_summary.py` |
 | `FF7RebirthRayTracing.ini` | the settings installed next to the add-on; a session's installed copy also names its own `DumpFolder` (`captures\sessionNN`: each run of the game numbers its check images from 1), which this copy leaves empty |
-| `third_party/` | ReShade and Dear ImGui headers, DXC |
 | `captures/` | git-ignored: what the tools dump. The dumps' `manifest.txt` files name their data by absolute path: a move of the folder must rewrite them (done at the move into FF7RebirthMods, 2026-12-06; the tests that read them crash on a missing file) |
 
 ## Build and test
