@@ -1486,27 +1486,30 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
   const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
   const float nov = max(1e-5, abs(dot(s.normal, v)));
 
-  // Probabilistic BRDF lobe selection (specular GGX vs diffuse cosine).
+  // Probabilistic BRDF lobe selection:
+  // - Pure metals: 100% GGX specular (p_s = 1.0).
+  // - Hair or rough dielectrics (roughness >= 0.70, metallic < 0.10): 100% cosine ray (p_s = 0.0); on rough
+  //   dielectrics the wide GGX lobe is well-matched by the cosine ray, eliminating 1/p_s fireflies on dark cloth.
+  // - Smooth/glossy dielectrics & partial metals: split in [0.25, 0.90] so 1/p_s <= 4.
   float p_s = 0.0;
-  if (model != kGameHair && model != 0u) {
+  const bool rough_dielectric = model != kGameHair && model != 0u && metallic < 0.10 && roughness >= 0.70;
+  if (model != kGameHair && model != 0u && !rough_dielectric) {
     if (metallic >= 0.99) {
       p_s = 1.0;
     } else {
       const float f0_lum = lerp(GameF0(ga.a, 0.0, model, 0.5).x, 0.5, metallic);
       const float e_s = GameSpecularFactor(float3(f0_lum, f0_lum, f0_lum), roughness, nov).x;
       const float e_d = (1.0 - metallic) * (1.0 - e_s) * 0.5;
-      p_s = clamp(e_s / max(e_s + e_d, 1e-5), 0.10, 0.90);
+      p_s = clamp(e_s / max(e_s + e_d, 1e-5), 0.25, 0.90);
     }
   }
   const float p_d = 1.0 - p_s;
 
-  uint channel = 0;
-  bool prop = false;
-  if (floor_on) {
-    const uint kind = DynamicSurfaceKind(s.surface);
-    channel = kind == 2u ? 1u : 0u;
-    prop = kind == 1u;
-  }
+  const uint kind = DynamicSurfaceKind(s.surface);
+  const uint channel = kind == 2u ? 1u : 0u;
+  const bool prop = kind == 1u;
+  // Characters (short DLSS-RR history in motion): 1 m far-field reach on diffuse rays (session 54 / build 41).
+  const float char_reach = kind == 2u ? 100.0 : 0.0;
 
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x9E37u)));
   const float u_lobe = Random(state);
@@ -1549,8 +1552,9 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
     float first_t = -1.0;
     float3 first_normal = 0;
     const float3 direction = RayDirectionWhite(s, pixel, frame, 0);
+    // Diffuse rays use emissive_cap = 0 (matching PixelLight) and 1 m reach on characters to prevent motion fireflies.
     const float3 rad = GatherRayAt(ray_origin, 0, direction, GATHER_HITS, sky, state, first_t, first_normal, trace_mask,
-                                   true, 0, 0, false, emissive_cap);
+                                   true, char_reach, 0, false, 0.0);
     const float open = (first_t < 0.0 || first_t > kFloorOcclusion) ? 1.0 : 0.0;
     float3 irradiance = rad / max(p_d, 1e-4);
     if (floor_on) {
@@ -1573,9 +1577,16 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
       irradiance += FloorAt(world, channel) * open;
     }
     EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
-    // Write 0 specular with weight 1.0 so ReflectRrOut emits alpha=2.0 (Composite takes our 0, not game cubemaps).
-    Out.Store2(frame_at, uint2(0u, f32tof16(1.0) << 16));
-    Out.Store(hit_at, asuint(65504.0));
+    if (rough_dielectric) {
+      // Reuse the cosine ray for rough dielectric specular (weight 1.0, zero 1/p_s amplification).
+      const float w_out = (sky_to_composite && first_t < 0.0) ? -1.0 : 1.0;
+      Out.Store2(frame_at, uint2(f32tof16(rad.r) | (f32tof16(rad.g) << 16), f32tof16(rad.b) | (f32tof16(w_out) << 16)));
+      Out.Store(hit_at, asuint(first_t >= 0.0 ? first_t : 65504.0));
+    } else {
+      // Write 0 specular with weight 1.0 so ReflectRrOut emits alpha=2.0 (Composite takes our 0, not game cubemaps).
+      Out.Store2(frame_at, uint2(0u, f32tof16(1.0) << 16));
+      Out.Store(hit_at, asuint(65504.0));
+    }
   }
 }
 
