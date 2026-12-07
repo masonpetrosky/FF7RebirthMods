@@ -83,11 +83,14 @@ struct Settings {
 // The buffers for `max_updated` probes a frame of up to `max_rays` rays (the rays' buffer), the pipelines.
 bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, std::string* error);
 void Shutdown();
-// Build 46: whether the lamps' ring (UploadLamps) is in video memory, a GPU upload heap (Resizable BAR), where the rays
-// read it fast; else system memory, as before (session 80: a crowd of lamps cost 3 ms more there). The tests'
-// SetLampsInSystemMemory(true), before Initialize, keeps them in system memory.
-bool LampsInVideoMemory();
-void SetLampsInSystemMemory(bool system);
+// Where the rays read the lamps' ring (UploadLamps). Build 46: in video memory the CPU writes, a GPU upload heap
+// (Resizable BAR), where the device has one. Build 65: else each slot copied into a ring in video memory by the trace
+// that first gives it (RecordTrace). Build 45 read them in system memory, where a crowd of lamps cost 3 ms more
+// (session 80). SetLampsMemory, before Initialize: kAuto (the default) lets the device decide; kCopied (the tests',
+// the ini's LampsMemory=1) copies even with a GPU upload heap, kSystem (=2) reads system memory, for their cost.
+enum class LampsMemory { kAuto, kGpuUploadHeap, kCopied, kSystem };
+LampsMemory LampsWhere();  // after Initialize: kGpuUploadHeap, kCopied or kSystem
+void SetLampsMemory(LampsMemory asked);
 bool ready();
 
 // The probes `settings` updates a frame (every cascade).
@@ -97,7 +100,8 @@ uint32_t UpdatedCount(const Settings& settings);
 // middle.
 void Place(const float camera[3], int origins[kCascades][3]);
 
-// Our buffers between blocks are in COMMON: Begin puts them in UNORDERED_ACCESS, End back.
+// Our buffers between blocks are in COMMON: Begin puts them in UNORDERED_ACCESS (the lamps' copies, build 65, in
+// NON_PIXEL_SHADER_RESOURCE), End back.
 void RecordBegin(ID3D12GraphicsCommandList* list);
 void RecordEnd(ID3D12GraphicsCommandList* list);
 
@@ -207,7 +211,9 @@ void LightChanged();
 
 // A frame's lamps for RecordTrace (src/lamps.hpp; at most lamps::kMaxGiven): the address of a slot of an upload ring
 // that holds them and their grid after them (lamps::BuildGrid; `grid` false: none, every lamp tested at a hit, for the
-// tests' check that the grid changes no light), 128 slots (frames in flight use a few), or 0 with none.
+// tests' check that the grid changes no light), 128 slots (frames in flight use a few), or 0 with none. Where the
+// lamps are copied (LampsWhere kCopied), RecordTrace reads the slot's copy, made in its list unless made since the
+// slot was written; anything else may read the address as it is (system memory, the tests' reference).
 // `stats`, if given: the grid's (lamps::GridStats).
 D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid = true,
                                       lamps::GridStats* stats = nullptr);

@@ -352,8 +352,10 @@ int main(int argc, char** argv) {
     }
     if (std::string(argv[i]) == "--lamps" && i + 1 < argc) lamps_dir = argv[++i];
     if (std::string(argv[i]) == "--day-lamps" && i + 1 < argc) day_lamps_dir = argv[++i];
-    // --lamps-system-memory (build 46): the lamps' ring in system memory, as before build 46, for its cost.
-    if (std::string(argv[i]) == "--lamps-system-memory") ff7rt::probes::SetLampsInSystemMemory(true);
+    // --lamps-system-memory (build 46): the lamps' ring in system memory, as before build 46, for its cost;
+    // --lamps-copied (build 65): copied into video memory, as on a PC without a GPU upload heap.
+    if (std::string(argv[i]) == "--lamps-system-memory") ff7rt::probes::SetLampsMemory(ff7rt::probes::LampsMemory::kSystem);
+    if (std::string(argv[i]) == "--lamps-copied") ff7rt::probes::SetLampsMemory(ff7rt::probes::LampsMemory::kCopied);
     if (std::string(argv[i]) == "--lamp-copies" && i + 1 < argc)
       lamp_copies = static_cast<uint32_t>(std::max(1, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--gone-lamps" && i + 1 < argc)
@@ -703,7 +705,10 @@ int main(int argc, char** argv) {
     std::printf("the probes: %s\n", error.c_str());
     return 2;
   }
-  std::printf("the lamps' ring: in %s memory\n", ff7rt::probes::LampsInVideoMemory() ? "video" : "system");
+  std::printf("the lamps' ring: %s\n",
+              ff7rt::probes::LampsWhere() == ff7rt::probes::LampsMemory::kGpuUploadHeap ? "in video memory"
+              : ff7rt::probes::LampsWhere() == ff7rt::probes::LampsMemory::kCopied    ? "copied into video memory"
+                                                                                       : "in system memory");
   // --day-lamps: the nearest lamps::kMaxLamps (by distance less their radius, as lamps::Keeper keeps them) given to
   // the probes and the references for the day's runs; again after the probes are made again (their upload ring).
   std::vector<ff7rt::lamps::Lamp> day_lamps;

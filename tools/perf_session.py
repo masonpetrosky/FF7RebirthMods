@@ -348,6 +348,12 @@ def main():
                 if n == 0 or first <= int(line.split(",")[0]) <= last:
                     dst.write(line)
     print("Done; the game can be played again.", flush=True)
+    # 2026-12-07 (session 104, past midnight): PresentMon saw no presents of any program, so it wrote no file, while
+    # the game ran at its usual rate (the display off, it seems; ffmpeg's ddagrab hung too). Say so, not a traceback;
+    # the add-on's log ("The frame:" each window) still times the frame.
+    if not os.path.exists(os.path.join(args.out_dir, "presentmon.csv")):
+        sys.exit("PresentMon recorded no presents (none of any program: is the display on?); no report. The ray "
+                 "tracing's log still has the frame time a window (RayTracing/tools/session_summary.py).")
     subprocess.run([sys.executable, os.path.join(ROOT, "tools", "perf_report.py"), args.out_dir], check=False)
 
 

@@ -5961,6 +5961,40 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
 lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each
 frame, where build 46 leaves it in system memory (session 80: a crowd of lamps 3 ms slower there).
 
+*Build 65 (brief, 2026-12-06): the lamps copied into video memory.* Without a GPU upload heap the ring stays an upload
+heap the CPU writes, and a second ring of the same slots in video memory (a default heap, at rest in COMMON) takes a
+slot's bytes (its lamps and grid) by one copy in the command list of the trace that first gives it; the trace and
+every pass after it (the pixel light, the screen probes, the reflections, through `g_lamps_last`) read the copy. The
+copy stays good until UploadLamps writes that slot again, so a slot given for many frames (the tests) is copied once.
+In a probes block (RecordBegin to RecordEnd) the video ring is a shader resource; the copy moves it to COPY_DEST and
+back. With a GPU upload heap nothing changes. `probes_test --lamps-copied` takes the new path on this PC; the log's
+Device line and the test's ring line name the three ways.
+Checks: (1) 9367 (`--day-lamps captures/lights_f9367 --floor 96`, as build 46): the light the same to the last digit
+copied as from the GPU upload heap, with the 130 and with 390 near-dark beside them (`--gone-lamps 3 --gone-live`);
+(2) their cost copied within the runs' spread of the GPU upload heap's (3.1 and 3.9 ms), far from system memory's (7.0);
+(3) the suite under GBV as its baseline but the ring line, and probes_test whole with `--lamps-copied` under GBV with
+no validation message; (4) in game with the copy forced (a test setting), the log's Device line says so and the frame
+and the frame time are as with the GPU upload heap, no device removed.
+
+*Build 65 (2026-12-07): passes all four.* (1) Copied, the light is the GPU upload heap's to the last digit, and system
+memory's too, in all 18 runs (9367, the 130 lamps and the 520, three ways, three interleaved rounds:
+`captures/f9367_runs/b65_*.txt`). (2) The RR form's light with the floor, the medians of three: 130 lamps 3.04 ms
+copied, 3.05 GPU upload heap, 3.07 system memory; 520 lamps 4.01, 4.01, 4.11. System memory no longer costs build 46's
+3 ms here, but the code still reads across PCIe at every hit. Build 46's own test, rebuilt and run today, still gives
+7.0 ms from system memory against 3.9 from video memory. A bisection puts the drop at build 53 (7.0 at 8ac72ed, 4.1
+at b86b368). Build 53's bounce cache is off in these runs, and the light and the reads are the same. Only the pixel
+shader's code changed, and it now hides the PCIe latency on this card. How much it hides depends on the compiler and
+the GPU, so the copy stays. (3) The suite under GBV is as its baseline but for the one line CLAUDE.md lists as varying
+(the bounce cache's tiles, 0.88% against 0.91%); Kalm has no lamps there. probes_test on 9367 with the lamps copied,
+under GBV, gives no validation message: the default run (the trace and the pixel light), `--gather --screen-probes 16`
+and `--reflections`. (4) Session 104 at The Hold's bar (`captures/session104/`): with `LampsMemory=1` the Device line
+reads "the lamps copied into video memory (LampsMemory=1)". Against `LampsMemory=0` (the GPU upload heap), over the
+same span after loading (45 windows each, 227 lamps kept): the frame 22.58 against 22.52 ms, our GPU time 9.57
+against 9.53, the pixels' light 3.97 against 3.95. Each difference is within a run's own spread (the copied run's two
+halves 9.55 and 9.60). ReShade's shots differ only on the people who moved (the still tiles' median 1.0009); no
+device removed. PresentMon recorded no presents of any program and ffmpeg's grab hung (past midnight, the display off
+it seems), so the frame time is the add-on's own count; `perf_session.py` now says so instead of a traceback.
+
 ## Risks
 
 - The meshlet format may be quantised or compressed and mesh streaming may evict data a BLAS needs; the scene only

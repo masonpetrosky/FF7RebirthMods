@@ -127,14 +127,17 @@ ID3D12Resource* g_state = nullptr;
 ID3D12Resource* g_constants = nullptr;
 uint8_t* g_constants_mapped = nullptr;
 // The lamps' upload ring: kLampSlots slots, each lamps::kMaxGiven lamps and their grid (lamps::BuildGrid) after them;
-// in video memory where the device has a GPU upload heap (build 46), else in system memory.
+// in video memory where the device has a GPU upload heap (build 46), else in system memory, with (build 65) a ring of
+// the same slots in video memory that RecordTrace copies a slot into (CopiedLamps).
 ID3D12Resource* g_lamps = nullptr;
-bool g_lamps_in_video_memory = false;
-bool g_lamps_system_memory_asked = false;  // SetLampsInSystemMemory
+LampsMemory g_lamps_where = LampsMemory::kSystem;
+LampsMemory g_lamps_asked = LampsMemory::kAuto;  // SetLampsMemory
 uint8_t* g_lamps_mapped = nullptr;
 uint32_t g_lamps_next = 0;
 constexpr uint32_t kLampSlots = 128;
 constexpr uint64_t kLampSlotBytes = uint64_t{lamps::kMaxGiven} * sizeof(lamps::Lamp) + lamps::kGridMaxBytes;
+ID3D12Resource* g_lamps_video = nullptr;  // the copies (a default heap; COMMON between blocks)
+uint64_t g_lamps_pending[kLampSlots] = {};  // the bytes UploadLamps wrote into a slot since its copy (0: none)
 std::vector<uint8_t> g_grid;  // UploadLamps's grid, built here first
 uint32_t g_constants_next = 0;
 D3D12_GPU_VIRTUAL_ADDRESS g_constants_last = 0;  // the last update's constants (the blend's and the sampling's)
@@ -321,22 +324,30 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_constants = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kConstantSlots} * 256,
                                     D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
   // Build 46: the lamps' ring in video memory the CPU writes (a GPU upload heap: Resizable BAR) where the device has
-  // one, in system memory (an upload heap) where not. A ray's hit reads every lamp of its cell, and from system memory
-  // each read crossed PCIe (session 80: 9367's pixel pass with 520 lamps given 6.94 ms, 3.89 from video memory, the
-  // light the same; 130 alone 3.10 either way).
+  // one. A ray's hit reads every lamp of its cell, and from system memory each read crossed PCIe (session 80: 9367's
+  // pixel pass with 520 lamps given 6.94 ms, 3.89 from video memory, the light the same; 130 alone 3.10 either way).
+  // Build 65: where it has none, an upload heap the copies into video memory are made from.
   D3D12_FEATURE_DATA_D3D12_OPTIONS16 options16 = {};
-  g_lamps_in_video_memory =
-      !g_lamps_system_memory_asked &&
+  if (g_lamps_asked == LampsMemory::kAuto &&
       SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options16, sizeof(options16))) &&
-      options16.GPUUploadHeapSupported;
-  if (g_lamps_in_video_memory)
+      options16.GPUUploadHeapSupported)
     g_lamps = compute::MakeBuffer(device, D3D12_HEAP_TYPE_GPU_UPLOAD, kLampSlots * kLampSlotBytes,
                                   D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+  g_lamps_where = LampsMemory::kGpuUploadHeap;
   if (g_lamps == nullptr) {
-    g_lamps_in_video_memory = false;
     g_lamps = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, kLampSlots * kLampSlotBytes,
                                   D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    g_lamps_where = LampsMemory::kSystem;
+    if (g_lamps_asked != LampsMemory::kSystem) {
+      g_lamps_video = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kLampSlots * kLampSlotBytes,
+                                          D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+      if (g_lamps_video != nullptr) {
+        g_lamps_where = LampsMemory::kCopied;
+        g_lamps_video->SetName(L"FF7RT lamps (copies)");
+      }
+    }
   }
+  for (uint64_t& bytes : g_lamps_pending) bytes = 0;
   void* mapped = nullptr;
   void* lamps_mapped = nullptr;
   if (g_rays == nullptr || g_irradiance == nullptr || g_distance == nullptr || g_state == nullptr ||
@@ -380,7 +391,8 @@ void Shutdown() {
                       static_cast<IUnknown*>(g_root),
                       static_cast<IUnknown*>(g_rays), static_cast<IUnknown*>(g_irradiance),
                       static_cast<IUnknown*>(g_distance), static_cast<IUnknown*>(g_state),
-                      static_cast<IUnknown*>(g_constants), static_cast<IUnknown*>(g_lamps)})
+                      static_cast<IUnknown*>(g_constants), static_cast<IUnknown*>(g_lamps),
+                      static_cast<IUnknown*>(g_lamps_video)})
     compute::Release(p);
   g_trace = g_blend = g_sample = g_sample_accumulate = g_pixel = g_pixel_accumulate = g_pixel1 = g_pixel1_accumulate =
       g_pixel_begin = g_pixel_extra = g_pixel_extra1 = nullptr;
@@ -412,7 +424,7 @@ void Shutdown() {
   g_restir_old.clear();
   g_restir_pixels = 0;
   g_root = nullptr;
-  g_rays = g_irradiance = g_distance = g_state = g_constants = g_lamps = nullptr;
+  g_rays = g_irradiance = g_distance = g_state = g_constants = g_lamps = g_lamps_video = nullptr;
   g_constants_last = 0;
 }
 
@@ -434,11 +446,12 @@ D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, 
     if (stats != nullptr) *stats = lamps::GridStats{};
   }
   memcpy(g_lamps_mapped + slot * kLampSlotBytes + count * sizeof(lamps::Lamp), g_grid.data(), g_grid.size());
+  if (g_lamps_video != nullptr) g_lamps_pending[slot] = count * sizeof(lamps::Lamp) + g_grid.size();
   return g_lamps->GetGPUVirtualAddress() + slot * kLampSlotBytes;
 }
 
-void SetLampsInSystemMemory(bool system) { g_lamps_system_memory_asked = system; }
-bool LampsInVideoMemory() { return g_lamps != nullptr && g_lamps_in_video_memory; }
+void SetLampsMemory(LampsMemory asked) { g_lamps_asked = asked; }
+LampsMemory LampsWhere() { return g_lamps_where; }
 
 ID3D12Resource* IrradianceBuffer() { return g_irradiance; }
 ID3D12Resource* StateBuffer() { return g_state; }
@@ -460,12 +473,43 @@ void Place(const float camera[3], int origins[kCascades][3]) {
 void RecordBegin(ID3D12GraphicsCommandList* list) {
   for (ID3D12Resource* r : {g_rays, g_irradiance, g_distance, g_state})
     compute::Transition(list, r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  if (g_lamps_video != nullptr)
+    compute::Transition(list, g_lamps_video, D3D12_RESOURCE_STATE_COMMON,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 }
 
 void RecordEnd(ID3D12GraphicsCommandList* list) {
   for (ID3D12Resource* r : {g_rays, g_irradiance, g_distance, g_state})
     compute::Transition(list, r, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  if (g_lamps_video != nullptr)
+    compute::Transition(list, g_lamps_video, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_COMMON);
 }
+
+namespace {
+
+// Build 65: the copy in video memory of the upload ring's slot at `address`, made in `list` (in a probes block) if
+// UploadLamps wrote the slot since its last copy; an address outside the ring as it is. The copy holds until the
+// slot is written again, so the passes after the trace (the pixel light, the screen probes, the reflections) and
+// later frames given the same slot (the tests) read it.
+D3D12_GPU_VIRTUAL_ADDRESS CopiedLamps(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS address) {
+  const D3D12_GPU_VIRTUAL_ADDRESS base = g_lamps->GetGPUVirtualAddress();
+  if (g_lamps_video == nullptr || address < base || address >= base + kLampSlots * kLampSlotBytes) return address;
+  const uint64_t offset = address - base;
+  const uint64_t slot_at = offset / kLampSlotBytes * kLampSlotBytes;
+  uint64_t& pending = g_lamps_pending[offset / kLampSlotBytes];
+  if (pending != 0) {
+    compute::Transition(list, g_lamps_video, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_COPY_DEST);
+    list->CopyBufferRegion(g_lamps_video, slot_at, g_lamps, slot_at, pending);
+    compute::Transition(list, g_lamps_video, D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    pending = 0;
+  }
+  return g_lamps_video->GetGPUVirtualAddress() + offset;
+}
+
+}  // namespace
 
 void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
                  const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamp_count) {
@@ -521,7 +565,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
     k.responsive = g_responsive_left > 0 ? 1 : 0;
     if (g_responsive_left > 0) --g_responsive_left;
   }
-  g_lamps_last = lamps;
+  g_lamps_last = lamps != 0 ? CopiedLamps(list, lamps) : 0;  // build 65: its copy, where the lamps are copied
   const uint32_t slot = g_constants_next;
   g_constants_next = (g_constants_next + 1) % kConstantSlots;
   memcpy(g_constants_mapped + uint64_t{slot} * 256, &k, sizeof(k));

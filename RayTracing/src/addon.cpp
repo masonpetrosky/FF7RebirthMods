@@ -497,10 +497,20 @@ void OnInitDevice(device* dev) {
     if (ff7rt::probes::Initialize(native, ff7rt::probes::UpdatedCount(g_probe_settings), g_probe_settings.rays,
                                   &probes_error)) {
       g_probes_ready = true;
-      text += ff7rt::probes::LampsInVideoMemory()
-                  ? "; the lamps in video memory (a GPU upload heap)"
-                  : "; the lamps in system memory (no GPU upload heap: Resizable BAR off or an older D3D12), slower "
-                    "where many are kept";
+      switch (ff7rt::probes::LampsWhere()) {
+        case ff7rt::probes::LampsMemory::kGpuUploadHeap:
+          text += "; the lamps in video memory (a GPU upload heap)";
+          break;
+        case ff7rt::probes::LampsMemory::kCopied:
+          text += g_lamps_memory == 1 ? "; the lamps copied into video memory (LampsMemory=1)"
+                                      : "; the lamps copied into video memory (no GPU upload heap: Resizable BAR off "
+                                        "or an older D3D12)";
+          break;
+        default:
+          text += "; the lamps in system memory (LampsMemory=2, or no video memory for their copies), slower where "
+                  "many are kept";
+          break;
+      }
     } else
       text += "; the probes not available: " + probes_error;
   }
@@ -1238,6 +1248,12 @@ void Initialize() {
   g_probes_ao_spacing = std::clamp(g_part.ReadIniFloat(L"ProbesAoSpacing", 1.0f), 0.1f, 4.0f);
   g_probes_lamps = g_part.ReadIniInt(L"ProbesLamps", 1) != 0;  // on by default since session 44 (docs/plan.md, lamps build 5)
   g_probe_settings.adaptive_hysteresis = g_part.ReadIniInt(L"ProbesAdaptive", 1) != 0;  // probes build 7
+  // Build 65's test: 1 = the lamps copied into video memory even with a GPU upload heap, 2 = read in system memory
+  // (build 45); 0 (the default) = the device decides. Read at the probes' start (the next game start).
+  g_lamps_memory = std::clamp(g_part.ReadIniInt(L"LampsMemory", 0), 0, 2);
+  ff7rt::probes::SetLampsMemory(g_lamps_memory == 1   ? ff7rt::probes::LampsMemory::kCopied
+                                : g_lamps_memory == 2 ? ff7rt::probes::LampsMemory::kSystem
+                                                      : ff7rt::probes::LampsMemory::kAuto);
   g_settings.frame_scene = g_sun_enabled || g_local_enabled || g_ao_enabled || GiTraces();
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));

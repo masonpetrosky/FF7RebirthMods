@@ -4,16 +4,16 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
-**Installed in the game:** since 2026-12-06 the combined add-on `FF7RebirthMods.addon64` (`..\docs\one-addon.md` step
-4, `..\Combined\`) in place of the five standalone add-ons: this project is its Ray Tracing part, build 64's code
-(4dc5aec; a768b5d before the move below) as 3c left it, with its settings in `FF7RebirthMods.ini`'s
-`[FF7RebirthRayTracing]` section (taken over from `FF7RebirthRayTracing.ini` at the first start: session 103's ini,
-its `DumpFolder` `captures\one-addon-3c` so a run does not number over session 103's check images); its log's stamp
-reads 980514f+ (built from the tree just before step 4's commit, the same code as that commit's build), each line now
-"[FF7 Rebirth Mods] FF7 Rebirth Ray Tracing: ...". Step 4's check in game at the bar logged the same lines and gave
-the same pictures, frame times and CPU share as the five. NPC Motion and the Vegetation and Hair Fix (the colour
-before transparency) are its parts too, b16491b's code. The five standalone add-ons, their inis and folders as 3c
-installed them are in `..\..\Backups\FF7Rebirth\2026-12-06-before-one-addon-combined\`. Install record and undo:
+**Installed in the game:** since 2026-12-07 the combined add-on `FF7RebirthMods.addon64` (`..\docs\one-addon.md`
+step 4, `..\Combined\`; in place of the five standalone add-ons since 2026-12-06) with build 65's code: this project
+is its Ray Tracing part, the lamps copied into video memory where the device has no GPU upload heap. Its log's stamp
+reads 679af09+ (built from the tree just before build 65's commit, the same code). Its settings are in
+`FF7RebirthMods.ini`'s `[FF7RebirthRayTracing]` section: session 103's ini plus `LampsMemory=0` (the device decides:
+the GPU upload heap on this PC), its `DumpFolder` `captures\session104`. Each line in its log reads "[FF7 Rebirth
+Mods] FF7 Rebirth Ray Tracing: ...". NPC Motion and the Vegetation and Hair Fix are its parts too, b16491b's code. One
+build back (build 64's combined add-on, 4b96a30, and its ini) is in
+`..\..\Backups\FF7Rebirth\2026-12-07-before-raytracing-build65\`; the five standalone add-ons as 3c installed them
+are in `..\..\Backups\FF7Rebirth\2026-12-06-before-one-addon-combined\`. Install record and undo:
 `..\..\README.md` (Projects\README.md, the Combined and RayTracing rows).
 
 **In FF7RebirthMods since 2026-12-06:** the former private repository FF7RebirthRayTracing joined it with its history
@@ -26,6 +26,15 @@ ray tracing and path tracing ready; then one Nexus page named for ray tracing an
 fixes in its description (`..\docs\one-addon.md` step 5). Until then nothing is public: the combined add-on's 0.1.0
 GitHub release, with this part off (`Load=0`), is a draft.
 
+- **Build 65 (session 104):** the lamps copied into video memory where the device has no GPU upload heap (Resizable
+  BAR off, RTX 20 cards): a default-heap ring of the upload ring's slots, a slot copied in the list of the trace that
+  first gives it after UploadLamps wrote it, its copy read by every pass (`CopiedLamps` in `src/probes.cpp`). The
+  ini's `LampsMemory` (a test setting): 0 the device decides, 1 the copy, 2 system memory; the Device line says which.
+  Offline the light is the same to the last digit all three ways, and the copy costs what the GPU upload heap costs
+  (9367, 520 lamps: 4.01 ms both, system memory 4.11). In game at the bar the copy forced gives the same frame
+  (22.58 ms against 22.52), the same GPU time and the same picture. System memory costs 0.1 ms here now, not build
+  46's 3 ms: build 53's recompiled pixel shader hides the PCIe reads on this card (bisected). `docs/plan.md`, "Build
+  65".
 - **Build 64 and the hair sparkles (sessions 101-103):** the sparkles in a man's curly hair at the bar were the
   environment pass's rare sky rays on the pixels behind the Vegetation and Hair Fix's fringe (its edge opacity view:
   his hair nearly all fringe, the G-buffer there the plants behind him), where the moving hair leaves Ray
@@ -175,8 +184,8 @@ GitHub release, with this part off (`Load=0`), is a draft.
 - **Found in session 94: our ambient light takes 1-3 s to settle after the menu**: 1.2 s after Esc 12.9% of the hall's
   pixels are off, brighter by a median 14 codes, gone 4 s after; with the game's ambient light the closing frame is
   as settled (`docs/plan.md`, "Session 94"). Solved by build 63b with NPC Motion's kept view (session 100).
-- **Next:** stage 8's prerequisite, the lamps' ring copied into video memory each frame where the device has no GPU
-  upload heap (Resizable BAR off, RTX 20 cards; `docs/plan.md`, "Stage 8"). The add-ons are one since 2026-12-06
+- **Next:** the path-traced mode (stage 7). Stage 8's prerequisite, the lamps in video memory without a GPU upload
+  heap, is build 65. The add-ons are one since 2026-12-06
   (`..\docs\one-addon.md` steps 1-4: this project is the combined add-on's Ray Tracing part). Where our 9.2 ms at the
   bar goes now (session 87): the environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local
   shadows 0.94, the characters' and props' geometry 0.62.
@@ -186,9 +195,11 @@ GitHub release, with this part off (`Load=0`), is a draft.
 - **The bar's offline scene (8760)** cuts its masked plants since 2026-12-05 (`KalmScene::CaptureMasks`); its numbers
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
-- **After that:** the path-traced mode (stage 7), then one launch of ray tracing and path tracing (the user,
-  2026-12-06: the combined add-on's Nexus page waits for both, named for them, the other fixes in its description).
-- **Last in-game sessions:** 103 (2026-12-06, build 64 with FF7RebirthMods b16491b): the colour before
+- **After that:** one launch of ray tracing and path tracing (stage 8; the user, 2026-12-06: the combined add-on's
+  Nexus page waits for both, named for them, the other fixes in its description).
+- **Last in-game sessions:** 104 (2026-12-07, build 65): the lamps copied (`LampsMemory=1`) against the GPU upload
+  heap at the bar, the same frame, GPU time and picture; PresentMon saw no presents (the display off, it seems), so
+  the frame time came from the add-on's log. 103 (2026-12-06, build 64 with FF7RebirthMods b16491b): the colour before
   transparency takes the man's hair from 0.87-1.57 lonely specks a frame to 0.33-0.77, the frame otherwise the same.
   101-102 (builds 63b, 64): the hair's sparkles are the environment pass's sky rays behind the fringe. 100 (build
   63b): after the menu the stage left at the cut and stayed out, RR resumed its history, 12-13% of the hall's tiles
