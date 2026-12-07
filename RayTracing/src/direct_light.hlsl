@@ -441,14 +441,18 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
     }
 
     const bool disoccluded = try_temporal && !same_surface;
+    bool two_samples = disoccluded;
     mine.M = 1.0;
     float mine_target = 0.0;
     DiReservoir extra = EmptyDiReservoir();
     float extra_target = 0.0;
     uint first, count, entries;
     if (LampCell(surface - pre, true, first, count, entries) && count > 0) {
+      // Glossy surfaces in dense lamp cells (e.g. polished wood bar counter under 49 overlapping lamps): use 2
+      // independent 16-candidate RIS shadow rays (averaged 50/50) while preserving mine's M<=20 temporal history.
+      if (try_temporal && GameRoughness(s.gb.b, s.model) < 0.45 && count > 16u) two_samples = true;
       const uint base_cand = max(di_candidates, 1u);
-      const uint n_cand = disoccluded ? base_cand * 2u : base_cand;
+      const uint n_cand = two_samples ? base_cand * 2u : base_cand;
       const bool all_in_cell = count <= n_cand;
       const uint iters = all_in_cell ? count : n_cand;
       const float inv_pdf = all_in_cell ? 1.0 : float(count) / float(n_cand);
@@ -465,8 +469,8 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
       }
       mine.W = mine.lamp != ~0u && mine_target > 0 ? mine.w_sum / mine_target : 0.0;
 
-      // Second independent RIS reservoir on freshly disoccluded pixels (cuts variance 4x where RR has no history).
-      if (disoccluded) {
+      // Second independent RIS reservoir on freshly disoccluded pixels or dense-lamp glossy surfaces.
+      if (two_samples) {
         extra.M = 1.0;
         [loop] for (uint k = 0; k < iters; ++k) {
           const uint idx = all_in_cell ? k : min(uint(Random(state) * float(count)), count - 1u);
@@ -521,7 +525,7 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
       mine = comb;
     }
 
-    if (disoccluded) {
+    if (two_samples) {
       float3 sum_dis = 0;
       if (mine.lamp != ~0u && mine.W > 0) {
         float4 rows[7];
@@ -536,24 +540,26 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
       }
       total_light += 0.5 * sum_dis;
 
-      // Merge the two independent disocclusion reservoirs (M = 2) for next frame's history.
-      DiReservoir comb = EmptyDiReservoir();
-      const float w1 = mine_target * mine.W;
-      const float w2 = extra_target * extra.W;
-      comb.w_sum = w1 + w2;
-      comb.M = 2.0;
-      bool took_extra = false;
-      if (w1 > 0) comb.lamp = mine.lamp;
-      if (w2 > 0 && Random(state) * comb.w_sum < w2) {
-        comb.lamp = extra.lamp;
-        took_extra = true;
+      if (disoccluded) {
+        // Merge the two independent disocclusion reservoirs (M = 2) for next frame's history.
+        DiReservoir comb = EmptyDiReservoir();
+        const float w1 = mine_target * mine.W;
+        const float w2 = extra_target * extra.W;
+        comb.w_sum = w1 + w2;
+        comb.M = 2.0;
+        bool took_extra = false;
+        if (w1 > 0) comb.lamp = mine.lamp;
+        if (w2 > 0 && Random(state) * comb.w_sum < w2) {
+          comb.lamp = extra.lamp;
+          took_extra = true;
+        }
+        if (comb.lamp != ~0u) {
+          const float target = took_extra ? extra_target : mine_target;
+          const float w = target > 0 ? (comb.w_sum / target) * 0.5 : 0.0;
+          comb.W = isfinite(w) ? w : 0.0;
+        }
+        mine = comb;
       }
-      if (comb.lamp != ~0u) {
-        const float target = took_extra ? extra_target : mine_target;
-        const float w = target > 0 ? (comb.w_sum / target) * 0.5 : 0.0;
-        comb.W = isfinite(w) ? w : 0.0;
-      }
-      mine = comb;
     } else if (mine.lamp != ~0u && mine.W > 0) {
       float4 rows[7];
       const float3 lamp_rad = DiRadiance(s, surface, pre, mine.lamp, rows);
