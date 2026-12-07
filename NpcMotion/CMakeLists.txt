@@ -39,11 +39,12 @@ function(shader symbol file profile entry)
 endfunction()
 shader(kRrGuides rr_guides.hlsl cs_6_0 Guides)
 shader(kRrShowGuide rr_guides.hlsl cs_6_0 ShowGuide)
+shader(kFgExtractUIAlpha fg_ui_alpha.hlsl cs_6_0 ExtractUIAlpha)
 
 # The add-on's code as a part (docs/one-addon.md, step 3b): an object library, every object kept, for this add-on and
 # the combined one; what links it gets the shared headers.
-add_library(NpcMotionPart OBJECT src/addon.cpp src/descriptor_mirror.cpp src/dlss_probe.cpp src/ray_reconstruction.cpp
-  ${SHADER_HEADERS})
+add_library(NpcMotionPart OBJECT src/addon.cpp src/descriptor_mirror.cpp src/dlss_fg.cpp src/dlss_probe.cpp
+  src/ray_reconstruction.cpp ${SHADER_HEADERS})
 target_include_directories(NpcMotionPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR}
   PUBLIC ../third_party/reshade ../third_party/imgui)
 target_include_directories(NpcMotionPart SYSTEM PRIVATE ${DLSS_SDK_DIR}/include)

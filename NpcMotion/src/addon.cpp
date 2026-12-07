@@ -44,6 +44,7 @@
 #include "common/layouts.hpp"
 #include "common/links.hpp"
 #include "descriptor_mirror.hpp"
+#include "dlss_fg.hpp"
 #include "dlss_probe.hpp"
 #include "ray_reconstruction.hpp"
 #include "resolution_menu.hpp"
@@ -787,10 +788,21 @@ void OnBindRenderTargets(command_list* cmd_list, uint32_t count, const resource_
 
 void OnBarrier(command_list*, uint32_t count, const resource* resources, const resource_usage* old_states,
                const resource_usage* new_states) {
-  if (!npcmotion::rr::wanted()) return;
-  for (uint32_t i = 0; i < count; ++i)
-    npcmotion::rr::OnBarrier(reinterpret_cast<const void*>(resources[i].handle), D3D12State(old_states[i]),
-                             D3D12State(new_states[i]));
+  const bool rr_on = npcmotion::rr::wanted();
+  for (uint32_t i = 0; i < count; ++i) {
+    const void* res = reinterpret_cast<const void*>(resources[i].handle);
+    const uint32_t next = D3D12State(new_states[i]);
+    npcmotion::dlss_fg::OnBarrier(res, next);
+    if (rr_on) npcmotion::rr::OnBarrier(res, D3D12State(old_states[i]), next);
+  }
+}
+
+bool OnClearRenderTargetView(command_list* cmd_list, resource_view rtv, const float color[4], uint32_t, const rect*) {
+  if (cmd_list && rtv.handle != 0) {
+    const resource res = cmd_list->get_device()->get_resource_from_view(rtv);
+    if (res.handle != 0) npcmotion::dlss_fg::OnClearRtv(reinterpret_cast<void*>(res.handle), color);
+  }
+  return false;
 }
 
 void RrLog(int level, const char* text) {
@@ -813,6 +825,7 @@ void SetPassPreExposure(bool pass) {
 
 void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
   npcmotion::dlss_probe::OnPresent(++g_presents);
+  npcmotion::dlss_fg::OnPresent(g_presents);
   npcmotion::rr::TraceMarker("present");
   static bool probe_down = false, jitter_down = false, pre_exposure_down = false, mip_bias_down = false;
   if (KeyPressed(g_probe_key, probe_down) && npcmotion::dlss_probe::logging()) npcmotion::dlss_probe::Arm(120);
@@ -951,6 +964,16 @@ void OnOverlay(effect_runtime*) {
                      "Off\0Diffuse albedo\0Specular albedo\0Normals\0Roughness\0Transparency\0"))
       npcmotion::rr::SetGuideView(guide);
   }
+  ImGui::Spacing();
+  bool fg_preset_b = npcmotion::dlss_fg::preset_b();
+  if (ImGui::Checkbox("DLSS Frame Gen Preset B (UI Recomposition)", &fg_preset_b)) {
+    npcmotion::dlss_fg::SetPresetB(fg_preset_b);
+    g_part.WriteIniInt(L"DlssFgPresetB", fg_preset_b ? 1 : 0);
+  }
+  ImGui::SetItemTooltip("Sets sl::DLSSGOptions::enableUserInterfaceRecomposition = eTrue so DLSS Frame Generation\n"
+                        "interpolates HUDless scene and UI separately (requires Streamline 2.11+ & nvngx_dlssg 310.5+).");
+  ImGui::TextWrapped("DLSS-FG: %s", npcmotion::dlss_fg::Status().c_str());
+
   if (g_reflection_failures != 0)
     ImGui::Text("Shaders whose bone registers could not be read: %zu (see ReShade.log)", g_reflection_failures.load());
 }
@@ -968,6 +991,9 @@ void Initialize() {
   g_extra_mip_bias = g_part.ReadIniFloat(L"ExtraMipBias", NAN);
   g_mip_bias_key = g_part.ReadIniInt(L"MipBiasKey", 0);
   g_balanced_step = g_part.ReadIniInt(L"BalancedStep", 1) != 0;
+  npcmotion::dlss_fg::SetLogger(RrLog);
+  npcmotion::dlss_fg::Initialize(g_part.ReadIniInt(L"DlssFgPresetB", 1) != 0,
+                                 g_part.ReadIniInt(L"DlssFgLog", 0) != 0);
   const bool probe = g_part.ReadIniInt(L"DlssProbe", 0) != 0;
   const bool pre_exposure = g_part.ReadIniInt(L"DlssPreExposure", 0) != 0;
   const bool ray_reconstruction = g_part.ReadIniInt(L"RayReconstruction", 0) != 0;
@@ -1015,6 +1041,7 @@ void Load(HMODULE) {
   reshade::register_event<reshade::addon_event::draw>(OnDraw);
   reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
   reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnBindRenderTargets);
+  reshade::register_event<reshade::addon_event::clear_render_target_view>(OnClearRenderTargetView);
   reshade::register_event<reshade::addon_event::barrier>(OnBarrier);
   reshade::register_event<reshade::addon_event::present>(OnPresent);
 }
@@ -1029,6 +1056,7 @@ void Unload() {
 void Unloaded(bool process_ending) {
   if (process_ending) return;
   npcmotion::rr::Shutdown();
+  npcmotion::dlss_fg::Shutdown();
   npcmotion::dlss_probe::Shutdown();
   RestoreBiasStores();
   RestoreMenuSteps();

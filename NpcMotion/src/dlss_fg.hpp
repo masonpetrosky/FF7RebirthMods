@@ -1,0 +1,28 @@
+// Hooks the game's NVIDIA Streamline DLSS Frame Generation (DLSS-G) calls to inspect tagged buffers
+// (HUDLessColor, UIColorAndAlpha, UIAlpha, Depth, MotionVectors), enable DLSS-G Preset B
+// (User Interface Recomposition: sl::DLSSGOptions::enableUserInterfaceRecomposition = eTrue),
+// and in HDR mode extract full 8-bit UI opacity from FF7 Rebirth's Slate CompositeSDRTexture (B8G8R8A8)
+// into a single-channel R8_UNORM kBufferTypeUIAlpha buffer (fixing the game's 2-bit R10G10B10A2_UNORM UI alpha).
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace npcmotion::dlss_fg {
+
+using LogFn = void (*)(int level, const char* text);
+
+void SetLogger(LogFn logger);
+void Initialize(bool enable_preset_b, bool log_tags);
+void Shutdown();
+void OnPresent(uint64_t frame);
+void OnClearRtv(void* d3d12_resource, const float color[4]);
+void OnBarrier(const void* d3d12_resource, uint32_t new_d3d12_state);
+
+void SetPresetB(bool enable);
+bool preset_b();
+std::string Status();
+
+}  // namespace npcmotion::dlss_fg
