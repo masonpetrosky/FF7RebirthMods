@@ -164,18 +164,85 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
      externally registered add-on, because its worker thread, stopped at that device's destruction, still holds the
      DLL (`GetModuleHandleExW`, released by `FreeLibraryAndExitThread`) when ReShade frees it. It goes on working,
      but in one file the hold would keep all five parts as they were through that unload.
-4. **The combined add-on** (`Combined/`), with the overlay and the ini as above.
-   The Vegetation and Hair Fix's worker no longer holds the DLL: the part waits for it where it stops it (the
-   device's destruction, outside the loader lock), so the combined file unloads and loads again during start as
-   the other add-ons do (found at 3c's check 5).
-   *Checks offline:* its load trace (`tools/load_trace.exe`) is the five standalone add-ons' loaded together, as
-   3b's test DLL's was. *In game* (installed
-   alone, the five standalone add-ons moved to a backup, the game closed first): ReShade.log has every part's
-   lines as the standalone ones write them; the same capture sequence at the bar and at Kalm with the combined
-   add-on and with the five gives pictures within the A/A floor (`tools/noise_session.py`, the frame tiles of
-   session 103); frame times the same within noise (`tools/perf_session.py`); every key does what it did; each part
-   switched off leaves the frame as without it; no add-on "was not unregistered" in ReShade.log. The player's
-   installed settings read back identical.
+4. **The combined add-on** (`Combined/`): `FF7RebirthMods.addon64`, "FF7 Rebirth Mods" (the user, 2026-12-06,
+   "Yes, go ahead" to that name and to installing it in place of the five for these checks), its settings
+   `FF7RebirthMods.ini`, its folder `FF7RebirthMods\` with `dxcompiler.dll`.
+   - *One file, five parts:* `Combined/src/dll_main.cpp` calls `ff7r::CombinedMain` (`common/addon.hpp`) with the
+     five parts in today's load order: it registers the add-on once, then points each part at `FF7RebirthMods.ini`
+     (the part's own section) and loads it, unless its section says `Load=0` (the part then registers nothing) or
+     its standalone add-on (`FF7Rebirth<Name>.addon64`) is next to it, which then keeps that part, with a warning
+     (two copies of a part would change the game twice). At unload the reverse, as `PartsMain`.
+   - *The settings carried over:* at the first start (no `ImportedOldInis` in `[FF7RebirthMods]`), each part's keys
+     in its old ini next to the add-on are written into its section of `FF7RebirthMods.ini`, over the shipped
+     defaults and keeping their comments; the old inis stay; ReShade.log names each ini taken over and its key
+     count.
+   - *Links as calls:* each part fills the links it gives (`PartEntry::link`: NPC Motion the camera cuts, Ray
+     Tracing the specular hit distance, the Vegetation and Hair Fix the colour before its soft edges) before any
+     part loads; a part left to its standalone add-on leaves its links to be found in that file.
+   - *One overlay:* each part hands its settings overlay to its `PartEntry` (`overlay`) in place of registering it;
+     `PartsMain` registers it as before, `CombinedMain` registers one that draws each part's under a collapsing
+     header with its title, and a line for each part not loaded and why.
+   - *One `dxcompiler.dll`:* `Part::files`, the add-on's own folder (`FF7RebirthMods\`; a standalone add-on's
+     `FF7Rebirth<Name>\`), comes first in each part's DXC folders; the old folders follow, so an install that still
+     has them works.
+   - *The Vegetation and Hair Fix's worker returns:* the C runtime holds the DLL while a `std::thread` runs and lets
+     go when its function returns; the worker ended in `FreeLibraryAndExitThread` with a hold of its own, which
+     skipped the runtime's letting go and left the DLL loaded through ReShade's unload during start (3c's check 5).
+     The part already waits for the worker at the device's destruction.
+   - *Ray Tracing in the root build:* `add_subdirectory(RayTracing)`, its tests left to its own build (`FF7RT_TESTS`,
+     on only when it is built alone; its `reflect_test` and NPC Motion's share a name). DXC for its shaders from
+     `tools/fetch_dxc.ps1` (the pinned release into `third_party/dxc/release/`, git-ignored, which packaging takes
+     `dxcompiler.dll` from too), else `Documents\Tools\DXC`. CI builds and packages the combined add-on.
+   - *Packaging:* `package.ps1 Combined` makes `dist\FF7RebirthMods-v<version>.zip`: the add-on, `FF7RebirthMods.ini`
+     (the shipped inis' sections, each with `Load=1`), `FF7RebirthMods\dxcompiler.dll`, every part's notices.
+   *Checks offline:* (1) a test DLL whose `std::thread` ends in `FreeLibraryAndExitThread` stays loaded after its
+   host's `FreeLibrary` and one whose thread returns does not; (2) the combined add-on's load trace
+   (`tools/load_trace.exe`) beside the installed inis is the five standalone add-ons' loaded together but for one
+   `register_addon`, one overlay, one registration of the pipeline layouts' tracking (in one file the first part's
+   covers the next, as 3c's test DLL showed), the settings' file and the import's reads, writes and log lines: every
+   part reads the same keys with the same values; a second load reads the same values from `FF7RebirthMods.ini`
+   alone, with no import; (3) `Load=0` in a section leaves out that part's registrations, settings and log lines, and
+   a standalone add-on next to it leaves its part out with a warning; (4) each standalone add-on's trace as 3c's; (5)
+   Ray Tracing's suite and NPC Motion's tests pass as before. *In game* (installed alone, the five standalone add-ons
+   moved to a backup, the game closed first): ReShade.log has every part's lines as the standalone ones write them;
+   the same capture sequence at the bar and at Kalm with the combined add-on and with the five gives pictures within
+   the A/A floor (`tools/noise_session.py`, the frame tiles of session 103); frame times the same within noise
+   (`tools/perf_session.py`); every key does what it did; each part switched off leaves the frame as without it; no
+   add-on "was not unregistered" in ReShade.log. The player's installed settings read back identical.
+   *Offline checks done 2026-12-06* (`tools/load_trace.exe` of this tree, beside copies of the installed inis): (1) a
+   test DLL whose `std::thread` ends in `FreeLibraryAndExitThread` with a hold of its own is still loaded after the
+   thread is joined and the host's `FreeLibrary`; one whose thread returns is unloaded. (2) The combined add-on's
+   first start reads every part's keys with the same values, logs the same lines and registers the same events in the
+   same order as the five standalone add-ons loaded together (243 lines each), but for the lines above; it takes over
+   every key of each old ini's section (Anisotropic 1, Frame Limit 7, NPC Motion 18, Ray Tracing 96, the Vegetation
+   and Hair Fix 12) and writes `ImportedOldInis=1`; the second start reads all from `FF7RebirthMods.ini`, with no
+   import and no writes, the same 243 lines; with the package's `FF7RebirthMods.ini` (shipped values, then the
+   take-over) the same again. (3) `Load=0` in `[NpcMotion]` and `[Anisotropic]`: a line for each part off, nothing
+   else of theirs, and the other three as they are alone in one file (the layouts' events then Ray Tracing's own);
+   with `FF7RebirthNpcMotion.addon64` next to it, one warning, the other four parts as alone and the standalone NPC
+   Motion as alone. With only the old `dxcompiler.dll` folders (no `FF7RebirthMods\`) every part still finds DXC. (4)
+   Each standalone add-on's trace, and the five together, line for line as 3c's (the installed ini's `DumpFolder`
+   aside, moved for 3c's session). (5) Ray Tracing's suite under GBV: all 28 tests pass, 27 print what the baseline
+   printed and the probes test differs only in its two run-to-run lines' third decimal, as before; NPC Motion's
+   rr_test the same 25 checks as 3c's.
+   *In game done 2026-12-06* (at the bar, session 103's save: the five as 3c installed them, then the combined add-on
+   of this tree in their place, the five in `Backups\FF7Rebirth\2026-12-06-before-one-addon-combined\`; with each the
+   same runs of `tools/noise_session.py`, `tools/perf_session.py` and `tools/framelimit_session.py`): at its first
+   start the combined add-on took over the five old inis, and every installed setting reads back identical in
+   `FF7RebirthMods.ini`. ReShade.log has every part's lines as the five write them (now "[FF7 Rebirth Mods]
+   [NpcMotion] ..."), and ReShade's unload of the add-ons during start unregisters it cleanly, where the five's
+   Vegetation and Hair Fix "was not unregistered"; that part found its cache (164 shaders) and `dxcompiler.dll` in
+   `FF7RebirthMods\`. Pictures, in session 103's 240 x 216 tiles: the two installs' all-on states differ as one
+   install's all-on states differ from each other (level |log2 ratio| median 0.0107 and 95th percentile 0.154 across,
+   the floors 0.0104 and 0.0108, 0.201 and 0.139; flicker 95th percentile 0.0058 across, the floors 0.0090 and
+   0.0094; median level ratio 0.9999); each switch changes the frame alike in both, and no switch's flicker or
+   sparkle share leaves its run's A/A floor. Frame times: 45.1 to 45.4 fps all on against 44.7 to 45.1, each switch's
+   cost the same within that spread; Frame Limit's 8 checks pass in both. CPU: the combined add-on has 21% of the
+   render thread's samples (Ray Tracing's code 13%, NPC Motion's 5.5%, shared code the rest), the five 18% that day
+   and 19% at the same spot on 2026-12-05 (Ray Tracing 11% and 13%): within the five's own spread. Keys: F4, F5, F6,
+   F7, F8, Delete, Insert, Page Up, F1 and F2 work as before (End logs nothing, as with the five). The Vegetation and
+   Hair Fix patched 43 character pipelines against 23 in 3c's session, other characters in view. Not run: the Kalm
+   sequence (the bar has every part at work, and each part's code is 3c's but for the changes above).
 5. **Release:** one GitHub release and one new Nexus page for the combined add-on; the five pages point to it. Every
    public step needs the user's OK for that step (Nexus's Cloudflare check sends some page edits to the user).
 

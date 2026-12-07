@@ -42,6 +42,7 @@
 #include "common/dxc.hpp"
 #include "common/game_code.hpp"
 #include "common/layouts.hpp"
+#include "common/links.hpp"
 #include "descriptor_mirror.hpp"
 #include "dlss_probe.hpp"
 #include "ray_reconstruction.hpp"
@@ -50,6 +51,10 @@
 #include "texture_bias_code.hpp"
 
 using namespace reshade::api;
+
+// The camera cuts' calls for Ray Tracing (dlss_probe.cpp; common/links.hpp).
+extern "C" unsigned long long FF7NM_CameraCuts();
+extern "C" bool FF7NM_InCameraCut();
 
 namespace {
 
@@ -985,7 +990,7 @@ void Initialize() {
   }
   // The Vegetation and Hair Fix ships the same dxcompiler.dll; before its 0.3.0 it was called the Vegetation Fix, and
   // before 0.2.0 the Hair Fix.
-  const fs::path dll_dirs[] = {dir / "FF7RebirthNpcMotion", dir / "FF7RebirthVegetationAndHairFix",
+  const fs::path dll_dirs[] = {g_part.files, dir / "FF7RebirthNpcMotion", dir / "FF7RebirthVegetationAndHairFix",
                                dir / "FF7RebirthVegetationFix", dir / "FF7RebirthHairFix"};
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error))
     g_part.Log(reshade::log::level::info,
@@ -1012,11 +1017,9 @@ void Load(HMODULE) {
   reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnBindRenderTargets);
   reshade::register_event<reshade::addon_event::barrier>(OnBarrier);
   reshade::register_event<reshade::addon_event::present>(OnPresent);
-  reshade::register_overlay(nullptr, OnOverlay);
 }
 
 void Unload() {
-  reshade::unregister_overlay(nullptr, OnOverlay);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   npcmotion::DescriptorMirror::UnregisterEvents();
   ff7r::Layouts::UnregisterEvents();
@@ -1032,6 +1035,18 @@ void Unloaded(bool process_ending) {
   RestoreGameValues();
 }
 
+// In the combined add-on, Ray Tracing's calls for the camera cuts (dlss_probe.cpp) come here directly.
+void Link() {
+  ff7r::links::CameraCuts().fn = &FF7NM_CameraCuts;
+  ff7r::links::InCameraCut().fn = &FF7NM_InCameraCut;
+}
+
 }  // namespace
 
-constinit const ff7r::PartEntry ff7r::parts::kNpcMotion{&g_part, Load, Unload, Unloaded};
+constinit const ff7r::PartEntry ff7r::parts::kNpcMotion{.part = &g_part,
+                                                        .title = "NPC Motion",
+                                                        .load = Load,
+                                                        .unload = Unload,
+                                                        .unloaded = Unloaded,
+                                                        .overlay = OnOverlay,
+                                                        .link = Link};

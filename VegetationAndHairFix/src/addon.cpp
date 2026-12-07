@@ -86,7 +86,9 @@ struct Config {
 };
 
 Config g_config;  // edited by the overlay (render thread only)
-fs::path g_data_dir;  // <game>\End\Binaries\Win64\FF7RebirthVegetationAndHairFix
+// The add-on's folder of files (cache\, shaders\, dump\, traces\): Win64\FF7RebirthVegetationAndHairFix, or
+// Win64\FF7RebirthMods in the combined add-on (Part::files).
+fs::path g_data_dir;
 
 std::atomic<bool> g_active{true};
 const wchar_t* g_old_version_loaded = nullptr;  // the add-on file of a former name that is installed too
@@ -386,7 +388,8 @@ void OpenCache() {
 
 void InitPatcher() {
   g_patcher = new vegfix::DxilPatcher();
-  if (!g_patcher->Initialize(g_data_dir, &g_patcher_error)) {
+  const fs::path dll_dirs[] = {g_part.files, g_part.folder / "FF7RebirthVegetationAndHairFix"};
+  if (!g_patcher->Initialize(dll_dirs, std::size(dll_dirs), &g_patcher_error)) {
     g_part.Log(reshade::log::level::error, "Shader patching disabled: " + g_patcher_error);
     g_patcher_failed = true;
     return;
@@ -811,10 +814,10 @@ void ProcessJob(Job& job) {
   if (stale) EnqueueJob(job);
 }
 
+// The worker's thread. It returns, never ends itself: the C runtime holds this DLL while a std::thread runs and lets
+// go of it when the thread's function returns. Ending in FreeLibraryAndExitThread skipped that, and the DLL stayed
+// loaded through ReShade's unload during the game's start (docs/one-addon.md, 3c's check 5).
 void WorkerMain() {
-  // Hold a reference to this module so it cannot be unloaded while the worker runs; released on exit.
-  HMODULE self = nullptr;
-  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&WorkerMain), &self);
   g_part.Log(reshade::log::level::info, "Worker thread started.");
   size_t processed = 0;
   size_t reported = 0;
@@ -851,7 +854,6 @@ void WorkerMain() {
     ++processed;
   }
   g_part.Log(reshade::log::level::info, "Worker thread stopped.");
-  FreeLibraryAndExitThread(self, 0);
 }
 
 void StartWorker() {
@@ -1695,7 +1697,7 @@ void OnOverlay(effect_runtime*) {
 
 void Initialize() {
   const fs::path& dir = g_part.folder;
-  g_data_dir = dir / "FF7RebirthVegetationAndHairFix";
+  g_data_dir = g_part.files;
   ImportOldSettings(dir);
   LoadConfig();
   LoadOverrides();
@@ -1772,11 +1774,15 @@ void Load(HMODULE) {
   reshade::register_event<reshade::addon_event::clear_unordered_access_view_uint>(OnClearUavUint);
   reshade::register_event<reshade::addon_event::clear_unordered_access_view_float>(OnClearUavFloat);
   reshade::register_event<reshade::addon_event::present>(OnPresent);
-  reshade::register_overlay(nullptr, OnOverlay);
 }
 
-void Unload() { reshade::unregister_overlay(nullptr, OnOverlay); }
+// In the combined add-on, NPC Motion's call for the colour before the soft edges comes here directly.
+void Link() { ff7r::links::ColorBeforeSoftEdges().fn = &FF7VH_ColorBeforeSoftEdges; }
 
 }  // namespace
 
-constinit const ff7r::PartEntry ff7r::parts::kVegetationAndHairFix{&g_part, Load, Unload, nullptr};
+constinit const ff7r::PartEntry ff7r::parts::kVegetationAndHairFix{.part = &g_part,
+                                                                   .title = "Vegetation and Hair Fix",
+                                                                   .load = Load,
+                                                                   .overlay = OnOverlay,
+                                                                   .link = Link};

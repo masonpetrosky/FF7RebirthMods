@@ -20,7 +20,8 @@ WAITS = ("NtWaitFor", "ZwWaitFor", "NtDelayExecution", "ZwDelayExecution", "NtRe
          "NtWaitForKeyedEvent", "ZwWaitForKeyedEvent", "SwitchToThread")
 ADDONS = {"ff7rebirthvegetationandhairfix.addon64": "Veg+Hair Fix", "ff7rebirthnpcmotion.addon64": "NPC Motion",
           "ff7rebirthanisotropic.addon64": "Anisotropic", "ff7rebirthshaderinjectorsync.addon64": "Injector Sync",
-          "ff7rebirthframelimit.addon64": "Frame Limit", "ff7rebirthraytracing.addon64": "Ray Tracing"}
+          "ff7rebirthframelimit.addon64": "Frame Limit", "ff7rebirthraytracing.addon64": "Ray Tracing",
+          "ff7rebirthmods.addon64": "FF7 Rebirth Mods"}  # the combined add-on (docs/one-addon.md, step 4): all five
 
 
 def category(path, system):

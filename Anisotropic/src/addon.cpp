@@ -170,11 +170,9 @@ void Load(HMODULE) {
   Initialize();
   reshade::register_event<reshade::addon_event::create_sampler>(OnCreateSampler);
   reshade::register_event<reshade::addon_event::init_pipeline_layout>(OnInitPipelineLayout);
-  reshade::register_overlay(nullptr, OnOverlay);
 }
-
-void Unload() { reshade::unregister_overlay(nullptr, OnOverlay); }
 
 }  // namespace
 
-constinit const ff7r::PartEntry ff7r::parts::kAnisotropic{&g_part, Load, Unload, nullptr};
+constinit const ff7r::PartEntry ff7r::parts::kAnisotropic{
+    .part = &g_part, .title = "Anisotropic Filtering", .load = Load, .overlay = OnOverlay};

@@ -13,7 +13,8 @@ them at once. Each mod still ships on its own (its own zip, Nexus page and relea
 | `FrameLimit/` | ReShade add-on: one limit on the frames the display shows (frame generation included) instead of the game's 30-120 on rendered frames | `FF7RebirthFrameLimit.addon64` + `.ini` |
 | `TextureUpscaler/` | Python: AI texture upscaling into a `~mods` IoStore package (its own `.venv`, `bin/`, `models/`, `work/`, all git-ignored) | `FF7RebirthTextureUpscaler_P.pak/.ucas/.utoc` in `Paks\~mods` |
 | `RayTracing/` | ReShade add-on: our own ray-traced lighting (sun shadows, AO, ambient light, reflections) for DLSS Ray Reconstruction; its own `CLAUDE.md` (read it first, then its `docs/state.md`), `build.ps1`, offline tests and git-ignored `captures/` | not released yet: test builds of `FF7RebirthRayTracing.addon64` + `.ini` + folder with `dxcompiler.dll` |
-| `third_party/` | ReShade and Dear ImGui headers, DXIL hash (DXC); one copy for every add-on, the ray tracing's too since 2026-12-06; git-ignored: the DLSS SDK (`tools/fetch_dlss_sdk.ps1`) and NVIDIA's RTXDI docs | |
+| `Combined/` | ReShade add-on: the five above as one file, "FF7 Rebirth Mods" (`docs/one-addon.md`, step 4): `src/dll_main.cpp` hands the parts to `ff7r::CombinedMain` (`common/addon.hpp`); every part's settings in `FF7RebirthMods.ini`, each in its separate add-on's section, taken over from the old inis at the first start; its own README and notices | `FF7RebirthMods.addon64` + `.ini` (the parts' shipped inis, made by `package.ps1`) + folder with `dxcompiler.dll` |
+| `third_party/` | ReShade and Dear ImGui headers, DXIL hash (DXC); one copy for every add-on, the ray tracing's too since 2026-12-06; git-ignored: the DLSS SDK (`tools/fetch_dlss_sdk.ps1`), the pinned DXC release in `dxc/release/` (`tools/fetch_dxc.ps1`: the ray tracing's shader compiler and the packages' `dxcompiler.dll`) and NVIDIA's RTXDI docs | |
 | `common/` | what every add-on does the same way, one copy for all: `part.hpp` (each part's log lines, settings file and keys through its `ff7r::Part`, for any of a part's files), `addon.hpp` (the list of parts and `ff7r::PartsMain`, the `DllMain` that registers the add-on with ReShade and loads and unloads its parts), `dxc.hpp` (`dxcompiler.dll`: a shader's reflection, disassembly, assembly signed with DXC's hash; NPC Motion, Ray Tracing, Vegetation and Hair Fix), `layouts.hpp` (the game's pipeline layouts: where a register is bound at a draw; NPC Motion and Ray Tracing), `game_code.hpp` (the game's executable: sections, RIP-relative instructions, code writes, memory near the code, console variables; Frame Limit and NPC Motion), `links.hpp` (the calls between the add-ons: each export's type, its add-on and the lookup; each exporter checks its signature against it) | (compiled into each add-on; `dxc` and `layouts` as the static library `ff7r_common`, `common/CMakeLists.txt`, which a mod's CMake adds when built alone) |
 | `docs/` | repository-wide plans: `one-addon.md`, making the five add-ons one (the user's wish, 2026-12-06) | |
 | `tools/` | Game-wide investigation scripts: `launch_rdc.ps1` (game under RenderDoc), `rdc.sh` + `rdc_*.py` (read captures), `disasm.py`, `xref*.py`, `callers.py`, `memread.py` (the exe), `decode_png16.ps1` + `shot_bands.py` (HDR screenshots), `perf_session.py` + `perf_report.py` (frame times at one spot with each mod switched off and on by its key), `noise_session.py` (where the picture flickers at one spot, each mod switched off by its key: HDR ffmpeg bursts, flicker maps, A/A floor; sparkles a frame, `--crop` for a region of the screen), `orbit_session.py` (what a key's switch does while the camera turns: the same mouse turn recorded in HDR in each state, for smear and lag) + `orbit_faces.py` (how blotched given spots, faces, are in each state of such a turn), `cpu_sampler.cpp` + `cpu_profile.py` (where the game's CPU time goes, per thread and module) + `cpu_symbols.py` (one module's share by function and source line, from its PDB: FF7RebirthRayTracing's builds carry one; `--callers NAME` for who calls a function, e.g. `_malloc_base`), `gpu_timer.cpp` (development add-on: Shader Injector's passes timed on the GPU), `load_trace.cpp` + `load_trace_reshade.cpp` (add-ons loaded and unloaded beside a stand-in ReShade that records every registration, log line and ini read and write: `load_trace.exe <trace> <add-on>...`, for comparing two builds; with the game closed) | |
@@ -31,13 +32,15 @@ relative to the repository root unless the doc says otherwise.
 - `.\build.ps1` builds every add-on and test tool into `build\<Mod>\`; `.\build.ps1 FF7RebirthNpcMotion frame_limit_test`
   builds only those targets (the configuration only by name: `-Config Debug`). Each `<Mod>/CMakeLists.txt` also builds
   alone (`cmake -S <Mod>`).
-- The ray tracing builds on its own for now: `RayTracing\build.ps1` into `RayTracing\build\`, outside the root build,
-  CI and packaging until the combined add-on (`docs/one-addon.md`, step 4). Its offline tests: `RayTracing/CLAUDE.md`.
+- The root build takes the ray tracing's add-on and part too (since step 4; its shaders compiled with
+  `third_party\dxc\release` when `tools\fetch_dxc.ps1` has put it there, else `Documents\Tools\DXC`). Its offline
+  tests build only in its own build, `RayTracing\build.ps1` into `RayTracing\build\` (`RayTracing/CLAUDE.md`).
 - Bit-for-bit comparisons: set `$env:CL='/Brepro'; $env:_LINK_='/Brepro'` before building and two builds of the same
   source give identical files. That is how the 2026-10-31 move into this repository was checked against the five
   original repositories (all add-ons, test tools and release zips identical).
-- `.\package.ps1 <Mod>` makes `dist\FF7Rebirth<Mod>-v<version>.zip` (version from `<Mod>/CMakeLists.txt`; the two
-  add-ons that use `dxcompiler.dll` get the pinned DXC release).
+- `.\package.ps1 <Mod>` makes `dist\FF7Rebirth<Mod>-v<version>.zip` (version from `<Mod>/CMakeLists.txt`; the
+  add-ons that use `dxcompiler.dll` get the pinned DXC release); `.\package.ps1 Combined` makes
+  `dist\FF7RebirthMods-v<version>.zip`, its `FF7RebirthMods.ini` every part's shipped ini with `Load=1`.
 - Releasing a mod: bump `project(... VERSION)` in its `CMakeLists.txt`, rewrite its `docs/release-notes.md`, commit,
   tag `<Mod>-v<version>` and push the tag; CI builds the zip and creates the GitHub release. Nexus uploads are
   separate and need the user's OK per action. The Nexus pages' "GitHub" download mirror points at the mod's release
@@ -54,6 +57,11 @@ relative to the repository root unless the doc says otherwise.
   The game locks loaded add-ons: replace files only with the game closed, and copy what you replace to
   `..\..\Backups\FF7Rebirth\YYYY-MM-DD-before-<change>\` first. Which build of each mod is installed is recorded in
   `..\README.md`.
+- Since 2026-12-06 the combined add-on is installed in place of the five standalone ones (`FF7RebirthMods.addon64`,
+  `FF7RebirthMods.ini`, `FF7RebirthMods\`; the five in `..\..\Backups\FF7Rebirth\2026-12-06-before-one-addon-combined\`).
+  Install a test build of a part as a build of the combined add-on, not as its standalone add-on next to it (that
+  would leave the part out, with a warning). "The installed ini" below means that part's section of
+  `FF7RebirthMods.ini`; the five old inis next to it are read no more once `ImportedOldInis=1`.
 - Game sessions are mine to drive: close the game when a step needs it closed, install, start it, load in, run the
   session, and when no in-game step is left close the game I started myself; never tell the user to close it (the
   user, 2026-12-06: "Don't tell me to close the game. If you want it closed, close it yourself."). Leave alone a game

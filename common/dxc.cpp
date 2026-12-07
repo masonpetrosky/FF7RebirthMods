@@ -14,6 +14,7 @@
 #include <dxcapi.h>
 
 #include <algorithm>
+#include <vector>
 
 #include "DxilHash.h"
 
@@ -77,10 +78,11 @@ constexpr size_t kHashedOffset = 20;
 }  // namespace
 
 bool Dxc::Initialize(const std::filesystem::path* folders, size_t count, std::string* error) {
-  std::string looked_in;
-  for (size_t i = 0; i < count; ++i) {
-    looked_in += (i == 0 ? "" : i + 1 == count ? " or " : ", ") + folders[i].filename().string();
-    const std::filesystem::path dll = folders[i] / L"dxcompiler.dll";
+  std::vector<std::filesystem::path> unique;  // each folder once, in order
+  for (size_t i = 0; i < count; ++i)
+    if (std::find(unique.begin(), unique.end(), folders[i]) == unique.end()) unique.push_back(folders[i]);
+  for (const std::filesystem::path& folder : unique) {
+    const std::filesystem::path dll = folder / L"dxcompiler.dll";
     std::error_code ec;
     if (!std::filesystem::exists(dll, ec)) continue;
     HMODULE module =
@@ -89,14 +91,17 @@ bool Dxc::Initialize(const std::filesystem::path* folders, size_t count, std::st
     create_ = reinterpret_cast<CreateInstanceProc>(GetProcAddress(module, "DxcCreateInstance"));
     if (create_ == nullptr) continue;
     path_ = dll;
-    const std::filesystem::path validator = folders[i] / L"dxil.dll";
+    const std::filesystem::path validator = folder / L"dxil.dll";
     if (std::filesystem::exists(validator, ec))
       if (HMODULE v = LoadLibraryExW(validator.c_str(), nullptr,
                                      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32))
         create_validator_ = reinterpret_cast<CreateInstanceProc>(GetProcAddress(v, "DxcCreateInstance"));
     return true;
   }
-  *error = "no dxcompiler.dll to load in the " + looked_in + (count == 1 ? " folder" : " folders") +
+  std::string looked_in;
+  for (size_t i = 0; i < unique.size(); ++i)
+    looked_in += (i == 0 ? "" : i + 1 == unique.size() ? " or " : ", ") + unique[i].filename().string();
+  *error = "no dxcompiler.dll to load in the " + looked_in + (unique.size() == 1 ? " folder" : " folders") +
            " next to the add-on";
   return false;
 }

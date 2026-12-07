@@ -1,7 +1,8 @@
 name: Build
 
-# Pushes and pull requests build and package every add-on. A tag <Mod>-v<version> (e.g. NpcMotion-v0.2.0) builds that
-# one mod and publishes its zip as a GitHub release, with <Mod>/docs/release-notes.md as the notes.
+# Pushes and pull requests build and package every add-on, the combined one (Combined/, FF7RebirthMods) included. A tag
+# <Mod>-v<version> (e.g. NpcMotion-v0.2.0, Combined-v0.1.0) builds that one mod and publishes its zip as a GitHub
+# release, with <Mod>/docs/release-notes.md as the notes.
 on:
   push:
     branches: [main]
@@ -23,6 +24,10 @@ jobs:
         shell: pwsh
         run: ./tools/fetch_dlss_sdk.ps1
 
+      - name: Fetch the pinned DirectX Shader Compiler release (the ray tracing's shaders, dxcompiler.dll)
+        shell: pwsh
+        run: ./tools/fetch_dxc.ps1
+
       - name: Run the offline tests that need no GPU
         shell: pwsh
         run: |
@@ -32,7 +37,7 @@ jobs:
 
       - name: Build and package every add-on
         shell: pwsh
-        run: foreach ($mod in 'Anisotropic', 'FrameLimit', 'NpcMotion', 'VegetationAndHairFix') { ./package.ps1 -Mod $mod }
+        run: foreach ($mod in 'Anisotropic', 'FrameLimit', 'NpcMotion', 'VegetationAndHairFix', 'Combined') { ./package.ps1 -Mod $mod }
 
       - name: Upload packages
         uses: actions/upload-artifact@v4
@@ -52,6 +57,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ./tools/fetch_dlss_sdk.ps1
+          ./tools/fetch_dxc.ps1
           $mod, $version = $env:GITHUB_REF_NAME -split '-v', 2
+          $name = if ($mod -eq 'Combined') { 'FF7RebirthMods' } else { "FF7Rebirth$mod" }
           ./package.ps1 -Mod $mod -Version $version
-          gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist/*.zip).FullName --title "FF7Rebirth$mod v$version" --notes-file "$mod/docs/release-notes.md"
+          gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist/*.zip).FullName --title "$name v$version" --notes-file "$mod/docs/release-notes.md"

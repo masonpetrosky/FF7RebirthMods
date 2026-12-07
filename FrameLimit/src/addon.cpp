@@ -578,13 +578,9 @@ void Restore() {
 void Load(HMODULE) {
   Initialize();
   reshade::register_event<reshade::addon_event::present>(OnPresent);
-  reshade::register_overlay(nullptr, OnOverlay);
 }
 
-void Unload() {
-  reshade::unregister_overlay(nullptr, OnOverlay);
-  reshade::unregister_event<reshade::addon_event::present>(OnPresent);
-}
+void Unload() { reshade::unregister_event<reshade::addon_event::present>(OnPresent); }
 
 // Puts the game's code back, so that a later load finds it as the game has it (PartsMain).
 void Unloaded(bool process_ending) {
@@ -595,4 +591,5 @@ void Unloaded(bool process_ending) {
 
 }  // namespace
 
-constinit const ff7r::PartEntry ff7r::parts::kFrameLimit{&g_part, Load, Unload, Unloaded};
+constinit const ff7r::PartEntry ff7r::parts::kFrameLimit{
+    .part = &g_part, .title = "Frame Limit", .load = Load, .unload = Unload, .unloaded = Unloaded, .overlay = OnOverlay};

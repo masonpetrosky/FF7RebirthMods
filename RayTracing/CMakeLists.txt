@@ -9,10 +9,16 @@ add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>")
 
 # Our compute shaders, compiled to DXIL headers with the DirectX Shader Compiler release our add-ons ship (v1.9.2609,
-# the latest; its dxil.dll next to it signs them), the shared copy in Documents\Tools\DXC unless DXC_DIR names another
-# bin\x64: shader(<symbol> <file> <profile> <entry> [<NAME=value> ...]) writes ${SHADER_DIR}/<symbol>.h, compiled with
-# those defines. (NPC Motion's rule, which takes the Windows SDK's older dxc.)
-set(DXC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../Tools/DXC/v1.9.2609/bin/x64" CACHE PATH "A DXC release's bin\\x64")
+# the latest; its dxil.dll next to it signs them): FF7RebirthMods' third_party/dxc/release when tools/fetch_dxc.ps1 has
+# put it there (CI), else the shared copy in Documents\Tools\DXC, unless DXC_DIR names another bin\x64:
+# shader(<symbol> <file> <profile> <entry> [<NAME=value> ...]) writes ${SHADER_DIR}/<symbol>.h, compiled with those
+# defines. (NPC Motion's rule, which takes the Windows SDK's older dxc.)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/dxc/release/bin/x64/dxc.exe")
+  set(dxc_default "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/dxc/release/bin/x64")
+else()
+  set(dxc_default "${CMAKE_CURRENT_SOURCE_DIR}/../../../Tools/DXC/v1.9.2609/bin/x64")
+endif()
+set(DXC_DIR "${dxc_default}" CACHE PATH "A DXC release's bin\\x64")
 find_program(DXC_EXE dxc HINTS ${DXC_DIR} NO_DEFAULT_PATH REQUIRED)
 set(SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 set(SHADER_HEADERS)
@@ -248,6 +254,14 @@ target_compile_options(RayTracingPart PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
 target_compile_options(ff7r_common PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
 target_compile_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
 target_link_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBUG;/PDBALTPATH:%_PDB%;/OPT:REF;/OPT:ICF>")
+
+# The offline tests (tools/run_tests.sh runs them from this folder's build\): only when the ray tracing is built
+# alone. In FF7RebirthMods' root build, which takes the add-on and its part for the combined add-on, NPC Motion's
+# reflect_test has this one's name.
+option(FF7RT_TESTS "Build the offline tests" ${PROJECT_IS_TOP_LEVEL})
+if(NOT FF7RT_TESTS)
+  return()
+endif()
 
 # The batch's per-frame hash table against std::unordered_map (tests/flat_table_test.cpp).
 add_executable(flat_table_test tests/flat_table_test.cpp)

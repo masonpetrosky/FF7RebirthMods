@@ -1,13 +1,17 @@
 cmake_minimum_required(VERSION 3.24)
 project(FF7RebirthMods LANGUAGES CXX)
 
-# Every ReShade add-on in one build tree: build\<Mod>\FF7Rebirth<Mod>.addon64 plus each mod's test tools.
-# Each folder's own CMakeLists.txt also builds on its own (cmake -S <Mod>). TextureUpscaler is Python and has no build.
+# Every ReShade add-on in one build tree: build\<Mod>\FF7Rebirth<Mod>.addon64 plus each mod's test tools, and the
+# combined add-on, build\Combined\FF7RebirthMods.addon64 (docs/one-addon.md, step 4). Each folder's own CMakeLists.txt
+# also builds on its own (cmake -S <Mod>); the ray tracing's offline tests only there. TextureUpscaler is Python and
+# has no build.
 add_subdirectory(common)  # what several add-ons use (docs/one-addon.md, step 3c)
 add_subdirectory(Anisotropic)
 add_subdirectory(FrameLimit)
 add_subdirectory(NpcMotion)
+add_subdirectory(RayTracing)
 add_subdirectory(VegetationAndHairFix)
+add_subdirectory(Combined)
 
 # Investigation tool: samples the thread stacks of the running game (tools/cpu_profile.py reads its output).
 add_executable(cpu_sampler tools/cpu_sampler.cpp)

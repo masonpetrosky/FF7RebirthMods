@@ -1,33 +1,29 @@
-# Builds the add-ons and assembles one mod's release zip in dist\, e.g. .\package.ps1 NpcMotion.
+# Builds the add-ons and assembles one mod's release zip in dist\, e.g. .\package.ps1 NpcMotion. .\package.ps1 Combined
+# makes FF7RebirthMods-v<version>.zip, the combined add-on (docs/one-addon.md, step 4), whose FF7RebirthMods.ini is
+# every part's shipped ini, each section with Load=1 added.
 # The version defaults to the one in <Mod>\CMakeLists.txt.
 param(
-  [Parameter(Mandatory)][ValidateSet('Anisotropic', 'FrameLimit', 'NpcMotion', 'VegetationAndHairFix')]
+  [Parameter(Mandatory)][ValidateSet('Anisotropic', 'FrameLimit', 'NpcMotion', 'VegetationAndHairFix', 'Combined')]
   [string]$Mod,
   [string]$Version = '')
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
-$name = "FF7Rebirth$Mod"
+$combined = $Mod -eq 'Combined'
+$name = if ($combined) { 'FF7RebirthMods' } else { "FF7Rebirth$Mod" }
 if (-not $Version) {
-  $Version = (Select-String -Path "$Mod\CMakeLists.txt" -Pattern "project\($name VERSION ([0-9.]+)").Matches[0].Groups[1].Value
+  $Version = (Select-String -Path "$Mod\CMakeLists.txt" -Pattern 'project\(\S+ VERSION ([0-9.]+)').Matches[0].Groups[1].Value
 }
-# Add-ons that read shader reflection or compile shaders at run time ship dxcompiler.dll.
-$shipsDxc = $Mod -in 'NpcMotion', 'VegetationAndHairFix'
+# Add-ons that read shader reflection or compile shaders at run time ship dxcompiler.dll; the ones built with
+# common/dxc.cpp also carry DxilHash from the DirectX Shader Compiler's sources.
+$shipsDxc = $Mod -in 'NpcMotion', 'VegetationAndHairFix', 'Combined'
 
 & "$PSScriptRoot\build.ps1" -Target $name | Out-Null
 
 if ($shipsDxc) {
-  # Pinned DirectX Shader Compiler release; only dxcompiler.dll is shipped.
-  $dxcUrl = 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip'
-  $dxcSha256 = 'AD31B1FC8443175D204F77A611FDB3EF2EC42759BDC2F1167368DE24A4A7E7F1'
-  $dxcZip = Join-Path $PSScriptRoot 'build\dxc.zip'
-  if (-not (Test-Path $dxcZip) -or (Get-FileHash $dxcZip -Algorithm SHA256).Hash -ne $dxcSha256) {
-    Invoke-WebRequest $dxcUrl -OutFile $dxcZip
-    if ((Get-FileHash $dxcZip -Algorithm SHA256).Hash -ne $dxcSha256) { throw 'DXC download does not match the pinned SHA-256.' }
-  }
-  $dxcDir = Join-Path $PSScriptRoot 'build\dxc'
-  if (Test-Path $dxcDir) { Remove-Item $dxcDir -Recurse -Force }
-  Expand-Archive $dxcZip $dxcDir
+  # The pinned DirectX Shader Compiler release; only dxcompiler.dll and its licences are shipped.
+  & "$PSScriptRoot\tools\fetch_dxc.ps1" | Out-Null
+  $dxcDir = Join-Path $PSScriptRoot 'third_party\dxc\release'
 }
 
 $stage = Join-Path $PSScriptRoot "build\stage\$Mod"
@@ -35,18 +31,45 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 $licenses = "$stage\$name\licenses"
 New-Item -ItemType Directory -Force $licenses | Out-Null
 Copy-Item "build\$Mod\$name.addon64" $stage
-Copy-Item "$Mod\config\$name.ini" $stage
+if ($combined) {
+  # FF7RebirthMods.ini: its own section, then each part's shipped ini as it is, with Load=1 after the section's name.
+  $text = @(
+    '; FF7 Rebirth Mods (FF7RebirthMods.addon64): our FINAL FANTASY VII REBIRTH add-ons as one. Each part has its own'
+    '; section below, with the keys of its separate add-on''s ini. Load=0 in a part''s section leaves the part out from'
+    '; the next start. At its first start the add-on takes over the settings in the separate add-ons'' inis next to it'
+    '; (FF7RebirthNpcMotion.ini and the others) and writes ImportedOldInis=1 here, so that happens once.'
+    '[FF7RebirthMods]'
+    '')
+  $parts = [ordered]@{
+    Anisotropic = 'Anisotropic\config\FF7RebirthAnisotropic.ini'
+    FrameLimit = 'FrameLimit\config\FF7RebirthFrameLimit.ini'
+    NpcMotion = 'NpcMotion\config\FF7RebirthNpcMotion.ini'
+    RayTracing = 'RayTracing\FF7RebirthRayTracing.ini'
+    VegetationAndHairFix = 'VegetationAndHairFix\config\FF7RebirthVegetationAndHairFix.ini'
+  }
+  foreach ($part in $parts.Keys) {
+    $lines = [IO.File]::ReadAllLines((Join-Path $PSScriptRoot $parts[$part]))
+    if ($lines[0] -notmatch '^\[.+\]$') { throw "$($parts[$part]) does not start with its section." }
+    $text += $lines[0]
+    $text += '; 1 = this part is loaded, 0 = left out (from the next start).'
+    $text += 'Load=1'
+    $text += $lines[1..($lines.Count - 1)]
+    $text += ''
+  }
+  [IO.File]::WriteAllText("$stage\$name.ini", ($text -join "`r`n"), [Text.Encoding]::ASCII)
+} else {
+  Copy-Item "$Mod\config\$name.ini" $stage
+}
 if ($shipsDxc) {
   Copy-Item "$dxcDir\bin\x64\dxcompiler.dll" "$stage\$name\"
   Copy-Item "$dxcDir\LICENSE-LLVM.txt" "$licenses\dxcompiler-LICENSE-LLVM.txt"
   Copy-Item "$dxcDir\LICENCE-MIT.txt" "$licenses\dxcompiler-LICENSE-MIT.txt"
+  Copy-Item third_party\dxc\LICENSE.TXT "$licenses\dxc-LICENSE.txt"
 }
 Copy-Item LICENSE "$licenses\LICENSE.txt"
 Copy-Item "$Mod\THIRD_PARTY_NOTICES.md" $licenses
 Copy-Item third_party\reshade\LICENSE.md "$licenses\reshade-LICENSE.md"
 Copy-Item third_party\imgui\LICENSE.txt "$licenses\imgui-LICENSE.txt"
-# Only this add-on compiles in DxilHash from the DirectX Shader Compiler sources.
-if ($Mod -eq 'VegetationAndHairFix') { Copy-Item third_party\dxc\LICENSE.TXT "$licenses\dxc-LICENSE.txt" }
 
 New-Item -ItemType Directory -Force dist | Out-Null
 $zip = Join-Path $PSScriptRoot "dist\$name-v$Version.zip"

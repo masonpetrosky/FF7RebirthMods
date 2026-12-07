@@ -1,6 +1,7 @@
-// What every one of our add-ons does the same way, part by part (docs/one-addon.md, step 3b): each part's log lines,
-// settings and keys (common/part.hpp), and the DllMain that registers the add-on with ReShade and loads and unloads
-// its parts. Today each add-on is one part; the combined add-on (step 4) will be all of them in one file.
+// What every one of our add-ons does the same way, part by part (docs/one-addon.md, steps 3b and 4): each part's log
+// lines, settings and keys (common/part.hpp), and the DllMain that registers the add-on with ReShade and loads and
+// unloads its parts: PartsMain for a standalone add-on, one part; CombinedMain for the combined add-on, all five
+// (FF7RebirthMods.addon64, Combined/).
 // The add-on includes <reshade.hpp> before this header, and <imgui.h> before that, with ImTextureID defined: ReShade
 // sets up its overlay functions only when it sees ImGui.
 // SPDX-License-Identifier: MIT
@@ -13,20 +14,27 @@
 #error "include <imgui.h> (with ImTextureID defined) before <reshade.hpp> and common/addon.hpp"
 #endif
 
+#include <filesystem>
 #include <initializer_list>
 #include <iterator>
+#include <string>
+#include <system_error>
+#include <vector>
 
 #include "common/part.hpp"
 
 namespace ff7r {
 
-// What the add-on does for one of its parts as it loads and unloads (PartsMain).
+// What the add-on does for one of its parts as it loads and unloads.
 struct PartEntry {
   Part* part;                             // pointed at the add-on file before `load`
+  const char* title;                      // its name for the player (the combined add-on's overlay and log lines)
   void (*load)(HMODULE module);           // after ReShade's register_addon: reads its settings, registers its events
-                                          // and overlay
-  void (*unload)();                       // before ReShade's unregister_addon, or null
-  void (*unloaded)(bool process_ending);  // after it, or null: puts back what the part changed in the game's memory
+  void (*unload)() = nullptr;             // before ReShade's unregister_addon
+  void (*unloaded)(bool process_ending) = nullptr;  // after it: puts back what the part changed in the game's memory
+  void (*overlay)(reshade::api::effect_runtime* runtime) = nullptr;  // its settings in ReShade's Add-ons tab
+  void (*link)() = nullptr;  // in the combined add-on, before any part loads: points the links it gives
+                             // (common/links.hpp) at its own functions
 };
 
 // Our parts, in the order ReShade loads them as separate add-ons (by file name). Each is defined at the end of its
@@ -39,11 +47,11 @@ extern const PartEntry kRayTracing;
 extern const PartEntry kVegetationAndHairFix;
 }  // namespace parts
 
-// The add-on's DllMain: registers it with ReShade and loads its parts in the order given; at unload, unloads them in
-// the reverse order, unregisters the add-on (which also drops every event it registered) and tells each part it has
-// gone. ReShade unloads its add-ons with the device while the game keeps running (the game creates a device at
-// startup only to destroy it again), so a part puts the game's memory back then for a later load to find it as the
-// game has it; when the process ends (`process_ending`) that is not needed.
+// A standalone add-on's DllMain: registers it with ReShade and loads its parts in the order given, each with its
+// overlay; at unload, unloads them in the reverse order, unregisters the add-on (which also drops every event it
+// registered) and tells each part it has gone. ReShade unloads its add-ons with the device while the game keeps
+// running (the game creates a device at startup only to destroy it again), so a part puts the game's memory back then
+// for a later load to find it as the game has it; when the process ends (`process_ending`) that is not needed.
 inline BOOL PartsMain(HMODULE module, DWORD reason, LPVOID reserved, std::initializer_list<const PartEntry*> parts) {
   switch (reason) {
     case DLL_PROCESS_ATTACH:
@@ -51,14 +59,138 @@ inline BOOL PartsMain(HMODULE module, DWORD reason, LPVOID reserved, std::initia
       for (const PartEntry* entry : parts) {
         entry->part->Locate(module);
         entry->load(module);
+        if (entry->overlay != nullptr) reshade::register_overlay(nullptr, entry->overlay);
       }
       break;
     case DLL_PROCESS_DETACH:
-      for (auto entry = std::rbegin(parts); entry != std::rend(parts); ++entry)
+      for (auto entry = std::rbegin(parts); entry != std::rend(parts); ++entry) {
+        if ((*entry)->overlay != nullptr) reshade::unregister_overlay(nullptr, (*entry)->overlay);
         if ((*entry)->unload != nullptr) (*entry)->unload();
+      }
       reshade::unregister_addon(module);
       for (auto entry = std::rbegin(parts); entry != std::rend(parts); ++entry)
         if ((*entry)->unloaded != nullptr) (*entry)->unloaded(reserved != nullptr);
+      break;
+  }
+  return TRUE;
+}
+
+namespace combined {
+
+// One part of the combined add-on, and why it was left out (empty when it loaded).
+struct Slot {
+  const PartEntry* entry;
+  std::string left_out;
+};
+
+inline std::vector<Slot>& Slots() {
+  static std::vector<Slot> slots;
+  return slots;
+}
+
+// The combined add-on's settings in ReShade's Add-ons tab: each part's under a header of its title, and a line for each
+// part left out.
+inline void DrawOverlay(reshade::api::effect_runtime* runtime) {
+  for (const Slot& slot : Slots()) {
+    ImGui::PushID(slot.entry);
+    if (!slot.left_out.empty())
+      ImGui::TextDisabled("%s: %s", slot.entry->title, slot.left_out.c_str());
+    else if (slot.entry->overlay == nullptr)
+      ImGui::Text("%s: on", slot.entry->title);
+    else if (ImGui::CollapsingHeader(slot.entry->title))
+      slot.entry->overlay(runtime);
+    ImGui::PopID();
+  }
+}
+
+// Writes every key of the part's section in the ini `old` into the part's own ini, over what is there (its comments
+// stay); the count of keys, or -1 when there is no such file.
+inline int TakeOver(const Part& part, const std::filesystem::path& old) {
+  std::error_code ec;
+  if (!std::filesystem::exists(old, ec)) return -1;
+  std::wstring names(32767, L'\0');
+  names.resize(GetPrivateProfileStringW(part.section.c_str(), nullptr, L"", names.data(),
+                                        static_cast<DWORD>(names.size()), old.c_str()));
+  int count = 0;
+  for (size_t at = 0; at < names.size();) {
+    size_t end = names.find(L'\0', at);
+    if (end == std::wstring::npos) end = names.size();
+    const std::wstring name = names.substr(at, end - at);
+    at = end + 1;
+    if (name.empty()) continue;
+    std::wstring value(2048, L'\0');
+    value.resize(GetPrivateProfileStringW(part.section.c_str(), name.c_str(), L"", value.data(), 2048, old.c_str()));
+    part.WriteIniString(name.c_str(), value.c_str());
+    ++count;
+  }
+  return count;
+}
+
+}  // namespace combined
+
+// The combined add-on's DllMain: all parts in one file, with one settings file (`own.file`, each part in its section),
+// one overlay and the links between the parts as calls. At the first start (no ImportedOldInis in the add-on's own
+// section) each part's settings are taken over from its old ini next to the add-on. A part is left out when its
+// section says Load=0 or when its standalone add-on is next to this one (that one keeps it: two would change the game
+// twice). Otherwise loads and unloads as PartsMain.
+inline BOOL CombinedMain(HMODULE module, DWORD reason, LPVOID reserved, Part& own,
+                         std::initializer_list<const PartEntry*> parts) {
+  std::vector<combined::Slot>& slots = combined::Slots();
+  switch (reason) {
+    case DLL_PROCESS_ATTACH: {
+      if (!reshade::register_addon(module)) return FALSE;
+      own.Locate(module);
+      const bool take_over = own.ReadIniString(L"ImportedOldInis", L"").empty();
+      int taken = 0;
+      slots.clear();
+      for (const PartEntry* entry : parts) {
+        Part& part = *entry->part;
+        const std::filesystem::path old_ini = part.file;  // FF7Rebirth<Name>.ini, its standalone add-on's
+        const std::wstring standalone = std::filesystem::path(old_ini).replace_extension(L".addon64").wstring();
+        part.file = own.file;
+        part.Locate(module);
+        if (take_over) {
+          const int keys = combined::TakeOver(part, part.folder / old_ini);
+          if (keys >= 0) {
+            own.Log(reshade::log::level::info, std::string(entry->title) + ": " + std::to_string(keys) +
+                                                   (keys == 1 ? " setting" : " settings") + " taken over from " +
+                                                   old_ini.string() + ".");
+            ++taken;
+          }
+        }
+        combined::Slot slot{entry, {}};
+        std::error_code ec;
+        if (std::filesystem::exists(part.folder / standalone, ec)) {
+          slot.left_out = "left to " + std::filesystem::path(standalone).string() + ", next to this add-on";
+          own.Log(reshade::log::level::warning,
+                  std::string(entry->title) + " is left to " + std::filesystem::path(standalone).string() +
+                      ", which is next to this add-on (two would change the game twice); delete that file to use "
+                      "this add-on's.");
+        } else if (part.ReadIniInt(L"Load", 1) == 0) {
+          slot.left_out = "off (Load=0)";
+          own.Log(reshade::log::level::info, std::string(entry->title) + " is off (Load=0 in its section).");
+        }
+        slots.push_back(slot);
+      }
+      if (take_over) {
+        own.WriteIniInt(L"ImportedOldInis", 1);
+        if (taken == 0) own.Log(reshade::log::level::info, "No settings of the separate add-ons to take over.");
+      }
+      for (const combined::Slot& slot : slots)
+        if (slot.left_out.empty() && slot.entry->link != nullptr) slot.entry->link();
+      for (const combined::Slot& slot : slots)
+        if (slot.left_out.empty()) slot.entry->load(module);
+      reshade::register_overlay(nullptr, combined::DrawOverlay);
+      break;
+    }
+    case DLL_PROCESS_DETACH:
+      reshade::unregister_overlay(nullptr, combined::DrawOverlay);
+      for (auto slot = slots.rbegin(); slot != slots.rend(); ++slot)
+        if (slot->left_out.empty() && slot->entry->unload != nullptr) slot->entry->unload();
+      reshade::unregister_addon(module);
+      for (auto slot = slots.rbegin(); slot != slots.rend(); ++slot)
+        if (slot->left_out.empty() && slot->entry->unloaded != nullptr) slot->entry->unloaded(reserved != nullptr);
+      slots.clear();
       break;
   }
   return TRUE;

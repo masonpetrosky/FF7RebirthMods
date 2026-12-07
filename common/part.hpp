@@ -17,7 +17,7 @@ namespace ff7r {
 // One part's log lines and settings. Each part keeps one for its code (`g_part`); PartsMain points it at the add-on
 // file as the add-on loads. Its settings are FF7Rebirth<Name>.ini next to the add-on, section [<Name>], and its log
 // lines' prefix "[<Name>] ", unless it names a section and prefix of its own (Ray Tracing's, as its ini and tools have
-// them).
+// them). In the combined add-on (CombinedMain) every part's settings are FF7RebirthMods.ini, each in its section.
 struct Part {
   explicit Part(const char* name, const char* own_section = nullptr, const char* own_tag = nullptr)
       : tag(own_tag != nullptr ? own_tag : std::string("[") + name + "] "),
@@ -29,6 +29,8 @@ struct Part {
   std::wstring file;             // the settings' file name
   std::filesystem::path folder;  // the add-on file's folder
   std::filesystem::path ini;     // the settings: `file` in that folder
+  std::filesystem::path files;   // the add-on's own folder of files next to it, named as the settings' file
+                                 // (FF7RebirthNpcMotion\, FF7RebirthMods\): its dxcompiler.dll
 
   // The part is in the add-on file `module`.
   void Locate(HMODULE module) {
@@ -36,6 +38,7 @@ struct Part {
     GetModuleFileNameW(module, path, MAX_PATH);
     folder = std::filesystem::path(path).parent_path();
     ini = folder / file;
+    files = folder / std::filesystem::path(file).stem();
   }
 
   void Log(reshade::log::level level, const std::string& message) const {

@@ -69,6 +69,10 @@ class DxilPatcher {
   bool Initialize(const std::filesystem::path& dll_directory, std::string* error) {
     return dxc_.Initialize(&dll_directory, 1, error);
   }
+  // From the first of the folders that has it.
+  bool Initialize(const std::filesystem::path* folders, size_t count, std::string* error) {
+    return dxc_.Initialize(folders, count, error);
+  }
   bool initialized() const { return dxc_.initialized(); }
   bool validating() const { return dxc_.validating(); }
   const ff7r::Dxc& dxc() const { return dxc_; }

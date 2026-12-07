@@ -4,14 +4,17 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
-**Installed in the game:** FF7RebirthMods e856a9a's Ray Tracing and NPC Motion since 2026-12-06: build 64's code
-(4dc5aec; a768b5d before the move below) and b16491b's NPC Motion through `..\docs\one-addon.md` steps 2-3c (the
-shared `third_party`, each add-on's code a part, DXC's use, the pipeline layouts and the log and ini helpers in the
-shared `common/`), installed for step 3c's check in game, which logged the same reflection and layout lines as build
-64; its log's stamp reads cea737b+ (built from the tree just before that commit). With b16491b's Vegetation and Hair
-Fix (the colour before transparency) and session 103's ini (session 93's form and its last sequence, the guide's A/B
-at the bar), its `DumpFolder` now `captures\one-addon-3c` so a run does not number over session 103's check images.
-Install record and undo: `..\..\README.md` (Projects\README.md, the RayTracing row).
+**Installed in the game:** since 2026-12-06 the combined add-on `FF7RebirthMods.addon64` (`..\docs\one-addon.md` step
+4, `..\Combined\`) in place of the five standalone add-ons: this project is its Ray Tracing part, build 64's code
+(4dc5aec; a768b5d before the move below) as 3c left it, with its settings in `FF7RebirthMods.ini`'s
+`[FF7RebirthRayTracing]` section (taken over from `FF7RebirthRayTracing.ini` at the first start: session 103's ini,
+its `DumpFolder` `captures\one-addon-3c` so a run does not number over session 103's check images); its log's stamp
+reads 980514f+ (built from the tree just before step 4's commit, the same code as that commit's build), each line now
+"[FF7 Rebirth Mods] FF7 Rebirth Ray Tracing: ...". Step 4's check in game at the bar logged the same lines and gave
+the same pictures, frame times and CPU share as the five. NPC Motion and the Vegetation and Hair Fix (the colour
+before transparency) are its parts too, b16491b's code. The five standalone add-ons, their inis and folders as 3c
+installed them are in `..\..\Backups\FF7Rebirth\2026-12-06-before-one-addon-combined\`. Install record and undo:
+`..\..\README.md` (Projects\README.md, the Combined and RayTracing rows).
 
 **In FF7RebirthMods since 2026-12-06:** the former private repository FF7RebirthRayTracing joined it with its history
 (step 1 of `..\docs\one-addon.md`; `/Brepro` builds from both folders the same but for the commit stamp and MSVC's

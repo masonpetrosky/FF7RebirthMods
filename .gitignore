@@ -16,3 +16,5 @@ __pycache__/
 /third_party/dlss/
 # NVIDIA's RTXDI documentation (its Doc folder, NVIDIA's licence), which the ray tracing's ReSTIR follows
 /third_party/rtxdi_docs/
+# DirectX Shader Compiler release (dxc.exe, dxcompiler.dll, licences): tools/fetch_dxc.ps1 downloads it
+/third_party/dxc/release/

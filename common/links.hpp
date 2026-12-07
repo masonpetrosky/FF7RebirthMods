@@ -1,7 +1,9 @@
 // The calls between our add-ons (docs/one-addon.md, step 3a): each a function one add-on exports and another calls.
 // Here are their types, the add-on that gives each, and how a caller finds it: as separate add-ons, in the other
-// add-on's DLL by its file name, once that add-on has loaded. (In the combined add-on, step 4, they will be the parts'
-// own functions.) Each exporting file checks its export against the type here, so the two sides cannot drift apart:
+// add-on's DLL by its file name, once that add-on has loaded. In the combined add-on (step 4) each part fills the
+// links it gives with its own functions before any part loads (PartEntry::link, common/addon.hpp); a part left to its
+// separate add-on is looked for in that file as before. Each exporting file checks its export against the type here,
+// so the two sides cannot drift apart:
 //   static_assert(std::is_same_v<decltype(&FF7NM_CameraCuts), ff7r::links::CameraCutsFn>);
 // Include <windows.h> before this header.
 // SPDX-License-Identifier: MIT

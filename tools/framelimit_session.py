@@ -2,8 +2,9 @@
 
 Start it with the game in front, the party standing still and hands off the controls. It records PresentMon for the
 whole run and presses the add-on's ToggleKey to go through its states in turn, each for S seconds: Limit, TestLimit
-(if the ini has one) and the game's own limit. The installed FF7RebirthFrameLimit.ini needs a ToggleKey; the script
-reads it, TestLimit and Limit from there, and the state the add-on is in from ReShade.log. At the start it takes a
+(if the ini has one) and the game's own limit. The installed ini's [FrameLimit] section (FF7RebirthMods.ini, the
+combined add-on's, unless FF7RebirthFrameLimit.addon64 is installed) needs a ToggleKey; the script reads it, TestLimit
+and Limit from there, and the state the add-on is in from ReShade.log. At the start it takes a
 ReShade screenshot (M6, Page Down) of the measured view.
 
 Then it prints, per state (the first 1.5 s after each switch left out), the frames shown and rendered per second from
@@ -32,18 +33,25 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from perf_session import GAME, GAME_DIR, PRESENTMON, game_in_front, game_running, qpc, qpc_frequency, tap  # noqa: E402
 
 SESSION = "FF7RebirthFrameLimitCheck"
-INI = os.path.join(GAME_DIR, "FF7RebirthFrameLimit.ini")
+# The combined add-on's ini (docs/one-addon.md, step 4), unless the separate add-on is installed, which keeps its own.
+INI = os.path.join(GAME_DIR, "FF7RebirthFrameLimit.ini"
+                   if os.path.exists(os.path.join(GAME_DIR, "FF7RebirthFrameLimit.addon64"))
+                   or not os.path.exists(os.path.join(GAME_DIR, "FF7RebirthMods.ini")) else "FF7RebirthMods.ini")
 LOG = os.path.join(GAME_DIR, "ReShade.log")
 GAME_OPTION = 119.88  # the game's 120 fps option: t.MaxFPS = 120 x 0.999
 SETTLE = 1.5          # seconds left out after each switch
 
 
 def read_ini():
-    values = {}
+    values, section = {}, None
     with open(INI, encoding="utf-8-sig") as f:
         for line in f:
-            m = re.match(r"\s*(\w+)\s*=\s*(-?\d+)", line)
+            m = re.match(r"\s*\[(.+)\]", line)
             if m:
+                section = m.group(1)
+                continue
+            m = re.match(r"\s*(\w+)\s*=\s*(-?\d+)", line)
+            if m and section == "FrameLimit":
                 values[m.group(1)] = int(m.group(2))
     return values
 

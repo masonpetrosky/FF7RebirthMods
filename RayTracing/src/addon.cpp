@@ -1305,7 +1305,7 @@ void Initialize() {
   g_ao_strength = std::clamp(g_part.ReadIniFloat(L"AoStrength", 1.0f), 0.0f, 1.0f);
   g_ao_power = std::clamp(g_part.ReadIniFloat(L"AoPower", 1.0f), 0.1f, 8.0f);
   // NPC Motion and the Vegetation and Hair Fix ship dxcompiler.dll in their folders.
-  const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
+  const fs::path dll_dirs[] = {g_part.files, dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error)) {
     char sun[512];
@@ -1442,7 +1442,15 @@ void Unloaded(bool) {
   if (g_adapter != nullptr) g_adapter->Release();
 }
 
+// In the combined add-on, NPC Motion's call for the specular hit distance comes here directly.
+void Link() { ff7r::links::SpecularHitDistance().fn = &FF7RT_SpecularHitDistance; }
+
 }  // namespace
 }  // namespace ff7rt::addon
 
-constinit const ff7r::PartEntry ff7r::parts::kRayTracing{&g_part, Load, Unload, Unloaded};
+constinit const ff7r::PartEntry ff7r::parts::kRayTracing{.part = &g_part,
+                                                         .title = "Ray Tracing",
+                                                         .load = ff7rt::addon::Load,
+                                                         .unload = ff7rt::addon::Unload,
+                                                         .unloaded = ff7rt::addon::Unloaded,
+                                                         .link = ff7rt::addon::Link};
