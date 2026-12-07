@@ -209,35 +209,40 @@ shader(kGiFacing ../tests/gi_reference.hlsl cs_6_5 Facing FACING=1)  # which fac
 shader(kGiOurDepth ../tests/gi_reference.hlsl cs_6_5 OurDepth OUR_DEPTH=1)  # a depth our scene fits (the scene's fit)
 shader(kGiAbove ../tests/gi_reference.hlsl cs_6_5 Above ABOVE=1)  # our environment on a grid, straight down or up
 
-# The ReShade add-on (stage 2: ray-traced sun shadows), with a version resource for ReShade's add-on list. A module
-# (a DLL only loaded, never linked against): it exports nothing, so as a shared library its import library would
-# never be written and every build would link it again.
 # dxcompiler.dll's reflection, disassembler and assembler, with the open-source DXIL hash that signs what it assembles
 # (src/shader_reflection.cpp): one library for the add-on and the tests that recognize or patch the game's shaders.
 add_library(ff7rt_dxc STATIC src/shader_reflection.cpp ../third_party/dxc/DxilHash.cpp)
 target_include_directories(ff7rt_dxc PUBLIC src PRIVATE ../third_party/dxc)
 
-configure_file(src/version.rc.in version.rc @ONLY)
-add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
+# The add-on's code as a part (FF7RebirthMods' docs/one-addon.md, step 3b): an object library, every object kept, for
+# this add-on and the combined one; what links it gets the shared headers.
+add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
             src/addon_overlay.cpp src/frame_capture.cpp
             src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/screen_probes.cpp
             src/reflections.cpp
-            ${CMAKE_CURRENT_BINARY_DIR}/version.rc
             ${SHADER_HEADERS})
-target_include_directories(FF7RebirthRayTracing PRIVATE src .. ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR} ../third_party/reshade ../third_party/imgui)
+target_include_directories(RayTracingPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR}
+                           PUBLIC ../third_party/reshade ../third_party/imgui)
 # build_info.h: the commit the add-on is built from, for its log (cmake/build_info.cmake, run at every build).
 add_custom_target(build_info
   COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/build_info.h
           -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_info.cmake
   BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/build_info.h)
-add_dependencies(FF7RebirthRayTracing build_info)
-target_link_libraries(FF7RebirthRayTracing PRIVATE d3d12 ff7rt_dxc)
+add_dependencies(RayTracingPart build_info)
+target_link_libraries(RayTracingPart PUBLIC d3d12 ff7rt_dxc)
+
+# The ReShade add-on on its own: the part and its DllMain, with a version resource for ReShade's add-on list. A module:
+# a DLL only loaded, never linked against, so no import library is made for it.
+configure_file(src/version.rc.in version.rc @ONLY)
+add_library(FF7RebirthRayTracing MODULE src/dll_main.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
+target_link_libraries(FF7RebirthRayTracing PRIVATE RayTracingPart)
 set_target_properties(FF7RebirthRayTracing PROPERTIES SUFFIX ".addon64")
 # Symbols for profiles of the installed build (FF7RebirthMods' tools/cpu_symbols.py): build\FF7RebirthRayTracing.pdb.
 # The code is the same as without them (/OPT:REF and /OPT:ICF, which /DEBUG would turn off, kept), and the binary names
 # the PDB without its folder.
+target_compile_options(RayTracingPart PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
 target_compile_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
 target_link_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBUG;/PDBALTPATH:%_PDB%;/OPT:REF;/OPT:ICF>")
 

@@ -30,9 +30,10 @@
 
 #include "addon_state.hpp"
 #include "build_info.h"
+#include "common/addon.hpp"
+#include "common/links.hpp"
 #include "gpu_crash.hpp"
 #include "scene_fit.hpp"
-#include "common/links.hpp"
 
 namespace ff7rt::addon {
 
@@ -1424,52 +1425,57 @@ extern "C" __declspec(dllexport) int FF7RT_SpecularHitDistance(void** texture, u
 }
 static_assert(std::is_same_v<decltype(&FF7RT_SpecularHitDistance), ff7r::links::SpecularHitDistanceFn>);
 
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
-  switch (reason) {
-    case DLL_PROCESS_ATTACH:
-      if (!reshade::register_addon(module)) return FALSE;
-      Initialize(module);
-      ff7rt::Descriptors::RegisterEvents();
-      reshade::register_event<reshade::addon_event::create_device>(OnCreateDevice);
-      reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
-      reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
-      reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
-      reshade::register_event<reshade::addon_event::destroy_pipeline>(OnDestroyPipeline);
-      reshade::register_event<reshade::addon_event::init_command_list>(OnInitCommandList);
-      reshade::register_event<reshade::addon_event::destroy_command_list>(OnDestroyCommandList);
-      reshade::register_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
-      reshade::register_event<reshade::addon_event::close_command_list>(OnCloseCommandList);
-      reshade::register_event<reshade::addon_event::execute_command_list>(OnExecuteCommandList);
-      reshade::register_event<reshade::addon_event::bind_pipeline>(OnBindPipeline);
-      reshade::register_event<reshade::addon_event::bind_descriptor_tables>(OnBindDescriptorTables);
-      reshade::register_event<reshade::addon_event::push_descriptors>(OnPushDescriptors);
-      reshade::register_event<reshade::addon_event::push_constants>(OnPushConstants);
-      reshade::register_event<reshade::addon_event::dispatch>(OnDispatch);
-      reshade::register_event<reshade::addon_event::dispatch_mesh>(OnDispatchMesh);
-      reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(OnDrawOrDispatchIndirect);
-      reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
-      reshade::register_event<reshade::addon_event::draw>(OnDraw);
-      reshade::register_event<reshade::addon_event::bind_pipeline_states>(OnBindPipelineStates);
-      reshade::register_event<reshade::addon_event::bind_viewports>(OnBindViewports);
-      reshade::register_event<reshade::addon_event::bind_scissor_rects>(OnBindScissorRects);
-      reshade::register_event<reshade::addon_event::end_render_pass>(OnEndRenderPass);
-      reshade::register_event<reshade::addon_event::bind_vertex_buffers>(OnBindVertexBuffers);
-      reshade::register_event<reshade::addon_event::bind_index_buffer>(OnBindIndexBuffer);
-      reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(
-          OnBindRenderTargetsAndDepthStencil);
-      reshade::register_event<reshade::addon_event::begin_render_pass>(OnBeginRenderPass);
-      reshade::register_event<reshade::addon_event::barrier>(OnBarrier);
-      reshade::register_event<reshade::addon_event::present>(OnPresent);
-      reshade::register_event<reshade::addon_event::reshade_overlay>(OnReshadeOverlay);
-      break;
-    case DLL_PROCESS_DETACH:
-      reshade::unregister_event<reshade::addon_event::create_device>(OnCreateDevice);
-      reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
-      reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
-      ff7rt::Descriptors::UnregisterEvents();
-      reshade::unregister_addon(module);
-      if (g_adapter != nullptr) g_adapter->Release();
-      break;
-  }
-  return TRUE;
+namespace ff7rt::addon {
+namespace {
+
+void Load(HMODULE module) {
+  Initialize(module);
+  ff7rt::Descriptors::RegisterEvents();
+  reshade::register_event<reshade::addon_event::create_device>(OnCreateDevice);
+  reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
+  reshade::register_event<reshade::addon_event::destroy_pipeline>(OnDestroyPipeline);
+  reshade::register_event<reshade::addon_event::init_command_list>(OnInitCommandList);
+  reshade::register_event<reshade::addon_event::destroy_command_list>(OnDestroyCommandList);
+  reshade::register_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
+  reshade::register_event<reshade::addon_event::close_command_list>(OnCloseCommandList);
+  reshade::register_event<reshade::addon_event::execute_command_list>(OnExecuteCommandList);
+  reshade::register_event<reshade::addon_event::bind_pipeline>(OnBindPipeline);
+  reshade::register_event<reshade::addon_event::bind_descriptor_tables>(OnBindDescriptorTables);
+  reshade::register_event<reshade::addon_event::push_descriptors>(OnPushDescriptors);
+  reshade::register_event<reshade::addon_event::push_constants>(OnPushConstants);
+  reshade::register_event<reshade::addon_event::dispatch>(OnDispatch);
+  reshade::register_event<reshade::addon_event::dispatch_mesh>(OnDispatchMesh);
+  reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(OnDrawOrDispatchIndirect);
+  reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
+  reshade::register_event<reshade::addon_event::draw>(OnDraw);
+  reshade::register_event<reshade::addon_event::bind_pipeline_states>(OnBindPipelineStates);
+  reshade::register_event<reshade::addon_event::bind_viewports>(OnBindViewports);
+  reshade::register_event<reshade::addon_event::bind_scissor_rects>(OnBindScissorRects);
+  reshade::register_event<reshade::addon_event::end_render_pass>(OnEndRenderPass);
+  reshade::register_event<reshade::addon_event::bind_vertex_buffers>(OnBindVertexBuffers);
+  reshade::register_event<reshade::addon_event::bind_index_buffer>(OnBindIndexBuffer);
+  reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(
+      OnBindRenderTargetsAndDepthStencil);
+  reshade::register_event<reshade::addon_event::begin_render_pass>(OnBeginRenderPass);
+  reshade::register_event<reshade::addon_event::barrier>(OnBarrier);
+  reshade::register_event<reshade::addon_event::present>(OnPresent);
+  reshade::register_event<reshade::addon_event::reshade_overlay>(OnReshadeOverlay);
 }
+
+void Unload() {
+  reshade::unregister_event<reshade::addon_event::create_device>(OnCreateDevice);
+  reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
+  ff7rt::Descriptors::UnregisterEvents();
+}
+
+void Unloaded(bool) {
+  if (g_adapter != nullptr) g_adapter->Release();
+}
+
+}  // namespace
+}  // namespace ff7rt::addon
+
+constinit const ff7r::PartEntry ff7r::parts::kRayTracing{nullptr, Load, Unload, Unloaded};

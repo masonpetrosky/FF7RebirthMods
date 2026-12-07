@@ -39,11 +39,6 @@
 #include "pipeline_recipe.hpp"
 #include "soft_edges.hpp"
 
-extern "C" __declspec(dllexport) const char* NAME = "FF7 Rebirth Vegetation and Hair Fix";
-extern "C" __declspec(dllexport) const char* DESCRIPTION =
-    "Removes the dithered (screen-door) transparency of trees, grass and other foliage in FINAL FANTASY VII "
-    "REBIRTH so DLSS, DLAA and FSR resolve it cleanly, and gives hair and fur soft, blended edges.";
-
 using namespace reshade::api;
 
 namespace {
@@ -228,7 +223,7 @@ int64_t NowMs() {
 }
 
 using ff7r::KeyPressed;
-using ff7r::Log;
+ff7r::Part g_part("VegetationAndHairFix");  // its log lines and settings
 
 std::string HashName(uint32_t hash) {
   char buf[16];
@@ -243,8 +238,7 @@ std::wstring Widen(const char* s) { return std::wstring(s, s + strlen(s)); }
 
 std::wstring ReadIniString(const char* key, const wchar_t* fallback) {
   wchar_t buf[64];
-  const ff7r::Addon& addon = ff7r::ThisAddon();
-  GetPrivateProfileStringW(addon.section.c_str(), Widen(key).c_str(), fallback, buf, 64, addon.ini.c_str());
+  GetPrivateProfileStringW(g_part.section.c_str(), Widen(key).c_str(), fallback, buf, 64, g_part.ini.c_str());
   return buf;
 }
 
@@ -265,8 +259,7 @@ float ReadIniFloat(const char* key, float fallback) {
 }
 
 void WriteIni(const char* key, const std::wstring& value) {
-  const ff7r::Addon& addon = ff7r::ThisAddon();
-  WritePrivateProfileStringW(addon.section.c_str(), Widen(key).c_str(), value.c_str(), addon.ini.c_str());
+  WritePrivateProfileStringW(g_part.section.c_str(), Widen(key).c_str(), value.c_str(), g_part.ini.c_str());
 }
 
 bool HasIniKey(const char* key) { return !ReadIniString(key, L"").empty(); }
@@ -303,7 +296,8 @@ void ImportOldSettings(const fs::path& dir) {
   for (const auto& [key, old_key] : keys)
     if (const std::wstring value = read_old(old_key); !value.empty()) WriteIni(key, value);
   WriteIni("ImportedOldSettings", L"1");
-  Log(reshade::log::level::info, "Took over the settings in " + old_ini.filename().string() + " (this add-on's former name).");
+  g_part.Log(reshade::log::level::info,
+             "Took over the settings in " + old_ini.filename().string() + " (this add-on's former name).");
 }
 
 void WriteIniFloat(const char* key, float value) {
@@ -397,11 +391,12 @@ void OpenCache() {
 void InitPatcher() {
   g_patcher = new vegfix::DxilPatcher();
   if (!g_patcher->Initialize(g_data_dir, &g_patcher_error)) {
-    Log(reshade::log::level::error, "Shader patching disabled: " + g_patcher_error);
+    g_part.Log(reshade::log::level::error, "Shader patching disabled: " + g_patcher_error);
     g_patcher_failed = true;
     return;
   }
-  Log(reshade::log::level::info, g_patcher->validating() ? "Patcher ready (validating with dxil.dll)." : "Patcher ready.");
+  g_part.Log(reshade::log::level::info,
+             g_patcher->validating() ? "Patcher ready (validating with dxil.dll)." : "Patcher ready.");
 }
 
 // Returns the patched replacement for a pixel shader, or null if it should be left alone.
@@ -435,7 +430,7 @@ ShaderCode GetPatchedShader(uint32_t hash, const void* code, size_t size, Group 
         break;
       case vegfix::PatchResult::kFailed:
         ++g_patch_failures;
-        Log(reshade::log::level::warning, "Could not patch pixel shader " + HashName(hash) + ": " + error);
+        g_part.Log(reshade::log::level::warning, "Could not patch pixel shader " + HashName(hash) + ": " + error);
         break;
     }
   }
@@ -489,11 +484,12 @@ ShaderCode GetFringeShader(uint32_t hash, const void* code, size_t size, const v
         break;
       }
       case vegfix::PatchResult::kNotApplicable:
-        Log(reshade::log::level::info, "No soft edges for pixel shader " + HashName(hash) + ": " + error);
+        g_part.Log(reshade::log::level::info, "No soft edges for pixel shader " + HashName(hash) + ": " + error);
         break;
       case vegfix::PatchResult::kFailed:
         ++g_fringe_failures;
-        Log(reshade::log::level::warning, "Could not make the soft-edge variant of pixel shader " + HashName(hash) + ": " + error);
+        g_part.Log(reshade::log::level::warning,
+                   "Could not make the soft-edge variant of pixel shader " + HashName(hash) + ": " + error);
         break;
     }
   }
@@ -625,7 +621,7 @@ void WriteTrace() {
         << "\n";
   }
   g_last_trace_file = name;
-  Log(reshade::log::level::info, "Wrote draw trace " + (dir / name).string());
+  g_part.Log(reshade::log::level::info, "Wrote draw trace " + (dir / name).string());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -718,7 +714,8 @@ pipeline CreateFringePipeline(const Job& job) {
   pipeline fringe = {0};
   if (!job.dev->create_pipeline(recipe.layout(), recipe.count(), recipe.data(), &fringe)) {
     ++g_fringe_failures;
-    Log(reshade::log::level::warning, "Failed to create the soft-edge pipeline for pixel shader " + HashName(job.ps_hash));
+    g_part.Log(reshade::log::level::warning,
+               "Failed to create the soft-edge pipeline for pixel shader " + HashName(job.ps_hash));
     return {0};
   }
   return fringe;
@@ -752,7 +749,8 @@ void ProcessJob(Job& job) {
     ps->code_size = replacement->size();
     if (!job.dev->create_pipeline(job.recipe->layout(), job.recipe->count(), job.recipe->data(), &clone)) {
       ++g_clone_failures;
-      Log(reshade::log::level::warning, "Failed to create patched pipeline for pixel shader " + HashName(job.ps_hash));
+      g_part.Log(reshade::log::level::warning,
+                 "Failed to create patched pipeline for pixel shader " + HashName(job.ps_hash));
       return;
     }
   }
@@ -821,7 +819,7 @@ void WorkerMain() {
   // Hold a reference to this module so it cannot be unloaded while the worker runs; released on exit.
   HMODULE self = nullptr;
   GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&WorkerMain), &self);
-  Log(reshade::log::level::info, "Worker thread started.");
+  g_part.Log(reshade::log::level::info, "Worker thread started.");
   size_t processed = 0;
   size_t reported = 0;
   int64_t reported_ms = 0;
@@ -830,10 +828,11 @@ void WorkerMain() {
     if (processed != reported && g_queue_size == 0 && NowMs() - reported_ms >= 30000) {
       reported = processed;
       reported_ms = NowMs();
-      Log(reshade::log::level::info, std::to_string(processed) + " pipelines processed: " +
-                                         std::to_string(g_source_count[kCharacters].load()) + " character and " +
-                                         std::to_string(g_source_count[kScenery].load()) + " scenery pipelines dithered, " +
-                                         std::to_string(g_clone_count.load()) + " patched pipelines live.");
+      g_part.Log(reshade::log::level::info,
+                 std::to_string(processed) +
+                     " pipelines processed: " + std::to_string(g_source_count[kCharacters].load()) + " character and " +
+                     std::to_string(g_source_count[kScenery].load()) + " scenery pipelines dithered, " +
+                     std::to_string(g_clone_count.load()) + " patched pipelines live.");
     }
     Job job;
     {
@@ -855,7 +854,7 @@ void WorkerMain() {
     g_job_cv.notify_all();  // ForgetDevice may be waiting for this job
     ++processed;
   }
-  Log(reshade::log::level::info, "Worker thread stopped.");
+  g_part.Log(reshade::log::level::info, "Worker thread stopped.");
   FreeLibraryAndExitThread(self, 0);
 }
 
@@ -904,8 +903,8 @@ void ApplyOptions(Group group, const vegfix::PatchOptions& options) {
     }
   }
   for (auto& job : jobs) EnqueueJob(std::move(job));
-  Log(reshade::log::level::info,
-      "Rebuilding " + std::to_string(jobs.size()) + " " + kGroupNames[group] + " pipelines with new settings.");
+  g_part.Log(reshade::log::level::info,
+             "Rebuilding " + std::to_string(jobs.size()) + " " + kGroupNames[group] + " pipelines with new settings.");
 }
 
 // Switches to new fringe options and rebuilds the character pipelines' fringe pipelines with them.
@@ -1407,15 +1406,16 @@ void OnInitDevice(device* device) {
     if (GetModuleHandleW(old) == nullptr || g_old_version_loaded != nullptr) continue;
     g_old_version_loaded = old;
     const std::string name = fs::path(old).stem().string();
-    Log(reshade::log::level::warning, name + ".addon64, this add-on's former name, is installed too. Delete it, " + name +
-                                          ".ini and the " + name + " folder.");
+    g_part.Log(reshade::log::level::warning, name +
+                                                 ".addon64, this add-on's former name, is installed too. Delete it, " +
+                                                 name + ".ini and the " + name + " folder.");
   }
   if (g_soft == nullptr && device->get_api() == device_api::d3d12) {
     auto* soft = new vegfix::SoftEdges();
     if (soft->Initialize(reinterpret_cast<ID3D12Device*>(device->get_native()), &g_soft_error)) {
       g_soft = soft;
     } else {
-      Log(reshade::log::level::error, "Soft edges disabled: " + g_soft_error);
+      g_part.Log(reshade::log::level::error, "Soft edges disabled: " + g_soft_error);
       delete soft;
     }
   }
@@ -1500,12 +1500,14 @@ void SoftEdgesHousekeeping(command_queue* queue) {
   g_composites_shown = composites;
   if (composites != 0 && !logged_blend) {
     logged_blend = true;
-    Log(reshade::log::level::info, "Soft edges: " + std::to_string(fringe_draws) + " fringe draws, blended after the fog pass (" +
-                                       std::to_string(g_soft->width()) + "x" + std::to_string(g_soft->height()) + ").");
+    g_part.Log(reshade::log::level::info,
+               "Soft edges: " + std::to_string(fringe_draws) + " fringe draws, blended after the fog pass (" +
+                   std::to_string(g_soft->width()) + "x" + std::to_string(g_soft->height()) + ").");
   }
   frames_without_blend = fringe_draws != 0 && composites == 0 ? frames_without_blend + 1 : 0;
   if (frames_without_blend == 600)
-    Log(reshade::log::level::warning, "Soft edges: fringe drawn for 600 frames without a fog pass to blend it after.");
+    g_part.Log(reshade::log::level::warning,
+               "Soft edges: fringe drawn for 600 frames without a fog pass to blend it after.");
   const uint64_t largest = g_frame_largest.exchange(0);
   if (g_soft == nullptr) return;
   const uint64_t frame = g_frame.load();
@@ -1695,9 +1697,8 @@ void OnOverlay(effect_runtime*) {
   }
 }
 
-void Initialize(HMODULE module) {
-  ff7r::InitAddon(module, "VegetationAndHairFix");
-  const fs::path& dir = ff7r::ThisAddon().folder;
+void Initialize() {
+  const fs::path& dir = g_part.folder;
   g_data_dir = dir / "FF7RebirthVegetationAndHairFix";
   ImportOldSettings(dir);
   LoadConfig();
@@ -1710,7 +1711,7 @@ void Initialize(HMODULE module) {
            g_options[kScenery].threshold, g_options[kScenery].dither_strength, g_options[kCharacters].threshold,
            g_options[kCharacters].dither_strength, g_config.soft_edges ? "on" : "off", g_config.soft_softness,
            g_unpatchable.size(), g_overrides.size());
-  Log(reshade::log::level::info, summary);
+  g_part.Log(reshade::log::level::info, summary);
 }
 
 }  // namespace
@@ -1741,47 +1742,45 @@ extern "C" __declspec(dllexport) int FF7VH_ColorBeforeSoftEdges(int format, void
 }
 static_assert(std::is_same_v<decltype(&FF7VH_ColorBeforeSoftEdges), ff7r::links::ColorBeforeSoftEdgesFn>);
 
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
-  switch (reason) {
-    case DLL_PROCESS_ATTACH:
-      if (!reshade::register_addon(module)) return FALSE;
-      Initialize(module);
-      reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
-      reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
-      reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
-      reshade::register_event<reshade::addon_event::destroy_pipeline>(OnDestroyPipeline);
-      reshade::register_event<reshade::addon_event::bind_pipeline>(OnBindPipeline);
-      reshade::register_event<reshade::addon_event::draw>(OnDraw);
-      reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
-      reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(OnDrawIndirect);
-      reshade::register_event<reshade::addon_event::init_command_list>(OnInitCommandList);
-      reshade::register_event<reshade::addon_event::destroy_command_list>(OnDestroyCommandList);
-      reshade::register_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
-      reshade::register_event<reshade::addon_event::close_command_list>(OnCloseCommandList);
-      reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnBindRenderTargets);
-      reshade::register_event<reshade::addon_event::bind_pipeline_states>(OnBindPipelineStates);
-      reshade::register_event<reshade::addon_event::bind_descriptor_tables>(OnBindDescriptorTables);
-      reshade::register_event<reshade::addon_event::push_descriptors>(OnPushDescriptors);
-      reshade::register_event<reshade::addon_event::push_constants>(OnPushConstants);
-      reshade::register_event<reshade::addon_event::barrier>(OnBarrier);
-      reshade::register_event<reshade::addon_event::dispatch>(OnDispatch);
-      reshade::register_event<reshade::addon_event::copy_resource>(OnCopyResource);
-      reshade::register_event<reshade::addon_event::copy_buffer_region>(OnCopyBufferRegion);
-      reshade::register_event<reshade::addon_event::copy_buffer_to_texture>(OnCopyBufferToTexture);
-      reshade::register_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
-      reshade::register_event<reshade::addon_event::copy_texture_to_buffer>(OnCopyTextureToBuffer);
-      reshade::register_event<reshade::addon_event::resolve_texture_region>(OnResolveTextureRegion);
-      reshade::register_event<reshade::addon_event::clear_depth_stencil_view>(OnClearDepthStencil);
-      reshade::register_event<reshade::addon_event::clear_render_target_view>(OnClearRenderTarget);
-      reshade::register_event<reshade::addon_event::clear_unordered_access_view_uint>(OnClearUavUint);
-      reshade::register_event<reshade::addon_event::clear_unordered_access_view_float>(OnClearUavFloat);
-      reshade::register_event<reshade::addon_event::present>(OnPresent);
-      reshade::register_overlay(nullptr, OnOverlay);
-      break;
-    case DLL_PROCESS_DETACH:
-      reshade::unregister_overlay(nullptr, OnOverlay);
-      reshade::unregister_addon(module);
-      break;
-  }
-  return TRUE;
+namespace {
+
+void Load(HMODULE) {
+  Initialize();
+  reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
+  reshade::register_event<reshade::addon_event::destroy_pipeline>(OnDestroyPipeline);
+  reshade::register_event<reshade::addon_event::bind_pipeline>(OnBindPipeline);
+  reshade::register_event<reshade::addon_event::draw>(OnDraw);
+  reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
+  reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(OnDrawIndirect);
+  reshade::register_event<reshade::addon_event::init_command_list>(OnInitCommandList);
+  reshade::register_event<reshade::addon_event::destroy_command_list>(OnDestroyCommandList);
+  reshade::register_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
+  reshade::register_event<reshade::addon_event::close_command_list>(OnCloseCommandList);
+  reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnBindRenderTargets);
+  reshade::register_event<reshade::addon_event::bind_pipeline_states>(OnBindPipelineStates);
+  reshade::register_event<reshade::addon_event::bind_descriptor_tables>(OnBindDescriptorTables);
+  reshade::register_event<reshade::addon_event::push_descriptors>(OnPushDescriptors);
+  reshade::register_event<reshade::addon_event::push_constants>(OnPushConstants);
+  reshade::register_event<reshade::addon_event::barrier>(OnBarrier);
+  reshade::register_event<reshade::addon_event::dispatch>(OnDispatch);
+  reshade::register_event<reshade::addon_event::copy_resource>(OnCopyResource);
+  reshade::register_event<reshade::addon_event::copy_buffer_region>(OnCopyBufferRegion);
+  reshade::register_event<reshade::addon_event::copy_buffer_to_texture>(OnCopyBufferToTexture);
+  reshade::register_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
+  reshade::register_event<reshade::addon_event::copy_texture_to_buffer>(OnCopyTextureToBuffer);
+  reshade::register_event<reshade::addon_event::resolve_texture_region>(OnResolveTextureRegion);
+  reshade::register_event<reshade::addon_event::clear_depth_stencil_view>(OnClearDepthStencil);
+  reshade::register_event<reshade::addon_event::clear_render_target_view>(OnClearRenderTarget);
+  reshade::register_event<reshade::addon_event::clear_unordered_access_view_uint>(OnClearUavUint);
+  reshade::register_event<reshade::addon_event::clear_unordered_access_view_float>(OnClearUavFloat);
+  reshade::register_event<reshade::addon_event::present>(OnPresent);
+  reshade::register_overlay(nullptr, OnOverlay);
 }
+
+void Unload() { reshade::unregister_overlay(nullptr, OnOverlay); }
+
+}  // namespace
+
+constinit const ff7r::PartEntry ff7r::parts::kVegetationAndHairFix{&g_part, Load, Unload, nullptr};

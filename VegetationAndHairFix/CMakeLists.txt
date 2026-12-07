@@ -37,13 +37,20 @@ shader(kSoftDownsample soft_edges.hlsl cs_6_0 Downsample)
 shader(kSoftComposite soft_edges.hlsl cs_6_0 Composite)
 shader(kSoftSnapshot soft_edges.hlsl cs_6_0 Snapshot)
 
-# The ReShade add-on, with a version resource for ReShade's add-on list.
+# The add-on's code as a part (docs/one-addon.md, step 3b): an object library, every object kept, for this add-on and
+# the combined one; what links it gets the shared headers.
+add_library(VegetationAndHairFixPart OBJECT src/addon.cpp src/dxil_patcher.cpp src/pipeline_recipe.cpp src/soft_edges.cpp
+  ${SHADER_HEADERS})
+target_include_directories(VegetationAndHairFixPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR}
+  PUBLIC ../third_party/reshade ../third_party/imgui)
+target_compile_options(VegetationAndHairFixPart PRIVATE ${WARNINGS})
+target_link_libraries(VegetationAndHairFixPart PUBLIC dxilhash d3d12)
+
+# The ReShade add-on on its own: the part and its DllMain, with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
-add_library(FF7RebirthVegetationAndHairFix SHARED src/addon.cpp src/dxil_patcher.cpp src/pipeline_recipe.cpp src/soft_edges.cpp
-  ${SHADER_HEADERS} ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
-target_include_directories(FF7RebirthVegetationAndHairFix PRIVATE src .. ${SHADER_DIR} ../third_party/reshade ../third_party/imgui)
+add_library(FF7RebirthVegetationAndHairFix SHARED src/dll_main.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
 target_compile_options(FF7RebirthVegetationAndHairFix PRIVATE ${WARNINGS})
-target_link_libraries(FF7RebirthVegetationAndHairFix PRIVATE dxilhash d3d12)
+target_link_libraries(FF7RebirthVegetationAndHairFix PRIVATE VegetationAndHairFixPart)
 set_target_properties(FF7RebirthVegetationAndHairFix PROPERTIES SUFFIX ".addon64")
 
 # Offline patcher, for testing the shader patch against dumped shaders.

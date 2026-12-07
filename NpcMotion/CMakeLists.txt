@@ -35,13 +35,19 @@ endfunction()
 shader(kRrGuides rr_guides.hlsl cs_6_0 Guides)
 shader(kRrShowGuide rr_guides.hlsl cs_6_0 ShowGuide)
 
-# The ReShade add-on, with a version resource for ReShade's add-on list.
+# The add-on's code as a part (docs/one-addon.md, step 3b): an object library, every object kept, for this add-on and
+# the combined one; what links it gets the shared headers.
+add_library(NpcMotionPart OBJECT src/addon.cpp src/descriptors.cpp src/dlss_probe.cpp src/ray_reconstruction.cpp
+  src/shader_reflection.cpp ${SHADER_HEADERS})
+target_include_directories(NpcMotionPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR}
+  PUBLIC ../third_party/reshade ../third_party/imgui)
+target_include_directories(NpcMotionPart SYSTEM PRIVATE ${DLSS_SDK_DIR}/include)
+target_link_libraries(NpcMotionPart PUBLIC d3d12 dxgi dxguid version)
+
+# The ReShade add-on on its own: the part and its DllMain, with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
-add_library(FF7RebirthNpcMotion SHARED src/addon.cpp src/descriptors.cpp src/dlss_probe.cpp src/ray_reconstruction.cpp
-  src/shader_reflection.cpp ${SHADER_HEADERS} ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
-target_include_directories(FF7RebirthNpcMotion PRIVATE src .. ${SHADER_DIR} ../third_party/reshade ../third_party/imgui)
-target_include_directories(FF7RebirthNpcMotion SYSTEM PRIVATE ${DLSS_SDK_DIR}/include)
-target_link_libraries(FF7RebirthNpcMotion PRIVATE d3d12 dxgi dxguid version)
+add_library(FF7RebirthNpcMotion SHARED src/dll_main.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
+target_link_libraries(FF7RebirthNpcMotion PRIVATE NpcMotionPart)
 
 # Offline check of Ray Reconstruction's path on this PC (D3D12 debug layer, NGX initialised like the game's, the game's
 # own nvngx_dlssd.dll): rr_test.exe <the game's Win64 folder> <scratch folder>.

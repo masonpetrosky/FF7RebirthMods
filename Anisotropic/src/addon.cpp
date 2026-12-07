@@ -31,10 +31,6 @@
 
 #include "common/addon.hpp"
 
-extern "C" __declspec(dllexport) const char* NAME = "FF7 Rebirth Anisotropic Filtering";
-extern "C" __declspec(dllexport) const char* DESCRIPTION =
-    "Raises the anisotropic filtering of FINAL FANTASY VII REBIRTH's textures from the game's fixed 4x to 16x.";
-
 using namespace reshade::api;
 
 namespace {
@@ -61,9 +57,7 @@ std::atomic<uint32_t> g_changed{0};             // anisotropic samplers given th
 std::atomic<uint32_t> g_other{0};               // samplers without anisotropic filtering, left alone
 std::atomic<uint32_t> g_static{0};              // anisotropic static samplers in the root signatures created
 
-using ff7r::Log;
-using ff7r::ReadIniInt;
-using ff7r::WriteIniInt;
+ff7r::Part g_part("Anisotropic");  // its log lines and settings
 
 // D3D12_ANISOTROPIC_FILTERING_BIT: set in every anisotropic filter, with or without comparison or min/max reduction.
 bool IsAnisotropic(filter_mode filter) { return (static_cast<uint32_t>(filter) & 0x40) != 0; }
@@ -106,8 +100,8 @@ bool OnCreateSampler(device*, sampler_desc& desc) {
   // At 1x the game has turned anisotropic filtering off for the sampler.
   const bool change = g_level > 0 && desc.max_anisotropy >= 2.0f && desc.max_anisotropy != static_cast<float>(g_level);
   if (first)
-    Log(reshade::log::level::info,
-        "The game asked for " + Describe(key) + (change ? "; set to " + LevelName(g_level) + "." : "; left alone."));
+    g_part.Log(reshade::log::level::info, "The game asked for " + Describe(key) +
+                                              (change ? "; set to " + LevelName(g_level) + "." : "; left alone."));
   if (!change) return false;
   desc.max_anisotropy = static_cast<float>(g_level);
   ++g_changed;
@@ -130,7 +124,8 @@ void OnInitPipelineLayout(device*, uint32_t param_count, const pipeline_layout_p
     }
   }
   if (found != 0 && g_static.fetch_add(found) == 0)
-    Log(reshade::log::level::info, "Root signatures carry anisotropic static samplers too; they get the same level.");
+    g_part.Log(reshade::log::level::info,
+               "Root signatures carry anisotropic static samplers too; they get the same level.");
 }
 
 void OnOverlay(effect_runtime*) {
@@ -139,7 +134,7 @@ void OnOverlay(effect_runtime*) {
     for (int level : kLevels) {
       if (ImGui::Selectable(LevelName(level).c_str(), level == g_next_level)) {
         g_next_level = level;
-        WriteIniInt(L"MaxAnisotropy", level);
+        g_part.WriteIniInt(L"MaxAnisotropy", level);
       }
     }
     ImGui::EndCombo();
@@ -162,30 +157,24 @@ void OnOverlay(effect_runtime*) {
   ImGui::Text("Other samplers, left alone: %u", g_other.load());
 }
 
-void Initialize(HMODULE module) {
-  ff7r::InitAddon(module, "Anisotropic");
-  const int level = ReadIniInt(L"MaxAnisotropy", kDefaultLevel);
+void Initialize() {
+  const int level = g_part.ReadIniInt(L"MaxAnisotropy", kDefaultLevel);
   g_level = level <= 0 ? 0 : std::min(level, 16);
   g_next_level = g_level;
-  Log(reshade::log::level::info, g_level > 0 ? "Giving the game's anisotropic samplers " + LevelName(g_level) + "."
-                                             : "MaxAnisotropy=0: leaving the game's samplers alone.");
+  g_part.Log(reshade::log::level::info, g_level > 0
+                                            ? "Giving the game's anisotropic samplers " + LevelName(g_level) + "."
+                                            : "MaxAnisotropy=0: leaving the game's samplers alone.");
 }
+
+void Load(HMODULE) {
+  Initialize();
+  reshade::register_event<reshade::addon_event::create_sampler>(OnCreateSampler);
+  reshade::register_event<reshade::addon_event::init_pipeline_layout>(OnInitPipelineLayout);
+  reshade::register_overlay(nullptr, OnOverlay);
+}
+
+void Unload() { reshade::unregister_overlay(nullptr, OnOverlay); }
 
 }  // namespace
 
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
-  switch (reason) {
-    case DLL_PROCESS_ATTACH:
-      if (!reshade::register_addon(module)) return FALSE;
-      Initialize(module);
-      reshade::register_event<reshade::addon_event::create_sampler>(OnCreateSampler);
-      reshade::register_event<reshade::addon_event::init_pipeline_layout>(OnInitPipelineLayout);
-      reshade::register_overlay(nullptr, OnOverlay);
-      break;
-    case DLL_PROCESS_DETACH:
-      reshade::unregister_overlay(nullptr, OnOverlay);
-      reshade::unregister_addon(module);
-      break;
-  }
-  return TRUE;
-}
+constinit const ff7r::PartEntry ff7r::parts::kAnisotropic{&g_part, Load, Unload, nullptr};

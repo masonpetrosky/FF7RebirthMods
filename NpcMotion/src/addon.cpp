@@ -48,11 +48,6 @@
 #include "shader_reflection.hpp"
 #include "texture_bias_code.hpp"
 
-extern "C" __declspec(dllexport) const char* NAME = "FF7 Rebirth NPC Motion";
-extern "C" __declspec(dllexport) const char* DESCRIPTION =
-    "Fixes the motion vectors of characters whose animation FINAL FANTASY VII REBIRTH skipped this frame, so DLSS "
-    "no longer blurs their edges.";
-
 using namespace reshade::api;
 
 namespace {
@@ -188,12 +183,7 @@ std::atomic<uint64_t> g_presents{0};
 int g_probe_key = 0;
 
 using ff7r::KeyPressed;
-using ff7r::Log;
-using ff7r::ReadIniFloat;
-using ff7r::ReadIniInt;
-using ff7r::ReadIniString;
-using ff7r::WriteIniFloat;
-using ff7r::WriteIniInt;
+ff7r::Part g_part("NpcMotion");  // its log lines and settings
 namespace code = ff7r::game_code;
 
 // ---------------------------------------------------------------------------------------------
@@ -201,8 +191,8 @@ namespace code = ff7r::game_code;
 
 void SetEnabled(bool enabled) {
   g_enabled = enabled;
-  WriteIniInt(L"Enabled", enabled ? 1 : 0);
-  Log(reshade::log::level::info, enabled ? "Fix on." : "Fix off.");
+  g_part.WriteIniInt(L"Enabled", enabled ? 1 : 0);
+  g_part.Log(reshade::log::level::info, enabled ? "Fix on." : "Fix off.");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -228,12 +218,13 @@ void ApplyInterpolation() {
       SetIntVariable(L"a.BudgetFor60FPS.MaxInterpolatedComponents", 0, 100000, g_interpolated_characters, &before60);
   if (a && b) {
     g_budget_status = "on, interpolating up to " + std::to_string(g_interpolated_characters) + " characters";
-    Log(reshade::log::level::info, "Animation budget interpolates up to " + std::to_string(g_interpolated_characters) +
-                                       " characters (the game's values were " + std::to_string(before) + " and " +
-                                       std::to_string(before60) + ").");
+    g_part.Log(reshade::log::level::info, "Animation budget interpolates up to " +
+                                              std::to_string(g_interpolated_characters) +
+                                              " characters (the game's values were " + std::to_string(before) +
+                                              " and " + std::to_string(before60) + ").");
   } else {
     g_budget_status = "interpolation could not be set";
-    Log(reshade::log::level::warning, "Animation budget: MaxInterpolatedComponents not found or unexpected.");
+    g_part.Log(reshade::log::level::warning, "Animation budget: MaxInterpolatedComponents not found or unexpected.");
   }
 }
 
@@ -245,20 +236,21 @@ void ApplyAnimationBudget() {
   auto* const enabled = static_cast<int32_t*>(code::FindVariableRef(code::GameImage(), L"a.Budget.Enabled"));
   if (enabled == nullptr) {
     g_budget_status = "could not be switched off (a.Budget.Enabled not found)";
-    Log(reshade::log::level::warning, "Animation budget: a.Budget.Enabled not found; left as the game set it.");
+    g_part.Log(reshade::log::level::warning, "Animation budget: a.Budget.Enabled not found; left as the game set it.");
     return;
   }
   if (*enabled != 0 && *enabled != 1) {
     g_budget_status = "could not be switched off (unexpected value)";
-    Log(reshade::log::level::warning, "Animation budget: unexpected a.Budget.Enabled value " + std::to_string(*enabled) +
-                                          "; left as the game set it.");
+    g_part.Log(reshade::log::level::warning, "Animation budget: unexpected a.Budget.Enabled value " +
+                                                 std::to_string(*enabled) + "; left as the game set it.");
     return;
   }
   const int32_t before = *enabled;
   Remember(enabled);
   *enabled = 0;
   g_budget_status = "off: every character animates every frame";
-  Log(reshade::log::level::info, "Animation budget switched off (a.Budget.Enabled was " + std::to_string(before) + ").");
+  g_part.Log(reshade::log::level::info,
+             "Animation budget switched off (a.Budget.Enabled was " + std::to_string(before) + ").");
 }
 
 void SetJitterPhases(bool on) {
@@ -269,9 +261,9 @@ void SetJitterPhases(bool on) {
   g_taa_samples[0] = value;
   g_taa_samples[1] = value;
   g_jitter_on = on;
-  Log(reshade::log::level::info, "Jitter sequence: " + std::to_string(value) + " positions (" +
-                                     (on ? "JitterPhases" : "the game's") + "; the game's is " +
-                                     std::to_string(g_game_samples) + ").");
+  g_part.Log(reshade::log::level::info, "Jitter sequence: " + std::to_string(value) + " positions (" +
+                                            (on ? "JitterPhases" : "the game's") + "; the game's is " +
+                                            std::to_string(g_game_samples) + ").");
 }
 
 void ApplyJitter() {
@@ -286,7 +278,8 @@ void ApplyJitter() {
   g_taa_method = values(1);
   npcmotion::dlss_probe::SetConsoleVariables(g_taa_samples, g_taa_method);
   if (g_taa_samples == nullptr || g_taa_samples[1] < 1 || g_taa_samples[1] > 255) {
-    if (g_jitter_phases > 0) Log(reshade::log::level::warning, "r.TemporalAASamples not found; jitter left as is.");
+    if (g_jitter_phases > 0)
+      g_part.Log(reshade::log::level::warning, "r.TemporalAASamples not found; jitter left as is.");
     g_taa_samples = nullptr;
     return;
   }
@@ -364,14 +357,14 @@ void SetMipBias(bool on) {
   char line[160];
   snprintf(line, sizeof(line), "Extra texture mip bias: %.2f (%s)", on ? g_extra_mip_bias : 0.0f,
            on ? "ExtraMipBias" : "the game's bias only");
-  Log(reshade::log::level::info, line);
+  g_part.Log(reshade::log::level::info, line);
 }
 
 void ApplyMipBias() {
   if (std::isnan(g_extra_mip_bias) || g_extra_mip_bias == 0.0f) return;
   if (!RedirectBiasStores()) {
-    Log(reshade::log::level::warning,
-        "The game's texture bias code was not found (another game version?); textures keep the game's bias.");
+    g_part.Log(reshade::log::level::warning,
+               "The game's texture bias code was not found (another game version?); textures keep the game's bias.");
     return;
   }
   SetMipBias(true);
@@ -435,7 +428,7 @@ bool AddBalancedStep(std::string* error) {
            static_cast<size_t>(sites[1] - reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr))),
            static_cast<size_t>(sites[2] - reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr))),
            static_cast<size_t>(sites[3] - reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr))));
-  Log(reshade::log::level::info, line);
+  g_part.Log(reshade::log::level::info, line);
   return true;
 }
 
@@ -454,8 +447,9 @@ void ApplyBalancedStep() {
     g_menu_status = "33, 50, 58, 66, 100% (58% = Balanced)";
   } else {
     g_menu_status = "the game's (" + error + ")";
-    Log(reshade::log::level::warning, "Dynamic resolution limits: " + error + " (another game version?); the menu keeps "
-                                      "the game's 33, 50, 66 and 100%.");
+    g_part.Log(reshade::log::level::warning, "Dynamic resolution limits: " + error +
+                                                 " (another game version?); the menu keeps "
+                                                 "the game's 33, 50, 66 and 100%.");
   }
 }
 
@@ -602,10 +596,10 @@ void CaptureViewValues(device* dev, const npcmotion::Descriptors& descriptors, c
                                             data.registers.view.space, &param)) {
     static std::once_flag once;
     std::call_once(once, [&] {
-      Log(reshade::log::level::warning, "View buffer b" + std::to_string(data.registers.view.reg) + " space" +
-                                            std::to_string(data.registers.view.space) +
-                                            " is no root descriptor of the draw's root signature, " +
-                                            descriptors.Describe(data.layout));
+      g_part.Log(reshade::log::level::warning, "View buffer b" + std::to_string(data.registers.view.reg) + " space" +
+                                                   std::to_string(data.registers.view.space) +
+                                                   " is no root descriptor of the draw's root signature, " +
+                                                   descriptors.Describe(data.layout));
     });
     return npcmotion::dlss_probe::CountViewFailure(ViewFailure::kNoRootParameter);
   }
@@ -660,7 +654,7 @@ void CaptureViewValues(device* dev, const npcmotion::Descriptors& descriptors, c
              values.world_to_view[13], values.world_to_view[14], values.world_to_view[15], values.view_to_clip[0],
              values.view_to_clip[5], values.view_to_clip[10], values.view_to_clip[11], values.view_to_clip[12],
              values.view_to_clip[13], values.view_to_clip[14], values.view_to_clip[15]);
-    Log(reshade::log::level::info, line);
+    g_part.Log(reshade::log::level::info, line);
   });
 }
 
@@ -769,7 +763,7 @@ void OnBindRenderTargets(command_list* cmd_list, uint32_t count, const resource_
         const resource_desc d = dev->get_resource_desc(first);
         line += "; the first is " + std::to_string(d.texture.width) + "x" + std::to_string(d.texture.height);
       }
-      Log(reshade::log::level::info, line + ")");
+      g_part.Log(reshade::log::level::info, line + ")");
     }
   }
   const bool gbuffer_a =
@@ -792,10 +786,10 @@ void OnBarrier(command_list*, uint32_t count, const resource* resources, const r
 }
 
 void RrLog(int level, const char* text) {
-  Log(level >= 2   ? reshade::log::level::error
-      : level == 1 ? reshade::log::level::warning
-                   : reshade::log::level::info,
-      text);
+  g_part.Log(level >= 2   ? reshade::log::level::error
+             : level == 1 ? reshade::log::level::warning
+                          : reshade::log::level::info,
+             text);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -805,8 +799,8 @@ void RrLog(int level, const char* text) {
 // and with them this switch.)
 void SetPassPreExposure(bool pass) {
   npcmotion::dlss_probe::SetPassPreExposure(pass);
-  Log(reshade::log::level::info, pass ? "Pre-exposure: the engine's value is passed to DLSS."
-                                      : "Pre-exposure: left as the game passes it (1).");
+  g_part.Log(reshade::log::level::info, pass ? "Pre-exposure: the engine's value is passed to DLSS."
+                                             : "Pre-exposure: left as the game passes it (1).");
 }
 
 void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
@@ -867,7 +861,7 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
              static_cast<unsigned long long>(frame), seconds > 0.5 ? 600.0 / seconds : 0.0, g_last_stats.draws,
              g_last_stats.fixed, g_enabled ? "fixed" : "fix off", g_last_stats.updated, g_last_stats.same,
              g_last_stats.unresolved, pipelines, g_animation_budget != 0 ? "on" : "off", bias_text);
-    Log(reshade::log::level::info, line);
+    g_part.Log(reshade::log::level::info, line);
   }
 }
 
@@ -916,7 +910,7 @@ void OnOverlay(effect_runtime*) {
                           "next start, and these controls are not shown.");
     if (edited) {
       g_extra_mip_bias = pending;
-      WriteIniFloat(L"ExtraMipBias", pending);
+      g_part.WriteIniFloat(L"ExtraMipBias", pending);
       if (g_mip_bias_on) SetMipBias(true);
     }
     if (npcmotion::dlss_probe::enabled())
@@ -953,38 +947,37 @@ void OnOverlay(effect_runtime*) {
     ImGui::Text("Shaders whose bone registers could not be read: %zu (see ReShade.log)", g_reflection_failures.load());
 }
 
-void Initialize(HMODULE module) {
-  ff7r::InitAddon(module, "NpcMotion");
-  const fs::path& dir = ff7r::ThisAddon().folder;
-  g_enabled = ReadIniInt(L"Enabled", 1) != 0;
-  g_toggle_key = ReadIniInt(L"ToggleKey", 0);
-  g_log_stats = ReadIniInt(L"LogStats", 0) != 0;
-  g_animation_budget = ReadIniInt(L"AnimationBudget", 1);
-  g_interpolated_characters = ReadIniInt(L"InterpolatedCharacters", -1);
-  g_jitter_phases = ReadIniInt(L"JitterPhases", 0);
-  g_jitter_key = ReadIniInt(L"JitterKey", 0);
-  g_pre_exposure_key = ReadIniInt(L"PreExposureKey", 0);
-  g_extra_mip_bias = ReadIniFloat(L"ExtraMipBias", NAN);
-  g_mip_bias_key = ReadIniInt(L"MipBiasKey", 0);
-  g_balanced_step = ReadIniInt(L"BalancedStep", 1) != 0;
-  const bool probe = ReadIniInt(L"DlssProbe", 0) != 0;
-  const bool pre_exposure = ReadIniInt(L"DlssPreExposure", 0) != 0;
-  const bool ray_reconstruction = ReadIniInt(L"RayReconstruction", 0) != 0;
-  g_rr_key = ReadIniInt(L"RayReconstructionKey", 0);
-  g_rr_guide_key = ReadIniInt(L"RayReconstructionGuideKey", 0);
+void Initialize() {
+  const fs::path& dir = g_part.folder;
+  g_enabled = g_part.ReadIniInt(L"Enabled", 1) != 0;
+  g_toggle_key = g_part.ReadIniInt(L"ToggleKey", 0);
+  g_log_stats = g_part.ReadIniInt(L"LogStats", 0) != 0;
+  g_animation_budget = g_part.ReadIniInt(L"AnimationBudget", 1);
+  g_interpolated_characters = g_part.ReadIniInt(L"InterpolatedCharacters", -1);
+  g_jitter_phases = g_part.ReadIniInt(L"JitterPhases", 0);
+  g_jitter_key = g_part.ReadIniInt(L"JitterKey", 0);
+  g_pre_exposure_key = g_part.ReadIniInt(L"PreExposureKey", 0);
+  g_extra_mip_bias = g_part.ReadIniFloat(L"ExtraMipBias", NAN);
+  g_mip_bias_key = g_part.ReadIniInt(L"MipBiasKey", 0);
+  g_balanced_step = g_part.ReadIniInt(L"BalancedStep", 1) != 0;
+  const bool probe = g_part.ReadIniInt(L"DlssProbe", 0) != 0;
+  const bool pre_exposure = g_part.ReadIniInt(L"DlssPreExposure", 0) != 0;
+  const bool ray_reconstruction = g_part.ReadIniInt(L"RayReconstruction", 0) != 0;
+  g_rr_key = g_part.ReadIniInt(L"RayReconstructionKey", 0);
+  g_rr_guide_key = g_part.ReadIniInt(L"RayReconstructionGuideKey", 0);
   npcmotion::rr::SetLogger(RrLog);
-  npcmotion::rr::SetGuideView(ReadIniInt(L"RayReconstructionGuide", 0));
-  npcmotion::rr::SetKeepView(ReadIniInt(L"RayReconstructionKeepView", 1) != 0);
-  npcmotion::rr::SetTransparencyGuide(ReadIniInt(L"RayReconstructionTransparencyGuide", 1) != 0);
-  g_rr_transparency_key = ReadIniInt(L"RayReconstructionTransparencyGuideKey", 0);
+  npcmotion::rr::SetGuideView(g_part.ReadIniInt(L"RayReconstructionGuide", 0));
+  npcmotion::rr::SetKeepView(g_part.ReadIniInt(L"RayReconstructionKeepView", 1) != 0);
+  npcmotion::rr::SetTransparencyGuide(g_part.ReadIniInt(L"RayReconstructionTransparencyGuide", 1) != 0);
+  g_rr_transparency_key = g_part.ReadIniInt(L"RayReconstructionTransparencyGuideKey", 0);
   {
     std::string preset;
-    for (const wchar_t c : ReadIniString(L"RayReconstructionPreset", L"Auto")) preset += static_cast<char>(c);
+    for (const wchar_t c : g_part.ReadIniString(L"RayReconstructionPreset", L"Auto")) preset += static_cast<char>(c);
     npcmotion::rr::SetPreset(npcmotion::rr::PresetFromText(preset));
   }
   npcmotion::rr::SetWanted(ray_reconstruction);
   if (probe || pre_exposure || ray_reconstruction || g_rr_key != 0) {
-    g_probe_key = probe ? ReadIniInt(L"DlssProbeKey", 117) : 0;  // F6
+    g_probe_key = probe ? g_part.ReadIniInt(L"DlssProbeKey", 117) : 0;  // F6
     npcmotion::dlss_probe::Initialize(probe ? dir / "FF7RebirthNpcMotion_dlss.log" : fs::path(), pre_exposure);
   }
   // The Vegetation and Hair Fix ships the same dxcompiler.dll; before its 0.3.0 it was called the Vegetation Fix, and
@@ -992,50 +985,48 @@ void Initialize(HMODULE module) {
   const fs::path dll_dirs[] = {dir / "FF7RebirthNpcMotion", dir / "FF7RebirthVegetationAndHairFix",
                                dir / "FF7RebirthVegetationFix", dir / "FF7RebirthHairFix"};
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error))
-    Log(reshade::log::level::info, "Using " + g_reflection.path().string() + (g_enabled ? "; fix on." : "; fix off."));
+    g_part.Log(reshade::log::level::info,
+               "Using " + g_reflection.path().string() + (g_enabled ? "; fix on." : "; fix off."));
   else
-    Log(reshade::log::level::error, "Not working: " + g_reflection_error);
+    g_part.Log(reshade::log::level::error, "Not working: " + g_reflection_error);
+}
+
+void Load(HMODULE) {
+  Initialize();
+  npcmotion::Descriptors::RegisterEvents();
+  reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+  reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
+  reshade::register_event<reshade::addon_event::destroy_pipeline>(OnDestroyPipeline);
+  reshade::register_event<reshade::addon_event::init_command_list>(OnInitCommandList);
+  reshade::register_event<reshade::addon_event::destroy_command_list>(OnDestroyCommandList);
+  reshade::register_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
+  reshade::register_event<reshade::addon_event::bind_pipeline>(OnBindPipeline);
+  reshade::register_event<reshade::addon_event::bind_descriptor_tables>(OnBindDescriptorTables);
+  reshade::register_event<reshade::addon_event::push_descriptors>(OnPushDescriptors);
+  reshade::register_event<reshade::addon_event::draw>(OnDraw);
+  reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
+  reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnBindRenderTargets);
+  reshade::register_event<reshade::addon_event::barrier>(OnBarrier);
+  reshade::register_event<reshade::addon_event::present>(OnPresent);
+  reshade::register_overlay(nullptr, OnOverlay);
+}
+
+void Unload() {
+  reshade::unregister_overlay(nullptr, OnOverlay);
+  reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
+  npcmotion::Descriptors::UnregisterEvents();
+}
+
+// Puts back what was changed in the game's memory, so that a later load finds the game's own values (PartsMain).
+void Unloaded(bool process_ending) {
+  if (process_ending) return;
+  npcmotion::rr::Shutdown();
+  npcmotion::dlss_probe::Shutdown();
+  RestoreBiasStores();
+  RestoreMenuSteps();
+  RestoreGameValues();
 }
 
 }  // namespace
 
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
-  switch (reason) {
-    case DLL_PROCESS_ATTACH:
-      if (!reshade::register_addon(module)) return FALSE;
-      Initialize(module);
-      npcmotion::Descriptors::RegisterEvents();
-      reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
-      reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
-      reshade::register_event<reshade::addon_event::destroy_pipeline>(OnDestroyPipeline);
-      reshade::register_event<reshade::addon_event::init_command_list>(OnInitCommandList);
-      reshade::register_event<reshade::addon_event::destroy_command_list>(OnDestroyCommandList);
-      reshade::register_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
-      reshade::register_event<reshade::addon_event::bind_pipeline>(OnBindPipeline);
-      reshade::register_event<reshade::addon_event::bind_descriptor_tables>(OnBindDescriptorTables);
-      reshade::register_event<reshade::addon_event::push_descriptors>(OnPushDescriptors);
-      reshade::register_event<reshade::addon_event::draw>(OnDraw);
-      reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
-      reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnBindRenderTargets);
-      reshade::register_event<reshade::addon_event::barrier>(OnBarrier);
-      reshade::register_event<reshade::addon_event::present>(OnPresent);
-      reshade::register_overlay(nullptr, OnOverlay);
-      break;
-    case DLL_PROCESS_DETACH:
-      reshade::unregister_overlay(nullptr, OnOverlay);
-      reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
-      npcmotion::Descriptors::UnregisterEvents();
-      reshade::unregister_addon(module);
-      // ReShade unloads its add-ons with the device while the game keeps running: put back what was changed in the
-      // game's memory, so a later load finds the game's own values. Not needed when the process ends.
-      if (reserved == nullptr) {
-        npcmotion::rr::Shutdown();
-        npcmotion::dlss_probe::Shutdown();
-        RestoreBiasStores();
-        RestoreMenuSteps();
-        RestoreGameValues();
-      }
-      break;
-  }
-  return TRUE;
-}
+constinit const ff7r::PartEntry ff7r::parts::kNpcMotion{&g_part, Load, Unload, Unloaded};

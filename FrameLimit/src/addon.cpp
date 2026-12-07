@@ -43,11 +43,6 @@
 #include "common/addon.hpp"
 #include "game_code.hpp"
 
-extern "C" __declspec(dllexport) const char* NAME = "FF7 Rebirth Frame Limit";
-extern "C" __declspec(dllexport) const char* DESCRIPTION =
-    "Replaces FINAL FANTASY VII REBIRTH's 30/60/90/120 limit on rendered frames with one limit on the frames the "
-    "display shows, frame generation included, and keeps NVIDIA Reflex on also without frame generation.";
-
 using namespace reshade::api;
 namespace code = framelimit::game_code;
 
@@ -107,9 +102,7 @@ bool g_toggle_down = false;
 bool g_reflex_down = false;
 
 using ff7r::KeyPressed;
-using ff7r::Log;
-using ff7r::ReadIniInt;
-using ff7r::WriteIniInt;
+ff7r::Part g_part("FrameLimit");  // its log lines and settings
 
 std::string Format(const char* format, ...) {
   char text[1024];
@@ -149,7 +142,7 @@ void UpdateRefreshRate(HWND window, int64_t now) {
   const bool follows = g_limit < 0;
   if (monitor == g_monitor && !(follows && now - g_refresh_queried > 30 * g_qpf)) return;
   const int refresh = RefreshRate(monitor);
-  if (refresh != g_refresh) Log(reshade::log::level::info, Format("The game's display runs at %d Hz.", refresh));
+  if (refresh != g_refresh) g_part.Log(reshade::log::level::info, Format("The game's display runs at %d Hz.", refresh));
   g_monitor = monitor;
   g_refresh = refresh;
   g_refresh_queried = now;
@@ -197,14 +190,16 @@ void ApplySyncInterval(bool ours) {
   if (g_sync == nullptr || *g_sync == nullptr) return;
   const int32_t now = ReadInt(g_sync);
   if (ours && now > 1) {
-    Log(reshade::log::level::info, Format("rhi.SyncInterval: the game's %d (VSync every %d refreshes) lowered to 1 while "
-                                          "the limit is on.", now, now));
+    g_part.Log(reshade::log::level::info,
+               Format("rhi.SyncInterval: the game's %d (VSync every %d refreshes) lowered to 1 while "
+                      "the limit is on.",
+                      now, now));
     g_game_sync = now;
     WriteInt(g_sync, 1);
   } else if (!ours && g_game_sync > 1) {
     if (now == 1) {
       WriteInt(g_sync, g_game_sync);
-      Log(reshade::log::level::info, Format("rhi.SyncInterval: back to the game's %d.", g_game_sync));
+      g_part.Log(reshade::log::level::info, Format("rhi.SyncInterval: back to the game's %d.", g_game_sync));
     }
     g_game_sync = -1;
   }
@@ -214,7 +209,7 @@ void Apply() {
   const float game = GameValue();
   if (game != g_game_value) {
     g_game_value = game;
-    Log(reshade::log::level::info, Format("The game's frame-rate limit (t.MaxFPS): %.2f.", game));
+    g_part.Log(reshade::log::level::info, Format("The game's frame-rate limit (t.MaxFPS): %.2f.", game));
   }
   const Mode mode = g_mode.load();
   float rendered = game;
@@ -265,11 +260,13 @@ void Measure(int64_t now) {
   g_counted = counted;
   g_pending_windows = 0;
   const int shown = ShownLimit(g_mode.load() == Mode::test ? Mode::test : Mode::limit);
-  Log(reshade::log::level::info,
-      Format("%d shown frame%s per rendered frame (%s)%s.", candidate, candidate == 1 ? "" : "s",
-             counted ? "counted" : "from the frame generation setting",
-             shown > 0 ? Format(": rendered frames limited to %.2f per second for %d shown", float(shown) / candidate, shown).c_str()
-                       : ""));
+  g_part.Log(reshade::log::level::info,
+             Format("%d shown frame%s per rendered frame (%s)%s.", candidate, candidate == 1 ? "" : "s",
+                    counted ? "counted" : "from the frame generation setting",
+                    shown > 0 ? Format(": rendered frames limited to %.2f per second for %d shown",
+                                       float(shown) / candidate, shown)
+                                    .c_str()
+                              : ""));
 }
 
 std::string ReflexNow();   // below, with the rest of Reflex
@@ -279,7 +276,8 @@ void LogStats(int64_t now) {
   if (!g_log_stats || now - g_stats_logged < 5 * g_qpf) return;
   g_stats_logged = now;
   const Mode mode = g_mode.load();
-  Log(reshade::log::level::info,
+  g_part.Log(
+      reshade::log::level::info,
       Format("Shown %.1f fps, rendered %.1f fps, %d per rendered frame (%s); limit: %s, rendered %.2f; the game's "
              "t.MaxFPS %.2f; rhi.SyncInterval %d; r.FrameGeneration.Method %d; Reflex %s; driver: %s.",
              g_shown_fps, g_rendered_fps, g_per_frame, g_counted ? "counted" : "setting",
@@ -341,28 +339,29 @@ void QueryDriver(device* dev, int64_t now) {
   const int low = status.low_latency_mode != 0, vrr = status.fullscreen_vrr != 0, vsync = status.panel_vsync_on != 0;
   if (low == g_driver_low_latency && vrr == g_driver_vrr && vsync == g_driver_vsync) return;
   g_driver_low_latency = low, g_driver_vrr = vrr, g_driver_vsync = vsync;
-  Log(reshade::log::level::info, "NVIDIA driver: " + DriverText() + ".");
+  g_part.Log(reshade::log::level::info, "NVIDIA driver: " + DriverText() + ".");
 }
 
 void SetReflex(bool on) {
   if (g_reflex_call == nullptr) return;
   g_reflex.Set(on);
-  Log(reshade::log::level::info, on ? "NVIDIA Reflex kept on, also without frame generation."
-                                    : "NVIDIA Reflex as the game has it: on only with frame generation.");
+  g_part.Log(reshade::log::level::info, on ? "NVIDIA Reflex kept on, also without frame generation."
+                                           : "NVIDIA Reflex as the game has it: on only with frame generation.");
 }
 
 // Points the mode's call at the add-on's switch. At startup, before the game renders.
 void InstallReflex(const uint8_t* handle_max_tick_rate) {
   if (!code::FindReflexModeCall(g_image, handle_max_tick_rate, &g_reflex_site)) {
     g_reflex_status = "the game's (its Reflex code was not found)";
-    Log(reshade::log::level::warning, "NVIDIA Reflex: the mode's code in HandleMaxTickRate was not found; the game's.");
+    g_part.Log(reshade::log::level::warning,
+               "NVIDIA Reflex: the mode's code in HandleMaxTickRate was not found; the game's.");
     return;
   }
   int32_t disp = 0;
   if (!code::MakeReflexSwitch(g_reflex_site.call, g_reflex_site.check, g_reflex_setting, &g_reflex) ||
       !code::Displacement(g_reflex_site.call, code::kCallSize, g_reflex.code, &disp)) {
     g_reflex_status = "the game's (no memory within reach of its code)";
-    Log(reshade::log::level::warning, "NVIDIA Reflex: no memory within reach of its code; the game's.");
+    g_part.Log(reshade::log::level::warning, "NVIDIA Reflex: no memory within reach of its code; the game's.");
     return;
   }
   memcpy(&g_reflex_disp, g_reflex_site.call + 1, 4);
@@ -371,15 +370,17 @@ void InstallReflex(const uint8_t* handle_max_tick_rate) {
     return;
   }
   g_reflex_call = g_reflex_site.call;
-  Log(reshade::log::level::info,
+  g_part.Log(
+      reshade::log::level::info,
       Format("NVIDIA Reflex's mode (call at rva 0x%X) goes through the add-on: %s.", g_image.Rva(g_reflex_call),
              g_reflex_setting ? "on, also without frame generation" : "the game's, on only with frame generation"));
 }
 
 void SetMode(Mode mode) {
   g_mode = mode;
-  Log(reshade::log::level::info, mode == Mode::game ? "Limit off: the game's own frame-rate option."
-                                                    : "Limit on: " + ShownLimitText(mode) + (mode == Mode::test ? " (TestLimit)." : "."));
+  g_part.Log(reshade::log::level::info,
+             mode == Mode::game ? "Limit off: the game's own frame-rate option."
+                                : "Limit on: " + ShownLimitText(mode) + (mode == Mode::test ? " (TestLimit)." : "."));
 }
 
 // Every present, generated frames included (frame generation may present them from another thread).
@@ -431,7 +432,7 @@ void OnOverlay(effect_runtime*) {
   bool automatic = g_limit < 0;
   if (ImGui::Checkbox("A little below the display's refresh rate", &automatic)) {
     g_limit = automatic ? -1 : (g_refresh > 3 ? g_refresh - 3 : 120);
-    WriteIniInt(L"Limit", g_limit);
+    g_part.WriteIniInt(L"Limit", g_limit);
   }
   ImGui::SetItemTooltip("3 below: %d at %d Hz. Keeps a G-SYNC or FreeSync display in its variable refresh range.",
                         g_refresh - 3, g_refresh);
@@ -441,8 +442,8 @@ void OnOverlay(effect_runtime*) {
     ImGui::SliderInt("Shown frames per second", &pending, 0, 480, pending == 0 ? "no limit" : "%d");
     if (ImGui::IsItemDeactivatedAfterEdit()) {
       g_limit = pending;
-      WriteIniInt(L"Limit", g_limit);
-      Log(reshade::log::level::info, "Limit set to " + ShownLimitText(Mode::limit) + ".");
+      g_part.WriteIniInt(L"Limit", g_limit);
+      g_part.Log(reshade::log::level::info, "Limit set to " + ShownLimitText(Mode::limit) + ".");
     }
     ImGui::SetItemTooltip("Saved as Limit in the ini. 0 = no limit.");
   }
@@ -477,15 +478,14 @@ void OnOverlay(effect_runtime*) {
 // ---------------------------------------------------------------------------------------------
 // Startup and unload
 
-void Initialize(HMODULE module) {
-  ff7r::InitAddon(module, "FrameLimit");
-  g_limit = ReadIniInt(L"Limit", -1);
-  g_test_limit = std::max(0, ReadIniInt(L"TestLimit", 0));
-  g_toggle_key = ReadIniInt(L"ToggleKey", 0);
-  g_log_stats = ReadIniInt(L"LogStats", 0) != 0;
-  g_mode = ReadIniInt(L"Enabled", 1) != 0 ? Mode::limit : Mode::game;
-  g_reflex_setting = ReadIniInt(L"Reflex", 1) != 0;
-  g_reflex_key = ReadIniInt(L"ReflexKey", 0);
+void Initialize() {
+  g_limit = g_part.ReadIniInt(L"Limit", -1);
+  g_test_limit = std::max(0, g_part.ReadIniInt(L"TestLimit", 0));
+  g_toggle_key = g_part.ReadIniInt(L"ToggleKey", 0);
+  g_log_stats = g_part.ReadIniInt(L"LogStats", 0) != 0;
+  g_mode = g_part.ReadIniInt(L"Enabled", 1) != 0 ? Mode::limit : Mode::game;
+  g_reflex_setting = g_part.ReadIniInt(L"Reflex", 1) != 0;
+  g_reflex_key = g_part.ReadIniInt(L"ReflexKey", 0);
   LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);
   g_qpf = f.QuadPart;
@@ -515,7 +515,7 @@ void Initialize(HMODULE module) {
   code::FindAutoVariables(g_image, names, 3, objects);
   if (objects[0] == nullptr) {
     g_status = "t.MaxFPS was not found in the game's executable (another game version?); the game keeps its own limit.";
-    Log(reshade::log::level::warning, g_status);
+    g_part.Log(reshade::log::level::warning, g_status);
     return;
   }
   g_max_fps = reinterpret_cast<float* const*>(objects[0] + code::kAutoVariableData);
@@ -523,7 +523,7 @@ void Initialize(HMODULE module) {
   if (objects[2] != nullptr) g_sync = reinterpret_cast<int32_t* const*>(objects[2] + code::kAutoVariableData);
   if (*g_max_fps == nullptr) {
     g_status = "t.MaxFPS has no values yet; the game keeps its own limit.";
-    Log(reshade::log::level::warning, g_status);
+    g_part.Log(reshade::log::level::warning, g_status);
     return;
   }
   const std::vector<uint8_t*> loads = code::FindLoads(g_image, g_max_fps);
@@ -531,20 +531,20 @@ void Initialize(HMODULE module) {
   if (site == nullptr) {
     g_status = Format("the engine's frame-rate limiter was not found (%zu reads of t.MaxFPS; another game version?); "
                       "the game keeps its own limit.", loads.size());
-    Log(reshade::log::level::warning, g_status);
+    g_part.Log(reshade::log::level::warning, g_status);
     return;
   }
   int32_t disp = 0;
   if (!code::MakeLimitValue(site, GameValue(), &g_value) ||
       !code::Displacement(site, code::kLimiterLoadSize, g_value.pointer, &disp)) {
     g_status = "no memory within reach of the engine's frame-rate limiter; the game keeps its own limit.";
-    Log(reshade::log::level::warning, g_status);
+    g_part.Log(reshade::log::level::warning, g_status);
     return;
   }
   memcpy(&g_limiter_disp, site + code::kLimiterLoadSize - 4, 4);
   if (!code::WriteDisplacement(site, code::kLimiterLoadSize, disp)) {
     g_status = "the engine's frame-rate limiter could not be changed; the game keeps its own limit.";
-    Log(reshade::log::level::warning, g_status);
+    g_part.Log(reshade::log::level::warning, g_status);
     return;
   }
   g_limiter_load = site;
@@ -552,7 +552,8 @@ void Initialize(HMODULE module) {
 
   const double ms = 1000.0 * static_cast<double>(Qpc() - start) / static_cast<double>(g_qpf);
   g_status = "working";
-  Log(reshade::log::level::info,
+  g_part.Log(
+      reshade::log::level::info,
       Format("The engine's frame-rate limiter (rva 0x%X) reads the add-on's limit; %s; r.FrameGeneration.Method %s, "
              "rhi.SyncInterval %s. Limit: %s%s. Found in %.0f ms.",
              g_image.Rva(site), frames.c_str(), g_frame_gen != nullptr ? "found" : "not found",
@@ -574,28 +575,24 @@ void Restore() {
   g_active = false;
 }
 
+void Load(HMODULE) {
+  Initialize();
+  reshade::register_event<reshade::addon_event::present>(OnPresent);
+  reshade::register_overlay(nullptr, OnOverlay);
+}
+
+void Unload() {
+  reshade::unregister_overlay(nullptr, OnOverlay);
+  reshade::unregister_event<reshade::addon_event::present>(OnPresent);
+}
+
+// Puts the game's code back, so that a later load finds it as the game has it (PartsMain).
+void Unloaded(bool process_ending) {
+  if (process_ending) return;
+  std::lock_guard lock(g_mutex);
+  Restore();
+}
+
 }  // namespace
 
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
-  switch (reason) {
-    case DLL_PROCESS_ATTACH:
-      if (!reshade::register_addon(module)) return FALSE;
-      Initialize(module);
-      reshade::register_event<reshade::addon_event::present>(OnPresent);
-      reshade::register_overlay(nullptr, OnOverlay);
-      break;
-    case DLL_PROCESS_DETACH:
-      reshade::unregister_overlay(nullptr, OnOverlay);
-      reshade::unregister_event<reshade::addon_event::present>(OnPresent);
-      reshade::unregister_addon(module);
-      // ReShade unloads its add-ons with the device while the game keeps running (the game creates a device at startup
-      // only to destroy it again): put the game's code back, so a later load finds it as the game has it. Not needed
-      // when the process ends.
-      if (reserved == nullptr) {
-        std::lock_guard lock(g_mutex);
-        Restore();
-      }
-      break;
-  }
-  return TRUE;
-}
+constinit const ff7r::PartEntry ff7r::parts::kFrameLimit{&g_part, Load, Unload, Unloaded};
