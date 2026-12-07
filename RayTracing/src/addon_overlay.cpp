@@ -150,6 +150,12 @@ void OnReshadeOverlay(effect_runtime*) {
                                : state == kProbesTestShare      ? "Probes test: their share behind the surface shown"
                                                                 : "Probes test: no lamps in the probes");
     }
+    if (g_show_state && (g_path_traced.load(std::memory_order_relaxed) || g_path_traced_key != 0)) {
+      std::string pt = std::string("PathTraced direct: ") +
+                       (g_path_traced.load(std::memory_order_relaxed) ? "ON (ReSTIR DI + sun)" : "OFF");
+      if (g_path_traced_key != 0) pt += "   " + KeyName(g_path_traced_key);
+      ImGui::TextUnformatted(pt.c_str());
+    }
     if (!capture_status.empty())
       ImGui::TextUnformatted(capture_status.c_str());
     else if (g_show_state && g_capture_key != 0)

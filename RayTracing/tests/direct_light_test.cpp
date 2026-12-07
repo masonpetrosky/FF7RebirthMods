@@ -17,6 +17,7 @@
 
 #include "capture_manager.hpp"
 #include "compute.hpp"
+#include "direct_light.hpp"
 #include "kLocalDiInitial.h"
 #include "kLocalDiShade.h"
 #include "kLocalDirect.h"
@@ -900,6 +901,211 @@ int main(int argc, char** argv) {
           // Default form (updated after sweep): form B (temporal permuted M20) + shuffled check.
           run_di("B: temporal perm M20", 1u, 8u, 20.0f, 16.0f, false, 32u, true);
           run_di("B: shuffled lamps", 1u, 8u, 20.0f, 16.0f, true, 32u, true);
+        }
+
+        // Stage 7 item 3: fused direct_light module (DirectLightPT + DirectLightFinish, 0 B alloca, PrevView motion).
+        {
+          std::string pt_err;
+          check(ff7rt::direct_light::Initialize(gpu.device, width, height, &pt_err),
+                "direct_light::Initialize failed: " + pt_err);
+          if (ff7rt::direct_light::ready()) {
+            const UINT inc = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            const auto slot_handle = [&](UINT s) {
+              return D3D12_GPU_DESCRIPTOR_HANDLE{heap->GetGPUDescriptorHandleForHeapStart().ptr + uint64_t{s} * inc};
+            };
+            ID3D12Resource* fit_buf = gpu.Uav(16);
+            zero_buf(fit_buf, 16);
+
+            ff7rt::direct_light::Inputs pt_in;
+            pt_in.depth = slot_handle(0);
+            pt_in.gbuffer_a = slot_handle(1);
+            pt_in.gbuffer_b = slot_handle(2);
+            pt_in.gbuffer_c = slot_handle(kDirectSlot + 0);
+            pt_in.gbuffer_d = slot_handle(kDirectSlot + 1);
+            pt_in.gbuffer_e = slot_handle(kDirectSlot + 2);
+            pt_in.ao = slot_handle(kDirectSlot + 3);
+            pt_in.thin_film = slot_handle(kDirectSlot + 4);
+            pt_in.view = view->GetGPUVirtualAddress();
+            pt_in.tlas = manager.tlas()->GetGPUVirtualAddress();
+            pt_in.records = manager.records()->GetGPUVirtualAddress();
+            pt_in.uv_soup = manager.soup_uv()->GetGPUVirtualAddress();
+            pt_in.masks = manager.masks()->GetGPUVirtualAddress();
+            manager.AlphaLimits(pt_in.alpha_limits);
+            pt_in.fit = fit_buf->GetGPUVirtualAddress();
+            pt_in.lamps = ring_buf->GetGPUVirtualAddress();
+            pt_in.lamp_count = static_cast<uint32_t>(all_lamps.size());
+            pt_in.width = width;
+            pt_in.height = height;
+            pt_in.lamp_clearance = kTier2Clearance;
+            pt_in.test_out = di_out->GetGPUVirtualAddress();
+
+            // 1. Unbiasedness + noise over 256 frames (32 warmup).
+            zero_buf(di_out, n * 16);
+            for (uint32_t f0 = 0; f0 < 32; f0 += 16) {
+              gpu.Run([&](ID3D12GraphicsCommandList* list) {
+                list->SetDescriptorHeaps(1, &heap);
+                for (uint32_t f = f0; f < f0 + 16; ++f) {
+                  pt_in.frame = 60000u + f;
+                  pt_in.fresh = (f == 0);
+                  pt_in.test_accumulate = false;
+                  ff7rt::direct_light::Record(list, pt_in);
+                }
+              });
+            }
+            zero_buf(di_out, n * 16);
+            std::vector<std::vector<float>> pt_seq(kNoiseFrames);
+            const uint32_t f_start = 60032u, f_noise = f_start + kDiAvgFrames - kNoiseFrames;
+            for (uint32_t f0 = f_start; f0 < f_noise; f0 += 16) {
+              const uint32_t f1 = std::min(f0 + 16, f_noise);
+              gpu.Run([&](ID3D12GraphicsCommandList* list) {
+                list->SetDescriptorHeaps(1, &heap);
+                for (uint32_t f = f0; f < f1; ++f) {
+                  pt_in.frame = f;
+                  pt_in.fresh = false;
+                  pt_in.test_accumulate = true;
+                  ff7rt::direct_light::Record(list, pt_in);
+                }
+              });
+            }
+            for (uint32_t f = f_noise; f < f_start + kDiAvgFrames; ++f) {
+              gpu.Run([&](ID3D12GraphicsCommandList* list) {
+                list->SetDescriptorHeaps(1, &heap);
+                pt_in.frame = f;
+                pt_in.fresh = false;
+                pt_in.test_accumulate = true;
+                ff7rt::direct_light::Record(list, pt_in);
+              });
+              const std::vector<float> frame_raw = gpu.ReadArray<float>(di_out, n * 4);
+              pt_seq[f - f_noise].resize(n);
+              for (size_t i = 0; i < n; ++i) pt_seq[f - f_noise][i] = frame_raw[i * 4 + 3];
+            }
+            const std::vector<float> pt_accum = gpu.ReadArray<float>(di_out, n * 4);
+            std::vector<double> tile_pt(size_t{tiles_x} * tiles_y, 0.0);
+            for (uint32_t y = 0; y < height; ++y)
+              for (uint32_t x = 0; x < width; ++x) {
+                const size_t i = size_t{y} * width + x, t = size_t{y / kTile} * tiles_x + x / kTile;
+                const float* p = pt_accum.data() + i * 4;
+                tile_pt[t] += (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / double(kDiAvgFrames);
+              }
+            std::vector<double> ratios;
+            double sum_pt = 0.0, sum_ref = 0.0;
+            for (size_t t = 0; t < di_tile_ref.size(); ++t) {
+              sum_pt += tile_pt[t];
+              sum_ref += di_tile_ref[t];
+              if (di_tile_ref[t] > di_tile_floor) ratios.push_back(tile_pt[t] / di_tile_ref[t]);
+            }
+            const std::vector<double> rp = ratios.empty() ? std::vector<double>(5, 0.0) : percentiles(ratios);
+            const double overall = sum_ref > 0 ? sum_pt / sum_ref : 0.0;
+            double np50 = 0, np90 = 0, nmean = 0, cr = 0, cb = 0, cn = 0;
+            measure_noise(pt_seq, &np50, &np90, &nmean, &cr, &cb, &cn);
+            std::printf("DirectLightPT (fused Form B): %u-frame tiles 10/25/50/75/90%% %.4f %.4f %.4f %.4f %.4f, "
+                        "view %.4f; noise 50/90%%/mean %.4f %.4f %.4f; corr right %.3f below %.3f next %.3f\n",
+                        kDiAvgFrames, rp[0], rp[1], rp[2], rp[3], rp[4], overall, np50, np90, nmean, cr, cb, cn);
+            check(std::abs(rp[2] - 1.0) <= 0.02, "DirectLightPT: median tile off by more than 2%");
+            check(std::abs(rp[0] - 1.0) <= 0.05 && std::abs(rp[4] - 1.0) <= 0.05,
+                  "DirectLightPT: 10th or 90th tile off by more than 5%");
+            check(std::abs(overall - 1.0) <= 0.01, "DirectLightPT: view total off by more than 1%");
+            check(np50 <= 0.10 && np90 <= 0.50, "DirectLightPT: noise exceeds 0.10 median or 0.50 at 90th");
+            check(std::abs(cr) <= 0.1 && std::abs(cb) <= 0.1 && std::abs(cn) <= 0.1,
+                  "DirectLightPT: noise correlation exceeds 0.1");
+
+            // 2. Sun indoor occlusion + finite check (9367 is below decks: ceiling blocks overhead sun, 0 NaNs).
+            {
+              zero_buf(di_out, n * 16);
+              ff7rt::direct_light::Inputs sun_in = pt_in;
+              sun_in.has_sun = true;
+              sun_in.sun_only = true;
+              sun_in.fresh = true;
+              sun_in.test_accumulate = false;
+              sun_in.frame = 61000u;
+              sun_in.sun_rows[8] = 10.0f;
+              sun_in.sun_rows[9] = 10.0f;
+              sun_in.sun_rows[10] = 10.0f;
+              sun_in.sun_rows[12] = 0.0f;
+              sun_in.sun_rows[13] = 0.0f;
+              sun_in.sun_rows[14] = 1.0f;
+              sun_in.sun_rows[24] = 0.00467f;
+              gpu.Run([&](ID3D12GraphicsCommandList* list) {
+                list->SetDescriptorHeaps(1, &heap);
+                ff7rt::direct_light::Record(list, sun_in);
+              });
+              const std::vector<float> sun_raw = gpu.ReadArray<float>(di_out, n * 4);
+              uint32_t sun_lit = 0, sun_bad = 0;
+              for (size_t i = 0; i < n; ++i) {
+                const float l = sun_raw[i * 4 + 3];
+                if (!std::isfinite(l)) ++sun_bad;
+                else if (l > 0.0f) ++sun_lit;
+              }
+              std::printf("DirectLightPT (sun indoor check): %u lit pixels, %u non-finite\n", sun_lit, sun_bad);
+              check(sun_bad == 0, "DirectLightPT sun check produced non-finite output");
+            }
+
+            if (timing) {
+              std::vector<ff7rt::lamps::Lamp> crowd;
+              crowd.reserve(all_lamps.size() * 4);
+              for (int copy = 0; copy < 4; ++copy)
+                for (ff7rt::lamps::Lamp lp : all_lamps) {
+                  lp.inv_radius *= 0.5f;
+                  crowd.push_back(lp);
+                }
+              ff7rt::lamps::GridStats crowd_stats = {};
+              const std::vector<uint8_t> crowd_bytes = build_ring(crowd, &crowd_stats);
+              ID3D12Resource* crowd_buf = gpu.Default(crowd_bytes.data(), crowd_bytes.size());
+              UINT64 freq = 0;
+              gpu.queue()->GetTimestampFrequency(&freq);
+              D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 4, 0};
+              ID3D12QueryHeap* qh = nullptr;
+              gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&qh));
+              ID3D12Resource* qrb = gpu.Buffer(D3D12_HEAP_TYPE_READBACK, 32, D3D12_RESOURCE_FLAG_NONE);
+              const auto time_pt = [&](ID3D12Resource* lbuf, uint32_t lcnt) {
+                ff7rt::direct_light::Inputs tin = pt_in;
+                tin.lamps = lbuf->GetGPUVirtualAddress();
+                tin.lamp_count = lcnt;
+                tin.test_accumulate = false;
+                gpu.Run([&](ID3D12GraphicsCommandList* list) {
+                  list->SetDescriptorHeaps(1, &heap);
+                  for (uint32_t f = 0; f < 32; ++f) {
+                    tin.frame = 70000u + f;
+                    tin.fresh = (f == 0);
+                    ff7rt::direct_light::Record(list, tin);
+                  }
+                });
+                std::vector<double> ts_ms;
+                for (uint32_t r = 0; r < 16; ++r) {
+                  tin.frame = 70032u + r;
+                  tin.fresh = false;
+                  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+                    list->SetDescriptorHeaps(1, &heap);
+                    list->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+                    ff7rt::direct_light::Record(list, tin);
+                    list->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                    list->ResolveQueryData(qh, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, qrb, 0);
+                  });
+                  UINT64 ts[2] = {};
+                  void* p = nullptr;
+                  qrb->Map(0, nullptr, &p);
+                  memcpy(ts, p, sizeof(ts));
+                  qrb->Unmap(0, nullptr);
+                  ts_ms.push_back(double(ts[1] - ts[0]) * 1000.0 / double(freq));
+                }
+                std::sort(ts_ms.begin(), ts_ms.end());
+                return ts_ms[8];
+              };
+              const double pt130 = time_pt(ring_buf, static_cast<uint32_t>(all_lamps.size()));
+              const double pt520 = time_pt(crowd_buf, static_cast<uint32_t>(crowd.size()));
+              std::printf("DirectLightPT timing (1920x1080, median of 16): %zu lamps %.3f ms; crowd %zu lamps %.3f ms "
+                          "(%.2fx)\n",
+                          all_lamps.size(), pt130, crowd.size(), pt520, pt130 > 0 ? pt520 / pt130 : 0.0);
+              check(pt130 <= 1.0, "DirectLightPT timing: 132 lamps exceeds 1.0 ms");
+              check(pt520 <= 1.0, "DirectLightPT timing: crowd exceeds 1.0 ms");
+              qrb->Release();
+              qh->Release();
+              crowd_buf->Release();
+            }
+
+            fit_buf->Release();
+            ff7rt::direct_light::Shutdown();
+          }
         }
 
         // Check 4 (--timing): GPU time on 9367's 130 lamps (<= 1.0 ms) and the 520-lamp crowd (<= 1.2x).

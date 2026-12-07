@@ -217,6 +217,9 @@ void LightChanged();
 // `stats`, if given: the grid's (lamps::GridStats).
 D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid = true,
                                       lamps::GridStats* stats = nullptr);
+// Stage 7 (ReSTIR DI): the lamp buffer + grid address (copied into video memory where LampsWhere() is kCopied) and lamp
+// count from the last RecordTrace.
+D3D12_GPU_VIRTUAL_ADDRESS LastLamps(uint32_t* count = nullptr);
 
 // For the tests: the buffers (in COMMON between blocks).
 ID3D12Resource* IrradianceBuffer();

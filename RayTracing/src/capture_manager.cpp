@@ -1718,7 +1718,7 @@ std::vector<std::string> Manager::Report() {
            "pass %.3f, the AO's %.3f, local shadows %.3f, our ambient light's %.3f: its sky %.3f, rays %.3f, reuse "
            "%.3f, the probes' blend %.3f, their light at the pixels %.3f (the characters' and detail pixels' own %.3f, "
            "the floor's update %.3f, the bounce cache's %.3f); our reflections' %.3f: at SampleGI %.3f, at "
-           "the composite %.3f); per check (%llu this window): depth sample and rays %.3f ms against %u "
+           "the composite %.3f; direct light %.3f); per check (%llu this window): depth sample and rays %.3f ms against %u "
            "instances, a scene of its own %.3f ms (%llu checks built one); %llu blocks timed. CPU under the capture's "
            "lock, us a present: "
            "list closes %.1f, light draws %.1f, submissions %.1f, presents %.1f; of them the characters' and props' "
@@ -1730,7 +1730,8 @@ std::vector<std::string> Manager::Report() {
            gpu_ms[kGiSky], gpu_ms[kGiRays], gpu_ms[kGiReuse], gpu_ms[kGiBlend],
            gpu_ms[kGiSample] + gpu_ms[kGiExtra] + gpu_ms[kGiFloor] + gpu_ms[kGiCache], gpu_ms[kGiExtra],
            gpu_ms[kGiFloor], gpu_ms[kGiCache],
-           gpu_ms[kReflectRays] + gpu_ms[kReflectResolve], gpu_ms[kReflectRays], gpu_ms[kReflectResolve], checks,
+           gpu_ms[kReflectRays] + gpu_ms[kReflectResolve], gpu_ms[kReflectRays], gpu_ms[kReflectResolve],
+           gpu_ms[kDirectLight], checks,
            gpu_ms[kCheck],
            last_check_instances_,
            gpu_ms[kTlas],

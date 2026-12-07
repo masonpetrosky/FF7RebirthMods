@@ -164,6 +164,9 @@ class KeptList {
   // out, marked), then the lamps gone within mark_updates, no colour, marked (a probe that took their light lets it go
   // at the base hysteresis).
   const std::vector<Lamp>& given() const { return given_; }
+  // Stage 7 (ReSTIR DI): each lamp's index in the previous Update's given() -> its index in this Update's given()
+  // (~0u if gone or dropped).
+  const std::vector<uint32_t>& remap() const { return remap_; }
   const Stats& stats() const { return stats_; }
   void Clear();
 
@@ -181,11 +184,13 @@ class KeptList {
     // fade falling; drawn again it comes back from where it is).
     float fade;
     bool leaving;
+    uint32_t prev_given_index = ~0u;
   };
   double last_now_ = -1;  // the last update's time (s); below 0, none
   std::vector<Entry> entries_;
   std::vector<Entry> gone_;  // lamps gone, their marks running out
   std::vector<Lamp> lamps_, given_;
+  std::vector<uint32_t> remap_;
   Stats stats_;
 };
 

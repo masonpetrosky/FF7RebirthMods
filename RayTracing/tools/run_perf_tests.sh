@@ -36,7 +36,7 @@ echo "=== Direct light & ReSTIR DI (132 lamps + 528-lamp crowd, 1920x1080) ==="
   --lamp $U9367/uniforms_e24276.bin,$LS/attenuation_24276.bin --lights $U9367 \
   --direct $O/direct_f9367,$C/lightdraws_f9367/eid_21783,$C/lightdraws_f9367/eid_22417,$C/lampunits_f9367,23925,24276 \
   --timing > "$O/perf_direct_light.txt" 2>&1 || failed=$((failed + 1))
-grep -E '^ReSTIR DI timing|PASS|FAIL' "$O/perf_direct_light.txt"
+grep -E '^(ReSTIR DI timing|DirectLightPT timing)|PASS|FAIL' "$O/perf_direct_light.txt"
 
 echo ""
 if [ "$failed" -eq 0 ]; then

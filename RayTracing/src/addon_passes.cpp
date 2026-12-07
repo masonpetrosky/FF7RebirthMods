@@ -262,8 +262,8 @@ bool IsChain(ff7rt::PassKind kind) {
 }
 
 void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch);  // below, with the light draws
-void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address,
-                 uint32_t* count);  // below, with the light draws
+void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address, uint32_t* count,
+                 D3D12_GPU_VIRTUAL_ADDRESS* remap_address = nullptr, uint32_t* prev_count = nullptr);  // below, with the light draws
 
 void NoteGiSkip(const std::string& why) {
   ++g_gi_skipped;
@@ -342,6 +342,8 @@ MadeAtSampleGi g_screen_probes_made = {"the screen probes", "the probes alone li
                                        &g_screen_probes_failed, g_screen_probes_size, {}};
 MadeAtSampleGi g_reflections_made = {"our reflections", "the game's reflections stay", ff7rt::reflections::Initialize,
                                      &g_reflections_ready, &g_reflections_failed, g_reflections_size, {}};
+MadeAtSampleGi g_direct_made = {"our direct light", "the game's light draws stay", ff7rt::direct_light::Initialize,
+                                &g_direct_ready, &g_direct_failed, g_direct_size, {}};
 
 // RecordPixelLight's `details` (probes.hpp): on with the characters' treatment, the view key's view, detail rays
 // (bits 2-5), each ray its own white noise (bit 6, g_rr_white), the threshold (bits 8-15), bits 16-21
@@ -506,9 +508,9 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
           default:
             break;
         }
-        D3D12_GPU_VIRTUAL_ADDRESS lamps = 0;
-        uint32_t lamp_count = 0;
-        UpdateLamps(data, view_range, &lamps, &lamp_count);  // stage 5's lamps: this list's, kept
+        D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, lamp_remap = 0;
+        uint32_t lamp_count = 0, prev_lamp_count = 0;
+        UpdateLamps(data, view_range, &lamps, &lamp_count, &lamp_remap, &prev_lamp_count);  // stage 5's lamps: this list's, kept
         // The bounce cache in this frame's RR form rays (its flag in the constants RecordTrace writes).
         const bool bounce = g_bounce_cache.load(std::memory_order_relaxed) &&
                             (RrForm(kRrAmbient) || RrForm(kRrReflections)) && ScreenProbesShown();
@@ -580,6 +582,15 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
           data.reflections_in = in;
           data.reflections_settings = reflect;
         }
+        // Stage 7 item 3 (PathTraced): initialize direct_light at SampleGI's view size; if we skipped the game's light
+        // draws in this list, schedule DirectLightPT for AtComposite (after SSR provides motion vectors).
+        if (PathTracedActive() && Made(g_direct_made, dev, width, height) && data.direct_skipped_lights) {
+          data.direct_pending = true;
+          data.direct_in = in;
+          data.direct_remap = lamp_remap;
+          data.direct_prev_lamps = prev_lamp_count;
+          data.direct_frame = data.view_frame;
+        }
         ff7rt::probes::RecordEnd(list);
         ff7rt::gi::RecordEnd(list, in);
         g_manager.AtPassDone(list, &data.work);
@@ -614,6 +625,94 @@ void NoteReflectionSkip(const std::string& why) {
   ++g_reflections_skipped;
   std::lock_guard lock(g_reflections_mutex);
   g_reflections_skip_why = why;
+}
+
+void NoteDirectSkip(const std::string& why) {
+  ++g_direct_skipped;
+  std::lock_guard lock(g_direct_mutex);
+  g_direct_skip_why = why;
+}
+
+// Stage 7 item 3 (PathTraced): runs DirectLightPT + DirectLightFinish at the composite's dispatch, writing our
+// ReSTIR DI lamps + soft-disc sun additively into OutTextureColor UAV (where Fit == 0) before the composite runs.
+void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
+  data.direct_pending = false;
+  const Timer timer(kCbLight);
+  device* dev = cmd_list->get_device();
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  std::string why;
+  D3D12_GPU_DESCRIPTOR_HANDLE scene_color = {};
+  if (!data.direct_inputs_valid)
+    why = "no light-draw G-buffer/AO/ThinFilm descriptors captured in this list";
+  else if (data.current.composite_out.reg == 0xFF)
+    why = "composite OutTextureColor UAV binding not known";
+  else if (layouts == nullptr)
+    why = "no descriptor tracking";
+  else if (!CanRestore(*layouts, data.compute, &why))
+    ;
+  else if (!ComputeEntry(dev, *layouts, data, data.current.composite_out, true, &scene_color))
+    why = "composite OutTextureColor UAV not in bound table";
+  else if (HeapOf(dev, data.direct_gbuffer_c.ptr) != HeapOf(dev, scene_color.ptr))
+    why = "light-draw descriptors live in a different descriptor heap than composite";
+  if (!why.empty()) return NoteDirectSkip(why);
+
+  ff7rt::direct_light::Inputs din;
+  din.depth = data.direct_depth;
+  din.gbuffer_a = data.direct_gbuffer_a;
+  din.gbuffer_b = data.direct_gbuffer_b;
+  din.gbuffer_c = data.direct_gbuffer_c;
+  din.gbuffer_d = data.direct_gbuffer_d;
+  din.gbuffer_e = data.direct_gbuffer_e;
+  din.ao = data.direct_ao;
+  din.thin_film = data.direct_thin_film;
+  if (data.ssr_velocity.ptr != 0 && HeapOf(dev, data.ssr_velocity.ptr) == HeapOf(dev, scene_color.ptr))
+    din.velocity = data.ssr_velocity;
+  din.scene_color = scene_color;
+  din.view = data.direct_in.view;
+  din.tlas = data.direct_in.tlas;
+  din.records = data.direct_in.records;
+  din.uv_soup = data.direct_in.uv_soup;
+  din.masks = data.direct_in.masks;
+  memcpy(din.alpha_limits, data.direct_in.alpha_limits, sizeof(din.alpha_limits));
+  din.fit = data.direct_in.fit;
+  din.lamps = ff7rt::probes::LastLamps(&din.lamp_count);
+  din.lamp_remap = data.direct_remap;
+  din.prev_lamp_count = data.direct_prev_lamps;
+  {
+    std::lock_guard lock(g_sun_light_mutex);
+    din.has_sun = g_sun_light.seen;
+    if (din.has_sun) memcpy(din.sun_rows, g_sun_light.rows, sizeof(din.sun_rows));
+  }
+  din.width = data.direct_in.width;
+  din.height = data.direct_in.height;
+  din.frame = data.direct_frame;
+  din.pre_exposure = data.direct_in.pre_exposure;
+  din.normal_bias = g_normal_bias;
+  din.normal_scale = g_normal_scale;
+  din.light_bias = g_light_bias;
+  din.hair_bias = g_hair_bias;
+  din.lamp_clearance = g_local_unshadowed_clearance;
+  din.soft_lamp = true;
+  din.soft_sun = RrForm(kRrSun);
+  static std::atomic<uint32_t> last_direct_frame{0xFFFFFFFFu};
+  din.fresh = last_direct_frame.exchange(data.direct_frame) + 1 != data.direct_frame;
+
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  Mark(list, Marker::kAmbientPass);
+  g_manager.BeginPassTiming(list, &data.work, ff7rt::capture::Manager::kDirectLight);
+  ff7rt::probes::RecordBegin(list);
+  const bool done = ff7rt::direct_light::Record(list, din, &why);
+  ff7rt::probes::RecordEnd(list);
+  g_manager.AtPassDone(list, &data.work);
+  RestoreCompute(list, data.compute);
+  list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
+  Mark(list, Marker::kBackToGame);
+  if (done) {
+    ++g_direct_passes;
+    g_direct_ran_at = g_presents.load(std::memory_order_relaxed);
+  } else {
+    NoteDirectSkip(why);
+  }
 }
 
 // Stage 6 (docs/plan.md, "Reflections, the game form", "Reflections in motion"): at the composite's dispatch, with the
@@ -695,8 +794,9 @@ bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
   if (data == nullptr) return false;
   if (data->current.ao_reader && data->ao_pending) AtAoReader(cmd_list, *data, true);
   if (data->current.sample_gi) return AtSampleGi(cmd_list, *data, x, y, z);
-  if (data->current.composite && data->reflections_pending) {
-    AtComposite(cmd_list, *data);
+  if (data->current.composite && (data->reflections_pending || data->direct_pending)) {
+    if (data->reflections_pending) AtComposite(cmd_list, *data);
+    if (data->direct_pending) AtCompositeDirect(cmd_list, *data);
     return false;  // the game's composite, our clone bound
   }
   if (!IsChain(data->current.pass)) return false;
@@ -1231,9 +1331,10 @@ void NoteSunLight(command_list* cmd_list, CommandListData& data) {
       !layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, light.reg, light.space, &param) ||
       param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
     return;
-  float uniforms[16];  // DeferredLightUniforms' first 64 bytes
+  float uniforms[28];  // full 112-byte DeferredLightUniforms (stage 7: GameSunRadiance + SourceRadius)
   if (!ReadUploaded(data, data.graphics.buffers[param].range, sizeof(uniforms), uniforms)) return;
   SunLight sun;
+  memcpy(sun.rows, uniforms, sizeof(sun.rows));
   memcpy(sun.color, uniforms + 8, 12);
   const float* d = uniforms + 12;
   const float length = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
@@ -1278,9 +1379,11 @@ bool NoteLamp(command_list* cmd_list, CommandListData& data, ff7rt::lamps::GameU
 // TranslatedWorldToClip and PreViewTranslation read on the CPU); new lamps logged once each. With ProbesLamps on, the
 // kept lamps for the probes' rays (*address, *count), else none.
 void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address,
-                 uint32_t* count) {
+                 uint32_t* count, D3D12_GPU_VIRTUAL_ADDRESS* remap_address, uint32_t* prev_count) {
   *address = 0;
   *count = 0;
+  if (remap_address != nullptr) *remap_address = 0;
+  if (prev_count != nullptr) *prev_count = 0;
   static_assert(FF7RT_VIEW_TRANSLATED_WORLD_TO_CLIP == 0, "the View is read from its start");
   uint8_t bytes[FF7RT_VIEW_PRE_VIEW_TRANSLATION + 12];
   float clip[16], pre[3];
@@ -1359,6 +1462,11 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
         w.grid_coarsened += grid.coarsened != 0;
         w.grid_none += grid.dims[0] == 0;
         w.grid_cell = std::max(w.grid_cell, grid.cell);
+        if (remap_address != nullptr && prev_count != nullptr && !g_kept_lamps.remap().empty()) {
+          const uint32_t prev_n = static_cast<uint32_t>(g_kept_lamps.remap().size());
+          *remap_address = ff7rt::direct_light::UploadRemap(g_kept_lamps.remap().data(), prev_n);
+          *prev_count = *remap_address != 0 ? prev_n : 0u;
+        }
       }
     }
   }
@@ -1640,14 +1748,39 @@ bool ReplaceWhereFits(command_list* cmd_list, const CommandListData& data, const
 // when the draw is a lighting/projection draw (not a character/prop caster draw). `*suppress_draw` is set true when
 // Tier 2 local shadows already executed the game's draw into our scratch RT and composited it onto SceneColor, and for
 // the game's passes ours replace, recorded under our scene's fit predicate (ReplaceWhereFits).
+// Captures the light-draw G-buffer/AO/ThinFilm SRV handles once per lighting command list for Stage 7 direct_light.
+void CaptureDirectInputs(command_list* cmd_list, CommandListData& data) {
+  if (data.direct_inputs_valid || !data.current.lighting.has_direct_inputs()) return;
+  device* dev = cmd_list->get_device();
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (layouts == nullptr) return;
+  const LightLayout& l = data.current.lighting;
+  const ff7r::Binding bindings[8] = {l.depth,     l.gbuffer_a, l.gbuffer_b, l.gbuffer_c,
+                                     l.gbuffer_d, l.gbuffer_e, l.ao,        l.thin_film};
+  D3D12_GPU_DESCRIPTOR_HANDLE handles[8] = {};
+  for (int i = 0; i < 8; ++i)
+    if (!BoundEntry(dev, *layouts, data.graphics, shader_stage::pixel, bindings[i], false, &handles[i])) return;
+  data.direct_depth = handles[0];
+  data.direct_gbuffer_a = handles[1];
+  data.direct_gbuffer_b = handles[2];
+  data.direct_gbuffer_c = handles[3];
+  data.direct_gbuffer_d = handles[4];
+  data.direct_gbuffer_e = handles[5];
+  data.direct_ao = handles[6];
+  data.direct_thin_film = handles[7];
+  data.direct_inputs_valid = true;
+}
+
 bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::screen::DrawCall& draw,
                     bool* suppress_draw) {
   bool scratch = false;
   bool& suppress = suppress_draw != nullptr ? *suppress_draw : scratch;
+  const bool pt_skip = PathTracedActive() && g_direct_ready.load(std::memory_order_relaxed);
   if (data.current.sun_projection) {
     NoteAttenuation(cmd_list, data);
     // Where ours replace it, the texture starts the frame at 1 (docs/recon.md) until ours write it.
-    if (g_skip_sun_projection.load(std::memory_order_relaxed) && g_sun_enabled && OursRanLately(g_sun_ran_at) &&
+    if (((g_skip_sun_projection.load(std::memory_order_relaxed) && g_sun_enabled && OursRanLately(g_sun_ran_at)) ||
+         pt_skip) &&
         ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
       ++g_skipped_sun_projections;
       suppress = true;
@@ -1656,6 +1789,10 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   }
   if (data.current.local_projection) {
     NoteLocalProjection(cmd_list, data);
+    if (pt_skip && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+      ++g_skipped_local_projections;
+      suppress = true;
+    }
     return true;
   }
   if (data.current.ssr) {
@@ -1702,13 +1839,36 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   if (data.current.local_light) have_lamp = NoteLamp(cmd_list, data, &lamp_uniforms, &lamp);
   if (data.current.ao_reader && data.ao_pending) AtAoReader(cmd_list, data, false);
   if (data.current.local_light) {
+    if (pt_skip) {
+      CaptureDirectInputs(cmd_list, data);
+      if (data.direct_inputs_valid && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+        data.direct_skipped_lights = true;
+        data.local_attenuation_pending = false;
+        ++g_skipped_local_lights;
+        suppress = true;
+        return true;
+      }
+    }
     if (AtLocalLight(cmd_list, data, have_lamp, lamp_uniforms, lamp, draw.indexed ? &draw : nullptr) &&
         suppress_draw != nullptr)
       *suppress_draw = true;
     return true;
   }
-  if (data.current.sun_light && g_gi_enabled) NoteSunLight(cmd_list, data);
-  if (data.current.sun_light) AtSunDraw(cmd_list, data);
+  if (data.current.sun_light && (g_gi_enabled || pt_skip)) NoteSunLight(cmd_list, data);
+  if (data.current.sun_light) {
+    if (pt_skip) {
+      CaptureDirectInputs(cmd_list, data);
+      if (data.direct_inputs_valid && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+        data.sun_drawn_in_list = true;
+        data.local_attenuation_pending = false;
+        data.direct_skipped_lights = true;
+        ++g_skipped_sun_lights;
+        suppress = true;
+        return true;
+      }
+    }
+    AtSunDraw(cmd_list, data);
+  }
   return data.current.sun_light;
 }
 

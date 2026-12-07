@@ -238,6 +238,7 @@ class Manager {
   enum TimingKind : uint8_t {
     kChainSurveys, kBaseSurveys, kCuts, kBlasBuilds, kCheck, kDraws, kTlas, kScene, kSunPass, kAoPass, kLocalPass,
     kGiSky, kGiRays, kGiReuse, kGiBlend, kGiSample, kGiExtra, kGiFloor, kReflectRays, kReflectResolve, kGiCache,
+    kDirectLight,
     kTimingKinds
   };
   // Our CPU work by kind, timed under the lock (the add-on's own times include waiting for it): a list's close, the

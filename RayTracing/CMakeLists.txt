@@ -168,6 +168,10 @@ test_shader(kLocalDiInitial local_shadow.hlsl cs_6_5 DiInitial DIRECT=1)  # stag
 test_shader(kLocalDiShade local_shadow.hlsl cs_6_5 DiShade DIRECT=1)      # stage 7's ReSTIR DI: spatial + shade
 shader(kLocalShadowPS local_shadow.hlsl ps_6_5 LocalShadowPS PIXEL=1)
 shader(kLocalCompositePS local_shadow.hlsl ps_6_5 LocalCompositePS COMPOSITE=1)
+# Stage 7 item 3: in-game path-traced direct light (ReSTIR DI Form B + soft-disc sun -> OutTextureColor UAV).
+shader(kDirectLightPT direct_light.hlsl cs_6_5 DirectLightPT)
+shader(kDirectLightTest direct_light.hlsl cs_6_5 DirectLightPT TEST_OUT=1)
+shader(kDirectLightFinish direct_light.hlsl cs_6_5 DirectLightFinish)
 # The offline test's stand-in for the game's sun draw (tests/fake_sun.hlsl) and unshadowed local light draw.
 test_shader(kFakeSunVS ../tests/fake_sun.hlsl vs_6_0 FakeVS)
 test_shader(kFakeSunPS ../tests/fake_sun.hlsl ps_6_0 FakePS)
@@ -289,7 +293,7 @@ add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addo
             src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/screen_probes.cpp
-            src/reflections.cpp
+            src/reflections.cpp src/direct_light.cpp
             ${SHADER_HEADERS})
 target_include_directories(RayTracingPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR}
                            PUBLIC ../third_party/reshade ../third_party/imgui)
@@ -428,8 +432,9 @@ gpu_test(sun_shadow_test tests/sun_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/s
 # Offline check of ray-traced local-light shadows on frame 9367 (The Hold, tests/local_shadow_test.cpp): Tier 1
 # shadowed local lights, soft area-light RR sampling, and Tier 2 unshadowed local-light compositing.
 gpu_test(local_shadow_test tests/local_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp src/lamps.cpp)
-# Stage 7's direct light (build 66) and ReSTIR DI (build 67) on frame 9367 (tests/direct_light_test.cpp).
-gpu_test(direct_light_test tests/direct_light_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp src/lamps.cpp)
+# Stage 7's direct light (build 66), ReSTIR DI (build 67) and in-game direct_light pass (item 3) on frame 9367.
+gpu_test(direct_light_test tests/direct_light_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp src/lamps.cpp
+         src/direct_light.cpp)
 
 # Offline check of the ray-traced AO on the Kalm frame against a reference of many rays and the game's AO
 # (tests/ao_test.cpp, stage 3): convergence, the masked materials' holes, halos, contact, the pass in game form.

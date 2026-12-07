@@ -24,6 +24,7 @@ HOT_SHADERS = (
     "kAoPS",
     "kLocalShadowPS",
     "kLocalCompositePS",
+    "kDirectLightPT",
     "kLocalDirect",
     "kLocalDiInitial",
     "kLocalDiShade",

@@ -142,6 +142,7 @@ std::vector<uint8_t> g_grid;  // UploadLamps's grid, built here first
 uint32_t g_constants_next = 0;
 D3D12_GPU_VIRTUAL_ADDRESS g_constants_last = 0;  // the last update's constants (the blend's and the sampling's)
 D3D12_GPU_VIRTUAL_ADDRESS g_lamps_last = 0;      // ... and its lamps (lamps::Upload's; 0: none)
+uint32_t g_lamps_count_last = 0;
 uint32_t g_updated_last = 0, g_rays_last = 0;    // the last update's probes and rays a probe (the blend's)
 uint32_t g_max_updated = 0, g_max_rays = 0;
 // Probes build 7: the sun as last given, and the frames left during which every texel takes the base hysteresis after
@@ -362,6 +363,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_constants_next = 0;
   g_constants_last = 0;
   g_lamps_last = 0;
+  g_lamps_count_last = 0;
   g_updated_last = g_rays_last = 0;
   g_sun_noted = false;
   g_responsive_left = 0;
@@ -566,6 +568,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
     if (g_responsive_left > 0) --g_responsive_left;
   }
   g_lamps_last = lamps != 0 ? CopiedLamps(list, lamps) : 0;  // build 65: its copy, where the lamps are copied
+  g_lamps_count_last = k.lamp_count;
   const uint32_t slot = g_constants_next;
   g_constants_next = (g_constants_next + 1) % kConstantSlots;
   memcpy(g_constants_mapped + uint64_t{slot} * 256, &k, sizeof(k));
@@ -821,6 +824,11 @@ void RecordGather(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID
   list->SetPipelineState(gather);
   const uint32_t w = (in.width + step / 2 - 1) / step, h = (in.height + step / 2 - 1) / step;  // its pixels
   list->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+}
+
+D3D12_GPU_VIRTUAL_ADDRESS LastLamps(uint32_t* count) {
+  if (count != nullptr) *count = g_lamps_last != 0 ? g_lamps_count_last : 0;
+  return g_lamps_last;
 }
 
 }  // namespace ff7rt::probes

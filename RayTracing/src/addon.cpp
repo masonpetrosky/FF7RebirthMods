@@ -265,6 +265,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_ambient_quality.load(std::memory_order_relaxed));
   } else if (name == "probes_test") {
     *out = static_cast<int>(g_probes_test_state.load(std::memory_order_relaxed));
+  } else if (name == "path_traced") {
+    *out = g_path_traced.load(std::memory_order_relaxed) ? 1 : 0;
   } else {
     return false;
   }
@@ -321,6 +323,9 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_props_as_environment = value != 0;
   } else if (name == "glossy_form") {
     g_rr_glossy_form = std::clamp(value, 0, 3);
+  } else if (name == "path_traced") {
+    g_path_traced = value != 0;
+    SceneOnForOurs();
   } else if (name == "skip_ssr") {
     g_skip_ssr = value != 0;
   } else if (name == "skip_ao") {
@@ -549,6 +554,9 @@ void OnDestroyDevice(device*) {
   g_reflections_ready = false;  // likewise
   g_reflections_failed = false;
   ff7rt::reflections::Shutdown();
+  g_direct_ready = false;
+  g_direct_failed = false;
+  ff7rt::direct_light::Shutdown();
   g_probes_ready = false;
   ff7rt::probes::Shutdown();
   g_fit_ready = false;
@@ -702,6 +710,14 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
         : state == kProbesTestShare      ? "The probes' test state: the share of the weight behind the surface shown "
                                            "as a grey."
                                          : "The probes' test state: the lamps left out of the probes' rays.");
+  }
+  static bool path_traced_key_down = false;
+  if (g_path_traced_key != 0 && KeyPressed(g_path_traced_key, path_traced_key_down)) {
+    g_path_traced = !g_path_traced;
+    SceneOnForOurs();
+    g_part.Log(reshade::log::level::info,
+               g_path_traced ? "PathTraced direct light: on (ReSTIR DI lamps + soft-disc sun replace game light draws)."
+                             : "PathTraced direct light: off (game light draws restored).");
   }
   static bool capture_key_down = false;
   if (g_capture_key != 0 && KeyPressed(g_capture_key, capture_key_down)) {
@@ -1071,6 +1087,29 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       last_skipped = skipped;
       last_binds = binds;
     }
+    if (g_path_traced.load(std::memory_order_relaxed) || g_direct_passes.load(std::memory_order_relaxed) > 0 ||
+        g_direct_skipped.load(std::memory_order_relaxed) > 0) {
+      static uint64_t last_dir_p = 0, last_dir_s = 0, last_sk_ll = 0, last_sk_lp = 0, last_sk_sl = 0;
+      const uint64_t dp = g_direct_passes.load(), ds = g_direct_skipped.load(), sll = g_skipped_local_lights.load(),
+                     slp = g_skipped_local_projections.load(), ssl = g_skipped_sun_lights.load();
+      std::string dir_why;
+      {
+        std::lock_guard lock(g_direct_mutex);
+        dir_why = g_direct_skip_why;
+      }
+      snprintf(line, sizeof(line),
+               "PathTraced direct light (stage 7) %s: our passes %llu, skipped %llu%s%s; game draws skipped: local "
+               "lights %llu, local projections %llu, sun %llu.",
+               g_direct_failed.load() ? "not available" : g_path_traced.load() ? "on" : "off", dp - last_dir_p,
+               ds - last_dir_s, dir_why.empty() ? "" : " — ", dir_why.c_str(), sll - last_sk_ll, slp - last_sk_lp,
+               ssl - last_sk_sl);
+      g_part.Log(reshade::log::level::info, line);
+      last_dir_p = dp;
+      last_dir_s = ds;
+      last_sk_ll = sll;
+      last_sk_lp = slp;
+      last_sk_sl = ssl;
+    }
     if (g_gi_enabled && g_reflections_enabled) {
       // Stage 6's reflections: the game's SSR draws, our rays at SampleGI and the rest at the composite, those skipped.
       static uint64_t last_ssr = 0, last_rays = 0, last_resolves = 0, last_skipped = 0, last_emissive = 0;
@@ -1308,6 +1347,8 @@ void Initialize() {
   g_rr_detail_normal = std::clamp(g_part.ReadIniFloat(L"RrDetailNormal", 0.95f), 0.01f, 1.0f);
   g_rr_detail_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrDetailRays", 2), 0, 15));
   g_rr_detail_view_key = std::clamp(g_part.ReadIniInt(L"RrDetailViewKey", 0), 0, 255);
+  g_path_traced = g_part.ReadIniInt(L"PathTraced", 0) != 0;
+  g_path_traced_key = std::clamp(g_part.ReadIniInt(L"PathTracedKey", 0), 0, 255);
   g_capture_key = std::clamp(g_part.ReadIniInt(L"CaptureKey", 0), 0, 255);
   g_capture_sequence = ReadIniUtf8(L"CaptureSequence");
   g_normal_bias = std::clamp(g_part.ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);

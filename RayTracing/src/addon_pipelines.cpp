@@ -103,6 +103,9 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
   if (ff7rt::composite::IsComposite(cs.code, cs.code_size)) {
     info->composite = true;
     ++g_known_composites;
+    ff7r::ResourceInfo out_color;
+    if (g_reflection.DescribeResource(cs.code, cs.code_size, "OutTextureColor", &out_color))
+      info->composite_out = out_color.binding;
     // The probes' light takes the place of the game's probe light alone (its AO and steering kept); the others' the
     // diffuse irradiance whole. GiMode=4 both: the screen probes' as it is (their rays see the occlusion: stage C), the
     // probes' alone for the A/B.
@@ -233,11 +236,21 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
           return false;
         *l = {infos[0].binding, infos[1].binding, infos[2].binding, infos[3].binding,
               n == 5 ? infos[4].binding : ff7r::Binding{0xFF, 0}};
-        // G-buffer C when it binds it (the sections' albedo is sampled only where it does).
-        const char* c_name[1] = {"SceneTexturesStruct_GBufferCTexture"};
-        ff7r::ResourceInfo c_info[1];
-        if (g_reflection.DescribeResources(ps->code, ps->code_size, c_name, 1, c_info))
-          l->gbuffer_c = c_info[0].binding;
+        // G-buffer C/D/E, ScreenSpaceAO and View_ThinFilmTableTexture when bound (section albedo + stage 7 direct).
+        const char* extra_names[5] = {"SceneTexturesStruct_GBufferCTexture", "SceneTexturesStruct_GBufferDTexture",
+                                      "SceneTexturesStruct_GBufferETexture", "SceneTexturesStruct_ScreenSpaceAOTexture",
+                                      "View_ThinFilmTableTexture"};
+        ff7r::ResourceInfo extra_info[5];
+        if (g_reflection.DescribeResource(ps->code, ps->code_size, extra_names[0], &extra_info[0]))
+          l->gbuffer_c = extra_info[0].binding;
+        if (g_reflection.DescribeResource(ps->code, ps->code_size, extra_names[1], &extra_info[1]))
+          l->gbuffer_d = extra_info[1].binding;
+        if (g_reflection.DescribeResource(ps->code, ps->code_size, extra_names[2], &extra_info[2]))
+          l->gbuffer_e = extra_info[2].binding;
+        if (g_reflection.DescribeResource(ps->code, ps->code_size, extra_names[3], &extra_info[3]))
+          l->ao = extra_info[3].binding;
+        if (g_reflection.DescribeResource(ps->code, ps->code_size, extra_names[4], &extra_info[4]))
+          l->thin_film = extra_info[4].binding;
         return true;
       };
       if ((mask & 0xF) == 0x3 && (ps_has("ShadowDepthTexture") || ps_has("StaticShadowDepthTileData"))) {

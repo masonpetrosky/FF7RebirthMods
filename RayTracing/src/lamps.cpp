@@ -206,6 +206,7 @@ void KeptList::Clear() {
   gone_.clear();
   lamps_.clear();
   given_.clear();
+  remap_.clear();
   stats_ = {};
   last_now_ = -1;
 }
@@ -222,6 +223,8 @@ float FadeShare(float f) {
 
 void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], const float pre[3],
                       const float camera[3], double now, const Settings& settings) {
+  remap_.assign(given_.size(), ~0u);
+  for (size_t i = 0; i < entries_.size(); ++i) entries_[i].prev_given_index = static_cast<uint32_t>(i);
   stats_ = {};
   const Frustum frustum(clip, pre);
   // Build 47: how far a fade moves this update (1 with fade_seconds 0: at once, the rule before).
@@ -261,7 +264,8 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
       // Build 47: one going comes back from where its fade is, marked (its light changes again); its fade rises below,
       // once the cap has had its say (one drawn past the cap goes on falling, never stuck half-way).
       const bool changed = e.leaving || ColourChanged(e.lamp, drawn[m], settings.colour_change);
-      next.push_back({drawn[m], now, 0, changed ? settings.mark_updates : e.mark_left, true, e.fade, false});
+      next.push_back(
+          {drawn[m], now, 0, changed ? settings.mark_updates : e.mark_left, true, e.fade, false, e.prev_given_index});
       continue;
     }
     if (e.leaving) {  // going on, whatever the view
@@ -298,7 +302,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   }
   // A new lamp, marked; its light coming in from nothing (at once with fade_seconds 0).
   for (size_t i = 0; i < drawn.size(); ++i)
-    if (!matched[i]) next.push_back({drawn[i], now, 0, settings.mark_updates, false, 0.0f, false});
+    if (!matched[i]) next.push_back({drawn[i], now, 0, settings.mark_updates, false, 0.0f, false, ~0u});
   // The nearest first, by distance less radius (each lamp's distance once: no CullSphere or sqrt in the comparator);
   // build 47: a lamp kept before keep_margin nearer than it is, so a new one takes its place only that much nearer.
   std::vector<std::pair<float, size_t>> order;
@@ -350,13 +354,15 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   }
   gone_ = std::move(gone);
   lamps_.clear();
-  for (const Entry& e : entries_) {
+  for (size_t i = 0; i < entries_.size(); ++i) {
+    const Entry& e = entries_[i];
     Lamp l = e.lamp;
     const float share = FadeShare(e.fade);
     for (float& c : l.color) c *= share;
     l.marked = e.mark_left > 0 ? 1 : 0;
     stats_.marked += l.marked;
     stats_.fading_in += e.fade < 1;
+    if (e.prev_given_index < remap_.size()) remap_[e.prev_given_index] = static_cast<uint32_t>(lamps_.size());
     lamps_.push_back(l);
   }
   stats_.kept = static_cast<uint32_t>(lamps_.size());
@@ -366,6 +372,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     const float share = FadeShare(e.fade);
     for (float& c : l.color) c *= share;
     l.marked = 1;
+    if (e.prev_given_index < remap_.size()) remap_[e.prev_given_index] = static_cast<uint32_t>(given_.size());
     given_.push_back(l);
   }
   stats_.fading_out = static_cast<uint32_t>(leaving.size());

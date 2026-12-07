@@ -27,6 +27,7 @@
 #include "common/layouts.hpp"
 #include "common/part.hpp"
 #include "composite_patch.hpp"
+#include "direct_light.hpp"
 #include "draw_pipelines.hpp"
 #include "dxil_names.hpp"
 #include "frame_capture.hpp"
@@ -277,7 +278,23 @@ inline std::atomic<uint64_t> g_skipped_ssr{0}, g_skipped_ao_draws{0}, g_skipped_
 // The presents so far (from 1) and the present at which each of ours last ran (0: never). Ours ran lately when that was
 // this present or one of the last four (with frame generation two presents a rendered frame): a pass of ours that stops
 // running gives the game's back within two rendered frames (switched off by its key, at once: each skip asks the key).
-inline std::atomic<uint64_t> g_presents{1}, g_sun_ran_at{0}, g_ao_ran_at{0}, g_reflections_ran_at{0};
+inline std::atomic<uint64_t> g_presents{1}, g_sun_ran_at{0}, g_ao_ran_at{0}, g_reflections_ran_at{0},
+    g_direct_ran_at{0};
+// Stage 7 item 3 (docs/plan.md, "PathTraced"): the game's lit light draws (local lights + sun) skipped where our scene
+// fits and replaced by our direct_light pass (ReSTIR DI Form B + soft-disc sun -> OutTextureColor UAV at AtComposite).
+inline std::atomic<bool> g_path_traced{false};
+inline int g_path_traced_key = 0;
+inline std::atomic<bool> g_direct_ready{false}, g_direct_failed{false};
+inline uint32_t g_direct_size[2] = {};
+inline std::atomic<uint64_t> g_direct_passes{0}, g_direct_skipped{0}, g_skipped_local_lights{0},
+    g_skipped_local_projections{0}, g_skipped_sun_lights{0};
+inline std::mutex g_direct_mutex;
+inline std::string g_direct_skip_why;
+inline bool PathTracedActive() {
+  return g_path_traced.load(std::memory_order_relaxed) && g_gi_enabled && g_gi_on.load(std::memory_order_relaxed) &&
+         ProbesMode() && g_manager_ready.load(std::memory_order_relaxed) &&
+         g_fit_ready.load(std::memory_order_relaxed) && !g_direct_failed.load(std::memory_order_relaxed);
+}
 inline bool OursRanLately(const std::atomic<uint64_t>& ran_at) {
   const uint64_t ran = ran_at.load(std::memory_order_relaxed);
   return ran != 0 && g_presents.load(std::memory_order_relaxed) - ran <= 4;
@@ -400,6 +417,7 @@ inline bool ProbesLight() {
 struct SunLight {
   float color[3] = {};
   float to_sun[3] = {0, 0, 1};
+  float rows[28] = {};  // full 112-byte DeferredLightUniforms (stage 7: GameSunRadiance + SourceRadius)
   bool seen = false;
 };
 
@@ -438,7 +456,11 @@ using ff7rt::DrawLayout;
 // 0xFF: not bound by that shader.
 struct LightLayout {
   ff7r::Binding depth{0xFF, 0}, gbuffer_a{0xFF, 0}, gbuffer_b{0xFF, 0}, view{0xFF, 0}, light{0xFF, 0};
-  ff7r::Binding gbuffer_c{0xFF, 0};
+  ff7r::Binding gbuffer_c{0xFF, 0}, gbuffer_d{0xFF, 0}, gbuffer_e{0xFF, 0}, ao{0xFF, 0}, thin_film{0xFF, 0};
+  bool has_direct_inputs() const {
+    return depth.reg != 0xFF && gbuffer_a.reg != 0xFF && gbuffer_b.reg != 0xFF && gbuffer_c.reg != 0xFF &&
+           gbuffer_d.reg != 0xFF && gbuffer_e.reg != 0xFF && ao.reg != 0xFF && thin_film.reg != 0xFF;
+  }
 };
 
 struct PipelineInfo {
@@ -467,6 +489,7 @@ struct PipelineInfo {
   // (0: none, refused or Gi off), bound in its place while ours is on; SampleGI, which writes EnvironmentIrradianceB,
   // and the register of B's UAV in it, through which our pass writes B.
   bool composite = false;
+  ff7r::Binding composite_out{0xFF, 0};  // OutTextureColor UAV (stage 7: direct_light writes SceneColor directly)
   uint64_t clone = 0;
   uint64_t clone_ours = 0;  // GiMode=4: a second clone patched for B as it is (kOurs), bound while the screen probes show
   // Stage 6: each clone patched for the specular path too (composite_patch.hpp: SSR's alpha above 1.5 ours, taken whole).
@@ -649,6 +672,17 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   bool reflections_pending = false;
   ff7rt::gi::LightInputs reflections_in;
   ff7rt::reflections::Settings reflections_settings;
+  // Stage 7 item 3 (PathTraced): light-draw G-buffer/AO/ThinFilm descriptors captured at the first light draw in this
+  // list, whether we skipped light draws under ReplaceWhereFits, and pending direct_light pass inputs for AtComposite.
+  D3D12_GPU_DESCRIPTOR_HANDLE direct_depth{}, direct_gbuffer_a{}, direct_gbuffer_b{}, direct_gbuffer_c{},
+      direct_gbuffer_d{}, direct_gbuffer_e{}, direct_ao{}, direct_thin_film{};
+  bool direct_inputs_valid = false;
+  bool direct_skipped_lights = false;
+  bool direct_pending = false;
+  ff7rt::gi::LightInputs direct_in;
+  D3D12_GPU_VIRTUAL_ADDRESS direct_remap = 0;
+  uint32_t direct_prev_lamps = 0;
+  uint32_t direct_frame = 0;
 };
 
 inline std::atomic<uint64_t> g_runs[ff7rt::kPassKinds];
