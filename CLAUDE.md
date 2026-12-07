@@ -48,6 +48,10 @@ relative to the repository root unless the doc says otherwise.
   The game locks loaded add-ons: replace files only with the game closed, and copy what you replace to
   `..\..\Backups\FF7Rebirth\YYYY-MM-DD-before-<change>\` first. Which build of each mod is installed is recorded in
   `..\README.md`.
+- Game sessions are mine to drive: close the game when a step needs it closed, install, start it, load in, run the
+  session, and when no in-game step is left close the game I started myself; never tell the user to close it (the
+  user, 2026-12-06: "Don't tell me to close the game. If you want it closed, close it yourself."). Leave alone a game
+  the user started to play.
 - Next to our add-ons in Win64: ReShade 6.8 (`dxgi.dll`) and RenoDX HDR (`renodx-ff7rebirth.addon64`). Shader
   Injector (`dsound.dll`, `ShaderInjector\`) and our Shader Injector Sync were removed on 2026-11-08 at the user's
   OK; our own ray tracing (`..\FF7RebirthRayTracing`) replaces its lighting, and the files are in
