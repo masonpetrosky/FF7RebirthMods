@@ -71,6 +71,8 @@ static const uint kFlagHasSun = 1u << 5;
 static const uint kFlagFresh = 1u << 6;
 static const uint kFlagNoPermute = 1u << 7;
 static const uint kFlagSunOnly = 1u << 8;
+static const uint kFlagNoSsao = 1u << 9;
+static const uint kFlagNoGlossyRis = 1u << 10;
 
 static const uint kCasters = 0x01;
 static const uint kHistoryEntryBytes = 20;
@@ -127,8 +129,9 @@ bool DirectSurfaceAt(uint2 pixel, out GameSurface s, out float3 surface) {
   surface = SurfaceAt(int2(pixel), device_z);
   const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface);
   const int3 at3 = int3(pixel, 0);
+  const float ssao = (flags & kFlagNoSsao) != 0 ? 1.0 : ScreenSpaceAO.Load(at3);
   s = MakeGameSurface(GBufferA.Load(at3), GBufferB.Load(at3), GBufferC.Load(at3), GBufferD.Load(at3),
-                      GBufferE.Load(at3), v, ScreenSpaceAO.Load(at3), 0.0, 1.0);
+                      GBufferE.Load(at3), v, ssao, 0.0, 1.0);
   return true;
 }
 
@@ -450,7 +453,8 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
     if (LampCell(surface - pre, true, first, count, entries) && count > 0) {
       // Glossy surfaces in dense lamp cells (e.g. polished wood bar counter under 49 overlapping lamps): use 2
       // independent 16-candidate RIS shadow rays (averaged 50/50) while preserving mine's M<=20 temporal history.
-      if (try_temporal && GameRoughness(s.gb.b, s.model) < 0.45 && count > 16u) two_samples = true;
+      if ((flags & kFlagNoGlossyRis) == 0 && try_temporal && GameRoughness(s.gb.b, s.model) < 0.45 && count > 16u)
+        two_samples = true;
       const uint base_cand = max(di_candidates, 1u);
       const uint n_cand = two_samples ? base_cand * 2u : base_cand;
       const bool all_in_cell = count <= n_cand;

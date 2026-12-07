@@ -23,6 +23,8 @@ constexpr uint32_t kFlagHasSun = 1u << 5;
 constexpr uint32_t kFlagFresh = 1u << 6;
 constexpr uint32_t kFlagNoPermute = 1u << 7;
 constexpr uint32_t kFlagSunOnly = 1u << 8;
+constexpr uint32_t kFlagNoSsao = 1u << 9;
+constexpr uint32_t kFlagNoGlossyRis = 1u << 10;
 
 constexpr uint32_t kHistoryEntryBytes = 20;
 constexpr uint32_t kConstantSlots = 128;
@@ -251,7 +253,8 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   c.flags = (in.soft_lamp ? kFlagSoftLamp : 0u) | (in.soft_sun ? kFlagSoftSun : 0u) |
             (in.temporal ? kFlagTemporal : 0u) | (in.velocity.ptr != 0 ? kFlagVelocity : 0u) |
             (in.lamp_remap != 0 && in.prev_lamp_count > 0 ? kFlagRemap : 0u) | (in.has_sun ? kFlagHasSun : 0u) |
-            (in.fresh ? kFlagFresh : 0u) | (in.no_permute ? kFlagNoPermute : 0u) | (in.sun_only ? kFlagSunOnly : 0u);
+            (in.fresh ? kFlagFresh : 0u) | (in.no_permute ? kFlagNoPermute : 0u) | (in.sun_only ? kFlagSunOnly : 0u) |
+            (in.no_ssao ? kFlagNoSsao : 0u) | (in.no_glossy_ris ? kFlagNoGlossyRis : 0u);
   c.frame = in.frame;
   c.lamp_count = in.lamps != 0 ? in.lamp_count : 0u;
   c.di_candidates = in.di_candidates;

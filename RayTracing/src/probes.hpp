@@ -169,7 +169,7 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
 // specular + hit distance to `reflect_buffer` (u1, reflections::Buffer()) in place of PixelLight + ReflectRr.
 void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t hits,
                         D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool with_floor, bool contact, bool emissive,
-                        uint32_t emissive_k, bool sky_to_composite = true);
+                        uint32_t emissive_k, bool sky_to_composite = true, uint32_t quality = 2);
 // The bake's level, our shape (docs/plan.md, stage 6; floor.hlsli, probes.hlsl FloorUpdate): after RecordPixelLight
 // with_floor (which adds the floor and, where SampleGI's bake is in B, its own fit's sums), each world cell's floor set
 // from them for the next frame; `fresh`: the floor taken afresh.

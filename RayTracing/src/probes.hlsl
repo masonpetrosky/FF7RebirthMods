@@ -1470,6 +1470,7 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
   }
 
   const uint frame = rays_and_frame >> 16;
+  const uint quality = (rays_and_frame >> 4) & 3u;  // 0=Low, 1=Medium, 2=High, 3=Ultra
   const bool floor_on = (rays_and_frame & 0x8000u) != 0;
   const bool emissive_on = (rays_and_frame & 0x4000u) != 0;
   const bool sky_to_composite = (rays_and_frame & 0x2000u) != 0;
@@ -1501,7 +1502,8 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
   const bool is_skin = model == kGamePreintegratedSkin || model == kGameSubsurfaceProfile || model == 2u;
   const bool is_metal = model != kGameHair && model != 0u && metallic >= 0.99;
   const bool need_diff = !is_metal;
-  const bool need_spec = model != kGameHair && model != 0u && !is_skin && (metallic >= 0.10 || roughness < 0.55);
+  const float glossy_cut = quality == 0u ? 0.20 : quality == 1u ? 0.35 : 0.55;
+  const bool need_spec = model != kGameHair && model != 0u && !is_skin && (metallic >= 0.10 || roughness < glossy_cut);
   const bool reuse_rough_spec = !need_spec && model != kGameHair && model != 0u;
 
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x9E37u)));
@@ -1524,8 +1526,8 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
   float3 diff_rad = 0;
   float diff_first_t = -1.0;
   if (need_diff) {
-    // Characters (~3-5% of screen): 2 diffuse rays averaged for smooth, natural skin/faces matching Hybrid RT.
-    const uint d_rays = kind == 2u ? 2u : 1u;
+    // High/Ultra: 2 diffuse rays on characters (~3-5% of screen) for smooth skin/faces; Low/Medium: 1 ray.
+    const uint d_rays = (quality >= 2u && kind == 2u) ? 2u : 1u;
     float open_sum = 0.0;
     [loop] for (uint r = 0u; r < d_rays; ++r) {
       float first_t = -1.0;

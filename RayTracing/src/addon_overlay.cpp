@@ -151,9 +151,12 @@ void OnReshadeOverlay(effect_runtime*) {
                                                                 : "Probes test: no lamps in the probes");
     }
     if (g_show_state && (g_path_traced.load(std::memory_order_relaxed) || g_path_traced_key != 0)) {
+      static const char* const kPresetNames[kQualities] = {"Low", "Medium", "High", "Ultra"};
       std::string pt = std::string("PathTraced direct: ") +
                        (g_path_traced.load(std::memory_order_relaxed) ? "ON (ReSTIR DI + sun)" : "OFF");
       if (g_path_traced_key != 0) pt += "   " + KeyName(g_path_traced_key);
+      pt += std::string("   |   Preset: ") + kPresetNames[g_ambient_quality.load() % kQualities];
+      if (g_quality_key != 0) pt += " [" + KeyName(g_quality_key) + "]";
       ImGui::TextUnformatted(pt.c_str());
     }
     if (!capture_status.empty())

@@ -775,14 +775,14 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
 
 void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t hits,
                         D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool with_floor, bool contact, bool emissive,
-                        uint32_t emissive_k, bool sky_to_composite) {
+                        uint32_t emissive_k, bool sky_to_composite, uint32_t quality) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0 || reflect_buffer == 0)
     return;
   if (with_floor) MakeFloor(list, 0);
   with_floor = with_floor && g_floor != nullptr;
   gi::LightInputs p = in;
   const uint32_t ek = emissive_k >= 63u ? 31u : std::min(emissive_k, 30u);
-  p.rays = 1u | (ek << 8) | (sky_to_composite ? 0x2000u : 0u) | (emissive ? 0x4000u : 0u) |
+  p.rays = 1u | ((quality & 3u) << 4) | (ek << 8) | (sky_to_composite ? 0x2000u : 0u) | (emissive ? 0x4000u : 0u) |
            (with_floor ? 0x8000u : 0u);
   p.samples_pitch = contact ? 0x4000000u : 0u;
   Bind(list, p, g_constants_last, reflect_buffer, with_floor ? g_floor->GetGPUVirtualAddress() : 0);

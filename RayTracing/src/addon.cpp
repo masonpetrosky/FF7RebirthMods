@@ -651,15 +651,11 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     g_part.Log(reshade::log::level::info, g_ao_enabled ? "AO: ours (ray traced)." : "AO: the game's.");
   }
   static bool quality_key_down = false;
-  if (g_gi_mode == ff7rt::gi::Mode::kScreenProbes && g_quality_key != 0 && KeyPressed(g_quality_key, quality_key_down)) {
+  if (g_quality_key != 0 && KeyPressed(g_quality_key, quality_key_down)) {
     const uint32_t quality = (g_ambient_quality.load() + 1) % kQualities;
     g_ambient_quality = quality;
     g_part.Log(reshade::log::level::info,
-        std::string("Our ambient light's quality: ") + QualityName(quality) +
-            (quality == kQualityLow      ? " (the probes alone)."
-             : quality == kQualityMedium ? " (the screen probes, 32 rays, one bounce traced)."
-             : quality == kQualityHigh   ? " (the screen probes, 32 rays, two bounces traced)."
-                                         : " (the screen probes, 64 rays, two bounces traced)."));
+               std::string("Ray tracing quality preset: ") + QualityName(quality) + ".");
   }
   static bool reflections_key_down = false;
   if (g_reflections_enabled && KeyPressed(g_reflections_key, reflections_key_down)) {
@@ -1386,7 +1382,7 @@ void Initialize() {
   g_rr_detail_normal = std::clamp(g_part.ReadIniFloat(L"RrDetailNormal", 0.95f), 0.01f, 1.0f);
   g_rr_detail_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrDetailRays", 2), 0, 15));
   g_rr_detail_view_key = std::clamp(g_part.ReadIniInt(L"RrDetailViewKey", 0), 0, 255);
-  g_path_traced = g_part.ReadIniInt(L"PathTraced", 0) != 0;
+  g_path_traced = g_part.ReadIniInt(L"PathTraced", 1) != 0;
   g_path_traced_key = std::clamp(g_part.ReadIniInt(L"PathTracedKey", 0), 0, 255);
   g_capture_key = std::clamp(g_part.ReadIniInt(L"CaptureKey", 0), 0, 255);
   g_capture_sequence = ReadIniUtf8(L"CaptureSequence");

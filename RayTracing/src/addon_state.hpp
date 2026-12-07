@@ -284,7 +284,7 @@ inline std::atomic<uint64_t> g_presents{1}, g_sun_ran_at{0}, g_ao_ran_at{0}, g_r
     g_direct_ran_at{0};
 // Stage 7 item 3 (docs/plan.md, "PathTraced"): the game's lit light draws (local lights + sun) skipped where our scene
 // fits and replaced by our direct_light pass (ReSTIR DI Form B + soft-disc sun -> OutTextureColor UAV at AtComposite).
-inline std::atomic<bool> g_path_traced{false};
+inline std::atomic<bool> g_path_traced{true};
 inline std::atomic<bool> g_path_indirect{true};  // Stage 7 item 4: unified 1-path indirect while PathTraced=1
 inline int g_path_traced_key = 0;
 inline std::atomic<bool> g_direct_ready{false}, g_direct_failed{false};

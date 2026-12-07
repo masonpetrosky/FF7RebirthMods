@@ -58,6 +58,8 @@ struct Inputs {
   bool fresh = false;
   bool no_permute = false;
   bool sun_only = false;
+  bool no_ssao = false;
+  bool no_glossy_ris = false;
   uint32_t di_candidates = 8;
   float di_m_cap = 20.0f;
 

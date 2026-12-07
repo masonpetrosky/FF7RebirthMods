@@ -511,13 +511,21 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, lamp_remap = 0;
         uint32_t lamp_count = 0, prev_lamp_count = 0;
         UpdateLamps(data, view_range, &lamps, &lamp_count, &lamp_remap, &prev_lamp_count);  // stage 5's lamps: this list's, kept
+        const uint32_t quality = g_ambient_quality.load(std::memory_order_relaxed);
         // The bounce cache in this frame's RR form rays (its flag in the constants RecordTrace writes).
         const bool bounce = g_bounce_cache.load(std::memory_order_relaxed) &&
                             (RrForm(kRrAmbient) || RrForm(kRrReflections)) && ScreenProbesShown();
         ff7rt::probes::SetBounceCache(bounce);
-        ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count);
-        g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
-        ff7rt::probes::RecordBlend(list, in);
+        // Low/Medium presets update DDGI probes on even frames (after initial 8-frame warm-up), halving probe GPU time.
+        static std::atomic<uint32_t> probe_updates{0};
+        const bool run_probes = quality >= kQualityHigh || probe_updates.load(std::memory_order_relaxed) < 8u ||
+                                (data.view_frame & 1u) == 0u;
+        if (run_probes) {
+          probe_updates.fetch_add(1, std::memory_order_relaxed);
+          ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count);
+          g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
+          ff7rt::probes::RecordBlend(list, in);
+        }
         if (bounce) {
           g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiCache);
           ff7rt::probes::RecordBounceCache(list, in);
@@ -528,7 +536,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
           // screen probes and no history; Ray Reconstruction denoises it.
           ff7rt::gi::LightInputs pixel_in = in;
           pixel_in.frame = data.view_frame & 0xFFFFu;
-          const uint32_t rr_hits = g_rr_hits.load(std::memory_order_relaxed);
+          const uint32_t rr_hits = quality >= kQualityUltra ? 2u : g_rr_hits.load(std::memory_order_relaxed);
           if (g_rr_restir.load(std::memory_order_relaxed)) {  // ReSTIR GI: the rays reused over frames and neighbours
             static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
             ff7rt::probes::RestirSettings restir;
@@ -545,7 +553,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
                 list, pixel_in, rr_hits, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), with_floor,
                 (g_rr_contact.load(std::memory_order_relaxed) & 1u) != 0,
                 g_emissive_reflections.load(std::memory_order_relaxed), g_emissive_k.load(std::memory_order_relaxed),
-                true);
+                true, quality);
             if (with_floor) {
               g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiFloor);
               ff7rt::probes::RecordFloor(list, pixel_in, false);
@@ -555,7 +563,9 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
             const bool characters = g_rr_character_on.load(std::memory_order_relaxed);
             const bool with_floor = g_rr_floor.load(std::memory_order_relaxed);
             // RrFarKey's other state: build 40's form, the characters' four rays alone.
-            const uint32_t character_rays = g_rr_far_on.load(std::memory_order_relaxed) ? g_rr_character_rays : 4u;
+            const uint32_t base_char_rays = g_rr_far_on.load(std::memory_order_relaxed) ? g_rr_character_rays : 4u;
+            const uint32_t character_rays =
+                quality <= kQualityMedium ? 1u : (quality >= kQualityUltra ? 4u : base_char_rays);
             // Its two dispatches and the floor's update timed apart (build 44).
             struct Between {
               ID3D12GraphicsCommandList* list;
@@ -721,6 +731,8 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   din.lamp_clearance = g_local_unshadowed_clearance;
   din.soft_lamp = true;
   din.soft_sun = RrForm(kRrSun);
+  din.no_ssao = true;  // PathTraced traces exact ray visibility for lamps & sun; material AO (GBufferC.a) is kept
+  din.no_glossy_ris = g_ambient_quality.load(std::memory_order_relaxed) <= kQualityMedium;
   static std::atomic<uint32_t> last_direct_frame{0xFFFFFFFFu};
   din.fresh = last_direct_frame.exchange(data.direct_frame) + 1 != data.direct_frame;
 
@@ -859,7 +871,8 @@ bool AtWaterDraw(command_list* cmd_list, CommandListData& data, IssueDraw&& issu
   if (t_in_water_draw) return false;
   ++g_water_draws;
   if (!g_water_ready.load(std::memory_order_relaxed) || !ReflectionsWanted() ||
-      !g_gi_on.load(std::memory_order_relaxed))
+      !g_gi_on.load(std::memory_order_relaxed) ||
+      g_ambient_quality.load(std::memory_order_relaxed) == kQualityLow)
     return false;
   if (data.current.water_gbuf_pso == 0 || data.current.water_reflect_pso == 0 ||
       data.current.water_reflect_layout == 0)
@@ -1872,6 +1885,20 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   in.own_rect = true;
   in.viewport = data.ao_viewport;
   std::string why;
+  if (PathTracedActive()) {
+    // PathTraced traces exact direct shadows and ignores the AO texture in Composite (kOurs); still run
+    // PrepareLightPass so scene build, JudgeFit, and SampleEmissiveCS execute, but skip AoPS (~0.5 ms saved).
+    ff7rt::screen::GameState game;
+    if (PrepareLightPass(cmd_list, data, in, ff7rt::capture::Manager::kAoPass, &game, &why)) {
+      auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+      g_manager.AtPassDone(list, &data.work);
+      if (game.pipeline != nullptr) list->SetPipelineState(game.pipeline);
+      g_ao_ran_at = g_presents.load(std::memory_order_relaxed);
+    } else {
+      SkipAo(why);
+    }
+    return;
+  }
   if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kAoPass, Marker::kAoPass, &why)) {
     ++g_ao_passes;
     g_ao_ran_at = g_presents.load(std::memory_order_relaxed);
