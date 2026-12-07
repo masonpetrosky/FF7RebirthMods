@@ -46,7 +46,8 @@ cbuffer Constants : register(b0, space99) {
 static const uint kGridX = 64, kGridY = 36;  // scene_fit.hpp's
 static const float kNear = 10000;            // cm
 static const uint kMinPoints = 64;
-static const uint kFitShare = 90, kUnfitShare = 80;  // percent within: to fit again, to stop fitting
+static const uint kFitShare = 70, kUnfitShare = 60;  // percent within: to fit again, to stop fitting (allows ocean/water)
+static const uint kNearerUnfit = 25;                 // percent nearer: wrong/menu scene sitting in front of view
 static const uint kSums = 9;                 // Fit's word of the run's first sum
 static const uint kSerialAt = 14, kFrameAt = 15, kNamesAt = 16;  // scene_fit.hpp's
 static const uint kNone = 0xFFFFFFFFu;
@@ -105,8 +106,10 @@ groupshared uint g_pick;       // the row's named point: its column's distance f
   Fit.Store(8 * 4, 0);
   uint verdict = Fit.Load(0);
   if (sums[0] >= kMinPoints) {
-    const uint share = sums[1] * 100 / sums[0];  // at most 2,304 points: no overflow
-    verdict = verdict == 0 ? (share < kUnfitShare ? 1 : 0) : (share >= kFitShare ? 0 : 1);
+    const uint share = sums[1] * 100 / sums[0];         // at most 2,304 points: no overflow
+    const uint nearer_share = sums[2] * 100 / sums[0];  // wrong scene / pause stage sitting in front of camera
+    verdict = verdict == 0 ? ((share < kUnfitShare || nearer_share > kNearerUnfit) ? 1 : 0)
+                           : ((share >= kFitShare && nearer_share <= kNearerUnfit) ? 0 : 1);
   }
   Fit.Store(0, verdict);
   for (uint k = 0; k < 5; ++k) Fit.Store((1 + k) * 4, sums[k]);
