@@ -250,4 +250,7 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
 
 - **Where the source lives.** Decided 2026-12-06: public, here (the user: "yes you can make everything public"); step
   1 is done.
-- **The name** of the add-on, its ini and its Nexus page.
+- **The name** of the add-on, its ini and its Nexus page. Decided 2026-12-06: "FF7 Rebirth Mods",
+  `FF7RebirthMods.addon64` and `FF7RebirthMods.ini` (the user: "Yes, go ahead"); step 4 uses it.
+- **The release** (step 5): each public step (the GitHub release's tag, the new Nexus page, the five pages' notes
+  pointing to it) waits for the user's OK for that step.
