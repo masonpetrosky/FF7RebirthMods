@@ -660,6 +660,7 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
   if (want_preset_b && sl_supports_v4 && opt.mode != sl::DLSSGMode::eOff) {
     if (opt.structVersion < sl::kStructVersion4) opt.structVersion = sl::kStructVersion4;
     opt.enableUserInterfaceRecomposition = sl::Boolean::eTrue;
+    opt.flags |= (1u << 4);  // sl::DLSSGFlags::eEnableFullscreenMenuDetection
     uir_enabled = true;
   } else if (in_opt.structVersion >= sl::kStructVersion4) {
     uir_enabled = (opt.enableUserInterfaceRecomposition == sl::Boolean::eTrue);
