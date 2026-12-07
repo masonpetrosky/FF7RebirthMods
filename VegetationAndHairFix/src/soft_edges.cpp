@@ -7,6 +7,7 @@
 #include "kSoftComposite.h"
 #include "kSoftCoreColors.h"
 #include "kSoftDownsample.h"
+#include "kSoftSnapshot.h"
 
 namespace vegfix {
 
@@ -89,7 +90,9 @@ const float* SoftEdges::ClearColor(uint32_t i) { return kClearColors[i]; }
 SoftEdges::~SoftEdges() {
   ReleaseRetired(0, 0);
   ReleaseTextures();
+  Release(snapshot_);
   Release(composite_);
+  Release(snapshot_pass_);
   Release(downsample_);
   Release(core_colors_);
   Release(root_signature_);
@@ -132,7 +135,8 @@ bool SoftEdges::Initialize(ID3D12Device* device, std::string* error) {
   core_colors_ = CreateCompute(device, root_signature_, kSoftCoreColors, sizeof(kSoftCoreColors));
   downsample_ = CreateCompute(device, root_signature_, kSoftDownsample, sizeof(kSoftDownsample));
   composite_ = CreateCompute(device, root_signature_, kSoftComposite, sizeof(kSoftComposite));
-  if (core_colors_ == nullptr || downsample_ == nullptr || composite_ == nullptr) {
+  snapshot_pass_ = CreateCompute(device, root_signature_, kSoftSnapshot, sizeof(kSoftSnapshot));
+  if (core_colors_ == nullptr || downsample_ == nullptr || composite_ == nullptr || snapshot_pass_ == nullptr) {
     if (error) *error = "could not create the compute pipelines";
     return false;
   }
@@ -264,6 +268,13 @@ void SoftEdges::Clear(ID3D12GraphicsCommandList* cmd) {
   if (targets_[0] != nullptr) ClearTargets(cmd);
 }
 
+ID3D12Resource* SoftEdges::snapshot(uint64_t* frame, ID3D12Resource** scene) {
+  std::lock_guard lock(mutex_);
+  *frame = snapshot_frame_;
+  *scene = snapshot_scene_;
+  return snapshot_;
+}
+
 void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene, D3D12_RESOURCE_STATES scene_state,
                           const Settings& settings) {
   std::lock_guard lock(mutex_);
@@ -295,14 +306,74 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
   cmd->SetDescriptorHeaps(1, heaps);
   cmd->SetComputeRootSignature(root_signature_);
 
+  // The snapshot: the scene colour as it is before the fringe, resting in kRead. NVIDIA's DLSS-RR guide asks the colour
+  // before transparency in the colour's format (3.4.11): Ray Reconstruction's colour is the game's upscaler input,
+  // R11G11B10_FLOAT, where the scene colour here is RGBA16F, so a snapshot in another format is written by a pass.
+  D3D12_RESOURCE_STATES scene_now = scene_state;
+  if (settings.snapshot) {
+    D3D12_RESOURCE_DESC desc = scene->GetDesc();
+    const DXGI_FORMAT format =
+        settings.snapshot_format != DXGI_FORMAT_UNKNOWN ? settings.snapshot_format : desc.Format;
+    const bool convert = format != desc.Format;
+    const bool fits = snapshot_ != nullptr && [&] {
+      const D3D12_RESOURCE_DESC have = snapshot_->GetDesc();
+      return have.Width == desc.Width && have.Height == desc.Height && have.Format == format &&
+             have.DepthOrArraySize == desc.DepthOrArraySize && have.MipLevels == (convert ? 1 : desc.MipLevels) &&
+             ((have.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0) == convert;
+    }();
+    if (!fits) {
+      if (snapshot_ != nullptr) retired_.push_back({snapshot_, settings.frame});
+      snapshot_ = nullptr;
+      desc.Format = format;
+      if (convert) desc.MipLevels = 1;
+      desc.Flags = convert ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
+      desc.Alignment = 0;
+      D3D12_HEAP_PROPERTIES heap = {};
+      heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+      if (SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, kRead, nullptr,
+                                                     IID_PPV_ARGS(&snapshot_))))
+        snapshot_->SetName(L"Soft edges: the scene colour before the fringe");
+      else
+        snapshot_ = nullptr;
+    }
+    if (snapshot_ != nullptr && convert) {
+      D3D12_RESOURCE_BARRIER to_write[2];
+      UINT count = 0;
+      if (scene_state != kRead) to_write[count++] = Transition(scene, scene_state, kRead);
+      to_write[count++] = Transition(snapshot_, kRead, kWrite);
+      cmd->ResourceBarrier(count, to_write);
+      const Table table = NextTable();
+      WriteSrv(table, 1, scene, scene_format);
+      WriteUav(table, 0, snapshot_, format);
+      dispatch(snapshot_pass_, table, static_cast<uint32_t>(desc.Width), desc.Height);
+      const D3D12_RESOURCE_BARRIER rest = Transition(snapshot_, kWrite, kRead);
+      cmd->ResourceBarrier(1, &rest);
+      scene_now = kRead;
+    } else if (snapshot_ != nullptr) {
+      const D3D12_RESOURCE_BARRIER to_copy[] = {Transition(scene, scene_state, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                                                Transition(snapshot_, kRead, D3D12_RESOURCE_STATE_COPY_DEST)};
+      cmd->ResourceBarrier(_countof(to_copy), to_copy);
+      cmd->CopyResource(snapshot_, scene);
+      const D3D12_RESOURCE_BARRIER rest = Transition(snapshot_, D3D12_RESOURCE_STATE_COPY_DEST, kRead);
+      cmd->ResourceBarrier(1, &rest);
+      scene_now = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    }
+    if (snapshot_ != nullptr) {
+      snapshot_scene_ = scene;
+      snapshot_frame_ = settings.frame;
+    }
+  }
+
   // Level 0: the lighting and draw ID of core pixels.
   {
     D3D12_RESOURCE_BARRIER before[kTargets + 3];
-    for (uint32_t i = 0; i < kTargets; ++i) before[i] = Transition(targets_[i], D3D12_RESOURCE_STATE_RENDER_TARGET, kRead);
-    before[kTargets] = Transition(scene, scene_state, kRead);
-    before[kTargets + 1] = Transition(levels_[0], kRead, kWrite);
-    before[kTargets + 2] = Transition(id_levels_[0], kRead, kWrite);
-    cmd->ResourceBarrier(_countof(before), before);
+    UINT count = 0;
+    for (uint32_t i = 0; i < kTargets; ++i)
+      before[count++] = Transition(targets_[i], D3D12_RESOURCE_STATE_RENDER_TARGET, kRead);
+    if (scene_now != kRead) before[count++] = Transition(scene, scene_now, kRead);
+    before[count++] = Transition(levels_[0], kRead, kWrite);
+    before[count++] = Transition(id_levels_[0], kRead, kWrite);
+    cmd->ResourceBarrier(count, before);
     const Table table = NextTable();
     WriteSrv(table, 0, targets_[0], kTargetFormats[0]);
     WriteSrv(table, 1, scene, scene_format);

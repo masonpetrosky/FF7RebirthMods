@@ -148,3 +148,11 @@ void Composite(uint2 p : SV_DispatchThreadID) {
   }
   g_out[p] = float4(lerp(color, scene.rgb, transmittance), scene.a);
 }
+
+// The snapshot in another format than the scene colour's (NPC Motion's Ray Reconstruction asks for its colour's,
+// R11G11B10_FLOAT): the scene colour as it is before the fringe, converted by the snapshot's typed view.
+[numthreads(8, 8, 1)]
+void Snapshot(uint2 p : SV_DispatchThreadID) {
+  if (any(p >= g_size)) return;
+  g_out[p] = g_scene[p];
+}

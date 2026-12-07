@@ -227,3 +227,32 @@ before it, as the game's, and the close's run is followed by 4 black frames whos
 menu stage's still). After 40 frames the pattern is resolved to 0.183 (0.4 in the input); the first frame after
 the cut back has 0.184 with the view kept, after the second menu 0.195, and 0.000 with `RayReconstructionKeepView=0`;
 the level 0.503 and 0.491 (0.5 in); the log has the reset in place started anew once and the history resumed twice.
+
+## The colour before transparency: soft hair over a surface with history (2026-12-06)
+
+The Vegetation and Hair Fix blends the thin parts of hair and fur (its fringe) over the lit scene after the fog pass.
+Where a fringe overhangs a head the G-buffer holds what is behind it, so our ray tracing lights the plants or wall
+there, and as the hair moves over them their colour keeps changing: Ray Reconstruction keeps no history there and a
+rare noisy ray shows through the hair as a sparkle (FF7RebirthRayTracing's docs/plan.md, "The hair sparkles' cause":
+a man's curly hair at the bar, 0.40-1.97 lonely specks a frame against the game's own lighting's 0.17-0.90). NVIDIA's
+answer is the colour before transparency (DLSS-RR Integration Guide 3.4.11, `pInColorBeforeTransparency`): the noisy
+colour before any transparency, in the colour's format, so that what a transparency adds is told apart from the
+surface below, whose history is kept. `RayReconstructionTransparencyGuide` (default 1) gives the hair fix's copy of
+the scene colour as it was right before its fringe (its export `FF7VH_ColorBeforeSoftEdges`, which NPC Motion calls
+at each evaluation with its colour's DXGI format; the call asks for the copy, and the hair fix stops making it 8
+presents after the last call). Ray Reconstruction's colour is the game's upscaler input, R11G11B10_FLOAT and another
+texture than the RGBA16F scene colour the fringe is blended into, so the hair fix writes its copy in that format by a
+compute pass (a plain copy where the formats match); a copy of another format or size is not given (a warning names
+both). `RayReconstructionTransparencyGuideKey` (test sessions: 233) switches it.
+
+Guide view 5 (`RayReconstructionGuide=5`, or `RayReconstructionGuideKey` five times) shows where the colour and the
+colour before transparency differ, grey by the relative difference (white: 25% or more). At the bar (2026-12-06) the
+frame is black but for every character's hair fringe, the game's glows (the floor lights, the neon strip, a sign),
+and the player character's body and NPCs' arms while they move, in a fine speckle on textured cloth and solid on a
+fast arm; standing still the player's body is black. So the game does something to moving characters between the
+fog pass and its upscaler input (a motion blur would fit; not traced). Over the whole frame in three rounds of the
+guide on and off (32 frames each, 4K tiles of 240 x 216), no tile flickered more with it in every round and the
+level is unchanged (median ratio 1.000; the two tiles past 5% in every round were a moving arm and the player
+turning). The man's hair: lonely specks 0.53, 0.33, 0.77 a frame with the guide against 1.57, 0.87, 1.13 without (the
+game's own lighting's range); the window's median 0.98, 1.10, 0.98 nits against 0.96, 0.98, 0.92 (his gestures move
+it; the frame's level is unchanged).

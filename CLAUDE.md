@@ -59,7 +59,9 @@ relative to the repository root unless the doc says otherwise.
 - Keys already taken: Home = ReShade overlay, Page Down = ReShade screenshot, F3 and F11 = the game (F11 toggles
   windowed mode), F4/F5/F7 and End = NPC Motion, F6/F8/F9 = Vegetation and Hair Fix (set in the installed ini; the
   shipped ini has no keys), Page Up = Frame Limit (installed ini only), F13/F15 = NPC Motion's Ray Reconstruction
-  test keys, F14 = Frame Limit's Reflex test key, F16 = our ray tracing's probes test key (`ProbesTestKey`, test
+  test keys (F15, 126, steps through its guide views; view 5 is where the colour before transparency differs), 233 (on
+  no keyboard) = its colour before transparency on and off (`RayReconstructionTransparencyGuideKey`, test sessions'
+  ini only, since 2026-12-06), F14 = Frame Limit's Reflex test key, F16 = our ray tracing's probes test key (`ProbesTestKey`, test
   sessions' ini only, since 2026-11-22) and F17 = its reflections, ours or the game's (`ReflectionsKey`, test sessions'
   ini only, since 2026-11-25), F18 = its RR form, every effect as NVIDIA's Ray Reconstruction guide asks or today's (`RrFormKey`, test sessions' ini
   only, since 2026-11-27), F19 = its RR form's ambient light by ReSTIR GI or plain rays (`RrRestirKey`, test sessions' ini only,

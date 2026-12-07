@@ -35,6 +35,7 @@ endfunction()
 shader(kSoftCoreColors soft_edges.hlsl cs_6_0 CoreColors)
 shader(kSoftDownsample soft_edges.hlsl cs_6_0 Downsample)
 shader(kSoftComposite soft_edges.hlsl cs_6_0 Composite)
+shader(kSoftSnapshot soft_edges.hlsl cs_6_0 Snapshot)
 
 # The ReShade add-on, with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)

@@ -147,6 +147,50 @@ std::string Hex(unsigned value) {
   return text;
 }
 
+// The Vegetation and Hair Fix's copy of the scene colour as it was before this frame's soft edges
+// (FF7VH_ColorBeforeSoftEdges, asked for in `color`'s format), or null with the reason in `why`: none taken this frame,
+// or not of the format and size of Ray Reconstruction's colour (NVIDIA's DLSS-RR guide, 3.4.11: the noisy colour before
+// any transparencies, in the colour's format). `color` is the game's upscaler input, another texture than the RGBA16F
+// scene colour the copy is of: R11G11B10_FLOAT, made from it after the fog pass. Guide view 5 shows the two alike but
+// under the soft edges, the game's glows and characters as they move (docs/ray-reconstruction.md).
+ID3D12Resource* ColorBeforeSoftEdges(ID3D12Resource* color, const char** why) {
+  using Export = int (*)(int, void**, void**);
+  static Export get = nullptr;
+  if (get == nullptr) {
+    const HMODULE module = GetModuleHandleW(L"FF7RebirthVegetationAndHairFix.addon64");
+    if (module == nullptr) {
+      *why = "no Vegetation and Hair Fix";
+      return nullptr;
+    }
+    get = reinterpret_cast<Export>(GetProcAddress(module, "FF7VH_ColorBeforeSoftEdges"));
+    if (get == nullptr) {
+      *why = "the Vegetation and Hair Fix has no FF7VH_ColorBeforeSoftEdges";
+      return nullptr;
+    }
+  }
+  void* texture = nullptr;
+  void* scene = nullptr;
+  if (get(static_cast<int>(color->GetDesc().Format), &texture, &scene) == 0 || texture == nullptr) {
+    *why = "no soft edges blended this frame";
+    return nullptr;
+  }
+  auto* const copy = static_cast<ID3D12Resource*>(texture);
+  const D3D12_RESOURCE_DESC a = copy->GetDesc(), b = color->GetDesc();
+  if (a.Format != b.Format || a.Width != b.Width || a.Height != b.Height) {
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      Log(1, "Ray Reconstruction: the soft edges' copy is " + std::to_string(a.Width) + "x" + std::to_string(a.Height) +
+                 " in DXGI format " + std::to_string(a.Format) + ", the colour " + std::to_string(b.Width) + "x" +
+                 std::to_string(b.Height) + " in " + std::to_string(b.Format) + (scene == color ? " (the same texture)" : "") +
+                 ".");
+    }
+    *why = "the soft edges' copy is not of the colour's format and size";
+    return nullptr;
+  }
+  return copy;
+}
+
 // The Ray Reconstruction library NGX loaded into the process, with its version: the game's StreamlineSubset copy,
 // the driver's built-in one or a model NGX fetched over the air (its own file name: a .bin under ...\NGX\models\dlssd),
 // told apart by path. Logged at the feature's creation so a session shows which one runs.
@@ -275,6 +319,7 @@ struct View {
 View g_views[2];
 int g_view = 0;           // the one in use
 bool g_keep_view = true;  // the ini's RayReconstructionKeepView
+std::atomic<bool> g_transparency_guide{true};  // the ini's RayReconstructionTransparencyGuide
 bool g_in_cut = false;    // the last evaluation was in a run of the game's resets
 bool g_cut_away = false;  // that run began in another view than the one kept (a view kept at an earlier cut)
 bool g_pending = false;   // that run is over, its decision waiting for a camera read that frame
@@ -319,7 +364,7 @@ struct GuideConstants {
   uint32_t unused;
 };
 static_assert(sizeof(GuideConstants) == 20 * 4);
-constexpr uint32_t kSetSize = 10;  // t0-t5, u0-u3 (rr_guides.hlsl)
+constexpr uint32_t kSetSize = 12;  // t0-t5, u0-u3, t6-t7 (rr_guides.hlsl)
 constexpr uint32_t kSets = 8;      // a ring, so a set is not rewritten while the GPU may still read it
 struct Pass {
   ComPtr<ID3D12Device> device;
@@ -520,19 +565,23 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
 
 bool CreatePass(ID3D12Device* device, std::string* why) {
   g_pass.device = device;
-  D3D12_DESCRIPTOR_RANGE ranges[2] = {};
+  D3D12_DESCRIPTOR_RANGE ranges[3] = {};
   ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
   ranges[0].NumDescriptors = 6;
   ranges[0].OffsetInDescriptorsFromTableStart = 0;
   ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
   ranges[1].NumDescriptors = 4;
   ranges[1].OffsetInDescriptorsFromTableStart = 6;
+  ranges[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;  // the guide view's colour and colour before transparency
+  ranges[2].NumDescriptors = 2;
+  ranges[2].BaseShaderRegister = 6;
+  ranges[2].OffsetInDescriptorsFromTableStart = 10;
   D3D12_ROOT_PARAMETER params[2] = {};
   params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
   params[0].Constants.Num32BitValues = sizeof(GuideConstants) / 4;
   params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
   params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-  params[1].DescriptorTable.NumDescriptorRanges = 2;
+  params[1].DescriptorTable.NumDescriptorRanges = 3;
   params[1].DescriptorTable.pDescriptorRanges = ranges;
   params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
   D3D12_ROOT_SIGNATURE_DESC root = {2, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
@@ -679,6 +728,7 @@ bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
     uav(output, output_format, 9);
   else
     uav(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, 9);  // a null view: only the guide view writes it
+  for (uint32_t i = 10; i < kSetSize; ++i) srv(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, i);  // ShowGuide's, guide 5
 
   GuideConstants c = {};
   for (int r = 0; r < 3; ++r)
@@ -719,10 +769,22 @@ bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
   return true;
 }
 
-// Development: one guide over DLSS's output (after Ray Reconstruction wrote it).
+// Development: one guide over DLSS's output (after Ray Reconstruction wrote it). Guide 5 reads `color` and `before`
+// (the colour before transparency; null: none given), in NON_PIXEL_SHADER_RESOURCE as DLSS reads them.
 void ShowGuide(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t set, uint32_t width, uint32_t height,
-               int guide) {
+               int guide, ID3D12Resource* color, ID3D12Resource* before) {
   if (output == nullptr || TypedFormat(output->GetDesc().Format) == DXGI_FORMAT_UNKNOWN) return;
+  if (guide == 5) {
+    const SIZE_T base = g_pass.heap->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(set) * kSetSize * g_pass.increment;
+    const DXGI_FORMAT format = TypedFormat(color->GetDesc().Format);
+    D3D12_SHADER_RESOURCE_VIEW_DESC v = {};
+    v.Format = format;
+    v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    v.Texture2D.MipLevels = 1;
+    g_pass.device->CreateShaderResourceView(color, &v, {base + 10 * SIZE_T(g_pass.increment)});
+    g_pass.device->CreateShaderResourceView(before, &v, {base + 11 * SIZE_T(g_pass.increment)});
+  }
   const D3D12_RESOURCE_DESC d = output->GetDesc();
   GuideConstants c = {};
   c.size[0] = width;
@@ -750,6 +812,9 @@ void ShowGuide(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
 void SetLogger(void (*log)(int level, const char* text)) { g_log = log; }
 
 void SetPreset(uint32_t preset) { g_preset_setting = preset; }
+
+void SetTransparencyGuide(bool on) { g_transparency_guide = on; }
+bool transparency_guide() { return g_transparency_guide.load(); }
 
 void SetKeepView(bool on) {
   std::lock_guard lock(g_mutex);
@@ -781,7 +846,7 @@ void TraceMarker(const char* what) {
 
 bool wanted() { return g_wanted; }
 
-void SetGuideView(int guide) { g_guide_view = guide < 0 || guide > 4 ? 0 : guide; }
+void SetGuideView(int guide) { g_guide_view = guide < 0 || guide > 5 ? 0 : guide; }
 
 int guide_view() { return g_guide_view; }
 
@@ -995,11 +1060,30 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     Log(0, hit_distance_given ? "Ray Reconstruction: the specular hit distance from FF7RebirthRayTracing's reflections."
                               : "Ray Reconstruction: no specular hit distance.");
   }
+  // The colour before the soft edges as the colour before transparency (RayReconstructionTransparencyGuide): what they
+  // blend over the scene is then a transparency over a surface whose history Ray Reconstruction keeps. A line when it
+  // starts or stops being given, with why (the first 60).
+  const char* no_guide = "switched off";
+  ID3D12Resource* const before = g_transparency_guide.load() ? ColorBeforeSoftEdges(color, &no_guide) : nullptr;
+  eval.pInColorBeforeTransparency = before;
+  {
+    static const char* said = nullptr;
+    static int lines = 0;
+    const char* now = before != nullptr ? "" : no_guide;
+    if (now != said && lines < 60) {
+      ++lines;
+      Log(0, before != nullptr
+                 ? "Ray Reconstruction: the colour before the Vegetation and Hair Fix's soft edges as the colour before "
+                   "transparency."
+                 : std::string("Ray Reconstruction: no colour before transparency (") + no_guide + ").");
+    }
+    said = now;
+  }
   const NVSDK_NGX_Result result = NGX_D3D12_EVALUATE_DLSSD_EXT(list, view.feature, g_params, &eval);
   if (NVSDK_NGX_FAILED(result)) return Fallback("Ray Reconstruction's evaluation failed " + Hex(result));
 
   const int guide = g_guide_view;
-  if (guide != 0) ShowGuide(list, output, set, width, height, guide);
+  if (guide != 0) ShowGuide(list, output, set, width, height, guide, color, before);
   if (g_ran++ == 0) {
     char line[200];
     snprintf(line, sizeof(line), "Ray Reconstruction: first evaluation, render %ux%u in %llux%u, pre-exposure %g", width,

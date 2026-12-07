@@ -39,7 +39,14 @@ bool wanted();
 // a camera cut keeps the view before it in a second feature, and a later cut back to its camera resumes its history
 // (the pause menu's close: the world as before the menu); off, one feature, its history reset at each cut.
 void SetKeepView(bool on);
-// Development: shows one guide over DLSS's output (0 off, 1 diffuse albedo, 2 specular albedo, 3 normals, 4 roughness).
+// The ini's RayReconstructionTransparencyGuide (FF7RebirthRayTracing's docs/plan.md, "The hair sparkles"): the scene
+// colour before the Vegetation and Hair Fix blends its soft edges over it (its FF7VH_ColorBeforeSoftEdges) given to Ray
+// Reconstruction as its colour before transparency (NVIDIA's DLSS-RR Integration Guide, 3.4.11), so the surface behind
+// moving soft hair keeps its history; off, none is given.
+void SetTransparencyGuide(bool on);
+bool transparency_guide();
+// Development: shows one guide over DLSS's output (0 off, 1 diffuse albedo, 2 specular albedo, 3 normals, 4 roughness,
+// 5 the transparencies: where the colour and the colour before transparency differ).
 void SetGuideView(int guide);
 int guide_view();
 

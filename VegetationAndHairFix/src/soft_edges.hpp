@@ -30,6 +30,12 @@ class SoftEdges {
   struct Settings {
     float depth_tolerance = 0.03f;
     uint32_t debug = 0;  // 1 = fringe opacity, 2 = fringe colour, 3 = core pixels
+    // Copy the scene colour first, as it is before the fringe (snapshot(): NPC Motion's Ray Reconstruction takes it as
+    // its colour before transparency), in `snapshot_format` (UNKNOWN: the scene colour's own; another is written by a
+    // pass); `frame` (the presents so far) retires a snapshot that no longer fits.
+    bool snapshot = false;
+    DXGI_FORMAT snapshot_format = DXGI_FORMAT_UNKNOWN;
+    uint64_t frame = 0;
   };
 
   SoftEdges() = default;
@@ -61,6 +67,10 @@ class SoftEdges {
                  const Settings& settings);
   // Clears the targets (they are in the RENDER_TARGET state between passes).
   void Clear(ID3D12GraphicsCommandList* cmd);
+  // The last snapshot (Settings::snapshot): the scene colour before the fringe, of the scene colour's size, in
+  // Settings::snapshot_format, in NON_PIXEL_SHADER_RESOURCE; `frame` the Settings::frame it was taken at, `scene` the texture it copied. Null before
+  // the first.
+  ID3D12Resource* snapshot(uint64_t* frame, ID3D12Resource** scene);
   // After a clear recorded elsewhere (target_rtv(i) with ClearColor(i)).
   void MarkCleared() {
     std::lock_guard lock(mutex_);
@@ -86,6 +96,7 @@ class SoftEdges {
   ID3D12PipelineState* core_colors_ = nullptr;
   ID3D12PipelineState* downsample_ = nullptr;
   ID3D12PipelineState* composite_ = nullptr;
+  ID3D12PipelineState* snapshot_pass_ = nullptr;
   ID3D12DescriptorHeap* view_heap_ = nullptr;  // shader visible, a ring of tables
   ID3D12DescriptorHeap* rtv_heap_ = nullptr;
   uint32_t view_increment_ = 0;
@@ -99,6 +110,9 @@ class SoftEdges {
   ID3D12Resource* id_levels_[kLevels] = {};  // draw ID
   D3D12_CPU_DESCRIPTOR_HANDLE rtvs_ = {};
   bool coverage_valid_ = false;
+  ID3D12Resource* snapshot_ = nullptr;
+  ID3D12Resource* snapshot_scene_ = nullptr;  // only compared, never used
+  uint64_t snapshot_frame_ = 0;
   struct Retired {
     ID3D12Resource* resource;
     uint64_t frame;
