@@ -1,0 +1,68 @@
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = [
+    "build",
+    "dist",
+    "captures",
+    "gamedata",
+    "third_party",
+    "RayTracing/build",
+    "RayTracing/captures",
+    "TextureUpscaler/.venv",
+    "TextureUpscaler/bin",
+    "TextureUpscaler/models",
+    "TextureUpscaler/work",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "SIM"]
+ignore = [
+    "E501",   # line length handled by formatter when desired
+    "E701",   # multiple statements on one line (common in short scripts)
+    "E702",   # semicolon-separated statements
+    "E741",   # short math/loop variable names (l, I, O)
+    "B905",   # zip() without strict=
+    "SIM108", # ternary preference
+    "SIM115", # open() without context manager in short analysis scripts
+    "UP031",  # printf-style % formatting
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.pyrefly]
+project-includes = [
+    "tools",
+    "RayTracing/tools",
+    "NpcMotion/tools",
+    "TextureUpscaler",
+]
+project-excludes = [
+    "**/.venv/**",
+    "**/build/**",
+    "**/captures/**",
+    "**/third_party/**",
+    "**/bin/**",
+    "**/models/**",
+    "**/work/**",
+]
+search-path = [".", "tools", "RayTracing/tools", "NpcMotion/tools", "TextureUpscaler"]
+ignore-missing-imports = [
+    "renderdoc",
+    "qrenderdoc",
+    "capstone",
+    "pefile",
+    "cv2",
+    "torch",
+    "PIL",
+    "PIL.*",
+    "numpy",
+    "scipy",
+    "scipy.*",
+    "matplotlib",
+    "matplotlib.*",
+    "imageio",
+    "imageio.*",
+]

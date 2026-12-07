@@ -21,6 +21,7 @@ All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalo
 ## Build & Package
 - Each ReShade mod is a CMake object library `<Mod>Part` + `src/dll_main.cpp` (`ff7r::PartsMain`); `Combined/` links all five parts.
 - `.\build.ps1` builds everything into `build\<Mod>\`; `.\build.ps1 <Target>...` builds specific targets (`-Config Debug` for debug). RayTracing's offline tests build only via `RayTracing\build.ps1` into `RayTracing\build\`.
+- `.\lint.ps1` runs Python (`ruff`, `pyrefly` via `pyproject.toml`) and C++/HLSL (`clang-format` via `.clang-format`, optional `-Tidy` for `clang-tidy` via `.clang-tidy` + `compile_commands.json`); pass `-Fix` to auto-fix or `-Paths ...` to target specific files.
 - Bit-for-bit reproducible builds: `$env:CL='/Brepro'; $env:_LINK_='/Brepro'`.
 - `.\package.ps1 <Mod>` or `.\package.ps1 Combined` writes `dist\FF7Rebirth*.zip` (bundles pinned `dxcompiler.dll` and DLSS licence where needed; `Combined` ships with RayTracing `Load=0` until launch).
 - Releases: bump `VERSION` in `CMakeLists.txt`, update `docs/release-notes.md`, commit, tag `<Mod>-v<version>` (or `Combined-v<version>`), push tag for CI. Nexus uploads require user OK per action. Combined 0.1.0 is a draft until ray tracing + path tracing launch together (`docs/one-addon.md` step 5).

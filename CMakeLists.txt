@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 project(FF7RebirthMods LANGUAGES CXX)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Every ReShade add-on in one build tree: build\<Mod>\FF7Rebirth<Mod>.addon64 plus each mod's test tools, and the
 # combined add-on, build\Combined\FF7RebirthMods.addon64 (docs/one-addon.md, step 4). Each folder's own CMakeLists.txt
