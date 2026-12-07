@@ -26,6 +26,15 @@ ray tracing and path tracing ready; then one Nexus page named for ray tracing an
 fixes in its description (`..\docs\one-addon.md` step 5). Until then nothing is public: the combined add-on's 0.1.0
 GitHub release, with this part off (`Load=0`), is a draft.
 
+- **Build 67 (2026-12-07, offline):** stage 7's second piece, the lamps by ReSTIR DI: `DiInitial` and `DiShade` in
+  `src/local_shadow.hlsl` (shared grid lookup in `src/lamp_grid.hlsli`), run by `local_shadow_test --direct` on 9367's
+  132 lamps. Form B (RIS 8 + temporal reuse with 2x2 permutation, M cap 20, generalized balance heuristic, no spatial
+  or visibility reuse) wins: 256-frame tiles 0.9941 / 0.9999 / 1.0082 at 10/50/90% (view 1.0021), 32-frame noise
+  0.0825 / 0.4592 at 50/90% (cuts form A's 1.0729 at 90% more than in half; spatial reuse raised noise, visibility
+  reuse biased 10% tiles to 0.7738), correlation -0.076 / -0.076 / 0.089 (all <= 0.1), 0.424 ms at 1920x1080 on 132
+  lamps and 0.972 ms on the 528-lamp 2x-radius crowd (both < 1.0 ms); shuffled every frame through `LampRemap` matches
+  (view 1.0000, noise 0.0825 / 0.4594). Full suite GBV clean. The add-on does not use it yet. `docs/plan.md`, "Build
+  67".
 - **Build 66 (2026-12-07, offline):** stage 7's first piece, the game's direct light ours: `src/direct_light.hlsli`
   gives a light's light at a pixel as the game's light shaders do (every shading model, the light texture, the sun),
   `tools/direct_light.py` the same in numpy, and `local_shadow_test --direct` runs the HLSL on 9367 against the game's
@@ -190,9 +199,9 @@ GitHub release, with this part off (`Load=0`), is a draft.
 - **Found in session 94: our ambient light takes 1-3 s to settle after the menu**: 1.2 s after Esc 12.9% of the hall's
   pixels are off, brighter by a median 14 codes, gone 4 s after; with the game's ambient light the closing frame is
   as settled (`docs/plan.md`, "Session 94"). Solved by build 63b with NPC Motion's kept view (session 100).
-- **Next:** stage 7's second piece, the lamps by ReSTIR DI (`docs/plan.md`, stage 7's plan, item 2): a pixel's lamp
-  picked from its grid cell by build 66's unshadowed light, reused from its last frame and its neighbours, one or two
-  shadow rays a pixel; then item 3, the `PathTraced` test key in game. Stage 8's prerequisite, the lamps in video
+- **Next:** stage 7's third piece, the `PathTraced` test key in game (`docs/plan.md`, stage 7's plan, item 3): wiring
+  build 66's direct light and build 67's ReSTIR DI (with camera motion: the game's motion vectors and last frame's
+  depth) into the add-on's pass. Stage 8's prerequisite, the lamps in video
   memory without a GPU upload heap, is build 65. The add-ons are one since 2026-12-06
   (`..\docs\one-addon.md` steps 1-4: this project is the combined add-on's Ray Tracing part). Where our 9.2 ms at the
   bar goes now (session 87): the environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local

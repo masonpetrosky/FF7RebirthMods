@@ -6013,6 +6013,52 @@ the shader reads it) 0.9996 at the median, skin and hair alike. (5) Kalm's sun w
 the median, skin 0.9997, hair 0.9998, cloth 0.9999. (6) GBV clean; every other test as its baseline. Ours leaves out
 the eye's contact shadow (the game's screen-space march), which our rays replace.
 
+*Build 67 (brief, 2026-12-07): the lamps by ReSTIR DI, offline.* Every kept lamp's direct light at the pixels at a
+fixed cost, one shadow ray a pixel a frame: the lamps from the ring (lamps.hlsli's records and grid), their light by
+build 66's `GameLampRadiance`, their visibility by LocalVisibility's soft form (a random point of the source, stopped
+25 cm short). In `local_shadow.hlsl` beside DirectLight, run by `local_shadow_test --direct` on 9367. A pixel's
+reservoir holds a lamp's index, its weight and M. Three forms, each measured before the next (as ReSTIR GI's):
+A. RIS: up to 8 candidates from the pixel's cell's live lamps (every one where the cell lists 8 or fewer, else 8 drawn
+   uniformly), each weighted by its unshadowed light here (the luminance of GameLampRadiance), one kept and shaded
+   through one ray, times the reservoir's weight.
+B. And the last frame's reservoir at the pixel, the reuse pixel permuted by 0 or 1 a side each frame and taken only on
+   the same surface; its lamp through a table of each lamp's index the update before (the kept list re-sorts by
+   distance at every update); M capped at 20 (RTXDI's default for direct light); both normalized by the generalized
+   balance heuristic (each sample's target at both surfaces times their M, as build 22's pi / piSum).
+C. And one or two spatial neighbours after it, the result the next frame's history.
+And measured on whichever leads: the last frame's shadow ray reused (a sample found blocked dropped from the history,
+RTXDI's visibility reuse: less noise in shadow, some bias).
+The reference: every lamp's GameLampRadiance times the share of 64 rays to its source that reach it (DirectLight lamp
+by lamp, the lamps rebuilt from the ring's records). The records carry no light texture: 9367's 3 textured lamps go
+untinted in both, and the tint's share of the lamps' light is reported.
+Checks (before any data): (1) Unbiased: the mean of 256 frames against the reference per 64 px tile within 2% at the
+median and 5% at the 10th and 90th percentiles, over the view within 1%. (2) Each frame's noise (a pixel's deviation
+over 32 frames over its light, floored at a tenth of its tile's, ReSTIR GI's measure) at most twice that of every lamp
+with a ray of its own (Tier 2's form for every lamp: one ray a lamp against our one a pixel), at the median and the
+90th percentile. (3) Independent samples for RR: the next frame's correlation and the right and below neighbours' at
+most 0.1 (session 53: ReSTIR GI's 0.22 flickered under RR). (4) A fixed cost: the passes at most 1.0 ms at 1920 x
+1080 on 9367's 130 lamps, and with the crowd (9367's lamps four times over, twice as large: up to 122 live lamps in a
+cell) at most 20% more. (5) The lamps' order shuffled every frame, through the table: (1) and (2) within their bounds.
+(6) GBV clean, every other test as its baseline. The default is the form that passes with the least noise; the
+camera's motion (the game's motion vectors, the last frame's depth) and the add-on's pass are item 3's.
+
+*Build 67 (2026-12-07, offline): PASSED.* Form B (RIS 8 + temporal reuse with 2x2 permutation, M cap 20, generalized
+balance heuristic, no spatial or visibility reuse) wins (`DiInitial` and `DiShade` in `src/local_shadow.hlsl`, shared
+grid lookup in `src/lamp_grid.hlsli`). On 9367's 132 lamps (grid 27x11x11, 388 cm, up to 18 live lamps a cell; the 3
+textured lamps' tint is 0.850% of the unshadowed light): (1) 256-frame tiles at 10/50/90% against the 64-ray reference:
+form A 0.9976 / 1.0000 / 1.0039 (view 1.0026), form B 0.9941 / 0.9999 / 1.0082 (view 1.0021), form C1 0.9887 / 1.0004 /
+1.0176 (view 1.0010), form C2 0.9800 / 0.9994 / 1.0127 (view 0.9966); visibility reuse biased the 10th-percentile tile
+dark (B+vis 0.7738, view 0.9766; C1+vis 0.5106, C2+vis 0.4174). (2) 32-frame noise at 50/90% and mean: form B cuts
+90th-percentile noise more than in half against form A (0.0825 / 0.4592 / 0.2334 against 0.0000 / 1.0729 / 0.2334);
+spatial reuse raised noise (C1 0.2566 / 0.7529 / 0.4066, C2 0.2765 / 0.7976 / 0.4260); 1 ray/lamp has 0.0000 / 0.0000
+at 50/90% because >90% of lit pixels sit outside soft penumbras (mean 0.1062; B+vis 0.0809 / 0.2770 / 0.1390). (3) Form
+B correlation right -0.076, below -0.076, next 0.089 (all <= 0.1; A -0.000 / -0.000 / -0.032). (4) Timing at 1920x1080
+(median of 16): form B 0.424 ms (init 0.206 + shade 0.218) on 132 lamps and 0.972 ms (0.650 + 0.322) on the 528-lamp
+2x-radius crowd (up to 176 live lamps a cell), both under 1.0 ms (2.29x because 9367's cells average <3 lamps while the
+crowd saturates all 8 candidates and lights more of the view; A 0.357 / 0.858 ms, C1 0.554 / 1.189 ms, C2 0.643 / 1.316
+ms). (5) Shuffled every frame through `LampRemap`: tiles 0.9924 / 0.9998 / 1.0091 (view 1.0000), noise 0.0825 / 0.4594 /
+0.2334, corr -0.076 / -0.075 / 0.089. (6) Full suite GBV clean (29 of 29 passed), every other test at its baseline.
+
 **Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK. Before it: the
 lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each
 frame, where build 46 leaves it in system memory (session 80: a crowd of lamps 3 ms slower there).

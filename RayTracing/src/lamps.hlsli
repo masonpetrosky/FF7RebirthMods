@@ -6,12 +6,13 @@
 // SphereHorizonCosWrap); irradiance = Color x window x spot x N.L / max(1, d^2). Seen through one shadow ray from the
 // hit toward the light, stopped kLampClearance short of its source sphere (a bulb inside a fitting of the environment's
 // geometry would otherwise light nothing: the game draws these lights unshadowed). A hit tests only the lamps its cell
-// of the lamps' world grid lists (lamps::BuildGrid, after the lamps in LampsIn; docs/plan.md, stage 6, "Every lamp,
-// through a grid"), in the lamps' order, so its sum is the sum over every lamp; a grid of no cells: every lamp tested.
+// of the lamps' world grid lists (lamp_grid.hlsli), in the lamps' order, so its sum is the sum over every lamp.
 // Include after scene_rays.hlsli; the includer declares, before including:
 //   ByteAddressBuffer LampsIn;  // lamps::Lamp records, 64 bytes each, then their grid
 //   uint lamp_count;            // how many
 // SPDX-License-Identifier: MIT
+
+#include "lamp_grid.hlsli"
 
 static const float kLampClearance = 25;  // cm
 #if GATHER_TAG
@@ -29,22 +30,11 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
   g_tag_lamp_best = 0;
   g_tag_lamp_d = 0;
 #endif
-  if (lamp_count == 0) return 0;
-  // The hit's cell: its first entry and count (no grid: every lamp, in order).
-  const uint grid = lamp_count * 64;
-  const float4 origin = asfloat(LampsIn.Load4(grid));  // origin (world), 1 / the cell's size
-  const uint4 dims = LampsIn.Load4(grid + 16);          // cells along x, y, z; the entries' start
-  uint first = 0, count = lamp_count, entries = 0;
-  if (dims.x != 0) {
-    const int3 cell = int3(floor((hit - pre - origin.xyz) * origin.w));
-    if (any(cell < 0) || any(cell >= int3(dims.xyz))) return 0;  // past every lamp's sphere
-    const uint2 list = LampsIn.Load2(grid + 32 + ((uint(cell.z) * dims.y + uint(cell.y)) * dims.x + uint(cell.x)) * 8);
-    first = list.x;
-    count = list.y & 0xFFFF;  // every lamp of the cell, the gone ones' marks too
-    entries = grid + dims.w;
-  }
+  // The hit's cell: every lamp it lists, the gone ones' marks too.
+  uint first, count, entries;
+  if (!LampCell(hit - pre, false, first, count, entries)) return 0;
   for (uint k = 0; k < count; ++k) {
-    const uint i = dims.x != 0 ? LampsIn.Load(entries + (first + k) * 4) : k;
+    const uint i = LampOfCell(entries, first, k);
     const uint at = i * 64;
     const float4 a = asfloat(LampsIn.Load4(at));  // position (world), inverse radius
     const float3 to = a.xyz + pre - hit;
@@ -102,24 +92,13 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
 // `w_sum` live across the loop), then reloads just its position/colour to trace at most ONE shadow ray.
 // Mathematically unbiased: since contrib = colour * S and w = dot(colour, luma) * S, S cancels in contrib / w.
 float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3 pre, inout uint state) {
-  if (lamp_count == 0) return 0;
-  const uint grid = lamp_count * 64;
-  const float4 origin = asfloat(LampsIn.Load4(grid));
-  const uint4 dims = LampsIn.Load4(grid + 16);
-  uint first = 0, count = lamp_count, entries = 0;
-  if (dims.x != 0) {
-    const int3 cell = int3(floor((hit - pre - origin.xyz) * origin.w));
-    if (any(cell < 0) || any(cell >= int3(dims.xyz))) return 0;
-    const uint2 list = LampsIn.Load2(grid + 32 + ((uint(cell.z) * dims.y + uint(cell.y)) * dims.x + uint(cell.x)) * 8);
-    first = list.x;
-    count = list.y >> 16;  // the cell's live lamps alone, listed first (build 45): a gone one lights nothing
-    entries = grid + dims.w;
-  }
-  if (count == 0) return 0;
+  // The cell's live lamps alone, listed first (build 45): a gone one lights nothing.
+  uint first, count, entries;
+  if (!LampCell(hit - pre, true, first, count, entries) || count == 0) return 0;
   uint pick_at = 0;
   float w_sum = 0;
   [loop] for (uint k = 0; k < count; ++k) {
-    const uint i = dims.x != 0 ? LampsIn.Load(entries + (first + k) * 4) : k;
+    const uint i = LampOfCell(entries, first, k);
     const uint at = i * 64;
     const float4 a = asfloat(LampsIn.Load4(at));
     const float3 to = a.xyz + pre - hit;

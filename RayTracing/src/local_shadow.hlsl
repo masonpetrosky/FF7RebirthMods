@@ -52,6 +52,8 @@ Texture2D<float> ScreenSpaceAO : register(t10);
 Texture2D<float4> ThinFilmTable : register(t11);    // the View's, 32 x 32
 Texture2D<float4> LightTexture : register(t12);     // a textured lamp's (165072) lat-long image, mip 0
 Texture2D<float4> Attenuation : register(t13);      // the game's LightAttenuationTexture for this lamp (its shadow)
+ByteAddressBuffer LampsIn : register(t14);    // ReSTIR DI: lamps::Lamp records (64 bytes each), then their grid
+ByteAddressBuffer LampRemap : register(t15);  // ReSTIR DI: a lamp's index the frame before -> this frame's (~0 gone)
 #endif
 ByteAddressBuffer Records : register(t4);     // alpha.hlsli
 ByteAddressBuffer UvSoup : register(t5);
@@ -65,6 +67,11 @@ RWByteAddressBuffer Fit : register(u3);       // scene_fit.hlsl's verdict: word 
 RWByteAddressBuffer Out : register(u0);
 #if DETAIL
 RWByteAddressBuffer Detail : register(u1);  // the test's diagnosis: 128 bytes a pixel (Visibility above)
+#endif
+#if DIRECT
+RWByteAddressBuffer Reservoirs : register(u1);  // ReSTIR DI: DiInitial's reservoirs (after the temporal step)
+RWByteAddressBuffer History : register(u2);     // ReSTIR DI: DiShade's (after the spatial step), the next frame's
+RWByteAddressBuffer FrameLight : register(u3);  // this frame's light a pixel, luminance (the test's noise measures)
 #endif
 #endif
 
@@ -91,56 +98,55 @@ cbuffer Constants : register(b0, space99) {
   uint box_min_y;          // [12] COMPOSITE: sub-rect top (pixels)
   uint box_size_x;         // [13] COMPOSITE: sub-rect width (pixels)
   uint box_size_y;         // [14] COMPOSITE: sub-rect height (pixels)
+  uint lamp_count;         // [15] DIRECT's ReSTIR DI: the lamps in LampsIn
+  uint di_flags;           // [16] kDiTemporal, kDiNoPermute, kDiRemap, kDiVisibilityReuse; bits 8-11 the spatial
+                           //      neighbours (form C)
+  uint di_candidates;      // [17] form A's candidates at most
+  float di_m_cap;          // [18] the history's M at most
+  float di_radius;         // [19] the spatial neighbours' reach (pixels)
 };
 
 #include "alpha.hlsli"
 #include "scene_rays.hlsli"
+#include "surface_rays.hlsli"  // Hash, Random, kHair
 
 static const uint kVisible = 255, kShadowed = 0, kFacingAway = 2, kSky = 3, kOutside = 4;
 static const uint kCasters = 0x01;
 #if DETAIL
 static uint4 g_detail[8];  // LocalVisibility's diagnosis for Visibility (one pixel a thread)
 #endif
-static const uint kSubsurface = 2, kPreintegratedSkin = 3, kSubsurfaceProfile = 5, kTwoSidedFoliage = 6, kHair = 7,
-                  kEye = 9;
-
-uint LocalHash(uint x) {
-  x ^= x >> 16;
-  x *= 0x7feb352du;
-  x ^= x >> 15;
-  x *= 0x846ca68bu;
-  x ^= x >> 16;
-  return x;
-}
+static const uint kSubsurface = 2, kPreintegratedSkin = 3, kSubsurfaceProfile = 5, kTwoSidedFoliage = 6,
+                  kEye = 9;  // and surface_rays.hlsli's kHair
 
 uint ShadingModel(uint2 pixel) {
   return uint(round(GBufferB.Load(int3(pixel, 0)).a * 255)) & 15u;
 }
 
 // Picks a point on the light's area source (disc of SourceRadius + segment of SourceLength along Tangent) using
-// independent per-pixel, per-frame, per-light white noise when the RR soft-shadow flag is set.
-float3 SampleLightTarget(uint2 pixel, uint frame, float3 light_pos, float3 l_dir, float d, float source_radius,
+// independent per-pixel, per-frame, per-light white noise when the RR soft-shadow flag is set; `rows` the light's
+// DeferredLightUniforms.
+float3 SampleLightTarget(float4 rows[7], uint2 pixel, uint frame, float3 light_pos, float3 l_dir, float d, float source_radius,
                          float source_length, float stop) {
   if ((local_flags & 1u) == 0 || (!(source_radius > 0) && !(source_length > 0))) return light_pos;
   // Quantize world position to 1 cm so static overlapping lights have decorrelated noise across pixels/lights.
-  const uint lseed = LocalHash(asuint(int(round(LightRows[1].x))) * 0x9E3779B1u ^
-                               LocalHash(asuint(int(round(LightRows[1].y))) * 0x85EBCA77u ^
-                                         asuint(int(round(LightRows[1].z)))));
-  uint h = LocalHash(pixel.x * 0x8DA6B343u ^
-                     LocalHash(pixel.y * 0xD8163841u ^ LocalHash(frame * 0xCB1AB31Fu ^ lseed ^ 0x3C6Eu)));
+  const uint lseed = Hash(asuint(int(round(rows[1].x))) * 0x9E3779B1u ^
+                               Hash(asuint(int(round(rows[1].y))) * 0x85EBCA77u ^
+                                         asuint(int(round(rows[1].z)))));
+  uint h = Hash(pixel.x * 0x8DA6B343u ^
+                     Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ lseed ^ 0x3C6Eu)));
   float3 target = light_pos;
   if (source_length > 0) {
-    const float3 tan_raw = LightRows[4].xyz;
+    const float3 tan_raw = rows[4].xyz;
     const float tan_len2 = dot(tan_raw, tan_raw);
     if (tan_len2 > 1e-6) {
       const float w = float(h >> 8) * (1.0 / 16777216.0) - 0.5;
       target += (tan_raw * rsqrt(tan_len2)) * (w * source_length);
-      h = LocalHash(h);
+      h = Hash(h);
     }
   }
   if (source_radius > 0) {
     const float u = float(h >> 8) * (1.0 / 16777216.0);
-    const float v = float(LocalHash(h) >> 8) * (1.0 / 16777216.0);
+    const float v = float(Hash(h) >> 8) * (1.0 / 16777216.0);
     // Clamp effective disc radius so samples stay well clear of the shaded surface.
     const float eff_r = min(source_radius, max(0.0, d - stop) * 0.5);
     if (eff_r > 0) {
@@ -153,24 +159,26 @@ float3 SampleLightTarget(uint2 pixel, uint frame, float3 light_pos, float3 l_dir
   return target;
 }
 
-uint LocalVisibility(uint2 pixel, bool force_facing, uint frame) {
+// The light's visibility at the pixel by one shadow ray (kVisible, kShadowed; kFacingAway, kSky, kOutside with none),
+// `rows` its DeferredLightUniforms: b2's (LocalVisibility) or a lamp of the ring's (ReSTIR DI, DIRECT).
+uint LocalVisibilityOf(float4 rows[7], uint2 pixel, bool force_facing, uint frame) {
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return kSky;
-  const float inv_radius = LightRows[1].w;
+  const float inv_radius = rows[1].w;
   if (!(inv_radius > 0)) return kOutside;
   const float3 surface = SurfaceAt(int2(pixel), device_z);
-  const float3 light_pos = LightRows[1].xyz + ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float3 light_pos = rows[1].xyz + ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   const float3 to_light = light_pos - surface;
   const float d2 = dot(to_light, to_light);
   if (!(d2 * inv_radius * inv_radius < 1.0) || !(d2 > 1e-4)) return kOutside;
   const float d = sqrt(d2);
   const float3 l_dir = to_light / d;
-  const float source_radius = max(0.0, LightRows[6].x);
-  const float source_length = max(0.0, LightRows[6].y);
+  const float source_radius = max(0.0, rows[6].x);
+  const float source_length = max(0.0, rows[6].y);
   if (d <= source_radius) return kVisible;
-  const float spot_cos = LightRows[5].x;
+  const float spot_cos = rows[5].x;
   if (spot_cos > -2.0) {
-    const float3 axis_raw = LightRows[3].xyz;
+    const float3 axis_raw = rows[3].xyz;
     const float axis_len2 = dot(axis_raw, axis_raw);
     if (axis_len2 > 1e-6) {
       const float3 axis = axis_raw * rsqrt(axis_len2);
@@ -196,7 +204,7 @@ uint LocalVisibility(uint2 pixel, bool force_facing, uint frame) {
   // samples on lights mounted flush against a ceiling or inside a fixture do not self-shadow open lit floors.
   const float stop = (local_flags & 2u) != 0 ? source_radius + max(0.0, clearance)
                                              : max(max(0.0, clearance), source_radius * 1.2);
-  const float3 target = SampleLightTarget(pixel, frame, light_pos, l_dir, d, source_radius, source_length, stop);
+  const float3 target = SampleLightTarget(rows, pixel, frame, light_pos, l_dir, d, source_radius, source_length, stop);
   const float3 to_target = target - origin;
   const float target_d = length(to_target);
   const float tmax = target_d - stop;
@@ -250,6 +258,12 @@ uint LocalVisibility(uint2 pixel, bool force_facing, uint frame) {
   }
 #endif
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? kShadowed : kVisible;
+}
+
+uint LocalVisibility(uint2 pixel, bool force_facing, uint frame) {
+  float4 rows[7];
+  [unroll] for (uint k = 0; k < 7; ++k) rows[k] = LightRows[k];
+  return LocalVisibilityOf(rows, pixel, force_facing, frame);
 }
 
 #if PIXEL
@@ -362,23 +376,36 @@ float3 GameThinFilm(float2 uv) {
 }
 
 #include "direct_light.hlsli"
+#include "lamp_grid.hlsli"
+
+// The surface DirectLight and ReSTIR DI light at a pixel (its point in translated world); false on the sky.
+bool DirectSurfaceAt(uint2 pixel, out GameSurface s, out float3 surface) {
+  s = (GameSurface)0;
+  surface = 0;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0)) return false;
+  surface = SurfaceAt(int2(pixel), device_z);
+  const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface);
+  const int3 at3 = int3(pixel, 0);
+  s = MakeGameSurface(GBufferA.Load(at3), GBufferB.Load(at3), GBufferC.Load(at3), GBufferD.Load(at3),
+                      GBufferE.Load(at3), v, ScreenSpaceAO.Load(at3), 0.0, 1.0);
+  return true;
+}
 
 // Accumulates one lamp's light into Out's four planes of float4 a pixel (out_pitch x the view's height each): the
 // diffuse (with the part lit from every direction) and the specular, unshadowed (when box_min_y & 1); the light
-// through `box_min_x` of our rays to its source, the visible share times box_size_x's float (a dispatch's weight); and
-// the light with the game's attenuation as its shadow (when box_min_y & 4). box_min_y & 2: the lamp's light texture;
-// box_min_y & 8: the light is the sun (GameSunRadiance), unshadowed, into planes 0 and 1.
+// through `box_min_x` of our rays to its source, the visible share times box_size_x's float (a dispatch's weight; and
+// its luminance into FrameLight when box_min_y & 16); and the light with the game's attenuation as its shadow (when
+// box_min_y & 4). box_min_y & 2: the lamp's light texture; box_min_y & 8: the light is the sun (GameSunRadiance),
+// unshadowed, into planes 0 and 1.
 [numthreads(8, 8, 1)] void DirectLight(uint3 id : SV_DispatchThreadID) {
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   if (id.x >= rect_size.x || id.y >= rect_size.y) return;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
-  const float device_z = Depth.Load(int3(pixel, 0));
-  if (!(device_z > 0)) return;
-  const float3 surface = SurfaceAt(int2(pixel), device_z);
-  const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface);
+  GameSurface s;
+  float3 surface;
+  if (!DirectSurfaceAt(pixel, s, surface)) return;
   const int3 at3 = int3(pixel, 0);
-  const GameSurface s = MakeGameSurface(GBufferA.Load(at3), GBufferB.Load(at3), GBufferC.Load(at3), GBufferD.Load(at3),
-                                        GBufferE.Load(at3), v, ScreenSpaceAO.Load(at3), 0.0, 1.0);
   float4 rows[7];
   [unroll] for (uint k = 0; k < 7; ++k) rows[k] = LightRows[k];
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
@@ -412,6 +439,8 @@ float3 GameThinFilm(float2 uv) {
     for (uint r = 0; r < box_min_x; ++r) visible += LocalVisibility(pixel, false, local_frame + r) == kVisible ? 1 : 0;
     const float weight = asfloat(box_size_x) * float(visible) / float(box_min_x);
     Out.Store3(offsets.z, asuint(asfloat(Out.Load3(offsets.z)) + light * weight));
+    if (box_min_y & 16u)
+      FrameLight.Store(at * 4, asuint(asfloat(FrameLight.Load(at * 4)) + dot(light, kDirectLum) * weight));
   }
   if (box_min_y & 4u) {
     const float4 la = Attenuation.Load(at3);
@@ -426,6 +455,284 @@ float3 GameThinFilm(float2 uv) {
 // Out. It is not the formula's: up to a few tenths of a percent apart at some bytes (tools/direct_light.py --hlsl).
 [numthreads(8, 8, 1)] void SrgbTable(uint3 id : SV_DispatchThreadID) {
   if (id.y == 0 && id.x < 256) Out.Store(id.x * 4, asuint(GBufferC.Load(int3(id.x, 0, 0)).g));
+}
+
+// --- Build 67: ReSTIR DI (the lamps' direct light at a fixed cost, one shadow ray a pixel a frame) ---
+static const uint kDiTemporal = 1u;
+static const uint kDiNoPermute = 2u;
+static const uint kDiRemap = 4u;
+static const uint kDiVisibilityReuse = 8u;
+
+struct DiReservoir {
+  uint lamp;
+  float W, M, w_sum;
+};
+
+DiReservoir EmptyDiReservoir() {
+  DiReservoir r = (DiReservoir)0;
+  r.lamp = ~0u;
+  return r;
+}
+
+DiReservoir LoadDiReservoir(RWByteAddressBuffer buf, uint at) {
+  const uint4 raw = buf.Load4(at * 16);
+  DiReservoir r;
+  r.lamp = raw.x;
+  r.W = asfloat(raw.y);
+  r.M = asfloat(raw.z);
+  r.w_sum = 0;
+  if (!isfinite(r.W) || !isfinite(r.M) || !(r.M > 0)) {
+    r.lamp = ~0u;
+    r.W = 0;
+    r.M = 0;
+  }
+  return r;
+}
+
+void StoreDiReservoir(RWByteAddressBuffer buf, uint at, DiReservoir r) {
+  buf.Store4(at * 16, uint4(r.lamp, asuint(r.W), asuint(r.M), 0));
+}
+
+// Rebuilds DeferredLightUniforms' 7 rows from a lamps::Lamp record (64 bytes in LampsIn).
+void LampToRows(uint i, out float4 rows[7]) {
+  const uint at = i * 64;
+  const float4 a = asfloat(LampsIn.Load4(at));
+  const float4 b = asfloat(LampsIn.Load4(at + 16));
+  const float4 c = asfloat(LampsIn.Load4(at + 32));
+  const float4 d = asfloat(LampsIn.Load4(at + 48));
+  rows[0] = 0;
+  rows[1] = a;
+  rows[2] = float4(b.xyz, 0);
+  rows[3] = float4(c.xyz, 0);
+  rows[4] = 0;
+  rows[5] = float4(c.w, d.x, 0, 0);
+  rows[6] = float4(b.w, 0, 0, 0);
+}
+
+float3 DiRadiance(GameSurface s, float3 surface, float3 pre, uint lamp_idx, out float4 rows[7]) {
+  LampToRows(lamp_idx, rows);
+  float3 diffuse, specular, l;
+  GameLampRadiance(s, surface, pre, rows, 1.0, diffuse, specular, l);
+  return diffuse + specular;
+}
+
+float DiTarget(GameSurface s, float3 surface, float3 pre, uint lamp_idx) {
+  float4 rows[7];
+  return dot(DiRadiance(s, surface, pre, lamp_idx, rows), kDirectLum);
+}
+
+bool DiSameSurface(GameSurface a, float3 pos_a, float dist_a, GameSurface b, float3 pos_b, float dist_b) {
+  if (a.model == kGameHair || b.model == kGameHair)
+    return a.model == b.model && abs(dist_b - dist_a) < 0.05 * max(dist_a, 1.0);
+  return dot(a.n, b.n) > 0.9 && abs(dot(pos_b - pos_a, a.n)) < 0.01 * max(dist_a, 1.0);
+}
+
+// Form A (RIS over the pixel's cell's live lamps) and, when kDiTemporal is set, form B (temporal reuse with
+// permuted pixel, lamp index remap, M cap and generalized balance heuristic). Writes Reservoirs (u1).
+[numthreads(8, 8, 1)] void DiInitial(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  if (id.x >= rect_size.x || id.y >= rect_size.y) return;
+  const uint at = id.y * out_pitch + id.x;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+  GameSurface s;
+  float3 surface;
+  if (!DirectSurfaceAt(pixel, s, surface)) {
+    StoreDiReservoir(Reservoirs, at, EmptyDiReservoir());
+    return;
+  }
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float3 eye = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(local_frame * 0xCB1AB31Fu ^ 0x4D11u)));
+
+  // Form A: RIS from the pixel's cell's live lamps (every one if <= di_candidates, else di_candidates drawn uniformly).
+  DiReservoir mine = EmptyDiReservoir();
+  mine.M = 1.0;
+  float mine_target = 0.0;
+  uint first, count, entries;
+  if (LampCell(surface - pre, true, first, count, entries) && count > 0) {
+    const uint n_cand = max(di_candidates, 1u);
+    const bool all_in_cell = count <= n_cand;
+    const uint iters = all_in_cell ? count : n_cand;
+    const float inv_pdf = all_in_cell ? 1.0 : float(count) / float(n_cand);
+    [loop] for (uint k = 0; k < iters; ++k) {
+      const uint idx = all_in_cell ? k : min(uint(Random(state) * float(count)), count - 1u);
+      const uint lamp_i = LampOfCell(entries, first, idx);
+      const float target = DiTarget(s, surface, pre, lamp_i);
+      const float w = target * inv_pdf;
+      mine.w_sum += w;
+      if (w > 0 && Random(state) * mine.w_sum < w) {
+        mine.lamp = lamp_i;
+        mine_target = target;
+      }
+    }
+    mine.W = mine.lamp != ~0u && mine_target > 0 ? mine.w_sum / mine_target : 0.0;
+  }
+
+  // Form B: temporal reuse from History (u2), permuted by 0 or 1 a side each frame on the same surface.
+  if ((di_flags & kDiTemporal) != 0 && di_m_cap > 0) {
+    int2 q = int2(id.xy);
+    GameSurface s_q = s;
+    float3 surface_q = surface;
+    bool moved = false;
+    if ((di_flags & kDiNoPermute) == 0) {
+      const uint p = Hash(local_frame * 0x2C1B3C6Du ^ 0x51u) & 3u;
+      const int2 permuted = int2(id.xy) ^ int2(p & 1u, p >> 1);
+      if (any(permuted != int2(id.xy)) && all(permuted >= 0) && all(permuted < int2(rect_size))) {
+        const uint2 q_pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + uint2(permuted);
+        GameSurface sq;
+        float3 surf_q;
+        if (DirectSurfaceAt(q_pixel, sq, surf_q)) {
+          const float dist_p = length(surface - eye);
+          const float dist_q = length(surf_q - eye);
+          if (DiSameSurface(s, surface, dist_p, sq, surf_q, dist_q)) {
+            q = permuted;
+            s_q = sq;
+            surface_q = surf_q;
+            moved = true;
+          }
+        }
+      }
+    }
+    DiReservoir last = LoadDiReservoir(History, uint(q.y) * out_pitch + uint(q.x));
+    if (last.M > 0) {
+      if (last.lamp != ~0u && (di_flags & kDiRemap) != 0)
+        last.lamp = last.lamp < lamp_count ? LampRemap.Load(last.lamp * 4) : ~0u;
+      if (last.lamp >= lamp_count) {
+        last.lamp = ~0u;
+        last.W = 0;
+      }
+      last.M = min(last.M, di_m_cap);
+      DiReservoir comb = EmptyDiReservoir();
+      const float w_mine = mine_target * mine.W * mine.M;
+      comb.w_sum = w_mine;
+      comb.M = mine.M;
+      if (w_mine > 0) comb.lamp = mine.lamp;
+      bool took_last = false;
+      const float t_last = last.lamp != ~0u ? DiTarget(s, surface, pre, last.lamp) : 0.0;
+      const float w_last = t_last * last.W * last.M;
+      comb.w_sum += w_last;
+      comb.M += last.M;
+      if (w_last > 0 && Random(state) * comb.w_sum < w_last) {
+        comb.lamp = last.lamp;
+        took_last = true;
+      }
+      if (comb.lamp != ~0u) {
+        const float target = took_last ? t_last : mine_target;
+        if (moved) {
+          const float ps = DiTarget(s_q, surface_q, pre, comb.lamp);
+          const float pi = took_last ? ps : target;
+          const float pi_sum = target * mine.M + ps * last.M;
+          const float w = target > 0 && pi_sum > 0 ? (comb.w_sum / target) * (pi / pi_sum) : 0.0;
+          comb.W = isfinite(w) ? w : 0.0;
+        } else {
+          const float w = target > 0 && comb.M > 0 ? (comb.w_sum / target) / comb.M : 0.0;
+          comb.W = isfinite(w) ? w : 0.0;
+        }
+      }
+      mine = comb;
+    }
+  }
+  StoreDiReservoir(Reservoirs, at, mine);
+}
+
+// Form C (optional spatial reuse over 1-2 neighbours) + final shading through one soft shadow ray, accumulating into
+// Out (u0) and writing this frame's luminance to FrameLight (u3). Writes next frame's History (u2).
+[numthreads(8, 8, 1)] void DiShade(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  if (id.x >= rect_size.x || id.y >= rect_size.y) return;
+  const uint at = id.y * out_pitch + id.x;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+  GameSurface s;
+  float3 surface;
+  if (!DirectSurfaceAt(pixel, s, surface)) {
+    StoreDiReservoir(History, at, EmptyDiReservoir());
+    FrameLight.Store(at * 4, 0u);
+    return;
+  }
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float3 eye = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float dist_p = length(surface - eye);
+  DiReservoir mine = LoadDiReservoir(Reservoirs, at);
+  DiReservoir r = mine;
+  const uint spatial = (di_flags >> 8) & 15u;
+  if (spatial > 0) {
+    uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(local_frame * 0xCB1AB31Fu ^ 0x7A2Du)));
+    r = EmptyDiReservoir();
+    const float t_mine = mine.lamp != ~0u ? DiTarget(s, surface, pre, mine.lamp) : 0.0;
+    const float w_mine = t_mine * mine.W * mine.M;
+    r.w_sum = w_mine;
+    r.M = mine.M;
+    if (w_mine > 0) r.lamp = mine.lamp;
+
+    static const uint kMaxTaken = 5;
+    uint2 taken_pixel[kMaxTaken];
+    float taken_m[kMaxTaken];
+    taken_pixel[0] = pixel;
+    taken_m[0] = mine.M;
+    uint taken = 1;
+    uint selected = 0;
+
+    const uint n_spatial = min(spatial, kMaxTaken - 1u);
+    [loop] for (uint k = 0; k < n_spatial; ++k) {
+      const float rad = di_radius * sqrt(Random(state));
+      const float ang = 6.2831853 * Random(state);
+      const int2 q = int2(id.xy) + int2(round(rad * float2(cos(ang), sin(ang))));
+      if (any(q < 0) || any(q >= int2(rect_size)) || all(q == int2(id.xy))) continue;
+      const uint2 q_pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + uint2(q);
+      GameSurface sq;
+      float3 surf_q;
+      if (!DirectSurfaceAt(q_pixel, sq, surf_q)) continue;
+      if (!DiSameSurface(s, surface, dist_p, sq, surf_q, length(surf_q - eye))) continue;
+      const DiReservoir nb = LoadDiReservoir(Reservoirs, uint(q.y) * out_pitch + uint(q.x));
+      if (!(nb.M > 0)) continue;
+      const float t_nb = nb.lamp != ~0u ? DiTarget(s, surface, pre, nb.lamp) : 0.0;
+      const float w_nb = t_nb * nb.W * nb.M;
+      r.w_sum += w_nb;
+      r.M += nb.M;
+      if (w_nb > 0 && Random(state) * r.w_sum < w_nb) {
+        r.lamp = nb.lamp;
+        selected = taken;
+      }
+      taken_pixel[taken] = q_pixel;
+      taken_m[taken] = nb.M;
+      ++taken;
+    }
+
+    if (r.lamp != ~0u) {
+      const float target = DiTarget(s, surface, pre, r.lamp);
+      float pi = target;
+      float pi_sum = target * taken_m[0];
+      [loop] for (uint k = 1; k < taken; ++k) {
+        GameSurface sk;
+        float3 surf_k;
+        DirectSurfaceAt(taken_pixel[k], sk, surf_k);
+        const float pk = DiTarget(sk, surf_k, pre, r.lamp);
+        pi_sum += pk * taken_m[k];
+        if (k == selected) pi = pk;
+      }
+      const float w = target > 0 && pi_sum > 0 ? (r.w_sum / target) * (pi / pi_sum) : 0.0;
+      r.W = isfinite(w) ? w : 0.0;
+    } else {
+      r.W = 0.0;
+    }
+  }
+
+  float3 shaded = 0;
+  if (r.lamp != ~0u && r.W > 0) {
+    float4 rows[7];
+    const float3 light = DiRadiance(s, surface, pre, r.lamp, rows);
+    if (any(light > 0)) {
+      if (LocalVisibilityOf(rows, pixel, false, local_frame) == kVisible) {
+        shaded = light * r.W;
+      } else if ((di_flags & kDiVisibilityReuse) != 0) {
+        r.lamp = ~0u;
+        r.W = 0.0;
+      }
+    }
+  }
+  if (any(shaded > 0)) Out.Store3(at * 16, asuint(asfloat(Out.Load3(at * 16)) + shaded));
+  FrameLight.Store(at * 4, asuint(dot(shaded, kDirectLum)));
+  StoreDiReservoir(History, at, r);
 }
 #endif
 

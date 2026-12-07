@@ -108,6 +108,8 @@ shader(kLocalVisibilityDetail local_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # t
 shader(kLocalReference local_shadow.hlsl cs_6_5 Reference)
 shader(kLocalDirect local_shadow.hlsl cs_6_5 DirectLight DIRECT=1)  # stage 7's direct light offline (--direct)
 shader(kLocalSrgbTable local_shadow.hlsl cs_6_5 SrgbTable DIRECT=1)  # the GPU's sRGB decode (--direct)
+shader(kLocalDiInitial local_shadow.hlsl cs_6_5 DiInitial DIRECT=1)  # stage 7's ReSTIR DI: RIS + temporal
+shader(kLocalDiShade local_shadow.hlsl cs_6_5 DiShade DIRECT=1)      # stage 7's ReSTIR DI: spatial + shade
 shader(kLocalShadowPS local_shadow.hlsl ps_6_5 LocalShadowPS PIXEL=1)
 shader(kLocalCompositePS local_shadow.hlsl ps_6_5 LocalCompositePS COMPOSITE=1)
 # The offline test's stand-in for the game's sun draw (tests/fake_sun.hlsl) and unshadowed local light draw.
