@@ -22,6 +22,7 @@ set(DXC_DIR "${dxc_default}" CACHE PATH "A DXC release's bin\\x64")
 find_program(DXC_EXE dxc HINTS ${DXC_DIR} NO_DEFAULT_PATH REQUIRED)
 set(SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 set(SHADER_HEADERS)
+set(TEST_SHADER_HEADERS)
 # Scan each shader's transitive #include "..." headers so editing one .hlsli only rebuilds shaders that include it.
 function(collect_hlsl_deps start_file out_var)
   set(queue "${start_file}")
@@ -74,6 +75,24 @@ function(shader symbol file profile entry)
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
 endfunction()
+
+# Test-only shaders: only compiled when FF7RT_TESTS=ON (skipped when building Combined / standalone add-on alone).
+function(test_shader symbol file profile entry)
+  set(header ${SHADER_DIR}/${symbol}.h)
+  set(defines)
+  foreach(define ${ARGN})
+    list(APPEND defines -D ${define})
+  endforeach()
+  get_filename_component(src_abs "${CMAKE_CURRENT_SOURCE_DIR}/src/${file}" ABSOLUTE)
+  collect_hlsl_deps("${src_abs}" shader_deps)
+  add_custom_command(
+    OUTPUT ${header}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
+    COMMAND ${DXC_EXE} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -I ${CMAKE_CURRENT_SOURCE_DIR}/src ${defines} -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
+    DEPENDS ${src_abs} ${shader_deps}
+    VERBATIM)
+  set(TEST_SHADER_HEADERS ${TEST_SHADER_HEADERS} ${header} PARENT_SCOPE)
+endfunction()
 # The capture manager's sources (capture_manager.hpp): its bookkeeping, the environment, the characters and props, the
 # scenes and the depth check.
 set(CAPTURE_MANAGER_SOURCES src/capture_manager.cpp src/capture_environment.cpp src/capture_draws.cpp
@@ -84,13 +103,13 @@ shader(kCaptureDecodeClear capture_decode.hlsl cs_6_0 ClearCounters)
 shader(kCaptureSize capture_decode.hlsl cs_6_0 Size)
 shader(kCaptureDecode capture_decode.hlsl cs_6_0 Decode)
 # The offline tests' own instance and ray passes (tests/ray_passes.cpp).
-shader(kAccelInstances ../tests/accel_instances.hlsl cs_6_0 Main)
-shader(kRayTest ../tests/ray_test.hlsl cs_6_5 Main)
+test_shader(kAccelInstances ../tests/accel_instances.hlsl cs_6_0 Main)
+test_shader(kRayTest ../tests/ray_test.hlsl cs_6_5 Main)
 # tests/albedo_test.cpp's primary rays (stage 4).
-shader(kAlbedoProbe ../tests/albedo_probe.hlsl cs_6_5 Probe)
-shader(kSrgbTable ../tests/srgb_table.hlsl cs_6_0 Main)  # the GPU's sRGB decode, for the same test
+test_shader(kAlbedoProbe ../tests/albedo_probe.hlsl cs_6_5 Probe)
+test_shader(kSrgbTable ../tests/srgb_table.hlsl cs_6_0 Main)  # the GPU's sRGB decode, for the same test
 # tests/gpu_crash_test.cpp's fault on purpose (build 3 (8)).
-shader(kGpuCrashFault ../tests/gpu_crash_fault.hlsl cs_6_0 Main)
+test_shader(kGpuCrashFault ../tests/gpu_crash_fault.hlsl cs_6_0 Main)
 # Our passes at the game's culling, LOD, meshlet and base passes and its masked prepass (game_survey.hlsl), one set
 # per pass kind.
 foreach(kind Culling=1 Lod=2 Meshlet=3 Base=4 Masked=5 Albedo=6 ShadowMesh=7)
@@ -123,36 +142,36 @@ shader(kSurveyAlbedoFinishAlbedo game_survey.hlsl cs_6_0 AlbedoFinish KIND=6)
 # averages at each scene; the offline test's compute form of the passes' sampling.
 shader(kSectionReset section_albedo.hlsl cs_6_5 Reset)
 shader(kSectionFinalize section_albedo.hlsl cs_6_5 Finalize)
-shader(kSectionSample section_albedo.hlsl cs_6_5 SampleCS)
+test_shader(kSectionSample section_albedo.hlsl cs_6_5 SampleCS)
 shader(kSectionEmissive section_albedo.hlsl cs_6_5 SampleEmissiveCS EMISSIVE=1)
 # The check in game: one group's TLAS instances, then rays through the game's depth samples.
 shader(kGroupInstances group_instances.hlsl cs_6_0 Main)
 shader(kSceneGather scene_gather.hlsl cs_6_0 Gather)
 shader(kMeshRecords mesh_records.hlsl cs_6_0 Main)
 # Stage 2: the sun's visibility by ray tracing (offline form).
-shader(kSunVisibility sun_shadow.hlsl cs_6_5 Visibility)
-shader(kSunVisibilityDetail sun_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis
+test_shader(kSunVisibility sun_shadow.hlsl cs_6_5 Visibility)
+test_shader(kSunVisibilityDetail sun_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis
 shader(kSunVS sun_shadow.hlsl vs_6_5 SunVS PIXEL=1)  # the game's form: into the light attenuation texture
 shader(kSunPS sun_shadow.hlsl ps_6_5 SunPS PIXEL=1)
 # Stage 3: ray-traced ambient occlusion (the offline form, and the game's).
-shader(kAoTrace ao.hlsl cs_6_5 Trace)
-shader(kAoTraceDetail ao.hlsl cs_6_5 Trace DETAIL=1)  # the test's checks: surface points, characters near
+test_shader(kAoTrace ao.hlsl cs_6_5 Trace)
+test_shader(kAoTraceDetail ao.hlsl cs_6_5 Trace DETAIL=1)  # the test's checks: surface points, characters near
 shader(kAoPS ao.hlsl ps_6_5 AoPS PIXEL=1)  # the game's form: into its AO texture, with kSunVS
 # Ray-traced local-light shadows (offline compute form, Tier 1 LightAttenuation PS, Tier 2 additive composite PS).
-shader(kLocalVisibility local_shadow.hlsl cs_6_5 Visibility)
-shader(kLocalVisibilityDetail local_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis (--detail)
-shader(kLocalReference local_shadow.hlsl cs_6_5 Reference)
-shader(kLocalDirect local_shadow.hlsl cs_6_5 DirectLight DIRECT=1)  # stage 7's direct light offline (--direct)
-shader(kLocalSrgbTable local_shadow.hlsl cs_6_5 SrgbTable DIRECT=1)  # the GPU's sRGB decode (--direct)
-shader(kLocalDiInitial local_shadow.hlsl cs_6_5 DiInitial DIRECT=1)  # stage 7's ReSTIR DI: RIS + temporal
-shader(kLocalDiShade local_shadow.hlsl cs_6_5 DiShade DIRECT=1)      # stage 7's ReSTIR DI: spatial + shade
+test_shader(kLocalVisibility local_shadow.hlsl cs_6_5 Visibility)
+test_shader(kLocalVisibilityDetail local_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis (--detail)
+test_shader(kLocalReference local_shadow.hlsl cs_6_5 Reference)
+test_shader(kLocalDirect local_shadow.hlsl cs_6_5 DirectLight DIRECT=1)  # stage 7's direct light offline (--direct)
+test_shader(kLocalSrgbTable local_shadow.hlsl cs_6_5 SrgbTable DIRECT=1)  # the GPU's sRGB decode (--direct)
+test_shader(kLocalDiInitial local_shadow.hlsl cs_6_5 DiInitial DIRECT=1)  # stage 7's ReSTIR DI: RIS + temporal
+test_shader(kLocalDiShade local_shadow.hlsl cs_6_5 DiShade DIRECT=1)      # stage 7's ReSTIR DI: spatial + shade
 shader(kLocalShadowPS local_shadow.hlsl ps_6_5 LocalShadowPS PIXEL=1)
 shader(kLocalCompositePS local_shadow.hlsl ps_6_5 LocalCompositePS COMPOSITE=1)
 # The offline test's stand-in for the game's sun draw (tests/fake_sun.hlsl) and unshadowed local light draw.
-shader(kFakeSunVS ../tests/fake_sun.hlsl vs_6_0 FakeVS)
-shader(kFakeSunPS ../tests/fake_sun.hlsl ps_6_0 FakePS)
-shader(kFakeLocalPS ../tests/fake_local_light.hlsl ps_6_0 FakeLocalPS)
-shader(kFakeLocalAllPS ../tests/fake_local_light.hlsl ps_6_0 FakeLocalAllPS)
+test_shader(kFakeSunVS ../tests/fake_sun.hlsl vs_6_0 FakeVS)
+test_shader(kFakeSunPS ../tests/fake_sun.hlsl ps_6_0 FakePS)
+test_shader(kFakeLocalPS ../tests/fake_local_light.hlsl ps_6_0 FakeLocalPS)
+test_shader(kFakeLocalAllPS ../tests/fake_local_light.hlsl ps_6_0 FakeLocalAllPS)
 shader(kDepthCheckClear depth_check.hlsl cs_6_5 Clear)
 shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
 shader(kDepthCheckSample depth_check.hlsl cs_6_5 Sample)
@@ -170,21 +189,21 @@ shader(kDrawClearCounters draw_geometry.hlsl cs_6_0 ClearCounters)
 # Stage 5's passes at SampleGI's and the composite's dispatches (src/gi.cpp).
 shader(kGiMarker gi.hlsl cs_6_0 Marker)
 shader(kGiLight gi.hlsl cs_6_5 Light LIGHT=1)
-shader(kGiLightAccumulate gi.hlsl cs_6_5 Light LIGHT=1 ACCUMULATE=1)  # the tests' form
+test_shader(kGiLightAccumulate gi.hlsl cs_6_5 Light LIGHT=1 ACCUMULATE=1)  # the tests' form
 shader(kGiCalibrate gi.hlsl cs_6_5 Calibrate LIGHT=1 CALIBRATE=1)  # the sky from the bake
 shader(kGiLevel gi.hlsl cs_6_0 Level LEVEL=1)
 shader(kGiTrace gi.hlsl cs_6_5 Trace LIGHT=1 TRACE=1)  # build 2: the rays into our records
 shader(kGiReuse gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1)  # build 2: the records into B, reused
-shader(kGiTraceTests gi.hlsl cs_6_5 Trace LIGHT=1 TRACE=1 ACCUMULATE=1)  # the tests' forms
-shader(kGiReuseAccumulate gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1 ACCUMULATE=1)
-shader(kGiReuseCount gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1 ACCUMULATE=1 COUNT=1)
+test_shader(kGiTraceTests gi.hlsl cs_6_5 Trace LIGHT=1 TRACE=1 ACCUMULATE=1)  # the tests' forms
+test_shader(kGiReuseAccumulate gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1 ACCUMULATE=1)
+test_shader(kGiReuseCount gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1 ACCUMULATE=1 COUNT=1)
 # Stage 5's probes (src/probes.cpp): their rays, their blend, each pixel's light from them (and its tests' form).
 shader(kProbeTrace probes.hlsl cs_6_5 Trace PROBE_TRACE=1)
 shader(kProbeBlend probes.hlsl cs_6_5 Blend PROBE_BLEND=1)
 shader(kProbeSample probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1)
 shader(kProbeSampleAccumulate probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1 ACCUMULATE=1)
 shader(kProbeGather probes.hlsl cs_6_5 Gather PROBE_GATHER=1 ACCUMULATE=1)  # tests only: the screen probes' step 1
-shader(kProbeGather2 probes.hlsl cs_6_5 Gather PROBE_GATHER=1 ACCUMULATE=1 GATHER_HITS=2)  # and a bounce more traced
+test_shader(kProbeGather2 probes.hlsl cs_6_5 Gather PROBE_GATHER=1 ACCUMULATE=1 GATHER_HITS=2)  # and a bounce more traced
 shader(kProbePixel probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 NO_REACH=1)  # the RR form: pass 1 (environment, 1 ray)
 shader(kProbePixelAccumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 ACCUMULATE=1)  # the same into Out (tests)
 shader(kProbePixel1 probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1 NO_REACH=1)  # ... one traced hit
@@ -227,9 +246,9 @@ shader(kScreenIntegrateAlong screen_probes.hlsl cs_6_5 Integrate SCREEN_INTEGRAT
 shader(kScreenRemember screen_probes.hlsl cs_6_5 Remember SCREEN_REMEMBER=1)
 # Stage 6, our reflections (src/reflections.hlsl). The tests' own: a ray a pixel (one or two traced hits), and the
 # cascades along the reflection.
-shader(kReflectTrace reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=1 ACCUMULATE=1)
-shader(kReflectTrace2 reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=2 ACCUMULATE=1)
-shader(kReflectAlong reflections.hlsl cs_6_5 Along REFLECT_ALONG=1 ACCUMULATE=1)
+test_shader(kReflectTrace reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=1 ACCUMULATE=1)
+test_shader(kReflectTrace2 reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=2 ACCUMULATE=1)
+test_shader(kReflectAlong reflections.hlsl cs_6_5 Along REFLECT_ALONG=1 ACCUMULATE=1)
 # The game's (src/reflections.cpp): each pixel's rays at a rate by roughness, their sums over frames.
 shader(kReflectBegin reflections.hlsl cs_6_5 Begin REFLECT_BEGIN=1)  # the list emptied, the frame's verdict kept
 shader(kReflectClassify reflections.hlsl cs_6_5 Classify REFLECT_CLASSIFY=1)  # the history moved, who traces
@@ -243,17 +262,17 @@ shader(kReflectRrChar reflections.hlsl cs_6_5 ReflectRrChar REFLECT_RR_CHAR=1)  
 shader(kReflectRrOut reflections.hlsl cs_6_5 ReflectRrOut REFLECT_RR_OUT=1)  # direct RR output (SSR + hit distance)
 shader(kReflectRrOutTests reflections.hlsl cs_6_5 ReflectRrOut REFLECT_RR_OUT=1 ACCUMULATE=1)  # ... tests' form
 # tests/gi_test.cpp's own passes: the reference and the hit normals.
-shader(kGiReference ../tests/gi_reference.hlsl cs_6_5 Reference REFERENCE=1)
-shader(kGiNormals ../tests/gi_reference.hlsl cs_6_5 Normals NORMALS=1)
-shader(kGiPaths ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1)  # every bounce: the probes' reference
-shader(kGiPathsLong ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_HITS=16)  # past the sixth bounce
-shader(kGiPathsOne ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_HITS=1)  # one bounce: the probes' with it
-shader(kGiSpecular ../tests/gi_reference.hlsl cs_6_5 Specular SPECULAR=1)  # the specular reference (stage 6)
-shader(kGiFurnace ../tests/gi_reference.hlsl cs_6_5 Furnace FURNACE=1)  # the GGX sampling against the game's fit
-shader(kGiFactor ../tests/gi_reference.hlsl cs_6_5 Factor FACTOR=1)  # the game's specular factor at the reference's pixels
-shader(kGiFacing ../tests/gi_reference.hlsl cs_6_5 Facing FACING=1)  # which faces the camera sees, by DXR's flag
-shader(kGiOurDepth ../tests/gi_reference.hlsl cs_6_5 OurDepth OUR_DEPTH=1)  # a depth our scene fits (the scene's fit)
-shader(kGiAbove ../tests/gi_reference.hlsl cs_6_5 Above ABOVE=1)  # our environment on a grid, straight down or up
+test_shader(kGiReference ../tests/gi_reference.hlsl cs_6_5 Reference REFERENCE=1)
+test_shader(kGiNormals ../tests/gi_reference.hlsl cs_6_5 Normals NORMALS=1)
+test_shader(kGiPaths ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1)  # every bounce: the probes' reference
+test_shader(kGiPathsLong ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_HITS=16)  # past the sixth bounce
+test_shader(kGiPathsOne ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_HITS=1)  # one bounce: the probes' with it
+test_shader(kGiSpecular ../tests/gi_reference.hlsl cs_6_5 Specular SPECULAR=1)  # the specular reference (stage 6)
+test_shader(kGiFurnace ../tests/gi_reference.hlsl cs_6_5 Furnace FURNACE=1)  # the GGX sampling against the game's fit
+test_shader(kGiFactor ../tests/gi_reference.hlsl cs_6_5 Factor FACTOR=1)  # the game's specular factor at the reference's pixels
+test_shader(kGiFacing ../tests/gi_reference.hlsl cs_6_5 Facing FACING=1)  # which faces the camera sees, by DXR's flag
+test_shader(kGiOurDepth ../tests/gi_reference.hlsl cs_6_5 OurDepth OUR_DEPTH=1)  # a depth our scene fits (the scene's fit)
+test_shader(kGiAbove ../tests/gi_reference.hlsl cs_6_5 Above ABOVE=1)  # our environment on a grid, straight down or up
 
 # The code our add-ons share (FF7RebirthMods' common/CMakeLists.txt): ff7r_common, dxcompiler.dll's reflection,
 # disassembler and assembler with the open-source DXIL hash that signs what it assembles (common/dxc.hpp), and the
@@ -318,7 +337,7 @@ target_link_libraries(reflect_test PRIVATE ff7r_common)
 
 # An offline test on the GPU: its sources and the compiled shaders, our src/ and tests/ headers, Direct3D 12.
 function(gpu_test name)
-  add_executable(${name} ${ARGN} ${SHADER_HEADERS})
+  add_executable(${name} ${ARGN} ${SHADER_HEADERS} ${TEST_SHADER_HEADERS})
   target_include_directories(${name} PRIVATE src tests ${SHADER_DIR})
   target_link_libraries(${name} PRIVATE d3d12 ff7r_common)
 endfunction()
