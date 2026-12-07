@@ -232,12 +232,14 @@ bool PrevSurfaceAgrees(GameSurface s, float ref_dist, float prev_dist, float3 pr
   if (!(prev_dist > 0)) return false;
   if (s.model == kGameHair || prev_model == kGameHair)
     return s.model == prev_model && abs(prev_dist - ref_dist) <= 0.05 * max(ref_dist, 1.0) + 2.0;
-  const float tol = (by_motion ? 0.05 : 0.02) * max(ref_dist, 1.0) + (by_motion ? 5.0 : 2.0);
-  return abs(prev_dist - ref_dist) <= tol && dot(s.n, prev_n) >= 0.9;
+  const float tol = (by_motion ? 0.08 : 0.02) * max(ref_dist, 1.0) + (by_motion ? 8.0 : 2.0);
+  const float n_min = by_motion ? 0.75 : 0.9;
+  return abs(prev_dist - ref_dist) <= tol && dot(s.n, prev_n) >= n_min;
 }
 
 // Soft lamp visibility (matching local_shadow.hlsl's LocalVisibilityOf).
-bool LampVisible(float4 rows[7], uint2 pixel, float3 surface, float cam_dist, GameSurface s, float3 pre) {
+bool LampVisible(float4 rows[7], uint2 pixel, float3 surface, float cam_dist, GameSurface s, float3 pre,
+                 uint ray_salt = 0u) {
   const float inv_radius = rows[1].w;
   if (!(inv_radius > 0)) return false;
   const float3 light_pos = rows[1].xyz + pre;
@@ -271,7 +273,8 @@ bool LampVisible(float4 rows[7], uint2 pixel, float3 surface, float cam_dist, Ga
   if ((flags & kFlagSoftLamp) != 0 && source_radius > 0) {
     const uint lseed = Hash(asuint(int(round(rows[1].x))) * 0x9E3779B1u ^
                             Hash(asuint(int(round(rows[1].y))) * 0x85EBCA77u ^ asuint(int(round(rows[1].z)))));
-    const uint h = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ lseed ^ 0x3C6Eu)));
+    const uint h =
+        Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ lseed ^ 0x3C6Eu ^ ray_salt)));
     const float u = float(h >> 8) * (1.0 / 16777216.0);
     const float v = float(Hash(h) >> 8) * (1.0 / 16777216.0);
     const float eff_r = min(source_radius, max(0.0, d - stop) * 0.5);
@@ -364,35 +367,17 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
   DiReservoir mine = EmptyDiReservoir();
   if (lamp_count > 0 && (flags & kFlagSunOnly) == 0) {
     uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x4D11u)));
-    mine.M = 1.0;
-    float mine_target = 0.0;
-    uint first, count, entries;
-    if (LampCell(surface - pre, true, first, count, entries) && count > 0) {
-      const uint n_cand = max(di_candidates, 1u);
-      const bool all_in_cell = count <= n_cand;
-      const uint iters = all_in_cell ? count : n_cand;
-      const float inv_pdf = all_in_cell ? 1.0 : float(count) / float(n_cand);
-      [loop] for (uint k = 0; k < iters; ++k) {
-        const uint idx = all_in_cell ? k : min(uint(Random(state) * float(count)), count - 1u);
-        const uint lamp_i = LampOfCell(entries, first, idx);
-        const float target = DiTarget(s, surface, pre, lamp_i);
-        const float w = target * inv_pdf;
-        mine.w_sum += w;
-        if (w > 0 && Random(state) * mine.w_sum < w) {
-          mine.lamp = lamp_i;
-          mine_target = target;
-        }
-      }
-      mine.W = mine.lamp != ~0u && mine_target > 0 ? mine.w_sum / mine_target : 0.0;
-    }
 
-    // Form B temporal reuse: 2x2 permutation in current frame + reprojection to previous frame via Velocity/PrevView.
-    if ((flags & kFlagTemporal) != 0 && (flags & kFlagFresh) == 0 && di_m_cap > 0) {
+    // Look up temporal history first so freshly disoccluded pixels (!got_prev) can use an unbiased 2-sample fallback.
+    const bool try_temporal = (flags & kFlagTemporal) != 0 && (flags & kFlagFresh) == 0 && di_m_cap > 0;
+    bool got_prev = false;
+    bool moved = false;
+    DiReservoir last = EmptyDiReservoir();
+    GameSurface s_q = s;
+    float3 surface_q = surface;
+    if (try_temporal) {
       uint2 p_src = id.xy;
-      GameSurface s_q = s;
-      float3 surface_q = surface;
       float dist_q = dist_p;
-      bool moved = false;
       if ((flags & kFlagNoPermute) == 0) {
         const uint perm =
             Hash(frame * 0x2C1B3C6Du ^ ((id.x >> 1) * 0x9E3779B1u) ^ ((id.y >> 1) * 0x85EBCA77u) ^ 0x51u) & 3u;
@@ -415,8 +400,6 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
       }
 
       // Reproject p_src into the previous frame; if permuted pixel misses previous frame, fall back to id.xy.
-      bool got_prev = false;
-      DiReservoir last = EmptyDiReservoir();
       [unroll] for (uint attempt = 0; attempt < 2; ++attempt) {
         if (attempt == 1) {
           if (got_prev || !moved) break;
@@ -451,50 +434,126 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
           got_prev = true;
         }
       }
+    }
 
-      if (got_prev && last.M > 0) {
-        if (last.lamp != ~0u && (flags & kFlagRemap) != 0)
-          last.lamp = last.lamp < prev_lamp_count ? LampRemap.Load(last.lamp * 4) : ~0u;
-        if (last.lamp >= lamp_count) {
-          last.lamp = ~0u;
-          last.W = 0;
+    const bool disoccluded = try_temporal && !got_prev;
+    mine.M = 1.0;
+    float mine_target = 0.0;
+    DiReservoir extra = EmptyDiReservoir();
+    float extra_target = 0.0;
+    uint first, count, entries;
+    if (LampCell(surface - pre, true, first, count, entries) && count > 0) {
+      const uint base_cand = max(di_candidates, 1u);
+      const uint n_cand = disoccluded ? base_cand * 2u : base_cand;
+      const bool all_in_cell = count <= n_cand;
+      const uint iters = all_in_cell ? count : n_cand;
+      const float inv_pdf = all_in_cell ? 1.0 : float(count) / float(n_cand);
+      [loop] for (uint k = 0; k < iters; ++k) {
+        const uint idx = all_in_cell ? k : min(uint(Random(state) * float(count)), count - 1u);
+        const uint lamp_i = LampOfCell(entries, first, idx);
+        const float target = DiTarget(s, surface, pre, lamp_i);
+        const float w = target * inv_pdf;
+        mine.w_sum += w;
+        if (w > 0 && Random(state) * mine.w_sum < w) {
+          mine.lamp = lamp_i;
+          mine_target = target;
         }
-        last.M = min(last.M, di_m_cap);
-        DiReservoir comb = EmptyDiReservoir();
-        const float w_mine = mine_target * mine.W * mine.M;
-        comb.w_sum = w_mine;
-        comb.M = mine.M;
-        if (w_mine > 0) comb.lamp = mine.lamp;
-        bool took_last = false;
-        const float t_last = last.lamp != ~0u ? DiTarget(s, surface, pre, last.lamp) : 0.0;
-        const float w_last = t_last * last.W * last.M;
-        comb.w_sum += w_last;
-        comb.M += last.M;
-        if (w_last > 0 && Random(state) * comb.w_sum < w_last) {
-          comb.lamp = last.lamp;
-          took_last = true;
-        }
-        if (comb.lamp != ~0u) {
-          const float target = took_last ? t_last : mine_target;
-          if (moved) {
-            const float ps = DiTarget(s_q, surface_q, pre, comb.lamp);
-            const float pi = took_last ? ps : target;
-            const float pi_sum = target * mine.M + ps * last.M;
-            const float w = target > 0 && pi_sum > 0 ? (comb.w_sum / target) * (pi / pi_sum) : 0.0;
-            comb.W = isfinite(w) ? w : 0.0;
-          } else {
-            const float w = target > 0 && comb.M > 0 ? (comb.w_sum / target) / comb.M : 0.0;
-            comb.W = isfinite(w) ? w : 0.0;
+      }
+      mine.W = mine.lamp != ~0u && mine_target > 0 ? mine.w_sum / mine_target : 0.0;
+
+      // Second independent RIS reservoir on freshly disoccluded pixels (cuts variance 4x where RR has no history).
+      if (disoccluded) {
+        extra.M = 1.0;
+        [loop] for (uint k = 0; k < iters; ++k) {
+          const uint idx = all_in_cell ? k : min(uint(Random(state) * float(count)), count - 1u);
+          const uint lamp_i = LampOfCell(entries, first, idx);
+          const float target = DiTarget(s, surface, pre, lamp_i);
+          const float w = target * inv_pdf;
+          extra.w_sum += w;
+          if (w > 0 && Random(state) * extra.w_sum < w) {
+            extra.lamp = lamp_i;
+            extra_target = target;
           }
         }
-        mine = comb;
+        extra.W = extra.lamp != ~0u && extra_target > 0 ? extra.w_sum / extra_target : 0.0;
       }
     }
 
-    if (mine.lamp != ~0u && mine.W > 0) {
+    if (got_prev && last.M > 0) {
+      if (last.lamp != ~0u && (flags & kFlagRemap) != 0)
+        last.lamp = last.lamp < prev_lamp_count ? LampRemap.Load(last.lamp * 4) : ~0u;
+      if (last.lamp >= lamp_count) {
+        last.lamp = ~0u;
+        last.W = 0;
+      }
+      last.M = min(last.M, di_m_cap);
+      DiReservoir comb = EmptyDiReservoir();
+      const float w_mine = mine_target * mine.W * mine.M;
+      comb.w_sum = w_mine;
+      comb.M = mine.M;
+      if (w_mine > 0) comb.lamp = mine.lamp;
+      bool took_last = false;
+      const float t_last = last.lamp != ~0u ? DiTarget(s, surface, pre, last.lamp) : 0.0;
+      const float w_last = t_last * last.W * last.M;
+      comb.w_sum += w_last;
+      comb.M += last.M;
+      if (w_last > 0 && Random(state) * comb.w_sum < w_last) {
+        comb.lamp = last.lamp;
+        took_last = true;
+      }
+      if (comb.lamp != ~0u) {
+        const float target = took_last ? t_last : mine_target;
+        if (moved) {
+          const float ps = DiTarget(s_q, surface_q, pre, comb.lamp);
+          const float pi = took_last ? ps : target;
+          const float pi_sum = target * mine.M + ps * last.M;
+          const float w = target > 0 && pi_sum > 0 ? (comb.w_sum / target) * (pi / pi_sum) : 0.0;
+          comb.W = isfinite(w) ? w : 0.0;
+        } else {
+          const float w = target > 0 && comb.M > 0 ? (comb.w_sum / target) / comb.M : 0.0;
+          comb.W = isfinite(w) ? w : 0.0;
+        }
+      }
+      mine = comb;
+    }
+
+    if (disoccluded) {
+      float3 sum_dis = 0;
+      if (mine.lamp != ~0u && mine.W > 0) {
+        float4 rows[7];
+        const float3 lamp_rad = DiRadiance(s, surface, pre, mine.lamp, rows);
+        if (any(lamp_rad > 0) && LampVisible(rows, pixel, surface, dist_p, s, pre, 0u)) sum_dis += lamp_rad * mine.W;
+      }
+      if (extra.lamp != ~0u && extra.W > 0) {
+        float4 rows[7];
+        const float3 lamp_rad = DiRadiance(s, surface, pre, extra.lamp, rows);
+        if (any(lamp_rad > 0) && LampVisible(rows, pixel, surface, dist_p, s, pre, 0x9E37u))
+          sum_dis += lamp_rad * extra.W;
+      }
+      total_light += 0.5 * sum_dis;
+
+      // Merge the two independent disocclusion reservoirs (M = 2) for next frame's history.
+      DiReservoir comb = EmptyDiReservoir();
+      const float w1 = mine_target * mine.W;
+      const float w2 = extra_target * extra.W;
+      comb.w_sum = w1 + w2;
+      comb.M = 2.0;
+      bool took_extra = false;
+      if (w1 > 0) comb.lamp = mine.lamp;
+      if (w2 > 0 && Random(state) * comb.w_sum < w2) {
+        comb.lamp = extra.lamp;
+        took_extra = true;
+      }
+      if (comb.lamp != ~0u) {
+        const float target = took_extra ? extra_target : mine_target;
+        const float w = target > 0 ? (comb.w_sum / target) * 0.5 : 0.0;
+        comb.W = isfinite(w) ? w : 0.0;
+      }
+      mine = comb;
+    } else if (mine.lamp != ~0u && mine.W > 0) {
       float4 rows[7];
       const float3 lamp_rad = DiRadiance(s, surface, pre, mine.lamp, rows);
-      if (any(lamp_rad > 0) && LampVisible(rows, pixel, surface, dist_p, s, pre)) total_light += lamp_rad * mine.W;
+      if (any(lamp_rad > 0) && LampVisible(rows, pixel, surface, dist_p, s, pre, 0u)) total_light += lamp_rad * mine.W;
     }
   }
   StoreHistoryEntry(write_base + at * kHistoryEntryBytes, mine, dist_p, s.n, s.model);
