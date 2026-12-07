@@ -1,6 +1,6 @@
 # Builds the add-ons and assembles one mod's release zip in dist\, e.g. .\package.ps1 NpcMotion. .\package.ps1 Combined
 # makes FF7RebirthMods-v<version>.zip, the combined add-on (docs/one-addon.md, step 4), whose FF7RebirthMods.ini is
-# every part's shipped ini, each section with Load=1 added.
+# every part's shipped ini, each section with Load=1 added (Load=0 for a part not released yet: Ray Tracing).
 # The version defaults to the one in <Mod>\CMakeLists.txt.
 param(
   [Parameter(Mandatory)][ValidateSet('Anisotropic', 'FrameLimit', 'NpcMotion', 'VegetationAndHairFix', 'Combined')]
@@ -47,12 +47,22 @@ if ($combined) {
     RayTracing = 'RayTracing\FF7RebirthRayTracing.ini'
     VegetationAndHairFix = 'VegetationAndHairFix\config\FF7RebirthVegetationAndHairFix.ini'
   }
+  # Parts in the add-on but off in the shipped ini (Load=0), and why: Ray Tracing until it is released
+  # (docs/one-addon.md). Its section must be there: a part with no Load key is loaded.
+  $off = @{
+    RayTracing = 'Ray Tracing is not released yet: a work in progress, left out (Load=0). Load=1 loads it from the next start, for testing only.'
+  }
   foreach ($part in $parts.Keys) {
     $lines = [IO.File]::ReadAllLines((Join-Path $PSScriptRoot $parts[$part]))
     if ($lines[0] -notmatch '^\[.+\]$') { throw "$($parts[$part]) does not start with its section." }
     $text += $lines[0]
-    $text += '; 1 = this part is loaded, 0 = left out (from the next start).'
-    $text += 'Load=1'
+    if ($off.Contains($part)) {
+      $text += "; $($off[$part])"
+      $text += 'Load=0'
+    } else {
+      $text += '; 1 = this part is loaded, 0 = left out (from the next start).'
+      $text += 'Load=1'
+    }
     $text += $lines[1..($lines.Count - 1)]
     $text += ''
   }
@@ -70,6 +80,12 @@ Copy-Item LICENSE "$licenses\LICENSE.txt"
 Copy-Item "$Mod\THIRD_PARTY_NOTICES.md" $licenses
 Copy-Item third_party\reshade\LICENSE.md "$licenses\reshade-LICENSE.md"
 Copy-Item third_party\imgui\LICENSE.txt "$licenses\imgui-LICENSE.txt"
+if ($Mod -in 'NpcMotion', 'Combined') {
+  # NPC Motion's Ray Reconstruction is built with NVIDIA's DLSS SDK headers (tools\fetch_dlss_sdk.ps1): the portions
+  # compiled in stay under NVIDIA's license, which goes with them.
+  if (-not (Test-Path third_party\dlss\LICENSE.txt)) { throw 'third_party\dlss\LICENSE.txt is missing: run tools\fetch_dlss_sdk.ps1' }
+  Copy-Item third_party\dlss\LICENSE.txt "$licenses\dlss-sdk-LICENSE.txt"
+}
 
 New-Item -ItemType Directory -Force dist | Out-Null
 $zip = Join-Path $PSScriptRoot "dist\$name-v$Version.zip"

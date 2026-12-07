@@ -30,3 +30,15 @@ Release packages include `dxcompiler.dll` from the official
 which the add-on uses to read shader reflection data. It is distributed under the LLVM Release License
 (University of Illinois/NCSA) and the MIT License, included in the package as
 `FF7RebirthNpcMotion/licenses/dxcompiler-LICENSE-LLVM.txt` and `dxcompiler-LICENSE-MIT.txt`.
+
+## NVIDIA DLSS SDK
+
+NPC Motion's DLSS Ray Reconstruction (`NpcMotion/src/ray_reconstruction.cpp`, off unless `RayReconstruction=1`) is
+built with the NGX headers of NVIDIA's [DLSS SDK](https://github.com/NVIDIA/DLSS) v310.9.16, which the build fetches
+(`tools/fetch_dlss_sdk.ps1`); they are not part of this repository. This software contains source code provided by
+NVIDIA Corporation. The portions of the SDK compiled into the add-on remain under the NVIDIA RTX SDKs License, not the
+MIT License, included in the package as `FF7RebirthNpcMotion/licenses/dlss-sdk-LICENSE.txt`. No NVIDIA library is
+redistributed: Ray Reconstruction runs the game's own DLSS library.
+
+NVIDIA, the NVIDIA logo and DLSS are trademarks and/or registered trademarks of NVIDIA Corporation in the U.S. and
+other countries.

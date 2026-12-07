@@ -40,7 +40,8 @@ relative to the repository root unless the doc says otherwise.
   original repositories (all add-ons, test tools and release zips identical).
 - `.\package.ps1 <Mod>` makes `dist\FF7Rebirth<Mod>-v<version>.zip` (version from `<Mod>/CMakeLists.txt`; the
   add-ons that use `dxcompiler.dll` get the pinned DXC release); `.\package.ps1 Combined` makes
-  `dist\FF7RebirthMods-v<version>.zip`, its `FF7RebirthMods.ini` every part's shipped ini with `Load=1`.
+  `dist\FF7RebirthMods-v<version>.zip`, its `FF7RebirthMods.ini` every part's shipped ini with `Load=1` (Ray Tracing,
+  not released yet, `Load=0`); NPC Motion's and its zips carry the DLSS SDK's licence (`tools\fetch_dlss_sdk.ps1`).
 - Releasing a mod: bump `project(... VERSION)` in its `CMakeLists.txt`, rewrite its `docs/release-notes.md`, commit,
   tag `<Mod>-v<version>` and push the tag; CI builds the zip and creates the GitHub release. Nexus uploads are
   separate and need the user's OK per action. The Nexus pages' "GitHub" download mirror points at the mod's release
