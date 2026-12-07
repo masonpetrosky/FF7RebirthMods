@@ -209,16 +209,18 @@ shader(kGiFacing ../tests/gi_reference.hlsl cs_6_5 Facing FACING=1)  # which fac
 shader(kGiOurDepth ../tests/gi_reference.hlsl cs_6_5 OurDepth OUR_DEPTH=1)  # a depth our scene fits (the scene's fit)
 shader(kGiAbove ../tests/gi_reference.hlsl cs_6_5 Above ABOVE=1)  # our environment on a grid, straight down or up
 
-# dxcompiler.dll's reflection, disassembler and assembler, with the open-source DXIL hash that signs what it assembles
-# (src/shader_reflection.cpp): one library for the add-on and the tests that recognize or patch the game's shaders.
-add_library(ff7rt_dxc STATIC src/shader_reflection.cpp ../third_party/dxc/DxilHash.cpp)
-target_include_directories(ff7rt_dxc PUBLIC src PRIVATE ../third_party/dxc)
+# The code our add-ons share (FF7RebirthMods' common/CMakeLists.txt): ff7r_common, dxcompiler.dll's reflection,
+# disassembler and assembler with the open-source DXIL hash that signs what it assembles (common/dxc.hpp), and the
+# game's pipeline layouts (common/layouts.hpp), for the add-on and the tests that recognize or patch the game's shaders.
+if(NOT TARGET ff7r_common)
+  add_subdirectory(../common ${CMAKE_BINARY_DIR}/common)
+endif()
 
 # The add-on's code as a part (FF7RebirthMods' docs/one-addon.md, step 3b): an object library, every object kept, for
 # this add-on and the combined one; what links it gets the shared headers.
 add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
             src/addon_overlay.cpp src/frame_capture.cpp
-            src/descriptors.cpp src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
+            src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/screen_probes.cpp
             src/reflections.cpp
@@ -231,7 +233,7 @@ add_custom_target(build_info
           -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_info.cmake
   BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/build_info.h)
 add_dependencies(RayTracingPart build_info)
-target_link_libraries(RayTracingPart PUBLIC d3d12 ff7rt_dxc)
+target_link_libraries(RayTracingPart PUBLIC d3d12 ff7r_common)
 
 # The ReShade add-on on its own: the part and its DllMain, with a version resource for ReShade's add-on list. A module:
 # a DLL only loaded, never linked against, so no import library is made for it.
@@ -243,6 +245,7 @@ set_target_properties(FF7RebirthRayTracing PROPERTIES SUFFIX ".addon64")
 # The code is the same as without them (/OPT:REF and /OPT:ICF, which /DEBUG would turn off, kept), and the binary names
 # the PDB without its folder.
 target_compile_options(RayTracingPart PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
+target_compile_options(ff7r_common PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
 target_compile_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
 target_link_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBUG;/PDBALTPATH:%_PDB%;/OPT:REF;/OPT:ICF>")
 
@@ -257,13 +260,13 @@ target_include_directories(pass_times_test PRIVATE src)
 # Offline check of the pipeline recognition on shader containers dumped from captures (tests/reflect_test.cpp).
 add_executable(reflect_test tests/reflect_test.cpp src/dxil_names.cpp)
 target_include_directories(reflect_test PRIVATE src)
-target_link_libraries(reflect_test PRIVATE ff7rt_dxc)
+target_link_libraries(reflect_test PRIVATE ff7r_common)
 
 # An offline test on the GPU: its sources and the compiled shaders, our src/ and tests/ headers, Direct3D 12.
 function(gpu_test name)
   add_executable(${name} ${ARGN} ${SHADER_HEADERS})
   target_include_directories(${name} PRIVATE src tests ${SHADER_DIR})
-  target_link_libraries(${name} PRIVATE d3d12 ff7rt_dxc)
+  target_link_libraries(${name} PRIVATE d3d12 ff7r_common)
 endfunction()
 
 # Stage 5's way into the game's ambient composite (tests/composite_test.cpp): Kalm's composite 14568 run offline from
@@ -289,25 +292,25 @@ gpu_test(rt_test tests/rt_test.cpp tests/ray_passes.cpp src/capture.cpp src/acce
 # Offline check of which pipelines are the game's culling, LOD, meshlet and base passes (tests/pass_test.cpp).
 add_executable(pass_test tests/pass_test.cpp src/game_passes.cpp)
 target_include_directories(pass_test PRIVATE src)
-target_link_libraries(pass_test PRIVATE ff7rt_dxc)
+target_link_libraries(pass_test PRIVATE ff7r_common)
 
 # Offline check of stage 5's lamps on the CPU (tests/lamps_test.cpp): the game's light draws recognized and read as
 # RenderDoc reads them, the kept list's rules (the folders from tools/rdc_lights.py).
 add_executable(lamps_test tests/lamps_test.cpp src/lamps.cpp src/game_passes.cpp src/dxil_names.cpp)
 target_include_directories(lamps_test PRIVATE src)
-target_link_libraries(lamps_test PRIVATE ff7rt_dxc)
+target_link_libraries(lamps_test PRIVATE ff7r_common)
 
 # Offline check of the View members our code reads (src/view_layout.h) in the game's shaders (tests/view_layout_test.cpp).
 add_executable(view_layout_test tests/view_layout_test.cpp src/dxil_names.cpp src/game_passes.cpp)
 target_include_directories(view_layout_test PRIVATE src)
-target_link_libraries(view_layout_test PRIVATE ff7rt_dxc)
+target_link_libraries(view_layout_test PRIVATE ff7r_common)
 
 # Offline check of the add-on's recognition of the game's character and prop draw pipelines on the captures' own
 # shaders and input layouts (tests/draw_pipelines_test.cpp, the folders from tools/rdc_draw_pipelines.py).
 add_executable(draw_pipelines_test tests/draw_pipelines_test.cpp src/draw_pipelines.cpp src/dxil_names.cpp
                src/game_passes.cpp)
 target_include_directories(draw_pipelines_test PRIVATE src ../third_party/reshade)
-target_link_libraries(draw_pipelines_test PRIVATE ff7rt_dxc)
+target_link_libraries(draw_pipelines_test PRIVATE ff7r_common)
 
 # Offline check of our passes at the game's environment passes on fake game tables built from the Kalm capture's
 # buffers (tests/survey_test.cpp), with GPU-based validation: referenced groups, fingerprints, sizes and copies.

@@ -132,7 +132,7 @@ detail in screenshots of one spot, ReShade's 16-bit HDR PNGs); `NpcMotion/tools/
 
 ## License
 
-MIT; see [LICENSE](../LICENSE). `src/descriptors.*` is adapted from ReShade's descriptor tracking example
-(Copyright (C) 2021 Patrick Mours, BSD-3-Clause OR MIT); `third_party/reshade` and `third_party/imgui` in the repository
-root carry their own licenses. FINAL FANTASY VII REBIRTH is a trademark of Square Enix; this project is not affiliated with or endorsed by
-Square Enix.
+MIT; see [LICENSE](../LICENSE). `src/descriptor_mirror.*` and the repository's `common/layouts.*` are adapted from
+ReShade's descriptor tracking example (Copyright (C) 2021 Patrick Mours, BSD-3-Clause OR MIT); `third_party/reshade` and
+`third_party/imgui` in the repository root carry their own licenses. FINAL FANTASY VII REBIRTH is a trademark of Square
+Enix; this project is not affiliated with or endorsed by Square Enix.

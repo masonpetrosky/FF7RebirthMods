@@ -7,8 +7,6 @@
 
 #pragma once
 
-#include <reshade.hpp>
-
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <windows.h>
@@ -18,14 +16,17 @@
 #include <cstdio>
 #include <filesystem>
 #include <mutex>
+#include <reshade.hpp>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "capture_manager.hpp"
+#include "common/dxc.hpp"
+#include "common/layouts.hpp"
+#include "common/part.hpp"
 #include "composite_patch.hpp"
-#include "descriptors.hpp"
 #include "draw_pipelines.hpp"
 #include "dxil_names.hpp"
 #include "frame_capture.hpp"
@@ -34,7 +35,6 @@
 #include "lamps.hpp"
 #include "probes.hpp"
 #include "reflections.hpp"
-#include "shader_reflection.hpp"
 #include "screen_pass.hpp"
 #include "screen_probes.hpp"
 #include "view_layout.h"
@@ -45,7 +45,11 @@ using namespace reshade::api;
 
 namespace fs = std::filesystem;
 
-inline ff7rt::ShaderReflection g_reflection;
+inline ff7r::Dxc g_reflection;
+
+// The add-on's log lines and settings: FF7RebirthRayTracing.ini, its own section and log prefix (tools/session_summary.py
+// reads the prefix).
+inline ff7r::Part g_part("RayTracing", "FF7RebirthRayTracing", "FF7 Rebirth Ray Tracing: ");
 
 inline UINT g_srv_increment = 0;
 
@@ -403,10 +407,6 @@ inline std::mutex g_sun_light_mutex;
 
 inline SunLight g_sun_light;
 
-inline void Log(reshade::log::level level, const std::string& message) {
-  reshade::log::message(level, ("FF7 Rebirth Ray Tracing: " + message).c_str());
-}
-
 inline uint64_t Now() {
   LARGE_INTEGER value;
   QueryPerformanceCounter(&value);
@@ -437,8 +437,8 @@ using ff7rt::DrawLayout;
 // and (the sun's) DeferredLightUniforms; and G-buffer C when it binds it (stage 4: the sections' albedo sampled there).
 // 0xFF: not bound by that shader.
 struct LightLayout {
-  ff7rt::Binding depth{0xFF, 0}, gbuffer_a{0xFF, 0}, gbuffer_b{0xFF, 0}, view{0xFF, 0}, light{0xFF, 0};
-  ff7rt::Binding gbuffer_c{0xFF, 0};
+  ff7r::Binding depth{0xFF, 0}, gbuffer_a{0xFF, 0}, gbuffer_b{0xFF, 0}, view{0xFF, 0}, light{0xFF, 0};
+  ff7r::Binding gbuffer_c{0xFF, 0};
 };
 
 struct PipelineInfo {
@@ -476,13 +476,13 @@ struct PipelineInfo {
   // and motion vectors (GBufferVelocityTexture), which our reflections' passes at the composite read ("Reflections in
   // motion", C), when it declares them all.
   bool ssr = false, ssr_inputs = false;
-  ff7rt::Binding ssr_depth{0xFF, 0}, ssr_gbuffer_a{0xFF, 0}, ssr_gbuffer_b{0xFF, 0}, ssr_velocity{0xFF, 0};
+  ff7r::Binding ssr_depth{0xFF, 0}, ssr_gbuffer_a{0xFF, 0}, ssr_gbuffer_b{0xFF, 0}, ssr_velocity{0xFF, 0};
   bool sample_gi = false;
-  ff7rt::Binding gi_b{0xFF, 0};
+  ff7r::Binding gi_b{0xFF, 0};
   uint32_t gi_group[2] = {0, 0};  // SampleGI's thread group size, x and y: our pass covers the pixels its groups do
   // Step 2a, our first light at SampleGI's dispatch: SampleGI's scene depth, G-buffers A and B and View, and whether
   // its View has what our light reads (view_layout.h, with PreExposure).
-  ff7rt::Binding gi_depth{0xFF, 0}, gi_gbuffer_a{0xFF, 0}, gi_gbuffer_b{0xFF, 0}, gi_view{0xFF, 0};
+  ff7r::Binding gi_depth{0xFF, 0}, gi_gbuffer_a{0xFF, 0}, gi_gbuffer_b{0xFF, 0}, gi_view{0xFF, 0};
   bool gi_light = false;
   bool gi_view_clip = false;  // its View holds View_TranslatedWorldToClip at +0 (the lamps' frustum)
   // Stage 5's lamps (docs/plan.md, "Lamps"): a local light's draw (game_passes.hpp, MatchesLocalLight), the register
@@ -490,7 +490,7 @@ struct PipelineInfo {
   // are known for our local-light shadow passes (lighting).
   bool local_light = false;
   bool local_layout = false;
-  ff7rt::Binding light_uniforms{0xFF, 0};
+  ff7r::Binding light_uniforms{0xFF, 0};
 };
 
 inline std::shared_mutex g_pipelines_mutex;
@@ -574,10 +574,10 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   };
   UploadCacheEntry upload_cache[4] = {};
   uint32_t upload_cache_count = 0;
-  // Per-list resolved draw-binding cache keyed by (pipeline, layout) (avoids Descriptors scans per draw).
+  // Per-list resolved draw-binding cache keyed by (pipeline, layout) (avoids layout scans per draw).
   struct DrawBindCache {
     uint64_t pipeline = 0, layout = 0;
-    ff7rt::Descriptors::Slot srv = {}, mask = {};
+    ff7r::Layouts::Slot srv = {}, mask = {};
     uint32_t view_param = 0xFFFFFFFFu, primitive_param = 0xFFFFFFFFu;
     bool has_srv = false, has_mask = false;
   };
@@ -790,14 +790,13 @@ void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_lay
 void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
                      uint32_t first, uint32_t count, const void* values);
 D3D12_GPU_VIRTUAL_ADDRESS Address(const buffer_range& range);
-bool CanRestore(const ff7rt::Descriptors& descriptors, const Bound& bound, std::string* why,
-                const char* stage = "compute");
+bool CanRestore(const ff7r::Layouts& layouts, const Bound& bound, std::string* why, const char* stage = "compute");
 void RestoreCompute(ID3D12GraphicsCommandList* list, const Bound& bound);
 ID3D12DescriptorHeap* HeapOf(device* dev, uint64_t gpu_handle);
 ID3D12DescriptorHeap* HeapOfCached(device* dev, CommandListData& data, uint64_t gpu_handle);
-bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Bound& bound, ff7rt::PassKind kind,
-                  shader_stage stage, ff7rt::survey::GameBindings* game, ID3D12DescriptorHeap** heap,
-                  std::string* why, uint32_t groups_register = 2);
+bool MakeBindings(device* dev, const ff7r::Layouts& layouts, const Bound& bound, ff7rt::PassKind kind,
+                  shader_stage stage, ff7rt::survey::GameBindings* game, ID3D12DescriptorHeap** heap, std::string* why,
+                  uint32_t groups_register = 2);
 
 // In addon_passes.cpp.
 bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z);

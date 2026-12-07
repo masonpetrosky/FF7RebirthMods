@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::filesystem::path dirs[] = {argv[1]};
-  ff7rt::ShaderReflection reflection;
+  ff7r::Dxc reflection;
   std::string error;
   if (!reflection.Initialize(dirs, 1, &error)) {
     std::fprintf(stderr, "reflection: %s\n", error.c_str());
@@ -127,7 +127,7 @@ int main(int argc, char** argv) {
       Check(same, std::string(frame) + " " + std::to_string(eid) + ": the bytes do not parse to RenderDoc's reading");
       // The draw's recognition.
       const std::vector<char> vs_code = Read(folder / ("vs_" + vs + ".bin")), ps_code = Read(folder / ("ps_" + ps + ".bin"));
-      ff7rt::Binding binding;
+      ff7r::Binding binding;
       std::string why;
       const bool local = ff7rt::MatchesLocalLight(reflection, vs_code.data(), vs_code.size(), ps_code.data(),
                                                   ps_code.size(), &binding, &why);

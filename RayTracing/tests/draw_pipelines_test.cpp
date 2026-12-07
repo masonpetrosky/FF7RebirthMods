@@ -42,7 +42,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::filesystem::path dirs[] = {argv[1]};
-  ff7rt::ShaderReflection reflection;
+  ff7r::Dxc reflection;
   std::string error;
   if (!reflection.Initialize(dirs, 1, &error)) {
     std::fprintf(stderr, "reflection: %s\n", error.c_str());

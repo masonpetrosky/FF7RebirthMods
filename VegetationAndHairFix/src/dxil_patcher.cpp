@@ -27,22 +27,12 @@
 
 #include "dxil_patcher.hpp"
 
-#define NOMINMAX
-#include <windows.h>  // not WIN32_LEAN_AND_MEAN: dxcapi.h needs the COM/OLE declarations
-
-#include <dxcapi.h>
-#include <wrl/client.h>
-
-#include "DxilHash.h"
-
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <string_view>
 #include <unordered_map>
-
-using Microsoft::WRL::ComPtr;
 
 namespace vegfix {
 
@@ -155,34 +145,6 @@ std::string FloatLiteral(float value) {
   char buf[32];
   snprintf(buf, sizeof(buf), "0x%016llX", static_cast<unsigned long long>(bits));
   return buf;
-}
-
-std::string BlobToString(IDxcBlob* blob) {
-  if (blob == nullptr || blob->GetBufferSize() == 0) return {};
-  const char* data = static_cast<const char*>(blob->GetBufferPointer());
-  size_t size = blob->GetBufferSize();
-  while (size > 0 && data[size - 1] == '\0') --size;
-  return std::string(data, size);
-}
-
-bool FileExists(const std::filesystem::path& path) {
-  std::error_code ec;
-  return std::filesystem::exists(path, ec);
-}
-
-// DXIL container header: "DXBC", a 16-byte digest, then the hashed remainder of the container.
-constexpr size_t kDigestOffset = 4;
-constexpr size_t kHashedOffset = 20;
-
-void SignContainer(std::vector<uint8_t>& container) {
-  ComputeHashRetail(container.data() + kHashedOffset, static_cast<UINT32>(container.size() - kHashedOffset),
-                    container.data() + kDigestOffset);
-}
-
-std::string ResultErrors(IDxcOperationResult* result) {
-  ComPtr<IDxcBlobEncoding> errors;
-  if (FAILED(result->GetErrorBuffer(&errors))) return "unknown error";
-  return BlobToString(errors.Get());
 }
 
 }  // namespace
@@ -723,123 +685,21 @@ bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std:
   return true;
 }
 
-DxilPatcher::~DxilPatcher() {
-  if (validator_module_ != nullptr) FreeLibrary(static_cast<HMODULE>(validator_module_));
-  if (compiler_module_ != nullptr) FreeLibrary(static_cast<HMODULE>(compiler_module_));
-}
-
-bool DxilPatcher::Initialize(const std::filesystem::path& dll_directory, std::string* error) {
-  const auto compiler_path = dll_directory / L"dxcompiler.dll";
-  const auto validator_path = dll_directory / L"dxil.dll";
-  compiler_module_ = LoadLibraryExW(compiler_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-  if (compiler_module_ == nullptr) {
-    if (error) *error = "could not load " + compiler_path.string();
-    return false;
-  }
-  create_compiler_ = reinterpret_cast<CreateInstanceProc>(GetProcAddress(static_cast<HMODULE>(compiler_module_), "DxcCreateInstance"));
-  if (create_compiler_ == nullptr) {
-    if (error) *error = "DxcCreateInstance export not found in dxcompiler.dll";
-    return false;
-  }
-  // The validator is optional: without it, containers are signed with the open-source DXIL hash.
-  if (FileExists(validator_path)) {
-    validator_module_ = LoadLibraryExW(validator_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (validator_module_ != nullptr)
-      create_validator_ = reinterpret_cast<CreateInstanceProc>(GetProcAddress(static_cast<HMODULE>(validator_module_), "DxcCreateInstance"));
-  }
-  return true;
-}
-
-bool DxilPatcher::Disassemble(const void* code, size_t size, std::string* text, std::string* error) const {
-  ComPtr<IDxcUtils> utils;
-  ComPtr<IDxcCompiler> compiler;
-  if (FAILED(create_compiler_(&CLSID_DxcUtils, &__uuidof(IDxcUtils), &utils)) ||
-      FAILED(create_compiler_(&CLSID_DxcCompiler, &__uuidof(IDxcCompiler), &compiler))) {
-    if (error) *error = "DxcCreateInstance failed";
-    return false;
-  }
-  ComPtr<IDxcBlobEncoding> source;
-  ComPtr<IDxcBlobEncoding> disassembly;
-  if (FAILED(utils->CreateBlobFromPinned(code, static_cast<UINT32>(size), DXC_CP_ACP, &source)) ||
-      FAILED(compiler->Disassemble(source.Get(), &disassembly))) {
-    if (error) *error = "disassembly failed";
-    return false;
-  }
-  *text = BlobToString(disassembly.Get());
-  return true;
-}
-
-bool DxilPatcher::Assemble(const std::string& text, std::vector<uint8_t>* code, std::string* error) const {
-  ComPtr<IDxcUtils> utils;
-  ComPtr<IDxcAssembler> assembler;
-  ComPtr<IDxcValidator> validator;
-  if (FAILED(create_compiler_(&CLSID_DxcUtils, &__uuidof(IDxcUtils), &utils)) ||
-      FAILED(create_compiler_(&CLSID_DxcAssembler, &__uuidof(IDxcAssembler), &assembler)) ||
-      (create_validator_ != nullptr && FAILED(create_validator_(&CLSID_DxcValidator, &__uuidof(IDxcValidator), &validator)))) {
-    if (error) *error = "DxcCreateInstance failed";
-    return false;
-  }
-
-  ComPtr<IDxcBlobEncoding> source;
-  if (FAILED(utils->CreateBlobFromPinned(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &source))) {
-    if (error) *error = "could not create source blob";
-    return false;
-  }
-  ComPtr<IDxcOperationResult> assembled;
-  HRESULT status = E_FAIL;
-  if (FAILED(assembler->AssembleToContainer(source.Get(), &assembled)) || FAILED(assembled->GetStatus(&status)) || FAILED(status)) {
-    if (error) *error = "assembly failed: " + (assembled ? ResultErrors(assembled.Get()) : std::string());
-    return false;
-  }
-  ComPtr<IDxcBlob> container;
-  if (FAILED(assembled->GetResult(&container)) || container == nullptr) {
-    if (error) *error = "assembler returned no container";
-    return false;
-  }
-
-  // D3D12 only accepts DXIL whose container digest matches its contents.
-  const auto* bytes = static_cast<const uint8_t*>(container->GetBufferPointer());
-  code->assign(bytes, bytes + container->GetBufferSize());
-  if (code->size() <= kHashedOffset) {
-    if (error) *error = "assembler returned a truncated container";
-    return false;
-  }
-  SignContainer(*code);
-  if (validator == nullptr) return true;
-
-  // With dxil.dll available, also run full validation and check that it signs identically.
-  std::vector<uint8_t> validated_code(code->begin(), code->end());
-  std::fill(validated_code.begin() + kDigestOffset, validated_code.begin() + kHashedOffset, uint8_t{0});
-  ComPtr<IDxcBlobEncoding> signable;
-  ComPtr<IDxcOperationResult> validated;
-  if (FAILED(utils->CreateBlobFromPinned(validated_code.data(), static_cast<UINT32>(validated_code.size()), DXC_CP_ACP, &signable)) ||
-      FAILED(validator->Validate(signable.Get(), DxcValidatorFlags_InPlaceEdit, &validated)) || FAILED(validated->GetStatus(&status)) ||
-      FAILED(status)) {
-    if (error) *error = "validation failed: " + (validated ? ResultErrors(validated.Get()) : std::string());
-    return false;
-  }
-  if (validated_code != *code) {
-    if (error) *error = "DXIL hash differs from the validator's";
-    return false;
-  }
-  return true;
-}
-
 PatchResult DxilPatcher::Patch(const void* code, size_t size, const PatchOptions& options, std::vector<uint8_t>* patched,
                                PatchStats* stats, std::string* error) const {
   std::string text;
-  if (!Disassemble(code, size, &text, error)) return PatchResult::kFailed;
+  if (!dxc_.Disassemble(code, size, &text, error)) return PatchResult::kFailed;
   if (!PatchDisassembly(text, options, stats)) return PatchResult::kNotApplicable;
-  if (!Assemble(text, patched, error)) return PatchResult::kFailed;
+  if (!dxc_.Assemble(text, patched, error)) return PatchResult::kFailed;
   return PatchResult::kPatched;
 }
 
 PatchResult DxilPatcher::MakeFringe(const void* code, size_t size, const FringeOptions& options, std::vector<uint8_t>* fringe,
                                     std::string* error) const {
   std::string text;
-  if (!Disassemble(code, size, &text, error)) return PatchResult::kFailed;
+  if (!dxc_.Disassemble(code, size, &text, error)) return PatchResult::kFailed;
   if (!MakeFringeDisassembly(text, options, error)) return PatchResult::kNotApplicable;
-  if (!Assemble(text, fringe, error)) return PatchResult::kFailed;
+  if (!dxc_.Assemble(text, fringe, error)) return PatchResult::kFailed;
   return PatchResult::kPatched;
 }
 

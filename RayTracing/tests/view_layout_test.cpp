@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::filesystem::path dirs[] = {argv[1]};
-  ff7rt::ShaderReflection reflection;
+  ff7r::Dxc reflection;
   std::string error;
   if (!reflection.Initialize(dirs, 1, &error)) {
     std::fprintf(stderr, "reflection: %s\n", error.c_str());
@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
       std::ifstream file(entry.path(), std::ios::binary);
       const std::vector<char> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
       if (!ff7rt::ContainsName(code.data(), code.size(), argv[4])) continue;
-      ff7rt::Binding cb;
+      ff7r::Binding cb;
       uint32_t offset = 0;
       if (reflection.FindConstant(code.data(), code.size(), "View", argv[4], &cb, &offset))
         std::printf("%s: %u\n", std::filesystem::relative(entry.path(), captures).string().c_str(), offset);

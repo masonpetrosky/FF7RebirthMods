@@ -237,9 +237,7 @@ std::string HashName(uint32_t hash) {
 std::wstring Widen(const char* s) { return std::wstring(s, s + strlen(s)); }
 
 std::wstring ReadIniString(const char* key, const wchar_t* fallback) {
-  wchar_t buf[64];
-  GetPrivateProfileStringW(g_part.section.c_str(), Widen(key).c_str(), fallback, buf, 64, g_part.ini.c_str());
-  return buf;
+  return g_part.ReadIniString(Widen(key).c_str(), fallback);
 }
 
 int ReadIniInt(const char* key, int fallback) {
@@ -258,9 +256,7 @@ float ReadIniFloat(const char* key, float fallback) {
   }
 }
 
-void WriteIni(const char* key, const std::wstring& value) {
-  WritePrivateProfileStringW(g_part.section.c_str(), Widen(key).c_str(), value.c_str(), g_part.ini.c_str());
-}
+void WriteIni(const char* key, const std::wstring& value) { g_part.WriteIniString(Widen(key).c_str(), value.c_str()); }
 
 bool HasIniKey(const char* key) { return !ReadIniString(key, L"").empty(); }
 

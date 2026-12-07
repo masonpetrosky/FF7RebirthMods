@@ -7,14 +7,14 @@
 #include <string>
 #include <vector>
 
-#include "shader_reflection.hpp"
+#include "common/dxc.hpp"
 
 int wmain(int argc, wchar_t** argv) {
   if (argc < 3) {
     fwprintf(stderr, L"usage: reflect_test <dxcompiler dir> <shader.bin>...\n");
     return 2;
   }
-  npcmotion::ShaderReflection reflection;
+  ff7r::Dxc reflection;
   std::string error;
   const std::filesystem::path dirs[] = {argv[1]};
   if (!reflection.Initialize(dirs, 1, &error)) {
@@ -25,10 +25,10 @@ int wmain(int argc, wchar_t** argv) {
   for (int i = 2; i < argc; ++i) {
     std::ifstream file(argv[i], std::ios::binary);
     const std::vector<char> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    npcmotion::Binding current, previous;
+    ff7r::Binding current, previous;
     const bool ok = reflection.FindPair(code.data(), code.size(), "BoneMatrices", "PreviousBoneMatrices", &current,
                                         &previous);
-    npcmotion::Binding view;
+    ff7r::Binding view;
     uint32_t jitter_offset = 0;
     const bool has_view =
         reflection.FindConstant(code.data(), code.size(), "View", "View_TemporalAAJitter", &view, &jitter_offset);

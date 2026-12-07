@@ -1,4 +1,6 @@
-// Shader resource bindings by name, from DXIL through dxcompiler.dll's reflection.
+// What our add-ons ask of dxcompiler.dll, one copy for all (docs/one-addon.md, step 3c): a shader's resource
+// bindings, constants and thread group size by reflection, and DXIL disassembled to text and assembled back into a
+// container signed with the open-source DXIL hash the runtime checks.
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -9,7 +11,7 @@
 #include <string>
 #include <vector>
 
-namespace ff7rt {
+namespace ff7r {
 
 struct Binding {
   uint32_t reg = 0;
@@ -26,11 +28,14 @@ struct ResourceInfo {
   uint32_t count = 0;        // array size (0 when unbounded)
 };
 
-class ShaderReflection {
+class Dxc {
  public:
-  // Loads dxcompiler.dll from the first directory that has one. The module is never unloaded (DllMain).
-  bool Initialize(const std::filesystem::path* directories, size_t count, std::string* error);
+  // Loads dxcompiler.dll from the first of the folders that has one, and dxil.dll (the validator) when it is beside
+  // it: the DXC release's folder has it, the add-ons ship dxcompiler.dll alone. Neither is ever unloaded: never
+  // FreeLibrary from DllMain. False, with the folders looked in, when none has it.
+  bool Initialize(const std::filesystem::path* folders, size_t count, std::string* error);
   bool initialized() const { return create_ != nullptr; }
+  bool validating() const { return create_validator_ != nullptr; }
   const std::filesystem::path& path() const { return path_; }
 
   // Finds a named resource's declaration in a DXIL container. False when it is missing.
@@ -52,12 +57,10 @@ class ShaderReflection {
   bool ThreadGroupSize(const void* code, size_t size, uint32_t group[3]) const;
 
   // A container's DXIL as dxcompiler's disassembler prints it (LLVM IR with its metadata), and a container assembled
-  // from such text (IDxcAssembler) and signed with the open-source DXIL hash the runtime checks; with dxil.dll beside
-  // dxcompiler.dll (the tests' DXC folder) also validated, its signature the validator's. As the Vegetation and Hair
-  // Fix's DxilPatcher (FF7RebirthMods) does it: stage 5's composite patch (composite_patch.hpp) edits the text.
+  // from such text (IDxcAssembler) and signed with the open-source DXIL hash; with the validator also validated, its
+  // signature the same as ours. The Vegetation and Hair Fix's patches and Ray Tracing's composite patch edit the text.
   bool Disassemble(const void* code, size_t size, std::string* text, std::string* error) const;
   bool Assemble(const std::string& text, std::vector<uint8_t>* code, std::string* error) const;
-  bool validating() const { return create_validator_ != nullptr; }
 
  private:
   using CreateInstanceProc = long(__stdcall*)(const void* clsid, const void* iid, void** object);
@@ -66,4 +69,4 @@ class ShaderReflection {
   std::filesystem::path path_;
 };
 
-}  // namespace ff7rt
+}  // namespace ff7r

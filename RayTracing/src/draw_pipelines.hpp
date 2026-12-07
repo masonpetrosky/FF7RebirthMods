@@ -6,13 +6,12 @@
 
 #pragma once
 
-#include <reshade_api_pipeline.hpp>
-
 #include <cstddef>
 #include <cstdint>
+#include <reshade_api_pipeline.hpp>
 #include <string>
 
-#include "shader_reflection.hpp"
+#include "common/dxc.hpp"
 
 namespace ff7rt {
 
@@ -27,8 +26,8 @@ struct DrawLayout {
   uint32_t skin_slot = 0xFF, index_at = 0xFF, weight_at = 0xFF, extra_index_at = 0xFF, extra_weight_at = 0xFF;
   uint32_t id_slot = 0xFF, id_offset = 0;       // ATTRIBUTE13 (ATTRIBUTE1 in the shadow passes): the primitive ID
   uint32_t uv_slot = 0xFF, uv_at = 0;           // ATTRIBUTE5: the first UV channel, R16G16_FLOAT
-  Binding srv, view, primitive{0xFF, 0};
-  Binding mask{0xFF, 0};                        // the pixel shader's Material_Texture2D_5 (a masked material's mask)
+  ff7r::Binding srv, view, primitive{0xFF, 0};
+  ff7r::Binding mask{0xFF, 0};  // the pixel shader's Material_Texture2D_5 (a masked material's mask)
 };
 
 // What a vertex shader draws, by the names it declares: a character (BoneMatrices: the base pass's, the shadow
@@ -43,7 +42,7 @@ DrawShader ClassifyDrawShader(const void* code, size_t size);
 
 // A skinned or GPU scene pipeline's layout: DrawLayout::ok when our passes can read its draws. When it is not, `why`
 // says what is not as we read it (a binding missing, a View member elsewhere, vertex inputs we do not know).
-DrawLayout DrawLayoutOf(const ShaderReflection& reflection, Draw draw, uint32_t count,
+DrawLayout DrawLayoutOf(const ff7r::Dxc& reflection, Draw draw, uint32_t count,
                         const reshade::api::pipeline_subobject* subobjects, std::string* why);
 
 }  // namespace ff7rt

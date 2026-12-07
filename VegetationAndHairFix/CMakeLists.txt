@@ -7,13 +7,13 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 add_compile_definitions(UNICODE _UNICODE)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/permissive-;/utf-8>")
-# Full warnings for our code only; the third-party hash below is built without them.
 set(WARNINGS "$<$<COMPILE_LANGUAGE:CXX>:/W4>")
 
-# DXIL container hash from the DirectX Shader Compiler (University of Illinois/NCSA license).
-add_library(dxilhash STATIC ../third_party/dxc/DxilHash.cpp)
-target_include_directories(dxilhash PUBLIC ../third_party/dxc)
-target_compile_options(dxilhash PRIVATE /W0)
+# The code our add-ons share (common/CMakeLists.txt: dxcompiler.dll's use, with DXC's DXIL hash), when this folder
+# builds alone.
+if(NOT TARGET ff7r_common)
+  add_subdirectory(../common ${CMAKE_BINARY_DIR}/common)
+endif()
 
 # The add-on's own compute shaders, compiled to DXIL headers with the Windows SDK's dxc (which signs them with the
 # dxil.dll next to it): shader(<symbol> <file> <profile> <entry>) writes ${SHADER_DIR}/<symbol>.h.
@@ -44,7 +44,7 @@ add_library(VegetationAndHairFixPart OBJECT src/addon.cpp src/dxil_patcher.cpp s
 target_include_directories(VegetationAndHairFixPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR}
   PUBLIC ../third_party/reshade ../third_party/imgui)
 target_compile_options(VegetationAndHairFixPart PRIVATE ${WARNINGS})
-target_link_libraries(VegetationAndHairFixPart PUBLIC dxilhash d3d12)
+target_link_libraries(VegetationAndHairFixPart PUBLIC ff7r_common d3d12)
 
 # The ReShade add-on on its own: the part and its DllMain, with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
@@ -57,7 +57,7 @@ set_target_properties(FF7RebirthVegetationAndHairFix PROPERTIES SUFFIX ".addon64
 add_executable(dxilpatch tools/dxilpatch.cpp src/dxil_patcher.cpp)
 target_include_directories(dxilpatch PRIVATE src)
 target_compile_options(dxilpatch PRIVATE ${WARNINGS})
-target_link_libraries(dxilpatch PRIVATE dxilhash)
+target_link_libraries(dxilpatch PRIVATE ff7r_common)
 
 # Offline test of the soft-edge composite with the D3D12 debug layer.
 add_executable(softedges_test tools/softedges_test.cpp src/soft_edges.cpp ${SHADER_HEADERS})

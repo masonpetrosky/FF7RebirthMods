@@ -39,9 +39,9 @@ namespace ff7rt::addon {
 
 namespace {
 
-std::string g_reflection_error;
+using ff7r::KeyPressed;
 
-fs::path g_ini_path;
+std::string g_reflection_error;
 
 double g_log_seconds = 10.0;
 
@@ -111,7 +111,7 @@ class FileWriter {
       if (_wfopen_s(&f, job.file.c_str(), L"wb") == 0 && f != nullptr) {
         const size_t written = fwrite(job.bytes.data(), 1, job.bytes.size(), f);
         fclose(f);
-        Log(written == job.bytes.size() ? reshade::log::level::info : reshade::log::level::warning,
+        g_part.Log(written == job.bytes.size() ? reshade::log::level::info : reshade::log::level::warning,
             (written == job.bytes.size() ? "Check image written: " : "Check image cut short: ") + job.file.string());
       }
     }
@@ -166,26 +166,15 @@ void SceneOnForOurs() {
   g_manager.SetSceneOn(g_sun_enabled || g_local_enabled || g_ao_enabled || (GiTraces() && g_gi_on));
 }
 
-int ReadIniInt(const wchar_t* key, int fallback) {
-  return static_cast<int>(GetPrivateProfileIntW(L"FF7RebirthRayTracing", key, fallback, g_ini_path.c_str()));
-}
-
-float ReadIniFloat(const wchar_t* key, float fallback) {
-  wchar_t text[64] = {};
-  GetPrivateProfileStringW(L"FF7RebirthRayTracing", key, L"", text, 64, g_ini_path.c_str());
-  wchar_t* end = nullptr;
-  const float value = wcstof(text, &end);
-  return end != text ? value : fallback;
-}
-
-std::string ReadIniString(const wchar_t* key) {
-  wchar_t text[2048] = {};
-  const DWORD n = GetPrivateProfileStringW(L"FF7RebirthRayTracing", key, L"", text, 2048, g_ini_path.c_str());
-  if (n == 0) return {};
-  const int bytes = WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(n), nullptr, 0, nullptr, nullptr);
+// A setting's text as UTF-8 (the capture sequence).
+std::string ReadIniUtf8(const wchar_t* key) {
+  const std::wstring text = g_part.ReadIniString(key, L"");
+  if (text.empty()) return {};
+  const int n = static_cast<int>(text.size());
+  const int bytes = WideCharToMultiByte(CP_UTF8, 0, text.data(), n, nullptr, 0, nullptr, nullptr);
   if (bytes <= 0) return {};
   std::string out(static_cast<size_t>(bytes), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(n), out.data(), bytes, nullptr, nullptr);
+  WideCharToMultiByte(CP_UTF8, 0, text.data(), n, out.data(), bytes, nullptr, nullptr);
   return out;
 }
 
@@ -378,9 +367,8 @@ float g_saved_sky[3] = {};  // LastSky as read at the start or written since
 // LastSky in the ini: the fitted sky's three channels in nits, carried from one run of the game to the next (docs/plan.md,
 // "Build 3 of the probes"). False without three positive numbers.
 bool ReadLastSky(float rgb[3]) {
-  wchar_t text[96] = {};
-  GetPrivateProfileStringW(L"FF7RebirthRayTracing", L"LastSky", L"", text, 96, g_ini_path.c_str());
-  const wchar_t* at = text;
+  const std::wstring text = g_part.ReadIniString(L"LastSky", L"");
+  const wchar_t* at = text.c_str();
   for (int c = 0; c < 3; ++c) {
     wchar_t* end = nullptr;
     rgb[c] = wcstof(at, &end);
@@ -392,14 +380,14 @@ bool ReadLastSky(float rgb[3]) {
 
 // Writes the fitted sky as LastSky when it has moved by more than 2% in a channel since the one read or last written.
 void SaveLastSky() {
-  if (!g_sky_fitted.load(std::memory_order_relaxed) || g_ini_path.empty()) return;
+  if (!g_sky_fitted.load(std::memory_order_relaxed) || g_part.ini.empty()) return;
   bool moved = false;
   for (int c = 0; c < 3; ++c)
     moved = moved || !(g_saved_sky[c] > 0) || std::fabs(g_fitted_sky[c] / g_saved_sky[c] - 1.0f) > 0.02f;
   if (!moved) return;
   wchar_t text[96];
   swprintf_s(text, L"%.1f %.1f %.1f", g_fitted_sky[0], g_fitted_sky[1], g_fitted_sky[2]);
-  if (WritePrivateProfileStringW(L"FF7RebirthRayTracing", L"LastSky", text, g_ini_path.c_str()))
+  if (g_part.WriteIniString(L"LastSky", text))
     for (int c = 0; c < 3; ++c) g_saved_sky[c] = g_fitted_sky[c];
 }
 
@@ -421,7 +409,7 @@ bool OnCreateDevice(device_api api, uint32_t&) {
 
 // A GPU crash report: to the log, and to the DumpFolder when there is one.
 void WriteCrashReport(const std::string& report) {
-  Log(reshade::log::level::error, report);
+  g_part.Log(reshade::log::level::error, report);
   if (g_dump_folder.empty()) return;
   std::error_code ec;
   fs::create_directories(g_dump_folder, ec);
@@ -524,7 +512,7 @@ void OnInitDevice(device* dev) {
     else
       text += "; our scene's fit not judged, so none of our passes run: " + fit_error;
   }
-  Log(reshade::log::level::info, "Device: " + text + ".");
+  g_part.Log(reshade::log::level::info, "Device: " + text + ".");
 }
 
 void OnDestroyDevice(device*) {
@@ -568,19 +556,6 @@ std::string VideoMemory() {
   return text;
 }
 
-// A key counts only while the game's window is in front and neither Alt nor Ctrl is held (Alt+F4 closes the game).
-bool KeyPressed(int vk, bool& was_down) {
-  if (vk == 0) return false;
-  const bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
-  const bool pressed = down && !was_down;
-  was_down = down;
-  if (!pressed || (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 || (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0)
-    return false;
-  DWORD process = 0;
-  GetWindowThreadProcessId(GetForegroundWindow(), &process);
-  return process == GetCurrentProcessId();
-}
-
 void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, uint32_t, const rect*) {
   g_presents.fetch_add(1, std::memory_order_relaxed);  // OursRanLately's clock
   {
@@ -592,32 +567,32 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   if (g_gi_enabled && KeyPressed(g_gi_key, gi_key_down)) {
     g_gi_on = !g_gi_on;
     SceneOnForOurs();
-    Log(reshade::log::level::info, g_gi_on ? std::string("Ambient light: ours, ") + GiModeName(g_gi_mode) + "."
+    g_part.Log(reshade::log::level::info, g_gi_on ? std::string("Ambient light: ours, ") + GiModeName(g_gi_mode) + "."
                                            : std::string("Ambient light: the game's."));
   }
   if (KeyPressed(g_sun_key, sun_key_down)) {
     g_sun_enabled = !g_sun_enabled;
     SceneOnForOurs();
-    Log(reshade::log::level::info, g_sun_enabled ? "Sun shadows: ours (ray traced)." : "Sun shadows: the game's.");
+    g_part.Log(reshade::log::level::info, g_sun_enabled ? "Sun shadows: ours (ray traced)." : "Sun shadows: the game's.");
   }
   if (KeyPressed(g_local_key, local_key_down)) {
     g_local_enabled = !g_local_enabled;
     SceneOnForOurs();
-    Log(reshade::log::level::info, g_local_enabled ? "Local shadows: ours (ray traced)." : "Local shadows: the game's.");
+    g_part.Log(reshade::log::level::info, g_local_enabled ? "Local shadows: ours (ray traced)." : "Local shadows: the game's.");
   }
   static bool bounce_cache_key_down = false;
   if (KeyPressed(g_bounce_cache_key, bounce_cache_key_down)) {
     const bool on = !g_bounce_cache.load(std::memory_order_relaxed);
     g_bounce_cache = on;
     g_rr_hits = on ? 1u : 2u;
-    Log(reshade::log::level::info, on ? "RR form: the bounce cache, one traced hit (build 53)."
+    g_part.Log(reshade::log::level::info, on ? "RR form: the bounce cache, one traced hit (build 53)."
                                       : "RR form: no bounce cache, two traced hits (build 52).");
   }
   static bool props_key_down = false;
   if (KeyPressed(g_props_key, props_key_down)) {
     const bool on = !g_props_as_environment.load(std::memory_order_relaxed);
     g_props_as_environment = on;
-    Log(reshade::log::level::info, on ? "Characters' pass: the characters alone, the props the environment's (build 54)."
+    g_part.Log(reshade::log::level::info, on ? "Characters' pass: the characters alone, the props the environment's (build 54)."
                                       : "Characters' pass: the characters and props (build 53).");
   }
   static bool glossy_form_key_down = false;
@@ -625,25 +600,25 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     const int form = g_rr_glossy_form.load(std::memory_order_relaxed);
     const int next = form == 0 ? 2 : form == 2 ? 3 : 0;  // build 59, build 56, the debug view
     g_rr_glossy_form = next;
-    Log(reshade::log::level::info, std::string("Characters' glossy reflections: ") + GlossyFormName(next) + ".");
+    g_part.Log(reshade::log::level::info, std::string("Characters' glossy reflections: ") + GlossyFormName(next) + ".");
   }
   static bool face_shadows_key_down = false;
   if (KeyPressed(g_face_shadows_key, face_shadows_key_down)) {
     g_face_shadows = !g_face_shadows;
     g_manager.SetNonCasterSkinnedCast(g_face_shadows);
-    Log(reshade::log::level::info, g_face_shadows ? "Faces cast our shadows (every face, eyes and lashes)."
+    g_part.Log(reshade::log::level::info, g_face_shadows ? "Faces cast our shadows (every face, eyes and lashes)."
                                                   : "Faces cast as in the game (most of them nothing).");
   }
   if (KeyPressed(g_ao_key, ao_key_down)) {
     g_ao_enabled = !g_ao_enabled;
     SceneOnForOurs();
-    Log(reshade::log::level::info, g_ao_enabled ? "AO: ours (ray traced)." : "AO: the game's.");
+    g_part.Log(reshade::log::level::info, g_ao_enabled ? "AO: ours (ray traced)." : "AO: the game's.");
   }
   static bool quality_key_down = false;
   if (g_gi_mode == ff7rt::gi::Mode::kScreenProbes && g_quality_key != 0 && KeyPressed(g_quality_key, quality_key_down)) {
     const uint32_t quality = (g_ambient_quality.load() + 1) % kQualities;
     g_ambient_quality = quality;
-    Log(reshade::log::level::info,
+    g_part.Log(reshade::log::level::info,
         std::string("Our ambient light's quality: ") + QualityName(quality) +
             (quality == kQualityLow      ? " (the probes alone)."
              : quality == kQualityMedium ? " (the screen probes, 32 rays, one bounce traced)."
@@ -653,62 +628,62 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   static bool reflections_key_down = false;
   if (g_reflections_enabled && KeyPressed(g_reflections_key, reflections_key_down)) {
     g_reflections_on = !g_reflections_on;
-    Log(reshade::log::level::info, g_reflections_on ? "Reflections: ours (ray traced)." : "Reflections: the game's.");
+    g_part.Log(reshade::log::level::info, g_reflections_on ? "Reflections: ours (ray traced)." : "Reflections: the game's.");
   }
   static bool rr_form_key_down = false;
   if (g_rr_effects != 0 && KeyPressed(g_rr_form_key, rr_form_key_down)) {
     g_rr_form = !g_rr_form;
-    Log(reshade::log::level::info, g_rr_form ? "The RR form: each pixel's own samples a frame, nothing of ours averaged."
+    g_part.Log(reshade::log::level::info, g_rr_form ? "The RR form: each pixel's own samples a frame, nothing of ours averaged."
                                              : "Our own averaging (today's form).");
   }
   static bool rr_restir_key_down = false;
   if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_restir_key, rr_restir_key_down)) {
     g_rr_restir = !g_rr_restir;
-    Log(reshade::log::level::info, g_rr_restir ? "The RR form's ambient light: ReSTIR GI."
+    g_part.Log(reshade::log::level::info, g_rr_restir ? "The RR form's ambient light: ReSTIR GI."
                                                : "The RR form's ambient light: each pixel's own ray alone.");
   }
   static bool rr_guided_key_down = false;
   if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_guided_key, rr_guided_key_down)) {
     g_rr_guided = !g_rr_guided;
-    Log(reshade::log::level::info, g_rr_guided ? "The RR form's ambient light: guided rays."
+    g_part.Log(reshade::log::level::info, g_rr_guided ? "The RR form's ambient light: guided rays."
                                                : "The RR form's ambient light: plain rays.");
   }
   static bool rr_character_key_down = false;
   if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_character_key, rr_character_key_down)) {
     g_rr_character_on = !g_rr_character_on;
-    Log(reshade::log::level::info, g_rr_character_on
+    g_part.Log(reshade::log::level::info, g_rr_character_on
                                        ? "The RR form's ambient light on the characters: their far field from the cascades."
                                        : "The RR form's ambient light on the characters: their rays all the way.");
   }
   static bool rr_far_key_down = false;
   if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_far_key, rr_far_key_down)) {
     g_rr_far_on = !g_rr_far_on;
-    Log(reshade::log::level::info, g_rr_far_on ? "The RR form's ambient light on the characters: their open directions."
+    g_part.Log(reshade::log::level::info, g_rr_far_on ? "The RR form's ambient light on the characters: their open directions."
                                                : "The RR form's ambient light on the characters: build 40's four rays.");
   }
   static bool rr_floor_key_down = false;
   if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_floor_key, rr_floor_key_down)) {
     g_rr_floor = !g_rr_floor;
-    Log(reshade::log::level::info, g_rr_floor ? "The RR form's ambient light: the bake's level, our shape."
+    g_part.Log(reshade::log::level::info, g_rr_floor ? "The RR form's ambient light: the bake's level, our shape."
                                               : "The RR form's ambient light: our rays' level alone.");
   }
   static bool rr_detail_key_down = false;
   static bool rr_detail_view_key_down = false;
   if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_detail_view_key, rr_detail_view_key_down)) {
     g_rr_detail_view = !g_rr_detail_view;
-    Log(reshade::log::level::info, g_rr_detail_view ? "The RR form's ambient light shows the detail pixels."
+    g_part.Log(reshade::log::level::info, g_rr_detail_view ? "The RR form's ambient light shows the detail pixels."
                                                     : "The RR form's ambient light shows the light.");
   }
   if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_detail_key, rr_detail_key_down)) {
     g_rr_detail = !g_rr_detail;
-    Log(reshade::log::level::info, g_rr_detail ? "The RR form's ambient light: the detail pixels as the characters."
+    g_part.Log(reshade::log::level::info, g_rr_detail ? "The RR form's ambient light: the detail pixels as the characters."
                                                : "The RR form's ambient light: the detail pixels as the rest.");
   }
   static bool probes_test_key_down = false;
   if (g_probes_test_key != 0 && KeyPressed(g_probes_test_key, probes_test_key_down)) {
     const uint32_t state = (g_probes_test_state.load() + 1) % kProbesTestStates;
     g_probes_test_state = state;
-    Log(reshade::log::level::info,
+    g_part.Log(reshade::log::level::info,
         state == kProbesTestDefault ? "The probes' test state: the default (those behind a surface left out where those "
                                       "in front light it; probes near a surface off)."
         : state == kProbesTestBuild7
@@ -724,15 +699,14 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       g_frame_capture.Cancel("cancelled by CaptureKey");
     } else {
       // Re-read DumpFolder and CaptureSequence from the ini on trigger so test sequences can change between runs.
-      wchar_t folder_buf[MAX_PATH] = {};
-      GetPrivateProfileStringW(L"FF7RebirthRayTracing", L"DumpFolder", L"", folder_buf, MAX_PATH, g_ini_path.c_str());
-      const fs::path folder = folder_buf[0] != 0 ? fs::path(folder_buf) : g_dump_folder;
-      const std::string seq = ReadIniString(L"CaptureSequence");
+      const std::wstring folder_text = g_part.ReadIniString(L"DumpFolder", L"");
+      const fs::path folder = !folder_text.empty() ? fs::path(folder_text) : g_dump_folder;
+      const std::string seq = ReadIniUtf8(L"CaptureSequence");
       ff7rt::frame_capture::Callbacks cb;
       cb.get_toggle = CaptureGetToggle;
       cb.set_toggle = CaptureSetToggle;
       cb.log = [](bool is_error, const std::string& msg) {
-        Log(is_error ? reshade::log::level::warning : reshade::log::level::info, msg);
+        g_part.Log(is_error ? reshade::log::level::warning : reshade::log::level::info, msg);
       };
       std::string err;
       g_frame_capture.Start(folder, seq.empty() ? g_capture_sequence : seq, FF7RT_COMMIT, std::move(cb), &err);
@@ -783,7 +757,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                  "farther %u, no hit %u.",
                  fit.verdict != 0 ? "stopped" : "started", fit.points, fit.within, fit.nearer, fit.farther,
                  fit.no_hit);
-        Log(reshade::log::level::info, flip);
+        g_part.Log(reshade::log::level::info, flip);
       }
     }
   }
@@ -809,7 +783,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       auto& going_on = ff7r::links::InCameraCut();
       if (cuts.Find() == ff7r::links::Found::kYes) cuts_of = cuts.fn;
       if (going_on.Find() == ff7r::links::Found::kYes) in_cut = going_on.fn;
-      Log(reshade::log::level::info, cuts_of != nullptr
+      g_part.Log(reshade::log::level::info, cuts_of != nullptr
                                          ? "The game's camera cuts from NPC Motion (FF7NM_CameraCuts)."
                                          : "No camera cuts from NPC Motion (not loaded, or a build before 2026-12-06).");
       if (cuts_of != nullptr) cuts_seen = cuts_of();
@@ -830,7 +804,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     ff7rt::reflections::MotionCounts motion;
     if (ff7rt::reflections::ReadMotion(&motion) && motion.frame != motion_logged) {
       motion_logged = motion.frame;
-      Log(reshade::log::level::info, ff7rt::reflections::DescribeMotion(motion));
+      g_part.Log(reshade::log::level::info, ff7rt::reflections::DescribeMotion(motion));
     }
   }
   const uint64_t now = Now();
@@ -868,7 +842,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   for (int k = 0; k < kCbKinds; ++k) last_kind_ticks[k] = kind_ticks[k];
   text += line;
   text += VideoMemory() + ".";
-  Log(reshade::log::level::info, text);
+  g_part.Log(reshade::log::level::info, text);
   if (g_manager_ready) {
     std::string skip_why;
     {
@@ -887,7 +861,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       std::lock_guard lock(g_unmatched_mutex);
       if (!g_unmatched_why.empty()) text += " (last: " + g_unmatched_why + ")";
     }
-    Log(reshade::log::level::info, text + ".");
+    g_part.Log(reshade::log::level::info, text + ".");
     {
       static uint64_t last_recorded = 0, last_skipped = 0, last_not_casting = 0, last_caster_draws = 0,
                       last_masked = 0, last_shadow = 0, last_left_out = 0, last_shadow_other = 0;
@@ -920,7 +894,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                static_cast<unsigned long long>(caster_draws - last_caster_draws),
                static_cast<unsigned long long>(shadow_other - last_shadow_other), g_known_shadow_depth.load(),
                casters);
-      Log(reshade::log::level::info, line);
+      g_part.Log(reshade::log::level::info, line);
       last_shadow_other = shadow_other;
       last_recorded = recorded;
       last_skipped = skipped;
@@ -951,7 +925,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                static_cast<unsigned long long>(projections - last_projections), g_known_sun_lights.load(),
                g_known_sun_projections.load(), g_sun_layouts_unknown.load(),
                static_cast<unsigned long long>(g_view_frames_unread.load()));
-      Log(reshade::log::level::info, line);
+      g_part.Log(reshade::log::level::info, line);
       last_projections = projections;
       last_sun_draws = sun_draws;
       last_passes = passes;
@@ -978,7 +952,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                static_cast<unsigned long long>(lskip - last_local_skip), local_why.empty() ? "" : " (last: ",
                local_why.empty() ? "" : (local_why + ")").c_str(),
                static_cast<unsigned long long>(lproj - last_local_proj), g_known_local_projections.load());
-      Log(reshade::log::level::info, line);
+      g_part.Log(reshade::log::level::info, line);
       last_local_proj = lproj;
       last_local_shad = lshad;
       last_local_passes = lpass;
@@ -1011,7 +985,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                static_cast<unsigned long long>(skipped - last_skipped), ao_why.empty() ? "" : " (last: ",
                ao_why.empty() ? "" : (ao_why + ")").c_str(), g_known_ao_resolves.load(), g_known_ao_readers.load(),
                g_ao_layouts_unknown.load());
-      Log(reshade::log::level::info, line);
+      g_part.Log(reshade::log::level::info, line);
       last_resolves = resolves;
       last_readers = readers;
       last_passes = passes;
@@ -1028,7 +1002,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                  "nearer than 100 m: ours within 1%% %u, nearer %u, farther %u, no hit %u.",
                  fit.verdict == 0 ? "fits" : "does not fit", fit.fitted - last_fitted, fit.unfitted - last_unfitted,
                  fit.points, fit.within, fit.nearer, fit.farther, fit.no_hit);
-        Log(reshade::log::level::info, line);
+        g_part.Log(reshade::log::level::info, line);
         last_fitted = fit.fitted;
         last_unfitted = fit.unfitted;
       }
@@ -1081,7 +1055,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                  sun.color[1], sun.color[2], sun.to_sun[0], sun.to_sun[1], sun.to_sun[2]);
         gi_line += line;
       }
-      Log(reshade::log::level::info, gi_line);
+      g_part.Log(reshade::log::level::info, gi_line);
       last_dispatches = dispatches;
       last_passes = passes;
       last_skipped = skipped;
@@ -1115,7 +1089,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                reflect_why.empty() ? "" : (reflect_why + ")").c_str(), g_known_ssr.load(), g_specular_clones.load(),
                g_specular_refused.load(),
                specular_why.empty() ? "" : ": ", specular_why.c_str());
-      Log(reshade::log::level::info, line);
+      g_part.Log(reshade::log::level::info, line);
       last_ssr = ssr;
       last_rays = rays;
       last_resolves = resolves;
@@ -1145,7 +1119,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                  static_cast<unsigned long long>(skips[2] - last[2]), static_cast<unsigned long long>(skips[3] - last[3]),
                  shadow_maps[std::min(shadows, 3u)], static_cast<unsigned long long>(skips[4] - last[4]),
                  static_cast<unsigned long long>(skips[5] - last[5]), g_known_ao_mains.load());
-        Log(reshade::log::level::info, line);
+        g_part.Log(reshade::log::level::info, line);
       }
       for (int i = 0; i < 6; ++i) last[i] = skips[i];
     }
@@ -1175,12 +1149,12 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                  ff7rt::lamps::Settings{}.keep_seconds, w.dropped_old, w.over, w.no_frustum,
                  logged, w.grid_entries, w.grid_most, w.grid_most_live, w.grid_cell, w.grid_coarsened, w.grid_none,
                  g_known_local_lights.load(), g_local_light_layouts_unknown.load());
-        Log(reshade::log::level::info, line);
+        g_part.Log(reshade::log::level::info, line);
       }
       last_lamp_draws = draws;
       last_failed = failed;
     }
-    for (const std::string& report : g_manager.Report()) Log(reshade::log::level::info, report);
+    for (const std::string& report : g_manager.Report()) g_part.Log(reshade::log::level::info, report);
     // The check's distances, for an image (tools/check_image.py), when a dump folder is set: written by
     // g_file_writer's thread, not this one.
     static int dump_number = 0;
@@ -1196,7 +1170,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     if (const uint64_t dropped = g_file_writer.dropped(); dropped != 0) {
       static uint64_t last_dropped = 0;
       if (dropped != last_dropped)
-        Log(reshade::log::level::warning, "Check images dropped (the disk did not keep up): " +
+        g_part.Log(reshade::log::level::warning, "Check images dropped (the disk did not keep up): " +
                                               std::to_string(dropped - last_dropped) + " this window.");
       last_dropped = dropped;
     }
@@ -1211,132 +1185,125 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   fit_flips = 0;
 }
 
-void Initialize(HMODULE module) {
-  wchar_t path[MAX_PATH];
-  GetModuleFileNameW(module, path, MAX_PATH);
-  const fs::path dir = fs::path(path).parent_path();
-  g_ini_path = dir / "FF7RebirthRayTracing.ini";
-  g_log_seconds = std::max(1, ReadIniInt(L"LogSeconds", 10));
-  g_capture_enabled = ReadIniInt(L"Capture", 1) != 0;
-  g_settings.copies_mb = static_cast<uint32_t>(std::clamp(ReadIniInt(L"CopiesMB", 256), 16, 2048));
-  g_settings.work_mb = static_cast<uint32_t>(std::clamp(ReadIniInt(L"WorkMB", 256), 16, 2048));
-  g_settings.soup_mb = static_cast<uint32_t>(std::clamp(ReadIniInt(L"SoupMB", 512), 16, 4000));
-  g_settings.blas_mb = static_cast<uint32_t>(std::clamp(ReadIniInt(L"BlasMB", 1024), 16, 4000));
-  g_settings.scratch_mb = static_cast<uint32_t>(std::clamp(ReadIniInt(L"ScratchMB", 256), 16, 2048));
-  g_settings.check_step = static_cast<uint32_t>(std::clamp(ReadIniInt(L"CheckStep", 4), 1, 64));
-  {
-    wchar_t folder[MAX_PATH] = {};
-    GetPrivateProfileStringW(L"FF7RebirthRayTracing", L"DumpFolder", L"", folder, MAX_PATH, g_ini_path.c_str());
-    g_dump_folder = folder;
-    g_settings.check_image = !g_dump_folder.empty();
-  }
-  g_settings.survey_every = static_cast<uint32_t>(std::clamp(ReadIniInt(L"SurveyEvery", 60), 1, 600));
-  g_settings.rebuild_frames = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RebuildFrames", 300), 0, 100000));
-  g_settings.max_rebuilding = static_cast<uint32_t>(std::clamp(ReadIniInt(L"MaxRebuilding", 2), 1, 64));
-  g_settings.stuck_frames = static_cast<uint32_t>(std::clamp(ReadIniInt(L"StuckFrames", 300), 10, 100000));
-  g_settings.blas_builds_per_frame = static_cast<uint32_t>(std::clamp(ReadIniInt(L"BlasBuildsPerFrame", 64), 1, 100000));
+void Initialize() {
+  const fs::path& dir = g_part.folder;
+  g_log_seconds = std::max(1, g_part.ReadIniInt(L"LogSeconds", 10));
+  g_capture_enabled = g_part.ReadIniInt(L"Capture", 1) != 0;
+  g_settings.copies_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CopiesMB", 256), 16, 2048));
+  g_settings.work_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"WorkMB", 256), 16, 2048));
+  g_settings.soup_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"SoupMB", 512), 16, 4000));
+  g_settings.blas_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"BlasMB", 1024), 16, 4000));
+  g_settings.scratch_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"ScratchMB", 256), 16, 2048));
+  g_settings.check_step = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CheckStep", 4), 1, 64));
+  g_dump_folder = g_part.ReadIniString(L"DumpFolder", L"");
+  g_settings.check_image = !g_dump_folder.empty();
+  g_settings.survey_every = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"SurveyEvery", 60), 1, 600));
+  g_settings.rebuild_frames = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RebuildFrames", 300), 0, 100000));
+  g_settings.max_rebuilding = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"MaxRebuilding", 2), 1, 64));
+  g_settings.stuck_frames = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"StuckFrames", 300), 10, 100000));
+  g_settings.blas_builds_per_frame = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"BlasBuildsPerFrame", 64), 1, 100000));
   g_settings.blas_triangles_per_frame =
-      static_cast<uint32_t>(std::clamp(ReadIniInt(L"BlasTrianglesPerFrame", 1 << 19), 1024, 1 << 28));
-  g_settings.mask_slots = static_cast<uint32_t>(std::clamp(ReadIniInt(L"MaskSlots", 2048), 64, 4096));
-  g_settings.albedo_tiles = static_cast<uint32_t>(std::clamp(ReadIniInt(L"AlbedoTiles", 4096), 64, 16384));
-  g_settings.albedo_sections = static_cast<uint32_t>(std::clamp(ReadIniInt(L"AlbedoSections", 16384), 64, 65536));
+      static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"BlasTrianglesPerFrame", 1 << 19), 1024, 1 << 28));
+  g_settings.mask_slots = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"MaskSlots", 2048), 64, 4096));
+  g_settings.albedo_tiles = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AlbedoTiles", 4096), 64, 16384));
+  g_settings.albedo_sections = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AlbedoSections", 16384), 64, 65536));
   // Stage 2 and 3: the scene every frame, for our sun shadows, local-light shadows, and AO.
-  g_sun_enabled = ReadIniInt(L"SunShadows", 1) != 0;
-  g_local_enabled = ReadIniInt(L"LocalShadows", 1) != 0;
-  g_local_key = std::clamp(ReadIniInt(L"LocalShadowsKey", 0), 0, 255);
-  g_face_shadows = ReadIniInt(L"FaceShadows", 0) != 0;
-  g_face_shadows_key = std::clamp(ReadIniInt(L"FaceShadowsKey", 0), 0, 255);
-  g_local_unshadowed = ReadIniInt(L"LocalShadowsUnshadowed", 1) != 0;  // Tier 2, on since session 85
-  g_local_clearance = std::clamp(ReadIniFloat(L"LocalShadowsClearance", 0.0f), 0.0f, 100.0f);
-  g_local_unshadowed_clearance = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedClearance", 25.0f), 0.0f, 100.0f);
-  g_local_unshadowed_min_radius = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedMinRadius", 250.0f), 0.0f, 5000.0f);
-  g_local_unshadowed_max_dist = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedMaxDist", 10000.0f), 100.0f, 20000.0f);
+  g_sun_enabled = g_part.ReadIniInt(L"SunShadows", 1) != 0;
+  g_local_enabled = g_part.ReadIniInt(L"LocalShadows", 1) != 0;
+  g_local_key = std::clamp(g_part.ReadIniInt(L"LocalShadowsKey", 0), 0, 255);
+  g_face_shadows = g_part.ReadIniInt(L"FaceShadows", 0) != 0;
+  g_face_shadows_key = std::clamp(g_part.ReadIniInt(L"FaceShadowsKey", 0), 0, 255);
+  g_local_unshadowed = g_part.ReadIniInt(L"LocalShadowsUnshadowed", 1) != 0;  // Tier 2, on since session 85
+  g_local_clearance = std::clamp(g_part.ReadIniFloat(L"LocalShadowsClearance", 0.0f), 0.0f, 100.0f);
+  g_local_unshadowed_clearance = std::clamp(g_part.ReadIniFloat(L"LocalShadowsUnshadowedClearance", 25.0f), 0.0f, 100.0f);
+  g_local_unshadowed_min_radius = std::clamp(g_part.ReadIniFloat(L"LocalShadowsUnshadowedMinRadius", 250.0f), 0.0f, 5000.0f);
+  g_local_unshadowed_max_dist = std::clamp(g_part.ReadIniFloat(L"LocalShadowsUnshadowedMaxDist", 10000.0f), 100.0f, 20000.0f);
   g_local_unshadowed_max_count =
-      static_cast<uint32_t>(std::clamp(ReadIniInt(L"LocalShadowsUnshadowedMaxCount", 32), 0, 128));
-  g_local_unshadowed_max_screens = std::clamp(ReadIniFloat(L"LocalShadowsUnshadowedMaxScreens", 8.0f), 0.0f, 64.0f);
-  g_ao_enabled = ReadIniInt(L"RtAo", 1) != 0;
+      static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"LocalShadowsUnshadowedMaxCount", 32), 0, 128));
+  g_local_unshadowed_max_screens = std::clamp(g_part.ReadIniFloat(L"LocalShadowsUnshadowedMaxScreens", 8.0f), 0.0f, 64.0f);
+  g_ao_enabled = g_part.ReadIniInt(L"RtAo", 1) != 0;
   // Stage 5: the ambient light (the composite patched, our pass at SampleGI's dispatch), off unless the ini asks.
-  g_gi_enabled = ReadIniInt(L"Gi", 0) != 0;
-  g_gi_on = g_gi_enabled && ReadIniInt(L"GiOn", 0) != 0;
-  g_gi_key = std::clamp(ReadIniInt(L"GiKey", VK_F2), 0, 255);
-  g_gi_mode = static_cast<ff7rt::gi::Mode>(std::clamp(ReadIniInt(L"GiMode", 1), 0, 4));
+  g_gi_enabled = g_part.ReadIniInt(L"Gi", 0) != 0;
+  g_gi_on = g_gi_enabled && g_part.ReadIniInt(L"GiOn", 0) != 0;
+  g_gi_key = std::clamp(g_part.ReadIniInt(L"GiKey", VK_F2), 0, 255);
+  g_gi_mode = static_cast<ff7rt::gi::Mode>(std::clamp(g_part.ReadIniInt(L"GiMode", 1), 0, 4));
   // GiMode=4's quality (addon_state.hpp, AmbientQuality; docs/plan.md, "Screen probes, the build") and its key.
-  g_ambient_quality = static_cast<uint32_t>(std::clamp(ReadIniInt(L"AmbientQuality", kQualityHigh), 0, 3));
-  g_quality_key = std::clamp(ReadIniInt(L"AmbientQualityKey", 0), 0, 255);
-  g_gi_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"GiRays", 1), 1, 16));
-  g_gi_reuse = ReadIniInt(L"GiReuse", 1) != 0;
+  g_ambient_quality = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AmbientQuality", kQualityHigh), 0, 3));
+  g_quality_key = std::clamp(g_part.ReadIniInt(L"AmbientQualityKey", 0), 0, 255);
+  g_gi_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"GiRays", 1), 1, 16));
+  g_gi_reuse = g_part.ReadIniInt(L"GiReuse", 1) != 0;
   g_probe_settings.rays = static_cast<uint32_t>(
-      std::clamp(ReadIniInt(L"ProbeRays", static_cast<int>(g_probe_settings.rays)), 16,
+      std::clamp(g_part.ReadIniInt(L"ProbeRays", static_cast<int>(g_probe_settings.rays)), 16,
                  static_cast<int>(ff7rt::probes::kMaxRays)));
-  g_probes_ao_spacing = std::clamp(ReadIniFloat(L"ProbesAoSpacing", 1.0f), 0.1f, 4.0f);
-  g_probes_lamps = ReadIniInt(L"ProbesLamps", 1) != 0;  // on by default since session 44 (docs/plan.md, lamps build 5)
-  g_probe_settings.adaptive_hysteresis = ReadIniInt(L"ProbesAdaptive", 1) != 0;  // probes build 7
+  g_probes_ao_spacing = std::clamp(g_part.ReadIniFloat(L"ProbesAoSpacing", 1.0f), 0.1f, 4.0f);
+  g_probes_lamps = g_part.ReadIniInt(L"ProbesLamps", 1) != 0;  // on by default since session 44 (docs/plan.md, lamps build 5)
+  g_probe_settings.adaptive_hysteresis = g_part.ReadIniInt(L"ProbesAdaptive", 1) != 0;  // probes build 7
   g_settings.frame_scene = g_sun_enabled || g_local_enabled || g_ao_enabled || GiTraces();
   g_settings.character_rebuild_frames =
-      static_cast<uint32_t>(std::clamp(ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
-  g_gpu_crash_report = ReadIniInt(L"GpuCrashReport", 0) != 0;
-  g_sun_key = std::clamp(ReadIniInt(L"SunShadowsKey", VK_DELETE), 0, 255);
-  g_ao_key = std::clamp(ReadIniInt(L"RtAoKey", VK_INSERT), 0, 255);
-  g_show_state = ReadIniInt(L"ShowState", 0) != 0;
-  g_glossy_motion_log = ReadIniInt(L"GlossyMotionLog", 0) != 0;
+      static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
+  g_gpu_crash_report = g_part.ReadIniInt(L"GpuCrashReport", 0) != 0;
+  g_sun_key = std::clamp(g_part.ReadIniInt(L"SunShadowsKey", VK_DELETE), 0, 255);
+  g_ao_key = std::clamp(g_part.ReadIniInt(L"RtAoKey", VK_INSERT), 0, 255);
+  g_show_state = g_part.ReadIniInt(L"ShowState", 0) != 0;
+  g_glossy_motion_log = g_part.ReadIniInt(L"GlossyMotionLog", 0) != 0;
   // The game's passes ours replace, under our scene's fit predicate where ours run (docs/plan.md, "The game's passes ours
   // replace, as the default"); 0, the game's always drawn.
   {
-    const bool skip = ReadIniInt(L"SkipGamePasses", 1) != 0;
+    const bool skip = g_part.ReadIniInt(L"SkipGamePasses", 1) != 0;
     g_skip_ssr = g_skip_ao = g_skip_sun_projection = skip;
   }
-  g_probes_test_key = std::clamp(ReadIniInt(L"ProbesTestKey", 0), 0, 255);
+  g_probes_test_key = std::clamp(g_part.ReadIniInt(L"ProbesTestKey", 0), 0, 255);
   // Stage 6: our reflections (the composite's clones patched for the specular path; on unless the ini says no; they
   // need the probes, GiMode 3 or 4) and the key that switches ours and the game's (0: none).
-  g_reflections_enabled = ReadIniInt(L"Reflections", 1) != 0;
+  g_reflections_enabled = g_part.ReadIniInt(L"Reflections", 1) != 0;
   g_reflections_on = g_reflections_enabled;
-  g_reflections_key = std::clamp(ReadIniInt(L"ReflectionsKey", 0), 0, 255);
+  g_reflections_key = std::clamp(g_part.ReadIniInt(L"ReflectionsKey", 0), 0, 255);
   // The RR form (addon_state.hpp, RrForm): which effects, on at the start or not, the key.
-  g_rr_effects = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormEffects", kRrAll), 0, static_cast<int>(kRrAll)));
-  g_rr_form = ReadIniInt(L"RrForm", 0) != 0;
-  g_rr_form_key = std::clamp(ReadIniInt(L"RrFormKey", 0), 0, 255);
-  g_rr_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormHits", 1), 1, 2));
-  g_bounce_cache = ReadIniInt(L"BounceCache", 1) != 0;
-  g_rr_character_hits = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterHits", 2), 1, 2));
-  g_bounce_cache_key = std::clamp(ReadIniInt(L"BounceCacheKey", 0), 0, 255);
-  g_props_as_environment = ReadIniInt(L"PropsAsEnvironment", 1) != 0;
-  g_props_key = std::clamp(ReadIniInt(L"PropsKey", 0), 0, 255);
-  g_rr_glossy_form = std::clamp(ReadIniInt(L"RrGlossyForm", 0), 0, 3);
-  g_glossy_form_key = std::clamp(ReadIniInt(L"GlossyFormKey", 0), 0, 255);
-  g_rr_rough_one_hit = ReadIniInt(L"RrRoughOneHit", 1) != 0;
-  g_rr_ao_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrAoRays", 1), 1, 16));
-  g_emissive_reflections = ReadIniInt(L"EmissiveReflections", 1) != 0;
-  g_emissive_k = static_cast<uint32_t>(std::clamp(ReadIniInt(L"EmissiveReflectionsCap", 0), 0, 255));
-  g_rr_restir = ReadIniInt(L"RrFormRestir", 0) != 0;
-  g_rr_restir_key = std::clamp(ReadIniInt(L"RrRestirKey", 0), 0, 255);
-  g_rr_guided = ReadIniInt(L"RrFormGuided", 0) != 0;
-  g_rr_guided_key = std::clamp(ReadIniInt(L"RrGuidedKey", 0), 0, 255);
-  g_rr_character_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterRays", 3), 1, 15));
-  g_rr_character_reach = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterReach", 3), 0, 7));
-  g_rr_character_key = std::clamp(ReadIniInt(L"RrCharacterKey", 0), 0, 255);
-  g_rr_far_lookups = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterFarLookups", 12), 0, 60) / 4 * 4);
-  g_rr_open_tests = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrCharacterOpenTests", 0), 0, 60) / 4 * 4);
-  g_rr_far_key = std::clamp(ReadIniInt(L"RrFarKey", 0), 0, 255);
-  g_rr_floor = ReadIniInt(L"RrFormFloor", 1) != 0;
-  g_rr_floor_key = std::clamp(ReadIniInt(L"RrFloorKey", 0), 0, 255);
-  g_rr_contact = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrFormContact", 3), 0, 3));
-  g_rr_detail = ReadIniInt(L"RrFormDetail", 0) != 0;
-  g_rr_detail_key = std::clamp(ReadIniInt(L"RrDetailKey", 0), 0, 255);
-  g_rr_detail_normal = std::clamp(ReadIniFloat(L"RrDetailNormal", 0.95f), 0.01f, 1.0f);
-  g_rr_detail_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"RrDetailRays", 2), 0, 15));
-  g_rr_detail_view_key = std::clamp(ReadIniInt(L"RrDetailViewKey", 0), 0, 255);
-  g_capture_key = std::clamp(ReadIniInt(L"CaptureKey", 0), 0, 255);
-  g_capture_sequence = ReadIniString(L"CaptureSequence");
-  g_normal_bias = std::clamp(ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
-  g_normal_scale = std::clamp(ReadIniFloat(L"NormalScale", 0.002f), 0.0f, 0.1f);
-  g_light_bias = std::clamp(ReadIniFloat(L"LightBias", 1.0f), 0.0f, 50.0f);
-  g_hair_bias = std::clamp(ReadIniFloat(L"HairBias", 8.0f), 0.0f, 100.0f);
-  g_ao_rays = static_cast<uint32_t>(std::clamp(ReadIniInt(L"AoRays", 2), 1, 64));
-  g_ao_radius = std::clamp(ReadIniFloat(L"AoRadius", 500.0f), 10.0f, 5000.0f);
-  g_ao_normal_bias = std::clamp(ReadIniFloat(L"AoNormalBias", 2.0f), 0.0f, 50.0f);
-  g_ao_normal_scale = std::clamp(ReadIniFloat(L"AoNormalScale", 0.002f), 0.0f, 0.1f);
-  g_ao_strength = std::clamp(ReadIniFloat(L"AoStrength", 1.0f), 0.0f, 1.0f);
-  g_ao_power = std::clamp(ReadIniFloat(L"AoPower", 1.0f), 0.1f, 8.0f);
+  g_rr_effects = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrFormEffects", kRrAll), 0, static_cast<int>(kRrAll)));
+  g_rr_form = g_part.ReadIniInt(L"RrForm", 0) != 0;
+  g_rr_form_key = std::clamp(g_part.ReadIniInt(L"RrFormKey", 0), 0, 255);
+  g_rr_hits = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrFormHits", 1), 1, 2));
+  g_bounce_cache = g_part.ReadIniInt(L"BounceCache", 1) != 0;
+  g_rr_character_hits = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrCharacterHits", 2), 1, 2));
+  g_bounce_cache_key = std::clamp(g_part.ReadIniInt(L"BounceCacheKey", 0), 0, 255);
+  g_props_as_environment = g_part.ReadIniInt(L"PropsAsEnvironment", 1) != 0;
+  g_props_key = std::clamp(g_part.ReadIniInt(L"PropsKey", 0), 0, 255);
+  g_rr_glossy_form = std::clamp(g_part.ReadIniInt(L"RrGlossyForm", 0), 0, 3);
+  g_glossy_form_key = std::clamp(g_part.ReadIniInt(L"GlossyFormKey", 0), 0, 255);
+  g_rr_rough_one_hit = g_part.ReadIniInt(L"RrRoughOneHit", 1) != 0;
+  g_rr_ao_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrAoRays", 1), 1, 16));
+  g_emissive_reflections = g_part.ReadIniInt(L"EmissiveReflections", 1) != 0;
+  g_emissive_k = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"EmissiveReflectionsCap", 0), 0, 255));
+  g_rr_restir = g_part.ReadIniInt(L"RrFormRestir", 0) != 0;
+  g_rr_restir_key = std::clamp(g_part.ReadIniInt(L"RrRestirKey", 0), 0, 255);
+  g_rr_guided = g_part.ReadIniInt(L"RrFormGuided", 0) != 0;
+  g_rr_guided_key = std::clamp(g_part.ReadIniInt(L"RrGuidedKey", 0), 0, 255);
+  g_rr_character_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrCharacterRays", 3), 1, 15));
+  g_rr_character_reach = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrCharacterReach", 3), 0, 7));
+  g_rr_character_key = std::clamp(g_part.ReadIniInt(L"RrCharacterKey", 0), 0, 255);
+  g_rr_far_lookups = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrCharacterFarLookups", 12), 0, 60) / 4 * 4);
+  g_rr_open_tests = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrCharacterOpenTests", 0), 0, 60) / 4 * 4);
+  g_rr_far_key = std::clamp(g_part.ReadIniInt(L"RrFarKey", 0), 0, 255);
+  g_rr_floor = g_part.ReadIniInt(L"RrFormFloor", 1) != 0;
+  g_rr_floor_key = std::clamp(g_part.ReadIniInt(L"RrFloorKey", 0), 0, 255);
+  g_rr_contact = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrFormContact", 3), 0, 3));
+  g_rr_detail = g_part.ReadIniInt(L"RrFormDetail", 0) != 0;
+  g_rr_detail_key = std::clamp(g_part.ReadIniInt(L"RrDetailKey", 0), 0, 255);
+  g_rr_detail_normal = std::clamp(g_part.ReadIniFloat(L"RrDetailNormal", 0.95f), 0.01f, 1.0f);
+  g_rr_detail_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrDetailRays", 2), 0, 15));
+  g_rr_detail_view_key = std::clamp(g_part.ReadIniInt(L"RrDetailViewKey", 0), 0, 255);
+  g_capture_key = std::clamp(g_part.ReadIniInt(L"CaptureKey", 0), 0, 255);
+  g_capture_sequence = ReadIniUtf8(L"CaptureSequence");
+  g_normal_bias = std::clamp(g_part.ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
+  g_normal_scale = std::clamp(g_part.ReadIniFloat(L"NormalScale", 0.002f), 0.0f, 0.1f);
+  g_light_bias = std::clamp(g_part.ReadIniFloat(L"LightBias", 1.0f), 0.0f, 50.0f);
+  g_hair_bias = std::clamp(g_part.ReadIniFloat(L"HairBias", 8.0f), 0.0f, 100.0f);
+  g_ao_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AoRays", 2), 1, 64));
+  g_ao_radius = std::clamp(g_part.ReadIniFloat(L"AoRadius", 500.0f), 10.0f, 5000.0f);
+  g_ao_normal_bias = std::clamp(g_part.ReadIniFloat(L"AoNormalBias", 2.0f), 0.0f, 50.0f);
+  g_ao_normal_scale = std::clamp(g_part.ReadIniFloat(L"AoNormalScale", 0.002f), 0.0f, 0.1f);
+  g_ao_strength = std::clamp(g_part.ReadIniFloat(L"AoStrength", 1.0f), 0.0f, 1.0f);
+  g_ao_power = std::clamp(g_part.ReadIniFloat(L"AoPower", 1.0f), 0.1f, 8.0f);
   // NPC Motion and the Vegetation and Hair Fix ship dxcompiler.dll in their folders.
   const fs::path dll_dirs[] = {dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};
@@ -1384,7 +1351,7 @@ void Initialize(HMODULE module) {
             ? "; reflections ours (key " + std::to_string(g_reflections_key) +
                   "): each pixel's GGX rays at a rate by roughness, their sums over frames, into the game's SSR texture"
             : std::string("; reflections the game's (Reflections=0)");
-    Log(reshade::log::level::info, std::string("Loaded, built from commit " FF7RT_COMMIT "; ") + sun + "; " + ambient +
+    g_part.Log(reshade::log::level::info, std::string("Loaded, built from commit " FF7RT_COMMIT "; ") + sun + "; " + ambient +
                                        reflections + "; capture " +
                                        (g_capture_enabled ? "on" : "off") + ", survey every " +
                                        std::to_string(g_settings.survey_every) + " frames, rebuilds at most every " +
@@ -1396,7 +1363,7 @@ void Initialize(HMODULE module) {
                                        g_reflection.path().string() + ".");
   } else {
     g_capture_enabled = false;  // without reflection no pass is recognized
-    Log(reshade::log::level::error, "No shader reflection, so no capture: " + g_reflection_error);
+    g_part.Log(reshade::log::level::error, "No shader reflection, so no capture: " + g_reflection_error);
   }
 }
 
@@ -1428,9 +1395,9 @@ static_assert(std::is_same_v<decltype(&FF7RT_SpecularHitDistance), ff7r::links::
 namespace ff7rt::addon {
 namespace {
 
-void Load(HMODULE module) {
-  Initialize(module);
-  ff7rt::Descriptors::RegisterEvents();
+void Load(HMODULE) {
+  Initialize();
+  ff7r::Layouts::RegisterEvents();
   reshade::register_event<reshade::addon_event::create_device>(OnCreateDevice);
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
@@ -1468,7 +1435,7 @@ void Unload() {
   reshade::unregister_event<reshade::addon_event::create_device>(OnCreateDevice);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
-  ff7rt::Descriptors::UnregisterEvents();
+  ff7r::Layouts::UnregisterEvents();
 }
 
 void Unloaded(bool) {
@@ -1478,4 +1445,4 @@ void Unloaded(bool) {
 }  // namespace
 }  // namespace ff7rt::addon
 
-constinit const ff7r::PartEntry ff7r::parts::kRayTracing{nullptr, Load, Unload, Unloaded};
+constinit const ff7r::PartEntry ff7r::parts::kRayTracing{&g_part, Load, Unload, Unloaded};

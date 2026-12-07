@@ -15,6 +15,11 @@ if(NOT EXISTS ${DLSS_SDK_DIR}/include/nvsdk_ngx_helpers_dlssd_d3d.h)
   message(FATAL_ERROR "DLSS SDK not found in ${DLSS_SDK_DIR}. Run tools/fetch_dlss_sdk.ps1 first.")
 endif()
 
+# The code our add-ons share (common/CMakeLists.txt), when this folder builds alone.
+if(NOT TARGET ff7r_common)
+  add_subdirectory(../common ${CMAKE_BINARY_DIR}/common)
+endif()
+
 # Ray Reconstruction's guides pass (src/rr_guides.hlsl), compiled to DXIL headers with the Windows SDK's dxc (which
 # signs them with the dxil.dll next to it): shader(<symbol> <file> <profile> <entry>) writes ${SHADER_DIR}/<symbol>.h.
 find_program(FXC fxc REQUIRED)
@@ -37,12 +42,12 @@ shader(kRrShowGuide rr_guides.hlsl cs_6_0 ShowGuide)
 
 # The add-on's code as a part (docs/one-addon.md, step 3b): an object library, every object kept, for this add-on and
 # the combined one; what links it gets the shared headers.
-add_library(NpcMotionPart OBJECT src/addon.cpp src/descriptors.cpp src/dlss_probe.cpp src/ray_reconstruction.cpp
-  src/shader_reflection.cpp ${SHADER_HEADERS})
+add_library(NpcMotionPart OBJECT src/addon.cpp src/descriptor_mirror.cpp src/dlss_probe.cpp src/ray_reconstruction.cpp
+  ${SHADER_HEADERS})
 target_include_directories(NpcMotionPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR}
   PUBLIC ../third_party/reshade ../third_party/imgui)
 target_include_directories(NpcMotionPart SYSTEM PRIVATE ${DLSS_SDK_DIR}/include)
-target_link_libraries(NpcMotionPart PUBLIC d3d12 dxgi dxguid version)
+target_link_libraries(NpcMotionPart PUBLIC ff7r_common d3d12 dxgi dxguid version)
 
 # The ReShade add-on on its own: the part and its DllMain, with a version resource for ReShade's add-on list.
 configure_file(src/version.rc.in version.rc @ONLY)
@@ -72,9 +77,8 @@ add_executable(rr_preset_test tests/rr_preset_test.cpp)
 target_include_directories(rr_preset_test PRIVATE src)
 
 # Offline check of the bone register lookup against shaders saved from a capture (tools/rdc_shaderdump.py).
-add_executable(reflect_test tests/reflect_test.cpp src/shader_reflection.cpp)
-target_include_directories(reflect_test PRIVATE src)
-target_link_libraries(reflect_test PRIVATE dxguid)
+add_executable(reflect_test tests/reflect_test.cpp)
+target_link_libraries(reflect_test PRIVATE ff7r_common dxguid)
 
 # Finds the dynamic resolution menu code in the game's executable and checks the redirected loops' values.
 add_executable(resolution_menu_test tests/resolution_menu_test.cpp)

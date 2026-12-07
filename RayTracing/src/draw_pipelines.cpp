@@ -46,8 +46,8 @@ DrawShader ClassifyDrawShader(const void* code, size_t size) {
   return shader;
 }
 
-DrawLayout DrawLayoutOf(const ShaderReflection& reflection, Draw draw, uint32_t count,
-                        const pipeline_subobject* subobjects, std::string* why) {
+DrawLayout DrawLayoutOf(const ff7r::Dxc& reflection, Draw draw, uint32_t count, const pipeline_subobject* subobjects,
+                        std::string* why) {
   DrawLayout l;
   const shader_desc* vs = nullptr;
   const shader_desc* ps = nullptr;
@@ -106,7 +106,7 @@ DrawLayout DrawLayoutOf(const ShaderReflection& reflection, Draw draw, uint32_t 
   if (l.extra_index_at == l.index_at || l.extra_weight_at == l.weight_at) l.extra_index_at = l.extra_weight_at = 0xFF;
   // One parse of the shader for all the names (pipelines are created while the game runs).
   const char* names[3] = {draw == Draw::skinned ? "BoneMatrices" : "View_PrimitiveSceneData", "View", "Primitive"};
-  ResourceInfo infos[3];
+  ff7r::ResourceInfo infos[3];
   if (!reflection.DescribeResources(vs->code, vs->code_size, names, draw == Draw::skinned ? 3 : 2, infos)) {
     *why = draw == Draw::skinned ? "its vertex shader declares no BoneMatrices, View or Primitive"
                                  : "its vertex shader declares no View_PrimitiveSceneData or View";
@@ -120,7 +120,7 @@ DrawLayout DrawLayoutOf(const ShaderReflection& reflection, Draw draw, uint32_t 
     return l;
   // A masked material's mask, used when the game's shadow pass cuts this section out (RecordDraw).
   if (ps != nullptr && ContainsName(ps->code, ps->code_size, "Material_Texture2D_5")) {
-    ResourceInfo mask;
+    ff7r::ResourceInfo mask;
     if (reflection.DescribeResource(ps->code, ps->code_size, "Material_Texture2D_5", &mask)) l.mask = mask.binding;
   }
   l.ok = l.pos_slot != 0xFF && (draw == Draw::skinned ? l.skin_slot != 0xFF && l.weight_at != 0xFF

@@ -13,8 +13,8 @@
 #include <string>
 #include <vector>
 
+#include "common/dxc.hpp"
 #include "dxil_names.hpp"
-#include "shader_reflection.hpp"
 
 int main(int argc, char** argv) {
   if (argc < 4) {
@@ -22,7 +22,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::filesystem::path dirs[] = {argv[1]};
-  ff7rt::ShaderReflection reflection;
+  ff7r::Dxc reflection;
   std::string error;
   if (!reflection.Initialize(dirs, 1, &error)) {
     std::fprintf(stderr, "reflection: %s\n", error.c_str());
@@ -34,14 +34,14 @@ int main(int argc, char** argv) {
   for (int i = 3; i < argc; ++i) {
     const bool names = ff7rt::ContainsName(code.data(), code.size(), argv[i]);
     const bool bytes = ff7rt::ContainsBytes(code.data(), code.size(), argv[i]);
-    ff7rt::Binding first, second;
+    ff7r::Binding first, second;
     const bool reflected = reflection.FindPair(code.data(), code.size(), argv[3], argv[i], &first, &second);
     std::printf("  %-30s name search %-3s  byte search %-3s  reflection %s t%u space%u\n", argv[i], names ? "yes" : "NO",
                 bytes ? "yes" : "no", reflected ? "yes" : "NO", second.reg, second.space);
     if (!names || !reflected) ++failures;
   }
   // One parse for all the names: what the add-on pays when the game creates a pipeline.
-  std::vector<ff7rt::ResourceInfo> infos(static_cast<size_t>(argc - 3));
+  std::vector<ff7r::ResourceInfo> infos(static_cast<size_t>(argc - 3));
   const auto start = std::chrono::steady_clock::now();
   bool all = true;
   for (int repeat = 0; repeat < 10; ++repeat)

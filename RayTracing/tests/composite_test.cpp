@@ -42,11 +42,11 @@
 #include <string>
 #include <vector>
 
+#include "common/dxc.hpp"
 #include "composite_patch.hpp"
 #include "dispatch_harness.hpp"
 #include "gi.hpp"
 #include "gpu.hpp"
-#include "shader_reflection.hpp"
 
 namespace {
 
@@ -114,7 +114,7 @@ int main(int argc, char** argv) {
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(gbv)) return 2;
   std::string error;
-  ff7rt::ShaderReflection dxc;
+  ff7r::Dxc dxc;
   const std::filesystem::path dirs[] = {argv[1]};
   if (!dxc.Initialize(dirs, 1, &error)) {
     std::printf("dxcompiler: %s\n", error.c_str());

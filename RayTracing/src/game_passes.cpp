@@ -157,12 +157,12 @@ constexpr Kind kKinds[] = {
 };
 
 // The resources of one stage (`pixel` or not) and, for the mesh or compute shader, the constants.
-bool Matches(const ShaderReflection& reflection, const void* code, size_t size, const Kind& kind, bool pixel,
+bool Matches(const ff7r::Dxc& reflection, const void* code, size_t size, const Kind& kind, bool pixel,
              std::string* why) {
   for (size_t i = 0; i < kind.resource_count; ++i) {
     const PassResource& want = kind.resources[i];
     if (want.pixel != pixel) continue;
-    ResourceInfo got;
+    ff7r::ResourceInfo got;
     if (!reflection.DescribeResource(code, size, want.name, &got)) {
       if (want.optional) continue;
       *why = std::string(want.name) + " missing";
@@ -182,7 +182,7 @@ bool Matches(const ShaderReflection& reflection, const void* code, size_t size, 
   for (size_t i = 0; i < kind.constant_count; ++i) {
     const Constant& want = kind.constants[i];
     if (want.pixel != pixel) continue;
-    Binding cb;
+    ff7r::Binding cb;
     uint32_t offset = 0;
     if (!reflection.FindConstant(code, size, want.buffer, want.variable, &cb, &offset) ||
         (want.reg != kAnyRegister && cb.reg != want.reg) || cb.space != 0 || offset != want.offset) {
@@ -218,15 +218,15 @@ uint32_t FirstArrayResource(PassKind kind) {
   return 0;
 }
 
-bool ShadowMeshLayout(const ShaderReflection& reflection, const void* code, size_t size, uint32_t* groups_register,
+bool ShadowMeshLayout(const ff7r::Dxc& reflection, const void* code, size_t size, uint32_t* groups_register,
                       bool* texcoords) {
-  Binding cb;
+  ff7r::Binding cb;
   uint32_t offset = 0;
   if (!reflection.FindConstant(code, size, "MassiveEnvironmentCullingGroups",
                                "MassiveEnvironmentCullingGroups_RenderDataPositions", &cb, &offset))
     return false;
   *groups_register = cb.reg;
-  ResourceInfo info;
+  ff7r::ResourceInfo info;
   *texcoords = reflection.DescribeResource(code, size, "TexcoordsSRVs", &info);
   return true;
 }
@@ -242,14 +242,14 @@ const PassResource* PassResources(PassKind kind, size_t* count) {
   return nullptr;
 }
 
-PassKind ClassifyPass(const ShaderReflection& reflection, const void* code, size_t size, std::string* why) {
+PassKind ClassifyPass(const ff7r::Dxc& reflection, const void* code, size_t size, std::string* why) {
   why->clear();
   // Several kinds share a signature (the base pass and the masked prepass): the first that matches; else why the
   // first did not.
   std::string first_why;
   for (const Kind& kind : kKinds) {
     if (!kind.classified) continue;
-    ResourceInfo signature;
+    ff7r::ResourceInfo signature;
     if (!reflection.DescribeResource(code, size, kind.signature, &signature)) continue;
     std::string reason;
     if (Matches(reflection, code, size, kind, false, &reason)) return kind.kind;
@@ -259,13 +259,13 @@ PassKind ClassifyPass(const ShaderReflection& reflection, const void* code, size
   return PassKind::kNone;
 }
 
-bool MatchesLocalLight(const ShaderReflection& reflection, const void* vs_code, size_t vs_size, const void* ps_code,
-                       size_t ps_size, Binding* uniforms, std::string* why) {
+bool MatchesLocalLight(const ff7r::Dxc& reflection, const void* vs_code, size_t vs_size, const void* ps_code,
+                       size_t ps_size, ff7r::Binding* uniforms, std::string* why) {
   if (vs_code == nullptr || ps_code == nullptr) {
     *why = "a shader is missing";
     return false;
   }
-  ResourceInfo rectangle, attenuation;
+  ff7r::ResourceInfo rectangle, attenuation;
   if (reflection.DescribeResource(vs_code, vs_size, "DrawRectangleParameters", &rectangle)) {
     *why = "a full-screen rectangle (the sun's draw)";
     return false;
@@ -291,8 +291,7 @@ bool MatchesLocalLight(const ShaderReflection& reflection, const void* vs_code, 
   return true;
 }
 
-bool ViewLayoutMatches(const ShaderReflection& reflection, const void* code, size_t size, uint32_t members,
-                       std::string* why) {
+bool ViewLayoutMatches(const ff7r::Dxc& reflection, const void* code, size_t size, uint32_t members, std::string* why) {
   static constexpr struct {
     uint32_t bit;
     const char* name;
@@ -317,7 +316,7 @@ bool ViewLayoutMatches(const ShaderReflection& reflection, const void* code, siz
     wanted[count++] = m.offset;
   }
   uint32_t offsets[std::size(kMembers)] = {};
-  Binding cb;
+  ff7r::Binding cb;
   if (!reflection.FindConstants(code, size, "View", names, count, &cb, offsets)) {
     // Which one: one parse each, only when it fails.
     for (size_t i = 0; i < count; ++i)
@@ -336,8 +335,7 @@ bool ViewLayoutMatches(const ShaderReflection& reflection, const void* code, siz
   return true;
 }
 
-bool MatchesPixelShader(const ShaderReflection& reflection, PassKind kind, const void* code, size_t size,
-                        std::string* why) {
+bool MatchesPixelShader(const ff7r::Dxc& reflection, PassKind kind, const void* code, size_t size, std::string* why) {
   for (const Kind& k : kKinds) {
     if (k.kind != kind) continue;
     // The opaque prepass's pixel shader reads no masks (it writes the depth and the meshlet's ID alone).
@@ -347,7 +345,7 @@ bool MatchesPixelShader(const ShaderReflection& reflection, PassKind kind, const
   return false;
 }
 
-bool MatchesAlbedo(const ShaderReflection& reflection, const void* mesh_code, size_t mesh_size, const void* pixel_code,
+bool MatchesAlbedo(const ff7r::Dxc& reflection, const void* mesh_code, size_t mesh_size, const void* pixel_code,
                    size_t pixel_size, std::string* why) {
   for (const Kind& k : kKinds) {
     if (k.kind != PassKind::kAlbedo) continue;

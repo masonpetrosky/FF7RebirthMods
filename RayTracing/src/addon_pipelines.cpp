@@ -15,7 +15,7 @@ namespace {
 std::atomic<uint32_t> g_layout_notes{0};
 
 void NoteLayout(const char* what, const std::string& why) {
-  if (g_layout_notes++ < 8) Log(reshade::log::level::warning, std::string(what) + " left alone: " + why + ".");
+  if (g_layout_notes++ < 8) g_part.Log(reshade::log::level::warning, std::string(what) + " left alone: " + why + ".");
 }
 
 const shader_desc* Shader(const pipeline_subobject& subobject) {
@@ -117,7 +117,7 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
   }
   if (ff7rt::ContainsName(cs.code, cs.code_size, "RWEnvironmentIrradianceBTexture") &&
       ff7rt::ContainsName(cs.code, cs.code_size, "PrecomputedLightProbeSRVs")) {
-    ff7rt::ResourceInfo b;
+    ff7r::ResourceInfo b;
     uint32_t group[3] = {};
     if (!g_reflection.DescribeResource(cs.code, cs.code_size, "RWEnvironmentIrradianceBTexture", &b)) {
       NoteLayout("SampleGI's pipeline", "its RWEnvironmentIrradianceBTexture not described");
@@ -131,7 +131,7 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
       ++g_known_sample_gi;
       // Step 2a: what our first light reads of SampleGI's bindings, its View with every member it reads.
       const char* names[4] = {"SceneDepthTexture", "GBufferATexture", "GBufferBTexture", "View"};
-      ff7rt::ResourceInfo infos[4];
+      ff7r::ResourceInfo infos[4];
       std::string why = "its scene depth, G-buffers or View not described";
       if (g_reflection.DescribeResources(cs.code, cs.code_size, names, 4, infos) &&
           ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size,
@@ -226,16 +226,16 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
         const char* names[5] = {"SceneTexturesStruct_SceneDepthTexture", "SceneTexturesStruct_GBufferATexture",
                                 "SceneTexturesStruct_GBufferBTexture", "View", more};
         const uint32_t n = more != nullptr ? 5 : 4;
-        ff7rt::ResourceInfo infos[5];
+        ff7r::ResourceInfo infos[5];
         *why = "a binding our pass reads is missing";
         if (!g_reflection.DescribeResources(ps->code, ps->code_size, names, n, infos) ||
             !ff7rt::ViewLayoutMatches(g_reflection, ps->code, ps->code_size, ff7rt::kViewAllMembers, why))
           return false;
         *l = {infos[0].binding, infos[1].binding, infos[2].binding, infos[3].binding,
-              n == 5 ? infos[4].binding : ff7rt::Binding{0xFF, 0}};
+              n == 5 ? infos[4].binding : ff7r::Binding{0xFF, 0}};
         // G-buffer C when it binds it (the sections' albedo is sampled only where it does).
         const char* c_name[1] = {"SceneTexturesStruct_GBufferCTexture"};
-        ff7rt::ResourceInfo c_info[1];
+        ff7r::ResourceInfo c_info[1];
         if (g_reflection.DescribeResources(ps->code, ps->code_size, c_name, 1, c_info))
           l->gbuffer_c = c_info[0].binding;
         return true;
@@ -291,12 +291,12 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
       // SSR stencil pass reads neither).
       if (ps_has("SSRParams") && ps_has("HZBUvFactorAndInvFactor")) {
         const char* names[2] = {"HZB", "SceneColor"};
-        ff7rt::ResourceInfo infos[2];
+        ff7r::ResourceInfo infos[2];
         if (g_reflection.DescribeResources(ps->code, ps->code_size, names, 2, infos)) {
           info.ssr = true;
           ++g_known_ssr;
           const char* inputs[4] = {"SceneDepthTexture", "GBufferATexture", "GBufferBTexture", "GBufferVelocityTexture"};
-          ff7rt::ResourceInfo found[4];
+          ff7r::ResourceInfo found[4];
           if (g_reflection.DescribeResources(ps->code, ps->code_size, inputs, 4, found)) {
             info.ssr_inputs = true;
             info.ssr_depth = found[0].binding;

@@ -419,7 +419,7 @@ bool PatchText(std::string& text, Mode mode, std::string* why, bool reflections)
   return true;
 }
 
-bool Patch(const ShaderReflection& dxc, const void* code, size_t size, Mode mode, std::vector<uint8_t>* patched,
+bool Patch(const ff7r::Dxc& dxc, const void* code, size_t size, Mode mode, std::vector<uint8_t>* patched,
            std::string* why, bool reflections) {
   std::string text;
   if (!dxc.Disassemble(code, size, &text, why)) return false;

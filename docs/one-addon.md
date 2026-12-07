@@ -32,13 +32,14 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
   folder's add-ons alphabetically, ReShade.log 2026-12-06: Anisotropic, Frame Limit, NPC Motion, Ray Tracing,
   Vegetation and Hair Fix, then RenoDX's `renodx-ff7rebirth.addon64`), so every event runs in the order it does now.
   The combined file's name must still sort before RenoDX's (any `FF7Rebirth...` name does).
-- **`common/addon.hpp` per part, not per file:** each part's log lines and settings go through its own `ff7r::Part`
+- **`common/part.hpp` per part, not per file:** each part's log lines and settings go through its own `ff7r::Part`
   (log tag, ini section, folder, ini) in place of the one `ThisAddon()` a DLL had, so log lines stay
-  `[NpcMotion] ...` and settings stay in their sections (step 3b).
+  `[NpcMotion] ...` and settings stay in their sections (steps 3b and 3c).
 - **The exports become an interface:** `common/links.hpp` with the four functions above. The combined add-on fills it
   with direct calls; the standalone builds keep the exports, so both work while the move goes on.
-- **One copy of shared things:** `third_party/` (since step 2), one `dxcompiler.dll` in one folder, one overlay
-  (`register_overlay` once, a collapsing section per part).
+- **One copy of shared things:** `third_party/` (since step 2); DXC's use and the game's pipeline layouts in the
+  static library `ff7r_common` (`common/dxc.hpp`, `common/layouts.hpp`, step 3c); one `dxcompiler.dll` in one
+  folder, one overlay (`register_overlay` once, a collapsing section per part).
 - **One ini, read once:** `FF7RebirthMods.ini` (the name is the user's choice; see the last section) with today's
   sections. At first start, a section missing from it is filled from the old ini of that part next to the add-on,
   so a player's settings carry over; the old inis are left in place (ReShade.log says which were read).
@@ -109,18 +110,72 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
      libraries) and nothing of ours defined differently in two parts (only `ff7r::Part`'s constructor and
      destructor, inlined differently from one file to another); its load trace is the five standalone add-ons'
      loaded together, line for line (255 lines). Not covered offline: the parts at run time, step 4's game session.
-   - *3c, one copy of the shared code.* DXC's shader reflection (NPC Motion's and Ray Tracing's
-     `shader_reflection.cpp`, each loading its own `dxcompiler.dll`) and ReShade's descriptor tracking (both adapted
-     from ReShade's example) into `common/`. *Checks:* every test suite passes and matches its baseline; Ray Tracing
-     and NPC Motion log the same reflection and descriptor lines in a game session.
+   - *3c, one copy of the shared code.* Three copies of DXC's use and two of the layout tracking become one each,
+     in `ff7r_common`, a static library with DXC's hash that the parts using them link (once in the combined add-on):
+     `common/dxc.hpp` (`ff7r::Dxc`): `dxcompiler.dll` from the first of the given folders that has it, never
+     unloaded; a shader's resources, constants and thread group size by reflection (NPC Motion's and Ray Tracing's
+     `shader_reflection.cpp`, Ray Tracing's the larger), and disassembly, assembly and signing with the open-source
+     DXIL hash, validated when `dxil.dll` is beside it (Ray Tracing's copy and the Vegetation and Hair Fix's
+     `DxilPatcher`, which keeps its patching). Its error, when no folder has the file, names the folders looked in
+     (Ray Tracing's named NPC Motion's list).
+     `common/layouts.hpp` (`ff7r::Layouts`): the game's root signatures (pipeline layouts), as Ray Tracing
+     tracked them: where a register is bound at a draw or dispatch. One per device for each add-on file: its private
+     data is keyed by the file (a tag and the file's image base), not by one uuid, which two standalone add-ons would
+     share; the first part to register its events registers them and the last to let go unregisters them. NPC
+     Motion's mirror of the descriptor heaps' contents, which only it reads, stays NPC Motion's
+     (`descriptor_mirror.cpp`).
+     Ray Tracing's log lines and settings go through its `ff7r::Part`, its own section and prefix kept
+     (`[FF7RebirthRayTracing]`, `FF7 Rebirth Ray Tracing: `) as its installed ini and `tools/session_summary.py`
+     have them, and its keys through the shared `KeyPressed`; `Part` reads strings of up to 2047 characters (the
+     capture sequence) and writes strings, which the Vegetation and Hair Fix's own string reads and writes then use.
+     `Part` and `KeyPressed` move to `common/part.hpp`, which any of a part's files can include (`common/addon.hpp`
+     needs ImGui before ReShade, for `PartsMain`).
+     *Checks:* (1) each add-on's load trace reads the same keys of the same sections and files with the same values
+     and logs the same lines as 3b's; (2) on the shaders of three captures' characters, props and lamps (Ray
+     Tracing's dumps of 8775, 7739 and 10115): `dxilpatch`'s patched shaders, fringe variants and disassembly
+     byte-identical before and after, and NPC Motion's and Ray Tracing's `reflect_test` print the same; (3) Ray
+     Tracing's offline suite matches its baseline and passes under GPU-based validation, NPC Motion's tests pass;
+     (4) the five parts link into one test DLL with one copy of each shared function, and its load trace is the
+     five standalone add-ons' loaded together; (5) in game at Kalm, NPC Motion and Ray Tracing log the same
+     reflection and layout lines as the installed builds do (the bone registers found, the layouts described, no
+     new warnings).
+     *Done 2026-12-06.* (1) Each add-on's load trace reads the same keys of the same sections and files with the
+     same values and logs the same lines as 3b's; only the recorded buffer sizes differ (`Part`'s 2048-character
+     string reads in place of the Vegetation and Hair Fix's 64 and Ray Tracing's 260 for its `DumpFolder`, `Part`'s
+     32 for Ray Tracing's numbers in place of 64), NPC Motion's events (the layouts' four, then its mirror's four)
+     and Ray Tracing's commit stamp. (2) On the 75 distinct shaders of the three captures' dumps, `dxilpatch`'s
+     patched shaders, fringe variants and disassembly byte-identical before and after, with and without the
+     validator; both `reflect_test`s print the same (Ray Tracing's but for its timings). (3) Ray Tracing's suite
+     under GBV: 27 of 28 tests print what the baseline printed and the probes test differs only in its two
+     run-to-run lines' third decimal, as before 3c; all 28 exit 0, no validation messages. NPC Motion's rr_test
+     PASS, the same 25 checks with the same figures as 3b's; `rr_preset_test`, `resolution_menu_test`,
+     `bias_routine_test` and `frame_limit_test` pass. (4) The five parts' 37 objects link into one test DLL with the
+     root build's `ff7r_common`, with no clash: the shared code comes once, from the library (the parts define only
+     its inline members), and nothing of ours is defined differently in two parts but `Part`'s constructor and
+     destructor; its load trace is the five standalone add-ons' loaded together but for standalone Ray Tracing's
+     own registration of the layouts' four events, which in one file the first part's covers. (5) In game at the
+     bar (session 103's save; the Vegetation and Hair Fix still b16491b's): the same kinds of lines as the
+     installed builds' run that day but for the commit stamp, the dump folder and the scene's groups; the same view
+     values read (root parameter 6, to the digit) and pipelines recognized (sun light 1, sun projections 2, the
+     game's SSR 1, composite clones 2, AO resolves 1, AO readers 6), every layout counter 0 (layouts not
+     understood, uniforms not read, clones refused); the same warnings and the same load and unload sequence.
+     Found there, as before 3c (step 4 has to deal with it): ReShade's unload of the add-ons during start, after its
+     first device, finds the Vegetation and Hair Fix still registered ("was not unregistered!") and keeps it as an
+     externally registered add-on, because its worker thread, stopped at that device's destruction, still holds the
+     DLL (`GetModuleHandleExW`, released by `FreeLibraryAndExitThread`) when ReShade frees it. It goes on working,
+     but in one file the hold would keep all five parts as they were through that unload.
 4. **The combined add-on** (`Combined/`), with the overlay and the ini as above.
+   The Vegetation and Hair Fix's worker no longer holds the DLL: the part waits for it where it stops it (the
+   device's destruction, outside the loader lock), so the combined file unloads and loads again during start as
+   the other add-ons do (found at 3c's check 5).
    *Checks offline:* its load trace (`tools/load_trace.exe`) is the five standalone add-ons' loaded together, as
    3b's test DLL's was. *In game* (installed
    alone, the five standalone add-ons moved to a backup, the game closed first): ReShade.log has every part's
    lines as the standalone ones write them; the same capture sequence at the bar and at Kalm with the combined
    add-on and with the five gives pictures within the A/A floor (`tools/noise_session.py`, the frame tiles of
    session 103); frame times the same within noise (`tools/perf_session.py`); every key does what it did; each part
-   switched off leaves the frame as without it. The player's installed settings read back identical.
+   switched off leaves the frame as without it; no add-on "was not unregistered" in ReShade.log. The player's
+   installed settings read back identical.
 5. **Release:** one GitHub release and one new Nexus page for the combined add-on; the five pages point to it. Every
    public step needs the user's OK for that step (Nexus's Cloudflare check sends some page edits to the user).
 

@@ -288,24 +288,23 @@ bool IsTable(pipeline_layout_param_type type) {
 // constants the game never set are undefined before our pass and stay undefined after it (the game sets them before a
 // shader of its own reads them), so they need nothing. A root buffer that was not seen may have been set after all
 // (ReShade reports one only when it can resolve its address), so an unseen root buffer blocks.
-bool CanRestore(const ff7rt::Descriptors& descriptors, const Bound& bound, std::string* why,
-                const char* stage) {
+bool CanRestore(const ff7r::Layouts& layouts, const Bound& bound, std::string* why, const char* stage) {
   if (bound.layout == 0) {
     *why = std::string("no ") + stage + " layout";
     return false;
   }
-  const std::vector<pipeline_layout_param_type> types = descriptors.ParamTypes(bound.layout);
+  const std::vector<pipeline_layout_param_type> types = layouts.ParamTypes(bound.layout);
   if (types.empty()) {
     *why = std::string("unknown ") + stage + " layout";
     return false;
   }
   for (size_t i = 0; i < types.size(); ++i) {
-    if (!IsTable(types[i]) && descriptors.IsSamplerParam(bound.layout, i)) continue;  // static samplers
+    if (!IsTable(types[i]) && layouts.IsSamplerParam(bound.layout, i)) continue;  // static samplers
     if (IsTable(types[i]) || types[i] == pipeline_layout_param_type::push_constants) continue;
     if (i >= bound.buffers.size() || bound.buffers[i].type == descriptor_type::sampler ||
         bound.buffers[i].range.buffer.handle == 0) {
-      *why = std::string(stage) + " root buffer " + std::to_string(i) + " not seen (" +
-             descriptors.Describe(bound.layout) + ")";
+      *why = std::string(stage) + " root buffer " + std::to_string(i) + " not seen (" + layouts.Describe(bound.layout) +
+             ")";
       return false;
     }
   }
@@ -355,24 +354,24 @@ ID3D12DescriptorHeap* HeapOfCached(device* dev, CommandListData& data, uint64_t 
 
 // The game's descriptors of this dispatch for each resource the kind reads, its constant buffers, and the heap the
 // tables live in (all in one).
-bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Bound& bound, ff7rt::PassKind kind,
-                  shader_stage stage, ff7rt::survey::GameBindings* game, ID3D12DescriptorHeap** heap,
-                  std::string* why, uint32_t groups_register) {
+bool MakeBindings(device* dev, const ff7r::Layouts& layouts, const Bound& bound, ff7rt::PassKind kind,
+                  shader_stage stage, ff7rt::survey::GameBindings* game, ID3D12DescriptorHeap** heap, std::string* why,
+                  uint32_t groups_register) {
   size_t count = 0;
   const ff7rt::PassResource* resources = ff7rt::PassResources(kind, &count);
   game->kind = kind;
   *heap = nullptr;
   for (size_t i = 0; i < count; ++i) {
-    ff7rt::Descriptors::Slot slot;
-    if (!descriptors.LocateShaderResource(bound.layout, bound.tables, resources[i].pixel ? shader_stage::pixel : stage,
-                                          resources[i].reg, resources[i].space, &slot)) {
+    ff7r::Layouts::Slot slot;
+    if (!layouts.LocateShaderResource(bound.layout, bound.tables, resources[i].pixel ? shader_stage::pixel : stage,
+                                      resources[i].reg, resources[i].space, &slot)) {
       // An optional one (the shadow mesh passes' texture coordinates): the previous table stands in, never read.
       if (resources[i].optional && i > 0) {
         game->tables[i] = game->tables[i - 1];
         game->texcoords = false;
         continue;
       }
-      *why = std::string(resources[i].name) + " is in no bound table (" + descriptors.Describe(bound.layout) + ")";
+      *why = std::string(resources[i].name) + " is in no bound table (" + layouts.Describe(bound.layout) + ")";
       return false;
     }
     game->tables[i].ptr = bound.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
@@ -385,7 +384,7 @@ bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Boun
   }
   const auto root_cbv = [&](shader_stage at, uint32_t reg, D3D12_GPU_VIRTUAL_ADDRESS* address) {
     uint32_t param = 0;
-    if (!descriptors.LocateRootConstantBuffer(bound.layout, at, reg, 0, &param) || param >= bound.buffers.size() ||
+    if (!layouts.LocateRootConstantBuffer(bound.layout, at, reg, 0, &param) || param >= bound.buffers.size() ||
         bound.buffers[param].type != descriptor_type::constant_buffer)
       return false;
     *address = Address(bound.buffers[param].range);

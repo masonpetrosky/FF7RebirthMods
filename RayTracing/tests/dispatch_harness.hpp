@@ -250,7 +250,7 @@ class DispatchHarness {
   uint32_t UavParam(size_t i) const { return uavs_[i].param; }
   uint32_t UavSlot(size_t i) const { return uavs_[i].slot; }
   // Where register `reg` of `kind` ("srv", "uav") and `space` is in the root signature's tables: its parameter and
-  // slot (as the add-on finds a binding in game, descriptors.hpp). False when no table holds it.
+  // slot (as the add-on finds a binding in game, common/layouts.hpp). False when no table holds it.
   bool SlotOf(const std::string& kind, uint32_t reg, uint32_t space, uint32_t* param, uint32_t* slot) const {
     for (const Range& r : ranges_)
       if (r.kind == kind && r.space == space && reg >= r.base && (r.count == 0 || reg - r.base < r.count)) {

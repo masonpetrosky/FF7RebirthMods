@@ -58,16 +58,16 @@ void AtChainDispatch(command_list* cmd_list, CommandListData& data) {
   ++g_runs[static_cast<int>(kind)];
   if (!g_manager_ready || !data.usable || !g_manager.Wants(kind)) return;
   device* dev = cmd_list->get_device();
-  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
-  if (descriptors == nullptr) return;
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (layouts == nullptr) return;
   std::string why;
-  if (!CanRestore(*descriptors, data.compute, &why)) {
+  if (!CanRestore(*layouts, data.compute, &why)) {
     NoteSkip(g_skipped_restore, why);
     return;
   }
   ff7rt::survey::GameBindings game;
   ID3D12DescriptorHeap* heap = nullptr;
-  if (!MakeBindings(dev, *descriptors, data.compute, kind, shader_stage::compute, &game, &heap, &why)) {
+  if (!MakeBindings(dev, *layouts, data.compute, kind, shader_stage::compute, &game, &heap, &why)) {
     NoteSkip(g_skipped_bindings, why);
     return;
   }
@@ -167,13 +167,12 @@ void AtAlbedoDispatch(command_list* cmd_list, CommandListData& data) {
   ++g_runs[static_cast<int>(ff7rt::PassKind::kAlbedo)];
   if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kAlbedo)) return;
   device* dev = cmd_list->get_device();
-  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
-  if (descriptors == nullptr) return;
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (layouts == nullptr) return;
   ff7rt::survey::GameBindings game;
   ID3D12DescriptorHeap* heap = nullptr;
   std::string why;
-  if (!MakeBindings(dev, *descriptors, data.graphics, ff7rt::PassKind::kAlbedo, shader_stage::mesh, &game, &heap,
-                    &why)) {
+  if (!MakeBindings(dev, *layouts, data.graphics, ff7rt::PassKind::kAlbedo, shader_stage::mesh, &game, &heap, &why)) {
     NoteSkip(g_skipped_bindings, why);
     return;
   }
@@ -186,12 +185,12 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
   if (data.current.albedo) AtAlbedoDispatch(cmd_list, data);
   if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kBase)) return;
   device* dev = cmd_list->get_device();
-  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
-  if (descriptors == nullptr) return;
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (layouts == nullptr) return;
   ff7rt::survey::GameBindings game;
   ID3D12DescriptorHeap* heap = nullptr;
   std::string why;
-  if (!MakeBindings(dev, *descriptors, data.graphics, ff7rt::PassKind::kBase, shader_stage::mesh, &game, &heap, &why)) {
+  if (!MakeBindings(dev, *layouts, data.graphics, ff7rt::PassKind::kBase, shader_stage::mesh, &game, &heap, &why)) {
     NoteSkip(g_skipped_bindings, why);
     return;
   }
@@ -207,7 +206,7 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
                                                                       : DXGI_FORMAT_UNKNOWN;
     uint32_t param = 0;
     if (r.handle != 0 && srv != DXGI_FORMAT_UNKNOWN &&
-        descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::mesh, 1, 0, &param) &&
+        layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::mesh, 1, 0, &param) &&
         param < data.graphics.buffers.size() && data.graphics.buffers[param].type == descriptor_type::constant_buffer) {
       depth.depth = reinterpret_cast<ID3D12Resource*>(r.handle);
       depth.srv_format = srv;
@@ -227,13 +226,13 @@ void AtShadowMeshDispatch(command_list* cmd_list, CommandListData& data) {
   ++g_runs[static_cast<int>(ff7rt::PassKind::kShadowMesh)];
   if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kShadowMesh)) return;
   device* dev = cmd_list->get_device();
-  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
-  if (descriptors == nullptr) return;
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (layouts == nullptr) return;
   ff7rt::survey::GameBindings game;
   ID3D12DescriptorHeap* heap = nullptr;
   std::string why;
-  if (!MakeBindings(dev, *descriptors, data.graphics, ff7rt::PassKind::kShadowMesh, shader_stage::mesh, &game, &heap,
-                    &why, data.current.groups_register)) {
+  if (!MakeBindings(dev, *layouts, data.graphics, ff7rt::PassKind::kShadowMesh, shader_stage::mesh, &game, &heap, &why,
+                    data.current.groups_register)) {
     NoteSkip(g_skipped_bindings, why);
     return;
   }
@@ -246,13 +245,12 @@ void AtMaskedDispatch(command_list* cmd_list, CommandListData& data) {
   ++g_runs[static_cast<int>(ff7rt::PassKind::kMasked)];
   if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kMasked)) return;
   device* dev = cmd_list->get_device();
-  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
-  if (descriptors == nullptr) return;
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (layouts == nullptr) return;
   ff7rt::survey::GameBindings game;
   ID3D12DescriptorHeap* heap = nullptr;
   std::string why;
-  if (!MakeBindings(dev, *descriptors, data.graphics, ff7rt::PassKind::kMasked, shader_stage::mesh, &game, &heap,
-                    &why)) {
+  if (!MakeBindings(dev, *layouts, data.graphics, ff7rt::PassKind::kMasked, shader_stage::mesh, &game, &heap, &why)) {
     NoteSkip(g_skipped_bindings, why);
     return;
   }
@@ -276,22 +274,21 @@ void NoteGiSkip(const std::string& why) {
 // The GPU handle of a table entry of the game's compute bindings: the descriptor of `kind` (an SRV or a UAV) at register
 // `b`; false when no bound table holds it or its heap is unknown.
 // The same of the graphics bindings (`stage` pixel: a draw's pixel shader), or of the compute ones.
-bool BoundEntry(device* dev, const ff7rt::Descriptors& descriptors, const Bound& bound, shader_stage stage,
-                const ff7rt::Binding& b, bool unordered_access, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
-  ff7rt::Descriptors::Slot slot;
+bool BoundEntry(device* dev, const ff7r::Layouts& layouts, const Bound& bound, shader_stage stage,
+                const ff7r::Binding& b, bool unordered_access, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
+  ff7r::Layouts::Slot slot;
   const bool found =
       b.reg != 0xFF &&
-      (unordered_access
-           ? descriptors.LocateUnorderedAccess(bound.layout, bound.tables, stage, b.reg, b.space, &slot)
-           : descriptors.LocateShaderResource(bound.layout, bound.tables, stage, b.reg, b.space, &slot));
+      (unordered_access ? layouts.LocateUnorderedAccess(bound.layout, bound.tables, stage, b.reg, b.space, &slot)
+                        : layouts.LocateShaderResource(bound.layout, bound.tables, stage, b.reg, b.space, &slot));
   if (!found || slot.param >= bound.tables.size() || bound.tables[slot.param].handle == 0) return false;
   handle->ptr = bound.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
   return HeapOf(dev, handle->ptr) != nullptr;
 }
 
-bool ComputeEntry(device* dev, const ff7rt::Descriptors& descriptors, const CommandListData& data,
-                  const ff7rt::Binding& b, bool unordered_access, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
-  return BoundEntry(dev, descriptors, data.compute, shader_stage::compute, b, unordered_access, handle);
+bool ComputeEntry(device* dev, const ff7r::Layouts& layouts, const CommandListData& data, const ff7r::Binding& b,
+                  bool unordered_access, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
+  return BoundEntry(dev, layouts, data.compute, shader_stage::compute, b, unordered_access, handle);
 }
 
 // Stage 5 (docs/plan.md, "Step 1 in game", "Step 2"): at SampleGI's dispatch, while our ambient light is on, the
@@ -322,18 +319,18 @@ bool Made(MadeAtSampleGi& m, device* dev, uint32_t width, uint32_t height) {
     std::string error;
     if (!m.initialize(reinterpret_cast<ID3D12Device*>(dev->get_native()), width, height, &error)) {
       *m.failed = true;
-      Log(reshade::log::level::warning, name + " not made, " + m.without + ": " + error + ".");
+      g_part.Log(reshade::log::level::warning, name + " not made, " + m.without + ": " + error + ".");
       return false;
     }
     m.size[0] = width;
     m.size[1] = height;
     *m.ready = true;
-    Log(reshade::log::level::info,
+    g_part.Log(reshade::log::level::info,
         name + " made for a view of " + std::to_string(width) + " x " + std::to_string(height) + ".");
   }
   if (uint64_t{width} * height > uint64_t{m.size[0]} * m.size[1]) {
     *m.failed = true;
-    Log(reshade::log::level::warning, "A view of " + std::to_string(width) + " x " + std::to_string(height) +
+    g_part.Log(reshade::log::level::warning, "A view of " + std::to_string(width) + " x " + std::to_string(height) +
                                           ", larger than " + m.name + " were made for: " + m.without + " from now.");
     return false;
   }
@@ -374,7 +371,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     return false;
   const Timer timer(kCbLight);
   device* dev = cmd_list->get_device();
-  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
+  const auto* layouts = ff7r::Layouts::Of(dev);
   const bool probes = ProbesMode();
   const bool light = g_gi_mode == ff7rt::gi::Mode::kLight || probes;
   std::string why;
@@ -384,15 +381,15 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   SunLight sun;
   if (g_composite_clones.load(std::memory_order_relaxed) == 0) {
     why = "no composite patched, so nothing would take what our pass writes";
-  } else if (descriptors == nullptr) {
+  } else if (layouts == nullptr) {
     why = "no descriptor tracking";
-  } else if (CanRestore(*descriptors, data.compute, &why)) {
-    if (!ComputeEntry(dev, *descriptors, data, data.current.gi_b, true, &b))
-      why = "B's UAV is in no bound table or known heap (" + descriptors->Describe(data.compute.layout) + ")";
+  } else if (CanRestore(*layouts, data.compute, &why)) {
+    if (!ComputeEntry(dev, *layouts, data, data.current.gi_b, true, &b))
+      why = "B's UAV is in no bound table or known heap (" + layouts->Describe(data.compute.layout) + ")";
   }
   if (why.empty() && light) {
     uint32_t param = 0;
-    const ff7rt::Binding& v = data.current.gi_view;
+    const ff7r::Binding& v = data.current.gi_view;
     if (!data.current.gi_light) {
       why = "SampleGI's bindings for our light are not the known ones";
     } else if (probes && !g_probes_ready) {
@@ -401,12 +398,11 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       why = "no verdict on whether our scene fits the view (its pass was not made)";
     } else if (!g_manager_ready) {
       why = "no scene (the capture is off)";
-    } else if (!ComputeEntry(dev, *descriptors, data, data.current.gi_depth, false, &depth) ||
-               !ComputeEntry(dev, *descriptors, data, data.current.gi_gbuffer_a, false, &gbuffer_a) ||
-               !ComputeEntry(dev, *descriptors, data, data.current.gi_gbuffer_b, false, &gbuffer_b)) {
+    } else if (!ComputeEntry(dev, *layouts, data, data.current.gi_depth, false, &depth) ||
+               !ComputeEntry(dev, *layouts, data, data.current.gi_gbuffer_a, false, &gbuffer_a) ||
+               !ComputeEntry(dev, *layouts, data, data.current.gi_gbuffer_b, false, &gbuffer_b)) {
       why = "SampleGI's scene depth or G-buffers are in no bound table";
-    } else if (!descriptors->LocateRootConstantBuffer(data.compute.layout, shader_stage::compute, v.reg, v.space,
-                                                      &param) ||
+    } else if (!layouts->LocateRootConstantBuffer(data.compute.layout, shader_stage::compute, v.reg, v.space, &param) ||
                param >= data.compute.buffers.size() ||
                data.compute.buffers[param].type != descriptor_type::constant_buffer) {
       why = "SampleGI's View is no root constant buffer seen";
@@ -629,7 +625,7 @@ void NoteReflectionSkip(const std::string& why) {
 void AtComposite(command_list* cmd_list, CommandListData& data) {
   data.reflections_pending = false;
   const Timer timer(kCbLight);
-  const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
+  const auto* layouts = ff7r::Layouts::Of(cmd_list->get_device());
   std::string why;
   const bool reflects = (data.current_pipeline == data.current.clone && data.current.clone_reflects) ||
                         (data.current_pipeline == data.current.clone_ours && data.current.clone_ours_reflects);
@@ -639,10 +635,10 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
     why = "no SSR draw before the composite in its command list";
   else if ((data.ssr_state & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) == 0)
     why = "the SSR texture is in no state the composite reads it in (" + std::to_string(data.ssr_state) + ")";
-  else if (descriptors == nullptr)
+  else if (layouts == nullptr)
     why = "no descriptor tracking";
   else
-    CanRestore(*descriptors, data.compute, &why);
+    CanRestore(*layouts, data.compute, &why);
   if (!why.empty()) return NoteReflectionSkip(why);
   ff7rt::gi::LightInputs in = data.reflections_in;
   ff7rt::reflections::Settings settings = data.reflections_settings;
@@ -863,8 +859,8 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
   const DrawLayout& l = data.current.layout;
   if (!l.ok) return SkipDraw("its pipeline's inputs are not the known ones");
   device* dev = cmd_list->get_device();
-  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
-  if (descriptors == nullptr) return;
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (layouts == nullptr) return;
   ff7rt::capture::DrawRecord r;
   r.skinned = data.current.draw == Draw::skinned;
   ff7rt::draws::Geometry& g = r.geometry;
@@ -910,23 +906,22 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
     *bind = {};
     bind->pipeline = pipe_key;
     bind->layout = layout_key;
-    bind->has_srv = descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::vertex,
-                                                      l.srv.reg, l.srv.space, &bind->srv);
+    bind->has_srv = layouts->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::vertex,
+                                                  l.srv.reg, l.srv.space, &bind->srv);
     uint32_t param = 0;
-    if (descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::vertex, l.view.reg, l.view.space,
-                                              &param))
+    if (layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::vertex, l.view.reg, l.view.space, &param))
       bind->view_param = param;
-    if (r.skinned && descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::vertex, l.primitive.reg,
-                                                           l.primitive.space, &param))
+    if (r.skinned && layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::vertex, l.primitive.reg,
+                                                       l.primitive.space, &param))
       bind->primitive_param = param;
     if (may_mask)
-      bind->has_mask = descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables,
-                                                         shader_stage::pixel, l.mask.reg, l.mask.space, &bind->mask);
+      bind->has_mask = layouts->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::pixel,
+                                                     l.mask.reg, l.mask.space, &bind->mask);
   }
-  ff7rt::Descriptors::Slot slot = bind->srv;
+  ff7r::Layouts::Slot slot = bind->srv;
   if (!bind->has_srv || slot.param >= data.graphics.tables.size() || data.graphics.tables[slot.param].handle == 0) {
-    if (!descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::vertex, l.srv.reg,
-                                           l.srv.space, &slot) ||
+    if (!layouts->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::vertex, l.srv.reg,
+                                       l.srv.space, &slot) ||
         slot.param >= data.graphics.tables.size() || data.graphics.tables[slot.param].handle == 0)
       return SkipDraw("its BoneMatrices or GPU scene is in no bound table");
     bind->srv = slot;
@@ -982,12 +977,12 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
     CommandListData::VertexBuffer& uv = data.vertex_buffers[l.uv_slot];
     ResolveBuffer(uv);
     const uint64_t uv_from = uv.offset + l.uv_at;
-    ff7rt::Descriptors::Slot mask_slot = bind->mask;
+    ff7r::Layouts::Slot mask_slot = bind->mask;
     bool mask_ok = bind->has_mask && mask_slot.param < data.graphics.tables.size() &&
                    data.graphics.tables[mask_slot.param].handle != 0;
     if (!mask_ok) {
-      mask_ok = descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::pixel,
-                                                  l.mask.reg, l.mask.space, &mask_slot) &&
+      mask_ok = layouts->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::pixel,
+                                              l.mask.reg, l.mask.space, &mask_slot) &&
                 mask_slot.param < data.graphics.tables.size() && data.graphics.tables[mask_slot.param].handle != 0;
       if (mask_ok) {
         bind->mask = mask_slot;
@@ -1095,34 +1090,34 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
     return false;
   }
   device* dev = cmd_list->get_device();
-  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
-  if (descriptors == nullptr) {
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (layouts == nullptr) {
     *why = "no descriptor tracking";
     return false;
   }
-  if (!CanRestore(*descriptors, data.graphics, why, "graphics")) return false;
+  if (!CanRestore(*layouts, data.graphics, why, "graphics")) return false;
   const LightLayout& l = data.current.lighting;
   // The game's descriptors of the scene depth and G-buffers A and B in its pixel shader's table.
-  const auto table_entry = [&](const ff7rt::Binding& b, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
-    ff7rt::Descriptors::Slot slot;
-    if (!descriptors->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::pixel, b.reg,
-                                           b.space, &slot) ||
+  const auto table_entry = [&](const ff7r::Binding& b, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
+    ff7r::Layouts::Slot slot;
+    if (!layouts->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::pixel, b.reg, b.space,
+                                       &slot) ||
         slot.param >= data.graphics.tables.size() || data.graphics.tables[slot.param].handle == 0)
       return false;
     handle->ptr = data.graphics.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
     return true;
   };
-  const auto root_range = [&](const ff7rt::Binding& b) -> const buffer_range* {
+  const auto root_range = [&](const ff7r::Binding& b) -> const buffer_range* {
     uint32_t param = 0;
     if (b.reg == 0xFF ||
-        !descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, b.reg, b.space, &param) ||
+        !layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, b.reg, b.space, &param) ||
         param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
       return nullptr;
     return &data.graphics.buffers[param].range;
   };
   if (!table_entry(l.depth, &in.depth) || !table_entry(l.gbuffer_a, &in.gbuffer_a) ||
       !table_entry(l.gbuffer_b, &in.gbuffer_b)) {
-    *why = "the scene depth or G-buffers are in no bound table (" + descriptors->Describe(data.graphics.layout) + ")";
+    *why = "the scene depth or G-buffers are in no bound table (" + layouts->Describe(data.graphics.layout) + ")";
     return false;
   }
   // Stage 4: G-buffer C for the sections' albedo when the draw binds it (without it the pass samples nothing).
@@ -1180,7 +1175,7 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
   // The view's scene is built at its first light draw that asks (a compute pass and the TLAS): the game's compute
   // state, when it set one in this list, goes back after it (none before the light draws in Kalm's lighting list).
   const bool compute_set = data.compute.layout != 0;
-  if (compute_set && !CanRestore(*descriptors, data.compute, why)) return false;
+  if (compute_set && !CanRestore(*layouts, data.compute, why)) return false;
   ff7rt::capture::Manager::SceneView scene;
   Mark(list, Marker::kSceneAtLight);
   if (!g_manager.AtLightDraw(list, &data.work, in.view, view_key, &scene, why, timing)) {
@@ -1229,12 +1224,11 @@ bool PassAtLightDraw(command_list* cmd_list, CommandListData& data, ff7rt::scree
 // The sun's light draw, for our ambient light (stage 5 step 2a): its DeferredLightUniforms' Color (+32, lux) and
 // Direction (+48, toward the sun), read on the CPU from the game's upload buffer, whether our sun pass runs or not.
 void NoteSunLight(command_list* cmd_list, CommandListData& data) {
-  const ff7rt::Binding& light = data.current.lighting.light;
-  const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
+  const ff7r::Binding& light = data.current.lighting.light;
+  const auto* layouts = ff7r::Layouts::Of(cmd_list->get_device());
   uint32_t param = 0;
-  if (descriptors == nullptr || light.reg == 0xFF ||
-      !descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, light.reg, light.space,
-                                             &param) ||
+  if (layouts == nullptr || light.reg == 0xFF ||
+      !layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, light.reg, light.space, &param) ||
       param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
     return;
   float uniforms[16];  // DeferredLightUniforms' first 64 bytes
@@ -1255,13 +1249,13 @@ void NoteSunLight(command_list* cmd_list, CommandListData& data) {
 bool NoteLamp(command_list* cmd_list, CommandListData& data, ff7rt::lamps::GameUniforms* out_uniforms,
               ff7rt::lamps::Lamp* out_lamp) {
   ++g_lamp_draws;
-  const ff7rt::Binding& u = data.current.light_uniforms;
+  const ff7r::Binding& u = data.current.light_uniforms;
   uint32_t param = data.lamp_bind_param;
   if (data.lamp_bind_pipeline != data.current_pipeline || data.lamp_bind_layout != data.graphics.layout.handle) {
-    const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
+    const auto* layouts = ff7r::Layouts::Of(cmd_list->get_device());
     param = 0xFFFFFFFFu;
-    if (descriptors != nullptr && u.reg != 0xFF)
-      descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, u.reg, u.space, &param);
+    if (layouts != nullptr && u.reg != 0xFF)
+      layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, u.reg, u.space, &param);
     data.lamp_bind_pipeline = data.current_pipeline;
     data.lamp_bind_layout = data.graphics.layout.handle;
     data.lamp_bind_param = param;
@@ -1369,7 +1363,7 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
     }
   }
   data.drawn_lamps.clear();
-  for (const std::string& line : lines) Log(reshade::log::level::info, line);
+  for (const std::string& line : lines) g_part.Log(reshade::log::level::info, line);
 }
 
 // The sun's light draw: its view's scene, then our visibility into the light attenuation texture, then the game's
@@ -1409,11 +1403,11 @@ bool LocalSoftEnabled() {
 // Ensures data.view_clip / data.view_camera are populated from the current draw's pixel View CBV (no-op once read).
 void EnsureLightView(command_list* cmd_list, CommandListData& data) {
   if (data.view_clip_valid || !data.current.local_layout) return;
-  const auto* descriptors = cmd_list->get_device()->get_private_data<ff7rt::Descriptors>();
+  const auto* layouts = ff7r::Layouts::Of(cmd_list->get_device());
   uint32_t param = 0;
-  const ff7rt::Binding& v = data.current.lighting.view;
-  if (descriptors == nullptr || v.reg == 0xFF ||
-      !descriptors->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, v.reg, v.space, &param) ||
+  const ff7r::Binding& v = data.current.lighting.view;
+  if (layouts == nullptr || v.reg == 0xFF ||
+      !layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, v.reg, v.space, &param) ||
       param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
     return;
   ViewIdentityOf(data, data.graphics.buffers[param].range);
@@ -1605,13 +1599,13 @@ void NoteSsr(command_list* cmd_list, CommandListData& data) {
   data.ssr_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
   // Its scene depth, G-buffers and motion vectors for our reflections' passes at the composite (all or none).
   data.ssr_depth = data.ssr_gbuffer_a = data.ssr_gbuffer_b = data.ssr_velocity = {};
-  const auto* descriptors = dev->get_private_data<ff7rt::Descriptors>();
-  if (!data.current.ssr_inputs || descriptors == nullptr) return;
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (!data.current.ssr_inputs || layouts == nullptr) return;
   D3D12_GPU_DESCRIPTOR_HANDLE handles[4] = {};
-  const ff7rt::Binding bindings[4] = {data.current.ssr_depth, data.current.ssr_gbuffer_a, data.current.ssr_gbuffer_b,
-                                      data.current.ssr_velocity};
+  const ff7r::Binding bindings[4] = {data.current.ssr_depth, data.current.ssr_gbuffer_a, data.current.ssr_gbuffer_b,
+                                     data.current.ssr_velocity};
   for (int i = 0; i < 4; ++i)
-    if (!BoundEntry(dev, *descriptors, data.graphics, shader_stage::pixel, bindings[i], false, &handles[i])) return;
+    if (!BoundEntry(dev, *layouts, data.graphics, shader_stage::pixel, bindings[i], false, &handles[i])) return;
   data.ssr_depth = handles[0];
   data.ssr_gbuffer_a = handles[1];
   data.ssr_gbuffer_b = handles[2];

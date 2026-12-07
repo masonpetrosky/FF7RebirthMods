@@ -1,7 +1,7 @@
-// Tracks the game's root signatures (pipeline layouts), so that the register a shader reads at a dispatch or draw can
-// be found among the descriptor tables and root descriptors bound for it. Only the layouts: our passes read the game's
-// descriptors on the GPU through its own tables, so no descriptor contents are followed (a mirror of them cost 1.2-2.5
-// ms of CPU time a frame in this game: docs/recon.md, probe session 1). Adapted from ReShade's
+// The game's root signatures (pipeline layouts), one copy for all our add-ons (docs/one-addon.md, step 3c): where the
+// register a shader reads at a draw or dispatch is bound among the descriptor tables and root descriptors set for it.
+// Only the layouts, not the descriptors' contents (NPC Motion mirrors those itself: a mirror cost 1.2-2.5 ms of CPU
+// time a frame in this game, RayTracing/docs/recon.md, probe session 1). Adapted from ReShade's
 // examples/utils/descriptor_tracking (Copyright (C) 2021 Patrick Mours, BSD-3-Clause OR MIT) by way of the Elden Ring
 // DLSS add-on.
 // SPDX-License-Identifier: MIT
@@ -16,13 +16,19 @@
 #include <string>
 #include <vector>
 
-namespace ff7rt {
+namespace ff7r {
 
-class __declspec(uuid("7d2a4e91-3c5b-4f8e-a1d6-9b0c2e7f5a13")) Descriptors {
+class Layouts {
  public:
-  // Registers the add-on events the tracking needs. Call once from DllMain after register_addon.
+  // A part that looks layouts up registers the tracking's events as it loads (after register_addon) and unregisters
+  // them as it unloads. In one add-on file the first part to register does it and the last to unregister undoes it,
+  // so the parts share one tracking.
   static void RegisterEvents();
   static void UnregisterEvents();
+
+  // The tracking of `device`'s layouts, or null outside its init_device and destroy_device. One per device for each
+  // add-on file: two of our add-ons loaded side by side keep their own.
+  static const Layouts* Of(reshade::api::device* device);
 
   // Where the shader resource view of register t`reg` (space `space`) for `stage` lives, given the layout and the
   // descriptor tables bound per root parameter (index = parameter): the table's parameter and the binding (offset
@@ -36,7 +42,7 @@ class __declspec(uuid("7d2a4e91-3c5b-4f8e-a1d6-9b0c2e7f5a13")) Descriptors {
                             reshade::api::shader_stage stage, uint32_t reg, uint32_t space, Slot* slot) const {
     return Locate(layout, tables, stage, reg, space, false, slot);
   }
-  // The same for the unordered access view of register u`reg` (stage 5's pass writes SampleGI's B through it).
+  // The same for the unordered access view of register u`reg` (Ray Tracing's stage 5 writes SampleGI's B through it).
   bool LocateUnorderedAccess(reshade::api::pipeline_layout layout,
                              const std::vector<reshade::api::descriptor_table>& tables,
                              reshade::api::shader_stage stage, uint32_t reg, uint32_t space, Slot* slot) const {
@@ -62,11 +68,13 @@ class __declspec(uuid("7d2a4e91-3c5b-4f8e-a1d6-9b0c2e7f5a13")) Descriptors {
     reshade::api::pipeline_layout_param_type type = reshade::api::pipeline_layout_param_type::push_descriptors;
     std::vector<reshade::api::descriptor_range> ranges;
   };
-  bool Locate(reshade::api::pipeline_layout layout, const std::vector<reshade::api::descriptor_table>& tables,
-              reshade::api::shader_stage stage, uint32_t reg, uint32_t space, bool unordered_access, Slot* slot) const;
   struct HandleHash {
     size_t operator()(uint64_t handle) const { return std::hash<uint64_t>()(handle); }
   };
+
+  static Layouts* Find(reshade::api::device* device);
+  bool Locate(reshade::api::pipeline_layout layout, const std::vector<reshade::api::descriptor_table>& tables,
+              reshade::api::shader_stage stage, uint32_t reg, uint32_t space, bool unordered_access, Slot* slot) const;
 
   static void OnInitDevice(reshade::api::device* device);
   static void OnDestroyDevice(reshade::api::device* device);
@@ -78,4 +86,4 @@ class __declspec(uuid("7d2a4e91-3c5b-4f8e-a1d6-9b0c2e7f5a13")) Descriptors {
   concurrency::concurrent_unordered_map<uint64_t, std::vector<Param>, HandleHash> layouts_;
 };
 
-}  // namespace ff7rt
+}  // namespace ff7r

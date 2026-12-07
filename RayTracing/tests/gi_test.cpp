@@ -47,6 +47,8 @@
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
+#include "gi.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -59,19 +61,18 @@
 #include <vector>
 
 #include "capture_manager.hpp"
+#include "common/dxc.hpp"
 #include "composite_patch.hpp"
 #include "compute.hpp"
 #include "dispatch_harness.hpp"
-#include "gi.hpp"
+#include "gi_scene.hpp"
 #include "kGiLightAccumulate.h"
 #include "kGiNormals.h"
 #include "kGiReference.h"
 #include "kGiReuseAccumulate.h"
 #include "kGiReuseCount.h"
 #include "kGiTraceTests.h"
-#include "gi_scene.hpp"
 #include "kalm_scene.hpp"
-#include "shader_reflection.hpp"
 #include "textures.hpp"
 #include "view_layout.h"
 
@@ -135,7 +136,7 @@ int main(int argc, char** argv) {
   const uint32_t width = scene.width, height = scene.height;
   const size_t pixels = scene.pixels;
   const std::vector<uint8_t>& gbuffer_a_raw = scene.gbuffer_a_raw;
-  ff7rt::ShaderReflection& dxc = scene.dxc;
+  ff7r::Dxc& dxc = scene.dxc;
   ff7rt::test::DispatchHarness& composite = scene.composite;
   ff7rt::test::DispatchHarness& sample = scene.sample;
   ID3D12DescriptorHeap* heap = scene.heap;

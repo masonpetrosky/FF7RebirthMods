@@ -8,7 +8,8 @@ third-party components, from the repository's `third_party/` (shared by all our 
 `third_party/reshade/` — Copyright (C) 2014 Patrick Mours. BSD 3-Clause License, see
 `third_party/reshade/LICENSE.md`. <https://github.com/crosire/reshade>
 
-`src/descriptors.hpp` is adapted from ReShade's `examples/utils/descriptor_tracking` —
+The repository's `common/layouts.{hpp,cpp}` (shared by our add-ons) are adapted from ReShade's
+`examples/utils/descriptor_tracking` —
 Copyright (C) 2021 Patrick Mours, BSD-3-Clause OR MIT.
 
 ReShade itself is not redistributed; users install it separately.

@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <string>
 
-#include "shader_reflection.hpp"
+#include "common/dxc.hpp"
 
 namespace ff7rt {
 
@@ -51,29 +51,28 @@ uint32_t FirstArrayResource(PassKind kind);
 
 // A shadow mesh pass's own layout, from its mesh shader: the register of its MassiveEnvironmentCullingGroups (b2, or
 // b3 in the deforming variant) and whether it binds the texture coordinates. False when not found.
-bool ShadowMeshLayout(const ShaderReflection& reflection, const void* code, size_t size, uint32_t* groups_register,
+bool ShadowMeshLayout(const ff7r::Dxc& reflection, const void* code, size_t size, uint32_t* groups_register,
                       bool* texcoords);
 
 // Classifies a mesh or compute shader container. `why` says what differed when the entry names say it is one of the
 // kinds but a declaration does not match.
-PassKind ClassifyPass(const ShaderReflection& reflection, const void* code, size_t size, std::string* why);
+PassKind ClassifyPass(const ff7r::Dxc& reflection, const void* code, size_t size, std::string* why);
 
 // Whether a pipeline's pixel shader declares the kind's pixel shader resources (kMasked: the masks).
-bool MatchesPixelShader(const ShaderReflection& reflection, PassKind kind, const void* code, size_t size,
-                        std::string* why);
+bool MatchesPixelShader(const ff7r::Dxc& reflection, PassKind kind, const void* code, size_t size, std::string* why);
 
 // Whether a base pass pipeline's mesh and pixel shaders declare what the albedo capture reads (kAlbedo): its mesh
 // shader the batch, the control points and the groups' first textures, its pixel shader the material tables and
 // their clamps.
-bool MatchesAlbedo(const ShaderReflection& reflection, const void* mesh_code, size_t mesh_size, const void* pixel_code,
+bool MatchesAlbedo(const ff7r::Dxc& reflection, const void* mesh_code, size_t mesh_size, const void* pixel_code,
                    size_t pixel_size, std::string* why);
 
 // A local light's draw (stage 5's lamps, docs/plan.md, "Lamps"; docs/recon.md, "The game's lights"): its pixel shader
 // declares a LightAttenuationTexture and DeferredLightUniforms with lamps::kUniformMembers at their offsets, and its
 // vertex shader is no full-screen rectangle (the sun's binds DrawRectangleParameters). `uniforms` gets the constant
 // buffer's register. False, with what differed in why.
-bool MatchesLocalLight(const ShaderReflection& reflection, const void* vs_code, size_t vs_size, const void* ps_code,
-                       size_t ps_size, Binding* uniforms, std::string* why);
+bool MatchesLocalLight(const ff7r::Dxc& reflection, const void* vs_code, size_t vs_size, const void* ps_code,
+                       size_t ps_size, ff7r::Binding* uniforms, std::string* why);
 
 // The members of the game's View our code reads (view_layout.h), one bit each.
 enum ViewMember : uint32_t {
@@ -90,7 +89,6 @@ enum ViewMember : uint32_t {
 };
 // Whether a game shader's View constant buffer holds `members` at view_layout.h's offsets (one parse). False, with
 // the first that is missing or elsewhere in why.
-bool ViewLayoutMatches(const ShaderReflection& reflection, const void* code, size_t size, uint32_t members,
-                       std::string* why);
+bool ViewLayoutMatches(const ff7r::Dxc& reflection, const void* code, size_t size, uint32_t members, std::string* why);
 
 }  // namespace ff7rt

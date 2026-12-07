@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include "common/dxc.hpp"
+
 namespace vegfix {
 
 // How the dithered opacity test is rewritten.
@@ -59,22 +61,17 @@ struct FringeOptions {
 // reason) if the shader does not have the expected shape.
 bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std::string* reason);
 
-// Disassembles, patches, reassembles and signs DXIL using dxcompiler.dll. If dxil.dll is present
+// Disassembles, patches, reassembles and signs DXIL using dxcompiler.dll (common/dxc.hpp). If dxil.dll is present
 // next to it, every patched shader is additionally checked by the official validator.
 class DxilPatcher {
  public:
-  DxilPatcher() = default;
-  DxilPatcher(const DxilPatcher&) = delete;
-  DxilPatcher& operator=(const DxilPatcher&) = delete;
-  ~DxilPatcher();
-
   // Loads dxcompiler.dll (required) and dxil.dll (optional) from the given directory.
-  bool Initialize(const std::filesystem::path& dll_directory, std::string* error);
-  bool initialized() const { return create_compiler_ != nullptr; }
-  bool validating() const { return create_validator_ != nullptr; }
-
-  bool Disassemble(const void* code, size_t size, std::string* text, std::string* error) const;
-  bool Assemble(const std::string& text, std::vector<uint8_t>* code, std::string* error) const;
+  bool Initialize(const std::filesystem::path& dll_directory, std::string* error) {
+    return dxc_.Initialize(&dll_directory, 1, error);
+  }
+  bool initialized() const { return dxc_.initialized(); }
+  bool validating() const { return dxc_.validating(); }
+  const ff7r::Dxc& dxc() const { return dxc_; }
 
   PatchResult Patch(const void* code, size_t size, const PatchOptions& options, std::vector<uint8_t>* patched,
                     PatchStats* stats, std::string* error) const;
@@ -83,12 +80,7 @@ class DxilPatcher {
                          std::string* error) const;
 
  private:
-  using CreateInstanceProc = long(__stdcall*)(const void* clsid, const void* iid, void** object);
-
-  void* compiler_module_ = nullptr;
-  void* validator_module_ = nullptr;
-  CreateInstanceProc create_compiler_ = nullptr;
-  CreateInstanceProc create_validator_ = nullptr;
+  ff7r::Dxc dxc_;
 };
 
 }  // namespace vegfix

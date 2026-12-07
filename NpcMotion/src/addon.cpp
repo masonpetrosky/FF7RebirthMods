@@ -21,7 +21,6 @@
 
 #define ImTextureID ImU64
 #include <imgui.h>
-#include <reshade.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +31,7 @@
 #include <filesystem>
 #include <mutex>
 #include <optional>
+#include <reshade.hpp>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
@@ -39,13 +39,14 @@
 #include <vector>
 
 #include "common/addon.hpp"
+#include "common/dxc.hpp"
 #include "common/game_code.hpp"
-#include "descriptors.hpp"
+#include "common/layouts.hpp"
+#include "descriptor_mirror.hpp"
 #include "dlss_probe.hpp"
 #include "ray_reconstruction.hpp"
-#include "rr_preset.hpp"
 #include "resolution_menu.hpp"
-#include "shader_reflection.hpp"
+#include "rr_preset.hpp"
 #include "texture_bias_code.hpp"
 
 using namespace reshade::api;
@@ -120,14 +121,14 @@ void RestoreGameValues() {
   g_saved_values.clear();
 }
 
-npcmotion::ShaderReflection g_reflection;
+ff7r::Dxc g_reflection;
 std::string g_reflection_error;
 
 // Graphics pipelines whose vertex shader reads PreviousBoneMatrices, with the registers of both bone buffers.
 struct SkinRegisters {
-  npcmotion::Binding current, previous;
+  ff7r::Binding current, previous;
   // The View uniform buffer and the byte offsets of the values the DLSS hooks read (kViewVariables order).
-  npcmotion::Binding view;
+  ff7r::Binding view;
   uint32_t view_offsets[std::size(kViewVariables)] = {};
   bool has_view = false;
   uint32_t matrix_offsets[std::size(kViewMatrices)] = {};  // in the same View buffer
@@ -494,7 +495,7 @@ std::optional<SkinRegisters> InspectVertexShader(const shader_desc& vs) {
     if (g_reflection.FindPair(vs.code, vs.code_size, kCurrentBones, kPreviousBones, &regs.current, &regs.previous)) {
       regs.has_view = g_reflection.FindConstants(vs.code, vs.code_size, "View", kViewVariables,
                                                  std::size(kViewVariables), &regs.view, regs.view_offsets);
-      npcmotion::Binding matrices;
+      ff7r::Binding matrices;
       regs.has_matrices = regs.has_view &&
                           g_reflection.FindConstants(vs.code, vs.code_size, "View", kViewMatrices,
                                                      std::size(kViewMatrices), &matrices, regs.matrix_offsets) &&
@@ -586,20 +587,20 @@ void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_lay
 
 // DLSS hooks: reads the frame's View values (jitter, TAA parameters, mip biases, pre-exposure) from the View buffer
 // bound to its first skinned draw.
-void CaptureViewValues(device* dev, const npcmotion::Descriptors& descriptors, const CommandListData& data) {
+void CaptureViewValues(device* dev, const ff7r::Layouts& layouts, const CommandListData& data) {
   using npcmotion::dlss_probe::ViewFailure;
   const uint64_t frame = g_presents.load();
   if (npcmotion::dlss_probe::HasViewValues(frame)) return;
   if (!data.registers.has_view) return npcmotion::dlss_probe::CountViewFailure(ViewFailure::kNoReflection);
   uint32_t param = 0;
-  if (!descriptors.LocateRootConstantBuffer(data.layout, shader_stage::vertex, data.registers.view.reg,
-                                            data.registers.view.space, &param)) {
+  if (!layouts.LocateRootConstantBuffer(data.layout, shader_stage::vertex, data.registers.view.reg,
+                                        data.registers.view.space, &param)) {
     static std::once_flag once;
     std::call_once(once, [&] {
       g_part.Log(reshade::log::level::warning, "View buffer b" + std::to_string(data.registers.view.reg) + " space" +
                                                    std::to_string(data.registers.view.space) +
                                                    " is no root descriptor of the draw's root signature, " +
-                                                   descriptors.Describe(data.layout));
+                                                   layouts.Describe(data.layout));
     });
     return npcmotion::dlss_probe::CountViewFailure(ViewFailure::kNoRootParameter);
   }
@@ -659,15 +660,15 @@ void CaptureViewValues(device* dev, const npcmotion::Descriptors& descriptors, c
 }
 
 // Looks up the view in a vertex-stage shader register and the bone buffer it shows.
-bool ResolveBones(device* dev, const npcmotion::Descriptors& descriptors, const CommandListData& data,
-                  const npcmotion::Binding& reg, npcmotion::Descriptors::Slot* slot, resource_view* view,
+bool ResolveBones(device* dev, const ff7r::Layouts& layouts, const npcmotion::DescriptorMirror& mirror,
+                  const CommandListData& data, const ff7r::Binding& reg, ff7r::Layouts::Slot* slot, resource_view* view,
                   BoneBuffer* buffer) {
-  if (!descriptors.LocateShaderResource(data.layout, data.tables, shader_stage::vertex, reg.reg, reg.space, slot))
+  if (!layouts.LocateShaderResource(data.layout, data.tables, shader_stage::vertex, reg.reg, reg.space, slot))
     return false;
   descriptor_heap heap = {0};
   uint32_t offset = 0;
   dev->get_descriptor_heap_offset(data.tables[slot->param], slot->binding, 0, &heap, &offset);
-  *view = descriptors.View(heap, offset);
+  *view = mirror.View(heap, offset);
   if (*view == 0) return false;
   const resource res = dev->get_resource_from_view(*view);
   if (res == 0) return false;
@@ -681,16 +682,18 @@ void FixDraw(command_list* cmd_list) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr || !data->skinned) return;
   device* const dev = cmd_list->get_device();
-  const auto* descriptors = dev->get_private_data<npcmotion::Descriptors>();
-  if (descriptors == nullptr) return;
+  const ff7r::Layouts* layouts = ff7r::Layouts::Of(dev);
+  const auto* mirror = dev->get_private_data<npcmotion::DescriptorMirror>();
+  if (layouts == nullptr || mirror == nullptr) return;
   ++g_draws;
-  if (npcmotion::dlss_probe::enabled()) CaptureViewValues(dev, *descriptors, *data);
+  if (npcmotion::dlss_probe::enabled()) CaptureViewValues(dev, *layouts, *data);
 
-  npcmotion::Descriptors::Slot current_slot, previous_slot;
+  ff7r::Layouts::Slot current_slot, previous_slot;
   resource_view current_view = {0}, previous_view = {0};
   BoneBuffer current, previous;
-  if (!ResolveBones(dev, *descriptors, *data, data->registers.current, &current_slot, &current_view, &current) ||
-      !ResolveBones(dev, *descriptors, *data, data->registers.previous, &previous_slot, &previous_view, &previous)) {
+  if (!ResolveBones(dev, *layouts, *mirror, *data, data->registers.current, &current_slot, &current_view, &current) ||
+      !ResolveBones(dev, *layouts, *mirror, *data, data->registers.previous, &previous_slot, &previous_view,
+                    &previous)) {
     ++g_unresolved;
     return;
   }
@@ -993,7 +996,8 @@ void Initialize() {
 
 void Load(HMODULE) {
   Initialize();
-  npcmotion::Descriptors::RegisterEvents();
+  ff7r::Layouts::RegisterEvents();
+  npcmotion::DescriptorMirror::RegisterEvents();
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
   reshade::register_event<reshade::addon_event::destroy_pipeline>(OnDestroyPipeline);
@@ -1014,7 +1018,8 @@ void Load(HMODULE) {
 void Unload() {
   reshade::unregister_overlay(nullptr, OnOverlay);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
-  npcmotion::Descriptors::UnregisterEvents();
+  npcmotion::DescriptorMirror::UnregisterEvents();
+  ff7r::Layouts::UnregisterEvents();
 }
 
 // Puts back what was changed in the game's memory, so that a later load finds the game's own values (PartsMain).

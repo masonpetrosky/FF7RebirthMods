@@ -21,11 +21,11 @@
 #include <string>
 #include <vector>
 
+#include "common/dxc.hpp"
 #include "dispatch_harness.hpp"
 #include "gi.hpp"
 #include "kalm_scene.hpp"
 #include "scene_fit.hpp"
-#include "shader_reflection.hpp"
 #include "textures.hpp"
 
 namespace ff7rt::test {
@@ -33,7 +33,7 @@ namespace ff7rt::test {
 class GiScene {
  public:
   KalmScene kalm;
-  ShaderReflection dxc;
+  ff7r::Dxc dxc;
   DispatchHarness composite, sample;
   std::vector<uint8_t> gbuffer_a_raw;
   ID3D12Resource* gbuffer_a = nullptr;

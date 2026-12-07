@@ -71,7 +71,8 @@ int main(int argc, char** argv) {
         ++patched;
         std::ofstream(output_dir / (name + ".cso"), std::ios::binary).write(reinterpret_cast<const char*>(out.data()), out.size());
         std::string text;
-        if (patcher.Disassemble(out.data(), out.size(), &text, &error)) std::ofstream(output_dir / (name + ".ll")) << text;
+        if (patcher.dxc().Disassemble(out.data(), out.size(), &text, &error))
+          std::ofstream(output_dir / (name + ".ll")) << text;
         if (fringe_mode)
           std::printf("fringe   %s\n", name.c_str());
         else
