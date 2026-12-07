@@ -226,7 +226,7 @@ add_library(FF7RebirthRayTracing MODULE src/addon.cpp src/addon_pipelines.cpp sr
             src/reflections.cpp
             ${CMAKE_CURRENT_BINARY_DIR}/version.rc
             ${SHADER_HEADERS})
-target_include_directories(FF7RebirthRayTracing PRIVATE src ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR} ../third_party/reshade ../third_party/imgui)
+target_include_directories(FF7RebirthRayTracing PRIVATE src .. ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR} ../third_party/reshade ../third_party/imgui)
 # build_info.h: the commit the add-on is built from, for its log (cmake/build_info.cmake, run at every build).
 add_custom_target(build_info
   COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/build_info.h

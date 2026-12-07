@@ -21,6 +21,7 @@
 #include <deque>
 #include <fstream>
 #include <thread>
+#include <type_traits>
 
 // Before reshade.hpp (addon_state.hpp): register_addon then takes ReShade's Dear ImGui function table, which the
 // on-screen label (addon_overlay.cpp) draws with.
@@ -31,6 +32,7 @@
 #include "build_info.h"
 #include "gpu_crash.hpp"
 #include "scene_fit.hpp"
+#include "common/links.hpp"
 
 namespace ff7rt::addon {
 
@@ -796,18 +798,16 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   // frame: a cut out of a view ours did not fit takes the groups only that view showed out of our scene at once
   // (Manager::NoteCut), so the first frame after the menu is lit by ours. Without NPC Motion, build 61's rule alone.
   if (g_manager_ready) {
-    using CutsFn = unsigned long long (*)();
-    using InCutFn = bool (*)();
-    static CutsFn cuts_of = nullptr;
-    static InCutFn in_cut = nullptr;  // build 63b: the run goes on (NPC Motion 2026-12-06 and later)
+    static ff7r::links::CameraCutsFn cuts_of = nullptr;
+    static ff7r::links::InCameraCutFn in_cut = nullptr;  // build 63b: the run goes on (NPC Motion 2026-12-06 and later)
     static bool looked = false;
     static unsigned long long cuts_seen = 0;
     if (!looked) {
       looked = true;
-      if (const HMODULE npc = GetModuleHandleW(L"FF7RebirthNpcMotion.addon64")) {
-        cuts_of = reinterpret_cast<CutsFn>(GetProcAddress(npc, "FF7NM_CameraCuts"));
-        in_cut = reinterpret_cast<InCutFn>(GetProcAddress(npc, "FF7NM_InCameraCut"));
-      }
+      auto& cuts = ff7r::links::CameraCuts();
+      auto& going_on = ff7r::links::InCameraCut();
+      if (cuts.Find() == ff7r::links::Found::kYes) cuts_of = cuts.fn;
+      if (going_on.Find() == ff7r::links::Found::kYes) in_cut = going_on.fn;
       Log(reshade::log::level::info, cuts_of != nullptr
                                          ? "The game's camera cuts from NPC Motion (FF7NM_CameraCuts)."
                                          : "No camera cuts from NPC Motion (not loaded, or a build before 2026-12-06).");
@@ -1422,6 +1422,7 @@ extern "C" __declspec(dllexport) int FF7RT_SpecularHitDistance(void** texture, u
   *stamp = s;
   return 1;
 }
+static_assert(std::is_same_v<decltype(&FF7RT_SpecularHitDistance), ff7r::links::SpecularHitDistanceFn>);
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
   switch (reason) {

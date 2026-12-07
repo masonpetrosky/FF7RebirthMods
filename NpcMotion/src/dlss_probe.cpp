@@ -17,8 +17,11 @@
 #include <mutex>
 #include <set>
 #include <share.h>
+#include <type_traits>
 #include <utility>
 #include <vector>
+
+#include "common/links.hpp"
 
 struct ID3D11Resource;
 
@@ -434,3 +437,5 @@ extern "C" __declspec(dllexport) unsigned long long FF7NM_CameraCuts() {
 // cut's run still going (the game draws the view the cut ends in the run's frames: the pause menu's stage in both of
 // its close's, session 99).
 extern "C" __declspec(dllexport) bool FF7NM_InCameraCut() { return npcmotion::dlss_probe::g_in_cut.load(); }
+static_assert(std::is_same_v<decltype(&FF7NM_CameraCuts), ff7r::links::CameraCutsFn>);
+static_assert(std::is_same_v<decltype(&FF7NM_InCameraCut), ff7r::links::InCameraCutFn>);

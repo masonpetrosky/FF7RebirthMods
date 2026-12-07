@@ -1,0 +1,69 @@
+// The calls between our add-ons (docs/one-addon.md, step 3a): each a function one add-on exports and another calls.
+// Here are their types, the add-on that gives each, and how a caller finds it: as separate add-ons, in the other
+// add-on's DLL by its file name, once that add-on has loaded. (In the combined add-on, step 4, they will be the parts'
+// own functions.) Each exporting file checks its export against the type here, so the two sides cannot drift apart:
+//   static_assert(std::is_same_v<decltype(&FF7NM_CameraCuts), ff7r::links::CameraCutsFn>);
+// Include <windows.h> before this header.
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#ifndef _WINDOWS_
+#error "include <windows.h> before common/links.hpp"
+#endif
+
+namespace ff7r::links {
+
+// NPC Motion: how many camera cuts the game has made (runs of DLSS evaluations with its history reset, counted at each
+// run's first: the pause menu's opening and its close one each), and whether the latest evaluation had its history
+// reset (the cut's run goes on). Ray Tracing reads both each present.
+using CameraCutsFn = unsigned long long (*)();
+using InCameraCutFn = bool (*)();
+// Ray Tracing: its reflections' specular hit distance texture and the count of its writes, nonzero while it has one.
+// NPC Motion gives it to Ray Reconstruction.
+using SpecularHitDistanceFn = int (*)(void** texture, unsigned long long* stamp);
+// Vegetation and Hair Fix: its copy of the scene colour before this frame's soft edges, made in the DXGI format asked
+// for, and the scene colour it copied; nonzero when a copy was taken this frame. NPC Motion gives it to Ray
+// Reconstruction as the colour before transparency.
+using ColorBeforeSoftEdgesFn = int (*)(int format, void** texture, void** scene);
+
+// Where a link stands: its add-on not loaded, loaded without the export (a build from before the link), or found.
+enum class Found { kNotLoaded, kNoExport, kYes };
+
+template <typename Fn>
+struct Link {
+  const wchar_t* file;  // the exporting add-on's DLL
+  const char* name;     // its export
+  Fn fn = nullptr;      // once found
+
+  // Looks for the export until it is found, then keeps it: ReShade loads the add-ons one after another, so a caller
+  // may ask before the other add-on has loaded.
+  Found Find() {
+    if (fn != nullptr) return Found::kYes;
+    const HMODULE module = GetModuleHandleW(file);
+    if (module == nullptr) return Found::kNotLoaded;
+    fn = reinterpret_cast<Fn>(GetProcAddress(module, name));
+    return fn != nullptr ? Found::kYes : Found::kNoExport;
+  }
+};
+
+inline Link<CameraCutsFn>& CameraCuts() {
+  static Link<CameraCutsFn> link{L"FF7RebirthNpcMotion.addon64", "FF7NM_CameraCuts"};
+  return link;
+}
+
+inline Link<InCameraCutFn>& InCameraCut() {
+  static Link<InCameraCutFn> link{L"FF7RebirthNpcMotion.addon64", "FF7NM_InCameraCut"};
+  return link;
+}
+
+inline Link<SpecularHitDistanceFn>& SpecularHitDistance() {
+  static Link<SpecularHitDistanceFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_SpecularHitDistance"};
+  return link;
+}
+
+inline Link<ColorBeforeSoftEdgesFn>& ColorBeforeSoftEdges() {
+  static Link<ColorBeforeSoftEdgesFn> link{L"FF7RebirthVegetationAndHairFix.addon64", "FF7VH_ColorBeforeSoftEdges"};
+  return link;
+}
+
+}  // namespace ff7r::links

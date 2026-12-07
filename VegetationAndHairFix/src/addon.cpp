@@ -27,11 +27,13 @@
 #include <shared_mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "common/addon.hpp"
+#include "common/links.hpp"
 #include "crc32.hpp"
 #include "dxil_patcher.hpp"
 #include "pipeline_recipe.hpp"
@@ -1737,6 +1739,7 @@ extern "C" __declspec(dllexport) int FF7VH_ColorBeforeSoftEdges(int format, void
   *scene = copied;
   return 1;
 }
+static_assert(std::is_same_v<decltype(&FF7VH_ColorBeforeSoftEdges), ff7r::links::ColorBeforeSoftEdgesFn>);
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
   switch (reason) {

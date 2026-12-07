@@ -73,6 +73,12 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
      Tracing's `addon.cpp` for `FF7NM_CameraCuts` and `FF7NM_InCameraCut`) call it instead. *Checks:* Anisotropic,
      Frame Limit and the Vegetation and Hair Fix byte-identical (untouched); NPC Motion's rr_test and Ray Tracing's
      suite under GBV pass and match their baselines; the log lines about the links unchanged.
+     *Done 2026-12-06.* Each exporting file also checks its export's signature against the link's type
+     (`static_assert`, no code). With `/Brepro` the three untouched add-ons and every test tool but NPC Motion's two
+     Ray Reconstruction ones byte-identical, the Vegetation and Hair Fix with its new check included; Ray Tracing's 27
+     tests byte-identical (so its suite's result stands); rr_test before and after: PASS, the same 25 checks with the
+     same figures, the not-loaded path's log line the same. Every link's file and export found in the built add-ons'
+     export tables. The found path runs first in game at step 4's session (its log lines' text is unchanged).
    - *3b, the parts.* `ff7r::Part` (log tag, ini section, module) in `common/addon.hpp` in place of the one
      `ThisAddon()` a DLL has. Each add-on's `DllMain` body becomes its part's `Register(HMODULE)` and
      `Unregister(HMODULE)`, its sources a static library the standalone add-on links with a two-line `DllMain`.

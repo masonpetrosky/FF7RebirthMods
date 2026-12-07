@@ -25,6 +25,7 @@
 
 #include <dxgi1_6.h>
 
+#include "common/links.hpp"
 #include "kRrGuides.h"
 #include "rr_preset.hpp"
 #include "kRrShowGuide.h"
@@ -111,17 +112,11 @@ void (*g_log)(int level, const char* text) = nullptr;
 // NON_PIXEL_SHADER_RESOURCE as DLSS reads its inputs. Given while that add-on's RR form of its reflections runs and its
 // count of writes moves on (a stale texture, after two evaluations with no new write, is not given).
 ID3D12Resource* RayTracingHitDistance() {
-  using Export = int (*)(void**, unsigned long long*);
-  static Export get = nullptr;
-  if (get == nullptr) {
-    const HMODULE module = GetModuleHandleW(L"FF7RebirthRayTracing.addon64");
-    if (module == nullptr) return nullptr;
-    get = reinterpret_cast<Export>(GetProcAddress(module, "FF7RT_SpecularHitDistance"));
-    if (get == nullptr) return nullptr;
-  }
+  auto& link = ff7r::links::SpecularHitDistance();
+  if (link.Find() != ff7r::links::Found::kYes) return nullptr;
   void* texture = nullptr;
   unsigned long long stamp = 0;
-  if (get(&texture, &stamp) == 0 || texture == nullptr) return nullptr;
+  if (link.fn(&texture, &stamp) == 0 || texture == nullptr) return nullptr;
   static unsigned long long last = 0;
   static int unchanged = 0;
   if (stamp == last) {
@@ -154,23 +149,20 @@ std::string Hex(unsigned value) {
 // scene colour the copy is of: R11G11B10_FLOAT, made from it after the fog pass. Guide view 5 shows the two alike but
 // under the soft edges, the game's glows and characters as they move (docs/ray-reconstruction.md).
 ID3D12Resource* ColorBeforeSoftEdges(ID3D12Resource* color, const char** why) {
-  using Export = int (*)(int, void**, void**);
-  static Export get = nullptr;
-  if (get == nullptr) {
-    const HMODULE module = GetModuleHandleW(L"FF7RebirthVegetationAndHairFix.addon64");
-    if (module == nullptr) {
+  auto& link = ff7r::links::ColorBeforeSoftEdges();
+  switch (link.Find()) {
+    case ff7r::links::Found::kNotLoaded:
       *why = "no Vegetation and Hair Fix";
       return nullptr;
-    }
-    get = reinterpret_cast<Export>(GetProcAddress(module, "FF7VH_ColorBeforeSoftEdges"));
-    if (get == nullptr) {
+    case ff7r::links::Found::kNoExport:
       *why = "the Vegetation and Hair Fix has no FF7VH_ColorBeforeSoftEdges";
       return nullptr;
-    }
+    case ff7r::links::Found::kYes:
+      break;
   }
   void* texture = nullptr;
   void* scene = nullptr;
-  if (get(static_cast<int>(color->GetDesc().Format), &texture, &scene) == 0 || texture == nullptr) {
+  if (link.fn(static_cast<int>(color->GetDesc().Format), &texture, &scene) == 0 || texture == nullptr) {
     *why = "no soft edges blended this frame";
     return nullptr;
   }
