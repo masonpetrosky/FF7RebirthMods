@@ -1,0 +1,149 @@
+// Stage 4, the characters and props: the sections' albedo averages (section_albedo.hlsli has the sampling and the
+// buffer's layout; docs/plan.md, "Stage 4", "Design: the characters and props").
+//   Reset (64):    the slots in Resets (reset_count of them, uint each) cleared: a slot a new section has taken starts
+//                  from no average and no sums.
+//   Finalize (64): each slot's sums of the frames since the last Finalize taken into its average, then cleared: with
+//                  n samples of mean m, weight' = min(weight + n, kWeightCap), average' = average + (m - average) n /
+//                  weight' (the plain mean until the cap, then a running one that follows a section that changes).
+//   SampleCS (8, 8): the offline test's compute form of the game form's sampling (SampleSection in our screen
+//                  passes): a thread a cell of the grid over the view rect, its pixel the cell's `sample_cell` place.
+// Bindings: the table t0-t2 (the scene depth, G-buffer A, G-buffer B) and t7 (G-buffer C, its sRGB view), the scene
+// and the alpha test's buffers t3-t6, AlbedoRecords t8, Resets t9, SectionAlbedo u2, View b1, the constants b0 space99.
+// SPDX-License-Identifier: MIT
+
+#include "view_layout.h"
+
+Texture2D<float> Depth : register(t0);
+ByteAddressBuffer SceneColorRows : register(t1);  // placed-footprint R16G16B16A16_FLOAT copy of pre-lamp SceneColor
+Texture2D<float4> GBufferB : register(t2);
+RaytracingAccelerationStructure Scene : register(t3);
+ByteAddressBuffer Records : register(t4);  // alpha.hlsli
+ByteAddressBuffer UvSoup : register(t5);
+ByteAddressBuffer Masks : register(t6);
+Texture2D<float4> GBufferC : register(t7);
+ByteAddressBuffer AlbedoRecords : register(t8);
+ByteAddressBuffer Resets : register(t9);
+RWByteAddressBuffer SectionAlbedo : register(u2);
+RWByteAddressBuffer Fit : register(u3);  // scene_fit.hlsl's verdict (0 when our scene fits the view)
+
+cbuffer View : register(b1) {
+  float4 ViewRows[FF7RT_VIEW_ROWS];
+};
+cbuffer Constants : register(b0, space99) {
+  uint alpha_records, alpha_uv_slots, alpha_mask_slots;
+  uint sample_cell;
+  uint section_slots;
+  uint reset_count;
+#if EMISSIVE
+  uint scene_pitch;       // bytes per row in SceneColorRows (SampleEmissiveCS)
+  uint scene_size;        // width | (height << 16) of SceneColorRows
+  float inv_pre_exposure; // 1 / View_PreExposure: converts pre-exposed SceneColor to absolute linear nits
+#endif
+};
+
+#include "alpha.hlsli"
+#include "scene_rays.hlsli"
+#include "section_albedo.hlsli"
+
+static const float kWeightCap = 16384;          // survey.hpp kSectionWeightCap
+static const float kEmissiveWeightCap = 4096;   // survey.hpp kEmissiveWeightCap
+static const float kEmissiveMaxSample = 2000;   // per-pixel clamp (nits) so uint32 sums never overflow
+
+[numthreads(64, 1, 1)] void Reset(uint3 thread : SV_DispatchThreadID) {
+  if (thread.x >= reset_count) return;
+  const uint slot = Resets.Load(thread.x * 4);
+  if (slot >= section_slots) return;
+  const uint base = slot * kSectionBytes;
+  SectionAlbedo.Store4(base, uint4(0, 0, 0, 0));
+  SectionAlbedo.Store4(base + 16, uint4(0, 0, 0, 0));
+  SectionAlbedo.Store4(base + 32, uint4(0, 0, 0, 0));
+  SectionAlbedo.Store4(base + 48, uint4(0, 0, 0, 0));
+}
+
+[numthreads(64, 1, 1)] void Finalize(uint3 thread : SV_DispatchThreadID) {
+  const uint slot = thread.x;
+  if (slot >= section_slots) return;
+  const uint base = slot * kSectionBytes;
+  const uint4 sums = SectionAlbedo.Load4(base + 16);
+  if (sums.w != 0) {
+    const float4 average = asfloat(SectionAlbedo.Load4(base));
+    const float n = float(sums.w);
+    const float3 mean = float3(sums.xyz) / (n * kSectionSumScale);
+    const float weight = min(average.w + n, kWeightCap);
+    const float3 blended = average.rgb + (mean - average.rgb) * (n / weight);
+    SectionAlbedo.Store4(base, asuint(float4(blended, weight)));
+    SectionAlbedo.Store4(base + 16, uint4(0, 0, 0, 0));
+  }
+  const uint4 em_sums = SectionAlbedo.Load4(base + 48);
+  if (em_sums.w != 0) {
+    const float4 em_avg = asfloat(SectionAlbedo.Load4(base + 32));
+    const float n = float(em_sums.w);
+    const float3 mean = float3(em_sums.xyz) / (n * kEmissiveSumScale);
+    const float weight = min(em_avg.w + n, kEmissiveWeightCap);
+    const float3 blended = em_avg.rgb + (mean - em_avg.rgb) * (n / weight);
+    SectionAlbedo.Store4(base + 32, asuint(float4(blended, weight)));
+    SectionAlbedo.Store4(base + 48, uint4(0, 0, 0, 0));
+  }
+}
+
+[numthreads(8, 8, 1)] void SampleCS(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint2 within = id.xy * kSampleGrid + uint2(sample_cell & 0xFFu, (sample_cell >> 8) & 0xFFu);
+  if (sample_cell == 0xFFFFFFFFu || within.x >= rect_size.x || within.y >= rect_size.y) return;
+  SampleSection(uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + within);
+}
+
+#if EMISSIVE
+// Samples pre-lamp SceneColor (base-pass emissive only) on a 4x4 grid into SectionAlbedo's emissive half (+48..+63).
+// Traces kDynamic (0x04) first so RT cores skip 100% of static environment BVHs on ~90% of pixels, verifying no static
+// environment triangle lies closer before accumulating.
+[numthreads(8, 8, 1)] void SampleEmissiveCS(uint3 id : SV_DispatchThreadID) {
+  if (sample_cell == 0xFFFFFFFFu || !(inv_pre_exposure > 0) || Fit.Load(0) != 0) return;
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint2 within = id.xy * kEmissiveGrid + uint2(sample_cell & 0xFFu, (sample_cell >> 8) & 0xFFu);
+  if (within.x >= rect_size.x || within.y >= rect_size.y) return;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + within;
+  if (pixel.x >= (scene_size & 0xFFFFu) || pixel.y >= (scene_size >> 16)) return;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0)) return;
+  const float3 surface = SurfaceAt(int2(pixel), device_z);
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float distance = length(surface - camera);
+  RayDesc ray;
+  ray.Origin = camera;
+  ray.Direction = (surface - camera) / max(distance, 1e-3);
+  ray.TMin = max(0.0, distance - 10.0);
+  ray.TMax = distance + 10.0;
+  RayQuery<RAY_FLAG_NONE> dyn;
+  TraceScene(dyn, ray, 0x04u);
+  if (dyn.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return;
+  ray.TMax = dyn.CommittedRayT();
+  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> env;
+  env.TraceRayInline(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x02u, ray);
+  while (env.Proceed()) {
+    if (env.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+        EnvironmentKeeps(env.CandidateInstanceID(), env.CandidateGeometryIndex(), env.CandidatePrimitiveIndex(),
+                         env.CandidateTriangleBarycentrics())) {
+      env.CommitNonOpaqueTriangleHit();
+      break;
+    }
+  }
+  if (env.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return;
+  const uint hit_id = dyn.CommittedInstanceID();
+  if ((hit_id & kAlphaNoRecord) != 0) return;
+  const uint index = hit_id + dyn.CommittedGeometryIndex();
+  if (index >= alpha_records || index < hit_id) return;
+  const uint record = AlbedoRecords.Load(index * 4);
+  const uint slot = record & 0x3FFFFFFFu;
+  if ((record >> 30) != kSectionRecordKind || slot >= section_slots) return;
+  const uint2 raw = SceneColorRows.Load2(pixel.y * scene_pitch + pixel.x * 8);
+  const float3 c = float3(f16tof32(raw.x), f16tof32(raw.x >> 16), f16tof32(raw.y));
+  const float3 em = all(isfinite(c)) ? clamp(max(c, 0) * inv_pre_exposure, 0, kEmissiveMaxSample) : 0;
+  const uint3 q = uint3(em * kEmissiveSumScale + 0.5);
+  const uint at = slot * kSectionBytes + 48;
+  if (q.x != 0) SectionAlbedo.InterlockedAdd(at, q.x);
+  if (q.y != 0) SectionAlbedo.InterlockedAdd(at + 4, q.y);
+  if (q.z != 0) SectionAlbedo.InterlockedAdd(at + 8, q.z);
+  SectionAlbedo.InterlockedAdd(at + 12, 1);
+}
+#endif

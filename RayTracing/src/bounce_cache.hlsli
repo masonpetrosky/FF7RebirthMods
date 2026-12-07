@@ -1,0 +1,141 @@
+// The bounce cache (docs/plan.md, "The indoor cost"; AMD's GI-1.0 world cache, NVIDIA's SHaRC): the light arriving
+// at the environment's surfaces from everything but the sun and the lamps (what the cascades give a ray's last hit,
+// `bounced` in GatherRayAt), kept in cells of a hash table over the frames. A ray's hit on the environment where the
+// cache holds light ends there, its sun and lamps traced as before and the cache's light for the rest; where it holds
+// none the hit claims a cell, which the next frames' updates fill, and the ray goes on as before.
+//   Cells: 2^k cm across from 1/64 of their distance from the camera (4 cm the least), apart by the normal's main axis
+//   (6); a lookup jittered by up to half a cell along its surface, so their edges never show. Buckets of kBounceWays
+//   slots by one hash of the cell, a slot's key a second (never 0, which marks a free slot).
+//   Each frame (probes.hlsl): BounceList frees the cells no ray asked for in kBounceKeepFrames of the cache's clock
+//   (the frames our scene fits the view, counted by BounceBegin: build 62; by the game's frame count, the pause menu's
+//   frames, which ask for nothing, emptied it), takes each live cell's last update as its light and lists it; on a
+//   frame our scene does not fit it lists nothing. BounceUpdate traces one cosine ray from each listed cell's point,
+//   one hit with the sun, the lamps and the cache's light there (the cascades where it has none: further bounces
+//   come in through the cache), and mixes it into the cell's next light at 1/n, at least 1/kBounceMaxSamples. The
+//   update's rays only read the cache: they neither claim cells nor keep them (claiming, they spread it over every
+//   surface their rays reach, each new cell's rays claiming more: 9367 filled the table, 521,655 cells).
+// Included by probes_common.hlsli where BOUNCE_CACHE is set (the RR form's passes and the cache's own); in State,
+// after the probes' states (probes.cpp makes it that much larger). bounce_flags (ProbeConstants) switches it on.
+// SPDX-License-Identifier: MIT
+
+static const uint kBounceSlots = 1u << 20;  // probes.hpp's kBounceSlots
+static const uint kBounceWays = 8;
+static const uint kBounceAt = kCascades * uint(kDims.x * kDims.y * kDims.z) * kStateBytes;
+static const uint kBounceKeysAt = kBounceAt;                             // uint a slot: its key, 0 free
+static const uint kBounceAskedAt = kBounceKeysAt + kBounceSlots * 4;     // uint: the frame a ray last asked for it
+static const uint kBouncePointsAt = kBounceAskedAt + kBounceSlots * 4;   // float3 world point, uint normal (oct)
+static const uint kBounceLightAt = kBouncePointsAt + kBounceSlots * 16;  // half4: the light (rgb), its samples
+static const uint kBounceNextAt = kBounceLightAt + kBounceSlots * 8;     // half4: the update's, taken next frame
+static const uint kBounceListAt = kBounceNextAt + kBounceSlots * 8;      // uint: the live slots, this frame
+static const uint kBounceCountAt = kBounceListAt + kBounceSlots * 4;     // uint: their count
+static const uint kBounceClockAt = kBounceCountAt + 4;                   // uint: the frames our scene fit, counted
+static const uint kBounceOn = 1;                                         // bounce_flags
+static const uint kBounceAgeByFrame = 2;  // bounce_flags (tests): the clock the game's frame count (build 61's rule)
+static const float kBounceMaxSamples = 32;
+static const uint kBounceKeepFrames = 64;
+
+bool BounceCacheOn() { return (bounce_flags & kBounceOn) != 0; }
+uint BounceFrame() { return rays_and_frame >> 16; }  // the game's frame (16 bits): the update rays' seed
+// The cache's clock (16 bits), by which its cells age: the frames our scene fit (BounceBegin's count).
+uint BounceClock() {
+  return ((bounce_flags & kBounceAgeByFrame) != 0 ? BounceFrame() : State.Load(kBounceClockAt)) & 0xFFFFu;
+}
+
+uint BounceOct(float3 n) {
+  n /= abs(n.x) + abs(n.y) + abs(n.z);
+  float2 e = n.xy;
+  if (n.z < 0) e = (1 - abs(n.yx)) * float2(n.x >= 0 ? 1 : -1, n.y >= 0 ? 1 : -1);
+  const uint2 q = uint2(round(clamp(e, -1, 1) * 32767 + 32767));
+  return q.x | (q.y << 16);
+}
+
+float3 BounceUnoct(uint u) {
+  const float2 e = (float2(u & 0xFFFFu, u >> 16) - 32767) / 32767;
+  float3 n = float3(e, 1 - abs(e.x) - abs(e.y));
+  const float t = saturate(-n.z);
+  n.x += n.x >= 0 ? -t : t;
+  n.y += n.y >= 0 ? -t : t;
+  return normalize(n);
+}
+
+float4 BounceUnpack(uint2 h) {
+  return float4(f16tof32(h.x), f16tof32(h.x >> 16), f16tof32(h.y), f16tof32(h.y >> 16));
+}
+
+uint2 BouncePack(float4 v) {
+  return uint2(f32tof16(v.r) | (f32tof16(v.g) << 16), f32tof16(v.b) | (f32tof16(v.a) << 16));
+}
+
+// The key of the cell holding `world` (cm, its distance from the camera `distance`) on a surface facing `normal`,
+// moved along that surface by `jitter` (0-1 each way) of a cell; its bucket.
+uint BounceKey(float3 world, float3 normal, float distance, float2 jitter, out uint bucket) {
+  const float level = max(2.0, ceil(log2(max(distance * (1.0 / 64), 1.0))));
+  const float size = exp2(level);
+  float3 t, b;
+  Basis(normal, t, b);
+  const int3 cell = int3(floor((world + (t * (jitter.x - 0.5) + b * (jitter.y - 0.5)) * size) / size));
+  const float3 a = abs(normal);
+  const uint axis = a.x >= a.y && a.x >= a.z ? (normal.x < 0 ? 1u : 0u)
+                  : a.y >= a.z               ? (normal.y < 0 ? 3u : 2u)
+                                             : (normal.z < 0 ? 5u : 4u);
+  const uint h = Hash(asuint(cell.x) ^ Hash(asuint(cell.y) ^ Hash(asuint(cell.z) ^ Hash(uint(level) | (axis << 8)))));
+  bucket = h % (kBounceSlots / kBounceWays);
+  return Hash(h ^ 0x9E3779B9u) | 1u;
+}
+
+// The slot holding `key` in `bucket`, else a free one claimed for it there (its point and normal stored; its light
+// already 0, as BounceList and BounceClear leave a free slot), else ~0 (the bucket full). `found`: it was there.
+uint BounceSlot(uint bucket, uint key, float3 world, float3 normal, out bool found) {
+  const uint first = bucket * kBounceWays;
+  const uint4 a = State.Load4(kBounceKeysAt + first * 4), b = State.Load4(kBounceKeysAt + first * 4 + 16);
+  found = true;
+  [unroll] for (uint i = 0; i < 4; ++i) {
+    if (a[i] == key) return first + i;
+    if (b[i] == key) return first + 4 + i;
+  }
+  found = false;
+  for (uint j = 0; j < kBounceWays; ++j) {
+    const uint at = kBounceKeysAt + (first + j) * 4;
+    uint held;
+    State.InterlockedCompareExchange(at, 0, key, held);
+    if (held == 0) {
+      State.Store4(kBouncePointsAt + (first + j) * 16, uint4(asuint(world), BounceOct(normal)));
+      State.Store(kBounceAskedAt + (first + j) * 4, BounceClock());
+      return first + j;
+    }
+    if (held == key) return first + j;  // another ray claimed it just now
+  }
+  return ~0u;
+}
+
+// The cache's light at a ray's hit on the environment (`hit` translated world, its `normal`): true where its cell holds
+// some, which marks the cell asked for this frame; false where it holds none yet (the cell claimed for the update).
+bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light) {
+  light = 0;
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float3 world = hit - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float2 jitter = float2(Random(state), Random(state));
+  uint bucket;
+  const uint key = BounceKey(world, normal, length(hit - camera), jitter, bucket);
+#if BOUNCE_UPDATE
+  // The update's own rays: the cell if it is there, nothing claimed or kept.
+  uint slot = ~0u;
+  const uint first = bucket * kBounceWays;
+  const uint4 a = State.Load4(kBounceKeysAt + first * 4), b = State.Load4(kBounceKeysAt + first * 4 + 16);
+  [unroll] for (uint i = 0; i < 4; ++i) {
+    if (a[i] == key) slot = first + i;
+    if (b[i] == key) slot = first + 4 + i;
+  }
+  if (slot == ~0u) return false;
+#else
+  bool found;
+  const uint slot = BounceSlot(bucket, key, world, normal, found);
+  if (slot == ~0u || !found) return false;
+  const uint clock = BounceClock();
+  if (State.Load(kBounceAskedAt + slot * 4) != clock) State.Store(kBounceAskedAt + slot * 4, clock);
+#endif
+  const float4 v = BounceUnpack(State.Load2(kBounceLightAt + slot * 8));
+  if (!(v.w > 0)) return false;
+  light = v.rgb;
+  return true;
+}

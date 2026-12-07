@@ -1,0 +1,168 @@
+// The rays our passes send from the view's surfaces over their hemisphere (the AO's, stage 3, ao.hlsl; the ambient
+// light's, stage 5, gi.hlsl), in one place: a pixel's surface point from the scene depth, its shading normal (G-buffer
+// A; hair's, toward the camera; a back face seen, its viewer's side), its geometric normal from the depth of its
+// neighbours, the rays' start lifted off the geometric surface by the bias, and their directions: cosine-weighted
+// around the shading normal, never below the geometric surface, by the R2 sequence over ray index `frame * rays + i`,
+// rotated per pixel (Cranley-Patterson), so frames and rays together cover the hemisphere evenly; in 0.32 fixed point,
+// exact at any frame (a float's fraction of n * 0.7548... loses its low bits once n is in the tens of thousands).
+// Include after scene_rays.hlsli; the includer declares, before including:
+//   Texture2D<float> Depth;       // the scene depth's depth plane (reverse Z)
+//   Texture2D<float4> GBufferA;   // world normal * 0.5 + 0.5 (hair: its tangent)
+//   Texture2D<float4> GBufferB;   // alpha: the shading model in its low four bits (of 255)
+// SPDX-License-Identifier: MIT
+
+static const uint kHair = 7;  // Unreal's shading model of hair (G-buffer B)
+static const float kPi = 3.14159265;
+
+uint Hash(uint x) {  // lowbias32
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+
+// PCG (O'Neill), as Jarzynski and Olano's hash: the tests' random numbers (tests/gi_reference.hlsl, probes.hlsl's
+// Gather).
+uint Pcg(inout uint state) {
+  state = state * 747796405u + 2891336453u;
+  const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+float Random(inout uint state) { return float(Pcg(state) >> 8) * (1.0 / 16777216.0); }
+
+// A value of at least 0 as a half, rounded to one of the two halves round it at random, the nearer the likelier: right
+// on average whichever way f32tof16 rounds.
+uint RandomHalf(float v, inout uint state) {
+  v = max(v, 0);
+  uint h = f32tof16(v);
+  if (f16tof32(h) > v && h > 0) --h;  // the half at or below v
+  const float lo = f16tof32(h), hi = f16tof32(h + 1);
+  return hi > lo && Random(state) < (v - lo) / (hi - lo) ? h + 1 : h;
+}
+
+// An orthonormal basis around n (Duff et al. 2017).
+void Basis(float3 n, out float3 t, out float3 b) {
+  const float s = n.z >= 0 ? 1.0 : -1.0;
+  const float a = -1.0 / (s + n.z), c = n.x * n.y * a;
+  t = float3(1 + s * n.x * n.x * a, s * c, -s * n.x);
+  b = float3(c, s + n.y * n.y * a, -n.y);
+}
+
+// The surface's geometric normal from the depth of its neighbours (each axis: the side nearer in depth, so a
+// silhouette's background is not taken), toward the camera; the shading normal when the neighbours give none, or when
+// an axis's nearer side is still a jump in depth (it runs along the shading normal by more than ~45 degrees: a leaflet
+// a pixel or two wide has its background on both sides, and its normal from them lay sideways: the rays started beside
+// the leaf and lit it from the wall behind; session 56, a palm's glowing leaves in the RR form).
+float3 GeometricNormal(int2 pixel, float device_z, float3 surface, float3 shading, float3 to_camera) {
+  const int2 limit = int2(ViewRows[FF7RT_ROW_RECT_MIN].xy + ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy) - 1;
+  float3 axis[2];
+  [unroll] for (uint a = 0; a < 2; ++a) {
+    const int2 step = a == 0 ? int2(1, 0) : int2(0, 1);
+    const int2 p0 = clamp(pixel - step, int2(ViewRows[FF7RT_ROW_RECT_MIN].xy), limit);
+    const int2 p1 = clamp(pixel + step, int2(ViewRows[FF7RT_ROW_RECT_MIN].xy), limit);
+    const float z0 = Depth.Load(int3(p0, 0)), z1 = Depth.Load(int3(p1, 0));
+    const float d0 = abs(device_z - z0), d1 = abs(z1 - device_z);
+    // Same-side depth jump on both neighbours (thin leaflet in front of a wall, or a wall pixel in a 1-px gap between
+    // leaflets/rivets): on a continuous grazing plane z0 and z1 straddle device_z, while a 1-px silhouette jumps to the
+    // same side on both neighbours even at grazing wall angles where dot(view, shading) < 0.7071 (session 62).
+    if ((z0 - device_z) * (z1 - device_z) > 0 && min(d0, d1) > 0.02 * device_z) return shading;
+    axis[a] = d1 < d0 ? SurfaceAt(p1, z1) - surface : surface - SurfaceAt(p0, z0);
+    const float length_sq = dot(axis[a], axis[a]);
+    if (length_sq > 0 && abs(dot(axis[a], shading)) > 0.7071 * sqrt(length_sq)) return shading;
+  }
+  const float3 n = cross(axis[0], axis[1]);
+  if (!(dot(n, n) > 1e-12)) return shading;
+  const float3 g = normalize(n);
+  return dot(g, to_camera) < 0 ? -g : g;
+}
+
+// A pixel's surface (its depth not the sky's) and what its rays start from.
+struct SurfaceRays {
+  float3 surface;    // the depth's point, translated world
+  float3 origin;     // the rays' start: the surface lifted along the geometric normal by `bias`
+  float3 normal;     // the shading normal (hair: toward the camera), on the camera's side
+  float3 geometric;  // the geometric normal, on the camera's side
+  float3 tangent, bitangent;
+  float distance;    // from the camera, cm
+  float bias;        // cm: the start's lift, and a hit nearer than it is the surface itself
+  uint2 rotation;    // the pixel's rotation of the sequence, 0.32 fixed point
+  bool hair;         // Unreal's hair shading model: its hemisphere faces the camera
+};
+
+SurfaceRays SurfaceRaysAt(uint2 pixel, float device_z, float normal_bias, float normal_scale) {
+  SurfaceRays s;
+  s.surface = SurfaceAt(int2(pixel), device_z);
+  const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface;
+  s.distance = length(to_camera);
+  const uint model = uint(round(GBufferB.Load(int3(pixel, 0)).a * 255)) & 15u;
+  s.hair = model == kHair;
+  // Hair's G-buffer holds its tangent: its hemisphere faces the camera.
+  float3 normal = s.hair ? to_camera / max(s.distance, 1e-3) : normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
+  if (dot(normal, to_camera) < 0) normal = -normal;  // a back face seen (two-sided foliage): its viewer's side
+  s.normal = normal;
+  // The rays spread around the shading normal (normal maps), but start off the geometric surface and never go below
+  // it: a normal map tilts the hemisphere into the mesh (wicker, cobbles), whose own triangles would occlude it.
+  s.geometric = GeometricNormal(int2(pixel), device_z, s.surface, normal, to_camera);
+  // Our BLASes hold the finest LOD, the game draws coarser ones far off: the start is lifted along the geometric
+  // normal by the bias, and a hit nearer than it again is the surface itself.
+  s.bias = normal_bias + normal_scale * s.distance;
+  s.origin = s.surface + s.geometric * s.bias;
+  Basis(normal, s.tangent, s.bitangent);
+  const uint h = Hash(pixel.x * 0x9E3779B9u ^ Hash(pixel.y + 0x632BE5ABu));
+  s.rotation = uint2(h << 16, h & 0xFFFF0000u) + 0x80000000u;  // 0.32 fixed point, with R2's 0.5
+  return s;
+}
+
+// The direction of the unit square's point `u`: cosine-weighted around the shading normal, mirrored above the
+// geometric surface.
+float3 RayDirectionOf(SurfaceRays s, float2 u) {
+  const float phi = 2 * kPi * u.x, r = sqrt(u.y);
+  const float3 local = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1 - u.y)));
+  float3 direction = normalize(local.x * s.tangent + local.y * s.bitangent + local.z * s.normal);
+  const float below = dot(direction, s.geometric);
+  if (below < 0) direction -= 2 * below * s.geometric;  // mirrored above the geometric surface
+  return direction;
+}
+
+// Ray `n` of the pixel's sequence: R2, frac(0.5 + n * (0.7548776662, 0.5698402910)) in 0.32 fixed point, wrapping as
+// the fraction does, rotated a pixel.
+float3 RayDirection(SurfaceRays s, uint n) {
+  const uint2 q = s.rotation + n * uint2(0xC13FA9A9u, 0x91E10DA6u);
+  return RayDirectionOf(s, float2(q >> 8) * (1.0 / 16777216.0));
+}
+
+// The RR form's ray `i` of the pixel at `frame` ("Every effect as NVIDIA intends", docs/plan.md, stage 6): white noise a
+// pixel, frame and ray (lowbias32 chained), independent of the neighbours' and of the pixel's last frames' as NVIDIA's
+// Ray Reconstruction guide asks, where the R2 sequence over frames is correlated by design.
+float3 RayDirectionWhite(SurfaceRays s, uint2 pixel, uint frame, uint i) {
+  const uint h = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(i + 0xA0E1u))));
+  return RayDirectionOf(s, float2(h >> 8, Hash(h) >> 8) * (1.0 / 16777216.0));
+}
+
+// The rank-1 lattice's step for n directions (build 41): the step k with the largest least distance between the n
+// points (i / n, k i / n mod 1) on the torus, k at most n / 2 (n - k is as good). 1 up to 4 and for 6 (build 40's
+// order); 3 for 8, 5 for 12, 3 for 16.
+static const uint kLatticeStep[61] = {1, 1, 1, 1, 1, 2, 1, 2, 3, 2, 3, 3, 5, 5, 3, 4, 3, 4, 5, 4, 3,
+                                      8, 5, 5, 5, 7, 5, 5, 5, 12, 7, 12, 7, 7, 13, 6, 5, 6, 7, 7, 7,
+                                      9, 5, 12, 7, 19, 7, 7, 7, 9, 7, 7, 7, 8, 7, 16, 9, 16, 17, 9, 7};
+
+// Ray `i` of the pixel's `n` at `frame`, the RR form's characters (session 73, docs/plan.md, stage 6, "The faces'
+// dots"): still white noise a pixel and frame (a pixel's rays independent of its neighbours' and of its last frames'),
+// but its own n rays spread among themselves: each in its own azimuth sector of n (their start a random turn) and its
+// own band of the cosine's radius, jittered within it. The bands go round a rank-1 lattice (build 41: ray i's band k i
+// mod n from a random start, k from kLatticeStep, forward or back), so the n points spread over the square rather than
+// along its diagonal (build 40's k = 1, the same up to 4 rays). Each ray alone is as RayDirectionWhite's (uniform over
+// the square, so the mean is the same); the n together miss no side, which takes most of the noise out of their light
+// where it changes smoothly with direction (a window on one side).
+float3 RayDirectionStratified(SurfaceRays s, uint2 pixel, uint frame, uint i, uint n) {
+  const uint set = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x51A7u)));
+  const uint h = Hash(set ^ Hash(i + 0xA0E1u));
+  const uint k = (kLatticeStep[min(n, 60u)] * i) % n;
+  const uint turn = Hash(set + 0x3C6EF372u), band = (set % n + ((turn & 1u) != 0 ? k : n - k)) % n;
+  const float2 jitter = float2(h >> 8, Hash(h) >> 8) * (1.0 / 16777216.0);
+  const float2 u = float2(frac(float(turn >> 8) * (1.0 / 16777216.0) + (float(i) + jitter.x) / float(n)),
+                          (float(band) + jitter.y) / float(n));
+  return RayDirectionOf(s, u);
+}

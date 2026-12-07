@@ -1,0 +1,130 @@
+"""The offline tests' outputs against a baseline (docs/plan.md, "Code health before stage 5" (11)).
+
+  test_baseline.py save   keep build/test_output, a complete run of tools/run_tests.sh with every test passed, as the
+                          baseline of its mode (with --gbv or without: GPU-based validation moves the fake frames'
+                          counts) in build/test_baseline/<mode>/
+  test_baseline.py diff   compare build/test_output with the baseline of its mode, test by test: the same lines but
+                          the measured times (a number with ms or us, the timed blocks' count, every number on the
+                          lines that report a run's times), else the lines that differ
+A run that was cut short (tools/run_tests.sh writes run.txt only at its end) is refused either way.
+Exit code 0 when saved, or when every test prints what its baseline printed.
+"""
+import difflib
+import pathlib
+import re
+import shutil
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+OUTPUT = ROOT / "build" / "test_output"
+BASELINES = ROOT / "build" / "test_baseline"
+TIME = re.compile(r"\d+(?:\.\d+)?\s?(?:ms|us)\b")
+BLOCKS = re.compile(r"\(\d+ blocks timed\)")
+# Lines that report a run's times (gi_test's parts are printed without units: "the rays 0.630 and the reuse 0.521";
+# probes_test's cost lines name the unit once for two times: "1.000 and 0.977 ms").
+TIMED_LINE = re.compile(r"GPU time of our work|GPU time on Kalm's scene|CPU under the capture's lock|the manager's calls|"
+                        r"the cost \(the mean of 16 frames")
+# The add-on's log windows in the manager test ("frame N: ...") and the sun test's whole-run counters: when a readback
+# comes back moves their numbers from one frame to the next, so only their wording is compared (the tests' own checks
+# and result lines hold the numbers that must not move). So too the keep test's phase E (build 61): which instances the
+# fit judgement names turns with the frame count, which the phases before it reach after waits of varying length.
+RUN_LINE = re.compile(r"^frame \d+: |^  over the whole run: |^E[1-6], |^  named per chain|^  of the \d+ groups only")
+
+
+def normal(line):
+    if RUN_LINE.search(line):
+        return re.sub(r"\d+(?:\.\d+)?", "N", line)
+    line = BLOCKS.sub("(N blocks timed)", line)
+    # How many frames a group took to build moves with the readbacks too (the group tests check its bounds).
+    line = re.sub(r"after \d+ frames", "after N frames", line)
+    # So does how the albedo test's rounds split between the capture and the 400 frames after it (2026-11-23: 8 and 94
+    # in the baseline, 6 and 96 in a run of the same code; the test checks at least 4 later rounds).
+    line = re.sub(r"^albedo: \d+ rounds", "albedo: N rounds", line)
+    # The masks' rounds alike (2026-11-23: 4 in the baseline, 5 in a run with the masks' code untouched; what they
+    # claim and mask is still compared).
+    line = re.sub(r"^masks: \d+ rounds", "masks: N rounds", line)
+    line = re.sub(r"^the pool after \d+ later rounds", "the pool after N later rounds", line)
+    if TIMED_LINE.search(line):
+        line = re.sub(r"\d+\.\d+", "T", line)
+    return TIME.sub("T ms", line)
+
+
+def normal_lines(text):
+    """A test's output normalized line by line, each run of consecutive log window lines ("frame N: ...") sorted: when
+    a readback comes back can move a line within its window too (2026-11-21: the manager test's "Batches" and "Albedo"
+    lines once came after the line that had followed them, then matched again in three runs in a row)."""
+    lines = [normal(l) for l in text.splitlines()]
+    out, run = [], []
+    for line in lines:
+        if line.startswith("frame N: "):
+            run.append(line)
+            continue
+        out.extend(sorted(run))
+        run = []
+        out.append(line)
+    out.extend(sorted(run))
+    return out
+
+
+def run_of(folder):
+    """The run's mode and failures from its run.txt; None when the run did not finish."""
+    path = folder / "run.txt"
+    if not path.exists():
+        return None
+    fields = dict(line.split(" ", 1) for line in path.read_text().splitlines() if " " in line)
+    if "mode" not in fields or "failed" not in fields:
+        return None
+    return fields["mode"], int(fields["failed"])
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ("save", "diff"):
+        print(__doc__)
+        return 2
+    run = run_of(OUTPUT)
+    if run is None:
+        print(f"{OUTPUT} holds no finished run of tools/run_tests.sh")
+        return 2
+    mode, failed = run
+    baseline = BASELINES / mode
+    outputs = sorted(p for p in OUTPUT.glob("*.txt") if p.name != "run.txt")
+    if sys.argv[1] == "save":
+        if failed != 0:
+            print(f"the run has {failed} failed tests: not kept as a baseline")
+            return 1
+        if baseline.exists():
+            shutil.rmtree(baseline)
+        baseline.mkdir(parents=True)
+        for p in outputs + [OUTPUT / "run.txt"]:
+            shutil.copyfile(p, baseline / p.name)
+        print(f"kept {len(outputs)} tests' outputs as the {mode} baseline")
+        return 0
+    if run_of(baseline) is None:
+        print(f"no {mode} baseline in {baseline}: test_baseline.py save after a run")
+        return 2
+    differ = 0
+    names = sorted({p.name for p in outputs} | {p.name for p in baseline.glob("*.txt") if p.name != "run.txt"})
+    for name in names:
+        ours, theirs = OUTPUT / name, baseline / name
+        if not ours.exists() or not theirs.exists():
+            print(f"{name}: only in {'the baseline' if theirs.exists() else 'this run'}")
+            differ += 1
+            continue
+        a = normal_lines(theirs.read_text(errors="replace"))
+        b = normal_lines(ours.read_text(errors="replace"))
+        if a == b:
+            print(f"{name}: as the baseline")
+            continue
+        differ += 1
+        lines = list(difflib.unified_diff(a, b, "baseline", "this run", n=0, lineterm=""))
+        print(f"{name}: differs ({sum(1 for l in lines if l[:1] in '+-' and l[:3] not in ('+++', '---'))} lines)")
+        for line in lines[2:22]:
+            print("  " + line[:300])
+        if len(lines) > 22:
+            print(f"  ... {len(lines) - 22} more")
+    print(f"{mode}: {len(names) - differ} of {len(names)} tests print what the baseline printed")
+    return 1 if differ else 0
+
+
+if __name__ == "__main__":  # importable for its normal_lines (a whole test's diff)
+    sys.exit(main())

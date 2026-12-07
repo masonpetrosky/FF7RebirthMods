@@ -1,0 +1,15 @@
+# Build output, release zips, editor files
+build/
+dist/
+out/
+.vs/
+*.user
+# Python
+.venv/
+__pycache__/
+*.pyc
+# What the tools dump from captures and game sessions
+/captures/
+# NVIDIA's DLSS SDK (headers, static library) under NVIDIA's license, downloaded by a fetch script
+/third_party/dlss/
+/third_party/rtxdi_docs/

@@ -1,0 +1,812 @@
+// The FF7 Rebirth Ray Tracing add-on's state and what its source files share (addon.cpp: the registration, the
+// settings, the device, the present and the log; addon_pipelines.cpp: which of the game's pipelines are which;
+// addon_lists.cpp: each command list's bindings, and putting the game's compute state back; addon_passes.cpp: our work
+// at the game's environment passes, character and prop draws and its light draws: the AO texture's first reader and
+// the sun's draw). Not for other files.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <reshade.hpp>
+
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <filesystem>
+#include <mutex>
+#include <shared_mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "capture_manager.hpp"
+#include "composite_patch.hpp"
+#include "descriptors.hpp"
+#include "draw_pipelines.hpp"
+#include "dxil_names.hpp"
+#include "frame_capture.hpp"
+#include "game_passes.hpp"
+#include "gi.hpp"
+#include "lamps.hpp"
+#include "probes.hpp"
+#include "reflections.hpp"
+#include "shader_reflection.hpp"
+#include "screen_pass.hpp"
+#include "screen_probes.hpp"
+#include "view_layout.h"
+
+namespace ff7rt::addon {
+
+using namespace reshade::api;
+
+namespace fs = std::filesystem;
+
+inline ff7rt::ShaderReflection g_reflection;
+
+inline UINT g_srv_increment = 0;
+
+inline ff7rt::capture::Manager g_manager;
+
+inline std::atomic<bool> g_manager_ready{false};
+
+// Our passes into the game's textures at its light draws (screen_pass.hpp): ready once made at the device.
+inline ff7rt::screen::Pass g_screen_pass;
+
+inline std::mutex g_screen_mutex;  // the pass's pipelines and render target views
+
+inline std::atomic<bool> g_screen_ready{false};
+
+// Stage 2: our sun shadows (SunShadows in the ini: on at the start), switched by SunShadowsKey.
+inline std::atomic<bool> g_sun_enabled{true};
+
+// Local-light shadows: Tier 1 replaces shadow-mapped local lights via LightAttenuationTexture (LocalShadows=1,
+// LocalShadowsKey); Tier 2 optionally shadows large nearby unshadowed room lamps via scratch RT + additive composite
+// (LocalShadowsUnshadowed=0 by default).
+inline std::atomic<bool> g_local_enabled{true};
+inline int g_local_key = 0;
+// Build 43 (session 77): the faces cast our shadows (FaceShadows in the ini, 0 at the start; FaceShadowsKey, tests:
+// 225, an OEM key of no US keyboard, in the test sessions' ini). The game leaves the faces, eyes and lashes (and some
+// heads whole) out of its shadow maps; ours can trace them: capture::Manager::SetNonCasterSkinnedCast.
+inline std::atomic<bool> g_face_shadows{false};
+inline int g_face_shadows_key = 0;
+inline std::atomic<bool> g_local_unshadowed{true};
+inline std::atomic<int> g_local_soft_override{-1};  // -1: follow RrForm(kRrSun); 0: point ray; 1: area-light soft disc
+inline float g_local_clearance = 0.0f;               // cm stopped short of shadowed light source (Tier 1)
+inline float g_local_unshadowed_clearance = 25.0f;   // cm stopped short of unshadowed light source (Tier 2)
+inline float g_local_unshadowed_min_radius = 250.0f; // cm minimum radius to shadow in Tier 2 (skips small sconces/bulbs)
+inline float g_local_unshadowed_max_dist = 10000.0f;  // cm maximum distance from camera to CullSphere edge in Tier 2
+// Tier 2's lamps a frame, the nearest (lamps::NearestPick): at most this many and their boxes this many screens.
+inline uint32_t g_local_unshadowed_max_count = 32;
+inline float g_local_unshadowed_max_screens = 8.0f;
+inline std::mutex g_local_pick_mutex;
+inline ff7rt::lamps::NearestPick g_local_pick;
+
+// The keys that switch ours and the game's (virtual-key codes, from the ini): the sun shadows, the AO, the ambient light.
+inline int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT, g_gi_key = VK_F2;
+
+// ShowState: the on-screen label of what is ours and what the game's (addon_overlay.cpp; session 38).
+inline bool g_show_state = false;
+// GlossyMotionLog: a log line a frame of the glossy parts' own motion and form (reflections::DescribeMotion; build 59,
+// for the thresholds' sessions).
+inline bool g_glossy_motion_log = false;
+
+// ProbesTestKey (0: none; F16 in the test sessions' ini, a key no keyboard here has, for the tools): cycles the probes'
+// test states (kProbesTest*): the default; probes build 7's rules (no probe off for being near a surface, behind past
+// 0.1 spacings: the A/B of session 42's teeth); DDGI's every probe; their share behind the surface shown; the lamps
+// left out of the probes' rays with ProbesLamps on (lamps build 4's A/B; the kept list goes on, so they come back
+// marked).
+inline int g_probes_test_key = 0;
+enum : uint32_t {
+  kProbesTestDefault = 0,
+  kProbesTestBuild7,
+  kProbesTestEveryProbe,
+  kProbesTestShare,
+  kProbesTestNoLamps,
+  kProbesTestStates
+};
+inline std::atomic<uint32_t> g_probes_test_state{kProbesTestDefault};
+
+// ReShade's overlay event, every frame: the label (addon_overlay.cpp).
+void OnReshadeOverlay(effect_runtime* runtime);
+
+inline float g_normal_bias = 2.0f, g_normal_scale = 0.002f, g_light_bias = 1.0f, g_hair_bias = 8.0f;
+
+// Stage 3: our ray-traced AO (RtAo in the ini: on at the start), switched by RtAoKey; its rays a pixel, radius, biases
+// and map (screen_pass.hpp, Inputs).
+inline std::atomic<bool> g_ao_enabled{true};
+
+inline uint32_t g_ao_rays = 2;
+
+inline float g_ao_radius = 500.0f, g_ao_normal_bias = 2.0f, g_ao_normal_scale = 0.002f, g_ao_strength = 1.0f,
+             g_ao_power = 1.0f;
+
+// Stage 5, the ambient light (docs/plan.md, "Step 1 in game"): Gi in the ini (the composite patched and our pass made
+// at all), ours now (GiOn at the start, switched by GiKey: the clone bound and our pass at SampleGI's dispatch), what
+// our pass writes (GiMode, gi.hpp), and whether its pipelines are made.
+inline bool g_gi_enabled = false;
+
+inline std::atomic<bool> g_gi_on{false};
+
+inline ff7rt::gi::Mode g_gi_mode = ff7rt::gi::Mode::kMarker;
+
+inline std::atomic<bool> g_gi_ready{false};
+
+inline uint32_t g_gi_rays = 1;  // GiRays: our first light's rays a pixel a frame (without the reuse)
+// Build 2 (docs/plan.md, "Step 2a build 2"): GiReuse, each pixel's light from its neighbours' rays too (one ray a
+// pixel a frame).
+inline bool g_gi_reuse = true;
+
+// Stage 5's probes (GiMode=3; probes.hpp): their settings (ProbeRays in the ini), whether their buffers are made, and the
+// AO's radius while they light the picture: ProbesAoSpacing times the spacing of the probes that serve each point (the
+// probes' build 5, docs/plan.md: the AO holds the occlusion finer than the probes there, which they cannot, and no more,
+// which they hold; with a fixed 1 m the places the 4 m probes serve were a third too bright).
+inline ff7rt::probes::Settings g_probe_settings;
+
+inline std::atomic<bool> g_probes_ready{false};
+
+inline float g_probes_ao_spacing = 1.0f;
+
+// Whether our scene fits the view (scene_fit.hpp; docs/plan.md, "Build 2 of the probes"): its pass is made. Our sun,
+// AO and ambient passes need its verdict (without it they do not run).
+inline std::atomic<bool> g_fit_ready{false};
+
+// The sky as its readback last showed it after an update (gi.hpp, ReadSky; set at the present): whether it has had one
+// (the probes light nothing before it: probes.hlsl, ProbesWork), and its colour (nits), which the ini keeps as LastSky.
+inline std::atomic<bool> g_sky_fitted{false};
+
+inline float g_fitted_sky[3] = {};  // the present thread's (and the device's end, after the last present)
+
+// Stage 5's screen probes (GiMode=4; screen_probes.hpp; docs/plan.md, "Screen probes, the build", stage D): over the
+// probes, which run as their cache; made at the first SampleGI's dispatch, for its size (failed: the probes alone,
+// logged). Their quality (AmbientQuality; AmbientQualityKey cycles it, 0: no key), each nearer the path-traced
+// reference or steadier than the one below at a cost (the user, 2026-11-23: "whichever is closer to path tracing",
+// "low, medium, high, ultra"): low the probes alone (through their own composite clone, kProbes); medium the screen
+// probes with 32 rays and one traced bounce; high two traced bounces (the default); ultra 64 rays and two.
+enum AmbientQuality : uint32_t { kQualityLow = 0, kQualityMedium, kQualityHigh, kQualityUltra, kQualities };
+inline int g_quality_key = 0;
+inline std::atomic<uint32_t> g_ambient_quality{kQualityHigh};
+inline std::atomic<bool> g_screen_probes_ready{false}, g_screen_probes_failed{false};
+inline uint32_t g_screen_probes_size[2] = {};  // the view rect they were made for
+
+inline const char* QualityName(uint32_t quality) {
+  return quality == kQualityLow ? "low" : quality == kQualityMedium ? "medium" : quality == kQualityHigh ? "high" : "ultra";
+}
+
+// The screen probes' settings at a quality (medium and above).
+inline ff7rt::screen_probes::Settings ScreenSettingsFor(uint32_t quality) {
+  ff7rt::screen_probes::Settings s;
+  s.rays = quality >= kQualityUltra ? 64 : 32;
+  s.hits = quality >= kQualityHigh ? 2 : 1;
+  return s;
+}
+
+// The probes trace in both of their modes (the screen probes take them as their cache).
+inline bool ProbesMode() {
+  return g_gi_mode == ff7rt::gi::Mode::kProbes || g_gi_mode == ff7rt::gi::Mode::kScreenProbes;
+}
+
+// Whether the screen probes, rather than the probes alone, give our ambient light now (when it is on).
+inline bool ScreenProbesShown() {
+  return g_gi_mode == ff7rt::gi::Mode::kScreenProbes &&
+         g_ambient_quality.load(std::memory_order_relaxed) >= kQualityMedium &&
+         !g_screen_probes_failed.load(std::memory_order_relaxed);
+}
+
+// Stage 6's reflections (docs/plan.md, "Reflections, the game form"; reflections.hpp): Reflections in the ini (the
+// composite's clones patched for the specular path at all), ours now (switched by ReflectionsKey, 0: no key; F17 in the
+// test sessions' ini), made at the first SampleGI's dispatch for its view rect (failed: off for good, logged). They need
+// the probes (GiMode 3 or 4) and our ambient light on: their rays take the cascades for the light past their hits.
+inline bool g_reflections_enabled = true;
+inline std::atomic<bool> g_reflections_on{true};
+inline int g_reflections_key = 0;
+inline std::atomic<bool> g_reflections_ready{false}, g_reflections_failed{false};
+inline uint32_t g_reflections_size[2] = {};  // the view rect they were made for
+// The game's SSR pipelines known, their draws, our reflections' rays at SampleGI and their resolves at the composite,
+// those skipped (the last reason), the composite clones made with the specular path and those it was refused for (the
+// last reason).
+inline std::atomic<uint32_t> g_known_ssr{0}, g_specular_clones{0}, g_specular_refused{0};
+inline std::atomic<uint64_t> g_ssr_draws{0}, g_reflection_rays{0}, g_reflection_resolves{0}, g_reflections_skipped{0};
+inline std::mutex g_reflections_mutex;
+inline std::string g_reflections_skip_why, g_specular_why;
+
+// "Every effect as NVIDIA intends" (docs/plan.md, stage 6; NVIDIA's Ray Reconstruction guide, docs/recon.md): the RR
+// form of the effects RrFormEffects names (a mask: 1 the sun shadows, 2 the AO, 4 the ambient light, 8 the
+// reflections), each pixel's own independent samples a frame with no history or filter of ours in front of Ray
+// Reconstruction; on at the start with RrForm=1, switched by RrFormKey (0: none; F18 in the test sessions' ini).
+enum RrEffect : uint32_t { kRrSun = 1, kRrAo = 2, kRrAmbient = 4, kRrReflections = 8, kRrAll = 15 };
+inline uint32_t g_rr_effects = 0;
+inline std::atomic<bool> g_rr_form{false};
+inline int g_rr_form_key = 0;
+// The RR form's traced hits for the ambient light's and the reflections' rays (RrFormHits: 1 or 2; the cascades past
+// them): two the nearer the reference, one about half the cost. RrRoughOneHit=1 (default): when RrFormHits=2, rough
+// reflections (roughness >= 0.4) trace 1 hit + stochastic cascades (halves rough noise, -0.8 ms Kalm / -0.3 ms hall).
+// RrAoRays=1 (default): AO rays per pixel in RR-form (DLSS-RR denoises 1-spp white noise; halves AO GPU cost).
+inline std::atomic<uint32_t> g_rr_hits{1};
+// The bounce cache (BounceCache; bounce_cache.hlsli, docs/plan.md "The indoor cost"): the RR form's rays end at an
+// environment hit where it holds light, that light for the rest; its update each frame after the probes' blend.
+inline std::atomic<bool> g_bounce_cache{true};
+// RrCharacterHits: the characters' and detail pixels' own pass's traced hits (RecordPixelLight's extra_hits), apart
+// from RrFormHits: with the bounce cache their second hit costs nearly nothing (8760: 2.20 ms against 2.27 with one)
+// and spares them the cascades where a ray meets a character or a cell not filled yet (session 69's blotches).
+inline std::atomic<uint32_t> g_rr_character_hits{2};
+// BounceCacheKey (tests: 226, VK_OEM_102, on no US keyboard, in the test sessions' ini): build 53's form (the cache, one
+// hit) against build 52's (no cache, two hits), for an orbit or capture A/B by one key.
+inline int g_bounce_cache_key = 0;
+// PropsAsEnvironment (build 54, docs/plan.md "The characters' pass"): the characters alone (skinned draws) take the
+// characters' and detail pixels' own pass, a prop's pixels the environment's rays (RR keeps the history of what stands
+// still); PropsKey (tests: 227, an OEM key on no US keyboard) switches it.
+inline std::atomic<bool> g_props_as_environment{true};
+inline int g_props_key = 0;
+// The characters' glossy and metal parts' reflections (reflections.hpp, Settings: glossy_form; docs/plan.md "Ray
+// Reconstruction offline", session 89): RrGlossyForm 0 by their own motion (build 57: all the way while still, build
+// 55's form as they move; build 58: their motion held a moment after they stop; build 59: from 1.5 render pixels a
+// frame, not their sway as Cloud stands), 1 build 55's (each ray to
+// RrCharacterReach and the cascades' light past it, whose cosine-wide average made Cloud's sword matte), 2 build 56's
+// (all the way: crumpled foil as Cloud runs), 3 the debug view (white where they take build 55's form). GlossyFormKey
+// (tests: 230, an OEM key on no US keyboard) cycles 0, 2, 3.
+inline std::atomic<int> g_rr_glossy_form{0};
+inline int g_glossy_form_key = 0;
+inline const char* GlossyFormName(int form) {
+  return form == 1   ? "to their reach (build 55)"
+         : form == 2 ? "traced all the way (build 56)"
+         : form == 3 ? "their own motion shown white"
+                     : "by their own motion, held (build 59)";
+}
+// The game's passes ours replace (docs/plan.md, "The game's passes ours replace" and "..., as the default"): its SSR
+// draw, its AO chain (the main draw, the blurs, the resolve) and the sun's shadow projections, each on with
+// SkipGamePasses in the ini (1 at the start; the capture toggles skip_ssr, skip_ao and skip_sunproj switch them one by
+// one). Where one is on, ours are on and ran lately (OursRanLately), the add-on records the game's draw under our
+// scene's fit predicate (scene_fit::BeginPredicate), so that it runs only where our scene does not fit the view, and
+// what stands in for it under the other: SSR's texture cleared to no reflection (ours written over it at the
+// composite), the AO texture cleared to unoccluded (ours over it at the first reader); the sun's attenuation starts
+// the frame at 1 and ours write it. skip_shadows (a test only: 1 every map, 2 the sun's atlas, 3 the lamps') skips the
+// shadow maps' depth drawing outright (our scene still records each draw first). The counts: the game's draws
+// recorded under the predicate, the shadow draws and dispatches skipped.
+inline std::atomic<bool> g_skip_ssr{true}, g_skip_ao{true}, g_skip_sun_projection{true};
+inline std::atomic<uint32_t> g_skip_shadows{0};
+inline std::atomic<uint64_t> g_skipped_ssr{0}, g_skipped_ao_draws{0}, g_skipped_ao_resolves{0},
+    g_skipped_sun_projections{0}, g_skipped_shadow_draws{0}, g_skipped_shadow_dispatches{0};
+// The presents so far (from 1) and the present at which each of ours last ran (0: never). Ours ran lately when that was
+// this present or one of the last four (with frame generation two presents a rendered frame): a pass of ours that stops
+// running gives the game's back within two rendered frames (switched off by its key, at once: each skip asks the key).
+inline std::atomic<uint64_t> g_presents{1}, g_sun_ran_at{0}, g_ao_ran_at{0}, g_reflections_ran_at{0};
+inline bool OursRanLately(const std::atomic<uint64_t>& ran_at) {
+  const uint64_t ran = ran_at.load(std::memory_order_relaxed);
+  return ran != 0 && g_presents.load(std::memory_order_relaxed) - ran <= 4;
+}
+inline std::atomic<bool> g_rr_rough_one_hit{true};
+inline std::atomic<uint32_t> g_rr_ao_rays{1};
+inline std::atomic<bool> g_emissive_reflections{true};
+inline std::atomic<uint32_t> g_emissive_k{0};  // 0: default roughness-aware cap (16); 255: unclamped
+inline std::atomic<uint64_t> g_emissive_passes{0};
+// The RR form's ambient light by ReSTIR GI (RrFormRestir=1; docs/plan.md, stage 6, "ReSTIR GI for the RR form"): each
+// pixel's ray kept and reused over frames and neighbours (unbiased, the noise 0.5x the plain rays' offline, but after
+// Ray Reconstruction it flickers more than they do in game: session 53); 0, the default: each pixel's own ray alone.
+// RrRestirKey switches it (0: none; F19 in the test sessions' ini).
+inline std::atomic<bool> g_rr_restir{false};
+inline int g_rr_restir_key = 0;
+// The RR form's ambient light by guided rays (RrFormGuided=1; docs/plan.md, stage 6, "Rays guided by the last frame's
+// rays"): each pixel's ray drawn from the cosine lobe or its tile's guide made from the last frame's rays (unbiased; its
+// flares ~3x smaller offline), two traced hits only (with RrFormHits=1 the plain rays). RrGuidedKey switches it (0:
+// none; F20 in the test sessions' ini). ReSTIR, where on, comes first.
+inline std::atomic<bool> g_rr_guided{false};
+inline int g_rr_guided_key = 0;
+// The RR form's ambient light on the characters and props (docs/plan.md, stage 6, "The characters' far field"): Ray
+// Reconstruction keeps little history there, so a rare bright ray (the sky through an opening) showed as a dot
+// (session 54). RrCharacterReach (0-7; 3, 1 m, the default): their first ray traced that far (25 cm x 2^(code - 1)), the
+// far field past it from the cascades (offline their noise 0.19x, their flares' light 78% -> 1.5%, no cost; their light
+// 0.98x the reference against 1.05x, hair 0.83x against 1.08x); 0 their rays all the way. RrCharacterRays (1-15,
+// default 3 since build 41, 4 before): their rays a frame (with the far field their rays stop at 1 m; with
+// RrCharacterFarLookups they bring only what they meet within it, the open directions' far field coming from those).
+// The bake's floor has a channel of their own (floor.hlsli). RrCharacterKey switches both off and on (0: none; F21 in
+// the test sessions' ini).
+inline uint32_t g_rr_character_rays = 3;
+inline uint32_t g_rr_character_reach = 3;
+inline std::atomic<bool> g_rr_character_on{true};
+inline int g_rr_character_key = 0;
+// The bake's level, our shape (RrFormFloor=1, the default; docs/plan.md, stage 6; floor.hlsli): the RR form's ambient
+// light plus a floor held in world cells and fitted so that ours averages to the game's bake (indoors the bake ~3x the
+// path-traced light, and each room's exposure was tuned to it; the user chose the bake's level), our rays' shape kept.
+// RrFloorKey switches it (0: none; F22 in the test sessions' ini).
+inline std::atomic<bool> g_rr_floor{true};
+inline int g_rr_floor_key = 0;
+// Contact shading (RrFormContact, a mask; session 81's end: Cloud's feet and the chairs ungrounded): 1 (build 48) the RR
+// form's environment pixels' first hop meets the characters and props too, not the environment alone, so what stands
+// on a floor occludes its light and the floor's openness there (RecordPixelLight's details bit 26); 2 (build 49) the
+// characters' own pixels' first hop within their reach likewise (bit 27: an arm by the body, a seated person). 3, both,
+// the default.
+inline std::atomic<uint32_t> g_rr_contact{3};
+// Optional extra rays on static foreground/normal-jump detail pixels (RrFormDetail=0, the default since build 37d /
+// session 71: Builds 32-33 fixed the edge/rivet/palm leaks at the root, and keeping static pixels on one uniform 1-ray
+// reach=0 integrator eliminates all pole/rivet/character outlines while saving ~0.5 ms GPU time at 4K). RrDetailKey
+// switches it (0: none; F23 in the test sessions' ini).
+inline std::atomic<bool> g_rr_detail{false};
+inline int g_rr_detail_key = 0;
+// RrDetailNormal: a neighbour's normal at a smaller cosine than this marks a detail pixel (default 0.95, ~18 degrees: the
+// rounded bevels too, whose normal turns over several pixels; session 59's wall corner. Build 28 had 0.8, ~37 degrees). RrDetailViewKey (tests, F24): the ambient
+// light shows the detail pixels white and the characters' half as bright, instead of the light.
+inline float g_rr_detail_normal = 0.95f;
+// RrDetailRays (0-15, default 2; 0: same as RrCharacterRays): rays per static detail pixel (leaves, rivets, edges)
+// while moving characters still take full RrCharacterRays (4). Cuts Kalm PixelLight by ~1.2 ms with 1 m far-field kept.
+inline std::atomic<uint32_t> g_rr_detail_rays{2};
+inline std::atomic<bool> g_rr_detail_view{false};
+inline int g_rr_detail_view_key = 0;
+// PixelLight term-isolation diagnostics (tests, CaptureSequence toggle rr_diag=0..63): bit 0 no sun, 1 no lamps,
+// 2 no sky, 3 no cascades, 4 copy bake through Mode::kOurs, 5 zero light through Mode::kOurs.
+inline std::atomic<uint32_t> g_rr_diag{0};
+// Which of the RR form's two passes g_rr_diag acts in (tests, CaptureSequence toggle diag_pass): 0 both, 1 the
+// environment's alone (PixelLight), 2 the characters' alone (PixelLightExtra); the hair sparkles of 2026-12-06.
+inline std::atomic<uint32_t> g_rr_diag_pass{0};
+// Hair pixels (G-buffer B's shading model) where our scene's camera ray finds no character taken as a character's
+// (tests, CaptureSequence toggle hair_kind=1; RecordPixelLight's details bit 7).
+inline std::atomic<bool> g_rr_hair_kind{false};
+// The RR form's character and detail rays each its own white noise as before build 40 (tests, CaptureSequence toggle
+// rr_white=1; build 40 spreads a pixel's rays over the hemisphere: surface_rays.hlsli, RayDirectionStratified).
+inline std::atomic<bool> g_rr_white{false};
+// The characters' open directions apart (build 41, session 74: their faces blotched while the camera turned, our
+// ambient light's noise where RR keeps little history; probes.hlsl, PixelLightExtra): RrCharacterFarLookups (0-60, a
+// multiple of 4; 12, the default) directions over the hemisphere, each asked whether it is open within the reach and,
+// open, given the far field at its end; their rays (RrCharacterRays of those directions) bring only what they meet
+// within it. The same light, skin's noise a third of build 40's (capture 8760), +0.6 ms there. 0: their rays alone,
+// as before (CaptureSequence toggle rr_far=N for an A/B).
+inline std::atomic<uint32_t> g_rr_far_lookups{12};
+// Build 49: RrCharacterOpenTests (0-60, a multiple of 4; 0, the default: twice RrCharacterFarLookups, 24) directions
+// asked whether they are open within the reach, of which RrCharacterFarLookups of the open ones take the far field and
+// RrCharacterRays of the closed ones are traced: the open and closed shares from all of them. With the characters'
+// contact (RrFormContact 2) 24 kept skin's noise at build 48's on 8760 for +0.94 ms there (+0.53 ms on Kalm); 12, 1.4x
+// the noise for +0.37 ms (CaptureSequence toggle open_tests=N for an A/B).
+inline std::atomic<uint32_t> g_rr_open_tests{0};
+// RrFarKey (tests; 223, VK_OEM_8, no key of a US keyboard, in the test sessions' ini; 0: none) switches the characters
+// between those open directions and build 40's form, their four rays alone (an open A/B in motion: the overlay's RR
+// form line names the state).
+inline std::atomic<bool> g_rr_far_on{true};
+inline int g_rr_far_key = 0;
+// Native in-addon swapchain A/B frame capturer (frame_capture.hpp): CaptureKey starts or cancels CaptureSequence into
+// DumpFolder without needing an external screen grabber or synthetic keypresses.
+inline int g_capture_key = 0;
+inline std::string g_capture_sequence;
+inline ff7rt::frame_capture::Recorder g_frame_capture;
+inline bool RrForm(uint32_t effect) {
+  return (g_rr_effects & effect) != 0 && g_rr_form.load(std::memory_order_relaxed);
+}
+
+// Whether ours replace the game's reflections now (when our ambient light is on): not before a composite clone with the
+// specular path is made (no composite would take what the rays bring).
+inline bool ReflectionsWanted() {
+  return g_reflections_enabled && g_reflections_on.load(std::memory_order_relaxed) && ProbesMode() &&
+         !g_reflections_failed.load(std::memory_order_relaxed) &&
+         g_specular_clones.load(std::memory_order_relaxed) > 0;
+}
+
+// Whether the probes light the picture now (ours on, in their mode, made, the sky fitted: session 39, F2 switched our AO
+// to the probes' radius some 25 s before they lit anything). Not while the screen probes do: their light takes no AO
+// (stage C), so the AO keeps its own radius for the composite's other uses.
+inline bool ProbesLight() {
+  return g_gi_enabled && g_gi_on.load(std::memory_order_relaxed) && ProbesMode() && !ScreenProbesShown() &&
+         g_gi_ready.load(std::memory_order_relaxed) && g_probes_ready.load(std::memory_order_relaxed) &&
+         g_sky_fitted.load(std::memory_order_relaxed);
+}
+
+// The sun our light shines (step 2a): its DeferredLightUniforms' Color (lux) and Direction (toward it), read on the CPU
+// at each of its light draws (whether our sun pass runs or not); seen once any was read.
+struct SunLight {
+  float color[3] = {};
+  float to_sun[3] = {0, 0, 1};
+  bool seen = false;
+};
+
+inline std::mutex g_sun_light_mutex;
+
+inline SunLight g_sun_light;
+
+inline void Log(reshade::log::level level, const std::string& message) {
+  reshade::log::message(level, ("FF7 Rebirth Ray Tracing: " + message).c_str());
+}
+
+inline uint64_t Now() {
+  LARGE_INTEGER value;
+  QueryPerformanceCounter(&value);
+  return static_cast<uint64_t>(value.QuadPart);
+}
+
+// Our callbacks' time by kind (the log's line per window): a pipeline's creation, a culling chain dispatch, a base
+// pass or masked prepass dispatch, a character's or prop's draw, the light draws (the AO texture's first reader, the
+// sun's draw), a list's close, its submission, the present. The manager's own times under its lock are in its report.
+enum CallbackKind : int {
+  kCbPipeline, kCbChain, kCbEnvironment, kCbDraw, kCbLight, kCbClose, kCbSubmit, kCbPresent, kCbKinds
+};
+
+inline std::atomic<uint64_t> g_callback_ticks[kCbKinds];
+
+struct Timer {
+  explicit Timer(CallbackKind k) : kind(k), start(Now()) {}
+  ~Timer() { g_callback_ticks[kind].fetch_add(Now() - start, std::memory_order_relaxed); }
+  CallbackKind kind;
+  uint64_t start;
+};
+
+// The character and GPU scene draws' kinds and layouts (Draw, DrawLayout) are draw_pipelines.hpp's.
+using ff7rt::Draw;
+using ff7rt::DrawLayout;
+
+// Where our passes read the game's bindings at a light draw: its pixel shader's scene depth, G-buffers A and B, View
+// and (the sun's) DeferredLightUniforms; and G-buffer C when it binds it (stage 4: the sections' albedo sampled there).
+// 0xFF: not bound by that shader.
+struct LightLayout {
+  ff7rt::Binding depth{0xFF, 0}, gbuffer_a{0xFF, 0}, gbuffer_b{0xFF, 0}, view{0xFF, 0}, light{0xFF, 0};
+  ff7rt::Binding gbuffer_c{0xFF, 0};
+};
+
+struct PipelineInfo {
+  ff7rt::PassKind pass = ff7rt::PassKind::kNone;
+  Draw draw = Draw::none;
+  bool shadow_depth = false;   // a shadow depth pass's vertex shader (binds ShadowDepthPass)
+  bool shadow_masked = false;  // ... with a pixel shader that cuts it out by Material_Texture2D_5
+  bool albedo = false;         // a base pass whose pixel shader binds the materials (stage 4: kAlbedo)
+  // A shadow mesh pass (kShadowMesh): the register of its MassiveEnvironmentCullingGroups, and whether it binds the
+  // texture coordinates.
+  uint32_t groups_register = 2;
+  bool texcoords = true;
+  bool sun_projection = false;    // projects the sun's shadow maps into the light attenuation texture's .x and .y
+  bool local_projection = false;  // projects a local light's shadow map into the light attenuation texture's .z and .w
+  bool sun_light = false;         // the sun's light draw: a full-screen rectangle with the deferred light pixel shader
+  // Stage 3: the game's AO resolve (ResolvePS: NakedTexture and BlurredTexture -> RT0 the AO texture), and a reader of
+  // the AO texture (a pixel shader with ScreenSpaceAOTexture, a compute shader with AmbientOcclusionTexture), whose
+  // `lighting` is known (ao_layout: its scene depth, G-buffers and View) when our pass can run at its draw.
+  bool ao_resolve = false, ao_reader = false, ao_layout = false;
+  // The game's AO main draw (8760's 30935: HistoryTexture and CHZBTexture -> NakedTexture) and what may be one of the
+  // blurs between it and the resolve (a rectangle reading SourceTexture), for skip_ao (taken only between the two).
+  bool ao_main = false, ao_blur = false;
+  DrawLayout layout;
+  LightLayout lighting;  // the sun's light draw's, or an AO reader's
+  // Stage 5: the game's ambient composite (composite::IsComposite) and our clone of its pipeline with its shader patched
+  // (0: none, refused or Gi off), bound in its place while ours is on; SampleGI, which writes EnvironmentIrradianceB,
+  // and the register of B's UAV in it, through which our pass writes B.
+  bool composite = false;
+  uint64_t clone = 0;
+  uint64_t clone_ours = 0;  // GiMode=4: a second clone patched for B as it is (kOurs), bound while the screen probes show
+  // Stage 6: each clone patched for the specular path too (composite_patch.hpp: SSR's alpha above 1.5 ours, taken whole).
+  bool clone_reflects = false, clone_ours_reflects = false;
+  // The game's SSR draw (ScreenSpaceReflectionsPS: SSRParams, HZBUvFactorAndInvFactor, HZB and SceneColor): its render
+  // target is the ScreenSpaceReflectionsTexture the composite reads; its pixel shader's scene depth, G-buffers A and B
+  // and motion vectors (GBufferVelocityTexture), which our reflections' passes at the composite read ("Reflections in
+  // motion", C), when it declares them all.
+  bool ssr = false, ssr_inputs = false;
+  ff7rt::Binding ssr_depth{0xFF, 0}, ssr_gbuffer_a{0xFF, 0}, ssr_gbuffer_b{0xFF, 0}, ssr_velocity{0xFF, 0};
+  bool sample_gi = false;
+  ff7rt::Binding gi_b{0xFF, 0};
+  uint32_t gi_group[2] = {0, 0};  // SampleGI's thread group size, x and y: our pass covers the pixels its groups do
+  // Step 2a, our first light at SampleGI's dispatch: SampleGI's scene depth, G-buffers A and B and View, and whether
+  // its View has what our light reads (view_layout.h, with PreExposure).
+  ff7rt::Binding gi_depth{0xFF, 0}, gi_gbuffer_a{0xFF, 0}, gi_gbuffer_b{0xFF, 0}, gi_view{0xFF, 0};
+  bool gi_light = false;
+  bool gi_view_clip = false;  // its View holds View_TranslatedWorldToClip at +0 (the lamps' frustum)
+  // Stage 5's lamps (docs/plan.md, "Lamps"): a local light's draw (game_passes.hpp, MatchesLocalLight), the register
+  // of its DeferredLightUniforms, and whether its pixel shader bindings (Depth, GBufferA/B, View, DeferredLightUniforms)
+  // are known for our local-light shadow passes (lighting).
+  bool local_light = false;
+  bool local_layout = false;
+  ff7rt::Binding light_uniforms{0xFF, 0};
+};
+
+inline std::shared_mutex g_pipelines_mutex;
+
+inline std::unordered_map<uint64_t, PipelineInfo> g_pipelines;
+inline std::atomic<uint64_t> g_pipelines_generation{1};  // bumped on insert/erase to invalidate per-list caches
+
+inline std::atomic<uint32_t> g_known_passes[ff7rt::kPassKinds];
+
+inline std::atomic<uint32_t> g_known_draws[3];
+
+inline std::atomic<uint32_t> g_known_shadow_depth{0};
+
+inline std::atomic<uint32_t> g_known_sun_projections{0}, g_known_sun_lights{0}, g_sun_layouts_unknown{0};
+
+inline std::atomic<uint32_t> g_known_ao_resolves{0}, g_known_ao_readers{0}, g_ao_layouts_unknown{0};
+inline std::atomic<uint32_t> g_known_ao_mains{0};  // the game's AO main draw's pipelines (skip_ao)
+
+inline std::atomic<uint32_t> g_unmatched{0};  // shaders with an environment pass's names whose declarations differ
+
+inline std::mutex g_unmatched_mutex;
+
+inline std::string g_unmatched_why;
+
+inline std::atomic<uint32_t> g_draw_layouts_unknown{0};
+
+struct RootBuffer {
+  descriptor_type type = descriptor_type::sampler;  // sampler = not set
+  buffer_range range = {};
+};
+
+struct Bound {
+  pipeline_layout layout = {0};
+  std::vector<descriptor_table> tables;
+  std::vector<RootBuffer> buffers;
+  std::vector<std::vector<uint32_t>> constants;
+
+  void Use(pipeline_layout l) {
+    if (layout == l) return;
+    layout = l;
+    tables.clear();
+    buffers.clear();
+    constants.clear();
+  }
+  // At a list's reset: nothing bound, the vectors' storage kept (session 25: made anew at every reset, they were
+  // regrown on the RHI thread every frame).
+  void Reset() {
+    layout = {0};
+    tables.clear();
+    buffers.clear();
+    constants.clear();
+  }
+};
+
+struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData {
+  bool usable = false;  // a direct or compute list (not a bundle or copy list)
+  PipelineInfo current;
+  bool current_known = false;
+  uint64_t current_pipeline = 0;
+  // Direct-mapped per-list pipeline lookup cache (invalidated when g_pipelines_generation changes).
+  uint64_t pipeline_cache_gen = 0;
+  struct PipelineCacheEntry {
+    uint64_t handle = 0;
+    bool known = false;
+    PipelineInfo info;
+  };
+  static constexpr size_t kPipelineCacheMask = 15;
+  PipelineCacheEntry pipeline_cache[kPipelineCacheMask + 1];
+  // Per-list descriptor heap GPU-handle range cache (avoids ReShade's locked get_descriptor_heap_offset per draw).
+  struct HeapRange {
+    ID3D12DescriptorHeap* heap = nullptr;
+    uint64_t start = 0, end = 0;
+  };
+  HeapRange heap_cache[4] = {};
+  uint32_t heap_cache_count = 0;
+  // Per-list upload buffer readability cache for ReadUploaded (NoteLamp / ViewIdentityOf).
+  struct UploadCacheEntry {
+    ID3D12Resource* resource = nullptr;
+    uint64_t width = 0;
+    bool readable = false;
+  };
+  UploadCacheEntry upload_cache[4] = {};
+  uint32_t upload_cache_count = 0;
+  // Per-list resolved draw-binding cache keyed by (pipeline, layout) (avoids Descriptors scans per draw).
+  struct DrawBindCache {
+    uint64_t pipeline = 0, layout = 0;
+    ff7rt::Descriptors::Slot srv = {}, mask = {};
+    uint32_t view_param = 0xFFFFFFFFu, primitive_param = 0xFFFFFFFFu;
+    bool has_srv = false, has_mask = false;
+  };
+  DrawBindCache draw_bind_cache[8] = {};
+  uint32_t draw_bind_next = 0;
+  uint64_t lamp_bind_pipeline = 0, lamp_bind_layout = 0;
+  uint32_t lamp_bind_param = 0xFFFFFFFFu;
+  Bound graphics;
+  Bound compute;
+  uint64_t dsv = 0;  // the depth-stencil view bound for drawing
+  uint32_t render_targets = 0;  // bound for drawing (the base pass binds the G-buffer: seven)
+  uint32_t rtv_count = 0;       // the render target views as bound (CPU descriptor handles), for our passes
+  uint64_t rtvs[8] = {};
+  bool in_render_pass = false;
+  D3D12_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;  // as set in this list
+  // The viewports and scissor rectangles as set in this list (counts 0: not set), for our AO pass to put back.
+  uint32_t viewport_count = 0, scissor_count = 0;
+  D3D12_VIEWPORT viewports[16] = {};
+  D3D12_RECT scissors[16] = {};
+  // The light attenuation texture: the render target of the sun's and local lights' shadow projections in this list,
+  // its state followed through the list's barriers from there. `local_attenuation_pending` is set by a local shadow
+  // projection (mask 0xC, or mask 0x3 after the sun's draw) and consumed by the immediately following local-light draw.
+  ID3D12Resource* attenuation = nullptr;
+  D3D12_RESOURCE_STATES attenuation_state = D3D12_RESOURCE_STATE_COMMON;
+  bool local_attenuation_pending = false;
+  bool sun_drawn_in_list = false;
+  // The AO texture: RT0 of the game's AO resolve in this list, its state followed through the list's barriers from
+  // there, and the resolve's viewport (what it wrote); pending until the first reader after the resolve (our AO pass
+  // runs there once).
+  ID3D12Resource* ao = nullptr;
+  D3D12_RESOURCE_STATES ao_state = D3D12_RESOURCE_STATE_COMMON;
+  D3D12_VIEWPORT ao_viewport = {};
+  bool ao_pending = false;
+  bool ao_chain_skipped = false;  // skip_ao: the game's AO main draw under the predicate in this list, its blurs and
+                                  // resolve next
+  // skip_shadows 2 and 3: the depth target last asked about, and whose it is (1 the sun's atlas, 2 a lamp's map).
+  uint64_t shadow_dsv = 0;
+  uint8_t shadow_dsv_kind = 0;
+  // The last View constant buffer read in this list (a base pass dispatch's, a character's or prop's, the sun's) and
+  // the frame and view it belongs to (ViewIdentityOf: read once per address).
+  uint64_t view_address = 0, view_key = 0;
+  uint32_t view_frame = 0xFFFFFFFFu;
+  float view_pre_exposure = 0;  // its View_PreExposure (0 when not read)
+  float view_camera[3] = {};    // its camera's world point (View_TranslatedWorldCameraOrigin - View_PreViewTranslation)
+  float view_clip[16] = {};     // View_TranslatedWorldToClip (row-major, for CullSphere scissor projection)
+  float view_pre_translation[3] = {};
+  bool view_clip_valid = false;
+  // The view and frame whose scene's fit this list judged last (scene_fit.hpp): once per view and frame in a list,
+  // before the first of our passes that lights it.
+  uint64_t fit_view_key = 0;
+  uint32_t fit_frame = 0xFFFFFFFFu;
+  struct VertexBuffer {
+    uint64_t buffer = 0, offset = 0;
+    uint32_t stride = 0;
+    uint64_t gpu_va = 0, buffer_size = 0;
+    bool resolved = false;
+  };
+  VertexBuffer vertex_buffers[16];
+  VertexBuffer index_buffer;  // stride: the index size
+  ff7rt::capture::ListWork work;
+  // The lamps this list's local light draws drew (their uniforms read at the draws), taken at its SampleGI.
+  std::vector<ff7rt::lamps::Lamp> drawn_lamps;
+  // Stage 6: the SSR texture (RT0 of the game's SSR draw in this list, its state followed through the list's barriers
+  // from there), and our reflections' rays recorded at this list's SampleGI with their inputs, for the composite.
+  ID3D12Resource* ssr_texture = nullptr;
+  D3D12_RESOURCE_STATES ssr_state = D3D12_RESOURCE_STATE_COMMON;
+  // The SSR draw's descriptors of the scene depth, G-buffers A and B and the motion vectors (0: not found).
+  D3D12_GPU_DESCRIPTOR_HANDLE ssr_depth{}, ssr_gbuffer_a{}, ssr_gbuffer_b{}, ssr_velocity{};
+  bool reflections_pending = false;
+  ff7rt::gi::LightInputs reflections_in;
+  ff7rt::reflections::Settings reflections_settings;
+};
+
+inline std::atomic<uint64_t> g_runs[ff7rt::kPassKinds];
+
+inline std::atomic<uint64_t> g_draws[3];
+
+inline std::atomic<uint64_t> g_restores{0};
+
+inline std::atomic<uint64_t> g_skipped_restore{0};
+
+inline std::atomic<uint64_t> g_skipped_bindings{0};
+
+inline std::mutex g_skip_mutex;
+
+inline std::string g_skip_why;
+
+inline std::atomic<uint64_t> g_view_frames_unread{0};  // Views not CPU-readable (ViewIdentityOf, addon_passes.cpp)
+
+inline std::atomic<uint64_t> g_draws_recorded{0};
+
+inline std::atomic<uint64_t> g_draws_skipped{0};
+
+inline std::atomic<uint64_t> g_draws_not_casting{0};  // recorded draws whose section no shadow pass draws
+
+inline std::atomic<uint64_t> g_draws_shadow{0};  // recorded draws of the shadow passes (casters, in view or not)
+
+inline std::atomic<uint64_t> g_draws_noncasting_left_out{0};  // base pass draws of non-casters with no check wanted
+
+// What casts the game's shadows (docs/recon.md, "What casts the game's shadows"): the sections (index buffer, first
+// index, index count) its shadow depth passes draw. A base pass section none of them drew stays out of our sun's
+// rays, as the game leaves it out of its shadow maps (faces, eyes, lashes, its lamp posts). Kept for the session:
+// a frame's shadow passes may be recorded after its base pass, on other threads.
+inline std::mutex g_casters_mutex;
+
+inline std::unordered_map<uint64_t, uint8_t> g_casters;
+
+// Lock-free open-addressed read cache in front of g_casters (keys are never erased and flag bits only grow 0 -> 1).
+struct CasterSlot {
+  std::atomic<uint64_t> key{0};  // 0 = empty (section key 0 remapped to 1)
+  std::atomic<uint8_t> flags{0};
+};
+inline constexpr size_t kCasterTableMask = 16383;
+inline CasterSlot g_caster_table[kCasterTableMask + 1];
+inline std::atomic<bool> g_caster_table_overflow{false};
+inline std::atomic<bool> g_casters_nonempty{false};
+
+inline std::atomic<uint64_t> g_caster_draws{0};
+
+// Shadow depth draws whose pipeline is no character's or prop's (draw_pipelines.hpp), so not taken: in the log, to show
+// a kind of caster we do not take (session 16: every character's, until their shaders were known by BoneMatrices).
+inline std::atomic<uint64_t> g_shadow_draws_other{0};
+
+inline std::atomic<uint64_t> g_draws_masked{0};  // recorded draws given their mask
+
+inline std::mutex g_draw_skip_mutex;
+
+inline std::string g_draw_skip_why;
+
+inline std::atomic<uint64_t> g_sun_projection_draws{0}, g_sun_draws{0}, g_sun_passes{0}, g_sun_skipped{0};
+
+inline std::mutex g_sun_skip_mutex;
+
+inline std::string g_sun_skip_why;
+
+inline std::atomic<uint32_t> g_known_local_projections{0};
+inline std::atomic<uint64_t> g_local_projection_draws{0}, g_local_shadowed_draws{0}, g_local_passes{0},
+    g_local_unshadowed_passes{0}, g_local_skipped{0};
+inline std::mutex g_local_skip_mutex;
+inline std::string g_local_skip_why;
+
+// Stage 3: the game's AO resolves, the first readers after them (our passes run there), our passes, and those skipped.
+inline std::atomic<uint64_t> g_ao_resolves{0}, g_ao_first_readers{0}, g_ao_passes{0}, g_ao_skipped{0};
+
+inline std::mutex g_ao_skip_mutex;
+
+inline std::string g_ao_skip_why;
+
+// Stage 5: the composite's pipelines (patched into a clone, or refused: the last reason), SampleGI's pipelines; and
+// SampleGI's dispatches, our passes there, those skipped (the last reason) and the clone's binds.
+inline std::atomic<uint32_t> g_known_composites{0}, g_composite_clones{0}, g_composite_refused{0},
+    g_known_sample_gi{0};
+
+inline std::atomic<uint64_t> g_sample_gi_dispatches{0}, g_gi_passes{0}, g_gi_skipped{0}, g_clone_binds{0};
+
+// Stage 5's lamps (docs/plan.md, "Lamps"): the local light pipelines known and refused, their draws and the reads of
+// their uniforms that failed; the kept list (updated at SampleGI's dispatch while the probes light) and the window's
+// most lamps drawn and kept, its drops; the lamps logged once each (at most kLampsLogged); whether the probes light by
+// them (the ini's ProbesLamps).
+inline std::atomic<uint32_t> g_known_local_lights{0}, g_local_light_layouts_unknown{0};
+inline std::atomic<uint64_t> g_lamp_draws{0}, g_lamp_reads_failed{0};
+inline std::mutex g_lamps_mutex;
+inline ff7rt::lamps::KeptList g_kept_lamps;
+struct LampWindow {
+  uint32_t updates = 0, most_drawn = 0, most_kept = 0, dropped_in_view = 0, dropped_far = 0, dropped_old = 0,
+           over = 0, no_frustum = 0;
+  uint32_t most_marked = 0, most_gone = 0;  // lamps build 4: the kept list's marks
+  uint32_t most_fading_in = 0, most_fading_out = 0;  // build 47: lamps given with part of their colour
+  // Build 45: their grid (lamps::GridStats): the most entries, the most lamps in a cell and live ones, the updates whose
+  // grid was coarsened to fit and those with none (every lamp tested at every hit), the largest cell (cm).
+  uint32_t grid_entries = 0, grid_most = 0, grid_most_live = 0, grid_coarsened = 0, grid_none = 0;
+  float grid_cell = 0;
+};
+inline LampWindow g_lamp_window;
+inline std::vector<ff7rt::lamps::Lamp> g_lamps_logged;
+constexpr size_t kLampsLogged = 256;
+inline bool g_probes_lamps = false;
+
+inline std::mutex g_gi_mutex;
+
+inline std::string g_composite_why, g_gi_skip_why;
+
+// In addon_pipelines.cpp.
+void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const pipeline_subobject* subobjects,
+                    pipeline pipeline);
+void OnDestroyPipeline(device* dev, pipeline pipeline);
+
+// In addon_lists.cpp.
+void OnInitCommandList(command_list* cmd_list);
+void OnDestroyCommandList(command_list* cmd_list);
+void OnResetCommandList(command_list* cmd_list);
+void OnBindRenderTargetsAndDepthStencil(command_list* cmd_list, uint32_t count, const resource_view* rtvs,
+                                        resource_view dsv);
+void OnBindPipelineStates(command_list* cmd_list, uint32_t count, const dynamic_state* states, const uint32_t* values);
+void OnBindViewports(command_list* cmd_list, uint32_t first, uint32_t count, const viewport* viewports);
+void OnBindScissorRects(command_list* cmd_list, uint32_t first, uint32_t count, const rect* rects);
+void OnBindVertexBuffers(command_list* cmd_list, uint32_t first, uint32_t count, const resource* buffers,
+                         const uint64_t* offsets, const uint32_t* strides);
+void OnBindIndexBuffer(command_list* cmd_list, resource buffer, uint64_t offset, uint32_t index_size);
+bool OnBeginRenderPass(command_list* cmd_list, uint32_t count, const render_pass_render_target_desc* rts,
+                       const render_pass_depth_stencil_desc* ds, render_pass_flags);
+bool OnEndRenderPass(command_list* cmd_list);
+void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage*,
+               const resource_usage* new_states);
+void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipeline);
+void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t first,
+                            uint32_t count, const descriptor_table* tables, uint32_t, const uint32_t*);
+void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
+                       const descriptor_table_update& update);
+void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
+                     uint32_t first, uint32_t count, const void* values);
+D3D12_GPU_VIRTUAL_ADDRESS Address(const buffer_range& range);
+bool CanRestore(const ff7rt::Descriptors& descriptors, const Bound& bound, std::string* why,
+                const char* stage = "compute");
+void RestoreCompute(ID3D12GraphicsCommandList* list, const Bound& bound);
+ID3D12DescriptorHeap* HeapOf(device* dev, uint64_t gpu_handle);
+ID3D12DescriptorHeap* HeapOfCached(device* dev, CommandListData& data, uint64_t gpu_handle);
+bool MakeBindings(device* dev, const ff7rt::Descriptors& descriptors, const Bound& bound, ff7rt::PassKind kind,
+                  shader_stage stage, ff7rt::survey::GameBindings* game, ID3D12DescriptorHeap** heap,
+                  std::string* why, uint32_t groups_register = 2);
+
+// In addon_passes.cpp.
+bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z);
+bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t);
+bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource, uint64_t, uint32_t, uint32_t);
+bool OnDraw(command_list* cmd_list, uint32_t, uint32_t, uint32_t, uint32_t);
+bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index,
+                   int32_t vertex_offset, uint32_t first_instance);
+void OnCloseCommandList(command_list* cmd_list);
+void OnExecuteCommandList(command_queue* queue, command_list* cmd_list);
+
+}  // namespace ff7rt::addon

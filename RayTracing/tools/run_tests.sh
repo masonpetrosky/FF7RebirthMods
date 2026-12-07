@@ -1,0 +1,221 @@
+#!/bin/sh
+. "$(dirname "$0")/no_game.sh"
+# Runs every offline test (docs/plan.md says what each one checks) on the Kalm capture's dumps in captures/, after
+# build.ps1. Each test's whole output goes to build/test_output/<name>.txt and its last line is printed here with its
+# exit code. Extra arguments go to the sun, AO, albedo, manager and masked scene tests (--gbv: GPU-based validation, as
+# before a commit). Pass -j N (or JOBS=N; default 4) to control parallel worker slots (1 for serial).
+# The reflection tests use the dxcompiler.dll next to the dxc that CMake found (DXC_EXE).
+# A finished run writes run.txt (its mode, with --gbv or without, and its failures) after the outputs, which
+# tools/test_baseline.py keeps as a baseline or compares with one; the last run's outputs go first.
+cd "$(dirname "$0")/.." || exit 2
+C=captures
+O=build/test_output
+D=$(dirname "$(grep '^DXC_EXE:FILEPATH=' build/CMakeCache.txt | cut -d= -f2)")
+mkdir -p $O
+rm -f $O/*.txt $O/.rc_* $O/.sec_*
+jobs=${JOBS:-4}
+args_count=$#
+i=0
+while [ $i -lt $args_count ]; do
+  i=$((i + 1))
+  a=$1
+  shift
+  case "$a" in
+    -j)
+      if [ $i -lt $args_count ]; then
+        jobs=$1
+        shift
+        i=$((i + 1))
+      fi
+      ;;
+    -j*)
+      jobs=${a#-j}
+      ;;
+    *)
+      set -- "$@" "$a"
+      ;;
+  esac
+done
+mode=plain
+for a in "$@"; do [ "$a" = --gbv ] && mode=gbv; done
+suite_start=$(date +%s)
+failed=0
+active=""
+
+reap_one() {
+  entry=$1
+  r_name=${entry%%:*}
+  r_pid=${entry#*:}
+  wait "$r_pid" 2>/dev/null
+  code=$(cat "$O/.rc_$r_name" 2>/dev/null)
+  [ -z "$code" ] && code=1
+  sec=$(cat "$O/.sec_$r_name" 2>/dev/null)
+  [ -z "$sec" ] && sec=0
+  rm -f "$O/.rc_$r_name" "$O/.sec_$r_name"
+  [ "$code" -ne 0 ] && failed=$((failed + 1))
+  echo "$r_name (exit $code, ${sec} s): $(tail -1 "$O/$r_name.txt")"
+}
+
+prune_active() {
+  still=""
+  n_active=0
+  for entry in $active; do
+    r_pid=${entry#*:}
+    if kill -0 "$r_pid" 2>/dev/null; then
+      still="$still $entry"
+      n_active=$((n_active + 1))
+    else
+      reap_one "$entry"
+    fi
+  done
+  active=$still
+}
+
+r() {
+  name=$1
+  shift
+  if [ "$jobs" -le 1 ]; then
+    start=$(date +%s)
+    "$@" > "$O/$name.txt" 2>&1
+    code=$?
+    [ $code -ne 0 ] && failed=$((failed + 1))
+    echo "$name (exit $code, $(( $(date +%s) - start )) s): $(tail -1 "$O/$name.txt")"
+    return
+  fi
+  prune_active
+  while [ "$n_active" -ge "$jobs" ]; do
+    sleep 0.2
+    prune_active
+  done
+  (
+    start=$(date +%s)
+    "$@" > "$O/$name.txt" 2>&1
+    code=$?
+    printf '%s\n' "$code" > "$O/.rc_$name"
+    printf '%s\n' "$(( $(date +%s) - start ))" > "$O/.sec_$name"
+  ) &
+  active="$active $name:$!"
+}
+
+# Launch longest tests first (probes ~173s, gi ~93s, composite ~89s under --gbv) so all workers stay saturated.
+# Stage 5 step 2, revised after session 37: the probes on Kalm's whole view (its nine chains, tools/export_chains_f8775.sh:
+# against every bounce as the composite shows the light, steady, scrolling, cost; the probes' build 5's AO, build 6's
+# drift; builds 48-49's contact shading, the RR form's light with the characters and props in its first hop, the
+# environment's and the characters' own; build 53's bounce cache in the RR form's ambient light with one hit, its
+# table's fill (its lag with the lamps switched off: tools/run_f9367.sh --pixel-lag, Kalm has no lamps here)).
+MORE=$C/survey_reference_f8775_c2642,$C/survey_reference_f8775_c2764,$C/survey_reference_f8775_c2875
+MORE=$MORE,$C/survey_reference_f8775_c3006,$C/survey_reference_f8775_c3129,$C/survey_reference_f8775_c3251
+MORE=$MORE,$C/survey_reference_f8775_c3466,$C/survey_reference_f8775_c3720
+r probes ./build/probes_test.exe $C/survey_reference_f8775 $C/depth_f8775 \
+  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin $C/draws_f8775 $C/composite_f8775/eid_14538/tex2315_s0_m0.bin \
+  $C/composite_f8775/eid_14538/tex2320_s0_m0.bin $C/composite_f8775/eid_14568/manifest.txt \
+  $C/composite_f8775/eid_14538/manifest.txt $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin "$D" \
+  --more-chains "$MORE" --contact 24 --pixel-light 32 --pixel-light-hits 1 --bounce-cache "$@"
+# Stage 5 step 2a, our first light on Kalm's scene (SampleGI's own G-buffers, its sun's DeferredLightUniforms).
+r gi ./build/gi_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin \
+  $C/draws_f8775 $C/composite_f8775/eid_14538/tex2315_s0_m0.bin $C/composite_f8775/eid_14538/tex2320_s0_m0.bin \
+  $C/composite_f8775/eid_14568/manifest.txt $C/composite_f8775/eid_14538/manifest.txt \
+  $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin "$D" "$@"
+# Stage 5: Kalm's ambient composite run offline from its dumped inputs (rdc_meshdispatch.py with RDC_SAVETEX, then
+# export_dispatch_reference.py).
+r composite ./build/composite_test.exe "$D" $C/composite_f8775/eid_14568/manifest.txt "$@"
+r manager ./build/manager_test.exe $C/survey_reference_f8775 $C/cut_reference_chain12 $C/chain_reference_f8775.txt \
+  $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin --draws $C/draws_f8775 "$@"
+r sun ./build/sun_shadow_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin \
+  $C/draws_f8775 $C/lightatten_f8775/gbuffer_14481/tex2315_mip0.bin $C/lightatten_f8775/gbuffer_14481/tex2320_mip0.bin \
+  $C/lightatten_f8775/eid_14481/tex3904_mip0.bin $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin \
+  --shadow-draws $C/draws_shadow_f8775 "$@"
+MORE9367=$C/survey_reference_f9367_c1874,$C/survey_reference_f9367_c1999,$C/survey_reference_f9367_c2124
+MORE9367=$MORE9367,$C/survey_reference_f9367_c2225,$C/survey_reference_f9367_c2365
+# Local-light shadows (docs/plan.md, stage 3, builds 38 and 39): every shadowed lamp of the lamp-lit deck 9367 and
+# the market's (tools/rdc_attenuation.py's attenuation textures), and Tier 2's lamps against the reference.
+LS=$C/localshadow_f9367
+U9367=$C/lights_f9367
+r local_shadow ./build/local_shadow_test.exe $C/survey_reference_f9367_c1776 $C/depth_f9367 \
+  $C/chains_f9367/eid_18810/cb_Mesh_View.bin $C/draws_f9367 $C/composite_f9367/eid_24334/tex2293_s0_m0.bin \
+  $C/composite_f9367/eid_24334/tex2298_s0_m0.bin $LS/attenuation_24204.bin $U9367/uniforms_e24204.bin \
+  --more-chains "$MORE9367" --lamp $U9367/uniforms_e23996.bin,$LS/attenuation_23996.bin \
+  --lamp $U9367/uniforms_e24064.bin,$LS/attenuation_24064.bin --lamp $U9367/uniforms_e24136.bin,$LS/attenuation_24136.bin \
+  --lamp $U9367/uniforms_e24276.bin,$LS/attenuation_24276.bin --lights $U9367 "$@"
+MORE7739=$C/survey_reference_f7739_c1735,$C/survey_reference_f7739_c1985,$C/survey_reference_f7739_c2086
+MORE7739=$MORE7739,$C/survey_reference_f7739_c2226
+r local_shadow_f7739 ./build/local_shadow_test.exe $C/survey_reference_f7739_c1866 $C/depth_f7739 \
+  $C/flatchain_f7739/eid_16382/cb_Mesh_View.bin $C/draws_f7739 $C/composite_f7739/eid_23834/tex2302_s0_m0.bin \
+  $C/composite_f7739/eid_23834/tex2307_s0_m0.bin $C/localshadow_f7739/attenuation_23776.bin \
+  $C/lights_f7739/uniforms_e23776.bin --more-chains "$MORE7739" --compare-only "$@"
+r ao ./build/ao_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin \
+  $C/draws_f8775 $C/lightatten_f8775/gbuffer_14481/tex2315_mip0.bin $C/lightatten_f8775/gbuffer_14481/tex2320_mip0.bin \
+  $C/ssao_f8775/textures/tex2294_mip0.bin "$@"
+r albedo ./build/albedo_test.exe $C/survey_reference_f8775 $C/depth_f8775 \
+  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin $C/draws_f8775 \
+  $C/lightatten_f8775/gbuffer_14481/tex2315_mip0.bin $C/lightatten_f8775/gbuffer_14481/tex2320_mip0.bin \
+  $C/lightatten_f8775/gbuffer_14481/tex2317_mip0.bin "$@"
+r shadow_group ./build/shadow_group_test.exe $C/survey_reference_f8775_shadow $C/depth_f8775 \
+  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin --outside $C/survey_reference_f8775_shadow_outside "$@"
+r masked_scene ./build/masked_scene_test.exe $C/survey_reference_masked $C/depth_f8775 \
+  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin "$@"
+r masked_scene_lists ./build/masked_scene_test.exe $C/survey_reference_masked $C/depth_f8775 \
+  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin --split-list "$@"
+# Build 50: a group out of view, its global slot given to another, stays in our scene (The Hold's bar, 8760).
+MORE8760=$C/survey_reference_f8760_c2075,$C/survey_reference_f8760_c2200,$C/survey_reference_f8760_c2298
+MORE8760=$MORE8760,$C/survey_reference_f8760_c2438,$C/survey_reference_f8760_c1849
+r keep ./build/keep_test.exe $C/survey_reference_f8760_c1950 $C/depth_f8760 \
+  $C/chains_f8760/eid_22731/cb_Mesh_View.bin $C/draws_f8760 --more-chains "$MORE8760" "$@"
+r flat_group ./build/flat_group_test.exe $C/survey_reference_f7739_flat $C/depth_f8775 $C/flatchain_f7739/eid_16382/cb_Mesh_View.bin "$@"
+r rt ./build/rt_test.exe $C/rt_reference_f8775
+r draws ./build/draws_test.exe $C/draws_f8775
+r survey ./build/survey_test.exe $C/survey_reference_f8775
+r masks ./build/masks_test.exe $C/masks_reference_f8775
+r cut ./build/cut_test.exe $C/cut_reference_f8775
+r cut_flat ./build/cut_test.exe $C/cut_reference_f7739_flat
+r decode ./build/decode_test.exe $C/decode_reference_f8775 --cull $C/cut_reference_chain12
+r flat_table ./build/flat_table_test.exe
+r pass_times ./build/pass_times_test.exe
+r frame_capture ./build/frame_capture_test.exe "$@"
+r view_layout ./build/view_layout_test.exe "$D" $C
+# Stage 5's lamps on the CPU (tools/rdc_lights.py's folders of Kalm and the market): the light draws recognized and read
+# as RenderDoc reads them, the kept list's rules. (The probes' lamp checks, probes_test --lamps captures/lights_f8775,
+# are not here: their light failed checks 2 and 3 as set, docs/plan.md "Lamps"; the lamps stay off until a build
+# meets them.)
+r lamps ./build/lamps_test.exe "$D" $C
+# Not here: build/gpu_crash_test.exe (build 3 (8)) removes its own device on purpose (the GPU's work is reset):
+# run it alone, with the game closed, after a change to src/gpu_crash.cpp.
+# Every character and prop pipeline of Kalm and the cruise ship's two captures, recognized as the add-on does in game.
+r draw_pipelines ./build/draw_pipelines_test.exe "$D" $C/draw_pipelines_f8775 $C/draw_pipelines_f7739 \
+  $C/draw_pipelines_f10115
+# Every dumped environment shader and what it is (the main view's chains, the four base pass variants, the masked
+# prepass, the shadow mesh passes of Kalm and the cruise ship's capture 7739; none of the others: the shadow views' own
+# chains (Kalm 8114-8293, the ship's 10957, 11094, 10985) have other constants and registers, so their groups are found
+# by the shadow mesh passes alone; docs/recon.md, session 34).
+r pass ./build/pass_test.exe "$D" \
+  $C/chain12_f8775/eid_2531/shader_Compute.bin none $C/chain12_f8775/eid_2570/shader_Compute.bin culling \
+  $C/chain12_f8775/eid_2600/shader_Compute.bin LOD $C/chain12_f8775/eid_2622/shader_Compute.bin meshlet \
+  $C/chain_masked_f8775/eid_11650/shader_Mesh.bin base $C/chain_masked_f8775/eid_3759/shader_Compute.bin culling \
+  $C/chain_masked_f8775/eid_3792/shader_Compute.bin LOD $C/chain_masked_f8775/eid_3814/shader_Compute.bin meshlet \
+  $C/envshaders_f8775/eid_11650/shader_Mesh.bin base $C/envshaders_f8775/eid_11682/shader_Mesh.bin base \
+  $C/envshaders_f8775/eid_2295/shader_Compute.bin none $C/envshaders_f8775/eid_4513/shader_Mesh.bin masked \
+  $C/envshaders_f8775/eid_4564/shader_Mesh.bin masked $C/envshaders_f8775/eid_7451/shader_Compute.bin none \
+  $C/envshaders_f8775/eid_8114/shader_Compute.bin none $C/envshaders_f8775/eid_8153/shader_Compute.bin none \
+  $C/envshaders_f8775/eid_8187/shader_Compute.bin none $C/envshaders_f8775/eid_8221/shader_Compute.bin none \
+  $C/envshaders_f8775/eid_8293/shader_Compute.bin none $C/envshaders_f8775/eid_8631/shader_Mesh.bin shadow \
+  $C/envshaders_f8775/eid_8892/shader_Mesh.bin shadow $C/lodpasses_f8775/eid_2478/shader_Compute.bin LOD \
+  $C/lodpasses_f8775/eid_2500/shader_Compute.bin meshlet $C/masked_f8775/eid_4413/shader_Mesh.bin none \
+  $C/masked_f8775/eid_4564/shader_Mesh.bin masked $C/meshdispatch_f8775/eid_11450/shader_Mesh.bin base \
+  $C/meshdispatch_f8775/eid_11623/shader_Mesh.bin base $C/meshdispatch_f8775/eid_2334/shader_Compute.bin culling \
+  $C/meshdispatch_f8775/eid_4443/shader_Mesh.bin none $C/meshdispatch_f8775/eid_9390/shader_Mesh.bin shadow \
+  $C/meshdispatch_f8775_11450/eid_11450/shader_Mesh.bin base \
+  $C/envpasses_f8775/e8211_ms.bin shadow $C/envpasses_f7739/e11010_ms.bin shadow \
+  $C/envpasses_f7739/e11270_ms.bin shadow $C/envpasses_f7739/e11400_ms.bin shadow \
+  $C/envpasses_f7739/e2755_ms.bin none $C/envpasses_f7739/e16350_ms.bin base \
+  $C/envpasses_f7739/e10957_cs.bin none $C/envpasses_f7739/e2857_cs.bin none \
+  $C/envpasses_f7739/e1634_cs.bin culling $C/envpasses_f7739/e1774_cs.bin LOD \
+  $C/envpasses_f7739/e1665_cs.bin meshlet $C/envpasses_f7739/e11094_cs.bin none \
+  $C/envpasses_f7739/e10985_cs.bin none
+while [ -n "$active" ]; do
+  prune_active
+  [ -n "$active" ] && sleep 0.2
+done
+printf 'mode %s\nfailed %s\n' $mode $failed > $O/run.txt
+elapsed=$(( $(date +%s) - suite_start ))
+if [ $failed -eq 0 ]; then echo "all passed (${elapsed} s, -j ${jobs})"; else echo "$failed failed (${elapsed} s, -j ${jobs})"; fi
+exit $failed

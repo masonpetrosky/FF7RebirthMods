@@ -1,0 +1,523 @@
+// SPDX-License-Identifier: MIT
+
+#include "lamps.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace ff7rt::lamps {
+namespace {
+
+bool Finite(const float* v, int n) {
+  for (int i = 0; i < n; ++i)
+    if (!std::isfinite(v[i])) return false;
+  return true;
+}
+
+float DistanceSq(const float a[3], const float b[3]) {
+  const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+  return dx * dx + dy * dy + dz * dz;
+}
+
+float Distance(const float a[3], const float b[3]) { return std::sqrt(DistanceSq(a, b)); }
+
+// Five normalized frustum planes (left, right, bottom, top, near) from clip = (translated, 1) x M.
+struct Frustum {
+  float planes[5][4];
+  float pre[3];
+  bool valid[5];
+
+  Frustum(const float clip[16], const float pre_in[3]) {
+    memcpy(pre, pre_in, sizeof(pre));
+    float x[4], y[4], z[4], w[4];
+    for (int i = 0; i < 4; ++i) {
+      x[i] = clip[i * 4 + 0];
+      y[i] = clip[i * 4 + 1];
+      z[i] = clip[i * 4 + 2];
+      w[i] = clip[i * 4 + 3];
+    }
+    for (int i = 0; i < 4; ++i) {
+      planes[0][i] = w[i] + x[i];  // left
+      planes[1][i] = w[i] - x[i];  // right
+      planes[2][i] = w[i] + y[i];  // bottom
+      planes[3][i] = w[i] - y[i];  // top
+      planes[4][i] = w[i] - z[i];  // near (reversed Z: z <= w)
+    }
+    for (int p = 0; p < 5; ++p) {
+      const float len = std::sqrt(planes[p][0] * planes[p][0] + planes[p][1] * planes[p][1] +
+                                  planes[p][2] * planes[p][2]);
+      valid[p] = len > 0;
+      if (valid[p]) {
+        const float inv = 1.0f / len;
+        for (int i = 0; i < 4; ++i) planes[p][i] *= inv;
+      }
+    }
+  }
+
+  bool Contains(const float centre[3], float radius) const {
+    const float px = centre[0] + pre[0], py = centre[1] + pre[1], pz = centre[2] + pre[2];
+    for (int p = 0; p < 5; ++p) {
+      if (!valid[p]) continue;
+      if (planes[p][0] * px + planes[p][1] * py + planes[p][2] * pz + planes[p][3] < -radius) return false;
+    }
+    return true;
+  }
+};
+
+// Whether a lamp's colour moved by more than `limit` of its old value in any channel.
+bool ColourChanged(const Lamp& before, const Lamp& now, float limit) {
+  for (int i = 0; i < 3; ++i)
+    if (std::fabs(now.color[i] - before.color[i]) > limit * std::max(before.color[i], 1e-6f)) return true;
+  return false;
+}
+
+}  // namespace
+
+bool FromUniforms(const GameUniforms& u, Lamp* lamp) {
+  if (!(u.inv_radius > 0) || !std::isfinite(u.inv_radius) || !Finite(u.position, 3) || !Finite(u.color, 3) ||
+      !Finite(u.direction, 3) || !Finite(u.spot_angles, 2) || !std::isfinite(u.source_radius))
+    return false;
+  if (!(u.color[0] > 0 || u.color[1] > 0 || u.color[2] > 0)) return false;  // it lights nothing
+  *lamp = {};
+  memcpy(lamp->position, u.position, sizeof(lamp->position));
+  lamp->inv_radius = u.inv_radius;
+  for (int i = 0; i < 3; ++i) lamp->color[i] = std::max(0.0f, u.color[i]);
+  lamp->source_radius = std::max(0.0f, u.source_radius);
+  lamp->spot_cos = u.spot_angles[0];
+  lamp->spot_scale = u.spot_angles[1];
+  const float length = std::sqrt(u.direction[0] * u.direction[0] + u.direction[1] * u.direction[1] +
+                                 u.direction[2] * u.direction[2]);
+  const bool spot = lamp->spot_cos > -2;
+  if (spot && !(length > 0)) return false;
+  for (int i = 0; i < 3; ++i) lamp->direction[i] = length > 0 ? u.direction[i] / length : 0.0f;
+  return true;
+}
+
+void CullSphere(const Lamp& lamp, float centre[3], float* radius) {
+  const float r = 1.0f / lamp.inv_radius;
+  memcpy(centre, lamp.position, 12);
+  *radius = r;
+  if (!(lamp.spot_cos > -2)) return;  // a point light: its whole radius
+  // A spot: the cone's bounding sphere (it shines along -Direction).
+  const float c = std::clamp(lamp.spot_cos, -1.0f, 1.0f), s = std::sqrt(std::max(0.0f, 1 - c * c));
+  if (c < 0.707107f) {
+    for (int i = 0; i < 3; ++i) centre[i] = lamp.position[i] - lamp.direction[i] * r * c;
+    *radius = r * s;
+  } else {
+    const float b = r / (2 * c);
+    for (int i = 0; i < 3; ++i) centre[i] = lamp.position[i] - lamp.direction[i] * b;
+    *radius = b;
+  }
+}
+
+bool SphereInView(const float clip[16], const float pre[3], const float centre[3], float radius) {
+  return Frustum(clip, pre).Contains(centre, radius);
+}
+
+bool ScreenBox(const Lamp& lamp, const float* clip, const float pre[3], const float camera[3], const float viewport[4],
+               const Box& bounds, Box* out, float* edge) {
+  float centre[3] = {}, radius = 0.0f;
+  CullSphere(lamp, centre, &radius);
+  *edge = Distance(centre, camera) - radius;
+  if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return false;
+  if (clip == nullptr) {
+    *out = bounds;
+    return true;
+  }
+  const float* m = clip;
+  const float r = radius * 1.02f;
+  if (!SphereInView(m, pre, centre, r)) return false;
+  const float tx = centre[0] + pre[0], ty = centre[1] + pre[1], tz = centre[2] + pre[2];
+  if (tx * m[3] + ty * m[7] + tz * m[11] + m[15] + r <= 1.0f) return false;  // behind the near plane
+  float min_u = 1e9f, max_u = -1e9f, min_v = 1e9f, max_v = -1e9f;
+  for (int ix = -1; ix <= 1; ix += 2) {
+    for (int iy = -1; iy <= 1; iy += 2) {
+      for (int iz = -1; iz <= 1; iz += 2) {
+        const float x = tx + ix * r, y = ty + iy * r, z = tz + iz * r;
+        const float w = x * m[3] + y * m[7] + z * m[11] + m[15];
+        if (w <= 1.0f) {  // the box crosses the near plane
+          *out = bounds;
+          return true;
+        }
+        const float u = 0.5f + 0.5f * ((x * m[0] + y * m[4] + z * m[8] + m[12]) / w);
+        const float v = 0.5f - 0.5f * ((x * m[1] + y * m[5] + z * m[9] + m[13]) / w);
+        min_u = std::min(min_u, u);
+        max_u = std::max(max_u, u);
+        min_v = std::min(min_v, v);
+        max_v = std::max(max_v, v);
+      }
+    }
+  }
+  constexpr int32_t kPad = 4;
+  const auto at = [](float f) { return static_cast<int32_t>(std::clamp(f, -1.0e9f, 1.0e9f)); };
+  out->left = std::clamp(at(std::floor(viewport[0] + min_u * viewport[2])) - kPad, bounds.left, bounds.right);
+  out->top = std::clamp(at(std::floor(viewport[1] + min_v * viewport[3])) - kPad, bounds.top, bounds.bottom);
+  out->right = std::clamp(at(std::ceil(viewport[0] + max_u * viewport[2])) + kPad, bounds.left, bounds.right);
+  out->bottom = std::clamp(at(std::ceil(viewport[1] + max_v * viewport[3])) + kPad, bounds.top, bounds.bottom);
+  return out->right > out->left && out->bottom > out->top;
+}
+
+bool NearestPick::Take(float edge, float screens, uint32_t count, float budget) {
+  if (noted_.size() < 4096) noted_.push_back({edge, screens});
+  // A little over the count and the budget: lamps that cross the bound together in one frame are not cut by the order
+  // the game draws them in (which dropped a near lamp for one frame in local_shadow_test's walk); the next frame's
+  // bound takes the count again.
+  if (taken_ >= count + std::max<uint32_t>(2, count / 8) || !(edge < bound_) || spent_ + screens > budget * 1.25f)
+    return false;
+  ++taken_;
+  spent_ += screens;
+  return true;
+}
+
+void NearestPick::EndFrame(uint32_t count, float budget) {
+  std::sort(noted_.begin(), noted_.end(), [](const Noted& a, const Noted& b) { return a.edge < b.edge; });
+  // The nearest that fit: the first lamp past the count or the budget ends them.
+  size_t fit = 0;
+  float spent = 0.0f;
+  while (fit < noted_.size() && fit < count && spent + noted_[fit].screens <= budget) spent += noted_[fit++].screens;
+  if (fit == noted_.size()) {
+    bound_ = 3.0e38f;
+  } else if (fit == 0) {
+    bound_ = -3.0e38f;
+  } else {
+    const float last = noted_[fit - 1].edge, next = noted_[fit].edge;
+    // Lamps as near as each other at the bound: all of them under it, the first drawn taken.
+    bound_ = next > last ? 0.5f * (last + next) : std::nextafter(last, 3.0e38f);
+  }
+  noted_.clear();
+  taken_ = 0;
+  spent_ = 0.0f;
+}
+
+bool SameLight(const Lamp& a, const Lamp& b) {
+  const float dx = a.position[0] - b.position[0];
+  if (std::fabs(dx) > 1.0f) return false;
+  const float dy = a.position[1] - b.position[1];
+  if (std::fabs(dy) > 1.0f) return false;
+  const float dz = a.position[2] - b.position[2];
+  if (std::fabs(dz) > 1.0f) return false;
+  return dx * dx + dy * dy + dz * dz <= 1.0f &&
+         std::fabs(a.inv_radius - b.inv_radius) <= 0.001f * std::max(a.inv_radius, b.inv_radius);
+}
+
+void KeptList::Clear() {
+  entries_.clear();
+  gone_.clear();
+  lamps_.clear();
+  given_.clear();
+  stats_ = {};
+  last_now_ = -1;
+}
+
+namespace {
+
+// Build 47: a lamp's share of its colour at fade f (0-1, linear in time): a smoothstep, its steepest 1.5 f a second's.
+float FadeShare(float f) {
+  f = std::clamp(f, 0.0f, 1.0f);
+  return f * f * (3 - 2 * f);
+}
+
+}  // namespace
+
+void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], const float pre[3],
+                      const float camera[3], double now, const Settings& settings) {
+  stats_ = {};
+  const Frustum frustum(clip, pre);
+  // Build 47: how far a fade moves this update (1 with fade_seconds 0: at once, the rule before).
+  const double dt = last_now_ < 0 ? 0.0 : std::max(0.0, now - last_now_);
+  last_now_ = now;
+  const float step = settings.fade_seconds > 0 ? static_cast<float>(dt / settings.fade_seconds) : 1.0f;
+  std::vector<Lamp> drawn;
+  drawn.reserve(drawn_in.size());
+  for (const Lamp& l : drawn_in)
+    if (std::none_of(drawn.begin(), drawn.end(), [&](const Lamp& d) { return SameLight(d, l); })) drawn.push_back(l);
+  stats_.drawn = static_cast<uint32_t>(drawn.size());
+  std::vector<uint8_t> matched(drawn.size(), 0);
+  // next: the lamps staying or coming; leaving: those going (build 47: their light fading out); gone_now: the lamps
+  // this update drops (lamps build 4: marked as they go).
+  std::vector<Entry> next, leaving, gone_now;
+  next.reserve(entries_.size() + drawn.size());
+  // A lamp starts going: marked, its fade falling from this update (at once with fade_seconds 0).
+  const auto go = [&](Entry e) {
+    e.leaving = true;
+    e.mark_left = settings.mark_updates;
+    e.fade -= step;
+    if (e.fade > 0)
+      leaving.push_back(e);
+    else
+      gone_now.push_back(e);
+  };
+  for (Entry e : entries_) {
+    if (e.mark_left > 0) --e.mark_left;
+    size_t m = drawn.size();
+    for (size_t i = 0; i < drawn.size(); ++i)
+      if (!matched[i] && SameLight(e.lamp, drawn[i])) {
+        m = i;
+        break;
+      }
+    if (m < drawn.size()) {  // drawn again: the game's values of this frame, marked anew if its colour moved
+      matched[m] = 1;
+      // Build 47: one going comes back from where its fade is, marked (its light changes again); its fade rises below,
+      // once the cap has had its say (one drawn past the cap goes on falling, never stuck half-way).
+      const bool changed = e.leaving || ColourChanged(e.lamp, drawn[m], settings.colour_change);
+      next.push_back({drawn[m], now, 0, changed ? settings.mark_updates : e.mark_left, true, e.fade, false});
+      continue;
+    }
+    if (e.leaving) {  // going on, whatever the view
+      e.fade -= step;
+      if (e.fade > 0)
+        leaving.push_back(e);
+      else
+        gone_now.push_back(e);
+      continue;
+    }
+    float centre[3], radius = 0;
+    CullSphere(e.lamp, centre, &radius);
+    if (frustum.Contains(centre, radius)) {
+      if (++e.missed >= settings.missed_frames) {  // the view holds it and the game no longer draws it
+        ++stats_.dropped_in_view;
+        go(e);
+        continue;
+      }
+    } else {
+      e.missed = 0;
+    }
+    if (Distance(camera, centre) - radius > settings.reach) {
+      ++stats_.dropped_far;
+      go(e);
+      continue;
+    }
+    if (now - e.last_drawn > settings.keep_seconds) {
+      ++stats_.dropped_old;
+      go(e);
+      continue;
+    }
+    e.was_kept = true;
+    next.push_back(e);
+  }
+  // A new lamp, marked; its light coming in from nothing (at once with fade_seconds 0).
+  for (size_t i = 0; i < drawn.size(); ++i)
+    if (!matched[i]) next.push_back({drawn[i], now, 0, settings.mark_updates, false, 0.0f, false});
+  // The nearest first, by distance less radius (each lamp's distance once: no CullSphere or sqrt in the comparator);
+  // build 47: a lamp kept before keep_margin nearer than it is, so a new one takes its place only that much nearer.
+  std::vector<std::pair<float, size_t>> order;
+  order.reserve(next.size());
+  for (size_t i = 0; i < next.size(); ++i) {
+    float centre[3], radius = 0;
+    CullSphere(next[i].lamp, centre, &radius);
+    order.push_back({Distance(camera, centre) - radius - (next[i].was_kept ? settings.keep_margin : 0.0f), i});
+  }
+  std::stable_sort(order.begin(), order.end(),
+                   [](const std::pair<float, size_t>& a, const std::pair<float, size_t>& b) {
+                     return a.first < b.first;
+                   });
+  std::vector<Entry> sorted;
+  sorted.reserve(next.size());
+  for (const auto& [dist, idx] : order) sorted.push_back(next[idx]);
+  next.swap(sorted);
+  const size_t cap = std::min<size_t>(settings.max_kept, kMaxLamps);
+  if (next.size() > cap) {
+    stats_.over = static_cast<uint32_t>(next.size() - cap);
+    // Past the cap: a lamp kept until now goes (build 47: fading out); a new one was never in the probes (lamps build
+    // 5).
+    for (auto it = next.begin() + static_cast<std::ptrdiff_t>(cap); it != next.end(); ++it)
+      if (it->was_kept) go(*it);
+    next.resize(cap);
+  }
+  // The lamps staying or coming: their light rises (build 47).
+  for (Entry& e : next) e.fade = std::min(1.0f, e.fade + step);
+  // A lamp given room only while the given list has it: the kept ones first, then those going; one going past
+  // kMaxGiven goes at once.
+  const size_t room_leaving = kMaxGiven - std::min<size_t>(kMaxGiven, next.size());
+  if (leaving.size() > room_leaving) {
+    for (size_t i = room_leaving; i < leaving.size(); ++i) gone_now.push_back(leaving[i]);
+    leaving.resize(room_leaving);
+  }
+  // A new lamp kept: one lately gone is no longer gone. (A new lamp past the cap leaves a gone one's mark running.)
+  for (const Entry& e : next)
+    if (!e.was_kept)
+      gone_.erase(std::remove_if(gone_.begin(), gone_.end(), [&](const Entry& g) { return SameLight(g.lamp, e.lamp); }),
+                  gone_.end());
+  entries_ = std::move(next);
+  // The lamps gone: the earlier ones' marks run down, this update's start theirs.
+  std::vector<Entry> gone;
+  for (Entry g : gone_)
+    if (--g.mark_left > 0) gone.push_back(g);
+  for (Entry g : gone_now) {
+    g.mark_left = settings.mark_updates;
+    gone.push_back(g);
+  }
+  gone_ = std::move(gone);
+  lamps_.clear();
+  for (const Entry& e : entries_) {
+    Lamp l = e.lamp;
+    const float share = FadeShare(e.fade);
+    for (float& c : l.color) c *= share;
+    l.marked = e.mark_left > 0 ? 1 : 0;
+    stats_.marked += l.marked;
+    stats_.fading_in += e.fade < 1;
+    lamps_.push_back(l);
+  }
+  stats_.kept = static_cast<uint32_t>(lamps_.size());
+  given_ = lamps_;
+  for (const Entry& e : leaving) {
+    Lamp l = e.lamp;
+    const float share = FadeShare(e.fade);
+    for (float& c : l.color) c *= share;
+    l.marked = 1;
+    given_.push_back(l);
+  }
+  stats_.fading_out = static_cast<uint32_t>(leaving.size());
+  // The lamps going stay in the list (entries_ after the kept ones), their fades running on next update.
+  for (const Entry& e : leaving) entries_.push_back(e);
+  for (const Entry& g : gone_) {
+    if (given_.size() >= kMaxGiven) break;
+    Lamp l = g.lamp;
+    for (float& c : l.color) c = 0;
+    l.marked = 1;
+    given_.push_back(l);
+  }
+  stats_.gone = static_cast<uint32_t>(gone_.size());
+}
+
+void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, GridStats* stats) {
+  const size_t start = out->size();
+  out->resize(start + kGridHeaderBytes, 0);
+  GridStats made;
+  if (stats != nullptr) *stats = made;
+  if (lamps == nullptr || count == 0) return;
+  float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+  std::vector<float> spheres(size_t{count} * 4);
+  for (uint32_t i = 0; i < count; ++i) {
+    float* c = &spheres[size_t{i} * 4];
+    CullSphere(lamps[i], c, &c[3]);
+    for (int a = 0; a < 3; ++a) {
+      lo[a] = std::min(lo[a], c[a] - c[3]);
+      hi[a] = std::max(hi[a], c[a] + c[3]);
+    }
+  }
+  // The cell: the cube root of the box's volume over the cells allowed, at least kGridMinCell, grown until the cells
+  // along each axis multiply to at most kGridMaxCells.
+  float extent[3];
+  for (int a = 0; a < 3; ++a) extent[a] = std::max(hi[a] - lo[a], 1.0f);
+  float cell = std::max(kGridMinCell, std::cbrt(extent[0] * extent[1] * extent[2] / kGridMaxCells));
+  // A lamp is live with a colour; a gone one (no colour, its mark alone) is listed after a cell's live ones.
+  const auto live = [&](uint32_t i) { return lamps[i].color[0] > 0 || lamps[i].color[1] > 0 || lamps[i].color[2] > 0; };
+  struct LampBox {
+    int first[3], last[3];
+  };
+  LampBox boxes[kMaxGiven];
+  std::vector<LampBox> extra_boxes;
+  LampBox* box_ptr = count <= kMaxGiven ? boxes : (extra_boxes.resize(count), extra_boxes.data());
+  uint32_t counts[kGridMaxCells], live_counts[kGridMaxCells];
+  uint32_t dims[3], cells = 0;
+  size_t entries = 0;
+  // Two-pass flat counting sort into `out` (zero per-cell heap allocations): the cells' counts first, at cells grown
+  // 1.25 times while the entries are past kGridMaxEntries (build 45).
+  for (;;) {
+    for (;;) {
+      uint64_t n = 1;
+      for (int a = 0; a < 3; ++a) {
+        dims[a] = std::max(1u, static_cast<uint32_t>(std::ceil(extent[a] / cell)));
+        n *= dims[a];
+      }
+      if (n <= kGridMaxCells) break;
+      cell *= 1.05f;
+    }
+    cells = dims[0] * dims[1] * dims[2];
+    const float inv = 1.0f / cell;
+    memset(counts, 0, size_t{cells} * sizeof(uint32_t));
+    memset(live_counts, 0, size_t{cells} * sizeof(uint32_t));
+    entries = 0;
+    for (uint32_t i = 0; i < count && entries <= kGridMaxEntries; ++i) {
+      const float* c = &spheres[size_t{i} * 4];
+      const float r = c[3], r2 = r * r;
+      const bool lit = live(i);
+      int (&first)[3] = box_ptr[i].first;
+      int (&last)[3] = box_ptr[i].last;
+      for (int a = 0; a < 3; ++a) {
+        first[a] = std::clamp(static_cast<int>(std::floor((c[a] - r - lo[a]) * inv)), 0, static_cast<int>(dims[a]) - 1);
+        last[a] = std::clamp(static_cast<int>(std::floor((c[a] + r - lo[a]) * inv)), 0, static_cast<int>(dims[a]) - 1);
+      }
+      for (int z = first[2]; z <= last[2]; ++z) {
+        const float zlo = lo[2] + z * cell, dz = c[2] - std::clamp(c[2], zlo, zlo + cell), dz2 = dz * dz;
+        if (dz2 > r2) continue;
+        for (int y = first[1]; y <= last[1]; ++y) {
+          const float ylo = lo[1] + y * cell, dy = c[1] - std::clamp(c[1], ylo, ylo + cell), dyz2 = dz2 + dy * dy;
+          if (dyz2 > r2) continue;
+          const size_t row = (size_t{static_cast<uint32_t>(z)} * dims[1] + y) * dims[0];
+          for (int x = first[0]; x <= last[0]; ++x) {
+            const float xlo = lo[0] + x * cell, dx = c[0] - std::clamp(c[0], xlo, xlo + cell);
+            if (dyz2 + dx * dx > r2) continue;
+            ++counts[row + x];
+            live_counts[row + x] += lit;
+            ++entries;
+          }
+        }
+      }
+    }
+    if (entries <= kGridMaxEntries) break;
+    if (cells == 1) return;  // every lamp in one cell is past the entries: the header alone, every lamp tested
+    cell *= 1.25f;
+    ++made.coarsened;
+  }
+  const float inv_cell = 1.0f / cell;
+  struct Header {
+    float origin[3];
+    float inv_cell;
+    uint32_t dims[3];
+    uint32_t entries_at;
+  } header = {{lo[0], lo[1], lo[2]}, inv_cell, {dims[0], dims[1], dims[2]}, kGridHeaderBytes + cells * 8};
+  static_assert(sizeof(Header) == kGridHeaderBytes, "the grid's header");
+  out->resize(start + kGridHeaderBytes + size_t{cells} * 8 + entries * 4);
+  memcpy(out->data() + start, &header, sizeof(header));
+  uint32_t* table = reinterpret_cast<uint32_t*>(out->data() + start + kGridHeaderBytes);
+  uint32_t* list = reinterpret_cast<uint32_t*>(out->data() + start + header.entries_at);
+  uint32_t write_at[kGridMaxCells];
+  uint32_t next = 0;
+  for (uint32_t k = 0; k < cells; ++k) {
+    table[k * 2] = next;
+    table[k * 2 + 1] = counts[k] | live_counts[k] << 16;  // counts[k] <= kGridMaxEntries < 65536
+    write_at[k] = next;
+    next += counts[k];
+    made.most = std::max(made.most, counts[k]);
+    made.most_live = std::max(made.most_live, live_counts[k]);
+  }
+  for (int a = 0; a < 3; ++a) made.dims[a] = dims[a];
+  made.cell = cell;
+  made.entries = static_cast<uint32_t>(entries);
+  if (stats != nullptr) *stats = made;
+  // The live lamps first, then the gone ones, each in the lamps' order.
+  uint32_t order[kMaxGiven];
+  std::vector<uint32_t> extra_order;
+  uint32_t* ord = count <= kMaxGiven ? order : (extra_order.resize(count), extra_order.data());
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < count; ++i)
+    if (live(i)) ord[n++] = i;
+  for (uint32_t i = 0; i < count; ++i)
+    if (!live(i)) ord[n++] = i;
+  for (uint32_t k = 0; k < count; ++k) {
+    const uint32_t i = ord[k];
+    const float* c = &spheres[size_t{i} * 4];
+    const float r = c[3], r2 = r * r;
+    const int (&first)[3] = box_ptr[i].first;
+    const int (&last)[3] = box_ptr[i].last;
+    for (int z = first[2]; z <= last[2]; ++z) {
+      const float zlo = lo[2] + z * cell, dz = c[2] - std::clamp(c[2], zlo, zlo + cell), dz2 = dz * dz;
+      if (dz2 > r2) continue;
+      for (int y = first[1]; y <= last[1]; ++y) {
+        const float ylo = lo[1] + y * cell, dy = c[1] - std::clamp(c[1], ylo, ylo + cell), dyz2 = dz2 + dy * dy;
+        if (dyz2 > r2) continue;
+        const size_t row = (size_t{static_cast<uint32_t>(z)} * dims[1] + y) * dims[0];
+        for (int x = first[0]; x <= last[0]; ++x) {
+          const float xlo = lo[0] + x * cell, dx = c[0] - std::clamp(c[0], xlo, xlo + cell);
+          if (dyz2 + dx * dx > r2) continue;
+          list[write_at[row + x]++] = i;
+        }
+      }
+    }
+  }
+}
+
+}  // namespace ff7rt::lamps

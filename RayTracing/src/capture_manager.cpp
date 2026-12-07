@@ -1,0 +1,1923 @@
+// The capture manager's bookkeeping (capture_manager.hpp): its buffers and allocators, the record slots and their
+// readbacks, a list's close, submission and reset, the present (fences, readbacks, the plans for the next frame) and
+// the log. The environment's capture is in capture_environment.cpp, the characters and props in capture_draws.cpp,
+// the scenes and the depth check in capture_scene.cpp.
+// SPDX-License-Identifier: MIT
+
+#include "capture_manager.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <iterator>
+
+#include "accel.hpp"
+#include "capture.hpp"
+#include "capture_internal.hpp"
+#include "compute.hpp"
+#include "kDepthCheck.h"
+#include "kDepthCheckClear.h"
+#include "kDepthCheckSample.h"
+#include "kGroupInstances.h"
+#include "kMeshRecords.h"
+#include "kSceneGather.h"
+#include "kSectionFinalize.h"
+#include "kSectionReset.h"
+
+namespace ff7rt::capture {
+using namespace internal;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Allocator and status words
+
+bool Manager::Allocator::Allocate(uint32_t bytes, Range* range) {
+  const uint32_t aligned = (bytes + 255) & ~255u;
+  if (aligned < bytes) return false;
+  if (aligned == 0) {
+    *range = Range{0, 0};
+    return true;
+  }
+  for (auto it = free_.begin(); it != free_.end(); ++it) {
+    if (it->bytes < aligned) continue;
+    *range = Range{it->offset, aligned};
+    it->offset += aligned;
+    it->bytes -= aligned;
+    if (it->bytes == 0) free_.erase(it);
+    return true;
+  }
+  return false;
+}
+
+// A range goes back whole: allocations are 256-byte multiples (a range read back keeps its exact size).
+void Manager::Allocator::Insert(const Range& given) {
+  const Range range{given.offset, (given.bytes + 255) & ~255u};
+  auto it = std::lower_bound(free_.begin(), free_.end(), range.offset,
+                             [](const Range& r, uint32_t offset) { return r.offset < offset; });
+  it = free_.insert(it, range);
+  if (it + 1 != free_.end() && it->offset + it->bytes == (it + 1)->offset) {
+    it->bytes += (it + 1)->bytes;
+    free_.erase(it + 1);
+  }
+  if (it != free_.begin() && (it - 1)->offset + (it - 1)->bytes == it->offset) {
+    (it - 1)->bytes += it->bytes;
+    free_.erase(it);
+  }
+}
+
+void Manager::Allocator::Free(const Range& range, uint64_t frame) {
+  if (range.bytes != 0) quarantine_.push_back({frame, range});
+}
+
+void Manager::Allocator::FreeNow(const Range& range) {
+  if (range.bytes != 0) Insert(range);
+}
+
+void Manager::Allocator::Tick(uint64_t frame) {
+  size_t kept = 0;
+  for (size_t i = 0; i < quarantine_.size(); ++i) {
+    if (frame - quarantine_[i].first < kQuarantineFrames)
+      quarantine_[kept++] = quarantine_[i];
+    else
+      Insert(quarantine_[i].second);
+  }
+  quarantine_.resize(kept);
+}
+
+bool Manager::MemoryShort() const {
+  if (short_of_room_) return true;
+  for (const Allocator* a :
+       {&copies_alloc_, &work_alloc_, &soup_alloc_, &blas_alloc_, &records_alloc_, &mask_alloc_, &albedo_alloc_})
+    if (a->total() != 0 && a->free_bytes() * 100 < a->total() * settings_.keep_free_percent) return true;
+  return false;
+}
+
+void Manager::DropReplaced() {
+  uint64_t oldest = 0;  // the kept group unseen the longest
+  uint64_t oldest_frame = ~uint64_t{0};
+  kept_groups_ = 0;
+  for (auto it = groups_.begin(); it != groups_.end();) {
+    Group& g = it->second;
+    if (g.replaced_frame == 0 || frame_ - g.last_frame < kReplacedFrames ||
+        frame_ - g.replaced_frame < kReplacedFrames) {
+      ++it;
+      continue;
+    }
+    if (g.active.stage == Stage::kComplete) {
+      if (frame_ - g.last_frame < settings_.keep_unseen_frames) {
+        ++kept_groups_;
+        if (g.last_frame < oldest_frame) {
+          oldest_frame = g.last_frame;
+          oldest = it->first;
+        }
+        ++it;
+        continue;
+      }
+      stats_.kept_dropped_age += settings_.keep_unseen_frames != 0;
+    }
+    Drop(g);
+    it = groups_.erase(it);
+  }
+  if (kept_groups_ != 0 && MemoryShort()) {
+    const auto it = groups_.find(oldest);
+    Drop(it->second);
+    groups_.erase(it);
+    --kept_groups_;
+    ++stats_.kept_dropped_room;
+  }
+  short_of_room_ = false;
+}
+
+uint64_t Manager::Allocator::free_bytes() const {
+  uint64_t n = 0;
+  for (const Range& r : free_) n += r.bytes;
+  return n;
+}
+
+bool Manager::StatusWords::Take(uint32_t* offset) {
+  uint32_t word;
+  if (!free_.empty()) {
+    word = free_.back();
+    free_.pop_back();
+  } else if (next_ < capacity_) {
+    word = next_++;
+  } else {
+    return false;
+  }
+  ++in_use_;
+  *offset = word * 4;
+  return true;
+}
+
+void Manager::StatusWords::Give(uint32_t offset, uint64_t frame) {
+  if (offset == kNoWord) return;
+  quarantine_.push_back({frame, offset / 4});
+  --in_use_;
+}
+
+void Manager::StatusWords::Tick(uint64_t frame) {
+  size_t kept = 0;
+  for (size_t i = 0; i < quarantine_.size(); ++i) {
+    if (frame - quarantine_[i].first < kQuarantineFrames)
+      quarantine_[kept++] = quarantine_[i];
+    else
+      free_.push_back(quarantine_[i].second);
+  }
+  quarantine_.resize(kept);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Setup
+
+bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::string* error) {
+  device_ = device;
+  settings_ = settings;
+  settings_.max_rebuilding = std::max<uint32_t>(settings_.max_rebuilding, 1);
+  if (FAILED(device->QueryInterface(IID_PPV_ARGS(&device5_)))) {
+    *error = "no ID3D12Device5 (ray tracing)";
+    return false;
+  }
+  if (!survey::Initialize(device, error) || !capture::Initialize(device, error) || !draws::Initialize(device, error))
+    return false;
+  const auto mb = [](uint32_t m) { return static_cast<uint32_t>(std::min<uint64_t>(uint64_t{m} << 20, 4095u << 20)); };
+  copies_bytes_ = mb(settings.copies_mb);
+  work_bytes_ = mb(settings.work_mb);
+  const uint32_t soup_bytes = mb(settings.soup_mb);
+  soup_triangles_ = soup_bytes / 36;
+  blas_bytes_ = mb(settings.blas_mb);
+  scratch_bytes_ = mb(settings.scratch_mb);
+  const auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+  copies_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, copies_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
+  work_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, work_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
+  soup_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, soup_bytes, uav, D3D12_RESOURCE_STATE_COMMON);
+  soup_uv_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{soup_triangles_} * 12, uav,
+                        D3D12_RESOURCE_STATE_COMMON);
+  masks_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{settings.mask_slots} * survey::kMaskSlotBytes, uav,
+                      D3D12_RESOURCE_STATE_COMMON);
+  records_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kRecords} * 8, uav, D3D12_RESOURCE_STATE_COMMON);
+  records_alloc_.Reset(0, kRecords * 8);
+  mask_slots_ = settings.mask_slots;
+  mask_alloc_.Reset(0, std::min<uint32_t>(settings.mask_slots, 4096) * 256);
+  albedo_tiles_ = std::max<uint32_t>(settings.albedo_tiles, survey::kAlbedoClaims);
+  albedo_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{albedo_tiles_} * survey::kAlbedoTileBytes, uav,
+                                D3D12_RESOURCE_STATE_COMMON);
+  albedo_records_ =
+      compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kRecords} * 4, uav, D3D12_RESOURCE_STATE_COMMON);
+  albedo_alloc_.Reset(0, albedo_tiles_ * 256);
+  section_slots_ = std::clamp<uint32_t>(settings.albedo_sections, 64, 1u << 16);
+  section_albedo_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT,
+                                        uint64_t{section_slots_} * survey::kSectionBytes, uav,
+                                        D3D12_RESOURCE_STATE_COMMON);
+  section_alloc_.Reset(0, section_slots_ * 256);
+  section_resets_.clear();
+  section_samplings_ = 0;
+  blas_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, blas_bytes_, uav,
+                     D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+  scratch_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scratch_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
+  survey_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kSlots} * survey::kRecordStride, uav,
+                       D3D12_RESOURCE_STATE_COMMON);
+  readback_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, uint64_t{kSlots} * survey::kRecordStride,
+                         D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+  bulk_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, kBulkBytes, D3D12_RESOURCE_FLAG_NONE,
+                     D3D12_RESOURCE_STATE_COPY_DEST);
+  upload_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kSlots} * kRequestRegion, D3D12_RESOURCE_FLAG_NONE,
+                       D3D12_RESOURCE_STATE_GENERIC_READ);
+  draw_instances_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kDrawRing} * 64, uav,
+                               D3D12_RESOURCE_STATE_COMMON);
+  stage_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kStageBytes, uav, D3D12_RESOURCE_STATE_COMMON);
+  batch_upload_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, kBatchUploadBytes, D3D12_RESOURCE_FLAG_NONE,
+                                      D3D12_RESOURCE_STATE_GENERIC_READ);
+  ring_info_.assign(kDrawRing, RingInfo{});
+  if (copies_ == nullptr || work_ == nullptr || soup_ == nullptr || soup_uv_ == nullptr || masks_ == nullptr ||
+      albedo_ == nullptr || albedo_records_ == nullptr || section_albedo_ == nullptr ||
+      records_ == nullptr || blas_ == nullptr ||
+      scratch_ == nullptr || survey_ == nullptr || readback_ == nullptr || bulk_ == nullptr || upload_ == nullptr ||
+      draw_instances_ == nullptr || stage_ == nullptr || batch_upload_ == nullptr) {
+    *error = "the capture's buffers could not be created";
+    return false;
+  }
+  if (FAILED(readback_->Map(0, nullptr, reinterpret_cast<void**>(&readback_bytes_))) ||
+      FAILED(bulk_->Map(0, nullptr, reinterpret_cast<void**>(&bulk_bytes_))) ||
+      FAILED(upload_->Map(0, nullptr, reinterpret_cast<void**>(&upload_bytes_))) ||
+      FAILED(batch_upload_->Map(0, nullptr, reinterpret_cast<void**>(&batch_upload_bytes_)))) {
+    *error = "the capture's readback or upload buffers could not be mapped";
+    return false;
+  }
+  D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kHeapSlots,
+                                          D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+  if (FAILED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap_)))) {
+    *error = "the check's descriptor heap could not be created";
+    return false;
+  }
+  heap_increment_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+  // The scenes (stage 2's at the sun's draw, and the check's: it traces one also when stage 2 is off): instance
+  // regions, BLAS table regions, TLASes.
+  scene_capacity_ = settings.max_instances + kMaxDrawInstances;
+  scene_instances_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kSceneRegions} * scene_capacity_ * 64, uav,
+                                D3D12_RESOURCE_STATE_COMMON);
+  scene_tables_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kSceneTableRegions} * kTableHalf,
+                             D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+  D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO scene_info = {};
+  if (scene_instances_ != nullptr) {
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS scene_inputs =
+        accel::TlasInputs(scene_instances_->GetGPUVirtualAddress(), scene_capacity_);
+    device5_->GetRaytracingAccelerationStructurePrebuildInfo(&scene_inputs, &scene_info);
+  }
+  for (ID3D12Resource*& t : scene_tlas_)
+    t = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scene_info.ResultDataMaxSizeInBytes, uav,
+                   D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+  scene_tlas_scratch_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scene_info.ScratchDataSizeInBytes, uav,
+                                   D3D12_RESOURCE_STATE_COMMON);
+  bool tlases = true;
+  for (ID3D12Resource* t : scene_tlas_) tlases = tlases && t != nullptr;
+  if (scene_instances_ == nullptr || scene_tables_ == nullptr || !tlases || scene_tlas_scratch_ == nullptr ||
+      FAILED(scene_tables_->Map(0, nullptr, reinterpret_cast<void**>(&scene_tables_bytes_)))) {
+    *error = "the scene's buffers could not be created";
+    return false;
+  }
+  for (const NamedBuffer& b : NamedBuffers()) b.resource->SetName(b.name);  // build 3 (8): for GPU crash reports
+  free_table_regions_.clear();
+  for (uint32_t r = kSceneTableRegions; r-- > 0;) free_table_regions_.push_back(r);
+  const D3D12_QUERY_HEAP_DESC query_desc = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2 * kQueryPairs, 0};
+  if (FAILED(device->CreateQueryHeap(&query_desc, IID_PPV_ARGS(&timestamps_)))) timestamps_ = nullptr;  // no timing
+  // The instance pass (group_instances.hlsl) and the check (depth_check.hlsl).
+  const auto srv_static = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
+  const auto volatile_data = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE;
+  instance_root_ = compute::MakeRootSignature(device,
+                                     {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, srv_static),
+                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, srv_static),
+                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
+                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
+                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data),
+                                      compute::RootConstants(2, 0, 9),
+                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data),
+                                      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data)},
+                                     "instances", error);
+  records_root_ = compute::MakeRootSignature(device,
+                                    {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
+                                     compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
+                                     compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
+                                     compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
+                                     compute::RootConstants(0, 0, 9)},
+                                    "records", error);
+  D3D12_DESCRIPTOR_RANGE1 depth_range = {
+      D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0,
+      D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
+  const D3D12_ROOT_PARAMETER1 depth_table = compute::RootTable(&depth_range);
+  check_root_ = compute::MakeRootSignature(device,
+                                  {depth_table, compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, srv_static),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data),
+                                   compute::RootConstants(0, 99, 10),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 3, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 4, 0, volatile_data),
+                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5, 0, volatile_data)},
+                                  "check", error);
+  // The scene's characters and props (scene_gather.hlsl): its block table (written at its list's submission), the
+  // draw ring, the scenes' instances; the first slot, the slots and the copies' counter (build 51) in the work buffer.
+  gather_root_ = compute::MakeRootSignature(device,
+                                   {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
+                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, volatile_data),
+                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
+                                    compute::RootConstants(0, 0, 3),
+                                    compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data)},
+                                   "gather", error);
+  gather_pso_ = compute::MakePipeline(device, gather_root_, kSceneGather, sizeof(kSceneGather), "gather", error);
+  // The sections' albedo (section_albedo.hlsl): the slots to clear, the slots, the constants.
+  section_root_ = compute::MakeRootSignature(device,
+                                             {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 9, 0, volatile_data),
+                                              compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
+                                              compute::RootConstants(0, 99, 6)},
+                                             "section albedo", error);
+  section_reset_pso_ = section_root_ == nullptr ? nullptr
+                                                : compute::MakePipeline(device, section_root_, kSectionReset,
+                                                                        sizeof(kSectionReset), "section reset", error);
+  section_finalize_pso_ = section_root_ == nullptr
+                              ? nullptr
+                              : compute::MakePipeline(device, section_root_, kSectionFinalize,
+                                                      sizeof(kSectionFinalize), "section finalize", error);
+  instance_pso_ =
+      compute::MakePipeline(device, instance_root_, kGroupInstances, sizeof(kGroupInstances), "instances", error);
+  records_pso_ = records_root_ == nullptr ? nullptr
+                                          : compute::MakePipeline(device, records_root_, kMeshRecords,
+                                                                  sizeof(kMeshRecords), "records", error);
+  check_clear_ =
+      compute::MakePipeline(device, check_root_, kDepthCheckClear, sizeof(kDepthCheckClear), "check clear", error);
+  check_pso_ = compute::MakePipeline(device, check_root_, kDepthCheck, sizeof(kDepthCheck), "check", error);
+  check_sample_ =
+      compute::MakePipeline(device, check_root_, kDepthCheckSample, sizeof(kDepthCheckSample), "check sample", error);
+  if (instance_pso_ == nullptr || check_clear_ == nullptr || check_pso_ == nullptr || check_sample_ == nullptr ||
+      gather_pso_ == nullptr || section_reset_pso_ == nullptr || section_finalize_pso_ == nullptr)
+    return false;
+  // Our own command lists at the present: the check's, and the batches of kept draws no scene took.
+  if (!CreateOwnList(&check_own_, error) || !CreateOwnList(&batch_own_, error)) return false;
+  check_own_.list->SetName(L"FF7RT check list");  // build 3 (8): for GPU crash reports
+  batch_own_.list->SetName(L"FF7RT batch list");
+  copies_alloc_.Reset(kStatusBytes, copies_bytes_ - kStatusBytes);
+  work_alloc_.Reset(kStatusBytes, work_bytes_ - kStatusBytes);
+  soup_alloc_.Reset(0, soup_triangles_);
+  blas_alloc_.Reset(0, static_cast<uint32_t>(blas_bytes_));
+  scratch_alloc_.Reset(0, static_cast<uint32_t>(scratch_bytes_));
+  bulk_alloc_.Reset(0, kBulkBytes);
+  copy_words_.Reset(kStatusBytes / 4);
+  work_words_.Reset(kStatusBytes / 4);
+  slots_.assign(kSlots, Slot{});
+  for (auto& w : wants_) w = true;  // survey everything in the first frame
+  wants_[0] = false;
+  return true;
+}
+
+void Manager::Shutdown() {
+  std::lock_guard lock(mutex_);
+  for (auto& [queue, q] : queues_) compute::Release(q.fence);
+  queues_.clear();
+  for (IUnknown* p : {static_cast<IUnknown*>(copies_), static_cast<IUnknown*>(work_), static_cast<IUnknown*>(soup_),
+                      static_cast<IUnknown*>(soup_uv_), static_cast<IUnknown*>(masks_),
+                      static_cast<IUnknown*>(albedo_), static_cast<IUnknown*>(albedo_records_),
+                      static_cast<IUnknown*>(section_albedo_), static_cast<IUnknown*>(section_root_),
+                      static_cast<IUnknown*>(section_reset_pso_), static_cast<IUnknown*>(section_finalize_pso_),
+                      static_cast<IUnknown*>(records_), static_cast<IUnknown*>(records_pso_),
+                      static_cast<IUnknown*>(records_root_),
+                      static_cast<IUnknown*>(blas_), static_cast<IUnknown*>(scratch_),
+                      static_cast<IUnknown*>(survey_), static_cast<IUnknown*>(readback_),
+                      static_cast<IUnknown*>(bulk_), static_cast<IUnknown*>(upload_), static_cast<IUnknown*>(heap_),
+                      static_cast<IUnknown*>(instance_pso_), static_cast<IUnknown*>(instance_root_),
+                      static_cast<IUnknown*>(gather_pso_), static_cast<IUnknown*>(gather_root_),
+                      static_cast<IUnknown*>(check_pso_), static_cast<IUnknown*>(check_clear_),
+                      static_cast<IUnknown*>(check_root_), static_cast<IUnknown*>(timestamps_),
+                      static_cast<IUnknown*>(check_sample_), static_cast<IUnknown*>(check_frame_),
+                      static_cast<IUnknown*>(draw_instances_), static_cast<IUnknown*>(stage_),
+                      static_cast<IUnknown*>(batch_upload_),
+                      static_cast<IUnknown*>(scene_instances_), static_cast<IUnknown*>(scene_tables_),
+                      static_cast<IUnknown*>(scene_tlas_scratch_), static_cast<IUnknown*>(device5_)})
+    compute::Release(p);
+  for (ID3D12Resource*& t : scene_tlas_) {
+    compute::Release(t);
+    t = nullptr;
+  }
+  scene_instances_ = scene_tables_ = scene_tlas_scratch_ = nullptr;
+  scene_tables_bytes_ = nullptr;
+  for (Scene& sc : scenes_) sc = Scene{};
+  scene_next_ = 0;
+  free_table_regions_.clear();
+  check_region_ = kNoWord;
+  pending_check_ = PendingCheck{};
+  env_globals_ = 0;
+  draw_blocks_.clear();
+  kept_.clear();
+  kept_lists_.clear();
+  kept_spare_ = {};
+  stage_seen_.Clear();
+  draw_items_ = {};
+  batch_order_ = {};
+  batch_records_ = {};
+  batch_serials_ = {};
+  batch_groups_ = {};
+  scene_items_ = {};
+  for (Layout& l : layouts_) l = Layout{};
+  scene_serial_ = 0;
+  last_unfit_ = watch_from_ = watch_until_ = 0;
+  last_fit_record_ = ~0ull;
+  for (uint64_t& f : surveyed_) f = 0;
+  surveyed_next_ = 0;
+  newest_view_frame_ = 0;
+  view_frame_known_ = false;
+  draw_ring_next_ = 0;
+  stage_next_ = 0;
+  stage_lap_ = 0;
+  batch_upload_next_ = 0;
+  batch_upload_lap_ = 0;
+  ring_info_.clear();
+  pass_times_.Clear();
+  last_spike_check_ = 0;
+  next_submit_order_ = 0;
+  ready_slots_.clear();
+  bone_rows_.clear();
+  sections_.clear();
+  characters_.clear();
+  presents_since_sweep_ = 0;
+  draw_frames_ = 0;
+  occurrence_views_.clear();
+  draw_masks_.clear();
+  copies_ = work_ = soup_ = soup_uv_ = masks_ = albedo_ = albedo_records_ = section_albedo_ = records_ = blas_ = scratch_ = survey_ = readback_ = bulk_ = upload_ =
+      nullptr;
+  records_pso_ = nullptr;
+  records_root_ = nullptr;
+  heap_ = nullptr;
+  instance_pso_ = check_pso_ = check_clear_ = gather_pso_ = nullptr;
+  instance_root_ = check_root_ = gather_root_ = nullptr;
+  timestamps_ = nullptr;
+  check_sample_ = nullptr;
+  check_frame_ = nullptr;
+  draw_instances_ = nullptr;
+  stage_ = nullptr;
+  batch_upload_ = nullptr;
+  batch_upload_bytes_ = nullptr;
+  draws::Shutdown();
+  ReleaseOwnList(&check_own_);
+  ReleaseOwnList(&batch_own_);
+  device5_ = nullptr;
+  readback_bytes_ = bulk_bytes_ = upload_bytes_ = nullptr;
+  groups_.clear();
+  globals_.clear();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Record slots, timings, notes
+
+uint32_t Manager::AllocateSlot(Purpose purpose) {
+  for (uint32_t i = 0; i < kSlots; ++i) {
+    const uint32_t slot = (next_slot_ + i) % kSlots;
+    if (slots_[slot].state != SlotState::kFree) continue;
+    next_slot_ = (slot + 1) % kSlots;
+    slots_[slot].Reset();
+    slots_[slot].use = ++slot_uses_;
+    slots_[slot].state = SlotState::kRecorded;
+    slots_[slot].purpose = purpose;
+    slots_[slot].frame = frame_;
+    memset(readback_bytes_ + size_t{slot} * survey::kRecordStride, 0, survey::kRecordStride);  // not arrived = zeros
+    return slot;
+  }
+  ++stats_.no_slot;
+  return kSlots;
+}
+
+void Manager::Use(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, ListWork::State* state,
+                  ListWork::State wanted) {
+  if (*state == wanted) return;
+  if (*state != ListWork::State::kCommon) compute::Transition(list, resource, Native(*state), Native(wanted));
+  *state = wanted;  // from COMMON: promoted at its first use in this list
+}
+
+uint32_t Manager::Ticket() {
+  const uint32_t ticket = next_ticket_++;
+  if (next_ticket_ == 0) next_ticket_ = 1;  // a status word that was never used holds 0
+  return ticket;
+}
+
+uint32_t Manager::BeginTiming(ID3D12GraphicsCommandList* list) {
+  if (timestamps_ == nullptr) return kNoWord;
+  const uint32_t query = 2 * next_query_;
+  next_query_ = (next_query_ + 1) % kQueryPairs;
+  list->EndQuery(timestamps_, D3D12_QUERY_TYPE_TIMESTAMP, query);
+  return query;
+}
+
+void Manager::EndTiming(ID3D12GraphicsCommandList* list, ListWork* work, uint32_t query, uint8_t kind) {
+  if (query == kNoWord) return;
+  list->EndQuery(timestamps_, D3D12_QUERY_TYPE_TIMESTAMP, query + 1);
+  work->timings.push_back({query, kind});
+}
+
+void Manager::Note(const std::string& line) {
+  if (notes_.size() < kNotesPerWindow)
+    notes_.push_back(line);
+  else
+    ++notes_dropped_;
+}
+
+// Build 3 (7b): a sun's pass's GPU time as its record comes back. A spike (PassTimes) is noted with the capture's state
+// and starts a check now (at most one in kSpikeCheckFrames), so that the check samples the frames of the spike.
+void Manager::SunPassTimed(double ms, uint64_t frame) {
+  if (!pass_times_.Add(ms)) return;
+  ++stats_.pass_spikes;
+  const bool start = settings_.spike_checks && !check_wanted_ && !check_recorded_ && !pending_check_.sampled &&
+                     (last_spike_check_ == 0 || frame_ - last_spike_check_ >= kSpikeCheckFrames);
+  if (start) {
+    check_wanted_ = true;
+    last_spike_check_ = frame_;
+    ++stats_.spike_checks;
+  }
+  if (spike_notes_ >= kSpikeNotesPerWindow) return;
+  ++spike_notes_;
+  uint32_t in_use = 0, building = 0;
+  for (const auto& [fp, g] : groups_) {
+    in_use += g.active.stage == Stage::kComplete;
+    building += g.next.stage != Stage::kNone;
+  }
+  const Scene& last = scenes_[(scene_next_ + kSceneRegions - 1) % kSceneRegions];
+  char line[400];
+  snprintf(line, sizeof(line),
+           "Spike: the sun's pass took %.2f ms in our frame %llu, the recent passes' median %.2f ms; %s. The capture "
+           "then: %zu groups (%u in use, %u building), the last scene %u environment and %u character and prop "
+           "instances.",
+           ms, static_cast<unsigned long long>(frame), pass_times_.median(),
+           start ? "a check started" : "no check (one in flight or lately)", groups_.size(), in_use, building,
+           last.environment, last.draws);
+  Note(line);
+}
+
+const char* Manager::PathName(uint8_t path) {
+  switch (path) {
+    case kPathSun: return "in the batch at a sun's draw";
+    case kPathPresent: return "in a batch at a present";
+    case kPathCheck: return "in a check's own batch";
+    default: return "in its own list";
+  }
+}
+
+// A draw ring instance as its batch wrote it (build 3 (7)), and its section now.
+std::string Manager::DescribeRing(const RingInfo& r) const {
+  if (r.key == 0) return "an instance no batch wrote";
+  char line[320];
+  if (r.character == 2) {  // build 3 (5d): a character's BLAS
+    const auto c = characters_.find(r.key);
+    snprintf(line, sizeof(line),
+             "a character (its key %016llx) of %u section%s and %u triangles, %s %s, our frame %llu, from list %llu "
+             "(%s)",
+             static_cast<unsigned long long>(r.key), c != characters_.end() ? c->second.sections : 0u,
+             c != characters_.end() && c->second.sections == 1 ? "" : "s", r.triangles,
+             r.work == 0 ? "kept" : r.work == 1 ? "refit" : "built", PathName(r.path),
+             static_cast<unsigned long long>(r.frame), static_cast<unsigned long long>(r.serial),
+             c == characters_.end() ? "dropped since"
+                                    : ("built in our frame " + std::to_string(c->second.built)).c_str());
+    return line;
+  }
+  const auto s = sections_.find(r.key);
+  snprintf(line, sizeof(line), "a %s's section %016llx of %u triangles, %s %s, our frame %llu, from list %llu (%s)",
+           r.character ? "character" : "prop", static_cast<unsigned long long>(r.key), r.triangles,
+           r.work == 0 ? "kept" : r.work == 1 ? "refit" : "built", PathName(r.path),
+           static_cast<unsigned long long>(r.frame), static_cast<unsigned long long>(r.serial),
+           s == sections_.end() ? "dropped since"
+                                : ("built in our frame " + std::to_string(s->second.built)).c_str());
+  return line;
+}
+
+std::vector<Manager::NamedBuffer> Manager::NamedBuffers() const {
+  std::vector<NamedBuffer> named;
+  const auto add = [&](ID3D12Resource* r, const wchar_t* name) {
+    if (r != nullptr) named.push_back({r, name});
+  };
+  add(copies_, L"FF7RT copies");
+  add(work_, L"FF7RT work");
+  add(soup_, L"FF7RT soup");
+  add(soup_uv_, L"FF7RT soup UVs");
+  add(masks_, L"FF7RT masks");
+  add(albedo_, L"FF7RT albedo tiles");
+  add(albedo_records_, L"FF7RT albedo records");
+  add(section_albedo_, L"FF7RT section albedo");
+  add(records_, L"FF7RT mesh records");
+  add(blas_, L"FF7RT BLAS pool");
+  add(scratch_, L"FF7RT BLAS scratch");
+  add(survey_, L"FF7RT survey records");
+  add(readback_, L"FF7RT readback");
+  add(bulk_, L"FF7RT bulk readback");
+  add(upload_, L"FF7RT upload");
+  add(draw_instances_, L"FF7RT draw ring");
+  add(stage_, L"FF7RT staging ring");
+  add(batch_upload_, L"FF7RT batch upload");
+  add(scene_instances_, L"FF7RT scene instances");
+  add(scene_tables_, L"FF7RT scene tables");
+  for (ID3D12Resource* t : scene_tlas_) add(t, L"FF7RT scene TLAS");
+  add(scene_tlas_scratch_, L"FF7RT scene TLAS scratch");
+  add(check_frame_, L"FF7RT check frame");
+  return named;
+}
+
+std::string Manager::DescribeAddress(D3D12_GPU_VIRTUAL_ADDRESS va) {
+  const auto narrow = [](const wchar_t* w) {
+    std::string s;
+    for (; *w != 0; ++w) s += static_cast<char>(*w);
+    return s;
+  };
+  const auto hex = [](uint64_t v) {
+    char t[24];
+    snprintf(t, sizeof(t), "0x%llx", static_cast<unsigned long long>(v));
+    return std::string(t);
+  };
+  std::string past;
+  uint64_t past_by = ~uint64_t{0};
+  for (const NamedBuffer& b : NamedBuffers()) {
+    const uint64_t base = b.resource->GetGPUVirtualAddress(), size = b.resource->GetDesc().Width;
+    if (va >= base + size) {
+      if (va - (base + size) < past_by) {
+        past_by = va - (base + size);
+        past = narrow(b.name);
+      }
+      continue;
+    }
+    if (va < base) continue;
+    const uint64_t offset = va - base;
+    std::string text = "in " + narrow(b.name) + " at " + hex(offset) + " of " + hex(size);
+    if (b.resource != blas_ && b.resource != soup_ && b.resource != soup_uv_) return text;
+    // Whose range: the lock, if it comes within a second (the device is gone; a thread may hold it).
+    std::unique_lock lock(mutex_, std::defer_lock);
+    for (int i = 0; i < 100 && !lock.try_lock(); ++i) Sleep(10);
+    if (!lock.owns_lock()) return text + " (its owner not looked up: the capture was busy)";
+    const bool in_blas = b.resource == blas_;
+    const uint64_t at = in_blas ? offset : offset / (b.resource == soup_ ? 36 : 12);  // bytes, or a soup triangle
+    const auto within = [&](const Range& r) {
+      return r.bytes != 0 && at >= r.offset && at < uint64_t{r.offset} + r.bytes;
+    };
+    for (const auto& [fingerprint, g] : groups_)
+      for (const Generation* gen : {&g.active, &g.next}) {
+        const char* which = gen == &g.active ? "in use" : "being built";
+        for (size_t p = 0; in_blas && p < gen->blas.size(); ++p)
+          if (within(gen->blas[p]))
+            return text + ": the BLAS of environment group " + hex(fingerprint) + "'s generation " +
+                   std::to_string(gen->serial) + " (" + which + "), prefab " + std::to_string(p);
+        if (!in_blas && within(gen->soup))
+          return text + ": environment group " + hex(fingerprint) + "'s generation " + std::to_string(gen->serial) +
+                 " (" + which + "), its triangle " + std::to_string(at - gen->soup.offset);
+      }
+    for (const auto& [key, c] : characters_)
+      if (in_blas && (within(c.blas) || within(c.prior)))
+        return text + ": " + (within(c.blas) ? "the BLAS" : "the prior BLAS") + " of a character (its key " + hex(key) +
+               ", " + std::to_string(c.sections) + " sections, built in our frame " + std::to_string(c.built) + ")";
+    for (const auto& [key, s] : sections_) {
+      if (in_blas && (within(s.blas) || within(s.prior)))
+        return text + ": " + (within(s.blas) ? "the BLAS" : "the prior BLAS") + " of section " + hex(key) + " (" +
+               std::to_string(s.triangles) + " triangles, built in our frame " + std::to_string(s.built) + ")";
+      if (!in_blas && within(s.soup))
+        return text + ": section " + hex(key) + "'s triangle " + std::to_string(at - s.soup.offset);
+    }
+    return text + ": no live owner (a freed range)";
+  }
+  return past.empty() ? "not in a buffer of ours"
+                      : "not in a buffer of ours (" + hex(past_by) + " bytes past the end of " + past + ")";
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Our own command lists at a present, and a list's readbacks
+
+bool Manager::CreateOwnList(OwnList* own, std::string* error) {
+  for (ID3D12CommandAllocator*& allocator : own->allocators)
+    if (FAILED(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))) {
+      *error = "our command allocators could not be created";
+      return false;
+    }
+  ID3D12GraphicsCommandList* list = nullptr;
+  if (FAILED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, own->allocators[0], nullptr,
+                                        IID_PPV_ARGS(&list))) ||
+      FAILED(list->QueryInterface(IID_PPV_ARGS(&own->list)))) {
+    compute::Release(list);
+    *error = "our command list could not be created";
+    return false;
+  }
+  list->Release();
+  own->list->Close();
+  return true;
+}
+
+void Manager::ReleaseOwnList(OwnList* own) {
+  compute::Release(own->list);
+  for (ID3D12CommandAllocator* allocator : own->allocators) compute::Release(allocator);
+  *own = OwnList{};
+}
+
+ID3D12GraphicsCommandList4* Manager::OpenOwnList(OwnList* own, ID3D12CommandQueue* queue) {
+  if (own->list == nullptr || queue == nullptr) return nullptr;
+  const uint32_t a = own->next;
+  if (own->queues[a] != nullptr) {  // its last list still on the GPU
+    const auto q = queues_.find(own->queues[a]);
+    if (q != queues_.end() && q->second.fence->GetCompletedValue() < own->values[a]) return nullptr;
+  }
+  Queue& q = queues_[queue];
+  if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
+  if (q.fence == nullptr && FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence))))
+    return nullptr;
+  if (FAILED(own->allocators[a]->Reset()) || FAILED(own->list->Reset(own->allocators[a], nullptr))) return nullptr;
+  return own->list;
+}
+
+bool Manager::SubmitOwnList(OwnList* own, ID3D12CommandQueue* queue, ListWork* work) {
+  RecordReadbacks(own->list, work);
+  ReturnToCommon(own->list, work);
+  if (FAILED(own->list->Close())) {
+    ResetLocked(work);  // the slots, their readbacks, a scene's table region
+    return false;
+  }
+  ID3D12CommandList* lists[] = {own->list};
+  queue->ExecuteCommandLists(1, lists);
+  Queue& q = queues_[queue];
+  for (const uint32_t r : work->records) {
+    slots_[r].state = SlotState::kSubmitted;
+    slots_[r].queue = queue;
+    q.submitted.push_back(r);
+  }
+  const uint32_t a = own->next;
+  own->queues[a] = queue;
+  own->values[a] = q.value + 1;  // signalled at this present
+  own->next = (a + 1) % kOwnAllocators;
+  return true;
+}
+
+void Manager::RecordReadbacks(ID3D12GraphicsCommandList* list, ListWork* work) {
+  if (work->records.empty()) return;
+  Slot& first = slots_[work->records[0]];
+  for (size_t i = 0; i < work->timings.size() && i < kMaxTimings; ++i) {
+    list->ResolveQueryData(timestamps_, D3D12_QUERY_TYPE_TIMESTAMP, work->timings[i].first, 2, readback_,
+                           uint64_t{work->records[0]} * survey::kRecordStride + kTimingOffset + 16 * i);
+    first.timing_kinds.push_back(work->timings[i].second);
+  }
+  Use(list, survey_, &work->survey, ListWork::State::kCopySource);
+  for (const uint32_t slot : work->records)
+    list->CopyBufferRegion(readback_, uint64_t{slot} * survey::kRecordStride, survey_,
+                           uint64_t{slot} * survey::kRecordStride, survey::kRecordBytes);
+  for (const uint32_t slot : work->records) {
+    for (const Bulk& b : slots_[slot].bulk) {
+      const bool from_copies = b.what == Bulk::What::kPrefabs;
+      ID3D12Resource* source = from_copies ? copies_ : work_;
+      Use(list, source, from_copies ? &work->copies : &work->work, ListWork::State::kCopySource);
+      list->CopyBufferRegion(bulk_, b.readback.offset, source, b.source_offset, b.readback.bytes);
+    }
+  }
+}
+
+bool Manager::AddBulk(uint32_t slot, Bulk::What what, uint64_t fingerprint, uint32_t serial, const Range& source) {
+  Range readback;
+  if (source.bytes == 0 || !bulk_alloc_.Allocate(source.bytes, &readback)) return false;
+  Bulk b;
+  b.what = what;
+  b.fingerprint = fingerprint;
+  b.serial = serial;
+  b.source_offset = source.offset;
+  b.readback = {readback.offset, source.bytes};
+  slots_[slot].bulk.push_back(b);
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A list's close, submission and reset
+
+void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
+  std::unique_lock lock(mutex_);
+  if (readback_bytes_ == nullptr) return;
+  ID3D12Resource* stage_res = stage_;
+  ID3D12Resource* masks_res = masks_;
+  {
+    const CpuTimer cpu(&stats_.cpu_ns[kCpuClose]);
+    // 1. The base pass surveys, with the building generations' size and decode requests (when they or the survey of
+    // every dispatch are due; for the other work below a close is enough).
+    ID3D12DescriptorHeap* bound = nullptr;
+    uint32_t timing = kNoWord;
+    for (size_t b = 0; base_surveys_ && b < work->bases.size(); ++b) {
+      const ListWork::Base& base = work->bases[b];
+      const uint32_t slot = AllocateSlot(Purpose::kSurvey);
+      if (slot == kSlots) break;
+      if (timing == kNoWord) timing = BeginTiming(list);
+      Slot& s = slots_[slot];
+      s.kind = base.game.kind;
+      s.texcoords = base.game.texcoords;
+      uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
+      uint32_t max_meshes = 0, max_entries = 0;
+      for (auto& [fp, g] : groups_) {
+        Generation& n = g.next;
+        const survey::DecodeRequest* r = n.stage == Stage::kSize && n.size.mode == 1     ? &n.size
+                                         : n.stage == Stage::kDecode && n.decode.mode == 2 ? &n.decode
+                                                                                           : nullptr;
+        if (r == nullptr || s.requests.size() == survey::kMaxRequests) continue;
+        // A shadow mesh pass takes a request the base pass has not served for kShadowAfterFrames, and without texture
+        // coordinates a decode only once it has waited stuck_frames for a dispatch with them; the generation is then
+        // UV-less (built again when a pass with them finds it in use).
+        if (base.game.kind == PassKind::kShadowMesh) {
+          if (frame_ - n.since < kShadowAfterFrames) continue;
+          if (r->mode == 2 && !base.game.texcoords) {
+            if (frame_ - n.since < settings_.stuck_frames) continue;
+            n.uv_less = true;
+          }
+        }
+        // A size goes in only with the read of its triangle counts (read in the same list, after it).
+        if (r->mode == 1 &&
+            !AddBulk(slot, Bulk::What::kTriangles, fp, n.serial, {n.mesh_triangles.offset, 4 * r->mesh_count}))
+          continue;
+        survey::WriteDecodeRequest(requests + s.requests.size() * survey::kRequestBytes, *r);
+        s.requests.push_back({fp, r->ticket});
+        if (r->mode == 1)
+          max_meshes = std::max(max_meshes, r->mesh_count);
+        else
+          max_entries = std::max(max_entries, r->entry_count);
+      }
+      if (base.heap != bound) {
+        ID3D12DescriptorHeap* heaps[] = {base.heap};
+        list->SetDescriptorHeaps(1, heaps);
+        bound = base.heap;
+      }
+      Use(list, survey_, &work->survey, ListWork::State::kUav);
+      Use(list, work_, &work->work, ListWork::State::kUav);
+      if (!s.requests.empty()) {
+        Use(list, soup_, &work->soup, ListWork::State::kUav);
+        Use(list, soup_uv_, &work->soup_uv, ListWork::State::kUav);
+      }
+      survey::Outputs out;
+      out.survey = survey_->GetGPUVirtualAddress();
+      out.survey_offset = slot * survey::kRecordStride;
+      out.arena = work_->GetGPUVirtualAddress();
+      out.arena_bytes = work_bytes_;
+      out.requests = upload_->GetGPUVirtualAddress() + uint64_t{slot} * kRequestRegion;
+      out.request_count = static_cast<uint32_t>(s.requests.size());
+      if (!s.requests.empty()) {
+        out.soup = soup_->GetGPUVirtualAddress();
+        out.soup_uv = soup_uv_->GetGPUVirtualAddress();
+        out.soup_triangles = soup_triangles_;
+        out.max_meshes = max_meshes;
+        out.max_entries = max_entries;
+        Use(list, copies_, &work->copies, ListWork::State::kRead);  // the requests' cull data (build 3 (7c))
+        out.copies = copies_->GetGPUVirtualAddress();
+        out.copies_bytes = copies_bytes_;
+      }
+      survey::Record(list, base.game, out);
+      work->records.push_back(slot);
+      ++stats_.surveys[Index(base.game.kind)];
+    }
+    EndTiming(list, work, timing, kBaseSurveys);
+    RecordCaptures(list, work, CaptureKind::kMasks);
+    work->masked.clear();
+    RecordCaptures(list, work, CaptureKind::kAlbedo);
+    work->materials.clear();
+    RecordRecords(list, work);
+    // 2. Cuts due; prefab reads due (read with the records below).
+    timing = kNoWord;
+    uint32_t read_slot = kSlots;
+    for (auto& [fp, g] : groups_) {
+      if (CopiesDone(g) && g.next.stage == Stage::kCopying) {
+        if (timing == kNoWord) timing = BeginTiming(list);
+        RecordCut(list, g, work);
+      }
+      if (!g.copy[kC].done || g.prefabs_requested) continue;
+      if (g.counts[kC][1] == 0) {  // no prefabs
+        g.prefabs_requested = g.prefabs_known = true;
+        g.lod_prefabs = false;
+        g.prefabs.clear();
+        continue;
+      }
+      if (read_slot == kSlots) {
+        read_slot = AllocateSlot(Purpose::kSurvey);  // a record with no survey: kind none
+        if (read_slot == kSlots) continue;
+        work->records.push_back(read_slot);
+      }
+      if (AddBulk(read_slot, Bulk::What::kPrefabs, fp, 0, {g.copies[kC][1].offset, g.counts[kC][1] * 144}))
+        g.prefabs_requested = true;
+    }
+    EndTiming(list, work, timing, kCuts);
+    // 3. BLAS builds due; stage draws prep (deduplicate + allocate staging slots under mutex_).
+    RecordBlas(list, work);
+    if (!work->draws.empty()) StageDrawsPrep(work);
+  }
+  // Record the staging GPU dispatches unlocked (100% thread-private to `list` and `work`), avoiding cross-thread lock
+  // contention across Unreal's parallel command-list recording workers.
+  if (!work->draws.empty() || !work->stage_masks.empty()) {
+    lock.unlock();
+    StageDrawsRecord(list, work, stage_res, masks_res);
+    lock.lock();
+    if (readback_bytes_ == nullptr) return;
+  }
+  {
+    const CpuTimer cpu(&stats_.cpu_ns[kCpuClose]);
+    if (!work->draws.empty()) {
+      const uint64_t key = work->draws.front().view_key;
+      bool recorded = key == 0;
+      for (const Scene& sc : scenes_) recorded = recorded || sc.view_key == key;
+      if (recorded) {
+        ++stats_.draw_lists_in_place;
+        ProcessDraws(list, work);
+      } else {
+        KeepDraws(work);
+      }
+    }
+    // 4. The check's sample.
+    // The sample only in a frame whose characters and props are being recorded, the non-casters too, in every list of
+    // it: wanted since a present (the check is asked for between presents) and of a frame index at least
+    // check_first_frame_ (lists of the frames before may have closed before the request). Frames not known: as soon as
+    // draws are wanted.
+    const uint32_t sample_frame = work->depth.view_frame;
+    const bool frame_ok = sample_frame == kNoWord || !view_frame_known_ ||
+                          (check_first_frame_ != kNoWord &&
+                           static_cast<int32_t>(sample_frame - check_first_frame_) >= 0);
+    if (check_wanted_ && !check_recorded_ && draws_wanted_ && frame_ok && work->depth.depth != nullptr &&
+        work->depth.view != 0 && work->depth.globals != 0) {
+      if (work->depth_touched)
+        ++stats_.check_skipped_touched;
+      else
+        RecordSample(list, work);
+    }
+    work->bases.clear();
+    // 5. Readbacks: the timings into the list's first record, the records, then the range reads.
+    RecordReadbacks(list, work);
+  }
+  lock.unlock();
+  ReturnToCommon(list, work);
+}
+
+// Build 3 (5b): the list's draws kept for its view's batch, under a serial of the list's own.
+void Manager::KeepDraws(ListWork* work) {
+  const uint64_t key = work->draws.front().view_key;
+  auto k = std::find_if(kept_.begin(), kept_.end(), [&](const KeptDraws& x) { return x.view_key == key; });
+  if (k == kept_.end()) {
+    if (kept_.size() >= kMaxKeptViews) {  // the oldest view's never taken
+      stats_.draws_kept_dropped += kept_.front().draws.size();
+      RecycleKept(kept_.front());
+      kept_.erase(kept_.begin());
+    }
+    KeptDraws fresh;
+    fresh.view_key = key;
+    fresh.view_frame = work->draws.front().view_frame;
+    fresh.kept = frame_;
+    if (!kept_spare_.empty()) {  // a view's vectors from before, with their storage (build 3 (5f))
+      fresh.draws.swap(kept_spare_.back().draws);
+      fresh.serials.swap(kept_spare_.back().serials);
+      fresh.submitted_characters = std::move(kept_spare_.back().submitted_characters);
+      kept_spare_.pop_back();
+    }
+    kept_.push_back(std::move(fresh));
+    k = kept_.end() - 1;
+  }
+  const uint64_t serial = ++list_serial_;
+  work->kept_serial = serial;
+  work->draw_view_key = key;
+  work->draw_view_frame = work->draws.front().view_frame;
+  kept_lists_[serial] = {frame_, kNoFrame, static_cast<uint32_t>(work->draws.size()), nullptr};
+  for (DrawRecord& r : work->draws) {
+    k->draws.push_back(std::move(r));
+    k->serials.push_back(serial);
+  }
+  stats_.draws_kept += work->draws.size();
+  work->draws.clear();
+}
+
+// Build 3 (5f): a view's kept draws taken or dropped: its vectors, emptied, go to the spares (a few at most).
+void Manager::RecycleKept(KeptDraws& k) {
+  if (kept_spare_.size() >= kMaxKeptViews) return;
+  KeptDraws spare;
+  k.draws.clear();
+  k.serials.clear();
+  k.submitted_characters.Clear();
+  spare.draws.swap(k.draws);
+  spare.serials.swap(k.serials);
+  spare.submitted_characters = std::move(k.submitted_characters);
+  kept_spare_.push_back(std::move(spare));
+}
+
+void Manager::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work) {
+  const std::pair<ID3D12Resource*, ListWork::State*> tracked[] = {
+      {survey_, &work->survey},          {copies_, &work->copies},
+      {work_, &work->work},              {soup_, &work->soup},
+      {soup_uv_, &work->soup_uv},        {masks_, &work->masks},
+      {records_, &work->mesh_records},   {albedo_, &work->albedo},
+      {albedo_records_, &work->albedo_records}, {section_albedo_, &work->sections},
+      {scene_instances_, &work->scene_instances}, {draw_instances_, &work->draw_instances},
+      {stage_, &work->stage}};
+  D3D12_RESOURCE_BARRIER barriers[std::size(tracked)] = {};
+  UINT count = 0;
+  for (const auto& [resource, state] : tracked) {
+    if (resource == nullptr || *state == ListWork::State::kCommon) continue;
+    D3D12_RESOURCE_BARRIER& b = barriers[count++];
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = resource;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b.Transition.StateBefore = Native(*state);
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+    *state = ListWork::State::kCommon;
+  }
+  if (count != 0) list->ResourceBarrier(count, barriers);
+}
+
+void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
+  std::lock_guard lock(mutex_);
+  const CpuTimer cpu(&stats_.cpu_ns[kCpuSubmit]);
+  // Stage 2, frames and views by the View's contents: the scenes recorded in this list take their characters and props
+  // now (build 3 (2)), before the GPU runs it: those of the lists of their view submitted so far, which run before it
+  // on the queue, whenever they were recorded (Unreal may record the lighting before it submits a frame's character
+  // lists, session 15), in this list's own batch at the sun's draw (build 3 (5b)) or in themselves; not this list's
+  // own draws, whose instances are written at its close, after its sun's draw.
+  for (uint32_t r = 0; r < kSceneRegions; ++r) {
+    const Scene& sc = scenes_[r];
+    if (!sc.filled && sc.record < kSlots && slots_[sc.record].use == sc.record_use &&
+        std::find(work->records.begin(), work->records.end(), sc.record) != work->records.end())
+      FillScene(r);
+  }
+  // Then this list's characters and props with their view, for the scenes of that view submitted later (built at a
+  // sun's draw, or by the check); the newest View frame index submitted (the check's: is its frame's sun's draw past?);
+  // the base pass's $Globals (the environment's origin); the queue of the check's sample.
+  const auto newer = [&](uint32_t f) {
+    if (f == kNoWord) return;
+    if (!view_frame_known_ || static_cast<int32_t>(f - newest_view_frame_) > 0) newest_view_frame_ = f;
+    view_frame_known_ = true;
+  };
+  newer(work->depth.view_frame);
+  // A list of the view of a scene whose list is submitted already runs after it, not in it: late, noted.
+  const auto late = [&](uint32_t count, const char* what) {
+    for (const Scene& sc : scenes_) {
+      if (sc.view_key != work->draw_view_key || !sc.filled) continue;
+      ++stats_.late_draw_lists;
+      if (late_notes_ < kLateNotesPerWindow) {  // what it is, to find why
+        ++late_notes_;
+        char line[400];
+        snprintf(line, sizeof(line),
+                 "Late list: %u character and prop %s of frame %u (%s), submitted after its view's scene's list "
+                 "(%llu presents after the scene was recorded, with %u of them); the newest frame index submitted %u.",
+                 count, what, work->draw_view_frame,
+                 work->depth.globals != 0 ? "with a base pass dispatch" : "no base pass dispatch",
+                 static_cast<unsigned long long>(frame_ - sc.built), sc.draws, newest_view_frame_);
+        Note(line);
+      }
+    }
+  };
+  if (work->draw_count != 0 && work->draw_view_key != 0) {  // processed in itself: its block, now submitted
+    newer(work->draw_view_frame);
+    late(work->draw_count, "instances");
+    draw_blocks_.push_back({work->draw_first, work->draw_count, work->draw_view_key, frame_, 0, frame_});
+  }
+  if (work->kept_serial != 0) {  // kept for its view's batch (build 3 (5b)): its batch's blocks join scenes from now
+    newer(work->draw_view_frame);
+    const auto kl = kept_lists_.find(work->kept_serial);
+    if (kl != kept_lists_.end()) {
+      kl->second.submitted = frame_;
+      kl->second.queue = queue;
+      late(kl->second.draws, "draws (kept for the batch)");
+    }
+    for (KeptDraws& k : kept_) {
+      if (k.view_key != work->draw_view_key) continue;
+      for (size_t i = 0; i < k.draws.size(); ++i) {
+        if (k.serials[i] != work->kept_serial) continue;
+        const DrawRecord& d = k.draws[i];
+        if (d.skinned && d.primitive != 0 && d.stage != DrawRecord::kNoStage)
+          k.submitted_characters.Insert((d.primitive * 0x9E3779B97F4A7C15ull) ^ d.section);
+      }
+      break;
+    }
+    for (DrawBlock& b : draw_blocks_)
+      if (b.serial == work->kept_serial && b.submitted == kNoFrame) b.submitted = frame_;
+  }
+  std::erase_if(draw_blocks_, [&](const DrawBlock& b) { return frame_ - b.made >= kDrawBlockPresents; });
+  if (draw_blocks_.size() > kMaxDrawBlocks)
+    draw_blocks_.erase(draw_blocks_.begin(), draw_blocks_.begin() + (draw_blocks_.size() - kMaxDrawBlocks));
+  if (work->depth.globals != 0) env_globals_ = work->depth.globals;
+  if (work->check_sampled && pending_check_.sampled) {
+    pending_check_.queue = queue;
+    pending_check_.submitted_frame = frame_;
+  }
+  if (!work->records.empty()) {
+    Queue& q = queues_[queue];
+    if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
+    if (q.fence == nullptr && FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence)))) {
+      for (const uint32_t slot : work->records) slots_[slot].state = SlotState::kFree;
+    } else {
+      for (const uint32_t slot : work->records) {
+        slots_[slot].state = SlotState::kSubmitted;
+        slots_[slot].queue = queue;
+        slots_[slot].submit_order = next_submit_order_++;
+        q.submitted.push_back(slot);
+      }
+    }
+  }
+  work->Clear();
+}
+
+void Manager::AtReset(ListWork* work) {
+  std::lock_guard lock(mutex_);
+  ResetLocked(work);
+}
+
+// The work of a list that will not run (reset or destroyed without being submitted, never submitted, or our own list
+// that failed): its records freed, and what it would have done planned again.
+void Manager::ResetLocked(ListWork* work) {
+  if (work->check_sampled && pending_check_.sampled) {  // its sample never runs
+    pending_check_ = PendingCheck{};
+    check_recorded_ = false;
+  }
+  if (work->kept_serial != 0) {  // its kept draws are of no frame now (blocks a batch made of them never join a scene)
+    for (KeptDraws& k : kept_) {
+      size_t out = 0;
+      for (size_t i = 0; i < k.draws.size(); ++i) {
+        if (k.serials[i] == work->kept_serial) {
+          ++stats_.draws_kept_dropped;
+          continue;
+        }
+        if (out != i) {
+          k.draws[out] = std::move(k.draws[i]);
+          k.serials[out] = k.serials[i];
+        }
+        ++out;
+      }
+      k.draws.resize(out);
+      k.serials.resize(out);
+    }
+    kept_lists_.erase(work->kept_serial);
+  }
+  for (const uint32_t slot : work->records) {
+    Slot& s = slots_[slot];
+    if (s.state != SlotState::kRecorded) continue;
+    // Work that will not run: record it again later.
+    if (s.purpose == Purpose::kCut) {
+      const auto it = groups_.find(s.fingerprint);
+      if (it != groups_.end() && it->second.next.serial == s.serial && it->second.next.stage == Stage::kCut)
+        Enter(it->second.next, Stage::kCopying);
+    } else if (s.purpose == Purpose::kBlas) {
+      for (const Range& r : s.scratch) scratch_alloc_.FreeNow(r);
+      for (const BlasBuild& b : s.builds) {
+        const auto it = groups_.find(b.fingerprint);
+        if (it == groups_.end()) continue;
+        Generation& n = it->second.next;
+        if (n.serial != b.serial || b.prefab >= n.prefabs.size() || n.prefabs[b.prefab] != PrefabState::kRecorded)
+          continue;
+        blas_alloc_.Free(n.blas[b.prefab], frame_);
+        n.blas[b.prefab] = Range{};
+        n.blas_addresses[b.prefab] = 0;
+        n.prefabs[b.prefab] = PrefabState::kWanted;
+        ++n.unrecorded;
+        n.cursor = std::min(n.cursor, b.prefab);
+      }
+    } else if (s.purpose == Purpose::kCheck) {
+      check_recorded_ = false;
+    } else if (s.purpose == Purpose::kDraws) {
+      // The BLASes it built never were: those sections go back to the BLAS before (refit by the other lists
+      // meanwhile), or are built when next drawn.
+      for (const uint64_t key : s.sections) {
+        const auto it = sections_.find(key);
+        if (it == sections_.end() || it->second.build_slot != slot || it->second.build_use != s.use) continue;
+        Section& sec = it->second;
+        if (sec.prior.bytes != 0) {
+          blas_alloc_.FreeNow(sec.blas);  // never built: its list never ran, no other list took it
+          sec.blas = sec.prior;
+          sec.prior = Range{};
+          sec.opaque = sec.prior_opaque;
+          sec.triangles = sec.prior_triangles;
+        } else {
+          sec.built = 0;
+        }
+        sec.build_slot = kNoWord;
+      }
+      for (const uint64_t key : s.characters) {  // build 3 (5d): as the sections'
+        const auto it = characters_.find(key);
+        if (it == characters_.end() || it->second.build_slot != slot || it->second.build_use != s.use) continue;
+        Character& c = it->second;
+        if (c.prior.bytes != 0) {
+          blas_alloc_.FreeNow(c.blas);
+          c.blas = c.prior;
+          c.prior = Range{};
+          c.signature = c.prior_signature;
+          c.prebuild_signature = 0;  // asked again for the shape it has
+        } else {
+          c.built = 0;
+        }
+        c.build_slot = kNoWord;
+      }
+    } else if (s.purpose == Purpose::kScene) {
+      if (s.table_region != kNoWord) free_table_regions_.push_back(s.table_region);  // the GPU never read it
+      for (Scene& sc : scenes_)
+        if (sc.record == slot && sc.record_use == s.use) sc = Scene{};  // never built
+    }
+    for (const Bulk& b : s.bulk) {
+      bulk_alloc_.FreeNow(b.readback);  // never copied into
+      if (b.what == Bulk::What::kMaskList || b.what == Bulk::What::kAlbedoList) {
+        const auto it = groups_.find(b.fingerprint);
+        const CaptureKind kind = b.what == Bulk::What::kMaskList ? CaptureKind::kMasks : CaptureKind::kAlbedo;
+        if (it != groups_.end() &&
+            (kind == CaptureKind::kMasks ? it->second.masks : it->second.albedo).round.ticket == b.serial)
+          EndRound(it->second, kind, nullptr);
+      }
+      if (b.what == Bulk::What::kPrefabs) {
+        const auto it = groups_.find(b.fingerprint);
+        if (it != groups_.end() && !it->second.prefabs_known) it->second.prefabs_requested = false;
+      }
+    }
+    s.Reset();
+  }
+  work->Clear();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Readbacks
+
+void Manager::Process(uint32_t slot) {
+  Slot& s = slots_[slot];
+  const uint8_t* bytes = readback_bytes_ + size_t{slot} * survey::kRecordStride;
+  ++stats_.processed;
+  survey::SurveyRecord record;
+  bool record_ok = false;
+  switch (s.purpose) {
+    case Purpose::kSurvey:
+      if (s.kind != PassKind::kNone) {
+        record_ok = survey::Parse(bytes, static_cast<uint32_t>(s.requests.size()), &record) && record.kind == s.kind;
+        if (record_ok)
+          ProcessSurvey(s, record);
+        else
+          ++stats_.stale;
+      }
+      break;
+    case Purpose::kCut: ProcessCut(slot, s, bytes); break;
+    case Purpose::kBlas: ProcessBlas(s); break;
+    case Purpose::kCheck: ProcessCheck(slot, s, bytes); break;
+    case Purpose::kScene:
+      if (s.table_region != kNoWord) free_table_regions_.push_back(s.table_region);
+      // Build 3 (7b): per group, its control points placed nowhere for not being a rigid placement; named.
+      for (const Bulk& b : s.bulk) {
+        if (b.what == Bulk::What::kSceneCopies && b.readback.bytes >= 4) {  // build 51: copies left out of the scene
+          memcpy(&last_scene_copies_, bulk_bytes_ + b.readback.offset, 4);
+          stats_.scene_copies += last_scene_copies_;
+          ++stats_.scenes_counted;
+          continue;
+        }
+        if (b.what != Bulk::What::kGroupGuards) continue;
+        for (size_t k = 0; k < s.guard_groups.size() && (k + 1) * 4 <= b.readback.bytes; ++k) {
+          uint32_t count = 0;
+          memcpy(&count, bulk_bytes_ + b.readback.offset + 4 * k, 4);
+          if (count == 0) continue;
+          stats_.guarded_control_points += count;
+          if (guard_notes_ < kGuardNotesPerWindow) {
+            ++guard_notes_;
+            Note("Guard: " + std::to_string(count) + " of the environment's group " + Hex(s.guard_groups[k]) +
+                 "'s control points were no rigid placement (a quaternion not of unit length, or a position past any "
+                 "place) and were placed nowhere; the scene of our frame " + std::to_string(s.frame) + ".");
+          }
+        }
+      }
+      break;
+    case Purpose::kDraws:
+      for (const uint64_t key : s.sections) {  // the lists that took the priors ran before this one
+        const auto it = sections_.find(key);
+        if (it != sections_.end() && it->second.build_slot == slot && it->second.build_use == s.use &&
+            it->second.prior.bytes != 0) {
+          blas_alloc_.Free(it->second.prior, frame_);
+          it->second.prior = Range{};
+        }
+      }
+      for (const uint64_t key : s.characters) {  // build 3 (5d): as the sections'
+        const auto it = characters_.find(key);
+        if (it != characters_.end() && it->second.build_slot == slot && it->second.build_use == s.use &&
+            it->second.prior.bytes != 0) {
+          blas_alloc_.Free(it->second.prior, frame_);
+          it->second.prior = Range{};
+        }
+      }
+      for (const Bulk& b : s.bulk) {
+        if (b.what != Bulk::What::kDrawCounters) continue;
+        // A geometry pass's counters each, then the instances' guard list (build 3 (7)).
+        const uint32_t passes = static_cast<uint32_t>(s.bone_sections.size());
+        const uint8_t* counters = bulk_bytes_ + b.readback.offset;
+        for (uint32_t item = 0; item < passes && (item + 1) * draws::kCounterBytes <= b.readback.bytes; ++item) {
+          uint32_t c[draws::kCounterBytes / 4];
+          memcpy(c, counters + item * draws::kCounterBytes, draws::kCounterBytes);
+          stats_.draw_inactive += c[2];
+          stats_.draw_bones_out += c[3];
+          ++stats_.draw_counters_read;
+          // A character's: the rows its bones' view holds, for its section's next staging slot (0: its slot's list
+          // had not run, nothing learned).
+          if (s.bone_sections[item] != 0 && c[4] != 0) {
+            uint32_t& rows = bone_rows_[s.bone_sections[item]];
+            const uint32_t seen = std::min(c[4], draws::kMaxBoneRows);
+            if (rows != seen) ++stats_.bone_rows_learned;
+            rows = seen;
+          }
+          // Triangles none of its mesh's (build 3 (7)), stored inactive: counted, and the section named.
+          if (c[5] != 0) {
+            (s.bone_sections[item] != 0 ? stats_.guarded_character_triangles : stats_.guarded_prop_triangles) += c[5];
+            if (guard_notes_ < kGuardNotesPerWindow && item < s.geometry_keys.size()) {
+              ++guard_notes_;
+              const auto section = sections_.find(s.geometry_keys[item]);
+              char line[320];
+              snprintf(line, sizeof(line),
+                       "Guard: %u of the %u triangles of a %s's section (%016llx) were none of its mesh's (skinned "
+                       "far from their bind pose, or past any size) and were left out; recorded %s, our frame %llu.",
+                       c[5], section != sections_.end() ? section->second.triangles : 0u,
+                       s.bone_sections[item] != 0 ? "character" : "prop",
+                       static_cast<unsigned long long>(s.geometry_keys[item]), PathName(s.draw_path),
+                       static_cast<unsigned long long>(s.frame));
+              Note(line);
+            }
+          }
+        }
+        if (uint64_t{passes} * draws::kCounterBytes + draws::kGuardBytes <= b.readback.bytes) {
+          uint32_t guard[draws::kGuardBytes / 4];
+          memcpy(guard, counters + passes * draws::kCounterBytes, draws::kGuardBytes);
+          stats_.guarded_instances += guard[0];
+          for (uint32_t i = 0; i < std::min(guard[0], draws::kGuardEntries) && guard_notes_ < kGuardNotesPerWindow;
+               ++i) {
+            ++guard_notes_;
+            Note("Guard: an instance with a transform far from a rigid one was placed nowhere: " +
+                 (guard[1 + i] < ring_info_.size() ? DescribeRing(ring_info_[guard[1 + i]])
+                                                   : std::string("(ring index out of range)")) +
+                 ".");
+          }
+        }
+      }
+      break;
+  }
+  ProcessBulk(s, record_ok ? &record : nullptr);
+  // Our GPU time in this slot's list.
+  const auto q = queues_.find(s.queue);
+  const uint64_t frequency = q != queues_.end() ? q->second.frequency : 0;
+  for (size_t i = 0; i < s.timing_kinds.size() && frequency != 0; ++i) {
+    uint64_t t[2];
+    memcpy(t, bytes + kTimingOffset + 16 * i, 16);
+    if (t[1] <= t[0] || t[1] - t[0] > frequency) continue;  // not written, or over a second: not ours to count
+    if (s.timing_kinds[i] < kTimingKinds) stats_.gpu_ns[s.timing_kinds[i]] += (t[1] - t[0]) * 1000000000ull / frequency;
+    ++stats_.gpu_blocks;
+    if (s.timing_kinds[i] == kSunPass) SunPassTimed(double(t[1] - t[0]) * 1000.0 / double(frequency), s.frame);
+  }
+}
+
+void Manager::ProcessBulk(Slot& s, const survey::SurveyRecord* record) {
+  for (const Bulk& b : s.bulk) {
+    const auto it = groups_.find(b.fingerprint);
+    if (b.what == Bulk::What::kTriangles && it != groups_.end() && record != nullptr) {
+      Group& g = it->second;
+      Generation& n = g.next;
+      // From a record whose size request ran in this list or before it (status 1 or 3).
+      for (size_t i = 0; i < s.requests.size(); ++i) {
+        if (s.requests[i].first != b.fingerprint ||
+            (record->request_status[i] != 1 && record->request_status[i] != 3))
+          continue;
+        if (n.serial != b.serial || n.stage != Stage::kSize || n.size.mode != 1 ||
+            n.size.ticket != s.requests[i].second || n.mesh_triangles.offset != b.source_offset ||
+            b.readback.bytes < uint64_t{4} * n.size.mesh_count)
+          break;
+        n.triangles.assign(n.size.mesh_count, 0);
+        memcpy(n.triangles.data(), bulk_bytes_ + b.readback.offset, size_t{n.size.mesh_count} * 4);
+        work_words_.Give(n.size.status_word, frame_);
+        n.size.status_word = kNoWord;
+        ++stats_.sizes_done;
+        // A mesh with the same cut must have the same triangles; one that does not is built again (and counted).
+        const Generation& a = g.active;
+        if (a.stage == Stage::kComplete)
+          for (size_t m = 0; m < n.triangles.size() && m < n.changed.size(); ++m)
+            if (n.changed[m] == 0 && (m >= a.triangles.size() || a.triangles[m] != n.triangles[m])) {
+              n.changed[m] = 1;
+              ++stats_.meshes_unexpected;
+            }
+        Enter(n, Stage::kDecode);
+        break;
+      }
+    } else if ((b.what == Bulk::What::kMaskList || b.what == Bulk::What::kAlbedoList) && it != groups_.end()) {
+      const CaptureKind kind = b.what == Bulk::What::kMaskList ? CaptureKind::kMasks : CaptureKind::kAlbedo;
+      if ((kind == CaptureKind::kMasks ? it->second.masks : it->second.albedo).round.ticket == b.serial)
+        EndRound(it->second, kind, bulk_bytes_ + b.readback.offset);
+    } else if (b.what == Bulk::What::kPrefabs && it != groups_.end()) {
+      Group& g = it->second;
+      if (g.copies[kC][1].offset == b.source_offset && !g.prefabs_known) {
+        const uint32_t n = b.readback.bytes / 144;
+        g.prefabs.resize(n);
+        g.lod_prefabs = false;
+        for (uint32_t p = 0; p < n; ++p) {
+          int32_t first_last[2];
+          memcpy(first_last, bulk_bytes_ + b.readback.offset + size_t{p} * 144, 8);
+          uint32_t flags = 0;
+          memcpy(&flags, bulk_bytes_ + b.readback.offset + size_t{p} * 144 + 12, 4);
+          g.lod_prefabs |= (flags & kLodHierarchyFlag) != 0;
+          g.prefabs[p] = first_last[0] <= first_last[1] && first_last[0] >= 0
+                             ? std::pair<uint32_t, uint32_t>{static_cast<uint32_t>(first_last[0]),
+                                                             static_cast<uint32_t>(first_last[1])}
+                             : std::pair<uint32_t, uint32_t>{1, 0};  // empty
+        }
+        g.prefabs_known = true;
+      } else if (!g.prefabs_known) {
+        g.prefabs_requested = false;  // the copy moved: read it again
+      }
+    }
+    // (Runs are read in ProcessCut, the check's image in ProcessCheck.)
+    bulk_alloc_.FreeNow(b.readback);  // the copy into it is done
+  }
+  s.bulk.clear();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The present and the log
+
+// Requests waiting less than stuck_frames get every dispatch of their kind; older ones (their group out of view) only
+// the surveys of every dispatch.
+void Manager::UpdateWants() {
+  const bool everything = settings_.survey_every != 0 && frame_ % settings_.survey_every == 0;
+  const auto fresh = [&](uint64_t since) { return frame_ - since < settings_.stuck_frames; };
+  bool chains[kPassKinds] = {}, decodes = false, close = false, shadow_now = false;
+  for (auto& [fp, g] : groups_) {
+    for (int k = 1; k < kB; ++k) chains[k] |= g.copy[k].active && !g.copy[k].done && fresh(g.copy[k].planned);
+    const Generation& n = g.next;
+    const bool pending = (n.stage == Stage::kSize && n.size.mode == 1) || (n.stage == Stage::kDecode && n.decode.mode == 2);
+    decodes |= pending && fresh(n.since);
+    // The shadow mesh passes: for requests the base pass has not served lately (kShadowAfterFrames) whose group a
+    // shadow pass drew lately (kShadowSeenFrames); the others only at the surveys of every dispatch.
+    shadow_now |= pending && frame_ - n.since >= kShadowAfterFrames &&
+                  frame_ - n.since < 2 * uint64_t{settings_.stuck_frames} && g.found_frame[kS] != 0 &&
+                  frame_ - g.found_frame[kS] <= kShadowSeenFrames;
+    // Work for a base pass list's close: a cut, a prefab read or BLAS builds.
+    close |= (CopiesDone(g) && n.stage == Stage::kCopying) || (g.copy[kC].done && !g.prefabs_requested) ||
+             (n.stage == Stage::kBuild && n.planned && n.unrecorded != 0);
+  }
+  for (int k = 1; k < kB; ++k) wants_[k] = everything || chains[k];
+  // Build 61: while a group never drawn where ours fit is named nearer than the game's depth (NoteFit's watch), the
+  // base pass every frame, so that a group it draws is known within frames and one it does not leaves.
+  base_surveys_ = everything || decodes || frame_ <= watch_until_;
+  // Masks and albedo: rounds due for a group a survey of their pass found lately (planned at the close), or the
+  // survey of every dispatch (which finds the groups).
+  bool masks_due = false, albedo_due = false;
+  for (auto& [fp, g] : groups_) {
+    masks_due |= RoundDue(g.masks);
+    albedo_due |= RoundDue(g.albedo);
+  }
+  masked_surveys_ = albedo_surveys_ = everything;
+  wants_[Index(PassKind::kMasked)] = everything || masks_due;
+  wants_[Index(PassKind::kAlbedo)] = everything || albedo_due;
+  // Every frame's draws for the scene (else only while a check is wanted or sampled: from its request until it is
+  // traced, so that every list of its frame records them), and every frame's base pass close for its environment
+  // instances. A check's frames also take the sections that cast nothing in the game (its depth sees them, the sun's
+  // rays do not), and it samples a frame whose every list closed after the request (check_first_frame_).
+  const bool scene = settings_.frame_scene && scene_on_;
+  const bool checking = check_wanted_ || pending_check_.sampled;
+  draws_wanted_ = scene || checking;
+  if (checking && !noncasters_wanted_) ++check_serial_;  // a check's period begins
+  noncasters_wanted_ = checking;
+  if (!checking)
+    check_first_frame_ = kNoWord;
+  else if (check_first_frame_ == kNoWord && view_frame_known_)
+    check_first_frame_ = newest_view_frame_ + 2;
+  wants_[kB] = scene || base_surveys_ || close || (check_wanted_ && !check_recorded_);
+  wants_[kS] = everything || shadow_now;
+}
+
+void Manager::AtPresent() {
+  std::lock_guard lock(mutex_);
+  const CpuTimer cpu(&stats_.cpu_ns[kCpuPresent]);
+  if (readback_bytes_ == nullptr) return;
+  // The check sampled lately (RecordSample), once the list it was sampled in is submitted: traced against the scene of
+  // its view that a sun's draw built, once that draw's list is submitted to the same queue; when none comes (the scene
+  // is off, its View could not be read, a list of a later frame is submitted, so its frame's sun's draw is past, or
+  // kCheckOwnScenePresents went by), against a scene of its own. Dropped when its list is not submitted within
+  // kCheckWaitFrames.
+  if (pending_check_.sampled) {
+    const PendingCheck pc = pending_check_;
+    uint32_t region = kSceneRegions;
+    bool coming = false;  // a scene of its view whose list is not submitted yet
+    for (uint32_t r = 0; r < kSceneRegions; ++r) {
+      const Scene& sc = scenes_[r];
+      if (pc.view_key == 0 || sc.view_key != pc.view_key) continue;
+      if (SceneReady(sc, pc.queue))
+        region = r;
+      else
+        coming = true;
+    }
+    const bool past = pc.view_key == 0 || !(settings_.frame_scene && scene_on_) ||
+                      (view_frame_known_ && pc.view_frame != kNoWord &&
+                       static_cast<int32_t>(newest_view_frame_ - pc.view_frame) > 0) ||
+                      (pc.queue != nullptr && frame_ - pc.submitted_frame >= kCheckOwnScenePresents);
+    if (pc.queue != nullptr && (region != kSceneRegions || (past && !coming))) {
+      RecordCheckList(pc.queue, region);
+    } else if (frame_ - pc.sampled_frame > kCheckWaitFrames) {
+      ++stats_.checks_no_scene;
+      pending_check_ = PendingCheck{};
+      check_recorded_ = false;
+    }
+  }
+  // Build 3 (5b): the kept draws of views no scene took (no sun's draw came for them), in a batch of ours; and what is
+  // too old to be taken any more.
+  RecordPresentBatches();
+  for (auto k = kept_.begin(); k != kept_.end();) {
+    if (frame_ - k->kept < kDrawBlockPresents) {
+      ++k;
+      continue;
+    }
+    stats_.draws_kept_dropped += k->draws.size();
+    RecycleKept(*k);
+    k = kept_.erase(k);
+  }
+  std::erase_if(kept_lists_, [&](const auto& kl) { return frame_ - kl.second.kept >= 2 * kDrawBlockPresents; });
+  if (draws_wanted_) ++draw_frames_;
+  ++frame_;
+  most_builds_ = std::max(most_builds_, builds_this_frame_);
+  builds_this_frame_ = 0;
+  triangles_this_frame_ = 0;
+  for (auto& [submitted_to, q] : queues_) {
+    if (q.submitted.empty()) continue;
+    ++q.value;
+    submitted_to->Signal(q.fence, q.value);
+    for (const uint32_t slot : q.submitted) {
+      slots_[slot].state = SlotState::kInFlight;
+      slots_[slot].fence_value = q.value;
+    }
+    q.submitted.clear();
+  }
+  std::vector<uint32_t> lost;
+  ready_slots_.clear();
+  for (uint32_t i = 0; i < kSlots; ++i) {
+    Slot& s = slots_[i];
+    if (s.state == SlotState::kInFlight) {
+      const auto q = queues_.find(s.queue);
+      if (q == queues_.end() || q->second.fence->GetCompletedValue() < s.fence_value) continue;
+      ready_slots_.push_back(i);
+    } else if (s.state == SlotState::kRecorded && frame_ - s.frame > 600) {
+      lost.push_back(i);  // recorded but never submitted
+    }
+  }
+  // Read in the order their lists were submitted, the order the GPU ran them in (build 3 (7c): a decode's counters
+  // come from the dispatch that ran it, read before those that found it done).
+  std::sort(ready_slots_.begin(), ready_slots_.end(),
+            [&](uint32_t a, uint32_t b) { return slots_[a].submit_order < slots_[b].submit_order; });
+  for (const uint32_t i : ready_slots_) {
+    Process(i);
+    slots_[i].state = SlotState::kFree;
+  }
+  if (!lost.empty()) {
+    stats_.dropped_slots += lost.size();
+    ListWork work;
+    work.records = lost;
+    ResetLocked(&work);
+  }
+  for (Allocator* a :
+       {&copies_alloc_, &work_alloc_, &soup_alloc_, &blas_alloc_, &scratch_alloc_, &bulk_alloc_, &mask_alloc_,
+        &albedo_alloc_, &section_alloc_, &records_alloc_})
+    a->Tick(frame_);
+  copy_words_.Tick(frame_);
+  work_words_.Tick(frame_);
+  DropReplaced();
+  for (auto& [fp, g] : groups_) Advance(g);
+  PlanRebuilds();
+  if (++presents_since_sweep_ >= kSectionSweepPresents) {
+    presents_since_sweep_ = 0;
+    DropSections();
+  }
+  UpdateWants();
+}
+
+std::vector<std::string> Manager::Report() {
+  std::lock_guard lock(mutex_);
+  std::vector<std::string> lines;
+  uint32_t complete = 0, building = 0, rebuilding = 0, waiting = 0, uv_less = 0;
+  uint64_t triangles = 0, blas_bytes = 0;
+  for (auto& [fp, g] : groups_) {
+    const bool in_use = g.active.stage == Stage::kComplete, built = g.next.stage != Stage::kNone;
+    complete += in_use;
+    uv_less += in_use && g.active.uv_less;
+    building += built;
+    rebuilding += in_use && built;
+    waiting += in_use && !built && g.mips_hash != g.copied_mips_hash;
+    if (in_use)
+      for (const uint32_t t : g.active.triangles) triangles += t;
+    for (const Range& r : g.active.blas) blas_bytes += r.bytes;
+    for (const Range& r : g.next.blas) blas_bytes += r.bytes;
+  }
+  const Stats& n = stats_;
+  const Stats& o = reported_;
+  const auto d = [](uint64_t a, uint64_t b) { return static_cast<unsigned long long>(a - b); };
+  char line[1400];
+  snprintf(line, sizeof(line),
+           "Capture: %zu groups (%llu new, %llu dropped; kept out of their slots %u, dropped from them unseen too "
+           "long %llu, for room %llu), %u in use, %u building (%u of them rebuilds); %.2f M "
+           "triangles in use, BLASes %.0f MB; in use: copies %.1f of %u MB, work %.1f of %u MB, soup %.0f of %u MB, "
+           "BLAS memory %.0f of %llu MB, status words %u; UV-less in use %u. This window: surveys culling %llu, LOD "
+           "%llu, meshlet %llu, base %llu, shadow mesh %llu (decodes there %llu); rebuilt for their UVs %llu; copy "
+           "requests %llu, done %llu "
+           "(sizes differ %llu, out of range %llu, no room %llu, no status "
+           "word %llu, arrays changed %llu); cuts %llu of %llu recorded, sizes %llu, decodes %llu, BLAS builds %llu "
+           "(%.2f M triangles, most in a frame %u), checks %llu (skipped, depth touched: %llu); records read %llu "
+           "(stale %llu, no free slot %llu, never submitted %llu).",
+           groups_.size(), d(n.groups_new, o.groups_new), d(n.groups_dropped, o.groups_dropped), kept_groups_,
+           d(n.kept_dropped_age, o.kept_dropped_age), d(n.kept_dropped_room, o.kept_dropped_room), complete, building,
+           rebuilding, triangles / 1e6, blas_bytes / 1048576.0,
+           (copies_bytes_ - kStatusBytes - copies_alloc_.free_bytes()) / 1048576.0, copies_bytes_ >> 20,
+           (work_bytes_ - kStatusBytes - work_alloc_.free_bytes()) / 1048576.0, work_bytes_ >> 20,
+           (soup_triangles_ - soup_alloc_.free_bytes()) * 36.0 / 1048576.0, (soup_triangles_ * 36u) >> 20,
+           (blas_bytes_ - blas_alloc_.free_bytes()) / 1048576.0, static_cast<unsigned long long>(blas_bytes_ >> 20),
+           copy_words_.in_use() + work_words_.in_use(), uv_less, d(n.surveys[kC], o.surveys[kC]),
+           d(n.surveys[kL], o.surveys[kL]), d(n.surveys[kM], o.surveys[kM]), d(n.surveys[kB], o.surveys[kB]),
+           d(n.surveys[kS], o.surveys[kS]), d(n.shadow_decodes, o.shadow_decodes), d(n.uv_rebuilds, o.uv_rebuilds),
+           d(n.requests_sent, o.requests_sent), d(n.copies_done, o.copies_done), d(n.sizes_differ, o.sizes_differ),
+           d(n.out_of_range, o.out_of_range), d(n.no_room, o.no_room), d(n.no_status, o.no_status),
+           d(n.arrays_changed, o.arrays_changed), d(n.cuts_done, o.cuts_done), d(n.cuts_recorded, o.cuts_recorded),
+           d(n.sizes_done, o.sizes_done), d(n.decodes_done, o.decodes_done), d(n.blas_built, o.blas_built),
+           (n.blas_triangles - o.blas_triangles) / 1e6, most_builds_, d(n.checks, o.checks),
+           d(n.check_skipped_touched, o.check_skipped_touched), d(n.processed, o.processed), d(n.stale, o.stale),
+           d(n.no_slot, o.no_slot), d(n.dropped_slots, o.dropped_slots));
+  lines.push_back(line);
+  {  // Build 61 (NoteFit)
+    uint32_t absent = 0, fit_drawn = 0;
+    for (const auto& [fp, g] : groups_) {
+      absent += g.absent;
+      fit_drawn += g.fit_drawn;
+    }
+    snprintf(line, sizeof(line),
+             "Groups the game draws no more: out of our scene now %u (this window left %llu, %llu of them at the "
+             "game's %llu camera cuts, back %llu; left out of "
+             "scenes %llu, per scene and group); drawn where ours fit %u of %zu; fit judgements read %llu, "
+             "environment instances they named %llu; the base pass watched (surveyed every frame) %s.",
+             absent, d(n.groups_absent, o.groups_absent), d(n.groups_cut, o.groups_cut),
+             d(n.camera_cuts, o.camera_cuts), d(n.groups_back, o.groups_back),
+             d(n.scene_groups_absent, o.scene_groups_absent), fit_drawn, groups_.size(), d(n.fit_read, o.fit_read),
+             d(n.fit_names, o.fit_names), frame_ <= watch_until_ ? "now" : "not now");
+    lines.push_back(line);
+  }
+  // Generations in one stage longer than stuck_frames, by what they wait for (session 30: 7 groups building for
+  // minutes): copies at a chain pass (and of them, groups that pass never found), the base pass (cut, size, decode),
+  // BLAS builds; the first such group in detail.
+  uint32_t stuck = 0, copy_waits[3] = {}, never_seen[3] = {}, base_waits = 0, build_waits = 0;
+  const Group* first_stuck = nullptr;
+  for (const auto& [fp, g] : groups_) {
+    const Generation& gen = g.next;
+    if (gen.stage == Stage::kNone || frame_ - gen.since < settings_.stuck_frames) continue;
+    ++stuck;
+    if (first_stuck == nullptr) first_stuck = &g;
+    if (gen.stage == Stage::kCopying) {
+      for (const int k : {kC, kL, kM}) {
+        const bool wanted = !g.copy[k].done && (k != kL || !g.prefabs_known || g.lod_prefabs);
+        copy_waits[k - kC] += wanted;
+        never_seen[k - kC] += wanted && g.found_frame[k] == 0;
+      }
+    } else if (gen.stage == Stage::kBuild) {
+      ++build_waits;
+    } else {
+      ++base_waits;
+    }
+  }
+  if (first_stuck != nullptr) {
+    static constexpr const char* kStageNames[] = {"none",     "copying",         "cutting", "sizing",
+                                                  "decoding", "building BLASes", "complete"};
+    const Group& g = *first_stuck;
+    // Per pass, how long ago it last found the group: a copy waits for its own pass (session 34: a rebuild waited at
+    // the culling pass while the shadow mesh passes alone found the group, out of the main view).
+    std::string ago[5];
+    const int kinds[5] = {kC, kL, kM, kB, kS};
+    for (int i = 0; i < 5; ++i)
+      ago[i] = g.found_frame[kinds[i]] == 0 ? "-" : std::to_string(frame_ - g.found_frame[kinds[i]]);
+    snprintf(line, sizeof(line),
+             "Groups in one stage longer than %u frames: %u, waiting for copies %u (at the culling pass %u, of them "
+             "never found there %u; LOD %u, never found %u; meshlet %u, never found %u), for the base pass (cut, size "
+             "or decode) %u, for BLAS builds %u. The first: group %016llx %s for %llu frames (a %s), last found by the "
+             "culling, LOD, meshlet, base and shadow mesh passes %s %s %s %s %s frames ago (- never).",
+             settings_.stuck_frames, stuck, stuck - base_waits - build_waits, copy_waits[0], never_seen[0],
+             copy_waits[1], never_seen[1], copy_waits[2], never_seen[2], base_waits, build_waits,
+             static_cast<unsigned long long>(g.fingerprint), kStageNames[static_cast<int>(g.next.stage)],
+             static_cast<unsigned long long>(frame_ - g.next.since),
+             g.active.stage == Stage::kComplete ? "rebuild" : "first build", ago[0].c_str(), ago[1].c_str(),
+             ago[2].c_str(), ago[3].c_str(), ago[4].c_str());
+    lines.push_back(line);
+  }
+  // The capture's work runs in many frames: per frame on average. The check's runs once a window: per check.
+  // Frames here are presents (with frame generation two per game frame).
+  const uint64_t frames = std::max<uint64_t>(frame_ - reported_frame_, 1);
+  double cpu_us[kCpuKinds];
+  for (int k = 0; k < kCpuKinds; ++k) cpu_us[k] = (n.cpu_ns[k] - o.cpu_ns[k]) / 1e3 / frames;
+  const uint64_t checks = d(n.checks, o.checks), own_scenes = d(n.checks_own_scene, o.checks_own_scene);
+  double gpu_ms[kTimingKinds], gpu_total = 0;
+  for (int k = 0; k < kTimingKinds; ++k) {
+    const double ms = (n.gpu_ns[k] - o.gpu_ns[k]) / 1e6;
+    gpu_total += ms / frames;
+    gpu_ms[k] = k == kCheck ? ms / std::max<uint64_t>(checks, 1)
+                : k == kTlas ? ms / std::max<uint64_t>(own_scenes, 1)
+                             : ms / frames;
+  }
+  // The whole frame: the window's wall clock over its presents (none the first window).
+  const auto now = std::chrono::steady_clock::now();
+  const double window_ms =
+      reported_time_.time_since_epoch().count() == 0
+          ? 0.0
+          : std::chrono::duration<double, std::milli>(now - reported_time_).count();
+  reported_time_ = now;
+  if (window_ms > 0 && frame_ > reported_frame_) {
+    snprintf(line, sizeof(line), "The frame: %.3f ms a present, %.1f presents a second (%llu in %.1f s).",
+             window_ms / frames, 1000.0 * frames / window_ms, static_cast<unsigned long long>(frame_ - reported_frame_),
+             window_ms / 1000.0);
+    lines.push_back(line);
+  }
+  snprintf(line, sizeof(line),
+           "GPU time of our work: %.3f ms a present (surveys at the culling chains %.3f, base pass surveys and decodes "
+           "%.3f, cuts %.3f, BLAS builds %.3f, characters and props %.3f, scenes at the light draws %.3f, the sun's "
+           "pass %.3f, the AO's %.3f, local shadows %.3f, our ambient light's %.3f: its sky %.3f, rays %.3f, reuse "
+           "%.3f, the probes' blend %.3f, their light at the pixels %.3f (the characters' and detail pixels' own %.3f, "
+           "the floor's update %.3f, the bounce cache's %.3f); our reflections' %.3f: at SampleGI %.3f, at "
+           "the composite %.3f); per check (%llu this window): depth sample and rays %.3f ms against %u "
+           "instances, a scene of its own %.3f ms (%llu checks built one); %llu blocks timed. CPU under the capture's "
+           "lock, us a present: "
+           "list closes %.1f, light draws %.1f, submissions %.1f, presents %.1f; of them the characters' and props' "
+           "sections %.1f (in their batches at the light draws and presents, or in lists processed in themselves).",
+           gpu_total, gpu_ms[kChainSurveys], gpu_ms[kBaseSurveys], gpu_ms[kCuts], gpu_ms[kBlasBuilds], gpu_ms[kDraws],
+           gpu_ms[kScene], gpu_ms[kSunPass], gpu_ms[kAoPass], gpu_ms[kLocalPass],
+           gpu_ms[kGiSky] + gpu_ms[kGiRays] + gpu_ms[kGiReuse] + gpu_ms[kGiBlend] + gpu_ms[kGiSample] +
+               gpu_ms[kGiExtra] + gpu_ms[kGiFloor] + gpu_ms[kGiCache],
+           gpu_ms[kGiSky], gpu_ms[kGiRays], gpu_ms[kGiReuse], gpu_ms[kGiBlend],
+           gpu_ms[kGiSample] + gpu_ms[kGiExtra] + gpu_ms[kGiFloor] + gpu_ms[kGiCache], gpu_ms[kGiExtra],
+           gpu_ms[kGiFloor], gpu_ms[kGiCache],
+           gpu_ms[kReflectRays] + gpu_ms[kReflectResolve], gpu_ms[kReflectRays], gpu_ms[kReflectResolve], checks,
+           gpu_ms[kCheck],
+           last_check_instances_,
+           gpu_ms[kTlas],
+           static_cast<unsigned long long>(own_scenes), d(n.gpu_blocks, o.gpu_blocks), cpu_us[kCpuClose],
+           cpu_us[kCpuLight], cpu_us[kCpuSubmit], cpu_us[kCpuPresent], cpu_us[kCpuDraws]);
+  lines.push_back(line);
+  snprintf(line, sizeof(line),
+           "Streaming this window: first builds %llu; rebuilds started %llu, done %llu, nothing to rebuild %llu; "
+           "meshes cut finer %llu, coarser %llu (triangle counts changed with the same cut: %llu); prefabs rebuilt "
+           "%llu, kept %llu. Now %u groups with changed mips wait for a rebuild. Characters and props: %llu "
+           "sections drawn, %.2f M triangles (no room %llu; triangles out of range %llu, bone rows out of range %llu); "
+           "masked %llu (masks copied %llu, left opaque for want of room %llu).",
+           d(n.first_builds, o.first_builds), d(n.rebuilds, o.rebuilds), d(n.rebuilds_done, o.rebuilds_done),
+           d(n.rebuilds_unchanged, o.rebuilds_unchanged), d(n.meshes_finer, o.meshes_finer),
+           d(n.meshes_coarser, o.meshes_coarser), d(n.meshes_unexpected, o.meshes_unexpected),
+           d(n.prefabs_rebuilt, o.prefabs_rebuilt), d(n.prefabs_reused, o.prefabs_reused), waiting,
+           d(n.draws, o.draws), (n.draw_triangles - o.draw_triangles) / 1e6, d(n.draws_no_room, o.draws_no_room),
+           d(n.draw_inactive, o.draw_inactive), d(n.draw_bones_out, o.draw_bones_out), d(n.draws_masked, o.draws_masked),
+           d(n.draw_masks_copied, o.draw_masks_copied), d(n.draw_masks_no_room, o.draw_masks_no_room));
+  lines.push_back(line);
+  {
+    uint64_t section_triangles = 0, section_blas = 0;
+    for (const auto& [key, sec] : sections_) {
+      section_triangles += sec.triangles;
+      section_blas += sec.blas.bytes;
+    }
+    for (const auto& [key, c] : characters_) section_blas += c.blas.bytes;  // build 3 (5d)
+    // The newest scene whose characters and props are chosen (its list submitted).
+    const Scene* filled = nullptr;
+    for (const Scene& sc : scenes_)
+      if (sc.filled && (filled == nullptr || sc.built > filled->built)) filled = &sc;
+    const Scene last = filled != nullptr ? *filled : Scene{};
+    snprintf(line, sizeof(line),
+             "Characters and props kept: sections built %llu, refit %llu, kept %llu, waiting for the build budget %llu, "
+             "waiting for an unsubmitted list that builds them %llu (with the BLAS before %llu), dropped %llu; %zu kept "
+             "now (%.2f M triangles, "
+             "BLASes %.0f MB; characters in a BLAS each %zu, built %llu, refit %llu, dropped %llu); draws of another "
+             "view than their list's %llu; draws of the shadow passes %llu, of a "
+             "character already taken in its frame %llu, of non-casters with no check wanted %llu. Scenes: "
+             "environment instances written "
+             "%llu, TLASes built %llu (the last: %u environment and %u character and prop instances), with more "
+             "character and prop instances than their %u slots %llu; instances left out as copies of one placed before "
+             "them in their scene (build 51) %llu in %llu scenes read back, the last %u; environment groups left out "
+             "for want of room "
+             "(room for %u instances) %llu; with no base "
+             "pass $Globals yet %llu, no free table region %llu; character and prop lists submitted after their view's "
+             "scene %llu. Checks against the sun's scene %llu, against their own %llu, dropped %llu.",
+             d(n.sections_built, o.sections_built), d(n.sections_refit, o.sections_refit),
+             d(n.sections_kept, o.sections_kept), d(n.sections_waiting, o.sections_waiting),
+             d(n.sections_pending, o.sections_pending), d(n.sections_prior, o.sections_prior),
+             d(n.sections_dropped, o.sections_dropped), sections_.size(),
+             section_triangles / 1e6, section_blas / 1048576.0, characters_.size(),
+             d(n.characters_built, o.characters_built), d(n.characters_refit, o.characters_refit),
+             d(n.characters_dropped, o.characters_dropped), d(n.draws_other_view, o.draws_other_view),
+             d(n.draws_shadow, o.draws_shadow), d(n.draws_repeated, o.draws_repeated),
+             d(n.draws_noncasting_left_out, o.draws_noncasting_left_out),
+             d(n.scene_environments, o.scene_environments), d(n.scene_tlases, o.scene_tlases), last.environment,
+             last.draws, kSceneDrawSlots, d(n.scene_draws_over, o.scene_draws_over),
+             d(n.scene_copies, o.scene_copies), d(n.scenes_counted, o.scenes_counted), last_scene_copies_,
+             settings_.max_instances,
+             d(n.scene_groups_left_out, o.scene_groups_left_out),
+             d(n.scene_no_globals, o.scene_no_globals), d(n.scene_no_tables, o.scene_no_tables),
+             d(n.late_draw_lists, o.late_draw_lists), d(n.checks_sun_scene, o.checks_sun_scene),
+             d(n.checks_own_scene, o.checks_own_scene), d(n.checks_no_scene, o.checks_no_scene));
+    lines.push_back(line);
+    snprintf(line, sizeof(line),
+             "Batches: character and prop draws kept for their view's batch %llu; batches at a sun's draw %llu, at a "
+             "present %llu, for a check's own scene %llu; lists processed in themselves %llu; kept draws dropped %llu. "
+             "Staged at the closes: %llu draws, %.1f MB; draws left out unstaged %llu; bone rows learned %llu times, "
+             "known for %zu sections.",
+             d(n.draws_kept, o.draws_kept), d(n.batches_sun, o.batches_sun), d(n.batches_present, o.batches_present),
+             d(n.batches_check, o.batches_check), d(n.draw_lists_in_place, o.draw_lists_in_place),
+             d(n.draws_kept_dropped, o.draws_kept_dropped), d(n.draws_staged, o.draws_staged),
+             (n.stage_bytes - o.stage_bytes) / 1048576.0, d(n.draws_unstaged, o.draws_unstaged),
+             d(n.bone_rows_learned, o.bone_rows_learned), bone_rows_.size());
+    lines.push_back(line);
+    snprintf(line, sizeof(line),
+             "Guards (build 3 (7)): triangles none of their mesh's, left out: characters' %llu, props' %llu; "
+             "instances with a transform far from a rigid one, placed nowhere: %llu; the environment's control points "
+             "no rigid placement, placed nowhere: %llu; checks that named the instances behind ours nearer: %llu.",
+             d(n.guarded_character_triangles, o.guarded_character_triangles),
+             d(n.guarded_prop_triangles, o.guarded_prop_triangles), d(n.guarded_instances, o.guarded_instances),
+             d(n.guarded_control_points, o.guarded_control_points), d(n.checks_named, o.checks_named));
+    lines.push_back(line);
+  }
+  {
+    snprintf(line, sizeof(line),
+             "Stale decodes (build 3 (7c)): dropped %llu (%llu triangles of meshlets not what their cut and sizes "
+             "saw); decodes taken as done without their counters %llu.",
+             d(n.stale_decodes, o.stale_decodes), d(n.stale_triangles, o.stale_triangles),
+             d(n.decodes_unchecked, o.decodes_unchecked));
+    lines.push_back(line);
+  }
+  {
+    const PassTimes::Window w = pass_times_.TakeWindow();
+    snprintf(line, sizeof(line),
+             "The sun's pass this window (build 3 (7b)): %zu timed, median %.3f ms, the slowest %.3f ms, over 1 ms "
+             "%zu; spikes %llu, checks they started %llu.",
+             w.count, w.median, w.slowest, w.over_1ms, d(n.pass_spikes, o.pass_spikes),
+             d(n.spike_checks, o.spike_checks));
+    lines.push_back(line);
+  }
+  uint32_t masked_groups = 0, albedo_groups = 0;
+  for (const auto& [fp, g] : groups_) {
+    masked_groups += g.masks.seen_frame != 0 && frame_ - g.masks.seen_frame <= kCaptureSeenFrames;
+    albedo_groups += g.albedo.seen_frame != 0 && frame_ - g.albedo.seen_frame <= kCaptureSeenFrames;
+  }
+  snprintf(line, sizeof(line),
+           "Masks this window: masked prepass surveys %llu, groups it found lately %u; rounds %llu (in a list that "
+           "drew their group %llu, claimed materials %llu), materials captured: masked %llu, opaque %llu, "
+           "transparent %llu, not planned for want of room %llu; pool slots in use %u of %u.",
+           d(n.surveys[Index(PassKind::kMasked)], o.surveys[Index(PassKind::kMasked)]), masked_groups,
+           d(n.mask_rounds, o.mask_rounds), d(n.mask_rounds_found, o.mask_rounds_found),
+           d(n.mask_rounds_claimed, o.mask_rounds_claimed),
+           d(n.masks_masked, o.masks_masked), d(n.masks_opaque, o.masks_opaque),
+           d(n.masks_transparent, o.masks_transparent), d(n.masks_no_room, o.masks_no_room),
+           static_cast<unsigned>(mask_alloc_.in_use() / 256), std::min<uint32_t>(settings_.mask_slots, 4096));
+  lines.push_back(line);
+  snprintf(line, sizeof(line),
+           "Albedo this window (stage 4): base pass surveys of the materials %llu, groups they found lately %u; rounds "
+           "%llu (in a list that drew their group %llu, claimed materials %llu), materials captured: with a tile %llu, without a base colour %llu, not "
+           "planned for want of room %llu; tiles in use %u of %u. Sections: slots taken %llu (without room %llu), "
+           "cleared %llu, in use %u of %u; scenes that sampled %llu; sections without a mesh record %llu.",
+           d(n.surveys[Index(PassKind::kAlbedo)], o.surveys[Index(PassKind::kAlbedo)]), albedo_groups,
+           d(n.albedo_rounds, o.albedo_rounds), d(n.albedo_rounds_found, o.albedo_rounds_found),
+           d(n.albedo_rounds_claimed, o.albedo_rounds_claimed),
+           d(n.albedo_tiles, o.albedo_tiles), d(n.albedo_none, o.albedo_none), d(n.albedo_no_room, o.albedo_no_room),
+           static_cast<unsigned>(albedo_alloc_.in_use() / 256), albedo_tiles_,
+           d(n.section_slots_taken, o.section_slots_taken), d(n.section_no_room, o.section_no_room),
+           d(n.section_resets, o.section_resets), static_cast<unsigned>(section_alloc_.in_use() / 256), section_slots_,
+           d(n.section_samplings, o.section_samplings), d(n.draw_records_no_room, o.draw_records_no_room));
+  lines.push_back(line);
+  for (auto& [fp, g] : groups_) {
+    if (g.logged || g.found_frame[kC] == 0 || !g.has_origin) continue;
+    g.logged = true;
+    snprintf(line, sizeof(line),
+             "New group %s (global %u): %u control points, %u prefabs, %u meshes, %u meshlets (pool %u), %u "
+             "vertices; origin %.0f %.0f %.0f.",
+             Hex(fp).c_str(), g.global, g.counts[kC][0], g.counts[kC][1], g.counts[kC][2], g.counts[kM][1],
+             g.counts[g.found_frame[kB] != 0 ? kB : kS][1], g.counts[g.found_frame[kB] != 0 ? kB : kS][4] / 3,
+             g.origin[0], g.origin[1], g.origin[2]);
+    lines.push_back(line);
+  }
+  for (std::string& note : notes_) lines.push_back(std::move(note));
+  notes_.clear();
+  if (notes_dropped_ != 0) lines.push_back("(" + std::to_string(notes_dropped_) + " more group notes this window.)");
+  notes_dropped_ = 0;
+  most_builds_ = 0;
+  late_notes_ = 0;
+  guard_notes_ = 0;
+  spike_notes_ = 0;
+  reported_ = stats_;
+  reported_frame_ = frame_;
+  return lines;
+}
+
+std::vector<CheckResult> Manager::TakeChecks() {
+  std::lock_guard lock(mutex_);
+  std::vector<CheckResult> taken;
+  taken.swap(checks_);
+  return taken;
+}
+
+Manager::Stats Manager::stats() {
+  std::lock_guard lock(mutex_);
+  return stats_;
+}
+
+void Manager::InUse(uint64_t bytes[5]) {
+  std::lock_guard lock(mutex_);
+  bytes[0] = copies_alloc_.in_use();
+  bytes[1] = work_alloc_.in_use();
+  bytes[2] = soup_alloc_.in_use();
+  bytes[3] = blas_alloc_.in_use();
+  bytes[4] = scratch_alloc_.in_use();
+}
+
+uint32_t Manager::status_words_in_use() {
+  std::lock_guard lock(mutex_);
+  return copy_words_.in_use() + work_words_.in_use();
+}
+
+uint32_t Manager::capture_rounds_in_flight() {
+  std::lock_guard lock(mutex_);
+  uint32_t rounds = 0;
+  for (const auto& [fp, g] : groups_) rounds += g.masks.round.active + g.albedo.round.active;
+  return rounds;
+}
+
+}  // namespace ff7rt::capture

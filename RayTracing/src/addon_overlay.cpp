@@ -1,0 +1,161 @@
+// The on-screen label of what is ours and what the game's (docs/plan.md, stage 5, "Build 2 of the probes"; session 38:
+// the user, unsure which ambient light was on, "Maybe we should add a mode that shows that"). With ShowState=1 in the
+// ini, a small box in the top-left corner names, for each switch, ours or the game's and its key; and, while our scene
+// does not fit the view (scene_fit.hpp: the pause menu), that the game's are on there whatever the switches say. Drawn
+// through ReShade's overlay event, which ReShade's runtime is expected to run every frame while an add-on registers for
+// it, its overlay closed or not (session 39 checks it in game); ReShade's own screenshots are taken before its overlay
+// is drawn, so they should leave the label out.
+// SPDX-License-Identifier: MIT
+
+// Before reshade.hpp (addon_state.hpp): ReShade's Dear ImGui function table (reshade_overlay.hpp).
+#define ImTextureID ImU64
+#include <imgui.h>
+
+#include "addon_state.hpp"
+#include "scene_fit.hpp"
+
+namespace ff7rt::addon {
+
+namespace {
+
+// A key's name on the label, from its virtual-key code.
+std::string KeyName(int vk) {
+  switch (vk) {
+    case VK_INSERT: return "Insert";
+    case VK_DELETE: return "Delete";
+    case VK_HOME: return "Home";
+    case VK_END: return "End";
+    case VK_PRIOR: return "Page Up";
+    case VK_NEXT: return "Page Down";
+    case VK_PAUSE: return "Pause";
+    case VK_SCROLL: return "Scroll Lock";
+    case VK_OEM_4: return "[";
+    case VK_OEM_5: return "\\";
+    case VK_OEM_6: return "]";
+    default: break;
+  }
+  if (vk >= VK_F1 && vk <= VK_F24) return "F" + std::to_string(vk - VK_F1 + 1);
+  if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) return std::string(1, static_cast<char>(vk));
+  return "key " + std::to_string(vk);
+}
+
+}  // namespace
+
+void OnReshadeOverlay(effect_runtime*) {
+  // Hide our overlay during swapchain frame capture so recorded frames stay clean.
+  if (g_frame_capture.HideOverlay()) return;
+  const std::string capture_status = g_frame_capture.StatusText();
+  if (!g_show_state && capture_status.empty()) return;
+  const char* sun = !g_screen_ready ? "not available" : g_sun_enabled ? "ours" : "the game's";
+  const char* local = !g_screen_ready ? "not available"
+                      : !g_local_enabled ? "the game's"
+                      : g_local_unshadowed ? "ours (all)"
+                                           : "ours";
+  const char* ao = !g_screen_ready ? "not available" : g_ao_enabled ? "ours" : "the game's";
+  static const char* const kQualityLabels[kQualities] = {"ours (low)", "ours (medium)", "ours (high)", "ours (ultra)"};
+  const char* ambient = !g_gi_ready ? "not available"
+                        : !g_gi_on  ? "the game's"
+                        : g_gi_mode == ff7rt::gi::Mode::kScreenProbes
+                            ? (g_screen_probes_failed ? "ours (the probes)"
+                                                      : kQualityLabels[g_ambient_quality.load() % kQualities])
+                        : ProbesMode() ? "ours (the probes)"
+                                       : "ours";
+  // Stage 6's reflections, while our ambient light can be on in the probes' modes (they need it).
+  const bool reflections_row = g_gi_enabled && g_reflections_enabled && ProbesMode();
+  const char* reflections = !g_gi_ready || g_reflections_failed || g_specular_clones == 0 ? "not available"
+                            : g_gi_on && g_reflections_on        ? "ours"
+                                                                 : "the game's";
+  // Whether our scene fits the view, as a judgement a few frames ago found (scene_fit.hpp).
+  ff7rt::scene_fit::Counts fit;
+  const bool unfit = g_fit_ready && ff7rt::scene_fit::Read(&fit) && fit.verdict != 0;
+  const bool any_ours = (g_screen_ready && (g_sun_enabled || g_local_enabled || g_ao_enabled)) || (g_gi_ready && g_gi_on);
+
+  ImGui::SetNextWindowPos(ImVec2(16, 16), ImGuiCond_Always);
+  ImGui::SetNextWindowBgAlpha(0.8f);
+  const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+                                 ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav |
+                                 ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
+  if (ImGui::Begin("##FF7RebirthRayTracingState", nullptr, flags)) {
+    if (g_show_state) {
+      ImGui::TextUnformatted("Ray tracing");
+      // Three columns, each as wide as its widest text and a gap (session 39: the key ran into "ours (the probes)").
+      const int rows = g_gi_enabled ? (reflections_row ? 5 : 4) : 3;
+      const char* whats[5] = {"Sun shadows", "Local shadows", "AO", "Ambient light", "Reflections"};
+      const char* states[5] = {sun, local, ao, ambient, reflections};
+      const int keys[5] = {g_sun_key, g_local_key, g_ao_key, g_gi_key, g_reflections_key};
+      float what_width = 0, state_width = 0;
+      for (int i = 0; i < rows; ++i) {
+        what_width = std::max(what_width, ImGui::CalcTextSize(whats[i]).x);
+        state_width = std::max(state_width, ImGui::CalcTextSize(states[i]).x);
+      }
+      const float gap = ImGui::GetFontSize();
+      for (int i = 0; i < rows; ++i) {
+        ImGui::TextUnformatted(whats[i]);
+        ImGui::SameLine(what_width + gap);
+        ImGui::TextUnformatted(states[i]);
+        ImGui::SameLine(what_width + state_width + 2 * gap);
+        ImGui::TextUnformatted(keys[i] != 0 ? KeyName(keys[i]).c_str() : "no key");
+      }
+      if (unfit && any_ours) ImGui::TextUnformatted("This view: the game's (our scene does not fit it)");
+      // Build 43's test key: whether the faces cast our shadows (an open A/B names its state).
+      if (g_face_shadows_key != 0 || g_face_shadows.load(std::memory_order_relaxed)) {
+        std::string line = g_face_shadows.load(std::memory_order_relaxed) ? "Faces cast: yes (ours)"
+                                                                          : "Faces cast: as the game (no)";
+        if (g_face_shadows_key != 0) line += "   " + KeyName(g_face_shadows_key);
+        ImGui::TextUnformatted(line.c_str());
+      }
+      // "Every effect as NVIDIA intends" (docs/plan.md): which of ours run in the RR form now (its own key's row).
+      if (g_rr_effects != 0 && g_rr_form.load(std::memory_order_relaxed)) {
+        std::string line = "RR form:";
+        if (g_rr_effects & kRrSun) line += " sun";
+        if (g_rr_effects & kRrAo) line += " AO";
+        if (g_rr_effects & kRrAmbient) line += " ambient";
+        if (g_rr_effects & kRrReflections) line += " reflections";
+        const uint32_t rr_hits = g_rr_hits.load(std::memory_order_relaxed);
+        line += rr_hits <= 1 ? " (one bounce" : " (two bounces";
+        if (g_bounce_cache.load(std::memory_order_relaxed)) line += " + bounce cache";
+        if (g_bounce_cache_key != 0) line += " [" + KeyName(g_bounce_cache_key) + "]";
+        line += !(g_rr_effects & kRrAmbient)                   ? ")"
+                : g_rr_restir.load(std::memory_order_relaxed)   ? ", ReSTIR GI)"
+                : g_rr_guided.load(std::memory_order_relaxed) && rr_hits >= 2 ? ", guided rays)"
+                : g_rr_character_on.load(std::memory_order_relaxed) && g_rr_character_reach > 0
+                    ? (g_rr_far_on.load(std::memory_order_relaxed) && g_rr_far_lookups.load(std::memory_order_relaxed) > 0
+                           ? ", characters' open directions"
+                           : ", characters' far field cached")
+                    : "";
+        if ((g_rr_effects & kRrAmbient) && !g_rr_restir.load(std::memory_order_relaxed) &&
+            !(g_rr_guided.load(std::memory_order_relaxed) && rr_hits >= 2))
+          line += std::string(g_rr_floor.load(std::memory_order_relaxed) ? ", the bake's level" : "") +
+                  (g_rr_contact.load(std::memory_order_relaxed) == 3   ? ", contact)"
+                   : g_rr_contact.load(std::memory_order_relaxed) == 1 ? ", the environment's contact)"
+                   : g_rr_contact.load(std::memory_order_relaxed) == 2 ? ", the characters' contact)"
+                                                                        : ")");
+        if (g_props_key != 0)
+          line += std::string(g_props_as_environment.load(std::memory_order_relaxed) ? ", props as the environment"
+                                                                                      : ", props as the characters") +
+                  " [" + KeyName(g_props_key) + "]";
+        if (g_glossy_form_key != 0)
+          line += std::string(", glossy reflections ") + GlossyFormName(g_rr_glossy_form.load(std::memory_order_relaxed)) +
+                  " [" + KeyName(g_glossy_form_key) + "]";
+        if (g_rr_form_key != 0) line += "   " + KeyName(g_rr_form_key);
+        ImGui::TextUnformatted(line.c_str());
+      } else if (g_rr_effects != 0 && g_rr_form_key != 0) {
+        ImGui::TextUnformatted(("RR form: off (today's)   " + KeyName(g_rr_form_key)).c_str());
+      }
+      const uint32_t state = g_probes_test_state.load(std::memory_order_relaxed);
+      if (g_probes_test_key != 0 && state != kProbesTestDefault)
+        ImGui::TextUnformatted(state == kProbesTestBuild7       ? "Probes test: build 7's rules"
+                               : state == kProbesTestEveryProbe ? "Probes test: every probe (DDGI's)"
+                               : state == kProbesTestShare      ? "Probes test: their share behind the surface shown"
+                                                                : "Probes test: no lamps in the probes");
+    }
+    if (!capture_status.empty())
+      ImGui::TextUnformatted(capture_status.c_str());
+    else if (g_show_state && g_capture_key != 0)
+      ImGui::TextUnformatted(("Frame capture: ready   " + KeyName(g_capture_key)).c_str());
+  }
+  ImGui::End();
+}
+
+}  // namespace ff7rt::addon

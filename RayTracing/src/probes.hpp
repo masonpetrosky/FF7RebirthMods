@@ -1,0 +1,221 @@
+// Stage 5's light (docs/plan.md, stage 5, "Step 2, revised after session 37"): dynamic irradiance probes (DDGI), the
+// passes of probes.hlsl and their buffers. Three cascades of 32 x 32 x 16 probes round the camera, 1, 4 and 16 m apart;
+// a frame updates some of each cascade's probes (Trace: their rays; Blend: their irradiance, distance moments and
+// state), then each pixel takes its light from the probes round it (Sample: into the game's B, where
+// composite_patch's kProbes takes it for the game's probe light, or the tests' Out).
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <d3d12.h>
+
+#include <cstdint>
+#include <string>
+
+#include "gi.hpp"
+#include "lamps.hpp"
+
+namespace ff7rt::probes {
+
+constexpr uint32_t kCascades = 3;
+constexpr int kDims[3] = {32, 32, 16};  // probes across, across, up (probes.hlsl's kDims, the same)
+constexpr uint32_t kProbesPerCascade = static_cast<uint32_t>(kDims[0] * kDims[1] * kDims[2]);
+constexpr uint32_t kProbes = kCascades * kProbesPerCascade;
+constexpr float kSpacing[kCascades] = {100.0f, 400.0f, 1600.0f};  // cm
+// Probes build 9 (docs/plan.md, the market's covered places): each cascade's lattice stands kZShift cells higher than
+// centred on the camera's cell, so it reaches that much further up and less far down (what a camera sees is mostly at
+// or above it: the market's upper floors 10-20 m up were in the 4 m cascade's fade to the 16 m one, whose probes
+// cannot hold a room). The 4 m cascade's full share ends 18 m up and 10 m down (centred, 14 m both ways; two cells
+// would leave 6 m below, too little for a view from above). The 1 m and 16 m cascades stay centred.
+constexpr int kZShift[kCascades] = {0, 1, 0};
+static_assert(kCascades == 3, "ao.hlsl's RadiusAt takes three cascades");
+
+// For the AO's radius while the probes light the picture (ao.hlsl, RadiusAt; the probes' build 5): the cascades'
+// spacings (cm), their reach, kDims / 2 - 2 cells each way from the camera, and each one's kZShift (cells added to its
+// reach up, taken from its reach down), as probes.hlsl's ProbesIrradiance measures it.
+inline void CascadesForAo(float spacings[kCascades], float reach[3], float z_shift[kCascades]) {
+  for (uint32_t c = 0; c < kCascades; ++c) {
+    spacings[c] = kSpacing[c];
+    z_shift[c] = static_cast<float>(kZShift[c]);
+  }
+  for (int a = 0; a < 3; ++a) reach[a] = static_cast<float>(kDims[a] / 2 - 2);
+}
+constexpr uint32_t kIrradianceBytes = 8 * 8 * 8, kDistanceBytes = 16 * 16 * 4, kStateBytes = 32, kRayBytes = 16;
+constexpr uint32_t kMomentsBytes = 6 * 6 * 16;  // probes build 7: a probe's texels at full precision, their moments
+constexpr uint32_t kMaxRays = 256;
+// The bounce cache (bounce_cache.hlsli, docs/plan.md "The indoor cost"): its slots (the shader's kBounceSlots), in the
+// probes' state buffer after their states: a key, the frame last asked, a point and normal, the light and the next
+// light (half4 each) and a list entry a slot, then the list's count.
+constexpr uint32_t kBounceSlots = 1u << 20;
+constexpr uint64_t kBounceBytes = uint64_t{kBounceSlots} * (4 + 4 + 16 + 8 + 8 + 4) + 16;
+// A probe's rays that never turn, after its turned ones: its state's alone (on or off, its move), so a still scene
+// answers it the same way every update (probes.hlsl; session 38's pulsing probe at the market).
+constexpr uint32_t kFixedRays = 32;
+
+// The defaults are tests/probes_test.cpp's on Kalm (docs/plan.md, stage 5, "The probes offline"): 64 rays pass every
+// check at 0.81 ms (128: 1.31 ms, the same light, less noise that nothing needed); the lift mostly along the normal
+// (less of it toward the camera: a still surface's light moves less as the camera does), the darkest tiles' light
+// within 1% of the best lift's.
+struct Settings {
+  uint32_t rays = 64;                       // a probe's rays an update (at most kMaxRays)
+  uint32_t periods[kCascades] = {4, 8, 8};  // a cascade's probe updates every period-th frame (a power of 2; 1: all)
+  float hysteresis = 0.97f;                 // a texel's share of its previous value (with adaptive_hysteresis: the least)
+  // Probes build 7: each texel's share from its own updates' spread, slower where they scatter (probes.hlsl, kAdaptive).
+  bool adaptive_hysteresis = true;
+  float max_distance = 100000.0f;           // cm: a probe ray's end
+  // A point's lift off its surface before its probes' visibility is tested (DDGI's surface bias), in its cascade's
+  // spacings: along its normal, and toward the camera (or the ray's start, at a probe ray's hit).
+  float normal_lift = 0.09f, view_lift = 0.045f;
+  bool one_bounce = false;                  // the probes' own light left out at their hits (a test)
+  // The pixels' sampling (probes.hlsl, CascadeIrradiance; the tests' key in game): 0 the probes behind a point's flat
+  // surface only where those in front cannot light it (session 40's wedges along the deck's seams), 1 DDGI's every
+  // probe round it, 2 the share of the weight behind the surface shown as a grey; 3 (the tests' alone, not the key's)
+  // the share of the trilinear weight on probes switched off (in geometry) as a grey.
+  uint32_t sample_mode = 0;
+  // Probes build 8 (docs/plan.md, the deck's teeth): a probe nearer a front face than too_near cm is off, as one in
+  // geometry (on a surface, or in a gap it could not leave: under the ship's solar panels); a probe counts as behind a
+  // point's flat surface past behind_margin spacings (the pixels' sampling: build 4's 0.1 took in probes 7-10 cm under
+  // the panels and the deck).
+  float too_near = 5.0f;
+  float behind_margin = 0.02f;
+};
+
+// The buffers for `max_updated` probes a frame of up to `max_rays` rays (the rays' buffer), the pipelines.
+bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, std::string* error);
+void Shutdown();
+// Build 46: whether the lamps' ring (UploadLamps) is in video memory, a GPU upload heap (Resizable BAR), where the rays
+// read it fast; else system memory, as before (session 80: a crowd of lamps cost 3 ms more there). The tests'
+// SetLampsInSystemMemory(true), before Initialize, keeps them in system memory.
+bool LampsInVideoMemory();
+void SetLampsInSystemMemory(bool system);
+bool ready();
+
+// The probes `settings` updates a frame (every cascade).
+uint32_t UpdatedCount(const Settings& settings);
+
+// Each cascade's lattice round the camera's world point (cm): its first cell (cells of its spacing), the camera in the
+// middle.
+void Place(const float camera[3], int origins[kCascades][3]);
+
+// Our buffers between blocks are in COMMON: Begin puts them in UNORDERED_ACCESS, End back.
+void RecordBegin(ID3D12GraphicsCommandList* list);
+void RecordEnd(ID3D12GraphicsCommandList* list);
+
+// A frame's update of the probes round `camera` (world, cm; `frame` picks each cascade's probes and the rays' turn):
+// Trace, then Blend, with `in`'s scene, View, sun, sky, verdict on the scene's fit (in.fit, needed: without it nothing
+// is recorded) and constants (gi::LightInputs; its pixel bindings unused, a descriptor heap bound if they are set). In
+// two parts for the add-on's timing: RecordTrace (this frame's constants and the rays), RecordBlend (the last
+// RecordTrace's probes). On the GPU they do nothing where the verdict says our scene does not fit the view, or before
+// the sky's first update (probes.hlsl, ProbesWork).
+// `lamps` the game's lamps at their hits (UploadLamps's address, `lamp_count` of them; 0: none).
+void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
+                 const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0);
+void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in);
+void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
+                  const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0);
+
+// The bounce cache in the RR form's rays (RecordPixelLight, the reflections' RR passes), on or off from the next
+// RecordTrace; with `now` also in the last one's constants (the tests switch it between runs, the GPU idle; never in
+// game, where frames in flight read them). `age_by_frame` (tests): its cells age by the game's frame count, through
+// frames our scene does not fit too (build 61's rule, which emptied it in the pause menu; build 62 ages them by the
+// frames it fits).
+void SetBounceCache(bool on, bool now = false, bool age_by_frame = false);
+bool BounceCacheOn();
+// Its frame, after RecordTrace and before the RR form's rays: its cells nobody asked for lately freed, the others' last
+// update taken, a ray from each into its next light (`in.frame` the frame: the same as the rays'). Nothing while it is
+// off, and nothing on the GPU where our scene does not fit the view (its clock, the frames it fits, stands still: no
+// cell ages, is freed or updated). Cleared first after Initialize, or when `fresh`.
+void RecordBounceCache(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh = false);
+// Tests: where in StateBuffer() its live cells' count is (after the last RecordBounceCache).
+uint64_t BounceCountOffset();
+
+// Each pixel's light from the probes (the last update's placing): into B through `in.b` (the game form), or, with
+// `out` (the tests' form, kProbeSampleAccumulate), added into it at in.out_pitch pixels a row.
+void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+
+// Tests only (tests/probes_test.cpp --gather; docs/plan.md, stage 5, "Screen probes", step 1): the light gathered at
+// every `step`-th pixel of the view rect each way, in.rays rays a pixel, the probes for every later bounce (probes.hlsl,
+// Gather), added into `out` at in.out_pitch of those pixels a row; `gather` the tests' pipeline of kProbeGather on
+// RootSignature() (the add-on never makes it).
+// The RR form of our ambient light ("Every effect as NVIDIA intends", docs/plan.md, stage 6; probes.hlsl, PixelLight):
+// each pixel's own `rays` rays (white noise a pixel, `in.frame` and ray; `hits` traced hits, 1 or 2, the cascades
+// past them) into B with our marker, or float4(E / pi, 1) added into `out` (the tests'). Where the camera sees a
+// character or prop (session 54: their dots): `character_rays` rays (0: `rays`, at most 15), their first ray's reach
+// `character_reach` (0: all the way; 1-7: 25 cm x 2^(code - 1)), the far field past it from the cascades. After
+// RecordBlend, as RecordSample.
+// `with_floor`: the bake's floor added (RecordFloor's, run before in the frame; floor.hlsli). `details` bit 0: the
+// detail pixels (thin geometry, bevels, edges: probes.hlsl, DetailPixel) take the characters' rays and reach too; bit 1
+// (tests): the output shows which pixels instead of the light; bits 2-5: the detail pixels' rays; bit 6 (tests): the
+// character and detail pixels' rays each its own white noise, as before build 40 (since: a pixel's rays spread over the
+// hemisphere, surface_rays.hlsli RayDirectionStratified); bits 8-15: their normal threshold, the cosine x 255 (0: 0.8);
+// bits 16-21 (tests): the terms left out (probes.hlsl, PixelLight); bits 22-25: the character pixels' far field
+// averaged over 4 x that many lookups of the cascades, their rays adding only their difference from it (build 41;
+// probes.hlsl, PixelLightExtra; 0: their rays alone, as before). `before_extra(context)`, if given, is called between
+// the two dispatches of the split form (the characters' and detail pixels' own pass, PixelLightExtra, after it): the
+// add-on times them apart. `characters_only` (build 54): the characters alone (skinned draws) take the characters'
+// rays and reach, a prop's pixels the environment's. `details` bit 7 (tests): a hair pixel (G-buffer B's shading model)
+// where our scene's camera ray finds no character taken as a character's. `diag_pass` (tests): bits 16-21 in both passes
+// (0), the environment's alone (1) or the characters' alone (2).
+void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
+                      D3D12_GPU_VIRTUAL_ADDRESS out = 0, uint32_t character_rays = 0, uint32_t character_reach = 0,
+                      bool with_floor = false, uint32_t details = 0, void (*before_extra)(void*) = nullptr,
+                      void* context = nullptr, uint32_t extra_hits = 0, bool characters_only = false,
+                      uint32_t diag_pass = 0);
+// The bake's level, our shape (docs/plan.md, stage 6; floor.hlsli, probes.hlsl FloorUpdate): after RecordPixelLight
+// with_floor (which adds the floor and, where SampleGI's bake is in B, its own fit's sums), each world cell's floor set
+// from them for the next frame; `fresh`: the floor taken afresh.
+void RecordFloor(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh);
+// The floor's buffer (the tests' reads), or null.
+ID3D12Resource* FloorBuffer();
+
+// ReSTIR GI for the RR form's ambient light (docs/plan.md, stage 6, "ReSTIR GI for the RR form"; probes.hlsl,
+// RestirInitial, RestirShade): each pixel's ray as RecordPixelLight's, its sample kept in a reservoir, reused from the
+// last frame (temporal, its pixel permuted each frame) and from `spatial` neighbours (a visibility ray each), shaded
+// into B (or float4(E / pi, 1) added into `out`, the tests'). `m_cap` 0: no temporal reuse; `fresh`: none this frame.
+struct RestirSettings {
+  uint32_t hits = 1, spatial = 2, m_cap = 8;
+  bool fresh = false, permute = true;
+};
+void RecordRestir(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const RestirSettings& settings,
+                  D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+// The RR form's ambient light with guided rays (docs/plan.md, stage 6, "Rays guided by the last frame's rays";
+// probes.hlsl, GuideBuild, PixelLight with PIXEL_GUIDED): each pixel's one ray (two traced hits) drawn from the cosine
+// lobe or its tile's guide, made from the last frame's rays; `fresh`: no guide this frame (the add-on's first frame
+// after one without). Into B, or float4(E / pi, 1) added into `out` (the tests').
+void RecordPixelGuided(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh,
+                       D3D12_GPU_VIRTUAL_ADDRESS out = 0);
+// Tests only: each pixel's one ray (PixelLight's, two traced hits) with what its light was, float4 a pixel written into
+// `out`: the light's luminance, the largest term's kind (0 sun, 1 lamps, 2 sky, 3 the cascades) + 4 x its hit, that
+// term's luminance, for the lamps the brightest lamp's distance (cm).
+void RecordPixelTag(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out);
+// The reservoirs' buffer (the tests' reads: kRestirAt's 144 bytes, then the two arrays of 32-byte reservoirs), or null.
+ID3D12Resource* RestirBuffer();
+
+ID3D12RootSignature* RootSignature();
+// A pass of another module's on the probes' root signature (src/screen_probes.cpp): everything the probes' passes bind,
+// the last update's constants, `out` the tests' Out (u1, or 0) and `screen` the screen probes' buffer (u9), then `pso`
+// dispatched groups_x x groups_y.
+void RecordWithProbes(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* pso,
+                      D3D12_GPU_VIRTUAL_ADDRESS out, D3D12_GPU_VIRTUAL_ADDRESS screen, uint32_t groups_x,
+                      uint32_t groups_y);
+void RecordGather(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* gather,
+                  D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t step);
+
+// Probes build 7: the light given changed in a way RecordTrace does not see from the sun (the lamps, the sky): every
+// texel takes the base hysteresis for a while, so the probes follow it at build 6's pace.
+void LightChanged();
+
+// A frame's lamps for RecordTrace (src/lamps.hpp; at most lamps::kMaxGiven): the address of a slot of an upload ring
+// that holds them and their grid after them (lamps::BuildGrid; `grid` false: none, every lamp tested at a hit, for the
+// tests' check that the grid changes no light), 128 slots (frames in flight use a few), or 0 with none.
+// `stats`, if given: the grid's (lamps::GridStats).
+D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid = true,
+                                      lamps::GridStats* stats = nullptr);
+
+// For the tests: the buffers (in COMMON between blocks).
+ID3D12Resource* IrradianceBuffer();
+ID3D12Resource* StateBuffer();
+ID3D12Resource* RaysBuffer();
+ID3D12Resource* DistanceBuffer();
+
+}  // namespace ff7rt::probes

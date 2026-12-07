@@ -1,0 +1,1070 @@
+// The characters and props (capture_manager.hpp; docs/plan.md "Stage 1 in game: characters and props" and "Stage 2
+// in game"): each list's draws as sections kept with their BLASes, their instances in the list's block of the draw
+// ring.
+// SPDX-License-Identifier: MIT
+
+#include "capture_manager.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <iterator>
+
+#include "accel.hpp"
+#include "capture.hpp"
+#include "capture_internal.hpp"
+#include "compute.hpp"
+
+namespace ff7rt::capture {
+using namespace internal;
+
+// Build 3 (5b), after session 18: what the batches would read through the game's descriptors, staged at the close of
+// the list that drew it, where they are this list's (the game draws with descriptors in several heaps, and hands a
+// heap's descriptors out again once the lists that used them have run). Split into StageDrawsPrep (under mutex_:
+// deduplicates repeated characters, allocates staging slots, plans mask copies) and StageDrawsRecord (unlocked:
+// records the batched compute dispatches on this thread's private command list without stalling other worker threads).
+void Manager::StageDrawsPrep(ListWork* work) {
+  work->stage_masks.clear();
+  if (stage_ == nullptr || work->draws.empty()) return;
+  if (++stage_stamp_ == 0) ++stage_stamp_;
+  const uint32_t stamp = stage_stamp_;
+  const uint64_t list_view_key = work->draws.front().view_key;
+  const auto character_key = [](const DrawRecord& d) {
+    return (d.primitive * 0x9E3779B97F4A7C15ull) ^ d.section;
+  };
+  const KeptDraws* kept_view = nullptr;
+  for (const KeptDraws& k : kept_)
+    if (k.view_key == list_view_key) {
+      kept_view = &k;
+      break;
+    }
+  const Occurrences* occ_view = nullptr;
+  if (list_view_key != 0) {
+    for (const Occurrences& o : occurrence_views_)
+      if (o.view_key == list_view_key) {
+        occ_view = &o;
+        break;
+      }
+  }
+  stage_seen_.Clear();
+  uint32_t copies = 0;
+  // Last staged skinned slot in this list: consecutive draws sharing exact (bones, primitive, view, rows) share it.
+  uint64_t last_bones = 0, last_prim = 0, last_view = 0;
+  uint32_t last_stage = DrawRecord::kNoStage, last_rows = 0;
+  size_t out = 0;
+  for (size_t i = 0; i < work->draws.size(); ++i) {
+    DrawRecord& d = work->draws[i];
+    d.stage = DrawRecord::kNoStage;
+    d.stage_reused = false;
+    if (d.view_key != list_view_key) {
+      ++stats_.draws_other_view;
+      continue;
+    }
+    if (!TakesDraw(d.casts, d.skinned)) {
+      ++stats_.draws_noncasting_left_out;
+      continue;
+    }
+    if (d.geometry.index_count / 3 == 0 || (!d.skinned && d.instance_count == 0)) continue;
+    // Plan a masked section's mask copy before dropping repeated character draws so no first-frame mask is missed.
+    if (d.masked && d.geometry.uvs != 0 && d.geometry.uv_stride != 0 && d.mask.ptr != 0) {
+      auto m = draw_masks_.find(d.section);
+      if (m == draw_masks_.end() && draw_masks_.size() < kMaxDrawMasks) {
+        Range pool;
+        if (mask_alloc_.Allocate(256, &pool)) m = draw_masks_.emplace(d.section, DrawMask{pool.offset / 256, 0}).first;
+      }
+      if (m == draw_masks_.end()) {
+        ++stats_.draw_masks_no_room;
+      } else if ((m->second.copied == 0 || frame_ - m->second.copied >= kDrawMaskRefresh) &&
+                 copies < kDrawMaskCopiesPerList) {
+        m->second.copied = frame_;
+        ++copies;
+        work->stage_masks.push_back({d.heap, d.mask, m->second.slot});
+        ++stats_.draw_masks_copied;
+      }
+    }
+    // Skip duplicate character draws already staged earlier in this list, in an already-submitted list of this view,
+    // or already taken by an earlier batch of this view (avoids redundant StageBones dispatches and staging VRAM).
+    if (d.skinned && d.primitive != 0) {
+      const uint64_t ck = character_key(d);
+      if (stage_seen_.Contains(ck) || (kept_view != nullptr && kept_view->submitted_characters.Contains(ck)) ||
+          (occ_view != nullptr && occ_view->taken.Contains(ck))) {
+        ++stats_.draws_repeated;
+        continue;
+      }
+    }
+    const D3D12_GPU_DESCRIPTOR_HANDLE source = d.skinned ? d.geometry.bones : d.scene;
+    uint32_t rows = 0, bytes = 0;
+    if (d.skinned) {
+      const auto known = bone_rows_.find(d.section);
+      rows = known != bone_rows_.end() ? known->second : draws::kMaxBoneRows;
+      bytes = draws::CharacterSlotBytes(rows);
+    } else {
+      bytes = draws::PropSlotBytes(d.instance_count);
+    }
+    if (source.ptr == 0 || d.view == 0) {
+      ++stats_.draws_unstaged;
+      continue;
+    }
+    if (d.skinned && last_stage != DrawRecord::kNoStage && d.geometry.bones.ptr == last_bones &&
+        d.primitive == last_prim && d.view == last_view && rows == last_rows) {
+      d.stage = last_stage;
+      d.stage_rows = rows;
+      d.stage_stamp = stamp;
+      d.stage_reused = true;
+    } else {
+      uint32_t offset = 0;
+      if (!AllocateStage(bytes, &offset)) {
+        ++stats_.draws_unstaged;
+        continue;
+      }
+      d.stage = offset;
+      d.stage_rows = rows;
+      d.stage_stamp = stamp;
+      ++stats_.draws_staged;
+      stats_.stage_bytes += bytes;
+      if (d.skinned) {
+        last_bones = d.geometry.bones.ptr;
+        last_prim = d.primitive;
+        last_view = d.view;
+        last_stage = offset;
+        last_rows = rows;
+      }
+    }
+    if (d.skinned && d.primitive != 0) stage_seen_.Insert(character_key(d));
+    if (out != i) work->draws[out] = d;
+    ++out;
+  }
+  work->draws.resize(out);
+}
+
+void Manager::StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12Resource* stage_res,
+                               ID3D12Resource* masks_res) {
+  if (stage_res == nullptr || (work->draws.empty() && work->stage_masks.empty())) return;
+  const D3D12_GPU_VIRTUAL_ADDRESS stage_va = stage_res->GetGPUVirtualAddress();
+  ID3D12DescriptorHeap* bound = nullptr;
+  const auto bind = [&](ID3D12DescriptorHeap* heap) {
+    if (heap == nullptr || heap == bound) return;
+    ID3D12DescriptorHeap* heaps[] = {heap};
+    list->SetDescriptorHeaps(1, heaps);
+    bound = heap;
+  };
+  draws::StageBatch batch;
+  bool used_stage = false;
+  for (const DrawRecord& d : work->draws) {
+    if (d.stage == DrawRecord::kNoStage || d.stage_reused) continue;
+    if (!used_stage) {
+      Use(list, stage_res, &work->stage, ListWork::State::kUav);
+      used_stage = true;
+    }
+    bind(d.heap);
+    const draws::Stage stage = {stage_va, d.stage, d.stage_rows, d.stage_stamp};
+    if (d.skinned) {
+      draws::RecordStageBonesBatched(list, &batch, d.geometry.bones, d.primitive, d.view, stage);
+    } else {
+      draws::SceneDraw in;
+      in.view = d.view;
+      in.ids = d.ids;
+      in.id_stride = d.id_stride;
+      in.id_bytes = d.id_bytes;
+      in.count = d.instance_count;
+      in.scene = d.scene;
+      draws::RecordStageSceneBatched(list, &batch, in, stage);
+    }
+  }
+  if (!work->stage_masks.empty() && masks_res != nullptr) {
+    Use(list, masks_res, &work->masks, ListWork::State::kUav);
+    const D3D12_GPU_VIRTUAL_ADDRESS masks_va = masks_res->GetGPUVirtualAddress();
+    for (const ListWork::StageMask& sm : work->stage_masks) {
+      bind(sm.heap);
+      draws::RecordCopyMaskBatched(list, &batch, sm.mask, masks_va, sm.slot);
+    }
+    work->stage_masks.clear();
+  }
+}
+
+// A slot of `bytes` (16-byte aligned) in the staging ring. The ring wraps no sooner than kStageLapPresents after it
+// last did, so a slot is not written again before the batches that read it have run.
+bool Manager::AllocateStage(uint32_t bytes, uint32_t* offset) {
+  bytes = (bytes + 15) & ~15u;
+  if (bytes > kStageBytes) return false;
+  if (stage_next_ + bytes > kStageBytes) {
+    if (frame_ - stage_lap_ < kStageLapPresents) return false;
+    stage_next_ = 0;
+    stage_lap_ = frame_;
+  }
+  *offset = stage_next_;
+  stage_next_ += bytes;
+  return true;
+}
+
+// A piece of `bytes` (256-byte aligned) of the batches' upload ring, under the staging ring's rule.
+bool Manager::AllocateBatchUpload(uint32_t bytes, uint32_t* offset) {
+  bytes = (bytes + 255) & ~255u;
+  if (bytes > kBatchUploadBytes) return false;
+  if (batch_upload_next_ + bytes > kBatchUploadBytes) {
+    if (frame_ - batch_upload_lap_ < kStageLapPresents) return false;
+    batch_upload_next_ = 0;
+    batch_upload_lap_ = frame_;
+  }
+  *offset = batch_upload_next_;
+  batch_upload_next_ += bytes;
+  return true;
+}
+
+// A list's characters and props processed in the list itself, at its close (its block registered at its submission).
+void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
+  if (work->draws.empty()) return;
+  std::vector<DrawRecord> records;
+  records.swap(work->draws);
+  uint32_t block = 0;
+  std::vector<DrawGroup> groups;
+  if (!RecordDraws(list, work, records, {}, &block, &groups, kPathInPlace) || groups.empty()) return;
+  work->draw_first = block;
+  work->draw_count = groups.front().count;
+  work->draw_view_key = records.front().view_key;
+  work->draw_view_frame = records.front().view_frame;
+}
+
+// Build 3 (5b): a view's draws kept at their lists' closes, in one batch in `list`, from what those closes staged: at
+// the view's sun's draw (the lighting list, which runs after every list of the frame submitted before it), for a
+// check's own scene, or at a present. Each source list's instances form a block of their own, which joins a scene
+// (FillScene) only once that list is submitted: what (2) asks. The records of lists already submitted go first, so a
+// character drawn in several lists is taken from one that runs before `list` (whose staging is there by then).
+void Manager::RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, uint64_t view_key, bool submitted_only,
+                              uint64_t* kind) {
+  const auto k = std::find_if(kept_.begin(), kept_.end(), [&](const KeptDraws& x) { return x.view_key == view_key; });
+  if (k == kept_.end()) return;
+  // Whether a serial's list is submitted; a list's draws are consecutive, so the last answer is kept.
+  uint64_t last_serial = 0;
+  bool last_submitted = false;
+  const auto submitted = [&](uint64_t serial) {
+    if (serial != last_serial || serial == 0) {
+      const auto kl = kept_lists_.find(serial);
+      last_serial = serial;
+      last_submitted = kl != kept_lists_.end() && kl->second.submitted != kNoFrame;
+    }
+    return last_submitted;
+  };
+  // The submitted lists' draws first, each part in its order (build 3 (5f): two passes over kept vectors, where
+  // std::stable_partition took a buffer every call).
+  std::vector<size_t>& order = batch_order_;
+  order.clear();
+  for (size_t i = 0; i < k->draws.size(); ++i)
+    if (submitted(k->serials[i])) order.push_back(i);
+  for (size_t i = 0; i < k->draws.size(); ++i)
+    if (!submitted(k->serials[i])) order.push_back(i);
+  std::vector<DrawRecord>& records = batch_records_;
+  std::vector<uint64_t>& serials = batch_serials_;
+  records.clear();
+  serials.clear();
+  records.reserve(order.size());
+  serials.reserve(order.size());
+  for (const size_t i : order) {
+    if (submitted_only && !submitted(k->serials[i])) {  // a list not run before ours: its data may not be there
+      ++stats_.draws_kept_dropped;
+      continue;
+    }
+    records.push_back(std::move(k->draws[i]));
+    serials.push_back(k->serials[i]);
+  }
+  RecycleKept(*k);
+  kept_.erase(k);
+  uint32_t block = 0;
+  std::vector<DrawGroup>& groups = batch_groups_;
+  const DrawPath path = kind == &stats_.batches_sun       ? kPathSun
+                        : kind == &stats_.batches_present ? kPathPresent
+                                                          : kPathCheck;
+  if (!RecordDraws(list, work, records, serials, &block, &groups, path)) return;
+  ++*kind;
+  for (const DrawGroup& g : groups) {
+    const auto kl = kept_lists_.find(g.serial);
+    draw_blocks_.push_back(
+        {block + g.first, g.count, view_key, kl != kept_lists_.end() ? kl->second.submitted : kNoFrame, g.serial, frame_});
+  }
+  if (draw_blocks_.size() > kMaxDrawBlocks)
+    draw_blocks_.erase(draw_blocks_.begin(), draw_blocks_.begin() + (draw_blocks_.size() - kMaxDrawBlocks));
+}
+
+// At a present: the kept draws of each view whose frame is past (a list of a later frame was submitted, or
+// kCheckOwnScenePresents went by) with no scene to take them, in a batch of ours on the queue their lists went to
+// (their sections then stay as every frame keeps them, and a check's own scene takes their blocks). A view whose lists
+// are not on a queue yet, or whose batch finds our lists still on the GPU, waits for a later present.
+void Manager::RecordPresentBatches() {
+  for (size_t i = 0; i < kept_.size();) {
+    const KeptDraws& k = kept_[i];
+    const bool past = (view_frame_known_ && k.view_frame != kNoWord &&
+                       static_cast<int32_t>(newest_view_frame_ - k.view_frame) > 0) ||
+                      frame_ - k.kept >= kCheckOwnScenePresents;
+    ID3D12CommandQueue* queue = nullptr;
+    for (const uint64_t s : k.serials) {
+      const auto kl = kept_lists_.find(s);
+      if (kl != kept_lists_.end() && kl->second.queue != nullptr) {
+        queue = kl->second.queue;
+        break;
+      }
+    }
+    ID3D12GraphicsCommandList4* list = past && queue != nullptr ? OpenOwnList(&batch_own_, queue) : nullptr;
+    if (list == nullptr) {
+      ++i;
+      continue;
+    }
+    ListWork work;
+    const uint64_t view_key = k.view_key;
+    RecordKeptDraws(list, &work, view_key, true, &stats_.batches_present);  // takes kept_[i] out
+    if (work.records.empty())
+      list->Close();  // nothing recorded
+    else
+      SubmitOwnList(&batch_own_, queue, &work);
+  }
+}
+
+// Every frame (stage 2; until then only the check's frame): every character and prop of `records` gets its instances
+// in a block of the draw ring, from its section kept across frames (Section): a new one, or one due to be built again,
+// gets its geometry (draw_geometry.hlsl, skinned for a character) and a BLAS built now; a character's other frames skin
+// it again into its triangles and refit its BLAS in place; a prop's keep it. All of it recorded in `list`, from what
+// the records' lists staged at their closes (StageDraws): no descriptor of the game's is read and no heap bound, so
+// `list` may be a game's (the sun's draw) or ours. A record not staged is left out. The records of one group
+// (`serials`, per record: its list's; empty: one group) are consecutive, and so are their instances: `groups` gets each
+// group's share of the block. The scene of a view (RecordScene) takes the blocks of its view. False when nothing was
+// recorded.
+bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const std::vector<DrawRecord>& records,
+                          const std::vector<uint64_t>& serials, uint32_t* block_out, std::vector<DrawGroup>* groups,
+                          DrawPath path) {
+  groups->clear();
+  if (records.empty()) return false;
+  const CpuTimer cpu(&stats_.cpu_ns[kCpuDraws]);
+  // The draw's frame and view's occurrences (a reference to use at once: a new view may drop the oldest).
+  const auto occurrences = [&](const DrawRecord& d) -> Occurrences& {
+    const uint64_t view = d.view_key != 0 ? d.view_key : (frame_ | (1ull << 63));
+    for (Occurrences& o : occurrence_views_)
+      if (o.view_key == view) return o;
+    if (occurrence_views_.size() < kOccurrenceViews) {
+      occurrence_views_.emplace_back();
+    } else {  // the oldest's tables, emptied, at the back
+      std::rotate(occurrence_views_.begin(), occurrence_views_.begin() + 1, occurrence_views_.end());
+      occurrence_views_.back().counts.Clear();
+      occurrence_views_.back().taken.Clear();
+    }
+    occurrence_views_.back().view_key = view;
+    return occurrence_views_.back();
+  };
+  // A character's identity in its frame: its Primitive buffer and section (the shadow passes and the base pass draw it
+  // up to three times a frame with the same Primitive buffer, docs/recon.md "The sun's shadow passes' draws").
+  const auto character = [](const DrawRecord& d) { return (d.primitive * 0x9E3779B97F4A7C15ull) ^ d.section; };
+  const auto serial_of = [&](const DrawRecord& d) {
+    return serials.empty() ? uint64_t{0} : serials[static_cast<size_t>(&d - records.data())];
+  };
+  uint32_t list_instances = 0;
+  ID3D12GraphicsCommandList4* list4 = nullptr;
+  if (FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) return false;
+  // This list's record: its counters and timings, and what marks the BLAS builds it records (Section::build_slot).
+  const uint32_t slot = AllocateSlot(Purpose::kDraws);
+  if (slot == kSlots) {
+    stats_.draws_no_room += records.size();
+    list4->Release();
+    return false;
+  }
+  // The view of the records (the first's: a pass, or a batch, of one view); records of another view are left out.
+  const uint64_t list_view_key = records.front().view_key;
+  Occurrences& occ = occurrences(records.front());
+  using Work = DrawWork;
+  using Item = DrawItem;  // its `taken`: character()
+  using Member = DrawMember;
+  std::vector<Item>& items = draw_items_;  // build 3 (5f): their storage kept between calls
+  std::vector<Member>& members = draw_members_;
+  std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>& geometries = draw_geometries_;
+  items.clear();
+  members.clear();
+  geometries.clear();
+  items.reserve(records.size());
+  members.reserve(records.size());
+  draw_character_items_.Clear();
+  const D3D12_GPU_VIRTUAL_ADDRESS soup_va = soup_->GetGPUVirtualAddress(), blas_va = blas_->GetGPUVirtualAddress();
+  // 1. Each record. A character's section drawn with its Primitive buffer, as a caster, goes to its character's item
+  // (build 3 (5d): one BLAS for the sections a batch takes from one list with that buffer, decided in 2). Every other
+  // record is a section of its own, decided here: a prop's, a non-caster's (taken for a check), a character's with no
+  // Primitive buffer, or one drawn in another list than its character's first section (that list may run later).
+  for (const DrawRecord& d : records) {
+    const uint32_t triangles = d.geometry.index_count / 3;
+    const uint32_t instances = d.skinned ? 1 : d.instance_count;
+    if (triangles == 0 || instances == 0) continue;
+    if (d.view_key != list_view_key) {
+      ++stats_.draws_other_view;
+      continue;
+    }
+    stats_.draws_shadow += d.shadow;
+    if (!TakesDraw(d.casts, d.skinned)) {
+      ++stats_.draws_noncasting_left_out;
+      continue;
+    }
+    if (d.stage == DrawRecord::kNoStage) continue;  // nothing staged for it at its list's close (counted there)
+    // A character already taken in this frame (another list's draw of it, in a shadow pass or the base pass): the first
+    // stands for the others (its instance, its BLAS refit once).
+    if (d.skinned && d.primitive != 0 && occ.taken.Contains(character(d))) {
+      ++stats_.draws_repeated;
+      continue;
+    }
+    // A masked section's mask: its pool slot, once a list's close copied it there (StageDraws); until then opaque.
+    uint32_t mask_record = 0;
+    if (d.masked && d.geometry.uvs != 0 && d.geometry.uv_stride != 0) {
+      const auto m = draw_masks_.find(d.section);
+      if (m != draw_masks_.end() && m->second.copied != 0)
+        mask_record = 0xC0000000u | (draws::kMaskGrid - 1) << 21 | (draws::kMaskGrid - 1) << 12 |
+                      (m->second.slot & 0xFFFu);
+    }
+    if (d.skinned && d.primitive != 0 && d.casts) {
+      uint32_t& index = draw_character_items_[d.primitive];  // its character's item + 1 (0: none yet in this batch)
+      if (index == 0 && list_instances + 1 <= kMaxDrawInstances) {
+        Item it;
+        it.d = &d;
+        it.serial = serial_of(d);
+        it.work = Work::kRefit;  // decided in 2, with its identity (its BLAS: it.c)
+        items.push_back(std::move(it));
+        index = static_cast<uint32_t>(items.size());
+        list_instances += 1;  // its one instance (the block's room)
+      }
+      if (index == 0) {
+        ++stats_.draws_no_room;
+        continue;
+      }
+      if (items[index - 1].serial == serial_of(d)) {
+        Member m;  // its key and section: in 2, with its character's identity
+        m.d = &d;
+        m.item = index - 1;
+        m.triangles = triangles;
+        m.mask_record = mask_record;
+        m.opaque = mask_record == 0;
+        m.taken = character(d);
+        occ.taken.Insert(m.taken);
+        members.push_back(m);
+        continue;
+      }
+    }
+    if (list_instances + instances > kMaxDrawInstances) {
+      ++stats_.draws_no_room;
+      continue;
+    }
+    Item it;
+    it.d = &d;
+    it.triangles = triangles;
+    it.mask_record = mask_record;
+    it.serial = serial_of(d);
+    // Its section.
+    uint64_t key = d.section;
+    if (d.skinned) {
+      const uint32_t before = occ.counts[d.section]++;
+      key = (d.section ^ (0x9E3779B97F4A7C15ull * (uint64_t{before} + 1))) * 0xBF58476D1CE4E5B9ull;
+    }
+    Section& s = sections_[key];
+    s.last = draw_frames_;
+    s.caster = d.casts || EveryFrame(d.skinned);
+    if (!d.casts) s.last_check = check_serial_;
+    // Its mesh record (alpha.hlsli: a masked section's UVs and mask; stage 4: every section's albedo record beside
+    // it), one for as long as the section is kept. Without room its instance names none: drawn opaque, no albedo.
+    if (s.record.bytes == 0 && !records_alloc_.Allocate(8, &s.record)) {
+      stats_.draw_masks_no_room += it.mask_record != 0;
+      ++stats_.draw_records_no_room;
+      it.mask_record = 0;
+    }
+    const bool opaque = it.mask_record == 0;
+    const bool changed = s.built == 0 || s.triangles != triangles || s.skinned != d.skinned || s.opaque != opaque;
+    const bool due = s.uses >= s.rebuild_after;
+    // A BLAS that a list not yet submitted builds: that list may run on the GPU after this one (lists of two frames
+    // close interleaved), so this one keeps to the BLAS before that build (Section::prior) when it is of this draw's
+    // shape, and leaves the section out otherwise (one frame without it).
+    const bool pending = s.build_slot != kNoWord && s.build_slot != slot && slots_[s.build_slot].use == s.build_use &&
+                         slots_[s.build_slot].state == SlotState::kRecorded;
+    if (!pending && s.prior.bytes != 0) {  // the build's list is submitted: no list takes the prior any more
+      blas_alloc_.Free(s.prior, frame_);
+      s.prior = Range{};
+    }
+    if (pending && (s.prior.bytes == 0 || s.prior_triangles != triangles || s.prior_opaque != opaque ||
+                    s.skinned != d.skinned)) {
+      ++stats_.sections_pending;
+      continue;
+    }
+    it.prior = pending;
+    const bool budget = builds_this_frame_ < settings_.blas_builds_per_frame &&
+                        triangles_this_frame_ + triangles <= settings_.blas_triangles_per_frame;
+    if (!it.prior && changed && !budget && builds_this_frame_ != 0) {  // no BLAS of this shape: it waits a frame
+      ++stats_.sections_waiting;
+      continue;
+    }
+    it.opaque = opaque;
+    it.work = it.prior ? (d.skinned ? Work::kRefit : Work::kKeep)
+              : changed || (due && budget) ? Work::kBuild
+              : d.skinned ? Work::kRefit
+                          : Work::kKeep;
+    // Its BLAS's inputs: a character's allows updates; a masked one is not opaque (its candidates test the mask).
+    if (it.work != Work::kKeep) {
+      if (it.work == Work::kBuild && s.soup.bytes < triangles) {
+        if (s.soup.bytes != 0) soup_alloc_.Free(s.soup, frame_);
+        s.soup = Range{};
+        if (!soup_alloc_.Allocate(triangles, &s.soup)) {
+          ++stats_.draws_no_room;
+          s.built = 0;
+          continue;
+        }
+      }
+      const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags =
+          d.skinned ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
+                          D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
+                    : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+      it.inputs = accel::BlasInput({soup_va + uint64_t{s.soup.offset} * 36, triangles}, &it.desc, flags,
+                                   opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
+      // The sizes depend on the triangle count and the flags alone (one geometry): asked once per triple, and kept in
+      // the section for its refits.
+      const uint64_t prebuild_key = uint64_t{triangles} * 4 + (opaque ? 0 : 1) + (d.skinned ? 2 : 0);
+      if (s.prebuild_key != prebuild_key) {
+        auto known = draw_prebuilds_.find(prebuild_key);
+        if (known == draw_prebuilds_.end()) {
+          D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
+          device5_->GetRaytracingAccelerationStructurePrebuildInfo(&it.inputs, &info);
+          known = draw_prebuilds_.emplace(prebuild_key, info).first;
+        }
+        s.prebuild_key = prebuild_key;
+        s.prebuild = known->second;
+      }
+      const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO& info = s.prebuild;
+      // Built again: into a range of its own, the BLAS before kept as the prior for the lists that close before this
+      // one is submitted (instances written before also keep a BLAS of their own opacity, as their IDs say). Built
+      // first (or after a failed build): into its range when that is big enough (no list takes it meanwhile).
+      if (it.work == Work::kBuild) {
+        if (s.built != 0 && s.blas.bytes != 0) {
+          if (s.prior.bytes != 0) blas_alloc_.Free(s.prior, frame_);
+          s.prior = s.blas;
+          s.prior_opaque = s.opaque;
+          s.prior_triangles = s.triangles;
+          s.blas = Range{};
+        } else if (s.blas.bytes != 0 && s.blas.bytes < info.ResultDataMaxSizeInBytes) {
+          blas_alloc_.Free(s.blas, frame_);
+          s.blas = Range{};
+        }
+        if (s.blas.bytes == 0) {
+          if (info.ResultDataMaxSizeInBytes > blas_bytes_ ||
+              !blas_alloc_.Allocate(static_cast<uint32_t>(info.ResultDataMaxSizeInBytes), &s.blas)) {
+            ++stats_.draws_no_room;
+            UndoBuild(s, false);
+            continue;
+          }
+          it.fresh = true;
+        }
+      }
+      const uint64_t scratch = it.work == Work::kBuild ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
+      if (scratch > scratch_bytes_) {
+        ++stats_.draws_no_room;
+        if (it.work == Work::kBuild) UndoBuild(s, it.fresh);  // built when there is room
+        continue;
+      }
+      it.scratch.bytes = static_cast<uint32_t>((std::max<uint64_t>(scratch, 256) + 255) & ~uint64_t{255});
+      if (it.work == Work::kBuild) {
+        ++builds_this_frame_;
+        triangles_this_frame_ += triangles;
+        const uint64_t period = d.skinned ? std::max<uint32_t>(settings_.character_rebuild_frames, 1) : kPropRefreshFrames;
+        // Spread over the period by the section's key, so that sections first seen together are not rebuilt together.
+        s.rebuild_after = static_cast<uint32_t>(period + (s.built == 0 ? (key >> 17) % period : 0));
+        s.uses = 0;
+        s.built = frame_;
+        s.build_slot = slot;
+        s.build_use = slots_[slot].use;
+        s.triangles = triangles;
+        s.skinned = d.skinned;
+        s.opaque = opaque;
+      }
+    } else if ((it.prior ? s.prior : s.blas).bytes == 0) {
+      continue;  // never built
+    }
+    stats_.sections_prior += it.prior;
+    it.s = &s;
+    it.key = key;
+    list_instances += instances;
+    if (d.skinned && d.primitive != 0) {
+      it.taken = character(d);
+      occ.taken.Insert(it.taken);
+    }
+    if (it.work != Work::kBuild) ++s.uses;  // a frame it was taken in (refit or placed), toward its next build
+    items.push_back(std::move(it));
+  }
+  // 2. Each character (build 3 (5d)): its sections in the order of their mesh sections, one BLAS of a geometry each
+  // (opaque unless masked), built, refit or left out for this frame as a section's BLAS is above; one instance. Its
+  // identity across frames is its sections (DrawRecord::section, in order) and its occurrence among the frame's
+  // characters with the same sections, as a section's own key counts its occurrences: not its Primitive buffer, which
+  // the game gives another address every frame (session 24: built anew every frame, the soup run out).
+  std::sort(members.begin(), members.end(), [](const Member& a, const Member& b) {
+    return a.item != b.item ? a.item < b.item : a.d->section < b.d->section;
+  });
+  const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS character_flags =
+      D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
+      D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+  for (size_t at = 0; at < members.size();) {
+    Item& it = items[members[at].item];
+    it.member_first = static_cast<uint32_t>(at);
+    size_t end = at;
+    uint64_t identity = 0xCBF29CE484222325ull;  // FNV-1a over its mesh sections, in order
+    for (; end < members.size() && members[end].item == members[at].item; ++end)
+      identity = (identity ^ members[end].d->section) * 0x100000001B3ull;
+    const uint32_t occurrence = occ.counts[identity ^ 0x6A09E667F3BCC909ull]++;
+    it.key = (identity ^ (0x9E3779B97F4A7C15ull * (uint64_t{occurrence} + 1))) * 0xBF58476D1CE4E5B9ull;
+    it.c = &characters_[it.key];
+    for (size_t k = at; k < end; ++k) {  // its sections, by its key and their mesh section: its own every frame
+      Member& m = members[k];
+      m.key = (it.key ^ (m.d->section * 0x9E3779B97F4A7C15ull)) * 0xBF58476D1CE4E5B9ull;
+      m.s = &sections_[m.key];
+      m.s->last = draw_frames_;
+      m.s->caster = true;
+      m.s->triangles = m.triangles;  // for the log and the guards' notes (its BLAS is its character's)
+      m.s->skinned = true;
+      m.s->opaque = m.opaque;
+    }
+    // Its signature: its sections' keys, triangle counts and opacities, in order (FNV-1a over them).
+    uint64_t signature = 0xCBF29CE484222325ull;
+    uint32_t triangles = 0;
+    bool masked = false, soups = true;
+    for (; at < members.size() && members[at].item == members[it.member_first].item; ++at) {
+      const Member& m = members[at];
+      for (const uint64_t v : {m.key, uint64_t{m.triangles} << 1 | (m.opaque ? 0u : 1u)})
+        signature = (signature ^ v) * 0x100000001B3ull;
+      triangles += m.triangles;
+      masked |= !m.opaque;
+      soups = soups && m.s->soup.bytes >= m.triangles;  // a section dropped and taken again has none: built again
+    }
+    it.member_count = static_cast<uint32_t>(at) - it.member_first;
+    it.triangles = triangles;
+    it.opaque = !masked;
+    Character& c = *it.c;
+    c.last = draw_frames_;
+    const bool changed = c.built == 0 || c.signature != signature || !soups;
+    const bool due = c.uses >= c.rebuild_after;
+    const bool pending = c.build_slot != kNoWord && c.build_slot != slot && slots_[c.build_slot].use == c.build_use &&
+                         slots_[c.build_slot].state == SlotState::kRecorded;
+    if (!pending && c.prior.bytes != 0) {  // the build's list is submitted: no list takes the prior any more
+      blas_alloc_.Free(c.prior, frame_);
+      c.prior = Range{};
+    }
+    if (pending && (c.prior.bytes == 0 || c.prior_signature != signature || !soups)) {
+      stats_.sections_pending += it.member_count;
+      it.skip = true;
+      continue;
+    }
+    it.prior = pending;
+    const bool budget = builds_this_frame_ < settings_.blas_builds_per_frame &&
+                        triangles_this_frame_ + triangles <= settings_.blas_triangles_per_frame;
+    if (!it.prior && changed && !budget && builds_this_frame_ != 0) {  // no BLAS of this shape: it waits a frame
+      stats_.sections_waiting += it.member_count;
+      it.skip = true;
+      continue;
+    }
+    it.work = !it.prior && (changed || (due && budget)) ? Work::kBuild : Work::kRefit;
+    if (it.work == Work::kBuild) {  // its sections' triangles: a build may need more room than the last one had
+      bool room = true;
+      for (uint32_t k = it.member_first; k < it.member_first + it.member_count && room; ++k) {
+        Section& s = *members[k].s;
+        if (s.soup.bytes >= members[k].triangles) continue;
+        if (s.soup.bytes != 0) soup_alloc_.Free(s.soup, frame_);
+        s.soup = Range{};
+        room = soup_alloc_.Allocate(members[k].triangles, &s.soup);
+      }
+      if (!room) {
+        ++stats_.draws_no_room;
+        UndoCharacterBuild(c, false);
+        it.skip = true;
+        continue;
+      }
+    }
+    it.geometry_first = static_cast<uint32_t>(geometries.size());
+    for (uint32_t k = it.member_first; k < it.member_first + it.member_count; ++k) {
+      D3D12_RAYTRACING_GEOMETRY_DESC desc = {};
+      const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = accel::BlasInput(
+          {soup_va + uint64_t{members[k].s->soup.offset} * 36, members[k].triangles}, &desc, character_flags,
+          members[k].opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
+      if (k == it.member_first) it.inputs = inputs;
+      geometries.push_back(desc);
+    }
+    it.inputs.NumDescs = it.member_count;
+    it.inputs.pGeometryDescs = geometries.data() + it.geometry_first;  // again once `geometries` stops growing
+    // The sizes depend on its geometries alone: asked when its signature changes, kept for its refits.
+    if (c.prebuild_signature != signature) {
+      c.prebuild = {};
+      device5_->GetRaytracingAccelerationStructurePrebuildInfo(&it.inputs, &c.prebuild);
+      c.prebuild_signature = signature;
+    }
+    const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO& info = c.prebuild;
+    if (it.work == Work::kBuild) {  // as a section's (above)
+      if (c.built != 0 && c.blas.bytes != 0) {
+        if (c.prior.bytes != 0) blas_alloc_.Free(c.prior, frame_);
+        c.prior = c.blas;
+        c.prior_signature = c.signature;
+        c.blas = Range{};
+      } else if (c.blas.bytes != 0 && c.blas.bytes < info.ResultDataMaxSizeInBytes) {
+        blas_alloc_.Free(c.blas, frame_);
+        c.blas = Range{};
+      }
+      if (c.blas.bytes == 0) {
+        if (info.ResultDataMaxSizeInBytes > blas_bytes_ ||
+            !blas_alloc_.Allocate(static_cast<uint32_t>(info.ResultDataMaxSizeInBytes), &c.blas)) {
+          ++stats_.draws_no_room;
+          UndoCharacterBuild(c, false);
+          it.skip = true;
+          continue;
+        }
+        it.fresh = true;
+      }
+    }
+    const uint64_t scratch = it.work == Work::kBuild ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
+    if (scratch > scratch_bytes_) {
+      ++stats_.draws_no_room;
+      if (it.work == Work::kBuild) UndoCharacterBuild(c, it.fresh);
+      it.skip = true;
+      continue;
+    }
+    it.scratch.bytes = static_cast<uint32_t>((std::max<uint64_t>(scratch, 256) + 255) & ~uint64_t{255});
+    if (it.work == Work::kBuild) {
+      ++builds_this_frame_;
+      triangles_this_frame_ += triangles;
+      const uint64_t period = std::max<uint32_t>(settings_.character_rebuild_frames, 1);
+      c.rebuild_after = static_cast<uint32_t>(period + (c.built == 0 ? (it.key >> 17) % period : 0));
+      c.uses = 0;
+      c.built = frame_;
+      c.build_slot = slot;
+      c.build_use = slots_[slot].use;
+      c.signature = signature;
+      c.triangles = triangles;
+      c.sections = it.member_count;
+    } else {
+      ++c.uses;  // a frame it was taken in, toward its next build
+    }
+    // Its mesh records: one a geometry from its instance's ID on (alpha.hlsli: a masked geometry's UVs and mask;
+    // stage 4: each section's albedo record beside it). Without room it stays without records: its masked geometries
+    // then keep every candidate, and its sections have no albedo.
+    if (c.records.bytes < 8 * it.member_count) {
+      if (c.records.bytes != 0) records_alloc_.Free(c.records, frame_);
+      c.records = Range{};
+      if (!records_alloc_.Allocate(8 * it.member_count, &c.records)) {
+        stats_.draw_masks_no_room += masked;
+        ++stats_.draw_records_no_room;
+      }
+    }
+    stats_.sections_prior += it.prior ? it.member_count : 0;
+  }
+  // 3. The items taken, in order, their instances in this list's block; the characters' BLAS inputs pointed at their
+  // geometries, which stay put from here on.
+  size_t taken = 0;
+  list_instances = 0;
+  uint32_t record_entries = 0;
+  for (size_t k = 0; k < items.size(); ++k) {
+    Item& it = items[k];
+    if (it.skip) continue;
+    it.instance_first = list_instances;
+    list_instances += it.c != nullptr ? 1 : it.d->skinned ? 1 : it.d->instance_count;
+    if (it.c != nullptr && it.c->records.bytes >= 8 * it.member_count) record_entries += it.member_count;
+    if (taken != k) items[taken] = std::move(it);
+    ++taken;
+  }
+  items.resize(taken);
+  for (Item& it : items) it.inputs.pGeometryDescs = it.c != nullptr ? geometries.data() + it.geometry_first : &it.desc;
+  // This list's block of the draw ring (a ring that went round within 8 frames is not reused: no room).
+  uint32_t block = 0;
+  bool ring_full = false;
+  if (list_instances != 0) {
+    if (draw_ring_next_ + list_instances > kDrawRing) {
+      ring_full = frame_ - draw_ring_lap_ < kDrawBlockPresents;
+      if (!ring_full) {
+        draw_ring_next_ = 0;
+        draw_ring_lap_ = frame_;
+      }
+    }
+    block = draw_ring_next_;
+  }
+  // The geometry passes this list runs: a section each, a character's sections each (in its BLAS's geometry order).
+  const auto geometry_of = [&](const Item& it, uint32_t j) -> const Member* {
+    return it.c != nullptr ? &members[it.member_first + j] : nullptr;
+  };
+  // The counters of the sections whose geometry runs here, then the instances' guard list (build 3 (7)); and the
+  // instances' items, which the CPU writes for the GPU (build 3 (5c)), then the characters' mesh records (5d).
+  uint32_t geometry_items = 0, skinned_items = 0;  // skinned: the skinning pipeline's, by its skin stream
+  for (const Item& it : items) {
+    if (it.work == Work::kKeep) continue;
+    const uint32_t n = it.c != nullptr ? it.member_count : 1;
+    for (uint32_t j = 0; j < n; ++j) {
+      const Member* m = geometry_of(it, j);
+      ++geometry_items;
+      skinned_items += (m != nullptr ? m->d : it.d)->geometry.skin_stride != 0;
+    }
+  }
+  const uint32_t counter_bytes = draws::kCounterBytes * geometry_items + draws::kGuardBytes;
+  const uint32_t items_bytes = static_cast<uint32_t>(items.size() * sizeof(draws::InstanceItem));
+  const uint32_t upload_bytes = items_bytes + draws::kCharacterRecordBytes * record_entries;
+  // The BLASes' scratch: one range for the batch, each its 256-byte aligned share (build 3 (5f): a range a BLAS kept
+  // the allocator's quarantine at hundreds of ranges, swept every present).
+  uint64_t scratch_total = 0;
+  for (const Item& it : items)
+    if (it.work != Work::kKeep) scratch_total += it.scratch.bytes;
+  Range counters, batch_scratch;
+  uint32_t upload = 0;
+  if (items.empty() || ring_full || scratch_total > scratch_bytes_ ||
+      !work_alloc_.Allocate(counter_bytes, &counters) || !AllocateBatchUpload(upload_bytes, &upload) ||
+      (scratch_total != 0 && !scratch_alloc_.Allocate(static_cast<uint32_t>(scratch_total), &batch_scratch))) {
+    if (counters.bytes != 0) work_alloc_.FreeNow(counters);
+    for (Item& it : items) {
+      if (it.work == Work::kBuild) {  // its BLAS was not built: built again next time
+        if (it.c != nullptr)
+          UndoCharacterBuild(*it.c, it.fresh);
+        else
+          UndoBuild(*it.s, it.fresh);
+      }
+      if (it.taken != 0) occurrences(*it.d).taken.Erase(it.taken);  // another list's draw of it may stand in
+      for (uint32_t j = 0; it.c != nullptr && j < it.member_count; ++j)
+        occurrences(*members[it.member_first + j].d).taken.Erase(members[it.member_first + j].taken);
+    }
+    slots_[slot].state = SlotState::kFree;
+    stats_.draws_no_room += items.size();
+    list4->Release();
+    return false;
+  }
+  uint32_t scratch_at = batch_scratch.offset;
+  for (Item& it : items) {  // each BLAS its share of the batch's scratch
+    if (it.work == Work::kKeep) continue;
+    it.scratch.offset = scratch_at;
+    scratch_at += it.scratch.bytes;
+  }
+  const uint32_t timing = BeginTiming(list);
+  // The geometry: counters cleared, then a pass a section, the characters' (from their staged bones) and then the
+  // props', with what they share set once (build 3 (5c)). A section's UVs go to the UV soup once its mask is there
+  // (its record). Counters in the items' order.
+  Use(list, work_, &work->work, ListWork::State::kUav);
+  Use(list, soup_, &work->soup, ListWork::State::kUav);
+  Use(list, stage_, &work->stage, ListWork::State::kRead);
+  const D3D12_GPU_VIRTUAL_ADDRESS work_va = work_->GetGPUVirtualAddress(), stage_va = stage_->GetGPUVirtualAddress();
+  slots_[slot].bone_sections.clear();
+  slots_[slot].geometry_keys.clear();
+  slots_[slot].draw_path = path;
+  draws::RecordClearCounters(list, work_va, counters.offset, counter_bytes / 4);
+  compute::UavBarrier(list);
+  if (geometry_items != 0) {
+    Use(list, soup_uv_, &work->soup_uv, ListWork::State::kUav);
+    const D3D12_GPU_VIRTUAL_ADDRESS soup_uv_va = soup_uv_->GetGPUVirtualAddress();
+    draws::Outputs out;
+    out.soup = soup_va;
+    out.soup_uv = soup_uv_va;
+    out.soup_triangles = soup_triangles_;
+    out.counters = work_va;
+    draws::BeginGeometryBatch(list, out, stage_va);
+    for (const bool skinned : {true, false}) {
+      if ((skinned ? skinned_items : geometry_items - skinned_items) == 0) continue;
+      draws::SetGeometryKind(list, skinned);
+      uint32_t counter = 0;
+      for (const Item& it : items) {
+        if (it.work == Work::kKeep) continue;
+        const uint32_t n = it.c != nullptr ? it.member_count : 1;
+        for (uint32_t j = 0; j < n; ++j) {
+          const Member* m = geometry_of(it, j);
+          const DrawRecord& d = m != nullptr ? *m->d : *it.d;
+          const uint32_t index = counter++;
+          if ((d.geometry.skin_stride != 0) != skinned) continue;
+          out.soup_uv = (m != nullptr ? m->mask_record : it.mask_record) != 0 ? soup_uv_va : 0;
+          out.soup_first = (m != nullptr ? m->s : it.s)->soup.offset;
+          out.counters_offset = counters.offset + draws::kCounterBytes * index;
+          const draws::Stage staged = {stage_va, d.stage, d.stage_rows, d.stage_stamp};
+          draws::RecordBatchGeometry(list, d.geometry, out, staged, it.work == Work::kBuild);
+        }
+      }
+    }
+    for (const Item& it : items) {
+      if (it.work == Work::kKeep) continue;
+      const uint32_t n = it.c != nullptr ? it.member_count : 1;
+      for (uint32_t j = 0; j < n; ++j) {
+        const Member* m = geometry_of(it, j);
+        const DrawRecord& d = m != nullptr ? *m->d : *it.d;
+        slots_[slot].bone_sections.push_back(d.skinned ? d.section : 0);
+        slots_[slot].geometry_keys.push_back(m != nullptr ? m->key : it.key);
+      }
+    }
+  }
+  // The BLASes: built, or refit in place.
+  Use(list, soup_, &work->soup, ListWork::State::kRead);
+  for (const Item& it : items) {
+    if (it.work == Work::kKeep) continue;
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
+    const Range& blas = it.c != nullptr ? (it.prior ? it.c->prior : it.c->blas) : (it.prior ? it.s->prior : it.s->blas);
+    desc.DestAccelerationStructureData = blas_va + blas.offset;
+    desc.Inputs = it.inputs;
+    if (it.work == Work::kRefit) {
+      desc.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+      desc.SourceAccelerationStructureData = desc.DestAccelerationStructureData;
+    }
+    desc.ScratchAccelerationStructureData = scratch_->GetGPUVirtualAddress() + it.scratch.offset;
+    list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+  }
+  list4->Release();
+  compute::UavBarrier(list);
+  // The instances, in this block: a group's consecutive (its records were).
+  Use(list, draw_instances_, &work->draw_instances, ListWork::State::kUav);
+  draw_ring_next_ = block + list_instances;
+  *block_out = block;
+  for (const Item& it : items) {
+    const uint32_t instances = it.c != nullptr ? 1 : it.d->skinned ? 1 : it.d->instance_count;
+    if (groups->empty() || groups->back().serial != it.serial) groups->push_back({it.serial, it.instance_first, 0});
+    groups->back().count += instances;
+  }
+  // The items of the one instance pass (build 3 (5c)): each placed from its staging slot; a character's from its first
+  // section's (all of them hold its Primitive buffer's placement). A character's mesh records follow the items.
+  uint8_t* const upload_bytes_at = batch_upload_bytes_ + upload;
+  auto* const table = reinterpret_cast<draws::InstanceItem*>(upload_bytes_at);
+  uint32_t record_at = items_bytes;
+  bool any_record = false;
+  uint64_t triangles = 0, sections_taken = 0;
+  for (size_t k = 0; k < items.size(); ++k) {
+    const Item& it = items[k];
+    const DrawRecord& d = *it.d;
+    draws::InstanceItem e;
+    e.first = it.instance_first;
+    e.count = it.c != nullptr ? 1 : d.skinned ? 1 : d.instance_count;
+    const Range& blas_range =
+        it.c != nullptr ? (it.prior ? it.c->prior : it.c->blas) : (it.prior ? it.s->prior : it.s->blas);
+    const uint64_t blas = blas_va + blas_range.offset;
+    e.blas_low = static_cast<uint32_t>(blas);
+    e.blas_high = static_cast<uint32_t>(blas >> 32);
+    // No mesh record (no room for one): alpha.hlsli's kAlphaNoRecord, and the instance's place in the ring.
+    uint32_t id = 0x800000u | ((block + it.instance_first) & 0x7FFFFFu);
+    uint32_t record_flag = 0;
+    if (it.c != nullptr) {
+      if (it.c->records.bytes >= 8 * it.member_count) {  // its records, a geometry each, from its ID on
+        any_record = true;
+        id = it.c->records.offset / 8;
+        e.record_table = record_at;
+        e.record_count = it.member_count;
+        for (uint32_t j = 0; j < it.member_count; ++j) {
+          const Member& m = members[it.member_first + j];
+          const uint32_t entry[3] = {m.s->soup.offset, m.mask_record, SectionAlbedoRecord(*m.s)};
+          memcpy(upload_bytes_at + record_at, entry, sizeof(entry));
+          record_at += draws::kCharacterRecordBytes;
+          stats_.draws_masked += m.mask_record != 0;
+        }
+      }
+    } else if (it.s->record.bytes != 0) {  // its ID names its mesh record, which its first instance writes
+      any_record = true;
+      id = it.s->record.offset / 8;
+      record_flag = draws::kItemRecord;
+      e.soup_first = it.s->soup.offset;
+      e.mask_record = it.mask_record;
+      e.albedo_record = SectionAlbedoRecord(*it.s);
+      stats_.draws_masked += it.mask_record != 0;
+    }
+    // Characters and props are not static: the probes' rays (kStatic) pass them by.
+    const uint32_t moving = draws::kAllInstances & ~draws::kStatic;
+    const uint32_t mask = CastsNow(d.casts, d.skinned) ? moving : moving & ~draws::kCasters;
+    e.id_mask = (id & 0xFFFFFFu) | (mask << 24);
+    e.stage_offset = d.stage;
+    e.stage_stamp = d.stage_stamp;
+    e.flags = (d.skinned ? draws::kItemCharacter : 0) | record_flag;
+    table[k] = e;
+    // What each of its instances in the draw ring is (build 3 (7): a guard's note or a failed check names it).
+    const RingInfo info = {it.key,
+                           it.serial,
+                           frame_,
+                           it.triangles,
+                           static_cast<uint8_t>(it.c != nullptr ? 2 : d.skinned ? 1 : 0),
+                           static_cast<uint8_t>(it.work == Work::kKeep ? 0 : it.work == Work::kRefit ? 1 : 2),
+                           static_cast<uint8_t>(path)};
+    for (uint32_t i = 0; i < e.count && block + it.instance_first + i < kDrawRing; ++i)
+      ring_info_[block + it.instance_first + i] = info;
+    triangles += it.triangles;
+    const uint32_t sections = it.c != nullptr ? it.member_count : 1;
+    sections_taken += sections;
+    stats_.sections_built += it.work == Work::kBuild ? sections : 0;
+    stats_.sections_refit += it.work == Work::kRefit ? sections : 0;
+    stats_.sections_kept += it.work == Work::kKeep ? sections : 0;
+    if (it.c != nullptr) {
+      stats_.characters_built += it.work == Work::kBuild;
+      stats_.characters_refit += it.work == Work::kRefit;
+    }
+  }
+  if (any_record) {
+    Use(list, records_, &work->mesh_records, ListWork::State::kUav);
+    Use(list, albedo_records_, &work->albedo_records, ListWork::State::kUav);
+  }
+  draws::RecordInstances(list, batch_upload_->GetGPUVirtualAddress() + upload,
+                         static_cast<uint32_t>(items.size()), draw_instances_->GetGPUVirtualAddress(), block,
+                         list_instances, stage_va, any_record ? records_->GetGPUVirtualAddress() : 0,
+                         any_record ? albedo_records_->GetGPUVirtualAddress() : 0, work_va,
+                         counters.offset + draws::kCounterBytes * geometry_items);
+  EndTiming(list, work, timing, kDraws);
+  scratch_alloc_.Free(batch_scratch, frame_);
+  // Exactly the counters and the guard list: the allocation is rounded up to 256 bytes, and what lies past is stale.
+  AddBulk(slot, Bulk::What::kDrawCounters, 0, 0, {counters.offset, counter_bytes});
+  work_alloc_.Free(counters, frame_);
+  slots_[slot].check_groups = static_cast<uint32_t>(items.size());
+  for (const Item& it : items) {  // undone if the list never runs
+    if (it.work != Work::kBuild) continue;
+    (it.c != nullptr ? slots_[slot].characters : slots_[slot].sections).push_back(it.key);
+  }
+  work->records.push_back(slot);
+  stats_.draws += sections_taken;
+  stats_.draw_geometry += geometry_items;
+  stats_.draw_triangles += triangles;
+  return true;
+}
+
+void Manager::UndoCharacterBuild(Character& c, bool fresh) {
+  if (fresh && c.blas.bytes != 0) {
+    blas_alloc_.FreeNow(c.blas);
+    c.blas = Range{};
+  }
+  if (c.prior.bytes != 0) {
+    blas_alloc_.Free(c.prior, frame_);
+    c.prior = Range{};
+  }
+  c.built = 0;
+  c.build_slot = kNoWord;
+}
+
+void Manager::UndoBuild(Section& s, bool fresh) {
+  if (fresh && s.blas.bytes != 0) {
+    blas_alloc_.FreeNow(s.blas);
+    s.blas = Range{};
+  }
+  if (s.prior.bytes != 0) {
+    blas_alloc_.Free(s.prior, frame_);
+    s.prior = Range{};
+  }
+  s.built = 0;
+  s.build_slot = kNoWord;
+}
+
+// Sections not drawn in the last kSectionUnseenFrames frames whose draws were processed (draw_frames_), or, for one the
+// game does not cast with that was last taken for a check alone (not wanted every frame: Section::caster), in the last
+// kNonCasterUnseenChecks checks: their triangles, BLAS and record freed (after the quarantine).
+void Manager::DropSections() {
+  for (auto it = sections_.begin(); it != sections_.end();) {
+    Section& s = it->second;
+    const bool seen = s.caster ? draw_frames_ - s.last <= kSectionUnseenFrames
+                               : check_serial_ - s.last_check <= kNonCasterUnseenChecks;
+    if (seen) {
+      ++it;
+      continue;
+    }
+    if (s.soup.bytes != 0) soup_alloc_.Free(s.soup, frame_);
+    if (s.blas.bytes != 0) blas_alloc_.Free(s.blas, frame_);
+    if (s.prior.bytes != 0) blas_alloc_.Free(s.prior, frame_);
+    if (s.record.bytes != 0) records_alloc_.Free(s.record, frame_);
+    if (s.albedo != kNoWord) section_alloc_.Free({s.albedo * 256, 256}, frame_);
+    ++stats_.sections_dropped;
+    it = sections_.erase(it);
+  }
+  for (auto it = characters_.begin(); it != characters_.end();) {  // build 3 (5d)
+    Character& c = it->second;
+    if (draw_frames_ - c.last <= kSectionUnseenFrames) {
+      ++it;
+      continue;
+    }
+    if (c.blas.bytes != 0) blas_alloc_.Free(c.blas, frame_);
+    if (c.prior.bytes != 0) blas_alloc_.Free(c.prior, frame_);
+    if (c.records.bytes != 0) records_alloc_.Free(c.records, frame_);
+    ++stats_.characters_dropped;
+    it = characters_.erase(it);
+  }
+}
+
+}  // namespace ff7rt::capture
