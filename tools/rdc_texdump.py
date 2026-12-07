@@ -5,6 +5,8 @@ Run inside RenderDoc's embedded Python (tools/rdc.sh tools/rdc_texdump.py) with:
   RDC_OUT    output directory
   RDC_DUMPS  comma-separated <eid>:<texture id> pairs; the texture is read as it is after that event
              (eid 0 = the end of the frame)
+  RDC_EXR    optional: "1" to save each one as <eid>_<id>.exr too, RenderDoc's conversion to float (a block-compressed
+             HDR texture, BC6H, decoded: e.g. a lamp's light texture, RayTracing/tools/direct_light.py)
 Writes <eid>_<id>.bin, <eid>_<id>.png and <eid>_<id>.txt (width height format), and dump.log.
 """
 import os
@@ -53,6 +55,10 @@ def main():
         save.alpha = rd.AlphaMapping.Discard
         save.destType = rd.FileType.PNG
         controller.SaveTexture(save, base + ".png")
+        if os.environ.get("RDC_EXR") == "1":
+            save.destType = rd.FileType.EXR
+            save.alpha = rd.AlphaMapping.Preserve
+            controller.SaveTexture(save, base + ".exr")
         log("eid %d tex %d %dx%d %s: %d bytes" % (eid, tid, tex.width, tex.height, tex.format.Name(), len(data)))
     controller.Shutdown()
     cap.Shutdown()

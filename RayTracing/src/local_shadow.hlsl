@@ -21,6 +21,12 @@
 //                                    the light's source per pixel (local_frame, local_frame + 1, ...), the visible
 //                                    count to Out's first plane, the lamp's unshadowed light at the pixel (LampLight,
 //                                    as lamps.hlsli lights a hit) to its second.
+//   DirectLight (cs_6_5, DIRECT=1): stage 7's direct light offline (docs/plan.md, build 66; tests/local_shadow_test.cpp
+//                                    --direct): the lamp's radiance at the pixel as the game's light shader computes
+//                                    it (direct_light.hlsli; G-buffer C, D, E, the AO, the thin-film table, the light
+//                                    texture and the game's attenuation at t7-t13), added into Out's four planes:
+//                                    unshadowed diffuse and specular, through `box_min_x` of our rays to its source,
+//                                    and through the game's own shadow.
 //   LocalShadowPS (PIXEL=1, ps_6_5): Tier 1 game form (shadowed local lights): draws into the game's full-res
 //                                    LightAttenuationTexture (scissored to the light's projected CullSphere), writing
 //                                    (1, 1, vis, vis) with full RGBA write mask so shader5101's `.x * .z == vis`.
@@ -38,6 +44,15 @@ Texture2D<float> Depth : register(t0);        // the scene depth's depth plane
 Texture2D<float4> GBufferA : register(t1);    // world normal * 0.5 + 0.5 (hair: strand tangent)
 Texture2D<float4> GBufferB : register(t2);    // alpha: shading model in low 4 bits
 RaytracingAccelerationStructure Scene : register(t3);
+#if DIRECT
+Texture2D<float4> GBufferC : register(t7);    // base colour, an sRGB view (linear when loaded); alpha the material's AO
+Texture2D<float4> GBufferD : register(t8);    // the shading model's own data (thin film, the omni part, the eye's...)
+Texture2D<float4> GBufferE : register(t9);    // the eye's iris normal; wetness in alpha's high nibble
+Texture2D<float> ScreenSpaceAO : register(t10);
+Texture2D<float4> ThinFilmTable : register(t11);    // the View's, 32 x 32
+Texture2D<float4> LightTexture : register(t12);     // a textured lamp's (165072) lat-long image, mip 0
+Texture2D<float4> Attenuation : register(t13);      // the game's LightAttenuationTexture for this lamp (its shadow)
+#endif
 ByteAddressBuffer Records : register(t4);     // alpha.hlsli
 ByteAddressBuffer UvSoup : register(t5);
 ByteAddressBuffer Masks : register(t6);
@@ -320,6 +335,99 @@ float LampLight(uint2 pixel) {
   if (!(nol > 0)) return 0;
   return dot(LightRows[2].xyz, float3(0.2126, 0.7152, 0.0722)) * (window * spot * nol / max(1.0, d2));
 }
+
+#if DIRECT
+// A bilinear sample of a w x h texture's mip 0 at uv by its texels (as the numpy's, tools/direct_light.py): v clamped,
+// u clamped or wrapped.
+float4 DirectBilinear(Texture2D<float4> t, uint2 size, float2 uv, bool wrap_u) {
+  float x = uv.x * size.x - 0.5;
+  const float y = clamp(uv.y * size.y - 0.5, 0.0, size.y - 1.0);
+  if (!wrap_u) x = clamp(x, 0.0, size.x - 1.0);
+  const float fx = x - floor(x), fy = y - floor(y);
+  int x0 = int(floor(x)), x1 = x0 + 1;
+  const int y0 = int(floor(y)), y1 = min(y0 + 1, int(size.y) - 1);
+  if (wrap_u) {
+    x0 = ((x0 % int(size.x)) + int(size.x)) % int(size.x);
+    x1 = ((x1 % int(size.x)) + int(size.x)) % int(size.x);
+  } else {
+    x1 = min(x1, int(size.x) - 1);
+  }
+  const float4 top = lerp(t.Load(int3(x0, y0, 0)), t.Load(int3(x1, y0, 0)), fx);
+  return lerp(top, lerp(t.Load(int3(x0, y1, 0)), t.Load(int3(x1, y1, 0)), fx), fy);
+}
+float3 GameThinFilm(float2 uv) {
+  uint w, h;
+  ThinFilmTable.GetDimensions(w, h);
+  return DirectBilinear(ThinFilmTable, uint2(w, h), uv, false).rgb;
+}
+
+#include "direct_light.hlsli"
+
+// Accumulates one lamp's light into Out's four planes of float4 a pixel (out_pitch x the view's height each): the
+// diffuse (with the part lit from every direction) and the specular, unshadowed (when box_min_y & 1); the light
+// through `box_min_x` of our rays to its source, the visible share times box_size_x's float (a dispatch's weight); and
+// the light with the game's attenuation as its shadow (when box_min_y & 4). box_min_y & 2: the lamp's light texture;
+// box_min_y & 8: the light is the sun (GameSunRadiance), unshadowed, into planes 0 and 1.
+[numthreads(8, 8, 1)] void DirectLight(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  if (id.x >= rect_size.x || id.y >= rect_size.y) return;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0)) return;
+  const float3 surface = SurfaceAt(int2(pixel), device_z);
+  const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface);
+  const int3 at3 = int3(pixel, 0);
+  const GameSurface s = MakeGameSurface(GBufferA.Load(at3), GBufferB.Load(at3), GBufferC.Load(at3), GBufferD.Load(at3),
+                                        GBufferE.Load(at3), v, ScreenSpaceAO.Load(at3), 0.0, 1.0);
+  float4 rows[7];
+  [unroll] for (uint k = 0; k < 7; ++k) rows[k] = LightRows[k];
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  float3 diffuse, specular, l;
+  if (box_min_y & 8u) {  // the sun, unshadowed (planes 0 and 1 only)
+    GameSunRadiance(s, rows, 1.0, diffuse, specular);
+    const uint at = (id.y * out_pitch + id.x) * 16, plane = out_pitch * rect_size.y * 16;
+    Out.Store3(at, asuint(asfloat(Out.Load3(at)) + diffuse));
+    Out.Store3(plane + at, asuint(asfloat(Out.Load3(plane + at)) + specular));
+    return;
+  }
+  GameLampRadiance(s, surface, pre, rows, 1.0, diffuse, specular, l);
+  float3 tint = 1;
+  if (box_min_y & 2u) {
+    uint w, h;
+    LightTexture.GetDimensions(w, h);
+    tint = DirectBilinear(LightTexture, uint2(w, h), GameLightTextureUv(rows, l), true).rgb;
+  }
+  diffuse *= tint;
+  specular *= tint;
+  const float3 light = diffuse + specular;
+  if (!any(light > 0)) return;
+  const uint plane = out_pitch * rect_size.y, at = id.y * out_pitch + id.x;
+  const uint4 offsets = uint4(at, plane + at, 2 * plane + at, 3 * plane + at) * 16;
+  if (box_min_y & 1u) {
+    Out.Store3(offsets.x, asuint(asfloat(Out.Load3(offsets.x)) + diffuse));
+    Out.Store3(offsets.y, asuint(asfloat(Out.Load3(offsets.y)) + specular));
+  }
+  if (box_min_x > 0) {
+    uint visible = 0;
+    for (uint r = 0; r < box_min_x; ++r) visible += LocalVisibility(pixel, false, local_frame + r) == kVisible ? 1 : 0;
+    const float weight = asfloat(box_size_x) * float(visible) / float(box_min_x);
+    Out.Store3(offsets.z, asuint(asfloat(Out.Load3(offsets.z)) + light * weight));
+  }
+  if (box_min_y & 4u) {
+    const float4 la = Attenuation.Load(at3);
+    const float shadow = (asuint(rows[0].z) & 0x20000u) != 0 ? la.x * la.z : 1.0;
+    float3 d2, s2, l2;
+    GameLampRadiance(s, surface, pre, rows, shadow, d2, s2, l2);
+    Out.Store3(offsets.w, asuint(asfloat(Out.Load3(offsets.w)) + (d2 + s2) * tint));
+  }
+}
+
+// The GPU's sRGB decode as DirectLight reads G-buffer C (t7 a 256 x 1 texture of the bytes 0-255): a float a byte to
+// Out. It is not the formula's: up to a few tenths of a percent apart at some bytes (tools/direct_light.py --hlsl).
+[numthreads(8, 8, 1)] void SrgbTable(uint3 id : SV_DispatchThreadID) {
+  if (id.y == 0 && id.x < 256) Out.Store(id.x * 4, asuint(GBufferC.Load(int3(id.x, 0, 0)).g));
+}
+#endif
 
 [numthreads(8, 8, 1)] void Reference(uint3 id : SV_DispatchThreadID) {
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);

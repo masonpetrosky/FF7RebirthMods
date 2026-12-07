@@ -57,6 +57,9 @@ taking a pixel's light apart probe by probe (docs/recon.md, "The deck's teeth of
 The game's lamps (stage 5): `tools/rdc_lights.py` dumps each light draw's uniforms and shaders into
 `captures/lights_f<frame>` (Kalm 8775, the market 7739); `lamps_test` reads them, and `probes_test --lamps
 captures/lights_f8775` runs the lamps' light checks (not in `run_tests.sh` while they fail; docs/plan.md, "Lamps").
+The game's direct light ours (stage 7, build 66): `tools/direct_light.py <capture>` is its light shaders in numpy
+against its light draws (9367, the bar 8760, Kalm 8775; `--what sun`), `local_shadow_test --direct` the HLSL
+(`src/direct_light.hlsli`) on 9367, `direct_light.py 9367 --hlsl` the two against each other; `run_tests.sh` runs both.
 Ray Reconstruction offline (docs/plan.md, "Ray Reconstruction offline"): what the player sees of our light, without
 the game. `probes_test --rr-frames <folder> <frames> --rr-upscaler <upscaler input> [--emissive <pre-lamp SceneColor>]`
 (through `tools/run_f9367.sh` or `run_f8760.sh`, the capture's lamps given as usual) writes RR's colour a frame as the

@@ -1644,7 +1644,8 @@ read the view's light list (`ForwardLightData`); `captures/lights_f<frame>` (`li
   the shader takes dot(L, Direction)), `Tangent`, `SpotAngles` (x the outer cone's cosine, y 1 / (cos inner - cos
   outer); x = -2 a point light), `SourceRadius`, `SourceLength`, and reserved words; no falloff exponent (every light
   inverse square). Bit 0x20000 of the bit field: the draw multiplies by the attenuation texture (set on every radial
-  draw in these frames, the 1 x 1 dummy bound when unshadowed; the view's list has the same words without it).
+  draw in these frames, the 1 x 1 dummy bound when unshadowed; the view's list has the same words without it; not on
+  every lamp of 9367: "The game's light shaders" below).
   They come from an 8 MB `D3D12_HEAP_TYPE_UPLOAD` ring in `GENERIC_READ` (8775's res108891; the View's ring res109877
   and the light list's res70466 likewise). Unreal writes a uniform buffer when it creates it, before any draw that
   binds it is recorded, so the CPU can read a light at its draw.
@@ -1668,6 +1669,38 @@ read the view's light list (`ForwardLightData`); `captures/lights_f<frame>` (`li
 - Session 38's look under the deck's roof (`captures/session38/look-chairs`, the game's light): the ceiling's grid
   panels glow and the deck round them is near black. What those panels are (props or not, how bright) and The Hold's
   lights (session 41: ours 0.193 PQ against the game's 0.226 there) need captures of those places.
+
+## The game's light shaders (2026-12-07, captures 9367, 8760 and 8775)
+
+- Transcribed from 9367's DXIL (5101 the lamps, 165072 the lamps with a light texture, 165067 the sun) into
+  `tools/direct_light.py` (numpy) and `src/direct_light.hlsli`; each gives the game's own light draws back. The game's
+  light over ours at the median pixel (default lit): 9367's 127 lamps before the sun 0.9993 (0.9975 and 1.0000 at the
+  25th and 75th percentiles), its 5 shadowed lamps through their own attenuation 0.9996, the bar's 255 lamps 0.9991,
+  Kalm's 7 0.996 and Kalm's sun 0.9996; skin, hair and cloth within 0.5% wherever they have pixels. The HLSL is the
+  numpy's within 0.009% at the 99th percentile pixel.
+- Unreal 4.26's deferred light as Square Enix changed it. The shading model is G-buffer B's alpha & 15: 1 default lit
+  and 5 subsurface profile (the same code, 5's diffuse white), 3 skin (two GGX lobes of roughness 0.577 and 1 x G-buffer
+  B's blue mixed 0.85, F0 0.0465), 9 eye (a cornea of F0 0.0387 over a refracted iris with a caustic, G-buffer E's
+  normal, an 8-step contact shadow through the closest HZB), 7 hair (an anisotropic GGX lobe, a transmission and a
+  scattering lobe), 8 cloth (a sheen lobe, roughness at least 0.5). Every other id takes no light from these shaders.
+- Default lit beyond stock: F90 = min(1, 50 x mean F0); a thin-film table (by V.H and G-buffer D's red); a
+  multiple-scattering factor on the specular from a fit of GGX's albedo taken at N.L, the diffuse x (1 - the specular's
+  mean albedo); G-buffer D's blue a part of the diffuse lit from every direction (/ 4 pi, no N.L). SphereMaxNoH has no
+  Newton step; the falloff is 1 / max(1, d^2).
+- The AO's micro-shadows: the screen-space AO and G-buffer C's alpha combined, then min()'d with the shadow, one term
+  for the specular and one for the diffuse. Without them (the first pass, stock Unreal 4.26) 9367's median was 0.85.
+- Only bit 0x20000 of LightContextBitField is read: the shadow is the attenuation's .x x .z, the light skipped where it
+  is 0. On 9367 13 of the 127 lamps before the sun set it and bind the white 1 x 1 dummy, the 5 after the sun set it
+  with their shadow maps. The sun: its direction, no falloff on its light, its shadow lerp(.x x .z, 1, fade^2) by
+  distance; G-buffer B's bit 5 picks View_LightModifierDirectionalLight and the fog contexts scale it, 1 in every
+  capture. 165072's light texture is a lat-long image in the light's (Direction, Tangent) frame (64 x 64 BC6H, 0-1,
+  varying with latitude only) that multiplies the colour. SpotAngles.zw, SourceLength and the reserved words are never
+  read; the wetness (G-buffer E's alpha) is off in every capture.
+- Two traps for offline checks. state.txt prints constants to 6 digits (9367's PreViewTranslation 1946.71 for
+  1946.7146, Kalm's to 0.05 cm), which moved a 75 cm lamp's light by 0.4% at grazing pixels: direct_light.py reads them
+  from the dumped buffers at the shader's packoffset. And the GPU's sRGB decode of G-buffer C is not the formula's, up
+  to 0.5% apart at some bytes (0.3% at 55); the game reads through it, so `local_shadow_test --direct` measures it and
+  the numpy takes it for the HLSL check.
 
 ## Session 42 (2026-11-22 20:21-20:29, 92dc246): the wedges blind, the bar's waves, the lamps logged
 

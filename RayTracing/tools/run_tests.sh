@@ -136,7 +136,9 @@ r local_shadow ./build/local_shadow_test.exe $C/survey_reference_f9367_c1776 $C/
   $C/composite_f9367/eid_24334/tex2298_s0_m0.bin $LS/attenuation_24204.bin $U9367/uniforms_e24204.bin \
   --more-chains "$MORE9367" --lamp $U9367/uniforms_e23996.bin,$LS/attenuation_23996.bin \
   --lamp $U9367/uniforms_e24064.bin,$LS/attenuation_24064.bin --lamp $U9367/uniforms_e24136.bin,$LS/attenuation_24136.bin \
-  --lamp $U9367/uniforms_e24276.bin,$LS/attenuation_24276.bin --lights $U9367 "$@"
+  --lamp $U9367/uniforms_e24276.bin,$LS/attenuation_24276.bin --lights $U9367 \
+  --direct $O/direct_f9367,$C/lightdraws_f9367/eid_21783,$C/lightdraws_f9367/eid_22417,$C/lampunits_f9367,23925,24276 \
+  "$@"
 MORE7739=$C/survey_reference_f7739_c1735,$C/survey_reference_f7739_c1985,$C/survey_reference_f7739_c2086
 MORE7739=$MORE7739,$C/survey_reference_f7739_c2226
 r local_shadow_f7739 ./build/local_shadow_test.exe $C/survey_reference_f7739_c1866 $C/depth_f7739 \
@@ -211,6 +213,13 @@ r pass ./build/pass_test.exe "$D" \
   $C/envpasses_f7739/e1634_cs.bin culling $C/envpasses_f7739/e1774_cs.bin LOD \
   $C/envpasses_f7739/e1665_cs.bin meshlet $C/envpasses_f7739/e11094_cs.bin none \
   $C/envpasses_f7739/e10985_cs.bin none
+while [ -n "$active" ]; do
+  prune_active
+  [ -n "$active" ] && sleep 0.2
+done
+# Stage 7, build 66's check 3, once local_shadow has written the HLSL's light (--direct): the HLSL's direct light
+# (src/direct_light.hlsli) against the numpy transcription of the game's light shaders (tools/direct_light.py).
+r direct_light_hlsl ../../../Tools/Python/analysis/Scripts/python.exe tools/direct_light.py 9367 --hlsl $O/direct_f9367
 while [ -n "$active" ]; do
   prune_active
   [ -n "$active" ] && sleep 0.2

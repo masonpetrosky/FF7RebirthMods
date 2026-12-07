@@ -81,47 +81,9 @@ void AddPathLight(float3 origin, float start, float3 direction, float3 weight, u
   }
 }
 
-// --- The game's surface (its G-buffer as the composite decodes it) ---
+// --- The game's surface (its G-buffer as the composite decodes it): game_surface.hlsli ---
 
-static const uint kGamePreintegratedSkin = 3, kGameHair = 7, kGameEye = 9;  // shading models (G-buffer B's alpha)
-
-// The roughness the composite shades with: G-buffer B's blue; skin's x 0.93655, hair's 0.48.
-float GameRoughness(float gbuffer_b_blue, uint model) {
-  if (model == kGamePreintegratedSkin) return gbuffer_b_blue * 0.93655;
-  if (model == kGameHair) return 0.48;
-  return gbuffer_b_blue;
-}
-
-// F0: the dielectric's from G-buffer A's alpha (clamp(s < 2/3 ? 0.06 s : 0.36 s - 0.2, 0, 0.16)), toward the base
-// colour by the metallic (G-buffer B's red; none for eyes). The composite's wet and underwater variants (its View's
-// WetnessIntensity and fog medium's IOR) are left out: off in the captures.
-float3 GameF0(float gbuffer_a_alpha, float gbuffer_b_red, uint model, float3 base_color) {
-  const float s = saturate(gbuffer_a_alpha);
-  const float dielectric = max(0.0, min(s < 2.0 / 3.0 ? s * 0.06 : s * 0.36 - 0.2, 0.16));
-  const float metallic = model == kGameEye ? 0.0 : gbuffer_b_red;
-  return dielectric + metallic * (base_color - dielectric);
-}
-
-// The game's fit of GGX's single-scattering directional albedo with Fresnel 1 (E) and its Fresnel term (Bias): the
-// split sum's DFG = F0 (E - Bias) + Bias. `nov` as the composite takes it: max(1e-5, |N.V|).
-void GameDfgFit(float roughness, float nov, out float e, out float bias) {
-  const float r = max(0.04, roughness);
-  const float x = saturate((r * nov + 0.0266916) / (nov + 0.466495) * exp2(nov / r * log2(r)));
-  e = max(1e-6, 1 - x);
-  const float m = 1 - nov, m2 = m * m;
-  bias = m2 * m2 * m * exp2(r * log2(2.36651 * exp2(r * 4.7703 * log2(nov)) + 0.0387332));
-}
-
-// The multiple-scattering compensation the game multiplies its specular by (Turquin 2019, "Practical
-// multiple-scattering compensation for microfacet models"): 1 + F0 (1 - E) / E, E GGX's single-scattering directional
-// albedo with Fresnel 1. The game takes E from its fit, which is up to 6% high at grazing angles (2026-11-23, against
-// GgxAlbedoQuadrature); the reference takes the quadrature's.
-float3 MultiScatterCompensation(float3 f0, float e) { return 1 + f0 * ((1 - e) / max(e, 1e-6)); }
-float3 GameSpecularFactor(float3 f0, float roughness, float nov) {
-  float e, bias;
-  GameDfgFit(roughness, nov, e, bias);
-  return saturate((1 + f0 * ((1 - e) / e)) * (f0 * (e - bias) + bias));
-}
+#include "game_surface.hlsli"
 
 // --- GGX ---
 

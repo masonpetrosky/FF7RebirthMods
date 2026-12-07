@@ -1199,20 +1199,11 @@ int main(int argc, char** argv) {
   // tex2304; the market's first runs read Kalm's name, found none, and the composite's measure came out the probes' own
   // light): build 5's check 2 and the specular reference read it. And the game's SSR as the composite read it
   // (ScreenSpaceReflectionsTexture, R16G16B16A16: stage 6's game form starts from it).
-  std::vector<uint8_t> gbuffer_c, ssr_capture;
-  {
-    std::ifstream state(std::filesystem::path(argv[7]).parent_path() / "state.txt");
-    std::string line;
-    while (std::getline(state, line)) {
-      const bool c = line.find("SRV GBufferCTexture") != std::string::npos;
-      const bool ssr = line.find("SRV ScreenSpaceReflectionsTexture") != std::string::npos;
-      const size_t tex = line.find(" tex");
-      if ((!c && !ssr) || tex == std::string::npos) continue;
-      const std::string id = line.substr(tex + 4, line.find(' ', tex + 4) - (tex + 4));
-      (c ? gbuffer_c : ssr_capture) =
-          ff7rt::test::ReadFile(std::filesystem::path(argv[7]).parent_path() / ("tex" + id + "_s0_m0.bin"));
-    }
-  }
+  const std::filesystem::path composite_dump = std::filesystem::path(argv[7]).parent_path();
+  const std::vector<uint8_t> gbuffer_c =
+      ff7rt::test::ReadFile(ff7rt::test::DumpTexture(composite_dump, "GBufferCTexture"));
+  const std::vector<uint8_t> ssr_capture =
+      ff7rt::test::ReadFile(ff7rt::test::DumpTexture(composite_dump, "ScreenSpaceReflectionsTexture"));
 
   // The reference of every bounce at every fourth pixel each way: 32 dispatches of 32 paths, to the brief's 6 hits; and
   // to 16 (the light past the sixth bounce, reported).

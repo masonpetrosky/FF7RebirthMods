@@ -41,6 +41,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cctype>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <set>
@@ -52,7 +53,9 @@
 #include "compute.hpp"
 #include "kFakeLocalAllPS.h"
 #include "kFakeLocalPS.h"
+#include "kLocalDirect.h"
 #include "kLocalReference.h"
+#include "kLocalSrgbTable.h"
 #include "kLocalVisibility.h"
 #include "kLocalVisibilityDetail.h"
 #include "kSunVS.h"
@@ -133,7 +136,9 @@ int main(int argc, char** argv) {
                 "[--more-chains <c1,c2,...>] [--gbv] [--timing] [--image <file>] [--clearance <cm>] "
                 "[--more-lights <u1,u2,...>] [--lamp <uniforms>,<attenuation>]... [--compare-only] "
                 "[--lights <folder>] [--ref-samples <n>] [--lamp-images <prefix>] "
-                "[--tier2 <min radius>,<max distance>,<max count>,<max screens>]\n");
+                "[--tier2 <min radius>,<max distance>,<max count>,<max screens>] "
+                "[--direct <out prefix>,<first lamp's dump>,<a textured lamp's dump>,<scene colour folder>,<sun eid>,"
+                "<last shadowed lamp's eid>]\n");
     return 2;
   }
   bool gbv = false, timing = false;
@@ -145,6 +150,7 @@ int main(int argc, char** argv) {
   std::string lights_dir;
   uint32_t ref_samples = 64;
   std::string lamp_images;  // --lamp-images <prefix>: the 4 lamps whose light the reference shadows most
+  std::vector<std::string> direct;  // --direct: build 66's direct light (below)
   // --tier2 <min radius cm>,<max distance cm>,<max count>,<max screens>: Tier 2's settings (the ini's
   // LocalShadowsUnshadowedMinRadius, MaxDist, MaxCount and MaxScreens), the add-on's defaults without it.
   float tier2_min_radius = 250.0f, tier2_max_dist = 10000.0f, tier2_max_screens = 8.0f;
@@ -162,6 +168,7 @@ int main(int argc, char** argv) {
     else if (arg == "--compare-only") compare_only = true;
     else if (arg == "--lights" && i + 1 < argc) lights_dir = argv[++i];
     else if (arg == "--lamp-images" && i + 1 < argc) lamp_images = argv[++i];
+    else if (arg == "--direct" && i + 1 < argc) direct = SplitComma(argv[++i]);
     else if (arg == "--tier2" && i + 1 < argc) {
       const std::vector<std::string> v = SplitComma(argv[++i]);
       if (v.size() == 4) {
@@ -215,11 +222,15 @@ int main(int argc, char** argv) {
   scene.CaptureMasks();  // the environment's masked plants cut as the game cuts them (the bar's chains)
   scene.CheckWithDraws(8, true);
 
-  // Compute root signature & PSO for kLocalVisibility (matching src/local_shadow.hlsl non-PIXEL bindings).
-  D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0,
-                                   D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
+  // Compute root signature & PSO for kLocalVisibility (matching src/local_shadow.hlsl non-PIXEL bindings): the table
+  // t0-t2 (depth, G-buffer A, B) and DirectLight's t7-t13.
+  constexpr UINT kTable = 10, kDirectSlot = 3, kAttenuationSlot = 9;
+  const auto data_static = D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
+  const D3D12_DESCRIPTOR_RANGE1 ranges[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, data_static, 0},
+                                             {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 7, 7, 0, data_static, kDirectSlot}};
   const auto none = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
-  std::vector<D3D12_ROOT_PARAMETER1> params = {ff7rt::compute::RootTable(&range)};
+  std::vector<D3D12_ROOT_PARAMETER1> params = {ff7rt::compute::RootTable(ranges)};
+  params[0].DescriptorTable.NumDescriptorRanges = 2;
   for (UINT i = 1; i <= 4; ++i) params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i + 2, 0, none));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, none));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, none));
@@ -235,18 +246,28 @@ int main(int argc, char** argv) {
       pso != nullptr ? ff7rt::compute::MakePipeline(gpu.device, root, kLocalReference, sizeof(kLocalReference),
                                                     "local reference", &error)
                      : nullptr;
+  ID3D12PipelineState* direct_pso =
+      pso != nullptr && !direct.empty()
+          ? ff7rt::compute::MakePipeline(gpu.device, root, kLocalDirect, sizeof(kLocalDirect), "direct light", &error)
+          : nullptr;
+  ID3D12PipelineState* srgb_pso =
+      pso != nullptr && !direct.empty()
+          ? ff7rt::compute::MakePipeline(gpu.device, root, kLocalSrgbTable, sizeof(kLocalSrgbTable), "sRGB table", &error)
+          : nullptr;
   ID3D12PipelineState* detail_pso =
       pso != nullptr && !detail.empty()
           ? ff7rt::compute::MakePipeline(gpu.device, root, kLocalVisibilityDetail, sizeof(kLocalVisibilityDetail),
                                          "local visibility (detail)", &error)
           : nullptr;
-  if (root == nullptr || pso == nullptr || ref_pso == nullptr || (!detail.empty() && detail_pso == nullptr)) {
+  if (root == nullptr || pso == nullptr || ref_pso == nullptr || (!detail.empty() && detail_pso == nullptr) ||
+      (!direct.empty() && (direct_pso == nullptr || srgb_pso == nullptr))) {
     std::printf("%s\n", error.c_str());
     return 2;
   }
 
   ID3D12DescriptorHeap* heap = nullptr;
-  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTable,
+                                   D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
   gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap));
   const UINT increment = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
@@ -255,6 +276,18 @@ int main(int argc, char** argv) {
   gpu.device->CreateShaderResourceView(gbuffer_a, nullptr, cpu);
   cpu.ptr += increment;
   gpu.device->CreateShaderResourceView(gbuffer_b, nullptr, cpu);
+  // DirectLight's t7-t13 (null until --direct sets them; t13 changes from lamp to lamp between dispatches).
+  const auto put = [&](UINT slot, ID3D12Resource* texture, DXGI_FORMAT format) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = format;
+    sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sd.Texture2D.MipLevels = 1;
+    D3D12_CPU_DESCRIPTOR_HANDLE at = heap->GetCPUDescriptorHandleForHeapStart();
+    at.ptr += size_t{slot} * increment;
+    gpu.device->CreateShaderResourceView(texture, &sd, at);
+  };
+  for (UINT slot = kDirectSlot; slot < kTable; ++slot) put(slot, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
 
   ID3D12Resource* out = gpu.Uav(size_t{width} * height * 4);
   ID3D12Resource* hits = gpu.Uav(detail.empty() ? 256 : size_t{width} * height * 128);
@@ -304,6 +337,8 @@ int main(int argc, char** argv) {
     out->Release();
     hits->Release();
     if (detail_pso != nullptr) detail_pso->Release();
+    if (direct_pso != nullptr) direct_pso->Release();
+    if (srgb_pso != nullptr) srgb_pso->Release();
     heap->Release();
     ref_pso->Release();
     pso->Release();
@@ -468,6 +503,340 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(all.clean),
                 all.clean ? 100.0 * all.clean_shadowed / all.clean : 0.0);
     judge("all lamps", all);
+  }
+
+  // --- Build 66 (--direct): the direct light ours (src/direct_light.hlsli) against the game's light draws ---
+  // Every lamp the frame draws before the sun (lights.txt's lines with the 1x1 attenuation, in order; none shadowed)
+  // unshadowed, and the shadowed lamps after it (the main lamp and --lamp's) through 256 of our rays to their sources
+  // (soft, stopped short as the GI's lamps) and through the game's own shadow, as DirectLight adds them up
+  // (local_shadow.hlsl); the light draws' inputs from the first lamp's dump (G-buffer C, D, E, the AO, the thin-film
+  // table), the light texture from a textured lamp's. The game's light is the scene colour the draws added
+  // (tools/rdc_target_before.py's target_<eid>_before/after.bin) over pre-exposure. Writes <prefix>_lamps.f32 and
+  // <prefix>_shadowed.f32 (4 planes of width x height rgb floats: diffuse, specular, through our rays, through the
+  // game's shadow), and <prefix>_sun.f32 (the sun unshadowed, its diffuse and specular planes) for
+  // tools/direct_light.py --hlsl (check 3, the HLSL against the numpy).
+  if (!direct.empty()) {
+    const bool given = direct.size() == 6 && !lights_dir.empty();
+    check(given, "--direct needs <prefix>,<dump>,<textured dump>,<scene colour folder>,<sun eid>,<last eid> and --lights");
+    if (given) {
+      using ff7rt::test::DumpTexture;
+      using ff7rt::test::ReadFile;
+      const std::filesystem::path dump = direct[1], textured_dump = direct[2], targets = direct[3];
+      const uint32_t sun_eid = static_cast<uint32_t>(std::stoul(direct[4]));
+      const uint32_t last_eid = static_cast<uint32_t>(std::stoul(direct[5]));
+      const size_t n = size_t{width} * height;
+      const auto pixels = [&](const char* name, DXGI_FORMAT format) {
+        return ff7rt::test::PixelTexture(gpu, ReadFile(DumpTexture(dump, name)), width, height, format);
+      };
+      ID3D12Resource* c_tex = pixels("GBufferCTexture", DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+      ID3D12Resource* d_tex = pixels("GBufferDTexture", DXGI_FORMAT_B8G8R8A8_UNORM);
+      ID3D12Resource* e_tex = pixels("GBufferETexture", DXGI_FORMAT_B8G8R8A8_UNORM);
+      const std::vector<uint8_t> ao_raw = ReadFile(DumpTexture(dump, "ScreenSpaceAOTexture"));
+      ID3D12Resource* ao_tex =
+          ao_raw.size() >= n ? ff7rt::test::UploadTexture(gpu, DXGI_FORMAT_R8_UNORM, width, height, {ao_raw}) : nullptr;
+      // The tables' sizes from their dumps' JSON (the thin-film table 32 x 32, 9367's light texture 64 x 64 BC6H).
+      const auto table = [&](const std::filesystem::path& bin, DXGI_FORMAT format, size_t texel_bytes) {
+        std::string stem = bin.filename().string();
+        stem = stem.substr(0, stem.find("_s0_"));
+        const std::vector<uint8_t> info = ReadFile(bin.parent_path() / (stem + ".json"));
+        const std::string json(info.begin(), info.end());
+        const uint32_t w = ff7rt::test::JsonNumber(json, "width"), h = ff7rt::test::JsonNumber(json, "height");
+        const std::vector<uint8_t> raw = ReadFile(bin);
+        return w == 0 || raw.size() < size_t{w} * h * texel_bytes
+                   ? nullptr
+                   : ff7rt::test::UploadTexture(gpu, format, w, h, {raw});
+      };
+      ID3D12Resource* film_tex = table(DumpTexture(dump, "View_ThinFilmTableTexture"), DXGI_FORMAT_B8G8R8A8_UNORM, 4);
+      ID3D12Resource* source_tex =
+          table(DumpTexture(textured_dump, "DeferredLightUniforms_SourceTexture"), DXGI_FORMAT_BC6H_UF16, 1);
+      ID3D12Resource* inputs[] = {c_tex, d_tex, e_tex, ao_tex, film_tex, source_tex};
+      const DXGI_FORMAT formats[] = {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM,
+                                     DXGI_FORMAT_B8G8R8A8_UNORM,      DXGI_FORMAT_R8_UNORM,
+                                     DXGI_FORMAT_B8G8R8A8_UNORM,      DXGI_FORMAT_BC6H_UF16};
+      bool inputs_ok = true;
+      for (UINT k = 0; k < 6; ++k) {
+        inputs_ok = inputs_ok && inputs[k] != nullptr;
+        if (inputs[k] != nullptr) put(kDirectSlot + k, inputs[k], formats[k]);
+      }
+      check(inputs_ok, "--direct: a light draw input missing from the dumps");
+
+      // The GPU's sRGB decode of each byte as DirectLight reads G-buffer C (SrgbTable), for the numpy's check 3:
+      // <prefix>_srgb.f32, 256 floats; and how far it is from the formula's.
+      {
+        std::vector<uint8_t> bytes(256 * 4);
+        for (uint32_t b = 0; b < 256; ++b)
+          for (uint32_t c = 0; c < 4; ++c) bytes[b * 4 + c] = static_cast<uint8_t>(c == 3 ? 255 : b);
+        ID3D12Resource* ramp = ff7rt::test::UploadTexture(gpu, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, 256, 1, {bytes});
+        ID3D12Resource* table_out = gpu.Uav(1024);
+        put(kDirectSlot, ramp, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+        dispatch(srgb_pso, light_cb, table_out, nullptr);
+        put(kDirectSlot, c_tex, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+        const std::vector<float> decode = gpu.ReadArray<float>(table_out, 256);
+        table_out->Release();
+        ramp->Release();
+        std::ofstream(direct[0] + "_srgb.f32", std::ios::binary)
+            .write(reinterpret_cast<const char*>(decode.data()), 1024);
+        double worst = 0.0;
+        uint32_t worst_byte = 0;
+        for (uint32_t b = 1; b < 256; ++b) {
+          const double x = b / 255.0;
+          const double exact = x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4);
+          if (std::abs(decode[b] / exact - 1) > worst) {
+            worst = std::abs(decode[b] / exact - 1);
+            worst_byte = b;
+          }
+        }
+        std::printf("direct light: the GPU's sRGB decode is the formula's within %.3f%% (byte %u farthest)\n",
+                    100 * worst, worst_byte);
+      }
+
+      // The lamps drawn before the sun, and the shader of the textured lamp's draw (its dump's folder: eid_<eid>).
+      struct DrawnLight {
+        uint32_t eid;
+        std::string shader;
+      };
+      std::vector<DrawnLight> before_sun;
+      std::string textured_shader;
+      const std::string textured_eid = textured_dump.filename().string().substr(4);
+      std::ifstream txt(lights_dir + "/lights.txt");
+      for (std::string line; std::getline(txt, line);) {
+        if (line.empty() || !std::isdigit(static_cast<unsigned char>(line[0]))) continue;
+        std::istringstream words(line);
+        std::string eid, pass, view_name, shader;
+        words >> eid >> pass >> view_name >> shader;
+        if (eid == textured_eid) textured_shader = shader;
+        if (line.find(" [1, 1] |") != std::string::npos)
+          before_sun.push_back({static_cast<uint32_t>(std::stoul(eid)), shader});
+      }
+      check(!before_sun.empty() && !textured_shader.empty(), "--direct: no unshadowed lamps or no textured lamp found");
+
+      // One lamp's dispatch adding into `sums` (DirectLight's constants: c[11] the rays, c[12] what it adds, c[13] the
+      // rays' weight).
+      constexpr uint32_t kRays = 64, kRayDispatches = 4;
+      const auto add = [&](ID3D12Resource* sums, ID3D12Resource* cb, uint32_t flags, uint32_t rays, float weight,
+                           uint32_t frame) {
+        dispatch(direct_pso, cb, sums, [&](uint32_t* c) {
+          c[8] = 3;  // soft, stopped `clearance` short of the source as the GI's lamps
+          c[9] = frame;
+          memcpy(c + 10, &kTier2Clearance, 4);
+          c[11] = rays;
+          c[12] = flags;
+          memcpy(c + 13, &weight, 4);
+        });
+      };
+      ID3D12Resource* lamps_sum = gpu.Uav(n * 64);
+      ID3D12Resource* shadowed_sum = gpu.Uav(n * 64);
+      uint32_t textured = 0;
+      for (const DrawnLight& l : before_sun) {
+        const std::vector<uint8_t> bytes = ReadFile(lights_dir + "/uniforms_e" + std::to_string(l.eid) + ".bin");
+        if (bytes.size() < sizeof(ff7rt::lamps::GameUniforms)) {
+          check(false, "--direct: lamp " + std::to_string(l.eid) + " has no uniforms");
+          continue;
+        }
+        ID3D12Resource* cb = gpu.Upload(bytes);
+        const bool has_texture = l.shader == textured_shader;
+        textured += has_texture ? 1 : 0;
+        add(lamps_sum, cb, 1u | (has_texture ? 2u : 0u), 0, 0.0f, 0);
+        cb->Release();
+      }
+      std::vector<std::vector<std::string>> shadowed_lamps = {{argv[8], argv[7]}};
+      for (const std::vector<std::string>& pair : more_lamps)
+        if (pair.size() == 2) shadowed_lamps.push_back(pair);
+      uint32_t frame = 7000;
+      for (const std::vector<std::string>& pair : shadowed_lamps) {
+        const std::vector<uint8_t> bytes = ReadFile(pair[0]), att = ReadFile(pair[1]);
+        ID3D12Resource* att_tex = ff7rt::test::PixelTexture(gpu, att, width, height, DXGI_FORMAT_B8G8R8A8_UNORM);
+        if (bytes.size() < sizeof(ff7rt::lamps::GameUniforms) || att_tex == nullptr) {
+          check(false, "--direct: a shadowed lamp's uniforms or attenuation are missing");
+          if (att_tex != nullptr) att_tex->Release();
+          continue;
+        }
+        put(kAttenuationSlot, att_tex, DXGI_FORMAT_B8G8R8A8_UNORM);
+        ID3D12Resource* cb = gpu.Upload(bytes);
+        for (uint32_t k = 0; k < kRayDispatches; ++k, frame += kRays)
+          add(shadowed_sum, cb, k == 0 ? 1u | 4u : 0u, kRays, 1.0f / kRayDispatches, frame);
+        cb->Release();
+        put(kAttenuationSlot, nullptr, DXGI_FORMAT_B8G8R8A8_UNORM);
+        att_tex->Release();
+      }
+      // The sun, unshadowed (GameSunRadiance, for the numpy's check 3): its diffuse and specular.
+      ID3D12Resource* sun_sum = gpu.Uav(n * 32);
+      {
+        const std::vector<uint8_t> bytes = ReadFile(lights_dir + "/uniforms_e" + std::to_string(sun_eid) + ".bin");
+        check(bytes.size() >= sizeof(ff7rt::lamps::GameUniforms), "--direct: no uniforms for the sun");
+        if (bytes.size() >= sizeof(ff7rt::lamps::GameUniforms)) {
+          ID3D12Resource* cb = gpu.Upload(bytes);
+          add(sun_sum, cb, 1u | 8u, 0, 0.0f, 0);
+          cb->Release();
+        }
+      }
+      const std::vector<float> lamps = gpu.ReadArray<float>(lamps_sum, n * 16);
+      const std::vector<float> shadowed = gpu.ReadArray<float>(shadowed_sum, n * 16);
+      const std::vector<float> sun = gpu.ReadArray<float>(sun_sum, n * 8);
+      lamps_sum->Release();
+      shadowed_sum->Release();
+      sun_sum->Release();
+      for (ID3D12Resource* r : inputs)
+        if (r != nullptr) r->Release();
+      for (UINT slot = kDirectSlot; slot < kTable; ++slot) put(slot, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
+
+      const auto save = [&](const std::string& path, const std::vector<float>& planes) {
+        std::vector<float> rgb(planes.size() / 4 * 3);
+        for (size_t i = 0; i < planes.size() / 4; ++i)
+          for (int c = 0; c < 3; ++c) rgb[i * 3 + c] = planes[i * 4 + c];
+        std::ofstream(path, std::ios::binary)
+            .write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size() * 4));
+      };
+      save(direct[0] + "_lamps.f32", lamps);
+      save(direct[0] + "_shadowed.f32", shadowed);
+      save(direct[0] + "_sun.f32", sun);
+
+      // The game's light: the scene colour a range of draws added, over pre-exposure (rgb a pixel).
+      float pre_exposure = 1.0f;
+      memcpy(&pre_exposure, view_bytes.data() + FF7RT_VIEW_PRE_EXPOSURE, 4);
+      const auto colour = [&](uint32_t eid, const char* when) {
+        const std::vector<uint8_t> raw = ReadFile(targets / ("target_" + std::to_string(eid) + "_" + when + ".bin"));
+        std::vector<double> rgb(n * 3, 0.0);
+        const uint16_t* h = reinterpret_cast<const uint16_t*>(raw.data());
+        if (raw.size() >= n * 8)
+          for (size_t i = 0; i < n; ++i)
+            for (int c = 0; c < 3; ++c) rgb[i * 3 + c] = HalfToFloat(h[i * 4 + c]) / pre_exposure;
+        check(raw.size() >= n * 8, "--direct: no scene colour " + std::to_string(eid) + " " + when);
+        return rgb;
+      };
+      const auto lum = [](const double* c) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+      const auto plane_lum = [&](const std::vector<float>& planes, size_t plane, size_t i) {
+        const float* c = planes.data() + (plane * n + i) * 4;
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+      };
+      // numpy's percentiles (linear between the nearest ranks) at 10, 25, 50, 75 and 90.
+      const auto percentiles = [](std::vector<double> v) {
+        std::sort(v.begin(), v.end());
+        std::vector<double> out;
+        for (const double q : {10.0, 25.0, 50.0, 75.0, 90.0}) {
+          const double at = q / 100.0 * double(v.size() - 1);
+          const size_t lo = static_cast<size_t>(at), hi = std::min(lo + 1, v.size() - 1);
+          out.push_back(v[lo] + (v[hi] - v[lo]) * (at - double(lo)));
+        }
+        return out;
+      };
+      // Per shading model (G-buffer B's alpha & 15), the game's light over ours where ours is above the 20th
+      // percentile of its lit pixels: model 1 (default lit) within `median` at the median, `quartiles` at the 25th and
+      // 75th; every other model with 50 pixels or more within 5% at the median.
+      const auto by_model = [&](const char* what, const std::vector<double>& game, const std::vector<double>& ours,
+                                double median, double quartiles) {
+        std::vector<double> lit;
+        for (size_t i = 0; i < n; ++i)
+          if (ours[i] > 0) lit.push_back(ours[i]);
+        if (lit.empty()) {
+          check(false, std::string(what) + ": no pixel lit");
+          return;
+        }
+        const size_t k = static_cast<size_t>(0.2 * double(lit.size() - 1));
+        std::nth_element(lit.begin(), lit.begin() + static_cast<std::ptrdiff_t>(k), lit.end());
+        const double floor = lit[k];
+        std::vector<std::vector<double>> ratios(16);
+        std::vector<double> game_sum(16, 0.0), ours_sum(16, 0.0);
+        for (size_t i = 0; i < n; ++i) {
+          if (!(ours[i] > floor)) continue;
+          const uint32_t model = gbuffer_b_raw[i * 4 + 3] & 15u;
+          ratios[model].push_back(game[i] / ours[i]);
+          game_sum[model] += game[i];
+          ours_sum[model] += ours[i];
+        }
+        for (uint32_t model = 0; model < 16; ++model) {
+          if (ratios[model].size() < 50) continue;
+          const std::vector<double> p = percentiles(ratios[model]);
+          std::printf("direct light, %s, model %u: %zu px, the game's over ours at 10/25/50/75/90%%: %.4f %.4f %.4f "
+                      "%.4f %.4f; over all %.4f\n",
+                      what, model, ratios[model].size(), p[0], p[1], p[2], p[3], p[4],
+                      game_sum[model] / ours_sum[model]);
+          const std::string name = std::string(what) + ", model " + std::to_string(model);
+          if (model == 1) {
+            check(std::abs(p[2] - 1) <= median, name + ": the median pixel off by more than " +
+                                                    std::to_string(median * 100) + "%");
+            check(std::abs(p[1] - 1) <= quartiles && std::abs(p[3] - 1) <= quartiles,
+                  name + ": the 25th or 75th percentile off by more than " + std::to_string(quartiles * 100) + "%");
+          } else {
+            check(std::abs(p[2] - 1) <= 0.05, name + ": the median pixel off by more than 5%");
+          }
+        }
+      };
+
+      // Check 1 on the HLSL: the lamps before the sun, unshadowed, against the scene colour they added.
+      const std::vector<double> sun_before = colour(sun_eid, "before");
+      const std::vector<double> first_before = colour(before_sun.empty() ? 0 : before_sun.front().eid, "before");
+      std::vector<double> game_l(n), ours_l(n);
+      for (size_t i = 0; i < n; ++i) {
+        double d[3];
+        for (int c = 0; c < 3; ++c) d[c] = sun_before[i * 3 + c] - first_before[i * 3 + c];
+        game_l[i] = lum(d);
+        ours_l[i] = plane_lum(lamps, 0, i) + plane_lum(lamps, 1, i);
+      }
+      std::printf("direct light: %zu lamps before the sun (%u with the light texture), %zu shadowed after it, "
+                  "pre-exposure %.6g\n",
+                  before_sun.size(), textured, shadowed_lamps.size(), pre_exposure);
+      by_model("the lamps before the sun", game_l, ours_l, 0.01, 0.03);
+
+      // The shadowed lamps: the scene colour they added, against ours through the game's shadow (its transcription:
+      // as check 1) and through our rays (check 4: per 64 px tile, the median tile within 5%).
+      const std::vector<double> sun_after = colour(sun_eid, "after"), last_after = colour(last_eid, "after");
+      std::vector<double> game_s(n), through_game(n), through_ours(n), unshadowed(n);
+      for (size_t i = 0; i < n; ++i) {
+        double d[3];
+        for (int c = 0; c < 3; ++c) d[c] = last_after[i * 3 + c] - sun_after[i * 3 + c];
+        game_s[i] = lum(d);
+        through_game[i] = plane_lum(shadowed, 3, i);
+        through_ours[i] = plane_lum(shadowed, 2, i);
+        unshadowed[i] = plane_lum(shadowed, 0, i) + plane_lum(shadowed, 1, i);
+      }
+      by_model("the shadowed lamps through the game's shadow", game_s, through_game, 0.01, 0.03);
+      constexpr uint32_t kTile = 64;
+      const uint32_t tiles_x = (width + kTile - 1) / kTile, tiles_y = (height + kTile - 1) / kTile;
+      std::vector<double> tile_game(size_t{tiles_x} * tiles_y, 0.0), tile_ours(tile_game), tile_free(tile_game),
+          tile_their(tile_game);
+      for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x) {
+          const size_t i = size_t{y} * width + x, t = size_t{y / kTile} * tiles_x + x / kTile;
+          tile_game[t] += game_s[i];
+          tile_ours[t] += through_ours[i];
+          tile_free[t] += unshadowed[i];
+          tile_their[t] += through_game[i];
+        }
+      std::vector<double> lit_tiles;
+      for (const double v : tile_free)
+        if (v > 0) lit_tiles.push_back(v);
+      if (!lit_tiles.empty()) {
+        std::sort(lit_tiles.begin(), lit_tiles.end());
+        const double floor = lit_tiles[lit_tiles.size() / 5];
+        std::vector<double> ratio, shadow_gap;
+        size_t past = 0;
+        for (size_t t = 0; t < tile_free.size(); ++t) {
+          if (!(tile_free[t] > floor)) continue;
+          ratio.push_back(tile_ours[t] > 0 ? tile_game[t] / tile_ours[t] : 1e9);
+          const double gap = std::abs(tile_game[t] - tile_ours[t]) / tile_free[t];
+          shadow_gap.push_back(gap);
+          past += gap > 0.05 ? 1 : 0;
+        }
+        const std::vector<double> p = percentiles(ratio), g = percentiles(shadow_gap);
+        double game_all = 0, ours_all = 0, free_all = 0, their_all = 0;
+        for (size_t t = 0; t < tile_free.size(); ++t) {
+          game_all += tile_game[t];
+          ours_all += tile_ours[t];
+          free_all += tile_free[t];
+          their_all += tile_their[t];
+        }
+        std::printf("direct light, the shadowed lamps through our rays (%u a pixel), %zu tiles of %u px: the game's "
+                    "over ours at 10/25/50/75/90%%: %.4f %.4f %.4f %.4f %.4f; their difference over the unshadowed "
+                    "light at 50/75/90%%: %.4f %.4f %.4f, %zu tiles past 5%%; over all: the game %.4f, ours through "
+                    "the game's shadow %.4f, through our rays %.4f of the unshadowed\n",
+                    kRays * kRayDispatches, ratio.size(), kTile, p[0], p[1], p[2], p[3], p[4], g[2], g[3], g[4], past,
+                    game_all / free_all, their_all / free_all, ours_all / free_all);
+        check(std::abs(p[2] - 1) <= 0.05, "direct light through our rays: the median tile off by more than 5%");
+      } else {
+        check(false, "direct light: the shadowed lamps light no tile");
+      }
+    }
   }
 
   // --- Tier 2's lamps and its light against the reference (--lights) ---

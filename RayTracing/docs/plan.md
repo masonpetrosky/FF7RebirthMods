@@ -5957,6 +5957,62 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
 
 **Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
 
+*Stage 7's plan (2026-12-07).* Today's light is a hybrid: the game's light draws give the sun's and the lamps' direct
+light (its BRDF, our visibility: the sun's disc, Tier 2), our rays the rest (the RR form's ambient light with the
+bake's floor, the reflections, the AO). The path-traced mode makes every light ours, a pixel's light one estimate a
+frame for Ray Reconstruction (as NVIDIA's path-traced games feed it), switched against today's form:
+1. Build 66: the direct light ours, offline. The game's light shaders (9367's DXIL: 5101 the lamps, 165072 the lamps
+   with a light texture, 165067 the sun) transcribed into `src/direct_light.hlsli`, every shading model they have,
+   evaluated at the pixels; checked against the game's own light draws.
+2. The lamps by ReSTIR DI: a pixel's lamp picked from its grid cell by its unshadowed light (RIS), reused from its
+   last frame and its neighbours, one or two shadow rays a pixel a frame: every kept lamp (227 at the bar, 512 at
+   most) at a fixed cost, the 25 cm sources' soft shadows as a path tracer has them.
+3. In game: `PathTraced` (a test key): the game's lit light draws skipped and ours written in their place; today's
+   form beside it by the key; the frame time judged whole.
+4. One path a pixel for the rest: the pixel's BRDF sampled (diffuse and specular as one), hits lit by 2's lamps and
+   the sun, the glow at hits (build 37's sections), the bounce cache ending paths, ReSTIR GI; the bake's floor kept
+   (the user's level, 2026-11-28). In place of the RR form's PixelLight and the reflections' rays while on.
+5. Judged against the path-traced reference (the tests' Paths with the same lights) for shape, the bake for level;
+   then stage 8.
+The light draws (9367, `captures/lights_f9367`): between the first lamp (21783) and the sun (23925) 127 draws light
+the scene colour (124 of shader 5101, 3 of 165072), every one with the white 1 x 1 attenuation; after the sun 5
+lamps with shadow maps (5101, 23996-24276), and nothing else writes it (`tools/rdc_writers.py`). The rest are each
+lamp's shadow projection (5119, 165038) and its injection into the translucency volume (165022, twice a lamp). Of
+`LightContextBitField` the shaders read only bit 0x20000, the attenuation (docs/recon.md, "The game's light shaders").
+*Build 66 (brief, 2026-12-07): the direct light ours, offline.* `src/direct_light.hlsli`: a light's radiance toward
+the camera at a pixel, unshadowed, as the game's light shader computes it from the G-buffer and the light's uniforms
+(its falloff, spot, source size, every shading model's BRDF and the context bits), and the sun's. First the same in
+numpy (`tools/direct_light.py`, from `tools/lamp_units.py`) to settle the transcription against the game's pixels;
+then the HLSL in a `probes_test` pass with our visibility (the lamps' sources and the sun's disc sampled).
+Checks: (1) 9367's lamps, unshadowed, numpy: on the pixels every lamp reaches unblocked in our scene, the game's light
+(the scene colour before the sun minus before the first lamp, over pre-exposure) over ours within 1% at the median
+pixel and 3% at the 25th and 75th percentiles, default lit with its metals and glossy surfaces; each other shading
+model within 5% at the median or named with why. (2) The same on the bar (8760; its scene colour before the sun
+dumped). (3) The HLSL against the numpy: within 0.1% at the 99th percentile pixel. (4) With our visibility averaged
+over 256 frames against the game's shadowed light: per 64 px tile within 5% at the median; the tiles past it are
+shadows the game's maps and ours draw differently, shown. (5) The sun on Kalm (8775; its scene colour around the
+sun's draw and its light attenuation dumped): where the game's attenuation is 1 and our disc fully lit, within 1% at
+the median pixel. (6) GBV clean, every other test as its baseline.
+
+*Build 66 (2026-12-07): passes all six.* `src/direct_light.hlsli` (with `src/game_surface.hlsli`: the shading models'
+ids, F0 and the DFG fit, which the reference's paths share) gives the game's light shaders' light at a pixel, every
+shading model they light, the light texture and the sun; `tools/direct_light.py` is the same in numpy. The HLSL runs in
+`local_shadow_test --direct` rather than a probes_test pass (that test already holds 9367's shadowed lamps, their maps
+and our LocalVisibility); `tools/run_tests.sh` runs it on 9367 and the numpy's check 3 after it (`direct_light_hlsl`).
+(1) 9367's 127 lamps before the sun, every pixel (none is shadowed in the game: the 13 with the attenuation bit read
+the white dummy): the game's over ours 0.9975, 0.9993, 1.0000 at the 25th, 50th and 75th percentiles (default lit,
+110274 px), the HLSL the same. (2) The bar's 255 draws 0.9967, 0.9991, 1.0013; skin 0.9973 at the median. Kalm's 7
+lamps 0.996, skin and hair 0.996. The eye and subsurface profile have under 50 lit pixels in all three captures: only
+check 3 covers them. (3) The lamps 0.009% at the 99th percentile pixel, the sun 0.0003%. It took the GPU's own sRGB
+decode of G-buffer C (up to 0.54% off the formula; the test measures it) and the constants at full precision from the
+buffer dumps (docs/recon.md, "The game's light shaders"). (4) The 5 shadowed lamps through our rays (256 a pixel in one
+frame, stopped 25 cm short of the source): the median of 151 tiles 0.9995; the 27 past 5% are the ceiling fixtures,
+which the game's maps shadow and our shortened rays see past, and the edges of the people (`<prefix>_tiles.png`). Over
+the view ours is 0.708 of the unshadowed light, the game's 0.689. Through the game's own shadow (its attenuation as
+the shader reads it) 0.9996 at the median, skin and hair alike. (5) Kalm's sun where its attenuation is 1: 0.9996 at
+the median, skin 0.9997, hair 0.9998, cloth 0.9999. (6) GBV clean; every other test as its baseline. Ours leaves out
+the eye's contact shadow (the game's screen-space march), which our rays replace.
+
 **Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK. Before it: the
 lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each
 frame, where build 46 leaves it in system memory (session 80: a crowd of lamps 3 ms slower there).

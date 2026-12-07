@@ -26,6 +26,12 @@ ray tracing and path tracing ready; then one Nexus page named for ray tracing an
 fixes in its description (`..\docs\one-addon.md` step 5). Until then nothing is public: the combined add-on's 0.1.0
 GitHub release, with this part off (`Load=0`), is a draft.
 
+- **Build 66 (2026-12-07, offline):** stage 7's first piece, the game's direct light ours: `src/direct_light.hlsli`
+  gives a light's light at a pixel as the game's light shaders do (every shading model, the light texture, the sun),
+  `tools/direct_light.py` the same in numpy, and `local_shadow_test --direct` runs the HLSL on 9367 against the game's
+  light draws. The lamps within 0.1% of the game at the median pixel (9367 and the bar), Kalm's sun 0.04%, the HLSL
+  the numpy's to 0.009%; the shadowed lamps through our rays 0.9995 at the median tile. The add-on does not use it yet.
+  `docs/plan.md`, "Build 66"; the shaders' transcription in `docs/recon.md`, "The game's light shaders".
 - **Build 65 (session 104):** the lamps copied into video memory where the device has no GPU upload heap (Resizable
   BAR off, RTX 20 cards): a default-heap ring of the upload ring's slots, a slot copied in the list of the trace that
   first gives it after UploadLamps wrote it, its copy read by every pass (`CopiedLamps` in `src/probes.cpp`). The
@@ -184,8 +190,10 @@ GitHub release, with this part off (`Load=0`), is a draft.
 - **Found in session 94: our ambient light takes 1-3 s to settle after the menu**: 1.2 s after Esc 12.9% of the hall's
   pixels are off, brighter by a median 14 codes, gone 4 s after; with the game's ambient light the closing frame is
   as settled (`docs/plan.md`, "Session 94"). Solved by build 63b with NPC Motion's kept view (session 100).
-- **Next:** the path-traced mode (stage 7). Stage 8's prerequisite, the lamps in video memory without a GPU upload
-  heap, is build 65. The add-ons are one since 2026-12-06
+- **Next:** stage 7's second piece, the lamps by ReSTIR DI (`docs/plan.md`, stage 7's plan, item 2): a pixel's lamp
+  picked from its grid cell by build 66's unshadowed light, reused from its last frame and its neighbours, one or two
+  shadow rays a pixel; then item 3, the `PathTraced` test key in game. Stage 8's prerequisite, the lamps in video
+  memory without a GPU upload heap, is build 65. The add-ons are one since 2026-12-06
   (`..\docs\one-addon.md` steps 1-4: this project is the combined add-on's Ray Tracing part). Where our 9.2 ms at the
   bar goes now (session 87): the environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local
   shadows 0.94, the characters' and props' geometry 0.62.

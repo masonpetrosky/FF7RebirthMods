@@ -106,6 +106,8 @@ shader(kAoPS ao.hlsl ps_6_5 AoPS PIXEL=1)  # the game's form: into its AO textur
 shader(kLocalVisibility local_shadow.hlsl cs_6_5 Visibility)
 shader(kLocalVisibilityDetail local_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis (--detail)
 shader(kLocalReference local_shadow.hlsl cs_6_5 Reference)
+shader(kLocalDirect local_shadow.hlsl cs_6_5 DirectLight DIRECT=1)  # stage 7's direct light offline (--direct)
+shader(kLocalSrgbTable local_shadow.hlsl cs_6_5 SrgbTable DIRECT=1)  # the GPU's sRGB decode (--direct)
 shader(kLocalShadowPS local_shadow.hlsl ps_6_5 LocalShadowPS PIXEL=1)
 shader(kLocalCompositePS local_shadow.hlsl ps_6_5 LocalCompositePS COMPOSITE=1)
 # The offline test's stand-in for the game's sun draw (tests/fake_sun.hlsl) and unshadowed local light draw.

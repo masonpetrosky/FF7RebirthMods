@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -114,6 +115,24 @@ inline std::string JsonText(const std::string& json, const char* key) {
   if (at == std::string::npos) return "";
   const size_t open = json.find('"', json.find(':', at) + 1), close = json.find('"', open + 1);
   return open == std::string::npos || close == std::string::npos ? "" : json.substr(open + 1, close - open - 1);
+}
+
+// The file a draw's dump (tools/rdc_meshdispatch.py with RDC_SAVETEX=1) saved for the texture its shader reads as
+// `name` (its state.txt's "SRV <name>" or "SRV SceneTexturesStruct_<name>" line), mip `mip`; empty when it binds none.
+inline std::filesystem::path DumpTexture(const std::filesystem::path& folder, const std::string& name,
+                                         uint32_t mip = 0) {
+  std::ifstream state(folder / "state.txt");
+  std::string line;
+  while (std::getline(state, line)) {
+    if (line.find("SRV " + name + " ") == std::string::npos &&
+        line.find("SRV SceneTexturesStruct_" + name + " ") == std::string::npos)
+      continue;
+    const size_t tex = line.find(" tex");
+    if (tex == std::string::npos) continue;
+    const std::string id = line.substr(tex + 4, line.find(' ', tex + 4) - (tex + 4));
+    return folder / ("tex" + id + "_s0_m" + std::to_string(mip) + ".bin");
+  }
+  return {};
 }
 
 // A one-mip texture of a format of 4 bytes a pixel from tightly packed rows (tools/rdc_textures.py's mip 0); null
