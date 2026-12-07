@@ -4,10 +4,14 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
-**Installed in the game:** build 64 (4dc5aec; a768b5d before the move below) since 2026-12-06, with FF7RebirthMods
-b16491b's NPC Motion and Vegetation and Hair Fix (the colour before transparency; their test install, the same code)
-and session 103's ini (session 93's form with its `DumpFolder` for session 103, in this folder's `captures` since the
-move, and its last sequence, the guide's A/B at the bar). Install record and undo: `..\..\README.md` (Projects\README.md, the RayTracing row).
+**Installed in the game:** FF7RebirthMods e856a9a's Ray Tracing and NPC Motion since 2026-12-06: build 64's code
+(4dc5aec; a768b5d before the move below) and b16491b's NPC Motion through `..\docs\one-addon.md` steps 2-3c (the
+shared `third_party`, each add-on's code a part, DXC's use, the pipeline layouts and the log and ini helpers in the
+shared `common/`), installed for step 3c's check in game, which logged the same reflection and layout lines as build
+64; its log's stamp reads cea737b+ (built from the tree just before that commit). With b16491b's Vegetation and Hair
+Fix (the colour before transparency) and session 103's ini (session 93's form and its last sequence, the guide's A/B
+at the bar), its `DumpFolder` now `captures\one-addon-3c` so a run does not number over session 103's check images.
+Install record and undo: `..\..\README.md` (Projects\README.md, the RayTracing row).
 
 **In FF7RebirthMods since 2026-12-06:** the former private repository FF7RebirthRayTracing joined it with its history
 (step 1 of `..\docs\one-addon.md`; `/Brepro` builds from both folders the same but for the commit stamp and MSVC's
