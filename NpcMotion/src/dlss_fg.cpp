@@ -164,6 +164,7 @@ using PFun_slDLSSGSetOptions = Result (*)(const ViewportHandle&, const DLSSGOpti
 
 LogFn g_logger = nullptr;
 std::atomic<bool> g_preset_b{true};
+std::atomic<bool> g_hdr_ui_alpha{false};
 std::atomic<bool> g_log_tags{false};
 std::atomic<bool> g_installed{false};
 std::atomic<uint64_t> g_frame{0};
@@ -530,20 +531,47 @@ void RecordTags(const char* api_name, const sl::ResourceTag* tags, uint32_t num_
   }
 }
 
-// When HDR mode tags UIColorAndAlpha as R10G10B10A2_UNORM (only 2 bits of alpha), extract full 8-bit alpha
+// When HDR mode tags UIColorAndAlpha as R10G10B10A2_UNORM (only 2 bits of alpha), optionally extract full 8-bit alpha
 // from FF7 Rebirth's Slate CompositeSDRTexture into our R8_UNORM ring and tag kBufferTypeUIAlpha (69).
+void ClearUIAlphaTagIfActive(const sl::ViewportHandle& vp, void* cmd_buf) {
+  bool was_active = false;
+  {
+    std::lock_guard lock(g_state_mutex);
+    was_active = g_ui_alpha_injected;
+    g_ui_alpha_injected = false;
+  }
+  if (!was_active || !g_orig_set_tag) return;
+  sl::ResourceTag null_tag{};
+  null_tag.structType = sl::kResourceTagGuid;
+  null_tag.structVersion = sl::kStructVersion1;
+  null_tag.resource = nullptr;
+  null_tag.type = sl::kBufferTypeUIAlpha;
+  null_tag.lifecycle = sl::eValidUntilPresent;
+  g_orig_set_tag(vp, &null_tag, 1, cmd_buf);
+}
+
 void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag* tags, uint32_t num_tags,
                             void* cmd_buf) {
-  if (!g_preset_b.load() || !g_ver_dlss_g.AtLeast(2, 11) || !cmd_buf || !tags) return;
+  if (!tags) return;
+  const bool want_alpha = g_preset_b.load() && g_hdr_ui_alpha.load() && g_ver_dlss_g.AtLeast(2, 11);
+  if (!want_alpha) {
+    ClearUIAlphaTagIfActive(vp, cmd_buf);
+    return;
+  }
   for (uint32_t i = 0; i < num_tags; ++i) {
     const sl::ResourceTag& t = tags[i];
-    if (t.type != sl::kBufferTypeUIColorAndAlpha || !t.resource || !t.resource->native ||
-        t.resource->type != sl::ResourceType::eTex2d) {
+    if (t.type != sl::kBufferTypeUIColorAndAlpha) continue;
+    // If the game clears UIColorAndAlpha (menus, pause, loading), clear our UIAlpha tag too!
+    if (!t.resource || !t.resource->native || t.resource->type != sl::ResourceType::eTex2d || !cmd_buf) {
+      ClearUIAlphaTagIfActive(vp, cmd_buf);
       continue;
     }
     auto* ui_tex = static_cast<ID3D12Resource*>(t.resource->native);
     const D3D12_RESOURCE_DESC ui_desc = ui_tex->GetDesc();
-    if (ui_desc.Format != DXGI_FORMAT_R10G10B10A2_UNORM) continue;
+    if (ui_desc.Format != DXGI_FORMAT_R10G10B10A2_UNORM) {
+      ClearUIAlphaTagIfActive(vp, cmd_buf);
+      continue;
+    }
 
     // Require CompositeSDRTexture seen on this frame (or previous present) with matching full-res dimensions.
     auto* ui_sdr = static_cast<ID3D12Resource*>(g_ui_sdr_res.load());
@@ -703,8 +731,9 @@ int SwapPointers(void* target, void* replacement) {
 
 void SetLogger(LogFn logger) { g_logger = logger; }
 
-void Initialize(bool enable_preset_b, bool log_tags) {
+void Initialize(bool enable_preset_b, bool enable_hdr_ui_alpha, bool log_tags) {
   g_preset_b = enable_preset_b;
+  g_hdr_ui_alpha = enable_hdr_ui_alpha;
   g_log_tags = log_tags;
 }
 
@@ -813,6 +842,8 @@ void OnPresent(uint64_t frame) {
 
 void SetPresetB(bool enable) { g_preset_b = enable; }
 bool preset_b() { return g_preset_b.load(); }
+void SetHdrUiAlpha(bool enable) { g_hdr_ui_alpha = enable; }
+bool hdr_ui_alpha() { return g_hdr_ui_alpha.load(); }
 
 std::string Status() {
   std::lock_guard lock(g_state_mutex);

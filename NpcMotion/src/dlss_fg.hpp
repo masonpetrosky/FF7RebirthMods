@@ -15,7 +15,7 @@ namespace npcmotion::dlss_fg {
 using LogFn = void (*)(int level, const char* text);
 
 void SetLogger(LogFn logger);
-void Initialize(bool enable_preset_b, bool log_tags);
+void Initialize(bool enable_preset_b, bool enable_hdr_ui_alpha, bool log_tags);
 void Shutdown();
 void OnPresent(uint64_t frame);
 void OnClearRtv(void* d3d12_resource, const float color[4]);
@@ -23,6 +23,8 @@ void OnBarrier(const void* d3d12_resource, uint32_t new_d3d12_state);
 
 void SetPresetB(bool enable);
 bool preset_b();
+void SetHdrUiAlpha(bool enable);
+bool hdr_ui_alpha();
 std::string Status();
 
 }  // namespace npcmotion::dlss_fg

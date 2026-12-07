@@ -972,6 +972,11 @@ void OnOverlay(effect_runtime*) {
   }
   ImGui::SetItemTooltip("Sets sl::DLSSGOptions::enableUserInterfaceRecomposition = eTrue so DLSS Frame Generation\n"
                         "interpolates HUDless scene and UI separately (requires Streamline 2.11+ & nvngx_dlssg 310.5+).");
+  bool fg_hdr_alpha = npcmotion::dlss_fg::hdr_ui_alpha();
+  if (ImGui::Checkbox("HDR 8-bit UIAlpha extraction (experimental)", &fg_hdr_alpha)) {
+    npcmotion::dlss_fg::SetHdrUiAlpha(fg_hdr_alpha);
+    g_part.WriteIniInt(L"DlssFgHdrUiAlpha", fg_hdr_alpha ? 1 : 0);
+  }
   ImGui::TextWrapped("DLSS-FG: %s", npcmotion::dlss_fg::Status().c_str());
 
   if (g_reflection_failures != 0)
@@ -993,6 +998,7 @@ void Initialize() {
   g_balanced_step = g_part.ReadIniInt(L"BalancedStep", 1) != 0;
   npcmotion::dlss_fg::SetLogger(RrLog);
   npcmotion::dlss_fg::Initialize(g_part.ReadIniInt(L"DlssFgPresetB", 1) != 0,
+                                 g_part.ReadIniInt(L"DlssFgHdrUiAlpha", 0) != 0,
                                  g_part.ReadIniInt(L"DlssFgLog", 0) != 0);
   const bool probe = g_part.ReadIniInt(L"DlssProbe", 0) != 0;
   const bool pre_exposure = g_part.ReadIniInt(L"DlssPreExposure", 0) != 0;
