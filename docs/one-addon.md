@@ -1,0 +1,75 @@
+# One add-on for all our FINAL FANTASY VII REBIRTH rendering mods (plan, 2026-12-06)
+
+The user, 2026-12-06: "We should probably just make all of our FF7 Rebirth mods one mod since all of it is
+interconnected." Today five ReShade add-ons share the game, and they reach into each other through exports found by
+file name:
+
+| Export | From | Used by | For |
+|---|---|---|---|
+| `FF7NM_CameraCuts`, `FF7NM_InCameraCut` | NPC Motion | Ray Tracing | the game's camera cuts (the pause menu's stage out of our scene) |
+| `FF7RT_SpecularHitDistance` | Ray Tracing | NPC Motion | Ray Reconstruction's specular hit distance guide |
+| `FF7VH_ColorBeforeSoftEdges` | Vegetation and Hair Fix | NPC Motion | Ray Reconstruction's colour before transparency |
+
+Each also loads its own `dxcompiler.dll`, reads its own ini, draws its own overlay tab and takes its own keys, and
+the order ReShade calls them in is their files' load order. One add-on makes those links plain function calls,
+fixes the order, and gives the player one file, one ini, one overlay and one list of keys.
+
+## What becomes one, what stays apart
+
+- **One add-on, five parts:** NPC Motion, Vegetation and Hair Fix, Anisotropic, Frame Limit and Ray Tracing. Each
+  part keeps its own folder, sources, tests and docs, and can be switched off in the ini (`Enabled=0` in its
+  section); a part switched off registers no events, so it costs nothing.
+- **The Texture Upscaler stays apart:** it is a Python tool that makes a pak, not an add-on.
+- **Ray Tracing is not released yet.** The combined add-on can ship before it does, with that part left out of the
+  release build (or in it, off by default) until stage 8.
+
+## How it is built
+
+- **Parts as static libraries:** each part's `addon.cpp` today is a `DllMain` plus `register_event` calls. Each
+  becomes a `Register(PartContext&)` and an `Unregister()` behind one `DllMain` in a new top folder (`Combined/`),
+  which registers the parts in today's load order (ReShade loads the folder's add-ons alphabetically, ReShade.log
+  2026-12-06: Anisotropic, Frame Limit, NPC Motion, Ray Tracing, Vegetation and Hair Fix, then RenoDX's
+  `renodx-ff7rebirth.addon64`) so every event runs in the order it does now. The combined file's name must still sort
+  before RenoDX's (any `FF7Rebirth...` name does).
+- **`common/addon.hpp` per part, not per file:** `ff7r::ThisAddon()` is one static per DLL; it becomes a `Part`
+  (log tag, ini section) each part keeps, so log lines stay `[NpcMotion] ...` and settings stay in their sections.
+- **The exports become an interface:** `common/links.hpp` with the four functions above. The combined add-on fills it
+  with direct calls; the standalone builds keep the exports, so both work while the move goes on.
+- **One copy of shared things:** `third_party/` (Ray Tracing has its own copies of ReShade, Dear ImGui and DXC's
+  hash today), one `dxcompiler.dll` in one folder, one overlay (`register_overlay` once, a collapsing section per
+  part).
+- **One ini, read once:** `FF7RebirthMods.ini` (the name is the user's choice; see the last section) with today's
+  sections. At first start, a section missing from it is filled from the old ini of that part next to the add-on,
+  so a player's settings carry over; the old inis are left in place (ReShade.log says which were read).
+- **Builds:** `.\build.ps1` builds the combined add-on and, while the move goes on, the five standalone ones.
+  `package.ps1 Combined` makes its zip.
+
+## Order of work, each step's checks
+
+1. **Ray Tracing joins this repository** as `RayTracing/`, its history kept (as the five repositories were brought in
+   on 2026-10-31: `git log --follow` across the move). Its `build.ps1`, tests and tools work from there; FF7RebirthMods'
+   game-wide tools stop reaching into a sibling folder.
+   *Checks:* with `/Brepro` the add-on and every test tool are byte-identical to the same commit built in
+   `..\FF7RebirthRayTracing`; `tools/run_tests.sh --gbv` passes and `test_baseline.py diff` prints the baseline.
+2. **One `third_party/`:** Ray Tracing builds against the shared ReShade, ImGui and DXC sources.
+   *Checks:* the same byte-identical builds where the sources are the same version; where a version differs, the
+   newer one for all, and every test suite passes.
+3. **Parts as libraries and `common/links.hpp`**, the standalone add-ons built from them.
+   *Checks:* the five standalone add-ons byte-identical to before the step (`/Brepro`) except where the links
+   changed code paths, and those pass their tests (rr_test, frame_limit_test, Ray Tracing's suite).
+4. **The combined add-on** (`Combined/`), with the overlay and the ini as above.
+   *Checks offline:* it loads in rr_test's harness and runs NPC Motion's checks there. *In game* (installed
+   alone, the five standalone add-ons moved to a backup, the game closed first): ReShade.log has every part's
+   lines as the standalone ones write them; the same capture sequence at the bar and at Kalm with the combined
+   add-on and with the five gives pictures within the A/A floor (`tools/noise_session.py`, the frame tiles of
+   session 103); frame times the same within noise (`tools/perf_session.py`); every key does what it did; each part
+   switched off leaves the frame as without it. The player's installed settings read back identical.
+5. **Release:** one GitHub release and one new Nexus page for the combined add-on; the five pages point to it. Every
+   public step needs the user's OK for that step (Nexus's Cloudflare check sends some page edits to the user).
+
+## Decisions for the user
+
+- **Where the source lives.** The combined add-on belongs in this public repository, with CI releasing it, so step
+  1 makes Ray Tracing's source public. Keeping it private means the combined add-on lives in the private repository,
+  and the four released mods' public source here falls behind it. Recommended: public, from step 1.
+- **The name** of the add-on, its ini and its Nexus page.
