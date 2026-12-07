@@ -443,7 +443,8 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 # game's cube, hit normals against the G-buffer, ours against an independent reference (no bias), against the game's
 # light before its AO (units), and the pass in game form after SampleGI.
 gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp)
-gpu_test(probes_test tests/probes_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
+gpu_test(probes_test tests/probes_test.cpp tests/probes_lamps_test.cpp tests/probes_rr_test.cpp
+         tests/probes_pixel_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
          src/gi.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/screen_probes.cpp src/reflections.cpp)
 
 # Offline GPU check of the native swapchain A/B frame capturer (tests/frame_capture_test.cpp).
