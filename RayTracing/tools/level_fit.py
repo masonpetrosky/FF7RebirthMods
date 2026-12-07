@@ -1,4 +1,3 @@
-import sys
 import numpy as np
 from PIL import Image
 
@@ -47,5 +46,6 @@ for name in ["lvl_hall", "lvl_market"]:
     # a picture: bake | ours (cascades) | ours + the whole view's floor, one exposure
     s = np.percentile(B, 99)
     c = max(0.0, np.median(bt[valid] - pt[valid]))
-    t = lambda x: (np.clip(x / s, 0, 1) ** (1 / 2.2) * 255).astype(np.uint8)
+    def t(x, s=s):
+        return (np.clip(x / s, 0, 1) ** (1 / 2.2) * 255).astype(np.uint8)
     Image.fromarray(np.concatenate([t(B), t(P), t(P + c)], 1)[::4, ::4]).save(base + "_levels.png")

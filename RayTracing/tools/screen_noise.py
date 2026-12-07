@@ -20,7 +20,8 @@ rest = mask & (ch["noise"] < p90)
 
 
 def row(label, values_top, values_rest, fmt="{:.3f}"):
-    q = lambda v: " / ".join(fmt.format(x) for x in np.percentile(v, [10, 50, 90])) if v.size else "-"
+    def q(v):
+        return " / ".join(fmt.format(x) for x in np.percentile(v, [10, 50, 90])) if v.size else "-"
     print(f"  {label:<28} top tenth {q(values_top):<30} rest {q(values_rest)}")
 
 

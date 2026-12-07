@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -53,7 +54,7 @@ def main(paks_dir: str, out_dir: str, inventory_csv: str, substring: str) -> Non
     for r in rows:
         by_container.setdefault(r["container"], []).append(r["path"])
     container_id = ue_hash(MOD_NAME)
-    chunks = [None]
+    chunks: list[Any] = [None]
     entries = {}
     for container, paths in sorted(by_container.items()):
         reader = IoStoreReader(Path(paks_dir) / f"{container}.utoc")

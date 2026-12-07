@@ -162,7 +162,8 @@ def irradiance(dump, world, n, v, plane, all_probes=False, keep_terms=False):
 
 def load_view(path):
     raw = np.fromfile(path, dtype=np.uint8)
-    f = lambda off, n: np.frombuffer(raw[off:off + 4 * n].tobytes(), dtype=np.float32).astype(np.float64)
+    def f(off, n):
+        return np.frombuffer(raw[off:off + 4 * n].tobytes(), dtype=np.float32).astype(np.float64)
     return dict(clip_to_tw=f(768, 16).reshape(4, 4), camera_tw=f(1216, 3), pre=f(1248, 3), rect_min=f(2528, 2),
                 rect_size=f(2544, 2))
 

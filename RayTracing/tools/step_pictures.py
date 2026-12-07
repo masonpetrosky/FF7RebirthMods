@@ -59,4 +59,4 @@ for name in steps:
     if args.out:
         img = np.clip(d * 4, 0, 255).astype(np.uint8)
         img[~steady] = 40
-        Image.fromarray(img).resize((W // 2, H // 2), Image.BOX).save(os.path.join(args.out, name + "_diff.png"))
+        Image.fromarray(img).resize((W // 2, H // 2), Image.Resampling.BOX).save(os.path.join(args.out, name + "_diff.png"))

@@ -12,7 +12,6 @@ Then clip = translated (row vector) x View_TranslatedWorldToClip.
 """
 import json
 import os
-import struct
 import sys
 
 import numpy as np

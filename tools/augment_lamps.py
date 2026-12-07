@@ -9,6 +9,7 @@ Usage: augment_lamps.py <lamp folder> <out folder> --camera X Y Z [--reach CM] <
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import shutil
 import struct
@@ -93,10 +94,8 @@ def main() -> None:
             continue
         how[len(key)] += 1
         b = bytearray(exemplar[key])
-        try:
+        with contextlib.suppress(ValueError):
             struct.pack_into("<f", b, INV_RADIUS, 1.0 / float(r["radius"]))  # the instance's own radius
-        except ValueError:
-            pass
         struct.pack_into("<3f", b, POS, *p)
         if struct.unpack_from("<2f", b, SPOT)[0] > -2:
             fwd = np.array([float(r["fx"]), float(r["fy"]), float(r["fz"])])

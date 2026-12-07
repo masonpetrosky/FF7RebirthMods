@@ -110,9 +110,9 @@ def main():
         sheet = np.concatenate([shade(a), np.full((a.shape[0], 4), 255, np.uint8), shade(o)], 1)
         img = Image.fromarray(sheet)
         if not args.box:
-            img = img.resize((img.width // 2, img.height // 2), Image.BOX)
+            img = img.resize((img.width // 2, img.height // 2), Image.Resampling.BOX)
         else:
-            img = img.resize((img.width * 2, img.height * 2), Image.NEAREST)
+            img = img.resize((img.width * 2, img.height * 2), Image.Resampling.NEAREST)
         img.save(args.png)
         print(f"written {args.png}")
 

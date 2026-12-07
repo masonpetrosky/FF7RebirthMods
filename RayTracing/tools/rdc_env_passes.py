@@ -15,6 +15,7 @@ declared resource (name, register, space, array size or 0 for unbounded, read-on
 buffer (name, register, its variables with byte offsets).
 """
 import os
+from typing import Any
 import traceback
 
 import renderdoc as rd
@@ -66,7 +67,7 @@ def main():
     status, controller = cap.OpenCapture(rd.ReplayOptions(), None)
     if not ok(status):
         raise RuntimeError("OpenCapture failed")
-    shaders = {}
+    shaders: dict[str, dict[str, Any]] = {}
     for a in actions(controller):
         controller.SetFrameEvent(a.eventId, False)
         pipe = controller.GetPipelineState()
@@ -80,10 +81,11 @@ def main():
         if kind is None and not any(n in names for n in ENVIRONMENT):
             continue
         key = str(refl.resourceId)
-        s = shaders.get(key)
+        s: dict[str, Any] | None = shaders.get(key)
         if s is None:
-            s = shaders[key] = {"eid": a.eventId, "kind": kind or "other", "stage": "ms" if mesh else "cs",
-                                "uses": 0, "indirect": 0, "lines": describe(refl), "names": names, "eids": []}
+            s = {"eid": a.eventId, "kind": kind or "other", "stage": "ms" if mesh else "cs",
+                 "uses": 0, "indirect": 0, "lines": describe(refl), "names": names, "eids": []}
+            shaders[key] = s
             prefix = os.path.join(OUT_DIR, "e%d_%s" % (a.eventId, s["stage"]))
             open(prefix + ".bin", "wb").write(bytes(refl.rawBytes))
             targets = controller.GetDisassemblyTargets(True)

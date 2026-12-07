@@ -57,11 +57,13 @@ print("light %.4g..%.4g (median %.4g) over %d points; heights %.1f..%.1f cm" % (
 if "--pick" in args:
     i = args.index("--pick")
     px, py = float(args[i + 1]), float(args[i + 2])
-    c, r = int(round((px - x0) / step)), int(round((y0 - py) / step))
+    c, r = round((px - x0) / step), round((y0 - py) / step)
     w = np.array([[px, py, grid[r, c, 0]]])
     nn = grid[r, c, 1:4][None] / np.linalg.norm(grid[r, c, 1:4])
     vv = (camera - w) / np.linalg.norm(camera - w)
-    res, _, (ci, terms) = pc.irradiance(dump, w, nn, vv, nn, all_probes=ddgi, keep_terms=True)
+    res, _, terms_info = pc.irradiance(dump, w, nn, vv, nn, all_probes=ddgi, keep_terms=True)
+    assert terms_info is not None
+    ci, terms = terms_info
     print("point", w[0], "normal", nn[0], "light", res[0], "cascade", ci)
     for k, t in enumerate(terms):
         print("  corner %d probe %d ok %s at %s (height over the point %.1f) wrap %.3f d %.3f mean %.3f mean2 %.3f "

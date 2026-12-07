@@ -73,6 +73,7 @@ def main():
         declared[m.group(1)] = ("b", int(m.group(2)), int(m.group(3)), "cbuffer")
     state = open(os.path.join(folder, "state.txt"), encoding="utf-8").read()
     dims = re.search(r"dispatchDimension = \((\d+), (\d+), (\d+)\)", state)
+    assert dims is not None
     bindings = json.load(open(os.path.join(folder, "bindings.json")))
     root = json.load(open(os.path.join(folder, "rootsig.json")))
     samplers = json.load(open(os.path.join(folder, "samplers_Compute.json")))

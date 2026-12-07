@@ -11,6 +11,7 @@ data = open(exe, "rb").read()
 pe = struct.unpack_from("<I", data, 0x3C)[0]
 nsec = struct.unpack_from("<H", data, pe + 6)[0]
 optsz = struct.unpack_from("<H", data, pe + 20)[0]
+va = rsz = rptr = 0
 for i in range(nsec):
     name, vsz, va, rsz, rptr = struct.unpack_from("<8sIIII", data, pe + 24 + optsz + 40 * i)
     if name.startswith(b".text"):

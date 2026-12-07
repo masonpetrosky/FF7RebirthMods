@@ -34,6 +34,7 @@ import struct
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -184,7 +185,7 @@ def scan_package(g: Game, file_path: str):
         return None
     z = ZenPackage(g.readers[cont].read(chunk_id(pid, EXPORT_BUNDLE_DATA)))
     classes = {e.class_index for e in z.exports}
-    rec = {"path": pp}
+    rec: dict[str, Any] = {"path": pp}
     if STATIC_MESH in classes:
         imports = resolve_imports(z)
         e = next(e for e in z.exports if e.class_index == STATIC_MESH)
@@ -289,7 +290,7 @@ def cmd_report(args):
     inv = load_inventory()
     uses = texture_usages(scan)
     near, far = pixel_cm(args.distance_m, args.hfov, args.width), pixel_cm(10.0, args.hfov, args.width)
-    rows = []
+    rows: list[dict[str, Any]] = []
     for t, us in uses.items():
         if t not in inv:
             continue
@@ -325,7 +326,8 @@ def cmd_report(args):
     print(f"{len(rows)} textures with a mesh use. Game norm (median colour texture, far terrain excluded): "
           f"{norm:.3f} cm per texel = {norm / near:.1f} screen px at {args.distance_m:g} m, {norm / far:.2f} px at 10 m "
           f"(hfov {args.hfov}, {args.width} px)")
-    suf = lambda r: r["texture"].rsplit("_", 1)[-1]
+    def suf(r):
+        return r["texture"].rsplit("_", 1)[-1]
     for group in (("C", "CM"), ("N",), ("M",), ("R",), ("O",)):
         sel = [r for r in rows if suf(r) in group]
         if not sel:

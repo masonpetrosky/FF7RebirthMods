@@ -24,9 +24,11 @@ pass and a draw of a shadow pass of the same character share.
 """
 import json
 import os
+from typing import Any
 import traceback
 
 import renderdoc as rd
+import contextlib
 
 CAPTURE = os.environ["RDC_FILE"]
 OUT_DIR = os.environ["RDC_OUT"]
@@ -62,7 +64,7 @@ def main():
     actions = [a for a in all_actions(controller.GetRootActions(), [])
                if FIRST <= a.eventId <= LAST and (a.flags & rd.ActionFlags.Drawcall)
                and (a.flags & rd.ActionFlags.Indexed) and not (a.flags & rd.ActionFlags.MeshDispatch)]
-    manifest = {"draws": [], "view": None, "scene": None}
+    manifest: dict[str, Any] = {"draws": [], "view": None, "scene": None}
     for a in actions:
         controller.SetFrameEvent(a.eventId, True)
         pipe = controller.GetPipelineState()
@@ -76,10 +78,8 @@ def main():
                 srvs[refl.readOnlyResources[idx].name] = used.descriptor
         cbs = {}
         for slot, block in enumerate(refl.constantBlocks):
-            try:
+            with contextlib.suppress(Exception):
                 cbs[block.name] = pipe.GetConstantBlock(rd.ShaderStage.Vertex, slot, 0).descriptor
-            except Exception:
-                pass
         inputs = {i.name: i for i in pipe.GetVertexInputs()}
         vbs = pipe.GetVBuffers()
         ids_in = inputs.get("ATTRIBUTE13") or next(
@@ -123,6 +123,7 @@ def main():
             record.update({"primResource": int(p.resource), "primOffset": int(p.byteOffset)})
         else:
             id_in = ids_in
+            assert id_in is not None
             vb1 = vbs[id_in.vertexBuffer]
             first = vb1.byteOffset + int(getattr(a, "instanceOffset", 0)) * vb1.byteStride + id_in.byteOffset
             write(prefix + "ids.bin", controller.GetBufferData(vb1.resourceId, first,

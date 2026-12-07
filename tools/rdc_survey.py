@@ -109,7 +109,7 @@ def main():
     stages = [("VS", rd.ShaderStage.Vertex), ("PS", rd.ShaderStage.Pixel), ("CS", rd.ShaderStage.Compute)]
     with open(os.path.join(OUT_DIR, "actions.tsv"), "w", encoding="utf-8") as f:
         f.write("eid\tkind\tname\tmarkers\tdetails\n")
-        for action, depth, markers in flat:
+        for action, _depth, markers in flat:
             flags = action.flags
             is_draw = bool(flags & rd.ActionFlags.Drawcall)
             is_dispatch = bool(flags & rd.ActionFlags.Dispatch)

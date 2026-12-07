@@ -20,9 +20,9 @@ Per thread (the N busiest with samples in the module):
 Needs the analysis Python (Documents\\Tools\\Python\\analysis: capstone).
 """
 import argparse
-import bisect
 import collections
 import ctypes
+from typing import Any
 import os
 import re
 import struct
@@ -70,22 +70,7 @@ def same_code(a, b):
 
 
 # ID3D12GraphicsCommandList4's vtable in order (IUnknown, ID3D12Object, DeviceChild, CommandList, then the lists').
-LIST_METHODS = (
-    "QueryInterface AddRef Release GetPrivateData SetPrivateData SetPrivateDataInterface SetName GetDevice GetType Close "
-    "Reset ClearState DrawInstanced DrawIndexedInstanced Dispatch CopyBufferRegion CopyTextureRegion CopyResource "
-    "CopyTiles ResolveSubresource IASetPrimitiveTopology RSSetViewports RSSetScissorRects OMSetBlendFactor "
-    "OMSetStencilRef SetPipelineState ResourceBarrier ExecuteBundle SetDescriptorHeaps SetComputeRootSignature "
-    "SetGraphicsRootSignature SetComputeRootDescriptorTable SetGraphicsRootDescriptorTable SetComputeRoot32BitConstant "
-    "SetGraphicsRoot32BitConstant SetComputeRoot32BitConstants SetGraphicsRoot32BitConstants "
-    "SetComputeRootConstantBufferView SetGraphicsRootConstantBufferView SetComputeRootShaderResourceView "
-    "SetGraphicsRootShaderResourceView SetComputeRootUnorderedAccessView SetGraphicsRootUnorderedAccessView "
-    "IASetIndexBuffer IASetVertexBuffers SOSetTargets OMSetRenderTargets ClearDepthStencilView ClearRenderTargetView "
-    "ClearUnorderedAccessViewUint ClearUnorderedAccessViewFloat DiscardResource BeginQuery EndQuery ResolveQueryData "
-    "SetPredication SetMarker BeginEvent EndEvent ExecuteIndirect AtomicCopyBufferUINT AtomicCopyBufferUINT64 "
-    "OMSetDepthBounds SetSamplePositions ResolveSubresourceRegion SetViewInstanceMask WriteBufferImmediate "
-    "SetProtectedResourceSession BeginRenderPass EndRenderPass InitializeMetaCommand ExecuteMetaCommand "
-    "BuildRaytracingAccelerationStructure EmitRaytracingAccelerationStructurePostbuildInfo "
-    "CopyRaytracingAccelerationStructure SetPipelineState1 DispatchRays").split()
+LIST_METHODS = ["QueryInterface", "AddRef", "Release", "GetPrivateData", "SetPrivateData", "SetPrivateDataInterface", "SetName", "GetDevice", "GetType", "Close", "Reset", "ClearState", "DrawInstanced", "DrawIndexedInstanced", "Dispatch", "CopyBufferRegion", "CopyTextureRegion", "CopyResource", "CopyTiles", "ResolveSubresource", "IASetPrimitiveTopology", "RSSetViewports", "RSSetScissorRects", "OMSetBlendFactor", "OMSetStencilRef", "SetPipelineState", "ResourceBarrier", "ExecuteBundle", "SetDescriptorHeaps", "SetComputeRootSignature", "SetGraphicsRootSignature", "SetComputeRootDescriptorTable", "SetGraphicsRootDescriptorTable", "SetComputeRoot32BitConstant", "SetGraphicsRoot32BitConstant", "SetComputeRoot32BitConstants", "SetGraphicsRoot32BitConstants", "SetComputeRootConstantBufferView", "SetGraphicsRootConstantBufferView", "SetComputeRootShaderResourceView", "SetGraphicsRootShaderResourceView", "SetComputeRootUnorderedAccessView", "SetGraphicsRootUnorderedAccessView", "IASetIndexBuffer", "IASetVertexBuffers", "SOSetTargets", "OMSetRenderTargets", "ClearDepthStencilView", "ClearRenderTargetView", "ClearUnorderedAccessViewUint", "ClearUnorderedAccessViewFloat", "DiscardResource", "BeginQuery", "EndQuery", "ResolveQueryData", "SetPredication", "SetMarker", "BeginEvent", "EndEvent", "ExecuteIndirect", "AtomicCopyBufferUINT", "AtomicCopyBufferUINT64", "OMSetDepthBounds", "SetSamplePositions", "ResolveSubresourceRegion", "SetViewInstanceMask", "WriteBufferImmediate", "SetProtectedResourceSession", "BeginRenderPass", "EndRenderPass", "InitializeMetaCommand", "ExecuteMetaCommand", "BuildRaytracingAccelerationStructure", "EmitRaytracingAccelerationStructurePostbuildInfo", "CopyRaytracingAccelerationStructure", "SetPipelineState1", "DispatchRays"]
 
 
 class Line64(ctypes.Structure):
@@ -187,7 +172,7 @@ def main():
         if os.path.basename(path).lower() == module_name:
             modules[index] = path
             sampled_path = path
-    if not modules:
+    if not modules or sampled_path is None:
         sys.exit(f"{module_name} is not among the sampled modules")
     built, image_size = sections(args.build_dll)
     if not os.path.exists(sampled_path):
@@ -217,7 +202,7 @@ def main():
                 return "an indirect call"
         return "?"
 
-    threads = {}
+    threads: dict[str, dict[str, Any]] = {}
     for line in open(args.prefix + "_threads.tsv", encoding="utf-8").read().splitlines()[1:]:
         index, tid, name, sampled, busy, cpu_s, samples, copied = line.split("\t")
         threads[tid] = {"name": name or "(unnamed)", "busy": float(busy), "weight": 0.0, "ours": 0.0,
@@ -248,7 +233,7 @@ def main():
                 t["lines"][own + ("" if k == 0 else " (and what it calls)")] += w
                 seen.add("line")
         if args.callers:  # the module's frame above the nearest of that function's, at its call site
-            for j, (k, rva) in enumerate(ours):
+            for j, (_k, rva) in enumerate(ours):
                 if args.callers not in symbols.where(rva)[0]:
                     continue
                 if j + 1 < len(ours):

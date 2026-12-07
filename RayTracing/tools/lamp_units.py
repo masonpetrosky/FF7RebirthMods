@@ -14,7 +14,6 @@ shadows make single pixels differ, the median is the units' check.
 """
 import json
 import os
-import struct
 import sys
 
 import numpy as np
@@ -108,7 +107,8 @@ for name in sorted(os.listdir(lights)):
     ours += (e[..., None] * color[None, None, :]).astype(np.float32)
 ours *= diffuse / np.pi
 
-lum = lambda v: 0.2126 * v[..., 0] + 0.7152 * v[..., 1] + 0.0722 * v[..., 2]
+def lum(v):
+    return 0.2126 * v[..., 0] + 0.7152 * v[..., 1] + 0.0722 * v[..., 2]
 g, o = lum(game), lum(ours)
 mask = (depth > 0) & (metallic < 0.1) & (roughness > 0.5) & (model == 1) & (o > np.percentile(o[o > 0], 20))
 r = g[mask] / o[mask]

@@ -28,12 +28,13 @@ import os
 import subprocess
 import sys
 import time
+from typing import Any
 
 import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from noise_session import FFMPEG, FRAME_BYTES, H, W, frames_of, pq, to_sdr  # noqa: E402
+from noise_session import FFMPEG, FRAME_BYTES, frames_of, pq, to_sdr  # noqa: E402
 from perf_session import game_in_front, game_running, tap, wait_for_game  # noqa: E402
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -153,7 +154,7 @@ def main():
         sys.exit("the game is not running")
     os.makedirs(args.out_dir, exist_ok=True)
     states = []
-    for r in range(args.rounds):
+    for _r in range(args.rounds):
         states += ["base", name + "-on"]
     states.append("base")
     labels, switched = [], False
@@ -186,7 +187,7 @@ def main():
             lum.append(luminance_pq(frame).astype(np.float32))
         turned = int(args.seconds * args.fps)
         moved = float(np.mean(np.abs(lum[min(turned, len(lum) - 1)] - lum[0]))) if lum else 0.0
-        entry = {"frames": n, "moved": moved, "times": times}
+        entry: dict[str, Any] = {"frames": n, "moved": moved, "times": times}
         if label.endswith("-base"):
             if base_frames is not None:
                 entry["from_base"] = [float(np.mean(np.abs(a - b))) for a, b in zip(lum, base_frames)]

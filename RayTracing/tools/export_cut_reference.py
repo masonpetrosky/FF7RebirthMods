@@ -20,6 +20,7 @@ import json
 import os
 import struct
 import sys
+from typing import Any
 
 import numpy as np
 
@@ -117,12 +118,12 @@ for g in groups_in_all:
             if not flags & 2 and all(not (q_first <= m <= q_last) for q_first, q_last, _, _ in
                                      (struct.unpack_from("<iiii", prims, q * 144) for q in range(p))):
                 flat.add(m)  # the first prefab holding the mesh decides, as capture_cut.hlsl's Flat
-    meshes = {}
+    meshes: dict[int, dict[str, Any]] = {}
     for m in range(len(infos) // 112):
         rec = infos[m * 112:(m + 1) * 112]
         root = struct.unpack_from("I", rec, 12)[0] >> 16
         mip_count = struct.unpack_from("i", rec, 20)[0]
-        mip = int(min(mips[m], max(mip_count - 1, 0))) if m < len(mips) else 0
+        mip = min(mips[m], max(mip_count - 1, 0)) if m < len(mips) else 0
         limit = struct.unpack_from("f", rec, 48 + 4 * mip)[0]
         if m in flat:
             first, count = struct.unpack_from("<II", rec, 4)

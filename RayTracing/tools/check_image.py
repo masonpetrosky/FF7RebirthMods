@@ -61,7 +61,7 @@ if values >= 3:
     casts_note = (f"; of our surfaces {np.sum(behind | none) * 100 / max(1, hit.sum()):.2f}% cast nothing "
                   f"({np.sum(behind) * 100 / max(1, hit.sum()):.2f}% with a caster behind)")
 panel = np.hstack(panels)
-Image.fromarray(panel).resize((panel.shape[1] * 2, panel.shape[0] * 2), Image.NEAREST).save(sys.argv[2])
+Image.fromarray(panel).resize((panel.shape[1] * 2, panel.shape[0] * 2), Image.Resampling.NEAREST).save(sys.argv[2])
 total = int(game.size)
 print(f"{w} x {h} samples: within 1% {np.mean(both & (np.abs(rel) <= 0.01)) * 100:.1f}%, ours farther "
       f"{np.mean(both & (rel > 0.01)) * 100:.1f}%, ours nearer {np.mean(both & (rel < -0.01)) * 100:.2f}%, we hit nothing "

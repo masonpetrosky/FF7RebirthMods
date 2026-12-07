@@ -56,6 +56,7 @@ ignore-missing-imports = [
     "pefile",
     "cv2",
     "torch",
+    "torch.*",
     "PIL",
     "PIL.*",
     "numpy",
@@ -65,4 +66,8 @@ ignore-missing-imports = [
     "matplotlib.*",
     "imageio",
     "imageio.*",
+    "OpenEXR",
+    "Imath",
+    "spandrel",
+    "spandrel.*",
 ]

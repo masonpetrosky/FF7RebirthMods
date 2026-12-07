@@ -9,7 +9,6 @@ For each event writes eid_<n>/state.txt (bindings, value ranges, constant buffer
 disassembly per stage, then exits the RenderDoc process.
 """
 import os
-import sys
 import traceback
 
 import renderdoc as rd

@@ -25,6 +25,7 @@ import argparse
 import glob
 import os
 import sys
+from typing import Any
 
 import numpy as np
 from PIL import Image
@@ -34,7 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from noise_session import frames_of, pq, to_sdr  # noqa: E402
 
 
-def luminance_pq(rgb):
+def luminance_pq(rgb) -> Any:
     return pq((0.2627 * rgb[..., 0] + 0.678 * rgb[..., 1] + 0.0593 * rgb[..., 2]) * 80.0).astype(np.float32)
 
 
@@ -80,7 +81,7 @@ def main():
 
     def window(picture, cx, cy, hw=hw):
         h, w = picture.shape
-        x0, y0 = int(min(max(cx // 2 - hw, 0), w - 2 * hw)), int(min(max(cy // 2 - hw, 0), h - 2 * hw))
+        x0, y0 = min(max(cx // 2 - hw, 0), w - 2 * hw), min(max(cy // 2 - hw, 0), h - 2 * hw)
         box = picture[y0:y0 + 2 * hw, x0:x0 + 2 * hw]
         return box - box.mean()
 
@@ -90,9 +91,9 @@ def main():
         for step in (1, -1):
             i = f
             while 0 <= i + step < len(pictures):
-                x, y = at[i]
-                dx, dy = shift_between(window(pictures[i], x, y), window(pictures[i + step], x, y))
-                at[i + step] = (x + 2 * dx, y + 2 * dy)
+                x_at, y_at = at[i]
+                dx, dy = shift_between(window(pictures[i], x_at, y_at), window(pictures[i + step], x_at, y_at))
+                at[i + step] = (x_at + 2 * dx, y_at + 2 * dy)
                 i += step
         places.append(at)
         print(f"anchor {f}:{ax}:{ay} followed: " + " ".join(
@@ -113,15 +114,15 @@ def main():
                 continue
             if i > last:
                 break
-            y = None
+            lum: Any = None
             for k in range(len(anchors)):
                 if i not in places[k]:
                     continue
                 px, py = places[k][i]
                 if s != states[0]:
-                    if y is None:
-                        y = luminance_pq(rgb)
-                    dx, dy = shift_between(window(pictures[i], px, py, 2 * hw), window(y[::2, ::2], px, py, 2 * hw))
+                    if lum is None:
+                        lum = luminance_pq(rgb)
+                    dx, dy = shift_between(window(pictures[i], px, py, 2 * hw), window(lum[::2, ::2], px, py, 2 * hw))
                     if abs(dx) > hw or abs(dy) > hw:  # lost (the spot behind something): no measure this frame
                         continue
                     px, py = px + 2 * dx, py + 2 * dy
@@ -129,14 +130,14 @@ def main():
                 x0, y0 = px - half, py - half
                 if x0 < 0 or y0 < 0 or x0 + args.size > rgb.shape[1] or y0 + args.size > rgb.shape[0]:
                     continue
-                if y is None:
-                    y = luminance_pq(rgb)
-                if (y0 >= pad and x0 >= pad and y0 + args.size + pad <= y.shape[0]
-                        and x0 + args.size + pad <= y.shape[1]):
-                    boxes[(k, s, i)] = y[y0 - pad:y0 + args.size + pad, x0 - pad:x0 + args.size + pad]
+                if lum is None:
+                    lum = luminance_pq(rgb)
+                if (y0 >= pad and x0 >= pad and y0 + args.size + pad <= lum.shape[0]
+                        and x0 + args.size + pad <= lum.shape[1]):
+                    boxes[(k, s, i)] = lum[y0 - pad:y0 + args.size + pad, x0 - pad:x0 + args.size + pad]
                 if i < first:
                     continue
-                box = y[max(0, y0 - pad):y0 + args.size + pad, max(0, x0 - pad):x0 + args.size + pad]
+                box = lum[max(0, y0 - pad):y0 + args.size + pad, max(0, x0 - pad):x0 + args.size + pad]
                 band = np.abs(ndimage.gaussian_filter(box, 2) - ndimage.gaussian_filter(box, 12))
                 oy, ox = y0 - max(0, y0 - pad), x0 - max(0, x0 - pad)
                 inner = box[oy:oy + args.size, ox:ox + args.size]
@@ -190,7 +191,7 @@ def main():
             for s in states:
                 if frames:
                     rows.append(np.concatenate([np.asarray(Image.fromarray(crops[(k, s, i)]).resize(
-                        (args.size * 2, args.size * 2), Image.NEAREST)) for i in frames], 1))
+                        (args.size * 2, args.size * 2), Image.Resampling.NEAREST)) for i in frames], 1))
         if rows:
             width = max(r.shape[1] for r in rows)
             rows = [np.pad(r, ((0, 4), (0, width - r.shape[1]), (0, 0))) for r in rows]

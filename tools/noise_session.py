@@ -236,6 +236,7 @@ def main():
         print("Starting in 3 s; hands off the controls and the camera for about a minute.", flush=True)
         time.sleep(3.0)
         off = None
+        presses_left = 0
 
         def capture(name):
             time.sleep(args.settle)

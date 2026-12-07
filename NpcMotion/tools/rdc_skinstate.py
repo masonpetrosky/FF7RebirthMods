@@ -44,7 +44,7 @@ def cb_values(controller, pipe, stage, refl, wanted):
     shader = pipe.GetShader(stage)
     entry = pipe.GetShaderEntryPoint(stage)
     pipeline_obj = pipe.GetGraphicsPipelineObject()
-    for slot, block in enumerate(refl.constantBlocks):
+    for slot, _block in enumerate(refl.constantBlocks):
         used = pipe.GetConstantBlock(stage, slot, 0)
         desc = used.descriptor
         try:
@@ -169,7 +169,7 @@ def main():
                 "perbone": values.get("PerBoneMotionBlur", [None])[0], "bones": bones, "verts": count,
                 "bone_views": [[int(cur_res), cur_off], [int(prev_res), prev_off]],
             })
-        except Exception as exc:
+        except Exception:
             log("eid %d: %s" % (action.eventId, traceback.format_exc()))
     with open(os.path.join(OUT, "draws.json"), "w", encoding="utf-8") as f:
         json.dump({"view": view_values, "draws": draws}, f)

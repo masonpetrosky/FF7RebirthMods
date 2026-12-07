@@ -17,9 +17,11 @@ root signature elements, render targets) and per stage shader_<stage>.txt (disas
 """
 import json
 import os
+from typing import Any
 import traceback
 
 import renderdoc as rd
+import contextlib
 
 CAPTURE = os.environ["RDC_FILE"]
 OUT_DIR = os.environ["RDC_OUT"]
@@ -61,7 +63,7 @@ def fmt_var(var, indent=0):
 
 def obj_fields(obj, depth=0):
     """Plain fields of a RenderDoc struct, for the root signature dump."""
-    out = {}
+    out: dict[str, Any] = {}
     for name in dir(obj):
         if name.startswith("_"):
             continue
@@ -83,7 +85,7 @@ def obj_fields(obj, depth=0):
                              for v in items]
             except Exception:
                 out[name] = str(value)
-        elif depth < 3 and type(value).__module__ == "renderdoc" and not str(type(value).__name__).endswith("Id"):
+        elif depth < 3 and type(value).__module__ == "renderdoc" and not type(value).__name__.endswith("Id"):
             try:
                 nested = obj_fields(value, depth + 1)
                 out[name] = nested if nested else str(value).split(".")[-1]
@@ -158,10 +160,8 @@ def inspect(controller, eid, textures, buffers, names, targets, actions):
     if action is not None:
         lines.append("action '%s' flags=%s" % (action.GetName(controller.GetStructuredFile()), action.flags))
         for field in ("numIndices", "numInstances", "dispatchDimension", "dispatchThreadsDimension", "drawIndex"):
-            try:
+            with contextlib.suppress(Exception):
                 lines.append("  %s = %s" % (field, getattr(action, field)))
-            except Exception:
-                pass
     flags = action.flags if action is not None else 0
     if flags & rd.ActionFlags.MeshDispatch:
         stages = [rd.ShaderStage.Task, rd.ShaderStage.Mesh, rd.ShaderStage.Pixel]
@@ -299,15 +299,21 @@ def inspect(controller, eid, textures, buffers, names, targets, actions):
             lines.append("  DSV %s view=%s" % (describe(depth.resource), depth.format.Name()))
     if not (flags & (rd.ActionFlags.Dispatch | rd.ActionFlags.MeshDispatch)):
         # the input assembler: layout, vertex buffers, index buffer and the draw's offsets (ia.json + raw data)
-        ia = {"indexOffset": int(getattr(action, "indexOffset", 0)), "baseVertex": int(getattr(action, "baseVertex", 0)),
-              "vertexOffset": int(getattr(action, "vertexOffset", 0)), "numIndices": int(action.numIndices),
-              "inputs": [], "vbuffers": [], "ibuffer": None}
+        ia: dict[str, Any] = {
+            "indexOffset": int(getattr(action, "indexOffset", 0)),
+            "baseVertex": int(getattr(action, "baseVertex", 0)),
+            "vertexOffset": int(getattr(action, "vertexOffset", 0)),
+            "numIndices": int(action.numIndices),
+            "inputs": [],
+            "vbuffers": [],
+            "ibuffer": None,
+        }
         for a in pipe.GetVertexInputs():
             ia["inputs"].append({"name": a.name, "slot": int(a.vertexBuffer), "byteOffset": int(a.byteOffset),
                                  "format": a.format.Name(), "perInstance": bool(a.perInstance), "used": bool(a.used)})
         for i, vb in enumerate(pipe.GetVBuffers()):
-            entry = {"slot": i, "resource": int(vb.resourceId), "byteOffset": int(vb.byteOffset),
-                     "byteStride": int(vb.byteStride), "byteSize": int(vb.byteSize)}
+            entry: dict[str, Any] = {"slot": i, "resource": int(vb.resourceId), "byteOffset": int(vb.byteOffset),
+                                     "byteStride": int(vb.byteStride), "byteSize": int(vb.byteSize)}
             if SAVE_BUF and vb.resourceId != rd.ResourceId.Null():
                 size = min(int(vb.byteSize), SAVE_BUF)
                 data = controller.GetBufferData(vb.resourceId, vb.byteOffset, size)
@@ -317,12 +323,13 @@ def inspect(controller, eid, textures, buffers, names, targets, actions):
             ia["vbuffers"].append(entry)
         ib = pipe.GetIBuffer()
         if ib.resourceId != rd.ResourceId.Null():
-            ia["ibuffer"] = {"resource": int(ib.resourceId), "byteOffset": int(ib.byteOffset),
-                             "byteStride": int(ib.byteStride), "byteSize": int(ib.byteSize)}
+            ib_entry: dict[str, Any] = {"resource": int(ib.resourceId), "byteOffset": int(ib.byteOffset),
+                                        "byteStride": int(ib.byteStride), "byteSize": int(ib.byteSize)}
+            ia["ibuffer"] = ib_entry
             if SAVE_BUF:
                 size = min(int(ib.byteSize), SAVE_BUF)
                 data = controller.GetBufferData(ib.resourceId, ib.byteOffset, size)
-                ia["ibuffer"]["file"] = "ib.bin"
+                ib_entry["file"] = "ib.bin"
                 with open(os.path.join(out, "ib.bin"), "wb") as f:
                     f.write(bytes(data))
         with open(os.path.join(out, "ia.json"), "w", encoding="utf-8") as f:

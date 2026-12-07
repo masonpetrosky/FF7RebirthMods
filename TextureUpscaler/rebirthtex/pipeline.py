@@ -159,7 +159,7 @@ class Pipeline:
                     out[..., :3] = np.clip(level * 255.0 + 0.5, 0, 255).astype(np.uint8)
                     if rgba[..., 3].min() < 255:
                         from PIL import Image
-                        out[..., 3] = np.asarray(Image.fromarray(rgba[..., 3]).resize((w, h), Image.LANCZOS))
+                        out[..., 3] = np.asarray(Image.fromarray(rgba[..., 3]).resize((w, h), Image.Resampling.LANCZOS))
                     else:
                         out[..., 3] = 255
                     images.append(out)

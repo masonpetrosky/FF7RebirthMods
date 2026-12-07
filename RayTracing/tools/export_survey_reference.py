@@ -27,7 +27,6 @@ import os
 import struct
 import sys
 
-import numpy as np
 
 KINDS = {
     "culling": [("NumCulledControlPointsSRV", "u32"), ("CulledControlPointsSRV", "u32"), ("ControlPointsSRVs", "s32"),
@@ -114,7 +113,7 @@ def main():
             open(os.path.join(out, "groups.bin"), "wb").write(groups_cb)
 
         # The work list, as the game's shader reads it.
-        def u32(index, i):
+        def u32(index, i, views=views):
             data = views[(index, 0)][4]
             return struct.unpack_from("I", data, i * 4)[0] if (i + 1) * 4 <= len(data) else 0
 
@@ -169,6 +168,7 @@ def main():
                 path, view, first, n, _ = views[(index, e)]
                 fields.append(f"{n} {size_of(view) if view.startswith('s') else 0}")
             if kind in ("base", "shadow", "culling"):
+                assert groups_cb is not None
                 at = e * 16 if kind == "base" else 4096 + e * 16
                 fields.append("origin " + " ".join("%08x" % v for v in struct.unpack_from("3I", groups_cb, at)))
             lines.append(" ".join(fields))

@@ -18,7 +18,7 @@ text = next(s for s in secs if s[0] == ".text")
 
 
 def file_off(rva):
-    for n, va, vsz, rsz, rptr in secs:
+    for _n, va, _vsz, rsz, rptr in secs:
         if va <= rva < va + rsz:
             return rptr + rva - va
     return None
@@ -27,7 +27,7 @@ def file_off(rva):
 names = {}
 for m in re.finditer(re.escape(prefix.encode("utf-16le")) + rb"(?:[\x20-\x7e]\x00)*", d):
     s = m.group().decode("utf-16le")
-    for n, va, vsz, rsz, rptr in secs:
+    for _n, va, _vsz, rsz, rptr in secs:
         if rptr <= m.start() < rptr + rsz:
             names[va + m.start() - rptr] = s
 t = d[text[4]:text[4] + text[3]]

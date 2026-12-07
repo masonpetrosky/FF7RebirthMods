@@ -6,6 +6,7 @@ session_table.py RESHADE_LOG
 """
 import re
 import sys
+from typing import Any
 
 lines = open(sys.argv[1], encoding='utf-8', errors='replace').read().splitlines()
 
@@ -15,8 +16,8 @@ def num(pattern, text, cast=float):
     return cast(m.group(1)) if m else None
 
 
-rows = []
-cur = None
+rows: list[dict[str, Any]] = []
+cur: dict[str, Any] | None = None
 for line in lines:
     if 'frames in' in line and 'Per frame:' in line:
         cur = {'time': line[:8]}

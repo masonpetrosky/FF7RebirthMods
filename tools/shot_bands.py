@@ -17,7 +17,6 @@ mask built from A and B hides exactly the tiles it affects.
 (and A2) side by side to the image OUT, tone-mapped for SDR and enlarged 3x.
 """
 import argparse
-import os
 
 import numpy as np
 
@@ -64,7 +63,7 @@ def save_crop(shots, x0, y0, size, out):
         x = x * (1 + x / (white * white)) / (1 + x)
         s = np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(np.maximum(x, 0.0031308), 1 / 2.4) - 0.055)
         tile = Image.fromarray((np.clip(s, 0, 1) * 255 + 0.5).astype(np.uint8))
-        tiles.append(tile.resize((3 * size, 3 * size), Image.NEAREST))
+        tiles.append(tile.resize((3 * size, 3 * size), Image.Resampling.NEAREST))
     side = Image.new("RGB", (len(tiles) * (3 * size + 12) - 12, 3 * size))
     for i, tile in enumerate(tiles):
         side.paste(tile, (i * (3 * size + 12), 0))
@@ -117,7 +116,7 @@ def main():
         band = [np.fft.irfft2(sp * gain, s=(height, width)).astype(np.float32) for sp in spectra]
         energy = [mean_blocks(x * x, TILE)[:rows, :cols] for x in band]
         if textured is None:  # chosen once, from the finest band of all shots alike (no selection bias)
-            detail = sum(energy) / len(energy)
+            detail = np.mean(energy, axis=0)
             textured = static & (detail > np.median(detail[static]))
             if not textured.any():
                 raise SystemExit("no textured still tiles")

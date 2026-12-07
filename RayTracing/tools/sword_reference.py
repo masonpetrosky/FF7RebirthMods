@@ -95,7 +95,7 @@ def main():
     for k in (2, 4):
         hh, ww = RH // k * k, RW // k * k
 
-        def blocks(v):
+        def blocks(v, hh=hh, ww=ww, k=k):
             return (v * blade)[:hh, :ww].reshape(hh // k, k, ww // k, k).sum((1, 3))
 
         whole = blocks(np.ones_like(ref)) == k * k
@@ -121,7 +121,7 @@ def main():
         tiles = [tile(ref)] + [tile(v) for v in forms.values()]
         tiles.append((sword[by0:by1, bx0:bx1] * 255).astype(np.uint8))
         sheet = np.concatenate([np.pad(t, ((0, 0), (0, 2))) for t in tiles], 1)
-        Image.fromarray(sheet).resize((sheet.shape[1] * 4, sheet.shape[0] * 4), Image.NEAREST).save(args.png)
+        Image.fromarray(sheet).resize((sheet.shape[1] * 4, sheet.shape[0] * 4), Image.Resampling.NEAREST).save(args.png)
         print("written", args.png, "(the reference, " + ", ".join(forms) + ", the mask)")
 
 

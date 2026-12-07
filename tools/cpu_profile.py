@@ -10,6 +10,7 @@ Prints, per busy thread, the share of its running time per owner, then the same 
 """
 import argparse
 import collections
+from typing import Any
 import os
 
 PASS_THROUGH = {"Windows", "D3D12 runtime", "NVIDIA driver"}
@@ -78,7 +79,7 @@ def main():
         for line in open(args.prefix + "_symbols.tsv", encoding="utf-8").read().splitlines():
             key, name = line.split("\t", 1)
             symbols[key] = name
-    threads = {}
+    threads: dict[str, dict[str, Any]] = {}
     for line in open(args.prefix + "_threads.tsv", encoding="utf-8").read().splitlines()[1:]:
         index, tid, name, sampled, busy, cpu_s, samples, copied = line.split("\t")
         threads[tid] = {"name": name or "(unnamed)", "sampled": sampled == "1", "busy": float(busy),

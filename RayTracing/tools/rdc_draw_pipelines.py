@@ -19,6 +19,7 @@ offset, UV slot (255: none).
 """
 import json
 import os
+from typing import Any
 import traceback
 
 import renderdoc as rd
@@ -64,7 +65,7 @@ def reference_streams(d):
 
 def main():
     draws = json.load(open(DRAWS))
-    groups = {}
+    groups: dict[Any, dict[str, Any]] = {}
     for d in draws:
         kind = "skinned" if "BoneMatrices" in d["srvs"] else "gpu_scene"
         inputs = tuple((i["name"], i["slot"], i["format"], i["offset"], i["perInstance"]) for i in d["inputs"])

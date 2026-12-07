@@ -175,7 +175,8 @@ def load_surface(d, srgb=None):
 
 def light_of(entry):
     u = entry["ps_DeferredLightUniforms"]
-    g = lambda k: np.array(u["DeferredLightUniforms_" + k], np.float64)
+    def g(k):
+        return np.array(u["DeferredLightUniforms_" + k], np.float64)
     return dict(eid=entry["eid"], pos=g("Position"), inv_r=g("InvRadius")[0], color=g("Color"), dir=g("Direction"),
                 tangent=g("Tangent"), spot=g("SpotAngles"), src_r=g("SourceRadius")[0], fade=g("DistanceFadeMAD"),
                 bits=int(u["DeferredLightUniforms_LightContextBitField"][0]), shader=entry["ps"].split()[-1])
@@ -645,7 +646,8 @@ def tile_picture(prefix, cap, tg, s, shadowed):
     rays, free = sp[2] @ LUM, (sp[0] + sp[1]) @ LUM
     t = 64
     ty, tx = (H + t - 1) // t, (W + t - 1) // t
-    pad = lambda x: np.pad(x, ((0, ty * t - H), (0, tx * t - W))).reshape(ty, t, tx, t).sum((1, 3))
+    def pad(x):
+        return np.pad(x, ((0, ty * t - H), (0, tx * t - W))).reshape(ty, t, tx, t).sum((1, 3))
     tg_, to_, tf_ = pad(game), pad(rays), pad(free)
     floor = np.percentile(tf_[tf_ > 0], 20)
     shown = tf_ > floor
@@ -654,7 +656,8 @@ def tile_picture(prefix, cap, tg, s, shadowed):
     tiles = np.kron(grey, np.ones((t, t), np.uint8))[:H, :W]
     both = np.concatenate([game, rays])
     top = np.percentile(both[both > 0], 99.5)
-    shade = lambda x: (np.clip(np.log2(np.maximum(x, 1e-30) / top) / 10 + 1, 0, 1) * 255).astype(np.uint8)
+    def shade(x):
+        return (np.clip(np.log2(np.maximum(x, 1e-30) / top) / 10 + 1, 0, 1) * 255).astype(np.uint8)
     picture = np.concatenate([shade(game), shade(rays), tiles], 1)[::2, ::2]
     Image.fromarray(picture).save(prefix + "_tiles.png")
     r = ratio[shown]

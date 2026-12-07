@@ -39,7 +39,8 @@ def main():
     kind_all = read_pfm(p + "_mean_kindall.pfm")[..., 0]
     kind_chars = read_pfm(p + "_mean_kindchars.pfm")[..., 0]
     level = np.median(kind_all[kind_all > 0])  # a character's pixel: 500 x the exposure (detail pixels twice that)
-    near = lambda v: np.abs(v - level) < 0.01 * level
+    def near(v):
+        return np.abs(v - level) < 0.01 * level
     dynamic = near(kind_all)
     characters = dynamic & near(kind_chars)
     props = dynamic & ~characters

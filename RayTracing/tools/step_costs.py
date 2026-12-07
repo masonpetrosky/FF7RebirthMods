@@ -22,6 +22,7 @@ import datetime
 import re
 import sys
 import time
+import contextlib
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("log", nargs="?", default=(
@@ -99,11 +100,9 @@ if args.presentmon:
     rows = []
     with open(args.presentmon, encoding="utf-8-sig") as f:
         for r in csv.DictReader(f):
-            try:
+            with contextlib.suppress(ValueError, KeyError):
                 rows.append((int(r["TimeInQPC"]) / freq.value + offset, float(r["MsBetweenPresents"]),
                              float(r["MsGPUBusy"]), float(r["MsCPUBusy"]), r["PresentMode"]))
-            except (ValueError, KeyError):
-                pass
     print(f"PresentMon: {len(rows)} presents, {sorted(set(r[4] for r in rows))}; per step after its first "
           f"{args.settle:g} s:")
     for a, b, name in bounds:

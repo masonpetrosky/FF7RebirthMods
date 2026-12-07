@@ -13,6 +13,7 @@ import os
 import statistics
 import subprocess
 import sys
+import contextlib
 
 
 def load_frames(path):
@@ -106,7 +107,7 @@ def main():
     if deltas:
         print("\nSwitching each off (vs the 'all on' segments around it; one value per round):")
         for name, rounds in deltas.items():
-            def fmt(key, unit):
+            def fmt(key, unit, rounds=rounds):
                 return ", ".join(f"{r[key]:+.2f}" for r in rounds) + unit
             print(f"  {name:28s} fps {fmt('fps', ''):18s} frame {fmt('frame_ms', ' ms'):22s} "
                   f"GPU busy {fmt('gpu_ms', ' ms'):22s} CPU busy {fmt('cpu_ms', ' ms')}")
@@ -148,10 +149,8 @@ def main():
             def col(i):
                 out = []
                 for v in vals:
-                    try:
+                    with contextlib.suppress(ValueError):
                         out.append(float(v[i]))
-                    except ValueError:
-                        pass
                 return out
             mem, util, clock, power, temp = col(1), col(2), col(3), col(4), col(5)
             reasons = sorted({v[7] for v in vals if len(v) > 7})

@@ -13,7 +13,7 @@ import numpy as np
 from scipy import ndimage
 
 folder = sys.argv[1]
-files = sorted(glob.glob(os.path.join(folder, 'check_*.bin')), key=lambda p: int(re.search(r'(\d+)', os.path.basename(p)).group(1)))
+files = sorted(glob.glob(os.path.join(folder, 'check_*.bin')), key=lambda p: int(m.group(1)) if (m := re.search(r'(\d+)', os.path.basename(p))) else 0)
 print(f"{'file':>13} {'surface':>7} {'within':>6} {'farther':>7} {'nearer':>6} {'nohit':>6} | nearer by: {'1-5%':>5} {'5-30%':>5} {'>30%':>5} | clusters {'n':>4} {'largest':>7} | far(m) med")
 for path in files:
     raw = open(path, 'rb').read()
@@ -30,7 +30,8 @@ for path in files:
     nearer = both & (rel < -0.01)
     nohit = surface & (ours <= 0)
     n = surface.sum()
-    pct = lambda m: 100.0 * m.sum() / max(n, 1)
+    def pct(m, n=n):
+        return 100.0 * m.sum() / max(n, 1)
     near_small = nearer & (rel >= -0.05)
     near_mid = nearer & (rel < -0.05) & (rel >= -0.3)
     near_big = nearer & (rel < -0.3)

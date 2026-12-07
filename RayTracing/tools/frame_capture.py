@@ -111,7 +111,7 @@ def decode_frame_to_scrgb(buf, w, h, fmt, color_space):
 def iter_frames_scrgb(folder, step_name):
     meta_path = os.path.join(folder, f"{step_name}.json")
     raw_path = os.path.join(folder, f"{step_name}.raw")
-    with open(meta_path, "r", encoding="utf-8") as f:
+    with open(meta_path, encoding="utf-8") as f:
         meta = json.load(f)
     w, h = meta["width"], meta["height"]
     bpp = meta["bytes_per_pixel"]
@@ -144,7 +144,7 @@ def analyse_step(folder, step_name):
         d = v - mean_pq
         mean_pq += d / n
         m2 += d * (v - mean_pq)
-    if n == 0:
+    if n == 0 or mean_rgb is None or m2 is None or meta is None:
         print(f"  {step_name}: 0 frames")
         return
     mean_rgb = (mean_rgb / n).astype(np.float32)
@@ -170,7 +170,7 @@ def main():
     else:
         manifest = os.path.join(folder, "capture_manifest.json")
         if os.path.exists(manifest):
-            with open(manifest, "r", encoding="utf-8") as f:
+            with open(manifest, encoding="utf-8") as f:
                 steps = [s["name"] for s in json.load(f).get("steps", [])]
         else:
             steps = sorted(

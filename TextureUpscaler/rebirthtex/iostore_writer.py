@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import struct
 from dataclasses import dataclass, field
+from collections.abc import Iterable
 from pathlib import Path
 
 from .iostore import CONTAINER_HEADER, TOC_MAGIC, chunk_id
@@ -109,7 +110,7 @@ def _directory_index(mount_point: str, files: list[tuple[str, int]]) -> bytes:
     return bytes(out)
 
 
-def write_container(utoc_path: Path, container_id: int, chunks: list[tuple[bytes, bytes, str | None]],
+def write_container(utoc_path: Path, container_id: int, chunks: Iterable[tuple[bytes, bytes, str | None]],
                     mount_point: str = "../../../") -> None:
     """chunks: iterable of (chunk id, data, path relative to the mount point or None).
 

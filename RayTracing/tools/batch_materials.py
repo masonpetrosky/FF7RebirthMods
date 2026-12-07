@@ -23,7 +23,7 @@ info_of = {}                            # control points buffer -> MaterialInfos
 for d in dispatches:
     per = collections.defaultdict(set)
     # A batch of no entries reads nothing (RenderDoc reads a length of 0 as the whole buffer).
-    for element, material, count in (d["pairs"] if d.get("count", 0) > 0 else []):
+    for element, material, _count in (d["pairs"] if d.get("count", 0) > 0 else []):
         per[element].add(material)
         group = d["control_points"].get(str(element))
         if group is not None:
@@ -39,7 +39,7 @@ for d in dispatches:
 print()
 for group in sorted(masked):
     rid = info_of.get(group)
-    raw = infos.get(rid, b"")
+    raw = infos.get(rid, b"") if rid is not None else b""
     rows = len(raw) // 112
     print(f"group {group}: materials info buffer {rid} ({rows} rows); masked {sorted(masked[group])}; "
           f"others drawn {sorted(other[group] - masked[group])[:40]}")

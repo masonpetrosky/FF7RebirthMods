@@ -159,6 +159,7 @@ def main():
         if not tap(key, extended, 600):
             raise RuntimeError("the game left the front")
         timeline["presses"].append(qpc())
+        assert state is not None
         state = states[(states.index(state) + 1) % len(states)]
         time.sleep(0.3)
 
@@ -207,7 +208,7 @@ def report(out_dir, timeline, lines, limit, test_limit, switch="limit"):
     rows = []
     with open(os.path.join(out_dir, "presentmon.csv"), encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
-        pcl = next((c for c in reader.fieldnames if "pclatency" in c.lower()), None)
+        pcl = next((c for c in (reader.fieldnames or []) if "pclatency" in c.lower()), None)
         for r in reader:
             if r["Application"].lower() == GAME:
                 rows.append((int(r["TimeInQPC"]), number(r["MsGPUBusy"]), number(r["MsBetweenDisplayChange"]),
@@ -235,7 +236,8 @@ def report(out_dir, timeline, lines, limit, test_limit, switch="limit"):
         busy = sum(r[1] for r in inside if r[1] is not None) / 1000.0 / seconds
         display = sorted(r[2] for r in inside if r[2] is not None and r[2] > 0)
         early = sum(1 for x in display if x < refresh_ms - 0.2) / max(1, len(display))
-        pct = (lambda v, p: v[min(len(v) - 1, int(p * len(v)))] if v else float("nan"))
+        def pct(v, p):
+            return (v[min(len(v) - 1, int(p * len(v)))] if v else float("nan"))
         latency = sorted(r[5] for r in inside if r[5] is not None and r[5] > 0)
         w0, w1 = seconds_of_day(seg["wall_start"] + SETTLE), seconds_of_day(seg["wall_end"])
         stats = [line for line in lines if "Shown " in line and (t := log_seconds(line)) is not None and w0 <= t <= w1 + 0.5]
@@ -280,11 +282,11 @@ def report(out_dir, timeline, lines, limit, test_limit, switch="limit"):
         else:
             print("(no PC latency in the capture: the latency check is skipped)")
     else:
-        for shown, rendered, ratio, _ in results.get("test", []):
+        for shown, _rendered, _ratio, _ in results.get("test", []):
             check(abs(shown - test_limit) <= 0.01 * test_limit, f"TestLimit {test_limit}: {shown:.1f} shown")
         game_shown = max((s for s, _, _, _ in results.get("game", [])), default=0.0)
         game_rendered = max((r for _, r, _, _ in results.get("game", [])), default=0.0)
-        for shown, rendered, ratio, _ in results.get("limit", []):
+        for shown, rendered, _ratio, _ in results.get("limit", []):
             check(shown <= 1.01 * limit, f"Limit {limit}: {shown:.1f} shown, not above")
             if game_shown > limit:
                 check(shown >= 0.98 * limit,
@@ -293,7 +295,7 @@ def report(out_dir, timeline, lines, limit, test_limit, switch="limit"):
                 check(rendered > 1.02 * GAME_OPTION or shown >= 0.98 * limit,
                       f"Limit {limit}: {rendered:.1f} rendered, {shown:.1f} shown: past the game's {GAME_OPTION} "
                       f"rendered or at the limit")
-        for shown, rendered, ratio, _ in results.get("game", []):
+        for _shown, rendered, _ratio, _ in results.get("game", []):
             check(rendered <= 1.01 * GAME_OPTION, f"the game's limit: {rendered:.1f} rendered, at most {GAME_OPTION}")
     for state in states:
         for shown, rendered, ratio, _ in results[state]:

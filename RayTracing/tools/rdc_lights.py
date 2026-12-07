@@ -21,6 +21,7 @@ replayed state), then each light draw and the first event of each pipeline that 
 """
 import json
 import os
+from typing import Any
 import struct
 import traceback
 
@@ -90,7 +91,7 @@ def main():
         raise RuntimeError("OpenCapture failed")
     sfile = controller.GetStructuredFile()
     textures = {int(t.resourceId): t for t in controller.GetTextures()}
-    buffers = {int(b.resourceId): b for b in controller.GetBuffers()}
+    {int(b.resourceId): b for b in controller.GetBuffers()}
 
     # Every action's pipeline, from the SetPipelineState calls before it in its command list.
     events = []
@@ -123,7 +124,7 @@ def main():
 
     # Per pipeline, at its first event: its shaders' entry points and light-related names (RenderDoc links a D3D12
     # pipeline to its shaders only in the replayed state).
-    pso_info = {}
+    pso_info: dict[int, dict[str, Any]] = {}
     for pso in sorted(pso_events, key=lambda p: pso_events[p][0]):
         eid = pso_events[pso][0]
         controller.SetFrameEvent(eid, False)
@@ -237,8 +238,8 @@ def main():
     with open(os.path.join(OUT_DIR, "expected.txt"), "w") as f:
         for it in lights:
             u = it.get("ps_DeferredLightUniforms", {})
-            fields = (g(u, "Position", 3) + g(u, "InvRadius") + g(u, "Color", 3) + g(u, "Direction", 3) +
-                      g(u, "SpotAngles", 2) + g(u, "SourceRadius"))
+            fields = ((g(u, "Position", 3) or []) + (g(u, "InvRadius") or []) + (g(u, "Color", 3) or []) +
+                      (g(u, "Direction", 3) or []) + (g(u, "SpotAngles", 2) or []) + (g(u, "SourceRadius") or []))
             f.write("%d %s %s %s\n" % (it["eid"], it["vs"].split(" ")[-1], it["ps"].split(" ")[-1],
                                        " ".join("%.9g" % v for v in fields)))
 

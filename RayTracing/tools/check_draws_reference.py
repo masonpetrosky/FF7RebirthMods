@@ -54,6 +54,7 @@ for d in m["draws"]:
     else:
         ids = load(e, "ids", np.uint32)
         local = pos
+        assert scene is not None
         transforms = [scene[28 * int(i):28 * int(i) + 4].astype(np.float64) for i in ids]
     count = d["numIndices"]
     error = 0.0

@@ -10,6 +10,7 @@ local_shadow_test reads them (`--lamp <uniforms>,<attenuation>`).
 """
 import json
 import os
+from typing import Any
 import traceback
 
 import renderdoc as rd
@@ -32,7 +33,7 @@ def main():
     if not ok(status):
         raise RuntimeError("OpenCapture failed: %s" % status)
     textures = {int(t.resourceId): t for t in controller.GetTextures()}
-    report = {}
+    report: dict[int, Any] = {}
     for eid in EIDS:
         controller.SetFrameEvent(eid, True)
         pipe = controller.GetPipelineState()

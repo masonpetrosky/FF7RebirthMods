@@ -66,7 +66,7 @@ def main():
                 sy = vp.y + (0.5 - c[1] / c[3] * 0.5) * vp.height
                 best = (m, sx, sy, mx, my)
         motions.sort()
-        if motions:
+        if motions and best is not None:
             k = len(motions)
             lines.append("%d: %d verts, motion px median %.3f p90 %.3f max %.3f at (%.0f,%.0f) d=(%.2f,%.2f)" % (
                 eid, k, motions[k // 2], motions[int(k * 0.9)], motions[-1], best[1], best[2], best[3], best[4]))

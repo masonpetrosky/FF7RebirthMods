@@ -22,7 +22,8 @@ gba = np.fromfile(gba_path, dtype=np.uint32).reshape(h, w)
 world, n, v, g, z = pv.pixel_inputs(view, depth, gba, np.array([x]), np.array([y]), w, h)
 print("pixel %d %d: point %s cm (world), %.0f cm from the camera; normal %s, flat %s" % (
     x, y, np.round(world[0], 1), np.linalg.norm(world[0] - dump.camera), np.round(n[0], 2), np.round(g[0], 2)))
-lum = lambda a: 0.2126 * a[..., 0] + 0.7152 * a[..., 1] + 0.0722 * a[..., 2]
+def lum(a):
+    return 0.2126 * a[..., 0] + 0.7152 * a[..., 1] + 0.0722 * a[..., 2]
 taken = 0.0
 for ci in range(3):
     off = world[0] - dump.camera
@@ -38,7 +39,7 @@ for ci in range(3):
     keep = 1 - min(max(fw[0] / (pc.FRONT_SHARE * allw), 0), 1) if allw > 0 else 1
     print("cascade %d (%d cm): edge %.2f, share %.3f; front weight %.4f, behind %.4f (kept %.2f of it)" % (
         ci, pc.SPACING[ci], edge, share, fw[0], bw[0], keep))
-    for k, t in enumerate(terms):
+    for _k, t in enumerate(terms):
         d = t["probe"][0] - world[0]
         print("  probe %5d %s at %s (%+.0f %+.0f %+.0f from the point) wrap %.2f vis %.3f (d %.2f mean %.2f sd %.2f) "
               "tri %.3f weight %.4f%s irradiance %.0f" % (

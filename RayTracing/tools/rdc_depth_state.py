@@ -10,6 +10,7 @@ with depth_<eid>.json (size, format, byte size).
 """
 import json
 import os
+from typing import Any
 import traceback
 
 import renderdoc as rd
@@ -25,7 +26,7 @@ def ok(result):
 
 
 def fields(obj, names):
-    out = {}
+    out: dict[str, Any] = {}
     for name in names:
         try:
             value = getattr(obj, name)

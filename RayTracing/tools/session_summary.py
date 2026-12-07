@@ -16,6 +16,7 @@ game's (Win64).
 """
 import re
 import sys
+from typing import Any
 
 path = r'C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64\ReShade.log'
 since = None
@@ -33,7 +34,9 @@ def num(pattern, text, cast=float):
     return cast(m.group(1)) if m else None
 
 
-rows, notes, window = [], [], {}
+rows: list[dict[str, Any]] = []
+notes: list[str] = []
+window: dict[str, Any] = {}
 for line in open(path, encoding='utf-8', errors='replace').read().splitlines():
     m = time_re.match(line)
     t = m.group(1) if m else ''
@@ -49,7 +52,8 @@ for line in open(path, encoding='utf-8', errors='replace').read().splitlines():
         window['sun'] = tuple(num(p, line, int) for p in (r'sun draws (\d+)', r'our passes (\d+)', r'skipped (\d+)'))
         why = re.search(r'\(last: (.*?)\); shadow', line)
         window['why'] = why.group(1) if why else ''
-        window['state'] = re.search(r'Sun shadows ([^:]+):', line).group(1)
+        st = re.search(r'Sun shadows ([^:]+):', line)
+        window['state'] = st.group(1) if st else ''
     elif 'Characters and props kept:' in line:
         window['tlases'] = num(r'TLASes built (\d+)', line, int)
         window['scene_chars'] = num(r'the last: \d+ environment and (\d+) character and prop', line, int)

@@ -122,8 +122,8 @@ def cut(group, root, limit):
 
 
 ours = defaultdict(set)
-limits = {}
-for x, y, z, w in lod_nodes:
+limits: dict[tuple[int, int], float] = {}
+for _x, y, z, w in lod_nodes:
     group, cp, root = int(y >> 24), int(y & 0xFFFFFF), int(z >> 16)
     limit = struct.unpack("f", struct.pack("I", int(w)))[0]
     selected, _ = cut(group, root, limit)

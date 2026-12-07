@@ -53,7 +53,8 @@ if __name__ == "__main__":
     cpu, lit, _ = pc.irradiance(dump, world, n, v, g)
     gpu = dump.light[ys, xs]
     both = lit & (gpu[:, 3] > 0)
-    lum = lambda a: 0.2126 * a[:, 0] + 0.7152 * a[:, 1] + 0.0722 * a[:, 2]
+    def lum(a):
+        return 0.2126 * a[:, 0] + 0.7152 * a[:, 1] + 0.0722 * a[:, 2]
     a, b = lum(cpu[both]), lum(gpu[both, :3].astype(np.float64))
     rel = np.abs(a - b) / np.maximum(b, 1e-9)
     print("pixels %d, lit on both %d (cpu only %d, gpu only %d)" % (len(xs), both.sum(), (lit & ~(gpu[:, 3] > 0)).sum(),

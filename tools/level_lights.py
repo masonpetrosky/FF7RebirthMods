@@ -11,6 +11,7 @@ import argparse
 import json
 import math
 import re
+from typing import Any
 
 import numpy as np
 
@@ -86,7 +87,7 @@ def main() -> None:
     dpos = np.array([d[0] for d in drawn]) if drawn else np.zeros((0, 3))
     print(f"{len(drawn)} drawn lamps in {a.drawn} ({skipped} lines of another form skipped)")
 
-    rows = []
+    rows: list[dict[str, Any]] = []
     for e in exports:
         if e.get("Type") not in ("PointLightComponent", "SpotLightComponent"):
             continue

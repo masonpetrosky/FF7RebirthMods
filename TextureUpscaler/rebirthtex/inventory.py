@@ -6,6 +6,7 @@ import csv
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from typing import Any
 
 from . import texture
 from .iostore import EXPORT_BUNDLE_DATA, IoStoreReader, chunk_type
@@ -34,8 +35,8 @@ def scan_container(utoc: str) -> list[dict]:
         for e in pkg.exports:
             if e.class_index != texture.TEXTURE2D_CLASS:
                 continue
-            row = {"container": reader.name, "path": reader.paths.get(entry, ""), "export": e.object_name,
-                   "compression": compression, "lod_group": lod_group}
+            row: dict[str, Any] = {"container": reader.name, "path": reader.paths.get(entry, ""), "export": e.object_name,
+                                   "compression": compression, "lod_group": lod_group}
             try:
                 t = texture.parse(pkg.export_data(e))
                 locations = [m.location for m in t.mips]

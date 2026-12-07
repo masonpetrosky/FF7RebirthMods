@@ -101,8 +101,9 @@ def sheet(game: Game, mod: IoStoreReader, rows: list[dict], out: Path, crop: int
             bulk = mod.read(chunk_id(orig.package_id, BULK_DATA))
             new = decode(tex.pixel_format, top.width, top.height, bulk[top.offset:top.offset + top.size], tmp)
             old = decode(o.pixel_format, o.width, o.height, orig.mip_data(0), tmp)
-            gray = lambda a: Image.fromarray((a[..., :3] * (a[..., 3:] / 255) + 128 * (1 - a[..., 3:] / 255)).astype(np.uint8))
-            a = gray(np.asarray(Image.fromarray(old).resize((top.width, top.height), Image.BICUBIC)))
+            def gray(a):
+                return Image.fromarray((a[..., :3] * (a[..., 3:] / 255) + 128 * (1 - a[..., 3:] / 255)).astype(np.uint8))
+            a = gray(np.asarray(Image.fromarray(old).resize((top.width, top.height), Image.Resampling.BICUBIC)))
             b = gray(new)
             diff = np.abs(np.asarray(a.convert("L"), np.float32) - np.asarray(b.convert("L"), np.float32))
             c = min(crop, top.width, top.height)
@@ -130,7 +131,8 @@ def _measure(item: tuple) -> dict:
     """Runs in a worker: decodes one texture pair and measures it."""
     path, old_args, new_args = item
     with tempfile.TemporaryDirectory() as t:
-        old, new = decode(*old_args, Path(t)), decode(*new_args, Path(t))
+        old = decode(old_args[0], old_args[1], old_args[2], old_args[3], Path(t))
+        new = decode(new_args[0], new_args[1], new_args[2], new_args[3], Path(t))
     return {"path": path, "size": old_args[1], **metrics(old, new)}
 
 

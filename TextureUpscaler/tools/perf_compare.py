@@ -12,6 +12,7 @@ import csv
 import statistics
 import sys
 from pathlib import Path
+import contextlib
 
 PERF = Path(__file__).resolve().parents[1] / "work" / "perf"
 HITCH_FACTOR = 2.5   # a hitch is a frame slower than 2.5x the run's median...
@@ -23,16 +24,14 @@ def column(rows: list[dict], name: str) -> list[float]:
     for r in rows:
         v = r.get(name)
         if v not in (None, "", "NA"):
-            try:
+            with contextlib.suppress(ValueError):
                 out.append(float(v))
-            except ValueError:
-                pass
     return out
 
 
 def pct(values: list[float], p: float) -> float:
     s = sorted(values)
-    return s[min(len(s) - 1, int(round(p / 100 * (len(s) - 1))))]
+    return s[min(len(s) - 1, round(p / 100 * (len(s) - 1)))]
 
 
 def low_fps(frame_ms: list[float], share: float) -> float:
@@ -96,7 +95,7 @@ def main(labels: list[str]) -> None:
 
     base = labels[0]
     print("\n" + "metric".ljust(14) + "".join(l.rjust(18) for l in labels) + ("   change vs " + base if len(labels) > 1 else ""))
-    for key, title, fmt, better in FIELDS:
+    for key, title, fmt, _better in FIELDS:
         if key not in summary[base]:
             continue
         line = title.ljust(14)

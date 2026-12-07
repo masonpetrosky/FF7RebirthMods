@@ -40,7 +40,9 @@ def cb(name):
             return open(os.path.join(dump, r["file"]), "rb").read()
 
 
-counts = struct.unpack_from("4i", cb("Globals"), 400)
+globals_cb = cb("Globals")
+assert globals_cb is not None
+counts = struct.unpack_from("4i", globals_cb, 400)
 batched = np.frombuffer(srv("BatchedMeshletsSRV")[0], np.uint32).reshape(-1, 2)
 offset0 = np.frombuffer(srv("BatchedMeshletsOffset0")[0], np.uint32)[counts[1]]
 count = np.frombuffer(srv("RearrangedIndirectDispatchMeshInstanceCountSRV")[0], np.uint32)[counts[1]]
