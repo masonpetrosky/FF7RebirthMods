@@ -368,9 +368,10 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
   if (lamp_count > 0 && (flags & kFlagSunOnly) == 0) {
     uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x4D11u)));
 
-    // Look up temporal history first so freshly disoccluded pixels (!got_prev) can use an unbiased 2-sample fallback.
+    // Look up temporal history first so freshly disoccluded pixels (!same_surface) can use an unbiased 2-sample fallback.
     const bool try_temporal = (flags & kFlagTemporal) != 0 && (flags & kFlagFresh) == 0 && di_m_cap > 0;
     bool got_prev = false;
+    bool same_surface = false;
     bool moved = false;
     DiReservoir last = EmptyDiReservoir();
     GameSurface s_q = s;
@@ -380,7 +381,8 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
       float dist_q = dist_p;
       if ((flags & kFlagNoPermute) == 0) {
         const uint perm =
-            Hash(frame * 0x2C1B3C6Du ^ ((id.x >> 1) * 0x9E3779B1u) ^ ((id.y >> 1) * 0x85EBCA77u) ^ 0x51u) & 3u;
+            ((Hash(frame * 0x2C1B3C6Du ^ ((id.x >> 1) * 0x9E3779B1u) ^ ((id.y >> 1) * 0x85EBCA77u) ^ 0x51u) % 7u) + 1u) >>
+            1u;
         const int2 permuted = int2(id.xy) ^ int2(perm & 1u, perm >> 1);
         if (any(permuted != int2(id.xy)) && all(permuted >= 0) && all(permuted < int2(rect_size))) {
           const uint2 q_pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + uint2(permuted);
@@ -428,15 +430,17 @@ bool SunVisible(uint2 pixel, float3 surface, float cam_dist, GameSurface s) {
         uint prev_model;
         LoadHistoryEntry(read_base + (uint(q_prev.y) * width + uint(q_prev.x)) * kHistoryEntryBytes, cand, prev_dist,
                          prev_n, prev_model);
-        if (cand.M > 0 &&
-            PrevSurfaceAgrees(s_q, by_motion ? dist_q : expected, prev_dist, prev_n, prev_model, by_motion)) {
-          last = cand;
-          got_prev = true;
+        if (PrevSurfaceAgrees(s_q, by_motion ? dist_q : expected, prev_dist, prev_n, prev_model, by_motion)) {
+          same_surface = true;
+          if (cand.M > 0) {
+            last = cand;
+            got_prev = true;
+          }
         }
       }
     }
 
-    const bool disoccluded = try_temporal && !got_prev;
+    const bool disoccluded = try_temporal && !same_surface;
     mine.M = 1.0;
     float mine_target = 0.0;
     DiReservoir extra = EmptyDiReservoir();
