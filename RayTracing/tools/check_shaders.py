@@ -1,0 +1,137 @@
+"""Static DXIL efficiency checker for compiled RayTracing shaders.
+
+Reads the DXIL disassembly embedded by DXC (`-Fh`) inside `#if 0 ... #endif` in
+RayTracing/build/shaders/k*.h and reports GPU performance indicators:
+  - `alloca` local arrays (potential register spills to local VRAM / wave occupancy drops)
+  - `double` (f64) ALU operations (1/32-1/64 throughput on consumer GeForce GPUs)
+  - RayQuery trace calls, buffer/texture loads, and total IR instruction count
+
+Usage:
+  python RayTracing/tools/check_shaders.py [--all] [--max-alloca BYTES] [--fail-on-f64] [PATTERN ...]
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+# Hot shipping shaders checked by default (pass --all for every compiled shader header).
+HOT_SHADERS = (
+    "kSunPS",
+    "kAoPS",
+    "kLocalShadowPS",
+    "kLocalCompositePS",
+    "kLocalDirect",
+    "kLocalDiInitial",
+    "kLocalDiShade",
+    "kProbeTrace",
+    "kProbeBlend",
+    "kProbeSample",
+    "kProbePixel",
+    "kProbePixel1",
+    "kProbePixelExtra",
+    "kProbePixelExtra1",
+    "kBounceUpdate",
+    "kReflectRr",
+    "kReflectRrChar",
+    "kReflectRrOut",
+)
+
+ALLOCA_RE = re.compile(r"alloca\s+\[(\d+)\s+x\s+([^\]]+)\]")
+F64_RE = re.compile(r"\b(fadd|fsub|fmul|fdiv|frem|fcmp|fpext|fptrunc|sitofp|uitofp|fptosi|fptoui)\b[^\n]*\bdouble\b")
+TRACE_RE = re.compile(r"@dx\.op\.rayQuery_TraceRayInline\b")
+LOAD_RE = re.compile(r"@dx\.op\.(rawBufferLoad|bufferLoad|textureLoad|sample\w*)\b")
+BYTE_RE = re.compile(r"0x[0-9a-fA-F]{2}")
+
+
+def elem_bytes(ty: str) -> int:
+    t = ty.strip()
+    if "double" in t or "i64" in t:
+        return 8
+    if "half" in t or "i16" in t:
+        return 2
+    if "i8" in t:
+        return 1
+    return 4
+
+
+def analyze_header(header: Path) -> dict[str, Any]:
+    text = header.read_text(encoding="utf-8", errors="ignore")
+    endif = text.find("#endif")
+    ir = text[:endif] if endif != -1 else ""
+    body = text[endif:] if endif != -1 else text
+    brace = body.find("{")
+    byte_count = len(BYTE_RE.findall(body[brace:])) if brace != -1 else 0
+
+    allocas: list[tuple[int, str]] = []
+    for n_str, ty in ALLOCA_RE.findall(ir):
+        allocas.append((int(n_str) * elem_bytes(ty), f"[{n_str} x {ty.strip()}]"))
+    f64_ops = len(F64_RE.findall(ir))
+    traces = len(TRACE_RE.findall(ir))
+    loads = len(LOAD_RE.findall(ir))
+    insts = sum(1 for ln in ir.splitlines() if ln.startswith("  ") and not ln.startswith("  ;") and "=" in ln)
+    return {
+        "name": header.stem,
+        "dxil_kb": byte_count / 1024.0,
+        "insts": insts,
+        "traces": traces,
+        "loads": loads,
+        "f64": f64_ops,
+        "alloca_bytes": sum(b for b, _ in allocas),
+        "allocas": allocas,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Static DXIL shader efficiency checker")
+    parser.add_argument("--all", action="store_true", help="Check every compiled shader header")
+    parser.add_argument("--max-alloca", type=int, default=256, help="Warn/fail if alloca bytes exceed N (default 256)")
+    parser.add_argument("--fail-on-f64", action="store_true", help="Exit non-zero if any double (f64) ops exist")
+    parser.add_argument("patterns", nargs="*", help="Optional substring filters on shader symbol names")
+    args = parser.parse_args()
+
+    rt_dir = Path(__file__).resolve().parents[1]
+    shader_dir = rt_dir / "build" / "shaders"
+    if not shader_dir.exists():
+        print(f"No compiled shaders in {shader_dir}; run RayTracing/build.ps1 first.", file=sys.stderr)
+        return 2
+
+    if args.all or args.patterns:
+        headers = sorted(shader_dir.glob("k*.h"))
+        if args.patterns:
+            headers = [h for h in headers if any(p.lower() in h.stem.lower() for p in args.patterns)]
+    else:
+        headers = [shader_dir / f"{name}.h" for name in HOT_SHADERS if (shader_dir / f"{name}.h").exists()]
+
+    if not headers:
+        print("No matching shader headers found.", file=sys.stderr)
+        return 2
+
+    results = [analyze_header(h) for h in headers]
+    results.sort(key=lambda r: (-r["alloca_bytes"], -r["f64"], -r["insts"]))
+    print(f"{'Shader':<24} {'DXIL KB':>7} {'IR ops':>7} {'Traces':>6} {'Loads':>6} {'f64':>4} {'Alloca B':>8}  Notes")
+    print("-" * 86)
+    failed = False
+    for r in results:
+        notes: list[str] = []
+        if r["f64"] > 0:
+            notes.append(f"F64({r['f64']})")
+            if args.fail_on_f64:
+                failed = True
+        if r["alloca_bytes"] > args.max_alloca:
+            notes.append("SPILL: " + ", ".join(desc for _, desc in r["allocas"]))
+            failed = True
+        elif r["alloca_bytes"] > 0:
+            notes.append(", ".join(desc for _, desc in r["allocas"]))
+        print(
+            f"{r['name']:<24} {r['dxil_kb']:7.1f} {r['insts']:7d} {r['traces']:6d} {r['loads']:6d} "
+            f"{r['f64']:4d} {r['alloca_bytes']:8d}  {'; '.join(notes)}"
+        )
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

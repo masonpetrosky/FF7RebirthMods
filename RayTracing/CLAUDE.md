@@ -12,11 +12,12 @@ Ray-traced and path-traced lighting for FINAL FANTASY VII REBIRTH (part of `FF7R
 ## Build & Offline Tests
 - `.\build.ps1 -Log build\compile.log` builds the add-on and all offline tests with Ninja into `build\`.
 - `bash tools/run_tests.sh --gbv` (use Git Bash on Windows) runs all offline tests under GPU-based validation — every commit must pass `--gbv`.
+- `bash tools/run_perf_tests.sh` runs static DXIL efficiency checks (`tools/check_shaders.py --fail-on-f64`) and serial offline GPU timing without the debug layer.
 - `tools/test_baseline.py save|diff` saves/compares passing runs (ignoring timings). Two bounce-cache lines in `probes` vary slightly run-to-run (±0.001 at percentile, ±0.03% on tiles).
 - **Never run offline tests or timings while the game is running** (`tools/no_game.sh` enforces this).
 - Key offline suites:
   - Kalm whole view: `probes_test --more-chains` (9 chains, 97.7% pixel depth match). Cruise ship market (7739): `tools/dump_f7739.sh`.
-  - Direct light & ReSTIR DI (Stage 7, builds 66–67): `local_shadow_test --direct` (9367) + `tools/direct_light.py 9367 --hlsl` (both in `run_tests.sh`).
+  - Direct light & ReSTIR DI (Stage 7, builds 66–67): `direct_light_test --direct` (9367) + `tools/direct_light.py 9367 --hlsl` (both in `run_tests.sh`).
   - Offline Ray Reconstruction: see `docs/rr-offline.md`.
 
 ## In-Game Testing Rules
