@@ -2646,6 +2646,39 @@ Reconstruction has little history, and a rare bright ray from his hair shows as 
 finding). Next: what those rays hit, offline on the bar's capture (`probes_test --pixel-tag`), then a fix judged by
 the count above.
 
+*The hair sparkles' cause (sessions 101-102, 2026-12-06, builds 63b and 64).* The count: specks as above that are
+alone in time (no speck within 4 pixels in the frame before or after: a moving leaf or edge comes back near itself, a
+ray's speck does not; scratch `lonely_specks.py`) in his head's window (4K 690-800 x 585-680), 32 frames a step, the
+level checked (the window's median nits). Our base 0.40-1.97 a frame over nine rounds (his gestures move it), the
+game's ambient light 0.17-0.90 (the floor: glints, not rays). Session 101: the sky off in our rays (`rr_diag=4`)
+0.20-0.67 in four rounds at the same level (1.81 nits against 1.72); the hits' sun, their lamps, the far field
+(`rr_diag=8`, which ends every ray of the characters' pass that meets nothing within its reach: no sky there at all),
+far lookups, one character hit, no floor, the props as characters, the lamps' and sun's shadows on hair: none apart
+from the base. Offline on 8760 (`probes_test --character-flares 64 --flares-only kindchars,today,todaynosky`, hair now
+its own kind): the characters' pass gives hair and skin no frame past 4x its median with the sky or without; the
+sky's flares are the props' and the environment's (light past 4x 84% of the environment's, 49% without the sky), and
+98.6% of 8760's hair pixels (G-buffer B's model 7) take the characters' pass. Build 64's test switches split it in
+game (session 102, three rounds each): the sky off in the environment's pass alone (`diag_pass=1`) 0.93, 0.30, 0.47
+against the base's 1.97, 0.40, 1.23; in the characters' pass alone (`diag_pass=2`) 1.40, 1.43, 1.13; hair pixels
+taken as characters' where our camera ray finds none (`hair_kind=1`) 0.53, 1.07, 0.93: the environment's pass, on
+pixels that are not hair in the G-buffer. The Vegetation and Hair Fix's edge opacity view (Shift+F6) shows why: his
+curly hair is nearly all fringe, blended over the scene after the fog pass; where it overhangs his skull the G-buffer
+holds the plants behind him, environment pixels with one ray. As the hair moves over them their colour changes, Ray
+Reconstruction keeps no history there, and a rare ray that meets the sky shows through the hair. (Session 97's soft
+edges off left the count: the hair is then dithered, the background still showing between its strands.) The fix as
+NVIDIA intends (DLSS-RR Integration Guide 3.4.11): the scene colour before the fringe, the hair fix's snapshot
+(`FF7VH_ColorBeforeSoftEdges`), as Ray Reconstruction's colour before transparency (NPC Motion,
+`RayReconstructionTransparencyGuide`, default on): what the fringe adds is then a transparency over a surface whose
+history it keeps.
+Session 103 (2026-12-06, FF7RebirthMods b16491b): RR's colour is the game's upscaler input, R11G11B10_FLOAT and
+another texture than the RGBA16F scene colour the fringe is blended into, so the hair fix writes its copy in the format
+NPC Motion asks for. NPC Motion's guide view 5 (where the two differ) is black but for the hair fringes, the game's
+glows and characters as they move (the game does something to moving characters before its upscaler input; not
+traced). Three rounds of the guide on and off (`on:32:90; off:32:90` ..., key 233 at each switch): lonely specks
+0.53, 0.33, 0.77 a frame against 1.57, 0.87, 1.13, the game's own lighting's range; the head window's median 0.98,
+1.10, 0.98 nits against 0.96, 0.98, 0.92 (his gestures); over the whole frame in 240 x 216 tiles no tile flickers
+more with the guide in every round and the median level ratio is 1.000. Solved.
+
 **Stage 4: materials at hit points** (needed for GI and reflections). Built 2026-11-21: the environment's albedo
 from the game's own textures, the characters' and props' from the G-buffer where they are seen (its first header, a
 choice between three designs, is in `docs/recon.md`, "The plan's first designs, as they were").

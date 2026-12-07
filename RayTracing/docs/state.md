@@ -4,6 +4,41 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
+**Installed in the game:** build 64 (a768b5d) since 2026-12-06, with FF7RebirthMods b16491b's NPC Motion and
+Vegetation and Hair Fix (the colour before transparency; their test install, the same code) and session 103's ini
+(session 93's form with its `DumpFolder` for session 103 and its last sequence, the guide's A/B at the bar). Install
+record and undo: `..\README.md`.
+
+- **Build 64 and the hair sparkles (sessions 101-103):** the sparkles in a man's curly hair at the bar were the
+  environment pass's rare sky rays on the pixels behind the Vegetation and Hair Fix's fringe (its edge opacity view:
+  his hair nearly all fringe, the G-buffer there the plants behind him), where the moving hair leaves Ray
+  Reconstruction no history. Build 64's test switches (`diag_pass`, `hair_kind`) split it there. The fix is outside
+  this add-on: NPC Motion gives RR the hair fix's copy of the scene colour before its fringe as its colour before
+  transparency (FF7RebirthMods b16491b, `NpcMotion/docs/ray-reconstruction.md`). Session 103: lonely specks 0.53,
+  0.33, 0.77 a frame against 1.57, 0.87, 1.13 without, the game's own lighting's range; nothing else in the frame
+  changed. `docs/plan.md`, "The hair sparkles' cause".
+- **Build 63b (with NPC Motion 99e5787):** the soft, patchy ambient light for 1-3 s after the pause menu is gone.
+  Three causes, found one at a time from the sessions' logs (`docs/plan.md`, "Session 96" to "Session 100"):
+  1. The game resets Ray Reconstruction's history at the menu's opening and at its close (two frames each: a camera
+     cut to the menu's stage and back). NPC Motion (FF7RebirthMods, `NpcMotion/docs/ray-reconstruction.md`) now keeps
+     the view before a cut in a second RR feature (464 MB at 4K) and resumes its history when the cut comes back to
+     the same camera, deciding after the run, at the first frame whose camera was read that frame.
+  2. The menu's stage stayed in our scene 0.6 s after the close (build 61's watch): build 63 takes it out at the cut
+     NPC Motion counts (`FF7NM_CameraCuts`), every group the base pass drew since the cut before and never where ours
+     fit.
+  3. The game draws the menu's last frames inside its reset run, so the stage drawn in the run's second frame came
+     back: build 63b keeps those groups out through the run (`FF7NM_InCameraCut`, `Manager::NoteCutGoesOn`;
+     keep_test E5b).
+  Session 100, twice: the stage left at the cut and stayed out, RR resumed 3000 and 8321 frames of history, our scene
+  fit 0.18 and 0.19 s after the cut; after the close 12-13% of the hall's 120 px tiles off by over 5% against a floor
+  at rest of 10-12% (session 99: 44-68%), the rest where people moved.
+- **Build 62:** the bounce cache ages its cells by the frames our scene fits, not the game's frames, so the pause
+  menu no longer empties it, and the guided rays' guides are kept through it. Offline its keys and light byte for byte
+  through 300 frames that do not fit; with build 61's rule every cell went. `docs/plan.md`, "Build 62".
+- **Build 61:** a group the game draws only where our scene does not fit (the pause menu's stage, which kept our
+  scene from fitting after the menu) leaves our scene: a base pass watch that the scene-fit check's namings start, a
+  group named and not found by the base pass for 24 frames leaves. Session 94: the stage left about 0.5 s after the
+  menu; nothing else left while walking and turning. `docs/plan.md`, "Build 61" and "Session 94".
 - **Build 60:** the game's SSR, AO chain and sun shadow projections no longer drawn under ours (`SkipGamePasses=1`;
   session 88 measured about 0.34 ms of GPU and 0.47 of frame at the bar): where ours are on and ran lately, the add-on
   records the game's draw under a D3D12 predicate copied from our scene-fit verdict, so the GPU itself draws the
@@ -28,10 +63,6 @@ name, a build or session number) and read only the part you need.
   way while they hold still (build 56's glints), build 55's smooth form as they move on their own (the sword swinging as
   Cloud runs), blended between 1.5 and 4 pixels of own motion; 3 a debug view of the motion. Offline it is build 56 at
   rest and build 55 when moving, exactly. `docs/plan.md`, "Build 57".
-- **Installed in the game:** build 60 (see `git log`) since 2026-12-06, with session 93's ini (session 92's with its
-  `DumpFolder` for session 93's `menu`, its capture sequence the pause menu's five steps alone (the rerun), and
-  `GlossyMotionLog=0`; `RrGlossyForm=0`, `GlossyFormKey=230` and the on-screen label as
-  before). Install record and undo: `..\README.md`.
 - **Build 56:** the characters' and props' glossy and metal parts' reflection rays all the way (their matte parts keep
   the reach): build 55's far field past 100 cm, a cosine-wide average, made Cloud's sword matte. Found and judged on
   the new offline Ray Reconstruction harness (`probes_test --rr-frames` + FF7RebirthMods' `rr_frames`): on the sword
@@ -118,7 +149,7 @@ name, a build or session number) and read only the part you need.
 - **Found in session 93: the pause menu's stage stays in our scene after the menu** (`docs/plan.md`, "Session 93").
   The menu's stone disc and floor are a group of the game's own; after the menu it stands in front of the view, so our
   scene stops fitting and the game's lighting runs in place of ours until the player goes far enough for the game to
-  give its slot to another group (15+ minutes at the bar). A release blocker.
+  give its slot to another group (15+ minutes at the bar). Solved by builds 61, 63 and 63b (session 100).
 - **Build 61 (offline, 2026-12-06):** a group the game no longer draws, met in the view where the game's depth shows
   something farther, leaves our scene until the game draws it again; one the game has drawn in a view ours fit never
   does (the menu's guard). On 8760's chains such a group leaves 0.7 s after its last drawing (`docs/plan.md`, "Build
@@ -126,10 +157,10 @@ name, a build or session number) and read only the part you need.
   standing or walking, and the picture after the menu is the one before it.
 - **Found in session 94: our ambient light takes 1-3 s to settle after the menu**: 1.2 s after Esc 12.9% of the hall's
   pixels are off, brighter by a median 14 codes, gone 4 s after; with the game's ambient light the closing frame is
-  as settled (`docs/plan.md`, "Session 94").
-- **Next:** why our ambient light comes back bright after the menu (found in session 94), then stage 8's
-  prerequisite, the
-  lamps' ring copied into video memory each frame where the device has no GPU upload heap (Resizable BAR off, RTX 20
+  as settled (`docs/plan.md`, "Session 94"). Solved by build 63b with NPC Motion's kept view (session 100).
+- **Next:** the user's wish of 2026-12-06, all our FF7 Rebirth add-ons as one (they work together: NPC Motion's
+  Ray Reconstruction, the hair fix's soft edges and this add-on's light share exports), then stage 8's prerequisite,
+  the lamps' ring copied into video memory each frame where the device has no GPU upload heap (Resizable BAR off, RTX 20
   cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at the bar goes now (session 87): the
   environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local shadows 0.94, the characters' and
   props' geometry 0.62.
@@ -140,7 +171,11 @@ name, a build or session number) and read only the part you need.
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
 - **After that:** the release (stage 8), then the path-traced mode (stage 7).
-- **Last in-game sessions:** 94 (2026-12-06, build 61): the menu's stage leaves 0.5-0.8 s after the menu, nothing
+- **Last in-game sessions:** 103 (2026-12-06, build 64 with FF7RebirthMods b16491b): the colour before
+  transparency takes the man's hair from 0.87-1.57 lonely specks a frame to 0.33-0.77, the frame otherwise the same.
+  101-102 (builds 63b, 64): the hair's sparkles are the environment pass's sky rays behind the fringe. 100 (build
+  63b): after the menu the stage left at the cut and stayed out, RR resumed its history, 12-13% of the hall's tiles
+  off against 10-12% at rest. 94 (2026-12-06, build 61): the menu's stage leaves 0.5-0.8 s after the menu, nothing
   else leaves, the picture the same as before the menu; our ambient light 1-3 s settling after it. 93 (2026-12-06,
   build 60): the skips 0.34 ms of GPU and 0.26 ms of frame less at the
   bar's rail, the picture the same there and in the pause menu; the menu's stage left in our scene after it. 92
