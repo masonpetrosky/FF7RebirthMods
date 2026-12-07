@@ -1204,7 +1204,6 @@ int main(int argc, char** argv) {
 
   // The reference of every bounce at every fourth pixel each way: 32 dispatches of 32 paths, to the brief's 6 hits; and
   // to 16 (the light past the sixth bounce, reported).
-  constexpr uint32_t kStep = 4, kRefDispatches = 32, kRefSamples = 32;
   const uint32_t ref_w = (width + kStep / 2 - 1) / kStep, ref_h = (height + kStep / 2 - 1) / kStep;
   const auto run_reference = [&](ID3D12PipelineState* state) {
     ID3D12Resource* sum = gpu.Uav(size_t{ref_w} * ref_h * 16);
