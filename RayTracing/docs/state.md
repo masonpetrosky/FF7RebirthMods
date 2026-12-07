@@ -23,8 +23,8 @@ path-hashed names, the suite under GBV passed). Every commit ID changed: the doc
 
 **The release this works towards (the user, 2026-12-06):** the combined add-on's Nexus launch waits for this project,
 ray tracing and path tracing ready; then one Nexus page named for ray tracing and path tracing, the other parts'
-fixes in its description (`..\docs\one-addon.md` step 5). Until then it ships in `FF7RebirthMods.addon64`'s GitHub
-releases off (`Load=0`).
+fixes in its description (`..\docs\one-addon.md` step 5). Until then nothing is public: the combined add-on's 0.1.0
+GitHub release, with this part off (`Load=0`), is a draft.
 
 - **Build 64 and the hair sparkles (sessions 101-103):** the sparkles in a man's curly hair at the bar were the
   environment pass's rare sky rays on the pixels behind the Vegetation and Hair Fix's fringe (its edge opacity view:

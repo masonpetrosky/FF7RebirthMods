@@ -253,12 +253,14 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
    by default, is built with its NGX headers, a first in a release). Before the tag, the package's add-on and ini
    traced as a user gets them: fresh, and beside the four released add-ons' inis; the four parts read, take over and
    log as in step 4's packaged trace, and Ray Tracing registers nothing. The published zip's add-on, CI's build,
-   traces line for line as the local one. GitHub marks it Latest.
+   traces line for line as the local one.
    *Nexus waits (the user, 2026-12-06, before the page was made: "let's wait until we have the ray tracing and path
    tracing ready and then we can release everything at once and call it ray tracing/path tracing but then in the
    description say it has other fixes"):* no Nexus page for the combined add-on and no notes on the four pages now.
    The Nexus launch comes with Ray Tracing released: one page named for ray tracing and path tracing, its description
-   listing the other parts' fixes too.
+   listing the other parts' fixes too. The GitHub release went back to a draft the same day (the user: "Yes, make it
+   a draft"): hidden from visitors with its zip and notes, the tag `Combined-v0.1.0` still public; publish it again
+   or replace it at the launch.
 
 ## Decisions for the user
 
