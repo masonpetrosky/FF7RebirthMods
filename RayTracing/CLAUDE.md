@@ -82,7 +82,8 @@ Same rules as FF7RebirthMods: the game locks loaded add-ons, so files in its Win
 closed and a backup in `..\..\Backups\FF7Rebirth\YYYY-MM-DD-before-<change>\`. The sessions are mine to drive (the
 user, 2026-12-06: "You don't have to ask me to close the game. You're driving this now."): close the game when a step
 needs it closed, install the test build, start the game, load in and go to the spot, run the session, all without
-asking; say in the reply what was done. Never fight the user for the front window: bring the game in front once
+asking; say in the reply what was done. When no in-game step is left, close the game I started myself; never tell the
+user to close it (the user, 2026-12-06: "Don't tell me to close the game. If you want it closed, close it yourself."). Never fight the user for the front window: bring the game in front once
 before a session's input and report what fell in a stretch it was behind (`tools/capture_run.py`). See the game
 with one-frame ffmpeg grabs and press its keys with `..\FF7RebirthMods\tools\perf_session.py`'s `tap`, never with
 computer use: while computer use is on the Claude app takes any Esc, a script's too, as its Stop, which ended the
