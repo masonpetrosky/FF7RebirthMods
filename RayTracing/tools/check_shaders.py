@@ -33,6 +33,7 @@ HOT_SHADERS = (
     "kProbeSample",
     "kProbePixel",
     "kProbePixel1",
+    "kProbePathIndirect",
     "kProbePixelExtra",
     "kProbePixelExtra1",
     "kBounceUpdate",

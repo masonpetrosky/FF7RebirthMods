@@ -538,6 +538,19 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
           } else if (g_rr_guided.load(std::memory_order_relaxed) && rr_hits >= 2) {  // guided by the last frame's rays
             static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
             ff7rt::probes::RecordPixelGuided(list, pixel_in, last_frame.exchange(data.view_frame) + 1 != data.view_frame);
+          } else if (PathTracedActive() && g_path_indirect.load(std::memory_order_relaxed) && ReflectionsWanted() &&
+                     Made(g_reflections_made, dev, width, height) && ff7rt::reflections::Buffer() != nullptr) {
+            const bool with_floor = g_rr_floor.load(std::memory_order_relaxed);
+            ff7rt::probes::RecordPathIndirect(
+                list, pixel_in, rr_hits, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), with_floor,
+                (g_rr_contact.load(std::memory_order_relaxed) & 1u) != 0,
+                g_emissive_reflections.load(std::memory_order_relaxed), g_emissive_k.load(std::memory_order_relaxed),
+                true);
+            if (with_floor) {
+              g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiFloor);
+              ff7rt::probes::RecordFloor(list, pixel_in, false);
+            }
+            data.reflections_skip_rays = true;
           } else {
             const bool characters = g_rr_character_on.load(std::memory_order_relaxed);
             const bool with_floor = g_rr_floor.load(std::memory_order_relaxed);
@@ -778,11 +791,16 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
   }
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   Mark(list, Marker::kAmbientPass);
-  g_manager.BeginPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectRays);
+  const bool skip_rays = data.reflections_skip_rays;
+  data.reflections_skip_rays = false;
+  g_manager.BeginPassTiming(list, &data.work,
+                            skip_rays ? ff7rt::capture::Manager::kReflectResolve : ff7rt::capture::Manager::kReflectRays);
   ff7rt::probes::RecordBegin(list);
-  ff7rt::reflections::RecordRays(list, in, settings);
-  ++g_reflection_rays;
-  g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectResolve);
+  if (!skip_rays) {
+    ff7rt::reflections::RecordRays(list, in, settings);
+    ++g_reflection_rays;
+    g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectResolve);
+  }
   const bool done = ff7rt::reflections::RecordResolve(list, in, settings, data.ssr_texture, data.ssr_state, &why);
   ff7rt::probes::RecordEnd(list);
   g_manager.AtPassDone(list, &data.work);

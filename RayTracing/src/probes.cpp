@@ -18,6 +18,8 @@
 #include "kProbePixel.h"
 #include "kProbePixel1.h"
 #include "kProbePixel1Accumulate.h"
+#include "kProbePathIndirect.h"
+#include "kProbePathIndirect2.h"
 #include "kProbePixelAccumulate.h"
 #include "kProbePixelBegin.h"
 #include "kProbePixelExtra.h"
@@ -88,7 +90,8 @@ ID3D12PipelineState* g_pixel1 = nullptr;            // ... one traced hit
 ID3D12PipelineState* g_pixel1_accumulate = nullptr;
 ID3D12PipelineState* g_pixel_begin = nullptr;       // zeroes the compacted character/detail list count
 ID3D12PipelineState* g_pixel_extra = nullptr;       // pass 2 on compacted character/detail pixels (two hits)
-ID3D12PipelineState* g_pixel_extra1 = nullptr;      // ... one hit
+ID3D12PipelineState* g_pixel_extra1 = nullptr;
+ID3D12PipelineState* g_path_indirect[2] = {};      // ... one hit
 ID3D12PipelineState* g_pixel_tag = nullptr;  // tests only (RecordPixelTag)
 // The RR form's guided rays (probes.hlsl, GuideBuild and PixelLight with PIXEL_GUIDED; pixel_guide.hlsli) and their
 // buffer (made for the view rect asked; another rect: a new one, the guides fresh).
@@ -305,6 +308,11 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
                                           "the bounce cache's rays", error);
   if (g_bounce_clear == nullptr || g_bounce_begin == nullptr || g_bounce_list == nullptr || g_bounce_update == nullptr)
     return false;
+  g_path_indirect[0] = compute::MakePipeline(device, g_root, kProbePathIndirect, sizeof(kProbePathIndirect),
+                                             "path-traced unified indirect (1 hit)", error);
+  g_path_indirect[1] = compute::MakePipeline(device, g_root, kProbePathIndirect2, sizeof(kProbePathIndirect2),
+                                             "path-traced unified indirect (2 hits)", error);
+  if (g_path_indirect[0] == nullptr || g_path_indirect[1] == nullptr) return false;
   g_max_updated = max_updated;
   g_max_rays = std::min(max_rays, kMaxRays);
   const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -386,7 +394,8 @@ void Shutdown() {
                       static_cast<IUnknown*>(g_pixel), static_cast<IUnknown*>(g_pixel_accumulate),
                       static_cast<IUnknown*>(g_pixel1), static_cast<IUnknown*>(g_pixel1_accumulate),
                       static_cast<IUnknown*>(g_pixel_begin), static_cast<IUnknown*>(g_pixel_extra),
-                      static_cast<IUnknown*>(g_pixel_extra1),
+                      static_cast<IUnknown*>(g_pixel_extra1), static_cast<IUnknown*>(g_path_indirect[0]),
+                      static_cast<IUnknown*>(g_path_indirect[1]),
                       static_cast<IUnknown*>(g_restir_initial[0]), static_cast<IUnknown*>(g_restir_initial[1]),
                       static_cast<IUnknown*>(g_restir_shade), static_cast<IUnknown*>(g_restir_shade_accumulate),
                       static_cast<IUnknown*>(g_restir_remember), static_cast<IUnknown*>(g_restir),
@@ -397,7 +406,7 @@ void Shutdown() {
                       static_cast<IUnknown*>(g_lamps_video)})
     compute::Release(p);
   g_trace = g_blend = g_sample = g_sample_accumulate = g_pixel = g_pixel_accumulate = g_pixel1 = g_pixel1_accumulate =
-      g_pixel_begin = g_pixel_extra = g_pixel_extra1 = nullptr;
+      g_pixel_begin = g_pixel_extra = g_pixel_extra1 = g_path_indirect[0] = g_path_indirect[1] = nullptr;
   g_restir_initial[0] = g_restir_initial[1] = g_restir_shade = g_restir_shade_accumulate = g_restir_remember = nullptr;
   g_restir = nullptr;
   compute::Release(g_pixel_tag);
@@ -762,6 +771,24 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
                    1);
     compute::UavBarrier(list);
   }
+}
+
+void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t hits,
+                        D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool with_floor, bool contact, bool emissive,
+                        uint32_t emissive_k, bool sky_to_composite) {
+  if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0 || reflect_buffer == 0)
+    return;
+  if (with_floor) MakeFloor(list, 0);
+  with_floor = with_floor && g_floor != nullptr;
+  gi::LightInputs p = in;
+  const uint32_t ek = emissive_k >= 63u ? 31u : std::min(emissive_k, 30u);
+  p.rays = 1u | (ek << 8) | (sky_to_composite ? 0x2000u : 0u) | (emissive ? 0x4000u : 0u) |
+           (with_floor ? 0x8000u : 0u);
+  p.samples_pitch = contact ? 0x4000000u : 0u;
+  Bind(list, p, g_constants_last, reflect_buffer, with_floor ? g_floor->GetGPUVirtualAddress() : 0);
+  list->SetPipelineState(hits <= 1 ? g_path_indirect[0] : g_path_indirect[1]);
+  list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+  compute::UavBarrier(list);
 }
 
 void RecordRestir(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const RestirSettings& settings,

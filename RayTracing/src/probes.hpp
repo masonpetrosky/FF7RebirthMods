@@ -165,6 +165,11 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
                       bool with_floor = false, uint32_t details = 0, void (*before_extra)(void*) = nullptr,
                       void* context = nullptr, uint32_t extra_hits = 0, bool characters_only = false,
                       uint32_t diag_pass = 0);
+// Stage 7 item 4: unified 1-path-per-pixel indirect (BRDF-sampled diffuse + specular) writing diffuse to B (u0) and
+// specular + hit distance to `reflect_buffer` (u1, reflections::Buffer()) in place of PixelLight + ReflectRr.
+void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t hits,
+                        D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool with_floor, bool contact, bool emissive,
+                        uint32_t emissive_k, bool sky_to_composite = true);
 // The bake's level, our shape (docs/plan.md, stage 6; floor.hlsli, probes.hlsl FloorUpdate): after RecordPixelLight
 // with_floor (which adds the floor and, where SampleGI's bake is in B, its own fit's sums), each world cell's floor set
 // from them for the next frame; `fresh`: the floor taken afresh.

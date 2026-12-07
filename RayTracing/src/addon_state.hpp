@@ -283,6 +283,7 @@ inline std::atomic<uint64_t> g_presents{1}, g_sun_ran_at{0}, g_ao_ran_at{0}, g_r
 // Stage 7 item 3 (docs/plan.md, "PathTraced"): the game's lit light draws (local lights + sun) skipped where our scene
 // fits and replaced by our direct_light pass (ReSTIR DI Form B + soft-disc sun -> OutTextureColor UAV at AtComposite).
 inline std::atomic<bool> g_path_traced{false};
+inline std::atomic<bool> g_path_indirect{true};  // Stage 7 item 4: unified 1-path indirect while PathTraced=1
 inline int g_path_traced_key = 0;
 inline std::atomic<bool> g_direct_ready{false}, g_direct_failed{false};
 inline uint32_t g_direct_size[2] = {};
@@ -671,6 +672,7 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   // The SSR draw's descriptors of the scene depth, G-buffers A and B and the motion vectors (0: not found).
   D3D12_GPU_DESCRIPTOR_HANDLE ssr_depth{}, ssr_gbuffer_a{}, ssr_gbuffer_b{}, ssr_velocity{};
   bool reflections_pending = false;
+  bool reflections_skip_rays = false;  // Stage 7 item 4: PathIndirect already wrote reflections::Buffer() at SampleGI
   ff7rt::gi::LightInputs reflections_in;
   ff7rt::reflections::Settings reflections_settings;
   // Stage 7 item 3 (PathTraced): whether we skipped light draws under ReplaceWhereFits, and pending direct_light pass

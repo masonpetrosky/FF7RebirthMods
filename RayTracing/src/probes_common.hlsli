@@ -23,9 +23,10 @@ ByteAddressBuffer SectionAlbedo : register(t9);
 ByteAddressBuffer Soup : register(t10);      // gi_light.hlsli
 ByteAddressBuffer SkyLevelIn : register(t11);  // Level's: float3 the sky's colour (nits)
 ByteAddressBuffer LampsIn : register(t12);     // lamps.hlsli's: the game's lamps, lamp_count of them
-#if ACCUMULATE
-RWByteAddressBuffer Out : register(u1);      // float4 a pixel of the view rect, out_pitch pixels a row
-#elif PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_RESTIR_SHADE
+#if ACCUMULATE || PROBE_PATH_INDIRECT
+RWByteAddressBuffer Out : register(u1);      // float4 a pixel of the view rect, out_pitch pixels a row (or reflections buffer)
+#endif
+#if !ACCUMULATE && (PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_RESTIR_SHADE || PROBE_PATH_INDIRECT)
 RWTexture2D<float4> EnvironmentIrradianceB : register(u0);
 #endif
 RWByteAddressBuffer Rays : register(u4);        // the updated probes' rays: float4 (radiance, signed distance)

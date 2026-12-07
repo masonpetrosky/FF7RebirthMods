@@ -1393,7 +1393,7 @@ bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
   if (live) State.Store(kBounceListAt + (base + before) * 4, id);
 }
 
-#else  // BOUNCE_UPDATE
+#elif BOUNCE_UPDATE
 
 // A listed cell's ray: from its point over its normal's hemisphere by the cosine, one traced hit with the sun, the
 // lamps and the cache's light there (this frame's lookups read the light BounceList took, never what this pass
@@ -1423,5 +1423,160 @@ bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
 }
 
 #endif
+
+#elif PROBE_PATH_INDIRECT
+
+#ifndef GATHER_HITS
+#define GATHER_HITS 1
+#endif
+#include "floor.hlsli"
+#include "game_surface.hlsli"
+
+// Heitz 2018 GGX visible-normal sampling (matches path_trace.hlsli / reflections.hlsl).
+float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
+  const float3 vh = normalize(float3(alpha * v.x, alpha * v.y, v.z));
+  const float lensq = vh.x * vh.x + vh.y * vh.y;
+  const float3 t1 = lensq > 0 ? float3(-vh.y, vh.x, 0) * rsqrt(lensq) : float3(1, 0, 0);
+  const float3 t2 = cross(vh, t1);
+  const float r = sqrt(u.x), phi = 2 * kPi * u.y;
+  const float p1 = r * cos(phi);
+  const float s = 0.5 * (1 + vh.z);
+  const float p2 = (1 - s) * sqrt(max(0.0, 1 - p1 * p1)) + s * r * sin(phi);
+  const float3 nh = p1 * t1 + p2 * t2 + sqrt(max(0.0, 1 - p1 * p1 - p2 * p2)) * vh;
+  return normalize(float3(alpha * nh.x, alpha * nh.y, max(1e-6, nh.z)));
+}
+
+// Stage 7 item 4: one unified BRDF-sampled indirect path per pixel (diffuse + specular as one), replacing PixelLight,
+// PixelLightExtra, ReflectRr, and ReflectRrChar when PathTraced=1. Writes diffuse indirect (with bake floor) to
+// EnvironmentIrradianceB (u0) and specular indirect + SpecularHitDistance to reflections::Buffer() bound at Out (u1),
+// using ReflectRrOut's exact offsets (kWorkedAt=4, kListAt=288, FrameAt=288+4n, HitAt=288+44n).
+[numthreads(8, 8, 1)] void PathIndirect(uint3 id : SV_DispatchThreadID) {
+  const bool worked = ProbesWork();
+  if (id.x == 0 && id.y == 0) Out.Store(4u, worked ? 1u : 0u);
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  if (!worked || id.x >= rect_size.x || id.y >= rect_size.y) return;
+
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+  const uint n_pixels = rect_size.x * rect_size.y;
+  const uint idx = id.y * rect_size.x + id.x;
+  const uint frame_at = 288u + n_pixels * 4u + idx * 8u;
+  const uint hit_at = 288u + n_pixels * 44u + idx * 4u;
+
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0)) {
+    Out.Store2(frame_at, uint2(0u, 0u));
+    Out.Store(hit_at, asuint(65504.0));
+    return;
+  }
+
+  const uint frame = rays_and_frame >> 16;
+  const bool floor_on = (rays_and_frame & 0x8000u) != 0;
+  const bool emissive_on = (rays_and_frame & 0x4000u) != 0;
+  const bool sky_to_composite = (rays_and_frame & 0x2000u) != 0;
+  const uint emissive_code = (rays_and_frame >> 8) & 31u;
+  const uint trace_mask = (samples_pitch & 0x4000000u) != 0 ? (kStatic | kDynamic) : kStatic;
+
+  const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+  const float4 ga = GBufferA.Load(int3(pixel, 0));
+  const float4 gb = GBufferB.Load(int3(pixel, 0));
+  const uint model = uint(round(gb.a * 255.0)) & 15u;
+  const float metallic = model == kGameEye ? 0.0 : gb.r;
+  const float roughness = max(0.04, GameRoughness(gb.b, model));
+  const float alpha = roughness * roughness;
+  const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
+  const float nov = max(1e-5, abs(dot(s.normal, v)));
+
+  // Probabilistic BRDF lobe selection (specular GGX vs diffuse cosine).
+  float p_s = 0.0;
+  if (model != kGameHair && model != 0u) {
+    if (metallic >= 0.99) {
+      p_s = 1.0;
+    } else {
+      const float f0_lum = lerp(GameF0(ga.a, 0.0, model, 0.5).x, 0.5, metallic);
+      const float e_s = GameSpecularFactor(float3(f0_lum, f0_lum, f0_lum), roughness, nov).x;
+      const float e_d = (1.0 - metallic) * (1.0 - e_s) * 0.5;
+      p_s = clamp(e_s / max(e_s + e_d, 1e-5), 0.10, 0.90);
+    }
+  }
+  const float p_d = 1.0 - p_s;
+
+  uint channel = 0;
+  bool prop = false;
+  if (floor_on) {
+    const uint kind = DynamicSurfaceKind(s.surface);
+    channel = kind == 2u ? 1u : 0u;
+    prop = kind == 1u;
+  }
+
+  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x9E37u)));
+  const float u_lobe = Random(state);
+  const bool chose_spec = p_s > 0.0 && u_lobe < p_s;
+
+  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float3 ray_origin = SafeRayOrigin(s);
+  const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float emissive_cap =
+      emissive_on ? (emissive_code == 31u ? 1e9 : (emissive_code == 0u ? 16.0 : float(emissive_code)) / max(alpha, 0.04))
+                  : 0.0;
+
+  if (chose_spec) {
+    float3 t, b;
+    Basis(s.normal, t, b);
+    const float3 v_local = float3(dot(v, t), dot(v, b), max(1e-5, dot(v, s.normal)));
+    const float3 h_local = PathSampleGgxVndf(v_local, alpha, float2(Random(state), Random(state)));
+    const float3 h = normalize(h_local.x * t + h_local.y * b + h_local.z * s.normal);
+    const float3 l = reflect(-v, h);
+    float first_t = -1.0;
+    float3 first_normal = 0;
+    float3 rad = 0;
+    float hit = 65504.0;
+    if (dot(s.normal, l) > 0.0) {
+      if (dot(l, s.geometric) > 0.0) {
+        rad = GatherRayAt(ray_origin, 0, l, GATHER_HITS, sky, state, first_t, first_normal, trace_mask,
+                          !sky_to_composite, 0, 0, false, emissive_cap);
+        if (first_t >= 0.0) hit = first_t;
+      } else {
+        hit = 0.0;
+      }
+    }
+    const float w_out = (sky_to_composite && first_t < 0.0) ? -p_s : p_s;
+    Out.Store2(frame_at, uint2(f32tof16(rad.r) | (f32tof16(rad.g) << 16), f32tof16(rad.b) | (f32tof16(w_out) << 16)));
+    Out.Store(hit_at, asuint(hit));
+    const float open = (first_t < 0.0 || first_t > kFloorOcclusion) ? 1.0 : 0.0;
+    const float3 irradiance = floor_on ? FloorAt(world, channel) * open : 0;
+    EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
+  } else {
+    float first_t = -1.0;
+    float3 first_normal = 0;
+    const float3 direction = RayDirectionWhite(s, pixel, frame, 0);
+    const float3 rad = GatherRayAt(ray_origin, 0, direction, GATHER_HITS, sky, state, first_t, first_normal, trace_mask,
+                                   true, 0, 0, false, emissive_cap);
+    const float open = (first_t < 0.0 || first_t > kFloorOcclusion) ? 1.0 : 0.0;
+    float3 irradiance = rad / max(p_d, 1e-4);
+    if (floor_on) {
+      const float4 bake = EnvironmentIrradianceB[pixel];
+      uint cell_i;
+      // Fit the bake's floor using conditional unbiased `rad` (not `rad / p_d`), since we only sample on diffuse frames.
+      if (!g_first_dynamic && !prop && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) &&
+          bake.a != 0.0 && pre_exposure > 0.0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
+        const float3 diff = clamp(bake.rgb / pre_exposure - rad, -kFloorClamp, kFloorClamp);
+        if (all(isfinite(diff))) {
+          const int3 q = int3(round(diff * kFloorScale));
+          const uint at = FloorSumsAt(cell_i, channel);
+          ScreenProbes.InterlockedAdd(at, asuint(q.x));
+          ScreenProbes.InterlockedAdd(at + 4, asuint(q.y));
+          ScreenProbes.InterlockedAdd(at + 8, asuint(q.z));
+          ScreenProbes.InterlockedAdd(at + 12, 1u);
+          ScreenProbes.InterlockedAdd(at + 16, uint(round(open * 256.0)));
+        }
+      }
+      irradiance += FloorAt(world, channel) * open;
+    }
+    EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
+    // Write 0 specular with weight 1.0 so ReflectRrOut emits alpha=2.0 (Composite takes our 0, not game cubemaps).
+    Out.Store2(frame_at, uint2(0u, f32tof16(1.0) << 16));
+    Out.Store(hit_at, asuint(65504.0));
+  }
+}
 
 #endif

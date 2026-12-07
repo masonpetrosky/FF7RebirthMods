@@ -267,6 +267,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_probes_test_state.load(std::memory_order_relaxed));
   } else if (name == "path_traced") {
     *out = g_path_traced.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "path_indirect") {
+    *out = g_path_indirect.load(std::memory_order_relaxed) ? 1 : 0;
   } else {
     return false;
   }
@@ -326,6 +328,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
   } else if (name == "path_traced") {
     g_path_traced = value != 0;
     SceneOnForOurs();
+  } else if (name == "path_indirect") {
+    g_path_indirect = value != 0;
   } else if (name == "skip_ssr") {
     g_skip_ssr = value != 0;
   } else if (name == "skip_ao") {
