@@ -252,7 +252,8 @@ bool LastPixelByMotion(uint2 offset, out float2 last_pixel) {
 // Build 59 (session 91: build 58's 0.5 and 1.5 held the form through the sway as Cloud stands after a run, 0.15-1 pixel
 // a frame on the blade, which RR keeps clean all the way, build 56): from 1.5 pixels, build 55's form fully held from
 // 2.25 (kHoldMax), wholly this frame from 3.
-static const float kStillPixels = 1.5, kMovingPixels = 3;
+// Build 59/72: tuned for both 60 and 90-120 fps (idle sway stays < 1.0 px; running at 95 fps is 1.2-2.2 px/frame).
+static const float kStillPixels = 1.1, kMovingPixels = 2.2;
 bool OwnMotion(uint2 offset, float3 translated, out float own, out float2 last_pixel) {
   own = 0;
   float expected;
@@ -788,7 +789,12 @@ float HeldMotion(uint2 offset, float3 translated, uint frame) {
   float own;
   float2 last;
   const bool kept = OwnMotion(offset, translated, own, last);
-  float hold = saturate((own - kStillPixels) / (kMovingPixels - kStillPixels)) * kHoldMax;
+  const float own_share = saturate((own - kStillPixels) / (kMovingPixels - kStillPixels));
+  // Fast camera turns while running rotate the specular reflection lobe across the scene twice as fast as the camera;
+  // blend glossy character surfaces into the smooth cascade far-field during rapid screen-space motion (> 6..14 px).
+  const float screen_motion = kept ? length(float2(offset) + 0.5 - last) : 0;
+  const float cam_share = saturate((screen_motion - 6.0) / 8.0);
+  float hold = max(own_share, cam_share) * kHoldMax;
   const uint2 rect = RectSize();
   const int2 q = int2(floor(last + 0.5));
   const uint write = WriteParity();
