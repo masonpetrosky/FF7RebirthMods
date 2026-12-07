@@ -1180,9 +1180,21 @@ void Manager::NoteFit(const FitJudgement& j) {
           g.fit_drawn = true;
   }
   // (b) The groups it names, by the layout of the scene it traced: one never so marked starts a watch (the base pass
-  // surveyed every frame from the next) or makes it go on.
+  // surveyed every frame from the next) or makes it go on. If our scene does not fit the view (verdict != 0) and a
+  // previously fit_drawn group is named on >= 4 fit-grid rows (e.g. a sub-zone culled when entering an interior),
+  // allow it to be watched too so it can leave if the game truly stopped drawing it.
   const Layout& l = layouts_[j.serial % kLayouts];
-  if (j.serial != 0 && l.serial == j.serial && j.names != nullptr)
+  if (j.serial != 0 && l.serial == j.serial && j.names != nullptr) {
+    std::unordered_map<uint64_t, uint32_t> row_hits;
+    if (j.verdict != 0) {
+      for (uint32_t r = 0; r < j.count; ++r) {
+        const uint32_t i = j.names[r];
+        if (i >= l.environment) continue;
+        const auto at = std::upper_bound(l.groups_at.begin(), l.groups_at.end(), i,
+                                         [](uint32_t v, const std::pair<uint32_t, uint64_t>& e) { return v < e.first; });
+        if (at != l.groups_at.begin()) ++row_hits[std::prev(at)->second];
+      }
+    }
     for (uint32_t r = 0; r < j.count; ++r) {
       const uint32_t i = j.names[r];
       if (i >= l.environment) continue;  // none (0xFFFFFFFF), or past the environment's
@@ -1190,11 +1202,14 @@ void Manager::NoteFit(const FitJudgement& j) {
                                        [](uint32_t v, const std::pair<uint32_t, uint64_t>& e) { return v < e.first; });
       if (at == l.groups_at.begin()) continue;
       ++stats_.fit_names;
-      const auto it = groups_.find(std::prev(at)->second);
+      const uint64_t fp = std::prev(at)->second;
+      const auto it = groups_.find(fp);
       if (it == groups_.end()) continue;
       Group& g = it->second;
       ++g.named;
-      if (g.fit_drawn || g.absent) continue;
+      if (g.absent) continue;
+      const bool heavy_unfit = j.verdict != 0 && row_hits[fp] >= 4;
+      if (g.fit_drawn && !heavy_unfit) continue;
       // Not where the base pass is known to have drawn it in the frame judged or since: our surface nearer than the
       // game's own there says nothing of the game's drawing it no more (and once out of view it would make a group
       // that only went out of view leave: build 50 keeps those).
@@ -1206,10 +1221,12 @@ void Manager::NoteFit(const FitJudgement& j) {
       // It counts only where the base pass's surveys of the frame judged were read and did not find it (a frame not
       // surveyed, as before a watch, may be the last the game drew it in).
       if (std::find(std::begin(surveyed_), std::end(surveyed_), judged) == std::end(surveyed_)) continue;
+      if (g.fit_drawn && heavy_unfit) g.fit_drawn = false;
       g.named_frame = frame_;
       g.named_judged = judged;
       g.named_instance = i;
     }
+  }
   // (c) Once the watch has run kAbsentFrames (a group the game draws has been found within frames since), each group
   // named during it that the base pass has not found for as long leaves our scene: named once is enough (where every
   // point is nearer, one a row of them is named: a group few rays meet is named seldom).

@@ -73,6 +73,7 @@ struct ClonedWaterLayout {
 std::mutex g_water_layouts_mutex;
 std::unordered_map<uint64_t, std::unique_ptr<SavedLayout>> g_saved_layouts;
 std::unordered_map<uint64_t, ClonedWaterLayout> g_water_cloned_layouts;
+std::vector<uint64_t> g_water_retired_layouts;
 
 bool IsStaticSamplerParam(const pipeline_layout_param& p) {
   return (p.type == pipeline_layout_param_type::descriptor_table_with_flags ||
@@ -570,17 +571,16 @@ void OnInitPipelineLayout(device*, uint32_t count, const pipeline_layout_param* 
   g_saved_layouts[layout.handle] = std::move(saved);
 }
 
-void OnDestroyPipelineLayout(device* dev, pipeline_layout layout) {
-  uint64_t cloned = 0;
-  {
-    std::lock_guard lock(g_water_layouts_mutex);
-    g_saved_layouts.erase(layout.handle);
-    if (const auto it = g_water_cloned_layouts.find(layout.handle); it != g_water_cloned_layouts.end()) {
-      cloned = it->second.layout;
-      g_water_cloned_layouts.erase(it);
-    }
+void OnDestroyPipelineLayout(device*, pipeline_layout layout) {
+  // Never call destroy_pipeline_layout synchronously inside D3D12's destruction notifier: D3D12Core holds its
+  // non-recursive root-signature cache lock while invoking ID3DDestructionNotifier, so releasing a cloned
+  // ID3D12RootSignature here deadlocks the thread on exit. Retire it for ShutdownWaterLayouts instead.
+  std::lock_guard lock(g_water_layouts_mutex);
+  g_saved_layouts.erase(layout.handle);
+  if (const auto it = g_water_cloned_layouts.find(layout.handle); it != g_water_cloned_layouts.end()) {
+    if (it->second.layout != 0) g_water_retired_layouts.push_back(it->second.layout);
+    g_water_cloned_layouts.erase(it);
   }
-  if (cloned != 0 && dev != nullptr) dev->destroy_pipeline_layout(pipeline_layout{cloned});
 }
 
 void ShutdownWaterLayouts(device* dev) {
@@ -588,6 +588,7 @@ void ShutdownWaterLayouts(device* dev) {
   {
     std::lock_guard lock(g_water_layouts_mutex);
     g_saved_layouts.clear();
+    cloned.swap(g_water_retired_layouts);
     for (const auto& [k, v] : g_water_cloned_layouts)
       if (v.layout != 0) cloned.push_back(v.layout);
     g_water_cloned_layouts.clear();
