@@ -55,9 +55,6 @@ void OnResetCommandList(command_list* cmd_list) {
   data->ssr_state = D3D12_RESOURCE_STATE_COMMON;
   data->ssr_depth = data->ssr_gbuffer_a = data->ssr_gbuffer_b = data->ssr_velocity = {};
   data->reflections_pending = false;
-  data->direct_depth = data->direct_gbuffer_a = data->direct_gbuffer_b = data->direct_gbuffer_c = {};
-  data->direct_gbuffer_d = data->direct_gbuffer_e = data->direct_ao = data->direct_thin_film = {};
-  data->direct_inputs_valid = false;
   data->direct_skipped_lights = false;
   data->direct_pending = false;
   data->direct_remap = 0;

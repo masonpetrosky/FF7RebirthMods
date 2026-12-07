@@ -642,8 +642,10 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   const auto* layouts = ff7r::Layouts::Of(dev);
   std::string why;
   D3D12_GPU_DESCRIPTOR_HANDLE scene_color = {};
-  if (!data.direct_inputs_valid)
-    why = "no light-draw G-buffer/AO/ThinFilm descriptors captured in this list";
+  D3D12_GPU_DESCRIPTOR_HANDLE srvs[8] = {};
+  const LightLayout& dl = data.current.composite_direct;
+  if (!dl.has_direct_inputs())
+    why = "composite G-buffer/AO/ThinFilm bindings not known";
   else if (data.current.composite_out.reg == 0xFF)
     why = "composite OutTextureColor UAV binding not known";
   else if (layouts == nullptr)
@@ -652,19 +654,27 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
     ;
   else if (!ComputeEntry(dev, *layouts, data, data.current.composite_out, true, &scene_color))
     why = "composite OutTextureColor UAV not in bound table";
-  else if (HeapOf(dev, data.direct_gbuffer_c.ptr) != HeapOf(dev, scene_color.ptr))
-    why = "light-draw descriptors live in a different descriptor heap than composite";
+  else {
+    const ff7r::Binding bindings[8] = {dl.depth,     dl.gbuffer_a, dl.gbuffer_b, dl.gbuffer_c,
+                                       dl.gbuffer_d, dl.gbuffer_e, dl.ao,        dl.thin_film};
+    for (int i = 0; i < 8; ++i) {
+      if (!ComputeEntry(dev, *layouts, data, bindings[i], false, &srvs[i])) {
+        why = "composite G-buffer/AO/ThinFilm SRV not in bound table";
+        break;
+      }
+    }
+  }
   if (!why.empty()) return NoteDirectSkip(why);
 
   ff7rt::direct_light::Inputs din;
-  din.depth = data.direct_depth;
-  din.gbuffer_a = data.direct_gbuffer_a;
-  din.gbuffer_b = data.direct_gbuffer_b;
-  din.gbuffer_c = data.direct_gbuffer_c;
-  din.gbuffer_d = data.direct_gbuffer_d;
-  din.gbuffer_e = data.direct_gbuffer_e;
-  din.ao = data.direct_ao;
-  din.thin_film = data.direct_thin_film;
+  din.depth = srvs[0];
+  din.gbuffer_a = srvs[1];
+  din.gbuffer_b = srvs[2];
+  din.gbuffer_c = srvs[3];
+  din.gbuffer_d = srvs[4];
+  din.gbuffer_e = srvs[5];
+  din.ao = srvs[6];
+  din.thin_film = srvs[7];
   if (data.ssr_velocity.ptr != 0 && HeapOf(dev, data.ssr_velocity.ptr) == HeapOf(dev, scene_color.ptr))
     din.velocity = data.ssr_velocity;
   din.scene_color = scene_color;
@@ -1748,29 +1758,6 @@ bool ReplaceWhereFits(command_list* cmd_list, const CommandListData& data, const
 // when the draw is a lighting/projection draw (not a character/prop caster draw). `*suppress_draw` is set true when
 // Tier 2 local shadows already executed the game's draw into our scratch RT and composited it onto SceneColor, and for
 // the game's passes ours replace, recorded under our scene's fit predicate (ReplaceWhereFits).
-// Captures the light-draw G-buffer/AO/ThinFilm SRV handles once per lighting command list for Stage 7 direct_light.
-void CaptureDirectInputs(command_list* cmd_list, CommandListData& data) {
-  if (data.direct_inputs_valid || !data.current.lighting.has_direct_inputs()) return;
-  device* dev = cmd_list->get_device();
-  const auto* layouts = ff7r::Layouts::Of(dev);
-  if (layouts == nullptr) return;
-  const LightLayout& l = data.current.lighting;
-  const ff7r::Binding bindings[8] = {l.depth,     l.gbuffer_a, l.gbuffer_b, l.gbuffer_c,
-                                     l.gbuffer_d, l.gbuffer_e, l.ao,        l.thin_film};
-  D3D12_GPU_DESCRIPTOR_HANDLE handles[8] = {};
-  for (int i = 0; i < 8; ++i)
-    if (!BoundEntry(dev, *layouts, data.graphics, shader_stage::pixel, bindings[i], false, &handles[i])) return;
-  data.direct_depth = handles[0];
-  data.direct_gbuffer_a = handles[1];
-  data.direct_gbuffer_b = handles[2];
-  data.direct_gbuffer_c = handles[3];
-  data.direct_gbuffer_d = handles[4];
-  data.direct_gbuffer_e = handles[5];
-  data.direct_ao = handles[6];
-  data.direct_thin_film = handles[7];
-  data.direct_inputs_valid = true;
-}
-
 bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::screen::DrawCall& draw,
                     bool* suppress_draw) {
   bool scratch = false;
@@ -1839,15 +1826,12 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   if (data.current.local_light) have_lamp = NoteLamp(cmd_list, data, &lamp_uniforms, &lamp);
   if (data.current.ao_reader && data.ao_pending) AtAoReader(cmd_list, data, false);
   if (data.current.local_light) {
-    if (pt_skip) {
-      CaptureDirectInputs(cmd_list, data);
-      if (data.direct_inputs_valid && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
-        data.direct_skipped_lights = true;
-        data.local_attenuation_pending = false;
-        ++g_skipped_local_lights;
-        suppress = true;
-        return true;
-      }
+    if (pt_skip && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+      data.direct_skipped_lights = true;
+      data.local_attenuation_pending = false;
+      ++g_skipped_local_lights;
+      suppress = true;
+      return true;
     }
     if (AtLocalLight(cmd_list, data, have_lamp, lamp_uniforms, lamp, draw.indexed ? &draw : nullptr) &&
         suppress_draw != nullptr)
@@ -1856,16 +1840,13 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   }
   if (data.current.sun_light && (g_gi_enabled || pt_skip)) NoteSunLight(cmd_list, data);
   if (data.current.sun_light) {
-    if (pt_skip) {
-      CaptureDirectInputs(cmd_list, data);
-      if (data.direct_inputs_valid && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
-        data.sun_drawn_in_list = true;
-        data.local_attenuation_pending = false;
-        data.direct_skipped_lights = true;
-        ++g_skipped_sun_lights;
-        suppress = true;
-        return true;
-      }
+    if (pt_skip && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+      data.sun_drawn_in_list = true;
+      data.local_attenuation_pending = false;
+      data.direct_skipped_lights = true;
+      ++g_skipped_sun_lights;
+      suppress = true;
+      return true;
     }
     AtSunDraw(cmd_list, data);
   }

@@ -106,6 +106,20 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
     ff7r::ResourceInfo out_color;
     if (g_reflection.DescribeResource(cs.code, cs.code_size, "OutTextureColor", &out_color))
       info->composite_out = out_color.binding;
+    const char* direct_names[8] = {"SceneDepthTexture",   "GBufferATexture",        "GBufferBTexture",
+                                   "GBufferCTexture",     "GBufferDTexture",        "GBufferETexture",
+                                   "AmbientOcclusionTexture", "View_ThinFilmTableTexture"};
+    ff7r::ResourceInfo direct_infos[8];
+    if (g_reflection.DescribeResources(cs.code, cs.code_size, direct_names, 8, direct_infos)) {
+      info->composite_direct.depth = direct_infos[0].binding;
+      info->composite_direct.gbuffer_a = direct_infos[1].binding;
+      info->composite_direct.gbuffer_b = direct_infos[2].binding;
+      info->composite_direct.gbuffer_c = direct_infos[3].binding;
+      info->composite_direct.gbuffer_d = direct_infos[4].binding;
+      info->composite_direct.gbuffer_e = direct_infos[5].binding;
+      info->composite_direct.ao = direct_infos[6].binding;
+      info->composite_direct.thin_film = direct_infos[7].binding;
+    }
     // The probes' light takes the place of the game's probe light alone (its AO and steering kept); the others' the
     // diffuse irradiance whole. GiMode=4 both: the screen probes' as it is (their rays see the occlusion: stage C), the
     // probes' alone for the A/B.

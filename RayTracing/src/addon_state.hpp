@@ -490,6 +490,7 @@ struct PipelineInfo {
   // and the register of B's UAV in it, through which our pass writes B.
   bool composite = false;
   ff7r::Binding composite_out{0xFF, 0};  // OutTextureColor UAV (stage 7: direct_light writes SceneColor directly)
+  LightLayout composite_direct;          // Composite's own Depth/GBufferA-E/AO/ThinFilm SRVs (same heap as OutTextureColor)
   uint64_t clone = 0;
   uint64_t clone_ours = 0;  // GiMode=4: a second clone patched for B as it is (kOurs), bound while the screen probes show
   // Stage 6: each clone patched for the specular path too (composite_patch.hpp: SSR's alpha above 1.5 ours, taken whole).
@@ -672,11 +673,8 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   bool reflections_pending = false;
   ff7rt::gi::LightInputs reflections_in;
   ff7rt::reflections::Settings reflections_settings;
-  // Stage 7 item 3 (PathTraced): light-draw G-buffer/AO/ThinFilm descriptors captured at the first light draw in this
-  // list, whether we skipped light draws under ReplaceWhereFits, and pending direct_light pass inputs for AtComposite.
-  D3D12_GPU_DESCRIPTOR_HANDLE direct_depth{}, direct_gbuffer_a{}, direct_gbuffer_b{}, direct_gbuffer_c{},
-      direct_gbuffer_d{}, direct_gbuffer_e{}, direct_ao{}, direct_thin_film{};
-  bool direct_inputs_valid = false;
+  // Stage 7 item 3 (PathTraced): whether we skipped light draws under ReplaceWhereFits, and pending direct_light pass
+  // inputs for AtComposite (reads G-buffer/AO/ThinFilm/OutTextureColor directly from Composite's own bound heap).
   bool direct_skipped_lights = false;
   bool direct_pending = false;
   ff7rt::gi::LightInputs direct_in;
