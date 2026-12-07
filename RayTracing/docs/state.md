@@ -175,19 +175,19 @@ GitHub release, with this part off (`Load=0`), is a draft.
 - **Found in session 94: our ambient light takes 1-3 s to settle after the menu**: 1.2 s after Esc 12.9% of the hall's
   pixels are off, brighter by a median 14 codes, gone 4 s after; with the game's ambient light the closing frame is
   as settled (`docs/plan.md`, "Session 94"). Solved by build 63b with NPC Motion's kept view (session 100).
-- **Next:** the user's wish of 2026-12-06, all our FF7 Rebirth add-ons as one (they work together: NPC Motion's
-  Ray Reconstruction, the hair fix's soft edges and this add-on's light share exports), then stage 8's prerequisite,
-  the lamps' ring copied into video memory each frame where the device has no GPU upload heap (Resizable BAR off, RTX 20
-  cards; `docs/plan.md`, "Stage 8"), then the release. Where our 9.2 ms at the bar goes now (session 87): the
-  environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local shadows 0.94, the characters' and
-  props' geometry 0.62.
+- **Next:** stage 8's prerequisite, the lamps' ring copied into video memory each frame where the device has no GPU
+  upload heap (Resizable BAR off, RTX 20 cards; `docs/plan.md`, "Stage 8"). The add-ons are one since 2026-12-06
+  (`..\docs\one-addon.md` steps 1-4: this project is the combined add-on's Ray Tracing part). Where our 9.2 ms at the
+  bar goes now (session 87): the environment's pixel pass 2.2, the reflections 2.0, the characters' pass 1.6, local
+  shadows 0.94, the characters' and props' geometry 0.62.
 - **The characters' pass, what is left (2026-12-05):** 24 tests 1.28 ms, 12 far lookups 0.49, 3 traced directions
   with the rest 0.42 on 8760 (before build 54); fewer of any raise skin's noise (build 49's sweep), the tests in two
   rounds save 8-14% for a bias in the contact (left out), and the characters' BLASes built for fast tracing save 3%.
 - **The bar's offline scene (8760)** cuts its masked plants since 2026-12-05 (`KalmScene::CaptureMasks`); its numbers
   before that ran with them solid. Its lamp shadows disagree with the game's only as a shadow map's limits (lamp
   36035's rim, the palm's leaflets): `docs/plan.md`, "The bar's lamp shadows against the game's".
-- **After that:** the release (stage 8), then the path-traced mode (stage 7).
+- **After that:** the path-traced mode (stage 7), then one launch of ray tracing and path tracing (the user,
+  2026-12-06: the combined add-on's Nexus page waits for both, named for them, the other fixes in its description).
 - **Last in-game sessions:** 103 (2026-12-06, build 64 with FF7RebirthMods b16491b): the colour before
   transparency takes the man's hair from 0.87-1.57 lonely specks a frame to 0.33-0.77, the frame otherwise the same.
   101-102 (builds 63b, 64): the hair's sparkles are the environment pass's sky rays behind the fringe. 100 (build
