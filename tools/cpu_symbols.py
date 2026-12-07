@@ -3,7 +3,7 @@
 cpu_symbols.py PREFIX BUILD_DLL [--threads N] [--top N] [--function NAME] [--callers NAME]
 
 PREFIX is build/cpu_sampler.exe's output prefix (perf_session.py's OUT_DIR/cpu or OUT_DIR/cpu_off); BUILD_DLL a build of
-the module with its PDB beside it (FF7RebirthRayTracing's build\\FF7RebirthRayTracing.addon64 has one). The samples'
+the module with its PDB beside it (RayTracing\\build\\FF7RebirthRayTracing.addon64 has one). The samples'
 module is the one of the same file name. Its code is checked first against the file that was sampled (its path in
 PREFIX_modules.tsv): the same bytes, or at least every instruction at the same offset (a build of the same source with
 other data addresses: then a note); anything else stops, as the lines would not be the sampled code's.

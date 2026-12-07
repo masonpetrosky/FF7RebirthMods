@@ -1,6 +1,6 @@
 """What each environment mesh dispatch of a capture draws: its batch's meshlet entries, and the material tables.
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_batches.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_batches.py and:
   RDC_FILE  path to the .rdc capture
   RDC_OUT   output JSON file
 For every mesh dispatch whose mesh shader reads `ControlPointsSRVs` (the environment's passes), at its event:

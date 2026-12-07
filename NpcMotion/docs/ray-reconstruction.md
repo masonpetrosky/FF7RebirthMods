@@ -192,7 +192,7 @@ its docs/plan.md, "Ray Reconstruction offline"). The camera is still: what RR do
 
 The game resets DLSS's history at each camera cut: two evaluations as the pause menu opens (the camera to the menu's
 stage) and two as it closes (back to where it was). With our ray tracing's light, a history started again is noisy
-and patchy for a second or two (FF7RebirthRayTracing's docs/plan.md, "Session 96": 47% of the hall's tiles more than
+and patchy for a second or two (RayTracing/docs/plan.md, "Session 96": 47% of the hall's tiles more than
 5% off 1.2 s after the menu, against 16% at rest), although after the menu the world and the camera are as before it.
 So `RayReconstructionKeepView` (default 1; 0: one feature, its history reset at each cut, as before) keeps the view
 before a cut. A second Ray Reconstruction feature is made at the first cut (464 MB of video memory at 1920x1080 ->
@@ -233,7 +233,7 @@ the level 0.503 and 0.491 (0.5 in); the log has the reset in place started anew 
 The Vegetation and Hair Fix blends the thin parts of hair and fur (its fringe) over the lit scene after the fog pass.
 Where a fringe overhangs a head the G-buffer holds what is behind it, so our ray tracing lights the plants or wall
 there, and as the hair moves over them their colour keeps changing: Ray Reconstruction keeps no history there and a
-rare noisy ray shows through the hair as a sparkle (FF7RebirthRayTracing's docs/plan.md, "The hair sparkles' cause":
+rare noisy ray shows through the hair as a sparkle (RayTracing/docs/plan.md, "The hair sparkles' cause":
 a man's curly hair at the bar, 0.40-1.97 lonely specks a frame against the game's own lighting's 0.17-0.90). NVIDIA's
 answer is the colour before transparency (DLSS-RR Integration Guide 3.4.11, `pInColorBeforeTransparency`): the noisy
 colour before any transparency, in the colour's format, so that what a transparency adds is told apart from the

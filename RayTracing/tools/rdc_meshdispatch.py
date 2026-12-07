@@ -1,6 +1,6 @@
 """Dump everything about chosen mesh-shader dispatches (and other actions) of a RenderDoc capture of the game.
 
-Run inside RenderDoc's embedded Python (..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_meshdispatch.py) with:
+Run inside RenderDoc's embedded Python (..\\tools\\rdc.sh tools/rdc_meshdispatch.py) with:
   RDC_FILE     path to the .rdc capture
   RDC_OUT      output directory (created)
   RDC_EIDS     comma-separated event IDs

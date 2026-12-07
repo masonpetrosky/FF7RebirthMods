@@ -373,7 +373,7 @@ with `tools/shadow_draws_report.py`.
 ## The cruise ship's deck: two captures (2026-11-15)
 
 Sessions 14 and 15 were on the cruise ship's deck (not a town square). The user took two captures there under
-RenderDoc 1.47 (`..\FF7RebirthMods\captures\ff7r_frame7739.rdc` by the Midship Market and its crowd,
+RenderDoc 1.47 (`..\captures\ff7r_frame7739.rdc` by the Midship Market and its crowd,
 `ff7r_frame10115.rdc` on the upper deck with the yoga class and its mats), rendered at 1920 x 1080 (no DLSS under
 RenderDoc). `tools/rdc_shadow_draws.py` over every draw, read with `tools/shadow_draws_report.py`:
 - As in Kalm, every shadow draw's View has the base pass's frame index and translation (four View buffers at the

@@ -1,5 +1,5 @@
 """The level's lights (a lighting sublevel exported by tools/ue_export as JSON) against the lamps a RenderDoc capture
-drew (FF7RebirthRayTracing's captures/lights_<frame>/lights.txt): each light's world position from its own relative
+drew (RayTracing/captures/lights_<frame>/lights.txt): each light's world position from its own relative
 transform and its attach parents', the drawn lamp nearest it, and the lights near the capture's camera that no lamp
 matches (baked only, or culled).
 

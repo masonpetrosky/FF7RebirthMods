@@ -1,7 +1,7 @@
 """The scene depth buffer at chosen events of a capture (RenderDoc's embedded Python): its Direct3D 12 resource state per
 subresource, the depth-stencil view and depth-stencil state the draw uses, and its contents.
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_depth_state.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_depth_state.py and:
   RDC_FILE  path to the .rdc capture
   RDC_OUT   output directory (created)
   RDC_EIDS  comma-separated event IDs (draws or mesh dispatches with a depth target)

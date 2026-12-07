@@ -1,4 +1,4 @@
-// Ray Reconstruction offline on a capture's frame (FF7RebirthRayTracing's docs/plan.md, "Ray Reconstruction offline"):
+// Ray Reconstruction offline on a capture's frame (RayTracing/docs/plan.md, "Ray Reconstruction offline"):
 // src/ray_reconstruction.cpp's evaluation driven as the game drives it, with the capture's depth, G-buffer and View
 // and a colour a frame, so that what RR makes of a light can be judged without the game.
 // - NGX initialised as the game initialises it (only the game's DLSS folder on its search path, so Ray Reconstruction

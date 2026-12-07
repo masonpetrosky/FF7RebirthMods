@@ -1,7 +1,7 @@
 """Which draws wrote the scene depth at chosen points (RenderDoc's embedded Python): for the flat shapes on the ground
 the capture misses (docs/recon.md, "Session 14"), the draws behind them and what kind each is.
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_pixel_history.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_pixel_history.py and:
   RDC_FILE    path to the .rdc capture
   RDC_OUT     output directory (created)
   RDC_POINTS  semicolon-separated name:x,y points in the capture's thumbnail (2048 wide), scaled to the depth target

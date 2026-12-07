@@ -4,7 +4,7 @@ stream; other), its geometry (vertex buffer 0 = positions, index buffer, counts,
 placement from, and the Direct3D 12 state of each of those buffers at the draw. The first draw of each kind also gets
 its root signature and root arguments, to see where the add-on finds them.
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_draw_census.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_draw_census.py and:
   RDC_FILE   path to the .rdc capture
   RDC_OUT    output directory (created)
   RDC_FIRST, RDC_LAST   the event range (e.g. Kalm's base pass draws 12323-13958)

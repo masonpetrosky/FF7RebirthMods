@@ -3,7 +3,7 @@
     rr_compare.py <output .r11> (--input <R16G16B16A16 texels> | --frames-dir <folder>) [--png <file>]
         [--box x0,y0,x1,y1] [--metal <G-buffer B texels>]
 
-The output: ../FF7RebirthMods/NpcMotion's rr_frames (3840 x 2160 R11G11B10_FLOAT, raw), each 2 x 2 block averaged to
+The output: ../NpcMotion's rr_frames (3840 x 2160 R11G11B10_FLOAT, raw), each 2 x 2 block averaged to
 the render pixel it covers (1920 x 1080). The input: one colour (the capture's upscaler input), or the mean of the
 frames probes_test --rr-frames wrote (color_NNN.bin). On the pixels whose input luminance is above 1/64 of the view's
 median: the output's luminance over the input's, its median and the 10th and 90th percentiles of |ratio - 1|; the same

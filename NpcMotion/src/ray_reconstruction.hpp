@@ -35,11 +35,11 @@ void SetWanted(bool on);
 // ini's RayReconstructionPreset; taken at the feature's next creation.
 void SetPreset(uint32_t preset);
 bool wanted();
-// The ini's RayReconstructionKeepView (FF7RebirthRayTracing's docs/plan.md, "The world's light kept through the menu"):
+// The ini's RayReconstructionKeepView (RayTracing/docs/plan.md, "The world's light kept through the menu"):
 // a camera cut keeps the view before it in a second feature, and a later cut back to its camera resumes its history
 // (the pause menu's close: the world as before the menu); off, one feature, its history reset at each cut.
 void SetKeepView(bool on);
-// The ini's RayReconstructionTransparencyGuide (FF7RebirthRayTracing's docs/plan.md, "The hair sparkles"): the scene
+// The ini's RayReconstructionTransparencyGuide (RayTracing/docs/plan.md, "The hair sparkles"): the scene
 // colour before the Vegetation and Hair Fix blends its soft edges over it (its FF7VH_ColorBeforeSoftEdges) given to Ray
 // Reconstruction as its colour before transparency (NVIDIA's DLSS-RR Integration Guide, 3.4.11), so the surface behind
 // moving soft hair keeps its history; off, none is given.

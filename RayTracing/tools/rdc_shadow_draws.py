@@ -1,7 +1,7 @@
 """The sun's shadow depth draws against the base pass's character and prop draws (stage 2 build 3, casters out of
 view): per indexed skinned or GPU scene draw, what our passes would take from it (RenderDoc's embedded Python).
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_shadow_draws.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_shadow_draws.py and:
   RDC_FILE    path to the .rdc capture
   RDC_OUT     output directory (created)
   RDC_RANGES  optional: comma-separated event ranges first-last (Kalm: the cascades 8912-11031, the base pass

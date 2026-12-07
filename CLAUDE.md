@@ -12,6 +12,7 @@ them at once. Each mod still ships on its own (its own zip, Nexus page and relea
 | `Anisotropic/` | ReShade add-on: 16x anisotropic filtering | `FF7RebirthAnisotropic.addon64` + `.ini` |
 | `FrameLimit/` | ReShade add-on: one limit on the frames the display shows (frame generation included) instead of the game's 30-120 on rendered frames | `FF7RebirthFrameLimit.addon64` + `.ini` |
 | `TextureUpscaler/` | Python: AI texture upscaling into a `~mods` IoStore package (its own `.venv`, `bin/`, `models/`, `work/`, all git-ignored) | `FF7RebirthTextureUpscaler_P.pak/.ucas/.utoc` in `Paks\~mods` |
+| `RayTracing/` | ReShade add-on: our own ray-traced lighting (sun shadows, AO, ambient light, reflections) for DLSS Ray Reconstruction; its own `CLAUDE.md` (read it first, then its `docs/state.md`), `build.ps1`, offline tests, `third_party/` and git-ignored `captures/` | not released yet: test builds of `FF7RebirthRayTracing.addon64` + `.ini` + folder with `dxcompiler.dll` |
 | `third_party/` | ReShade and Dear ImGui headers, DXIL hash (DXC); one copy for every add-on | |
 | `common/` | what every add-on does the same way, one copy for all: `addon.hpp` (its log lines, settings file and keys, after `ff7r::InitAddon(module, "<Mod>")`), `game_code.hpp` (the game's executable: sections, RIP-relative instructions, code writes, memory near the code, console variables; Frame Limit and NPC Motion) | (compiled into each add-on) |
 | `docs/` | repository-wide plans: `one-addon.md`, making the five add-ons one (the user's wish, 2026-12-06) | |
@@ -27,6 +28,8 @@ relative to the repository root unless the doc says otherwise.
 - `.\build.ps1` builds every add-on and test tool into `build\<Mod>\`; `.\build.ps1 FF7RebirthNpcMotion frame_limit_test`
   builds only those targets (the configuration only by name: `-Config Debug`). Each `<Mod>/CMakeLists.txt` also builds
   alone (`cmake -S <Mod>`).
+- The ray tracing builds on its own for now: `RayTracing\build.ps1` into `RayTracing\build\`, outside the root build,
+  CI and packaging until the combined add-on (`docs/one-addon.md`, step 4). Its offline tests: `RayTracing/CLAUDE.md`.
 - Bit-for-bit comparisons: set `$env:CL='/Brepro'; $env:_LINK_='/Brepro'` before building and two builds of the same
   source give identical files. That is how the 2026-10-31 move into this repository was checked against the five
   original repositories (all add-ons, test tools and release zips identical).
@@ -54,7 +57,7 @@ relative to the repository root unless the doc says otherwise.
   the user started to play.
 - Next to our add-ons in Win64: ReShade 6.8 (`dxgi.dll`) and RenoDX HDR (`renodx-ff7rebirth.addon64`). Shader
   Injector (`dsound.dll`, `ShaderInjector\`) and our Shader Injector Sync were removed on 2026-11-08 at the user's
-  OK; our own ray tracing (`..\FF7RebirthRayTracing`) replaces its lighting, and the files are in
+  OK; our own ray tracing (`RayTracing/`) replaces its lighting, and the files are in
   `..\..\Backups\FF7Rebirth\2026-11-08-before-removing-shader-injector\`. While it was installed its dummy swap chain
   made the game window read `ReShade2.ini`; without it the window reads `ReShade.ini` again (ReShade.log, 2026-11-08
   20:05), which holds the same ReShade settings plus the add-ons' (RenoDX's peak 1000 nits). SCSKiller's recorder
@@ -81,7 +84,7 @@ relative to the repository root unless the doc says otherwise.
   only, since 2026-12-05), 226 (VK_OEM_102, on no US keyboard) = its RR form's bounce cache with one traced hit or
   build 52's two hits without it (`BounceCacheKey`, test sessions' ini only, since 2026-12-05), 227 (an OEM key, on no US keyboard) = its characters' pass with the characters alone, the props as the environment, or with the props too (`PropsKey`, test sessions' ini only, since 2026-12-05), 230 (an OEM key, on no US keyboard) = its characters' and props' glossy reflections, by their own motion, held (build 59), traced all the way (build 56) or their motion shown white, in turn (`GlossyFormKey`, test sessions' ini only, since 2026-12-05; not 228, which Windows never shows the add-ons as pressed when a script sends it: `tools/perf_session.py`'s `tap` now fails on such a key), F22 = its RR form's ambient light at the bake's level or our rays'
   alone (`RrFloorKey`, test sessions' ini only, since 2026-11-28) (keys the keyboard doesn't have, for scripted tests), Delete =
-  our ray tracing's sun shadows, ours or the game's (`..\FF7RebirthRayTracing`, `SunShadowsKey`, since 2026-11-15),
+  our ray tracing's sun shadows, ours or the game's (`RayTracing/`, `SunShadowsKey`, since 2026-11-15),
   Insert = its AO, ours or the game's (`RtAoKey`, since 2026-11-20), F2 = its ambient light, ours or the game's
   (`GiKey`, stage 5, since 2026-11-21), F1 = its ambient light's quality, low to ultra in turn (`AmbientQualityKey`,
   installed ini only, since 2026-11-23; the game binds F1 and F2 only in its debug configs). Avoid F10, which Windows
@@ -113,3 +116,9 @@ old-to-new maps are kept with the original repositories in `..\..\Backups\Projec
 and NPC Motion's shelved wind motion vector experiment is the branch `shelved/npcmotion-wind-motion-vectors`.
 Shader Injector Sync, retired with Shader Injector on 2026-11-08 and never released, left the repository on 2026-11-21
 (out of the build, CI and packaging); its source is in the history up to 8b4c6dd.
+On 2026-12-06 the ray tracing, until then the private repository FF7RebirthRayTracing, joined as `RayTracing/` with
+its full history (git filter-repo: every commit's files under `RayTracing/`, and two lines rewritten so the published
+history carries no personal detail), as the first step of `docs/one-addon.md`. Its shelved lamp-guiding experiment is
+the branch `shelved/raytracing-lamps-guiding`. Its docs name builds by the former commit IDs:
+`RayTracing/docs/commit-map.txt` maps them to the IDs here. The former repository as it was is in
+`..\..\Backups\Projects\2026-12-06-before-raytracing-in-monorepo\`.

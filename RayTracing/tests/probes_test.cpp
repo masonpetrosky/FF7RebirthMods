@@ -109,7 +109,7 @@
 //   contact too and their far field's 12 lookups (the add-on's form since build 49).
 // --rr-frames <folder> <frames> [--rr-upscaler <file>] [--emissive <file>] (docs/plan.md, "Ray Reconstruction
 //   offline"; no checks, the test ends after): Ray Reconstruction's input as the game gives it, a frame at a time, for
-//   ../FF7RebirthMods/NpcMotion's rr_frames. Each frame the add-on's RR form with its installed settings (its defaults)
+//   ../NpcMotion's rr_frames. Each frame the add-on's RR form with its installed settings (its defaults)
 //   at SampleGI (the bounce cache, the pixel light into SampleGI's B with our marker, the floor; src/addon_passes.cpp,
 //   AtSampleGi) and at the composite (our reflections' rays and their resolve into the SSR texture with our marker,
 //   AtComposite), the composite's clone (kOurs with the specular path) on that B and SSR, and the upscaler's input (the

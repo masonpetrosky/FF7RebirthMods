@@ -5,10 +5,10 @@
 # draws into which lamp's shadow map; and which base pass draws wrote the man's and the bellhop's G-buffer
 # (tools/rdc_pixel_history.py, points in the 2048-wide thumbnail).
 cd "$(dirname "$0")/.." || exit 2
-RDC=../FF7RebirthMods/tools/rdc.sh
+RDC=../tools/rdc.sh
 W=$(cygpath -w "$(pwd)/captures")
 export RDC_FILE
-RDC_FILE=$(cygpath -w "$(pwd)/../FF7RebirthMods/captures/ff7r_frame8760.rdc")
+RDC_FILE=$(cygpath -w "$(pwd)/../captures/ff7r_frame8760.rdc")
 step() { echo "$(date +%H:%M:%S) $*"; }
 step env passes
 RDC_OUT="$W/envpasses_f8760" timeout 1800 $RDC tools/rdc_env_passes.py < /dev/null

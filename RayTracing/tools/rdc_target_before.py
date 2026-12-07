@@ -2,7 +2,7 @@
 Python): what a run of draws added to scene colour, e.g. the game's lamps' direct light (docs/plan.md, stage 6,
 "Reflections indoors": our lamps' units against the game's lighting on capture 9367).
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_target_before.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_target_before.py and:
   RDC_FILE   path to the .rdc capture
   RDC_OUT    output directory (created)
   RDC_EIDS   comma-separated draws

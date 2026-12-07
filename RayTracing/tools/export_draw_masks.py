@@ -3,7 +3,7 @@ draw whose pixel shader reads Material_Texture2D_5 as a BC4 texture, its first U
 R16G16_FLOAT, the UV the game's shadow pass tests the mask at) and the mask's mip whose larger side is at most 512
 texels (the add-on copies masks to a 512 x 512 grid; a smaller texture's mip 0).
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/export_draw_masks.py and:
+Run with ..\\tools\\rdc.sh tools/export_draw_masks.py and:
   RDC_FILE   path to the .rdc capture
   RDC_OUT    the draws reference folder (tools/export_draws_reference.py's)
   RDC_FIRST, RDC_LAST   the event range (Kalm's base pass draws: 12323-13958; its cascades: 8912-11031)

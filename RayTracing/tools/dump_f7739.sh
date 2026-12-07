@@ -13,11 +13,11 @@
 #     <dxc folder> --more-chains captures/survey_reference_f7739_c1735,captures/survey_reference_f7739_c1985,
 #     captures/survey_reference_f7739_c2086,captures/survey_reference_f7739_c2226
 cd "$(dirname "$0")/.." || exit 2
-RDC=../FF7RebirthMods/tools/rdc.sh
-PY=../../Tools/Python/analysis/Scripts/python.exe
+RDC=../tools/rdc.sh
+PY=../../../Tools/Python/analysis/Scripts/python.exe
 W=$(cygpath -w "$(pwd)/captures")
 export RDC_FILE
-RDC_FILE=$(cygpath -w "$(pwd)/../FF7RebirthMods/captures/ff7r_frame7739.rdc")
+RDC_FILE=$(cygpath -w "$(pwd)/../captures/ff7r_frame7739.rdc")
 step() { echo "$(date +%H:%M:%S) $*"; }
 step chains
 RDC_OUT="$W/chains_f7739" RDC_EIDS=1774,1796,1893,1915,2134,2156,2256,2278,16350,16419 RDC_SAVEBUF=67108864 \

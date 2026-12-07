@@ -1,6 +1,6 @@
 ﻿// Exports FINAL FANTASY VII REBIRTH packages' objects, with every property, as JSON (CUE4Parse; the game's properties
 // are unversioned, so it needs the property map UE4SS dumped: gamedata/usmap). Game-wide investigation tool
-// (the ray tracing's lights: docs/plan.md of FF7RebirthRayTracing, "The bake's light").
+// (the ray tracing's lights: RayTracing/docs/plan.md, "The bake's light").
 // Usage: ue_export <Paks dir> <usmap> <oo2core_9_win64.dll> <out dir> <package path> [<package path> ...]
 //        ue_export --games   (CUE4Parse's game versions that name Final Fantasy)
 // A package path as the game names it, e.g. End/Content/Level/Game/Field/1360-FERRY/Layout/1360-FERRY_Light.umap.

@@ -3,10 +3,10 @@
 # bottle, Cloud and two NPCs close): the replays that find its events, before its dump script is written
 # (tools/rdc_find_passes.py, tools/rdc_group_map.py, tools/rdc_lights.py).
 cd "$(dirname "$0")/.." || exit 2
-RDC=../FF7RebirthMods/tools/rdc.sh
+RDC=../tools/rdc.sh
 W=$(cygpath -w "$(pwd)/captures")
 export RDC_FILE
-RDC_FILE=$(cygpath -w "$(pwd)/../FF7RebirthMods/captures/ff7r_frame8760.rdc")
+RDC_FILE=$(cygpath -w "$(pwd)/../captures/ff7r_frame8760.rdc")
 step() { echo "$(date +%H:%M:%S) $*"; }
 step passes
 RDC_OUT="$W/passes_f8760.txt" timeout 1800 $RDC tools/rdc_find_passes.py < /dev/null

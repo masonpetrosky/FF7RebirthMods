@@ -1,6 +1,6 @@
 """Which buffers back each rendering group in every environment dispatch of a capture (RenderDoc's embedded Python).
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_group_map.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_group_map.py and:
   RDC_FILE  path to the .rdc capture
   RDC_OUT   output JSON file
 For every dispatch and mesh dispatch whose shader reads `ControlPointsSRVs`: the event, the entry point, per array

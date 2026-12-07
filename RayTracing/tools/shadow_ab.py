@@ -25,7 +25,7 @@ import sys
 import numpy as np
 from PIL import Image
 
-MODS_TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "FF7RebirthMods", "tools")
+MODS_TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools")
 sys.path.insert(0, MODS_TOOLS)
 from noise_session import FRAME_BYTES, H, W, frames_of, pq, to_sdr  # noqa: E402
 

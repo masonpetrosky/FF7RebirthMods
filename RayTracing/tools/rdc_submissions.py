@@ -2,7 +2,7 @@
 ExecuteCommandLists, Signal and Wait, so it shows which events share a command list and in which order lists reach
 the GPU.
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_submissions.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_submissions.py and:
   RDC_FILE   path to the .rdc capture
   RDC_OUT    output directory (created)
   RDC_FIRST, RDC_LAST   the event range

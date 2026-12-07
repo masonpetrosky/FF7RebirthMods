@@ -2,7 +2,7 @@
 tell which of the base pass's characters and props the game also draws into its shadow maps (the cascade atlas
 `ShadowDepthTexture`, the static shadow map's tiles), and with which section of which mesh.
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_draw_targets.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_draw_targets.py and:
   RDC_FILE   path to the .rdc capture
   RDC_OUT    output directory (created)
 Writes draw_targets.json: per draw its event, depth target (resource, size, format), viewport, vertex and pixel

@@ -1270,7 +1270,7 @@ Cloud, a man holding a bottle; the deck not done), `rt_all_lamps`, `rt_all_lamps
   offline.
 
 *Session 73 (2026-12-04, RenderDoc, then offline).* One capture at The Hold's bar,
-`..\FF7RebirthMods\captures\ff7r_frame8760.rdc` (the bellhop, Cloud, the man holding a bottle). Its events:
+`..\captures\ff7r_frame8760.rdc` (the bellhop, Cloud, the man holding a bottle). Its events:
 `tools/find_f8760.sh` and `tools/find2_f8760.sh`; its dumps: `tools/dump_f8760.sh`, `tools/export_chains_f8760.sh`;
 its scene's run line: `tools/run_f8760.sh` (the sun 34971, 16 lamps the game shadows, 35042-36107).
 - The faces' dots. `probes_test --character-flares 64` (new): the RR form's ambient light on the characters as the
@@ -1318,7 +1318,7 @@ bartenders in view but not the man.
 - The man casts: the check images of the first run's minutes (`check_8.bin`, 21:31:26, the man by the bar in view)
   show him white in the casters panel (0.03% of our surfaces there cast nothing). So session 72's missing shadow is
   not his caster flag; still open (he was not in view with his shadow again).
-- In motion: `..\FF7RebirthMods\tools\orbit_session.py --toggle gamegi=0x71` (F2; a 2 s turn: ours, the game's
+- In motion: `..\tools\orbit_session.py --toggle gamegi=0x71` (F2; a 2 s turn: ours, the game's
   ambient light, ours; `captures/session74/orbit_gi`). Grain finer than 5 px at 4K is no more with ours than with the
   game's (32 x 32 tiles, ours over the game's 0.90-0.97 at the median, the A/A pair 1.00). But the bellhop's face
   behind the bar is brighter with ours and blotched in the turn (cheeks, forehead, nose), where the game's light
@@ -1373,7 +1373,7 @@ cascades at its end in its own direction. Tried in turn:
 *Session 75 (2026-12-04, build 41, `captures/session75/`).* At The Hold's bar as in session 74, one orbit with
 RrFarKey (`orbit_far`: build 41, build 40's four rays, build 41; the log has both switches). The game was closed
 before the F2 orbit; session 74's `orbit_gi` stands in for the game's light.
-- The three bartenders' faces (`..\FF7RebirthMods\tools\orbit_faces.py`, 56 px boxes followed by 256 px windows):
+- The three bartenders' faces (`..\tools\orbit_faces.py`, 56 px boxes followed by 256 px windows):
   bright spots' energy, build 41 over build 40's form, 1.05 and 1.03 (left), 1.16 and 1.09 (middle), 1.14 and 1.05
   (right); band-pass energy 0.93-1.05. The sheets agree: the same bright blotches on the left and right faces in all
   three states (the right face goes behind a plant from frame 10; the three turns line up within tens of pixels).
@@ -1431,7 +1431,7 @@ game was closed before the RrFarKey one.
 - F24: every head white, the three bartenders' included (two of them dark in session 76): every face is in our scene
   and on the character path.
 - The brown-haired bartender's face through the turn: session 76's large bright patches are gone. Its flicker (the
-  band-pass change from the frame before on a 40 px box, `..\FF7RebirthMods\tools\orbit_faces.py`) in the turn's
+  band-pass change from the frame before on a 40 px box, `..\tools\orbit_faces.py`) in the turn's
   frames 4-9 is 0.0099 and 0.0062 in the two base turns, session 76's 0.0239 and 0.0109; still after the turn
   0.0023-0.0025 (session 76 0.0030-0.0053). orbit_faces' band-pass and bright spots' energies hardly move between the
   sessions: they hold the face's own features, its cap and the shelves behind, so they compare states within one
@@ -2076,7 +2076,7 @@ reflections keep IsCharacterSurface as before. Results (`captures/f8760_runs/cha
 5. In game, session 87 (2026-12-05, The Hold's bar rail): our GPU time by the capture sequence (b54, b53,
    b54_again, b53_again, 1500 presents each; `tools/step_costs.py`) 9.209 and 9.377 ms a present against 9.699 and
    9.690 (-0.40), the characters' pass 1.578 and 1.673 against 2.085 and 2.072, the environment's 2.17-2.19 in both,
-   the rest the same: passed (at least 0.3). As the camera turns (`../FF7RebirthMods/tools/orbit_session.py --toggle
+   the rest the same: passed (at least 0.3). As the camera turns (`../tools/orbit_session.py --toggle
    b53=0xE3 --rounds 2`: build 54, 53, 54, 53, 54, 32 frames each, the key switching as the log shows), each spot's
    blotches (`orbit_faces.py`'s band-pass energy) and flicker in build 53's states within the spread of build 54's own
    three: the pot by the rail (32 frames) 1.03 and 1.00 of the last build 54 state against 0.99-1.02, the stools (7
@@ -2091,9 +2091,9 @@ noise RR averages less where it moves; none in these captures (the bar's bottles
 
 *The game's passes ours replace (brief, 2026-12-05, after session 87).* The user: "start looking at total frame rate
 instead of ray tracing frame rate". At the bar's rail the frame is the GPU's: 44.9 a second, the GPU busy 19.7 ms of
-22.3 (PresentMon, `../FF7RebirthMods/captures/perf/2026-12-05-bar-rt`), ours 9.2 ms of it; our ambient light and
+22.3 (PresentMon, `../captures/perf/2026-12-05-bar-rt`), ours 9.2 ms of it; our ambient light and
 reflections switched to the game's give 59.5 (-6.45 ms of GPU). Where ours replace an effect the game's still runs in
-full underneath (8760's passes, `../FF7RebirthMods/captures/survey_f8760`): its SSR (one full-screen draw, 36178, read
+full underneath (8760's passes, `../captures/survey_f8760`): its SSR (one full-screen draw, 36178, read
 only by the composite, where ours write over it), its AO (the main draw 30935, three half-resolution blurs, the resolve
 30968, whose R8 ours overwrite at the first reader), the sun's shadow projection (into LightAttenuation, which ours
 write), and the shadow maps' depth draws (the sun's 4096x2048 atlas, 793 draws; the lamps' 2048 px maps, about 720),
@@ -2111,7 +2111,7 @@ recording). RenderDoc 1.47 gives no timings on this capture (every counter empty
    only where our scene fits the view: elsewhere ours keep the game's).
 
 *Session 88 (2026-12-05, build 55 399636c, The Hold's bar rail; `captures/session88`, PresentMon in
-`../FF7RebirthMods/captures/perf/2026-12-05-session88`).* The capture sequence (each skip, then all, twice, between
+`../captures/perf/2026-12-05-session88`).* The capture sequence (each skip, then all, twice, between
 three steps with none, 1200 presents a step; the log's counts: one SSR draw, the AO's four draws and its resolve,
 three sun projections, about 690 shadow draws into the sun's atlas and 740 into the lamps' maps a frame skipped).
 PresentMon a step (the first 4 s left out), the GPU busy against the three base steps' 19.97, 20.03, 20.09 ms and the
@@ -4790,7 +4790,7 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   - Likely, before any measure: nothing glows in our rays (the string lights' bulbs and the lanterns are props whose
     base pass writes light; docs/recon.md, "What glows"), so a reflection of a lamp-lit room loses its lamps; the
     sparkles a lamp at a hit too near, or the characters' own back faces in the first hit.
-  - RenderDoc capture 9367 at the lamp-lit spot (every hook off; `..\FF7RebirthMods\captures\ff7r_frame9367.rdc`): its
+  - RenderDoc capture 9367 at the lamp-lit spot (every hook off; `..\captures\ff7r_frame9367.rdc`): its
     thumbnail, the game as shipped, is much brighter than ours with every effect on (the wall's mural, the pipes), so
     our ambient light and AO are suspects too. Next: 9367 as the third whole view (the first indoors), each of ours
     there (the ambient light, the AO, the reflections) against the path-traced reference with the lamps and the glow.
@@ -5341,8 +5341,8 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   Next: the hair's 0.83x (a sharper far field: radiance per direction), then the RR form's cost indoors and the glow.
 - *Is the reference right? The level's lights (2026-11-28).* The user: "it seems too dark in general ... are we sure
   our path traced reference is correct?" The game's level files read at last: UE4SS v4.0.0 installed for one dump at
-  the user's OK (`..\..\Backups\FF7Rebirth\2026-11-28-before-ue4ss`, removed after) wrote the property map
-  (`..\FF7RebirthMods\gamedata\usmap`); `..\FF7RebirthMods\tools\ue_export` (CUE4Parse) exports a package's objects with
+  the user's OK (`..\..\..\Backups\FF7Rebirth\2026-11-28-before-ue4ss`, removed after) wrote the property map
+  (`..\gamedata\usmap`); `..\tools\ue_export` (CUE4Parse) exports a package's objects with
   every property as JSON; `tools\level_lights.py` places a lighting sublevel's lights in the world;
   `tools\augment_lamps.py` adds the undrawn ones to a capture's lamps. The cargo ship (`1360-FERRY`): its lights are
   in `Layout/1360-FERRY_Light` (1,235) and the time of day's `TimeSet_Sunset` (541) or `TimeSet_Night` (1,142);

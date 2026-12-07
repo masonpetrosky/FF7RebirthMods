@@ -51,7 +51,7 @@ if(EXISTS ${DLSS_SDK_DIR}/lib/nvsdk_ngx_s.lib)
   target_include_directories(rr_test PRIVATE src ${SHADER_DIR})
   target_include_directories(rr_test SYSTEM PRIVATE ${DLSS_SDK_DIR}/include)
   target_link_libraries(rr_test PRIVATE ${DLSS_SDK_DIR}/lib/nvsdk_ngx_s.lib d3d12 dxgi dxguid version)
-  # Ray Reconstruction offline on a capture's frame, the colour a frame given (FF7RebirthRayTracing's docs/plan.md,
+  # Ray Reconstruction offline on a capture's frame, the colour a frame given (RayTracing/docs/plan.md,
   # "Ray Reconstruction offline"): rr_frames.exe <the game's Win64 folder> <scratch folder> --view ... (its header).
   add_executable(rr_frames tests/rr_frames.cpp src/ray_reconstruction.cpp ${SHADER_HEADERS})
   target_compile_definitions(rr_frames PRIVATE NPCMOTION_RR_WITH_NGX_LIBRARY)

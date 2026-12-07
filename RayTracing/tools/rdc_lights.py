@@ -2,7 +2,7 @@
 DeferredLightUniforms, with that light's uniforms, and every pass whose shaders read the view's light list
 (ForwardLightData), for stage 5's lamps: which lights the game draws in a view and what each one is.
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_lights.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_lights.py and:
   RDC_FILE  path to the .rdc capture
   RDC_OUT   output directory (created)
 Each pipeline's shaders are read at its first event (RenderDoc links a D3D12 pipeline to its shaders only in the

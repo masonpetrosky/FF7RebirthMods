@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.." || exit 2
 out=$1
 shift
 D=$(dirname "$(grep '^DXC_EXE:FILEPATH=' build/CMakeCache.txt | cut -d= -f2)")
-PY=../../Tools/Python/analysis/Scripts/python.exe
+PY=../../../Tools/Python/analysis/Scripts/python.exe
 SKY="--sky 991.9 588.5 501.5"
 set -e
 sh tools/run_f9367.sh $SKY --specular-reference "$out" "$@" > "${out}_reference.txt" 2>&1 || true

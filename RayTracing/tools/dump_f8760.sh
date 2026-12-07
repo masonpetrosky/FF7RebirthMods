@@ -14,11 +14,11 @@
 # captures/lights_f8760 (find_f8760.sh). Then tools/export_chains_f8760.sh and tools/export_dispatch_reference.py on
 # captures/composite_f8760/eid_36165 and eid_36196; the scene's run line: tools/run_f8760.sh.
 cd "$(dirname "$0")/.." || exit 2
-RDC=../FF7RebirthMods/tools/rdc.sh
-PY=../../Tools/Python/analysis/Scripts/python.exe
+RDC=../tools/rdc.sh
+PY=../../../Tools/Python/analysis/Scripts/python.exe
 W=$(cygpath -w "$(pwd)/captures")
 export RDC_FILE
-RDC_FILE=$(cygpath -w "$(pwd)/../FF7RebirthMods/captures/ff7r_frame8760.rdc")
+RDC_FILE=$(cygpath -w "$(pwd)/../captures/ff7r_frame8760.rdc")
 step() { echo "$(date +%H:%M:%S) $*"; }
 step culling
 RDC_OUT="$W/culling_f8760" RDC_EIDS=1849,1880,1950,2075,2200,2228,2298,2438 RDC_SAVEBUF=67108864 \

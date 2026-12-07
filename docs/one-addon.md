@@ -51,6 +51,12 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
    game-wide tools stop reaching into a sibling folder.
    *Checks:* with `/Brepro` the add-on and every test tool are byte-identical to the same commit built in
    `..\FF7RebirthRayTracing`; `tools/run_tests.sh --gbv` passes and `test_baseline.py diff` prints the baseline.
+   *Done 2026-12-06.* 23 of the 28 binaries byte-identical; the add-on differs only in its commit stamp (two places)
+   and the hashes `/Brepro` derives from the file, four tests only in MSVC's anonymous namespace names (`?A0x`, a
+   hash of the source file's path) and those hashes. The suite under GBV passed after the capture dumps' manifests,
+   which name their data by absolute path, were rewritten for the new folder; `test_baseline.py diff`: 27 of 28
+   tests as the baseline, probes one bounce-cache line by 0.02 points, which an A/A of the same binary showed to vary
+   run to run.
 2. **One `third_party/`:** Ray Tracing builds against the shared ReShade, ImGui and DXC sources.
    *Checks:* the same byte-identical builds where the sources are the same version; where a version differs, the
    newer one for all, and every test suite passes.

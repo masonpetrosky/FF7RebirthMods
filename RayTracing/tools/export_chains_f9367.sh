@@ -9,7 +9,7 @@
 # contents), 1999 with 18842 (which draws 2124's and 2225's groups in its fake game), the rest without.
 # Writes captures/survey_reference_f9367_c<chain>/ (culling, lod, meshlet, base, albedo).
 cd "$(dirname "$0")/.." || exit 2
-PY=../../Tools/Python/analysis/Scripts/python.exe
+PY=../../../Tools/Python/analysis/Scripts/python.exe
 C=captures
 set -e
 chain() {  # chain culling lod meshlet base [base eid for the albedo]

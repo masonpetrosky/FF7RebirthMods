@@ -4,10 +4,15 @@ Read this first; update it at the end of every session, install or build. `docs/
 `docs/recon.md` (~200 KB) are too large to read whole: search them (`grep -n '^\*\*Stage' docs/plan.md`, an entry's
 name, a build or session number) and read only the part you need.
 
-**Installed in the game:** build 64 (a768b5d) since 2026-12-06, with FF7RebirthMods b16491b's NPC Motion and
-Vegetation and Hair Fix (the colour before transparency; their test install, the same code) and session 103's ini
-(session 93's form with its `DumpFolder` for session 103 and its last sequence, the guide's A/B at the bar). Install
-record and undo: `..\README.md`.
+**Installed in the game:** build 64 (4dc5aec; a768b5d before the move below) since 2026-12-06, with FF7RebirthMods
+b16491b's NPC Motion and Vegetation and Hair Fix (the colour before transparency; their test install, the same code)
+and session 103's ini (session 93's form with its `DumpFolder` for session 103, in this folder's `captures` since the
+move, and its last sequence, the guide's A/B at the bar). Install record and undo: `..\..\README.md` (Projects\README.md, the RayTracing row).
+
+**In FF7RebirthMods since 2026-12-06:** the former private repository FF7RebirthRayTracing joined it with its history
+(step 1 of `..\docs\one-addon.md`; `/Brepro` builds from both folders the same but for the commit stamp and MSVC's
+path-hashed names, the suite under GBV passed). Every commit ID changed: the docs name the former ones (builds up to
+64), and `docs/commit-map.txt` gives each one's ID here.
 
 - **Build 64 and the hair sparkles (sessions 101-103):** the sparkles in a man's curly hair at the bar were the
   environment pass's rare sky rays on the pixels behind the Vegetation and Hair Fix's fringe (its edge opacity view:

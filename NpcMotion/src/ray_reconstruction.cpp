@@ -297,7 +297,7 @@ bool g_initialized = false;
 bool g_unavailable = false;
 NVSDK_NGX_Parameter* g_params = nullptr;
 // The features (both of the game's creation values, g_key): the one in use, and from the first camera cut a second
-// (RayReconstructionKeepView; FF7RebirthRayTracing's docs/plan.md, "The world's light kept through the menu"). At a cut
+// (RayReconstructionKeepView; RayTracing/docs/plan.md, "The world's light kept through the menu"). At a cut
 // (a run of the game's history resets: the pause menu's opening is one, its close another) the view with the longer
 // history is kept, with its last frame's camera (the world's before the menu; at the menu's close the world's again,
 // not the menu's), and the run's frames go to the other feature, reset as the game asks. The first frame after the run

@@ -2,7 +2,7 @@
 what the game drew with every hook DLL switched off (tools/launch_rdc.ps1 in FF7RebirthMods), to compare with a
 screenshot of ours.
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_final_image.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_final_image.py and:
   RDC_FILE  path to the .rdc capture
   RDC_OUT   the PNG to write (its folder is created); final_image.txt beside it says which texture and event
 The buffer's values are written as they are (an HDR swap chain's PQ code values as 8-bit), enough to find a place.

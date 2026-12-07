@@ -9,13 +9,15 @@ Write entries in plan.md and recon.md short: the result and the numbers that dec
 plain prose, with no bold and no per-run tables (a session's own folder in `captures\` holds those). Every later
 reader pays for every line.
 
-## Relation to FF7RebirthMods
+## Part of FF7RebirthMods
 
-Our other FF7 Rebirth mods live in `..\FF7RebirthMods` (read its CLAUDE.md for the game: folders, keys already
-taken, backups, RenderDoc). This project uses its game-wide tools from there (`tools\launch_rdc.ps1`, `tools\rdc.sh`
-and the `rdc_*.py` scripts, `noise_session.py`, `perf_session.py`) and reads the existing captures in
-`..\FF7RebirthMods\captures` in place (several GB each; don't copy them). The DLSS Ray Reconstruction code starts
-from NPC Motion's development build there and moves here.
+This folder is the ray tracing's part of FF7RebirthMods, with our other FF7 Rebirth mods (it joined on 2026-12-06
+with its history, from the former private repository FF7RebirthRayTracing). The root CLAUDE.md covers the game:
+folders, keys already taken, backups, RenderDoc. This part uses the game-wide tools in `..\tools` (`launch_rdc.ps1`,
+`rdc.sh` and the `rdc_*.py` scripts, `noise_session.py`, `perf_session.py`) and reads the captures in `..\captures`
+in place (several GB each; don't copy them). DLSS Ray Reconstruction runs in NPC Motion
+(`..\NpcMotion\src\ray_reconstruction.cpp`), which this add-on feeds through its exports; `..\docs\one-addon.md`
+lists them and is the plan to make the add-ons one.
 
 ## Layout
 
@@ -24,10 +26,10 @@ from NPC Motion's development build there and moves here.
 | `src/` | the add-on: `addon*.cpp` (ReShade events: `addon.cpp` the registration, settings, device, present and log; `addon_pipelines`, `addon_lists`, `addon_passes`; `addon_state.hpp` what they share), `capture_*.cpp` (the capture manager, `capture_manager.hpp`: its bookkeeping, the environment, the characters and props, the scenes and the check), the passes and their HLSL; `view_layout.h` holds the View offsets C++ and HLSL share |
 | `tests/` | offline tests on the Kalm capture's dumps, one executable each; what they share: `gpu.hpp` (device, buffers, submissions, the failed checks), `textures.hpp` (every texture through one upload), the fake game's tables, draws and frames (`fake_game.hpp`, `fake_draws.hpp`, `fake_frames.hpp`: the frame loop of the tests of the whole capture) |
 | `docs/` | plan and findings |
-| `tools/` | this project's recon and analysis scripts (RenderDoc scripts run with `..\FF7RebirthMods\tools\rdc.sh`), `run_tests.sh`, `session_summary.py` |
+| `tools/` | this project's recon and analysis scripts (RenderDoc scripts run with `..\tools\rdc.sh`), `run_tests.sh`, `session_summary.py` |
 | `FF7RebirthRayTracing.ini` | the settings installed next to the add-on; a session's installed copy also names its own `DumpFolder` (`captures\sessionNN`: each run of the game numbers its check images from 1), which this copy leaves empty |
 | `third_party/` | ReShade and Dear ImGui headers, DXC |
-| `captures/` | git-ignored: what the tools dump |
+| `captures/` | git-ignored: what the tools dump. The dumps' `manifest.txt` files name their data by absolute path: a move of the folder must rewrite them (done at the move into FF7RebirthMods, 2026-12-06; the tests that read them crash on a missing file) |
 
 ## Build and test
 
@@ -36,8 +38,10 @@ prints each one's verdict (outputs in `build\test_output\`); `tools/run_tests.sh
 validation, which every change passes before it is committed. `tools/test_baseline.py save` keeps a passing run as the
 baseline of its mode (with or without `--gbv`: the frame counts differ) and `diff` compares the next run of that mode
 with it, test by test, the measured times aside: a change that should not move a number shows that it did not.
-One line varies run to run: probes' "RR form's ambient light with the bounce cache", by 0.001 at its 10th percentile
-(build 55: -0.064 and -0.065 from the same binary; the cache's table fills in whatever order the GPU runs it).
+Two lines vary run to run, as the bounce cache's table fills in whatever order the GPU runs it: probes' "RR form's
+ambient light with the bounce cache", by 0.001 at a percentile (build 55: -0.064 and -0.065 from the same binary), and
+its "with build 61's rule" line's tiles' light, by a few hundredths of a percent (build 64, 2026-12-06: 0.91%, 0.89%
+and 0.88% apart across the stretch from the same binary).
 The offline tests time our passes on the GPU: never run them, or any timing, with the game running (session 80: 21.8
 ms where 3.1 is right). `tools/no_game.sh` makes the test scripts refuse while it runs; close the game first (below).
 Kalm's main view draws its environment in nine chains; `tests/kalm_scene.hpp` replays one (groups 12-13, a third of
@@ -57,7 +61,7 @@ Ray Reconstruction offline (docs/plan.md, "Ray Reconstruction offline"): what th
 the game. `probes_test --rr-frames <folder> <frames> --rr-upscaler <upscaler input> [--emissive <pre-lamp SceneColor>]`
 (through `tools/run_f9367.sh` or `run_f8760.sh`, the capture's lamps given as usual) writes RR's colour a frame as the
 add-on makes it with the installed settings (the capture's upscaler input plus our composite's change) and our specular
-hit distance; `../FF7RebirthMods/build/NpcMotion/rr_frames.exe` runs NPC Motion's own RR code on them as the game
+hit distance; `../build/NpcMotion/rr_frames.exe` runs NPC Motion's own RR code on them as the game
 calls it (`--frames-dir`, or `--color` for one frame, e.g. the game's own; the View, depth and G-buffer from the
 capture's composite dumps; `--save` the 4K outputs); `tools/rr_compare.py` measures an output against its input (the
 view, away from edges, 64 px tiles, a box, its metal's contrast; `--png`). The inputs: 9367's upscaler input is
@@ -78,20 +82,20 @@ their numbers, not their bytes.
 
 ## Working on the game
 
-Same rules as FF7RebirthMods: the game locks loaded add-ons, so files in its Win64 folder change only with the game
-closed and a backup in `..\..\Backups\FF7Rebirth\YYYY-MM-DD-before-<change>\`. The sessions are mine to drive (the
+Same rules as the root CLAUDE.md: the game locks loaded add-ons, so files in its Win64 folder change only with the game
+closed and a backup in `..\..\..\Backups\FF7Rebirth\YYYY-MM-DD-before-<change>\`. The sessions are mine to drive (the
 user, 2026-12-06: "You don't have to ask me to close the game. You're driving this now."): close the game when a step
 needs it closed, install the test build, start the game, load in and go to the spot, run the session, all without
 asking; say in the reply what was done. When no in-game step is left, close the game I started myself; never tell the
 user to close it (the user, 2026-12-06: "Don't tell me to close the game. If you want it closed, close it yourself."). Never fight the user for the front window: bring the game in front once
 before a session's input and report what fell in a stretch it was behind (`tools/capture_run.py`). See the game
-with one-frame ffmpeg grabs and press its keys with `..\FF7RebirthMods\tools\perf_session.py`'s `tap`, never with
+with one-frame ffmpeg grabs and press its keys with `..\tools\perf_session.py`'s `tap`, never with
 computer use: while computer use is on the Claude app takes any Esc, a script's too, as its Stop, which ended the
 session three times on 2026-12-06 and came back with Remote Control off (`tap` refuses Esc while a Claude window is
 topmost). Check the keys already taken before adding one. `tools/session_summary.py` reads a
 session's ReShade.log, one line per log window (passes, checks, scenes, GPU and CPU time).
 Judge a cost by the whole frame, not by our own passes' timer alone (the user, 2026-12-05: "start looking at total
-frame rate instead of ray tracing frame rate"): `..\FF7RebirthMods\tools\perf_session.py` at the spot (PresentMon's
+frame rate instead of ray tracing frame rate"): `..\tools\perf_session.py` at the spot (PresentMon's
 frame time, GPU busy and CPU busy, each of our effects switched to the game's in turn) says what limits the frame and
 what a change gives in frames a second; `tools/step_costs.py` then says which of our passes it came from (with
 `--presentmon`, PresentMon's frame and GPU busy a capture step, as session 88 ran it), and `tools/step_pictures.py`

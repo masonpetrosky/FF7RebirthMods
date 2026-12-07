@@ -11,7 +11,7 @@ total, and the whole frame's time a present (`frame`, the window's wall clock ov
 ours; build 55 on); then per step the means, with the frame's as frames a second.
 
 --presentmon: PresentMon's CSV recorded over the sequence (`--qpc_time`; session 88's
-`../FF7RebirthMods/captures/perf/2026-12-05-session88`): per step, its presents after the first --settle seconds
+`../captures/perf/2026-12-05-session88`): per step, its presents after the first --settle seconds
 (default 4), the frame, GPU busy and CPU busy means. Its times are QueryPerformanceCounter's, matched to the log's
 clock through this PC's counter now: read it on the day of the recording, before a restart.
 """

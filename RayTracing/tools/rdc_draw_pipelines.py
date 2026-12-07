@@ -2,7 +2,7 @@
 add-on's own recognition (src/draw_pipelines.cpp) run on the very shaders and input layouts it meets in game
 (RenderDoc's embedded Python).
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_draw_pipelines.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_draw_pipelines.py and:
   RDC_FILE    path to the .rdc capture
   RDC_OUT     output directory (created)
   RDC_DRAWS   the capture's draws.json from tools/rdc_shadow_draws.py (every indexed skinned or GPU scene draw)

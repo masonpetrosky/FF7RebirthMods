@@ -14,7 +14,7 @@
 # makes all but the first two).
 # Writes captures/survey_reference_f7739_c<chain>/ (culling, lod, meshlet, base, albedo).
 cd "$(dirname "$0")/.." || exit 2
-PY=../../Tools/Python/analysis/Scripts/python.exe
+PY=../../../Tools/Python/analysis/Scripts/python.exe
 C=captures
 set -e
 chain() {  # chain culling lod meshlet base [base eid for the albedo]

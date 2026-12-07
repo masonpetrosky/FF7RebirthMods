@@ -2,7 +2,7 @@
 sun's shadow passes) with the inputs our passes read and the clip positions the game's vertex shader wrote
 (RenderDoc's embedded Python).
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/export_draws_reference.py and:
+Run with ..\\tools\\rdc.sh tools/export_draws_reference.py and:
   RDC_FILE   path to the .rdc capture
   RDC_OUT    output directory (created)
   RDC_FIRST, RDC_LAST   the event range (Kalm's base pass draws: 12323-13958; its cascades: 8912-11031)

@@ -1,6 +1,6 @@
 """Saves the light attenuation texture each chosen light draw reads, as it is at that draw (the shadow projections done).
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_attenuation.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_attenuation.py and:
   RDC_FILE  path to the .rdc capture
   RDC_OUT   output folder (created)
   RDC_EIDS  comma-separated light draw events (tools/rdc_lights.py's lights.txt: those whose attenuation is not [1, 1])

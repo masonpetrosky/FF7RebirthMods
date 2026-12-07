@@ -7,7 +7,7 @@
 # six chains' events), and chain 3720's in captures/chain_masked_f8775 (its survey_reference_masked, masks included).
 # Writes captures/survey_reference_f8775_c<chain>/ (culling, lod, meshlet, base, albedo; c3720 also masked).
 cd "$(dirname "$0")/.." || exit 2
-PY=../../Tools/Python/analysis/Scripts/python.exe
+PY=../../../Tools/Python/analysis/Scripts/python.exe
 C=captures
 set -e
 chain() {  # chain dumps culling lod meshlet base

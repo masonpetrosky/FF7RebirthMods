@@ -3,7 +3,7 @@ passes that draw the batches, recognized by the resource names src/game_passes.c
 Python). Written for session 31 (2026-11-21): the add-on met LOD pass pipelines with the LOD pass's signature but
 without RearrangedIndirectDispatchInstanceCountSRV, and the groups they process never reached our scene.
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_env_passes.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_env_passes.py and:
   RDC_FILE    path to the .rdc capture
   RDC_OUT     output directory (created)
 One entry per shader (by its resource id), at its first use:

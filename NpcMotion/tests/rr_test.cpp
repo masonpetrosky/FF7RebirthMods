@@ -327,7 +327,7 @@ int wmain(int argc, wchar_t** argv) {
            mean, lo, hi, bad);
   Check(bad == 0 && mean > 0.4 && mean < 0.6 && lo > 0.2 && hi < 0.9, line);
 
-  // The world's history kept through a camera cut (RayReconstructionKeepView; FF7RebirthRayTracing's docs/plan.md, "The
+  // The world's history kept through a camera cut (RayReconstructionKeepView; RayTracing/docs/plan.md, "The
   // world's light kept through the menu"): view A's input a fine checkerboard of light (cells of 2 x 2 pixels, 0.4 and
   // 0.6) under noise stronger than it (each pixel's grey random a frame, +-50%; no jitter, as the pattern is fixed to
   // the render's pixels): one frame cannot tell the pattern from the noise, a history of frames can. 40 frames of A, a cut (two frames of the game's reset) to view B 5 m away with a

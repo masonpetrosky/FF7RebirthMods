@@ -2,7 +2,7 @@
 embedded Python): for stage 2's pass at the sun's draw, which needs the light attenuation texture's states (its
 barriers), the render targets and depth bound, the viewports and the graphics root signature's arguments.
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_lighting_state.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_lighting_state.py and:
   RDC_FILE      path to the .rdc capture
   RDC_OUT       output directory (created)
   RDC_FIRST, RDC_LAST   the event range whose calls are listed (every call, with its parameters flattened)

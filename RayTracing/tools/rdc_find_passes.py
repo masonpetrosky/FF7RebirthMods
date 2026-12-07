@@ -2,7 +2,7 @@
 the add-on finds them: src/addon_pipelines.cpp), so a new capture's dump script can be written (RenderDoc's embedded
 Python). Written for capture 9367 (2026-11-27, the first indoor view).
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_find_passes.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_find_passes.py and:
   RDC_FILE  path to the .rdc capture
   RDC_OUT   output text file
 For every dispatch, mesh dispatch and draw, the shader's names (compute, mesh or pixel; the vertex shader's too for

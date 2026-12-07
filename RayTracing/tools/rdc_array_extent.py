@@ -1,6 +1,6 @@
 """Which elements of the environment's bindless arrays hold valid buffers at a mesh dispatch (RenderDoc capture).
 
-Run inside RenderDoc's embedded Python (..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_array_extent.py) with:
+Run inside RenderDoc's embedded Python (..\\tools\\rdc.sh tools/rdc_array_extent.py) with:
   RDC_FILE, RDC_OUT (a text file), RDC_EIDS (comma-separated mesh dispatch events)
 For each event and each SRV array of the mesh shader (ControlPointsSRVs, MeshletsSRVs, PositionsSRVs, ...), lists
 every element RenderDoc reports in the bound range (not only the ones the dispatch read) with its resource and size,

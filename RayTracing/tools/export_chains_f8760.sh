@@ -9,7 +9,7 @@
 # 2438 also masked: their masked prepass dispatches 3211, 3224 and 3250 with the masks they read, so that the tests cut
 # the bar's plants as the game does, KalmScene::CaptureMasks).
 cd "$(dirname "$0")/.." || exit 2
-PY=../../Tools/Python/analysis/Scripts/python.exe
+PY=../../../Tools/Python/analysis/Scripts/python.exe
 C=captures
 set -e
 chain() {  # chain culling lod meshlet base [base eid for the albedo]

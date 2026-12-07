@@ -1,6 +1,6 @@
 """The pixel shaders of the base pass's vertex-shader draws (characters and props) in a capture: which can discard.
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_draw_ps.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_draw_ps.py and:
   RDC_FILE   path to the .rdc capture
   RDC_OUT    output folder (created)
   RDC_FIRST  first event to look at, RDC_LAST the last (the base pass's draws; Kalm: 12323 and 13958)

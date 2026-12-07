@@ -1,6 +1,6 @@
 """Saves chosen textures of a capture: their description and every mip as raw subresource data.
 
-Run with ..\\FF7RebirthMods\\tools\\rdc.sh tools/rdc_textures.py and:
+Run with ..\\tools\\rdc.sh tools/rdc_textures.py and:
   RDC_FILE  path to the .rdc capture
   RDC_OUT   output folder (created)
   RDC_IDS   comma-separated resource ids (as RenderDoc numbers them, e.g. from tools/rdc_batches.py's output)

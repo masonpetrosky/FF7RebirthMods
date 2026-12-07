@@ -12,7 +12,7 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>")
 # the latest; its dxil.dll next to it signs them), the shared copy in Documents\Tools\DXC unless DXC_DIR names another
 # bin\x64: shader(<symbol> <file> <profile> <entry> [<NAME=value> ...]) writes ${SHADER_DIR}/<symbol>.h, compiled with
 # those defines. (NPC Motion's rule, which takes the Windows SDK's older dxc.)
-set(DXC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../Tools/DXC/v1.9.2609/bin/x64" CACHE PATH "A DXC release's bin\\x64")
+set(DXC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../Tools/DXC/v1.9.2609/bin/x64" CACHE PATH "A DXC release's bin\\x64")
 find_program(DXC_EXE dxc HINTS ${DXC_DIR} NO_DEFAULT_PATH REQUIRED)
 set(SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 set(SHADER_HEADERS)
