@@ -847,6 +847,16 @@ float HeldMotion(uint2 offset, float3 translated, uint frame) {
   float3 sum_rgb = 0;
   float sum_w = 0, hit_sum = 0, hit_w = 0;
   bool single_missed_sky = false;
+  // When a glossy/metallic character part is actively moving (running/turning), blend smoothly into the noise-free
+  // DDGI cascade irradiance along the specular dominant direction (same as Along) instead of tracing noisy short-reach
+  // GGX rays that produce crumpled-foil streaks on Cloud's sword under weak DLSS-RR history.
+  float3 smooth_far = 0;
+  if (moving > 0) {
+    const float3 mirror = 2 * dot(v, s.normal) * s.normal - v;
+    const float3 dominant = normalize(lerp(s.normal, mirror, (1 - alpha) * (sqrt(1 - alpha) + alpha)));
+    const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+    ProbesIrradiance(s.surface - pre, dominant, v, s.geometric, smooth_far);
+  }
   [loop] for (uint r = 0; r < rays; ++r) {
     uint state = Hash(pixel.x * 0x8DA6B343u ^
                       Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ (0x7E1Fu + r * 0x9E3779B9u))));
@@ -859,23 +869,15 @@ float HeldMotion(uint2 offset, float3 translated, uint frame) {
     if (nol > 0) {
       const float w = GgxSampleWeight(f0, alpha, nov, nol, voh).x;
       sum_w += w;
-      if (dot(l, s.geometric) > 0) {
+      if (moving >= 1) {
+        sum_rgb += w * smooth_far;
+        hit_w += w;
+      } else if (dot(l, s.geometric) > 0) {
         float first_t = -1;
         float3 first_normal;
-        uint moving_state = state;  // the same random numbers for both forms: their blend no noisier than either
-        float3 rad = 0;
-        if (moving < 1)
-          rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal, Characters() ? 0xFFu : kStatic,
-                            !single_sky_out, reach, 0, is_multi, emissive_cap);
-        if (moving > 0) {
-          float moving_t;
-          float3 moving_normal;
-          const float3 far = GatherRayAt(ray_origin, 0, l, hits, sky, moving_state, moving_t, moving_normal,
-                                         Characters() ? 0xFFu : kStatic, !single_sky_out, moving_reach, 0, is_multi,
-                                         emissive_cap);
-          rad = lerp(rad, far, moving);
-          if (moving >= 1) first_t = moving_t;
-        }
+        float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
+                                 Characters() ? 0xFFu : kStatic, !single_sky_out, reach, 0, is_multi, emissive_cap);
+        if (moving > 0) rad = lerp(rad, smooth_far, moving);
         sum_rgb += w * rad;
         if (single_sky_out && first_t < 0) single_missed_sky = true;
         if (first_t >= 0) {
