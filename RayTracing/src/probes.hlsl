@@ -1603,8 +1603,15 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
       float3 first_normal = 0;
       if (dot(s.normal, l) > 0.0) {
         if (dot(l, s.geometric) > 0.0) {
-          rad_sum += GatherRayAt(ray_origin, 0, l, GATHER_HITS, sky, state, first_t, first_normal, trace_mask,
-                                 !spec_sky_out, spec_reach, 0, false, emissive_cap, false);
+          float3 s_rad = GatherRayAt(ray_origin, 0, l, GATHER_HITS, sky, state, first_t, first_normal, trace_mask,
+                                     !spec_sky_out, spec_reach, 0, false, emissive_cap, false);
+          if (kind == 2u) {
+            // Hue-preserving cap on character indirect specular rays so a single GGX hit on a near-lamp floor patch
+            // (up to 400 nits) cannot inject bright reflection sparkles onto swinging weapons under short RR history.
+            const float s_lum = dot(s_rad, float3(0.2126, 0.7152, 0.0722));
+            if (s_lum > 30.0) s_rad *= 30.0 / s_lum;
+          }
+          rad_sum += s_rad;
           if (first_t >= 0.0) {
             hit_sum += first_t;
             ++hit_n;
