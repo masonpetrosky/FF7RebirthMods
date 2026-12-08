@@ -1352,7 +1352,7 @@ void Initialize() {
                                                       : ff7rt::probes::LampsMemory::kAuto);
   g_settings.frame_scene = g_sun_enabled || g_local_enabled || g_ao_enabled || GiTraces();
   g_settings.character_rebuild_frames =
-      static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
+      static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CharacterRebuildFrames", 128), 1, 100000));
   g_gpu_crash_report = g_part.ReadIniInt(L"GpuCrashReport", 0) != 0;
   g_sun_key = std::clamp(g_part.ReadIniInt(L"SunShadowsKey", VK_DELETE), 0, 255);
   g_ao_key = std::clamp(g_part.ReadIniInt(L"RtAoKey", VK_INSERT), 0, 255);

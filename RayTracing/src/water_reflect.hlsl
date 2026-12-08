@@ -7,6 +7,7 @@
 // seamlessly keeps the game's sunset sky, cubemap and sun glints.
 // SPDX-License-Identifier: MIT
 
+#define BOUNCE_EMISSIVE_READ 1
 #include "probes_common.hlsli"
 
 [numthreads(8, 8, 1)] void WaterReflect(uint3 id : SV_DispatchThreadID) {
@@ -49,7 +50,7 @@
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
   const float emissive_cap = (rays_and_frame & 0x80u) != 0 ? 150.0 : 0.0;
   const float3 rad = GatherRayAt(origin, 0.0, R, 1u, sky, state, first_t, first_normal, 0xFFu, false, 0.0, 0u, false,
-                                 emissive_cap);
+                                 emissive_cap, false, true);
   if (first_t < 0.0) {
     Out.Store2(off, uint2(0, 0));
     return;

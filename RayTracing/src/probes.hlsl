@@ -96,7 +96,8 @@
       const float bias = normal_bias + normal_scale * length(hit - camera);
       const float3 sun = HitSunOverPi(query, ray.Direction, hit, bias, kStatic, normal, albedo);
       bool marked = false;
-      const float3 lamps = LampsOverPi(hit, normal, bias, kStatic, pre, marked);
+      uint p_state = Hash(p * 0x9E3779B9u ^ Hash(r * 0x85EBCA6Bu ^ Hash((rays_and_frame >> 16) * 0xCB1AB31Fu ^ 0x51A7u)));
+      const float3 lamps = LampsOverPiStochastic(hit, normal, bias, kStatic, pre, p_state, marked, true);
       if (marked) State.InterlockedOr(p * kStateBytes + 12, kLampMarked);  // ProbeState's flags (lamps build 4)
       float3 bounced = 0;
       if ((probe_flags & kOneBounce) == 0)
@@ -1344,18 +1345,19 @@ bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
 
 #endif
 
-#elif BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST || BOUNCE_UPDATE
+#elif BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST || BOUNCE_UPDATE || BOUNCE_EMISSIVE
 
-// The bounce cache's passes (bounce_cache.hlsli; probes.cpp, RecordBounceCache).
+// The bounce cache's passes (bounce_cache.hlsli; probes.cpp, RecordBounceCache / RecordBounceEmissive).
 #if BOUNCE_CLEAR
 
-// Every slot free and its light 0 (the buffer's first use).
+// Every slot free and its light + emissive 0 (the buffer's first use).
 [numthreads(64, 1, 1)] void BounceClear(uint id : SV_DispatchThreadID) {
   if (id >= kBounceSlots) return;
   State.Store(kBounceKeysAt + id * 4, 0);
   State.Store(kBounceAskedAt + id * 4, 0);
   State.Store2(kBounceLightAt + id * 8, uint2(0, 0));
   State.Store2(kBounceNextAt + id * 8, uint2(0, 0));
+  State.Store2(kBounceEmissiveAt + id * 8, uint2(0, 0));
   if (id == 0) State.Store4(kBounceCountAt, uint4(0, 0, 0, 0));
 }
 
@@ -1382,6 +1384,7 @@ bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
       State.Store(kBounceKeysAt + id * 4, 0);
       State.Store2(kBounceLightAt + id * 8, uint2(0, 0));
       State.Store2(kBounceNextAt + id * 8, uint2(0, 0));
+      State.Store2(kBounceEmissiveAt + id * 8, uint2(0, 0));
     } else {
       State.Store2(kBounceLightAt + id * 8, State.Load2(kBounceNextAt + id * 8));
       live = true;
@@ -1434,12 +1437,106 @@ bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
         bounce_origin = qray.Origin + normal * (0.5 * q.CommittedRayT());
     }
   }
-  const float3 estimate = GatherRayAt(bounce_origin, 0, direction, 1, asfloat(SkyLevelIn.Load3(0)), state,
-                                      first_t, first_normal, kStatic, true);
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  // Direct incoming irradiance (sun + lamps, / pi) at this cell's thin-wall-safe surface origin, plus multi-bounce
+  // irradiance arriving over the cosine hemisphere (reading SHaRC at its hit -> full infinite-bounce rendering eq.).
+  float3 direct = 0;
+  const float sun_facing = dot(normal, to_sun);
+  if (sun_facing > 0 && any(sun_color > 0) && SunSeen(bounce_origin, normal, 0.0, kStatic))
+    direct += sun_color * (sun_facing / kPi);
+  direct += LampsOverPiStochastic(bounce_origin, normal, 0.0, kStatic, pre, state);
+  const float3 bounced = (probe_flags & kOneBounce) == 0
+                             ? GatherRayAt(bounce_origin, 0, direction, 1, asfloat(SkyLevelIn.Load3(0)), state, first_t,
+                                           first_normal, kStatic, true, 0.0, 0u, false, 60.0)
+                             : 0;
+  const float3 estimate = direct + bounced;
   const float4 before = BounceUnpack(State.Load2(kBounceLightAt + slot * 8));
   const float n = min(max(before.w, 0) + 1, kBounceMaxSamples);
   const float3 light = clamp(lerp(before.rgb, estimate, 1 / n), 0, 60000);
   State.Store2(kBounceNextAt + slot * 8, BouncePack(float4(all(isfinite(light)) ? light : before.rgb, n)));
+}
+
+#elif BOUNCE_EMISSIVE
+
+// Phase 2: zero-cost screen-to-world emissive GI injection. Runs at quarter resolution (rotating 4x4 sub-pixel each
+// frame) right before DirectLightPT when EnvironmentIrradianceB (bound to OutTextureColor UAV) holds pure base-pass
+// emissive. Splats static glowing surfaces (neon signs, floor puck lights, Mako, bar signs, lanterns) directly into
+// SHaRC's kBounceEmissiveAt, and decays dark pixels on existing emissive cells for energy-conserving area averaging
+// and instant turn-off response while keeping off-screen/behind-camera neon alive in the cache.
+[numthreads(8, 8, 1)] void BounceInjectEmissive(uint3 id : SV_DispatchThreadID) {
+  if (!ProbesWork() || !BounceCacheOn() || !(pre_exposure > 0.0)) return;
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint f = BounceFrame();
+  const uint2 coord = id.xy * 4u + uint2(f & 3u, (f >> 2) & 3u);
+  if (coord.x >= rect_size.x || coord.y >= rect_size.y) return;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + coord;
+  uint sc_w, sc_h;
+  EnvironmentIrradianceB.GetDimensions(sc_w, sc_h);
+  if (pixel.x >= sc_w || pixel.y >= sc_h) return;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0.0)) return;
+  // Skip moving characters/weapons when Velocity is bound so moving Materia/glow never stamps trails into the world.
+  if ((rays_and_frame & 1u) != 0 && Velocity.Load(int3(pixel, 0)).x != 0.0) return;
+  const uint model = uint(round(GBufferB.Load(int3(pixel, 0)).a * 255.0)) & 15u;
+  if (model == kHair) return;
+  const float3 raw = EnvironmentIrradianceB[pixel].rgb;
+  if (!all(isfinite(raw))) return;
+  float3 em = max(raw, 0.0) / pre_exposure;
+  const float em_lum = dot(em, float3(0.2126, 0.7152, 0.0722));
+
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float3 cam = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float3 surface = SurfaceAt(int2(pixel), device_z);
+  const float3 world = surface - pre;
+  const float3 to_cam = cam - surface;
+  const float dist = length(to_cam);
+  const float3 to_cam_dir = to_cam / max(dist, 1e-3);
+  const float3 n_raw = GBufferA.Load(int3(pixel, 0)).xyz * 2.0 - 1.0;
+  float3 normal;
+  if (model == 0u || dot(n_raw, n_raw) < 0.04) {
+    // Unlit neon signs, Mako pools, and LED strips have no lit GBufferA normal: reconstruct from depth.
+    normal = GeometricNormal(int2(pixel), device_z, surface, to_cam_dir, to_cam);
+  } else {
+    normal = normalize(n_raw);
+    if (dot(normal, to_cam) < 0.0) normal = -normal;
+  }
+  uint bucket;
+  const uint key = BounceKey(world, normal, dist, float2(0.5, 0.5), bucket);
+
+  if (em_lum > 0.15) {
+    // Skip standing-still dynamic characters/props (only ~0.2-0.4% of pixels reach here); their emissive is already
+    // tracked per-section by SampleEmissiveUavCS so glowing Materia/weapons never stamp ghost glow into static world cells.
+    if (DynamicSurfaceKind(surface) != 0u) return;
+    if (em_lum > 300.0) em *= 300.0 / em_lum;
+    bool found;
+    const uint slot = BounceSlot(bucket, key, world, normal, found);
+    if (slot == ~0u) return;
+    const uint clock = BounceClock();
+    if (State.Load(kBounceAskedAt + slot * 4) != clock) State.Store(kBounceAskedAt + slot * 4, clock);
+    const float4 before = BounceUnpack(State.Load2(kBounceEmissiveAt + slot * 8));
+    const float n = min(max(before.w, 0.0) + 1.0, 8.0);
+    const float3 next_em = lerp(before.rgb, em, 1.0 / n);
+    State.Store2(kBounceEmissiveAt + slot * 8, BouncePack(float4(all(isfinite(next_em)) ? next_em : before.rgb, n)));
+  } else {
+    // Non-emissive pixel: lookup-only (never claim new slots). Decay existing emissive cells toward true area average.
+    const uint first = bucket * kBounceWays;
+    const uint4 a = State.Load4(kBounceKeysAt + first * 4), b = State.Load4(kBounceKeysAt + first * 4 + 16);
+    uint slot = ~0u;
+    [unroll] for (uint i = 0; i < 4; ++i) {
+      if (a[i] == key) slot = first + i;
+      if (b[i] == key) slot = first + 4 + i;
+    }
+    if (slot == ~0u) return;
+    const float4 before = BounceUnpack(State.Load2(kBounceEmissiveAt + slot * 8));
+    if (!(before.w > 0.0)) return;
+    const float n = min(before.w + 1.0, 8.0);
+    const float3 next_em = before.rgb * (1.0 - 1.0 / n);
+    if (dot(next_em, float3(0.2126, 0.7152, 0.0722)) < 0.05) {
+      State.Store2(kBounceEmissiveAt + slot * 8, uint2(0, 0));
+    } else {
+      State.Store2(kBounceEmissiveAt + slot * 8, BouncePack(float4(next_em, n)));
+    }
+  }
 }
 
 #endif
@@ -1522,7 +1619,7 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
   const bool is_skin = model == kGamePreintegratedSkin || model == kGameSubsurfaceProfile || model == 2u;
   const bool is_metal = model != kGameHair && model != 0u && metallic >= 0.99;
   const bool need_diff = !is_metal;
-  const float glossy_cut = quality == 0u ? 0.20 : quality == 1u ? 0.35 : 0.55;
+  const float glossy_cut = quality == 0u ? 0.20 : quality == 1u ? 0.35 : 0.45;
   const bool need_spec = model != kGameHair && model != 0u && !is_skin && (metallic >= 0.10 || roughness < glossy_cut);
   const bool reuse_rough_spec = !need_spec && model != kGameHair && model != 0u;
 
@@ -1549,12 +1646,13 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
     // High/Ultra: 2 diffuse rays on characters (~3-5% of screen) for smooth skin/faces; Low/Medium: 1 ray.
     const uint d_rays = (quality >= 2u && kind == 2u) ? 2u : 1u;
     float open_sum = 0.0;
+    const float diff_em_cap = emissive_on ? (kind == 2u ? 15.0 : 40.0) : 0.0;
     [loop] for (uint r = 0u; r < d_rays; ++r) {
       float first_t = -1.0;
       float3 first_normal = 0;
       const float3 direction = RayDirectionWhite(s, pixel, frame, r);
       const float3 rad = GatherRayAt(ray_origin, 0, direction, GATHER_HITS, sky, state, first_t, first_normal,
-                                     trace_mask, true, char_reach, 0, false, 0.0);
+                                     trace_mask, true, char_reach, 0, false, diff_em_cap);
       diff_rad += rad;
       open_sum += (first_t < 0.0 || first_t > kFloorOcclusion) ? 1.0 : 0.0;
       if (r == 0u) diff_first_t = first_t;
@@ -1579,7 +1677,11 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
           ScreenProbes.InterlockedAdd(at + 16, uint(round(open * 256.0)));
         }
       }
-      irradiance += FloorAt(world, channel) * open;
+      // Phase 3b: With Full-Irradiance SHaRC infinite bounces + Screen-to-World Emissive GI filling rooms naturally,
+      // dial back the flat 2 m bake-floor crutch (0.65 environment, 0.85 character faces) for deeper path-traced
+      // shadows and richer color bleed while keeping Square Enix's indoor auto-exposure anchored.
+      const float floor_gain = channel == 1u ? 0.85 : 0.65;
+      irradiance += FloorAt(world, channel) * (open * floor_gain);
     }
     EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
   }
@@ -1595,6 +1697,8 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
     float hit_sum = 0;
     uint hit_n = 0;
     float first_t_last = -1.0;
+    const bool spec_use_sharc = kind != 2u && roughness >= 0.25;
+    const bool allow_metal_2nd = kind != 2u || roughness < 0.35;
     [loop] for (uint sr_i = 0u; sr_i < s_rays; ++sr_i) {
       const float3 h_local = PathSampleGgxVndf(v_local, alpha, float2(Random(state), Random(state)));
       const float3 h = normalize(h_local.x * t + h_local.y * b + h_local.z * s.normal);
@@ -1604,7 +1708,7 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
       if (dot(s.normal, l) > 0.0) {
         if (dot(l, s.geometric) > 0.0) {
           float3 s_rad = GatherRayAt(ray_origin, 0, l, GATHER_HITS, sky, state, first_t, first_normal, trace_mask,
-                                     !spec_sky_out, spec_reach, 0, false, emissive_cap, false);
+                                     !spec_sky_out, spec_reach, 0, false, emissive_cap, spec_use_sharc, allow_metal_2nd);
           if (kind == 2u) {
             // Hue-preserving cap on character indirect specular rays so a single GGX hit on a near-lamp floor patch
             // (up to 400 nits) cannot inject bright reflection sparkles onto swinging weapons under short RR history.
@@ -1629,7 +1733,8 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
     Out.Store(hit_at, asuint(hit));
     if (!need_diff) {
       const float open = (hit_n == 0u || hit > kFloorOcclusion) ? 1.0 : 0.0;
-      const float3 irradiance = floor_on ? FloorAt(world, channel) * open : 0;
+      const float floor_gain = channel == 1u ? 0.85 : 0.65;
+      const float3 irradiance = floor_on ? FloorAt(world, channel) * (open * floor_gain) : 0;
       EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
     }
   } else if (reuse_rough_spec) {

@@ -23,10 +23,13 @@ ByteAddressBuffer SectionAlbedo : register(t9);
 ByteAddressBuffer Soup : register(t10);      // gi_light.hlsli
 ByteAddressBuffer SkyLevelIn : register(t11);  // Level's: float3 the sky's colour (nits)
 ByteAddressBuffer LampsIn : register(t12);     // lamps.hlsli's: the game's lamps, lamp_count of them
+#if BOUNCE_EMISSIVE
+Texture2D<float2> Velocity : register(t13);
+#endif
 #if ACCUMULATE || PROBE_PATH_INDIRECT
 RWByteAddressBuffer Out : register(u1);      // float4 a pixel of the view rect, out_pitch pixels a row (or reflections buffer)
 #endif
-#if !ACCUMULATE && (PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_RESTIR_SHADE || PROBE_PATH_INDIRECT)
+#if !ACCUMULATE && (PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_RESTIR_SHADE || PROBE_PATH_INDIRECT || BOUNCE_EMISSIVE)
 RWTexture2D<float4> EnvironmentIrradianceB : register(u0);
 #endif
 RWByteAddressBuffer Rays : register(u4);        // the updated probes' rays: float4 (radiance, signed distance)
@@ -704,9 +707,14 @@ uint NthSetBit(uint4 bits, uint k) {
 #if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_PATH_INDIRECT || BOUNCE_UPDATE) && !GATHER_TAG && !TRACE_PARTS
 #define BOUNCE_CACHE 1
 #endif
-#if BOUNCE_CACHE || BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST
+#if BOUNCE_CACHE || BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST || BOUNCE_EMISSIVE || BOUNCE_EMISSIVE_READ
 #include "bounce_cache.hlsli"
 #endif
+
+float3 ClampEmissive(float3 em, float cap) {
+  const float peak = max(em.r, max(em.g, em.b));
+  return peak > cap ? em * (cap / peak) : em;
+}
 
 // `first_reach` above 0 (the RR form's characters, docs/plan.md, stage 6, "The characters' far field"): the first ray
 // traced that far only; past it, nothing met, the light from the cascades at its end with the ray's direction as the
@@ -715,7 +723,7 @@ uint NthSetBit(uint4 bits, uint k) {
 float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state,
                    out float first_t, out float3 first_normal, uint first_mask = kStatic, bool first_sky = true,
                    float first_reach = 0, uint diag_skip = 0, bool exact_far = false, float emissive_cap = 0,
-                   bool use_bounce_cache = true) {
+                   bool use_bounce_cache = true, bool allow_metal_bounce = false) {
 #if GATHER_TAG
   g_tag_kind = 0;
   g_tag_hop = 0;
@@ -729,7 +737,8 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
   first_normal = -direction;
   g_first_dynamic = false;
   float reach = first_reach;
-  for (uint h = 0; h < hits; ++h) {
+  uint max_hops = hits;
+  for (uint h = 0; h < max_hops; ++h) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
@@ -784,13 +793,53 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       break;
     const float3 hit = ray.Origin + ray.Direction * t;
     const float bias = normal_bias + normal_scale * length(hit - camera);
+    const bool env_hit = query.CommittedInstanceIndex() < environment_instances;
+    // Full-Irradiance SHaRC (NVIDIA SHaRC / RTXGI 2.0): on environment hits when SHaRC is enabled, read converged
+    // incoming irradiance `(sun + lamps + multi-bounce) / pi` in one 8 B hash lookup and multiply by the hit
+    // triangle's crisp albedo — eliminating secondary sun shadow rays, lamp scans, and lamp shadow rays across
+    // the ENTIRE 32-lane warp (zero SIMT fallback divergence: rare cold misses claim the cell and use DDGI for 1 frame).
+    float3 normal, albedo;
+    float3 hit_base = kNeutralAlbedo;
+    float hit_metal = 0.0;
+#if BOUNCE_CACHE
+    if ((use_bounce_cache || h > 0) && BounceCacheOn() && env_hit && diag_skip == 0) {
+      normal = HitNormal(query, ray.Direction);
+      albedo = HitMaterialFast(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
+                               query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), hit_base,
+                               hit_metal);
+      float3 cached_irr = 0, cached_em = 0;
+      if (!BounceLight(hit, normal, state, cached_irr, cached_em)) {
+        // Cold cell (claimed above for next frame's BounceUpdate): fall back to DDGI irradiance instead of launching
+        // secondary shadow rays so 100% of environment SHaRC warps stay warp-coherent on the 1-ray fast path.
+        if ((probe_flags & kOneBounce) == 0)
+          ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, cached_irr, false, t);
+      }
+      radiance += weight * albedo * cached_irr;
+      if (emissive_cap > 0.0 && any(cached_em > 0.0)) radiance += weight * ClampEmissive(cached_em, emissive_cap);
+      if (h == 0) first_normal = normal;
+      // Phase 3: 2nd-bounce specular continuation when a reflection ray hits a metallic environment surface (brass
+      // railings, chrome trim, mirrors, steel hulls) so reflected metals gleam instead of turning pitch black.
+      if (allow_metal_bounce && h == 0 && hit_metal > 0.35) {
+        const float3 r2 = reflect(ray.Direction, normal);
+        if (dot(r2, normal) > 0.0) {
+          weight *= hit_base * hit_metal;
+          origin = hit + normal * bias;
+          direction = r2;
+          start = 0;
+          reach = 0;
+          max_hops = max(max_hops, 2u);
+          continue;
+        }
+      }
+      break;
+    }
+#endif
     // A first hop's hit on a character or prop (the contact's, builds 48-49; the reflections' of characters) has its
     // sun and lamps shadowed by what that hop meets too: a body shades itself (the inside of an arm, under a hat's
     // brim), where the environment alone lit every face of it turned to the sun (build 49). The sun's by the
     // environment as before and the characters and props within kNearShadow apart (the whole ray against them cost
     // 0.35 ms on 8760).
-    const uint shadow_mask = h == 0 && query.CommittedInstanceIndex() >= environment_instances ? first_mask : kStatic;
-    float3 normal, albedo;
+    const uint shadow_mask = h == 0 && !env_hit ? first_mask : kStatic;
 #if TRACE_PARTS
     // Tests only (screen_probes.cpp's trace_skip; the light's parts timed one by one): samples_pitch's bits 28-31 skip
     // the cascades' lookup (1), the lamps (2), the sun's shadow ray (4: the sun unshadowed), the albedo's read (8: 0.5).
@@ -805,8 +854,14 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     bool marked = false;
     const float3 lamps = (skip & 2) != 0 ? 0 : LampsOverPi(hit, normal, bias, shadow_mask, pre, marked);
 #else
-    float3 sun = HitSunOverPiFast(query, ray.Direction, hit, bias, kStatic, normal, albedo);
-    if ((diag_skip & 1u) != 0) sun = 0;
+    normal = HitNormal(query, ray.Direction);
+    albedo = HitMaterialFast(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
+                             query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), hit_base,
+                             hit_metal);
+    const float sun_facing = dot(normal, to_sun);
+    float3 sun = (sun_facing > 0 && any(sun_color > 0) && (diag_skip & 1u) == 0 && SunSeen(hit, normal, bias, kStatic))
+                     ? sun_color * (sun_facing / kPi)
+                     : 0;
     if (shadow_mask != kStatic && any(sun > 0) && !SunSeenWithin(hit, normal, bias, shadow_mask & ~kStatic, kNearShadow))
       sun = 0;
 #if GATHER_TAG
@@ -817,30 +872,41 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
 #endif
 #endif
     radiance += weight * albedo * (sun + lamps);
-    if (h == 0 && emissive_cap > 0 && query.CommittedInstanceIndex() >= environment_instances) {
-      float3 em = HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex());
-      const float em_peak = max(em.r, max(em.g, em.b));
-      if (em_peak > emissive_cap) em *= emissive_cap / em_peak;
-      radiance += weight * em;
+    if (h == 0 && emissive_cap > 0 && !env_hit) {
+      radiance += weight * ClampEmissive(HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex()),
+                                         emissive_cap);
     }
+#if BOUNCE_CACHE || BOUNCE_EMISSIVE_READ
+    if (h == 0 && emissive_cap > 0 && env_hit && BounceCacheOn()) {
+      const float3 em = BounceEmissiveReadOnly(hit, normal, state);
+      if (any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
+    }
+#endif
 #if GATHER_TAG
     TagTerm(0, h, weight * albedo * sun, 0);
     TagTerm(1, h, weight * albedo * lamps, g_tag_lamp_d);
 #endif
-    weight *= albedo;
     if (h == 0) first_normal = normal;
-    // The bounce cache: an environment hit where it holds light ends the ray, that light for the rest (the sun and the
-    // lamps above as before); where it holds none the cell is claimed and the ray goes on.
-    float3 cached = 0;
-#if BOUNCE_CACHE
-    const bool from_cache = use_bounce_cache && BounceCacheOn() && query.CommittedInstanceIndex() < environment_instances &&
-                            BounceLight(hit, normal, state, cached);
-#else
-    const bool from_cache = false;
-#endif
-    if (from_cache || h + 1 == hits ||
-        (h == 0 && g_dynamic_ends && query.CommittedInstanceIndex() >= environment_instances)) {
-      float3 bounced = cached;
+    if (allow_metal_bounce && h == 0 && env_hit && hit_metal > 0.35) {
+      const float3 r2 = reflect(ray.Direction, normal);
+      if (dot(r2, normal) > 0.0) {
+        if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0 && any(albedo > 0.0)) {
+          float3 b_diff = 0;
+          ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, b_diff, false, t);
+          radiance += weight * albedo * b_diff;
+        }
+        weight *= hit_base * hit_metal;
+        origin = hit + normal * bias;
+        direction = r2;
+        start = 0;
+        reach = 0;
+        max_hops = max(max_hops, 2u);
+        continue;
+      }
+    }
+    weight *= albedo;
+    if (h + 1 == max_hops || (h == 0 && g_dynamic_ends && !env_hit)) {
+      float3 bounced = 0;
       // The finest cascade that holds the hit alone, no fade into the next (2026-11-23, docs/plan.md "Trace's parts"):
       // as near the reference or nearer (the market's covered places 1.027x against 1.032x with two traced hits,
       // 1.078x against 1.100x with one), 0.03-0.04 ms a pass cheaper, its seam a frame below the cascades' own steps.
@@ -853,7 +919,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0)
         ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false);
 #else
-      if (!from_cache && (probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0) {
+      if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0) {
 #if !NO_REACH
         if (first_reach > 0)
           ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false, false, t);

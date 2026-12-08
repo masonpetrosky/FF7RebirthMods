@@ -59,15 +59,19 @@ float3 HitAlbedo(uint instance_id, uint geometry, uint primitive, float2 bary) {
   return texel.rgb * (1 - texel.a);
 }
 
-// Fast 1-tap nearest albedo with cubic sRGB-to-linear fit (max error ~0.0005, zero pow() calls, 1 load instead of 4)
-// for Monte Carlo bounce hits (GatherRayAt). Exact HitAlbedo stays for albedo_test and path_trace.hlsli.
-float3 HitAlbedoFast(uint instance_id, uint geometry, uint primitive, float2 bary) {
+// Fast 1-tap nearest material fetch returning diffuse albedo, linear base_color, and metallic (zero extra loads
+// over HitAlbedoFast) so glossy reflection hits on metals can launch a 2nd specular bounce with true F0.
+float3 HitMaterialFast(uint instance_id, uint geometry, uint primitive, float2 bary, out float3 base_color,
+                       out float metallic) {
+  base_color = kNeutralAlbedo;
+  metallic = 0.0;
   const uint record = HitAlbedoRecord(instance_id, geometry);
   const uint kind = record >> 30, index = record & 0x3FFFFFFFu;
   if (kind == kAlbedoKindSection) {
     if (index >= section_slots) return kNeutralAlbedo;
     const float4 average = asfloat(SectionAlbedo.Load4(index * 64));
-    return average.w > 0 ? average.rgb : kNeutralAlbedo;
+    base_color = average.w > 0 ? average.rgb : kNeutralAlbedo;
+    return base_color;
   }
   if (kind != kAlbedoKindTile || index >= albedo_tiles) return kNeutralAlbedo;
   const uint soup_slot = Records.Load((instance_id + geometry) * 8) + primitive;
@@ -76,8 +80,17 @@ float3 HitAlbedoFast(uint instance_id, uint geometry, uint primitive, float2 bar
   const uint2 t = min(uint2(uv * kAlbedoSide), kAlbedoSide - 1);
   const uint v = AlbedoTiles.Load(index * kAlbedoTileBytes + (t.y * kAlbedoSide + t.x) * 4);
   const float4 q = float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) * (1.0 / 255.0);
-  const float3 lin = q.rgb * (q.rgb * (0.305306011 * q.rgb + 0.682171111) + 0.012522878);
-  return lin * (1 - q.a);
+  base_color = q.rgb * (q.rgb * (0.305306011 * q.rgb + 0.682171111) + 0.012522878);
+  metallic = q.a;
+  return base_color * (1.0 - metallic);
+}
+
+// Fast 1-tap nearest albedo with cubic sRGB-to-linear fit (max error ~0.0005, zero pow() calls, 1 load instead of 4)
+// for Monte Carlo bounce hits (GatherRayAt). Exact HitAlbedo stays for albedo_test and path_trace.hlsli.
+float3 HitAlbedoFast(uint instance_id, uint geometry, uint primitive, float2 bary) {
+  float3 base_color;
+  float metallic;
+  return HitMaterialFast(instance_id, geometry, primitive, bary, base_color, metallic);
 }
 
 // Learned average emitted radiance (linear absolute nits) for a character/prop section; 0 for environment or unlit.

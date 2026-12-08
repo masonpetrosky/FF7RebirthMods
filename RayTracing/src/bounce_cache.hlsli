@@ -29,9 +29,10 @@ static const uint kBounceNextAt = kBounceLightAt + kBounceSlots * 8;     // half
 static const uint kBounceListAt = kBounceNextAt + kBounceSlots * 8;      // uint: the live slots, this frame
 static const uint kBounceCountAt = kBounceListAt + kBounceSlots * 4;     // uint: their count
 static const uint kBounceClockAt = kBounceCountAt + 4;                   // uint: the frames our scene fit, counted
+static const uint kBounceEmissiveAt = kBounceCountAt + 16;               // half4: outgoing emissive nits, samples
 static const uint kBounceOn = 1;                                         // bounce_flags
 static const uint kBounceAgeByFrame = 2;  // bounce_flags (tests): the clock the game's frame count (build 61's rule)
-static const float kBounceMaxSamples = 32;
+static const float kBounceMaxSamples = 16;
 static const uint kBounceKeepFrames = 64;
 
 bool BounceCacheOn() { return (bounce_flags & kBounceOn) != 0; }
@@ -66,10 +67,14 @@ uint2 BouncePack(float4 v) {
   return uint2(f32tof16(v.r) | (f32tof16(v.g) << 16), f32tof16(v.b) | (f32tof16(v.a) << 16));
 }
 
+float BounceCellSize(float distance) {
+  return exp2(max(3.0, ceil(log2(max(distance * (1.0 / 32), 1.0)))));
+}
+
 // The key of the cell holding `world` (cm, its distance from the camera `distance`) on a surface facing `normal`,
 // moved along that surface by `jitter` (0-1 each way) of a cell; its bucket.
 uint BounceKey(float3 world, float3 normal, float distance, float2 jitter, out uint bucket) {
-  const float level = max(2.0, ceil(log2(max(distance * (1.0 / 64), 1.0))));
+  const float level = max(3.0, ceil(log2(max(distance * (1.0 / 32), 1.0))));
   const float size = exp2(level);
   float3 t, b;
   Basis(normal, t, b);
@@ -108,10 +113,31 @@ uint BounceSlot(uint bucket, uint key, float3 world, float3 normal, out bool fou
   return ~0u;
 }
 
+// Read-only emissive lookup for sharp reflections & water (no cell claims, no asked-clock writes).
+float3 BounceEmissiveReadOnly(float3 hit, float3 normal, inout uint state) {
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float3 world = hit - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float2 jitter = float2(Random(state), Random(state));
+  uint bucket;
+  const uint key = BounceKey(world, normal, length(hit - camera), jitter, bucket);
+  const uint first = bucket * kBounceWays;
+  const uint4 a = State.Load4(kBounceKeysAt + first * 4), b = State.Load4(kBounceKeysAt + first * 4 + 16);
+  uint slot = ~0u;
+  [unroll] for (uint i = 0; i < 4; ++i) {
+    if (a[i] == key) slot = first + i;
+    if (b[i] == key) slot = first + 4 + i;
+  }
+  if (slot == ~0u) return 0;
+  const float4 em = BounceUnpack(State.Load2(kBounceEmissiveAt + slot * 8));
+  return em.w > 0 ? em.rgb : 0;
+}
+
 // The cache's light at a ray's hit on the environment (`hit` translated world, its `normal`): true where its cell holds
-// some, which marks the cell asked for this frame; false where it holds none yet (the cell claimed for the update).
-bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light) {
+// converged incoming irradiance (`light`), which marks the cell asked for this frame; false where it holds none yet
+// (the cell claimed for the update). `emissive` always receives any injected outgoing emissive radiance on a found cell.
+bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, out float3 emissive) {
   light = 0;
+  emissive = 0;
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 world = hit - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   const float2 jitter = float2(Random(state), Random(state));
@@ -134,6 +160,8 @@ bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light) 
   const uint clock = BounceClock();
   if (State.Load(kBounceAskedAt + slot * 4) != clock) State.Store(kBounceAskedAt + slot * 4, clock);
 #endif
+  const float4 em = BounceUnpack(State.Load2(kBounceEmissiveAt + slot * 8));
+  if (em.w > 0) emissive = em.rgb;
   const float4 v = BounceUnpack(State.Load2(kBounceLightAt + slot * 8));
   if (!(v.w > 0)) return false;
   light = v.rgb;

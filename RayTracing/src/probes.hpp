@@ -47,7 +47,9 @@ constexpr uint32_t kMaxRays = 256;
 // probes' state buffer after their states: a key, the frame last asked, a point and normal, the light and the next
 // light (half4 each) and a list entry a slot, then the list's count.
 constexpr uint32_t kBounceSlots = 1u << 20;
-constexpr uint64_t kBounceBytes = uint64_t{kBounceSlots} * (4 + 4 + 16 + 8 + 8 + 4) + 16;
+// Existing offsets kBounceKeysAt..kBounceClockAt stay at [0 .. slots*44+16); kBounceEmissiveAt (+slots*8 = +8 MB)
+// sits right after for screen-to-world emissive GI & reflection injection.
+constexpr uint64_t kBounceBytes = uint64_t{kBounceSlots} * (4 + 4 + 16 + 8 + 8 + 4) + 16 + uint64_t{kBounceSlots} * 8;
 // A probe's rays that never turn, after its turned ones: its state's alone (on or off, its move), so a still scene
 // answers it the same way every update (probes.hlsl; session 38's pulsing probe at the market).
 constexpr uint32_t kFixedRays = 32;
@@ -130,6 +132,8 @@ bool BounceCacheOn();
 // off, and nothing on the GPU where our scene does not fit the view (its clock, the frames it fits, stands still: no
 // cell ages, is freed or updated). Cleared first after Initialize, or when `fresh`.
 void RecordBounceCache(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh = false);
+// Phase 2: splat pure base-pass emissive from pre-lamp SceneColor UAV (bound at in.b) into SHaRC kBounceEmissiveAt.
+void RecordBounceEmissive(ID3D12GraphicsCommandList* list, const gi::LightInputs& in);
 // Tests: where in StateBuffer() its live cells' count is (after the last RecordBounceCache).
 uint64_t BounceCountOffset();
 

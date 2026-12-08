@@ -233,6 +233,7 @@ shader(kBounceClear probes.hlsl cs_6_5 BounceClear BOUNCE_CLEAR=1)  # the bounce
 shader(kBounceBegin probes.hlsl cs_6_5 BounceBegin BOUNCE_BEGIN=1)  # its list emptied
 shader(kBounceList probes.hlsl cs_6_5 BounceList BOUNCE_LIST=1)  # its cells freed, taken, listed
 shader(kBounceUpdate probes.hlsl cs_6_5 BounceUpdate BOUNCE_UPDATE=1)  # a ray a listed cell
+shader(kBounceEmissive probes.hlsl cs_6_5 BounceInjectEmissive BOUNCE_EMISSIVE=1)  # screen-to-world emissive splat
 # Stage 7 item 4: unified 1-path-per-pixel indirect (BRDF-sampled diffuse + specular -> B + reflections buffer).
 shader(kProbePathIndirect probes.hlsl cs_6_5 PathIndirect PROBE_PATH_INDIRECT=1 GATHER_HITS=1)
 shader(kProbePathIndirect2 probes.hlsl cs_6_5 PathIndirect PROBE_PATH_INDIRECT=1 GATHER_HITS=2)

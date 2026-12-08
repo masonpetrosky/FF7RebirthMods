@@ -87,38 +87,37 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
   return sum * (1 / 3.14159265);
 }
 
-// Stochastic 1-lamp RIS importance sampling for Monte Carlo ray hits (GatherRayAt): computes every cell lamp's
-// unshadowed luminance weight in pure ALU, picks one lamp proportional to luminance (keeping only `pick_at` and
-// `w_sum` live across the loop), then reloads just its position/colour to trace at most ONE shadow ray.
+// Stochastic 1-lamp RIS importance sampling for Monte Carlo ray hits (GatherRayAt, BounceUpdate & ProbeTrace):
+// evaluates up to 16 cell lamps ordered by 32 B L1 sectors (early range + back-face reject before touching sector 2),
+// picks one lamp proportional to luminance, then traces at most ONE shadow ray.
 // Mathematically unbiased: since contrib = colour * S and w = dot(colour, luma) * S, S cancels in contrib / w.
-float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3 pre, inout uint state) {
-  // The cell's live lamps alone, listed first (build 45): a gone one lights nothing.
+float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3 pre, inout uint state,
+                             out bool marked_out, bool check_marks = false) {
+  marked_out = false;
   uint first, count, entries;
-  if (!LampCell(hit - pre, true, first, count, entries) || count == 0) return 0;
+  if (!LampCell(hit - pre, !check_marks, first, count, entries) || count == 0) return 0;
+  static const uint kMaxStochasticLamps = 16u;
+  const bool all_in_cell = count <= kMaxStochasticLamps;
+  const uint iters = all_in_cell ? count : kMaxStochasticLamps;
+  const float inv_pdf = all_in_cell ? 1.0 : float(count) * (1.0 / float(kMaxStochasticLamps));
   uint pick_at = 0;
   float w_sum = 0;
-  [loop] for (uint k = 0; k < count; ++k) {
-    const uint i = LampOfCell(entries, first, k);
+  [loop] for (uint k = 0; k < iters; ++k) {
+    const uint idx = all_in_cell ? k : min(uint(Random(state) * float(count)), count - 1u);
+    const uint i = LampOfCell(entries, first, idx);
     const uint at = i * 64;
+    // Load first 32 B L1 sector (a: pos+inv_r, b: color+source_radius) and reject range/back-face before touching c/d.
     const float4 a = asfloat(LampsIn.Load4(at));
     const float3 to = a.xyz + pre - hit;
     const float d2 = dot(to, to);
     const float x = d2 * a.w * a.w;
     if (!(x < 1)) continue;
-    float window = saturate(1 - x * x);
-    window *= window;
     const float4 b = asfloat(LampsIn.Load4(at + 16));
-    if (!(window > 0) || d2 < b.w * b.w || !(d2 > 1e-4)) continue;
+    if (d2 < b.w * b.w || !(d2 > 1e-4)) continue;
+    if (check_marks && LampsIn.Load(at + 52) != 0) marked_out = true;
     const float lum = dot(b.xyz, float3(0.2126, 0.7152, 0.0722));
     if (!(lum > 0)) continue;
-    const float4 c = asfloat(LampsIn.Load4(at + 32));
     const float3 l = to * rsqrt(d2);
-    float spot = 1;
-    if (c.w > -2) {
-      spot = saturate((dot(l, c.xyz) - c.w) * asfloat(LampsIn.Load(at + 48)));
-      spot *= spot;
-      if (!(spot > 0)) continue;
-    }
     float nol = dot(n, l);
     if (b.w > 0) {
       const float sin_a = sqrt(saturate(b.w * b.w / max(1.0, d2)));
@@ -128,11 +127,22 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
       }
     }
     if (!(nol > 0)) continue;
+    float window = saturate(1 - x * x);
+    window *= window;
+    if (!(window > 0)) continue;
+    const float4 c = asfloat(LampsIn.Load4(at + 32));
+    float spot = 1;
+    if (c.w > -2) {
+      spot = saturate((dot(l, c.xyz) - c.w) * asfloat(LampsIn.Load(at + 48)));
+      spot *= spot;
+      if (!(spot > 0)) continue;
+    }
     const float eff_d2 = max(d2, max(100.0, b.w * b.w * 2.25));
     const float w = lum * (window * spot * nol / eff_d2);
     w_sum += w;
     if (Random(state) * w_sum < w) pick_at = at;
   }
+  w_sum *= inv_pdf;
   if (!(w_sum > 0)) return 0;
   const float4 a = asfloat(LampsIn.Load4(pick_at));
   const float4 b = asfloat(LampsIn.Load4(pick_at + 16));
@@ -154,4 +164,9 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
   // cannot inject 20k-90k nit single-frame spikes into 1-spp GI or bounce-cache cells.
   const float clamped_w = min(w_sum * (1.0 / 3.14159265), 400.0);
   return b.xyz * (clamped_w / max(lum, 1e-20));
+}
+
+float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3 pre, inout uint state) {
+  bool unused_mark = false;
+  return LampsOverPiStochastic(hit, n, bias, mask, pre, state, unused_mark, false);
 }

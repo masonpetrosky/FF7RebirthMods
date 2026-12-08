@@ -37,6 +37,7 @@ HOT_SHADERS = (
     "kProbePixelExtra",
     "kProbePixelExtra1",
     "kBounceUpdate",
+    "kBounceEmissive",
     "kReflectRr",
     "kReflectRrChar",
     "kReflectRrOut",

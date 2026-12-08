@@ -516,16 +516,17 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         const bool bounce = g_bounce_cache.load(std::memory_order_relaxed) &&
                             (RrForm(kRrAmbient) || RrForm(kRrReflections)) && ScreenProbesShown();
         ff7rt::probes::SetBounceCache(bounce);
-        // Low/Medium presets update DDGI probes on even frames (after initial 8-frame warm-up), halving probe GPU time.
+        // Phase 4: once Full-Irradiance SHaRC owns environment bounces and DDGI has warmed up (16 frames), double
+        // DDGI probe periods ({8, 16, 16}) so every frame stays evenly paced (still uploading fresh LastLamps and
+        // ProbeConstants every frame) while halving DDGI ProbeTrace + ProbeBlend GPU time.
         static std::atomic<uint32_t> probe_updates{0};
-        const bool run_probes = quality >= kQualityHigh || probe_updates.load(std::memory_order_relaxed) < 8u ||
-                                (data.view_frame & 1u) == 0u;
-        if (run_probes) {
-          probe_updates.fetch_add(1, std::memory_order_relaxed);
-          ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count);
-          g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
-          ff7rt::probes::RecordBlend(list, in);
+        const uint32_t pu = probe_updates.fetch_add(1, std::memory_order_relaxed);
+        if (PathTracedActive() && bounce && pu >= 16u) {
+          for (uint32_t c = 0; c < ff7rt::probes::kCascades; ++c) settings.periods[c] *= 2u;
         }
+        ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count);
+        g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
+        ff7rt::probes::RecordBlend(list, in);
         if (bounce) {
           g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiCache);
           ff7rt::probes::RecordBounceCache(list, in);
@@ -791,6 +792,20 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   }
   g_manager.BeginPassTiming(list, &data.work, ff7rt::capture::Manager::kDirectLight);
   ff7rt::probes::RecordBegin(list);
+  // Phase 2: splat pure base-pass emissive from pre-lamp OutTextureColor UAV into SHaRC world cells (<0.05 ms) so
+  // neon signs, floor puck lights, Mako pools, and bar lights emit real colored multi-bounce GI and reflections.
+  if (g_emissive_reflections.load(std::memory_order_relaxed) && ff7rt::probes::BounceCacheOn() &&
+      din.pre_exposure > 0.0f) {
+    ff7rt::gi::LightInputs ein_b = data.direct_in;
+    ein_b.depth = din.depth;
+    ein_b.gbuffer_a = din.gbuffer_a;
+    ein_b.gbuffer_b = din.gbuffer_b;
+    ein_b.b = din.scene_color;
+    ein_b.velocity = din.velocity;
+    ein_b.frame = din.frame;
+    ein_b.pre_exposure = din.pre_exposure;
+    ff7rt::probes::RecordBounceEmissive(list, ein_b);
+  }
   const bool done = ff7rt::direct_light::Record(list, din, &why);
   ff7rt::probes::RecordEnd(list);
   g_manager.AtPassDone(list, &data.work);

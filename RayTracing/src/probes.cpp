@@ -12,6 +12,7 @@
 #include "kBounceClear.h"
 #include "kBounceList.h"
 #include "kBounceUpdate.h"
+#include "kBounceEmissive.h"
 #include "kProbeBlend.h"
 #include "kProbeSample.h"
 #include "kProbeSampleAccumulate.h"
@@ -82,6 +83,7 @@ ID3D12PipelineState* g_bounce_clear = nullptr;   // the bounce cache's passes (p
 ID3D12PipelineState* g_bounce_begin = nullptr;
 ID3D12PipelineState* g_bounce_list = nullptr;
 ID3D12PipelineState* g_bounce_update = nullptr;
+ID3D12PipelineState* g_bounce_emissive = nullptr;
 uint32_t g_bounce_flags = 0;   // the next RecordTrace's bounce_flags
 bool g_bounce_cleared = false;  // the cache's slots cleared since Initialize
 ID3D12PipelineState* g_pixel = nullptr;             // the RR form's PixelLight, into B (two traced hits)
@@ -191,7 +193,10 @@ void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_
   if (in.gbuffer_a.ptr != 0) list->SetComputeRootDescriptorTable(kGBufferA, in.gbuffer_a);
   if (in.gbuffer_b.ptr != 0) list->SetComputeRootDescriptorTable(kGBufferB, in.gbuffer_b);
   if (in.b.ptr != 0) list->SetComputeRootDescriptorTable(kB, in.b);
-  if (in.velocity.ptr != 0) list->SetComputeRootDescriptorTable(kVelocity, in.velocity);
+  if (in.velocity.ptr != 0)
+    list->SetComputeRootDescriptorTable(kVelocity, in.velocity);
+  else if (in.gbuffer_a.ptr != 0)
+    list->SetComputeRootDescriptorTable(kVelocity, in.gbuffer_a);
   const D3D12_GPU_VIRTUAL_ADDRESS views[9] = {in.tlas,         in.records,        in.uv_soup, in.masks, in.albedo_records,
                                               in.albedo_tiles, in.section_albedo, in.soup,    in.sky_level};
   for (UINT i = 0; i < 9; ++i) list->SetComputeRootShaderResourceView(kTlas + i, views[i]);
@@ -306,7 +311,10 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
                                         error);
   g_bounce_update = compute::MakePipeline(device, g_root, kBounceUpdate, sizeof(kBounceUpdate),
                                           "the bounce cache's rays", error);
-  if (g_bounce_clear == nullptr || g_bounce_begin == nullptr || g_bounce_list == nullptr || g_bounce_update == nullptr)
+  g_bounce_emissive = compute::MakePipeline(device, g_root, kBounceEmissive, sizeof(kBounceEmissive),
+                                            "the bounce cache's emissive injection", error);
+  if (g_bounce_clear == nullptr || g_bounce_begin == nullptr || g_bounce_list == nullptr ||
+      g_bounce_update == nullptr || g_bounce_emissive == nullptr)
     return false;
   g_path_indirect[0] = compute::MakePipeline(device, g_root, kProbePathIndirect, sizeof(kProbePathIndirect),
                                              "path-traced unified indirect (1 hit)", error);
@@ -417,9 +425,10 @@ void Shutdown() {
   g_guide_build = g_pixel_guided = g_pixel_guided_accumulate = nullptr;
   for (IUnknown* p : {static_cast<IUnknown*>(g_floor_update), static_cast<IUnknown*>(g_floor)}) compute::Release(p);
   for (IUnknown* p : {static_cast<IUnknown*>(g_bounce_clear), static_cast<IUnknown*>(g_bounce_begin),
-                      static_cast<IUnknown*>(g_bounce_list), static_cast<IUnknown*>(g_bounce_update)})
+                      static_cast<IUnknown*>(g_bounce_list), static_cast<IUnknown*>(g_bounce_update),
+                      static_cast<IUnknown*>(g_bounce_emissive)})
     compute::Release(p);
-  g_bounce_clear = g_bounce_begin = g_bounce_list = g_bounce_update = nullptr;
+  g_bounce_clear = g_bounce_begin = g_bounce_list = g_bounce_update = g_bounce_emissive = nullptr;
   g_bounce_cleared = false;
   g_floor_update = nullptr;
   g_floor = nullptr;
@@ -602,8 +611,22 @@ void SetBounceCache(bool on, bool now, bool age_by_frame) {
 bool BounceCacheOn() { return (g_bounce_flags & 1u) != 0; }
 
 // bounce_cache.hlsli's kBounceCountAt: after the probes' states, the slots' keys, frames, points, lights, next lights
-// and list.
-uint64_t BounceCountOffset() { return uint64_t{kProbes} * kStateBytes + kBounceBytes - 16; }
+// and list (44 B per slot; kBounceEmissiveAt sits after the 16 B count/clock header).
+uint64_t BounceCountOffset() { return uint64_t{kProbes} * kStateBytes + uint64_t{kBounceSlots} * 44; }
+
+void RecordBounceEmissive(ID3D12GraphicsCommandList* list, const gi::LightInputs& in) {
+  if (!ready() || g_bounce_emissive == nullptr || in.fit == 0 || g_constants_last == 0 || g_bounce_flags == 0 ||
+      !g_bounce_cleared || in.width == 0 || in.height == 0 || in.b.ptr == 0 || !(in.pre_exposure > 0.0f))
+    return;
+  gi::LightInputs p = in;
+  p.rays = in.velocity.ptr != 0 ? 1u : 0u;
+  Bind(list, p, g_constants_last, 0);
+  list->SetPipelineState(g_bounce_emissive);
+  const uint32_t qw = (in.width + 3u) / 4u;
+  const uint32_t qh = (in.height + 3u) / 4u;
+  list->Dispatch((qw + 7u) / 8u, (qh + 7u) / 8u, 1);
+  compute::UavBarrier(list);
+}
 
 void RecordBounceCache(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || g_bounce_flags == 0) return;
