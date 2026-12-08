@@ -1,6 +1,6 @@
 #!/bin/sh
 # The lamp-lit capture 9367 as a whole view for the offline tests (docs/plan.md, stage 6, "Reflections indoors"; the
-# dumps and the scene's run line: tools/dump_f9367.sh). Its main view culls the environment in six chains and draws
+# dumps and the scene's run line: tools/archive/dump_f9367.sh). Its main view culls the environment in six chains and draws
 # them in two base pass dispatches (captures/group_map_f9367.json): 18810 draws chain 1776's group whole and two of
 # chain 1874's; 18842 draws two of 1999's, 2124's and four of 2225's; 2365's group no base pass draws (hidden here).
 # The main survey reference is chain 1776's (flat: no LOD pass) with 18810, the one chain its base pass draws whole
@@ -8,16 +8,16 @@
 # without a base pass of its own (18810 draws its groups in 1776's fake game, matched by their control points'
 # contents), 1999 with 18842 (which draws 2124's and 2225's groups in its fake game), the rest without.
 # Writes captures/survey_reference_f9367_c<chain>/ (culling, lod, meshlet, base, albedo).
-cd "$(dirname "$0")/.." || exit 2
+cd "$(dirname "$0")/../.." || exit 2
 PY=../../../Tools/Python/analysis/Scripts/python.exe
 C=captures
 set -e
 chain() {  # chain culling lod meshlet base [base eid for the albedo]
   out=$C/survey_reference_f9367_c$1
   rm -rf "$out"
-  $PY -I tools/export_survey_reference.py "$2" "$3" "$4" "$5" "$out"
+  $PY -I tools/rdc/export_survey_reference.py "$2" "$3" "$4" "$5" "$out"
   if [ -n "$6" ] && [ -d $C/albedo_f9367/textures ]; then
-    $PY -I tools/export_albedo_reference.py $C/batches_f9367.json "$out/base" $C/albedo_f9367/textures "$out/albedo" "$6"
+    $PY -I tools/rdc/export_albedo_reference.py $C/batches_f9367.json "$out/base" $C/albedo_f9367/textures "$out/albedo" "$6"
   fi
 }
 chain 1776 $C/culling_f9367/eid_1776 - $C/culling_f9367/eid_1804 $C/chains_f9367/eid_18810 18810

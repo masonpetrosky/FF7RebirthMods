@@ -1,19 +1,19 @@
 #!/bin/sh
-. "$(dirname "$0")/no_game.sh"
-# Runs every offline test (docs/plan.md says what each one checks) on the Kalm capture's dumps in captures/, after
-# build.ps1. Each test's whole output goes to build/test_output/<name>.txt and its last line is printed here with its
-# exit code. Extra arguments go to the sun, AO, albedo, manager and masked scene tests (--gbv: GPU-based validation, as
-# before a commit). Pass -j N (or JOBS=N; default 4) to control parallel worker slots (1 for serial).
-# The reflection tests use the dxcompiler.dll next to the dxc that CMake found (DXC_EXE).
-# A finished run writes run.txt (its mode, with --gbv or without, and its failures) after the outputs, which
-# tools/test_baseline.py keeps as a baseline or compares with one; the last run's outputs go first.
-cd "$(dirname "$0")/.." || exit 2
-C=captures
-O=build/test_output
-D=$(dirname "$(grep '^DXC_EXE:FILEPATH=' build/CMakeCache.txt | cut -d= -f2)")
-mkdir -p $O
-rm -f $O/*.txt $O/.rc_* $O/.sec_*
+# Runs offline tests (docs/plan.md says what each one checks) on the capture dumps in captures/, after build.ps1.
+# Each test's whole output goes to build/test_output/<name>.txt and its last line is printed here with its exit code.
+# Extra arguments go to the GPU tests (--gbv: GPU-based validation, required before committing RayTracing/src/ changes).
+# Options:
+#   -j N | -jN            parallel worker slots (or JOBS=N; default 4, 1 for serial)
+#   --only a,b            run only the named test(s) (repeatable; skips run.txt so baselines stay whole)
+#   --list                print all test names and exit
+#   -h | --help           show usage and exit
+# A full run writes run.txt (mode and failure count) at the end, which tools/test_baseline.py save|diff reads.
+
+ALL_TESTS="probes probes_rr gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture view_layout lamps draw_pipelines pass direct_light_hlsl"
+
 jobs=${JOBS:-4}
+only=""
+list_only=0
 args_count=$#
 i=0
 while [ $i -lt $args_count ]; do
@@ -21,6 +21,26 @@ while [ $i -lt $args_count ]; do
   a=$1
   shift
   case "$a" in
+    -h|--help)
+      echo "Usage: bash tools/run_tests.sh [-j N] [--only name[,name...]] [--list] [--gbv ...]"
+      exit 0
+      ;;
+    --list)
+      list_only=1
+      ;;
+    --only)
+      if [ $i -lt $args_count ]; then
+        only="${only:+$only,}$1"
+        shift
+        i=$((i + 1))
+      else
+        echo "missing value for --only" >&2
+        exit 2
+      fi
+      ;;
+    --only=*)
+      only="${only:+$only,}${a#--only=}"
+      ;;
     -j)
       if [ $i -lt $args_count ]; then
         jobs=$1
@@ -36,10 +56,88 @@ while [ $i -lt $args_count ]; do
       ;;
   esac
 done
+
+if [ "$list_only" -eq 1 ]; then
+  for t in $ALL_TESTS; do echo "$t"; done
+  exit 0
+fi
+
+if [ -n "$only" ]; then
+  old_ifs=$IFS
+  IFS=,
+  for req in $only; do
+    case " $ALL_TESTS " in
+      *" $req "*) ;;
+      *)
+        IFS=$old_ifs
+        echo "unknown test '$req' (use --list to see valid test names)" >&2
+        exit 2
+        ;;
+    esac
+  done
+  IFS=$old_ifs
+fi
+
+. "$(dirname "$0")/no_game.sh"
+cd "$(dirname "$0")/.." || exit 2
+C=captures
+O=build/test_output
+if [ ! -f build/CMakeCache.txt ]; then
+  echo "build/CMakeCache.txt not found: run .\\build.ps1 in RayTracing\\ first" >&2
+  exit 2
+fi
+D=$(dirname "$(grep '^DXC_EXE:FILEPATH=' build/CMakeCache.txt | cut -d= -f2)")
+
+# Resolve Python (prefer the analysis venv that carries numpy, else $PYTHON / python3 / python).
+resolve_python() {
+  if [ -n "${PYTHON:-}" ] && [ -x "$PYTHON" ]; then
+    echo "$PYTHON"
+  elif [ -x ../../../Tools/Python/analysis/Scripts/python.exe ]; then
+    echo ../../../Tools/Python/analysis/Scripts/python.exe
+  elif command -v python3 >/dev/null 2>&1; then
+    command -v python3
+  elif command -v python >/dev/null 2>&1; then
+    command -v python
+  else
+    echo ""
+  fi
+}
+PY=$(resolve_python)
+
+mkdir -p "$O"
+rm -f "$O"/.rc_* "$O"/.sec_*
+if [ -z "$only" ]; then
+  rm -f "$O"/*.txt
+else
+  rm -f "$O/run.txt"
+  case ",$only," in
+    *,direct_light_hlsl,*)
+      case ",$only," in
+        *,direct_light,*) ;;
+        *)
+          if [ ! -f "$O/direct_f9367_srgb.f32" ]; then
+            echo "note: including direct_light (prerequisite for direct_light_hlsl)"
+            only="$only,direct_light"
+          fi
+          ;;
+      esac
+      ;;
+  esac
+fi
+
+want() {
+  [ -z "$only" ] && return 0
+  case ",$only," in
+    *,"$1",*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 mode=plain
 for a in "$@"; do [ "$a" = --gbv ] && mode=gbv; done
 suite_start=$(date +%s)
 failed=0
+ran=0
 active=""
 
 reap_one() {
@@ -74,6 +172,8 @@ prune_active() {
 r() {
   name=$1
   shift
+  want "$name" || return 0
+  ran=$((ran + 1))
   if [ "$jobs" -le 1 ]; then
     start=$(date +%s)
     "$@" > "$O/$name.txt" 2>&1
@@ -228,14 +328,26 @@ while [ -n "$active" ]; do
   prune_active
   [ -n "$active" ] && sleep 0.2
 done
-# Stage 7, build 66's check 3, once local_shadow has written the HLSL's light (--direct): the HLSL's direct light
+# Stage 7, build 66's check 3, once direct_light has written the HLSL's light (--direct): the HLSL's direct light
 # (src/direct_light.hlsli) against the numpy transcription of the game's light shaders (tools/direct_light.py).
-r direct_light_hlsl ../../../Tools/Python/analysis/Scripts/python.exe tools/direct_light.py 9367 --hlsl $O/direct_f9367
+if want direct_light_hlsl; then
+  if [ -z "$PY" ]; then
+    echo "direct_light_hlsl (exit 2, 0 s): python not found (set PYTHON or install Tools/Python/analysis)"
+    failed=$((failed + 1))
+    ran=$((ran + 1))
+  else
+    r direct_light_hlsl "$PY" tools/direct_light.py 9367 --hlsl "$O/direct_f9367"
+  fi
+fi
 while [ -n "$active" ]; do
   prune_active
   [ -n "$active" ] && sleep 0.2
 done
-printf 'mode %s\nfailed %s\n' $mode $failed > $O/run.txt
 elapsed=$(( $(date +%s) - suite_start ))
-if [ $failed -eq 0 ]; then echo "all passed (${elapsed} s, -j ${jobs})"; else echo "$failed failed (${elapsed} s, -j ${jobs})"; fi
+if [ -z "$only" ]; then
+  printf 'mode %s\nfailed %s\n' $mode $failed > "$O/run.txt"
+  if [ $failed -eq 0 ]; then echo "all $ran passed (${elapsed} s, -j ${jobs})"; else echo "$failed of $ran failed (${elapsed} s, -j ${jobs})"; fi
+else
+  if [ $failed -eq 0 ]; then echo "$ran of $ran passed (${elapsed} s, filtered; run.txt not written)"; else echo "$failed of $ran failed (${elapsed} s, filtered; run.txt not written)"; fi
+fi
 exit $failed

@@ -11,12 +11,13 @@ Check this list before adding any key binding. Avoid **F10** (Windows menu key),
 - **F4 / F5 / F7 / End**: NPC Motion
 - **F6 / F8 / F9**: Vegetation and Hair Fix (installed ini only; shipped ini has no keys)
 - **Page Up**: Frame Limit (installed ini only)
-- **Delete**: Ray Tracing sun shadows (`SunShadowsKey`)
-- **Insert**: Ray Tracing AO (`RtAoKey`)
-- **F2**: Ray Tracing ambient light (`GiKey`)
-- **F1**: Ray Tracing ambient light quality (`AmbientQualityKey`, installed ini only)
+- **F2**: Ray Tracing master ON/OFF toggle (`ToggleKey`, default `113`; older installed inis also bound `GiKey=113`)
+- **Delete**: Ray Tracing sun shadows (`SunShadowsKey`, default `46`)
+- **Insert**: Ray Tracing AO (`RtAoKey`, default `45`)
+- **F1**: Ray Tracing quality preset cycle (`AmbientQualityKey`, debug-only when `ShowDebugState=1`; default `0` shipped, `112` in installed ini)
 
 ## Scripted / Test-Session-Only Keys (installed ini only)
+> Note: `tools/perf_session.py`'s switch table reflects legacy individual-pass keys (pre-`ToggleKey=F2` / `PathTraced=1` default).
 - **F13 / F15**: NPC Motion Ray Reconstruction test keys (F15 = 126 steps guide views; view 5 = pre-transparency diff)
 - **233**: NPC Motion `RayReconstructionTransparencyGuideKey` (pre-transparency colour on/off)
 - **F14**: Frame Limit Reflex test key
@@ -35,4 +36,4 @@ Check this list before adding any key binding. Avoid **F10** (Windows menu key),
 - **226 (VK_OEM_102)**: Ray Tracing `BounceCacheKey`
 - **227**: Ray Tracing `PropsKey`
 - **230**: Ray Tracing `GlossyFormKey`
-- **231**: Ray Tracing `PathTracedKey` (Stage 7 path-traced direct light on/off)
+- **231**: Ray Tracing `PathTracedKey` (Path Tracing vs Hybrid RT; default `0` shipped, `231` in installed ini)

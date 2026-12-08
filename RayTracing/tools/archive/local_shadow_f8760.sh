@@ -1,11 +1,11 @@
 #!/bin/sh
-. "$(dirname "$0")/no_game.sh"
+. "$(dirname "$0")/../no_game.sh"
 # local_shadow_test's check 1 (our lamp shadows against the game's) on The Hold's bar capture 8760's whole view, its
 # masked plants cut as the game cuts them (KalmScene::CaptureMasks): lamp $1 (an event of tools/run_f8760.sh's 16
 # shadowed lamps, 35042-36107) as the main lamp, with --all every other shadowed lamp too; further arguments passed on
-# (--image <file>, --detail <file>: tools/local_shadow_detail.py reads both; --clearance <cm>).
-#   tools/local_shadow_f8760.sh 36035 --all --image x.raw --detail x.detail
-cd "$(dirname "$0")/.." || exit 2
+# (--image <file>, --detail <file>: tools/archive/local_shadow_detail.py reads both; --clearance <cm>).
+#   tools/archive/local_shadow_f8760.sh 36035 --all --image x.raw --detail x.detail
+cd "$(dirname "$0")/../.." || exit 2
 C=captures
 L=$1
 shift

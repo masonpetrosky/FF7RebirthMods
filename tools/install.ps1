@@ -1,0 +1,92 @@
+# Installs the Combined add-on (FF7RebirthMods.addon64) into the game's Win64 folder with automatic backup and logging.
+# Never overwrites a running game unless -StopGame is passed; never touches FF7RebirthMods.ini.
+# Examples:
+#   .\tools\install.ps1 -Build -Tag rt-fix      # build FF7RebirthMods, back up current DLL, and install
+#   .\tools\install.ps1 -StopGame               # stop ff7rebirth_.exe first, back up, and install
+#   .\tools\install.ps1 -WhatIf                 # dry-run without touching the game folder
+[CmdletBinding(SupportsShouldProcess)]
+param(
+  [switch]$Build,
+  [ValidateSet('Release', 'Debug', 'RelWithDebInfo', 'MinSizeRel')][string]$Config = 'Release',
+  [string]$Tag = '',
+  [switch]$StopGame,
+  [switch]$WithDxc,
+  [string]$GameDir = 'C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64'
+)
+$ErrorActionPreference = 'Stop'
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+Push-Location $repoRoot
+try {
+  if ($Build) {
+    & "$repoRoot\build.ps1" -Config $Config FF7RebirthMods
+    if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
+  }
+
+  $srcDll = Join-Path $repoRoot 'build\Combined\FF7RebirthMods.addon64'
+  if (-not (Test-Path $srcDll)) {
+    throw "Built add-on not found: $srcDll (run .\build.ps1 FF7RebirthMods or pass -Build)"
+  }
+  if (-not (Test-Path $GameDir)) {
+    throw "Game Win64 directory not found: $GameDir"
+  }
+
+  $gameProcs = @(Get-Process -Name 'ff7rebirth_' -ErrorAction SilentlyContinue)
+  if ($gameProcs.Count -gt 0) {
+    if (-not $StopGame) {
+      throw 'ff7rebirth_.exe is running (game locks loaded add-ons). Close it first or pass -StopGame.'
+    }
+    if ($PSCmdlet.ShouldProcess('ff7rebirth_.exe', 'Stop game process')) {
+      $gameProcs | Stop-Process -Force
+      $deadline = (Get-Date).AddSeconds(15)
+      while ((Get-Process -Name 'ff7rebirth_' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 250
+      }
+      if (Get-Process -Name 'ff7rebirth_' -ErrorAction SilentlyContinue) {
+        throw 'ff7rebirth_.exe did not exit within 15 seconds.'
+      }
+    }
+  }
+
+  $gitSha = (& git rev-parse --short HEAD 2>$null)
+  if (-not $gitSha) { $gitSha = 'unknown' }
+  $dirty = if (& git status --porcelain 2>$null) { '+' } else { '' }
+  $stamp = Get-Date -Format 'yyyy-MM-dd-HHmmss'
+  $safeTag = if ($Tag) { ($Tag -replace '[^A-Za-z0-9._-]', '-') } else { $gitSha }
+
+  $backupRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot '..\..\Backups\FF7Rebirth'))
+  $backupDir = Join-Path $backupRoot "$stamp-before-$safeTag"
+  $dstDll = Join-Path $GameDir 'FF7RebirthMods.addon64'
+  $dstDxc = Join-Path $GameDir 'FF7RebirthMods\dxcompiler.dll'
+  $srcDxc = Join-Path $repoRoot 'third_party\dxc\release\bin\x64\dxcompiler.dll'
+
+  if ($WithDxc -and -not (Test-Path $srcDxc)) {
+    throw "DXC not found: $srcDxc (run .\tools\fetch_dxc.ps1 first)"
+  }
+
+  if (Test-Path $dstDll) {
+    if ($PSCmdlet.ShouldProcess($backupDir, "Back up existing FF7RebirthMods.addon64")) {
+      New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+      Copy-Item $dstDll (Join-Path $backupDir 'FF7RebirthMods.addon64')
+      if ($WithDxc -and (Test-Path $dstDxc)) {
+        Copy-Item $dstDxc (Join-Path $backupDir 'dxcompiler.dll')
+      }
+    }
+  }
+
+  if ($PSCmdlet.ShouldProcess($dstDll, "Install FF7RebirthMods.addon64 ($gitSha$dirty)")) {
+    Copy-Item $srcDll $dstDll -Force
+    if ($WithDxc) {
+      New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dstDxc) | Out-Null
+      Copy-Item $srcDxc $dstDxc -Force
+    }
+    New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
+    $size = (Get-Item $dstDll).Length
+    $logLine = "{0}`t{1}{2}`t{3} bytes`tbackup={4}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $gitSha, $dirty, $size, $backupDir
+    Add-Content -Path (Join-Path $backupRoot 'install-log.txt') -Value $logLine -Encoding UTF8
+    Write-Host "Installed $dstDll ($size bytes, commit $gitSha$dirty)" -ForegroundColor Green
+    Write-Host "Backup: $backupDir"
+  }
+} finally {
+  Pop-Location
+}

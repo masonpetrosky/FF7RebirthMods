@@ -1,8 +1,8 @@
 #!/bin/sh
-. "$(dirname "$0")/no_game.sh"
+. "$(dirname "$0")/../no_game.sh"
 # keep_test (build 50: a group out of view stays in our scene) on The Hold's bar capture 8760's six chains; further
 # arguments passed on (--gbv).
-cd "$(dirname "$0")/.." || exit 2
+cd "$(dirname "$0")/../.." || exit 2
 C=captures
 MORE=$C/survey_reference_f8760_c2075,$C/survey_reference_f8760_c2200,$C/survey_reference_f8760_c2298
 MORE=$MORE,$C/survey_reference_f8760_c2438,$C/survey_reference_f8760_c1849

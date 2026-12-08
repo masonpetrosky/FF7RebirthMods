@@ -12,8 +12,17 @@ LS=$C/localshadow_f9367
 U9367=$C/lights_f9367
 
 failed=0
+if [ -n "${PYTHON:-}" ] && [ -x "$PYTHON" ]; then
+  PY=$PYTHON
+elif [ -x ../../../Tools/Python/analysis/Scripts/python.exe ]; then
+  PY=../../../Tools/Python/analysis/Scripts/python.exe
+elif command -v python3 >/dev/null 2>&1; then
+  PY=$(command -v python3)
+else
+  PY=python
+fi
 echo "=== Static DXIL efficiency check ==="
-python tools/check_shaders.py --fail-on-f64 || failed=$((failed + 1))
+"$PY" tools/check_shaders.py --fail-on-f64 || failed=$((failed + 1))
 
 echo ""
 echo "=== Local shadows (Tier 1 & Tier 2, 1920x1080) ==="
