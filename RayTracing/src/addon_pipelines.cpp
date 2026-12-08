@@ -218,7 +218,7 @@ uint64_t MakeCompositeClone(device* dev, pipeline_layout layout, const shader_de
   std::vector<uint8_t> patched;
   std::string why;
   *reflects = false;
-  if (g_reflections_enabled && ProbesMode()) {
+  if (g_reflections_enabled) {
     std::string specular_why;
     if (ff7rt::composite::Patch(g_reflection, cs.code, cs.code_size, mode, &patched, &specular_why, true)) {
       *reflects = true;
@@ -273,16 +273,12 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
       info->composite_direct.ao = direct_infos[6].binding;
       info->composite_direct.thin_film = direct_infos[7].binding;
     }
-    // The probes' light takes the place of the game's probe light alone (its AO and steering kept); the others' the
-    // diffuse irradiance whole. GiMode=4 both: the screen probes' as it is (their rays see the occlusion: stage C), the
-    // probes' alone for the A/B.
+    // Build both composite clones whenever GI is enabled: kProbes (DDGI probes with composite AO for Low/RrForm=0)
+    // and kOurs (raw occlusion-aware irradiance for PathIndirect and HybridRr).
     if (g_gi_enabled) {
-      info->clone = MakeCompositeClone(dev, layout, cs,
-                                       ProbesMode() ? ff7rt::composite::Mode::kProbes : ff7rt::composite::Mode::kOurs,
-                                       &info->clone_reflects);
-      if (g_gi_mode == ff7rt::gi::Mode::kScreenProbes)
-        info->clone_ours =
-            MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kOurs, &info->clone_ours_reflects);
+      info->clone = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kProbes, &info->clone_reflects);
+      info->clone_ours =
+          MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kOurs, &info->clone_ours_reflects);
     }
   }
   if (ff7rt::ContainsName(cs.code, cs.code_size, "RWEnvironmentIrradianceBTexture") &&
@@ -504,7 +500,7 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
       // Ray-traced water reflections: TranslucentBasePass water with inline HZB SSR + ReflectionCubemaps.
       if (ff7rt::water_patch::IsWaterReflectionPS(ps->code, ps->code_size)) {
         ++g_known_water;
-        if (g_reflections_enabled && ProbesMode()) {
+        if (g_reflections_enabled && g_gi_enabled) {
           std::string water_why;
           if (MakeWaterClones(dev, layout, count, subobjects, *ps, &info, &water_why)) {
             ++g_water_clones;

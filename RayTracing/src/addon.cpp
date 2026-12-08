@@ -132,21 +132,6 @@ bool g_gpu_crash_report = false;
 std::string g_gpu_crash_state;  // for the device line: on, or why not
 ff7rt::gpu_crash::Watcher* g_watcher = nullptr;  // never destroyed under the loader lock: stopped with the device
 
-// What our ambient light's pass writes, for the log.
-const char* GiModeName(ff7rt::gi::Mode mode) {
-  return mode == ff7rt::gi::Mode::kMarker ? "the bake marked (as SampleGI evaluates it, without the composite's AO "
-                                            "and steering)"
-         : mode == ff7rt::gi::Mode::kLight ? "our first light (one bounce of the sun, and the sky fitted to the bake)"
-         : mode == ff7rt::gi::Mode::kProbes
-             ? "the probes' light (every bounce of the sun and of the sky fitted to the bake)"
-         : mode == ff7rt::gi::Mode::kScreenProbes
-             ? "the screen probes' light (gathered on the surfaces seen, the probes for the later bounces)"
-             : "nothing";
-}
-
-// Our first light and the probes (and the screen probes over them) trace the view's scene.
-bool GiTraces() { return g_gi_enabled && (g_gi_mode == ff7rt::gi::Mode::kLight || ProbesMode()); }
-
 // The sky's lowest and highest colour (nits, per channel) over a log window, read at every present: how steady it is
 // while the camera turns (build 2's check).
 struct SkyRange {
@@ -163,7 +148,7 @@ struct SkyRange {
 
 // The scene every frame while any of ours that trace it is on.
 void SceneOnForOursImpl() {
-  g_manager.SetSceneOn(SunOn() || LocalOn() || AoOn() || (GiTraces() && GiOn()));
+  g_manager.SetSceneOn(SunOn() || LocalOn() || AoOn() || (g_gi_enabled && GiOn()));
 }
 
 // A setting's text as UTF-8 (the capture sequence).
@@ -209,10 +194,6 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_reflections_on.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "rr_form") {
     *out = g_rr_form.load(std::memory_order_relaxed) ? 1 : 0;
-  } else if (name == "rr_restir") {
-    *out = g_rr_restir.load(std::memory_order_relaxed) ? 1 : 0;
-  } else if (name == "rr_guided") {
-    *out = g_rr_guided.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "rr_character") {
     *out = g_rr_character_on.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "rr_floor") {
@@ -265,8 +246,6 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_rr_open_tests.load(std::memory_order_relaxed));
   } else if (name == "quality") {
     *out = static_cast<int>(g_ambient_quality.load(std::memory_order_relaxed));
-  } else if (name == "probes_test") {
-    *out = static_cast<int>(g_probes_test_state.load(std::memory_order_relaxed));
   } else if (name == "path_traced") {
     *out = g_path_traced.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "path_indirect") {
@@ -306,10 +285,6 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_reflections_on = value != 0;
   } else if (name == "rr_form") {
     g_rr_form = value != 0;
-  } else if (name == "rr_restir") {
-    g_rr_restir = value != 0;
-  } else if (name == "rr_guided") {
-    g_rr_guided = value != 0;
   } else if (name == "rr_character") {
     g_rr_character_on = value != 0;
   } else if (name == "rr_floor") {
@@ -368,8 +343,6 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_open_tests = static_cast<uint32_t>(std::clamp(value, 0, 60) / 4 * 4);
   } else if (name == "quality") {
     g_ambient_quality = static_cast<uint32_t>(std::clamp(value, 0, static_cast<int>(kQualities) - 1));
-  } else if (name == "probes_test") {
-    g_probes_test_state = static_cast<uint32_t>(std::clamp(value, 0, static_cast<int>(kProbesTestStates) - 1));
   } else {
     return false;
   }
@@ -506,7 +479,7 @@ void OnInitDevice(device* dev) {
       text += "; the ambient light's pass not available: " + gi_error;
     }
   }
-  if (g_gi_enabled && ProbesMode() && !g_probes_ready) {
+  if (g_gi_enabled && !g_probes_ready) {
     std::string probes_error;
     if (ff7rt::probes::Initialize(native, ff7rt::probes::UpdatedCount(g_probe_settings), g_probe_settings.rays,
                                   &probes_error)) {
@@ -571,10 +544,7 @@ void OnDestroyDevice(device* dev) {
   ff7rt::survey::Shutdown();
   g_gi_ready = false;
   ff7rt::gi::Shutdown();
-  g_screen_probes_ready = false;  // before the probes: their passes are on the probes' root signature
-  g_screen_probes_failed = false;
-  ff7rt::screen_probes::Shutdown();
-  g_reflections_ready = false;  // likewise
+  g_reflections_ready = false;  // before the probes: their passes are on the probes' root signature
   g_reflections_failed = false;
   ff7rt::reflections::Shutdown();
   g_direct_ready = false;
@@ -616,8 +586,9 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   if (g_gi_enabled && KeyPressed(g_gi_key, gi_key_down)) {
     g_gi_on = !g_gi_on;
     SceneOnForOurs();
-    g_part.Log(reshade::log::level::info, g_gi_on ? std::string("Ambient light: ours, ") + GiModeName(g_gi_mode) + "."
-                                           : std::string("Ambient light: the game's."));
+    g_part.Log(reshade::log::level::info,
+               g_gi_on ? std::string("Ambient light: ours, ") + AmbientEngineName(ActiveAmbientEngine()) + "."
+                       : std::string("Ambient light: the game's."));
   }
   if (KeyPressed(g_sun_key, sun_key_down)) {
     g_sun_enabled = !g_sun_enabled;
@@ -680,19 +651,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   if (g_rr_effects != 0 && KeyPressed(g_rr_form_key, rr_form_key_down)) {
     g_rr_form = !g_rr_form;
     g_part.Log(reshade::log::level::info, g_rr_form ? "The RR form: each pixel's own samples a frame, nothing of ours averaged."
-                                             : "Our own averaging (today's form).");
-  }
-  static bool rr_restir_key_down = false;
-  if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_restir_key, rr_restir_key_down)) {
-    g_rr_restir = !g_rr_restir;
-    g_part.Log(reshade::log::level::info, g_rr_restir ? "The RR form's ambient light: ReSTIR GI."
-                                               : "The RR form's ambient light: each pixel's own ray alone.");
-  }
-  static bool rr_guided_key_down = false;
-  if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_guided_key, rr_guided_key_down)) {
-    g_rr_guided = !g_rr_guided;
-    g_part.Log(reshade::log::level::info, g_rr_guided ? "The RR form's ambient light: guided rays."
-                                               : "The RR form's ambient light: plain rays.");
+                                             : "DDGI probes only.");
   }
   static bool rr_character_key_down = false;
   if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_character_key, rr_character_key_down)) {
@@ -724,20 +683,6 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     g_rr_detail = !g_rr_detail;
     g_part.Log(reshade::log::level::info, g_rr_detail ? "The RR form's ambient light: the detail pixels as the characters."
                                                : "The RR form's ambient light: the detail pixels as the rest.");
-  }
-  static bool probes_test_key_down = false;
-  if (g_probes_test_key != 0 && KeyPressed(g_probes_test_key, probes_test_key_down)) {
-    const uint32_t state = (g_probes_test_state.load() + 1) % kProbesTestStates;
-    g_probes_test_state = state;
-    g_part.Log(reshade::log::level::info,
-        state == kProbesTestDefault ? "The probes' test state: the default (those behind a surface left out where those "
-                                      "in front light it; probes near a surface off)."
-        : state == kProbesTestBuild7
-            ? "The probes' test state: probes build 7's rules (no probe off near a surface; behind past 0.1 spacings)."
-        : state == kProbesTestEveryProbe ? "The probes' test state: DDGI's sampling (every probe round a point)."
-        : state == kProbesTestShare      ? "The probes' test state: the share of the weight behind the surface shown "
-                                           "as a grey."
-                                         : "The probes' test state: the lamps left out of the probes' rays.");
   }
   static bool path_traced_key_down = false;
   if (g_path_traced_key != 0 && KeyPressed(g_path_traced_key, path_traced_key_down)) {
@@ -786,7 +731,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   static const double frequency = Frequency();
   ++frames;
   static SkyRange sky_range;
-  if (GiTraces()) {
+  if (g_gi_enabled) {
     float rgb[3];
     uint32_t updates = 0;
     // The fitted sky only: before its first update Level holds first_sky, which nothing of ours lights with now (the
@@ -1093,21 +1038,21 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       const uint64_t dispatches = g_sample_gi_dispatches.load(), passes = g_gi_passes.load(),
                      skipped = g_gi_skipped.load(), binds = g_clone_binds.load();
       snprintf(line, sizeof(line),
-               "Ambient light (stage 5) %s, writing %s: SampleGI's dispatches %llu, our passes %llu, skipped %llu%s%s; "
+               "Ambient light %s (%s): SampleGI's dispatches %llu, our passes %llu, skipped %llu%s%s; "
                "the composite's clone bound %llu times. Pipelines: composites %u (patched %u, refused %u%s%s), "
                "SampleGI %u.",
                !g_gi_enabled ? "off in the ini" : !g_gi_ready ? "not available" : GiOn() ? "ours" : "the game's",
-               GiModeName(g_gi_mode), static_cast<unsigned long long>(dispatches - last_dispatches),
+               AmbientEngineName(ActiveAmbientEngine()), static_cast<unsigned long long>(dispatches - last_dispatches),
                static_cast<unsigned long long>(passes - last_passes),
                static_cast<unsigned long long>(skipped - last_skipped), gi_why.empty() ? "" : " (last: ",
                gi_why.empty() ? "" : (gi_why + ")").c_str(), static_cast<unsigned long long>(binds - last_binds),
                g_known_composites.load(), g_composite_clones.load(), g_composite_refused.load(),
                refused_why.empty() ? "" : ": ", refused_why.c_str(), g_known_sample_gi.load());
       std::string gi_line = line;
-      // Our first light's sky (gi.hpp, ReadSky): its colour in nits as the Level pass fitted it to the bake.
+      // The sky (gi.hpp, ReadSky): its colour in nits as the Level pass fitted it to the bake.
       float sky[3] = {};
       uint32_t sky_updates = 0;
-      if (GiTraces() && ff7rt::gi::ReadSky(sky, &sky_updates)) {
+      if (g_gi_enabled && ff7rt::gi::ReadSky(sky, &sky_updates)) {
         snprintf(line, sizeof(line), " The sky %.0f %.0f %.0f nits, updated %u times", sky[0], sky[1], sky[2],
                  sky_updates);
         gi_line += line;
@@ -1125,7 +1070,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
         std::lock_guard lock(g_sun_light_mutex);
         sun = g_sun_light;
       }
-      if (GiTraces() && sun.seen) {
+      if (g_gi_enabled && sun.seen) {
         snprintf(line, sizeof(line), " The sun %.0f %.0f %.0f lux, toward %.3f %.3f %.3f.", sun.color[0],
                  sun.color[1], sun.color[2], sun.to_sun[0], sun.to_sun[1], sun.to_sun[2]);
         gi_line += line;
@@ -1174,11 +1119,10 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                "Reflections (stage 6) %s (emissive %s, %llu passes): the game's SSR draws %llu, our rays %llu, ours "
                "into its SSR texture %llu, skipped %llu%s%s. Pipelines: the game's SSR %u; composite clones with the "
                "specular path %u, refused it %u%s%s.",
-               !ProbesMode()                      ? "off (they need GiMode 3 or 4)"
-               : g_reflections_failed.load()      ? "not available"
-               : !GiOn()                          ? "the game's (with the game's ambient light)"
-               : ReflectionsOn()                  ? "ours"
-                                                  : "the game's",
+               g_reflections_failed.load() ? "not available"
+               : !GiOn()                   ? "the game's (with the game's ambient light)"
+               : ReflectionsOn()           ? "ours"
+                                           : "the game's",
                g_emissive_reflections.load(std::memory_order_relaxed) ? "on" : "off",
                static_cast<unsigned long long>(emissive_p - last_emissive),
                static_cast<unsigned long long>(ssr - last_ssr), static_cast<unsigned long long>(rays - last_rays),
@@ -1323,12 +1267,11 @@ void Initialize() {
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"LocalShadowsUnshadowedMaxCount", 32), 0, 128));
   g_local_unshadowed_max_screens = std::clamp(g_part.ReadIniFloat(L"LocalShadowsUnshadowedMaxScreens", 8.0f), 0.0f, 64.0f);
   g_ao_enabled = g_part.ReadIniInt(L"RtAo", 1) != 0;
-  // Stage 5: the ambient light (the composite patched, our pass at SampleGI's dispatch), off unless the ini asks.
-  g_gi_enabled = g_part.ReadIniInt(L"Gi", 0) != 0;
-  g_gi_on = g_gi_enabled && g_part.ReadIniInt(L"GiOn", 0) != 0;
+  // Ambient lighting (composite patched, SampleGI passes); defaults on for Path Tracing.
+  g_gi_enabled = g_part.ReadIniInt(L"Gi", 1) != 0;
+  g_gi_on = g_gi_enabled && g_part.ReadIniInt(L"GiOn", 1) != 0;
   g_gi_key = std::clamp(g_part.ReadIniInt(L"GiKey", 0), 0, 255);
   if (g_toggle_key != 0 && g_gi_key == g_toggle_key) g_gi_key = 0;
-  g_gi_mode = static_cast<ff7rt::gi::Mode>(std::clamp(g_part.ReadIniInt(L"GiMode", 1), 0, 4));
   // Release mode locks quality to High (kQualityHigh) for a single clean Path Tracing ON/OFF experience;
   // AmbientQuality / AmbientQualityKey still take effect when ShowDebugState=1 for development testing.
   g_show_debug_state = g_part.ReadIniInt(L"ShowDebugState", 0) != 0;
@@ -1336,8 +1279,6 @@ void Initialize() {
                           ? static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AmbientQuality", kQualityHigh), 0, 3))
                           : static_cast<uint32_t>(kQualityHigh);
   g_quality_key = std::clamp(g_part.ReadIniInt(L"AmbientQualityKey", 0), 0, 255);
-  g_gi_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"GiRays", 1), 1, 16));
-  g_gi_reuse = g_part.ReadIniInt(L"GiReuse", 1) != 0;
   g_probe_settings.rays = static_cast<uint32_t>(
       std::clamp(g_part.ReadIniInt(L"ProbeRays", static_cast<int>(g_probe_settings.rays)), 16,
                  static_cast<int>(ff7rt::probes::kMaxRays)));
@@ -1350,7 +1291,7 @@ void Initialize() {
   ff7rt::probes::SetLampsMemory(g_lamps_memory == 1   ? ff7rt::probes::LampsMemory::kCopied
                                 : g_lamps_memory == 2 ? ff7rt::probes::LampsMemory::kSystem
                                                       : ff7rt::probes::LampsMemory::kAuto);
-  g_settings.frame_scene = g_sun_enabled || g_local_enabled || g_ao_enabled || GiTraces();
+  g_settings.frame_scene = g_sun_enabled || g_local_enabled || g_ao_enabled || g_gi_enabled;
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CharacterRebuildFrames", 128), 1, 100000));
   g_gpu_crash_report = g_part.ReadIniInt(L"GpuCrashReport", 0) != 0;
@@ -1358,21 +1299,18 @@ void Initialize() {
   g_ao_key = std::clamp(g_part.ReadIniInt(L"RtAoKey", VK_INSERT), 0, 255);
   g_show_state = g_part.ReadIniInt(L"ShowState", 0) != 0;
   g_glossy_motion_log = g_part.ReadIniInt(L"GlossyMotionLog", 0) != 0;
-  // The game's passes ours replace, under our scene's fit predicate where ours run (docs/plan.md, "The game's passes ours
-  // replace, as the default"); 0, the game's always drawn.
+  // The game's passes ours replace, under our scene's fit predicate where ours run; 0, the game's always drawn.
   {
     const bool skip = g_part.ReadIniInt(L"SkipGamePasses", 1) != 0;
     g_skip_ssr = g_skip_ao = g_skip_sun_projection = skip;
   }
-  g_probes_test_key = std::clamp(g_part.ReadIniInt(L"ProbesTestKey", 0), 0, 255);
-  // Stage 6: our reflections (the composite's clones patched for the specular path; on unless the ini says no; they
-  // need the probes, GiMode 3 or 4) and the key that switches ours and the game's (0: none).
+  // Reflections (composite clones patched for the specular path; on by default) and toggle key (0: none).
   g_reflections_enabled = g_part.ReadIniInt(L"Reflections", 1) != 0;
   g_reflections_on = g_reflections_enabled;
   g_reflections_key = std::clamp(g_part.ReadIniInt(L"ReflectionsKey", 0), 0, 255);
-  // The RR form (addon_state.hpp, RrForm): which effects, on at the start or not, the key.
+  // The RR form (addon_state.hpp, RrForm): which effects, on at the start by default, toggle key.
   g_rr_effects = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrFormEffects", kRrAll), 0, static_cast<int>(kRrAll)));
-  g_rr_form = g_part.ReadIniInt(L"RrForm", 0) != 0;
+  g_rr_form = g_part.ReadIniInt(L"RrForm", 1) != 0;
   g_rr_form_key = std::clamp(g_part.ReadIniInt(L"RrFormKey", 0), 0, 255);
   g_rr_hits = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrFormHits", 1), 1, 2));
   g_bounce_cache = g_part.ReadIniInt(L"BounceCache", 1) != 0;
@@ -1386,10 +1324,6 @@ void Initialize() {
   g_rr_ao_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrAoRays", 1), 1, 16));
   g_emissive_reflections = g_part.ReadIniInt(L"EmissiveReflections", 1) != 0;
   g_emissive_k = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"EmissiveReflectionsCap", 0), 0, 255));
-  g_rr_restir = g_part.ReadIniInt(L"RrFormRestir", 0) != 0;
-  g_rr_restir_key = std::clamp(g_part.ReadIniInt(L"RrRestirKey", 0), 0, 255);
-  g_rr_guided = g_part.ReadIniInt(L"RrFormGuided", 0) != 0;
-  g_rr_guided_key = std::clamp(g_part.ReadIniInt(L"RrGuidedKey", 0), 0, 255);
   g_rr_character_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrCharacterRays", 3), 1, 15));
   g_rr_character_reach = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrCharacterReach", 3), 0, 7));
   g_rr_character_key = std::clamp(g_part.ReadIniInt(L"RrCharacterKey", 0), 0, 255);
@@ -1435,35 +1369,24 @@ void Initialize() {
     const std::string ambient =
         !g_gi_enabled ? "ambient light off"
                       : std::string("ambient light ") + (g_gi_on ? "ours" : "the game's") + " at the start (key " +
-                            std::to_string(g_gi_key) + "), our pass writing " + GiModeName(g_gi_mode) +
-                            (!GiTraces() ? std::string()
-                             : ProbesMode()
-                                 ? (g_gi_mode == ff7rt::gi::Mode::kScreenProbes
-                                        ? std::string(", quality ") + QualityName(g_ambient_quality.load()) +
-                                              " (key " + std::to_string(g_quality_key) +
-                                              " cycles it: low the probes alone, medium a screen probe a 16 x 16 "
-                                              "tile with 32 rays and one bounce traced, high two, ultra 64 rays); over"
-                                        : std::string()) +
-                                       ", " + std::to_string(ff7rt::probes::UpdatedCount(g_probe_settings)) +
-                                       " probes a frame of " + std::to_string(ff7rt::probes::kProbes) +
-                                       " in three cascades (1, 4 and 16 m apart), " +
-                                       std::to_string(g_probe_settings.rays) +
-                                       " rays an update; the AO's radius " +
-                                       std::to_string(g_probes_ao_spacing).substr(0, 4) +
-                                       " times their spacing while they light; " +
-                                       (g_probe_settings.adaptive_hysteresis
-                                            ? "each texel's hysteresis from its own updates' spread"
-                                            : "every texel at a hysteresis of 0.97") +
-                                       " (ProbesAdaptive); the game's lamps " +
-                                       (g_probes_lamps ? "at their rays' hits" : "logged, not lit by") +
-                                       " (ProbesLamps)"
-                             : g_gi_reuse ? std::string(", one ray a pixel, each pixel's light reused by its neighbours")
-                                          : ", " + std::to_string(g_gi_rays) + " rays a pixel, no reuse");
+                            std::to_string(g_gi_key) + "), quality " + QualityName(g_ambient_quality.load()) +
+                            " (key " + std::to_string(g_quality_key) + "), " +
+                            (g_path_traced ? "PathTraced (ReSTIR DI + PathIndirect)" : "Hybrid RR") + ", " +
+                            std::to_string(ff7rt::probes::UpdatedCount(g_probe_settings)) + " probes a frame of " +
+                            std::to_string(ff7rt::probes::kProbes) + " in three cascades (1, 4 and 16 m apart), " +
+                            std::to_string(g_probe_settings.rays) + " rays an update; the AO's radius " +
+                            std::to_string(g_probes_ao_spacing).substr(0, 4) +
+                            " times their spacing while probes light directly; " +
+                            (g_probe_settings.adaptive_hysteresis
+                                 ? "each texel's hysteresis from its own updates' spread"
+                                 : "every texel at a hysteresis of 0.97") +
+                            " (ProbesAdaptive); the game's lamps " +
+                            (g_probes_lamps ? "at their rays' hits" : "logged, not lit by") + " (ProbesLamps)";
     const std::string reflections =
-        !g_gi_enabled || !ProbesMode() ? std::string()
+        !g_gi_enabled ? std::string()
         : g_reflections_enabled
             ? "; reflections ours (key " + std::to_string(g_reflections_key) +
-                  "): each pixel's GGX rays at a rate by roughness, their sums over frames, into the game's SSR texture"
+                  "): GGX specular into the game's SSR texture"
             : std::string("; reflections the game's (Reflections=0)");
     g_part.Log(reshade::log::level::info, std::string("Loaded, built from commit " FF7RT_COMMIT "; ") + sun + "; " + ambient +
                                        reflections + "; capture " +

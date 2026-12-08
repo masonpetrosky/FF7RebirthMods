@@ -18,8 +18,7 @@
 // after the probes' states (probes.cpp makes it that much larger). bounce_flags (ProbeConstants) switches it on.
 // SPDX-License-Identifier: MIT
 
-static const uint kBounceSlots = 1u << 20;  // probes.hpp's kBounceSlots
-static const uint kBounceWays = 8;
+static const uint kBounceWays = 8;  // kBounceSlots is in probes_shared.h
 static const uint kBounceAt = kCascades * uint(kDims.x * kDims.y * kDims.z) * kStateBytes;
 static const uint kBounceKeysAt = kBounceAt;                             // uint a slot: its key, 0 free
 static const uint kBounceAskedAt = kBounceKeysAt + kBounceSlots * 4;     // uint: the frame a ray last asked for it

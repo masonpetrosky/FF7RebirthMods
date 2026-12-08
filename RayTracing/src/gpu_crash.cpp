@@ -121,6 +121,10 @@ const char* MarkerName(uint32_t run) {
     case 9: return "our ambient light's pass";
     case 10: return "our judgement of the scene's fit";
     case 11: return "our local-light shadow pass";
+    case 12: return "our path-traced direct light pass";
+    case 13: return "our path-traced indirect pass";
+    case 14: return "our reflections pass";
+    case 15: return "our water reflection pass";
     default: return "";
   }
 }

@@ -14,13 +14,15 @@
 #include "kReflectBegin.h"
 #include "kReflectClassify.h"
 #include "kReflectFilter.h"
-#include "kReflectFilterTests.h"
 #include "kReflectRays.h"
 #include "kReflectRemember.h"
 #include "kReflectRr.h"
 #include "kReflectRrChar.h"
 #include "kReflectRrOut.h"
+#ifdef FF7RT_TEST_SHADERS
+#include "kReflectFilterTests.h"
 #include "kReflectRrOutTests.h"
+#endif
 #include "probes.hpp"
 
 namespace ff7rt::reflections {
@@ -151,12 +153,14 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
       {&g_rays, kReflectRays, sizeof(kReflectRays), "our reflections' rays"},
       {&g_accumulate, kReflectAccumulate, sizeof(kReflectAccumulate), "our reflections' sums"},
       {&g_filter, kReflectFilter, sizeof(kReflectFilter), "our reflections' filter"},
+#ifdef FF7RT_TEST_SHADERS
       {&g_filter_tests, kReflectFilterTests, sizeof(kReflectFilterTests), "our reflections' filter (tests' form)"},
+      {&g_rr_out_tests, kReflectRrOutTests, sizeof(kReflectRrOutTests), "our RR reflections' output (tests' form)"},
+#endif
       {&g_remember, kReflectRemember, sizeof(kReflectRemember), "our reflections' view kept"},
       {&g_rr, kReflectRr, sizeof(kReflectRr), "our RR reflections"},
       {&g_rr_char, kReflectRrChar, sizeof(kReflectRrChar), "our RR reflections on characters"},
       {&g_rr_out, kReflectRrOut, sizeof(kReflectRrOut), "our RR reflections' output"},
-      {&g_rr_out_tests, kReflectRrOutTests, sizeof(kReflectRrOutTests), "our RR reflections' output (tests' form)"},
   };
   for (const Made& m : made) {
     *m.pso = compute::MakePipeline(device, root, m.code, m.size, m.name, error);
@@ -315,7 +319,7 @@ void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
 
 void RecordResolveTests(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
                         D3D12_GPU_VIRTUAL_ADDRESS out) {
-  if (!Fits(in) || out == 0) return;
+  if (!Fits(in) || out == 0 || g_rr_out_tests == nullptr || g_filter_tests == nullptr) return;
   const gi::LightInputs k = ResolveInputs(in, settings);
   const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_buffer->GetGPUVirtualAddress();
   if (IsDirectRr(settings)) {

@@ -35,9 +35,13 @@ enum class Marker : uint8_t {
   kClose = 6,        // our work at a list's close (surveys, decodes, cuts, BLAS builds, the check, readbacks)
   kTest = 7,         // tests/gpu_crash_test.cpp
   kAoPass = 8,       // our AO pass
-  kAmbientPass = 9,  // our ambient light's pass at SampleGI's dispatch (stage 5)
-  kSceneFit = 10,    // whether our scene fits the view (scene_fit.hpp), before our passes light it
-  kLocalPass = 11,   // our local-light shadow pass
+  kAmbientPass = 9,        // our ambient light's pass at SampleGI's dispatch (stage 5)
+  kSceneFit = 10,          // whether our scene fits the view (scene_fit.hpp), before our passes light it
+  kLocalPass = 11,         // our local-light shadow pass
+  kDirectLightPass = 12,   // our path-traced direct light pass (DirectLightPT + emissive splat)
+  kPathIndirectPass = 13,  // our path-traced indirect pass (Software-SER PathIndirect)
+  kReflectionsPass = 14,   // our reflections pass (rays + resolve)
+  kWaterPass = 15,         // our 3-pass RT water reflection draw
 };
 void Mark(ID3D12GraphicsCommandList* list, Marker marker);
 const char* MarkerName(uint32_t run);  // "" when no marker is that many SetMarker operations

@@ -37,7 +37,6 @@
 #include "probes.hpp"
 #include "reflections.hpp"
 #include "screen_pass.hpp"
-#include "screen_probes.hpp"
 #include "view_layout.h"
 #include "water.hpp"
 #include "water_patch.hpp"
@@ -107,22 +106,6 @@ inline std::atomic<bool> g_show_debug_state{false};
 // for the thresholds' sessions).
 inline bool g_glossy_motion_log = false;
 
-// ProbesTestKey (0: none; F16 in the test sessions' ini, a key no keyboard here has, for the tools): cycles the probes'
-// test states (kProbesTest*): the default; probes build 7's rules (no probe off for being near a surface, behind past
-// 0.1 spacings: the A/B of session 42's teeth); DDGI's every probe; their share behind the surface shown; the lamps
-// left out of the probes' rays with ProbesLamps on (lamps build 4's A/B; the kept list goes on, so they come back
-// marked).
-inline int g_probes_test_key = 0;
-enum : uint32_t {
-  kProbesTestDefault = 0,
-  kProbesTestBuild7,
-  kProbesTestEveryProbe,
-  kProbesTestShare,
-  kProbesTestNoLamps,
-  kProbesTestStates
-};
-inline std::atomic<uint32_t> g_probes_test_state{kProbesTestDefault};
-
 // ReShade's overlay event, every frame: the top-left label (addon_overlay.cpp), and settings in ReShade's Add-ons tab.
 void OnReshadeOverlay(effect_runtime* runtime);
 void DrawSettings(effect_runtime* runtime);
@@ -139,26 +122,16 @@ inline uint32_t g_ao_rays = 2;
 inline float g_ao_radius = 500.0f, g_ao_normal_bias = 2.0f, g_ao_normal_scale = 0.002f, g_ao_strength = 1.0f,
              g_ao_power = 1.0f;
 
-// Stage 5, the ambient light (docs/plan.md, "Step 1 in game"): Gi in the ini (the composite patched and our pass made
-// at all), ours now (GiOn at the start, switched by GiKey: the clone bound and our pass at SampleGI's dispatch), what
-// our pass writes (GiMode, gi.hpp), and whether its pipelines are made.
-inline bool g_gi_enabled = false;
+// Ambient lighting & sky calibration (gi.hpp + probes.hpp): Gi enables composite patching and our SampleGI passes;
+// GiOn (switched by GiKey) toggles between ours and the game's original ambient lighting.
+inline bool g_gi_enabled = true;
 
-inline std::atomic<bool> g_gi_on{false};
-
-inline ff7rt::gi::Mode g_gi_mode = ff7rt::gi::Mode::kMarker;
+inline std::atomic<bool> g_gi_on{true};
 
 inline std::atomic<bool> g_gi_ready{false};
 
-inline uint32_t g_gi_rays = 1;  // GiRays: our first light's rays a pixel a frame (without the reuse)
-// Build 2 (docs/plan.md, "Step 2a build 2"): GiReuse, each pixel's light from its neighbours' rays too (one ray a
-// pixel a frame).
-inline bool g_gi_reuse = true;
-
-// Stage 5's probes (GiMode=3; probes.hpp): their settings (ProbeRays in the ini), whether their buffers are made, and the
-// AO's radius while they light the picture: ProbesAoSpacing times the spacing of the probes that serve each point (the
-// probes' build 5, docs/plan.md: the AO holds the occlusion finer than the probes there, which they cannot, and no more,
-// which they hold; with a fixed 1 m the places the 4 m probes serve were a third too bright).
+// DDGI probe cascades (probes.hpp): far-field bounce cache for PathIndirect/HybridRr, and direct ambient source on
+// Low quality or RrForm=0. ProbesAoSpacing scales AO radius while probes light the picture directly.
 inline ff7rt::probes::Settings g_probe_settings;
 
 inline std::atomic<bool> g_probes_ready{false};
@@ -175,40 +148,33 @@ inline std::atomic<bool> g_sky_fitted{false};
 
 inline float g_fitted_sky[3] = {};  // the present thread's (and the device's end, after the last present)
 
-// Stage 5's screen probes (GiMode=4; screen_probes.hpp; docs/plan.md, "Screen probes, the build", stage D): over the
-// probes, which run as their cache; made at the first SampleGI's dispatch, for its size (failed: the probes alone,
-// logged). Their quality (AmbientQuality; AmbientQualityKey cycles it, 0: no key), each nearer the path-traced
-// reference or steadier than the one below at a cost (the user, 2026-11-23: "whichever is closer to path tracing",
-// "low, medium, high, ultra"): low the probes alone (through their own composite clone, kProbes); medium the screen
-// probes with 32 rays and one traced bounce; high two traced bounces (the default); ultra 64 rays and two.
+// Ambient & Path Tracing quality preset (AmbientQuality; AmbientQualityKey cycles it when ShowDebugState=1):
+//   low:    DDGI probes only (composite kProbes with AO)
+//   medium: 1-ray indirect, lower glossy cutoff, no glossy RIS in DirectLightPT
+//   high:   default Path Tracing quality (full glossy RIS, 2 char rays)
+//   ultra:  2-hit indirect / 4 char rays
 enum AmbientQuality : uint32_t { kQualityLow = 0, kQualityMedium, kQualityHigh, kQualityUltra, kQualities };
 inline int g_quality_key = 0;
 inline std::atomic<uint32_t> g_ambient_quality{kQualityHigh};
-inline std::atomic<bool> g_screen_probes_ready{false}, g_screen_probes_failed{false};
-inline uint32_t g_screen_probes_size[2] = {};  // the view rect they were made for
 
 inline const char* QualityName(uint32_t quality) {
   return quality == kQualityLow ? "low" : quality == kQualityMedium ? "medium" : quality == kQualityHigh ? "high" : "ultra";
 }
 
-// The screen probes' settings at a quality (medium and above).
-inline ff7rt::screen_probes::Settings ScreenSettingsFor(uint32_t quality) {
-  ff7rt::screen_probes::Settings s;
-  s.rays = quality >= kQualityUltra ? 64 : 32;
-  s.hits = quality >= kQualityHigh ? 2 : 1;
-  return s;
-}
+// Which ambient lighting engine writes EnvironmentIrradianceB at SampleGI (and determines which composite clone binds):
+//   kOff:          disabled or not yet ready (game's original composite & SampleGI)
+//   kPathIndirect: Stage 7 Software-SER 3-pass indirect (writes B + reflections buffer; composite uses kOurs)
+//   kHybridRr:     Stage 6 RR-form per-pixel indirect (RecordPixelLight -> B; composite uses kOurs)
+//   kProbesOnly:   DDGI probe cascades alone (Low quality or RrForm=0; composite uses kProbes with AO)
+enum class AmbientEngine : uint8_t { kOff = 0, kPathIndirect, kHybridRr, kProbesOnly };
 
-// The probes trace in both of their modes (the screen probes take them as their cache).
-inline bool ProbesMode() {
-  return g_gi_mode == ff7rt::gi::Mode::kProbes || g_gi_mode == ff7rt::gi::Mode::kScreenProbes;
-}
-
-// Whether the screen probes, rather than the probes alone, give our ambient light now (when it is on).
-inline bool ScreenProbesShown() {
-  return g_gi_mode == ff7rt::gi::Mode::kScreenProbes &&
-         g_ambient_quality.load(std::memory_order_relaxed) >= kQualityMedium &&
-         !g_screen_probes_failed.load(std::memory_order_relaxed);
+inline const char* AmbientEngineName(AmbientEngine engine) {
+  switch (engine) {
+    case AmbientEngine::kPathIndirect: return "PathIndirect (Software-SER 3-pass)";
+    case AmbientEngine::kHybridRr: return "RR per-pixel indirect";
+    case AmbientEngine::kProbesOnly: return "DDGI probes";
+    default: return "off";
+  }
 }
 
 // Stage 6's reflections (docs/plan.md, "Reflections, the game form"; reflections.hpp): Reflections in the ini (the
@@ -233,8 +199,8 @@ inline std::string g_reflections_skip_why, g_specular_why;
 // reflections), each pixel's own independent samples a frame with no history or filter of ours in front of Ray
 // Reconstruction; on at the start with RrForm=1, switched by RrFormKey (0: none; F18 in the test sessions' ini).
 enum RrEffect : uint32_t { kRrSun = 1, kRrAo = 2, kRrAmbient = 4, kRrReflections = 8, kRrAll = 15 };
-inline uint32_t g_rr_effects = 0;
-inline std::atomic<bool> g_rr_form{false};
+inline uint32_t g_rr_effects = kRrAll;
+inline std::atomic<bool> g_rr_form{true};
 inline int g_rr_form_key = 0;
 // The RR form's traced hits for the ambient light's and the reflections' rays (RrFormHits: 1 or 2; the cascades past
 // them): two the nearer the reference, one about half the cost. RrRoughOneHit=1 (default): when RrFormHits=2, rough
@@ -310,8 +276,8 @@ inline bool ReflectionsOn() { return LightingOn() && g_reflections_on.load(std::
 
 inline bool PathTracedActive() {
   return g_path_traced.load(std::memory_order_relaxed) && g_gi_enabled && GiOn() &&
-         ProbesMode() && g_manager_ready.load(std::memory_order_relaxed) &&
-         g_fit_ready.load(std::memory_order_relaxed) && !g_direct_failed.load(std::memory_order_relaxed);
+         g_manager_ready.load(std::memory_order_relaxed) && g_fit_ready.load(std::memory_order_relaxed) &&
+         !g_direct_failed.load(std::memory_order_relaxed);
 }
 inline bool OursRanLately(const std::atomic<uint64_t>& ran_at) {
   const uint64_t ran = ran_at.load(std::memory_order_relaxed);
@@ -322,18 +288,6 @@ inline std::atomic<uint32_t> g_rr_ao_rays{1};
 inline std::atomic<bool> g_emissive_reflections{true};
 inline std::atomic<uint32_t> g_emissive_k{0};  // 0: default roughness-aware cap (16); 255: unclamped
 inline std::atomic<uint64_t> g_emissive_passes{0};
-// The RR form's ambient light by ReSTIR GI (RrFormRestir=1; docs/plan.md, stage 6, "ReSTIR GI for the RR form"): each
-// pixel's ray kept and reused over frames and neighbours (unbiased, the noise 0.5x the plain rays' offline, but after
-// Ray Reconstruction it flickers more than they do in game: session 53); 0, the default: each pixel's own ray alone.
-// RrRestirKey switches it (0: none; F19 in the test sessions' ini).
-inline std::atomic<bool> g_rr_restir{false};
-inline int g_rr_restir_key = 0;
-// The RR form's ambient light by guided rays (RrFormGuided=1; docs/plan.md, stage 6, "Rays guided by the last frame's
-// rays"): each pixel's ray drawn from the cosine lobe or its tile's guide made from the last frame's rays (unbiased; its
-// flares ~3x smaller offline), two traced hits only (with RrFormHits=1 the plain rays). RrGuidedKey switches it (0:
-// none; F20 in the test sessions' ini). ReSTIR, where on, comes first.
-inline std::atomic<bool> g_rr_guided{false};
-inline int g_rr_guided_key = 0;
 // The RR form's ambient light on the characters and props (docs/plan.md, stage 6, "The characters' far field"): Ray
 // Reconstruction keeps little history there, so a rare bright ray (the sky through an opening) showed as a dot
 // (session 54). RrCharacterReach (0-7; 3, 1 m, the default): their first ray traced that far (25 cm x 2^(code - 1)), the
@@ -416,18 +370,32 @@ inline bool RrForm(uint32_t effect) {
 // Whether ours replace the game's reflections now (when our ambient light is on): not before a composite clone with the
 // specular path is made (no composite would take what the rays bring).
 inline bool ReflectionsWanted() {
-  return g_reflections_enabled && ReflectionsOn() && ProbesMode() &&
+  return g_reflections_enabled && ReflectionsOn() && g_gi_enabled &&
          !g_reflections_failed.load(std::memory_order_relaxed) &&
          g_specular_clones.load(std::memory_order_relaxed) > 0;
 }
 
-// Whether the probes light the picture now (ours on, in their mode, made, the sky fitted: session 39, F2 switched our AO
-// to the probes' radius some 25 s before they lit anything). Not while the screen probes do: their light takes no AO
-// (stage C), so the AO keeps its own radius for the composite's other uses.
+// Single source of truth for which ambient engine writes B at SampleGI and which composite clone consumes it.
+inline AmbientEngine ActiveAmbientEngine() {
+  if (!g_gi_enabled || !GiOn() || !g_gi_ready.load(std::memory_order_relaxed) ||
+      !g_probes_ready.load(std::memory_order_relaxed))
+    return AmbientEngine::kOff;
+  if (!RrForm(kRrAmbient) || g_ambient_quality.load(std::memory_order_relaxed) < kQualityMedium)
+    return AmbientEngine::kProbesOnly;
+  if (PathTracedActive() && g_path_indirect.load(std::memory_order_relaxed) && ReflectionsWanted())
+    return AmbientEngine::kPathIndirect;
+  return AmbientEngine::kHybridRr;
+}
+
+// True when our ambient pass writes raw occlusion-aware irradiance into B (composite must use Mode::kOurs, no SSAO).
+inline bool CompositeUsesOursClone() {
+  const AmbientEngine engine = ActiveAmbientEngine();
+  return engine == AmbientEngine::kPathIndirect || engine == AmbientEngine::kHybridRr;
+}
+
+// True when DDGI probes light the picture directly (AO adapts its radius to the active cascade spacing).
 inline bool ProbesLight() {
-  return g_gi_enabled && GiOn() && ProbesMode() && !ScreenProbesShown() &&
-         g_gi_ready.load(std::memory_order_relaxed) && g_probes_ready.load(std::memory_order_relaxed) &&
-         g_sky_fitted.load(std::memory_order_relaxed);
+  return ActiveAmbientEngine() == AmbientEngine::kProbesOnly && g_sky_fitted.load(std::memory_order_relaxed);
 }
 
 // The sun our light shines (step 2a): its DeferredLightUniforms' Color (lux) and Direction (toward it), read on the CPU
@@ -509,8 +477,8 @@ struct PipelineInfo {
   bool composite = false;
   ff7r::Binding composite_out{0xFF, 0};  // OutTextureColor UAV (stage 7: direct_light writes SceneColor directly)
   LightLayout composite_direct;          // Composite's own Depth/GBufferA-E/AO/ThinFilm SRVs (same heap as OutTextureColor)
-  uint64_t clone = 0;
-  uint64_t clone_ours = 0;  // GiMode=4: a second clone patched for B as it is (kOurs), bound while the screen probes show
+  uint64_t clone = 0;       // Mode::kProbes: DDGI probes alone (keeps composite AO)
+  uint64_t clone_ours = 0;  // Mode::kOurs: PathIndirect / RR-form per-pixel indirect (occlusion already traced)
   // Stage 6: each clone patched for the specular path too (composite_patch.hpp: SSR's alpha above 1.5 ours, taken whole).
   bool clone_reflects = false, clone_ours_reflects = false;
   // The game's SSR draw (ScreenSpaceReflectionsPS: SSRParams, HZBUvFactorAndInvFactor, HZB and SceneColor): its render

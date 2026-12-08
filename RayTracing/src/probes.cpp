@@ -15,58 +15,37 @@
 #include "kBounceEmissive.h"
 #include "kProbeBlend.h"
 #include "kProbeSample.h"
-#include "kProbeSampleAccumulate.h"
 #include "kProbePixel.h"
 #include "kProbePixel1.h"
-#include "kProbePixel1Accumulate.h"
 #include "kPathIndirectBase.h"
 #include "kPathIndirectSpec.h"
 #include "kPathIndirectChar.h"
-#include "kProbePixelAccumulate.h"
 #include "kProbePixelBegin.h"
 #include "kProbePixelExtra.h"
 #include "kProbePixelExtra1.h"
-#include "kProbePixelTag.h"
-#include "kProbePixelGuided.h"
-#include "kProbePixelGuidedAccumulate.h"
-#include "kProbeGuideBuild.h"
 #include "kProbeFloorUpdate.h"
-#include "kProbeRestirInitial.h"
-#include "kProbeRestirInitial1.h"
-#include "kProbeRestirRemember.h"
-#include "kProbeRestirShade.h"
-#include "kProbeRestirShadeAccumulate.h"
 #include "kProbeTrace.h"
+#ifdef FF7RT_TEST_SHADERS
+#include "kProbePixel1Accumulate.h"
+#include "kProbePixelAccumulate.h"
+#include "kProbePixelTag.h"
+#include "kProbeSampleAccumulate.h"
+#endif
 
 namespace ff7rt::probes {
 namespace {
 
-// probes.hlsl's ProbeConstants (a root CBV, b2), its cascades first.
+// probes_shared.h's ProbeConstants (a root CBV, b2), its cascades first.
 struct CascadeConstants {
-  int32_t origin[3];
-  float spacing;
-  uint32_t first_probe, update_first, update_count, period, phase;
-  int32_t z_shift;  // probes build 9: kZShift's
-  uint32_t padding[2];
+  FF7RT_CASCADE_FIELDS
 };
-static_assert(sizeof(CascadeConstants) == 48, "probes.hlsl's Cascade");
+static_assert(sizeof(CascadeConstants) == 48, "probes_shared.h's Cascade");
 struct ProbeConstants {
-  CascadeConstants cascades[kCascades];
-  float rotation[3][4];
-  float hysteresis;
-  uint32_t rays, updated, probe_flags;
-  float max_distance;
-  float centre[3];  // world, cm: the camera the cascades are placed round
-  float normal_lift, view_lift;
-  uint32_t lamp_count;  // lamps.hlsli's: the lamps at kLamps
-  uint32_t responsive;  // probes build 7: the light given changed lately (every texel at the base hysteresis)
-  float too_near, behind_margin;  // probes build 8: Settings's (cm; spacings)
-  uint32_t bounce_flags;          // bounce_cache.hlsli's kBounceOn
+  FF7RT_PROBE_CONSTANTS_FIELDS(CascadeConstants)
 };
-static_assert(sizeof(ProbeConstants) == 252, "probes.hlsl's ProbeConstants (a 256-byte slot)");
-static_assert(offsetof(ProbeConstants, bounce_flags) == 248, "probes_common.hlsli's bounce_flags");
-constexpr uint32_t kOneBounce = 1, kAllProbes = 2, kShowBehind = 4, kShowOff = 8,
-                   kAdaptive = 16;  // probes.hlsl's probe_flags
+static_assert(sizeof(ProbeConstants) == 252, "probes_shared.h's ProbeConstants (a 256-byte slot)");
+static_assert(offsetof(ProbeConstants, probe_max_distance) == 208, "probes_shared.h's probe_max_distance");
+static_assert(offsetof(ProbeConstants, bounce_flags) == 248, "probes_shared.h's bounce_flags");
 constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped for good (frames in flight use a few)
 
 // The root signature's parameters (probes.hlsl's registers).
@@ -98,9 +77,6 @@ ID3D12PipelineState* g_path_base = nullptr;  // Software-SER pass 1: full-res SH
 ID3D12PipelineState* g_path_spec = nullptr;  // Software-SER pass 2a: compacted direct-lit glossy/mirror specular
 ID3D12PipelineState* g_path_char = nullptr;  // Software-SER pass 2b: compacted characters (2 diff + 1-2 spec)
 ID3D12PipelineState* g_pixel_tag = nullptr;  // tests only (RecordPixelTag)
-// The RR form's guided rays (probes.hlsl, GuideBuild and PixelLight with PIXEL_GUIDED; pixel_guide.hlsli) and their
-// buffer (made for the view rect asked; another rect: a new one, the guides fresh).
-ID3D12PipelineState* g_guide_build = nullptr;
 // The bake's floor (the RR form's PixelLight fits it, probes.hlsl FloorUpdate keeps it; floor.hlsli) and its buffer:
 // 16 bytes, a cell 48 bytes and 64 bytes of sums (floor.hlsli's), kFloorCells of them, followed by the compacted list.
 ID3D12PipelineState* g_floor_update = nullptr;
@@ -108,25 +84,7 @@ ID3D12Resource* g_floor = nullptr;
 std::vector<ID3D12Resource*> g_floor_old;
 uint64_t g_floor_pixels = 0;
 bool g_floor_fresh = false;  // made and not yet zeroed by an update
-constexpr uint32_t kFloorCells = 64 * 64 * 32;  // floor.hlsli's
 constexpr uint64_t kFloorBytes = 16 + uint64_t{kFloorCells} * (48 + 64);
-constexpr uint32_t kPixelExtraGroupsWide = 1024;
-ID3D12PipelineState* g_pixel_guided = nullptr;
-ID3D12PipelineState* g_pixel_guided_accumulate = nullptr;
-ID3D12Resource* g_guide = nullptr;
-std::vector<ID3D12Resource*> g_guide_old;  // kept until Shutdown (a list in flight may use it)
-uint64_t g_guide_bytes = 0;
-uint32_t g_guide_width = 0, g_guide_height = 0;
-// ReSTIR GI (probes.hlsl, RestirInitial, RestirShade, RestirRemember) and its buffer (made for the largest view rect
-// asked: kRestirHeader bytes, then two arrays of 32-byte reservoirs a pixel).
-ID3D12PipelineState* g_restir_initial[2] = {};  // one traced hit, two
-ID3D12PipelineState* g_restir_shade = nullptr;
-ID3D12PipelineState* g_restir_shade_accumulate = nullptr;
-ID3D12PipelineState* g_restir_remember = nullptr;
-ID3D12Resource* g_restir = nullptr;
-std::vector<ID3D12Resource*> g_restir_old;  // made for a smaller view rect: kept until Shutdown (a list in flight may use it)
-uint64_t g_restir_pixels = 0;
-constexpr uint64_t kRestirHeader = 144;
 ID3D12PipelineState* g_sample_accumulate = nullptr;
 ID3D12Resource* g_rays = nullptr;
 ID3D12Resource* g_irradiance = nullptr;
@@ -263,49 +221,32 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_sample = compute::MakePipeline(device, g_root, kProbeSample, sizeof(kProbeSample), "the probes' light", error);
   if (g_sample == nullptr) return false;
   g_pixel = compute::MakePipeline(device, g_root, kProbePixel, sizeof(kProbePixel), "each pixel's own light", error);
-  g_pixel_accumulate = compute::MakePipeline(device, g_root, kProbePixelAccumulate, sizeof(kProbePixelAccumulate),
-                                             "each pixel's own light (tests' form)", error);
   g_pixel1 = compute::MakePipeline(device, g_root, kProbePixel1, sizeof(kProbePixel1), "each pixel's own light, one hit",
                                   error);
-  g_pixel1_accumulate = compute::MakePipeline(device, g_root, kProbePixel1Accumulate, sizeof(kProbePixel1Accumulate),
-                                              "each pixel's own light, one hit (tests' form)", error);
   g_pixel_begin = compute::MakePipeline(device, g_root, kProbePixelBegin, sizeof(kProbePixelBegin),
                                         "each pixel's own light's list start", error);
   g_pixel_extra = compute::MakePipeline(device, g_root, kProbePixelExtra, sizeof(kProbePixelExtra),
                                         "each pixel's own light, compacted extras", error);
   g_pixel_extra1 = compute::MakePipeline(device, g_root, kProbePixelExtra1, sizeof(kProbePixelExtra1),
                                          "each pixel's own light, compacted extras one hit", error);
-  if (g_pixel == nullptr || g_pixel_accumulate == nullptr || g_pixel1 == nullptr || g_pixel1_accumulate == nullptr ||
-      g_pixel_begin == nullptr || g_pixel_extra == nullptr || g_pixel_extra1 == nullptr)
+#ifdef FF7RT_TEST_SHADERS
+  g_pixel_accumulate = compute::MakePipeline(device, g_root, kProbePixelAccumulate, sizeof(kProbePixelAccumulate),
+                                             "each pixel's own light (tests' form)", error);
+  g_pixel1_accumulate = compute::MakePipeline(device, g_root, kProbePixel1Accumulate, sizeof(kProbePixel1Accumulate),
+                                              "each pixel's own light, one hit (tests' form)", error);
+  if (g_pixel_accumulate == nullptr || g_pixel1_accumulate == nullptr) return false;
+#endif
+  if (g_pixel == nullptr || g_pixel1 == nullptr || g_pixel_begin == nullptr || g_pixel_extra == nullptr ||
+      g_pixel_extra1 == nullptr)
     return false;
-  g_guide_build = compute::MakePipeline(device, g_root, kProbeGuideBuild, sizeof(kProbeGuideBuild),
-                                        "the guided rays' guides", error);
-  g_pixel_guided = compute::MakePipeline(device, g_root, kProbePixelGuided, sizeof(kProbePixelGuided),
-                                         "each pixel's own light, guided", error);
-  g_pixel_guided_accumulate = compute::MakePipeline(device, g_root, kProbePixelGuidedAccumulate,
-                                                    sizeof(kProbePixelGuidedAccumulate),
-                                                    "each pixel's own light, guided (tests' form)", error);
-  if (g_guide_build == nullptr || g_pixel_guided == nullptr || g_pixel_guided_accumulate == nullptr) return false;
   g_floor_update = compute::MakePipeline(device, g_root, kProbeFloorUpdate, sizeof(kProbeFloorUpdate),
                                          "the bake's floor's cells", error);
   if (g_floor_update == nullptr) return false;
-  g_restir_initial[0] = compute::MakePipeline(device, g_root, kProbeRestirInitial1, sizeof(kProbeRestirInitial1),
-                                              "ReSTIR GI's samples, one hit", error);
-  g_restir_initial[1] = compute::MakePipeline(device, g_root, kProbeRestirInitial, sizeof(kProbeRestirInitial),
-                                              "ReSTIR GI's samples", error);
-  g_restir_shade = compute::MakePipeline(device, g_root, kProbeRestirShade, sizeof(kProbeRestirShade),
-                                         "ReSTIR GI's shading", error);
-  g_restir_shade_accumulate = compute::MakePipeline(device, g_root, kProbeRestirShadeAccumulate,
-                                                    sizeof(kProbeRestirShadeAccumulate),
-                                                    "ReSTIR GI's shading (tests' form)", error);
-  g_restir_remember = compute::MakePipeline(device, g_root, kProbeRestirRemember, sizeof(kProbeRestirRemember),
-                                            "ReSTIR GI's view kept", error);
-  if (g_restir_initial[0] == nullptr || g_restir_initial[1] == nullptr || g_restir_shade == nullptr ||
-      g_restir_shade_accumulate == nullptr || g_restir_remember == nullptr)
-    return false;
+#ifdef FF7RT_TEST_SHADERS
   g_sample_accumulate = compute::MakePipeline(device, g_root, kProbeSampleAccumulate, sizeof(kProbeSampleAccumulate),
                                               "the probes' light (tests' form)", error);
   if (g_sample_accumulate == nullptr) return false;
+#endif
   g_bounce_clear = compute::MakePipeline(device, g_root, kBounceClear, sizeof(kBounceClear), "the bounce cache's clear",
                                          error);
   g_bounce_begin = compute::MakePipeline(device, g_root, kBounceBegin, sizeof(kBounceBegin), "the bounce cache's start",
@@ -409,9 +350,6 @@ void Shutdown() {
                       static_cast<IUnknown*>(g_pixel_begin), static_cast<IUnknown*>(g_pixel_extra),
                       static_cast<IUnknown*>(g_pixel_extra1), static_cast<IUnknown*>(g_path_base),
                       static_cast<IUnknown*>(g_path_spec), static_cast<IUnknown*>(g_path_char),
-                      static_cast<IUnknown*>(g_restir_initial[0]), static_cast<IUnknown*>(g_restir_initial[1]),
-                      static_cast<IUnknown*>(g_restir_shade), static_cast<IUnknown*>(g_restir_shade_accumulate),
-                      static_cast<IUnknown*>(g_restir_remember), static_cast<IUnknown*>(g_restir),
                       static_cast<IUnknown*>(g_root),
                       static_cast<IUnknown*>(g_rays), static_cast<IUnknown*>(g_irradiance),
                       static_cast<IUnknown*>(g_distance), static_cast<IUnknown*>(g_state),
@@ -420,14 +358,8 @@ void Shutdown() {
     compute::Release(p);
   g_trace = g_blend = g_sample = g_sample_accumulate = g_pixel = g_pixel_accumulate = g_pixel1 = g_pixel1_accumulate =
       g_pixel_begin = g_pixel_extra = g_pixel_extra1 = g_path_base = g_path_spec = g_path_char = nullptr;
-  g_restir_initial[0] = g_restir_initial[1] = g_restir_shade = g_restir_shade_accumulate = g_restir_remember = nullptr;
-  g_restir = nullptr;
   compute::Release(g_pixel_tag);
   g_pixel_tag = nullptr;
-  for (IUnknown* p : {static_cast<IUnknown*>(g_guide_build), static_cast<IUnknown*>(g_pixel_guided),
-                      static_cast<IUnknown*>(g_pixel_guided_accumulate), static_cast<IUnknown*>(g_guide)})
-    compute::Release(p);
-  g_guide_build = g_pixel_guided = g_pixel_guided_accumulate = nullptr;
   for (IUnknown* p : {static_cast<IUnknown*>(g_floor_update), static_cast<IUnknown*>(g_floor)}) compute::Release(p);
   for (IUnknown* p : {static_cast<IUnknown*>(g_bounce_clear), static_cast<IUnknown*>(g_bounce_begin),
                       static_cast<IUnknown*>(g_bounce_list), static_cast<IUnknown*>(g_bounce_update),
@@ -440,14 +372,6 @@ void Shutdown() {
   for (ID3D12Resource* r : g_floor_old) compute::Release(r);
   g_floor_old.clear();
   g_floor_pixels = 0;
-  g_guide = nullptr;
-  for (ID3D12Resource* r : g_guide_old) compute::Release(r);
-  g_guide_old.clear();
-  g_guide_bytes = 0;
-  g_guide_width = g_guide_height = 0;
-  for (ID3D12Resource* r : g_restir_old) compute::Release(r);
-  g_restir_old.clear();
-  g_restir_pixels = 0;
   g_root = nullptr;
   g_rays = g_irradiance = g_distance = g_state = g_constants = g_lamps = g_lamps_video = nullptr;
   g_constants_last = 0;
@@ -563,7 +487,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   k.probe_flags = (settings.one_bounce ? kOneBounce : 0) | (settings.sample_mode == 1 ? kAllProbes : 0) |
                   (settings.sample_mode == 2 ? kShowBehind : 0) | (settings.sample_mode == 3 ? kShowOff : 0) |
                   (settings.adaptive_hysteresis ? kAdaptive : 0);
-  k.max_distance = settings.max_distance;
+  k.probe_max_distance = settings.max_distance;
   memcpy(k.centre, camera, sizeof(k.centre));
   k.normal_lift = settings.normal_lift;
   k.view_lift = settings.view_lift;
@@ -670,12 +594,15 @@ void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, co
 
 void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
+  ID3D12PipelineState* pso = out != 0 ? g_sample_accumulate : g_sample;
+  if (pso == nullptr) return;
   Bind(list, in, g_constants_last, out);
-  list->SetPipelineState(out != 0 ? g_sample_accumulate : g_sample);
+  list->SetPipelineState(pso);
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
 }
 
 void RecordPixelTag(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out) {
+#ifdef FF7RT_TEST_SHADERS
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0 || out == 0) return;
   if (g_pixel_tag == nullptr) {  // tests only: made on first use, released with the others
     ID3D12Device* device = nullptr;
@@ -691,6 +618,11 @@ void RecordPixelTag(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, 
   Bind(list, p, g_constants_last, out);
   list->SetPipelineState(g_pixel_tag);
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+#else
+  (void)list;
+  (void)in;
+  (void)out;
+#endif
 }
 
 void MakeFloor(ID3D12GraphicsCommandList* list, uint64_t pixels = 0) {
@@ -726,39 +658,6 @@ void RecordFloor(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, boo
   compute::UavBarrier(list);
 }
 
-void RecordPixelGuided(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh,
-                       D3D12_GPU_VIRTUAL_ADDRESS out) {
-  if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
-  const uint64_t tiles = uint64_t{(in.width + 15) / 16} * ((in.height + 15) / 16);
-  const uint64_t bytes = 16 + uint64_t{in.width} * in.height * 8 + tiles * 256 * 4;  // 16 x 16 cells a tile
-  if (g_guide == nullptr || g_guide_bytes < bytes) {
-    ID3D12Device* device = nullptr;
-    if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) return;
-    ID3D12Resource* made = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, bytes,
-                                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    device->Release();
-    if (made == nullptr) return;
-    made->SetName(L"FF7RT guided rays' guides");
-    if (g_guide != nullptr) g_guide_old.push_back(g_guide);
-    g_guide = made;
-    g_guide_bytes = bytes;
-    fresh = true;
-  }
-  if (in.width != g_guide_width || in.height != g_guide_height) fresh = true;  // the layout follows the rect
-  g_guide_width = in.width;
-  g_guide_height = in.height;
-  gi::LightInputs p = in;
-  p.rays = 1u | (fresh ? 0x8000u : 0u);
-  const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_guide->GetGPUVirtualAddress();
-  Bind(list, p, g_constants_last, out, buffer);
-  list->SetPipelineState(g_guide_build);
-  list->Dispatch((in.width + 15) / 16, (in.height + 15) / 16, 1);
-  compute::UavBarrier(list);
-  list->SetPipelineState(out != 0 ? g_pixel_guided_accumulate : g_pixel_guided);
-  list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
-  compute::UavBarrier(list);
-}
-
 void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
                       D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t character_rays, uint32_t character_reach,
                       bool with_floor, uint32_t details, void (*before_extra)(void*), void* context,
@@ -785,8 +684,10 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
     list->Dispatch(1, 1, 1);
     compute::UavBarrier(list);
   }
-  list->SetPipelineState(hits <= 1 ? (out != 0 ? g_pixel1_accumulate : g_pixel1)
-                                    : (out != 0 ? g_pixel_accumulate : g_pixel));
+  ID3D12PipelineState* pixel_pso =
+      hits <= 1 ? (out != 0 ? g_pixel1_accumulate : g_pixel1) : (out != 0 ? g_pixel_accumulate : g_pixel);
+  if (pixel_pso == nullptr) return;
+  list->SetPipelineState(pixel_pso);
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
   if (do_split) {
     compute::UavBarrier(list);
@@ -834,42 +735,6 @@ void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   compute::UavBarrier(list);
 }
 
-void RecordRestir(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const RestirSettings& settings,
-                  D3D12_GPU_VIRTUAL_ADDRESS out) {
-  if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
-  const uint64_t pixels = uint64_t{in.width} * in.height;
-  bool fresh = settings.fresh;
-  if (g_restir == nullptr || g_restir_pixels < pixels) {
-    ID3D12Device* device = nullptr;
-    if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) return;
-    ID3D12Resource* made = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kRestirHeader + pixels * 64,
-                                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    device->Release();
-    if (made == nullptr) return;
-    made->SetName(L"FF7RT ReSTIR GI reservoirs");
-    if (g_restir != nullptr) g_restir_old.push_back(g_restir);
-    g_restir = made;
-    g_restir_pixels = pixels;
-    fresh = true;
-  }
-  gi::LightInputs k = in;
-  k.rays = (std::min(settings.spatial, 15u)) | (std::min(settings.m_cap, 63u) << 4) | (fresh ? 0x400u : 0u) |
-           (settings.permute ? 0u : 0x800u);
-  const D3D12_GPU_VIRTUAL_ADDRESS buffer = g_restir->GetGPUVirtualAddress();
-  Bind(list, k, g_constants_last, 0, buffer);
-  list->SetPipelineState(g_restir_initial[settings.hits <= 1 ? 0 : 1]);
-  list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
-  compute::UavBarrier(list);
-  Bind(list, k, g_constants_last, out, buffer);
-  list->SetPipelineState(out != 0 ? g_restir_shade_accumulate : g_restir_shade);
-  list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
-  compute::UavBarrier(list);
-  list->SetPipelineState(g_restir_remember);
-  list->Dispatch(1, 1, 1);
-  compute::UavBarrier(list);
-}
-
-ID3D12Resource* RestirBuffer() { return g_restir; }
 ID3D12Resource* FloorBuffer() { return g_floor; }
 
 ID3D12RootSignature* RootSignature() { return g_root; }

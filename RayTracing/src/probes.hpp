@@ -14,10 +14,10 @@
 
 #include "gi.hpp"
 #include "lamps.hpp"
+#include "probes_shared.h"
 
 namespace ff7rt::probes {
 
-constexpr uint32_t kCascades = 3;
 constexpr int kDims[3] = {32, 32, 16};  // probes across, across, up (probes.hlsl's kDims, the same)
 constexpr uint32_t kProbesPerCascade = static_cast<uint32_t>(kDims[0] * kDims[1] * kDims[2]);
 constexpr uint32_t kProbes = kCascades * kProbesPerCascade;
@@ -40,19 +40,10 @@ inline void CascadesForAo(float spacings[kCascades], float reach[3], float z_shi
   }
   for (int a = 0; a < 3; ++a) reach[a] = static_cast<float>(kDims[a] / 2 - 2);
 }
-constexpr uint32_t kIrradianceBytes = 8 * 8 * 8, kDistanceBytes = 16 * 16 * 4, kStateBytes = 32, kRayBytes = 16;
-constexpr uint32_t kMomentsBytes = 6 * 6 * 16;  // probes build 7: a probe's texels at full precision, their moments
-constexpr uint32_t kMaxRays = 256;
-// The bounce cache (bounce_cache.hlsli, docs/plan.md "The indoor cost"): its slots (the shader's kBounceSlots), in the
-// probes' state buffer after their states: a key, the frame last asked, a point and normal, the light and the next
-// light (half4 each) and a list entry a slot, then the list's count.
-constexpr uint32_t kBounceSlots = 1u << 20;
+constexpr uint32_t kRayBytes = 16;
 // Existing offsets kBounceKeysAt..kBounceClockAt stay at [0 .. slots*44+16); kBounceEmissiveAt (+slots*8 = +8 MB)
 // sits right after for screen-to-world emissive GI & reflection injection.
 constexpr uint64_t kBounceBytes = uint64_t{kBounceSlots} * (4 + 4 + 16 + 8 + 8 + 4) + 16 + uint64_t{kBounceSlots} * 8;
-// A probe's rays that never turn, after its turned ones: its state's alone (on or off, its move), so a still scene
-// answers it the same way every update (probes.hlsl; session 38's pulsing probe at the market).
-constexpr uint32_t kFixedRays = 32;
 
 // The defaults are tests/probes_test.cpp's on Kalm (docs/plan.md, stage 5, "The probes offline"): 64 rays pass every
 // check at 0.81 ms (128: 1.31 ms, the same light, less noise that nothing needed); the lift mostly along the normal
@@ -181,28 +172,10 @@ void RecordFloor(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, boo
 // The floor's buffer (the tests' reads), or null.
 ID3D12Resource* FloorBuffer();
 
-// ReSTIR GI for the RR form's ambient light (docs/plan.md, stage 6, "ReSTIR GI for the RR form"; probes.hlsl,
-// RestirInitial, RestirShade): each pixel's ray as RecordPixelLight's, its sample kept in a reservoir, reused from the
-// last frame (temporal, its pixel permuted each frame) and from `spatial` neighbours (a visibility ray each), shaded
-// into B (or float4(E / pi, 1) added into `out`, the tests'). `m_cap` 0: no temporal reuse; `fresh`: none this frame.
-struct RestirSettings {
-  uint32_t hits = 1, spatial = 2, m_cap = 8;
-  bool fresh = false, permute = true;
-};
-void RecordRestir(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const RestirSettings& settings,
-                  D3D12_GPU_VIRTUAL_ADDRESS out = 0);
-// The RR form's ambient light with guided rays (docs/plan.md, stage 6, "Rays guided by the last frame's rays";
-// probes.hlsl, GuideBuild, PixelLight with PIXEL_GUIDED): each pixel's one ray (two traced hits) drawn from the cosine
-// lobe or its tile's guide, made from the last frame's rays; `fresh`: no guide this frame (the add-on's first frame
-// after one without). Into B, or float4(E / pi, 1) added into `out` (the tests').
-void RecordPixelGuided(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh,
-                       D3D12_GPU_VIRTUAL_ADDRESS out = 0);
 // Tests only: each pixel's one ray (PixelLight's, two traced hits) with what its light was, float4 a pixel written into
 // `out`: the light's luminance, the largest term's kind (0 sun, 1 lamps, 2 sky, 3 the cascades) + 4 x its hit, that
 // term's luminance, for the lamps the brightest lamp's distance (cm).
 void RecordPixelTag(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out);
-// The reservoirs' buffer (the tests' reads: kRestirAt's 144 bytes, then the two arrays of 32-byte reservoirs), or null.
-ID3D12Resource* RestirBuffer();
 
 ID3D12RootSignature* RootSignature();
 // A pass of another module's on the probes' root signature (src/screen_probes.cpp): everything the probes' passes bind,

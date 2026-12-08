@@ -19,7 +19,6 @@
 #include "gi_scene.hpp"
 #include "lamps.hpp"
 #include "probes.hpp"
-#include "screen_probes.hpp"
 
 namespace ff7rt::probes_test {
 
@@ -47,12 +46,6 @@ inline void WritePfm(const std::string& path, uint32_t width, uint32_t height, c
 struct Tile {
   bool valid = false;
   double ratio = 0, reference = 0;
-};
-
-struct ScreenSteadiness {
-  double noise_median = 0, noise_p90 = 0, drift_median = 0, drift_p90 = 0;
-  double noise_by_tile[4] = {};
-  std::vector<float> mean;
 };
 
 struct Fitting {
@@ -98,9 +91,6 @@ struct Context {
   uint32_t lamp_copies = 1;
   bool gather = false;
   int gather_hits = 1;
-  uint32_t screen_frames = 0;
-  bool screen_diagnosis = false;
-  std::string screen_dump;
   uint32_t floor_frames = 0;
   uint32_t floor_reach = 3;
   uint32_t floor_character_rays = 0;
@@ -116,11 +106,6 @@ struct Context {
   std::string flares_only;
   uint32_t character_rays = 4;
   uint32_t character_reach = 0;
-  uint32_t restir_frames = 0;
-  uint32_t restir_long = 0;
-  uint32_t restir_trace = 0;
-  std::string restir_dump;
-  uint32_t guided_frames = 0;
   std::string reflections;
   std::string rr_frames;
   uint32_t rr_frame_count = 0;
@@ -130,7 +115,6 @@ struct Context {
   uint32_t rr_reflect_reach = 3;
   uint32_t rr_reflect_rays = 3;
   uint32_t rr_glossy_form = 0;
-  bool& screen_along;
   const std::vector<std::pair<float, uint32_t>>& rr_fake_motion;
   std::string sword_test;
   std::string emissive_test;
@@ -161,12 +145,6 @@ struct Context {
   std::function<std::vector<float>()> gather_raw;
   std::function<std::vector<float>(const std::vector<float>&)> place_gathered;
   std::function<std::vector<float>()> gather_light;
-  std::function<ff7rt::screen_probes::Settings()> screen_settings;
-  std::function<ScreenSteadiness(uint32_t, const std::vector<uint8_t>&, const std::string&)> screen_steadiness;
-  std::function<void(const char*, const ScreenSteadiness&)> screen_noise_by_tile;
-  std::function<void(uint32_t)> screen_cost;
-  std::function<std::vector<float>(uint32_t)> screen_light;
-  std::function<double(const std::vector<float>&, const std::vector<uint8_t>&)> fallback_share;
   std::function<std::vector<Tile>(const std::vector<float>&, const std::vector<float>&, const std::vector<uint8_t>*)>
       tiles_of;
   std::function<void(const char*, const std::vector<std::vector<float>>&)> independence;

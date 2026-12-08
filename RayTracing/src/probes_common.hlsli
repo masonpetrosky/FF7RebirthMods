@@ -1,12 +1,12 @@
-// What stage 5's probes' passes share (src/probes.hlsl) with the screen probes' (src/screen_probes.hlsl): the
-// bindings of the probes' root signature (src/probes.cpp), their constants, a probe's state and maps, and the
-// cascades' irradiance at a point (ProbesIrradiance: at the pixels with the behind sums when PROBE_SAMPLE or
-// PIXEL_SAMPLING is set, else every probe in one sum, as at the probes' own rays' hits).
+// What the probes, reflections, water, and PathIndirect shaders share (src/probes.hlsl, src/path_indirect.hlsl,
+// src/reflections.hlsl, src/water_reflect.hlsl): the bindings of the probes' root signature (src/probes.cpp),
+// their constants, a probe's state and maps, and the cascades' irradiance at a point.
 // SPDX-License-Identifier: MIT
 
 #ifndef FF7RT_PROBES_COMMON_HLSLI
 #define FF7RT_PROBES_COMMON_HLSLI
 
+#include "probes_shared.h"
 #include "view_layout.h"
 #include "sky_level.hlsli"
 
@@ -26,10 +26,10 @@ ByteAddressBuffer LampsIn : register(t12);     // lamps.hlsli's: the game's lamp
 #if BOUNCE_EMISSIVE
 Texture2D<float2> Velocity : register(t13);
 #endif
-#if ACCUMULATE || PROBE_PATH_INDIRECT || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR
+#if ACCUMULATE || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR
 RWByteAddressBuffer Out : register(u1);      // float4 a pixel of the view rect, out_pitch pixels a row (or reflections buffer)
 #endif
-#if !ACCUMULATE && (PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_RESTIR_SHADE || PROBE_PATH_INDIRECT || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || BOUNCE_EMISSIVE)
+#if !ACCUMULATE && (PROBE_SAMPLE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || BOUNCE_EMISSIVE)
 RWTexture2D<float4> EnvironmentIrradianceB : register(u0);
 #endif
 RWByteAddressBuffer Rays : register(u4);        // the updated probes' rays: float4 (radiance, signed distance)
@@ -46,34 +46,12 @@ cbuffer Constants : register(b0, space99) {  // src/gi.cpp, LightInputs
 #include "light_constants.hlsli"
 };
 
-// A cascade (src/probes.cpp, ProbeConstants).
+// A cascade and ProbeConstants (shared layout in probes_shared.h).
 struct Cascade {
-  int3 origin;        // its lattice's first cell, world (cells of `spacing`)
-  float spacing;      // cm
-  uint first_probe;   // its probes' first index in the buffers
-  uint update_first;  // its first entry in this frame's updates
-  uint update_count;  // its probes updated this frame
-  uint period;        // a probe updates on the frames its index modulo `period` is `phase`
-  uint phase;
-  int z_shift;        // probes build 9: its lattice stands this many cells higher than centred on the camera's cell
-  uint2 padding;
+  FF7RT_CASCADE_FIELDS
 };
 cbuffer ProbeConstants : register(b2) {
-  Cascade cascades[3];
-  float4 rotation[3];         // the frame's turn of the rays (rows)
-  float hysteresis;           // a texel's share of its previous value
-  uint rays;                  // a probe's rays an update
-  uint updated;               // probes updated this frame, every cascade
-  uint probe_flags;           // kOneBounce, for the tests
-  float probe_max_distance;   // cm: a probe ray's end
-  float3 centre;              // world, cm: the point the cascades are placed round (the camera's), their fades'
-  float normal_lift;          // spacings: a point's lift off its surface for its probes' visibility, along its normal
-  float view_lift;            // and toward the camera (or a ray's start)
-  uint lamp_count;            // lamps.hlsli's: the lamps in LampsIn
-  uint responsive;            // probes build 7: the light given changed lately: every texel takes the base hysteresis
-  float too_near;             // probes build 8, cm: a probe still this near a front face is off
-  float behind_margin;        // probes build 8, spacings: behind a point's flat surface past this (the pixels' sampling)
-  uint bounce_flags;          // bounce_cache.hlsli's kBounceOn: the bounce cache in the RR form's rays
+  FF7RT_PROBE_CONSTANTS_FIELDS(Cascade)
 };
 
 #include "alpha.hlsli"
@@ -84,15 +62,8 @@ cbuffer ProbeConstants : register(b2) {
 #include "lamps.hlsli"
 
 static const int3 kDims = int3(32, 32, 16);
-static const uint kCascades = 3;
-static const uint kIrradianceSide = 8, kIrradianceInside = 6;  // texels: with a texel of border, inside it
-static const uint kDistanceSide = 16, kDistanceInside = 14;
-static const uint kIrradianceBytes = kIrradianceSide * kIrradianceSide * 8;
 // Every probe's irradiance map (probes.hpp's kProbes of them), then each probe's texels' moments.
 static const uint kTexelMoments = kCascades * uint(kDims.x * kDims.y * kDims.z) * kIrradianceBytes;
-static const uint kMomentsBytes = 6 * 6 * 16;
-static const uint kDistanceBytes = kDistanceSide * kDistanceSide * 4;
-static const uint kStateBytes = 32;
 static const uint kStatic = 0x02;           // InstanceMask bit of the environment alone (draws.hpp)
 static const uint kDynamic = 0x04;          // InstanceMask bit of the characters and props alone (draws.hpp)
 static const uint kActive = 1, kLit = 2;    // a probe's flags: not in geometry; blended since it took its cell
@@ -100,7 +71,6 @@ static const uint kActive = 1, kLit = 2;    // a probe's flags: not in geometry;
 // or a change of its colour is recent); Blend then takes the update as a change of light (the base hysteresis), and
 // the state it writes comes back without it.
 static const uint kLampMarked = 4;
-static const uint kOneBounce = 1;           // probe_flags: the probes' own light left out at their hits (a test)
 // Probes build 7 (docs/plan.md): each irradiance texel's hysteresis from its own updates (probe_flags kAdaptive).
 // Per interior texel two running means of d, an update's relative difference from the texel before it: v, of d^2 by
 // 0.9 (the updates' spread), and m, of d by 0.8 (a change that lasts shows in it within a few updates, the noise
@@ -114,14 +84,11 @@ static const uint kOneBounce = 1;           // probe_flags: the probes' own ligh
 // the texel at full precision (a half float cannot take the small steps a slow average makes: they rounded away and a
 // texel stalled short of a change), then v and m as halves; the half map is written from it for the pixels to read.
 // No jump damping with it (the long average takes a rare bright ray).
-static const uint kAdaptive = 16;
 static const float kNoiseTarget = 0.008, kMaxHysteresis = 0.999, kSpreadFloor = 0.0025;
 static const uint kLearnUpdates = 33;
 static const float kDistanceCap = 4;        // spacings: farther is all the same to a probe's 8 neighbours' points
 static const float kMinFrontFace = 0.2;     // spacings: a probe nearer a surface than this moves off it
 static const float kMaxOffset = 0.45;       // spacings: a probe's furthest move from its cell
-static const uint kMaxRays = 256;
-static const uint kFixedRays = 32;          // a probe's rays that never turn, its state's (probes.hpp)
 static const uint kRelocateUpdates = 8;     // a probe moves during its first updates in its cell, then stays put
 static const float kMaxIrradiance = 60000;  // nits: the maps' half floats end at 65,504 (an infinity would stay)
 
@@ -238,7 +205,6 @@ struct CascadeSums {
 // probe. probe_flags (the tests' key in game): kAllProbes, DDGI's every probe; kShowBehind, the share of the weight
 // behind as a grey of kShowLevel.
 static const float kFrontShare = 0.25;
-static const uint kAllProbes = 2, kShowBehind = 4, kShowOff = 8;
 
 // `visibility` false (tests: a cheaper lookup at a ray's hit, dropped): no Chebyshev test, the distance maps unread.
 // `free_space` true (GatherRayAt's reach endpoint): `world` is at the end of an open ray along `n` (with `v = -n`), not
@@ -343,7 +309,7 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
     const float3 trilinear = lerp(1 - alpha, alpha, float3(corner));
     weight *= trilinear.x * trilinear.y * trilinear.z;
     const float3 root = sqrt(max(SampleIrradiance(index, n), 0));
-#if PROBE_SAMPLE || PIXEL_SAMPLING  // the pixels' sampling: the two sums, behind by the flat normal
+#if PROBE_SAMPLE  // the pixels' sampling: the two sums, behind by the flat normal
     if (dot(probe - world, plane) < -behind_margin * c.spacing) {
       sum_behind += weight * root;
       weights_behind += weight;
@@ -388,7 +354,7 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3
     if (edge < 0.5) continue;
     if (!blend) edge = 2.5;  // its whole share: the next cascade not read
     const CascadeSums r = CascadeIrradiance(ci, world, n, v, plane, visibility, free_space, ray_t);
-#if PROBE_SAMPLE || PIXEL_SAMPLING
+#if PROBE_SAMPLE
     const float all = r.front_weights + r.behind_weights;
     const float keep = (probe_flags & kAllProbes) != 0 || !(all > 0)
                            ? 1
@@ -777,7 +743,7 @@ uint NthSetBit(uint4 bits, uint k) {
 // The bounce cache (bounce_cache.hlsli) in the RR form's diffuse rays (PixelLight, PixelLightExtra, PathIndirect) and
 // its own update. Excluded from reflections (REFLECT_RR / REFLECT_RR_CHAR and PathIndirect's glossy specular rays):
 // reflecting slowly updating voxel cells on glossy floors/stairs caused slow boiling.
-#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_PATH_INDIRECT || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || BOUNCE_UPDATE) && !GATHER_TAG && !TRACE_PARTS
+#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || BOUNCE_UPDATE) && !GATHER_TAG
 #define BOUNCE_CACHE 1
 #endif
 #if BOUNCE_CACHE || BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST || BOUNCE_EMISSIVE || BOUNCE_EMISSIVE_READ
@@ -1102,20 +1068,6 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     // environment as before and the characters and props within kNearShadow apart (the whole ray against them cost
     // 0.35 ms on 8760).
     const uint shadow_mask = h == 0 && !env_hit ? first_mask : kStatic;
-#if TRACE_PARTS
-    // Tests only (screen_probes.cpp's trace_skip; the light's parts timed one by one): samples_pitch's bits 28-31 skip
-    // the cascades' lookup (1), the lamps (2), the sun's shadow ray (4: the sun unshadowed), the albedo's read (8: 0.5).
-    const uint skip = samples_pitch >> 28;
-    normal = HitNormal(query, ray.Direction);
-    albedo = (skip & 8) != 0 ? 0.5
-                             : HitAlbedo(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
-                                         query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics());
-    const float facing = dot(normal, to_sun);
-    float3 sun = 0;
-    if (facing > 0 && ((skip & 4) != 0 || SunSeen(hit, normal, bias, shadow_mask))) sun = sun_color * (facing / kPi);
-    bool marked = false;
-    const float3 lamps = (skip & 2) != 0 ? 0 : LampsOverPi(hit, normal, bias, shadow_mask, pre, marked);
-#else
     normal = HitNormal(query, ray.Direction);
     albedo = HitMaterialFast(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
                              query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), hit_base,
@@ -1131,7 +1083,6 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     const float3 lamps = (diag_skip & 2u) != 0 ? 0 : LampsOverPi(hit, normal, bias, shadow_mask, pre, marked);
 #else
     const float3 lamps = (diag_skip & 2u) != 0 ? 0 : LampsOverPiStochastic(hit, normal, bias, kStatic, pre, state);
-#endif
 #endif
     radiance += weight * albedo * (sun + lamps);
     if (h == 0 && emissive_cap > 0 && !env_hit) {
@@ -1172,12 +1123,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       // The finest cascade that holds the hit alone, no fade into the next (2026-11-23, docs/plan.md "Trace's parts"):
       // as near the reference or nearer (the market's covered places 1.027x against 1.032x with two traced hits,
       // 1.078x against 1.100x with one), 0.03-0.04 ms a pass cheaper, its seam a frame below the cascades' own steps.
-#if TRACE_PARTS
-      // Bits 26-27 (tests): the lookup without its visibility test (26), with the fade between two cascades (27).
-      if ((probe_flags & kOneBounce) == 0 && (skip & 1) == 0)
-        ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, (samples_pitch & 0x4000000u) == 0,
-                         (samples_pitch & 0x8000000u) != 0);
-#elif GATHER_TAG
+#if GATHER_TAG
       if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0)
         ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false);
 #else

@@ -10,6 +10,11 @@
 
 #include "common/addon.hpp"
 
+extern "C" __declspec(dllexport) const char* NAME = "FF7 Rebirth Ray Tracing";
+extern "C" __declspec(dllexport) const char* DESCRIPTION =
+    "Ray-traced and path-traced lighting (direct light, shadows, indirect GI, reflections, water) for FINAL FANTASY VII "
+    "REBIRTH.";
+
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
   return ff7r::PartsMain(module, reason, reserved, {&ff7r::parts::kRayTracing});
 }

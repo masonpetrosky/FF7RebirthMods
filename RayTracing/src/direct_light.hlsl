@@ -38,44 +38,13 @@ cbuffer View : register(b1) {
   float4 ViewRows[FF7RT_VIEW_ROWS];
 };
 
+#include "direct_light_shared.h"
+
 cbuffer Constants : register(b0, space99) {
-  float normal_bias;           // [0] cm
-  float normal_scale;          // [1] per cm of distance from camera
-  float light_bias;            // [2] cm
-  float hair_bias;             // [3] cm
-  uint alpha_records;          // [4]
-  uint alpha_uv_slots;         // [5]
-  uint alpha_mask_slots;       // [6]
-  uint flags;                  // [7] kFlag*
-  uint frame;                  // [8] View_StateFrameIndex
-  uint lamp_count;             // [9] lamps in LampsIn
-  uint di_candidates;          // [10] RIS candidate count (8)
-  uint width;                  // [11] buffer row pitch in pixels
-  uint height;                 // [12] buffer height in pixels
-  uint history_stride_bytes;   // [13] byte size of one ping-pong history slot
-  float di_m_cap;              // [14] temporal M cap (20)
-  float lamp_clearance;        // [15] cm stopped short of lamp source (25)
-  float pre_exposure;          // [16] View_PreExposure
-  uint prev_lamp_count;        // [17] entries in LampRemap
-  uint test_accumulate;        // [18] TEST_OUT: 1 to add into TestOut, 0 to overwrite
-  uint pad0;                   // [19]
-  float4 sun_rows[7];          // [20..47] sun's DeferredLightUniforms (112 B)
+  FF7RT_DIRECT_LIGHT_CONSTANTS_FIELDS
 };
 
-static const uint kFlagSoftLamp = 1u << 0;
-static const uint kFlagSoftSun = 1u << 1;
-static const uint kFlagTemporal = 1u << 2;
-static const uint kFlagVelocity = 1u << 3;
-static const uint kFlagRemap = 1u << 4;
-static const uint kFlagHasSun = 1u << 5;
-static const uint kFlagFresh = 1u << 6;
-static const uint kFlagNoPermute = 1u << 7;
-static const uint kFlagSunOnly = 1u << 8;
-static const uint kFlagNoSsao = 1u << 9;
-static const uint kFlagNoGlossyRis = 1u << 10;
-
 static const uint kCasters = 0x01;
-static const uint kHistoryEntryBytes = 20;
 
 #include "alpha.hlsli"
 #include "scene_rays.hlsli"

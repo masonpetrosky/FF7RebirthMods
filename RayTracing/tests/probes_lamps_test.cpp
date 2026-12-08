@@ -43,9 +43,6 @@ int RunProbesLampChecks(Context& ctx) {
   const uint32_t lamp_copies = ctx.lamp_copies;
   const bool gather = ctx.gather;
   const int gather_hits = ctx.gather_hits;
-  const uint32_t screen_frames = ctx.screen_frames;
-  const bool screen_diagnosis = ctx.screen_diagnosis;
-  const auto& screen_dump = ctx.screen_dump;
   const auto& fits = ctx.fits;
   const char* const argv2 = ctx.argv2;
   const auto& gbuffer_c = ctx.gbuffer_c;
@@ -64,12 +61,6 @@ int RunProbesLampChecks(Context& ctx) {
   const auto& gather_raw = ctx.gather_raw;
   const auto& place_gathered = ctx.place_gathered;
   const auto& gather_light = ctx.gather_light;
-  const auto& screen_settings = ctx.screen_settings;
-  const auto& screen_steadiness = ctx.screen_steadiness;
-  const auto& screen_noise_by_tile = ctx.screen_noise_by_tile;
-  const auto& screen_cost = ctx.screen_cost;
-  const auto& screen_light = ctx.screen_light;
-  const auto& fallback_share = ctx.fallback_share;
   const auto& tiles_of = ctx.tiles_of;
   const auto& independence = ctx.independence;
   const auto& fitting_report = ctx.fitting_report;
@@ -84,11 +75,10 @@ int RunProbesLampChecks(Context& ctx) {
   (void)frame; (void)lamp_address; (void)lamp_count; (void)ref_lamp_address; (void)ref_lamp_count; (void)gbuffer_c_address;
   (void)out; (void)zeros; (void)ao_out; (void)paths_pso; (void)paths_one_pso; (void)test_root; (void)error;
   (void)gbv; (void)images; (void)lamps_dir; (void)lamp_copies; (void)gather; (void)gather_hits;
-  (void)screen_frames; (void)screen_diagnosis; (void)screen_dump;
   (void)fits; (void)argv2; (void)gbuffer_c; (void)ssr_capture; (void)view; (void)ref; (void)ref_one; (void)light; (void)one_light;
   (void)day_lamps; (void)load_lamps; (void)update; (void)sample_light; (void)probe_census; (void)run_reference;
-  (void)gather_raw; (void)place_gathered; (void)gather_light; (void)screen_settings; (void)screen_steadiness; (void)screen_noise_by_tile;
-  (void)screen_cost; (void)screen_light; (void)fallback_share; (void)tiles_of; (void)independence;
+  (void)gather_raw; (void)place_gathered; (void)gather_light;
+  (void)tiles_of; (void)independence;
   (void)fitting_report; (void)against_gather; (void)as_composite; (void)ao_converged; (void)pso; (void)bind_test;
   (void)finish;
     // Kalm's lamps from its light draws' uniforms.
@@ -329,24 +319,6 @@ int RunProbesLampChecks(Context& ctx) {
       night_report("the screen probes' step 1, the light gathered at the pixels, the probes for the later bounces",
                    night_gathered, false);
       eye_report(" (step 1, gathered at the pixels)", night_gathered);
-      if (screen_frames > 0) {
-        const std::vector<float> night_screen = screen_light(screen_frames);
-        night_report("the screen probes' stage A, converged", night_screen, false);
-        eye_report(" (the screen probes' stage A)", night_screen);
-        against_gather("at night, the screen probes' stage A", night_screen, night_raw);
-        std::printf("  at night, the screen probes' stage A: the cascades took %.2f%% of the pixel frames on the "
-                    "lamp-lit tiles, %.2f%% on all\n",
-                    100 * fallback_share(night_screen, lamp_lit), 100 * fallback_share(night_screen, {}));
-        const ScreenSteadiness st = screen_steadiness(160, lamp_lit, "night");
-        std::printf("  at night, the screen probes' stage B on the lamp-lit tiles, the temporal filter on: each pixel's "
-                    "light's deviation over its mean over 32 frames %.4f at the median, %.4f at the 90th percentile; "
-                    "over 32 samples 8 frames apart (the drift) %.4f, %.4f\n",
-                    st.noise_median, st.noise_p90, st.drift_median, st.drift_p90);
-        screen_noise_by_tile("  at night, the screen probes' stage B on the lamp-lit tiles", st);
-        night_report("the screen probes' stage B, its light over those samples", st.mean, false);
-        night_report("the screen probes' stage A again after those frames (the probes as they then stood)",
-                     screen_light(screen_frames), false);
-      }
     }
     // The drift at night (reported; build 6's measure, session 41's slow waves): 32 samples 8 frames apart of the
     // add-on's schedule with the view still, each pixel's light's std over its mean, on the lamp-lit tiles' pixels the

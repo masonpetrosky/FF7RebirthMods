@@ -163,7 +163,6 @@
 #include "probes_test.hpp"
 #include "reflections.hpp"
 #include "screen_pass.hpp"
-#include "screen_probes.hpp"
 #include "view_layout.h"
 
 namespace {
@@ -175,7 +174,6 @@ using ff7rt::probes_test::kStep;
 using ff7rt::probes_test::kTileFloor;
 using ff7rt::probes_test::Luminance;
 using ff7rt::probes_test::Percentile;
-using ff7rt::probes_test::ScreenSteadiness;
 using ff7rt::probes_test::Tile;
 using ff7rt::probes_test::WritePfm;
 
@@ -212,9 +210,8 @@ int main(int argc, char** argv) {
   bool gone_live = false;
   bool adaptive = ff7rt::probes::Settings{}.adaptive_hysteresis;  // --fixed-hysteresis: build 6's
   bool one_bounce_diagnosis = false;  // --one-bounce-diagnosis: probes build 7's checks with one bounce (a diagnosis)
-  bool gather = false;  // --gather: the screen probes' brief's step 1, reported beside the probes' own light
+  bool gather = false;  // --gather: step 1, reported beside the probes' own light
   int gather_hits = 1;  // --gather-hits 2: a bounce more traced before the probes take the rest
-  uint32_t screen_frames = 0;  // --screen-probes N: the screen probes' stage A over N frames (needs --gather)
   // --pixel-light N: the RR form of the ambient light ("Every effect as NVIDIA intends", docs/plan.md, stage 6): each
   // pixel's own ray a frame (probes.hlsl, PixelLight) over N frames against the reference, then its independence.
   uint32_t pixel_frames = 0;
@@ -227,17 +224,6 @@ int main(int argc, char** argv) {
   // mean light over the next 32 frames against its level once settled without them (docs/plan.md "The indoor cost",
   // check 3). The lamps back on after.
   bool pixel_lag = false;
-  // --restir N: ReSTIR GI for the RR form's ambient light (docs/plan.md, stage 6, "ReSTIR GI for the RR form"), its
-  // steps over N frames each (no reuse, temporal, temporal and spatial, without the permutation), against the RR form.
-  uint32_t restir_frames = 0;
-  // --restir-long N: instead of the steps, step A and step C as the game runs them: N frames from a fresh buffer, then
-  // 32 more on the same history (the game's halos round its lamps grew over hundreds of frames, session 52); with
-  // --restir-dump <prefix> the first of those 32 frames as <prefix>_<step>.pfm.
-  uint32_t restir_long = 0;
-  // --restir-trace N: step C from a fresh buffer, frame by frame up to N: the first frame where a reservoir's light x W
-  // passes 1e6 and its pixel, then the run again with that pixel's reservoirs (after the temporal step, after the
-  // spatial) over the 40 frames before it.
-  uint32_t restir_trace = 0;
   // --pixel-tag N: what the RR form's fireflies are (docs/plan.md, stage 6, session 53): each pixel's one ray (two
   // traced hits) over N frames for each pixel's mean, then the same frames again: a pixel past 10x its 64 px tile's mean
   // is a flare, counted by what brought most of its light (the sun, the lamps, the sky, the cascades; the hit) and for
@@ -257,11 +243,6 @@ int main(int argc, char** argv) {
   uint32_t character_flares = 0;
   // --flares-only a,b,...: the variants of --character-flares by their files' names alone (build 49's measurements).
   std::string flares_only;
-  // --guided N: the RR form's guided rays (docs/plan.md, stage 6, "Rays guided by the last frame's rays") against the
-  // plain rays, two traced hits: over N frames against the reference (check 1), then 64 frames after 16 for the guides:
-  // each frame's noise (check 2), the light the flares carry (a pixel frame past 10x its tile's mean), the noise's
-  // correlations (check 3), and the cost (check 4).
-  uint32_t guided_frames = 0;
   // --bake: the game's bake (B after SampleGI, as the capture holds it) over the path-traced reference (pre-exposed),
   // per 64 px tile at the reference's pixels: what light the bake holds that the reference's scene does not (session 50:
   // 3.60x in the lamp-lit hall; the lamps off screen, docs/plan.md, stage 6, "The lamps off screen").
@@ -275,21 +256,8 @@ int main(int argc, char** argv) {
   // --floor-details: the detail pixels as the characters in the --floor runs (1); --floor-details-mask: and B shows
   // which pixels (1000 a detail pixel, 500 a character's, 0 the rest: 3).
   uint32_t floor_details = 0, floor_first_dynamic = 0, contact_frames = 0;
-  uint32_t character_rays = 4;  // --character-rays N: the third mode of --guided, plain rays with N on the characters
-  uint32_t character_reach = 0;  // --character-reach CODE: a fourth mode, the characters' far field from the cascades
-  std::string restir_dump;
-  float screen_plane = 0;      // --screen-plane X: their plane tolerance's share of the distance (0: the default)
-  bool screen_filter = true;   // --screen-no-filter: their harmonics not averaged with their neighbours'
-  bool screen_adaptive = true; // --screen-no-adaptive: no adaptive probes
-  bool screen_fixed_placing = false, screen_fixed_rays = false;  // --screen-fixed-placing, --screen-fixed-rays (stage B)
-  uint32_t screen_rays = 64;  // --screen-rays 32: half the rays a probe (stage B, the cost)
-  uint32_t screen_cap = 0;     // --screen-cap 0-3: the temporal filter's outlier cap, 3, 4, 6 spreads or none
-  bool screen_filter_adaptive = true;  // --screen-no-adaptive-filter: the adaptive probes not filtered
-  int screen_trace_skip = -1;  // --screen-trace-skip 0-15: the rays' pass with parts skipped (screen_probes.hpp)
-  uint32_t screen_hit_lookup = 0;  // --screen-hit-lookup 0-3 (with --screen-trace-skip 0): screen_probes.hpp
-  bool screen_diagnosis = false;  // --screen-scroll-floor: the screen probes' scroll measure's floor (a diagnosis)
-  uint32_t screen_frame_base = 0;  // --screen-frame-base N: the screen probes' stage A and B frames from N on (another draw)
-  std::string screen_dump;  // --screen-noise-dump <prefix>: stage B's noise a pixel beside the history, by day and at night
+  uint32_t character_rays = 4;  // --character-rays N: rays on the characters
+  uint32_t character_reach = 0;  // --character-reach CODE: the characters' far field from the cascades
   std::string specular_reference;  // --specular-reference <prefix>: stage 6's reference alone (the test ends after)
   std::string reflections;  // --reflections <prefix>: stage 6's reflections offline, written for the comparison
   std::string sword_test;   // --sword-test <prefix>: RR reflections on characters & metallic sword (ends after)
@@ -306,7 +274,6 @@ int main(int argc, char** argv) {
   // --rr-fake-motion <pixels>[:<frames>][,<pixels>:<frames>...]: motion vectors bound, every pixel moving that far, for
   // that many written frames in turn (the warming and the frames past the schedule's end: its last entry)
   std::vector<std::pair<float, uint32_t>> rr_fake_motion;
-  bool screen_along = false;  // the screen probes' light toward the reflection (set by --reflections' step A)
   // --sky <r> <g> <b>: the sky (nits) seeded in place of the calibration's, e.g. one the add-on fitted to the bake in
   // game (its ini's LastSky): the views' calibration finds no votes, and the default first sky is midday's.
   float sky_given[3] = {};
@@ -361,16 +328,6 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--fixed-hysteresis") adaptive = false;
     if (std::string(argv[i]) == "--one-bounce-diagnosis") one_bounce_diagnosis = true;
     if (std::string(argv[i]) == "--gather") gather = true;
-    if (std::string(argv[i]) == "--screen-fixed-placing") screen_fixed_placing = true;
-    if (std::string(argv[i]) == "--screen-fixed-rays") screen_fixed_rays = true;
-    if (std::string(argv[i]) == "--screen-rays" && i + 1 < argc) screen_rays = static_cast<uint32_t>(std::atoi(argv[++i]));
-    if (std::string(argv[i]) == "--screen-cap" && i + 1 < argc) screen_cap = static_cast<uint32_t>(std::atoi(argv[++i]));
-    if (std::string(argv[i]) == "--screen-no-adaptive-filter") screen_filter_adaptive = false;
-    if (std::string(argv[i]) == "--screen-trace-skip" && i + 1 < argc) screen_trace_skip = std::atoi(argv[++i]);
-    if (std::string(argv[i]) == "--screen-hit-lookup" && i + 1 < argc) screen_hit_lookup = static_cast<uint32_t>(std::atoi(argv[++i]));
-    if (std::string(argv[i]) == "--screen-scroll-floor") screen_diagnosis = true;
-    if (std::string(argv[i]) == "--screen-frame-base" && i + 1 < argc) screen_frame_base = static_cast<uint32_t>(std::atoi(argv[++i]));
-    if (std::string(argv[i]) == "--screen-noise-dump" && i + 1 < argc) screen_dump = argv[++i];
     if (std::string(argv[i]) == "--specular-reference" && i + 1 < argc) specular_reference = argv[++i];
     if (std::string(argv[i]) == "--reflections" && i + 1 < argc) reflections = argv[++i];
     if (std::string(argv[i]) == "--sword-test" && i + 1 < argc) sword_test = argv[++i];
@@ -402,11 +359,6 @@ int main(int argc, char** argv) {
       for (float& c : sky_given) c = static_cast<float>(std::atof(argv[++i]));
       sky_from_args = true;
     }
-    if (std::string(argv[i]) == "--restir" && i + 1 < argc)
-      restir_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
-    if (std::string(argv[i]) == "--restir-long" && i + 1 < argc)
-      restir_long = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
-    if (std::string(argv[i]) == "--restir-dump" && i + 1 < argc) restir_dump = argv[++i];
     if (std::string(argv[i]) == "--character-reach" && i + 1 < argc)
       character_reach = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 0, 7));
     if (std::string(argv[i]) == "--character-rays" && i + 1 < argc)
@@ -431,27 +383,17 @@ int main(int argc, char** argv) {
       floor_reach = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 0, 7));
     if (std::string(argv[i]) == "--floor" && i + 1 < argc)
       floor_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
-    if (std::string(argv[i]) == "--guided" && i + 1 < argc)
-      guided_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-tag" && i + 1 < argc)
       pixel_tag = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--character-flares" && i + 1 < argc)
       character_flares = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--flares-only" && i + 1 < argc) flares_only = "," + std::string(argv[++i]) + ",";
-    if (std::string(argv[i]) == "--restir-trace" && i + 1 < argc)
-      restir_trace = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-light-hits" && i + 1 < argc)
       pixel_hits = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 2));
     if (std::string(argv[i]) == "--bounce-cache") bounce_cache = true;
     if (std::string(argv[i]) == "--pixel-lag") pixel_lag = true;
     if (std::string(argv[i]) == "--pixel-light" && i + 1 < argc)
       pixel_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
-    if (std::string(argv[i]) == "--screen-probes" && i + 1 < argc)
-      screen_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
-    if (std::string(argv[i]) == "--screen-plane" && i + 1 < argc)
-      screen_plane = static_cast<float>(std::atof(argv[++i]));
-    if (std::string(argv[i]) == "--screen-no-filter") screen_filter = false;
-    if (std::string(argv[i]) == "--screen-no-adaptive") screen_adaptive = false;
     if (std::string(argv[i]) == "--gather-hits" && i + 1 < argc) gather_hits = std::clamp(std::atoi(argv[++i]), 1, 2);
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--rr-only") rr_only = true;
@@ -1416,279 +1358,7 @@ int main(int argc, char** argv) {
     return placed;
   };
   const auto gather_light = [&]() { return place_gathered(gather_raw()); };
-  // The screen probes' build, stage A (--screen-probes N; docs/plan.md, stage 5, "Screen probes, the build"): N frames of
-  // the screen probes on the probes as they stand (each frame its own placing and rays), their light at every pixel
-  // summed (.w the frames), made afresh on the probes' root signature each time.
   ID3D12Resource* screen_out = gpu.Uav(pixels * 16);
-  std::vector<float> screen_fallbacks;  // the last screen_light's: per pixel the frames the cascades took it in
-  const auto screen_settings = [&]() {
-    ff7rt::screen_probes::Settings s;
-    s.hits = static_cast<uint32_t>(gather_hits);
-    if (screen_plane > 0) s.plane_share = screen_plane;
-    s.filter = screen_filter;
-    s.adaptive = screen_adaptive;
-    s.fixed_placing = screen_fixed_placing;
-    s.fixed_rays = screen_fixed_rays;
-    s.rays = screen_rays;
-    s.outlier_cap = screen_cap;
-    s.filter_adaptive = screen_filter_adaptive;
-    s.trace_skip = screen_trace_skip;
-    s.hit_lookup = screen_hit_lookup;
-    s.along_reflection = screen_along;
-    return s;
-  };
-  // Stage B (check 3): the screen probes as the add-on would run them (the cascades updated a frame on the add-on's
-  // schedule, then the screen probes with their temporal filter), `warmup` frames, then 32 frames each read back: each
-  // pixel's light's deviation over its mean; then 32 samples 8 frames apart (the drift's measure). On the pixels the
-  // tests' scene holds, of the tiles `lit` marks (all: empty). Its medians and 90th percentiles: noise then drift.
-  // The noise also against the pixel's 64 px tile's light (what the eye adapts to there; 2026-11-23, the market's
-  // night: its noisiest tenth were pixels a thousandth of their tile's light, black in the reference too): each pixel's
-  // deviation over the larger of its own light and a tenth of its tile's (the floored measure), and over its tile's.
-  // ScreenSteadiness is defined in probes_test.hpp.
-  const auto screen_steadiness = [&](uint32_t warmup, const std::vector<uint8_t>& lit, const std::string& dump_name) {
-    ScreenSteadiness result;
-    if (!ff7rt::screen_probes::Initialize(gpu.device, width, height, &error)) {
-      std::printf("the screen probes: %s\n", error.c_str());
-      return result;
-    }
-    const ff7rt::screen_probes::Settings settings = screen_settings();
-    constexpr uint32_t kTile = 64, kSamples = 32;
-    const uint32_t tiles_x = (width + kTile - 1) / kTile;
-    uint32_t g = 0;
-    const auto frame_light = [&](bool read) {
-      gpu.Run([&](ID3D12GraphicsCommandList* list) {
-        list->CopyBufferRegion(screen_out, 0, zeros, 0, pixels * 16);
-        ff7rt::compute::Transition(list, screen_out, D3D12_RESOURCE_STATE_COPY_DEST,
-                                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        list->SetDescriptorHeaps(1, &scene.heap);
-        ff7rt::probes::RecordBegin(list);
-        ff7rt::probes::RecordUpdate(list, in, camera, frame++, game_schedule, lamp_address, lamp_count);
-        ff7rt::gi::LightInputs li = in;
-        li.frame = 9000 + screen_frame_base + g++;
-        ff7rt::screen_probes::Record(list, li, settings, screen_out->GetGPUVirtualAddress());
-        ff7rt::probes::RecordEnd(list);
-      });
-      return read ? gpu.ReadArray<float>(screen_out, pixels * 4) : std::vector<float>();
-    };
-    // With --screen-noise-dump, each pixel's noise and the frames the cascades took it in (the first measure's).
-    std::vector<float> noise_map, fallback_map;
-    const auto deviation = [&](uint32_t every, double* median, double* p90, std::vector<float>* mean_light,
-                                double* by_tile) {
-      std::vector<double> sum(pixels, 0.0), sum_sq(pixels, 0.0), rgb(pixels * 3, 0.0);
-      std::vector<uint32_t> samples(pixels, 0), fell(pixels, 0);
-      for (uint32_t k = 0; k < kSamples; ++k) {
-        for (uint32_t skip = 1; skip < every; ++skip) frame_light(false);
-        const std::vector<float> v = frame_light(true);
-        for (size_t p = 0; p < pixels; ++p) {
-          if (v[p * 4 + 3] <= 0) continue;
-          const double l = Luminance(v[p * 4], v[p * 4 + 1], v[p * 4 + 2]);
-          sum[p] += l;
-          sum_sq[p] += l * l;
-          for (int c = 0; c < 3; ++c) rgb[p * 3 + c] += v[p * 4 + c];
-          ++samples[p];
-          if (v[p * 4 + 3] >= 65536) ++fell[p];
-        }
-      }
-      if (!screen_dump.empty() && noise_map.empty()) {
-        noise_map.assign(pixels, -1.0f);
-        fallback_map.assign(pixels, 0.0f);
-        for (size_t p = 0; p < pixels; ++p) {
-          fallback_map[p] = static_cast<float>(fell[p]);
-          const double mean = sum[p] / std::max(1u, samples[p]);
-          if (samples[p] == kSamples && mean > 0)
-            noise_map[p] = static_cast<float>(std::sqrt(std::max(0.0, sum_sq[p] / kSamples - mean * mean)) / mean);
-        }
-      }
-      if (mean_light != nullptr) {
-        mean_light->assign(pixels * 4, 0.0f);
-        for (size_t p = 0; p < pixels; ++p)
-          if (samples[p] == kSamples) {
-            for (int c = 0; c < 3; ++c) (*mean_light)[p * 4 + c] = static_cast<float>(rgb[p * 3 + c] / kSamples);
-            (*mean_light)[p * 4 + 3] = 1;
-          }
-      }
-      // Each 64 px tile's light (the mean of its counted pixels' means), for the measures against it below.
-      const uint32_t tiles_y = (height + kTile - 1) / kTile;
-      std::vector<double> tile_sum(size_t{tiles_x} * tiles_y, 0.0);
-      std::vector<uint32_t> tile_count(tile_sum.size(), 0);
-      const auto counted = [&](size_t p, size_t* tile) {
-        *tile = size_t{static_cast<uint32_t>(p / width) / kTile} * tiles_x + (p % width) / kTile;
-        return samples[p] == kSamples && fits[p] && (lit.empty() || (*tile < lit.size() && lit[*tile]));
-      };
-      for (size_t p = 0; p < pixels; ++p) {
-        size_t t = 0;
-        if (!counted(p, &t)) continue;
-        tile_sum[t] += sum[p] / kSamples;
-        ++tile_count[t];
-      }
-      std::vector<double> d, floored, against_tile;
-      for (size_t p = 0; p < pixels; ++p) {
-        size_t t = 0;
-        if (!counted(p, &t)) continue;
-        const double mean = sum[p] / kSamples, tile = tile_sum[t] / std::max(1u, tile_count[t]);
-        const double deviation = std::sqrt(std::max(0.0, sum_sq[p] / kSamples - mean * mean));
-        if (mean > 0) d.push_back(deviation / mean);
-        if (tile > 0) {
-          floored.push_back(deviation / std::max(mean, kTileFloor * tile));
-          against_tile.push_back(deviation / tile);
-        }
-      }
-      *median = Percentile(d, 0.5);
-      *p90 = Percentile(d, 0.9);
-      if (by_tile != nullptr) {
-        by_tile[0] = Percentile(floored, 0.5);
-        by_tile[1] = Percentile(floored, 0.9);
-        by_tile[2] = Percentile(against_tile, 0.5);
-        by_tile[3] = Percentile(against_tile, 0.9);
-      }
-    };
-    for (uint32_t w = 0; w < warmup; ++w) frame_light(false);
-    deviation(1, &result.noise_median, &result.noise_p90, nullptr, result.noise_by_tile);
-    deviation(8, &result.drift_median, &result.drift_p90, &result.mean, nullptr);
-    if (!screen_dump.empty() && !dump_name.empty()) {
-      // Each pixel's noise beside what the screen probes kept at it (the last frame's history and cell maps), float32
-      // channels a pixel in rows: the noise (-1 none), the light over the drift's samples (luminance), the frames of the
-      // 32 the cascades took it in, the history's frames and spread, its distance (m; -1 none), an 8 x 8 and a 4 x 4
-      // adaptive probe in its cell (1 or 0), its 64 px tile lamp-lit (1 or 0), the tests' scene holds it (1 or 0).
-      const ff7rt::screen_probes::Layout layout = ff7rt::screen_probes::BufferLayout();
-      const std::vector<uint32_t> words = gpu.ReadArray<uint32_t>(ff7rt::screen_probes::Buffer(),
-                                                                  (layout.history_at + 2 * pixels * 16) / 4);
-      const uint32_t parity = words[(layout.prev_at + 96) / 4] & 1;
-      const size_t history = (layout.history_at + parity * pixels * 16) / 4;
-      const uint32_t cells8 = (width + 7) / 8, cells4 = (width + 3) / 4;
-      constexpr uint32_t kChannels = 10;
-      std::vector<float> out(pixels * kChannels, 0.0f);
-      const auto half = [](uint32_t h) {
-        const uint32_t sign = (h >> 15) & 1, exponent = (h >> 10) & 31, mantissa = h & 1023;
-        float v = exponent == 0 ? std::ldexp(static_cast<float>(mantissa), -24)
-                                : std::ldexp(static_cast<float>(mantissa | 1024), static_cast<int>(exponent) - 25);
-        return sign ? -v : v;
-      };
-      for (size_t p = 0; p < pixels; ++p) {
-        const uint32_t x = static_cast<uint32_t>(p % width), y = static_cast<uint32_t>(p / width);
-        const size_t t = size_t{y / kTile} * tiles_x + x / kTile;
-        const uint32_t* h = words.data() + history + p * 4;
-        float* o = out.data() + p * kChannels;
-        o[0] = noise_map[p];
-        o[1] = result.mean.empty() || result.mean[p * 4 + 3] <= 0
-                   ? -1.0f
-                   : static_cast<float>(Luminance(result.mean[p * 4], result.mean[p * 4 + 1], result.mean[p * 4 + 2]));
-        o[2] = fallback_map[p];
-        o[3] = half(h[1] >> 16);
-        o[4] = half(h[2] >> 16);
-        o[5] = half(h[2] & 0xFFFF);
-        o[6] = words[(layout.map8_at / 4) + size_t{y / 8} * cells8 + x / 8] != 0xFFFFFFFFu ? 1.0f : 0.0f;
-        o[7] = words[(layout.map4_at / 4) + size_t{y / 4} * cells4 + x / 4] != 0xFFFFFFFFu ? 1.0f : 0.0f;
-        o[8] = !lit.empty() && t < lit.size() && lit[t] ? 1.0f : 0.0f;
-        o[9] = fits[p] ? 1.0f : 0.0f;
-      }
-      const std::string path = screen_dump + "_" + dump_name + ".bin";
-      std::ofstream f(path, std::ios::binary);
-      f.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size() * sizeof(float)));
-      std::printf("  the screen probes' noise dump: %s (%u x %u, %u channels)\n", path.c_str(), width, height, kChannels);
-    }
-    ff7rt::screen_probes::Shutdown();
-    return result;
-  };
-  const auto screen_noise_by_tile = [&](const char* what, const ScreenSteadiness& st) {
-    std::printf("%s (reported): each pixel's deviation over 32 frames over the larger of its light and a tenth of its "
-                "64 px tile's %.4f at the median, %.4f at the 90th percentile; over its tile's light %.4f, %.4f\n",
-                what, st.noise_by_tile[0], st.noise_by_tile[1], st.noise_by_tile[2], st.noise_by_tile[3]);
-  };
-  // Stage B (check 5): the screen probes' passes timed (the mean of 16 frames, the median of 5), `hits` traced.
-  const auto screen_cost = [&](uint32_t hits) {
-    if (!ff7rt::screen_probes::Initialize(gpu.device, width, height, &error)) return -1.0;
-    ff7rt::screen_probes::Settings settings = screen_settings();
-    settings.hits = hits;
-    constexpr uint32_t kStamps = ff7rt::screen_probes::kPasses + 1;
-    ID3D12QueryHeap* queries = nullptr;
-    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kStamps, 0};
-    gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
-    ID3D12Resource* stamps = gpu.Uav(kStamps * 8);
-    UINT64 ticks = 1;
-    gpu.queue()->GetTimestampFrequency(&ticks);
-    std::vector<double> runs, pass_runs[ff7rt::screen_probes::kPasses];
-    uint32_t g = 0;
-    for (int r = 0; r < 6; ++r) {
-      double ms = 0, pass_ms[ff7rt::screen_probes::kPasses] = {};
-      for (uint32_t f = 0; f < 16; ++f) {
-        gpu.Run([&](ID3D12GraphicsCommandList* list) {
-          list->SetDescriptorHeaps(1, &scene.heap);
-          ff7rt::probes::RecordBegin(list);
-          ff7rt::gi::LightInputs li = in;
-          li.frame = 11000 + g++;
-          ff7rt::screen_probes::Record(list, li, settings, screen_out->GetGPUVirtualAddress(), queries);
-          ff7rt::probes::RecordEnd(list);
-          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, kStamps, stamps, 0);
-        });
-        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, kStamps);
-        const double to_ms = 1000.0 / static_cast<double>(ticks) / 16;
-        ms += static_cast<double>(t[kStamps - 1] - t[0]) * to_ms;
-        for (uint32_t k = 0; k < ff7rt::screen_probes::kPasses; ++k)
-          pass_ms[k] += static_cast<double>(t[k + 1] - t[k]) * to_ms;
-      }
-      if (r == 0) continue;  // the first warms up
-      runs.push_back(ms);
-      for (uint32_t k = 0; k < ff7rt::screen_probes::kPasses; ++k) pass_runs[k].push_back(pass_ms[k]);
-    }
-    std::printf("  the screen probes' passes with %u traced hit(s), each (the median of 5): place %.3f, adapt 8 %.3f, "
-                "adapt 4 %.3f, trace %.3f, harmonics %.3f, filter %.3f, integrate %.3f, remember %.3f ms\n",
-                hits, Percentile(pass_runs[0], 0.5), Percentile(pass_runs[1], 0.5), Percentile(pass_runs[2], 0.5),
-                Percentile(pass_runs[3], 0.5), Percentile(pass_runs[4], 0.5), Percentile(pass_runs[5], 0.5),
-                Percentile(pass_runs[6], 0.5), Percentile(pass_runs[7], 0.5));
-    stamps->Release();
-    queries->Release();
-    ff7rt::screen_probes::Shutdown();
-    return Percentile(runs, 0.5);
-  };
-  const auto screen_light = [&](uint32_t frames) {
-    std::vector<float> values;
-    if (!ff7rt::screen_probes::Initialize(gpu.device, width, height, &error)) {
-      std::printf("the screen probes: %s\n", error.c_str());
-      return values;
-    }
-    ff7rt::screen_probes::Settings settings = screen_settings();
-    settings.temporal = false;  // each frame its own: their sum converges
-    for (uint32_t f = 0; f < frames; f += 8)
-      gpu.Run([&](ID3D12GraphicsCommandList* list) {
-        if (f == 0) {
-          list->CopyBufferRegion(screen_out, 0, zeros, 0, pixels * 16);
-          ff7rt::compute::Transition(list, screen_out, D3D12_RESOURCE_STATE_COPY_DEST,
-                                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        }
-        ff7rt::probes::RecordBegin(list);
-        list->SetDescriptorHeaps(1, &scene.heap);
-        for (uint32_t g = f; g < std::min(f + 8, frames); ++g) {
-          ff7rt::gi::LightInputs li = in;
-          li.frame = 7000 + screen_frame_base + g;
-          ff7rt::screen_probes::Record(list, li, settings, screen_out->GetGPUVirtualAddress());
-        }
-        ff7rt::probes::RecordEnd(list);
-      });
-    values = gpu.ReadArray<float>(screen_out, pixels * 4);
-    ff7rt::screen_probes::Shutdown();
-    // .w: the frames, + 65536 for each the cascades took the pixel in (screen_probes.hlsl, Integrate).
-    screen_fallbacks.assign(pixels, 0.0f);
-    for (size_t p = 0; p < pixels; ++p) {
-      const float fell = std::floor(values[p * 4 + 3] / 65536.0f);
-      screen_fallbacks[p] = fell;
-      values[p * 4 + 3] -= fell * 65536.0f;
-    }
-    return values;
-  };
-  // The share of the frames the cascades took the pixels in, on the pixels of the tiles `lit` marks (all: empty).
-  const auto fallback_share = [&](const std::vector<float>& values, const std::vector<uint8_t>& lit) {
-    constexpr uint32_t kTile = 64;
-    const uint32_t tiles_x = (width + kTile - 1) / kTile;
-    double fell = 0, frames = 0;
-    for (size_t p = 0; p < pixels; ++p) {
-      const size_t t = size_t{static_cast<uint32_t>(p / width) / kTile} * tiles_x + (p % width) / kTile;
-      if (values[p * 4 + 3] <= 0 || !fits[p] || (!lit.empty() && (t >= lit.size() || !lit[t]))) continue;
-      fell += screen_fallbacks[p];
-      frames += values[p * 4 + 3];
-    }
-    return frames > 0 ? fell / frames : 0.0;
-  };
   const bool skip_ref = lamp_checks || diag_only;
   std::vector<float> ref, ref_long, ref_one;
   if (!skip_ref) {
@@ -1939,33 +1609,10 @@ int main(int argc, char** argv) {
     std::printf("  %s over step 1's gather minus 1, in %zu tiles at the 10th, 50th, 90th percentiles %+.3f %+.3f %+.3f\n",
                 what, ratios.size(), Percentile(ratios, 0.1), Percentile(ratios, 0.5), Percentile(ratios, 0.9));
   };
-  std::vector<float> stage_a_screen;  // stage A's converged light, for stage C's AO question below
   if (!lamp_checks && gather) {
     const std::vector<float> raw = gather_raw();
-    fitting_report("the screen probes' step 1, the light gathered at the pixels, the probes for the later bounces "
-                   "(reported)",
+    fitting_report("step 1, the light gathered at the pixels, the probes for the later bounces (reported)",
                    place_gathered(raw), false);
-    if (screen_frames > 0) {
-      const std::vector<float> screen = screen_light(screen_frames);
-      stage_a_screen = screen;
-      fitting_report("the screen probes' stage A, converged (reported)", screen, false);
-      against_gather("the screen probes' stage A", screen, raw);
-      std::printf("  the screen probes' stage A: the cascades took %.2f%% of the pixel frames\n",
-                  100 * fallback_share(screen, {}));
-      const ScreenSteadiness st = screen_steadiness(160, {}, "day");
-      std::printf("  the screen probes' stage B, the temporal filter on, the cascades on the add-on's schedule: each "
-                  "pixel's light's deviation over its mean over 32 frames %.4f at the median, %.4f at the 90th "
-                  "percentile; over 32 samples 8 frames apart %.4f, %.4f\n",
-                  st.noise_median, st.noise_p90, st.drift_median, st.drift_p90);
-      screen_noise_by_tile("  the screen probes' stage B", st);
-      fitting_report("the screen probes' stage B, its light over those samples (reported)", st.mean, false);
-      fitting_report("the screen probes' stage A again after those frames (the probes as they then stood; reported)",
-                     screen_light(screen_frames), false);
-      if (!gbv)
-        std::printf("  the screen probes' passes (the median of 5 means of 16 frames): %.3f ms with one traced hit, "
-                    "%.3f ms with two\n",
-                    screen_cost(1), screen_cost(2));
-    }
   }
   // "Every effect as NVIDIA intends" (docs/plan.md, stage 6): the RR form of the ambient light, each pixel's own ray a
   // frame (probes.hlsl, PixelLight, two traced hits, the cascades past them, as the add-on's schedule leaves them):
@@ -1975,16 +1622,15 @@ int main(int argc, char** argv) {
       scene, gpu, check, in, game_in, every, game_schedule, width, height, pixels, ref_w, ref_h, pu, su, camera, pre,
       translated_camera, in.pre_exposure, frame, lamp_address, lamp_count, ref_lamp_address, ref_lamp_count,
       gbuffer_c_address, out, zeros, screen_out, nullptr, paths_pso, paths_one_pso, test_root, nullptr, error, gbv,
-      images, lamps_dir, lamp_copies, gather, gather_hits, screen_frames, screen_diagnosis, screen_dump, floor_frames,
+      images, lamps_dir, lamp_copies, gather, gather_hits, floor_frames,
       floor_reach, floor_character_rays, floor_details, floor_first_dynamic, contact_frames, pixel_frames, pixel_hits,
       bounce_cache, pixel_lag, pixel_tag, character_flares, flares_only, character_rays, character_reach,
-      restir_frames, restir_long, restir_trace, restir_dump, guided_frames, reflections, rr_frames, rr_frame_count,
-      pt_frames, rr_upscaler, emissive_bin, rr_reflect_reach, rr_reflect_rays, rr_glossy_form, screen_along, rr_fake_motion,
+      reflections, rr_frames, rr_frame_count,
+      pt_frames, rr_upscaler, emissive_bin, rr_reflect_reach, rr_reflect_rays, rr_glossy_form, rr_fake_motion,
       sword_test, emissive_test, rr_profile, argv[2], argv[5], argv[6], argv[7], fits, gbuffer_c, ssr_capture, view,
       facing, ref, ref_one, light, one_light, day_lamps, load_lamps, update, sample_light, probe_census, run_reference,
-      gather_raw, place_gathered, gather_light, screen_settings, screen_steadiness, screen_noise_by_tile, screen_cost,
-      screen_light, fallback_share, tiles_of, independence, fitting_report, against_gather, {}, {}, pso, bind_test,
-      finish};
+      gather_raw, place_gathered, gather_light, tiles_of, independence, fitting_report, against_gather, {}, {}, pso,
+      bind_test, finish};
   ff7rt::probes_test::RunProbesPixelChecks(ctx);
   if (rr_only) return finish();
   // reference: h1 and h2 (a ray a pixel a frame, one or two traced hits, over 256 frames: the ratio of sums), along
@@ -2110,26 +1756,6 @@ int main(int argc, char** argv) {
   ctx.as_composite = as_composite;
   ctx.ao_converged = ao_converged;
   if (lamp_checks) return ff7rt::probes_test::RunProbesLampChecks(ctx);
-  if (!stage_a_screen.empty()) {
-    // The screen probes' stage C (reported): their converged light as the composite would show it through the probes'
-    // path (AO x multi-bounce x B, composite_patch's kProbes) with our AO at a short fixed radius, against none (kOurs:
-    // B as it is): whether the detail a 16-pixel tile cannot hold wants an AO.
-    for (const float radius : {25.0f, 50.0f, 100.0f}) {
-      std::vector<float> mean(pixels, 0.0f);
-      for (uint32_t f = 0; f < 4; ++f) {
-        ff7rt::screen::Inputs ao = ao_inputs(false, 32, f, kAoEnvironment);
-        ao.ao_radius = radius;
-        gpu.Run([&](ID3D12GraphicsCommandList* list) {
-          ao_pass.Record(list, ao_scene, ao, ao_out->GetGPUVirtualAddress());
-        });
-        const std::vector<float> a = gpu.ReadArray<float>(ao_out, pixels);
-        for (size_t p = 0; p < pixels; ++p) mean[p] += a[p] / 4;
-      }
-      const std::string what = "the screen probes' stage C, with a " + std::to_string(static_cast<int>(radius)) +
-                               " cm AO as the probes' path shows it (reported)";
-      fitting_report(what.c_str(), as_composite(stage_a_screen, mean), false);
-    }
-  }
   {
     fitting_report("as the composite shows it with the fixed 100 cm AO (build 4)", as_composite(light, ao_converged(false)),
                    false);
@@ -2270,53 +1896,9 @@ int main(int argc, char** argv) {
     std::vector<float> last = after;
     double worst_step = 0;
     float moving[3] = {camera[0], camera[1], camera[2]};
-    // The screen probes over the same scroll (--screen-probes, reported): their placing and rays fixed and each frame
-    // its own, so a frame's step is the cascades' change as their rays' hits and the fallback read it (with or without
-    // the fade between two cascades at a hit: screen_probes.hpp's hit_lookup).
-    const bool screen_scroll = gather && screen_frames > 0;
-    const auto screen_frame = [&]() {
-      const bool placing = screen_fixed_placing, rays = screen_fixed_rays;
-      screen_fixed_placing = screen_fixed_rays = true;
-      std::vector<float> values = screen_light(1);
-      screen_fixed_placing = placing;
-      screen_fixed_rays = rays;
-      return values;
-    };
-    std::vector<float> screen_last = screen_scroll ? screen_frame() : std::vector<float>{};
-    std::vector<double> screen_p99, screen_median;
-    const auto screen_step = [&](const std::vector<float>& from, const std::vector<float>& to, double share) {
-      std::vector<double> steps;
-      for (size_t p = 0; p < pixels; ++p) {
-        if (!(from[p * 4 + 3] > 0) || !(to[p * 4 + 3] > 0)) continue;
-        const double a = Luminance(from[p * 4], from[p * 4 + 1], from[p * 4 + 2]);
-        const double b = Luminance(to[p * 4], to[p * 4 + 1], to[p * 4 + 2]);
-        if (a > 0) steps.push_back(std::fabs(b - a) / a);
-      }
-      return Percentile(steps, share);
-    };
-    if (screen_scroll && screen_diagnosis) {
-      // The measure's floor: the same frame twice, then a frame after one update of the cascades, the camera still.
-      const std::vector<float> again = screen_frame();
-      update(game_schedule, 1, camera);
-      const std::vector<float> updated = screen_frame();
-      update(game_schedule, 1, camera);
-      const std::vector<float> updated2 = screen_frame();
-      std::printf("  the screen probes' scroll measure's floor: the same frame twice, the step at the 99th percentile "
-                  "%.4f; after one update of the cascades with the camera still %.4f, after another %.4f (the median "
-                  "%.4f)\n",
-                  screen_step(screen_last, again, 0.99), screen_step(again, updated, 0.99),
-                  screen_step(updated, updated2, 0.99), screen_step(updated, updated2, 0.5));
-      screen_last = updated2;
-    }
     for (uint32_t f = 1; f <= 32; ++f) {
       moving[0] = camera[0] + 7.3f * ff7rt::probes::kSpacing[0] * static_cast<float>(f) / 32;
       update(game_schedule, 1, moving);
-      if (screen_scroll) {
-        std::vector<float> screen_now = screen_frame();
-        screen_p99.push_back(screen_step(screen_last, screen_now, 0.99));
-        screen_median.push_back(screen_step(screen_last, screen_now, 0.5));
-        screen_last = std::move(screen_now);
-      }
       const std::vector<float> now = sample_light();
       std::vector<double> steps;
       for (uint32_t j = 0; j < ref_h; ++j)
@@ -2344,12 +1926,6 @@ int main(int argc, char** argv) {
                 "reference's pixels %.4f at most; after 256 more frames %.4f off the light before the move at the "
                 "median (%.4f at the 90th percentile)\n",
                 worst_step, median_apart, Percentile(apart, 0.9));
-    if (screen_scroll)
-      std::printf("  the screen probes over the scroll (their placing and rays fixed, each frame its own; reported): "
-                  "their light's step a frame at the median pixel %.4f at the median frame, %.4f at most; at the 99th "
-                  "percentile %.4f at the median frame, %.4f at most\n",
-                  Percentile(screen_median, 0.5), Percentile(screen_median, 1.0), Percentile(screen_p99, 0.5),
-                  Percentile(screen_p99, 1.0));
     check(worst_step <= 0.05, "the light steps more than 5% a frame while the probes scroll");
     check(apart.size() > pixels / 4 && median_apart <= 0.02, "the probes scrolled in did not converge to the same light");
     probe_census("after the scroll");

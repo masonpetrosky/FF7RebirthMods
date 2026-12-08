@@ -10,10 +10,12 @@
 #include "compute.hpp"
 #include "kGiCalibrate.h"
 #include "kGiLevel.h"
+#ifdef FF7RT_TEST_SHADERS
 #include "kGiLight.h"
 #include "kGiMarker.h"
 #include "kGiReuse.h"
 #include "kGiTrace.h"
+#endif
 
 namespace ff7rt::gi {
 namespace {
@@ -63,14 +65,16 @@ uint32_t Bits(float f) {
 bool Initialize(ID3D12Device* device, std::string* error) {
   Shutdown();
   g_device = device;
-  // The marker: one table, B's UAV (the game's descriptor).
+#ifdef FF7RT_TEST_SHADERS
+  // The marker (tests only): one table, B's UAV (the game's descriptor).
   static const D3D12_DESCRIPTOR_RANGE1 b = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, kVolatile, 0};
   g_root = compute::MakeRootSignature(device, {compute::RootTable(&b)}, "the ambient light's", error);
   if (g_root == nullptr) return false;
   g_marker = compute::MakePipeline(device, g_root, kGiMarker, sizeof(kGiMarker), "the ambient light's marker", error);
   if (g_marker == nullptr) return false;
-  // Our first light, Calibrate, Trace and Reuse: the game's depth, G-buffers A and B and B (a table each), our
-  // buffers as root views, the View, the constants, the tests' Out, the votes and the reuse's records.
+#endif
+  // Sky calibration (and tests' first light, Trace and Reuse): the game's depth, G-buffers A and B and B (a table
+  // each), our buffers as root views, the View, the constants, the tests' Out, the votes and the reuse's records.
   static const D3D12_DESCRIPTOR_RANGE1 ranges[4] = {
       {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, kVolatile, 0},
       {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, kVolatile, 0},
@@ -88,15 +92,17 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 4));
   g_light_root = compute::MakeRootSignature(device, params, "our first light's", error);
   if (g_light_root == nullptr) return false;
-  g_light = compute::MakePipeline(device, g_light_root, kGiLight, sizeof(kGiLight), "our first light", error);
-  if (g_light == nullptr) return false;
   g_calibrate =
       compute::MakePipeline(device, g_light_root, kGiCalibrate, sizeof(kGiCalibrate), "the sky's calibration", error);
   if (g_calibrate == nullptr) return false;
+#ifdef FF7RT_TEST_SHADERS
+  g_light = compute::MakePipeline(device, g_light_root, kGiLight, sizeof(kGiLight), "our first light", error);
+  if (g_light == nullptr) return false;
   g_trace = compute::MakePipeline(device, g_light_root, kGiTrace, sizeof(kGiTrace), "our first light's rays", error);
   if (g_trace == nullptr) return false;
   g_reuse = compute::MakePipeline(device, g_light_root, kGiReuse, sizeof(kGiReuse), "our first light's reuse", error);
   if (g_reuse == nullptr) return false;
+#endif
   // The sky's level: the votes and the sky (root UAVs), its settings.
   g_level_root = compute::MakeRootSignature(device,
                                             {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0),
@@ -164,7 +170,12 @@ void Shutdown() {
 }
 
 bool ready() {
-  return g_marker != nullptr && g_light != nullptr && g_level != nullptr && g_trace != nullptr && g_reuse != nullptr;
+#ifdef FF7RT_TEST_SHADERS
+  return g_marker != nullptr && g_light != nullptr && g_calibrate != nullptr && g_level != nullptr &&
+         g_trace != nullptr && g_reuse != nullptr;
+#else
+  return g_calibrate != nullptr && g_level != nullptr;
+#endif
 }
 
 ID3D12Resource* HistogramBuffer() { return g_histogram; }

@@ -21,11 +21,11 @@ Check this list before adding any key binding. Avoid **F10** (Windows menu key),
 - **F13 / F15**: NPC Motion Ray Reconstruction test keys (F15 = 126 steps guide views; view 5 = pre-transparency diff)
 - **233**: NPC Motion `RayReconstructionTransparencyGuideKey` (pre-transparency colour on/off)
 - **F14**: Frame Limit Reflex test key
-- **F16**: Ray Tracing `ProbesTestKey`
+- **F16**: *(free; previously Ray Tracing `ProbesTestKey`)*
 - **F17**: Ray Tracing `ReflectionsKey`
 - **F18**: Ray Tracing `RrFormKey`
-- **F19**: Ray Tracing `RrRestirKey`
-- **F20**: Ray Tracing `RrGuidedKey`
+- **F19**: *(free; previously Ray Tracing `RrRestirKey`)*
+- **F20**: *(free; previously Ray Tracing `RrGuidedKey`)*
 - **F21**: Ray Tracing `RrCharacterKey`
 - **F22**: Ray Tracing `RrFloorKey`
 - **F23**: Ray Tracing `RrDetailKey`

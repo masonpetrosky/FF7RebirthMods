@@ -171,7 +171,7 @@ shader(kLocalShadowPS local_shadow.hlsl ps_6_5 LocalShadowPS PIXEL=1)
 shader(kLocalCompositePS local_shadow.hlsl ps_6_5 LocalCompositePS COMPOSITE=1)
 # Stage 7 item 3: in-game path-traced direct light (ReSTIR DI Form B + soft-disc sun -> OutTextureColor UAV).
 shader(kDirectLightPT direct_light.hlsl cs_6_5 DirectLightPT)
-shader(kDirectLightTest direct_light.hlsl cs_6_5 DirectLightPT TEST_OUT=1)
+test_shader(kDirectLightTest direct_light.hlsl cs_6_5 DirectLightPT TEST_OUT=1)
 shader(kDirectLightFinish direct_light.hlsl cs_6_5 DirectLightFinish)
 # The offline test's stand-in for the game's sun draw (tests/fake_sun.hlsl) and unshadowed local light draw.
 test_shader(kFakeSunVS ../tests/fake_sun.hlsl vs_6_0 FakeVS)
@@ -192,14 +192,14 @@ shader(kDrawCopyMask draw_geometry.hlsl cs_6_0 CopyMask)
 shader(kDrawGeometrySkinned draw_geometry.hlsl cs_6_0 Geometry SKINNED=1)
 shader(kDrawBatchInstances draw_geometry.hlsl cs_6_0 BatchInstances)
 shader(kDrawClearCounters draw_geometry.hlsl cs_6_0 ClearCounters)
-# Stage 5's passes at SampleGI's and the composite's dispatches (src/gi.cpp).
-shader(kGiMarker gi.hlsl cs_6_0 Marker)
-shader(kGiLight gi.hlsl cs_6_5 Light LIGHT=1)
+# Stage 5's sky calibration (src/gi.cpp) and offline test passes (gi_test, composite_test).
+test_shader(kGiMarker gi.hlsl cs_6_0 Marker)
+test_shader(kGiLight gi.hlsl cs_6_5 Light LIGHT=1)
 test_shader(kGiLightAccumulate gi.hlsl cs_6_5 Light LIGHT=1 ACCUMULATE=1)  # the tests' form
 shader(kGiCalibrate gi.hlsl cs_6_5 Calibrate LIGHT=1 CALIBRATE=1)  # the sky from the bake
 shader(kGiLevel gi.hlsl cs_6_0 Level LEVEL=1)
-shader(kGiTrace gi.hlsl cs_6_5 Trace LIGHT=1 TRACE=1)  # build 2: the rays into our records
-shader(kGiReuse gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1)  # build 2: the records into B, reused
+test_shader(kGiTrace gi.hlsl cs_6_5 Trace LIGHT=1 TRACE=1)  # build 2: the rays into our records (tests)
+test_shader(kGiReuse gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1)  # build 2: the records into B, reused (tests)
 test_shader(kGiTraceTests gi.hlsl cs_6_5 Trace LIGHT=1 TRACE=1 ACCUMULATE=1)  # the tests' forms
 test_shader(kGiReuseAccumulate gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1 ACCUMULATE=1)
 test_shader(kGiReuseCount gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1 ACCUMULATE=1 COUNT=1)
@@ -207,54 +207,27 @@ test_shader(kGiReuseCount gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1 ACCUMULATE=1 COUN
 shader(kProbeTrace probes.hlsl cs_6_5 Trace PROBE_TRACE=1)
 shader(kProbeBlend probes.hlsl cs_6_5 Blend PROBE_BLEND=1)
 shader(kProbeSample probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1)
-shader(kProbeSampleAccumulate probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1 ACCUMULATE=1)
-shader(kProbeGather probes.hlsl cs_6_5 Gather PROBE_GATHER=1 ACCUMULATE=1)  # tests only: the screen probes' step 1
+test_shader(kProbeSampleAccumulate probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1 ACCUMULATE=1)
+test_shader(kProbeGather probes.hlsl cs_6_5 Gather PROBE_GATHER=1 ACCUMULATE=1)  # tests only: the screen probes' step 1
 test_shader(kProbeGather2 probes.hlsl cs_6_5 Gather PROBE_GATHER=1 ACCUMULATE=1 GATHER_HITS=2)  # and a bounce more traced
 shader(kProbePixel probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 NO_REACH=1)  # the RR form: pass 1 (environment, 1 ray)
-shader(kProbePixelAccumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 ACCUMULATE=1)  # the same into Out (tests)
+test_shader(kProbePixelAccumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 ACCUMULATE=1)  # the same into Out (tests)
 shader(kProbePixel1 probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1 NO_REACH=1)  # ... one traced hit
-shader(kProbePixel1Accumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1 ACCUMULATE=1)
+test_shader(kProbePixel1Accumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1 ACCUMULATE=1)
 shader(kProbePixelBegin probes.hlsl cs_6_5 PixelBegin PROBE_PIXEL_BEGIN=1)  # zeroes compacted char/detail list
 shader(kProbePixelExtra probes.hlsl cs_6_5 PixelLightExtra PROBE_PIXEL_EXTRA=1)  # pass 2 on compacted char/detail pixels
 shader(kProbePixelExtra1 probes.hlsl cs_6_5 PixelLightExtra PROBE_PIXEL_EXTRA=1 GATHER_HITS=1)  # ... one traced hit
-shader(kProbePixelGuided probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 PIXEL_GUIDED=1)  # the RR form's guided rays
-shader(kProbePixelGuidedAccumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 PIXEL_GUIDED=1 ACCUMULATE=1)
-shader(kProbeGuideBuild probes.hlsl cs_6_5 GuideBuild PROBE_GUIDE_BUILD=1)
-shader(kProbeFloorUpdate probes.hlsl cs_6_5 FloorUpdate PROBE_FLOOR_UPDATE=1)  # the bake's floor: each cell's  # their guides from the last frame's rays
-shader(kProbePixelTag probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 ACCUMULATE=1 GATHER_TAG=1)  # what each ray's light was (tests)
-# ReSTIR GI for the RR form's ambient light (docs/plan.md, stage 6): the sample and temporal reuse, the spatial reuse and
-# shading (into B, or Out for the tests), the view kept.
-shader(kProbeRestirInitial probes.hlsl cs_6_5 RestirInitial PROBE_RESTIR_INITIAL=1 GATHER_HITS=2)
-shader(kProbeRestirInitial1 probes.hlsl cs_6_5 RestirInitial PROBE_RESTIR_INITIAL=1 GATHER_HITS=1)
-shader(kProbeRestirShade probes.hlsl cs_6_5 RestirShade PROBE_RESTIR_SHADE=1)
-shader(kProbeRestirShadeAccumulate probes.hlsl cs_6_5 RestirShade PROBE_RESTIR_SHADE=1 ACCUMULATE=1)
-shader(kProbeRestirRemember probes.hlsl cs_6_5 RestirRemember PROBE_RESTIR_REMEMBER=1)
+shader(kProbeFloorUpdate probes.hlsl cs_6_5 FloorUpdate PROBE_FLOOR_UPDATE=1)  # the bake's floor: each cell's
+test_shader(kProbePixelTag probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 ACCUMULATE=1 GATHER_TAG=1)  # what each ray's light was (tests)
 shader(kBounceClear probes.hlsl cs_6_5 BounceClear BOUNCE_CLEAR=1)  # the bounce cache: every slot free
 shader(kBounceBegin probes.hlsl cs_6_5 BounceBegin BOUNCE_BEGIN=1)  # its list emptied
 shader(kBounceList probes.hlsl cs_6_5 BounceList BOUNCE_LIST=1)  # its cells freed, taken, listed
 shader(kBounceUpdate probes.hlsl cs_6_5 BounceUpdate BOUNCE_UPDATE=1)  # a ray a listed cell
 shader(kBounceEmissive probes.hlsl cs_6_5 BounceInjectEmissive BOUNCE_EMISSIVE=1)  # screen-to-world emissive splat
-# Stage 7 item 4: Software-SER 3-pass indirect (full-res SHaRC diffuse + compacted direct-lit glossy/mirror + compacted chars).
-shader(kPathIndirectBase probes.hlsl cs_6_5 PathIndirectBase PATH_INDIRECT_BASE=1 NO_REACH=1)
-shader(kPathIndirectSpec probes.hlsl cs_6_5 PathIndirectSpec PATH_INDIRECT_SPEC=1 NO_REACH=1)
-shader(kPathIndirectChar probes.hlsl cs_6_5 PathIndirectChar PATH_INDIRECT_CHAR=1 GATHER_HITS=1)
-# Stage 5's screen probes (src/screen_probes.cpp), on the probes' root signature.
-shader(kScreenPlace screen_probes.hlsl cs_6_5 Place SCREEN_PLACE=1)
-shader(kScreenAdapt8 screen_probes.hlsl cs_6_5 Adapt SCREEN_ADAPT=1 ADAPT_CELL=8)
-shader(kScreenAdapt4 screen_probes.hlsl cs_6_5 Adapt SCREEN_ADAPT=1 ADAPT_CELL=4)
-shader(kScreenTrace screen_probes.hlsl cs_6_5 Trace SCREEN_TRACE=1)
-shader(kScreenTrace2 screen_probes.hlsl cs_6_5 Trace SCREEN_TRACE=1 SCREEN_HITS=2)
-# Tests only: the rays' work with parts skipped (probes_common.hlsli, GatherRay's TRACE_PARTS), to time them.
-shader(kScreenTraceParts screen_probes.hlsl cs_6_5 Trace SCREEN_TRACE=1 TRACE_PARTS=1)
-shader(kScreenTrace2Parts screen_probes.hlsl cs_6_5 Trace SCREEN_TRACE=1 SCREEN_HITS=2 TRACE_PARTS=1)
-shader(kScreenHarmonics screen_probes.hlsl cs_6_5 Harmonics SCREEN_HARMONICS=1)
-shader(kScreenFilter screen_probes.hlsl cs_6_5 Filter SCREEN_FILTER=1)
-shader(kScreenIntegrate screen_probes.hlsl cs_6_5 Integrate SCREEN_INTEGRATE=1 PIXEL_SAMPLING=1)
-shader(kScreenIntegrateAccumulate screen_probes.hlsl cs_6_5 Integrate SCREEN_INTEGRATE=1 PIXEL_SAMPLING=1 ACCUMULATE=1)
-# Tests only (stage 6, rough reflections): the light toward the reflection lobe's dominant direction.
-shader(kScreenIntegrateAlong screen_probes.hlsl cs_6_5 Integrate SCREEN_INTEGRATE=1 PIXEL_SAMPLING=1 ACCUMULATE=1
-       INTEGRATE_ALONG=1)
-shader(kScreenRemember screen_probes.hlsl cs_6_5 Remember SCREEN_REMEMBER=1)
+# Stage 7 item 4: Software-SER 3-pass indirect (src/path_indirect.hlsl: full-res SHaRC diffuse + compacted specular + compacted chars).
+shader(kPathIndirectBase path_indirect.hlsl cs_6_5 PathIndirectBase PATH_INDIRECT_BASE=1 NO_REACH=1)
+shader(kPathIndirectSpec path_indirect.hlsl cs_6_5 PathIndirectSpec PATH_INDIRECT_SPEC=1 NO_REACH=1)
+shader(kPathIndirectChar path_indirect.hlsl cs_6_5 PathIndirectChar PATH_INDIRECT_CHAR=1 GATHER_HITS=1)
 # Stage 6, our reflections (src/reflections.hlsl). The tests' own: a ray a pixel (one or two traced hits), and the
 # cascades along the reflection.
 test_shader(kReflectTrace reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=1 ACCUMULATE=1)
@@ -268,12 +241,12 @@ shader(kReflectClassify reflections.hlsl cs_6_5 Classify REFLECT_CLASSIFY=1)  # 
 shader(kReflectRays reflections.hlsl cs_6_5 ListRays REFLECT_RAYS=1)  # their rays, full waves
 shader(kReflectAccumulate reflections.hlsl cs_6_5 Accumulate REFLECT_ACCUMULATE=1)  # the frame's rays into the history
 shader(kReflectFilter reflections.hlsl cs_6_5 Filter REFLECT_FILTER=1)  # in motion over the neighbours, into the output
-shader(kReflectFilterTests reflections.hlsl cs_6_5 Filter REFLECT_FILTER=1 ACCUMULATE=1)  # the same into Out
+test_shader(kReflectFilterTests reflections.hlsl cs_6_5 Filter REFLECT_FILTER=1 ACCUMULATE=1)  # the same into Out
 shader(kReflectRemember reflections.hlsl cs_6_5 Remember REFLECT_REMEMBER=1)  # the view kept
 shader(kReflectRr reflections.hlsl cs_6_5 ReflectRr REFLECT_RR=1 NO_REACH=1)  # direct 2D RR-form (environment, 1 ray)
 shader(kReflectRrChar reflections.hlsl cs_6_5 ReflectRrChar REFLECT_RR_CHAR=1)  # compacted character RR reflections
 shader(kReflectRrOut reflections.hlsl cs_6_5 ReflectRrOut REFLECT_RR_OUT=1)  # direct RR output (SSR + hit distance)
-shader(kReflectRrOutTests reflections.hlsl cs_6_5 ReflectRrOut REFLECT_RR_OUT=1 ACCUMULATE=1)  # ... tests' form
+test_shader(kReflectRrOutTests reflections.hlsl cs_6_5 ReflectRrOut REFLECT_RR_OUT=1 ACCUMULATE=1)  # ... tests' form
 # tests/gi_test.cpp's own passes: the reference and the hit normals.
 test_shader(kGiReference ../tests/gi_reference.hlsl cs_6_5 Reference REFERENCE=1)
 test_shader(kGiNormals ../tests/gi_reference.hlsl cs_6_5 Normals NORMALS=1)
@@ -300,7 +273,7 @@ add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addo
             src/addon_overlay.cpp src/frame_capture.cpp
             src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
-            src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/screen_probes.cpp
+            src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp
             src/reflections.cpp src/direct_light.cpp src/water.cpp src/water_patch.cpp
             ${SHADER_HEADERS})
 target_include_directories(RayTracingPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR}
@@ -327,14 +300,7 @@ target_compile_options(ff7r_common PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
 target_compile_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
 target_link_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBUG;/PDBALTPATH:%_PDB%;/OPT:REF;/OPT:ICF>")
 
-# The offline tests (tools/run_tests.sh runs them from this folder's build\): only when the ray tracing is built
-# alone. In FF7RebirthMods' root build, which takes the add-on and its part for the combined add-on, NPC Motion's
-# reflect_test has this one's name.
-option(FF7RT_TESTS "Build the offline tests" ${PROJECT_IS_TOP_LEVEL})
-if(NOT FF7RT_TESTS)
-  return()
-endif()
-
+# Pure CPU tests with no GPU or capture dependencies (always available, including in the root build and CI).
 # The batch's per-frame hash table against std::unordered_map (tests/flat_table_test.cpp).
 add_executable(flat_table_test tests/flat_table_test.cpp)
 target_include_directories(flat_table_test PRIVATE src)
@@ -342,6 +308,14 @@ target_include_directories(flat_table_test PRIVATE src)
 # The sun's pass's times and spikes on given times (tests/pass_times_test.cpp).
 add_executable(pass_times_test tests/pass_times_test.cpp)
 target_include_directories(pass_times_test PRIVATE src)
+
+# The capture/GPU offline tests (tools/run_tests.sh runs them from this folder's build\): only when the ray tracing is
+# built alone. In FF7RebirthMods' root build, which takes the add-on and its part for the combined add-on, NPC Motion's
+# reflect_test has this one's name.
+option(FF7RT_TESTS "Build the offline GPU and capture tests" ${PROJECT_IS_TOP_LEVEL})
+if(NOT FF7RT_TESTS)
+  return()
+endif()
 
 # Offline check of the pipeline recognition on shader containers dumped from captures (tests/reflect_test.cpp).
 add_executable(reflect_test tests/reflect_test.cpp src/dxil_names.cpp)
@@ -356,6 +330,7 @@ target_link_libraries(water_patch_test PRIVATE ff7r_common)
 # An offline test on the GPU: its sources and the compiled shaders, our src/ and tests/ headers, Direct3D 12.
 function(gpu_test name)
   add_executable(${name} ${ARGN} ${SHADER_HEADERS} ${TEST_SHADER_HEADERS})
+  target_compile_definitions(${name} PRIVATE FF7RT_TEST_SHADERS)
   target_include_directories(${name} PRIVATE src tests ${SHADER_DIR})
   target_link_libraries(${name} PRIVATE d3d12 ff7r_common)
 endfunction()
@@ -464,7 +439,7 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp)
 gpu_test(probes_test tests/probes_test.cpp tests/probes_lamps_test.cpp tests/probes_rr_test.cpp
          tests/probes_pixel_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
-         src/gi.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/screen_probes.cpp src/reflections.cpp)
+         src/gi.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/reflections.cpp)
 
 # Offline GPU check of the native swapchain A/B frame capturer (tests/frame_capture_test.cpp).
 gpu_test(frame_capture_test tests/frame_capture_test.cpp src/frame_capture.cpp)

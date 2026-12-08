@@ -3,43 +3,29 @@
 #include "direct_light.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 
 #include "compute.hpp"
+#include "direct_light_shared.h"
 #include "kDirectLightFinish.h"
 #include "kDirectLightPT.h"
+#ifdef FF7RT_TEST_SHADERS
 #include "kDirectLightTest.h"
+#endif
 #include "lamps.hpp"
 
 namespace ff7rt::direct_light {
 namespace {
 
-constexpr uint32_t kFlagSoftLamp = 1u << 0;
-constexpr uint32_t kFlagSoftSun = 1u << 1;
-constexpr uint32_t kFlagTemporal = 1u << 2;
-constexpr uint32_t kFlagVelocity = 1u << 3;
-constexpr uint32_t kFlagRemap = 1u << 4;
-constexpr uint32_t kFlagHasSun = 1u << 5;
-constexpr uint32_t kFlagFresh = 1u << 6;
-constexpr uint32_t kFlagNoPermute = 1u << 7;
-constexpr uint32_t kFlagSunOnly = 1u << 8;
-constexpr uint32_t kFlagNoSsao = 1u << 9;
-constexpr uint32_t kFlagNoGlossyRis = 1u << 10;
-
-constexpr uint32_t kHistoryEntryBytes = 20;
 constexpr uint32_t kConstantSlots = 128;
 constexpr uint32_t kRemapSlots = 64;
 
 struct ConstantsData {
-  float normal_bias, normal_scale, light_bias, hair_bias;
-  uint32_t alpha_records, alpha_uv_slots, alpha_mask_slots, flags;
-  uint32_t frame, lamp_count, di_candidates, width;
-  uint32_t height, history_stride_bytes;
-  float di_m_cap, lamp_clearance;
-  float pre_exposure;
-  uint32_t prev_lamp_count, test_accumulate, pad0;
-  float sun_rows[28];
+  FF7RT_DIRECT_LIGHT_CONSTANTS_FIELDS
 };
+static_assert(sizeof(ConstantsData) == 192, "DirectLight constants layout matches direct_light.hlsl");
+static_assert(offsetof(ConstantsData, sun_rows) == 80, "sun_rows must be 16-byte aligned for HLSL cbuffer packing");
 static_assert(sizeof(ConstantsData) <= 256, "DirectLight constants fit in one 256-byte CBV slot");
 
 ID3D12RootSignature* g_root = nullptr;
@@ -157,9 +143,15 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
   g_root = MakeRootSignature(device, error);
   if (g_root == nullptr) return false;
   g_pt_pso = MakePso(device, kDirectLightPT, sizeof(kDirectLightPT), "DirectLightPT", error);
+#ifdef FF7RT_TEST_SHADERS
   g_test_pso = MakePso(device, kDirectLightTest, sizeof(kDirectLightTest), "DirectLightTest", error);
+#endif
   g_finish_pso = MakePso(device, kDirectLightFinish, sizeof(kDirectLightFinish), "DirectLightFinish", error);
-  if (g_pt_pso == nullptr || g_test_pso == nullptr || g_finish_pso == nullptr) {
+  if (g_pt_pso == nullptr || g_finish_pso == nullptr
+#ifdef FF7RT_TEST_SHADERS
+      || g_test_pso == nullptr
+#endif
+  ) {
     Shutdown();
     return false;
   }
@@ -235,6 +227,10 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
     return false;
   }
   const bool test_mode = in.test_out != 0;
+  if (test_mode && g_test_pso == nullptr) {
+    if (why != nullptr) *why = "direct_light test shader not compiled in this build";
+    return false;
+  }
   if (in.view == 0 || in.tlas == 0 || in.fit == 0 || in.depth.ptr == 0 || in.gbuffer_a.ptr == 0 ||
       in.gbuffer_b.ptr == 0 || in.gbuffer_c.ptr == 0 || in.gbuffer_d.ptr == 0 || in.gbuffer_e.ptr == 0 ||
       in.ao.ptr == 0 || in.thin_film.ptr == 0 || (!test_mode && in.scene_color.ptr == 0)) {

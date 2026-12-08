@@ -70,14 +70,15 @@ void OnReshadeOverlay(effect_runtime*) {
       const char* ao = !g_screen_ready ? "not available" : AoOn() ? "ours" : "the game's";
       static const char* const kQualityLabels[kQualities] = {"ours (low)", "ours (medium)", "ours (high)",
                                                              "ours (ultra)"};
-      const char* ambient = !g_gi_ready ? "not available"
-                            : !GiOn()   ? "the game's"
-                            : g_gi_mode == ff7rt::gi::Mode::kScreenProbes
-                                ? (g_screen_probes_failed ? "ours (the probes)"
-                                                          : kQualityLabels[g_ambient_quality.load() % kQualities])
-                            : ProbesMode() ? "ours (the probes)"
-                                           : "ours";
-      const bool reflections_row = g_gi_enabled && g_reflections_enabled && ProbesMode();
+      const AmbientEngine engine = ActiveAmbientEngine();
+      const char* ambient = !g_gi_ready || !g_probes_ready ? "not available"
+                            : !GiOn()                      ? "the game's"
+                            : engine == AmbientEngine::kPathIndirect
+                                ? "ours (PathIndirect)"
+                            : engine == AmbientEngine::kHybridRr
+                                ? kQualityLabels[g_ambient_quality.load() % kQualities]
+                                : "ours (DDGI probes)";
+      const bool reflections_row = g_gi_enabled && g_reflections_enabled;
       const char* reflections = !g_gi_ready || g_reflections_failed || g_specular_clones == 0 ? "not available"
                                 : GiOn() && ReflectionsOn()       ? "ours"
                                                                   : "the game's";
@@ -121,17 +122,14 @@ void OnReshadeOverlay(effect_runtime*) {
         line += rr_hits <= 1 ? " (one bounce" : " (two bounces";
         if (g_bounce_cache.load(std::memory_order_relaxed)) line += " + bounce cache";
         if (g_bounce_cache_key != 0) line += " [" + KeyName(g_bounce_cache_key) + "]";
-        line += !(g_rr_effects & kRrAmbient)                                  ? ")"
-                : g_rr_restir.load(std::memory_order_relaxed)                 ? ", ReSTIR GI)"
-                : g_rr_guided.load(std::memory_order_relaxed) && rr_hits >= 2 ? ", guided rays)"
+        line += !(g_rr_effects & kRrAmbient) ? ")"
                 : g_rr_character_on.load(std::memory_order_relaxed) && g_rr_character_reach > 0
                     ? (g_rr_far_on.load(std::memory_order_relaxed) &&
                                g_rr_far_lookups.load(std::memory_order_relaxed) > 0
                            ? ", characters' open directions"
                            : ", characters' far field cached")
                     : "";
-        if ((g_rr_effects & kRrAmbient) && !g_rr_restir.load(std::memory_order_relaxed) &&
-            !(g_rr_guided.load(std::memory_order_relaxed) && rr_hits >= 2))
+        if (g_rr_effects & kRrAmbient)
           line += std::string(g_rr_floor.load(std::memory_order_relaxed) ? ", the bake's level" : "") +
                   (g_rr_contact.load(std::memory_order_relaxed) == 3   ? ", contact)"
                    : g_rr_contact.load(std::memory_order_relaxed) == 1 ? ", the environment's contact)"
@@ -150,12 +148,6 @@ void OnReshadeOverlay(effect_runtime*) {
       } else if (g_rr_effects != 0 && g_rr_form_key != 0) {
         ImGui::TextUnformatted(("RR form: off (today's)   " + KeyName(g_rr_form_key)).c_str());
       }
-      const uint32_t state = g_probes_test_state.load(std::memory_order_relaxed);
-      if (g_probes_test_key != 0 && state != kProbesTestDefault)
-        ImGui::TextUnformatted(state == kProbesTestBuild7       ? "Probes test: build 7's rules"
-                               : state == kProbesTestEveryProbe ? "Probes test: every probe (DDGI's)"
-                               : state == kProbesTestShare      ? "Probes test: their share behind the surface shown"
-                                                                : "Probes test: no lamps in the probes");
       if (g_path_traced.load(std::memory_order_relaxed) || g_path_traced_key != 0) {
         std::string pt = std::string("PathTraced direct: ") +
                          (PathTracedActive() ? "ON (ReSTIR DI + sun)" : "OFF");

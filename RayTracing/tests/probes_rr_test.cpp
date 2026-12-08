@@ -64,9 +64,6 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
   const uint32_t lamp_copies = ctx.lamp_copies;
   const bool gather = ctx.gather;
   const int gather_hits = ctx.gather_hits;
-  const uint32_t screen_frames = ctx.screen_frames;
-  const bool screen_diagnosis = ctx.screen_diagnosis;
-  const auto& screen_dump = ctx.screen_dump;
   const uint32_t floor_frames = ctx.floor_frames;
   const uint32_t floor_reach = ctx.floor_reach;
   const uint32_t floor_character_rays = ctx.floor_character_rays;
@@ -82,11 +79,6 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
   const auto& flares_only = ctx.flares_only;
   const uint32_t character_rays = ctx.character_rays;
   const uint32_t character_reach = ctx.character_reach;
-  const uint32_t restir_frames = ctx.restir_frames;
-  const uint32_t restir_long = ctx.restir_long;
-  const uint32_t restir_trace = ctx.restir_trace;
-  const auto& restir_dump = ctx.restir_dump;
-  const uint32_t guided_frames = ctx.guided_frames;
   const auto& reflections = ctx.reflections;
   const auto& rr_frames = ctx.rr_frames;
   const uint32_t rr_frame_count = ctx.rr_frame_count;
@@ -95,7 +87,6 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
   const uint32_t rr_reflect_reach = ctx.rr_reflect_reach;
   const uint32_t rr_reflect_rays = ctx.rr_reflect_rays;
   const uint32_t rr_glossy_form = ctx.rr_glossy_form;
-  auto& screen_along = ctx.screen_along;
   const auto& rr_fake_motion = ctx.rr_fake_motion;
   const auto& sword_test = ctx.sword_test;
   const auto& emissive_test = ctx.emissive_test;
@@ -117,12 +108,6 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
   const auto& run_reference = ctx.run_reference;
   const auto& gather_raw = ctx.gather_raw;
   const auto& gather_light = ctx.gather_light;
-  const auto& screen_settings = ctx.screen_settings;
-  const auto& screen_steadiness = ctx.screen_steadiness;
-  const auto& screen_noise_by_tile = ctx.screen_noise_by_tile;
-  const auto& screen_cost = ctx.screen_cost;
-  const auto& screen_light = ctx.screen_light;
-  const auto& fallback_share = ctx.fallback_share;
   const auto& tiles_of = ctx.tiles_of;
   const auto& independence = ctx.independence;
   const auto& fitting_report = ctx.fitting_report;
@@ -137,16 +122,15 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
   (void)frame; (void)lamp_address; (void)lamp_count; (void)ref_lamp_address; (void)ref_lamp_count; (void)gbuffer_c_address;
   (void)out; (void)zeros; (void)screen_out; (void)ao_out; (void)paths_pso; (void)paths_one_pso; (void)test_root; (void)error;
   (void)gbv; (void)images; (void)lamps_dir; (void)lamp_copies; (void)gather; (void)gather_hits;
-  (void)screen_frames; (void)screen_diagnosis; (void)screen_dump;
   (void)floor_frames; (void)floor_reach; (void)floor_character_rays; (void)floor_details; (void)floor_first_dynamic; (void)contact_frames; (void)pixel_frames;
   (void)pixel_hits; (void)bounce_cache; (void)pixel_lag; (void)pixel_tag; (void)character_flares; (void)flares_only; (void)character_rays; (void)character_reach;
-  (void)restir_frames; (void)restir_long; (void)restir_trace; (void)restir_dump; (void)guided_frames; (void)reflections; (void)rr_frames;
+  (void)reflections; (void)rr_frames;
   (void)rr_frame_count; (void)rr_upscaler; (void)emissive_bin; (void)rr_reflect_reach; (void)rr_reflect_rays;
   (void)rr_glossy_form; (void)rr_fake_motion; (void)sword_test; (void)emissive_test; (void)rr_profile;
   (void)fits; (void)gbuffer_c; (void)ssr_capture; (void)view; (void)facing; (void)ref; (void)ref_one; (void)light; (void)one_light;
   (void)day_lamps; (void)load_lamps; (void)update; (void)sample_light; (void)probe_census; (void)run_reference;
-  (void)gather_raw; (void)gather_light; (void)screen_settings; (void)screen_steadiness; (void)screen_noise_by_tile;
-  (void)screen_cost; (void)screen_light; (void)fallback_share; (void)tiles_of; (void)independence;
+  (void)gather_raw; (void)gather_light;
+  (void)tiles_of; (void)independence;
   (void)fitting_report; (void)against_gather; (void)as_composite; (void)ao_converged; (void)pso; (void)bind_test;
   (void)finish;
   if (!reflections.empty()) {
@@ -329,11 +313,6 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       write_ours("h1", run_frames(single(trace1, 0), 256, 13000, nullptr));
       write_ours("h2", run_frames(single(trace2, 0), 256, 13000, nullptr));
       write_ours("along", run_frames(single(along, 0), 1, 0, nullptr));
-      // "Reflections at budget", A: the screen probes toward the reflection lobe's dominant direction, 64 frames each
-      // its own placing and rays, no temporal filter (.w the frames: R the ratio of sums as the rays').
-      screen_along = true;
-      write_ours("screen", screen_light(64));
-      screen_along = false;
       std::vector<std::vector<float>> frames;
       run_frames(single(trace2, 0), 32, 14000, &frames);
       noise("trace2", "one ray a pixel a frame, two hits", frames);

@@ -20,9 +20,10 @@
 #ifndef FF7RT_FLOOR_HLSLI
 #define FF7RT_FLOOR_HLSLI
 
+#include "probes_shared.h"
+
 static const float kFloorCell = 200;  // cm (4 m: no smoother outdoors, the hall 0.117 against 0.089)
 static const int3 kFloorDims = int3(64, 64, 32);  // +-64 m across, +-32 m up and down (+-32 m left the far deck without one)
-static const uint kFloorCells = 64 * 64 * 32;
 static const float kFloorScale = 4;      // the difference's fixed point (a 4 x 4 stride keeps a cell's sum within int)
 static const float kFloorClamp = 8192;   // a pixel's difference at most (absolute)
 static const float kFloorKeep = 0.98;    // a cell's floor: at least this share its last (0.95: 3.8% a frame at the 90th)
@@ -92,6 +93,5 @@ float3 FloorAt(float3 world, uint channel = 0) {
 static const uint kFloorBytes = 16 + kFloorCells * 112;
 static const uint kPixelListCountAt = kFloorBytes;
 static const uint kPixelListAt = kFloorBytes + 16;
-static const uint kPixelExtraGroupsWide = 1024;
 
 #endif  // FF7RT_FLOOR_HLSLI
