@@ -20,11 +20,16 @@ if(NOT TARGET ff7r_common)
   add_subdirectory(../common ${CMAKE_BINARY_DIR}/common)
 endif()
 
-# Ray Reconstruction's guides pass (src/rr_guides.hlsl), compiled to DXIL headers with the Windows SDK's dxc (which
-# signs them with the dxil.dll next to it): shader(<symbol> <file> <profile> <entry>) writes ${SHADER_DIR}/<symbol>.h.
-find_program(FXC fxc REQUIRED)
-get_filename_component(SDK_BIN_DIR ${FXC} DIRECTORY)
-find_program(DXC dxc HINTS ${SDK_BIN_DIR} NO_DEFAULT_PATH REQUIRED)
+# Ray Reconstruction's guides pass (src/rr_guides.hlsl), compiled to DXIL headers with the pinned DXC release
+# (tools/fetch_dxc.ps1 -> third_party/dxc/release/bin/x64, matching RayTracing) when present, else the Windows SDK's
+# dxc beside fxc: shader(<symbol> <file> <profile> <entry>) writes ${SHADER_DIR}/<symbol>.h.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/dxc/release/bin/x64/dxc.exe")
+  set(NPCMOTION_DXC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/dxc/release/bin/x64")
+else()
+  find_program(FXC fxc REQUIRED)
+  get_filename_component(NPCMOTION_DXC_DIR ${FXC} DIRECTORY)
+endif()
+find_program(DXC dxc HINTS ${NPCMOTION_DXC_DIR} NO_DEFAULT_PATH NO_CACHE REQUIRED)
 set(SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 set(SHADER_HEADERS)
 function(shader symbol file profile entry)

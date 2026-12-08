@@ -41,7 +41,8 @@ def write(path, width: int, height: int, dxgi: int, mips: list[bytes]) -> None:
 
 def read(path) -> tuple[int, int, int, list[bytes]]:
     """Returns (width, height, dxgi format, mip payloads) for a DX10-header DDS written by texconv."""
-    data = open(path, "rb").read()
+    with open(path, "rb") as f:
+        data = f.read()
     if data[:4] != b"DDS ":
         raise ValueError(f"{path} is not a DDS file")
     height, width = struct.unpack_from("<II", data, 12)

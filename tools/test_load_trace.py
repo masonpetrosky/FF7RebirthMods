@@ -1,0 +1,233 @@
+"""Automated contract tests for Combined and standalone add-ons via build/load_trace.exe.
+
+Exercises load/unload lifecycle without requiring a GPU or the game installation:
+  1. Combined fresh load & unload with all 5 parts enabled (exports, single overlay, all 5 INI sections read).
+  2. Load=0 suppression (disabled parts register nothing and read no settings beyond Load).
+  3. ImportedOldInis migration on first start + idempotency (zero INI writes) on second start.
+  4. Standalone coexistence guard (Combined yields a part when its standalone .addon64 is beside it).
+  5. Standalone add-ons load and unload cleanly with NAME/DESCRIPTION exports.
+
+Usage:
+  python tools/test_load_trace.py [--build-dir build]
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+STANDALONES: list[tuple[str, str]] = [
+    ("Anisotropic", "FF7RebirthAnisotropic.addon64"),
+    ("FrameLimit", "FF7RebirthFrameLimit.addon64"),
+    ("NpcMotion", "FF7RebirthNpcMotion.addon64"),
+    ("RayTracing", "FF7RebirthRayTracing.addon64"),
+    ("VegetationAndHairFix", "FF7RebirthVegetationAndHairFix.addon64"),
+]
+
+
+def run_trace(load_trace: Path, trace_file: Path, addons: list[Path]) -> list[str]:
+    cmd = [str(load_trace), str(trace_file), *[str(a) for a in addons]]
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        raise AssertionError(
+            f"load_trace failed (rc={res.returncode})\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+        )
+    if not trace_file.exists():
+        raise AssertionError(f"load_trace did not create trace file {trace_file}")
+    lines = trace_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    if "loader: done" not in lines:
+        raise AssertionError("trace did not reach 'loader: done' (crash or hang on unload)")
+    return lines
+
+
+def stage_dxc(stage_dir: Path, folder_name: str) -> None:
+    dxc = ROOT / "third_party" / "dxc" / "release" / "bin" / "x64" / "dxcompiler.dll"
+    if dxc.exists():
+        target_dir = stage_dir / folder_name
+        target_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(dxc, target_dir / "dxcompiler.dll")
+
+
+def assert_contains(lines: list[str], needle: str, label: str) -> None:
+    if not any(needle in line for line in lines):
+        sample = "\n".join(lines[:40])
+        raise AssertionError(f"[{label}] expected substring {needle!r} not found in trace:\n{sample}")
+
+
+def assert_not_contains(lines: list[str], needle: str, label: str) -> None:
+    hits = [line for line in lines if needle in line]
+    if hits:
+        raise AssertionError(f"[{label}] unexpected substring {needle!r} found:\n" + "\n".join(hits[:10]))
+
+
+def test_combined_all_enabled(load_trace: Path, combined_src: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="ff7r_lt_all_") as td:
+        tmp = Path(td)
+        addon = tmp / "FF7RebirthMods.addon64"
+        shutil.copy2(combined_src, addon)
+        stage_dxc(tmp, "FF7RebirthMods")
+        (tmp / "FF7RebirthMods.ini").write_text(
+            "[FF7RebirthMods]\r\nImportedOldInis=1\r\n"
+            "[Anisotropic]\r\nLoad=1\r\n"
+            "[FrameLimit]\r\nLoad=1\r\n"
+            "[NpcMotion]\r\nLoad=1\r\n"
+            "[FF7RebirthRayTracing]\r\nLoad=1\r\n"
+            "[VegetationAndHairFix]\r\nLoad=1\r\n",
+            encoding="ascii",
+        )
+        lines = run_trace(load_trace, tmp / "trace.txt", [addon])
+        assert_contains(lines, 'loader: NAME "FF7 Rebirth Mods"', "combined_all")
+        assert_contains(lines, "register_addon FF7RebirthMods.addon64", "combined_all")
+        assert_contains(lines, "unregister_addon FF7RebirthMods.addon64", "combined_all")
+        reg_overlays = [line for line in lines if line.startswith("register_overlay ")]
+        unreg_overlays = [line for line in lines if line.startswith("unregister_overlay ")]
+        if len(reg_overlays) != 1 or len(unreg_overlays) != 1:
+            raise AssertionError(f"[combined_all] expected 1 overlay register/unregister, got {reg_overlays} / {unreg_overlays}")
+        for section in ("[Anisotropic]", "[FrameLimit]", "[NpcMotion]", "[FF7RebirthRayTracing]", "[VegetationAndHairFix]"):
+            assert_contains(lines, f"ini int {section}", "combined_all")
+        assert_not_contains(lines, "ini write ", "combined_all")
+
+
+def test_combined_load_zero(load_trace: Path, combined_src: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="ff7r_lt_off_") as td:
+        tmp = Path(td)
+        addon = tmp / "FF7RebirthMods.addon64"
+        shutil.copy2(combined_src, addon)
+        stage_dxc(tmp, "FF7RebirthMods")
+        (tmp / "FF7RebirthMods.ini").write_text(
+            "[FF7RebirthMods]\r\nImportedOldInis=1\r\n"
+            "[Anisotropic]\r\nLoad=0\r\n"
+            "[FrameLimit]\r\nLoad=1\r\n"
+            "[NpcMotion]\r\nLoad=0\r\n"
+            "[FF7RebirthRayTracing]\r\nLoad=0\r\n"
+            "[VegetationAndHairFix]\r\nLoad=1\r\n",
+            encoding="ascii",
+        )
+        lines = run_trace(load_trace, tmp / "trace.txt", [addon])
+        assert_contains(lines, "Anisotropic Filtering is off (Load=0 in its section).", "load_zero")
+        assert_contains(lines, "NPC Motion is off (Load=0 in its section).", "load_zero")
+        assert_contains(lines, "Ray Tracing is off (Load=0 in its section).", "load_zero")
+        assert_not_contains(lines, "ini int [Anisotropic] MaxAnisotropy", "load_zero")
+        assert_not_contains(lines, "ini int [NpcMotion] Enabled", "load_zero")
+        assert_not_contains(lines, "ini int [FF7RebirthRayTracing] Capture", "load_zero")
+        assert_contains(lines, "ini int [FrameLimit] Limit", "load_zero")
+
+
+def test_combined_ini_migration(load_trace: Path, combined_src: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="ff7r_lt_mig_") as td:
+        tmp = Path(td)
+        addon = tmp / "FF7RebirthMods.addon64"
+        shutil.copy2(combined_src, addon)
+        stage_dxc(tmp, "FF7RebirthMods")
+        (tmp / "FF7RebirthMods.ini").write_text(
+            "[FF7RebirthMods]\r\n"
+            "[Anisotropic]\r\nLoad=1\r\nMaxAnisotropy=16\r\n"
+            "[FrameLimit]\r\nLoad=1\r\nLimit=60\r\n"
+            "[NpcMotion]\r\nLoad=0\r\n"
+            "[FF7RebirthRayTracing]\r\nLoad=0\r\n"
+            "[VegetationAndHairFix]\r\nLoad=0\r\n",
+            encoding="ascii",
+        )
+        (tmp / "FF7RebirthAnisotropic.ini").write_text("[Anisotropic]\r\nMaxAnisotropy=8\r\n", encoding="ascii")
+        (tmp / "FF7RebirthFrameLimit.ini").write_text("[FrameLimit]\r\nLimit=90\r\n", encoding="ascii")
+
+        first = run_trace(load_trace, tmp / "trace1.txt", [addon])
+        assert_contains(first, 'ini write [Anisotropic] MaxAnisotropy = "8"', "migration_first")
+        assert_contains(first, 'ini write [FrameLimit] Limit = "90"', "migration_first")
+        assert_contains(first, 'ini write [FF7RebirthMods] ImportedOldInis = "1"', "migration_first")
+        assert_contains(first, "ini int [Anisotropic] MaxAnisotropy (fallback 16) = 8", "migration_first")
+        assert_contains(first, "ini int [FrameLimit] Limit (fallback -1) = 90", "migration_first")
+
+        second = run_trace(load_trace, tmp / "trace2.txt", [addon])
+        assert_not_contains(second, "ini write ", "migration_second")
+        assert_contains(second, "ini int [Anisotropic] MaxAnisotropy (fallback 16) = 8", "migration_second")
+        assert_contains(second, "ini int [FrameLimit] Limit (fallback -1) = 90", "migration_second")
+
+
+def test_standalone_coexistence(load_trace: Path, combined_src: Path, aniso_src: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="ff7r_lt_coex_") as td:
+        tmp = Path(td)
+        combined = tmp / "FF7RebirthMods.addon64"
+        aniso = tmp / "FF7RebirthAnisotropic.addon64"
+        shutil.copy2(combined_src, combined)
+        shutil.copy2(aniso_src, aniso)
+        stage_dxc(tmp, "FF7RebirthMods")
+        (tmp / "FF7RebirthMods.ini").write_text(
+            "[FF7RebirthMods]\r\nImportedOldInis=1\r\n"
+            "[Anisotropic]\r\nLoad=1\r\n"
+            "[FrameLimit]\r\nLoad=0\r\n"
+            "[NpcMotion]\r\nLoad=0\r\n"
+            "[FF7RebirthRayTracing]\r\nLoad=0\r\n"
+            "[VegetationAndHairFix]\r\nLoad=0\r\n",
+            encoding="ascii",
+        )
+        lines = run_trace(load_trace, tmp / "trace.txt", [aniso, combined])
+        assert_contains(lines, "Anisotropic Filtering is left to FF7RebirthAnisotropic.addon64", "coexistence")
+        assert_contains(lines, "unregister_addon FF7RebirthMods.addon64", "coexistence")
+        assert_contains(lines, "unregister_addon FF7RebirthAnisotropic.addon64", "coexistence")
+
+
+def test_standalones(load_trace: Path, build_dir: Path) -> int:
+    checked = 0
+    for mod, filename in STANDALONES:
+        src = build_dir / mod / filename
+        if not src.exists():
+            continue
+        with tempfile.TemporaryDirectory(prefix=f"ff7r_lt_{mod.lower()}_") as td:
+            tmp = Path(td)
+            addon = tmp / filename
+            shutil.copy2(src, addon)
+            stage_dxc(tmp, Path(filename).stem)
+            lines = run_trace(load_trace, tmp / "trace.txt", [addon])
+            assert_contains(lines, f"register_addon {filename}", mod)
+            assert_contains(lines, f"unregister_addon {filename}", mod)
+            assert_not_contains(lines, "loader: NAME (none)", mod)
+            assert_not_contains(lines, "loader: DESCRIPTION (none)", mod)
+            checked += 1
+    return checked
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Automated load_trace contract tests")
+    parser.add_argument("--build-dir", type=Path, default=ROOT / "build", help="Root CMake build directory")
+    args = parser.parse_args()
+
+    build_dir = args.build_dir
+    load_trace = build_dir / "load_trace.exe"
+    combined = build_dir / "Combined" / "FF7RebirthMods.addon64"
+    if not load_trace.exists() or not combined.exists():
+        print(
+            f"Missing {load_trace} or {combined}; run .\\build.ps1 load_trace FF7RebirthMods first.",
+            file=sys.stderr,
+        )
+        return 2
+
+    cases = [
+        ("combined_all_enabled", lambda: test_combined_all_enabled(load_trace, combined)),
+        ("combined_load_zero", lambda: test_combined_load_zero(load_trace, combined)),
+        ("combined_ini_migration", lambda: test_combined_ini_migration(load_trace, combined)),
+    ]
+    aniso = build_dir / "Anisotropic" / "FF7RebirthAnisotropic.addon64"
+    if aniso.exists():
+        cases.append(("standalone_coexistence", lambda: test_standalone_coexistence(load_trace, combined, aniso)))
+
+    for name, fn in cases:
+        fn()
+        print(f"[ok]   {name}")
+
+    n_standalone = test_standalones(load_trace, build_dir)
+    if n_standalone:
+        print(f"[ok]   standalones ({n_standalone} add-ons)")
+
+    print("load_trace contract tests passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

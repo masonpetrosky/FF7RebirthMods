@@ -125,6 +125,11 @@ try {
       }
     }
   }
+  if (-not $CppOnly -and -not $PythonOnly) {
+    Write-Host '=== contract checks ===' -ForegroundColor Cyan
+    & python tools\check_contracts.py
+    if ($LASTEXITCODE -ne 0) { $failed++ }
+  }
 } finally {
   Pop-Location
 }

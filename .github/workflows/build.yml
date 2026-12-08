@@ -24,6 +24,10 @@ jobs:
         run: uvx ruff check
       - name: Pyrefly type check
         run: uvx pyrefly check
+      - name: Repo contract checks
+        run: python3 tools/check_contracts.py
+      - name: TextureUpscaler format tests
+        run: python3 -m unittest discover -s TextureUpscaler/tests -v
 
   build:
     if: github.ref_type != 'tag'
@@ -42,13 +46,37 @@ jobs:
       - name: Run the offline tests that need no GPU
         shell: pwsh
         run: |
-          ./build.ps1 rr_preset_test
-          ./build/NpcMotion/rr_preset_test.exe
-          if ($LASTEXITCODE) { throw 'rr_preset_test failed' }
+          ./build.ps1 rr_preset_test bias_routine_test flat_table_test pass_times_test load_trace
+          foreach ($exe in @(
+            './build/NpcMotion/rr_preset_test.exe',
+            './build/NpcMotion/bias_routine_test.exe',
+            './build/RayTracing/flat_table_test.exe',
+            './build/RayTracing/pass_times_test.exe'
+          )) {
+            Write-Host "=== $exe ==="
+            & $exe
+            if ($LASTEXITCODE) { throw "$exe failed" }
+          }
 
       - name: Build and package every add-on
         shell: pwsh
         run: foreach ($mod in 'Anisotropic', 'FrameLimit', 'NpcMotion', 'VegetationAndHairFix', 'Combined') { ./package.ps1 -Mod $mod }
+
+      - name: Static DXIL shader checks
+        shell: pwsh
+        run: |
+          python RayTracing/tools/check_shaders.py --shader-dir build/RayTracing/shaders --fail-on-f64
+          if ($LASTEXITCODE) { throw 'RayTracing check_shaders failed' }
+          python RayTracing/tools/check_shaders.py --all --shader-dir build/NpcMotion/shaders --fail-on-f64
+          if ($LASTEXITCODE) { throw 'NpcMotion check_shaders failed' }
+          python RayTracing/tools/check_shaders.py --all --shader-dir build/VegetationAndHairFix/shaders --fail-on-f64
+          if ($LASTEXITCODE) { throw 'VegetationAndHairFix check_shaders failed' }
+
+      - name: Add-on load/unload contract tests
+        shell: pwsh
+        run: |
+          python tools/test_load_trace.py --build-dir build
+          if ($LASTEXITCODE) { throw 'load_trace contract tests failed' }
 
       - name: Upload packages
         uses: actions/upload-artifact@v4

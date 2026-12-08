@@ -43,6 +43,7 @@ HOT_SHADERS = (
     "kReflectRr",
     "kReflectRrChar",
     "kReflectRrOut",
+    "kWaterReflect",
 )
 
 ALLOCA_RE = re.compile(r"alloca\s+\[(\d+)\s+x\s+([^\]]+)\]")
@@ -93,15 +94,27 @@ def analyze_header(header: Path) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Static DXIL shader efficiency checker")
     parser.add_argument("--all", action="store_true", help="Check every compiled shader header")
+    parser.add_argument(
+        "--shader-dir",
+        type=Path,
+        default=None,
+        help="Directory holding compiled k*.h headers (defaults to RayTracing/build/shaders or build/RayTracing/shaders)",
+    )
     parser.add_argument("--max-alloca", type=int, default=256, help="Warn/fail if alloca bytes exceed N (default 256)")
     parser.add_argument("--fail-on-f64", action="store_true", help="Exit non-zero if any double (f64) ops exist")
     parser.add_argument("patterns", nargs="*", help="Optional substring filters on shader symbol names")
     args = parser.parse_args()
 
     rt_dir = Path(__file__).resolve().parents[1]
-    shader_dir = rt_dir / "build" / "shaders"
+    repo_dir = rt_dir.parent
+    if args.shader_dir is not None:
+        shader_dir = args.shader_dir
+    elif (rt_dir / "build" / "shaders").exists():
+        shader_dir = rt_dir / "build" / "shaders"
+    else:
+        shader_dir = repo_dir / "build" / "RayTracing" / "shaders"
     if not shader_dir.exists():
-        print(f"No compiled shaders in {shader_dir}; run RayTracing/build.ps1 first.", file=sys.stderr)
+        print(f"No compiled shaders in {shader_dir}; run build.ps1 or RayTracing/build.ps1 first.", file=sys.stderr)
         return 2
 
     if args.all or args.patterns:
