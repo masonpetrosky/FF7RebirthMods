@@ -1187,6 +1187,7 @@ void Manager::NoteFit(const FitJudgement& j) {
   if (j.serial != 0 && l.serial == j.serial && j.names != nullptr) {
     std::unordered_map<uint64_t, uint32_t> row_hits;
     uint32_t fit_drawn_active = 0;
+    uint32_t active_row_hits = 0;
     if (j.verdict != 0) {
       for (uint32_t r = 0; r < j.count; ++r) {
         const uint32_t i = j.names[r];
@@ -1195,15 +1196,17 @@ void Manager::NoteFit(const FitJudgement& j) {
                                          [](uint32_t v, const std::pair<uint32_t, uint64_t>& e) { return v < e.first; });
         if (at != l.groups_at.begin()) ++row_hits[std::prev(at)->second];
       }
-      // Only allow overriding fit_drawn during real gameplay (when other fit_drawn world groups are actively being
-      // drawn), never during a pause/options menu where the entire world is temporarily hidden.
+      // Only allow overriding fit_drawn during real gameplay when actively-drawn world groups fit the game's depth
+      // (never during a pause/options menu where the world is hidden or a global depth mismatch where actively-drawn
+      // groups are themselves nearer than the game's depth buffer).
       for (const auto& [fp, gg] : groups_) {
-        if (!gg.fit_drawn || gg.absent) continue;
-        for (const uint64_t f : gg.drawn_at)
-          if (f >= judged) {
-            ++fit_drawn_active;
-            break;
-          }
+        if (gg.absent) continue;
+        uint64_t drawn = 0;
+        for (const uint64_t f : gg.drawn_at) drawn = std::max(drawn, f);
+        if (drawn >= judged) {
+          if (gg.fit_drawn) ++fit_drawn_active;
+          if (const auto hit = row_hits.find(fp); hit != row_hits.end()) active_row_hits += hit->second;
+        }
       }
     }
     for (uint32_t r = 0; r < j.count; ++r) {
@@ -1219,7 +1222,7 @@ void Manager::NoteFit(const FitJudgement& j) {
       Group& g = it->second;
       ++g.named;
       if (g.absent) continue;
-      const bool heavy_unfit = j.verdict != 0 && fit_drawn_active >= 2 && row_hits[fp] >= 4;
+      const bool heavy_unfit = j.verdict != 0 && fit_drawn_active >= 2 && active_row_hits < 4 && row_hits[fp] >= 4;
       if (g.fit_drawn && !heavy_unfit) continue;
       // Not where the base pass is known to have drawn it in the frame judged or since: our surface nearer than the
       // game's own there says nothing of the game's drawing it no more (and once out of view it would make a group
