@@ -789,24 +789,30 @@ float3 ClampEmissive(float3 em, float cap) {
   return peak > cap ? em * (cap / peak) : em;
 }
 
-#if PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC_SATIN
-// Ultra-lean SHaRC-only ray gather for Software-SER environment diffuse & satin specular passes: ONLY 1 TraceRayInline
-// site (zero SunSeen, zero LampsOverPi, zero ClampProbeLift -> 3-4x smaller DXIL and higher SM occupancy on Blackwell).
-// Supports 2nd-bounce metallic reflections (hit_metal > 0.20) in the same loop plus metallic diffuse bounce energy.
+#if PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC_SATIN || PATH_INDIRECT_CHAR
+// Ultra-lean SHaRC-only ray gather for Software-SER passes: ONLY 1 TraceRayInline site (zero SunSeen, zero LampsOverPi,
+// zero ClampProbeLift -> 3x smaller DXIL and higher SM occupancy on Blackwell). Supports optional far-field reach
+// (characters' 100 cm DDGI far field) and 2nd-bounce metallic reflections (hit_metal > 0.20) in the same loop.
 float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
-                          uint first_mask, bool first_sky, float emissive_cap, bool allow_metal_bounce) {
+                          uint first_mask, bool first_sky, float emissive_cap, bool allow_metal_bounce,
+                          float first_reach = 0.0) {
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float3 weight = 1, radiance = 0;
   first_t = -1;
   g_first_dynamic = false;
+  float reach = first_reach;
   uint max_hops = 1;
   for (uint h = 0; h < max_hops; ++h) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
     ray.TMin = 0;
+#if NO_REACH
     ray.TMax = max_distance;
+#else
+    ray.TMax = reach > 0.0 ? min(reach, max_distance) : max_distance;
+#endif
     RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(Scene, RAY_FLAG_NONE, h == 0 ? first_mask : kStatic, ray);
     float masked_t = -1;
@@ -818,6 +824,18 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
         query.CommitNonOpaqueTriangleHit();
       }
     }
+#if !NO_REACH
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT && reach > 0.0 && reach < max_distance) {
+      float3 far;
+      if (FarFieldAt(origin, direction, reach, far)) {
+        radiance += weight * far;
+        break;
+      }
+      reach = 0.0;
+      h -= 1u;
+      continue;
+    }
+#endif
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
       if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky;
       break;
@@ -854,6 +872,7 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
         weight *= hit_base * hit_metal;
         origin = hit + normal * bias;
         direction = r2;
+        reach = 0.0;
         max_hops = 2;
         continue;
       }
