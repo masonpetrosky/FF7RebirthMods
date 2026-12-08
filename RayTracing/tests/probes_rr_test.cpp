@@ -1616,12 +1616,50 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
         std::printf("  %-16s : rays=%6.3f ms (%+6.3f, %5.1f%%)  resolve=%5.3f ms  total=%6.3f ms\n", rf_cases[ci].name,
                     mr, mr - rf_base, 100.0 * mr / rf_base, mres, mr + mres);
       }
+      // 3. Software-SER PathIndirect benchmark + GBV validation (exact game PathTraced indirect pass).
+      {
+        std::vector<double> pi_ms, pi_cache_ms;
+        ff7rt::probes::SetBounceCache(true, true);
+        for (int round = 0; round < 6; ++round) {
+          constexpr uint32_t kF = 8;
+          std::vector<uint8_t> prof_out;
+          sample.Run(sample.shader(), &prof_out, &error, [&](ID3D12GraphicsCommandList* list) {
+            ff7rt::probes::RecordBegin(list);
+            for (uint32_t f = 0; f < kF; ++f) {
+              ff7rt::gi::LightInputs gi = game_in;
+              gi.frame = 70000 + round * 16 + f;
+              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 0);
+              ff7rt::probes::RecordBounceCache(list, gi);
+              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 1);
+              ff7rt::probes::RecordPathIndirect(list, gi, 1, reflect_buffer->GetGPUVirtualAddress(), true, true, true,
+                                                0, true, 2);
+              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 2);
+            }
+            ff7rt::probes::RecordEnd(list);
+            list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, kF * 3, stamps, 0);
+          });
+          const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, kF * 3);
+          double mc = 0, mpi = 0;
+          for (uint32_t f = 0; f < kF; ++f) {
+            mc += static_cast<double>(t[f * 3 + 1] - t[f * 3 + 0]) * 1000.0 / ticks / kF;
+            mpi += static_cast<double>(t[f * 3 + 2] - t[f * 3 + 1]) * 1000.0 / ticks / kF;
+          }
+          if (round > 0) {
+            pi_cache_ms.push_back(mc);
+            pi_ms.push_back(mpi);
+          }
+        }
+        const double mc = Percentile(pi_cache_ms, 0.5), mpi = Percentile(pi_ms, 0.5);
+        std::printf("\n--- PathIndirect Software-SER (1080p, median of 5 rounds x 8 frames) ---\n");
+        std::printf("  path_indirect    : cache=%5.3f ms  indirect=%6.3f ms  total=%6.3f ms\n", mc, mpi, mc + mpi);
+      }
       reflect_zeros->Release();
       ff7rt::reflections::Shutdown();
     }
     stamps->Release();
     queries->Release();
-    return 0;
+    *exit_code = 0;
+    return true;
   }
   return false;
 }

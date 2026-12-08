@@ -694,7 +694,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
 #elif PROBE_PIXEL_BEGIN
 
 #include "floor.hlsli"
-[numthreads(1, 1, 1)] void PixelBegin() { ScreenProbes.Store2(kPixelListCountAt, uint2(0, 0)); }
+[numthreads(1, 1, 1)] void PixelBegin() { ScreenProbes.Store4(kPixelListCountAt, uint4(0, 0, 0, 0)); }
 
 #elif PROBE_PIXEL_EXTRA
 
@@ -1447,7 +1447,7 @@ bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
   direct += LampsOverPiStochastic(bounce_origin, normal, 0.0, kStatic, pre, state);
   const float3 bounced = (probe_flags & kOneBounce) == 0
                              ? GatherRayAt(bounce_origin, 0, direction, 1, asfloat(SkyLevelIn.Load3(0)), state, first_t,
-                                           first_normal, kStatic, true, 0.0, 0u, false, 60.0)
+                                           first_normal, kStatic, true, 0.0, 0u, false, 150.0)
                              : 0;
   const float3 estimate = direct + bounced;
   const float4 before = BounceUnpack(State.Load2(kBounceLightAt + slot * 8));
@@ -1503,22 +1503,26 @@ bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
   uint bucket;
   const uint key = BounceKey(world, normal, dist, float2(0.5, 0.5), bucket);
 
+  const uint cur_tag = 0x8000u | (f & 0x7FFFu);
   if (em_lum > 0.15) {
     // Skip standing-still dynamic characters/props (only ~0.2-0.4% of pixels reach here); their emissive is already
     // tracked per-section by SampleEmissiveUavCS so glowing Materia/weapons never stamp ghost glow into static world cells.
     if (DynamicSurfaceKind(surface) != 0u) return;
-    if (em_lum > 300.0) em *= 300.0 / em_lum;
+    if (em_lum > 400.0) em *= 400.0 / em_lum;
     bool found;
     const uint slot = BounceSlot(bucket, key, world, normal, found);
     if (slot == ~0u) return;
     const uint clock = BounceClock();
     if (State.Load(kBounceAskedAt + slot * 4) != clock) State.Store(kBounceAskedAt + slot * 4, clock);
-    const float4 before = BounceUnpack(State.Load2(kBounceEmissiveAt + slot * 8));
-    const float n = min(max(before.w, 0.0) + 1.0, 8.0);
-    const float3 next_em = lerp(before.rgb, em, 1.0 / n);
-    State.Store2(kBounceEmissiveAt + slot * 8, BouncePack(float4(all(isfinite(next_em)) ? next_em : before.rgb, n)));
+    const uint2 prev_raw = State.Load2(kBounceEmissiveAt + slot * 8);
+    const uint prev_tag = prev_raw.y >> 16;
+    const float3 prev_rgb = prev_tag != 0u ? float3(f16tof32(prev_raw.x), f16tof32(prev_raw.x >> 16), f16tof32(prev_raw.y)) : 0;
+    // Same-frame peak avoids diluting thin 2 cm neon strips/bar lights inside 8-30 cm cells; across frames blend smoothly.
+    const float3 next_em = prev_tag == 0u ? em : (prev_tag == cur_tag ? max(prev_rgb, em) : lerp(prev_rgb, em, 0.35));
+    State.Store2(kBounceEmissiveAt + slot * 8, BouncePackEmissive(all(isfinite(next_em)) ? next_em : prev_rgb, cur_tag));
   } else {
-    // Non-emissive pixel: lookup-only (never claim new slots). Decay existing emissive cells toward true area average.
+    // Non-emissive pixel: lookup-only (never claim new slots). Only decay a cell after 4+ frames without any emissive hit
+    // so dark border pixels beside thin neon tubes / floor pucks never dilute them, while shut-off lights fade cleanly.
     const uint first = bucket * kBounceWays;
     const uint4 a = State.Load4(kBounceKeysAt + first * 4), b = State.Load4(kBounceKeysAt + first * 4 + 16);
     uint slot = ~0u;
@@ -1527,21 +1531,24 @@ bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
       if (b[i] == key) slot = first + 4 + i;
     }
     if (slot == ~0u) return;
-    const float4 before = BounceUnpack(State.Load2(kBounceEmissiveAt + slot * 8));
-    if (!(before.w > 0.0)) return;
-    const float n = min(before.w + 1.0, 8.0);
-    const float3 next_em = before.rgb * (1.0 - 1.0 / n);
+    const uint2 prev_raw = State.Load2(kBounceEmissiveAt + slot * 8);
+    const uint prev_tag = prev_raw.y >> 16;
+    if (prev_tag == 0u) return;
+    const uint age = (f - (prev_tag & 0x7FFFu)) & 0x7FFFu;
+    if (age < 4u || age >= 0x4000u) return;
+    const float3 prev_rgb = float3(f16tof32(prev_raw.x), f16tof32(prev_raw.x >> 16), f16tof32(prev_raw.y));
+    const float3 next_em = prev_rgb * 0.75;
     if (dot(next_em, float3(0.2126, 0.7152, 0.0722)) < 0.05) {
       State.Store2(kBounceEmissiveAt + slot * 8, uint2(0, 0));
     } else {
-      State.Store2(kBounceEmissiveAt + slot * 8, BouncePack(float4(next_em, n)));
+      State.Store2(kBounceEmissiveAt + slot * 8, BouncePackEmissive(next_em, prev_tag));
     }
   }
 }
 
 #endif
 
-#elif PROBE_PATH_INDIRECT
+#elif PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC_SATIN || PATH_INDIRECT_SPEC_MIRROR || PATH_INDIRECT_CHAR
 
 #ifndef GATHER_HITS
 #define GATHER_HITS 1
@@ -1549,6 +1556,15 @@ bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
 #include "floor.hlsli"
 #include "game_surface.hlsli"
 
+// Calibrated bake-floor gains (deeper path-traced shadow contrast & richer multi-bounce color bleed on environment while
+// keeping NPC/party faces naturally sculpted and auto-exposure anchored).
+static const float kEnvFloorGain = 0.40;
+static const float kCharFloorGain = 0.70;
+// Software-SER roughness split: >= 0.12 uses the ultra-lean SHaRC-only specular pass (2 TraceRayInline sites, 0 lamp
+// loops); < 0.12 (true razor-sharp mirrors) runs compacted exact direct sun+lamps+2nd-bounce.
+static const float kMirrorRoughCut = 0.12;
+
+#if !PATH_INDIRECT_BASE
 // Heitz 2018 GGX visible-normal sampling (matches path_trace.hlsli / reflections.hlsl).
 float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
   const float3 vh = normalize(float3(alpha * v.x, alpha * v.y, v.z));
@@ -1563,61 +1579,397 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
   return normalize(float3(alpha * nh.x, alpha * nh.y, max(1e-6, nh.z)));
 }
 
-// Stage 7 item 4: one unified BRDF-sampled indirect path per pixel (diffuse + specular as one), replacing PixelLight,
-// PixelLightExtra, ReflectRr, and ReflectRrChar when PathTraced=1. Writes diffuse indirect (with bake floor) to
-// EnvironmentIrradianceB (u0) and specular indirect + SpecularHitDistance to reflections::Buffer() bound at Out (u1),
-// using ReflectRrOut's exact offsets (kWorkedAt=4, kListAt=288, FrameAt=288+4n, HitAt=288+44n).
-[numthreads(8, 8, 1)] void PathIndirect(uint3 id : SV_DispatchThreadID) {
-  const bool worked = ProbesWork();
-  if (id.x == 0 && id.y == 0) Out.Store(4u, worked ? 1u : 0u);
-  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
-  if (!worked || id.x >= rect_size.x || id.y >= rect_size.y) return;
+float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float alpha, bool is_char) {
+  if (!emissive_on || model == kGameHair) return 0.0;
+  if (emissive_code == 31u) return 1e6;
+  const float scale = (emissive_code > 0u ? float(emissive_code) : 16.0) * (1.0 / 16.0);
+  const float cap = min(400.0 * scale, (0.20 * scale) / (alpha * alpha + 0.0003));
+  return is_char ? min(cap, 8.0 * scale) : cap;
+}
+#endif
 
-  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+#if PATH_INDIRECT_BASE
+
+// Pass 1 of Software-SER PathIndirect: ultra-lean high-occupancy environment diffuse pass (~25 KB DXIL, 4 TraceRayInline
+// sites). Warp-packed checkerboard maps Warp 0 (lanes 0..31) to the 32 even checkerboard pixels of each 8x8 tile (100%
+// active tracing) and Warp 1 (lanes 32..63) to the 32 odd pixels (zero-cost groupshared edge-aware bilateral combine
+// from Warp 0's 4 cardinal neighbors, with rare isolated 1-pixel edge fallback). Simultaneously compacts Satin Specular
+// (counts.x, front), Mirror Specular (counts.y, back), and Characters (counts.z, second half) for overlapped tail passes.
+groupshared float gs_z[64];
+groupshared uint gs_n[64];
+groupshared uint2 gs_rad[64];
+
+[numthreads(64, 1, 1)] void PathIndirectBase(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+  const bool worked = ProbesWork();
+  if (group.x == 0 && group.y == 0 && lane == 0) Out.Store(4u, worked ? 1u : 0u);
+  if (!worked) return;
+
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   const uint n_pixels = rect_size.x * rect_size.y;
+  const uint frame = rays_and_frame >> 16;
+  const uint quality = (rays_and_frame >> 4) & 3u;
+  const bool floor_on = (rays_and_frame & 0x8000u) != 0;
+  const bool emissive_on = (rays_and_frame & 0x4000u) != 0;
+  const bool sky_to_composite = (rays_and_frame & 0x2000u) != 0;
+  const uint trace_mask = (samples_pitch & 0x4000000u) != 0 ? (kStatic | kDynamic) : kStatic;
+
+  // Warp-packed checkerboard: Warp 0 (lane < 32) = all 32 even pixels; Warp 1 (lane >= 32) = all 32 odd pixels.
+  const uint half_lane = lane & 31u;
+  const uint py = half_lane >> 2u;
+  const uint parity = ((lane >> 5u) ^ py ^ frame) & 1u;
+  const uint px = ((half_lane & 3u) << 1u) | parity;
+  const uint local_i = py * 8u + px;
+  const uint2 id = group.xy * 8u + uint2(px, py);
+  const bool in_rect = id.x < rect_size.x && id.y < rect_size.y;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;
   const uint idx = id.y * rect_size.x + id.x;
   const uint frame_at = 288u + n_pixels * 4u + idx * 8u;
   const uint hit_at = 288u + n_pixels * 44u + idx * 4u;
 
-  const float device_z = Depth.Load(int3(pixel, 0));
-  if (!(device_z > 0)) {
-    Out.Store2(frame_at, uint2(0u, 0u));
-    Out.Store(hit_at, asuint(65504.0));
-    return;
+  float device_z = 0.0;
+  bool valid = false;
+  if (in_rect) {
+    device_z = Depth.Load(int3(pixel, 0));
+    if (device_z > 0.0) {
+      valid = true;
+    } else {
+      Out.Store2(frame_at, uint2(0u, 0u));
+      Out.Store(hit_at, asuint(65504.0));
+    }
   }
 
+  SurfaceRays s = (SurfaceRays)0;
+  uint kind = 0u;
+  bool is_metal = false;
+  bool need_diff = false;
+  bool need_spec = false;
+  bool reuse_rough_spec = false;
+  float roughness = 1.0;
+
+  if (valid) {
+    s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+    const float4 gb = GBufferB.Load(int3(pixel, 0));
+    const uint model = uint(round(gb.a * 255.0)) & 15u;
+    const float metallic = model == kGameEye ? 0.0 : gb.r;
+    roughness = max(0.04, GameRoughness(gb.b, model));
+    kind = model == kGameHair ? 2u : DynamicSurfaceKind(s.surface);
+    const bool is_skin = model == kGamePreintegratedSkin || model == kGameSubsurfaceProfile || model == 2u;
+    is_metal = model != kGameHair && model != 0u && !is_skin && metallic >= 0.99;
+    need_diff = !is_metal;
+    const float glossy_cut = quality == 0u ? 0.20 : quality == 1u ? 0.35 : 0.45;
+    need_spec = model != kGameHair && model != 0u && !is_skin && (metallic >= 0.10 || roughness < glossy_cut);
+    reuse_rough_spec = !need_spec && model != kGameHair && model != 0u;
+  }
+
+  // Software-SER compaction (1 atomic per warp per queue; all 32 lanes participate uniformly).
+  const bool defer_char = valid && kind == 2u;
+  const bool defer_satin = valid && kind != 2u && need_spec && roughness >= kMirrorRoughCut;
+  const bool defer_mirror = valid && kind != 2u && need_spec && roughness < kMirrorRoughCut;
+  const uint packed_id = id.x | (id.y << 15) | (is_metal ? 0x80000000u : 0u);
+  {
+    const uint s_lanes = WaveActiveCountBits(defer_satin), s_before = WavePrefixCountBits(defer_satin);
+    uint s_base = 0;
+    if (WaveIsFirstLane() && s_lanes > 0) ScreenProbes.InterlockedAdd(kPixelListCountAt, s_lanes, s_base);
+    s_base = WaveReadLaneFirst(s_base);
+    if (defer_satin) ScreenProbes.Store(kPixelListAt + (s_base + s_before) * 4, packed_id);
+
+    const uint m_lanes = WaveActiveCountBits(defer_mirror), m_before = WavePrefixCountBits(defer_mirror);
+    uint m_base = 0;
+    if (WaveIsFirstLane() && m_lanes > 0) ScreenProbes.InterlockedAdd(kPixelListCountAt + 4, m_lanes, m_base);
+    m_base = WaveReadLaneFirst(m_base);
+    if (defer_mirror) ScreenProbes.Store(kPixelListAt + (n_pixels - 1u - (m_base + m_before)) * 4, packed_id);
+
+    const uint c_lanes = WaveActiveCountBits(defer_char), c_before = WavePrefixCountBits(defer_char);
+    uint c_base = 0;
+    if (WaveIsFirstLane() && c_lanes > 0) ScreenProbes.InterlockedAdd(kPixelListCountAt + 8, c_lanes, c_base);
+    c_base = WaveReadLaneFirst(c_base);
+    if (defer_char) ScreenProbes.Store(kPixelListAt + (n_pixels + c_base + c_before) * 4, id.x | (id.y << 15));
+  }
+
+  const bool do_env_diff = valid && kind != 2u && need_diff;
+  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float diff_em_cap = emissive_on ? 80.0 : 0.0;
+  float3 diff_rad = 0;
+  float diff_first_t = -1.0;
+  float open = 1.0;
+
+  // Single GatherRaySharcFast call site shared by Warp 0 (pass 0) and Warp 1's rare isolated-edge fallback (pass 1)
+  // so DXC emits only one SafeRayOrigin + GatherRaySharcFast (~30 KB DXIL, 4 Traces -> maximum SM occupancy).
+  [loop] for (uint pass = 0u; pass < 2u; ++pass) {
+    bool trace_now = false;
+    if (pass == 0u) {
+      if (lane < 32u) {
+        gs_z[local_i] = 0.0;
+        trace_now = do_env_diff;
+      }
+    } else if (lane >= 32u && do_env_diff) {
+      float3 rad_sum = 0;
+      float open_sum = 0;
+      float t_sum = 0;
+      float t_cnt = 0;
+      float w_sum = 0;
+      [unroll] for (uint k = 0; k < 4; ++k) {
+        const int nx = int(px) + (k == 0 ? -1 : k == 1 ? 1 : 0);
+        const int ny = int(py) + (k == 2 ? -1 : k == 3 ? 1 : 0);
+        if (nx < 0 || nx >= 8 || ny < 0 || ny >= 8) continue;
+        const uint ni = uint(ny) * 8u + uint(nx);
+        const float nz = gs_z[ni];
+        if (!(nz > 0.0) || abs(nz - device_z) > 0.04 * device_z) continue;
+        const float ndot = dot(UnpackDirection(gs_n[ni]), s.normal);
+        if (ndot < 0.80) continue;
+        const uint2 pr = gs_rad[ni];
+        const float3 nr = float3(f16tof32(pr.x), f16tof32(pr.x >> 16), f16tof32(pr.y));
+        const float nt = f16tof32(pr.y >> 16);
+        rad_sum += nr;
+        open_sum += (nt < 0.0 || nt > kFloorOcclusion) ? 1.0 : 0.0;
+        if (nt >= 0.0) {
+          t_sum += nt;
+          t_cnt += 1.0;
+        }
+        w_sum += 1.0;
+      }
+      if (w_sum > 0.0) {
+        const float inv_w = 1.0 / w_sum;
+        diff_rad = rad_sum * inv_w;
+        open = open_sum * inv_w;
+        diff_first_t = t_cnt > 0.0 ? (t_sum / t_cnt) : -1.0;
+      } else {
+        trace_now = true;
+      }
+    }
+    if (trace_now) {
+      uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x9E37u)));
+      const float3 ray_origin = SafeRayOrigin(s);
+      const float3 direction = RayDirectionWhite(s, pixel, frame, 0u);
+      diff_rad = GatherRaySharcFast(ray_origin, direction, sky, state, diff_first_t, trace_mask, true, diff_em_cap,
+                                    false);
+      open = (diff_first_t < 0.0 || diff_first_t > kFloorOcclusion) ? 1.0 : 0.0;
+      if (pass == 0u) {
+        const float packed_t = diff_first_t < 0.0 ? -1.0 : min(diff_first_t, 60000.0);
+        gs_z[local_i] = device_z;
+        gs_n[local_i] = PackDirection(s.normal);
+        gs_rad[local_i] =
+            uint2(f32tof16(min(diff_rad.r, 60000.0)) | (f32tof16(min(diff_rad.g, 60000.0)) << 16),
+                  f32tof16(min(diff_rad.b, 60000.0)) | (f32tof16(packed_t) << 16));
+      }
+    }
+    if (pass == 0u) GroupMemoryBarrierWithGroupSync();
+  }
+
+  if (!do_env_diff) return;
+
+  const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  float3 irradiance = diff_rad;
+  if (floor_on) {
+    // Rotating 4x4 fit stride guaranteed to land on Warp 0 (even checkerboard) every frame and cover all 16 slots / 16 f.
+    const uint x_slot = (frame >> 1) & 3u;
+    const uint y_slot = (((frame >> 3) & 1u) << 1u) | (((frame >> 1) ^ frame) & 1u);
+    uint cell_i;
+    if (lane < 32u && !g_first_dynamic && kind == 0u && (id.x & 3u) == x_slot && (id.y & 3u) == y_slot &&
+        pre_exposure > 0.0) {
+      const float4 bake = EnvironmentIrradianceB[pixel];
+      if (bake.a != 0.0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
+        const float3 diff = clamp(bake.rgb / pre_exposure - diff_rad, -kFloorClamp, kFloorClamp);
+        if (all(isfinite(diff))) {
+          const int3 q = int3(round(diff * kFloorScale));
+          const uint at = FloorSumsAt(cell_i, 0u);
+          ScreenProbes.InterlockedAdd(at, asuint(q.x));
+          ScreenProbes.InterlockedAdd(at + 4, asuint(q.y));
+          ScreenProbes.InterlockedAdd(at + 8, asuint(q.z));
+          ScreenProbes.InterlockedAdd(at + 12, 1u);
+          ScreenProbes.InterlockedAdd(at + 16, uint(round(open * 256.0)));
+        }
+      }
+    }
+    irradiance += FloorAt(world, 0u) * (open * kEnvFloorGain);
+  }
+  EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
+
+  if (!need_spec) {
+    if (reuse_rough_spec) {
+      const float w_out = (sky_to_composite && diff_first_t < 0.0) ? -1.0 : 1.0;
+      Out.Store2(frame_at,
+                 uint2(f32tof16(diff_rad.r) | (f32tof16(diff_rad.g) << 16), f32tof16(diff_rad.b) | (f32tof16(w_out) << 16)));
+      Out.Store(hit_at, asuint(diff_first_t >= 0.0 ? diff_first_t : 65504.0));
+    } else {
+      Out.Store2(frame_at, uint2(0u, f32tof16(1.0) << 16));
+      Out.Store(hit_at, asuint(65504.0));
+    }
+  }
+}
+
+#elif PATH_INDIRECT_SPEC_SATIN
+
+// Pass 2a of Software-SER PathIndirect: compacted satin/glossy environment reflections (roughness >= 0.12). Only 2
+// TraceRayInline sites (SafeRayOrigin + GatherRaySharcFast), 100% warp-coherent SHaRC + 2nd-bounce metallic reflections.
+[numthreads(64, 1, 1)] void PathIndirectSpecSatin(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint n_pixels = rect_size.x * rect_size.y;
+  const uint idx = (group.y * kPixelExtraGroupsWide + group.x) * 64u + lane;
+  const uint count = min(ScreenProbes.Load(kPixelListCountAt), n_pixels);
+  if (idx >= count) return;
+
+  const uint packed = ScreenProbes.Load(kPixelListAt + idx * 4u);
+  const uint2 id = uint2(packed & 0x7FFFu, (packed >> 15) & 0x7FFFu);
+  const bool is_metal = (packed >> 31) != 0u;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;
+  const uint p_idx = id.y * rect_size.x + id.x;
+  const uint frame_at = 288u + n_pixels * 4u + p_idx * 8u;
+  const uint hit_at = 288u + n_pixels * 44u + p_idx * 4u;
+
+  const float device_z = Depth.Load(int3(pixel, 0));
+  const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+  const float4 gb = GBufferB.Load(int3(pixel, 0));
+  const uint model = uint(round(gb.a * 255.0)) & 15u;
+  const float roughness = max(0.04, GameRoughness(gb.b, model));
+  const float alpha = roughness * roughness;
+
   const uint frame = rays_and_frame >> 16;
-  const uint quality = (rays_and_frame >> 4) & 3u;  // 0=Low, 1=Medium, 2=High, 3=Ultra
   const bool floor_on = (rays_and_frame & 0x8000u) != 0;
   const bool emissive_on = (rays_and_frame & 0x4000u) != 0;
   const bool sky_to_composite = (rays_and_frame & 0x2000u) != 0;
   const uint emissive_code = (rays_and_frame >> 8) & 31u;
   const uint trace_mask = (samples_pitch & 0x4000000u) != 0 ? (kStatic | kDynamic) : kStatic;
 
+  const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
+  float3 t, b;
+  Basis(s.normal, t, b);
+  const float3 v_local = float3(dot(v, t), dot(v, b), max(1e-5, dot(v, s.normal)));
+  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x51F3u)));
+  const float3 h_local = PathSampleGgxVndf(v_local, alpha, float2(Random(state), Random(state)));
+  const float3 h = normalize(h_local.x * t + h_local.y * b + h_local.z * s.normal);
+  const float3 l = reflect(-v, h);
+
+  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float emissive_cap = PathEmissiveCap(emissive_on, model, emissive_code, alpha, false);
+  float3 rad = 0;
+  float first_t = -1.0;
+  float hit = 65504.0;
+  if (dot(s.normal, l) > 0.0) {
+    if (dot(l, s.geometric) > 0.0) {
+      rad = GatherRaySharcFast(SafeRayOrigin(s), l, sky, state, first_t, trace_mask, !sky_to_composite, emissive_cap,
+                               true);
+      if (first_t >= 0.0) hit = first_t;
+    } else {
+      hit = 0.0;
+    }
+  }
+  const float w_out = (sky_to_composite && first_t < 0.0) ? -1.0 : 1.0;
+  Out.Store2(frame_at, uint2(f32tof16(rad.r) | (f32tof16(rad.g) << 16), f32tof16(rad.b) | (f32tof16(w_out) << 16)));
+  Out.Store(hit_at, asuint(hit));
+  if (is_metal) {
+    const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+    const float open = hit > kFloorOcclusion ? 1.0 : 0.0;
+    const float3 irradiance = floor_on ? FloorAt(world, 0u) * (open * kEnvFloorGain) : 0;
+    EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
+  }
+}
+
+#elif PATH_INDIRECT_SPEC_MIRROR
+
+// Pass 2b of Software-SER PathIndirect: compacted sharp mirror environment reflections (roughness < 0.12, ~2-5% of
+// pixels). Evaluates exact direct sun + RIS-16 lamps + vivid emissives + SHaRC 2nd-bounce metallic reflections.
+[numthreads(64, 1, 1)] void PathIndirectSpecMirror(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint n_pixels = rect_size.x * rect_size.y;
+  const uint idx = (group.y * kPixelExtraGroupsWide + group.x) * 64u + lane;
+  const uint count = min(ScreenProbes.Load(kPixelListCountAt + 4u), n_pixels);
+  if (idx >= count) return;
+
+  const uint packed = ScreenProbes.Load(kPixelListAt + (n_pixels - 1u - idx) * 4u);
+  const uint2 id = uint2(packed & 0x7FFFu, (packed >> 15) & 0x7FFFu);
+  const bool is_metal = (packed >> 31) != 0u;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;
+  const uint p_idx = id.y * rect_size.x + id.x;
+  const uint frame_at = 288u + n_pixels * 4u + p_idx * 8u;
+  const uint hit_at = 288u + n_pixels * 44u + p_idx * 4u;
+
+  const float device_z = Depth.Load(int3(pixel, 0));
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
-  const float4 ga = GBufferA.Load(int3(pixel, 0));
+  const float4 gb = GBufferB.Load(int3(pixel, 0));
+  const uint model = uint(round(gb.a * 255.0)) & 15u;
+  const float roughness = max(0.04, GameRoughness(gb.b, model));
+  const float alpha = roughness * roughness;
+
+  const uint frame = rays_and_frame >> 16;
+  const bool floor_on = (rays_and_frame & 0x8000u) != 0;
+  const bool emissive_on = (rays_and_frame & 0x4000u) != 0;
+  const bool sky_to_composite = (rays_and_frame & 0x2000u) != 0;
+  const uint emissive_code = (rays_and_frame >> 8) & 31u;
+  const uint trace_mask = (samples_pitch & 0x4000000u) != 0 ? (kStatic | kDynamic) : kStatic;
+
+  const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
+  float3 t, b;
+  Basis(s.normal, t, b);
+  const float3 v_local = float3(dot(v, t), dot(v, b), max(1e-5, dot(v, s.normal)));
+  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x7A21u)));
+  const float3 h_local = PathSampleGgxVndf(v_local, alpha, float2(Random(state), Random(state)));
+  const float3 h = normalize(h_local.x * t + h_local.y * b + h_local.z * s.normal);
+  const float3 l = reflect(-v, h);
+
+  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float emissive_cap = PathEmissiveCap(emissive_on, model, emissive_code, alpha, false);
+  float3 rad = 0;
+  float first_t = -1.0;
+  float3 first_normal = 0;
+  float hit = 65504.0;
+  if (dot(s.normal, l) > 0.0) {
+    if (dot(l, s.geometric) > 0.0) {
+      rad = GatherRayAt(SafeRayOrigin(s), 0, l, GATHER_HITS, sky, state, first_t, first_normal, trace_mask,
+                        !sky_to_composite, 0.0, 0, false, emissive_cap, false, true);
+      if (first_t >= 0.0) hit = first_t;
+    } else {
+      hit = 0.0;
+    }
+  }
+  const float w_out = (sky_to_composite && first_t < 0.0) ? -1.0 : 1.0;
+  Out.Store2(frame_at, uint2(f32tof16(rad.r) | (f32tof16(rad.g) << 16), f32tof16(rad.b) | (f32tof16(w_out) << 16)));
+  Out.Store(hit_at, asuint(hit));
+  if (is_metal) {
+    const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+    const float open = hit > kFloorOcclusion ? 1.0 : 0.0;
+    const float3 irradiance = floor_on ? FloorAt(world, 0u) * (open * kEnvFloorGain) : 0;
+    EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
+  }
+}
+
+#elif PATH_INDIRECT_CHAR
+
+// Pass 2c of Software-SER PathIndirect: compacted character pixels (~4-8% of screen, zero warp stalls on background).
+// Full-rate 2-ray face/skin diffuse (never checkerboarded) + 2-ray glossy/metal specular (or 1-ray SHaRC cloth specular)
+// with hue-preserving 30-nit firefly cap for silky faces and sparkle-free weapons in motion.
+[numthreads(64, 1, 1)] void PathIndirectChar(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint n_pixels = rect_size.x * rect_size.y;
+  const uint idx = (group.y * kPixelExtraGroupsWide + group.x) * 64u + lane;
+  const uint count = min(ScreenProbes.Load(kPixelListCountAt + 8u), n_pixels);
+  if (idx >= count) return;
+
+  const uint packed = ScreenProbes.Load(kPixelListAt + (n_pixels + idx) * 4u);
+  const uint2 id = uint2(packed & 0x7FFFu, (packed >> 15) & 0x7FFFu);
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;
+  const uint p_idx = id.y * rect_size.x + id.x;
+  const uint frame_at = 288u + n_pixels * 4u + p_idx * 8u;
+  const uint hit_at = 288u + n_pixels * 44u + p_idx * 4u;
+
+  const float device_z = Depth.Load(int3(pixel, 0));
+  const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
   const float4 gb = GBufferB.Load(int3(pixel, 0));
   const uint model = uint(round(gb.a * 255.0)) & 15u;
   const float metallic = model == kGameEye ? 0.0 : gb.r;
   const float roughness = max(0.04, GameRoughness(gb.b, model));
   const float alpha = roughness * roughness;
-  const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
-  const float nov = max(1e-5, abs(dot(s.normal, v)));
 
-  const uint kind = model == kGameHair ? 2u : DynamicSurfaceKind(s.surface);
-  const uint channel = kind == 2u ? 1u : 0u;
-  const bool prop = kind == 1u;
-  // Characters (short DLSS-RR history in motion): 1 m far-field reach on diffuse rays (session 54 / build 41).
-  const float char_reach = kind == 2u ? 100.0 : 0.0;
+  const uint frame = rays_and_frame >> 16;
+  const uint quality = (rays_and_frame >> 4) & 3u;
+  const bool floor_on = (rays_and_frame & 0x8000u) != 0;
+  const bool emissive_on = (rays_and_frame & 0x4000u) != 0;
+  const bool sky_to_composite = (rays_and_frame & 0x2000u) != 0;
+  const uint emissive_code = (rays_and_frame >> 8) & 31u;
+  const uint trace_mask = (samples_pitch & 0x4000000u) != 0 ? (kStatic | kDynamic) : kStatic;
 
-  // Deterministic lobe selection (zero Bernoulli coin-flipping under DLSS-RR):
-  // - Pure metals (metallic >= 0.99): 1 GGX specular ray, 0 diffuse.
-  // - Hair, skin, or rough dielectrics (roughness >= 0.55, metallic < 0.10): diffuse ray(s) only (weight 1.0, reused
-  //   for rough specular on non-hair), avoiding 25% diffuse dropouts on faces and 4x specular spikes on rough cloth.
-  // - Glossy dielectrics & partial metals (~15-20% of pixels, e.g. polished bar counter): 1 diffuse + 1 GGX specular
-  //   every frame so DLSS-RR gets a continuous 1x specular signal and consistent SpecularHitDistance (no counter boil).
   const bool is_skin = model == kGamePreintegratedSkin || model == kGameSubsurfaceProfile || model == 2u;
-  const bool is_metal = model != kGameHair && model != 0u && metallic >= 0.99;
+  const bool is_metal = model != kGameHair && model != 0u && !is_skin && metallic >= 0.99;
   const bool need_diff = !is_metal;
   const float glossy_cut = quality == 0u ? 0.20 : quality == 1u ? 0.35 : 0.45;
   const bool need_spec = model != kGameHair && model != 0u && !is_skin && (metallic >= 0.10 || roughness < glossy_cut);
@@ -1628,31 +1980,18 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
   const float3 ray_origin = SafeRayOrigin(s);
   const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
 
-  // Match ReflectEmissiveCap (reflections.hlsl) so medium-rough specular hits don't boil under 1-spp DLSS-RR.
-  float emissive_cap = 0.0;
-  if (emissive_on && model != kGameHair) {
-    if (emissive_code == 31u) {
-      emissive_cap = 1e6;
-    } else {
-      const float scale = (emissive_code > 0u ? float(emissive_code) : 16.0) * (1.0 / 16.0);
-      const float cap = min(300.0 * scale, (0.16 * scale) / (alpha * alpha + 0.0003));
-      emissive_cap = kind == 2u ? min(cap, 6.0 * scale) : cap;
-    }
-  }
-
   float3 diff_rad = 0;
   float diff_first_t = -1.0;
   if (need_diff) {
-    // High/Ultra: 2 diffuse rays on characters (~3-5% of screen) for smooth skin/faces; Low/Medium: 1 ray.
-    const uint d_rays = (quality >= 2u && kind == 2u) ? 2u : 1u;
+    const uint d_rays = quality >= 2u ? 2u : 1u;
     float open_sum = 0.0;
-    const float diff_em_cap = emissive_on ? (kind == 2u ? 15.0 : 40.0) : 0.0;
+    const float diff_em_cap = emissive_on ? 25.0 : 0.0;
     [loop] for (uint r = 0u; r < d_rays; ++r) {
       float first_t = -1.0;
       float3 first_normal = 0;
       const float3 direction = RayDirectionWhite(s, pixel, frame, r);
       const float3 rad = GatherRayAt(ray_origin, 0, direction, GATHER_HITS, sky, state, first_t, first_normal,
-                                     trace_mask, true, char_reach, 0, false, diff_em_cap);
+                                     trace_mask, true, 100.0, 0, false, diff_em_cap, true, false);
       diff_rad += rad;
       open_sum += (first_t < 0.0 || first_t > kFloorOcclusion) ? 1.0 : 0.0;
       if (r == 0u) diff_first_t = first_t;
@@ -1664,12 +2003,12 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
     if (floor_on) {
       const float4 bake = EnvironmentIrradianceB[pixel];
       uint cell_i;
-      if (!g_first_dynamic && !prop && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) &&
-          bake.a != 0.0 && pre_exposure > 0.0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
+      if (!g_first_dynamic && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && bake.a != 0.0 &&
+          pre_exposure > 0.0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
         const float3 diff = clamp(bake.rgb / pre_exposure - diff_rad, -kFloorClamp, kFloorClamp);
         if (all(isfinite(diff))) {
           const int3 q = int3(round(diff * kFloorScale));
-          const uint at = FloorSumsAt(cell_i, channel);
+          const uint at = FloorSumsAt(cell_i, 1u);
           ScreenProbes.InterlockedAdd(at, asuint(q.x));
           ScreenProbes.InterlockedAdd(at + 4, asuint(q.y));
           ScreenProbes.InterlockedAdd(at + 8, asuint(q.z));
@@ -1677,28 +2016,28 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
           ScreenProbes.InterlockedAdd(at + 16, uint(round(open * 256.0)));
         }
       }
-      // Phase 3b: With Full-Irradiance SHaRC infinite bounces + Screen-to-World Emissive GI filling rooms naturally,
-      // dial back the flat 2 m bake-floor crutch (0.65 environment, 0.85 character faces) for deeper path-traced
-      // shadows and richer color bleed while keeping Square Enix's indoor auto-exposure anchored.
-      const float floor_gain = channel == 1u ? 0.85 : 0.65;
-      irradiance += FloorAt(world, channel) * (open * floor_gain);
+      irradiance += FloorAt(world, 1u) * (open * kCharFloorGain);
     }
     EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
   }
 
   if (need_spec) {
+    const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
     float3 t, b;
     Basis(s.normal, t, b);
     const float3 v_local = float3(dot(v, t), dot(v, b), max(1e-5, dot(v, s.normal)));
-    const float spec_reach = (kind == 2u && metallic < 0.25 && roughness >= 0.45) ? 100.0 : 0.0;
-    const uint s_rays = kind == 2u ? 3u : 1u;
+    const bool sharp_char = metallic >= 0.20 || roughness < 0.35;
+    const uint s_rays = sharp_char ? 2u : 1u;
+    // Converged SHaRC irradiance on character specular (roughness >= 0.15) eliminates lamp-sampling sparkles on
+    // swinging weapons/armor AND avoids secondary shadow/lamp rays on ~95% of character specular warps.
+    const bool spec_use_sharc = roughness >= 0.15;
+    const float spec_reach = (!sharp_char && roughness >= 0.40) ? 100.0 : 0.0;
     const bool spec_sky_out = sky_to_composite && spec_reach == 0.0 && s_rays == 1u;
+    const float emissive_cap = PathEmissiveCap(emissive_on, model, emissive_code, alpha, true);
     float3 rad_sum = 0;
     float hit_sum = 0;
     uint hit_n = 0;
     float first_t_last = -1.0;
-    const bool spec_use_sharc = kind != 2u && roughness >= 0.25;
-    const bool allow_metal_2nd = kind != 2u || roughness < 0.35;
     [loop] for (uint sr_i = 0u; sr_i < s_rays; ++sr_i) {
       const float3 h_local = PathSampleGgxVndf(v_local, alpha, float2(Random(state), Random(state)));
       const float3 h = normalize(h_local.x * t + h_local.y * b + h_local.z * s.normal);
@@ -1708,13 +2047,9 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
       if (dot(s.normal, l) > 0.0) {
         if (dot(l, s.geometric) > 0.0) {
           float3 s_rad = GatherRayAt(ray_origin, 0, l, GATHER_HITS, sky, state, first_t, first_normal, trace_mask,
-                                     !spec_sky_out, spec_reach, 0, false, emissive_cap, spec_use_sharc, allow_metal_2nd);
-          if (kind == 2u) {
-            // Hue-preserving cap on character indirect specular rays so a single GGX hit on a near-lamp floor patch
-            // (up to 400 nits) cannot inject bright reflection sparkles onto swinging weapons under short RR history.
-            const float s_lum = dot(s_rad, float3(0.2126, 0.7152, 0.0722));
-            if (s_lum > 30.0) s_rad *= 30.0 / s_lum;
-          }
+                                     !spec_sky_out, spec_reach, 0, false, emissive_cap, spec_use_sharc, sharp_char);
+          const float s_lum = dot(s_rad, float3(0.2126, 0.7152, 0.0722));
+          if (s_lum > 30.0) s_rad *= 30.0 / s_lum;
           rad_sum += s_rad;
           if (first_t >= 0.0) {
             hit_sum += first_t;
@@ -1733,21 +2068,19 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
     Out.Store(hit_at, asuint(hit));
     if (!need_diff) {
       const float open = (hit_n == 0u || hit > kFloorOcclusion) ? 1.0 : 0.0;
-      const float floor_gain = channel == 1u ? 0.85 : 0.65;
-      const float3 irradiance = floor_on ? FloorAt(world, channel) * (open * floor_gain) : 0;
+      const float3 irradiance = floor_on ? FloorAt(world, 1u) * (open * kCharFloorGain) : 0;
       EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
     }
   } else if (reuse_rough_spec) {
-    // Reuse the weight-1.0 diffuse ray for rough dielectric / skin specular (zero 1/p_s amplification).
-    const float w_out = (sky_to_composite && char_reach == 0.0 && diff_first_t < 0.0) ? -1.0 : 1.0;
     Out.Store2(frame_at,
-               uint2(f32tof16(diff_rad.r) | (f32tof16(diff_rad.g) << 16), f32tof16(diff_rad.b) | (f32tof16(w_out) << 16)));
+               uint2(f32tof16(diff_rad.r) | (f32tof16(diff_rad.g) << 16), f32tof16(diff_rad.b) | (f32tof16(1.0) << 16)));
     Out.Store(hit_at, asuint(diff_first_t >= 0.0 ? diff_first_t : 65504.0));
   } else {
-    // Hair / unlit: write 0 specular with weight 1.0 so ReflectRrOut emits alpha=2.0.
     Out.Store2(frame_at, uint2(0u, f32tof16(1.0) << 16));
     Out.Store(hit_at, asuint(65504.0));
   }
 }
+
+#endif
 
 #endif

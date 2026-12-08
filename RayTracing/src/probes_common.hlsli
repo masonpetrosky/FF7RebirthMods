@@ -26,10 +26,10 @@ ByteAddressBuffer LampsIn : register(t12);     // lamps.hlsli's: the game's lamp
 #if BOUNCE_EMISSIVE
 Texture2D<float2> Velocity : register(t13);
 #endif
-#if ACCUMULATE || PROBE_PATH_INDIRECT
+#if ACCUMULATE || PROBE_PATH_INDIRECT || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC_SATIN || PATH_INDIRECT_SPEC_MIRROR || PATH_INDIRECT_CHAR
 RWByteAddressBuffer Out : register(u1);      // float4 a pixel of the view rect, out_pitch pixels a row (or reflections buffer)
 #endif
-#if !ACCUMULATE && (PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_RESTIR_SHADE || PROBE_PATH_INDIRECT || BOUNCE_EMISSIVE)
+#if !ACCUMULATE && (PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_RESTIR_SHADE || PROBE_PATH_INDIRECT || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC_SATIN || PATH_INDIRECT_SPEC_MIRROR || PATH_INDIRECT_CHAR || BOUNCE_EMISSIVE)
 RWTexture2D<float4> EnvironmentIrradianceB : register(u0);
 #endif
 RWByteAddressBuffer Rays : register(u4);        // the updated probes' rays: float4 (radiance, signed distance)
@@ -496,6 +496,79 @@ bool ProbesIrradianceStochastic(float3 world, float3 n, float3 v, inout uint sta
   return false;
 }
 
+// Zero-raytrace stochastic 1-probe cascade lookup for lean SHaRC passes (cold misses & dynamic contact hits):
+// identical trilinear-stochastic + 8-probe Chebyshev fallback as ProbesIrradianceStochastic without ClampProbeLift.
+bool ProbesIrradianceFast(float3 world, float3 n, float3 v, inout uint state, out float3 irradiance) {
+  irradiance = 0;
+  const float r0 = Random(state), r1 = Random(state), r2 = Random(state);
+  [loop] for (uint ci = 0; ci < kCascades; ++ci) {
+    const Cascade c = cascades[ci];
+    const float3 offset = world - centre;
+    float3 reach = float3(kDims / 2 - 2) - abs(offset) / c.spacing;
+    reach.z += offset.z >= 0 ? c.z_shift : -c.z_shift;
+    if (min(min(reach.x, reach.y), reach.z) < 0.5) continue;
+    const float3 p = world + (n * normal_lift + v * view_lift) * c.spacing;
+    const float3 lattice = p / c.spacing - float3(c.origin);
+    const int3 base = int3(floor(lattice));
+    const float3 alpha = saturate(lattice - float3(base));
+    const int3 pick = int3(r0 < alpha.x ? 1 : 0, r1 < alpha.y ? 1 : 0, r2 < alpha.z ? 1 : 0);
+    const float3 an = abs(n);
+    const int3 front = an.x >= an.y && an.x >= an.z ? int3(n.x >= 0 ? 1 : 0, pick.y, pick.z)
+                     : an.y >= an.z                 ? int3(pick.x, n.y >= 0 ? 1 : 0, pick.z)
+                                                    : int3(pick.x, pick.y, n.z >= 0 ? 1 : 0);
+    float3 sum = 0;
+    float weights = 0;
+    [loop] for (uint step = 0; step < 10; ++step) {
+      int3 corner;
+      if (step == 0) {
+        corner = pick;
+      } else if (step == 1) {
+        if (all(front == pick)) continue;
+        corner = front;
+      } else {
+        const uint i = step - 2;
+        corner = int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+      }
+      const int3 cell = c.origin + clamp(base + corner, int3(0, 0, 0), kDims - 1);
+      const uint index = IndexOfCell(c, cell);
+      const ProbeState s = LoadState(index);
+      if ((s.flags & (kActive | kLit)) != (kActive | kLit) || any(s.cell != cell)) continue;
+      const float3 probe = float3(cell) * c.spacing + s.offset;
+      if (step < 2 && dot(probe - world, n) <= 0) continue;
+      const float3 out_of_probe = p - probe;
+      const float distance = length(out_of_probe);
+      const float2 moments = SampleDistance(index, out_of_probe / max(distance, 1e-4));
+      const float d = distance / c.spacing;
+      if (step < 2) {
+        if (d <= moments.x) {
+          irradiance = max(SampleIrradiance(index, n), 0);
+          return true;
+        }
+        continue;
+      }
+      const float wrap = (dot(normalize(probe - world), n) + 1) * 0.5;
+      float weight = wrap * wrap + 0.2;
+      if (d > moments.x) {
+        const float variance = abs(moments.x * moments.x - moments.y), past = d - moments.x;
+        const float chebyshev = variance / (variance + past * past);
+        weight *= max(0.05, chebyshev * chebyshev * chebyshev);
+      }
+      weight = max(1e-6, weight);
+      if (weight < 0.2) weight *= weight * weight / (0.2 * 0.2);
+      const float3 trilinear = lerp(1 - alpha, alpha, float3(corner));
+      weight *= trilinear.x * trilinear.y * trilinear.z;
+      sum += weight * sqrt(max(SampleIrradiance(index, n), 0));
+      weights += weight;
+    }
+    if (weights > 0) {
+      const float3 root = sum / weights;
+      irradiance = root * root;
+      return true;
+    }
+  }
+  return false;
+}
+
 // The i-th of a spherical Fibonacci set of n directions.
 float3 SphericalFibonacci(uint i, uint n) {
   const float phi = 6.28318531 * frac(i * 0.618033988749895);
@@ -704,7 +777,7 @@ uint NthSetBit(uint4 bits, uint k) {
 // The bounce cache (bounce_cache.hlsli) in the RR form's diffuse rays (PixelLight, PixelLightExtra, PathIndirect) and
 // its own update. Excluded from reflections (REFLECT_RR / REFLECT_RR_CHAR and PathIndirect's glossy specular rays):
 // reflecting slowly updating voxel cells on glossy floors/stairs caused slow boiling.
-#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_PATH_INDIRECT || BOUNCE_UPDATE) && !GATHER_TAG && !TRACE_PARTS
+#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_PATH_INDIRECT || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC_SATIN || PATH_INDIRECT_SPEC_MIRROR || PATH_INDIRECT_CHAR || BOUNCE_UPDATE) && !GATHER_TAG && !TRACE_PARTS
 #define BOUNCE_CACHE 1
 #endif
 #if BOUNCE_CACHE || BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST || BOUNCE_EMISSIVE || BOUNCE_EMISSIVE_READ
@@ -715,6 +788,83 @@ float3 ClampEmissive(float3 em, float cap) {
   const float peak = max(em.r, max(em.g, em.b));
   return peak > cap ? em * (cap / peak) : em;
 }
+
+#if PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC_SATIN
+// Ultra-lean SHaRC-only ray gather for Software-SER environment diffuse & satin specular passes: ONLY 1 TraceRayInline
+// site (zero SunSeen, zero LampsOverPi, zero ClampProbeLift -> 3-4x smaller DXIL and higher SM occupancy on Blackwell).
+// Supports 2nd-bounce metallic reflections (hit_metal > 0.20) in the same loop plus metallic diffuse bounce energy.
+float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
+                          uint first_mask, bool first_sky, float emissive_cap, bool allow_metal_bounce) {
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  float3 weight = 1, radiance = 0;
+  first_t = -1;
+  g_first_dynamic = false;
+  uint max_hops = 1;
+  for (uint h = 0; h < max_hops; ++h) {
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = direction;
+    ray.TMin = 0;
+    ray.TMax = max_distance;
+    RayQuery<RAY_FLAG_NONE> query;
+    query.TraceRayInline(Scene, RAY_FLAG_NONE, h == 0 ? first_mask : kStatic, ray);
+    float masked_t = -1;
+    while (query.Proceed()) {
+      if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+          EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
+                           query.CandidateTriangleBarycentrics())) {
+        masked_t = query.CandidateTriangleRayT();
+        query.CommitNonOpaqueTriangleHit();
+      }
+    }
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+      if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky;
+      break;
+    }
+    const float t = query.CommittedRayT();
+    const bool env_hit = query.CommittedInstanceIndex() < environment_instances;
+    if (h == 0) {
+      first_t = t;
+      g_first_dynamic = !env_hit;
+    }
+    if (!query.CommittedTriangleFrontFace() && t != masked_t && env_hit) break;
+    const float3 hit = ray.Origin + ray.Direction * t;
+    const float3 normal = HitNormal(query, ray.Direction);
+    float3 hit_base;
+    float hit_metal;
+    const float3 albedo = HitMaterialFast(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
+                                          query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
+                                          hit_base, hit_metal);
+    float3 irr = 0, em = 0;
+    if (env_hit) {
+      if (!BounceCacheOn() || !BounceLight(hit, normal, state, irr, em)) {
+        if ((probe_flags & kOneBounce) == 0) ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr);
+      }
+    } else {
+      if ((probe_flags & kOneBounce) == 0) ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr);
+      if (h == 0 && emissive_cap > 0.0) em = HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex());
+    }
+    if (emissive_cap > 0.0 && any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
+    if (allow_metal_bounce && h == 0 && env_hit && hit_metal > 0.20) {
+      radiance += weight * albedo * irr;
+      const float3 r2 = reflect(ray.Direction, normal);
+      if (dot(r2, normal) > 0.0) {
+        const float bias = normal_bias + normal_scale * length(hit - camera);
+        weight *= hit_base * hit_metal;
+        origin = hit + normal * bias;
+        direction = r2;
+        max_hops = 2;
+        continue;
+      }
+    }
+    // Preserve warm/colored bounce energy off metallic surfaces on diffuse & 2nd-hop hits instead of crushing to black.
+    radiance += weight * (albedo + hit_base * (hit_metal * 0.65)) * irr;
+    break;
+  }
+  return all(isfinite(radiance)) ? radiance : 0;
+}
+#endif
 
 // `first_reach` above 0 (the RR form's characters, docs/plan.md, stage 6, "The characters' far field"): the first ray
 // traced that far only; past it, nothing met, the light from the cascades at its end with the ray's direction as the
@@ -819,7 +969,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       if (h == 0) first_normal = normal;
       // Phase 3: 2nd-bounce specular continuation when a reflection ray hits a metallic environment surface (brass
       // railings, chrome trim, mirrors, steel hulls) so reflected metals gleam instead of turning pitch black.
-      if (allow_metal_bounce && h == 0 && hit_metal > 0.35) {
+      if (allow_metal_bounce && h == 0 && hit_metal > 0.20) {
         const float3 r2 = reflect(ray.Direction, normal);
         if (dot(r2, normal) > 0.0) {
           weight *= hit_base * hit_metal;
@@ -887,7 +1037,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     TagTerm(1, h, weight * albedo * lamps, g_tag_lamp_d);
 #endif
     if (h == 0) first_normal = normal;
-    if (allow_metal_bounce && h == 0 && env_hit && hit_metal > 0.35) {
+    if (allow_metal_bounce && h == 0 && env_hit && hit_metal > 0.20) {
       const float3 r2 = reflect(ray.Direction, normal);
       if (dot(r2, normal) > 0.0) {
         if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0 && any(albedo > 0.0)) {

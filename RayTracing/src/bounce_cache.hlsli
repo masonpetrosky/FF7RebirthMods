@@ -113,6 +113,15 @@ uint BounceSlot(uint bucket, uint key, float3 world, float3 normal, out bool fou
   return ~0u;
 }
 
+// Unpacks kBounceEmissiveAt (half3 rgb + uint16 frame tag; tag == 0 means no emissive in this cell).
+float3 BounceUnpackEmissive(uint2 raw) {
+  return (raw.y >> 16) != 0u ? float3(f16tof32(raw.x), f16tof32(raw.x >> 16), f16tof32(raw.y)) : 0;
+}
+
+uint2 BouncePackEmissive(float3 rgb, uint tag16) {
+  return uint2(f32tof16(rgb.r) | (f32tof16(rgb.g) << 16), f32tof16(rgb.b) | ((tag16 & 0xFFFFu) << 16));
+}
+
 // Read-only emissive lookup for sharp reflections & water (no cell claims, no asked-clock writes).
 float3 BounceEmissiveReadOnly(float3 hit, float3 normal, inout uint state) {
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
@@ -128,8 +137,7 @@ float3 BounceEmissiveReadOnly(float3 hit, float3 normal, inout uint state) {
     if (b[i] == key) slot = first + 4 + i;
   }
   if (slot == ~0u) return 0;
-  const float4 em = BounceUnpack(State.Load2(kBounceEmissiveAt + slot * 8));
-  return em.w > 0 ? em.rgb : 0;
+  return BounceUnpackEmissive(State.Load2(kBounceEmissiveAt + slot * 8));
 }
 
 // The cache's light at a ray's hit on the environment (`hit` translated world, its `normal`): true where its cell holds
@@ -160,8 +168,7 @@ bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, 
   const uint clock = BounceClock();
   if (State.Load(kBounceAskedAt + slot * 4) != clock) State.Store(kBounceAskedAt + slot * 4, clock);
 #endif
-  const float4 em = BounceUnpack(State.Load2(kBounceEmissiveAt + slot * 8));
-  if (em.w > 0) emissive = em.rgb;
+  emissive = BounceUnpackEmissive(State.Load2(kBounceEmissiveAt + slot * 8));
   const float4 v = BounceUnpack(State.Load2(kBounceLightAt + slot * 8));
   if (!(v.w > 0)) return false;
   light = v.rgb;
