@@ -241,12 +241,61 @@ static const uint kAllProbes = 2, kShowBehind = 4, kShowOff = 8;
 // `free_space` true (GatherRayAt's reach endpoint): `world` is at the end of an open ray along `n` (with `v = -n`), not
 // a surface; pull `p` back along the verified-open ray instead of stepping forward into an unseen wall, don't bias probe
 // weights toward `+n` (past a wall), and don't keep a 5% Chebyshev floor on probes behind a wall.
+// Clamps a DDGI probe-lookup lifted point `p` (world space, lifted from `world` along `n`/`v`) against opaque static
+// geometry so a hit inside a tight cavity (e.g. behind a pipe or plant facing a thin exterior bulkhead) never pokes
+// `p` through a wall onto a sunlit exterior probe. Starts back along the verified-open incoming ray `v` (at most half
+// of `ray_t`, never past the ray's origin) to clear the hit triangle itself.
+float3 ClampProbeLift(float3 world, float3 p, float3 v, float ray_t, out bool clamped) {
+  clamped = false;
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float back = min(normal_bias, 0.5 * ray_t);
+  const float3 start = world + pre + v * back;
+  const float3 lift = (p + pre) - start;
+  const float lift_len = length(lift);
+  if (!(lift_len > 1e-3)) return p;
+  RayDesc qray;
+  qray.Origin = start;
+  qray.Direction = lift / lift_len;
+  qray.TMin = 0;
+  qray.TMax = lift_len;
+  RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q;
+  q.TraceRayInline(Scene, RAY_FLAG_CULL_NON_OPAQUE, kStatic, qray);
+  q.Proceed();
+  if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    clamped = true;
+    return start - pre + qray.Direction * (0.5 * q.CommittedRayT());
+  }
+  return p;
+}
+
+// True when the segment from `p` (world) to `probe` (world) crosses no opaque static geometry. Used only when
+// ClampProbeLift detected an adjacent wall (tight cavities behind pipes/plants), preventing 16x16 distance-map
+// filtering or Chebyshev floor weights from leaking exterior sunlight through thin bulkheads.
+bool ProbeLineOpen(float3 p, float3 probe) {
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float3 delta = probe - p;
+  const float d = length(delta);
+  if (!(d > 1e-3)) return true;
+  RayDesc qray;
+  qray.Origin = p + pre;
+  qray.Direction = delta / d;
+  qray.TMin = 0;
+  qray.TMax = d;
+  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_NON_OPAQUE> q;
+  q.TraceRayInline(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_NON_OPAQUE, kStatic, qray);
+  q.Proceed();
+  return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+}
+
 CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 plane, bool visibility = true,
-                              bool free_space = false) {
+                              bool free_space = false, float ray_t = 1e30) {
   const Cascade c = cascades[ci];
-  const float3 p =
-      free_space ? world + v * (normal_lift * c.spacing)
-                 : world + (n * normal_lift + v * view_lift) * c.spacing;  // lifted off its surface
+  float3 p = free_space ? world + v * (normal_lift * c.spacing)
+                        : world + (n * normal_lift + v * view_lift) * c.spacing;  // lifted off its surface
+  bool clamped = false;
+#if PROBE_TRACE
+  if (!free_space) p = ClampProbeLift(world, p, v, ray_t, clamped);
+#endif
   const float3 lattice = p / c.spacing - float3(c.origin);
   const int3 base = int3(floor(lattice));
   const float3 alpha = saturate(lattice - float3(base));
@@ -265,6 +314,9 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
       continue;
     }
     const float3 probe = float3(cell) * c.spacing + s.offset;
+#if PROBE_TRACE
+    if (clamped && !ProbeLineOpen(p, probe)) continue;
+#endif
     float weight = 1.0;
     if (!free_space) {
       const float3 to_probe = normalize(probe - world);
@@ -320,7 +372,7 @@ static const float kShowLevel = 2000;  // nits over pi: the share view's white
 // `visibility` false (tests): no Chebyshev test. `blend` false (GatherRay's hits): the finest cascade that holds the
 // point alone, no fade into the next.
 bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3 irradiance, bool visibility = true,
-                      bool blend = true, bool free_space = false) {
+                      bool blend = true, bool free_space = false, float ray_t = 1e30) {
   irradiance = 0;
   float taken = 0;
   [loop] for (uint ci = 0; ci < kCascades; ++ci) {
@@ -332,7 +384,7 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3
     float edge = min(min(reach.x, reach.y), reach.z);
     if (edge < 0.5) continue;
     if (!blend) edge = 2.5;  // its whole share: the next cascade not read
-    const CascadeSums r = CascadeIrradiance(ci, world, n, v, plane, visibility, free_space);
+    const CascadeSums r = CascadeIrradiance(ci, world, n, v, plane, visibility, free_space, ray_t);
 #if PROBE_SAMPLE || PIXEL_SAMPLING
     const float all = r.front_weights + r.behind_weights;
     const float keep = (probe_flags & kAllProbes) != 0 || !(all > 0)
@@ -363,7 +415,7 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3
 // with probability equal to its trilinear weight; step 1 retries on the front side of the dominant normal axis if step
 // 0 was occluded/behind; steps 2..9 fall back to the exact 8-probe Chebyshev weighted blend (zero light leaking).
 bool ProbesIrradianceStochastic(float3 world, float3 n, float3 v, inout uint state, out float3 irradiance,
-                                bool free_space = false) {
+                                bool free_space = false, float ray_t = 1e30) {
   irradiance = 0;
   const float r0 = Random(state), r1 = Random(state), r2 = Random(state);
   [loop] for (uint ci = 0; ci < kCascades; ++ci) {
@@ -372,8 +424,10 @@ bool ProbesIrradianceStochastic(float3 world, float3 n, float3 v, inout uint sta
     float3 reach = float3(kDims / 2 - 2) - abs(offset) / c.spacing;
     reach.z += offset.z >= 0 ? c.z_shift : -c.z_shift;
     if (min(min(reach.x, reach.y), reach.z) < 0.5) continue;
-    const float3 p = free_space ? world + v * (normal_lift * c.spacing)
-                                : world + (n * normal_lift + v * view_lift) * c.spacing;
+    float3 p = free_space ? world + v * (normal_lift * c.spacing)
+                          : world + (n * normal_lift + v * view_lift) * c.spacing;
+    bool clamped = false;
+    if (!free_space) p = ClampProbeLift(world, p, v, ray_t, clamped);
     const float3 lattice = p / c.spacing - float3(c.origin);
     const int3 base = int3(floor(lattice));
     const float3 alpha = saturate(lattice - float3(base));
@@ -401,6 +455,7 @@ bool ProbesIrradianceStochastic(float3 world, float3 n, float3 v, inout uint sta
       if ((s.flags & (kActive | kLit)) != (kActive | kLit) || any(s.cell != cell)) continue;
       const float3 probe = float3(cell) * c.spacing + s.offset;
       if (step < 2 && !free_space && dot(probe - world, n) <= 0) continue;
+      if (clamped && !ProbeLineOpen(p, probe)) continue;
       const float3 out_of_probe = p - probe;
       const float distance = length(out_of_probe);
       const float2 moments = SampleDistance(index, out_of_probe / max(distance, 1e-4));
@@ -420,7 +475,7 @@ bool ProbesIrradianceStochastic(float3 world, float3 n, float3 v, inout uint sta
       if (d > moments.x) {
         const float variance = abs(moments.x * moments.x - moments.y), past = d - moments.x;
         const float chebyshev = variance / (variance + past * past);
-        weight *= max(free_space ? 1e-4 : 0.05, chebyshev * chebyshev * chebyshev);
+        weight *= max((free_space || clamped) ? 1e-4 : 0.05, chebyshev * chebyshev * chebyshev);
       }
       weight = max(1e-6, weight);
       if (weight < 0.2) weight *= weight * weight / (0.2 * 0.2);
@@ -643,9 +698,10 @@ uint NthSetBit(uint4 bits, uint k) {
   return 0;
 }
 
-// The bounce cache (bounce_cache.hlsli) in the RR form's diffuse rays and its own update. Excluded from reflections
-// (REFLECT_RR / REFLECT_RR_CHAR): reflecting slowly updating voxel cells on glossy floors/stairs caused slow boiling.
-#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || BOUNCE_UPDATE) && !GATHER_TAG && !TRACE_PARTS
+// The bounce cache (bounce_cache.hlsli) in the RR form's diffuse rays (PixelLight, PixelLightExtra, PathIndirect) and
+// its own update. Excluded from reflections (REFLECT_RR / REFLECT_RR_CHAR and PathIndirect's glossy specular rays):
+// reflecting slowly updating voxel cells on glossy floors/stairs caused slow boiling.
+#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_PATH_INDIRECT || BOUNCE_UPDATE) && !GATHER_TAG && !TRACE_PARTS
 #define BOUNCE_CACHE 1
 #endif
 #if BOUNCE_CACHE || BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST
@@ -658,7 +714,8 @@ uint NthSetBit(uint4 bits, uint k) {
 // cascade holds that point, the ray traced on.
 float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state,
                    out float first_t, out float3 first_normal, uint first_mask = kStatic, bool first_sky = true,
-                   float first_reach = 0, uint diag_skip = 0, bool exact_far = false, float emissive_cap = 0) {
+                   float first_reach = 0, uint diag_skip = 0, bool exact_far = false, float emissive_cap = 0,
+                   bool use_bounce_cache = true) {
 #if GATHER_TAG
   g_tag_kind = 0;
   g_tag_hop = 0;
@@ -776,7 +833,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     // lamps above as before); where it holds none the cell is claimed and the ray goes on.
     float3 cached = 0;
 #if BOUNCE_CACHE
-    const bool from_cache = BounceCacheOn() && query.CommittedInstanceIndex() < environment_instances &&
+    const bool from_cache = use_bounce_cache && BounceCacheOn() && query.CommittedInstanceIndex() < environment_instances &&
                             BounceLight(hit, normal, state, cached);
 #else
     const bool from_cache = false;
@@ -799,10 +856,10 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       if (!from_cache && (probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0) {
 #if !NO_REACH
         if (first_reach > 0)
-          ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false);
+          ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false, false, t);
         else
 #endif
-          ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, bounced, false);
+          ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, bounced, false, t);
       }
 #endif
       radiance += weight * bounced;

@@ -99,7 +99,8 @@
       const float3 lamps = LampsOverPi(hit, normal, bias, kStatic, pre, marked);
       if (marked) State.InterlockedOr(p * kStateBytes + 12, kLampMarked);  // ProbeState's flags (lamps build 4)
       float3 bounced = 0;
-      if ((probe_flags & kOneBounce) == 0) ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced);
+      if ((probe_flags & kOneBounce) == 0)
+        ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, true, false, t);
       radiance = albedo * (sun + lamps + bounced);
     }
   } else if (sky_on != 0 && !fixed) {
@@ -1414,7 +1415,26 @@ bool RestirCombine(inout Reservoir r, Reservoir s, float target, float jacobian,
   const float3 direction = normalize(sqrt(u) * cos(v) * t + sqrt(u) * sin(v) * b + sqrt(max(0.0, 1 - u)) * normal);
   float first_t;
   float3 first_normal;
-  const float3 estimate = GatherRayAt(at + normal * bias, 0, direction, 1, asfloat(SkyLevelIn.Load3(0)), state,
+  // Clamp the cell's ray origin short of any opposing wall within `bias` so cells on the back of pipes/trim facing a
+  // thin exterior bulkhead never start their bounce ray on the exterior side of the wall.
+  float3 bounce_origin = at + normal * bias;
+  {
+    const float start_off = min(0.05, 0.25 * bias);
+    const float span = max(0.0, bias - start_off);
+    if (span > 1e-3) {
+      RayDesc qray;
+      qray.Origin = at + normal * start_off;
+      qray.Direction = normal;
+      qray.TMin = 0;
+      qray.TMax = span;
+      RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q;
+      q.TraceRayInline(Scene, RAY_FLAG_CULL_NON_OPAQUE, kStatic, qray);
+      q.Proceed();
+      if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+        bounce_origin = qray.Origin + normal * (0.5 * q.CommittedRayT());
+    }
+  }
+  const float3 estimate = GatherRayAt(bounce_origin, 0, direction, 1, asfloat(SkyLevelIn.Load3(0)), state,
                                       first_t, first_normal, kStatic, true);
   const float4 before = BounceUnpack(State.Load2(kBounceLightAt + slot * 8));
   const float n = min(max(before.w, 0) + 1, kBounceMaxSamples);
@@ -1580,7 +1600,7 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
     if (dot(s.normal, l) > 0.0) {
       if (dot(l, s.geometric) > 0.0) {
         rad = GatherRayAt(ray_origin, 0, l, GATHER_HITS, sky, state, first_t, first_normal, trace_mask, !spec_sky_out,
-                          spec_reach, 0, false, emissive_cap);
+                          spec_reach, 0, false, emissive_cap, false);
         if (first_t >= 0.0) hit = first_t;
       } else {
         hit = 0.0;
