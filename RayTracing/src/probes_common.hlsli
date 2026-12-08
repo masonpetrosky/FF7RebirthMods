@@ -26,10 +26,10 @@ ByteAddressBuffer LampsIn : register(t12);     // lamps.hlsli's: the game's lamp
 #if BOUNCE_EMISSIVE
 Texture2D<float2> Velocity : register(t13);
 #endif
-#if ACCUMULATE || PROBE_PATH_INDIRECT || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC_SATIN || PATH_INDIRECT_SPEC_MIRROR || PATH_INDIRECT_CHAR
+#if ACCUMULATE || PROBE_PATH_INDIRECT || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR
 RWByteAddressBuffer Out : register(u1);      // float4 a pixel of the view rect, out_pitch pixels a row (or reflections buffer)
 #endif
-#if !ACCUMULATE && (PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_RESTIR_SHADE || PROBE_PATH_INDIRECT || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC_SATIN || PATH_INDIRECT_SPEC_MIRROR || PATH_INDIRECT_CHAR || BOUNCE_EMISSIVE)
+#if !ACCUMULATE && (PROBE_SAMPLE || SCREEN_INTEGRATE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_RESTIR_SHADE || PROBE_PATH_INDIRECT || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || BOUNCE_EMISSIVE)
 RWTexture2D<float4> EnvironmentIrradianceB : register(u0);
 #endif
 RWByteAddressBuffer Rays : register(u4);        // the updated probes' rays: float4 (radiance, signed distance)
@@ -777,7 +777,7 @@ uint NthSetBit(uint4 bits, uint k) {
 // The bounce cache (bounce_cache.hlsli) in the RR form's diffuse rays (PixelLight, PixelLightExtra, PathIndirect) and
 // its own update. Excluded from reflections (REFLECT_RR / REFLECT_RR_CHAR and PathIndirect's glossy specular rays):
 // reflecting slowly updating voxel cells on glossy floors/stairs caused slow boiling.
-#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_PATH_INDIRECT || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC_SATIN || PATH_INDIRECT_SPEC_MIRROR || PATH_INDIRECT_CHAR || BOUNCE_UPDATE) && !GATHER_TAG && !TRACE_PARTS
+#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PROBE_PATH_INDIRECT || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || BOUNCE_UPDATE) && !GATHER_TAG && !TRACE_PARTS
 #define BOUNCE_CACHE 1
 #endif
 #if BOUNCE_CACHE || BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST || BOUNCE_EMISSIVE || BOUNCE_EMISSIVE_READ
@@ -789,7 +789,7 @@ float3 ClampEmissive(float3 em, float cap) {
   return peak > cap ? em * (cap / peak) : em;
 }
 
-#if PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC_SATIN || PATH_INDIRECT_CHAR
+#if PATH_INDIRECT_BASE || PATH_INDIRECT_CHAR
 // Ultra-lean SHaRC-only ray gather for Software-SER passes: ONLY 1 TraceRayInline site (zero SunSeen, zero LampsOverPi,
 // zero ClampProbeLift -> 3x smaller DXIL and higher SM occupancy on Blackwell). Supports optional far-field reach
 // (characters' 100 cm DDGI far field) and 2nd-bounce metallic reflections (hit_metal > 0.20) in the same loop.
@@ -879,6 +879,98 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
     }
     // Preserve warm/colored bounce energy off metallic surfaces on diffuse & 2nd-hop hits instead of crushing to black.
     radiance += weight * (albedo + hit_base * (hit_metal * 0.65)) * irr;
+    break;
+  }
+  return all(isfinite(radiance)) ? radiance : 0;
+}
+#endif
+
+#if PATH_INDIRECT_SPEC
+// Ultra-lean direct-lit glossy/mirror reflection gather (roughness < 0.35): evaluates fresh per-pixel SunSeen +
+// unbiased LampsOverPiStochastic + rock-steady converged DDGI (ProbesIrradianceFast, zero ClampProbeLift rays) so
+// narrow glossy lobes on polished floors/pillars NEVER suffer low-frequency SHaRC voxel pulsing, while supporting
+// SHaRC-accelerated 2nd-bounce metallic continuation (hit_metal > 0.20) in the same loop (only 4 TraceRayInline sites).
+float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
+                           uint first_mask, bool first_sky, float emissive_cap) {
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  float3 weight = 1, radiance = 0;
+  first_t = -1;
+  uint max_hops = 1;
+  for (uint h = 0; h < max_hops; ++h) {
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = direction;
+    ray.TMin = 0;
+    ray.TMax = max_distance;
+    RayQuery<RAY_FLAG_NONE> query;
+    query.TraceRayInline(Scene, RAY_FLAG_NONE, h == 0 ? first_mask : kStatic, ray);
+    float masked_t = -1;
+    while (query.Proceed()) {
+      if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+          EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
+                           query.CandidateTriangleBarycentrics())) {
+        masked_t = query.CandidateTriangleRayT();
+        query.CommitNonOpaqueTriangleHit();
+      }
+    }
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+      if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky;
+      break;
+    }
+    const float t = query.CommittedRayT();
+    const bool env_hit = query.CommittedInstanceIndex() < environment_instances;
+    if (h == 0) first_t = t;
+    if (!query.CommittedTriangleFrontFace() && t != masked_t && env_hit) break;
+    const float3 hit = ray.Origin + ray.Direction * t;
+    const float bias = normal_bias + normal_scale * length(hit - camera);
+    const float3 normal = HitNormal(query, ray.Direction);
+    float3 hit_base;
+    float hit_metal;
+    const float3 albedo = HitMaterialFast(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
+                                          query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
+                                          hit_base, hit_metal);
+    // 2nd hop (metallic reflection continuation): fast SHaRC / DDGI lookup avoids doubling shadow rays.
+    if (h > 0) {
+      float3 irr = 0, em = 0;
+      if (env_hit && BounceCacheOn()) {
+        if (!BounceLight(hit, normal, state, irr, em) && (probe_flags & kOneBounce) == 0)
+          ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr);
+      } else if ((probe_flags & kOneBounce) == 0) {
+        ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr);
+      }
+      radiance += weight * (albedo + hit_base * (hit_metal * 0.65)) * irr;
+      if (emissive_cap > 0.0 && any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
+      break;
+    }
+    // 1st hop: spatially independent direct sun + RIS-16 lamps + rock-steady DDGI bounce (zero SHaRC pulsing!).
+    const float sun_facing = dot(normal, to_sun);
+    const float3 sun = (sun_facing > 0 && any(sun_color > 0) && SunSeen(hit, normal, bias, kStatic))
+                           ? sun_color * (sun_facing / kPi)
+                           : 0;
+    const float3 lamps = LampsOverPiStochastic(hit, normal, bias, kStatic, pre, state);
+    float3 bounced = 0;
+    if ((probe_flags & kOneBounce) == 0) ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, bounced);
+    radiance += weight * albedo * (sun + lamps + bounced);
+    if (emissive_cap > 0.0) {
+      if (!env_hit) {
+        radiance += weight * ClampEmissive(HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex()),
+                                           emissive_cap);
+      } else if (BounceCacheOn()) {
+        const float3 em = BounceEmissiveReadOnly(hit, normal, state);
+        if (any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
+      }
+    }
+    if (env_hit && hit_metal > 0.20) {
+      const float3 r2 = reflect(ray.Direction, normal);
+      if (dot(r2, normal) > 0.0) {
+        weight *= hit_base * hit_metal;
+        origin = hit + normal * bias;
+        direction = r2;
+        max_hops = 2;
+        continue;
+      }
+    }
     break;
   }
   return all(isfinite(radiance)) ? radiance : 0;

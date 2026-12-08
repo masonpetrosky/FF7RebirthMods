@@ -32,7 +32,7 @@ static const uint kBounceClockAt = kBounceCountAt + 4;                   // uint
 static const uint kBounceEmissiveAt = kBounceCountAt + 16;               // half4: outgoing emissive nits, samples
 static const uint kBounceOn = 1;                                         // bounce_flags
 static const uint kBounceAgeByFrame = 2;  // bounce_flags (tests): the clock the game's frame count (build 61's rule)
-static const float kBounceMaxSamples = 16;
+static const float kBounceMaxSamples = 32;
 static const uint kBounceKeepFrames = 64;
 
 bool BounceCacheOn() { return (bounce_flags & kBounceOn) != 0; }

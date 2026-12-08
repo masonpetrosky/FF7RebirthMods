@@ -234,10 +234,9 @@ shader(kBounceBegin probes.hlsl cs_6_5 BounceBegin BOUNCE_BEGIN=1)  # its list e
 shader(kBounceList probes.hlsl cs_6_5 BounceList BOUNCE_LIST=1)  # its cells freed, taken, listed
 shader(kBounceUpdate probes.hlsl cs_6_5 BounceUpdate BOUNCE_UPDATE=1)  # a ray a listed cell
 shader(kBounceEmissive probes.hlsl cs_6_5 BounceInjectEmissive BOUNCE_EMISSIVE=1)  # screen-to-world emissive splat
-# Stage 7 item 4: Software-SER 4-pass indirect (warp-packed checkerboard SHaRC diffuse + compacted satin/mirror/char).
+# Stage 7 item 4: Software-SER 3-pass indirect (full-res SHaRC diffuse + compacted direct-lit glossy/mirror + compacted chars).
 shader(kPathIndirectBase probes.hlsl cs_6_5 PathIndirectBase PATH_INDIRECT_BASE=1 NO_REACH=1)
-shader(kPathIndirectSpecSatin probes.hlsl cs_6_5 PathIndirectSpecSatin PATH_INDIRECT_SPEC_SATIN=1 NO_REACH=1)
-shader(kPathIndirectSpecMirror probes.hlsl cs_6_5 PathIndirectSpecMirror PATH_INDIRECT_SPEC_MIRROR=1 GATHER_HITS=1 NO_REACH=1)
+shader(kPathIndirectSpec probes.hlsl cs_6_5 PathIndirectSpec PATH_INDIRECT_SPEC=1 NO_REACH=1)
 shader(kPathIndirectChar probes.hlsl cs_6_5 PathIndirectChar PATH_INDIRECT_CHAR=1 GATHER_HITS=1)
 # Stage 5's screen probes (src/screen_probes.cpp), on the probes' root signature.
 shader(kScreenPlace screen_probes.hlsl cs_6_5 Place SCREEN_PLACE=1)

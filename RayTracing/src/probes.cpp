@@ -20,8 +20,7 @@
 #include "kProbePixel1.h"
 #include "kProbePixel1Accumulate.h"
 #include "kPathIndirectBase.h"
-#include "kPathIndirectSpecSatin.h"
-#include "kPathIndirectSpecMirror.h"
+#include "kPathIndirectSpec.h"
 #include "kPathIndirectChar.h"
 #include "kProbePixelAccumulate.h"
 #include "kProbePixelBegin.h"
@@ -95,10 +94,9 @@ ID3D12PipelineState* g_pixel1_accumulate = nullptr;
 ID3D12PipelineState* g_pixel_begin = nullptr;       // zeroes the compacted character/detail list count
 ID3D12PipelineState* g_pixel_extra = nullptr;       // pass 2 on compacted character/detail pixels (two hits)
 ID3D12PipelineState* g_pixel_extra1 = nullptr;
-ID3D12PipelineState* g_path_base = nullptr;         // Software-SER pass 1: warp-packed checkerboard SHaRC diffuse + compact
-ID3D12PipelineState* g_path_spec_satin = nullptr;   // Software-SER pass 2a: compacted satin/glossy specular (r >= 0.12)
-ID3D12PipelineState* g_path_spec_mirror = nullptr;  // Software-SER pass 2b: compacted sharp mirror specular (r < 0.12)
-ID3D12PipelineState* g_path_char = nullptr;         // Software-SER pass 2c: compacted characters (2 diff + 1-2 spec)
+ID3D12PipelineState* g_path_base = nullptr;  // Software-SER pass 1: full-res SHaRC diffuse + 2-queue compact
+ID3D12PipelineState* g_path_spec = nullptr;  // Software-SER pass 2a: compacted direct-lit glossy/mirror specular
+ID3D12PipelineState* g_path_char = nullptr;  // Software-SER pass 2b: compacted characters (2 diff + 1-2 spec)
 ID3D12PipelineState* g_pixel_tag = nullptr;  // tests only (RecordPixelTag)
 // The RR form's guided rays (probes.hlsl, GuideBuild and PixelLight with PIXEL_GUIDED; pixel_guide.hlsli) and their
 // buffer (made for the view rect asked; another rect: a new one, the guides fresh).
@@ -322,15 +320,12 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
       g_bounce_update == nullptr || g_bounce_emissive == nullptr)
     return false;
   g_path_base = compute::MakePipeline(device, g_root, kPathIndirectBase, sizeof(kPathIndirectBase),
-                                      "path-traced indirect base (checkerboard SHaRC + SER compact)", error);
-  g_path_spec_satin = compute::MakePipeline(device, g_root, kPathIndirectSpecSatin, sizeof(kPathIndirectSpecSatin),
-                                            "path-traced indirect satin specular", error);
-  g_path_spec_mirror = compute::MakePipeline(device, g_root, kPathIndirectSpecMirror, sizeof(kPathIndirectSpecMirror),
-                                             "path-traced indirect mirror specular", error);
+                                      "path-traced indirect base (full-res SHaRC + SER compact)", error);
+  g_path_spec = compute::MakePipeline(device, g_root, kPathIndirectSpec, sizeof(kPathIndirectSpec),
+                                      "path-traced indirect direct-lit glossy/mirror specular", error);
   g_path_char = compute::MakePipeline(device, g_root, kPathIndirectChar, sizeof(kPathIndirectChar),
                                       "path-traced indirect characters", error);
-  if (g_path_base == nullptr || g_path_spec_satin == nullptr || g_path_spec_mirror == nullptr || g_path_char == nullptr)
-    return false;
+  if (g_path_base == nullptr || g_path_spec == nullptr || g_path_char == nullptr) return false;
   g_max_updated = max_updated;
   g_max_rays = std::min(max_rays, kMaxRays);
   const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -413,8 +408,7 @@ void Shutdown() {
                       static_cast<IUnknown*>(g_pixel1), static_cast<IUnknown*>(g_pixel1_accumulate),
                       static_cast<IUnknown*>(g_pixel_begin), static_cast<IUnknown*>(g_pixel_extra),
                       static_cast<IUnknown*>(g_pixel_extra1), static_cast<IUnknown*>(g_path_base),
-                      static_cast<IUnknown*>(g_path_spec_satin), static_cast<IUnknown*>(g_path_spec_mirror),
-                      static_cast<IUnknown*>(g_path_char),
+                      static_cast<IUnknown*>(g_path_spec), static_cast<IUnknown*>(g_path_char),
                       static_cast<IUnknown*>(g_restir_initial[0]), static_cast<IUnknown*>(g_restir_initial[1]),
                       static_cast<IUnknown*>(g_restir_shade), static_cast<IUnknown*>(g_restir_shade_accumulate),
                       static_cast<IUnknown*>(g_restir_remember), static_cast<IUnknown*>(g_restir),
@@ -425,8 +419,7 @@ void Shutdown() {
                       static_cast<IUnknown*>(g_lamps_video)})
     compute::Release(p);
   g_trace = g_blend = g_sample = g_sample_accumulate = g_pixel = g_pixel_accumulate = g_pixel1 = g_pixel1_accumulate =
-      g_pixel_begin = g_pixel_extra = g_pixel_extra1 = g_path_base = g_path_spec_satin = g_path_spec_mirror =
-          g_path_char = nullptr;
+      g_pixel_begin = g_pixel_extra = g_pixel_extra1 = g_path_base = g_path_spec = g_path_char = nullptr;
   g_restir_initial[0] = g_restir_initial[1] = g_restir_shade = g_restir_shade_accumulate = g_restir_remember = nullptr;
   g_restir = nullptr;
   compute::Release(g_pixel_tag);
@@ -814,9 +807,8 @@ void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0 || reflect_buffer == 0)
     return;
   const uint64_t pixels = uint64_t{in.width} * in.height;
-  // Reserve 2 * pixels uints in g_floor's compacted worklist: [0..pixels-1] for satin (front) + mirror (back), and
-  // [pixels..2*pixels-1] for characters, so even 100% character close-ups never overflow.
-  MakeFloor(list, pixels * 2u);
+  // Compacted worklist in g_floor: environment specular from the front, characters from the back (100% disjoint).
+  MakeFloor(list, pixels);
   if (g_floor == nullptr) return;
   gi::LightInputs p = in;
   const uint32_t ek = emissive_k >= 63u ? 31u : std::min(emissive_k, 30u);
@@ -830,14 +822,11 @@ void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   list->SetPipelineState(g_path_base);
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
   compute::UavBarrier(list);
-  // Satin, Mirror, and Character pixels are 100% mutually exclusive (disjoint Out & EnvironmentIrradianceB indices):
-  // dispatch all three back-to-back without inter-pass barriers so the GPU overlaps their tail waves concurrently.
+  // Environment specular and character pixels are 100% disjoint: overlap both tail passes without an inter-pass barrier.
   const uint32_t groups = static_cast<uint32_t>((pixels + 63) / 64);
   const uint32_t gx = std::min(groups, kPixelExtraGroupsWide);
   const uint32_t gy = (groups + kPixelExtraGroupsWide - 1) / kPixelExtraGroupsWide;
-  list->SetPipelineState(g_path_spec_satin);
-  list->Dispatch(gx, gy, 1);
-  list->SetPipelineState(g_path_spec_mirror);
+  list->SetPipelineState(g_path_spec);
   list->Dispatch(gx, gy, 1);
   list->SetPipelineState(g_path_char);
   list->Dispatch(gx, gy, 1);
