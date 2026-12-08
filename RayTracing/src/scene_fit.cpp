@@ -92,17 +92,20 @@ void Record(ID3D12GraphicsCommandList* list, const Inputs& in) {
                                  in.environment_instances, in.scene_serial,     in.frame};
   list->SetComputeRoot32BitConstants(6, 6, constants, 0);
   list->SetComputeRootUnorderedAccessView(7, g_buffer->GetGPUVirtualAddress());
+  compute::UavBarrier(list);  // drain any prior UAV read of g_buffer before FitView writes it
   list->SetPipelineState(g_pipeline);
   list->Dispatch(1, kGridY, 1);  // a thread group a row of the grid (scene_fit.hlsl)
   // Its counts into the log's ring and its verdict into the predicate (from UNORDERED_ACCESS, where the dispatch
-  // promoted it), then back for our passes; the predicate back to its rest.
+  // promoted it), then back for our passes; explicitly transition the predicate COPY_DEST -> PREDICATION before
+  // returning to COMMON so the GPU front-end flushes predication reads when ReplaceWhereFits runs immediately after.
   compute::Transition(list, g_buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
   compute::Transition(list, g_predicate, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
   const uint64_t record = g_records.fetch_add(1);
   list->CopyBufferRegion(g_readback, (record % kReadbackSlots) * kBytes, g_buffer, 0, kBytes);
   list->CopyBufferRegion(g_predicate, 0, g_buffer, 0, 4);
   compute::Transition(list, g_buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-  compute::Transition(list, g_predicate, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+  compute::Transition(list, g_predicate, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PREDICATION);
+  compute::Transition(list, g_predicate, D3D12_RESOURCE_STATE_PREDICATION, D3D12_RESOURCE_STATE_COMMON);
 }
 
 // D3D12 skips the commands under a predicate where its value matches the operation: EQUAL_ZERO skips them where the

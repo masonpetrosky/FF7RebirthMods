@@ -145,6 +145,7 @@ shader(kSectionReset section_albedo.hlsl cs_6_5 Reset)
 shader(kSectionFinalize section_albedo.hlsl cs_6_5 Finalize)
 test_shader(kSectionSample section_albedo.hlsl cs_6_5 SampleCS)
 shader(kSectionEmissive section_albedo.hlsl cs_6_5 SampleEmissiveCS EMISSIVE=1)
+shader(kSectionEmissiveUav section_albedo.hlsl cs_6_5 SampleEmissiveUavCS EMISSIVE_UAV=1)
 # The check in game: one group's TLAS instances, then rays through the game's depth samples.
 shader(kGroupInstances group_instances.hlsl cs_6_0 Main)
 shader(kSceneGather scene_gather.hlsl cs_6_0 Gather)

@@ -11,12 +11,25 @@
 #include "kLocalCompositePS.h"
 #include "kLocalShadowPS.h"
 #include "kSectionEmissive.h"
+#include "kSectionEmissiveUav.h"
 #include "kSunPS.h"
 #include "kSunVS.h"
 
 namespace ff7rt::screen {
 
 namespace {
+
+const char* KindName(Kind kind) {
+  switch (kind) {
+    case Kind::kSun: return "sun";
+    case Kind::kAo: return "AO";
+    case Kind::kLocal: return "local shadow";
+    case Kind::kLocalComposite: return "local shadow composite";
+  }
+  return "screen";
+}
+
+}  // namespace
 
 void RestoreGame(ID3D12GraphicsCommandList* list, const GameState& game, bool restore_viewports, bool restore_scissors) {
   if (restore_viewports && game.viewport_count > 0) list->RSSetViewports(game.viewport_count, game.viewports);
@@ -45,18 +58,6 @@ void RestoreGame(ID3D12GraphicsCommandList* list, const GameState& game, bool re
   if (game.pipeline != nullptr) list->SetPipelineState(game.pipeline);
   if (game.topology != D3D_PRIMITIVE_TOPOLOGY_UNDEFINED) list->IASetPrimitiveTopology(game.topology);
 }
-
-const char* KindName(Kind kind) {
-  switch (kind) {
-    case Kind::kSun: return "sun";
-    case Kind::kAo: return "AO";
-    case Kind::kLocal: return "local shadow";
-    case Kind::kLocalComposite: return "local shadow composite";
-  }
-  return "screen";
-}
-
-}  // namespace
 
 DXGI_FORMAT TargetFormat(DXGI_FORMAT format) {
   switch (format) {
@@ -168,6 +169,36 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
   emissive_pso_ = compute::MakePipeline(device, emissive_root_, kSectionEmissive, sizeof(kSectionEmissive),
                                         "section emissive", error);
   if (emissive_pso_ == nullptr) return false;
+  // Zero-copy PathTraced emissive + section-albedo pass (section_albedo.hlsl SampleEmissiveUavCS):
+  // t0 Depth, t2 GBufferB, t7 GBufferC, u4 SceneColorUav (1-descriptor tables on game's already-bound heap),
+  // t3 TLAS, t4-t6 alpha buffers, t8 AlbedoRecords, u2 SectionAlbedo, u3 Fit, b1 View, b0 space99 9 constants.
+  D3D12_DESCRIPTOR_RANGE1 em_uav_ranges[4] = {
+      {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0,
+       D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0},
+      {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0,
+       D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0},
+      {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0,
+       D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0},
+      {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 4, 0,
+       D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0},
+  };
+  emissive_uav_root_ = compute::MakeRootSignature(
+      device,
+      {compute::RootTable(&em_uav_ranges[0]), compute::RootTable(&em_uav_ranges[1]),
+       compute::RootTable(&em_uav_ranges[2]), compute::RootTable(&em_uav_ranges[3]),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 3, 0, srv_static),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 4, 0, srv_static),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5, 0, srv_static),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 6, 0, srv_static),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 8, 0, srv_static),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 3, 0, volatile_data),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data), compute::RootConstants(0, 99, 9)},
+      "section emissive UAV", error);
+  if (emissive_uav_root_ == nullptr) return false;
+  emissive_uav_pso_ = compute::MakePipeline(device, emissive_uav_root_, kSectionEmissiveUav,
+                                            sizeof(kSectionEmissiveUav), "section emissive UAV", error);
+  if (emissive_uav_pso_ == nullptr) return false;
   // The pipelines of the game's own formats now, so the first frame does not wait for them.
   return PipelineFor(Kind::kSun, DXGI_FORMAT_B8G8R8A8_UNORM, error) != nullptr &&
          PipelineFor(Kind::kAo, DXGI_FORMAT_R8_UNORM, error) != nullptr &&
@@ -180,11 +211,15 @@ void Pass::Shutdown() {
   pipelines_.clear();
   compute::Release(emissive_pso_);
   compute::Release(emissive_root_);
+  compute::Release(emissive_uav_pso_);
+  compute::Release(emissive_uav_root_);
   compute::Release(emissive_rows_);
   for (ID3D12Resource* r : old_emissive_rows_) compute::Release(r);
   old_emissive_rows_.clear();
   emissive_pso_ = nullptr;
   emissive_root_ = nullptr;
+  emissive_uav_pso_ = nullptr;
+  emissive_uav_root_ = nullptr;
   emissive_rows_ = nullptr;
   emissive_rows_bytes_ = 0;
   compute::Release(local_rt_);
@@ -325,6 +360,45 @@ bool Pass::RecordEmissive(ID3D12GraphicsCommandList* list, const Inputs& in, ID3
   list->Dispatch((gw + 7) / 8, (gh + 7) / 8, 1);
   compute::UavBarrier(list);
   compute::Transition(list, rows, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+  return true;
+}
+
+bool Pass::RecordEmissiveUav(ID3D12GraphicsCommandList* list, const EmissiveUavInputs& in) {
+  if (emissive_uav_root_ == nullptr || emissive_uav_pso_ == nullptr || in.depth.ptr == 0 || in.gbuffer_b.ptr == 0 ||
+      in.gbuffer_c.ptr == 0 || in.scene_color.ptr == 0 || in.tlas == 0 || in.records == 0 || in.uv_soup == 0 ||
+      in.masks == 0 || in.albedo_records == 0 || in.sections == 0 || in.fit == 0 || in.view == 0 ||
+      in.section_slots == 0 || in.width == 0 || in.height == 0 || !(in.inv_pre_exposure > 0.0f) ||
+      in.emissive_cell == 0xFFFFFFFFu || (!in.sample_emissive && !in.sample_albedo))
+    return false;
+  list->SetComputeRootSignature(emissive_uav_root_);
+  list->SetPipelineState(emissive_uav_pso_);
+  list->SetComputeRootDescriptorTable(0, in.depth);
+  list->SetComputeRootDescriptorTable(1, in.gbuffer_b);
+  list->SetComputeRootDescriptorTable(2, in.gbuffer_c);
+  list->SetComputeRootDescriptorTable(3, in.scene_color);
+  list->SetComputeRootShaderResourceView(4, in.tlas);
+  list->SetComputeRootShaderResourceView(5, in.records);
+  list->SetComputeRootShaderResourceView(6, in.uv_soup);
+  list->SetComputeRootShaderResourceView(7, in.masks);
+  list->SetComputeRootShaderResourceView(8, in.albedo_records);
+  list->SetComputeRootUnorderedAccessView(9, in.sections);
+  list->SetComputeRootUnorderedAccessView(10, in.fit);
+  list->SetComputeRootConstantBufferView(11, in.view);
+  const uint32_t flags = (in.sample_emissive ? 1u : 0u) | (in.sample_albedo ? 2u : 0u);
+  uint32_t constants[9] = {in.alpha_limits[0],
+                           in.alpha_limits[1],
+                           in.alpha_limits[2],
+                           in.emissive_cell,
+                           in.section_slots,
+                           in.albedo_subcell,
+                           flags,
+                           (in.width & 0xFFFFu) | ((in.height & 0xFFFFu) << 16),
+                           0};
+  memcpy(constants + 8, &in.inv_pre_exposure, 4);
+  list->SetComputeRoot32BitConstants(12, 9, constants, 0);
+  const uint32_t gw = (in.width + 3u) / 4u, gh = (in.height + 3u) / 4u;
+  list->Dispatch((gw + 7u) / 8u, (gh + 7u) / 8u, 1u);
+  compute::UavBarrier(list);
   return true;
 }
 

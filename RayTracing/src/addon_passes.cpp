@@ -738,6 +738,57 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
 
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   Mark(list, Marker::kAmbientPass);
+  // Sample pre-lamp OutTextureColor UAV (base-pass emissive only, since local/sun light draws were skipped under
+  // ReplaceWhereFits where Fit == 0) + diffuse section albedo right before DirectLightPT adds direct light.
+  if (g_screen_ready.load(std::memory_order_relaxed) && din.pre_exposure > 0.0f && data.direct_in.section_slots > 0) {
+    if (ID3D12Resource* sections_res = g_manager.section_albedo()) {
+      const auto state_of = [](ff7rt::capture::ListWork::State s) {
+        using S = ff7rt::capture::ListWork::State;
+        switch (s) {
+          case S::kUav: return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+          case S::kRead: return D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+          case S::kReadPixel:
+            return D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+          case S::kCopySource: return D3D12_RESOURCE_STATE_COPY_SOURCE;
+          case S::kCopyDest: return D3D12_RESOURCE_STATE_COPY_DEST;
+          default: return D3D12_RESOURCE_STATE_COMMON;
+        }
+      };
+      const D3D12_RESOURCE_STATES sec_state = state_of(data.work.sections);
+      static std::atomic<uint32_t> pt_emissive_samplings{0};
+      const uint32_t n = pt_emissive_samplings.fetch_add(1, std::memory_order_relaxed);
+      ff7rt::screen::EmissiveUavInputs ein;
+      ein.depth = din.depth;
+      ein.gbuffer_b = din.gbuffer_b;
+      ein.gbuffer_c = din.gbuffer_c;
+      ein.scene_color = din.scene_color;
+      ein.view = din.view;
+      ein.tlas = din.tlas;
+      ein.records = din.records;
+      ein.uv_soup = din.uv_soup;
+      ein.masks = din.masks;
+      ein.albedo_records = data.direct_in.albedo_records;
+      ein.sections = data.direct_in.section_albedo;
+      ein.fit = din.fit;
+      memcpy(ein.alpha_limits, din.alpha_limits, sizeof(ein.alpha_limits));
+      ein.section_slots = data.direct_in.section_slots;
+      ein.width = din.width;
+      ein.height = din.height;
+      ein.inv_pre_exposure = 1.0f / din.pre_exposure;
+      ein.emissive_cell = ff7rt::survey::SectionEmissiveCell(n);
+      ein.albedo_subcell = ((n >> 4) & 3u) | (((n >> 6) & 3u) << 8);
+      ein.sample_emissive = g_emissive_reflections.load(std::memory_order_relaxed);
+      ein.sample_albedo = true;
+      ff7rt::compute::Transition(list, sections_res, sec_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      bool sampled = false;
+      {
+        std::lock_guard lock(g_screen_mutex);
+        sampled = g_screen_pass.RecordEmissiveUav(list, ein);
+      }
+      ff7rt::compute::Transition(list, sections_res, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, sec_state);
+      if (sampled && ein.sample_emissive) ++g_emissive_passes;
+    }
+  }
   g_manager.BeginPassTiming(list, &data.work, ff7rt::capture::Manager::kDirectLight);
   ff7rt::probes::RecordBegin(list);
   const bool done = ff7rt::direct_light::Record(list, din, &why);
@@ -1484,16 +1535,24 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
   in.TakeScene(scene);
   in.fit = ff7rt::scene_fit::Address();
   // Sample pre-lamp SceneColor (base-pass emissive only) once per view right before the first light draw (AtAoReader).
+  // Unbind RTVs before transitioning SceneColor out of RENDER_TARGET for CopyTextureRegion, then rebind them after so
+  // callers that skip screen_pass::Record (e.g. PathTraced AtAoReader) never draw into a decompressed/unbound RTV.
   if (in.kind == ff7rt::screen::Kind::kAo && scene.sample_cell != ff7rt::survey::kNoSampleCell &&
       g_emissive_reflections.load(std::memory_order_relaxed) && data.view_pre_exposure > 0.0f && data.rtv_count > 0) {
     if (ID3D12Resource* scene_color = PlainTarget(dev, data.rtvs[0])) {
       static std::atomic<uint32_t> emissive_samplings{0};
       const uint32_t cell =
           ff7rt::survey::SectionEmissiveCell(emissive_samplings.fetch_add(1, std::memory_order_relaxed));
-      std::lock_guard lock(g_screen_mutex);
-      if (g_screen_pass.RecordEmissive(list, in, scene_color, D3D12_RESOURCE_STATE_RENDER_TARGET,
-                                       1.0f / data.view_pre_exposure, cell))
-        ++g_emissive_passes;
+      list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+      bool sampled = false;
+      {
+        std::lock_guard lock(g_screen_mutex);
+        sampled = g_screen_pass.RecordEmissive(list, in, scene_color, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                               1.0f / data.view_pre_exposure, cell);
+      }
+      if (sampled) ++g_emissive_passes;
+      list->OMSetRenderTargets(game.render_target_count, game.render_target_count != 0 ? game.render_targets : nullptr,
+                               FALSE, game.depth_stencil.ptr != 0 ? &game.depth_stencil : nullptr);
     }
   }
   if (compute_set) RestoreCompute(list, data.compute);
@@ -1515,7 +1574,7 @@ bool PassAtLightDraw(command_list* cmd_list, CommandListData& data, ff7rt::scree
   }
   g_manager.AtPassDone(list, &data.work);
   Mark(list, Marker::kBackToGame);
-  if (!recorded && game.pipeline != nullptr) list->SetPipelineState(game.pipeline);  // the scene's pass changed it
+  if (!recorded) ff7rt::screen::RestoreGame(list, game, false, false);  // PrepareLightPass changed compute/PSO/RTV state
   return recorded;
 }
 
@@ -1865,6 +1924,16 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   data.ao_pending = false;
   ++g_ao_first_readers;
   if (!g_ao_enabled || !g_screen_ready || !g_manager_ready || !data.usable) return;
+  if (PathTracedActive() && g_direct_ready.load(std::memory_order_relaxed)) {
+    // PathTraced traces exact direct shadows and ignores the AO texture in Composite (kOurs).
+    // Do NOT mutate command-list state (scene build / JudgeFit / CopyTextureRegion on SceneColor / RestoreGame)
+    // right before the first AO reader draw (typically sun_light): AtSampleGi builds the scene and runs JudgeFit
+    // cleanly in compute, and AtCompositeDirect samples pre-lamp OutTextureColor UAV (+ section albedo) right
+    // before DirectLightPT, leaving the game's lighting draws completely untouched when Fit != 0 (e.g. Pause Menu).
+    // Still stamp g_ao_ran_at so the game's SSAO chain stays skipped under ReplaceWhereFits where Fit == 0.
+    g_ao_ran_at = g_presents.load(std::memory_order_relaxed);
+    return;
+  }
   const Timer timer(kCbLight);
   if (dispatch) return SkipAo("its first reader is a dispatch");
   if (!data.current.ao_layout) return SkipAo("its first reader's bindings are not the known ones");
@@ -1885,20 +1954,6 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   in.own_rect = true;
   in.viewport = data.ao_viewport;
   std::string why;
-  if (PathTracedActive()) {
-    // PathTraced traces exact direct shadows and ignores the AO texture in Composite (kOurs); still run
-    // PrepareLightPass so scene build, JudgeFit, and SampleEmissiveCS execute, but skip AoPS (~0.5 ms saved).
-    ff7rt::screen::GameState game;
-    if (PrepareLightPass(cmd_list, data, in, ff7rt::capture::Manager::kAoPass, &game, &why)) {
-      auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
-      g_manager.AtPassDone(list, &data.work);
-      if (game.pipeline != nullptr) list->SetPipelineState(game.pipeline);
-      g_ao_ran_at = g_presents.load(std::memory_order_relaxed);
-    } else {
-      SkipAo(why);
-    }
-    return;
-  }
   if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kAoPass, Marker::kAoPass, &why)) {
     ++g_ao_passes;
     g_ao_ran_at = g_presents.load(std::memory_order_relaxed);

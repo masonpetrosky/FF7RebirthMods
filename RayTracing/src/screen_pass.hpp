@@ -130,6 +130,26 @@ struct Inputs {
 // test's compute forms take the same with their pitch in [4].
 constexpr uint32_t kConstants = 23;
 void PackConstants(const Inputs& in, uint32_t constants[kConstants]);
+// Restores the game's graphics state (RTVs/DSV, graphics root signature + args, pipeline, topology, and optional
+// viewports/scissors) after a pass recorded at a light draw.
+void RestoreGame(ID3D12GraphicsCommandList* list, const GameState& game, bool restore_viewports = false,
+                 bool restore_scissors = false);
+
+// Inputs for the PathTraced zero-copy emissive + section-albedo pass at AtCompositeDirect (reads OutTextureColor UAV
+// and GBufferB/C directly from Composite's already-bound descriptor heap).
+struct EmissiveUavInputs {
+  D3D12_GPU_DESCRIPTOR_HANDLE depth = {}, gbuffer_b = {}, gbuffer_c = {}, scene_color = {};
+  D3D12_GPU_VIRTUAL_ADDRESS view = 0, tlas = 0, records = 0, uv_soup = 0, masks = 0;
+  D3D12_GPU_VIRTUAL_ADDRESS albedo_records = 0, sections = 0, fit = 0;
+  uint32_t alpha_limits[3] = {};
+  uint32_t section_slots = 0;
+  uint32_t width = 0, height = 0;
+  float inv_pre_exposure = 0.0f;
+  uint32_t emissive_cell = 0xFFFFFFFFu;
+  uint32_t albedo_subcell = 0;
+  bool sample_emissive = true;
+  bool sample_albedo = true;
+};
 
 class Pass {
  public:
@@ -143,6 +163,10 @@ class Pass {
   // Leaves `scene_color` in `scene_color_state`. Caller restores compute state if needed.
   bool RecordEmissive(ID3D12GraphicsCommandList* list, const Inputs& in, ID3D12Resource* scene_color,
                       D3D12_RESOURCE_STATES scene_color_state, float inv_pre_exposure, uint32_t emissive_cell);
+  // Zero-copy PathTraced variant run at AtCompositeDirect right before DirectLightPT: reads OutTextureColor UAV and
+  // GBufferB/C directly from the bound heap (no CopyTextureRegion, no SceneColor barriers). Caller transitions
+  // SectionAlbedo into/out of UNORDERED_ACCESS and restores compute state after.
+  bool RecordEmissiveUav(ID3D12GraphicsCommandList* list, const EmissiveUavInputs& in);
   // Tier 2 local-light shadows (unshadowed local lights): redirects the game's `draw` to a scratch R16G16B16A16_FLOAT
   // RT (cleared over `box`), sub-rect copies `box` into a linear root-SRV buffer (no SetDescriptorHeaps), runs
   // LocalCompositePS additively onto `scene_color` (game RTV0, discarding empty/shadowed pixels), and puts the game's
@@ -162,6 +186,8 @@ class Pass {
   ID3D12RootSignature* root_ = nullptr;
   ID3D12RootSignature* emissive_root_ = nullptr;
   ID3D12PipelineState* emissive_pso_ = nullptr;
+  ID3D12RootSignature* emissive_uav_root_ = nullptr;
+  ID3D12PipelineState* emissive_uav_pso_ = nullptr;
   ID3D12Resource* emissive_rows_ = nullptr;
   uint64_t emissive_rows_bytes_ = 0;
   std::vector<ID3D12Resource*> old_emissive_rows_;

@@ -34,9 +34,9 @@ cbuffer Constants : register(b0, space99) {
   uint sample_cell;
   uint section_slots;
   uint reset_count;
-#if EMISSIVE
-  uint scene_pitch;       // bytes per row in SceneColorRows (SampleEmissiveCS)
-  uint scene_size;        // width | (height << 16) of SceneColorRows
+#if EMISSIVE || EMISSIVE_UAV
+  uint scene_pitch;       // EMISSIVE: bytes per row in SceneColorRows; EMISSIVE_UAV: flags (bit 0 emissive, bit 1 albedo)
+  uint scene_size;        // width | (height << 16) of SceneColorRows / view rect
   float inv_pre_exposure; // 1 / View_PreExposure: converts pre-exposed SceneColor to absolute linear nits
 #endif
 };
@@ -145,5 +145,77 @@ static const float kEmissiveMaxSample = 2000;   // per-pixel clamp (nits) so uin
   if (q.y != 0) SectionAlbedo.InterlockedAdd(at + 4, q.y);
   if (q.z != 0) SectionAlbedo.InterlockedAdd(at + 8, q.z);
   SectionAlbedo.InterlockedAdd(at + 12, 1);
+}
+#endif
+
+#if EMISSIVE_UAV
+RWTexture2D<float4> SceneColorUav : register(u4);  // game's OutTextureColor UAV (pre-lamp base-pass emissive)
+
+// PathTraced zero-copy variant run at AtCompositeDirect right before DirectLightPT: reads OutTextureColor UAV
+// directly (zero CopyTextureRegion, zero SceneColor barriers), sampling base-pass emissive (+48..+63) on a 4x4 grid
+// and diffuse section albedo (+16..+31) from GBufferB/GBufferC on the 16x16 sub-grid (since AoPS/SunPS are skipped in
+// PathTraced mode).
+[numthreads(8, 8, 1)] void SampleEmissiveUavCS(uint3 id : SV_DispatchThreadID) {
+  if (sample_cell == 0xFFFFFFFFu || !(inv_pre_exposure > 0) || Fit.Load(0) != 0) return;
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint2 within = id.xy * kEmissiveGrid + uint2(sample_cell & 0xFFu, (sample_cell >> 8) & 0xFFu);
+  if (within.x >= rect_size.x || within.y >= rect_size.y) return;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + within;
+  uint sc_w, sc_h;
+  SceneColorUav.GetDimensions(sc_w, sc_h);
+  if (pixel.x >= sc_w || pixel.y >= sc_h) return;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0)) return;
+  const float3 surface = SurfaceAt(int2(pixel), device_z);
+  const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float distance = length(surface - camera);
+  RayDesc ray;
+  ray.Origin = camera;
+  ray.Direction = (surface - camera) / max(distance, 1e-3);
+  ray.TMin = max(0.0, distance - 10.0);
+  ray.TMax = distance + 10.0;
+  RayQuery<RAY_FLAG_NONE> dyn;
+  TraceScene(dyn, ray, 0x04u);
+  if (dyn.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return;
+  ray.TMax = dyn.CommittedRayT();
+  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> env;
+  env.TraceRayInline(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x02u, ray);
+  while (env.Proceed()) {
+    if (env.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+        EnvironmentKeeps(env.CandidateInstanceID(), env.CandidateGeometryIndex(), env.CandidatePrimitiveIndex(),
+                         env.CandidateTriangleBarycentrics())) {
+      env.CommitNonOpaqueTriangleHit();
+      break;
+    }
+  }
+  if (env.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return;
+  const uint hit_id = dyn.CommittedInstanceID();
+  if ((hit_id & kAlphaNoRecord) != 0) return;
+  const uint index = hit_id + dyn.CommittedGeometryIndex();
+  if (index >= alpha_records || index < hit_id) return;
+  const uint record = AlbedoRecords.Load(index * 4);
+  const uint slot = record & 0x3FFFFFFFu;
+  if ((record >> 30) != kSectionRecordKind || slot >= section_slots) return;
+  if ((scene_pitch & 1u) != 0) {
+    const float3 c = SceneColorUav[pixel].rgb;
+    const float3 em = all(isfinite(c)) ? clamp(max(c, 0) * inv_pre_exposure, 0, kEmissiveMaxSample) : 0;
+    const uint3 q = uint3(em * kEmissiveSumScale + 0.5);
+    const uint at = slot * kSectionBytes + 48;
+    if (q.x != 0) SectionAlbedo.InterlockedAdd(at, q.x);
+    if (q.y != 0) SectionAlbedo.InterlockedAdd(at + 4, q.y);
+    if (q.z != 0) SectionAlbedo.InterlockedAdd(at + 8, q.z);
+    SectionAlbedo.InterlockedAdd(at + 12, 1);
+  }
+  if ((scene_pitch & 2u) != 0 && ((within.x >> 2) & 3u) == (reset_count & 3u) &&
+      ((within.y >> 2) & 3u) == ((reset_count >> 8) & 3u)) {
+    const float metallic = saturate(GBufferB.Load(int3(pixel, 0)).r);
+    const float3 albedo = saturate(GBufferC.Load(int3(pixel, 0)).rgb) * (1 - metallic);
+    const uint3 qa = uint3(albedo * kSectionSumScale + 0.5);
+    const uint at_a = slot * kSectionBytes + 16;
+    SectionAlbedo.InterlockedAdd(at_a, qa.x);
+    SectionAlbedo.InterlockedAdd(at_a + 4, qa.y);
+    SectionAlbedo.InterlockedAdd(at_a + 8, qa.z);
+    SectionAlbedo.InterlockedAdd(at_a + 12, 1);
+  }
 }
 #endif
