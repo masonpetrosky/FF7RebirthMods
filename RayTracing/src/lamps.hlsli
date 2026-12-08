@@ -128,7 +128,8 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
       }
     }
     if (!(nol > 0)) continue;
-    const float w = lum * (window * spot * nol / max(1.0, d2));
+    const float eff_d2 = max(d2, max(100.0, b.w * b.w * 2.25));
+    const float w = lum * (window * spot * nol / eff_d2);
     w_sum += w;
     if (Random(state) * w_sum < w) pick_at = at;
   }
@@ -149,5 +150,8 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return 0;
   }
   const float lum = dot(b.xyz, float3(0.2126, 0.7152, 0.0722));
-  return b.xyz * (w_sum / (max(lum, 1e-20) * 3.14159265));
+  // Hue-preserving firefly cap on secondary-bounce lamp hits so tiny 5-7 cm multi-million-candela bar/cabinet lamps
+  // cannot inject 20k-90k nit single-frame spikes into 1-spp GI or bounce-cache cells.
+  const float clamped_w = min(w_sum * (1.0 / 3.14159265), 400.0);
+  return b.xyz * (clamped_w / max(lum, 1e-20));
 }

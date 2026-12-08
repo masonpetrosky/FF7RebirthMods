@@ -150,8 +150,8 @@ void GameDefaultLitTerms(GameSurface s, float3 l, float falloff, float inv_dist,
   const float energy = GameEnergy(a, a2, sin_alpha, vohc);
   const float d = (noh * noh) * (a2 - 1) + 1;
   const float vis = 0.5 / (a * ((novc + nol) - (nol * 2) * novc) + (nol * 2) * novc);
-  const float3 tf = GameThinFilm(float2(vohc, s.gd.r)) - 0.5;
   const float tf_strength = (saturate(s.gd.r * 128.0) * 2.5) * saturate(s.gd.g);
+  const float3 tf = tf_strength > 0 ? GameThinFilm(float2(vohc, s.gd.r)) - 0.5 : 0;
   const float fc = DirectPow5(1 - vohc);
   const float f90 = min(dot(s.f0, float3(16.6666679, 16.6666679, 16.6666679)), 1.0);
   const float3 f = saturate(((f90 - s.f0) * fc + s.f0) + (tf * s.f0) * tf_strength);

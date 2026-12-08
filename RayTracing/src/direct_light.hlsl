@@ -129,14 +129,35 @@ bool DirectSurfaceAt(uint2 pixel, out GameSurface s, out float3 surface) {
   surface = SurfaceAt(int2(pixel), device_z);
   const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface);
   const int3 at3 = int3(pixel, 0);
+  const float4 ga = GBufferA.Load(at3);
+  const float4 gb = GBufferB.Load(at3);
+  const uint model = uint(round(gb.a * 255)) & 15u;
+  const float4 gc = GBufferC.Load(at3);
+  const float4 gd = GBufferD.Load(at3);
+  const float4 ge = model == kGameEye ? GBufferE.Load(at3) : float4(0.5, 0.5, 1.0, 0.0);
   const float ssao = (flags & kFlagNoSsao) != 0 ? 1.0 : ScreenSpaceAO.Load(at3);
-  s = MakeGameSurface(GBufferA.Load(at3), GBufferB.Load(at3), GBufferC.Load(at3), GBufferD.Load(at3),
-                      GBufferE.Load(at3), v, ssao, 0.0, 1.0);
+  s = MakeGameSurface(ga, gb, gc, gd, ge, v, ssao, 0.0, 1.0);
+  return true;
+}
+
+// Lightweight geometry-only load (Depth + GBufferA + GBufferB.a) for 2x2 permutation & temporal surface checks,
+// avoiding loading GBufferC/D/E/AO or holding a full 128 B GameSurface live across RIS and ray traversal.
+bool DirectGeomAt(uint2 pixel, out float3 surface, out float3 n, out uint model) {
+  surface = 0;
+  n = float3(0, 0, 1);
+  model = 0u;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0)) return false;
+  surface = SurfaceAt(int2(pixel), device_z);
+  const int3 at3 = int3(pixel, 0);
+  n = normalize(GBufferA.Load(at3).xyz * 2 - 1);
+  model = uint(round(GBufferB.Load(at3).a * 255)) & 15u;
   return true;
 }
 
 struct DiReservoir {
   uint lamp;
+  uint seed;
   float W, M, w_sum;
 };
 
@@ -154,18 +175,20 @@ void LoadHistoryEntry(uint byte_off, out DiReservoir r, out float prev_dist, out
   r.M = f16tof32(a.z & 0xFFFFu);
   r.w_sum = 0;
   prev_model = (a.z >> 16) & 15u;
+  r.seed = a.z >> 20;
   prev_dist = asfloat(a.w);
   prev_n = UnpackNormal(b);
   if (!isfinite(r.W) || !isfinite(r.M) || !(r.M > 0)) {
     r.lamp = ~0u;
+    r.seed = 0u;
     r.W = 0;
     r.M = 0;
   }
 }
 
 void StoreHistoryEntry(uint byte_off, DiReservoir r, float dist, float3 n, uint model) {
-  const uint m_model = (f32tof16(r.M) & 0xFFFFu) | ((model & 15u) << 16);
-  State.Store4(byte_off, uint4(r.lamp, asuint(r.W), m_model, asuint(dist)));
+  const uint m_model_seed = (f32tof16(r.M) & 0xFFFFu) | ((model & 15u) << 16) | ((r.seed & 0xFFFu) << 20);
+  State.Store4(byte_off, uint4(r.lamp, asuint(r.W), m_model_seed, asuint(dist)));
   State.Store(byte_off + 16, PackNormal(n));
 }
 
@@ -184,22 +207,52 @@ void LampToRows(uint i, out float4 rows[7]) {
   rows[6] = float4(b.w, 0, 0, 0);
 }
 
-float3 DiRadiance(GameSurface s, float3 surface, float3 pre, uint lamp_idx, out float4 rows[7]) {
+void DiRadianceSplit(GameSurface s, float3 surface, float3 pre, uint lamp_idx, out float4 rows[7],
+                     out float3 diffuse, out float3 specular) {
   LampToRows(lamp_idx, rows);
-  float3 diffuse, specular, l;
+  float3 l;
   GameLampRadiance(s, surface, pre, rows, 1.0, diffuse, specular, l);
-  return diffuse + specular;
 }
 
 float DiTarget(GameSurface s, float3 surface, float3 pre, uint lamp_idx) {
-  float4 rows[7];
-  return dot(DiRadiance(s, surface, pre, lamp_idx, rows), kDirectLum);
+  // Fast range + back-face + spot-cone reject ordered by 32 B L1 sectors: load a (+0) and b (+16) first, rejecting
+  // out-of-range and back-facing lamps before touching the second 32 B sector (c +32, d +48) or GameShade.
+  const uint at = lamp_idx * 64;
+  const float4 a = asfloat(LampsIn.Load4(at));
+  const float3 to = a.xyz + pre - surface;
+  const float dist_sqr = dot(to, to);
+  const float q = (a.w * a.w) * dist_sqr;
+  if (!(q < 1.0)) return 0.0;
+  const float4 b = asfloat(LampsIn.Load4(at + 16));
+  if (!(dist_sqr >= b.w * b.w)) return 0.0;
+  const float3 l = dist_sqr > 9.99999975e-05 ? to * rsqrt(dist_sqr) : float3(0, 0, 0);
+  const float dist_c = max(9.99999975e-05, max(1.0, dist_sqr));
+  const float falloff = 1.0 / dist_c;
+  if ((s.model == kGameDefaultLit || s.model == kGameSubsurfaceProfile) && s.gd.b == 0.0) {
+    const float nol_raw = dot(s.n, l);
+    if (nol_raw <= 0.0 && (b.w <= 0.0 || nol_raw <= -sqrt(saturate(b.w * b.w * falloff)))) return 0.0;
+  }
+  float mask = 1.0 - q * q;
+  mask *= mask;
+  const float4 c = asfloat(LampsIn.Load4(at + 32));
+  if (c.w > -2.0) {
+    const float spot_cos = dot(l, c.xyz) - c.w;
+    if (!(spot_cos > 0.0)) return 0.0;
+    const float spot_scale = asfloat(LampsIn.Load(at + 48));
+    const float spot = saturate(spot_cos * spot_scale);
+    mask *= spot * spot;
+    if (!(mask > 0.0)) return 0.0;
+  }
+  float3 diffuse, specular;
+  GameShade(s, l, falloff, rsqrt(dist_c), b.w, 1.0, diffuse, specular);
+  return dot((diffuse + specular) * (mask * b.xyz), kDirectLum);
 }
 
-bool DiSameSurface(GameSurface a, float3 pos_a, float dist_a, GameSurface b, float3 pos_b, float dist_b) {
-  if (a.model == kGameHair || b.model == kGameHair)
-    return a.model == b.model && abs(dist_b - dist_a) < 0.05 * max(dist_a, 1.0);
-  return dot(a.n, b.n) > 0.9 && abs(dot(pos_b - pos_a, a.n)) < 0.01 * max(dist_a, 1.0);
+bool DiSameGeom(uint model_a, float3 n_a, float3 pos_a, float dist_a, uint model_b, float3 n_b, float3 pos_b,
+                float dist_b) {
+  if (model_a == kGameHair || model_b == kGameHair)
+    return model_a == model_b && abs(dist_b - dist_a) < 0.05 * max(dist_a, 1.0);
+  return dot(n_a, n_b) > 0.9 && abs(dot(pos_b - pos_a, n_a)) < 0.01 * max(dist_a, 1.0);
 }
 
 // Reprojects `world` (cm) into the previous frame's pixel coordinates (RememberView at State[0..127]).
@@ -231,18 +284,20 @@ bool LastPixelByMotion(uint2 offset, uint2 rect, out float2 last_pixel) {
   return true;
 }
 
-bool PrevSurfaceAgrees(GameSurface s, float ref_dist, float prev_dist, float3 prev_n, uint prev_model, bool by_motion) {
+bool PrevGeomAgrees(float3 n, uint model, float ref_dist, float prev_dist, float3 prev_n, uint prev_model,
+                    bool by_motion) {
   if (!(prev_dist > 0)) return false;
-  if (s.model == kGameHair || prev_model == kGameHair)
-    return s.model == prev_model && abs(prev_dist - ref_dist) <= 0.05 * max(ref_dist, 1.0) + 2.0;
+  if (model == kGameHair || prev_model == kGameHair)
+    return model == prev_model && abs(prev_dist - ref_dist) <= 0.05 * max(ref_dist, 1.0) + 2.0;
   const float tol = (by_motion ? 0.08 : 0.02) * max(ref_dist, 1.0) + (by_motion ? 8.0 : 2.0);
   const float n_min = by_motion ? 0.75 : 0.9;
-  return abs(prev_dist - ref_dist) <= tol && dot(s.n, prev_n) >= n_min;
+  return abs(prev_dist - ref_dist) <= tol && dot(n, prev_n) >= n_min;
 }
 
 // Soft lamp visibility (matching local_shadow.hlsl's LocalVisibilityOf).
-bool LampVisible(float4 rows[7], uint2 pixel, float3 surface, float cam_dist, GameSurface s, float3 pre,
-                 uint ray_salt = 0u) {
+// Deterministic for a given 12-bit disc_seed (64x64 equal-area disc sample) so ReSTIR DI visibility reuse satisfies
+// V(X)^2 = V(X) across frames without soft-shadow penumbra darkening.
+bool LampVisible(float4 rows[7], float3 surface, float cam_dist, GameSurface s, float3 pre, uint disc_seed) {
   const float inv_radius = rows[1].w;
   if (!(inv_radius > 0)) return false;
   const float3 light_pos = rows[1].xyz + pre;
@@ -274,12 +329,8 @@ bool LampVisible(float4 rows[7], uint2 pixel, float3 surface, float cam_dist, Ga
   const float stop = max(max(0.0, lamp_clearance), source_radius * 1.2);
   float3 target = light_pos;
   if ((flags & kFlagSoftLamp) != 0 && source_radius > 0) {
-    const uint lseed = Hash(asuint(int(round(rows[1].x))) * 0x9E3779B1u ^
-                            Hash(asuint(int(round(rows[1].y))) * 0x85EBCA77u ^ asuint(int(round(rows[1].z)))));
-    const uint h =
-        Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ lseed ^ 0x3C6Eu ^ ray_salt)));
-    const float u = float(h >> 8) * (1.0 / 16777216.0);
-    const float v = float(Hash(h) >> 8) * (1.0 / 16777216.0);
+    const float u = (float(disc_seed & 63u) + 0.5) * (1.0 / 64.0);
+    const float v = (float((disc_seed >> 6) & 63u) + 0.5) * (1.0 / 64.0);
     const float eff_r = min(source_radius, max(0.0, d - stop) * 0.5);
     if (eff_r > 0) {
       const float3 t = normalize(abs(l_dir.z) < 0.999 ? cross(l_dir, float3(0, 0, 1)) : cross(l_dir, float3(1, 0, 0)));
@@ -379,8 +430,9 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
   const float3 eye = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float dist_p = length(surface - eye);
   float3 total_light = 0;
+  float3 total_diffuse = 0;
 
-  // --- Local lamps via ReSTIR DI (Form B) ---
+  // --- Local lamps via ReSTIR DI (Form B + unbiased visibility reuse) ---
   DiReservoir mine = EmptyDiReservoir();
   bool fast_moving = false;
   if (lamp_count > 0 && (flags & kFlagSunOnly) == 0) {
@@ -392,10 +444,12 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
     bool same_surface = false;
     bool moved = false;
     DiReservoir last = EmptyDiReservoir();
-    GameSurface s_q = s;
-    float3 surface_q = surface;
+    uint2 q_pixel = pixel;
     if (try_temporal) {
       uint2 p_src = id.xy;
+      float3 surf_q = surface;
+      float3 n_q = s.n;
+      uint model_q = s.model;
       float dist_q = dist_p;
       if ((flags & kFlagNoPermute) == 0) {
         const uint perm =
@@ -403,15 +457,17 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
             1u;
         const int2 permuted = int2(id.xy) ^ int2(perm & 1u, perm >> 1);
         if (any(permuted != int2(id.xy)) && all(permuted >= 0) && all(permuted < int2(rect_size))) {
-          const uint2 q_pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + uint2(permuted);
-          GameSurface sq;
-          float3 surf_q;
-          if (DirectSurfaceAt(q_pixel, sq, surf_q)) {
-            const float dq = length(surf_q - eye);
-            if (DiSameSurface(s, surface, dist_p, sq, surf_q, dq)) {
+          const uint2 qp = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + uint2(permuted);
+          float3 sq_pos, sq_n;
+          uint sq_model;
+          if (DirectGeomAt(qp, sq_pos, sq_n, sq_model)) {
+            const float dq = length(sq_pos - eye);
+            if (DiSameGeom(s.model, s.n, surface, dist_p, sq_model, sq_n, sq_pos, dq)) {
               p_src = uint2(permuted);
-              s_q = sq;
-              surface_q = surf_q;
+              q_pixel = qp;
+              surf_q = sq_pos;
+              n_q = sq_n;
+              model_q = sq_model;
               dist_q = dq;
               moved = true;
             }
@@ -424,14 +480,16 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
         if (attempt == 1) {
           if (got_prev || !moved) break;
           p_src = id.xy;
-          s_q = s;
-          surface_q = surface;
+          q_pixel = pixel;
+          surf_q = surface;
+          n_q = s.n;
+          model_q = s.model;
           dist_q = dist_p;
           moved = false;
         }
         float2 last_px;
         float expected;
-        if (!LastViewPixel(surface_q - pre, rect_size, last_px, expected)) continue;
+        if (!LastViewPixel(surf_q - pre, rect_size, last_px, expected)) continue;
         bool by_motion = false;
         if ((flags & kFlagVelocity) != 0) {
           float2 moved_px;
@@ -449,7 +507,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
         uint prev_model;
         LoadHistoryEntry(read_base + (uint(q_prev.y) * width + uint(q_prev.x)) * kHistoryEntryBytes, cand, prev_dist,
                          prev_n, prev_model);
-        if (PrevSurfaceAgrees(s_q, by_motion ? dist_q : expected, prev_dist, prev_n, prev_model, by_motion)) {
+        if (PrevGeomAgrees(n_q, model_q, by_motion ? dist_q : expected, prev_dist, prev_n, prev_model, by_motion)) {
           same_surface = true;
           if (cand.M > 0) {
             last = cand;
@@ -461,25 +519,26 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
 
     const bool disoccluded = try_temporal && !same_surface;
     if (disoccluded) fast_moving = true;
+    // Use 2 independent RIS samples only where temporal history is absent or short (disocclusion or fast-moving
+    // glossy/metallic parts like Cloud's sword in motion); on static pixels, unbiased visibility reuse with M=20
+    // temporal history + exact cell scan on dense glossy cells eliminates the M=1 extra-sample variance spikes.
+    const bool glossy_or_metal = s.gb.b.r > 0.25 || GameRoughness(s.gb.b, s.model) < 0.45;
     bool two_samples = disoccluded;
     mine.M = 1.0;
     float mine_target = 0.0;
     DiReservoir extra = EmptyDiReservoir();
     float extra_target = 0.0;
-    const bool glossy_or_metal = s.gb.b.r > 0.25 || GameRoughness(s.gb.b, s.model) < 0.45;
     uint first, count, entries;
     if (LampCell(surface - pre, true, first, count, entries) && count > 0) {
-      // Glossy surfaces in dense lamp cells (e.g. polished wood bar counter under 49 overlapping lamps) or
-      // fast-moving metallic/glossy characters (e.g. Cloud's sword running through a 49-lamp room): use 2
-      // independent RIS shadow rays, and on fast-moving glossy/metallic pixels scan every lamp in the cell (up to 64)
-      // so narrow GGX specular lobes never miss the dominant lamp on 50% of frames.
-      if ((flags & kFlagNoGlossyRis) == 0 && try_temporal && glossy_or_metal && (count > 16u || fast_moving))
-        two_samples = true;
+      if ((flags & kFlagNoGlossyRis) == 0 && try_temporal && glossy_or_metal && fast_moving) two_samples = true;
       const uint base_cand = max(di_candidates, 1u);
       const uint n_cand = two_samples ? base_cand * 2u : base_cand;
-      const bool all_in_cell = count <= n_cand || (fast_moving && glossy_or_metal && count <= 64u);
+      const bool all_in_cell =
+          count <= n_cand || (two_samples && count <= 64u) ||
+          (glossy_or_metal && (flags & kFlagNoGlossyRis) == 0 && count <= 24u);
       const uint iters = all_in_cell ? count : n_cand;
       const float inv_pdf = all_in_cell ? 1.0 : float(count) / float(n_cand);
+      if (two_samples) extra.M = 1.0;
       [loop] for (uint k = 0; k < iters; ++k) {
         const uint idx = all_in_cell ? k : min(uint(Random(state) * float(count)), count - 1u);
         const uint lamp_i = LampOfCell(entries, first, idx);
@@ -490,14 +549,20 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
           mine.lamp = lamp_i;
           mine_target = target;
         }
+        if (two_samples && all_in_cell) {
+          extra.w_sum += w;
+          if (w > 0 && Random(state) * extra.w_sum < w) {
+            extra.lamp = lamp_i;
+            extra_target = target;
+          }
+        }
       }
       mine.W = mine.lamp != ~0u && mine_target > 0 ? mine.w_sum / mine_target : 0.0;
 
-      // Second independent RIS reservoir on freshly disoccluded pixels or dense-lamp glossy surfaces.
-      if (two_samples) {
-        extra.M = 1.0;
+      // Second independent RIS reservoir when subsampling (!all_in_cell) on disoccluded / fast-moving pixels.
+      if (two_samples && !all_in_cell) {
         [loop] for (uint k = 0; k < iters; ++k) {
-          const uint idx = all_in_cell ? k : min(uint(Random(state) * float(count)), count - 1u);
+          const uint idx = min(uint(Random(state) * float(count)), count - 1u);
           const uint lamp_i = LampOfCell(entries, first, idx);
           const float target = DiTarget(s, surface, pre, lamp_i);
           const float w = target * inv_pdf;
@@ -507,15 +572,38 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
             extra_target = target;
           }
         }
-        extra.W = extra.lamp != ~0u && extra_target > 0 ? extra.w_sum / extra_target : 0.0;
+      }
+      if (two_samples) extra.W = extra.lamp != ~0u && extra_target > 0 ? extra.w_sum / extra_target : 0.0;
+    }
+
+    // Unbiased ReSTIR DI visibility reuse (Bitterli et al. 2020, Alg. 4 + Sec. 4.4): each sample pairs a lamp with a
+    // 12-bit deterministic bulb-disc point so V(X)^2 = V(X) (no soft-shadow penumbra darkening across frames). Test
+    // the current-frame candidate BEFORE temporal combine so occluded lamps never pollute temporal history, and
+    // test V_q(X) when moved && !took_last so shadow-edge MIS weights stay unbiased.
+    bool mine_vis = false;
+    float3 mine_diff = 0, mine_spec = 0;
+    if (mine.lamp != ~0u && mine.W > 0) {
+      state = Hash(state ^ 0x7A3Du);
+      mine.seed = (state >> 20) & 0xFFFu;
+      float4 rows[7];
+      DiRadianceSplit(s, surface, pre, mine.lamp, rows, mine_diff, mine_spec);
+      if (any(mine_diff + mine_spec > 0) && LampVisible(rows, surface, dist_p, s, pre, mine.seed)) {
+        mine_vis = true;
+      } else {
+        mine.lamp = ~0u;
+        mine.seed = 0u;
+        mine.W = 0.0;
+        mine_target = 0.0;
       }
     }
 
+    bool took_last = false;
     if (got_prev && last.M > 0) {
       if (last.lamp != ~0u && (flags & kFlagRemap) != 0)
         last.lamp = last.lamp < prev_lamp_count ? LampRemap.Load(last.lamp * 4) : ~0u;
       if (last.lamp >= lamp_count) {
         last.lamp = ~0u;
+        last.seed = 0u;
         last.W = 0;
       }
       last.M = min(last.M, (fast_moving && glossy_or_metal) ? min(di_m_cap, 4.0) : di_m_cap);
@@ -523,20 +611,33 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
       const float w_mine = mine_target * mine.W * mine.M;
       comb.w_sum = w_mine;
       comb.M = mine.M;
-      if (w_mine > 0) comb.lamp = mine.lamp;
-      bool took_last = false;
+      if (w_mine > 0) {
+        comb.lamp = mine.lamp;
+        comb.seed = mine.seed;
+      }
       const float t_last = last.lamp != ~0u ? DiTarget(s, surface, pre, last.lamp) : 0.0;
       const float w_last = t_last * last.W * last.M;
       comb.w_sum += w_last;
       comb.M += last.M;
       if (w_last > 0 && Random(state) * comb.w_sum < w_last) {
         comb.lamp = last.lamp;
+        comb.seed = last.seed;
         took_last = true;
       }
       if (comb.lamp != ~0u) {
         const float target = took_last ? t_last : mine_target;
         if (moved) {
-          const float ps = DiTarget(s_q, surface_q, pre, comb.lamp);
+          GameSurface s_q;
+          float3 surface_q;
+          DirectSurfaceAt(q_pixel, s_q, surface_q);
+          float ps = DiTarget(s_q, surface_q, pre, comb.lamp);
+          // Unbiased visibility MIS for shifted temporal reuse: when comb kept mine (!took_last), neighbor q could
+          // only have generated (comb.lamp, comb.seed) if that exact bulb sample is visible from q.
+          if (!took_last && ps > 0) {
+            float4 q_rows[7];
+            LampToRows(comb.lamp, q_rows);
+            if (!LampVisible(q_rows, surface_q, length(surface_q - eye), s_q, pre, comb.seed)) ps = 0.0;
+          }
           const float pi = took_last ? ps : target;
           const float pi_sum = target * mine.M + ps * last.M;
           const float w = target > 0 && pi_sum > 0 ? (comb.w_sum / target) * (pi / pi_sum) : 0.0;
@@ -549,32 +650,64 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
       mine = comb;
     }
 
+    // Shade mine (reusing mine_vis / mine_diff / mine_spec with zero extra ray when comb kept mine).
+    float3 comb_diff = 0, comb_spec = 0;
+    if (mine.lamp != ~0u && mine.W > 0) {
+      if (mine_vis && !took_last) {
+        comb_diff = mine_diff * mine.W;
+        comb_spec = mine_spec * mine.W;
+      } else {
+        float4 rows[7];
+        float3 d_l, s_l;
+        DiRadianceSplit(s, surface, pre, mine.lamp, rows, d_l, s_l);
+        if (any(d_l + s_l > 0) && LampVisible(rows, surface, dist_p, s, pre, mine.seed)) {
+          comb_diff = d_l * mine.W;
+          comb_spec = s_l * mine.W;
+        } else {
+          // Newly occluded (dynamic caster moved in front or permuted neighbor crossed a shadow edge): purge now.
+          mine.lamp = ~0u;
+          mine.seed = 0u;
+          mine.W = 0.0;
+        }
+      }
+    }
+
     if (two_samples) {
-      float3 sum_dis = 0;
-      if (mine.lamp != ~0u && mine.W > 0) {
-        float4 rows[7];
-        const float3 lamp_rad = DiRadiance(s, surface, pre, mine.lamp, rows);
-        if (any(lamp_rad > 0) && LampVisible(rows, pixel, surface, dist_p, s, pre, 0u)) sum_dis += lamp_rad * mine.W;
-      }
+      float3 ex_diff = 0, ex_spec = 0;
       if (extra.lamp != ~0u && extra.W > 0) {
+        state = Hash(state ^ 0x9E37u);
+        extra.seed = (state >> 20) & 0xFFFu;
         float4 rows[7];
-        const float3 lamp_rad = DiRadiance(s, surface, pre, extra.lamp, rows);
-        if (any(lamp_rad > 0) && LampVisible(rows, pixel, surface, dist_p, s, pre, 0x9E37u))
-          sum_dis += lamp_rad * extra.W;
+        float3 d_e, s_e;
+        DiRadianceSplit(s, surface, pre, extra.lamp, rows, d_e, s_e);
+        if (any(d_e + s_e > 0) && LampVisible(rows, surface, dist_p, s, pre, extra.seed)) {
+          ex_diff = d_e * extra.W;
+          ex_spec = s_e * extra.W;
+        } else {
+          extra.lamp = ~0u;
+          extra.seed = 0u;
+          extra.W = 0.0;
+          extra_target = 0.0;
+        }
       }
-      total_light += 0.5 * sum_dis;
+      total_diffuse += 0.5 * (comb_diff + ex_diff);
+      total_light += 0.5 * (comb_diff + comb_spec + ex_diff + ex_spec);
 
       if (disoccluded) {
-        // Merge the two independent disocclusion reservoirs (M = 2) for next frame's history.
+        // Merge the two visibility-tested independent disocclusion reservoirs (M = 2) for next frame's history.
         DiReservoir comb = EmptyDiReservoir();
         const float w1 = mine_target * mine.W;
         const float w2 = extra_target * extra.W;
         comb.w_sum = w1 + w2;
         comb.M = 2.0;
         bool took_extra = false;
-        if (w1 > 0) comb.lamp = mine.lamp;
+        if (w1 > 0) {
+          comb.lamp = mine.lamp;
+          comb.seed = mine.seed;
+        }
         if (w2 > 0 && Random(state) * comb.w_sum < w2) {
           comb.lamp = extra.lamp;
+          comb.seed = extra.seed;
           took_extra = true;
         }
         if (comb.lamp != ~0u) {
@@ -584,10 +717,9 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
         }
         mine = comb;
       }
-    } else if (mine.lamp != ~0u && mine.W > 0) {
-      float4 rows[7];
-      const float3 lamp_rad = DiRadiance(s, surface, pre, mine.lamp, rows);
-      if (any(lamp_rad > 0) && LampVisible(rows, pixel, surface, dist_p, s, pre, 0u)) total_light += lamp_rad * mine.W;
+    } else {
+      total_diffuse += comb_diff;
+      total_light += comb_diff + comb_spec;
     }
   }
   StoreHistoryEntry(write_base + at * kHistoryEntryBytes, mine, dist_p, s.n, s.model);
@@ -598,6 +730,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
     if (sun_vis > 0) {
       float3 sun_diff, sun_spec;
       GameSunRadiance(s, sun_rows, 1.0, sun_diff, sun_spec);
+      total_diffuse += sun_vis * sun_diff;
       total_light += sun_vis * (sun_diff + sun_spec);
     }
   }
@@ -613,7 +746,11 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
 #else
   if (any(total_light > 0)) {
     const float4 cur = SceneColor[pixel];
-    SceneColor[pixel] = float4(cur.rgb + total_light * pre_exposure, cur.a);
+    // Match FF7 Rebirth's deferred light shaders (eid_21783 / eid_23925) and Composite (eid_36196): accumulate
+    // pre-exposed diffuse luminance into SceneColor.a so PostProcessSubsurface splits white-encoded skin/eye diffuse
+    // (to be SSS-blurred and multiplied by GBufferC albedo) from un-tinted specular.
+    SceneColor[pixel] =
+        float4(cur.rgb + total_light * pre_exposure, cur.a + dot(total_diffuse, kDirectLum) * pre_exposure);
   }
 #endif
 }
