@@ -664,7 +664,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     g_part.Log(reshade::log::level::info, g_ao_enabled ? "AO: ours (ray traced)." : "AO: the game's.");
   }
   static bool quality_key_down = false;
-  if (g_quality_key != 0 && KeyPressed(g_quality_key, quality_key_down)) {
+  if (g_show_debug_state.load(std::memory_order_relaxed) && g_quality_key != 0 &&
+      KeyPressed(g_quality_key, quality_key_down)) {
     const uint32_t quality = (g_ambient_quality.load() + 1) % kQualities;
     g_ambient_quality = quality;
     g_part.Log(reshade::log::level::info,
@@ -1328,8 +1329,12 @@ void Initialize() {
   g_gi_key = std::clamp(g_part.ReadIniInt(L"GiKey", 0), 0, 255);
   if (g_toggle_key != 0 && g_gi_key == g_toggle_key) g_gi_key = 0;
   g_gi_mode = static_cast<ff7rt::gi::Mode>(std::clamp(g_part.ReadIniInt(L"GiMode", 1), 0, 4));
-  // GiMode=4's quality (addon_state.hpp, AmbientQuality; docs/plan.md, "Screen probes, the build") and its key.
-  g_ambient_quality = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AmbientQuality", kQualityHigh), 0, 3));
+  // Release mode locks quality to High (kQualityHigh) for a single clean Path Tracing ON/OFF experience;
+  // AmbientQuality / AmbientQualityKey still take effect when ShowDebugState=1 for development testing.
+  g_show_debug_state = g_part.ReadIniInt(L"ShowDebugState", 0) != 0;
+  g_ambient_quality = g_show_debug_state.load(std::memory_order_relaxed)
+                          ? static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AmbientQuality", kQualityHigh), 0, 3))
+                          : static_cast<uint32_t>(kQualityHigh);
   g_quality_key = std::clamp(g_part.ReadIniInt(L"AmbientQualityKey", 0), 0, 255);
   g_gi_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"GiRays", 1), 1, 16));
   g_gi_reuse = g_part.ReadIniInt(L"GiReuse", 1) != 0;
@@ -1352,7 +1357,6 @@ void Initialize() {
   g_sun_key = std::clamp(g_part.ReadIniInt(L"SunShadowsKey", VK_DELETE), 0, 255);
   g_ao_key = std::clamp(g_part.ReadIniInt(L"RtAoKey", VK_INSERT), 0, 255);
   g_show_state = g_part.ReadIniInt(L"ShowState", 0) != 0;
-  g_show_debug_state = g_part.ReadIniInt(L"ShowDebugState", 0) != 0;
   g_glossy_motion_log = g_part.ReadIniInt(L"GlossyMotionLog", 0) != 0;
   // The game's passes ours replace, under our scene's fit predicate where ours run (docs/plan.md, "The game's passes ours
   // replace, as the default"); 0, the game's always drawn.

@@ -58,13 +58,8 @@ void OnReshadeOverlay(effect_runtime*) {
                                  ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
   if (ImGui::Begin("##FF7RebirthRayTracingState", nullptr, flags)) {
     if (show_state && !show_debug) {
-      std::string line = LightingOn() ? "Ray tracing: ON" : "Ray tracing: OFF";
+      std::string line = LightingOn() ? "Path tracing: ON" : "Path tracing: OFF";
       if (g_toggle_key != 0) line += " [" + KeyName(g_toggle_key) + "]";
-      if (g_gi_enabled) {
-        line += std::string("   |   Preset: ") +
-                kPresetNames[g_ambient_quality.load(std::memory_order_relaxed) % kQualities];
-        if (g_quality_key != 0) line += " [" + KeyName(g_quality_key) + "]";
-      }
       ImGui::TextUnformatted(line.c_str());
     } else if (show_debug) {
       const char* sun = !g_screen_ready ? "not available" : SunOn() ? "ours" : "the game's";
@@ -180,38 +175,25 @@ void OnReshadeOverlay(effect_runtime*) {
 
 void DrawSettings(effect_runtime*) {
   bool enabled = LightingOn();
-  if (ImGui::Checkbox("Ray-traced lighting", &enabled)) {
+  if (ImGui::Checkbox("Path tracing", &enabled)) {
     g_lighting_enabled.store(enabled, std::memory_order_relaxed);
     SceneOnForOurs();
     g_part.WriteIniInt(L"Enabled", enabled ? 1 : 0);
     g_part.Log(reshade::log::level::info,
-               enabled ? "Ray-traced lighting: ON (ours)." : "Ray-traced lighting: OFF (the game's).");
+               enabled ? "Path tracing: ON (ours)." : "Path tracing: OFF (the game's).");
   }
-  ImGui::SetItemTooltip("Switches all ray-traced lighting (shadows, AO, GI, reflections, water, direct light)\n"
+  ImGui::SetItemTooltip("Switches all path-traced lighting (shadows, AO, GI, reflections, water, direct light)\n"
                         "between ours and the game's original lighting.");
   if (g_toggle_key != 0) {
     ImGui::SameLine();
     ImGui::TextDisabled("[%s]", KeyName(g_toggle_key).c_str());
-  }
-  if (g_gi_enabled) {
-    int quality = static_cast<int>(g_ambient_quality.load(std::memory_order_relaxed) % kQualities);
-    if (ImGui::Combo("Quality preset", &quality, "Low\0Medium\0High\0Ultra\0")) {
-      const uint32_t q = static_cast<uint32_t>(std::clamp(quality, 0, static_cast<int>(kQualities) - 1));
-      g_ambient_quality.store(q, std::memory_order_relaxed);
-      g_part.WriteIniInt(L"AmbientQuality", static_cast<int>(q));
-      g_part.Log(reshade::log::level::info, std::string("Ray tracing quality preset: ") + QualityName(q) + ".");
-    }
-    if (g_quality_key != 0) {
-      ImGui::SameLine();
-      ImGui::TextDisabled("[%s]", KeyName(g_quality_key).c_str());
-    }
   }
   bool show_state = g_show_state.load(std::memory_order_relaxed);
   if (ImGui::Checkbox("Show top-left status label", &show_state)) {
     g_show_state.store(show_state, std::memory_order_relaxed);
     g_part.WriteIniInt(L"ShowState", show_state ? 1 : 0);
   }
-  ImGui::SetItemTooltip("Shows a compact ON/OFF and quality preset indicator in the top-left corner.");
+  ImGui::SetItemTooltip("Shows a compact Path tracing ON/OFF indicator in the top-left corner.");
 }
 
 }  // namespace ff7rt::addon
