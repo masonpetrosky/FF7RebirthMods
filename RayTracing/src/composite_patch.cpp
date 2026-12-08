@@ -222,8 +222,11 @@ bool ReplaceOperand(std::string& line, const std::string& operand, const std::st
 }
 
 // Stage 6's specular path (composite_patch.hpp): the edits, as lines inserted before lines, and operands replaced.
-bool PatchSpecular(const Ir& ir, std::vector<std::string>& lines, std::map<size_t, std::vector<std::string>>& before,
-                   std::string* why) {
+// Preserves baked material cavity AO (`material_ao`, GBufferC.a — e.g. fine filigree engravings on Cloud's sword and
+// metallic armor creases) via max(game_specular_occlusion, material_ao), avoiding SSAO double-occlusion while keeping
+// Lagarde's exact specular occlusion of material_ao when SSAO == 1 (PathTraced mode).
+bool PatchSpecular(const Ir& ir, const std::string& material_ao, std::vector<std::string>& lines,
+                   std::map<size_t, std::vector<std::string>>& before, std::string* why) {
   std::string ssr[4], scaled[3], r[3], captures[3];
   if (!LoadChannels(ir, "ScreenSpaceReflectionsTexture", 4, ssr, why)) return false;
   size_t sum_line[3] = {}, occluded_line[3] = {};
@@ -279,7 +282,9 @@ bool PatchSpecular(const Ir& ir, std::vector<std::string>& lines, std::map<size_
     before[sum_line[c]].push_back("  " + mine + " = select i1 %ff7rt.ssr, float %ff7rt.ours." + n + ", float " + r[c]);
     if (!ReplaceOperand(lines[sum_line[c]], r[c], mine)) return Fail(why, "R's operand not found in its sum");
   }
-  before[occluded_line[0]].push_back("  %ff7rt.so = select i1 %ff7rt.ssr, float 1.000000e+00, float " + occlusion);
+  before[occluded_line[0]].push_back("  %ff7rt.mat_so = call float @dx.op.binary.f32(i32 35, float " + occlusion +
+                                     ", float " + material_ao + ")");
+  before[occluded_line[0]].push_back("  %ff7rt.so = select i1 %ff7rt.ssr, float %ff7rt.mat_so, float " + occlusion);
   for (int c = 0; c < 3; ++c)
     if (!ReplaceOperand(lines[occluded_line[c]], occlusion, "%ff7rt.so"))
       return Fail(why, "the occlusion's operand not found in its product");
@@ -368,7 +373,7 @@ bool PatchText(std::string& text, Mode mode, std::string* why, bool reflections)
       if (at == std::string::npos) return Fail(why, "the diffuse line's operand not found");
       line.replace(at + 7, product[c].size(), diffuse);
     }
-    if (reflections && !PatchSpecular(ir, lines, before, why)) return false;
+    if (reflections && !PatchSpecular(ir, material_ao, lines, before, why)) return false;
   } else {
     // The sum of diffuse and specular, then pre-exposed into the output: the product (or the sum before its AO and
     // multi-bounce factor) alone instead.

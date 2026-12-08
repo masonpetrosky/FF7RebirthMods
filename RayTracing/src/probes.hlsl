@@ -1588,29 +1588,40 @@ float3 PathSampleGgxVndf(float3 v, float alpha, float2 u) {
     float3 t, b;
     Basis(s.normal, t, b);
     const float3 v_local = float3(dot(v, t), dot(v, b), max(1e-5, dot(v, s.normal)));
-    const float3 h_local = PathSampleGgxVndf(v_local, alpha, float2(Random(state), Random(state)));
-    const float3 h = normalize(h_local.x * t + h_local.y * b + h_local.z * s.normal);
-    const float3 l = reflect(-v, h);
-    float first_t = -1.0;
-    float3 first_normal = 0;
-    float3 rad = 0;
-    float hit = 65504.0;
     const float spec_reach = (kind == 2u && metallic < 0.25 && roughness >= 0.45) ? 100.0 : 0.0;
-    const bool spec_sky_out = sky_to_composite && spec_reach == 0.0;
-    if (dot(s.normal, l) > 0.0) {
-      if (dot(l, s.geometric) > 0.0) {
-        rad = GatherRayAt(ray_origin, 0, l, GATHER_HITS, sky, state, first_t, first_normal, trace_mask, !spec_sky_out,
-                          spec_reach, 0, false, emissive_cap, false);
-        if (first_t >= 0.0) hit = first_t;
-      } else {
-        hit = 0.0;
+    const uint s_rays = kind == 2u ? 3u : 1u;
+    const bool spec_sky_out = sky_to_composite && spec_reach == 0.0 && s_rays == 1u;
+    float3 rad_sum = 0;
+    float hit_sum = 0;
+    uint hit_n = 0;
+    float first_t_last = -1.0;
+    [loop] for (uint sr_i = 0u; sr_i < s_rays; ++sr_i) {
+      const float3 h_local = PathSampleGgxVndf(v_local, alpha, float2(Random(state), Random(state)));
+      const float3 h = normalize(h_local.x * t + h_local.y * b + h_local.z * s.normal);
+      const float3 l = reflect(-v, h);
+      float first_t = -1.0;
+      float3 first_normal = 0;
+      if (dot(s.normal, l) > 0.0) {
+        if (dot(l, s.geometric) > 0.0) {
+          rad_sum += GatherRayAt(ray_origin, 0, l, GATHER_HITS, sky, state, first_t, first_normal, trace_mask,
+                                 !spec_sky_out, spec_reach, 0, false, emissive_cap, false);
+          if (first_t >= 0.0) {
+            hit_sum += first_t;
+            ++hit_n;
+          }
+        } else {
+          ++hit_n;
+        }
       }
+      first_t_last = first_t;
     }
-    const float w_out = (spec_sky_out && first_t < 0.0) ? -1.0 : 1.0;
+    const float3 rad = rad_sum * (1.0 / float(s_rays));
+    const float hit = hit_n > 0u ? (hit_sum / float(hit_n)) : 65504.0;
+    const float w_out = (spec_sky_out && first_t_last < 0.0) ? -1.0 : 1.0;
     Out.Store2(frame_at, uint2(f32tof16(rad.r) | (f32tof16(rad.g) << 16), f32tof16(rad.b) | (f32tof16(w_out) << 16)));
     Out.Store(hit_at, asuint(hit));
     if (!need_diff) {
-      const float open = (first_t < 0.0 || first_t > kFloorOcclusion) ? 1.0 : 0.0;
+      const float open = (hit_n == 0u || hit > kFloorOcclusion) ? 1.0 : 0.0;
       const float3 irradiance = floor_on ? FloorAt(world, channel) * open : 0;
       EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
     }
