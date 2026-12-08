@@ -18,6 +18,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <d3d12.h>
 
 #define ImTextureID ImU64
 #include <imgui.h>
@@ -175,23 +176,195 @@ std::atomic<uint32_t> g_draws{0}, g_fixed{0}, g_updated{0}, g_same{0}, g_unresol
 Stats g_last_stats;  // written at present, read by the overlay
 std::atomic<uint64_t> g_frame{0};
 
-// Per command list: the bound graphics pipeline (if it skins with previous bones), root signature and tables.
+// Per command list: the bound graphics pipeline (if it skins with previous bones), root signature and tables, plus
+// full D3D12 descriptor-heap / root-argument / PSO state so DLSS-FG's 8-bit UIAlpha compute pass can restore Unreal's
+// command list bit-for-bit without clobbering subsequent draws (e.g. the final HDR UI composite).
+struct RootBuffer {
+  descriptor_type type = descriptor_type::constant_buffer;
+  buffer_range range = {};
+};
+struct BoundStage {
+  pipeline_layout layout = {0};
+  std::vector<descriptor_table> tables;
+  std::vector<RootBuffer> buffers;
+  std::vector<std::vector<uint32_t>> constants;
+  void Clear() {
+    layout = {0};
+    tables.clear();
+    buffers.clear();
+    constants.clear();
+  }
+};
 struct __declspec(uuid("9b5d3c21-7e64-4f0a-8c1d-2a6e9f4b7d38")) CommandListData {
   bool skinned = false;
   SkinRegisters registers;
   pipeline_layout layout = {0};
   std::vector<descriptor_table> tables;  // index = root parameter of `layout`
   std::vector<buffer_range> root_cbvs;   // root constant buffers, index = root parameter of `layout`
+  // Full state for RestoreCmdListState:
+  ID3D12GraphicsCommandList* native_list = nullptr;
+  ID3D12PipelineState* last_pso = nullptr;
+  ID3D12DescriptorHeap* srv_heap = nullptr;
+  uint64_t srv_start = 0, srv_end = 0;
+  ID3D12DescriptorHeap* smp_heap = nullptr;
+  uint64_t smp_start = 0, smp_end = 0;
+  BoundStage gfx, cmp;
 };
+
+std::shared_mutex g_cmd_map_mutex;
+std::unordered_map<void*, CommandListData*> g_cmd_map;
+std::atomic<ID3D12DescriptorHeap*> g_global_srv_heap{nullptr};
+std::atomic<ID3D12DescriptorHeap*> g_global_smp_heap{nullptr};
+std::atomic<uint32_t> g_srv_desc_inc{0};
+std::atomic<uint32_t> g_smp_desc_inc{0};
+thread_local CommandListData* t_last_cmd_data = nullptr;
+thread_local bool t_in_uialpha = false;
+
+D3D12_GPU_VIRTUAL_ADDRESS BufferGpuVa(const buffer_range& r) {
+  if (r.buffer == 0) return 0;
+  auto* res = reinterpret_cast<ID3D12Resource*>(r.buffer.handle);
+  return res ? res->GetGPUVirtualAddress() + r.offset : 0;
+}
+
+void TrackHeapOfTable(device* dev, CommandListData* data, descriptor_table table) {
+  const uint64_t ptr = table.handle;
+  if (ptr == 0) return;
+  if ((ptr >= data->srv_start && ptr < data->srv_end) || (ptr >= data->smp_start && ptr < data->smp_end)) return;
+  descriptor_heap heap = {0};
+  dev->get_descriptor_heap_offset(table, 0, 0, &heap, nullptr);
+  auto* h = reinterpret_cast<ID3D12DescriptorHeap*>(heap.handle);
+  if (!h) return;
+  const D3D12_DESCRIPTOR_HEAP_DESC d = h->GetDesc();
+  const uint64_t start = h->GetGPUDescriptorHandleForHeapStart().ptr;
+  if (d.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) {
+    uint32_t inc = g_srv_desc_inc.load(std::memory_order_relaxed);
+    if (inc == 0) {
+      auto* d3d = reinterpret_cast<ID3D12Device*>(dev->get_native());
+      if (d3d) {
+        inc = d3d->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        g_srv_desc_inc.store(inc, std::memory_order_relaxed);
+      }
+    }
+    data->srv_heap = h;
+    data->srv_start = start;
+    data->srv_end = start + uint64_t{d.NumDescriptors} * inc;
+    g_global_srv_heap.store(h, std::memory_order_relaxed);
+  } else if (d.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) {
+    uint32_t inc = g_smp_desc_inc.load(std::memory_order_relaxed);
+    if (inc == 0) {
+      auto* d3d = reinterpret_cast<ID3D12Device*>(dev->get_native());
+      if (d3d) {
+        inc = d3d->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+        g_smp_desc_inc.store(inc, std::memory_order_relaxed);
+      }
+    }
+    data->smp_heap = h;
+    data->smp_start = start;
+    data->smp_end = start + uint64_t{d.NumDescriptors} * inc;
+    g_global_smp_heap.store(h, std::memory_order_relaxed);
+  }
+}
+
+using ff7r::KeyPressed;
+ff7r::Part g_part("NpcMotion");  // its log lines and settings
+namespace code = ff7r::game_code;
+
+CommandListData* FindCmdData(void* cmd_ptr) {
+  {
+    std::shared_lock lock(g_cmd_map_mutex);
+    if (const auto it = g_cmd_map.find(cmd_ptr); it != g_cmd_map.end()) return it->second;
+  }
+  return t_last_cmd_data;
+}
+
+void* BeginUiAlphaDispatch(void* cmd_buf) {
+  t_in_uialpha = true;
+  CommandListData* data = FindCmdData(cmd_buf);
+  if (data && data->native_list) return data->native_list;
+  return cmd_buf;
+}
+
+void EndUiAlphaDispatch(void* cmd_buf, void* unwrapped_cmd) {
+  if (unwrapped_cmd) {
+    auto* list = static_cast<ID3D12GraphicsCommandList*>(unwrapped_cmd);
+    CommandListData* data = FindCmdData(cmd_buf);
+
+    ID3D12DescriptorHeap* heaps[2] = {};
+    UINT n_heaps = 0;
+    ID3D12DescriptorHeap* srv_h =
+        data && data->srv_heap ? data->srv_heap : g_global_srv_heap.load(std::memory_order_relaxed);
+    ID3D12DescriptorHeap* smp_h =
+        data && data->smp_heap ? data->smp_heap : g_global_smp_heap.load(std::memory_order_relaxed);
+    if (srv_h) heaps[n_heaps++] = srv_h;
+    if (smp_h) heaps[n_heaps++] = smp_h;
+    if (n_heaps > 0) list->SetDescriptorHeaps(n_heaps, heaps);
+
+    static bool logged_restore = false;
+    if (!logged_restore) {
+      logged_restore = true;
+      char msg[240];
+      snprintf(msg, sizeof(msg),
+               "[DLSS-FG] RestoreCmdList: in=%p raw=%p matched=%d srv=%p smp=%p gfx_rs=%p cmp_rs=%p pso=%p",
+               cmd_buf, unwrapped_cmd, (data && data->native_list == unwrapped_cmd) ? 1 : 0,
+               static_cast<void*>(srv_h), static_cast<void*>(smp_h),
+               data ? reinterpret_cast<void*>(data->gfx.layout.handle) : nullptr,
+               data ? reinterpret_cast<void*>(data->cmp.layout.handle) : nullptr,
+               data ? static_cast<void*>(data->last_pso) : nullptr);
+      g_part.Log(reshade::log::level::info, msg);
+    }
+
+    auto table_in_heaps = [&](uint64_t ptr) -> bool {
+      if (ptr == 0 || !data) return false;
+      if (srv_h && ptr >= data->srv_start && ptr < data->srv_end) return true;
+      if (smp_h && ptr >= data->smp_start && ptr < data->smp_end) return true;
+      return false;
+    };
+
+    if (data && data->native_list == unwrapped_cmd) {
+      if (data->gfx.layout != 0) {
+        list->SetGraphicsRootSignature(reinterpret_cast<ID3D12RootSignature*>(data->gfx.layout.handle));
+        for (UINT i = 0; i < data->gfx.tables.size(); ++i)
+          if (table_in_heaps(data->gfx.tables[i].handle))
+            list->SetGraphicsRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{data->gfx.tables[i].handle});
+        for (UINT i = 0; i < data->gfx.buffers.size(); ++i) {
+          const D3D12_GPU_VIRTUAL_ADDRESS va = BufferGpuVa(data->gfx.buffers[i].range);
+          if (va == 0) continue;
+          if (data->gfx.buffers[i].type == descriptor_type::constant_buffer) list->SetGraphicsRootConstantBufferView(i, va);
+          else if (data->gfx.buffers[i].type == descriptor_type::buffer_shader_resource_view) list->SetGraphicsRootShaderResourceView(i, va);
+          else if (data->gfx.buffers[i].type == descriptor_type::buffer_unordered_access_view) list->SetGraphicsRootUnorderedAccessView(i, va);
+        }
+        for (UINT i = 0; i < data->gfx.constants.size(); ++i)
+          if (!data->gfx.constants[i].empty())
+            list->SetGraphicsRoot32BitConstants(i, static_cast<UINT>(data->gfx.constants[i].size()),
+                                                data->gfx.constants[i].data(), 0);
+      }
+      if (data->cmp.layout != 0) {
+        list->SetComputeRootSignature(reinterpret_cast<ID3D12RootSignature*>(data->cmp.layout.handle));
+        for (UINT i = 0; i < data->cmp.tables.size(); ++i)
+          if (table_in_heaps(data->cmp.tables[i].handle))
+            list->SetComputeRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{data->cmp.tables[i].handle});
+        for (UINT i = 0; i < data->cmp.buffers.size(); ++i) {
+          const D3D12_GPU_VIRTUAL_ADDRESS va = BufferGpuVa(data->cmp.buffers[i].range);
+          if (va == 0) continue;
+          if (data->cmp.buffers[i].type == descriptor_type::constant_buffer) list->SetComputeRootConstantBufferView(i, va);
+          else if (data->cmp.buffers[i].type == descriptor_type::buffer_shader_resource_view) list->SetComputeRootShaderResourceView(i, va);
+          else if (data->cmp.buffers[i].type == descriptor_type::buffer_unordered_access_view) list->SetComputeRootUnorderedAccessView(i, va);
+        }
+        for (UINT i = 0; i < data->cmp.constants.size(); ++i)
+          if (!data->cmp.constants[i].empty())
+            list->SetComputeRoot32BitConstants(i, static_cast<UINT>(data->cmp.constants[i].size()),
+                                               data->cmp.constants[i].data(), 0);
+      }
+      if (data->last_pso) list->SetPipelineState(data->last_pso);
+    }
+  }
+  t_in_uialpha = false;
+}
 
 // Presents so far (every present, including frames DLSS frame generation adds); a frame's draws carry the count
 // of the presents before them.
 std::atomic<uint64_t> g_presents{0};
 int g_probe_key = 0;
-
-using ff7r::KeyPressed;
-ff7r::Part g_part("NpcMotion");  // its log lines and settings
-namespace code = ff7r::game_code;
 
 // ---------------------------------------------------------------------------------------------
 // Configuration
@@ -538,9 +711,24 @@ void OnDestroyPipeline(device*, pipeline pipeline) {
 // ---------------------------------------------------------------------------------------------
 // Command lists
 
-void OnInitCommandList(command_list* cmd_list) { cmd_list->create_private_data<CommandListData>(); }
+void OnInitCommandList(command_list* cmd_list) {
+  auto* data = cmd_list->create_private_data<CommandListData>();
+  data->native_list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  std::unique_lock lock(g_cmd_map_mutex);
+  g_cmd_map[reinterpret_cast<void*>(cmd_list->get_native())] = data;
+  g_cmd_map[static_cast<void*>(cmd_list)] = data;
+}
 
-void OnDestroyCommandList(command_list* cmd_list) { cmd_list->destroy_private_data<CommandListData>(); }
+void OnDestroyCommandList(command_list* cmd_list) {
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (t_last_cmd_data == data) t_last_cmd_data = nullptr;
+  {
+    std::unique_lock lock(g_cmd_map_mutex);
+    g_cmd_map.erase(reinterpret_cast<void*>(cmd_list->get_native()));
+    g_cmd_map.erase(static_cast<void*>(cmd_list));
+  }
+  cmd_list->destroy_private_data<CommandListData>();
+}
 
 void OnResetCommandList(command_list* cmd_list) {
   auto* data = cmd_list->get_private_data<CommandListData>();
@@ -549,12 +737,24 @@ void OnResetCommandList(command_list* cmd_list) {
   data->layout = {0};
   data->tables.clear();
   data->root_cbvs.clear();
+  data->last_pso = nullptr;
+  data->srv_heap = nullptr;
+  data->srv_start = data->srv_end = 0;
+  data->smp_heap = nullptr;
+  data->smp_start = data->smp_end = 0;
+  data->gfx.Clear();
+  data->cmp.Clear();
 }
 
 void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipeline) {
-  if ((stages & pipeline_stage::vertex_shader) == 0) return;
+  if (t_in_uialpha) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return;
+  if ((stages & (pipeline_stage::vertex_shader | pipeline_stage::pixel_shader | pipeline_stage::compute_shader)) != 0) {
+    data->last_pso = reinterpret_cast<ID3D12PipelineState*>(pipeline.handle);
+    t_last_cmd_data = data;
+  }
+  if ((stages & pipeline_stage::vertex_shader) == 0) return;
   std::shared_lock lock(g_pipelines_mutex);
   const auto it = g_skin_pipelines.find(pipeline.handle);
   data->skinned = it != g_skin_pipelines.end();
@@ -563,9 +763,29 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
 
 void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t first,
                             uint32_t count, const descriptor_table* tables, uint32_t, const uint32_t*) {
-  if ((stages & shader_stage::vertex) == 0) return;
+  if (t_in_uialpha) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return;
+  t_last_cmd_data = data;
+  device* const dev = cmd_list->get_device();
+  for (uint32_t i = 0; i < count; ++i) TrackHeapOfTable(dev, data, tables[i]);
+  if ((stages & shader_stage::all_graphics) != 0) {
+    if (data->gfx.layout != layout) {
+      data->gfx.Clear();
+      data->gfx.layout = layout;
+    }
+    if (data->gfx.tables.size() < first + count) data->gfx.tables.resize(first + count, {0});
+    for (uint32_t i = 0; i < count; ++i) data->gfx.tables[first + i] = tables[i];
+  }
+  if ((stages & shader_stage::compute) != 0) {
+    if (data->cmp.layout != layout) {
+      data->cmp.Clear();
+      data->cmp.layout = layout;
+    }
+    if (data->cmp.tables.size() < first + count) data->cmp.tables.resize(first + count, {0});
+    for (uint32_t i = 0; i < count; ++i) data->cmp.tables[first + i] = tables[i];
+  }
+  if ((stages & shader_stage::vertex) == 0) return;
   if (data->layout != layout) {
     data->layout = layout;
     data->tables.clear();
@@ -577,11 +797,34 @@ void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipelin
 
 void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
                        const descriptor_table_update& update) {
-  if ((stages & shader_stage::vertex) == 0 || update.type != descriptor_type::constant_buffer || update.count == 0 ||
+  if (t_in_uialpha) return;
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr || update.count == 0) return;
+  const bool is_buf = update.type == descriptor_type::constant_buffer ||
+                      update.type == descriptor_type::buffer_shader_resource_view ||
+                      update.type == descriptor_type::buffer_unordered_access_view;
+  if (is_buf) {
+    const buffer_range range = static_cast<const buffer_range*>(update.descriptors)[0];
+    if ((stages & shader_stage::all_graphics) != 0) {
+      if (data->gfx.layout != layout) {
+        data->gfx.Clear();
+        data->gfx.layout = layout;
+      }
+      if (data->gfx.buffers.size() <= param) data->gfx.buffers.resize(param + 1);
+      data->gfx.buffers[param] = {update.type, range};
+    }
+    if ((stages & shader_stage::compute) != 0) {
+      if (data->cmp.layout != layout) {
+        data->cmp.Clear();
+        data->cmp.layout = layout;
+      }
+      if (data->cmp.buffers.size() <= param) data->cmp.buffers.resize(param + 1);
+      data->cmp.buffers[param] = {update.type, range};
+    }
+  }
+  if ((stages & shader_stage::vertex) == 0 || update.type != descriptor_type::constant_buffer ||
       !npcmotion::dlss_probe::enabled())
     return;
-  auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr) return;
   if (data->layout != layout) {
     data->layout = layout;
     data->tables.clear();
@@ -589,6 +832,25 @@ void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_lay
   }
   if (data->root_cbvs.size() <= param) data->root_cbvs.resize(param + 1);
   data->root_cbvs[param] = static_cast<const buffer_range*>(update.descriptors)[0];
+}
+
+void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
+                     uint32_t first, uint32_t count, const void* values) {
+  if (t_in_uialpha) return;
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data == nullptr || values == nullptr || count == 0) return;
+  auto store = [&](BoundStage& b) {
+    if (b.layout != layout) {
+      b.Clear();
+      b.layout = layout;
+    }
+    if (b.constants.size() <= param) b.constants.resize(param + 1);
+    auto& dst = b.constants[param];
+    if (dst.size() < first + count) dst.resize(first + count, 0);
+    memcpy(dst.data() + first, values, size_t{count} * 4);
+  };
+  if ((stages & shader_stage::all_graphics) != 0) store(data->gfx);
+  if ((stages & shader_stage::compute) != 0) store(data->cmp);
 }
 
 // DLSS hooks: reads the frame's View values (jitter, TAA parameters, mip biases, pre-exposure) from the View buffer
@@ -788,17 +1050,20 @@ void OnBindRenderTargets(command_list* cmd_list, uint32_t count, const resource_
 
 void OnBarrier(command_list*, uint32_t count, const resource* resources, const resource_usage* old_states,
                const resource_usage* new_states) {
+  if (t_in_uialpha) return;
   const bool rr_on = npcmotion::rr::wanted();
   for (uint32_t i = 0; i < count; ++i) {
     const void* res = reinterpret_cast<const void*>(resources[i].handle);
+    const uint32_t prev = D3D12State(old_states[i]);
     const uint32_t next = D3D12State(new_states[i]);
-    npcmotion::dlss_fg::OnBarrier(res, next);
-    if (rr_on) npcmotion::rr::OnBarrier(res, D3D12State(old_states[i]), next);
+    npcmotion::dlss_fg::OnBarrier(res, prev, next);
+    if (rr_on) npcmotion::rr::OnBarrier(res, prev, next);
   }
 }
 
 bool OnClearRenderTargetView(command_list* cmd_list, resource_view rtv, const float color[4], uint32_t, const rect*) {
   if (cmd_list && rtv.handle != 0) {
+    if (auto* data = cmd_list->get_private_data<CommandListData>()) t_last_cmd_data = data;
     const resource res = cmd_list->get_device()->get_resource_from_view(rtv);
     if (res.handle != 0) npcmotion::dlss_fg::OnClearRtv(reinterpret_cast<void*>(res.handle), color);
   }
@@ -973,10 +1238,12 @@ void OnOverlay(effect_runtime*) {
   ImGui::SetItemTooltip("Sets sl::DLSSGOptions::enableUserInterfaceRecomposition = eTrue so DLSS Frame Generation\n"
                         "interpolates HUDless scene and UI separately (requires Streamline 2.11+ & nvngx_dlssg 310.5+).");
   bool fg_hdr_alpha = npcmotion::dlss_fg::hdr_ui_alpha();
-  if (ImGui::Checkbox("HDR 8-bit UIAlpha extraction (experimental)", &fg_hdr_alpha)) {
+  if (ImGui::Checkbox("HDR 8-bit UIAlpha extraction (fixes pause flicker)", &fg_hdr_alpha)) {
     npcmotion::dlss_fg::SetHdrUiAlpha(fg_hdr_alpha);
     g_part.WriteIniInt(L"DlssFgHdrUiAlpha", fg_hdr_alpha ? 1 : 0);
   }
+  ImGui::SetItemTooltip("Extracts full 8-bit UI opacity from Slate's CompositeSDRTexture into R8_UNORM UIAlpha(69),\n"
+                        "replacing FF7 Rebirth's 2-bit R10G10B10A2 alpha that causes brightness strobing on pause menus.");
   ImGui::TextWrapped("DLSS-FG: %s", npcmotion::dlss_fg::Status().c_str());
 
   if (g_reflection_failures != 0)
@@ -997,8 +1264,9 @@ void Initialize() {
   g_mip_bias_key = g_part.ReadIniInt(L"MipBiasKey", 0);
   g_balanced_step = g_part.ReadIniInt(L"BalancedStep", 1) != 0;
   npcmotion::dlss_fg::SetLogger(RrLog);
+  npcmotion::dlss_fg::SetDispatchHooks(BeginUiAlphaDispatch, EndUiAlphaDispatch);
   npcmotion::dlss_fg::Initialize(g_part.ReadIniInt(L"DlssFgPresetB", 1) != 0,
-                                 g_part.ReadIniInt(L"DlssFgHdrUiAlpha", 0) != 0,
+                                 g_part.ReadIniInt(L"DlssFgHdrUiAlpha", 1) != 0,
                                  g_part.ReadIniInt(L"DlssFgLog", 0) != 0);
   const bool probe = g_part.ReadIniInt(L"DlssProbe", 0) != 0;
   const bool pre_exposure = g_part.ReadIniInt(L"DlssPreExposure", 0) != 0;
@@ -1044,6 +1312,7 @@ void Load(HMODULE) {
   reshade::register_event<reshade::addon_event::bind_pipeline>(OnBindPipeline);
   reshade::register_event<reshade::addon_event::bind_descriptor_tables>(OnBindDescriptorTables);
   reshade::register_event<reshade::addon_event::push_descriptors>(OnPushDescriptors);
+  reshade::register_event<reshade::addon_event::push_constants>(OnPushConstants);
   reshade::register_event<reshade::addon_event::draw>(OnDraw);
   reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
   reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnBindRenderTargets);

@@ -163,8 +163,10 @@ using PFun_slDLSSGSetOptions = Result (*)(const ViewportHandle&, const DLSSGOpti
 }  // namespace sl
 
 LogFn g_logger = nullptr;
+BeginDispatchFn g_begin_dispatch = nullptr;
+EndDispatchFn g_end_dispatch = nullptr;
 std::atomic<bool> g_preset_b{true};
-std::atomic<bool> g_hdr_ui_alpha{false};
+std::atomic<bool> g_hdr_ui_alpha{true};
 std::atomic<bool> g_log_tags{false};
 std::atomic<bool> g_installed{false};
 std::atomic<uint64_t> g_frame{0};
@@ -203,6 +205,7 @@ bool g_ui_alpha_injected = false;
 uint64_t g_ui_alpha_dispatches = 0;
 uint64_t g_tag_log_budget = 40;
 uint64_t g_opt_log_budget = 20;
+uint64_t g_sdr_log_budget = 30;
 std::string g_hook_summary = "waiting for Streamline";
 
 // Latest Slate UI SDR render target (CompositeSDRTexture: full-res B8G8R8A8_TYPELESS with 8-bit alpha)
@@ -217,8 +220,8 @@ std::atomic<uint64_t> g_ui_sdr_frame{0};
 std::atomic<uint32_t> g_output_width{0};
 std::atomic<uint32_t> g_output_height{0};
 
-// GPU resources for extracting 8-bit R8_UNORM UIAlpha from CompositeSDRTexture (3-deep ring for frames in flight).
-constexpr uint32_t kUiAlphaRingSize = 3;
+// GPU resources for extracting 8-bit R8_UNORM UIAlpha from CompositeSDRTexture (4-deep ring for 2x-4x FG frames in flight).
+constexpr uint32_t kUiAlphaRingSize = 4;
 struct UiAlphaPass {
   std::mutex mutex;
   ID3D12Device* device = nullptr;  // non-owning identity check
@@ -330,9 +333,20 @@ struct UiAlphaPass {
     return true;
   }
 
-  ID3D12Resource* Dispatch(ID3D12GraphicsCommandList* cmd, ID3D12Resource* ui_sdr, DXGI_FORMAT sdr_fmt,
+  ID3D12Resource* Dispatch(ID3D12GraphicsCommandList* cmd_in, ID3D12Resource* ui_sdr, DXGI_FORMAT sdr_fmt,
                            D3D12_RESOURCE_STATES sdr_state, uint32_t w, uint32_t h, uint32_t invert_alpha) {
     std::lock_guard lock(mutex);
+    auto* cmd = g_begin_dispatch
+                    ? static_cast<ID3D12GraphicsCommandList*>(g_begin_dispatch(cmd_in))
+                    : cmd_in;
+    struct Guard {
+      void* in_ptr;
+      void* raw_ptr;
+      bool ran = false;
+      ~Guard() {
+        if (g_end_dispatch) g_end_dispatch(in_ptr, ran ? raw_ptr : nullptr);
+      }
+    } guard{cmd_in, cmd, false};
     ComPtr<ID3D12Device> dev;
     if (FAILED(cmd->GetDevice(IID_PPV_ARGS(&dev))) || !dev) return nullptr;
     if (!Ensure(dev.Get(), w, h)) return nullptr;
@@ -401,6 +415,7 @@ struct UiAlphaPass {
     }
     cmd->ResourceBarrier(post_n, post);
     ring_state[idx] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    guard.ran = true;
     return dst;
   }
 } g_ui_alpha_pass;
@@ -731,6 +746,10 @@ int SwapPointers(void* target, void* replacement) {
 }  // namespace
 
 void SetLogger(LogFn logger) { g_logger = logger; }
+void SetDispatchHooks(BeginDispatchFn begin_fn, EndDispatchFn end_fn) {
+  g_begin_dispatch = begin_fn;
+  g_end_dispatch = end_fn;
+}
 
 void Initialize(bool enable_preset_b, bool enable_hdr_ui_alpha, bool log_tags) {
   g_preset_b = enable_preset_b;
@@ -755,7 +774,8 @@ void Shutdown() {
 
 void OnClearRtv(void* d3d12_resource, const float color[4]) {
   if (!d3d12_resource || !color) return;
-  // Slate's CompositeSDRTexture is cleared to (0,0,0, 0 or 1) at full output resolution in 8-bit BGRA/RGBA.
+  // Slate's CompositeSDRTexture stores transmittance (1 - opacity) at full output resolution in 8-bit BGRA/RGBA and is
+  // cleared to (0, 0, 0, 1) before Slate draws into it (verified from PS 15533 DXIL: final = ui + scene * ui.a * ...).
   if (color[0] != 0.0f || color[1] != 0.0f || color[2] != 0.0f) return;
   auto* res = static_cast<ID3D12Resource*>(d3d12_resource);
   const D3D12_RESOURCE_DESC desc = res->GetDesc();
@@ -765,18 +785,57 @@ void OnClearRtv(void* d3d12_resource, const float color[4]) {
   if (out_w != 0 && (desc.Width != out_w || desc.Height != out_h)) return;
   if (desc.Width < 1280 || desc.Height < 720) return;
 
+  if (g_log_tags.load()) {
+    bool do_log = false;
+    {
+      std::lock_guard lock(g_state_mutex);
+      if (g_sdr_log_budget > 0) {
+        --g_sdr_log_budget;
+        do_log = true;
+      }
+    }
+    if (do_log) {
+      char msg[240];
+      snprintf(msg, sizeof(msg), "ClearRtv 8-bit full-res: frame=%llu tid=%lu res=%p %llux%u fmt=%u rgba=(%.2f,%.2f,%.2f,%.2f)",
+               static_cast<unsigned long long>(g_frame.load()), GetCurrentThreadId(), d3d12_resource,
+               static_cast<unsigned long long>(desc.Width), desc.Height, static_cast<uint32_t>(desc.Format),
+               color[0], color[1], color[2], color[3]);
+      Log(0, msg);
+    }
+  }
+
+  // Require alpha == 1.0 (transmittance clear) so unrelated (0,0,0,0) 8-bit render targets never overwrite CompositeSDRTexture.
+  if (color[3] < 0.99f) return;
+
   g_ui_sdr_res = d3d12_resource;
   g_ui_sdr_width = static_cast<uint32_t>(desc.Width);
   g_ui_sdr_height = desc.Height;
   g_ui_sdr_fmt = static_cast<uint32_t>(desc.Format);
   g_ui_sdr_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
-  g_ui_sdr_invert_alpha = (color[3] > 0.5f) ? 1u : 0u;
+  g_ui_sdr_invert_alpha = 1u;
   g_ui_sdr_frame = g_frame.load();
 }
 
-void OnBarrier(const void* d3d12_resource, uint32_t new_d3d12_state) {
+void OnBarrier(const void* d3d12_resource, uint32_t old_d3d12_state, uint32_t new_d3d12_state) {
   if (d3d12_resource && d3d12_resource == g_ui_sdr_res.load()) {
     g_ui_sdr_state = new_d3d12_state;
+    if (g_log_tags.load()) {
+      bool do_log = false;
+      {
+        std::lock_guard lock(g_state_mutex);
+        if (g_sdr_log_budget > 0) {
+          --g_sdr_log_budget;
+          do_log = true;
+        }
+      }
+      if (do_log) {
+        char msg[200];
+        snprintf(msg, sizeof(msg), "Barrier CompositeSDR: frame=%llu tid=%lu res=%p 0x%x -> 0x%x",
+                 static_cast<unsigned long long>(g_frame.load()), GetCurrentThreadId(), d3d12_resource,
+                 old_d3d12_state, new_d3d12_state);
+        Log(0, msg);
+      }
+    }
   }
 }
 
