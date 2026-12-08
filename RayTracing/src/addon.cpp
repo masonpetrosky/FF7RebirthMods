@@ -162,8 +162,8 @@ struct SkyRange {
 };
 
 // The scene every frame while any of ours that trace it is on.
-void SceneOnForOurs() {
-  g_manager.SetSceneOn(g_sun_enabled || g_local_enabled || g_ao_enabled || (GiTraces() && g_gi_on));
+void SceneOnForOursImpl() {
+  g_manager.SetSceneOn(SunOn() || LocalOn() || AoOn() || (GiTraces() && GiOn()));
 }
 
 // A setting's text as UTF-8 (the capture sequence).
@@ -189,7 +189,9 @@ const char* ColorSpaceName(color_space cs) {
 }
 
 bool CaptureGetToggle(const std::string& name, int* out) {
-  if (name == "sun") {
+  if (name == "lighting" || name == "enabled") {
+    *out = LightingOn() ? 1 : 0;
+  } else if (name == "sun") {
     *out = g_sun_enabled.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "local") {
     *out = g_local_enabled.load(std::memory_order_relaxed) ? 1 : 0;
@@ -276,7 +278,10 @@ bool CaptureGetToggle(const std::string& name, int* out) {
 }
 
 bool CaptureSetToggle(const std::string& name, int value) {
-  if (name == "sun") {
+  if (name == "lighting" || name == "enabled") {
+    g_lighting_enabled = value != 0;
+    SceneOnForOurs();
+  } else if (name == "sun") {
     g_sun_enabled = value != 0;
     SceneOnForOurs();
   } else if (name == "local") {
@@ -599,6 +604,14 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     g_local_pick.EndFrame(g_local_unshadowed_max_count, g_local_unshadowed_max_screens);
   }
   // The keys first: the manager plans the next frame's work at the present.
+  static bool toggle_key_down = false;
+  if (g_toggle_key != 0 && KeyPressed(g_toggle_key, toggle_key_down)) {
+    const bool on = !LightingOn();
+    g_lighting_enabled = on;
+    SceneOnForOurs();
+    g_part.Log(reshade::log::level::info,
+               on ? "Ray-traced lighting: ON (ours)." : "Ray-traced lighting: OFF (the game's).");
+  }
   static bool sun_key_down = false, local_key_down = false, ao_key_down = false, gi_key_down = false;
   if (g_gi_enabled && KeyPressed(g_gi_key, gi_key_down)) {
     g_gi_on = !g_gi_on;
@@ -957,7 +970,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                "Sun shadows %s: sun draws %llu, our passes %llu, skipped %llu%s%s; shadow projection draws %llu. "
                "Pipelines: sun light %u, sun projections %u, sun light layouts not understood %u. Views whose frame "
                "index could not be read %llu.",
-               !g_screen_ready ? "not available" : g_sun_enabled ? "ours" : "the game's",
+               !g_screen_ready ? "not available" : SunOn() ? "ours" : "the game's",
                static_cast<unsigned long long>(sun_draws - last_sun_draws),
                static_cast<unsigned long long>(passes - last_passes),
                static_cast<unsigned long long>(skipped - last_skipped), sun_why.empty() ? "" : " (last: ",
@@ -985,7 +998,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       snprintf(line, sizeof(line),
                "Local shadows %s (unshadowed %s): shadowed draws %llu, Tier 1 passes %llu, Tier 2 passes %llu, "
                "skipped %llu%s%s; local projection draws %llu. Pipelines: local projections %u.",
-               !g_screen_ready ? "not available" : g_local_enabled ? "ours" : "the game's",
+               !g_screen_ready ? "not available" : LocalOn() ? "ours" : "the game's",
                g_local_unshadowed ? "on" : "off", static_cast<unsigned long long>(lshad - last_local_shad),
                static_cast<unsigned long long>(lpass - last_local_passes),
                static_cast<unsigned long long>(lunsh - last_local_unsh),
@@ -1016,7 +1029,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                "AO %s (%u rays a pixel, radius now %s, strength %.2f, power %.2f): the game's resolves %llu, "
                "first readers after them %llu, our passes %llu, skipped %llu%s%s. Pipelines: AO resolves %u, AO "
                "readers %u, their layouts not understood %u.",
-               !g_screen_ready ? "not available" : g_ao_enabled ? "ours" : "the game's",
+               !g_screen_ready ? "not available" : AoOn() ? "ours" : "the game's",
                RrForm(kRrAo) ? g_rr_ao_rays.load(std::memory_order_relaxed) : g_ao_rays,
                ao_radius_now.c_str(),  // as the AO's pass takes it (addon_passes.cpp)
                g_ao_strength, g_ao_power, static_cast<unsigned long long>(resolves - last_resolves),
@@ -1082,7 +1095,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                "Ambient light (stage 5) %s, writing %s: SampleGI's dispatches %llu, our passes %llu, skipped %llu%s%s; "
                "the composite's clone bound %llu times. Pipelines: composites %u (patched %u, refused %u%s%s), "
                "SampleGI %u.",
-               !g_gi_enabled ? "off in the ini" : !g_gi_ready ? "not available" : g_gi_on ? "ours" : "the game's",
+               !g_gi_enabled ? "off in the ini" : !g_gi_ready ? "not available" : GiOn() ? "ours" : "the game's",
                GiModeName(g_gi_mode), static_cast<unsigned long long>(dispatches - last_dispatches),
                static_cast<unsigned long long>(passes - last_passes),
                static_cast<unsigned long long>(skipped - last_skipped), gi_why.empty() ? "" : " (last: ",
@@ -1135,7 +1148,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       snprintf(line, sizeof(line),
                "PathTraced direct light (stage 7) %s: our passes %llu, skipped %llu%s%s; game draws skipped: local "
                "lights %llu, local projections %llu, sun %llu.",
-               g_direct_failed.load() ? "not available" : g_path_traced.load() ? "on" : "off", dp - last_dir_p,
+               g_direct_failed.load() ? "not available" : PathTracedActive() ? "on" : "off", dp - last_dir_p,
                ds - last_dir_s, dir_why.empty() ? "" : " — ", dir_why.c_str(), sll - last_sk_ll, slp - last_sk_lp,
                ssl - last_sk_sl);
       g_part.Log(reshade::log::level::info, line);
@@ -1162,8 +1175,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                "specular path %u, refused it %u%s%s.",
                !ProbesMode()                      ? "off (they need GiMode 3 or 4)"
                : g_reflections_failed.load()      ? "not available"
-               : !g_gi_on                         ? "the game's (with the game's ambient light)"
-               : g_reflections_on                 ? "ours"
+               : !GiOn()                          ? "the game's (with the game's ambient light)"
+               : ReflectionsOn()                  ? "ours"
                                                   : "the game's",
                g_emissive_reflections.load(std::memory_order_relaxed) ? "on" : "off",
                static_cast<unsigned long long>(emissive_p - last_emissive),
@@ -1291,6 +1304,9 @@ void Initialize() {
   g_settings.mask_slots = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"MaskSlots", 2048), 64, 4096));
   g_settings.albedo_tiles = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AlbedoTiles", 4096), 64, 16384));
   g_settings.albedo_sections = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AlbedoSections", 16384), 64, 65536));
+  // Master ON/OFF switch for all our ray-traced lighting (Enabled=1, ToggleKey=F2 by default).
+  g_lighting_enabled = g_part.ReadIniInt(L"Enabled", 1) != 0;
+  g_toggle_key = std::clamp(g_part.ReadIniInt(L"ToggleKey", VK_F2), 0, 255);
   // Stage 2 and 3: the scene every frame, for our sun shadows, local-light shadows, and AO.
   g_sun_enabled = g_part.ReadIniInt(L"SunShadows", 1) != 0;
   g_local_enabled = g_part.ReadIniInt(L"LocalShadows", 1) != 0;
@@ -1309,7 +1325,8 @@ void Initialize() {
   // Stage 5: the ambient light (the composite patched, our pass at SampleGI's dispatch), off unless the ini asks.
   g_gi_enabled = g_part.ReadIniInt(L"Gi", 0) != 0;
   g_gi_on = g_gi_enabled && g_part.ReadIniInt(L"GiOn", 0) != 0;
-  g_gi_key = std::clamp(g_part.ReadIniInt(L"GiKey", VK_F2), 0, 255);
+  g_gi_key = std::clamp(g_part.ReadIniInt(L"GiKey", 0), 0, 255);
+  if (g_toggle_key != 0 && g_gi_key == g_toggle_key) g_gi_key = 0;
   g_gi_mode = static_cast<ff7rt::gi::Mode>(std::clamp(g_part.ReadIniInt(L"GiMode", 1), 0, 4));
   // GiMode=4's quality (addon_state.hpp, AmbientQuality; docs/plan.md, "Screen probes, the build") and its key.
   g_ambient_quality = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AmbientQuality", kQualityHigh), 0, 3));
@@ -1335,6 +1352,7 @@ void Initialize() {
   g_sun_key = std::clamp(g_part.ReadIniInt(L"SunShadowsKey", VK_DELETE), 0, 255);
   g_ao_key = std::clamp(g_part.ReadIniInt(L"RtAoKey", VK_INSERT), 0, 255);
   g_show_state = g_part.ReadIniInt(L"ShowState", 0) != 0;
+  g_show_debug_state = g_part.ReadIniInt(L"ShowDebugState", 0) != 0;
   g_glossy_motion_log = g_part.ReadIniInt(L"GlossyMotionLog", 0) != 0;
   // The game's passes ours replace, under our scene's fit predicate where ours run (docs/plan.md, "The game's passes ours
   // replace, as the default"); 0, the game's always drawn.
@@ -1461,6 +1479,8 @@ void Initialize() {
 
 }  // namespace
 
+void SceneOnForOurs() { SceneOnForOursImpl(); }
+
 }  // namespace ff7rt::addon
 
 using namespace ff7rt::addon;
@@ -1474,7 +1494,7 @@ extern "C" __declspec(dllexport) int FF7RT_SpecularHitDistance(void** texture, u
   if (texture == nullptr || stamp == nullptr) return 0;
   *texture = nullptr;
   *stamp = 0;
-  if (!RrForm(kRrReflections) || !ReflectionsWanted() || !g_gi_on.load(std::memory_order_relaxed)) return 0;
+  if (!RrForm(kRrReflections) || !ReflectionsWanted() || !GiOn()) return 0;
   uint64_t s = 0;
   ID3D12Resource* hit = ff7rt::reflections::HitDistance(&s);
   if (hit == nullptr) return 0;
@@ -1549,4 +1569,5 @@ constinit const ff7r::PartEntry ff7r::parts::kRayTracing{.part = &g_part,
                                                          .load = ff7rt::addon::Load,
                                                          .unload = ff7rt::addon::Unload,
                                                          .unloaded = ff7rt::addon::Unloaded,
+                                                         .overlay = ff7rt::addon::DrawSettings,
                                                          .link = ff7rt::addon::Link};

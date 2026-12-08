@@ -369,7 +369,7 @@ uint32_t DetailBits(bool characters) {
 
 bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z) {
   ++g_sample_gi_dispatches;
-  if (!g_gi_on.load(std::memory_order_relaxed) || !g_gi_ready || g_gi_mode == ff7rt::gi::Mode::kOff || !data.usable)
+  if (!GiOn() || !g_gi_ready || g_gi_mode == ff7rt::gi::Mode::kOff || !data.usable)
     return false;
   const Timer timer(kCbLight);
   device* dev = cmd_list->get_device();
@@ -921,8 +921,7 @@ template <typename IssueDraw>
 bool AtWaterDraw(command_list* cmd_list, CommandListData& data, IssueDraw&& issue_draw) {
   if (t_in_water_draw) return false;
   ++g_water_draws;
-  if (!g_water_ready.load(std::memory_order_relaxed) || !ReflectionsWanted() ||
-      !g_gi_on.load(std::memory_order_relaxed) ||
+  if (!g_water_ready.load(std::memory_order_relaxed) || !ReflectionsWanted() || !GiOn() ||
       g_ambient_quality.load(std::memory_order_relaxed) == kQualityLow)
     return false;
   if (data.current.water_gbuf_pso == 0 || data.current.water_reflect_pso == 0 ||
@@ -1737,7 +1736,7 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   ++g_sun_draws;
   data.sun_drawn_in_list = true;
   data.local_attenuation_pending = false;
-  if (!g_sun_enabled || !g_screen_ready || !g_manager_ready || !data.usable) return;
+  if (!SunOn() || !g_screen_ready || !g_manager_ready || !data.usable) return;
   const Timer timer(kCbLight);
   if (data.attenuation == nullptr) return SkipSun("no sun shadow projection before it in its command list");
   ff7rt::screen::Inputs in;
@@ -1820,7 +1819,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
   data.local_attenuation_pending = false;
   if (is_shadowed) {
     ++g_local_shadowed_draws;
-    if (!g_local_enabled || !g_screen_ready || !g_manager_ready || !data.usable || !have_lamp) return false;
+    if (!LocalOn() || !g_screen_ready || !g_manager_ready || !data.usable || !have_lamp) return false;
     if ((uniforms.context_bits & 0x20000) == 0) return false;
     const Timer timer(kCbLight);
     if (data.attenuation == nullptr) {
@@ -1859,7 +1858,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
   }
 
   // Tier 2: optional ray-traced shadows for large nearby unshadowed room lights.
-  if (indexed_draw == nullptr || !have_lamp || !g_local_enabled || !g_local_unshadowed || !g_screen_ready ||
+  if (indexed_draw == nullptr || !have_lamp || !LocalOn() || !g_local_unshadowed || !g_screen_ready ||
       !g_manager_ready || !data.usable || !data.current.local_layout)
     return false;
   const float radius = lamp.inv_radius > 0.0f ? 1.0f / lamp.inv_radius : 0.0f;
@@ -1923,7 +1922,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
 void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   data.ao_pending = false;
   ++g_ao_first_readers;
-  if (!g_ao_enabled || !g_screen_ready || !g_manager_ready || !data.usable) return;
+  if (!AoOn() || !g_screen_ready || !g_manager_ready || !data.usable) return;
   if (PathTracedActive() && g_direct_ready.load(std::memory_order_relaxed)) {
     // PathTraced traces exact direct shadows and ignores the AO texture in Composite (kOurs).
     // Do NOT mutate command-list state (scene build / JudgeFit / CopyTextureRegion on SceneColor / RestoreGame)
@@ -2023,7 +2022,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   if (data.current.sun_projection) {
     NoteAttenuation(cmd_list, data);
     // Where ours replace it, the texture starts the frame at 1 (docs/recon.md) until ours write it.
-    if (((g_skip_sun_projection.load(std::memory_order_relaxed) && g_sun_enabled && OursRanLately(g_sun_ran_at)) ||
+    if (((g_skip_sun_projection.load(std::memory_order_relaxed) && SunOn() && OursRanLately(g_sun_ran_at)) ||
          pt_skip) &&
         ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
       ++g_skipped_sun_projections;
@@ -2042,7 +2041,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   if (data.current.ssr) {
     NoteSsr(cmd_list, data);
     // Where ours replace it: no reflection of the game's (alpha 0, the composite takes its captures), ours over it.
-    if (g_skip_ssr.load(std::memory_order_relaxed) && g_reflections_on && OursRanLately(g_reflections_ran_at) &&
+    if (g_skip_ssr.load(std::memory_order_relaxed) && ReflectionsOn() && OursRanLately(g_reflections_ran_at) &&
         ReplaceWhereFits(cmd_list, data, draw, 0.0f)) {
       ++g_skipped_ssr;
       suppress = true;
@@ -2053,7 +2052,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   // at the first light pass, after the chain), its blurs with it; its resolve's place, where the scene fits, the AO
   // texture unoccluded (1), ours over it at the first reader. The resolve's second target, the history the next frame's
   // main draw reads, keeps what it had there.
-  if (data.current.ao_main && g_skip_ao.load(std::memory_order_relaxed) && g_ao_enabled && OursRanLately(g_ao_ran_at) &&
+  if (data.current.ao_main && g_skip_ao.load(std::memory_order_relaxed) && AoOn() && OursRanLately(g_ao_ran_at) &&
       ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
     data.ao_chain_skipped = true;
     ++g_skipped_ao_draws;
@@ -2114,6 +2113,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
 // atlas, 3 the lamps'). Whose map it is by its shape: the sun's cascades share one atlas wider than tall (8760: 4096 x
 // 2048), a lamp's map is square (2048).
 bool SkipShadow(command_list* cmd_list, CommandListData& data) {
+  if (!LightingOn()) return false;
   const uint32_t mode = g_skip_shadows.load(std::memory_order_relaxed);
   if (mode == 0) return false;
   if (mode == 1) return true;

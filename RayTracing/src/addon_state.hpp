@@ -92,11 +92,17 @@ inline float g_local_unshadowed_max_screens = 8.0f;
 inline std::mutex g_local_pick_mutex;
 inline ff7rt::lamps::NearestPick g_local_pick;
 
-// The keys that switch ours and the game's (virtual-key codes, from the ini): the sun shadows, the AO, the ambient light.
-inline int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT, g_gi_key = VK_F2;
+// Master switch for all our ray-traced lighting (sun/local shadows, AO, GI, reflections, water, PathTraced direct).
+// When off, every lighting pass reverts cleanly to the game's original rendering and the per-frame scene stops running.
+inline std::atomic<bool> g_lighting_enabled{true};
+inline int g_toggle_key = VK_F2;
 
-// ShowState: the on-screen label of what is ours and what the game's (addon_overlay.cpp; session 38).
-inline bool g_show_state = false;
+// The keys that switch individual passes (virtual-key codes, from the ini).
+inline int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT, g_gi_key = 0;
+
+// ShowState: the compact top-left status label (addon_overlay.cpp). ShowDebugState: full per-pass debug rows.
+inline std::atomic<bool> g_show_state{false};
+inline std::atomic<bool> g_show_debug_state{false};
 // GlossyMotionLog: a log line a frame of the glossy parts' own motion and form (reflections::DescribeMotion; build 59,
 // for the thresholds' sessions).
 inline bool g_glossy_motion_log = false;
@@ -117,8 +123,10 @@ enum : uint32_t {
 };
 inline std::atomic<uint32_t> g_probes_test_state{kProbesTestDefault};
 
-// ReShade's overlay event, every frame: the label (addon_overlay.cpp).
+// ReShade's overlay event, every frame: the top-left label (addon_overlay.cpp), and settings in ReShade's Add-ons tab.
 void OnReshadeOverlay(effect_runtime* runtime);
+void DrawSettings(effect_runtime* runtime);
+void SceneOnForOurs();
 
 inline float g_normal_bias = 2.0f, g_normal_scale = 0.002f, g_light_bias = 1.0f, g_hair_bias = 8.0f;
 
@@ -293,8 +301,15 @@ inline std::atomic<uint64_t> g_direct_passes{0}, g_direct_skipped{0}, g_skipped_
     g_skipped_local_projections{0}, g_skipped_sun_lights{0};
 inline std::mutex g_direct_mutex;
 inline std::string g_direct_skip_why;
+inline bool LightingOn() { return g_lighting_enabled.load(std::memory_order_relaxed); }
+inline bool SunOn() { return LightingOn() && g_sun_enabled.load(std::memory_order_relaxed); }
+inline bool LocalOn() { return LightingOn() && g_local_enabled.load(std::memory_order_relaxed); }
+inline bool AoOn() { return LightingOn() && g_ao_enabled.load(std::memory_order_relaxed); }
+inline bool GiOn() { return LightingOn() && g_gi_on.load(std::memory_order_relaxed); }
+inline bool ReflectionsOn() { return LightingOn() && g_reflections_on.load(std::memory_order_relaxed); }
+
 inline bool PathTracedActive() {
-  return g_path_traced.load(std::memory_order_relaxed) && g_gi_enabled && g_gi_on.load(std::memory_order_relaxed) &&
+  return g_path_traced.load(std::memory_order_relaxed) && g_gi_enabled && GiOn() &&
          ProbesMode() && g_manager_ready.load(std::memory_order_relaxed) &&
          g_fit_ready.load(std::memory_order_relaxed) && !g_direct_failed.load(std::memory_order_relaxed);
 }
@@ -401,7 +416,7 @@ inline bool RrForm(uint32_t effect) {
 // Whether ours replace the game's reflections now (when our ambient light is on): not before a composite clone with the
 // specular path is made (no composite would take what the rays bring).
 inline bool ReflectionsWanted() {
-  return g_reflections_enabled && g_reflections_on.load(std::memory_order_relaxed) && ProbesMode() &&
+  return g_reflections_enabled && ReflectionsOn() && ProbesMode() &&
          !g_reflections_failed.load(std::memory_order_relaxed) &&
          g_specular_clones.load(std::memory_order_relaxed) > 0;
 }
@@ -410,7 +425,7 @@ inline bool ReflectionsWanted() {
 // to the probes' radius some 25 s before they lit anything). Not while the screen probes do: their light takes no AO
 // (stage C), so the AO keeps its own radius for the composite's other uses.
 inline bool ProbesLight() {
-  return g_gi_enabled && g_gi_on.load(std::memory_order_relaxed) && ProbesMode() && !ScreenProbesShown() &&
+  return g_gi_enabled && GiOn() && ProbesMode() && !ScreenProbesShown() &&
          g_gi_ready.load(std::memory_order_relaxed) && g_probes_ready.load(std::memory_order_relaxed) &&
          g_sky_fitted.load(std::memory_order_relaxed);
 }
