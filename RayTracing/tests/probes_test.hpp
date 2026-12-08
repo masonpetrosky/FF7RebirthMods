@@ -124,6 +124,7 @@ struct Context {
   std::string reflections;
   std::string rr_frames;
   uint32_t rr_frame_count = 0;
+  bool pt_frames = false;
   std::string rr_upscaler;
   std::string emissive_bin;
   uint32_t rr_reflect_reach = 3;

@@ -298,6 +298,7 @@ int main(int argc, char** argv) {
   bool rr_profile = false;  // --rr-profile: interleaved GPU cost breakdown of RR PixelLight & Reflections (ends after)
   std::string rr_frames;      // --rr-frames <folder> <frames>: Ray Reconstruction's input a frame (the header; ends after)
   uint32_t rr_frame_count = 0;
+  bool pt_frames = false;     // --pt-frames: run live PathIndirect + ReflectRrOut instead of Hybrid PixelLight + ReflectRr
   std::string rr_upscaler;    // --rr-upscaler <file>: the capture's upscaler input, our light's change added to it
   uint32_t rr_reflect_reach = 3;  // --rr-reach <code>: the reflections' character_reach there (0: all the way)
   uint32_t rr_reflect_rays = 3;   // --rr-rays <n>: their character_rays
@@ -380,6 +381,7 @@ int main(int argc, char** argv) {
       rr_frames = argv[++i];
       rr_frame_count = static_cast<uint32_t>(std::atoi(argv[++i]));
     }
+    if (std::string(argv[i]) == "--pt-frames") pt_frames = true;
     if (std::string(argv[i]) == "--rr-upscaler" && i + 1 < argc) rr_upscaler = argv[++i];
     if (std::string(argv[i]) == "--rr-reach" && i + 1 < argc) rr_reflect_reach = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--rr-rays" && i + 1 < argc) rr_reflect_rays = static_cast<uint32_t>(std::atoi(argv[++i]));
@@ -1977,7 +1979,7 @@ int main(int argc, char** argv) {
       floor_reach, floor_character_rays, floor_details, floor_first_dynamic, contact_frames, pixel_frames, pixel_hits,
       bounce_cache, pixel_lag, pixel_tag, character_flares, flares_only, character_rays, character_reach,
       restir_frames, restir_long, restir_trace, restir_dump, guided_frames, reflections, rr_frames, rr_frame_count,
-      rr_upscaler, emissive_bin, rr_reflect_reach, rr_reflect_rays, rr_glossy_form, screen_along, rr_fake_motion,
+      pt_frames, rr_upscaler, emissive_bin, rr_reflect_reach, rr_reflect_rays, rr_glossy_form, screen_along, rr_fake_motion,
       sword_test, emissive_test, rr_profile, argv[2], argv[5], argv[6], argv[7], fits, gbuffer_c, ssr_capture, view,
       facing, ref, ref_one, light, one_light, day_lamps, load_lamps, update, sample_light, probe_census, run_reference,
       gather_raw, place_gathered, gather_light, screen_settings, screen_steadiness, screen_noise_by_tile, screen_cost,

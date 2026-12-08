@@ -930,10 +930,12 @@ RWByteAddressBuffer Output : register(u1);
   const float w = abs(sample.w);
   if (!(w > 0)) return;
 #if ACCUMULATE
-  AddReflection(id.xy, float4(sample.rgb, w));
+  AddReflection(id.xy, sample.w <= -1.5 ? float4(sample.rgb, 1.0) : float4(sample.rgb, w));
 #else
-  const float3 r = sample.rgb / w;
-  const float f = sample.w < 0 ? 1.0 : 0.0;
+  // sample.w <= -1.5: pre-normalized PathIndirect sample carrying exact fractional sky cubemap weight -(sample.w + 2).
+  const bool frac_sky = sample.w <= -1.5;
+  const float3 r = frac_sky ? sample.rgb : (sample.rgb / w);
+  const float f = frac_sky ? saturate(-(sample.w + 2.0)) : (sample.w < 0 ? 1.0 : 0.0);
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   const uint pitch = out_pitch & 0xFFFFu, rows = out_pitch >> 16;
   const float3 c = min(r * pre_exposure, 60000);

@@ -67,6 +67,13 @@ class GiScene {
     kalm.gpu.device->CreateShaderResourceView(velocity, nullptr, h);
   }
 
+  // Slot 4: UAV texture (e.g., pre-lamp SceneColor R16G16B16A16_FLOAT for RecordBounceEmissive).
+  void SetEmissiveUav(ID3D12Resource* tex) {
+    D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
+    h.ptr += SIZE_T{4} * increment_;
+    kalm.gpu.device->CreateUnorderedAccessView(tex, nullptr, nullptr, h);
+  }
+
   // The GPU handle of the heap's slot `i`.
   D3D12_GPU_DESCRIPTOR_HANDLE Slot(UINT i) const {
     D3D12_GPU_DESCRIPTOR_HANDLE h = heap->GetGPUDescriptorHandleForHeapStart();
@@ -176,8 +183,8 @@ class GiScene {
     std::printf("the sun: Color %.0f %.0f %.0f lux, toward it %.3f %.3f %.3f; PreExposure %.3g\n", in.sun_color[0],
                 in.sun_color[1], in.sun_color[2], in.to_sun[0], in.to_sun[1], in.to_sun[2], pre_exposure);
     kalm.check(pre_exposure > 0 && in.sun_color[1] > 0, "no PreExposure or sun");
-    // Our heap: the scene depth, G-buffers A and B, the motion vectors (none until SetVelocity).
-    D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4,
+    // Our heap: the scene depth (0), G-buffers A (1) and B (2), motion vectors (3), emissive UAV (4).
+    D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 5,
                                      D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap));
     increment_ = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);

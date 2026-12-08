@@ -807,8 +807,9 @@ void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0 || reflect_buffer == 0)
     return;
   const uint64_t pixels = uint64_t{in.width} * in.height;
-  // Compacted worklist in g_floor: environment specular from the front, characters from the back (100% disjoint).
-  MakeFloor(list, pixels);
+  // Two non-overlapping worklists in g_floor: [0..pixels) = all glossy/metal specular (env + char);
+  // [pixels..2*pixels) = character diffuse (100% disjoint writes, zero collision even at 100% overlap).
+  MakeFloor(list, pixels * 2);
   if (g_floor == nullptr) return;
   gi::LightInputs p = in;
   const uint32_t ek = emissive_k >= 63u ? 31u : std::min(emissive_k, 30u);

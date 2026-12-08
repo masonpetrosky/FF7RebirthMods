@@ -896,6 +896,46 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
           }
       return at;
     };
+    ID3D12Resource* emissive_uav = nullptr;
+    if (ctx.pt_frames && !emissive_bin.empty()) {
+      const std::vector<uint8_t> em_raw = ff7rt::test::ReadFile(emissive_bin);
+      if (em_raw.size() >= pixels * 8) {
+        D3D12_RESOURCE_DESC td = {};
+        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        td.Width = width;
+        td.Height = height;
+        td.DepthOrArraySize = 1;
+        td.MipLevels = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        D3D12_HEAP_PROPERTIES hp = {};
+        hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        if (SUCCEEDED(gpu.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td,
+                                                          D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                          IID_PPV_ARGS(&emissive_uav)))) {
+          const uint32_t row_pitch =
+              (width * 8 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+          std::vector<uint8_t> pitched(size_t{row_pitch} * height, 0);
+          for (uint32_t y = 0; y < height; ++y)
+            memcpy(pitched.data() + size_t{y} * row_pitch, em_raw.data() + size_t{y} * width * 8, size_t{width} * 8);
+          ID3D12Resource* up = gpu.Upload(pitched);
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
+            src.pResource = up;
+            src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            src.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, 1, row_pitch};
+            dst.pResource = emissive_uav;
+            dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+            ff7rt::compute::Transition(list, emissive_uav, D3D12_RESOURCE_STATE_COPY_DEST,
+                                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          });
+          up->Release();
+          scene.SetEmissiveUav(emissive_uav);
+        }
+      }
+    }
     ff7rt::probes::SetBounceCache(true, true);
     double change = 0;  // the clone's output less the game's, luminance a pixel, summed over the frames written
     for (uint32_t f = 0; f < kWarm + rr_frame_count; ++f) {
@@ -905,13 +945,23 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       std::vector<uint8_t> ignored;
       if (!sample.Run(sample.shader(), &ignored, &error, [&](ID3D12GraphicsCommandList* list) {
             ff7rt::probes::RecordBegin(list);
-            ff7rt::probes::RecordBounceCache(list, pixel_in);
-            ff7rt::probes::RecordPixelLight(list, pixel_in, 1, 1, 0, 3, 3, true, kDetails, nullptr, nullptr, 2, true);
+            ff7rt::probes::RecordBounceCache(list, pixel_in, f == 0);
+            if (ctx.pt_frames) {
+              ff7rt::probes::RecordPathIndirect(
+                  list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), true, true,
+                  !emissive_bin.empty(), 0, true, 2);
+            } else {
+              ff7rt::probes::RecordPixelLight(list, pixel_in, 1, 1, 0, 3, 3, true, kDetails, nullptr, nullptr, 2, true);
+            }
             ff7rt::probes::RecordFloor(list, pixel_in, f == 0);
             ff7rt::probes::RecordEnd(list);
           })) {
         std::printf("SampleGI and our pixel light: %s\n", error.c_str());
-        return 1;
+        if (emissive_uav != nullptr) emissive_uav->Release();
+        for (ID3D12Resource* v : fake_velocity) v->Release();
+        ff7rt::reflections::Shutdown();
+        *exit_code = 1;
+        return true;
       }
       ff7rt::gi::LightInputs li = in;
       li.frame = view_frame;
@@ -925,23 +975,39 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       gpu.Run([&](ID3D12GraphicsCommandList* list) {
         ff7rt::probes::RecordBegin(list);
         list->SetDescriptorHeaps(1, &scene.heap);
-        ff7rt::reflections::RecordRays(list, li, reflect);
+        if (!ctx.pt_frames) ff7rt::reflections::RecordRays(list, li, reflect);
         resolved = ff7rt::reflections::RecordResolve(list, li, reflect, ssr,
                                                      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &why);
+        if (ctx.pt_frames && emissive_uav != nullptr) {
+          ff7rt::gi::LightInputs ein_b = li;
+          ein_b.depth = scene.Slot(0);
+          ein_b.gbuffer_a = scene.Slot(1);
+          ein_b.gbuffer_b = scene.Slot(2);
+          ein_b.b = scene.Slot(4);
+          ff7rt::probes::RecordBounceEmissive(list, ein_b);
+        }
         ff7rt::probes::RecordEnd(list);
       });
       if (!resolved) {
         std::printf("our reflections' resolve: %s\n", why.c_str());
-        return 1;
+        if (emissive_uav != nullptr) emissive_uav->Release();
+        for (ID3D12Resource* v : fake_velocity) v->Release();
+        ff7rt::reflections::Shutdown();
+        *exit_code = 1;
+        return true;
       }
       if (f < kWarm) continue;
       ff7rt::reflections::MotionCounts motion;
-      if (!fake_velocity.empty() && ff7rt::reflections::ReadMotion(&motion, true))
+      if (!fake_velocity.empty() && !ctx.pt_frames && ff7rt::reflections::ReadMotion(&motion, true))
         std::printf("RR frame %u: %s\n", f - kWarm, ff7rt::reflections::DescribeMotion(motion).c_str());
       std::vector<uint8_t> ours;
       if (!composite.SetTexture(b_id, sample.UavTexels(b_uav), &error) || !composite.Run(clone, &ours, &error)) {
         std::printf("the composite's clone: %s\n", error.c_str());
-        return 1;
+        if (emissive_uav != nullptr) emissive_uav->Release();
+        for (ID3D12Resource* v : fake_velocity) v->Release();
+        ff7rt::reflections::Shutdown();
+        *exit_code = 1;
+        return true;
       }
       std::vector<uint8_t> color(pixels * 8);
       for (size_t t = 0; t < pixels; ++t) {
@@ -975,13 +1041,16 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       std::ofstream(rr_frames + name, std::ios::binary)
           .write(reinterpret_cast<const char*>(hits.data()), static_cast<std::streamsize>(hits.size()));
     }
-    std::printf("RR frames: %u written to %s (after %u warming; %s; the clone's output less the game's composite's "
-                "%.4g a pixel's luminance, pre-exposed)\n", rr_frame_count, rr_frames.c_str(), kWarm,
+    std::printf("RR frames (%s): %u written to %s (after %u warming; %s; the clone's output less the game's "
+                "composite's %.4g a pixel's luminance, pre-exposed)\n",
+                ctx.pt_frames ? "PathTraced" : "Hybrid", rr_frame_count, rr_frames.c_str(), kWarm,
                 emissive_bin.empty() ? "no emissive learning" : "the emissive sections learned",
                 change / std::max<double>(1.0, static_cast<double>(pixels) * rr_frame_count));
+    if (emissive_uav != nullptr) emissive_uav->Release();
     for (ID3D12Resource* v : fake_velocity) v->Release();
     ff7rt::reflections::Shutdown();
-    return check.wrong == 0 ? 0 : 1;
+    *exit_code = check.wrong == 0 ? 0 : 1;
+    return true;
   }
   if (!sword_test.empty()) {
     // Session 64: RR reflections on characters & metallic sword (noise over 32 frames, spikes, accuracy vs baseline, cost).

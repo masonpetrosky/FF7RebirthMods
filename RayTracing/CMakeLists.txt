@@ -468,3 +468,6 @@ gpu_test(probes_test tests/probes_test.cpp tests/probes_lamps_test.cpp tests/pro
 
 # Offline GPU check of the native swapchain A/B frame capturer (tests/frame_capture_test.cpp).
 gpu_test(frame_capture_test tests/frame_capture_test.cpp src/frame_capture.cpp)
+
+# Fast offline DLSS-RR quantitative & visual verifier (Vanilla vs Hybrid vs PathTraced 4K R11G11B10 sequences).
+add_executable(rr_verify tests/rr_verify.cpp)

@@ -951,7 +951,8 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
     const float3 lamps = LampsOverPiStochastic(hit, normal, bias, kStatic, pre, state);
     float3 bounced = 0;
     if ((probe_flags & kOneBounce) == 0) ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, bounced);
-    radiance += weight * albedo * (sun + lamps + bounced);
+    const float3 bounce_alb = env_hit ? albedo : (albedo + hit_base * (hit_metal * 0.65));
+    radiance += weight * bounce_alb * (sun + lamps + bounced);
     if (emissive_cap > 0.0) {
       if (!env_hit) {
         radiance += weight * ClampEmissive(HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex()),
@@ -1075,7 +1076,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
         if ((probe_flags & kOneBounce) == 0)
           ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, cached_irr, false, t);
       }
-      radiance += weight * albedo * cached_irr;
+      radiance += weight * (allow_metal_bounce ? albedo : (albedo + hit_base * (hit_metal * 0.65))) * cached_irr;
       if (emissive_cap > 0.0 && any(cached_em > 0.0)) radiance += weight * ClampEmissive(cached_em, emissive_cap);
       if (h == 0) first_normal = normal;
       // Phase 3: 2nd-bounce specular continuation when a reflection ray hits a metallic environment surface (brass
