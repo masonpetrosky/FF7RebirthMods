@@ -1,10 +1,11 @@
-# Builds the add-on and every test with the newest installed Visual Studio (x64, Release) into build\
+# Builds the add-on and tests with the newest installed Visual Studio (x64, Release) into build\
 # (build\FF7RebirthRayTracing.addon64).
 # -Log <file>: the compiler's output into that file instead, and on the console only its error lines and one last
 # line, "build ok" or "BUILD FAILED" (a build hidden behind a redirect and a catch failed unseen twice in December).
-# It builds everything: there are no target names (a name given is refused as the configuration).
+# -Target <name>...: build only specific CMake target(s), e.g. .\build.ps1 -Target direct_light_test -Log build\compile.log.
 param([ValidateSet('Release', 'Debug', 'RelWithDebInfo', 'MinSizeRel')][string]$Config = 'Release',
-      [string]$Log = '')
+      [string]$Log = '',
+      [string[]]$Target = @())
 $ErrorActionPreference = 'Stop'
 
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -18,10 +19,12 @@ Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-ar
 Push-Location $PSScriptRoot
 try {
   if ($Log) {
+    $logDir = Split-Path -Parent $Log
+    if ($logDir -and -not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
     $failed = $false
     cmake -S . -B build -G Ninja "-DCMAKE_BUILD_TYPE=$Config" *> $Log
     if ($LASTEXITCODE) { $failed = $true } else {
-      cmake --build build *>> $Log
+      if ($Target) { cmake --build build --target @Target *>> $Log } else { cmake --build build *>> $Log }
       if ($LASTEXITCODE) { $failed = $true }
     }
     Select-String -Path $Log -Pattern ' error |error:|FAILED:|fatal error' |
@@ -32,9 +35,9 @@ try {
   }
   cmake -S . -B build -G Ninja "-DCMAKE_BUILD_TYPE=$Config"
   if ($LASTEXITCODE) { throw 'CMake configure failed.' }
-  cmake --build build
+  if ($Target) { cmake --build build --target @Target } else { cmake --build build }
   if ($LASTEXITCODE) { throw 'Build failed.' }
-  Get-ChildItem build\*.addon64
+  Get-ChildItem build\*.addon64 -ErrorAction SilentlyContinue
 } finally {
   Pop-Location
 }

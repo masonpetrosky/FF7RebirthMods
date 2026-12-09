@@ -9,6 +9,8 @@ Checks structural invariants that are cheap to verify statically before building
   4. Shipping shader hygiene: every concrete shader() in RayTracing/CMakeLists.txt is #included by RayTracing/src/.
   5. Cross-addon links: every Link<*Fn> in common/links.hpp has a static_assert signature check in a mod.
   6. DRED crash markers: every enum value in RayTracing/src/gpu_crash.hpp has a MarkerName() case in gpu_crash.cpp.
+  7. Context & map hygiene: CLAUDE.md files stay <= 60 lines, RayTracing/docs/state.md <= 40 lines, and every path
+     listed in RayTracing/docs/map.md and tools/README.md exists on disk.
 
 Usage:
   python tools/check_contracts.py
@@ -66,6 +68,10 @@ CPP_KEY_DEFAULT_RE = re.compile(r'ReadIniInt\s*\(\s*L?"([A-Za-z0-9_]*Key)"\s*,\s
 SHADER_DECL_RE = re.compile(r"^\s*shader\(\s*([A-Za-z0-9_${}]+)\b", re.M)
 SHADER_INC_RE = re.compile(r'#\s*include\s+"(k[A-Za-z0-9_]+)\.h"')
 LINK_FN_RE = re.compile(r"using\s+([A-Za-z0-9_]+Fn)\s*=")
+MAP_PATH_RE = re.compile(r"`((?:src|tools|docs)/[A-Za-z0-9_./-]+)`")
+
+MAX_CLAUDE_LINES = 60
+MAX_STATE_LINES = 40
 
 
 def _parse_vk(token: str) -> int | None:
@@ -215,6 +221,40 @@ def check_dred_markers() -> list[str]:
     return errors
 
 
+def check_doc_and_map_hygiene() -> list[str]:
+    errors: list[str] = []
+    claude_files = [ROOT / "CLAUDE.md", *sorted(ROOT.glob("*/CLAUDE.md"))]
+    for path in claude_files:
+        if not path.exists():
+            continue
+        n = len(path.read_text(encoding="utf-8", errors="ignore").splitlines())
+        if n > MAX_CLAUDE_LINES:
+            errors.append(f"{path.relative_to(ROOT)}: {n} lines exceeds {MAX_CLAUDE_LINES}-line context budget")
+
+    state_path = ROOT / "RayTracing" / "docs" / "state.md"
+    if state_path.exists():
+        n = len(state_path.read_text(encoding="utf-8", errors="ignore").splitlines())
+        if n > MAX_STATE_LINES:
+            errors.append(f"RayTracing/docs/state.md: {n} lines exceeds {MAX_STATE_LINES}-line budget")
+
+    indexed_docs = [
+        (ROOT / "RayTracing" / "docs" / "map.md", ROOT / "RayTracing"),
+        (ROOT / "tools" / "README.md", ROOT),
+    ]
+    for doc_path, base_dir in indexed_docs:
+        if not doc_path.exists():
+            errors.append(f"missing index doc: {doc_path.relative_to(ROOT)}")
+            continue
+        text = doc_path.read_text(encoding="utf-8", errors="ignore")
+        for ref in sorted(set(MAP_PATH_RE.findall(text))):
+            if "*" in ref:
+                continue
+            target = base_dir / ref.rstrip("/")
+            if not target.exists():
+                errors.append(f"{doc_path.relative_to(ROOT)}: referenced path `{ref}` does not exist")
+    return errors
+
+
 def main() -> int:
     checks = [
         ("include boundaries", check_include_boundaries),
@@ -222,6 +262,7 @@ def main() -> int:
         ("shipping shader hygiene", check_shipping_shaders),
         ("cross-addon link contracts", check_links),
         ("DRED crash markers", check_dred_markers),
+        ("context & map hygiene", check_doc_and_map_hygiene),
     ]
     total_errors = 0
     for label, fn in checks:

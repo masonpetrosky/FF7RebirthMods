@@ -3,14 +3,14 @@
 Ray-traced and path-traced lighting for FINAL FANTASY VII REBIRTH (`docs/commit-map.txt` maps pre-merge commit IDs from before 2026-12-06). Check `docs/state.md` and `git log -n 10 --oneline` for current status; update `docs/state.md` only at milestones or when the installed build or next goal changes (git history tracks per-build changes).
 
 ## Layout
-- `src/`: ReShade add-on (`addon*.cpp`, `addon_state.hpp`), capture manager (`capture_*.cpp`), passes & HLSL (`direct_light.*`, `probes.*`, `reflections.*`, `local_shadow.*`, `water*.*`, `bounce_cache.hlsli`, `lamp_grid.hlsli`), `view_layout.h`.
+- `src/`: ReShade add-on (`addon*.cpp`, `addon_state.hpp`), capture manager (`capture_*.cpp`), passes & HLSL — see `docs/map.md` for the full pass → hook → shader → test → INI table.
 - `tests/`: Offline GPU tests on RenderDoc capture dumps (`gpu.hpp`, `textures.hpp`, `kalm_scene.hpp`, `rr_verify.cpp`).
-- `docs/`: `state.md` (milestone status), `plan.md` (Stages 7–8; Stages 0–6 in `archive/plan-stages-0-6.md`), `recon.md` (renderer findings), `rr-offline.md` (offline RR pipeline), `archive/state-history.md`.
+- `docs/`: `map.md` (code & tool index), `state.md` (milestone status), `plan.md` (Stages 7–8; Stages 0–6 in `archive/plan-stages-0-6.md`), `recon.md` (evergreen renderer findings; Nov 2026 sessions in `archive/recon-sessions.md`), `rr-offline.md` (offline RR pipeline), `archive/state-history.md`.
 - `tools/`: Active verification & session scripts (`run_tests.sh`, `run_perf_tests.sh`, `verify_pt_offline.py`, `test_baseline.py`, `capture_run.py`, `step_costs.py`, `step_pictures.py`, `session_summary.py`, `run_f*.sh`). Reusable RenderDoc extractors live in `tools/rdc/`; historical Stage 0–6 scripts live in `tools/archive/`.
 - `captures/`: Git-ignored capture dumps (`manifest.txt` uses absolute paths).
 
 ## Build & Verification
-- `.\build.ps1 -Log build\compile.log` builds the add-on and all offline tests with Ninja into `build\`.
+- `.\build.ps1 -Log build\compile.log [-Target <name>...]` builds the add-on and offline tests (or specific target(s)) with Ninja into `build\`.
 - **Fast iteration (use while developing):**
   - `bash tools/run_perf_tests.sh` (~15 s): static DXIL check (`check_shaders.py --fail-on-f64`) + serial offline GPU timings.
   - `bash tools/run_tests.sh --only <name[,name...]> [--gbv]` (Git Bash): run just the relevant test(s); `--list` prints all names.

@@ -1,32 +1,69 @@
 # Fast CPU-only pre-flight check (~10 s, safe to run while the game is open).
 # Runs static lint/contracts, TextureUpscaler format tests, pure-CPU C++ tests, load_trace lifecycle contracts,
-# and static DXIL shader checks.
+# and static DXIL shader checks. Compact by default (1 line per passing stage; full output on failure).
 # Examples:
 #   .\tools\check_fast.ps1            # run checks against existing build\ binaries
 #   .\tools\check_fast.ps1 -Build     # build required CPU test/add-on targets first
+#   .\tools\check_fast.ps1 -ShowOutput # stream full per-step output even on pass
 param(
-  [switch]$Build
+  [switch]$Build,
+  [switch]$ShowOutput
 )
 $ErrorActionPreference = 'Stop'
+
+function Invoke-Step([string]$Label, [scriptblock]$Body) {
+  if ($ShowOutput) {
+    Write-Host "=== $Label ===" -ForegroundColor Cyan
+    & $Body
+    if ($LASTEXITCODE -ne 0) { throw "$Label failed (exit $LASTEXITCODE)" }
+    return
+  }
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $global:LASTEXITCODE = 0
+  $err = $null
+  $out = @()
+  try {
+    $out = & $Body *>&1
+  } catch {
+    $err = $_
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  $code = $LASTEXITCODE
+  if ($err -or $code -ne 0) {
+    Write-Host "[FAIL] $Label (exit $code)" -ForegroundColor Red
+    $out | ForEach-Object { Write-Host "$_" }
+    if ($err) { Write-Host "$err" -ForegroundColor Red }
+    throw "$Label failed (exit $code)"
+  }
+  $last = ($out | ForEach-Object { "$_" } | Where-Object { $_.Trim() -ne '' } | Select-Object -Last 1)
+  if ($last) {
+    Write-Host ("[ok]   {0}: {1}" -f $Label, $last) -ForegroundColor Green
+  } else {
+    Write-Host ("[ok]   {0}" -f $Label) -ForegroundColor Green
+  }
+}
 
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
   if ($Build) {
-    Write-Host '=== build CPU test & Combined targets ===' -ForegroundColor Cyan
-    & "$root\build.ps1" rr_preset_test bias_routine_test flat_table_test pass_times_test load_trace FF7RebirthMods FF7RebirthAnisotropic
-    if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+    $targets = @('rr_preset_test', 'bias_routine_test', 'flat_table_test', 'pass_times_test', 'load_trace',
+                 'FF7RebirthMods', 'FF7RebirthAnisotropic')
+    if ($ShowOutput) {
+      Invoke-Step 'build CPU test & Combined targets' { & "$root\build.ps1" @targets }
+    } else {
+      Invoke-Step 'build CPU test & Combined targets' { & "$root\build.ps1" @targets -Log build\check_fast_build.log }
+    }
   }
 
-  Write-Host '=== Python lint (-Changed) + contracts ===' -ForegroundColor Cyan
-  & "$root\lint.ps1" -Changed -PythonOnly
-  if ($LASTEXITCODE -ne 0) { throw 'Python lint failed' }
-  & python tools\check_contracts.py
-  if ($LASTEXITCODE -ne 0) { throw 'contract check failed' }
+  Invoke-Step 'Python lint (-Changed)' { & "$root\lint.ps1" -Changed -PythonOnly }
+  Invoke-Step 'contract checks' { & python tools\check_contracts.py }
 
-  Write-Host '=== TextureUpscaler format tests ===' -ForegroundColor Cyan
-  & python -m unittest discover -s TextureUpscaler\tests -v
-  if ($LASTEXITCODE -ne 0) { throw 'TextureUpscaler tests failed' }
+  $utArgs = @('-m', 'unittest', 'discover', '-s', 'TextureUpscaler\tests')
+  if ($ShowOutput) { $utArgs += '-v' }
+  Invoke-Step 'TextureUpscaler format tests' { & python @utArgs }
 
   $cpuTests = @(
     'build\NpcMotion\rr_preset_test.exe',
@@ -34,21 +71,15 @@ try {
     'build\RayTracing\flat_table_test.exe',
     'build\RayTracing\pass_times_test.exe'
   )
-  Write-Host '=== CPU C++ tests ===' -ForegroundColor Cyan
   foreach ($exe in $cpuTests) {
     if (-not (Test-Path $exe)) {
       throw "Missing $exe (re-run with -Build)"
     }
-    Write-Host "--- $exe ---"
-    & $exe
-    if ($LASTEXITCODE -ne 0) { throw "$exe failed (exit $LASTEXITCODE)" }
+    Invoke-Step (Split-Path -Leaf $exe) { & $exe }
   }
 
-  Write-Host '=== load_trace add-on contract tests ===' -ForegroundColor Cyan
-  & python tools\test_load_trace.py --build-dir build
-  if ($LASTEXITCODE -ne 0) { throw 'load_trace contract tests failed' }
+  Invoke-Step 'load_trace add-on contract tests' { & python tools\test_load_trace.py --build-dir build }
 
-  Write-Host '=== static DXIL shader checks ===' -ForegroundColor Cyan
   $shaderDirs = @(
     @{ Dir = 'build\RayTracing\shaders'; Extra = @() },
     @{ Dir = 'build\NpcMotion\shaders'; Extra = @('--all') },
@@ -56,9 +87,9 @@ try {
   )
   foreach ($s in $shaderDirs) {
     if (Test-Path $s.Dir) {
-      Write-Host ("--- {0} ---" -f $s.Dir)
-      & python RayTracing\tools\check_shaders.py --shader-dir $s.Dir --fail-on-f64 @($s.Extra)
-      if ($LASTEXITCODE -ne 0) { throw "check_shaders failed for $($s.Dir)" }
+      $shaderArgs = @('RayTracing\tools\check_shaders.py', '--shader-dir', $s.Dir, '--fail-on-f64') + $s.Extra
+      if (-not $ShowOutput) { $shaderArgs += '--quiet' }
+      Invoke-Step ("DXIL checks ({0})" -f $s.Dir) { & python @shaderArgs }
     }
   }
 

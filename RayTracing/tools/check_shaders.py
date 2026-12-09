@@ -102,6 +102,7 @@ def main() -> int:
     )
     parser.add_argument("--max-alloca", type=int, default=256, help="Warn/fail if alloca bytes exceed N (default 256)")
     parser.add_argument("--fail-on-f64", action="store_true", help="Exit non-zero if any double (f64) ops exist")
+    parser.add_argument("--quiet", "-q", action="store_true", help="Print one summary line on pass, only failing rows on failure")
     parser.add_argument("patterns", nargs="*", help="Optional substring filters on shader symbol names")
     args = parser.parse_args()
 
@@ -130,20 +131,35 @@ def main() -> int:
 
     results = [analyze_header(h) for h in headers]
     results.sort(key=lambda r: (-r["alloca_bytes"], -r["f64"], -r["insts"]))
-    print(f"{'Shader':<24} {'DXIL KB':>7} {'IR ops':>7} {'Traces':>6} {'Loads':>6} {'f64':>4} {'Alloca B':>8}  Notes")
-    print("-" * 86)
+    rows: list[tuple[dict[str, Any], list[str], bool]] = []
     failed = False
     for r in results:
         notes: list[str] = []
+        row_failed = False
         if r["f64"] > 0:
             notes.append(f"F64({r['f64']})")
             if args.fail_on_f64:
-                failed = True
+                row_failed = True
         if r["alloca_bytes"] > args.max_alloca:
             notes.append("SPILL: " + ", ".join(desc for _, desc in r["allocas"]))
-            failed = True
+            row_failed = True
         elif r["alloca_bytes"] > 0:
             notes.append(", ".join(desc for _, desc in r["allocas"]))
+        if row_failed:
+            failed = True
+        rows.append((r, notes, row_failed))
+
+    if args.quiet and not failed:
+        max_alloca = max(r["alloca_bytes"] for r in results)
+        total_f64 = sum(r["f64"] for r in results)
+        print(f"ok: {len(results)} shader(s) ({total_f64} f64, max alloca {max_alloca} B)")
+        return 0
+
+    print(f"{'Shader':<24} {'DXIL KB':>7} {'IR ops':>7} {'Traces':>6} {'Loads':>6} {'f64':>4} {'Alloca B':>8}  Notes")
+    print("-" * 86)
+    for r, notes, row_failed in rows:
+        if args.quiet and not row_failed:
+            continue
         print(
             f"{r['name']:<24} {r['dxil_kb']:7.1f} {r['insts']:7d} {r['traces']:6d} {r['loads']:6d} "
             f"{r['f64']:4d} {r['alloca_bytes']:8d}  {'; '.join(notes)}"

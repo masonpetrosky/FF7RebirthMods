@@ -1,0 +1,22 @@
+# Search-tool ignore rules (ripgrep / fd / agent search). Does not affect git or builds.
+# Keeps ~453k tokens of tracked archives & third-party headers out of default grep/search results.
+# Pass --no-ignore (or read explicit paths) when you intentionally need archive history or vendor headers.
+
+# Vendored headers & third-party licenses (~253k tokens)
+/third_party/
+
+# Historical archives & pre-merge commit map (~200k tokens)
+**/archive/
+/RayTracing/docs/commit-map.txt
+
+# Build outputs, caches, captures & unpacked game data (also in .gitignore; repeated for non-git walkers)
+build/
+/dist/
+/captures/
+/RayTracing/captures/
+/gamedata/
+.ruff_cache/
+.venv/
+__pycache__/
+**/obj/
+**/bin/

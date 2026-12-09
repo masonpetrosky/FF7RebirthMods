@@ -14,13 +14,13 @@ All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalo
 | `Combined/` | Combined add-on `FF7RebirthMods.addon64` bundling all five ReShade parts (`docs/one-addon.md`) |
 | `common/` | Shared C++ (`part.hpp`, `addon.hpp`, `dxc.hpp`, `layouts.hpp`, `game_code.hpp`, `links.hpp`; static lib `ff7r_common`) |
 | `third_party/` | ReShade, ImGui, DXIL hash; git-ignored: DLSS SDK (`tools/fetch_dlss_sdk.ps1`), DXC (`tools/fetch_dxc.ps1`), RTXDI docs |
-| `tools/` | Repo-wide scripts: install (`install.ps1`), RenderDoc (`launch_rdc.ps1`, `rdc.sh`, `rdc_*.py`), exe analysis (`disasm.py`, `xref*.py`, `callers.py`), HDR/perf/noise/orbit (`perf_session.py`, `noise_session.py`, `orbit_session.py`), CPU/GPU profiling (`cpu_sampler.cpp`, `cpu_profile.py`, `cpu_symbols.py`), `load_trace` |
+| `tools/` | Repo-wide scripts (`tools/README.md` = full index): install (`install.ps1`), pre-flight (`check_fast.ps1`), RenderDoc (`launch_rdc.ps1`, `rdc.sh`, `rdc_*.py`), exe analysis, perf/noise/orbit, CPU profiling, `load_trace` |
 | `docs/` | Repo-wide docs: `one-addon.md`, `keys.md` (key registry — check before adding a key), `history.md` |
 | `captures/`, `gamedata/` | Git-ignored RenderDoc captures (keep in place, multi-GB) and unpacked game configs |
 
 ## Build, Lint & Package
 - Each ReShade mod is a CMake object library `<Mod>Part` + `src/dll_main.cpp` (`ff7r::PartsMain`); `Combined/` links all five parts.
-- `.\build.ps1` builds everything into `build\<Mod>\`; `.\build.ps1 <Target>...` builds specific targets (`-Config Debug` for debug). RayTracing's offline tests build only via `RayTracing\build.ps1` into `RayTracing\build\`.
+- `.\build.ps1` builds everything into `build\<Mod>\`; `.\build.ps1 <Target>... [-Log build\compile.log] [-Config Debug]` builds specific targets (with compact error-only output when `-Log` is passed). RayTracing's offline tests build via `RayTracing\build.ps1 [-Target <name>...] [-Log build\compile.log]` into `RayTracing\build\`.
 - `.\lint.ps1 -Changed` (~2 s) checks modified Python (`ruff`, `pyrefly`), C++/HLSL (`clang-format`), and repo contracts (`tools/check_contracts.py`); omit `-Changed` for the full repo, add `-Fix` to auto-fix, `-Tidy` for `clang-tidy`, or `-Paths ...` to target specific files.
 - `.\tools\check_fast.ps1 [-Build]` (~10 s, safe while the game is open) runs lint + contracts, `TextureUpscaler` format tests, CPU C++ tests (`rr_preset_test`, `bias_routine_test`, `flat_table_test`, `pass_times_test`), `load_trace` add-on lifecycle tests (`tools/test_load_trace.py`), and static DXIL checks (`check_shaders.py --fail-on-f64`).
 - `.\package.ps1 <Mod>` or `.\package.ps1 Combined` writes `dist\FF7Rebirth*.zip` (bundles pinned `dxcompiler.dll` and DLSS licence where needed; `Combined` ships with RayTracing `Load=0` until launch).
