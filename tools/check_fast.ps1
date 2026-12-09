@@ -118,6 +118,21 @@ try {
     }
   }
 
+  # The last finished CI run on main, where GitHub answers. A warning only: it says what the pushed tree did there,
+  # not this one (its lint job was red for three commits in December 2026 before anybody looked).
+  if (Get-Command gh -ErrorAction SilentlyContinue) {
+    $ci = $null
+    try {
+      $ci = & gh run list --branch main --status completed --limit 1 --json headSha,conclusion 2>$null | ConvertFrom-Json
+    } catch { $ci = $null }
+    $global:LASTEXITCODE = 0
+    if ($ci -and $ci[0].conclusion -eq 'success') {
+      Write-Host ("[ok]   CI: the last finished run on main ({0}) passed" -f $ci[0].headSha.Substring(0, 7)) -ForegroundColor Green
+    } elseif ($ci) {
+      Write-Host ("[warn] CI: the last finished run on main ({0}) ended in {1}: gh run view --log-failed" -f $ci[0].headSha.Substring(0, 7), $ci[0].conclusion) -ForegroundColor Yellow
+    }
+  }
+
   Write-Host 'check_fast ok' -ForegroundColor Green
 } finally {
   Pop-Location

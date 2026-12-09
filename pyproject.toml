@@ -39,6 +39,9 @@ quote-style = "double"
 indent-style = "space"
 
 [tool.pyrefly]
+# The tools are Windows programs (ctypes.windll, ctypes.get_last_error, winreg): checked as such wherever the check
+# runs. The CI's lint job is on Linux, where the checker otherwise misses those names.
+python-platform = "win32"
 project-includes = [
     "tools",
     "RayTracing/tools",
