@@ -13,9 +13,19 @@
 // Counters (at stats_offset, uints): +0 marker, +4 samples, +8 sky in both, +12 ours hit where the game shows sky,
 // +16 the game hit where ours missed, +20 within 1%, +24 ours farther, +28 ours nearer, +32 64 bins of |relative
 // difference| where both hit (bin = clamp(floor(log2(|d|)) + 24, 0, 63): bin 24 holds 1-2, bin 17 1/128-1/64).
+// The counts are of what our ray meets first, whatever it is and whichever way it faces (a mesh of ours around the
+// camera shows, session 20's fault). Session 109, the camera inside a parasol's canopy: +kBehindAt, of ours nearer or
+// hitting the sky, those that met a one-sided face from behind, which the game's rasterizer culls, and +kAsSeenAt, of
+// ours nearer or hitting the sky, those that stay so seen as the game shows (scene_rays.hlsli, TraceSceneAsSeen, as
+// the fit's judgement traces: from the game's near plane on, past culled faces, cut-out surfaces and the
+// characters and props the game hides around its camera).
 // Build 3 (7), after session 20's fault: at +kSuspectsAt the suspects, the TLAS instances behind ours nearer or hitting
 // the sky: their count, then the first kSuspects of them (one sample in kSuspectEvery, by a hash of its place, so that
-// they spread over the picture), for the log to name.
+// they spread over the picture), for the log to name. Past them (kPlacedAt) the first kPlaced suspects' placing,
+// kPlacedBytes each (2026-12-08: a prop of ours stood 10 cm before the camera, over the whole view): the instance, our
+// distance, the triangle and the instance's ID; the point met in the instance's own space, in the world, the camera
+// and the instance's origin in the world, and its three axes (the columns of its transform). The triangle's top bit:
+// a one-sided face met from behind.
 // Optional image (at image_offset, 12 bytes per sample): our distance, the game's (-1: miss or sky) and, build 40
 // (session 73: a man whose floor shadow our lamps' rays lost), ours against what casts alone (kCasters, the sun's and
 // the lamps' rays; -1: none met), in cm: a surface in our scene that casts nothing shows nearer than what casts.
@@ -53,6 +63,7 @@ cbuffer Constants : register(b0, space99) {
 };
 
 static const uint kSuspectsAt = 384, kSuspects = 255, kSuspectEvery = 512;  // capture_manager.hpp
+static const uint kPlacedAt = kSuspectsAt + 4 + 4 * kSuspects, kPlaced = 12, kPlacedBytes = 100;
 static const uint kCasters = 0x01;  // InstanceMask bit of what casts (draws.hpp)
 
 void Count(uint at) {
@@ -61,6 +72,7 @@ void Count(uint at) {
 }
 
 static const uint kAlphaOutOfRange = 288;  // its record's word after the bins: alpha.hlsli's reads out of range
+static const uint kBehindAt = 292, kAsSeenAt = 296;
 static bool g_count_alpha = true;           // the check's own rays' reads alone (not the image's casters ray)
 void CountAlpha() {
   if (g_count_alpha) Count(kAlphaOutOfRange);
@@ -121,9 +133,19 @@ bool SamplePixel(uint2 id, out uint2 pixel) {
   ray.TMax = 1e8;
   // Candidates come only from environment instances not forced opaque (a mesh with a mask): kept as its mask says.
   RayQuery<RAY_FLAG_NONE> query;
-  TraceScene(query, ray, 0xFF);
+  query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
+  float masked_t = -1;  // TraceScene, with the masked hit remembered: a masked surface is two-sided
+  while (query.Proceed()) {
+    if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+        EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
+                         query.CandidateTriangleBarycentrics())) {
+      masked_t = query.CandidateTriangleRayT();
+      query.CommitNonOpaqueTriangleHit();
+    }
+  }
   const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
   const float t_ours = hit ? query.CommittedRayT() : -1.0;
+  const bool behind = hit && !query.CommittedTriangleFrontFace() && t_ours != masked_t;
   Count(4);
   bool suspect = false;
   if (sky) {
@@ -138,10 +160,36 @@ bool SamplePixel(uint2 id, out uint2 pixel) {
     Count(32 + 4 * bin);
     suspect = d < -0.01;
   }
+  if (suspect) {
+    if (behind) Count(kBehindAt);
+    g_count_alpha = false;
+    RayQuery<RAY_FLAG_NONE> seen;
+    uint first_passed;
+    TraceSceneAsSeen(seen, ray, sky ? 1e8 : 0.99 * t_game, first_passed);
+    g_count_alpha = true;
+    if (seen.CommittedStatus() == COMMITTED_TRIANGLE_HIT && (sky || seen.CommittedRayT() < 0.99 * t_game))
+      Count(kAsSeenAt);
+  }
   if (suspect && Hash(id.y * samples_x + id.x + 0x9E3779B9u) % kSuspectEvery == 0) {
     uint n;
     Stats.InterlockedAdd(stats_offset + kSuspectsAt, 1, n);
     if (n < kSuspects) Stats.Store(stats_offset + kSuspectsAt + 4 + 4 * n, query.CommittedInstanceIndex());
+    if (n < kPlaced) {
+      const uint at = stats_offset + kPlacedAt + kPlacedBytes * n;
+      const float3 met = ray.Origin + ray.Direction * t_ours;
+      const float3x4 to_world = query.CommittedObjectToWorld3x4();
+      const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;  // translated world = world + this
+      Stats.Store4(at, uint4(query.CommittedInstanceIndex(), asuint(t_ours),
+                             query.CommittedPrimitiveIndex() | (behind ? 0x80000000u : 0u),
+                             query.CommittedInstanceID()));
+      Stats.Store3(at + 16, asuint(mul(query.CommittedWorldToObject3x4(), float4(met, 1))));
+      Stats.Store3(at + 28, asuint(met - pre));
+      Stats.Store3(at + 40, asuint(camera - pre));
+      Stats.Store3(at + 52, asuint(float3(to_world[0][3], to_world[1][3], to_world[2][3]) - pre));
+      Stats.Store3(at + 64, asuint(float3(to_world[0][0], to_world[1][0], to_world[2][0])));
+      Stats.Store3(at + 76, asuint(float3(to_world[0][1], to_world[1][1], to_world[2][1])));
+      Stats.Store3(at + 88, asuint(float3(to_world[0][2], to_world[1][2], to_world[2][2])));
+    }
   }
   if (image_offset != 0xFFFFFFFFu) {
     float t_casters = -1.0;  // what casts is a part of the scene: where the whole meets nothing, so does it

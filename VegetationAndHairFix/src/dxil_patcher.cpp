@@ -57,7 +57,9 @@ struct Block {
   std::vector<std::string> preds;
 };
 
-bool IsIdentChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '$'; }
+bool IsIdentChar(char c) {
+  return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '$';
+}
 
 std::string_view Trim(std::string_view s) {
   while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
@@ -148,28 +150,6 @@ std::string FloatLiteral(float value) {
 }
 
 }  // namespace
-
-bool ContainsName(const void* code, size_t size, std::string_view name) {
-  // LLVM bitcode writes a string's characters as 8-bit fields starting at any bit, least significant bit
-  // first. Starting at bit `shift` of byte q, a name of n characters fills the high bits of byte q, all of
-  // bytes q+1 .. q+n-1 and, for a non-zero shift, the low bits of byte q+n.
-  const auto* data = static_cast<const uint8_t*>(code);
-  const auto* text = reinterpret_cast<const uint8_t*>(name.data());
-  const size_t n = name.size();
-  if (n < 2 || size <= n) return false;
-  std::vector<uint8_t> middle(n - 1);
-  for (int shift = 0; shift < 8; ++shift) {
-    for (size_t k = 1; k < n; ++k)
-      middle[k - 1] = static_cast<uint8_t>(text[k] << shift | (shift != 0 ? text[k - 1] >> (8 - shift) : 0));
-    const int first = text[0] & (0xFF >> shift);
-    const int last = shift != 0 ? text[n - 1] >> (8 - shift) : 0;
-    const uint8_t* end = data + size - (shift != 0 ? 1 : 0);
-    for (const uint8_t* p = data + 1; (p = std::search(p, end, middle.begin(), middle.end())) != end; ++p) {
-      if ((p[-1] >> shift) == first && (shift == 0 || (p[n - 1] & ((1 << shift) - 1)) == last)) return true;
-    }
-  }
-  return false;
-}
 
 namespace {
 
@@ -316,7 +296,8 @@ std::vector<DitherTest> FindDitherTests(const ParsedFunction& f) {
   for (const auto& inst : f.instructions) {
     if (inst.name.empty() || inst.rhs.rfind(kExtractPrefix, 0) != 0) continue;
     const auto args = SplitArgs(std::string_view(inst.rhs).substr(kExtractPrefix.size()));
-    if (args.size() == 2 && noise_loads.count(std::string(args[0]))) noise_channels[inst.name] = std::atoi(std::string(args[1]).c_str());
+    if (args.size() == 2 && noise_loads.count(std::string(args[0])))
+      noise_channels[inst.name] = std::atoi(std::string(args[1]).c_str());
   }
 
   // 3. Thresholds: %m = fmul %noise, 255/256 ; %t = fadd %m, 1/512.
@@ -325,8 +306,10 @@ std::vector<DitherTest> FindDitherTests(const ParsedFunction& f) {
     const auto& inst = f.instructions[i];
     std::string_view opcode, a, b;
     if (inst.name.empty() || !ParseBinary(inst.rhs, &opcode, &a, &b) || opcode != "fmul") continue;
-    if (b == kNoiseScale && noise_channels.count(std::string(a))) scaled[inst.name] = {i, 0, noise_channels[std::string(a)], false};
-    if (a == kNoiseScale && noise_channels.count(std::string(b))) scaled[inst.name] = {i, 0, noise_channels[std::string(b)], false};
+    if (b == kNoiseScale && noise_channels.count(std::string(a)))
+      scaled[inst.name] = {i, 0, noise_channels[std::string(a)], false};
+    if (a == kNoiseScale && noise_channels.count(std::string(b)))
+      scaled[inst.name] = {i, 0, noise_channels[std::string(b)], false};
   }
 
   std::vector<DitherTest> tests;
@@ -546,7 +529,8 @@ bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std:
     position_id = std::atoi(line.c_str() + open + 6);
     position_line = i;
   }
-  if (position_line == SIZE_MAX || !MarkInputComponentUsed(f.lines, position_line, 2)) return fail("no usable SV_Position input");
+  if (position_line == SIZE_MAX || !MarkInputComponentUsed(f.lines, position_line, 2))
+    return fail("no usable SV_Position input");
 
   // SV_Target0..3 are the first outputs (scene colour, GBufferA, GBufferB, GBufferC = base colour): check the
   // signature table in the header comment.
@@ -556,7 +540,8 @@ bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std:
     for (int t = 0; t < 4 && i + 4 + t < f.lines.size(); ++t) {
       const std::string_view row = f.lines[i + 4 + t];  // after the blank, header and separator lines
       const auto words = Words(row.substr(std::min<size_t>(1, row.size())));
-      if (words.size() >= 3 && words[0] == "SV_Target" && words[1] == std::to_string(t) && words[2] == "xyzw") ++targets;
+      if (words.size() >= 3 && words[0] == "SV_Target" && words[1] == std::to_string(t) && words[2] == "xyzw")
+        ++targets;
     }
     break;
   }
@@ -577,9 +562,12 @@ bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std:
   for (const auto& inst : f.instructions) {
     if (inst.rhs.rfind(kStoreCall, 0) != 0) continue;
     // i32 5, i32 <output>, i32 <row>, i8 <component>, float <value>
-    const std::string_view inner = std::string_view(inst.rhs).substr(kStoreCall.size(), inst.rhs.rfind(')') - kStoreCall.size());
+    const std::string_view inner =
+        std::string_view(inst.rhs).substr(kStoreCall.size(), inst.rhs.rfind(')') - kStoreCall.size());
     const auto args = SplitArgs(inner);
-    if (args.size() != 5 || args[1].rfind("i32 ", 0) != 0 || args[3].rfind("i8 ", 0) != 0 || args[4].rfind("float ", 0) != 0) continue;
+    if (args.size() != 5 || args[1].rfind("i32 ", 0) != 0 || args[3].rfind("i8 ", 0) != 0 ||
+        args[4].rfind("float ", 0) != 0)
+      continue;
     const int output = std::atoi(std::string(args[1].substr(4)).c_str());
     const int component = std::atoi(std::string(args[3].substr(3)).c_str());
     if (output < 0 || output > 3) continue;
@@ -606,11 +594,13 @@ bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std:
     auto it = f.defs.find(value);
     if (it == f.defs.end()) return fail("unknown base colour value");
     const Instruction& def = f.instructions[it->second];
-    if (def.line > first_store || !dom[first_store_block][def.block]) return fail("base colour computed after the stores");
+    if (def.line > first_store || !dom[first_store_block][def.block])
+      return fail("base colour computed after the stores");
   }
   const std::string albedo[3] = {stores[3][0].value, stores[3][1].value, stores[3][2].value};
   // An unlit material writes no base colour (its colour is emissive, in SV_Target0): its fringe would come out black.
-  if (albedo[0] == albedo[1] && albedo[1] == albedo[2] && albedo[0] == FloatLiteral(0.0f)) return fail("unlit material");
+  if (albedo[0] == albedo[1] && albedo[1] == albedo[2] && albedo[0] == FloatLiteral(0.0f))
+    return fail("unlit material");
   const std::string values[4][4] = {
       {"%vf.r", "%vf.g", "%vf.b", "%vf.w"},
       {albedo[0], albedo[1], albedo[2], "%vf.r"},
@@ -635,7 +625,8 @@ bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std:
   constexpr float kFadeWidth = 0.1f;
   const std::string a = alpha_here;
   std::vector<std::string> computed = {
-      "  %vf.z = call float @dx.op.loadInput.f32(i32 4, i32 " + std::to_string(position_id) + ", i32 0, i8 2, i32 undef)",
+      "  %vf.z = call float @dx.op.loadInput.f32(i32 4, i32 " + std::to_string(position_id) +
+          ", i32 0, i8 2, i32 undef)",
       "  %vf.core = fcmp fast oge float " + a + ", " + FloatLiteral(core),
       "  %vf.r = select i1 %vf.core, float " + FloatLiteral(1.0f) + ", float " + FloatLiteral(0.0f),
       "  %vf.g = select i1 %vf.core, float " + FloatLiteral(0.0f) + ", float %vf.z",
@@ -685,8 +676,8 @@ bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std:
   return true;
 }
 
-PatchResult DxilPatcher::Patch(const void* code, size_t size, const PatchOptions& options, std::vector<uint8_t>* patched,
-                               PatchStats* stats, std::string* error) const {
+PatchResult DxilPatcher::Patch(const void* code, size_t size, const PatchOptions& options,
+                               std::vector<uint8_t>* patched, PatchStats* stats, std::string* error) const {
   std::string text;
   if (!dxc_.Disassemble(code, size, &text, error)) return PatchResult::kFailed;
   if (!PatchDisassembly(text, options, stats)) return PatchResult::kNotApplicable;
@@ -694,8 +685,8 @@ PatchResult DxilPatcher::Patch(const void* code, size_t size, const PatchOptions
   return PatchResult::kPatched;
 }
 
-PatchResult DxilPatcher::MakeFringe(const void* code, size_t size, const FringeOptions& options, std::vector<uint8_t>* fringe,
-                                    std::string* error) const {
+PatchResult DxilPatcher::MakeFringe(const void* code, size_t size, const FringeOptions& options,
+                                    std::vector<uint8_t>* fringe, std::string* error) const {
   std::string text;
   if (!dxc_.Disassemble(code, size, &text, error)) return PatchResult::kFailed;
   if (!MakeFringeDisassembly(text, options, error)) return PatchResult::kNotApplicable;

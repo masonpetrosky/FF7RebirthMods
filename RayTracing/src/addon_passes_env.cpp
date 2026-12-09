@@ -1,6 +1,8 @@
 // Environment capture dispatches, water reflections, and command-list dispatch/lifecycle hooks.
 // SPDX-License-Identifier: MIT
 
+#include <cmath>
+
 #include "addon_passes_internal.hpp"
 #include "compute.hpp"
 #include "gpu_crash.hpp"
@@ -98,6 +100,17 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
       depth.srv_format = srv;
       depth.view = Address(data.graphics.buffers[param].range);
       depth.globals = game.globals;
+      // MassiveEnvironmentOrigin ($Globals' first row), read now for the scenes: once the game stops drawing the
+      // world its buffer is written over (2026-12-08, Queen's Blood: the scenery then landed anywhere).
+      uint32_t globals_param = 0;
+      float origin[4] = {};
+      if (layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::mesh, 0, 0, &globals_param) &&
+          globals_param < data.graphics.buffers.size() &&
+          ReadUploaded(data, data.graphics.buffers[globals_param].range, sizeof(origin), origin) &&
+          std::abs(origin[0]) <= 1e8f && std::abs(origin[1]) <= 1e8f && std::abs(origin[2]) <= 1e8f) {  // no NaN
+        memcpy(depth.origin, origin, sizeof(depth.origin));
+        depth.origin_read = true;
+      }
       ViewIdentityOf(data, data.graphics.buffers[param].range);
       depth.view_key = data.view_key;
       depth.view_frame = data.view_frame;
@@ -141,6 +154,45 @@ void AtMaskedDispatch(command_list* cmd_list, CommandListData& data) {
     return;
   }
   g_manager.AtMaskedDispatch(&data.work, game, heap);
+}
+
+// Before a compute dispatch of the game's: the surveys and captures of the list's mesh pass dispatches kept so far
+// (base pass, shadow mesh, masked prepass, the base pass's materials), then the game's compute state back for its
+// dispatch. The game fills a view's work lists, counts and offsets with compute dispatches of its own, a frame's
+// shadow batches all into the same buffers and count slots (frame 8775: twelve fills of one work list, and batches
+// that dispatch nothing), so nothing kept may wait past the next one. 2026-12-09: replayed at the list's close, an
+// earlier batch's tables were read with the last batch's work list, and the GPU faulted on what its entries named
+// (lists of 8 and 18 shadow batches). Any compute dispatch counts, not only the chains we know: the shadow views' own
+// chains are pipelines we do not recognize. Graphics state is not touched, so the pipeline another part bound in
+// place of the game's for the mesh dispatch itself (the vegetation fix's clones) stands.
+void ReplayKept(command_list* cmd_list, CommandListData& data) {
+  ff7rt::capture::ListWork& work = data.work;
+  if (work.bases.empty() && work.masked.empty() && work.materials.empty()) return;
+  const Timer timer(kCbEnvironment);
+  std::string why;
+  if (!CanRestoreSet(data.compute, &why)) {
+    g_manager.DropKept(&work);
+    NoteSkip(g_skipped_restore, why);
+    return;
+  }
+  // The heaps the game has bound: those its compute tables lie in (its dispatch reads through them).
+  device* dev = cmd_list->get_device();
+  ID3D12DescriptorHeap* heaps[4] = {};
+  size_t count = 0;
+  for (const descriptor_table& table : data.compute.tables) {
+    ID3D12DescriptorHeap* heap = HeapOfCached(dev, data, table.handle);
+    bool known = heap == nullptr;
+    for (size_t i = 0; i < count; ++i) known = known || heaps[i] == heap;
+    if (!known && count < 4) heaps[count++] = heap;
+  }
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  Mark(list, Marker::kReplay);
+  if (g_manager.ReplayKept(list, &work, heaps, count)) {
+    RestoreCompute(list, data.compute);
+    list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
+    ++g_replays;
+  }
+  Mark(list, Marker::kBackToGame);
 }
 
 bool IsChain(ff7rt::PassKind kind) {
@@ -406,6 +458,7 @@ void STDMETHODCALLTYPE HookedExecuteIndirect(ID3D12GraphicsCommandList* self, ID
 bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
+  ReplayKept(cmd_list, *data);
   if (data->current.ao_reader && data->ao_pending) AtAoReader(cmd_list, *data, true);
   if (data->current.sample_gi) return AtSampleGi(cmd_list, *data, x, y, z);
   if (data->current.composite && (data->reflections_pending || data->direct_pending)) {
@@ -459,6 +512,8 @@ bool OnDispatchMesh(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) 
 bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource, uint64_t, uint32_t, uint32_t) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
+  if (type == indirect_command::dispatch || (type == indirect_command::unknown && IsChain(data->current.pass)))
+    ReplayKept(cmd_list, *data);
   if (data->current.water && type != indirect_command::dispatch && g_orig_execute_indirect != nullptr) {
     // Let ReShade call native ExecuteIndirect so HookedExecuteIndirect gets the exact CommandSignature & CountBuffer.
     t_water_indirect = {true, cmd_list, data};
@@ -487,15 +542,15 @@ bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, res
   return false;
 }
 
-// Just before the game closes the command list: the base pass surveys, cuts and readback copies. Nothing of the
-// game's follows in this list, so nothing needs putting back.
+// Just before the game closes the command list: the mesh pass surveys still kept (no compute dispatch of the game's
+// followed their dispatches: ReplayKept), cuts and readback copies. Nothing of the game's follows in this list, so
+// nothing needs putting back.
 void OnCloseCommandList(command_list* cmd_list) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   // Lists with our work: readbacks, base pass or masked prepass dispatches (the masked prepass runs in lists of its
   // own, with no base pass) and their materials, or the check frame's draws.
   if (data == nullptr || !data->usable ||
-      (data->work.records.empty() && data->work.bases.empty() && data->work.masked.empty() &&
-       data->work.materials.empty() && data->work.draws.empty()))
+      (data->work.records.empty() && !data->work.mesh_pass && data->work.draws.empty()))
     return;
   const Timer timer(kCbClose);
   Mark(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), Marker::kClose);

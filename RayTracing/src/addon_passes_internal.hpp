@@ -32,9 +32,19 @@ void AtComposite(command_list* cmd_list, CommandListData& data);
 // In addon_passes_lights.cpp.
 void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch);
 void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address, uint32_t* count,
-                 D3D12_GPU_VIRTUAL_ADDRESS* remap_address = nullptr, uint32_t* prev_count = nullptr);
+                 D3D12_GPU_VIRTUAL_ADDRESS* remap_address = nullptr, uint32_t* prev_count = nullptr,
+                 bool camera_cut = false);
 bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::screen::DrawCall& draw,
                     bool* suppress_draw);
 bool SkipShadow(command_list* cmd_list, CommandListData& data);
+// The game's subsurface recombine draw: the draw issued here, then Ray Reconstruction's subsurface guide made from
+// its inputs and its output (sss_guide.hpp). False when the guide is not wanted or cannot be made at this draw: the
+// caller lets the game's draw through.
+bool AtSubsurfaceDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue_draw)(void*), void* ctx);
+template <typename IssueDraw>
+inline bool AtSubsurfaceDraw(command_list* cmd_list, CommandListData& data, IssueDraw&& issue_draw) {
+  auto fn = [](void* p) { (*static_cast<std::remove_reference_t<IssueDraw>*>(p))(); };
+  return AtSubsurfaceDrawImpl(cmd_list, data, fn, &issue_draw);
+}
 
 }  // namespace ff7rt::addon

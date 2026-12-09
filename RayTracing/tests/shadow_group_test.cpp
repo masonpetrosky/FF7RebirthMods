@@ -47,8 +47,8 @@ constexpr uint64_t kGroup = 0x68c782537974d84cull;
 struct Phase {
   ff7rt::capture::Manager manager;
   std::unique_ptr<ff7rt::test::FakeFrames> frames;
-  int uv_less = -1;         // the last Capture line's "UV-less in use"
-  uint64_t uv_rebuilds = 0;  // summed over the Capture lines' "rebuilt for their UVs"
+  int uv_less = -1;                      // the last Capture line's "UV-less in use"
+  uint64_t uv_rebuilds = 0;              // summed over the Capture lines' "rebuilt for their UVs"
   std::vector<std::string> stuck_lines;  // the lines of groups waiting longer than StuckFrames
   // The group at the last frame it was building its first generation (waited: there was such a frame).
   ff7rt::capture::Manager::GroupView waiting;
@@ -141,10 +141,11 @@ int main(int argc, char** argv) {
   const std::vector<ff7rt::test::CpuMesh> cut = ff7rt::test::CpuCut(d);
   uint64_t triangles = 0;
   for (const auto& m : cut) triangles += m.triangles;
-  std::printf("group 77104: %zu prefabs, %u meshes, %llu triangles in its cut; the shadow pass's element %u, with "
-              "texture coordinates: %s\n",
-              d.prefabs.size(), d.meshes(), static_cast<unsigned long long>(triangles),
-              d.elements[kS], d.texcoords.empty() ? "no" : "yes");
+  std::printf(
+      "group 77104: %zu prefabs, %u meshes, %llu triangles in its cut; the shadow pass's element %u, with "
+      "texture coordinates: %s\n",
+      d.prefabs.size(), d.meshes(), static_cast<unsigned long long>(triangles), d.elements[kS],
+      d.texcoords.empty() ? "no" : "yes");
   check(!d.texcoords.empty(), "the shadow pass binds no texture coordinates for the group");
 
   // A. With the texture coordinates, and the shadow pass's own group origins all zero (as some shadow view gave two
@@ -181,7 +182,8 @@ int main(int argc, char** argv) {
     game.bindings[kS].texcoords = false;
     const bool built = b.frames->RunUntil([&]() { return b.manager.Ready(kGroup); }, 400, "B: the group built UV-less");
     // Its decode waited StuckFrames (40) in its stage before the shadow pass without UVs was offered it.
-    check(!built || b.frames->frame > 40, "B: built after " + std::to_string(b.frames->frame) + " frames, before "
+    check(!built || b.frames->frame > 40, "B: built after " + std::to_string(b.frames->frame) +
+                                              " frames, before "
                                               "StuckFrames could pass");
     // While it waited: the shadow mesh pass found it lately, the base pass never (this fake game has none); and the
     // line of waiting groups gives, for the group it details (the first waiting, which may be another of the chain's),
@@ -207,9 +209,8 @@ int main(int argc, char** argv) {
     check(!b.stuck_lines.empty() && formatted == b.stuck_lines.size(),
           "B: " + std::to_string(b.stuck_lines.size() - formatted) + " of " + std::to_string(b.stuck_lines.size()) +
               " lines of waiting groups do not give how long ago each pass found the group (the base pass never)" +
-              (b.stuck_lines.empty()
-                   ? std::string()
-                   : ": " + b.stuck_lines.front().substr(b.stuck_lines.front().find("The first:"))));
+              (b.stuck_lines.empty() ? std::string()
+                                     : ": " + b.stuck_lines.front().substr(b.stuck_lines.front().find("The first:"))));
     if (built) {
       std::printf("B: built UV-less after %d frames\n", b.frames->frame);
       std::vector<uint64_t> stored;
@@ -244,6 +245,61 @@ int main(int argc, char** argv) {
     game.bindings[kS].texcoords = true;
   }
 
+  // D. The game fills a frame's shadow batches' work list and counts anew before each batch, all into the same
+  // buffers (frame 8775: twelve fills of one work list), so a survey kept to its list's close reads the last fill
+  // through an earlier batch's tables (2026-12-09: the GPU faulted on what such entries named). Here the batch's count
+  // is zeroed after its dispatch, as the next batch's chain writes it. Kept to the close, the survey reads the zero
+  // and never finds the group; handed over before the game's compute dispatch (Manager::ReplayKept, as the add-on
+  // does) it reads the batch's own, and the group builds as in A.
+  {
+    ID3D12Resource* counts = game.MakeWritable(gpu, PassKind::kShadowMesh, 1);
+    const ff7rt::test::FakeView* count_view = game.View(PassKind::kShadowMesh, 1, 0);
+    check(counts != nullptr && count_view != nullptr, "D: the shadow pass has no count buffer to fill anew");
+    if (counts != nullptr && count_view != nullptr) {
+      const uint32_t bytes = count_view->count * 4;
+      ID3D12Resource* zeros = gpu.Upload(std::vector<uint8_t>(bytes));
+      ID3D12Resource* own = gpu.Upload(game.ViewBytes(*count_view), bytes);
+      // (The buffer is COMMON at a list's start, and the survey's to read after a fill.)
+      const auto fill = [&](ID3D12GraphicsCommandList* list, ID3D12Resource* from, bool first) {
+        if (!first)
+          ff7rt::compute::Transition(list, counts, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                     D3D12_RESOURCE_STATE_COPY_DEST);
+        list->CopyBufferRegion(counts, 0, from, 0, bytes);
+        ff7rt::compute::Transition(list, counts, D3D12_RESOURCE_STATE_COPY_DEST,
+                                   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      };
+      for (const bool replay : {false, true}) {
+        Phase d;
+        if (!Open(gpu, game, check, argv[2], argv[3], &d)) return 1;
+        game.bindings[kS].texcoords = true;
+        d.frames->replay = replay;
+        d.frames->fills = [&](ID3D12GraphicsCommandList* list) { fill(list, own, true); };
+        d.frames->next_fills = [&](ID3D12GraphicsCommandList* list) { fill(list, zeros, false); };
+        if (replay) {
+          const bool built = d.frames->RunUntil([&]() { return d.manager.Ready(kGroup); }, 300,
+                                                "D: the group built, its survey run before the next fill");
+          check(d.manager.stats().replays_early != 0, "D: no survey ran before the game's compute dispatch");
+          if (built) std::printf("D: surveyed before the next fill, built after %d frames\n", d.frames->frame);
+        } else {
+          for (int i = 0; i < 150 && !d.manager.Ready(kGroup); ++i) d.frames->Run();
+          ff7rt::capture::Manager::GroupView view;
+          const bool known = d.manager.GroupOf(kGroup, &view);
+          check(!d.manager.Ready(kGroup),
+                "D: kept to the close past a fill that empties the batch, the group built "
+                "all the same: the phase tests nothing");
+          check(known && view.found_ago[kS] == ~0ull,
+                "D: kept to the close past the fill, the shadow pass's survey still found the group");
+          std::printf(
+              "D: kept to the close past the next fill, the survey reads that fill: the shadow pass never "
+              "finds the group (%d frames)\n",
+              d.frames->frame);
+        }
+      }
+      zeros->Release();
+      own->Release();
+    }
+  }
+
   // C. A shadow pass drawing groups the chain does not know.
   if (!outside.empty()) {
     ff7rt::test::FakeGame other;
@@ -263,9 +319,10 @@ int main(int argc, char** argv) {
     if (!Open(gpu, other, check, argv[2], argv[3], &c, 60)) return 1;
     for (int i = 0; i < 120; ++i) c.frames->Run();
     const uint64_t shadow_surveys = c.manager.stats().surveys[kS];
-    std::printf("C: the shadow pass draws %zu groups the chain does not know; the capture knows %zu groups (the chain "
-                "%zu); the shadow pass surveyed %llu times in 120 frames\n",
-                named_outside, c.manager.group_count(), chain, static_cast<unsigned long long>(shadow_surveys));
+    std::printf(
+        "C: the shadow pass draws %zu groups the chain does not know; the capture knows %zu groups (the chain "
+        "%zu); the shadow pass surveyed %llu times in 120 frames\n",
+        named_outside, c.manager.group_count(), chain, static_cast<unsigned long long>(shadow_surveys));
     check(named_outside != 0, "C: the shadow pass draws no group outside the chain: the phase tests nothing");
     check(c.manager.group_count() == chain, "C: the capture knows " + std::to_string(c.manager.group_count()) +
                                                 " groups, not the chain's " + std::to_string(chain));

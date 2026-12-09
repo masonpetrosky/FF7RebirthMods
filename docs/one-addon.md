@@ -7,7 +7,9 @@ file name:
 | Export | From | Used by | For |
 |---|---|---|---|
 | `FF7NM_CameraCuts`, `FF7NM_InCameraCut` | NPC Motion | Ray Tracing | the game's camera cuts (the pause menu's stage out of our scene) |
+| `FF7NM_TestCut` | NPC Motion | Ray Tracing | tests: Ray Reconstruction's history started anew (the capture toggle `cut`) |
 | `FF7RT_SpecularHitDistance` | Ray Tracing | NPC Motion | Ray Reconstruction's specular hit distance guide |
+| `FF7RT_SubsurfaceGuide` | Ray Tracing | NPC Motion | Ray Reconstruction's screen-space subsurface scattering guide (the game's skin blur) |
 | `FF7VH_ColorBeforeSoftEdges` | Vegetation and Hair Fix | NPC Motion | Ray Reconstruction's colour before transparency |
 
 Each also loads its own `dxcompiler.dll`, reads its own ini, draws its own overlay tab and takes its own keys, and
@@ -16,7 +18,8 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
 
 ## What becomes one, what stays apart
 
-- **One add-on, five parts:** NPC Motion, Vegetation and Hair Fix, Anisotropic, Frame Limit and Ray Tracing. Each
+- **One add-on, five parts:** NPC Motion, Vegetation and Hair Fix, Anisotropic, Frame Limit and Ray Tracing (a
+  sixth, the Streaming Fix, joined the same way on 2026-12-09: `StreamingFix/`, `ff7r::parts::kStreamingFix`). Each
   part keeps its own folder, sources, tests and docs, and can be switched off in the ini by a key of its own in its
   section (not `Enabled`: NPC Motion and the Vegetation and Hair Fix already read that as their fix on at start, with
   the part loaded and its toggle key working); a part switched off registers no events, so it costs nothing.
@@ -189,6 +192,43 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
      go when its function returns; the worker ended in `FreeLibraryAndExitThread` with a hold of its own, which
      skipped the runtime's letting go and left the DLL loaded through ReShade's unload during start (3c's check 5).
      The part already waits for the worker at the device's destruction.
+   - *Log lines and settings writes off the game's threads* (2026-12-09, `common/background.hpp`): ReShade writes each
+     log line through to the disk before `reshade::log::message` returns, 0.1 ms on an idle disk and 5-15 ms while
+     the game streams. A part's lines written from a render callback were the frame spikes of a run's first seconds
+     (Ray Tracing's "A lamp (N)" lines, up to 256 a session: 21 ms for two of them in one SampleGI callback; the
+     ten-second window's forty lines 2.5-5.3 ms of a present; the `LastSky` settings write 6 ms). `Part::Log` and
+     `Part::SaveIniString` now post their write to the add-on's one `BackgroundQueue`, whose thread writes them in the
+     order posted. The thread lives while a device does: `PartsMain` and `CombinedMain` register `init_device`
+     (`Start`, counted) and `destroy_device` (`Stop`: drains and joins) before any part registers its own, so the
+     thread is gone, and the C runtime's hold of the DLL with it, before ReShade unloads the add-on after its last
+     device; with no thread (before the first device, after the last, a failed start) a job runs in the caller, as
+     before. At the process's end Windows has already ended the thread and the game never destroys its device:
+     `Abandon` detaches without a lock, and the queue is never destroyed. A line's time in the log is its write's, a
+     moment after the call; a crash report waits for the queue (`Flush`). Never call `reshade::log::message` or
+     write the ini from a part directly. *Checks:* `background_test` (order kept, the caller never waits for a slow
+     job, `Flush` and `Stop` drain, counted starts, four posting threads, the caller's thread before `Start` and
+     after `Stop` and `Abandon`; in `tools/check_fast.ps1`); the load trace tests as before; in game the same run of
+     the ship's hall: before 6 and 11 of 4,350 presents late with our SampleGI callback at 8-30 ms in them, after 3
+     of 4,697 late and none with our work standing out, and ReShade.log's unload and reload of the add-on during
+     start as before (no "was not unregistered").
+   - *What a shader answered, remembered* (2026-12-09, `common/dxc.hpp`): three parts look at every pipeline the game
+     makes, on the thread that makes it. Each question to dxcompiler's reflection parsed the container anew (0.7 ms
+     on average on this game's shaders, up to 2 ms): Ray Tracing two or three a new character's or prop's pipeline
+     (2.3 ms of its callback each), NPC Motion three, and the game makes such pipelines in bursts as people come into
+     view (28 in ten seconds, 14 in one frame: 33 ms of a 48 ms present). A DXIL container carries a digest of its
+     own contents, which Direct3D 12 checks, so an answer is kept by digest and question for the whole process
+     (`ContainerDigest`; a no writes nothing to its outputs), `ContainsName`'s searches likewise (one copy now, in
+     `common/`: Ray Tracing's and the Vegetation and Hair Fix's were the same code; the first 64 names asked have a
+     bit a container), and under a `Dxc::Scope` one callback's questions about a shader not seen yet share one parse.
+     Nothing is kept for what has no digest of its own (no "DXBC", another size than its header's, one byte sixteen
+     times: zeros and Direct3D 12's stand-in values). *Checks:*
+     `shader_memory_test` (in `tools/check_fast.ps1`: the search at every bit shift and at a container's ends; the
+     memory's answers against fresh ones on made-up containers and, where RayTracing's captures are, every question
+     on the game's 112 shader containers; a copy at another address; eight threads; one parse a scope), with teeth
+     (two questions made to share a slot: it fails); in game the route of the ship's hall from a fresh start: Ray
+     Tracing's pipeline callback 98 ms over the run before (one present 33 ms), 11 ms after for 66 pipelines (16
+     parses in 6 ms, 210 name searches in 6 ms), the log's "Frame spikes" line now with the pipelines made and a
+     window's most in one present.
    - *Ray Tracing in the root build:* `add_subdirectory(RayTracing)`, its tests left to its own build (`FF7RT_TESTS`,
      on only when it is built alone; its `reflect_test` and NPC Motion's share a name). DXC for its shaders from
      `tools/fetch_dxc.ps1` (the pinned release into `third_party/dxc/release/`, git-ignored, which packaging takes

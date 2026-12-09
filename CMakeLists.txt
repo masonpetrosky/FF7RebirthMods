@@ -11,6 +11,7 @@ add_subdirectory(Anisotropic)
 add_subdirectory(FrameLimit)
 add_subdirectory(NpcMotion)
 add_subdirectory(RayTracing)
+add_subdirectory(StreamingFix)
 add_subdirectory(VegetationAndHairFix)
 add_subdirectory(Combined)
 

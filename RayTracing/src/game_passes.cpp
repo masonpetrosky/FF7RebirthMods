@@ -2,14 +2,13 @@
 
 #include "game_passes.hpp"
 
-#include "lamps.hpp"
-
-#include "view_layout.h"
-
 #include <d3dcommon.h>
 
 #include <iterator>
 #include <string_view>
+
+#include "lamps.hpp"
+#include "view_layout.h"
 
 namespace ff7rt {
 namespace {
@@ -199,14 +198,22 @@ bool Matches(const ff7r::Dxc& reflection, const void* code, size_t size, const K
 
 const char* PassName(PassKind kind) {
   switch (kind) {
-    case PassKind::kCulling: return "culling";
-    case PassKind::kLod: return "LOD";
-    case PassKind::kMeshlet: return "meshlet";
-    case PassKind::kBase: return "base";
-    case PassKind::kMasked: return "masked prepass";
-    case PassKind::kAlbedo: return "albedo";
-    case PassKind::kShadowMesh: return "shadow mesh";
-    default: return "none";
+    case PassKind::kCulling:
+      return "culling";
+    case PassKind::kLod:
+      return "LOD";
+    case PassKind::kMeshlet:
+      return "meshlet";
+    case PassKind::kBase:
+      return "base";
+    case PassKind::kMasked:
+      return "masked prepass";
+    case PassKind::kAlbedo:
+      return "albedo";
+    case PassKind::kShadowMesh:
+      return "shadow mesh";
+    default:
+      return "none";
   }
 }
 
@@ -306,6 +313,7 @@ bool ViewLayoutMatches(const ff7r::Dxc& reflection, const void* code, size_t siz
       {kViewTemporalAAJitter, "View_TemporalAAJitter", FF7RT_VIEW_TEMPORAL_AA_JITTER},
       {kViewPreExposure, "View_PreExposure", FF7RT_VIEW_PRE_EXPOSURE},
       {kViewTranslatedWorldToClip, "View_TranslatedWorldToClip", FF7RT_VIEW_TRANSLATED_WORLD_TO_CLIP},
+      {kViewCameraCut, "View_CameraCut", FF7RT_VIEW_CAMERA_CUT},
   };
   const char* names[std::size(kMembers)];
   uint32_t wanted[std::size(kMembers)];

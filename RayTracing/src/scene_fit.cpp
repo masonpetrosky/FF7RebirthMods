@@ -21,7 +21,7 @@ ID3D12RootSignature* g_root = nullptr;
 ID3D12PipelineState* g_pipeline = nullptr;
 ID3D12Resource* g_buffer = nullptr;
 ID3D12Resource* g_readback = nullptr;
-ID3D12Resource* g_predicate = nullptr;       // the verdict's copy (its first word; the second stays 0), at rest in COMMON
+ID3D12Resource* g_predicate = nullptr;  // the verdict's copy (its first word; the second stays 0), at rest in COMMON
 ID3D12Resource* g_prev_predicate = nullptr;  // verdict prior to latest Record() (what AtLightingDraw predicated on)
 const uint8_t* g_mapped = nullptr;
 std::atomic<uint64_t> g_records{0};
@@ -48,8 +48,8 @@ bool Initialize(ID3D12Device* device, std::string* error) {
                                    D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
   g_predicate = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, 8, D3D12_RESOURCE_FLAG_NONE,
                                     D3D12_RESOURCE_STATE_COMMON);  // zeroed when made: fits until judged
-  g_prev_predicate = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, 8, D3D12_RESOURCE_FLAG_NONE,
-                                         D3D12_RESOURCE_STATE_COMMON);
+  g_prev_predicate =
+      compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, 8, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
   void* mapped = nullptr;
   if (g_buffer == nullptr || g_readback == nullptr || g_predicate == nullptr || g_prev_predicate == nullptr ||
       FAILED(g_readback->Map(0, nullptr, &mapped)) || mapped == nullptr) {
@@ -80,10 +80,16 @@ void Shutdown() {
   g_buffer = g_readback = g_predicate = g_prev_predicate = nullptr;
 }
 
-bool ready() { return g_pipeline != nullptr && g_buffer != nullptr && g_mapped != nullptr; }
+bool ready() {
+  return g_pipeline != nullptr && g_buffer != nullptr && g_mapped != nullptr;
+}
 
-D3D12_GPU_VIRTUAL_ADDRESS Address() { return g_buffer != nullptr ? g_buffer->GetGPUVirtualAddress() : 0; }
-ID3D12Resource* Buffer() { return g_buffer; }
+D3D12_GPU_VIRTUAL_ADDRESS Address() {
+  return g_buffer != nullptr ? g_buffer->GetGPUVirtualAddress() : 0;
+}
+ID3D12Resource* Buffer() {
+  return g_buffer;
+}
 
 void Record(ID3D12GraphicsCommandList* list, const Inputs& in) {
   if (!ready() || in.depth.ptr == 0 || in.view == 0 || in.tlas == 0) return;
@@ -92,8 +98,8 @@ void Record(ID3D12GraphicsCommandList* list, const Inputs& in) {
   const D3D12_GPU_VIRTUAL_ADDRESS views[4] = {in.tlas, in.records, in.uv_soup, in.masks};
   for (UINT i = 0; i < 4; ++i) list->SetComputeRootShaderResourceView(1 + i, views[i]);
   list->SetComputeRootConstantBufferView(5, in.view);
-  const uint32_t constants[6] = {in.alpha_limits[0],          in.alpha_limits[1], in.alpha_limits[2],
-                                 in.environment_instances, in.scene_serial,     in.frame};
+  const uint32_t constants[6] = {in.alpha_limits[0],       in.alpha_limits[1], in.alpha_limits[2],
+                                 in.environment_instances, in.scene_serial,    in.frame};
   list->SetComputeRoot32BitConstants(6, 6, constants, 0);
   list->SetComputeRootUnorderedAccessView(7, g_buffer->GetGPUVirtualAddress());
   compute::UavBarrier(list);  // drain any prior UAV read of g_buffer before FitView writes it
@@ -124,8 +130,9 @@ void BeginPredicate(ID3D12GraphicsCommandList* list, Run run) {
 }
 
 void Predicate(ID3D12GraphicsCommandList* list, Run run) {
-  list->SetPredication(g_predicate, 0,
-                       run == Run::kWhereNotFits ? D3D12_PREDICATION_OP_EQUAL_ZERO : D3D12_PREDICATION_OP_NOT_EQUAL_ZERO);
+  list->SetPredication(
+      g_predicate, 0,
+      run == Run::kWhereNotFits ? D3D12_PREDICATION_OP_EQUAL_ZERO : D3D12_PREDICATION_OP_NOT_EQUAL_ZERO);
 }
 
 void EndPredicate(ID3D12GraphicsCommandList* list) {
@@ -135,8 +142,9 @@ void EndPredicate(ID3D12GraphicsCommandList* list) {
 
 void BeginPrevPredicate(ID3D12GraphicsCommandList* list, Run run) {
   compute::Transition(list, g_prev_predicate, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PREDICATION);
-  list->SetPredication(g_prev_predicate, 0,
-                       run == Run::kWhereNotFits ? D3D12_PREDICATION_OP_EQUAL_ZERO : D3D12_PREDICATION_OP_NOT_EQUAL_ZERO);
+  list->SetPredication(
+      g_prev_predicate, 0,
+      run == Run::kWhereNotFits ? D3D12_PREDICATION_OP_EQUAL_ZERO : D3D12_PREDICATION_OP_NOT_EQUAL_ZERO);
 }
 
 void EndPrevPredicate(ID3D12GraphicsCommandList* list) {
@@ -149,7 +157,7 @@ bool Read(Counts* out) {
   if (g_mapped == nullptr || records < kReadbackSlots) return false;
   uint32_t w[kWords];
   memcpy(w, g_mapped + (records % kReadbackSlots) * kBytes, kBytes);  // the oldest slot
-  *out = {w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]};
+  *out = {w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[kThroughAt], w[kInsideAt]};
   return true;
 }
 
@@ -163,6 +171,7 @@ bool ReadNamed(Named* out) {
   out->serial = w[kSerialAt];
   out->frame = w[kFrameAt];
   memcpy(out->names, w + kNamesAt, sizeof(out->names));
+  memcpy(out->met, w + kMetAt, sizeof(out->met));
   return true;
 }
 

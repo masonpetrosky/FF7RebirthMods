@@ -54,12 +54,9 @@ struct FakeKind {
 };
 // (The LOD pass is optional: the cruise ship's groups whose prefabs have no LOD hierarchy never meet it; the base
 // pass and the shadow mesh pass: a group no base pass draws, Kalm's 77104, drawn by a shadow pass.)
-constexpr FakeKind kFakeKinds[] = {{"culling", PassKind::kCulling, false},
-                                   {"lod", PassKind::kLod, true},
-                                   {"meshlet", PassKind::kMeshlet, false},
-                                   {"base", PassKind::kBase, true},
-                                   {"masked", PassKind::kMasked, true},
-                                   {"albedo", PassKind::kAlbedo, true},
+constexpr FakeKind kFakeKinds[] = {{"culling", PassKind::kCulling, false}, {"lod", PassKind::kLod, true},
+                                   {"meshlet", PassKind::kMeshlet, false}, {"base", PassKind::kBase, true},
+                                   {"masked", PassKind::kMasked, true},    {"albedo", PassKind::kAlbedo, true},
                                    {"shadow", PassKind::kShadowMesh, true}};
 
 struct FakeTexture {
@@ -77,7 +74,7 @@ class FakeGame {
   std::vector<FakeView> views[kPassKinds];
   FakeExpected expected[kPassKinds];
   std::vector<FakeTexture> textures[kPassKinds];
-  bool has[kPassKinds] = {};  // the kind's data was there
+  bool has[kPassKinds] = {};                          // the kind's data was there
   std::map<std::string, std::vector<uint8_t>> bytes;  // per buffer file
 
   // `skip` leaves one view's descriptor uninitialized (kind, resource, element), for the poison check.
@@ -188,7 +185,8 @@ class FakeGame {
   // A second dispatch of `kind` (the masked prepass's or the albedo capture's), as the game draws a group's meshes in
   // several dispatches, each with batches of its own: every batch split in two, its first `first_share` of entries
   // left to bindings[kind] and the rest given to split[kind] (has_split). `offset_stride`: the offsets a batch keeps
-  // (the prepass four, the base pass one). Resources 1 and 2 are the batches' offsets and counts (PassResources' order).
+  // (the prepass four, the base pass one). Resources 1 and 2 are the batches' offsets and counts (PassResources'
+  // order).
   survey::GameBindings split[kPassKinds];
   bool has_split[kPassKinds] = {};
   bool SplitBatches(Gpu& gpu, PassKind kind, uint32_t offset_stride, double first_share = 0.5) {
@@ -227,6 +225,27 @@ class FakeGame {
     split[ki].tables[2] = view_of(rest_counts, at + 3);
     has_split[ki] = true;
     return true;
+  }
+
+  // A single view's bytes in a default-heap buffer of its own, bound in the view's place: one a test's list can write
+  // over between its dispatches, as the game's compute passes fill a batch's work list and counts (the views' own
+  // buffers are upload buffers, written only between frames). COMMON between lists, as the game's are.
+  ID3D12Resource* MakeWritable(Gpu& gpu, PassKind kind, uint32_t resource) {
+    const int ki = static_cast<int>(kind);
+    const FakeView* v = View(kind, resource, 0);
+    uint32_t at = 0;
+    if (!has[ki] || v == nullptr || (v->type != "u32" && v->type != "u32x2") || !arena.Take(1, &at)) return nullptr;
+    const uint32_t size = FakeElementSize(v->type);
+    ID3D12Resource* buffer = gpu.Default(ViewBytes(*v), size_t{v->count} * size);
+    keep_.push_back(buffer);
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+    srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Format = size == 8 ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32_UINT;
+    srv.Buffer.NumElements = v->count;
+    gpu.device->CreateShaderResourceView(buffer, &srv, arena.Cpu(at));
+    bindings[ki].tables[resource] = arena.Gpu(at);
+    return buffer;
   }
 
   // A view by kind, resource and element, or null.

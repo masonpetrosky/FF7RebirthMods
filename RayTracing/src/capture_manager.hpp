@@ -57,6 +57,10 @@ struct DepthInfo {
   D3D12_GPU_VIRTUAL_ADDRESS view = 0, globals = 0;  // View (b1) and $Globals (b0)
   uint64_t view_key = 0;                            // 0 = unread
   uint32_t view_frame = 0xFFFFFFFFu;
+  // $Globals' MassiveEnvironmentOrigin read on the CPU as the dispatch is recorded (origin_read), for the scenes: the
+  // game's buffer is single-frame memory, written over once the game stops drawing the world (a Queen's Blood match).
+  float origin[3] = {};
+  bool origin_read = false;
 };
 
 struct DrawRecord {
@@ -72,6 +76,7 @@ struct DrawRecord {
   bool casts = true;    // drawn in the game's shadow maps
   bool shadow = false;  // recorded from a shadow depth pass
   bool masked = false;
+  bool may_mask = false;  // its pipeline binds a mask and UVs (a material that may cut itself out)
   D3D12_GPU_DESCRIPTOR_HANDLE mask = {};
   uint64_t section = 0;
   static constexpr uint32_t kNoStage = 0xFFFFFFFFu;
@@ -93,9 +98,12 @@ struct ListWork {
   enum class State : uint8_t { kCommon, kUav, kRead, kReadPixel, kCopySource, kCopyDest };
   std::vector<uint32_t> records;
   std::vector<std::pair<uint32_t, uint8_t>> timings;
+  // The list's mesh pass dispatches whose surveys are still to run, with the bindings the game gave them: base pass
+  // and shadow mesh, masked prepass, base pass materials (Manager::ReplayKept).
   std::vector<Base> bases;
   std::vector<Base> masked;
   std::vector<Base> materials;
+  bool mesh_pass = false;  // one was kept in this list (its close has our work, whatever ran before it)
   std::vector<DrawRecord> draws;
   std::vector<StageMask> stage_masks;
   DepthInfo depth;
@@ -103,6 +111,10 @@ struct ListWork {
   uint32_t draw_first = 0, draw_count = 0, draw_view_frame = 0xFFFFFFFFu;
   uint64_t draw_view_key = 0;
   uint64_t kept_serial = 0;
+  // Its draws before its own light draw, staged and kept there for that draw's batch (Manager::AtLightDraw, once a
+  // list): their serial and view.
+  uint64_t light_serial = 0, light_view_key = 0;
+  uint32_t light_view_frame = 0xFFFFFFFFu;
   bool check_sampled = false;
   uint32_t pass_timing = 0xFFFFFFFFu;
   uint8_t pass_kind = 0;
@@ -127,7 +139,8 @@ struct ListWork {
     *this = std::move(fresh);
   }
   bool HasWork() const {
-    return !records.empty() || draw_count != 0 || kept_serial != 0 || depth.globals != 0 || check_sampled;
+    return !records.empty() || draw_count != 0 || kept_serial != 0 || light_serial != 0 || depth.globals != 0 ||
+           check_sampled;
   }
 };
 
@@ -138,6 +151,10 @@ struct CheckResult {
   uint32_t samples = 0, sky_both = 0, sky_ours_hit = 0, game_hit_ours_missed = 0, within = 0, farther = 0, nearer = 0;
   uint32_t bins[64] = {};
   uint32_t alpha_out_of_range = 0;
+  // Of ours nearer or hitting the sky: those on a one-sided face met from behind (the game's rasterizer culls it), and
+  // those that stay nearer or on the sky seen as the game shows (depth_check.hlsl: past culled faces and the
+  // characters and props the game hides around its camera; what the fit's judgement counts).
+  uint32_t behind = 0, as_seen = 0;
   uint32_t samples_x = 0, samples_y = 0;
   std::vector<float> image;
   uint32_t groups = 0, instances = 0, draw_instances = 0;
@@ -170,7 +187,19 @@ class Manager {
     kDirectLight,
     kTimingKinds
   };
-  enum CpuKind : uint8_t { kCpuClose, kCpuDraws, kCpuLight, kCpuSubmit, kCpuPresent, kCpuKinds };
+  // (The last four: AtLightDraw's wait for the lock, then its steps under it, which kCpuLight holds too.)
+  enum CpuKind : uint8_t {
+    kCpuClose,
+    kCpuDraws,
+    kCpuLight,
+    kCpuSubmit,
+    kCpuPresent,
+    kCpuLightWait,
+    kCpuLightOwn,
+    kCpuLightBatch,
+    kCpuLightScene,
+    kCpuKinds
+  };
   static constexpr uint32_t kMaxDrawsPerList = 4096;
   static constexpr uint32_t kSceneDrawSlots = 4096;
 
@@ -203,6 +232,16 @@ class Manager {
                       const DepthInfo& depth);
   void AtMaskedDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap);
   void AtAlbedoDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap);
+  // Before a compute dispatch of the game's in a list with mesh pass dispatches kept: their surveys and captures now,
+  // while the buffers they read are still theirs (the game fills a view's work lists, counts and offsets with compute
+  // dispatches, a frame's shadow batches all into the same buffers: 2026-12-09, replayed at the close an earlier
+  // batch's tables were read with the last batch's work list, and the GPU faulted on what its entries named). `heaps`
+  // are the descriptor heaps the game has bound, which stay: a kept dispatch of another heap is dropped. True when
+  // anything was recorded (the caller puts the game's compute state back).
+  bool ReplayKept(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12DescriptorHeap* const* heaps, size_t count);
+  // ... or, when the game's compute state could not be put back after them, the kept dispatches dropped: surveyed
+  // later they would read buffers the game has filled anew.
+  void DropKept(ListWork* work);
 
   // Records pending surveys/cuts/BLASes/readbacks at list close; ends by returning our buffers to COMMON.
   void AtClose(ID3D12GraphicsCommandList* list, ListWork* work);
@@ -223,10 +262,14 @@ class Manager {
     uint32_t albedo_tile_count = 0;
   };
   void AlphaLimits(uint32_t limits[3]) const;
+  // `bound_heap`: the shader-visible view heap the game has bound in `list` here, when the caller knows it. The list's
+  // own characters and props of the view, drawn before this point with descriptors in that heap, then join the scene
+  // (the game records a frame with few draws in one list, lighting and all: a Queen's Blood match, 2026-12-08).
   bool AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, uint64_t view_key,
-                   SceneView* scene, std::string* why, TimingKind pass = kSunPass);
+                   SceneView* scene, std::string* why, TimingKind pass = kSunPass,
+                   ID3D12DescriptorHeap* bound_heap = nullptr);
   bool AtGiPass(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, uint64_t view_key,
-                SceneView* scene, std::string* why);
+                SceneView* scene, std::string* why, ID3D12DescriptorHeap* bound_heap = nullptr);
   void NextPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, TimingKind next);
   void BeginPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, TimingKind kind);
   void AtPassDone(ID3D12GraphicsCommandList* list, ListWork* work);
@@ -242,6 +285,10 @@ class Manager {
     uint64_t blas_built = 0, blas_triangles = 0;
     uint64_t groups_new = 0, groups_dropped = 0, checks = 0, check_skipped_touched = 0;
     uint64_t kept_dropped_age = 0, kept_dropped_room = 0;
+    // Mesh pass surveys and captures recorded before a compute dispatch of the game's instead of at their list's
+    // close, and kept dispatches dropped there (another descriptor heap than the game has bound, or the game's compute
+    // state could not be put back).
+    uint64_t replays_early = 0, replays_dropped = 0;
     uint64_t first_builds = 0, rebuilds = 0, rebuilds_done = 0, rebuilds_unchanged = 0;
     uint64_t uv_rebuilds = 0, shadow_decodes = 0;
     uint64_t meshes_finer = 0, meshes_coarser = 0, meshes_unexpected = 0, prefabs_rebuilt = 0, prefabs_reused = 0;
@@ -259,6 +306,8 @@ class Manager {
     uint64_t sections_built = 0, sections_refit = 0, sections_kept = 0, sections_waiting = 0, sections_dropped = 0;
     uint64_t scene_environments = 0, scene_tlases = 0, scene_no_globals = 0, scene_no_tables = 0, late_draw_lists = 0;
     uint64_t scene_draws_over = 0, scene_copies = 0, scenes_counted = 0, scene_groups_left_out = 0;
+    // Scenes built without the environment because no base pass drew it lately; their origin from the game's buffer.
+    uint64_t scene_environment_undrawn = 0, scene_origin_unread = 0;
     uint64_t groups_absent = 0, groups_back = 0, scene_groups_absent = 0, fit_read = 0, fit_names = 0;
     uint64_t camera_cuts = 0, groups_cut = 0;
     uint64_t draws_other_view = 0, sections_pending = 0, sections_prior = 0, checks_sun_scene = 0, checks_own_scene = 0;
@@ -266,6 +315,9 @@ class Manager {
     uint64_t draws_shadow = 0, draws_repeated = 0, draws_noncasting_left_out = 0;
     uint64_t draws_kept = 0, batches_sun = 0, batches_present = 0, batches_check = 0, draw_lists_in_place = 0;
     uint64_t draws_kept_dropped = 0;
+    // Lists whose own draws before their light draw were staged and batched there; draws of such a list left for its
+    // close because their descriptors are in another heap than the one bound at the light draw.
+    uint64_t draw_lists_at_light = 0, draws_other_heap = 0;
     uint64_t draws_staged = 0, stage_bytes = 0, draws_unstaged = 0, bone_rows_learned = 0;
     uint64_t guarded_character_triangles = 0, guarded_prop_triangles = 0, guarded_instances = 0, checks_named = 0;
     uint64_t guarded_control_points = 0, pass_spikes = 0, spike_checks = 0;
@@ -299,6 +351,8 @@ class Manager {
     uint32_t verdict = 0, serial = 0, frame = 0;
     const uint32_t* names = nullptr;
     uint32_t count = 0;
+    // Per row two floats (or none): where on its ray the row's named instance was met, the game's distance there.
+    const float* met = nullptr;
   };
   void NoteFit(const FitJudgement& judgement);
   uint32_t NoteCut();

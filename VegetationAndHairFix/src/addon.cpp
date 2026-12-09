@@ -12,7 +12,6 @@
 
 #define ImTextureID ImU64
 #include <imgui.h>
-#include <reshade.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -24,6 +23,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <reshade.hpp>
 #include <shared_mutex>
 #include <string>
 #include <thread>
@@ -59,7 +59,6 @@ constexpr const char* kDitherKeys[kGroupCount] = {"DitherStrength", "SceneryDith
 // opaque than that are drawn solid; scenery gets a clean alpha test. With soft edges off, characters keep dithering.
 constexpr vegfix::PatchOptions kDefaults[kGroupCount] = {{0.4f, 1.0f}, {0.4f, 0.0f}};
 
-
 struct PipelineInfo {
   uint64_t serial = 0;  // distinguishes a pipeline from a later one that reuses the same handle
   device* dev = nullptr;
@@ -79,7 +78,7 @@ struct Config {
   // scene after lighting instead of being cut away (see soft_edges.hlsl).
   bool soft_edges = true;
   float soft_softness = 0.7f;  // how far below the threshold the blended fringe reaches (0..1 of the threshold)
-  int soft_key = 0;            // virtual-key code that toggles soft edges (with Shift: cycles the debug views), 0 = none
+  int soft_key = 0;  // virtual-key code that toggles soft edges (with Shift: cycles the debug views), 0 = none
   bool dump_shaders = false;
   int toggle_key = 0;  // virtual-key code, 0 = none
   int trace_key = 0;
@@ -107,10 +106,10 @@ std::string g_patcher_error;
 std::atomic<bool> g_patcher_failed{false};  // set after g_patcher_error is written
 
 std::mutex g_patch_mutex;
-std::unordered_map<uint32_t, ShaderCode> g_overrides;  // loose shaders\0xHASH.cso files
+std::unordered_map<uint32_t, ShaderCode> g_overrides;             // loose shaders\0xHASH.cso files
 std::unordered_map<uint32_t, ShaderCode> g_patched[kGroupCount];  // for each group's current options
-std::unordered_set<uint32_t> g_dithered;               // shader hashes known to need patching
-std::unordered_set<uint32_t> g_unpatchable;            // not dithered, or failed to patch
+std::unordered_set<uint32_t> g_dithered;                          // shader hashes known to need patching
+std::unordered_set<uint32_t> g_unpatchable;                       // not dithered, or failed to patch
 std::ofstream g_cache_index;
 std::atomic<size_t> g_patch_failures{0};
 std::atomic<size_t> g_shaders_checked{0};
@@ -127,8 +126,8 @@ struct Source {
 };
 std::shared_mutex g_pipeline_mutex;
 std::unordered_map<uint64_t, PipelineInfo> g_pipelines;  // every graphics pipeline with a pixel shader
-std::unordered_map<uint64_t, Source> g_sources;          // pipelines with a dithered pixel shader, for (re)building clones
-std::unordered_map<uint64_t, pipeline> g_clones;         // original pipeline -> patched clone
+std::unordered_map<uint64_t, Source> g_sources;   // pipelines with a dithered pixel shader, for (re)building clones
+std::unordered_map<uint64_t, pipeline> g_clones;  // original pipeline -> patched clone
 uint64_t g_next_serial = 1;
 std::atomic<size_t> g_source_count[kGroupCount];
 std::atomic<size_t> g_clone_count{0};
@@ -166,10 +165,15 @@ std::atomic<size_t> g_fringe_count{0};
 std::atomic<size_t> g_fringe_failures{0};
 vegfix::SoftEdges* g_soft = nullptr;  // created with the device
 std::string g_soft_error;
-std::atomic<bool> g_coverage_dirty{false};  // fringe drawn since the coverage was last cleared
-std::atomic<uint64_t> g_composite_frame{0};  // the frame of the last composite (or clear)
+std::atomic<bool> g_coverage_dirty{false};                         // fringe drawn since the coverage was last cleared
+std::atomic<uint64_t> g_composite_frame{0};                        // the frame of the last composite (or clear)
 std::atomic<uint32_t> g_fringe_draws{0}, g_fringe_draws_shown{0};  // per frame, for the overlay
 std::atomic<uint32_t> g_composites{0}, g_composites_shown{0};
+// Blends left out because the fog draw's command list had no compute root signature to put back after the blend's
+// passes, since the last line about frames without a blend (SoftEdgesHousekeeping); and the blends made with the scene
+// colour in another state than a render target's, with the last such state.
+std::atomic<uint32_t> g_unblended_no_compute{0};
+std::atomic<uint32_t> g_blends_moved{0}, g_blend_moved_state{0};
 std::atomic<uint32_t> g_soft_debug{0};
 std::atomic<float> g_depth_tolerance{0.03f};
 // The largest G-buffer pass with fringe draws in this frame: the coverage target follows the main view's size.
@@ -221,7 +225,8 @@ uint32_t g_trace_seq = 0;
 std::string g_last_trace_file;
 
 int64_t NowMs() {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
 }
 
 using ff7r::KeyPressed;
@@ -236,7 +241,9 @@ std::string HashName(uint32_t hash) {
 // ---------------------------------------------------------------------------------------------
 // Configuration
 
-std::wstring Widen(const char* s) { return std::wstring(s, s + strlen(s)); }
+std::wstring Widen(const char* s) {
+  return std::wstring(s, s + strlen(s));
+}
 
 std::wstring ReadIniString(const char* key, const wchar_t* fallback) {
   return g_part.ReadIniString(Widen(key).c_str(), fallback);
@@ -258,9 +265,13 @@ float ReadIniFloat(const char* key, float fallback) {
   }
 }
 
-void WriteIni(const char* key, const std::wstring& value) { g_part.WriteIniString(Widen(key).c_str(), value.c_str()); }
+void WriteIni(const char* key, const std::wstring& value) {
+  g_part.WriteIniString(Widen(key).c_str(), value.c_str());
+}
 
-bool HasIniKey(const char* key) { return !ReadIniString(key, L"").empty(); }
+bool HasIniKey(const char* key) {
+  return !ReadIniString(key, L"").empty();
+}
 
 // The add-on was called FF7 Rebirth Hair Fix before 0.2.0 and FF7 Rebirth Vegetation Fix before 0.3.0. The settings
 // of the newer former name found are taken over once.
@@ -279,7 +290,8 @@ void ImportOldSettings(const fs::path& dir) {
   };
   // Hair Fix 0.1.0 had no scenery settings; its one setting applied to everything.
   const bool split = !read_old("SceneryThreshold").empty();
-  const std::pair<const char*, const char*> keys[] = {  // {new key, old key}
+  const std::pair<const char*, const char*> keys[] = {
+      // {new key, old key}
       {"Enabled", "Enabled"},
       {"Threshold", "Threshold"},
       {"DitherStrength", "DitherStrength"},
@@ -305,7 +317,9 @@ void WriteIniFloat(const char* key, float value) {
 }
 
 // Options are stored rounded to 0.01 so the cache does not fill up with near-identical variants.
-float Round2(float value) { return std::round(value * 100.0f) / 100.0f; }
+float Round2(float value) {
+  return std::round(value * 100.0f) / 100.0f;
+}
 
 // The patch a group gets. With soft edges, characters get a plain alpha test at their threshold: the fringe pass
 // adds back what it cuts away.
@@ -327,7 +341,8 @@ void LoadConfig() {
     const vegfix::PatchOptions& fallback = kDefaults[group];
     auto& options = g_config.groups[group];
     options.threshold = Round2(std::clamp(ReadIniFloat(kThresholdKeys[group], fallback.threshold), 0.05f, 0.95f));
-    options.dither_strength = Round2(std::clamp(ReadIniFloat(kDitherKeys[group], fallback.dither_strength), 0.0f, 1.0f));
+    options.dither_strength =
+        Round2(std::clamp(ReadIniFloat(kDitherKeys[group], fallback.dither_strength), 0.0f, 1.0f));
   }
   g_config.soft_edges = ReadIniInt("SoftEdges", 1) != 0;
   g_config.soft_softness = Round2(std::clamp(ReadIniFloat("SoftEdgeSoftness", 0.7f), 0.05f, 1.0f));
@@ -347,7 +362,8 @@ void LoadConfig() {
 ShaderCode ReadFile(const fs::path& path) {
   std::ifstream file(path, std::ios::binary);
   if (!file) return nullptr;
-  auto code = std::make_shared<std::vector<uint8_t>>((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  auto code =
+      std::make_shared<std::vector<uint8_t>>((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
   if (code->empty()) return nullptr;
   return code;
 }
@@ -358,14 +374,17 @@ void LoadOverrides() {
   if (!fs::is_directory(dir, ec)) return;
   for (const auto& entry : fs::directory_iterator(dir, ec)) {
     uint32_t hash = 0;
-    if (entry.path().extension() != ".cso" || sscanf_s(entry.path().stem().string().c_str(), "0x%8X", &hash) != 1) continue;
+    if (entry.path().extension() != ".cso" || sscanf_s(entry.path().stem().string().c_str(), "0x%8X", &hash) != 1)
+      continue;
     if (auto code = ReadFile(entry.path())) g_overrides[hash] = std::move(code);
   }
 }
 
 // cache\v<N>\index.txt          shaders that need no patch (or could not be patched)
 // cache\v<N>\t<T>_s<S>\0x*.cso  patched shaders, per option set
-fs::path CacheRoot() { return g_data_dir / "cache" / ("v" + std::to_string(kPatcherVersion)); }
+fs::path CacheRoot() {
+  return g_data_dir / "cache" / ("v" + std::to_string(kPatcherVersion));
+}
 
 fs::path OptionsCacheDir(const vegfix::PatchOptions& options) {
   char key[48];
@@ -400,8 +419,8 @@ void InitPatcher() {
 
 // Returns the patched replacement for a pixel shader, or null if it should be left alone.
 // Worker thread only.
-ShaderCode GetPatchedShader(uint32_t hash, const void* code, size_t size, Group group, const vegfix::PatchOptions& options,
-                            uint64_t generation) {
+ShaderCode GetPatchedShader(uint32_t hash, const void* code, size_t size, Group group,
+                            const vegfix::PatchOptions& options, uint64_t generation) {
   {
     std::lock_guard lock(g_patch_mutex);
     if (auto it = g_overrides.find(hash); it != g_overrides.end()) return it->second;
@@ -459,7 +478,8 @@ ShaderCode GetPatchedShader(uint32_t hash, const void* code, size_t size, Group 
 // cache\v<N>\fringe<F>_c<T>_f<A>\0x*.cso, per fringe option set.
 constexpr int kFringeVersion = 4;  // bump whenever the fringe variant changes
 
-ShaderCode GetFringeShader(uint32_t hash, const void* code, size_t size, const vegfix::FringeOptions& options, uint64_t generation) {
+ShaderCode GetFringeShader(uint32_t hash, const void* code, size_t size, const vegfix::FringeOptions& options,
+                           uint64_t generation) {
   {
     std::lock_guard lock(g_fringe_mutex);
     if (g_fringe_unusable.count(hash)) return nullptr;
@@ -479,7 +499,8 @@ ShaderCode GetFringeShader(uint32_t hash, const void* code, size_t size, const v
         fringe = std::make_shared<std::vector<uint8_t>>(std::move(out));
         std::error_code ec;
         fs::create_directories(cache_file.parent_path(), ec);
-        std::ofstream(cache_file, std::ios::binary).write(reinterpret_cast<const char*>(fringe->data()), fringe->size());
+        std::ofstream(cache_file, std::ios::binary)
+            .write(reinterpret_cast<const char*>(fringe->data()), fringe->size());
         break;
       }
       case vegfix::PatchResult::kNotApplicable:
@@ -506,7 +527,8 @@ ShaderCode GetFringeShader(uint32_t hash, const void* code, size_t size, const v
 // (trees, rocks, buildings), static props and particles.
 Group Classify(const vegfix::PipelineRecipe& recipe) {
   const shader_desc* vs = recipe.vertex_shader();
-  if (vs != nullptr && vs->code != nullptr && vegfix::ContainsName(vs->code, vs->code_size, "BoneMatrices")) return kCharacters;
+  if (vs != nullptr && vs->code != nullptr && vegfix::ContainsName(vs->code, vs->code_size, "BoneMatrices"))
+    return kCharacters;
   return kScenery;
 }
 
@@ -515,26 +537,46 @@ Group Classify(const vegfix::PipelineRecipe& recipe) {
 
 const char* FormatName(format f) {
   switch (f) {
-    case format::unknown: return "-";
-    case format::r8g8b8a8_unorm: return "rgba8";
-    case format::r8g8b8a8_unorm_srgb: return "rgba8_srgb";
-    case format::b8g8r8a8_unorm: return "bgra8";
-    case format::b8g8r8a8_unorm_srgb: return "bgra8_srgb";
-    case format::r10g10b10a2_unorm: return "rgb10a2";
-    case format::r11g11b10_float: return "r11g11b10f";
-    case format::r16g16b16a16_float: return "rgba16f";
-    case format::r16g16_float: return "rg16f";
-    case format::r16g16_unorm: return "rg16";
-    case format::r16_float: return "r16f";
-    case format::r32_float: return "r32f";
-    case format::r8_unorm: return "r8";
-    case format::r8g8_unorm: return "rg8";
-    case format::r32g32_float: return "rg32f";
-    case format::d32_float: return "d32";
-    case format::d32_float_s8_uint: return "d32s8";
-    case format::d24_unorm_s8_uint: return "d24s8";
-    case format::d16_unorm: return "d16";
-    default: return nullptr;
+    case format::unknown:
+      return "-";
+    case format::r8g8b8a8_unorm:
+      return "rgba8";
+    case format::r8g8b8a8_unorm_srgb:
+      return "rgba8_srgb";
+    case format::b8g8r8a8_unorm:
+      return "bgra8";
+    case format::b8g8r8a8_unorm_srgb:
+      return "bgra8_srgb";
+    case format::r10g10b10a2_unorm:
+      return "rgb10a2";
+    case format::r11g11b10_float:
+      return "r11g11b10f";
+    case format::r16g16b16a16_float:
+      return "rgba16f";
+    case format::r16g16_float:
+      return "rg16f";
+    case format::r16g16_unorm:
+      return "rg16";
+    case format::r16_float:
+      return "r16f";
+    case format::r32_float:
+      return "r32f";
+    case format::r8_unorm:
+      return "r8";
+    case format::r8g8_unorm:
+      return "rg8";
+    case format::r32g32_float:
+      return "rg32f";
+    case format::d32_float:
+      return "d32";
+    case format::d32_float_s8_uint:
+      return "d32s8";
+    case format::d24_unorm_s8_uint:
+      return "d24s8";
+    case format::d16_unorm:
+      return "d16";
+    default:
+      return nullptr;
   }
 }
 
@@ -547,8 +589,8 @@ std::string DescribePipeline(const PipelineInfo& info) {
   std::string rts;
   for (uint32_t i = 0; i < info.rt_count; ++i) rts += (i ? "|" : "") + FormatString(info.rt_formats[i]);
   if (rts.empty()) rts = "none";
-  return rts + "," + FormatString(info.ds_format) + "," + (info.depth_test ? "1" : "0") + "," + (info.depth_write ? "1" : "0") + "," +
-         (info.blend0 ? "1" : "0");
+  return rts + "," + FormatString(info.ds_format) + "," + (info.depth_test ? "1" : "0") + "," +
+         (info.depth_write ? "1" : "0") + "," + (info.blend0 ? "1" : "0");
 }
 
 void DumpShader(uint32_t hash, const shader_desc& desc, const PipelineInfo& info) {
@@ -611,13 +653,14 @@ void WriteTrace() {
   SYSTEMTIME t;
   GetLocalTime(&t);
   char name[64];
-  snprintf(name, sizeof(name), "trace_%04d%02d%02d_%02d%02d%02d.csv", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+  snprintf(name, sizeof(name), "trace_%04d%02d%02d_%02d%02d%02d.csv", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
+           t.wSecond);
   std::ofstream out(dir / name);
   out << "order,ps_hash,draws,rts,ds_format,depth_test,depth_write,blend0,patched,group\n";
   for (const auto& row : rows) {
     out << row.seq << "," << (row.known ? HashName(row.info.ps_hash) : std::string("none")) << "," << row.draws << ","
-        << (row.known ? DescribePipeline(row.info) : std::string("?,?,?,?,?")) << "," << (row.cloned ? 1 : 0) << "," << row.group
-        << "\n";
+        << (row.known ? DescribePipeline(row.info) : std::string("?,?,?,?,?")) << "," << (row.cloned ? 1 : 0) << ","
+        << row.group << "\n";
   }
   g_last_trace_file = name;
   g_part.Log(reshade::log::level::info, "Wrote draw trace " + (dir / name).string());
@@ -737,7 +780,8 @@ void ProcessJob(Job& job) {
     options = g_options[group];
     generation = g_options_generation[group];
   }
-  ShaderCode replacement = GetPatchedShader(job.ps_hash, job.original_code, job.original_size, group, options, generation);
+  ShaderCode replacement =
+      GetPatchedShader(job.ps_hash, job.original_code, job.original_size, group, options, generation);
   if (replacement == nullptr) return;
 
   // With the game's own test the original pipeline stays bound; the source is kept for other settings.
@@ -760,14 +804,13 @@ void ProcessJob(Job& job) {
     auto it = g_pipelines.find(job.pipeline);
     if (it == g_pipelines.end() || it->second.serial != job.serial) {
       lock.unlock();
-      if (clone.handle != 0) job.dev->destroy_pipeline(clone);  // the original went away while we were compiling; never bound
+      if (clone.handle != 0)
+        job.dev->destroy_pipeline(clone);  // the original went away while we were compiling; never bound
       return;
     }
     if (auto existing = g_clones.find(job.pipeline); existing != g_clones.end()) previous = existing->second;
-    if (clone.handle != 0)
-      g_clones[job.pipeline] = clone;
-    else
-      g_clones.erase(job.pipeline);
+    if (clone.handle != 0) g_clones[job.pipeline] = clone;
+    else g_clones.erase(job.pipeline);
     g_clone_count = g_clones.size();
     const Source source = {job.dev, job.serial, job.ps_hash, group, job.recipe, job.original_code, job.original_size};
     if (g_sources.insert_or_assign(job.pipeline, source).second) ++g_source_count[group];
@@ -792,10 +835,8 @@ void ProcessJob(Job& job) {
         return;
       }
       if (auto existing = g_fringes.find(job.pipeline); existing != g_fringes.end()) old_fringe = existing->second;
-      if (fringe.handle != 0)
-        g_fringes[job.pipeline] = fringe;
-      else
-        g_fringes.erase(job.pipeline);
+      if (fringe.handle != 0) g_fringes[job.pipeline] = fringe;
+      else g_fringes.erase(job.pipeline);
       g_fringe_count = g_fringes.size();
     }
     if (old_fringe.handle != 0) RetirePipeline(job.dev, old_fringe);
@@ -897,7 +938,8 @@ void ApplyOptions(Group group, const vegfix::PatchOptions& options) {
     std::shared_lock lock(g_pipeline_mutex);
     for (const auto& [handle, source] : g_sources) {
       if (source.group != group) continue;
-      jobs.push_back({source.dev, handle, source.serial, source.ps_hash, source.recipe, source.original_code, source.original_size});
+      jobs.push_back({source.dev, handle, source.serial, source.ps_hash, source.recipe, source.original_code,
+                      source.original_size});
     }
   }
   for (auto& job : jobs) EnqueueJob(std::move(job));
@@ -919,7 +961,8 @@ void ApplyFringeOptions(const vegfix::FringeOptions& options) {
     std::shared_lock lock(g_pipeline_mutex);
     for (const auto& [handle, source] : g_sources) {
       if (source.group != kCharacters) continue;
-      jobs.push_back({source.dev, handle, source.serial, source.ps_hash, source.recipe, source.original_code, source.original_size});
+      jobs.push_back({source.dev, handle, source.serial, source.ps_hash, source.recipe, source.original_code,
+                      source.original_size});
     }
   }
   for (auto& job : jobs) EnqueueJob(std::move(job));
@@ -967,7 +1010,9 @@ struct __declspec(uuid("3b8f1f2e-5d0c-4a7e-9c61-2f7e8d4b6a15")) CmdState {
   }
 };
 
-CmdState* State(command_list* cmd_list) { return cmd_list->get_private_data<CmdState>(); }
+CmdState* State(command_list* cmd_list) {
+  return cmd_list->get_private_data<CmdState>();
+}
 
 bool SoftEdgesOn() {
   return g_soft != nullptr && g_config.soft_edges && g_soft_active.load(std::memory_order_relaxed) &&
@@ -1008,12 +1053,16 @@ void RestoreGameState(command_list* cmd_list, const CmdState& st) {
   if (st.bound != 0) native->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(st.bound));
 }
 
-// After the fog draw: blend the fringe over the lit scene, or at least clear the coverage.
+// After the fog draw: blend the fringe over the lit scene, or at least clear the coverage. The scene colour is taken
+// in the state it is in by then (OnBarrier follows it): in some frames the game takes it out of the render-target
+// state right after the fog draw (to 0xC0, a shader resource), before any command the blend can run at. Leaving the
+// blend out there was hair without its soft tips for that frame, single frames while the camera turns (2026-12-09).
 void RunPendingComposite(command_list* cmd_list, CmdState* st) {
   if (st == nullptr || !st->pending) return;
   st->pending = false;
   auto* const native = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
-  if (st->compute_layout == 0 || st->pending_state != D3D12_RESOURCE_STATE_RENDER_TARGET || !SoftEdgesOn()) {
+  if (st->compute_layout == 0 || !SoftEdgesOn()) {
+    if (SoftEdgesOn()) ++g_unblended_no_compute;
     g_soft->Clear(native);
   } else {
     vegfix::SoftEdges::Settings settings;
@@ -1023,8 +1072,12 @@ void RunPendingComposite(command_list* cmd_list, CmdState* st) {
     settings.frame = g_frame.load();
     settings.snapshot = asked != 0 && settings.frame <= asked + kRetireFrames;
     settings.snapshot_format = static_cast<DXGI_FORMAT>(g_snapshot_format.load());
-    g_soft->Composite(native, reinterpret_cast<ID3D12Resource*>(st->pending_scene), D3D12_RESOURCE_STATE_RENDER_TARGET,
-                      settings);
+    if (st->pending_state != D3D12_RESOURCE_STATE_RENDER_TARGET) {
+      g_blend_moved_state = st->pending_state;
+      ++g_blends_moved;
+    }
+    g_soft->Composite(native, reinterpret_cast<ID3D12Resource*>(st->pending_scene),
+                      static_cast<D3D12_RESOURCE_STATES>(st->pending_state), settings);
     RestoreGameState(cmd_list, *st);
     ++g_composites;
   }
@@ -1032,8 +1085,12 @@ void RunPendingComposite(command_list* cmd_list, CmdState* st) {
   g_composite_frame = g_frame.load();
 }
 
-uint64_t PackSize(uint32_t width, uint32_t height) { return static_cast<uint64_t>(width) << 32 | height; }
-uint64_t Pixels(uint64_t packed) { return (packed >> 32) * (packed & 0xFFFFFFFF); }
+uint64_t PackSize(uint32_t width, uint32_t height) {
+  return static_cast<uint64_t>(width) << 32 | height;
+}
+uint64_t Pixels(uint64_t packed) {
+  return (packed >> 32) * (packed & 0xFFFFFFFF);
+}
 
 // The size of a command list's first render target, or 0.
 uint64_t TargetSize(command_list* cmd_list, const CmdState& st, resource* target) {
@@ -1054,7 +1111,8 @@ void DrawFringe(command_list* cmd_list, CmdState* st, Draw&& draw) {
   const uint64_t size = TargetSize(cmd_list, *st, nullptr);
   if (size == 0) return;
   // The coverage follows the largest G-buffer pass, the main view; smaller views (scene captures) get no fringe.
-  for (uint64_t largest = g_frame_largest.load(); Pixels(size) > Pixels(largest) && !g_frame_largest.compare_exchange_weak(largest, size);) {
+  for (uint64_t largest = g_frame_largest.load();
+       Pixels(size) > Pixels(largest) && !g_frame_largest.compare_exchange_weak(largest, size);) {
   }
   const uint32_t width = static_cast<uint32_t>(size >> 32), height = static_cast<uint32_t>(size);
   if (!g_soft->Matches(width, height)) {
@@ -1092,8 +1150,8 @@ void CheckFog(command_list* cmd_list, CmdState* st) {
   st->pending_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
 }
 
-void OnInitPipeline(device* device, pipeline_layout layout, uint32_t subobject_count, const pipeline_subobject* subobjects,
-                    pipeline pipeline) {
+void OnInitPipeline(device* device, pipeline_layout layout, uint32_t subobject_count,
+                    const pipeline_subobject* subobjects, pipeline pipeline) {
   const shader_desc* ps = nullptr;
   PipelineInfo info;
   for (uint32_t i = 0; i < subobject_count; ++i) {
@@ -1212,14 +1270,20 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
   }
 }
 
-void OnInitCommandList(command_list* cmd_list) { cmd_list->create_private_data<CmdState>(); }
-void OnDestroyCommandList(command_list* cmd_list) { cmd_list->destroy_private_data<CmdState>(); }
+void OnInitCommandList(command_list* cmd_list) {
+  cmd_list->create_private_data<CmdState>();
+}
+void OnDestroyCommandList(command_list* cmd_list) {
+  cmd_list->destroy_private_data<CmdState>();
+}
 
 void OnResetCommandList(command_list* cmd_list) {
   if (CmdState* const st = State(cmd_list)) *st = CmdState();
 }
 
-void OnCloseCommandList(command_list* cmd_list) { RunPendingComposite(cmd_list, State(cmd_list)); }
+void OnCloseCommandList(command_list* cmd_list) {
+  RunPendingComposite(cmd_list, State(cmd_list));
+}
 
 void OnBindPipelineStates(command_list* cmd_list, uint32_t count, const dynamic_state* states, const uint32_t* values) {
   CmdState* const st = State(cmd_list);
@@ -1238,8 +1302,8 @@ void OnBindRenderTargets(command_list* cmd_list, uint32_t count, const resource_
   st->dsv = dsv.handle;
 }
 
-void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t first, uint32_t count,
-                            const descriptor_table* tables, uint32_t, const uint32_t*) {
+void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t first,
+                            uint32_t count, const descriptor_table* tables, uint32_t, const uint32_t*) {
   CmdState* const st = State(cmd_list);
   if (st == nullptr) return;
   if ((stages & shader_stage::all_compute) != 0) {
@@ -1293,8 +1357,8 @@ void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_lay
   }
 }
 
-void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param, uint32_t first,
-                     uint32_t count, const void* values) {
+void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
+                     uint32_t first, uint32_t count, const void* values) {
   if ((stages & shader_stage::all_compute) == 0 || count == 0) return;
   CmdState* const st = State(cmd_list);
   if (st == nullptr) return;
@@ -1310,7 +1374,8 @@ void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layou
 }
 
 // Follows the scene colour's state between the fog draw and the composite (the event comes after the barrier).
-void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage*, const resource_usage* new_states) {
+void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage*,
+               const resource_usage* new_states) {
   CmdState* const st = State(cmd_list);
   if (st == nullptr || !st->pending) return;
   for (uint32_t i = 0; i < count; ++i) {
@@ -1320,7 +1385,8 @@ void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources
   }
 }
 
-bool OnDraw(command_list* cmd_list, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance) {
+bool OnDraw(command_list* cmd_list, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex,
+            uint32_t first_instance) {
   CountTraceDraw(cmd_list);
   CmdState* const st = State(cmd_list);
   RunPendingComposite(cmd_list, st);
@@ -1331,8 +1397,8 @@ bool OnDraw(command_list* cmd_list, uint32_t vertex_count, uint32_t instance_cou
   return false;
 }
 
-bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index, int32_t vertex_offset,
-                   uint32_t first_instance) {
+bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index,
+                   int32_t vertex_offset, uint32_t first_instance) {
   CountTraceDraw(cmd_list);
   CmdState* const st = State(cmd_list);
   RunPendingComposite(cmd_list, st);
@@ -1362,21 +1428,23 @@ bool OnCopyBufferRegion(command_list* cmd_list, resource, uint64_t, resource, ui
   RunPendingComposite(cmd_list, State(cmd_list));
   return false;
 }
-bool OnCopyBufferToTexture(command_list* cmd_list, resource, uint64_t, uint32_t, uint32_t, resource, uint32_t, const subresource_box*) {
+bool OnCopyBufferToTexture(command_list* cmd_list, resource, uint64_t, uint32_t, uint32_t, resource, uint32_t,
+                           const subresource_box*) {
   RunPendingComposite(cmd_list, State(cmd_list));
   return false;
 }
-bool OnCopyTextureRegion(command_list* cmd_list, resource, uint32_t, const subresource_box*, resource, uint32_t, const subresource_box*,
-                         filter_mode) {
+bool OnCopyTextureRegion(command_list* cmd_list, resource, uint32_t, const subresource_box*, resource, uint32_t,
+                         const subresource_box*, filter_mode) {
   RunPendingComposite(cmd_list, State(cmd_list));
   return false;
 }
-bool OnCopyTextureToBuffer(command_list* cmd_list, resource, uint32_t, const subresource_box*, resource, uint64_t, uint32_t, uint32_t) {
+bool OnCopyTextureToBuffer(command_list* cmd_list, resource, uint32_t, const subresource_box*, resource, uint64_t,
+                           uint32_t, uint32_t) {
   RunPendingComposite(cmd_list, State(cmd_list));
   return false;
 }
-bool OnResolveTextureRegion(command_list* cmd_list, resource, uint32_t, const subresource_box*, resource, uint32_t, uint32_t, uint32_t,
-                            uint32_t, format) {
+bool OnResolveTextureRegion(command_list* cmd_list, resource, uint32_t, const subresource_box*, resource, uint32_t,
+                            uint32_t, uint32_t, uint32_t, format) {
   RunPendingComposite(cmd_list, State(cmd_list));
   return false;
 }
@@ -1503,6 +1571,35 @@ void SoftEdgesHousekeeping(command_queue* queue) {
                    std::to_string(g_soft->width()) + "x" + std::to_string(g_soft->height()) + ").");
   }
   frames_without_blend = fringe_draws != 0 && composites == 0 ? frames_without_blend + 1 : 0;
+  // A frame with fringe drawn and none blended is hair without its soft tips for that frame: counted, and said once
+  // in 600 frames (the first 20 times). The first blend with the scene colour in another state than a render target's
+  // gets a line with that state.
+  {
+    static uint32_t window = 0, unblended = 0, lines = 0;
+    static bool fringe_before = false, said_moved = false;
+    if ((fringe_draws != 0 || fringe_before) && composites == 0 && SoftEdgesOn()) ++unblended;
+    fringe_before = fringe_draws != 0;
+    if (++window == 600) {
+      const uint32_t no_compute = g_unblended_no_compute.exchange(0);
+      if ((unblended != 0 || no_compute != 0) && lines < 20) {
+        ++lines;
+        g_part.Log(reshade::log::level::warning,
+                   "Soft edges: " + std::to_string(unblended) + " of the last 600 frames had fringe drawn and none " +
+                       "blended (" + std::to_string(no_compute) + " times the fog draw's command list had no compute " +
+                       "state to put back).");
+      }
+      window = 0;
+      unblended = 0;
+    }
+    if (!said_moved && g_blends_moved.load() != 0) {
+      said_moved = true;
+      char state[16];
+      snprintf(state, sizeof(state), "0x%X", g_blend_moved_state.load());
+      g_part.Log(reshade::log::level::info,
+                 std::string("Soft edges: blended with the scene colour in state ") + state +
+                     " (the game had taken it out of the render-target state right after the fog draw).");
+    }
+  }
   if (frames_without_blend == 600)
     g_part.Log(reshade::log::level::warning,
                "Soft edges: fringe drawn for 600 frames without a fog pass to blend it after.");
@@ -1542,12 +1639,11 @@ void OnPresent(command_queue* queue, swapchain*, const rect*, const rect*, uint3
   if (g_first_present_ms.load(std::memory_order_relaxed) == 0) g_first_present_ms = NowMs();
   if (KeyPressed(g_config.toggle_key, toggle_down)) g_active = !g_active;
   if (KeyPressed(g_config.soft_key, soft_down)) {
-    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)
-      g_soft_debug = (g_soft_debug.load() + 1) % 4;
-    else
-      g_soft_active = !g_soft_active;
+    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) g_soft_debug = (g_soft_debug.load() + 1) % 4;
+    else g_soft_active = !g_soft_active;
   }
-  if (KeyPressed(g_config.trace_key, trace_down) && g_trace_state == TraceState::kIdle) g_trace_state = TraceState::kArmed;
+  if (KeyPressed(g_config.trace_key, trace_down) && g_trace_state == TraceState::kIdle)
+    g_trace_state = TraceState::kArmed;
 
   const int64_t apply_at = g_options_apply_at_ms.load();
   if (apply_at != 0 && NowMs() >= apply_at) {
@@ -1615,12 +1711,14 @@ void OnOverlay(effect_runtime*) {
     }
     changed |= ImGui::SliderFloat(soft ? "Solid above" : "Opacity threshold", &options.threshold, 0.05f, 0.95f, "%.2f");
     ImGui::SetItemTooltip(soft ? "Parts more opaque than this are drawn solid; the rest is blended in. Default %.2f."
-                               : "Pixels more opaque than this are drawn.\nLower = fuller hair and leaves, higher = thinner. Default %.2f.",
+                               : "Pixels more opaque than this are drawn.\nLower = fuller hair and leaves, higher = "
+                                 "thinner. Default %.2f.",
                           kDefaults[group].threshold);
     if (soft) {
       changed |= ImGui::SliderFloat("Edge softness", &g_config.soft_softness, 0.05f, 1.0f, "%.2f");
       ImGui::SetItemTooltip(
-          "How much of the thin, see-through part is blended in, as a share of the threshold. Higher = softer, wispier\n"
+          "How much of the thin, see-through part is blended in, as a share of the threshold. Higher = softer, "
+          "wispier\n"
           "edges, lower = closer to a clean cutout. Default 0.70.");
     } else {
       changed |= ImGui::SliderFloat("Dither strength", &options.dither_strength, 0.0f, 1.0f, "%.2f");
@@ -1632,7 +1730,8 @@ void OnOverlay(effect_runtime*) {
         changed = true;
       }
       ImGui::EndDisabled();
-      ImGui::SetItemTooltip("Threshold 0.50 with dither strength 1.00 is the game's own test; these shaders are then left alone.");
+      ImGui::SetItemTooltip(
+          "Threshold 0.50 with dither strength 1.00 is the game's own test; these shaders are then left alone.");
       ImGui::SameLine();
     }
     ImGui::TextDisabled("%zu dithered pipelines", g_source_count[group].load());
@@ -1642,7 +1741,8 @@ void OnOverlay(effect_runtime*) {
                            g_soft_error.empty() ? "no D3D12 device" : g_soft_error.c_str());
       else
         ImGui::TextDisabled("%zu soft-edge pipelines; last frame %u fringe draws, %u blends%s", g_fringe_count.load(),
-                            g_fringe_draws_shown.load(), g_composites_shown.load(), g_soft_active ? "" : " (off: hotkey)");
+                            g_fringe_draws_shown.load(), g_composites_shown.load(),
+                            g_soft_active ? "" : " (off: hotkey)");
     }
     ImGui::PopID();
   }
@@ -1690,8 +1790,10 @@ void OnOverlay(effect_runtime*) {
     view_changed |= ImGui::RadioButton("Solid parts", &debug, 3);
     if (view_changed) g_soft_debug = static_cast<uint32_t>(debug);
     float tolerance = g_depth_tolerance.load();
-    if (ImGui::SliderFloat("Edge colour depth tolerance", &tolerance, 0.01f, 0.5f, "%.2f")) g_depth_tolerance = tolerance;
-    ImGui::SetItemTooltip("How far a solid pixel may be from a blended edge, relative to the camera distance, to lend it its colour.");
+    if (ImGui::SliderFloat("Edge colour depth tolerance", &tolerance, 0.01f, 0.5f, "%.2f"))
+      g_depth_tolerance = tolerance;
+    ImGui::SetItemTooltip(
+        "How far a solid pixel may be from a blended edge, relative to the camera distance, to lend it its colour.");
   }
 }
 
@@ -1703,12 +1805,13 @@ void Initialize() {
   LoadOverrides();
   OpenCache();
   char summary[256];
-  snprintf(summary, sizeof(summary),
-           "Scenery: threshold %.2f, dither strength %.2f. Characters: threshold %.2f, dither strength %.2f, soft edges %s "
-           "(edge softness %.2f). %zu cached non-dithered shaders, %zu loose overrides.",
-           g_options[kScenery].threshold, g_options[kScenery].dither_strength, g_options[kCharacters].threshold,
-           g_options[kCharacters].dither_strength, g_config.soft_edges ? "on" : "off", g_config.soft_softness,
-           g_unpatchable.size(), g_overrides.size());
+  snprintf(
+      summary, sizeof(summary),
+      "Scenery: threshold %.2f, dither strength %.2f. Characters: threshold %.2f, dither strength %.2f, soft edges %s "
+      "(edge softness %.2f). %zu cached non-dithered shaders, %zu loose overrides.",
+      g_options[kScenery].threshold, g_options[kScenery].dither_strength, g_options[kCharacters].threshold,
+      g_options[kCharacters].dither_strength, g_config.soft_edges ? "on" : "off", g_config.soft_softness,
+      g_unpatchable.size(), g_overrides.size());
   g_part.Log(reshade::log::level::info, summary);
 }
 
@@ -1716,12 +1819,13 @@ void Initialize() {
 
 // For NPC Motion's Ray Reconstruction (FF7RebirthMods, NpcMotion/src/ray_reconstruction.cpp): the scene colour as it
 // was right before this frame's fringe was blended over it, which DLSS-RR takes as its colour before transparency
-// (NVIDIA's DLSS-RR Integration Guide, 3.4.11): what the fringe adds is then a transparency over a surface whose history
-// it keeps, where moving soft hair over the scene behind left that surface's noise without history (FF7RebirthRayTracing,
-// 2026-12-06: the sparkles in a man's curly hair). `format` is the DXGI format wanted (Ray Reconstruction's colour's;
-// 0: the scene colour's). 1 with the snapshot (the scene colour's size, in NON_PIXEL_SHADER_RESOURCE, in `format` from
-// the next composite on) and the texture it copied, when it was taken since the last present; else 0. The call asks
-// for the snapshot: kRetireFrames presents without one, the composite takes none.
+// (NVIDIA's DLSS-RR Integration Guide, 3.4.11): what the fringe adds is then a transparency over a surface whose
+// history it keeps, where moving soft hair over the scene behind left that surface's noise without history
+// (FF7RebirthRayTracing, 2026-12-06: the sparkles in a man's curly hair). `format` is the DXGI format wanted (Ray
+// Reconstruction's colour's; 0: the scene colour's). 1 with the snapshot (the scene colour's size, in
+// NON_PIXEL_SHADER_RESOURCE, in `format` from the next composite on) and the texture it copied, when it was taken since
+// the last present; else 0. The call asks for the snapshot: kRetireFrames presents without one, the composite takes
+// none.
 extern "C" __declspec(dllexport) int FF7VH_ColorBeforeSoftEdges(int format, void** texture, void** scene) {
   if (texture == nullptr || scene == nullptr) return 0;
   *texture = nullptr;
@@ -1777,12 +1881,11 @@ void Load(HMODULE) {
 }
 
 // In the combined add-on, NPC Motion's call for the colour before the soft edges comes here directly.
-void Link() { ff7r::links::ColorBeforeSoftEdges().fn = &FF7VH_ColorBeforeSoftEdges; }
+void Link() {
+  ff7r::links::ColorBeforeSoftEdges().fn = &FF7VH_ColorBeforeSoftEdges;
+}
 
 }  // namespace
 
-constinit const ff7r::PartEntry ff7r::parts::kVegetationAndHairFix{.part = &g_part,
-                                                                   .title = "Vegetation and Hair Fix",
-                                                                   .load = Load,
-                                                                   .overlay = OnOverlay,
-                                                                   .link = Link};
+constinit const ff7r::PartEntry ff7r::parts::kVegetationAndHairFix{
+    .part = &g_part, .title = "Vegetation and Hair Fix", .load = Load, .overlay = OnOverlay, .link = Link};

@@ -3,16 +3,21 @@
 // page fault, the freed buffer (DRED's lately freed allocations, and our own description of the address), the marker
 // before the dispatch and the dispatch as the first operation not finished.
 // It removes its device: never part of tools/run_tests.sh; run it alone (build\gpu_crash_test.exe), the game closed.
+// With two numbers (gpu_crash_test.exe BEFORE AFTER) the fault sits in a long list: BEFORE dispatches that read a
+// live buffer before it and AFTER after it, a UAV barrier between each two, as our surveys at a list's close are; the
+// report must still name the faulting dispatch itself (session 109: is a breadcrumb exact that deep in a list?).
 // SPDX-License-Identifier: MIT
+
+#include "gpu_crash.hpp"
 
 #include <d3d12.h>
 #include <windows.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include "compute.hpp"
-#include "gpu_crash.hpp"
 #include "kGpuCrashFault.h"
 
 namespace {
@@ -45,8 +50,9 @@ void check(bool ok, const std::string& what) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);  // every line out at once: the process may end with its device
+  const int before = argc > 2 ? std::atoi(argv[1]) : 0, after = argc > 2 ? std::atoi(argv[2]) : 0;
   main_thread = GetCurrentThreadId();
   SetUnhandledExceptionFilter(LastChance);
   std::string error;
@@ -70,10 +76,10 @@ int main() {
   ID3D12PipelineState* pso =
       root != nullptr
           ? ff7rt::compute::MakePipeline(device, root, kGpuCrashFault, sizeof(kGpuCrashFault), "the fault's", &error)
-                      : nullptr;
-  ID3D12Resource* out = ff7rt::compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, 4096,
-                                                   D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          : nullptr;
+  ID3D12Resource* out =
+      ff7rt::compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, 4096, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   constexpr uint64_t kFreedBytes = 16u << 20;
   ID3D12Resource* freed = ff7rt::compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kFreedBytes,
                                                      D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
@@ -81,6 +87,13 @@ int main() {
     std::printf("setup failed: %s\nFAIL\n", error.c_str());
     return 1;
   }
+  ID3D12Resource* alive = ff7rt::compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kFreedBytes,
+                                                     D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+  if (alive == nullptr) {
+    std::printf("setup failed: no live buffer\nFAIL\n");
+    return 1;
+  }
+  alive->SetName(L"FF7RT test alive");
   out->SetName(L"FF7RT test out");
   freed->SetName(L"FF7RT test freed");
   const D3D12_GPU_VIRTUAL_ADDRESS freed_va = freed->GetGPUVirtualAddress();
@@ -105,9 +118,20 @@ int main() {
   ff7rt::gpu_crash::Mark(list, ff7rt::gpu_crash::Marker::kTest);
   list->SetComputeRootSignature(root);
   list->SetPipelineState(pso);
-  list->SetComputeRootShaderResourceView(0, freed_va);
   list->SetComputeRootUnorderedAccessView(1, out->GetGPUVirtualAddress());
-  list->Dispatch(static_cast<UINT>(kFreedBytes / 4096 / 64), 1, 1);
+  const UINT groups = static_cast<UINT>(kFreedBytes / 4096 / 64);
+  for (int i = 0; i < before; ++i) {
+    list->SetComputeRootShaderResourceView(0, alive->GetGPUVirtualAddress());
+    list->Dispatch(groups, 1, 1);
+    ff7rt::compute::UavBarrier(list);
+  }
+  list->SetComputeRootShaderResourceView(0, freed_va);
+  list->Dispatch(groups, 1, 1);
+  for (int i = 0; i < after; ++i) {
+    ff7rt::compute::UavBarrier(list);
+    list->SetComputeRootShaderResourceView(0, alive->GetGPUVirtualAddress());
+    list->Dispatch(groups, 1, 1);
+  }
   ff7rt::gpu_crash::Mark(list, ff7rt::gpu_crash::Marker::kBackToGame);
   list->Close();
   ID3D12CommandList* lists[] = {list};
@@ -121,14 +145,19 @@ int main() {
             report.find("DXGI_ERROR_DEVICE_REMOVED") != std::string::npos,
         "it gives the removal's reason");
   check(report.find("Dispatch]") != std::string::npos, "the first operation not finished is the dispatch");
+  // The list: #0 its begin, the test's marker (an event of 7: 9 operations), then a dispatch and a barrier per
+  // dispatch before the fault's.
+  const int at = 10 + 2 * before;
+  check(report.find("[#" + std::to_string(at) + " Dispatch]") != std::string::npos,
+        "it is the faulting dispatch itself, #" + std::to_string(at));
   check(report.find("after our marker \"the test's\"") != std::string::npos &&
-            report.find("0 operations before it") != std::string::npos,
-        "our marker is the last before it, right before it");
+            report.find(std::to_string(2 * before) + " operations before it") != std::string::npos,
+        "our marker is the last before it, " + std::to_string(2 * before) + " operations before it");
   // This PC's driver reports the MMU fault as a hang, without the address (2026-11-20): said, not required.
   const bool fault = report.find("Page fault at") != std::string::npos;
   std::printf("  (the page fault's address %s)\n",
               fault ? (report.find("FF7RT test freed") != std::string::npos ? "came, with the freed buffer named"
-                                                                              : "came, without the freed buffer")
+                                                                            : "came, without the freed buffer")
                     : "did not come from the driver");
   watcher.Stop();
   std::printf(failures == 0 ? "PASS\n" : "FAIL\n");

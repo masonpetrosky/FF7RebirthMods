@@ -3,14 +3,15 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include <reshade.hpp>
-
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
+#include <reshade.hpp>
 #include <string>
+
+#include "common/background.hpp"
 
 namespace ff7r {
 
@@ -41,8 +42,10 @@ struct Part {
     files = folder / std::filesystem::path(file).stem();
   }
 
+  // A line for ReShade's log, written by the add-on's background thread while a device lives (the game's threads do
+  // not wait for the disk: common/background.hpp), so its time in the log is its write's, a moment after the call.
   void Log(reshade::log::level level, const std::string& message) const {
-    reshade::log::message(level, (tag + message).c_str());
+    Background().Post([level, line = tag + message] { reshade::log::message(level, line.c_str()); });
   }
 
   int ReadIniInt(const wchar_t* key, int fallback) const {
@@ -61,6 +64,14 @@ struct Part {
   // False when the file could not be written.
   bool WriteIniString(const wchar_t* key, const wchar_t* value) const {
     return WritePrivateProfileStringW(section.c_str(), key, value, ini.c_str()) != FALSE;
+  }
+
+  // The same for a value the part saves by itself while the game runs (no key press, no overlay): written by the
+  // background thread, as the file's rewrite takes milliseconds of the caller.
+  void SaveIniString(const wchar_t* key, const wchar_t* value) const {
+    Background().Post([section = section, ini = ini.wstring(), key = std::wstring(key), value = std::wstring(value)] {
+      WritePrivateProfileStringW(section.c_str(), key.c_str(), value.c_str(), ini.c_str());
+    });
   }
 
   // `fallback` when the key is missing or not a finite number.

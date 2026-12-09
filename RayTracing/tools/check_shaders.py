@@ -42,6 +42,7 @@ HOT_SHADERS = (
     "kBounceEmissive",
     "kReflectRr",
     "kReflectRrChar",
+    "kReflectHold",
     "kReflectRrOut",
     "kWaterReflect",
 )
@@ -102,7 +103,9 @@ def main() -> int:
     )
     parser.add_argument("--max-alloca", type=int, default=256, help="Warn/fail if alloca bytes exceed N (default 256)")
     parser.add_argument("--fail-on-f64", action="store_true", help="Exit non-zero if any double (f64) ops exist")
-    parser.add_argument("--quiet", "-q", action="store_true", help="Print one summary line on pass, only failing rows on failure")
+    parser.add_argument(
+        "--quiet", "-q", action="store_true", help="Print one summary line on pass, only failing rows on failure"
+    )
     parser.add_argument("patterns", nargs="*", help="Optional substring filters on shader symbol names")
     args = parser.parse_args()
 

@@ -20,9 +20,16 @@ namespace ff7r::links {
 // reset (the cut's run goes on). Ray Tracing reads both each present.
 using CameraCutsFn = unsigned long long (*)();
 using InCameraCutFn = bool (*)();
+// NPC Motion, for tests: Ray Reconstruction's next evaluation starts its history anew, as the first after a camera cut
+// of the game's does. Ray Tracing's capture step toggle `cut` calls it.
+using TestCutFn = void (*)();
 // Ray Tracing: its reflections' specular hit distance texture and the count of its writes, nonzero while it has one.
 // NPC Motion gives it to Ray Reconstruction.
 using SpecularHitDistanceFn = int (*)(void** texture, unsigned long long* stamp);
+// Ray Tracing: Ray Reconstruction's screen-space subsurface scattering guide, made at the game's subsurface pass, and
+// the count of its writes; nonzero while it has one. A call also asks for the next frames' guides (none is made
+// unasked). NPC Motion gives it to Ray Reconstruction when the count has moved on since its last evaluation.
+using SubsurfaceGuideFn = int (*)(void** texture, unsigned long long* stamp);
 // Vegetation and Hair Fix: its copy of the scene colour before this frame's soft edges, made in the DXGI format asked
 // for, and the scene colour it copied; nonzero when a copy was taken this frame. NPC Motion gives it to Ray
 // Reconstruction as the colour before transparency.
@@ -58,8 +65,18 @@ inline Link<InCameraCutFn>& InCameraCut() {
   return link;
 }
 
+inline Link<TestCutFn>& TestCut() {
+  static Link<TestCutFn> link{L"FF7RebirthNpcMotion.addon64", "FF7NM_TestCut"};
+  return link;
+}
+
 inline Link<SpecularHitDistanceFn>& SpecularHitDistance() {
   static Link<SpecularHitDistanceFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_SpecularHitDistance"};
+  return link;
+}
+
+inline Link<SubsurfaceGuideFn>& SubsurfaceGuide() {
+  static Link<SubsurfaceGuideFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_SubsurfaceGuide"};
   return link;
 }
 

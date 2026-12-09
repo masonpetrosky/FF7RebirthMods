@@ -46,12 +46,15 @@ jobs:
       - name: Run the offline tests that need no GPU
         shell: pwsh
         run: |
-          ./build.ps1 rr_preset_test bias_routine_test flat_table_test pass_times_test load_trace
+          ./build.ps1 rr_preset_test bias_routine_test flat_table_test pass_times_test background_test shader_memory_test log_file_test load_trace
           foreach ($exe in @(
             './build/NpcMotion/rr_preset_test.exe',
             './build/NpcMotion/bias_routine_test.exe',
             './build/RayTracing/flat_table_test.exe',
-            './build/RayTracing/pass_times_test.exe'
+            './build/RayTracing/pass_times_test.exe',
+            './build/common/background_test.exe',
+            './build/common/shader_memory_test.exe',
+            './build/StreamingFix/log_file_test.exe'
           )) {
             Write-Host "=== $exe ==="
             & $exe
@@ -60,7 +63,7 @@ jobs:
 
       - name: Build and package every add-on
         shell: pwsh
-        run: foreach ($mod in 'Anisotropic', 'FrameLimit', 'NpcMotion', 'VegetationAndHairFix', 'Combined') { ./package.ps1 -Mod $mod }
+        run: foreach ($mod in 'Anisotropic', 'FrameLimit', 'NpcMotion', 'StreamingFix', 'VegetationAndHairFix', 'Combined') { ./package.ps1 -Mod $mod }
 
       - name: Static DXIL shader checks
         shell: pwsh

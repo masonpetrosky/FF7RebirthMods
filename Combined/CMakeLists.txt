@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
 project(FF7RebirthModsCombined VERSION 0.1.0 LANGUAGES CXX)
 
-# The combined add-on (docs/one-addon.md, step 4): FF7RebirthMods.addon64, the five parts in one file. In the root
+# The combined add-on (docs/one-addon.md, step 4): FF7RebirthMods.addon64, every part in one file. In the root
 # build the parts come from their folders' builds; built alone (cmake -S Combined) it adds those folders itself.
-foreach(mod Anisotropic FrameLimit NpcMotion RayTracing VegetationAndHairFix)
+foreach(mod Anisotropic FrameLimit NpcMotion RayTracing StreamingFix VegetationAndHairFix)
   if(NOT TARGET ${mod}Part)
     add_subdirectory(../${mod} ${CMAKE_BINARY_DIR}/${mod})
   endif()
@@ -12,7 +12,7 @@ endforeach()
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthMods MODULE src/dll_main.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
 target_link_libraries(FF7RebirthMods PRIVATE AnisotropicPart FrameLimitPart NpcMotionPart RayTracingPart
-                      VegetationAndHairFixPart)
+                      StreamingFixPart VegetationAndHairFixPart)
 set_target_properties(FF7RebirthMods PROPERTIES SUFFIX ".addon64" CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
                       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 target_compile_definitions(FF7RebirthMods PRIVATE UNICODE _UNICODE)

@@ -166,3 +166,52 @@ float3 RayDirectionStratified(SurfaceRays s, uint2 pixel, uint frame, uint i, ui
                           (float(band) + jitter.y) / float(n));
   return RayDirectionOf(s, u);
 }
+
+// Owen's scrambling of a 32 bit fraction (Laine and Karras's permutation between two bit reversals; Burley,
+// "Practical Hash-based Owen Scrambling", 2020): each bit turned by a hash of the bits above it, so every aligned
+// power-of-two block of values stays a block.
+uint OwenScramble(uint x, uint seed) {
+  x = reversebits(x);
+  x += seed;
+  x ^= x * 0x6C50B47Cu;
+  x ^= x * 0xB82F1E52u;
+  x ^= x * 0xC7AFE638u;
+  x ^= x * 0x8D22F6E6u;
+  return reversebits(x);
+}
+
+// The second coordinate of Sobol's (0, 2) sequence at index i (the first is the index's bits reversed).
+uint SobolSecond(uint i) {
+  uint r = 0;
+  [loop] for (uint v = 0x80000000u; i != 0; i >>= 1, v ^= v >> 1)
+    if ((i & 1u) != 0) r ^= v;
+  return r;
+}
+
+// The Morton index of a pixel: its x and y (13 bits each) interleaved.
+uint Morton(uint2 p) {
+  uint2 q = p & 0x1FFFu;
+  q = (q | (q << 8)) & 0x00FF00FFu;
+  q = (q | (q << 4)) & 0x0F0F0F0Fu;
+  q = (q | (q << 2)) & 0x33333333u;
+  q = (q | (q << 1)) & 0x55555555u;
+  return q.x | (q.y << 1);
+}
+
+// Ray `i` of the pixel's 2^log2_n at `frame` as one net over the screen (2026-12-09, the noise on skin; Ahmed and
+// Wonka, "Screen-Space Blue-Noise Diffusion of Monte Carlo Sampling Error via Hierarchical Ordering of Pixels", 2020):
+// the pixels take consecutive runs of one Owen-scrambled Sobol (0, 2) sequence in Morton order, so a pixel's own rays
+// are a net among themselves (each quarter, half and band of the square once), and so are the rays of every aligned
+// 2 x 2, 4 x 4, ... block of pixels together. Each pixel's rays are still uniform over the square and new every frame
+// (the scramble's seeds and the blocks' corners change with the frame), but neighbours no longer draw alike by
+// chance: what averages the picture over a few pixels (the game's subsurface pass on skin, before Ray Reconstruction
+// sees it; Ray Reconstruction's own first frame after a camera cut) gets a far better mean than from each pixel's own
+// white noise, which such a blur turns into blotches.
+float3 RayDirectionNet(SurfaceRays s, uint2 pixel, uint frame, uint i, uint log2_n) {
+  const uint f = Hash(frame * 0xCB1AB31Fu ^ 0x51A7u);
+  const uint order = (Morton(pixel + uint2(f & 0x1FFFu, f >> 19)) << log2_n) | i;
+  const uint index = OwenScramble(order, Hash(f ^ 0x9E3779B9u));
+  const uint2 q = uint2(OwenScramble(reversebits(index), Hash(f ^ 0x7F4A7C15u)),
+                        OwenScramble(SobolSecond(index), Hash(f ^ 0x94D049BBu)));
+  return RayDirectionOf(s, float2(q >> 8) * (1.0 / 16777216.0));
+}

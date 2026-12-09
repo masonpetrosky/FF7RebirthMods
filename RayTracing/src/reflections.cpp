@@ -14,6 +14,7 @@
 #include "kReflectBegin.h"
 #include "kReflectClassify.h"
 #include "kReflectFilter.h"
+#include "kReflectHold.h"
 #include "kReflectRays.h"
 #include "kReflectRemember.h"
 #include "kReflectRr.h"
@@ -28,9 +29,9 @@
 namespace ff7rt::reflections {
 namespace {
 
-// reflections.hlsl's layout: the list's count and the frame's verdict (16 bytes), the last view (128), the glossy parts'
-// motion counts (MotionCounts, build 59), then a word (the list), 8 bytes (the frame's samples), two histories of 16
-// bytes, the hit distance and two glossy holds (build 58) a pixel of the view rect.
+// reflections.hlsl's layout: the list's count and the frame's verdict (16 bytes), the last view (128), the glossy
+// parts' motion counts (MotionCounts, build 59), then a word (the list), 8 bytes (the frame's samples), two histories
+// of 16 bytes, the hit distance and two glossy holds (build 58) a pixel of the view rect.
 constexpr uint64_t kMotionAt = 16 + 128, kMotionBytes = sizeof(MotionCounts), kListAt = kMotionAt + kMotionBytes,
                    kBytesPerPixel = 4 + 8 + 2 * 16 + 4 + 2 * 4;
 static_assert(kMotionBytes == 144, "reflections.hlsl's kListAt");
@@ -58,6 +59,7 @@ ID3D12PipelineState* g_filter_tests = nullptr;
 ID3D12PipelineState* g_remember = nullptr;
 ID3D12PipelineState* g_rr = nullptr;
 ID3D12PipelineState* g_rr_char = nullptr;
+ID3D12PipelineState* g_hold = nullptr;
 ID3D12PipelineState* g_rr_out = nullptr;
 ID3D12PipelineState* g_rr_out_tests = nullptr;
 ID3D12Resource* g_buffer = nullptr;
@@ -84,10 +86,8 @@ std::atomic<uint64_t> g_hit_stamp{0};
 void Drain(std::vector<Retired>& retired, uint64_t now, uint64_t delay) {
   size_t keep = 0;
   for (size_t i = 0; i < retired.size(); ++i) {
-    if (now - retired[i].tick >= delay)
-      compute::Release(retired[i].res);
-    else
-      retired[keep++] = retired[i];
+    if (now - retired[i].tick >= delay) compute::Release(retired[i].res);
+    else retired[keep++] = retired[i];
   }
   retired.resize(keep);
 }
@@ -153,8 +153,8 @@ uint32_t Pack(const Settings& s) {
   return (s.smooth_rate & 3u) | ((s.rough_rate & 3u) << 2) | ((s.rougher_rate & 3u) << 24) |
          (s.smooth_one_hit ? 0x10u : 0u) | (s.rough_one_hit ? 0x20u : 0u) | (s.rougher_one_hit ? 0x40u : 0u) |
          (std::min(s.smooth_frames, 255u) << 8) | (std::min(s.rough_frames, 255u) << 16) | (s.fresh ? 1u << 26 : 0u) |
-         (s.characters ? 0x80u : 0u) | (s.sky_to_composite ? 1u << 27 : 0u) | (std::min(s.filter_target / 4, 7u) << 28) |
-         (s.velocity ? 1u << 31 : 0u);
+         (s.characters ? 0x80u : 0u) | (s.sky_to_composite ? 1u << 27 : 0u) |
+         (std::min(s.filter_target / 4, 7u) << 28) | (s.velocity ? 1u << 31 : 0u);
 }
 
 bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, std::string* error) {
@@ -165,8 +165,8 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
     return false;
   }
   if (max_width == 0 || max_height == 0 || max_width > kMaxDimW || max_height > kMaxDimH) {
-    *error = "a view rect of " + std::to_string(max_width) + " x " + std::to_string(max_height) +
-             " (at most " + std::to_string(kMaxDimW) + " x " + std::to_string(kMaxDimH) + ")";
+    *error = "a view rect of " + std::to_string(max_width) + " x " + std::to_string(max_height) + " (at most " +
+             std::to_string(kMaxDimW) + " x " + std::to_string(kMaxDimH) + ")";
     return false;
   }
   g_max_pixels = uint64_t{max_width} * max_height;
@@ -189,6 +189,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
       {&g_remember, kReflectRemember, sizeof(kReflectRemember), "our reflections' view kept"},
       {&g_rr, kReflectRr, sizeof(kReflectRr), "our RR reflections"},
       {&g_rr_char, kReflectRrChar, sizeof(kReflectRrChar), "our RR reflections on characters"},
+      {&g_hold, kReflectHold, sizeof(kReflectHold), "our reflections' hold on moving glossy parts"},
       {&g_rr_out, kReflectRrOut, sizeof(kReflectRrOut), "our RR reflections' output"},
   };
   for (const Made& m : made) {
@@ -260,7 +261,7 @@ void Tick() {
 
 void Shutdown() {
   for (ID3D12PipelineState** p : {&g_begin, &g_classify, &g_rays, &g_accumulate, &g_filter, &g_filter_tests,
-                                  &g_remember, &g_rr, &g_rr_char, &g_rr_out, &g_rr_out_tests}) {
+                                  &g_remember, &g_rr, &g_rr_char, &g_hold, &g_rr_out, &g_rr_out_tests}) {
     compute::Release(*p);
     *p = nullptr;
   }
@@ -318,10 +319,8 @@ std::string DescribeMotion(const MotionCounts& m) {
       sum += m.bins[b];
       if (n > 0 && sum >= q * n) {
         char s[16];
-        if (b + 1 == kMotionBins)
-          snprintf(s, sizeof(s), "%.2f+", b * kMotionBinPixels);
-        else
-          snprintf(s, sizeof(s), "%.2f", (b + 1) * kMotionBinPixels);
+        if (b + 1 == kMotionBins) snprintf(s, sizeof(s), "%.2f+", b * kMotionBinPixels);
+        else snprintf(s, sizeof(s), "%.2f", (b + 1) * kMotionBinPixels);
         return std::string(s);
       }
     }
@@ -334,12 +333,48 @@ std::string DescribeMotion(const MotionCounts& m) {
   }
   const double share = pixels > 0 ? 1.0 / pixels : 0;
   char line[400];
-  snprintf(line, sizeof(line),
-           "Glossy motion, frame %u: %llu pixels (%u without the last view); own motion p10 %s, p50 %s, p90 %s, p99 %s, "
-           "max %s px; %.1f%% from 1.5 px, %.1f%% from 3; held form %.3f on average, %.1f%% at 0.5 or more.",
-           m.frame, static_cast<unsigned long long>(pixels), m.unkept, at(0.1).c_str(), at(0.5).c_str(),
-           at(0.9).c_str(), at(0.99).c_str(), at(1.0).c_str(), 100.0 * from_still / std::max<uint64_t>(n, 1),
-           100.0 * from_moving / std::max<uint64_t>(n, 1), m.held_sum / 256.0 * share, 100.0 * m.held * share);
+  snprintf(
+      line, sizeof(line),
+      "Glossy motion, frame %u: %llu pixels (%u without the last view); own motion p10 %s, p50 %s, p90 %s, p99 %s, "
+      "max %s px; %.1f%% from 1.5 px, %.1f%% from 3; held form %.3f on average, %.1f%% at 0.5 or more.",
+      m.frame, static_cast<unsigned long long>(pixels), m.unkept, at(0.1).c_str(), at(0.5).c_str(), at(0.9).c_str(),
+      at(0.99).c_str(), at(1.0).c_str(), 100.0 * from_still / std::max<uint64_t>(n, 1),
+      100.0 * from_moving / std::max<uint64_t>(n, 1), m.held_sum / 256.0 * share, 100.0 * m.held * share);
+  return line;
+}
+
+void LightSums::Add(const MotionCounts& m) {
+  for (uint32_t b = 0; b < kLightBins; ++b) {
+    pixels[b] += m.traced[b].pixels;
+    light[b] += m.traced[b].light;
+  }
+  kept += m.kept_light;
+  change += m.kept_change;
+  ++frames;
+}
+
+std::string LightSums::Describe() const {
+  uint64_t n = 0, sum = 0;
+  for (uint32_t b = 0; b < kLightBins; ++b) {
+    n += pixels[b];
+    sum += light[b];
+  }
+  if (n == 0 || frames == 0) return "Glossy light: no pixel held.";
+  const double traced = static_cast<double>(sum) / 1024.0 / static_cast<double>(n);
+  const double held = static_cast<double>(kept) / 1024.0 / static_cast<double>(n);
+  char line[640];
+  int at = snprintf(line, sizeof(line),
+                    "Glossy light, %u frames, %.0f pixels a frame: traced %.5f, the means kept %.5f (%.3f of it), "
+                    "their change a frame %.2f%%; the rays by their light against the mean kept, pixels / light:",
+                    frames, static_cast<double>(n) / frames, traced, held, traced > 0 ? held / traced : 0.0,
+                    kept > 0 ? 100.0 * static_cast<double>(change) / static_cast<double>(kept) : 0.0);
+  static const char* const kNames[kLightBins] = {"none kept", "to 4x",    "to 16x", "to 64x",
+                                                 "to 256x",   "to 1024x", "over"};
+  for (uint32_t b = 0; b < kLightBins && at > 0 && at < static_cast<int>(sizeof(line)); ++b)
+    at += snprintf(line + at, sizeof(line) - at, " %s %.3f%% / %.2f%%%s", kNames[b],
+                   100.0 * static_cast<double>(pixels[b]) / static_cast<double>(n),
+                   sum > 0 ? 100.0 * static_cast<double>(light[b]) / static_cast<double>(sum) : 0.0,
+                   b + 1 < kLightBins ? "," : ".");
   return line;
 }
 
@@ -352,6 +387,16 @@ ID3D12Resource* HitDistance(uint64_t* stamp) {
   std::lock_guard lock(g_output_mutex);
   if (stamp != nullptr) *stamp = g_hit_stamp.load();
   return g_hit;
+}
+
+// The frame's motion counts (the characters' pass's or the hold's) into the ring: from UNORDERED_ACCESS, where the
+// passes promoted the buffer, and back for the passes after.
+void CopyMotion(ID3D12GraphicsCommandList* list, ID3D12Resource* buf) {
+  if (g_motion_mapped == nullptr) return;
+  compute::Transition(list, buf, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  const uint64_t record = g_motion_records.fetch_add(1);
+  list->CopyBufferRegion(g_motion_readback, (record % kMotionSlots) * kMotionBytes, buf, kMotionAt, kMotionBytes);
+  compute::Transition(list, buf, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 }
 
 void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings) {
@@ -376,15 +421,7 @@ void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
       probes::RecordWithProbes(list, k, g_rr_char, 0, buffer, std::min(groups, kRayGroupsWide),
                                (groups + kRayGroupsWide - 1) / kRayGroupsWide);
       compute::UavBarrier(list);
-      // The frame's motion counts into the ring (from UNORDERED_ACCESS, where the passes promoted the buffer), then
-      // back for the passes after.
-      if (g_motion_mapped != nullptr) {
-        compute::Transition(list, buf, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        const uint64_t record = g_motion_records.fetch_add(1);
-        list->CopyBufferRegion(g_motion_readback, (record % kMotionSlots) * kMotionBytes, buf, kMotionAt,
-                               kMotionBytes);
-        compute::Transition(list, buf, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-      }
+      CopyMotion(list, buf);
     }
     return;
   }
@@ -442,12 +479,13 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
       desc.DepthOrArraySize != 1 ||
       (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT && desc.Format != DXGI_FORMAT_R16G16B16A16_TYPELESS) ||
       desc.Width > 0xFFFF || desc.Height > 0xFFFF) {
-    *why = "the SSR texture is not a single-sample 2D R16G16B16A16 texture (format " + std::to_string(desc.Format) +
-           ")";
+    *why =
+        "the SSR texture is not a single-sample 2D R16G16B16A16 texture (format " + std::to_string(desc.Format) + ")";
     return false;
   }
   const uint32_t width = static_cast<uint32_t>(desc.Width), height = desc.Height;
-  const uint32_t pitch = (width * 8 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+  const uint32_t pitch =
+      (width * 8 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
   ID3D12Device* device = nullptr;
   if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) {
     *why = "no device";
@@ -455,10 +493,10 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
   }
   // The RR form's hit distance rows after the SSR's (512-byte aligned for the copy's placed footprint).
   const uint64_t hit_at = (uint64_t{pitch} * height + 511) & ~uint64_t{511};
-  const uint32_t hit_pitch = (width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
-  ID3D12Resource* output = OutputOf(device, settings.hit_distance ? hit_at + uint64_t{hit_pitch} * height
-                                                                  : uint64_t{pitch} * height,
-                                    now);
+  const uint32_t hit_pitch =
+      (width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+  ID3D12Resource* output =
+      OutputOf(device, settings.hit_distance ? hit_at + uint64_t{hit_pitch} * height : uint64_t{pitch} * height, now);
   ID3D12Resource* hit = nullptr;
   if (settings.hit_distance) {
     std::lock_guard lock(g_output_mutex);
@@ -507,10 +545,23 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
   Barriers(list, output, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
            D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON);
   gi::LightInputs k = ResolveInputs(in, settings);
-  k.out_pitch = (pitch / 8) | (height << 16);  // the output's pixels a row and its rows (reflections.hlsl, Accumulate)
+  k.out_pitch = (pitch / 8) | (height << 16);   // the output's pixels a row and its rows (reflections.hlsl, Accumulate)
   k.rays = hit != nullptr ? hit_pitch / 4 : 0;  // the hit distance rows' pitch in floats (Filter; 0: none)
   const D3D12_GPU_VIRTUAL_ADDRESS buffer = buf->GetGPUVirtualAddress();
   if (IsDirectRr(settings)) {
+    if (settings.held && settings.velocity) {
+      // The path-traced form's glossy parts held by their own motion (ReflectHold), from the surface as the rays'
+      // passes read it: the depth and G-buffers stay bound, with the motion vectors that motion is against (none
+      // found: no hold); GlossyForm's bits as RecordRays'.
+      gi::LightInputs h = in;
+      h.b = {};
+      h.samples_pitch = Pack(settings);
+      h.rays = (std::min(settings.glossy_form, 3u) << 14) | ((settings.held_test & 3u) << 12) |
+               ((settings.held_test & 4u) << 9);
+      probes::RecordWithProbes(list, h, g_hold, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
+      compute::UavBarrier(list);
+      CopyMotion(list, buf);
+    }
     probes::RecordWithProbes(list, k, g_rr_out, output->GetGPUVirtualAddress(), buffer, (in.width + 7) / 8,
                              (in.height + 7) / 8);
     compute::UavBarrier(list);

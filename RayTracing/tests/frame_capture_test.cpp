@@ -5,6 +5,7 @@
 
 #include "frame_capture.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -104,13 +105,29 @@ int main(int argc, char** argv) {
     check(ff7rt::frame_capture::ParseSequence(
               "detail_on:4:2:detail=1,detail_view=0; detail_view:2:1:detail=1,detail_view=1; detail_off:3:0:detail=0",
               &steps, &err) &&
-              steps.size() == 3 && steps[0].frames == 4 && steps[0].toggles.size() == 2 && steps[1].name == "detail_view" &&
-              steps[1].frames == 2 && steps[2].name == "detail_off" && steps[2].settle == 0,
+              steps.size() == 3 && steps[0].frames == 4 && steps[0].toggles.size() == 2 &&
+              steps[1].name == "detail_view" && steps[1].frames == 2 && steps[2].name == "detail_off" &&
+              steps[2].settle == 0,
           "multi-step spec parses cleanly");
     check(!ff7rt::frame_capture::ParseSequence("../evil:4:0", &steps, &err), "rejects path traversal step name");
     check(!ff7rt::frame_capture::ParseSequence("dup:2:0; dup:2:0", &steps, &err), "rejects duplicate step names");
     check(!ff7rt::frame_capture::ParseSequence("bad:0:0", &steps, &err), "rejects zero frame count");
     check(!ff7rt::frame_capture::ParseSequence("bad:2:0:detail", &steps, &err), "rejects malformed toggle");
+    check(ff7rt::frame_capture::ParseSequence("film:900:2:every=6,scale=4,detail=1", &steps, &err) &&
+              steps.size() == 1 && steps[0].frames == 900 && steps[0].every == 6 && steps[0].scale == 4 &&
+              steps[0].toggles.size() == 1 && steps[0].toggles[0].name == "detail",
+          "a film step's every and scale are its own, not toggles: " + err);
+    check(!ff7rt::frame_capture::ParseSequence("film:4:0:every=0", &steps, &err) &&
+              !ff7rt::frame_capture::ParseSequence("film:4:0:scale=17", &steps, &err) &&
+              !ff7rt::frame_capture::ParseSequence("film:100001:0", &steps, &err),
+          "rejects every 0, scale 17 and more frames than kMaxFrames");
+    check(ff7rt::frame_capture::ParseSequence("film:4:0:x0=10,y0=5,x1=61,y1=30,gi=0", &steps, &err) &&
+              steps.size() == 1 && steps[0].x0 == 10 && steps[0].y0 == 5 && steps[0].x1 == 61 && steps[0].y1 == 30 &&
+              steps[0].toggles.size() == 1 && steps[0].toggles[0].name == "gi",
+          "a film step's box is its own, not toggles: " + err);
+    check(!ff7rt::frame_capture::ParseSequence("film:4:0:x1=65536", &steps, &err) &&
+              !ff7rt::frame_capture::ParseSequence("film:4:0:y0=-1", &steps, &err),
+          "rejects a box past 65535 or below 0");
   }
 
   ff7rt::test::Gpu gpu;
@@ -146,6 +163,7 @@ int main(int argc, char** argv) {
     cb.log = [](bool, const std::string&) {};
 
     ff7rt::frame_capture::Recorder rec;
+    rec.SetMinFreeBytes(1u << 20);  // the test writes kilobytes
     std::string err;
     check(!rec.Start(tmp, "a:2:2:nonexistent=1", "test", cb, &err), "unknown toggle rejected before starting");
 
@@ -194,6 +212,114 @@ int main(int argc, char** argv) {
     check(fs::exists(tmp / "hdr10" / "capture_manifest.json"), "capture_manifest.json written");
   }
 
+  // 2b. A film: every third present, every second pixel of every second row (137 x 53 -> 68 x 26), with its times.
+  {
+    constexpr uint32_t kW = 137, kH = 53, kBpp = 4, kScale = 2, kEvery = 3;
+    ID3D12Resource* tex = MakeTexture2D(gpu.device, kW, kH, DXGI_FORMAT_R10G10B10A2_UNORM);
+    check(tex != nullptr, "create the film's texture");
+    ff7rt::frame_capture::Callbacks cb;
+    cb.get_toggle = [](const std::string&, int*) { return false; };
+    cb.set_toggle = [](const std::string&, int) { return false; };
+    cb.log = [](bool, const std::string&) {};
+    ff7rt::frame_capture::Recorder rec;
+    rec.SetMinFreeBytes(1u << 20);  // the test writes kilobytes
+    std::string err;
+    check(rec.Start(tmp / "film", "film:3:2:every=3,scale=2", "testcommit", cb, &err), "start the film: " + err);
+    std::vector<uint8_t> expected;
+    for (int present = 0; present < 30 && rec.Active(); ++present) {
+      const std::vector<uint8_t> pat = MakePattern(kW, kH, kBpp, static_cast<uint32_t>(100 + present));
+      UploadTexture2D(gpu, tex, pat.data(), kW, kH);
+      // settle 2 -> presents 0, 1; then the presents 2, 5 and 8 are recorded.
+      if (present == 2 || present == 5 || present == 8)
+        for (uint32_t y = 0; y < kH / kScale; ++y)
+          for (uint32_t x = 0; x < kW / kScale; ++x) {
+            const uint8_t* p = pat.data() + (size_t{y} * kScale * kW + size_t{x} * kScale) * kBpp;
+            expected.insert(expected.end(), p, p + kBpp);
+          }
+      rec.AtPresent(gpu.device, gpu.queue(), tex, "hdr10_pq", D3D12_RESOURCE_STATE_PRESENT);
+      gpu.WaitIdle();
+    }
+    rec.Shutdown();
+    tex->Release();
+    const std::vector<uint8_t> got = ff7rt::test::ReadFile(tmp / "film" / "film.raw");
+    check(got == expected, "film.raw holds the presents 2, 5 and 8, every second pixel of every second row (" +
+                               std::to_string(got.size()) + " bytes, expected " + std::to_string(expected.size()) +
+                               ")");
+    const std::vector<uint8_t> meta = ff7rt::test::ReadFile(tmp / "film" / "film.json");
+    const std::string meta_text(meta.begin(), meta.end());
+    check(
+        meta_text.find("\"width\": 68") != std::string::npos && meta_text.find("\"height\": 26") != std::string::npos &&
+            meta_text.find("\"every\": 3") != std::string::npos && meta_text.find("\"scale\": 2") != std::string::npos,
+        "film.json gives the kept size, every and scale");
+    const std::vector<uint8_t> times = ff7rt::test::ReadFile(tmp / "film" / "film.times.txt");
+    check(std::count(times.begin(), times.end(), '\n') == 3 && !times.empty() && times[0] == '0',
+          "film.times.txt has a line a frame");
+  }
+
+  // 2c. A film of a box of the picture: x 10..61, y 5..30 of 137 x 53, every second pixel of every second row of
+  // it (25 x 12), then the box alone to the picture's right and lower edges (x1 and y1 0).
+  {
+    constexpr uint32_t kW = 137, kH = 53, kBpp = 4;
+    ID3D12Resource* tex = MakeTexture2D(gpu.device, kW, kH, DXGI_FORMAT_R10G10B10A2_UNORM);
+    check(tex != nullptr, "create the boxed film's texture");
+    ff7rt::frame_capture::Callbacks cb;
+    cb.get_toggle = [](const std::string&, int*) { return false; };
+    cb.set_toggle = [](const std::string&, int) { return false; };
+    cb.log = [](bool, const std::string&) {};
+    ff7rt::frame_capture::Recorder rec;
+    rec.SetMinFreeBytes(1u << 20);  // the test writes kilobytes
+    std::string err;
+    check(rec.Start(tmp / "box", "half:2:2:x0=10,y0=5,x1=61,y1=30,scale=2; edge:1:2:x0=100,y0=40", "testcommit", cb,
+                    &err),
+          "start the boxed film: " + err);
+    std::vector<uint8_t> expected_half, expected_edge;
+    for (int present = 0; present < 30 && rec.Active(); ++present) {
+      const std::vector<uint8_t> pat = MakePattern(kW, kH, kBpp, static_cast<uint32_t>(200 + present));
+      UploadTexture2D(gpu, tex, pat.data(), kW, kH);
+      // half: settle 2 -> presents 0, 1; it records 2 and 3. edge: settle 2 -> presents 4, 5; it records 6.
+      if (present == 2 || present == 3)
+        for (uint32_t y = 0; y < (30 - 5) / 2; ++y)
+          for (uint32_t x = 0; x < (61 - 10) / 2; ++x) {
+            const uint8_t* p = pat.data() + (size_t{5 + y * 2} * kW + 10 + x * 2) * kBpp;
+            expected_half.insert(expected_half.end(), p, p + kBpp);
+          }
+      if (present == 6)
+        for (uint32_t y = 40; y < kH; ++y)
+          expected_edge.insert(expected_edge.end(), pat.data() + (size_t{y} * kW + 100) * kBpp,
+                               pat.data() + (size_t{y} * kW + kW) * kBpp);
+      rec.AtPresent(gpu.device, gpu.queue(), tex, "hdr10_pq", D3D12_RESOURCE_STATE_PRESENT);
+      gpu.WaitIdle();
+    }
+    rec.Shutdown();
+    tex->Release();
+    check(ff7rt::test::ReadFile(tmp / "box" / "half.raw") == expected_half,
+          "half.raw holds the box's every second pixel of every second row");
+    check(ff7rt::test::ReadFile(tmp / "box" / "edge.raw") == expected_edge, "edge.raw holds the box to the edges");
+    const std::vector<uint8_t> meta = ff7rt::test::ReadFile(tmp / "box" / "half.json");
+    const std::string meta_text(meta.begin(), meta.end());
+    check(meta_text.find("\"width\": 25") != std::string::npos &&
+              meta_text.find("\"height\": 12") != std::string::npos &&
+              meta_text.find("\"crop\": [10, 5, 61, 30]") != std::string::npos,
+          "half.json gives the kept size and the box");
+    const std::vector<uint8_t> edge = ff7rt::test::ReadFile(tmp / "box" / "edge.json");
+    check(std::string(edge.begin(), edge.end()).find("\"crop\": [100, 40, 137, 53]") != std::string::npos,
+          "edge.json gives the box to the picture's edges");
+  }
+
+  // 2d. A drive with less free than the floor: no capture starts.
+  {
+    ff7rt::frame_capture::Callbacks cb;
+    cb.get_toggle = [](const std::string&, int*) { return false; };
+    cb.set_toggle = [](const std::string&, int) { return false; };
+    cb.log = [](bool, const std::string&) {};
+    ff7rt::frame_capture::Recorder full;
+    full.SetMinFreeBytes(~0ull);
+    std::string err;
+    check(!full.Start(tmp / "full", "a:2:2", "testcommit", cb, &err) &&
+              err.find("free on the drive") != std::string::npos && !full.Active(),
+          "no capture starts on a drive under the floor: " + err);
+  }
+
   // 3. R16G16B16A16_FLOAT (scRGB) + mid-step cancellation restores toggles cleanly.
   {
     constexpr uint32_t kW = 101, kH = 41, kBpp = 8;
@@ -215,6 +341,7 @@ int main(int argc, char** argv) {
     cb.log = [](bool, const std::string&) {};
 
     ff7rt::frame_capture::Recorder rec;
+    rec.SetMinFreeBytes(1u << 20);  // the test writes kilobytes
     std::string err;
     check(rec.Start(tmp / "scrgb", "off:5:2:gi=0", "testcommit", cb, &err), "start scRGB capture: " + err);
     check(toggles["gi"] == 0, "gi toggled off for step");
@@ -235,6 +362,15 @@ int main(int argc, char** argv) {
     tex->Release();
     check(!rec.Active(), "recorder idle after cancel drain");
     check(!fs::exists(tmp / "scrgb" / "capture_manifest.json"), "no manifest written on cancelled capture");
+    // What it had read back before the cancel stays readable (a film is ended by cancelling it): present 2, after
+    // the settle of 2 (present 3's copy was still on its way and is dropped), the step's json saying 1 frame.
+    const std::vector<uint8_t> partial = ff7rt::test::ReadFile(tmp / "scrgb" / "off.raw");
+    const std::vector<uint8_t> partial_meta = ff7rt::test::ReadFile(tmp / "scrgb" / "off.json");
+    const std::string partial_text(partial_meta.begin(), partial_meta.end());
+    check(partial.size() == pat.size() && std::equal(pat.begin(), pat.end(), partial.begin()) &&
+              partial_text.find("\"frames\": 1") != std::string::npos,
+          "a cancelled step keeps the frame it had read back and says so in its json (" +
+              std::to_string(partial.size()) + " bytes)");
   }
 
   fs::remove_all(tmp, ec);

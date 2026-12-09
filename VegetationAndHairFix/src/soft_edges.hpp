@@ -20,7 +20,8 @@ class SoftEdges {
  public:
   // The fringe pass's render targets, in order: coverage, core base colour, fringe base colour, fringe draw ID.
   static constexpr uint32_t kTargets = 4;
-  static constexpr DXGI_FORMAT kTargetFormats[kTargets] = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
+  static constexpr DXGI_FORMAT kTargetFormats[kTargets] = {DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                                           DXGI_FORMAT_R16G16B16A16_FLOAT,
                                                            DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16_FLOAT};
   static constexpr uint32_t kLevels = 6;
   // The ID of the n-th fringe draw of a frame, as the fringe pass's blend factor: n / 2048 for n = 1..2047, exact in
@@ -55,21 +56,23 @@ class SoftEdges {
   uint32_t height() const { return height_; }
   // The first of kTargets consecutive RTV descriptors (one descriptor range for OMSetRenderTargets).
   D3D12_CPU_DESCRIPTOR_HANDLE target_rtvs() const { return rtvs_; }
-  D3D12_CPU_DESCRIPTOR_HANDLE target_rtv(uint32_t i) const { return {rtvs_.ptr + static_cast<SIZE_T>(i) * rtv_increment_}; }
+  D3D12_CPU_DESCRIPTOR_HANDLE target_rtv(uint32_t i) const {
+    return {rtvs_.ptr + static_cast<SIZE_T>(i) * rtv_increment_};
+  }
   static const float* ClearColor(uint32_t i);
   // The targets hold valid data once they have been cleared after their creation.
   bool coverage_valid() const { return coverage_valid_; }
 
-  // Records the passes on `cmd`: reads and writes `scene` (in `scene_state`, which it is left in again) and clears the
-  // targets. Leaves the add-on's descriptor heap, compute root signature and pipeline bound: the caller puts the
-  // game's back. Without valid targets it only clears.
+  // Records the passes on `cmd`: reads and writes `scene` (in `scene_state`, any one state, which it is left in again)
+  // and clears the targets. Leaves the add-on's descriptor heap, compute root signature and pipeline bound: the caller
+  // puts the game's back. Without valid targets it only clears.
   void Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene, D3D12_RESOURCE_STATES scene_state,
                  const Settings& settings);
   // Clears the targets (they are in the RENDER_TARGET state between passes).
   void Clear(ID3D12GraphicsCommandList* cmd);
   // The last snapshot (Settings::snapshot): the scene colour before the fringe, of the scene colour's size, in
-  // Settings::snapshot_format, in NON_PIXEL_SHADER_RESOURCE; `frame` the Settings::frame it was taken at, `scene` the texture it copied. Null before
-  // the first.
+  // Settings::snapshot_format, in NON_PIXEL_SHADER_RESOURCE; `frame` the Settings::frame it was taken at, `scene` the
+  // texture it copied. Null before the first.
   ID3D12Resource* snapshot(uint64_t* frame, ID3D12Resource** scene);
   // After a clear recorded elsewhere (target_rtv(i) with ClearColor(i)).
   void MarkCleared() {

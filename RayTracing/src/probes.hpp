@@ -52,14 +52,15 @@ constexpr uint64_t kBounceBytes = uint64_t{kBounceSlots} * (4 + 4 + 16 + 8 + 8 +
 struct Settings {
   uint32_t rays = 64;                       // a probe's rays an update (at most kMaxRays)
   uint32_t periods[kCascades] = {4, 8, 8};  // a cascade's probe updates every period-th frame (a power of 2; 1: all)
-  float hysteresis = 0.97f;                 // a texel's share of its previous value (with adaptive_hysteresis: the least)
-  // Probes build 7: each texel's share from its own updates' spread, slower where they scatter (probes.hlsl, kAdaptive).
+  float hysteresis = 0.97f;  // a texel's share of its previous value (with adaptive_hysteresis: the least)
+  // Probes build 7: each texel's share from its own updates' spread, slower where they scatter (probes.hlsl,
+  // kAdaptive).
   bool adaptive_hysteresis = true;
-  float max_distance = 100000.0f;           // cm: a probe ray's end
+  float max_distance = 100000.0f;  // cm: a probe ray's end
   // A point's lift off its surface before its probes' visibility is tested (DDGI's surface bias), in its cascade's
   // spacings: along its normal, and toward the camera (or the ray's start, at a probe ray's hit).
   float normal_lift = 0.09f, view_lift = 0.045f;
-  bool one_bounce = false;                  // the probes' own light left out at their hits (a test)
+  bool one_bounce = false;  // the probes' own light left out at their hits (a test)
   // The pixels' sampling (probes.hlsl, CascadeIrradiance; the tests' key in game): 0 the probes behind a point's flat
   // surface only where those in front cannot light it (session 40's wedges along the deck's seams), 1 DDGI's every
   // probe round it, 2 the share of the weight behind the surface shown as a grey; 3 (the tests' alone, not the key's)
@@ -133,28 +134,27 @@ uint64_t BounceCountOffset();
 void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out = 0);
 
 // Tests only (tests/probes_test.cpp --gather; docs/plan.md, stage 5, "Screen probes", step 1): the light gathered at
-// every `step`-th pixel of the view rect each way, in.rays rays a pixel, the probes for every later bounce (probes.hlsl,
-// Gather), added into `out` at in.out_pitch of those pixels a row; `gather` the tests' pipeline of kProbeGather on
-// RootSignature() (the add-on never makes it).
-// The RR form of our ambient light ("Every effect as NVIDIA intends", docs/plan.md, stage 6; probes.hlsl, PixelLight):
-// each pixel's own `rays` rays (white noise a pixel, `in.frame` and ray; `hits` traced hits, 1 or 2, the cascades
-// past them) into B with our marker, or float4(E / pi, 1) added into `out` (the tests'). Where the camera sees a
-// character or prop (session 54: their dots): `character_rays` rays (0: `rays`, at most 15), their first ray's reach
-// `character_reach` (0: all the way; 1-7: 25 cm x 2^(code - 1)), the far field past it from the cascades. After
-// RecordBlend, as RecordSample.
-// `with_floor`: the bake's floor added (RecordFloor's, run before in the frame; floor.hlsli). `details` bit 0: the
-// detail pixels (thin geometry, bevels, edges: probes.hlsl, DetailPixel) take the characters' rays and reach too; bit 1
-// (tests): the output shows which pixels instead of the light; bits 2-5: the detail pixels' rays; bit 6 (tests): the
-// character and detail pixels' rays each its own white noise, as before build 40 (since: a pixel's rays spread over the
-// hemisphere, surface_rays.hlsli RayDirectionStratified); bits 8-15: their normal threshold, the cosine x 255 (0: 0.8);
-// bits 16-21 (tests): the terms left out (probes.hlsl, PixelLight); bits 22-25: the character pixels' far field
-// averaged over 4 x that many lookups of the cascades, their rays adding only their difference from it (build 41;
-// probes.hlsl, PixelLightExtra; 0: their rays alone, as before). `before_extra(context)`, if given, is called between
-// the two dispatches of the split form (the characters' and detail pixels' own pass, PixelLightExtra, after it): the
-// add-on times them apart. `characters_only` (build 54): the characters alone (skinned draws) take the characters'
-// rays and reach, a prop's pixels the environment's. `details` bit 7 (tests): a hair pixel (G-buffer B's shading model)
-// where our scene's camera ray finds no character taken as a character's. `diag_pass` (tests): bits 16-21 in both passes
-// (0), the environment's alone (1) or the characters' alone (2).
+// every `step`-th pixel of the view rect each way, in.rays rays a pixel, the probes for every later bounce
+// (probes.hlsl, Gather), added into `out` at in.out_pitch of those pixels a row; `gather` the tests' pipeline of
+// kProbeGather on RootSignature() (the add-on never makes it). The RR form of our ambient light ("Every effect as
+// NVIDIA intends", docs/plan.md, stage 6; probes.hlsl, PixelLight): each pixel's own `rays` rays (white noise a pixel,
+// `in.frame` and ray; `hits` traced hits, 1 or 2, the cascades past them) into B with our marker, or float4(E / pi, 1)
+// added into `out` (the tests'). Where the camera sees a character or prop (session 54: their dots): `character_rays`
+// rays (0: `rays`, at most 15), their first ray's reach `character_reach` (0: all the way; 1-7: 25 cm x 2^(code - 1)),
+// the far field past it from the cascades. After RecordBlend, as RecordSample. `with_floor`: the bake's floor added
+// (RecordFloor's, run before in the frame; floor.hlsli). `details` bit 0: the detail pixels (thin geometry, bevels,
+// edges: probes.hlsl, DetailPixel) take the characters' rays and reach too; bit 1 (tests): the output shows which
+// pixels instead of the light; bits 2-5: the detail pixels' rays; bit 6 (tests): the character and detail pixels' rays
+// each its own white noise, as before build 40 (since: a pixel's rays spread over the hemisphere, surface_rays.hlsli
+// RayDirectionStratified); bits 8-15: their normal threshold, the cosine x 255 (0: 0.8); bits 16-21 (tests): the terms
+// left out (probes.hlsl, PixelLight); bits 22-25: the character pixels' far field averaged over 4 x that many lookups
+// of the cascades, their rays adding only their difference from it (build 41; probes.hlsl, PixelLightExtra; 0: their
+// rays alone, as before). `before_extra(context)`, if given, is called between the two dispatches of the split form
+// (the characters' and detail pixels' own pass, PixelLightExtra, after it): the add-on times them apart.
+// `characters_only` (build 54): the characters alone (skinned draws) take the characters' rays and reach, a prop's
+// pixels the environment's. `details` bit 7 (tests): a hair pixel (G-buffer B's shading model) where our scene's camera
+// ray finds no character taken as a character's. `diag_pass` (tests): bits 16-21 in both passes (0), the environment's
+// alone (1) or the characters' alone (2).
 void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
                       D3D12_GPU_VIRTUAL_ADDRESS out = 0, uint32_t character_rays = 0, uint32_t character_reach = 0,
                       bool with_floor = false, uint32_t details = 0, void (*before_extra)(void*) = nullptr,
@@ -162,9 +162,19 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
                       uint32_t diag_pass = 0);
 // Stage 7 item 4: unified 1-path-per-pixel indirect (BRDF-sampled diffuse + specular) writing diffuse to B (u0) and
 // specular + hit distance to `reflect_buffer` (u1, reflections::Buffer()) in place of PixelLight + ReflectRr.
+// `since_cut`: the frames since the game's last camera cut (0: this is a cut's first frame; 255: long ago), for the
+// subsurface pixels' rays (SubsurfaceRaysShift).
 void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t hits,
                         D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool with_floor, bool contact, bool emissive,
-                        uint32_t emissive_k, bool sky_to_composite = true, uint32_t quality = 2);
+                        uint32_t emissive_k, bool sky_to_composite = true, uint32_t quality = 2, uint32_t test_bits = 0,
+                        uint32_t since_cut = 255);
+// How many times the character pixels' diffuse rays a subsurface pixel (skin, eyes) takes, as a power of two
+// (PathIndirectChar: 2 rays below quality 2, 4 from there). The game's subsurface pass blurs these pixels' light before
+// Ray Reconstruction sees it, so their noise reaches it as soft blotches that it cannot tell from the picture and only
+// its history averages away (docs/recon.md, "The subsurface pass and Ray Reconstruction"): twice the rays from quality
+// 1 on, and four times that in a camera cut's first frame and twice in its second, when there is no history yet (at
+// quality 2: 32, 16, then 8). `test_bits` (the add-on's pt_debug): 512 none of it, 1024 nothing more after a cut.
+uint32_t SubsurfaceRaysShift(uint32_t since_cut, uint32_t quality, uint32_t test_bits);
 // The bake's level, our shape (docs/plan.md, stage 6; floor.hlsli, probes.hlsl FloorUpdate): after RecordPixelLight
 // with_floor (which adds the floor and, where SampleGI's bake is in B, its own fit's sums), each world cell's floor set
 // from them for the next frame; `fresh`: the floor taken afresh.

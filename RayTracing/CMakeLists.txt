@@ -183,6 +183,8 @@ shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
 shader(kDepthCheckSample depth_check.hlsl cs_6_5 Sample)
 # Whether our scene fits the view, judged before our passes light it (src/scene_fit.cpp; session 38's pause menu).
 shader(kSceneFit scene_fit.hlsl cs_6_5 FitView)
+# DLSS Ray Reconstruction's subsurface guide, made at the game's subsurface recombine draw (src/sss_guide.cpp).
+shader(kSssGuide sss_guide.hlsl cs_6_0 Main)
 # Characters and props: what the game's descriptors hold, staged at a list's close; a section's geometry (skinned or
 # not) and its instances.
 shader(kDrawStageBones draw_geometry.hlsl cs_6_0 StageBones)
@@ -245,6 +247,7 @@ test_shader(kReflectFilterTests reflections.hlsl cs_6_5 Filter REFLECT_FILTER=1 
 shader(kReflectRemember reflections.hlsl cs_6_5 Remember REFLECT_REMEMBER=1)  # the view kept
 shader(kReflectRr reflections.hlsl cs_6_5 ReflectRr REFLECT_RR=1 NO_REACH=1)  # direct 2D RR-form (environment, 1 ray)
 shader(kReflectRrChar reflections.hlsl cs_6_5 ReflectRrChar REFLECT_RR_CHAR=1)  # compacted character RR reflections
+shader(kReflectHold reflections.hlsl cs_6_5 ReflectHold REFLECT_HOLD=1)  # path tracing: moving glossy parts held
 shader(kReflectRrOut reflections.hlsl cs_6_5 ReflectRrOut REFLECT_RR_OUT=1)  # direct RR output (SSR + hit distance)
 test_shader(kReflectRrOutTests reflections.hlsl cs_6_5 ReflectRrOut REFLECT_RR_OUT=1 ACCUMULATE=1)  # ... tests' form
 # tests/gi_test.cpp's own passes: the reference and the hit normals.
@@ -275,7 +278,7 @@ add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addo
             src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp
-            src/reflections.cpp src/direct_light.cpp src/water.cpp src/water_patch.cpp
+            src/reflections.cpp src/direct_light.cpp src/water.cpp src/water_patch.cpp src/sss_guide.cpp
             ${SHADER_HEADERS})
 target_include_directories(RayTracingPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR}
                            PUBLIC ../third_party/reshade ../third_party/imgui)
@@ -444,6 +447,14 @@ gpu_test(probes_test tests/probes_test.cpp tests/probes_lamps_test.cpp tests/pro
 
 # Offline GPU check of the native swapchain A/B frame capturer (tests/frame_capture_test.cpp).
 gpu_test(frame_capture_test tests/frame_capture_test.cpp src/frame_capture.cpp)
+
+# Offline GPU check of the fit judgement seeing as the game's rasterizer sees, on a scene made in the test
+# (tests/fit_seen_test.cpp: the camera inside a mesh's shell).
+gpu_test(fit_seen_test tests/fit_seen_test.cpp src/scene_fit.cpp src/accel.cpp src/compute.cpp)
+
+# Offline GPU check of Ray Reconstruction's subsurface guide on capture 8760's subsurface recombine draw
+# (tests/sss_guide_test.cpp).
+gpu_test(sss_guide_test tests/sss_guide_test.cpp src/sss_guide.cpp src/compute.cpp)
 
 # Fast offline DLSS-RR quantitative & visual verifier (Vanilla vs Hybrid vs PathTraced 4K R11G11B10 sequences).
 add_executable(rr_verify tests/rr_verify.cpp)

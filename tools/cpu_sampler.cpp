@@ -2,10 +2,18 @@
 // code, in ReShade, in an add-on or Shader Injector, or in the driver. Frames are module + offset (no symbols needed);
 // tools/cpu_profile.py turns the output into a per-thread, per-module table.
 //
-// usage: cpu_sampler <exe name or pid> <seconds> <output prefix> [--hz N] [--threads N] [--stack KB]
+// usage: cpu_sampler <exe name or pid> <seconds> <output prefix> [--hz N] [--threads N] [--stack KB] [--watch NAMES]
 // Writes <prefix>_threads.tsv (every thread: CPU time, samples), <prefix>_modules.tsv and <prefix>_stacks.tsv (one
-// sample per line: thread id, weight, frames leaf first as module index:offset) and <prefix>_symbols.tsv (export names
-// for the leaf frames in system DLLs, so waits can be told apart from work).
+// sample per line: thread id, weight, frames leaf first as module index:offset), <prefix>_times.tsv (the performance
+// counter at each sample, in _stacks.tsv's order, after a first line with the counter's frequency: for what ran
+// during one slow frame, tools/cpu_hitches.py) and <prefix>_symbols.tsv (export names for the leaf frames in system
+// DLLs, so waits can be told apart from work).
+//
+// --watch NAMES (parts of thread names, comma separated; #N for the N-th thread of the process, #0 its first): what
+// these threads wait for. They are sampled at every tick, asleep or not (weight 0 = asleep through the tick), and
+// when one waits for a critical section, the section's owner is sampled in the same tick, and the owner's owner, up
+// to four deep: <prefix>_waits.tsv has one line per such sample (its index in _stacks.tsv, its thread, the owner's
+// thread, the section's address). tools/cpu_hitches.py --waits prints the chains inside a slow frame.
 //
 // A sample suspends the thread only to read its registers and copy the top of its stack (some tens of microseconds);
 // the stacks are walked from those copies after the sampling window. Frame times measured meanwhile are still a little
@@ -13,12 +21,12 @@
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include <windows.h>
-#include <winternl.h>
 #include <dbghelp.h>
 #include <mmsystem.h>
 #include <psapi.h>
 #include <tlhelp32.h>
+#include <windows.h>
+#include <winternl.h>
 
 #include <algorithm>
 #include <chrono>
@@ -26,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwctype>
+#include <map>
 #include <set>
 #include <string>
 #include <thread>
@@ -50,6 +59,8 @@ struct Thread {
   uint64_t cpu_start = 0;  // kernel + user time, 100 ns units
   uint64_t cpu_end = 0;
   bool sampled = false;
+  bool watched = false;  // --watch: sampled at every tick, asleep or not
+  uint32_t tick = 0;     // the last tick it was copied in
   uint32_t samples = 0;
   uint32_t copied = 0;
 };
@@ -58,10 +69,13 @@ struct Thread {
 struct Snapshot {
   uint32_t thread = 0;  // index into the thread list
   float weight = 0;     // share of the interval the thread ran, from its cycle count
+  uint64_t qpc = 0;     // the performance counter when it was taken
   CONTEXT context;
   uint64_t stack_address = 0;  // = context.Rsp
   uint32_t stack_offset = 0;   // into the shared stack buffer
   uint32_t stack_size = 0;
+  DWORD owner = 0;    // the thread that owns the critical section this one waits for; 0 if it waits for none
+  uint64_t lock = 0;  // that critical section's address
 };
 
 uint64_t Cycles(HANDLE thread) {
@@ -122,8 +136,8 @@ std::vector<Module> ListModules(HANDLE process) {
 
 // The module an address lies in, or -1.
 int FindModule(const std::vector<Module>& modules, uint64_t address) {
-  auto it = std::upper_bound(modules.begin(), modules.end(), address,
-                             [](uint64_t a, const Module& m) { return a < m.base; });
+  auto it =
+      std::upper_bound(modules.begin(), modules.end(), address, [](uint64_t a, const Module& m) { return a < m.base; });
   if (it == modules.begin()) return -1;
   --it;
   return address < it->base + it->size ? static_cast<int>(it - modules.begin()) : -1;
@@ -155,8 +169,8 @@ std::vector<Thread> ListThreads(HANDLE process, DWORD pid) {
   THREADENTRY32 entry = {sizeof(entry)};
   for (BOOL ok = Thread32First(snap, &entry); ok; ok = Thread32Next(snap, &entry)) {
     if (entry.th32OwnerProcessID != pid) continue;
-    HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE,
-                          entry.th32ThreadID);
+    HANDLE h =
+        OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, entry.th32ThreadID);
     if (h == nullptr) continue;
     Thread t;
     t.id = entry.th32ThreadID;
@@ -211,12 +225,43 @@ BOOL CALLBACK ReadMemory(HANDLE, DWORD64 address, PVOID buffer, DWORD size, LPDW
   return ok;
 }
 
+// The owner of the critical section a waiting thread waits for, or 0. The section's address sits in a saved register
+// somewhere in the thread's top frames: the first stack slot that points at a locked RTL_CRITICAL_SECTION with
+// waiters, owned by another thread of the process, is taken as it.
+DWORD LockOwner(HANDLE process, const uint8_t* stack, const Snapshot& s, const Thread& self,
+                const std::map<DWORD, size_t>& by_id, uint64_t* lock) {
+  const size_t slots = std::min<size_t>(s.stack_size / 8, 192);
+  uint64_t seen[192];
+  size_t seen_count = 0;
+  for (size_t i = 0; i < slots; ++i) {
+    uint64_t v = 0;
+    std::memcpy(&v, stack + i * 8, 8);
+    if (v < 0x10000 || v >= 0x7FFFFFFF0000ull || (v & 7) != 0) continue;
+    if (v >= s.stack_address && v < std::max(self.stack_base, s.stack_address + s.stack_size)) continue;
+    if (std::find(seen, seen + seen_count, v) != seen + seen_count) continue;
+    seen[seen_count++] = v;
+    RTL_CRITICAL_SECTION cs = {};
+    SIZE_T read = 0;
+    if (!ReadProcessMemory(process, reinterpret_cast<LPCVOID>(v), &cs, sizeof(cs), &read) || read != sizeof(cs))
+      continue;
+    const DWORD owner = static_cast<DWORD>(reinterpret_cast<uintptr_t>(cs.OwningThread));
+    if (owner == 0 || owner == self.id || by_id.find(owner) == by_id.end()) continue;
+    if (reinterpret_cast<uintptr_t>(cs.OwningThread) != owner || cs.DebugInfo == nullptr) continue;
+    // Locked (bit 0 clear) with at least one waiter (4 subtracted for each).
+    if (cs.RecursionCount < 1 || cs.RecursionCount > 1000 || cs.LockCount > -6 || (cs.LockCount & 1) != 0) continue;
+    *lock = v;
+    return owner;
+  }
+  return 0;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
   if (argc < 4) {
     std::fwprintf(stderr,
-                  L"usage: cpu_sampler <exe name or pid> <seconds> <output prefix> [--hz N] [--threads N] [--stack KB]\n");
+                  L"usage: cpu_sampler <exe name or pid> <seconds> <output prefix> [--hz N] [--threads N] [--stack KB] "
+                  L"[--watch NAMES]\n");
     return 2;
   }
   const double seconds = std::wcstod(argv[2], nullptr);
@@ -224,10 +269,19 @@ int wmain(int argc, wchar_t** argv) {
   int hz = 250;
   size_t max_threads = 12;
   uint32_t stack_bytes = 48 * 1024;
+  std::vector<std::wstring> watch;
   for (int i = 4; i + 1 < argc; i += 2) {
     if (wcscmp(argv[i], L"--hz") == 0) hz = std::max(1, _wtoi(argv[i + 1]));
     if (wcscmp(argv[i], L"--threads") == 0) max_threads = std::max(1, _wtoi(argv[i + 1]));
     if (wcscmp(argv[i], L"--stack") == 0) stack_bytes = std::max(4, _wtoi(argv[i + 1])) * 1024u;
+    if (wcscmp(argv[i], L"--watch") == 0) {
+      std::wstring names = argv[i + 1];
+      for (size_t at = 0; at <= names.size();) {
+        const size_t comma = std::min(names.find(L',', at), names.size());
+        if (comma > at) watch.push_back(names.substr(at, comma - at));
+        at = comma + 1;
+      }
+    }
   }
 
   const DWORD pid = FindProcess(argv[1]);
@@ -264,6 +318,17 @@ int wmain(int argc, wchar_t** argv) {
   for (size_t i = 0; i < threads.size(); ++i) busy.push_back({Cycles(threads[i].handle) - threads[i].cycles_last, i});
   std::sort(busy.rbegin(), busy.rend());
   for (size_t k = 0; k < busy.size() && k < max_threads; ++k) threads[busy[k].second].sampled = true;
+  for (size_t i = 0; i < threads.size(); ++i)
+    for (const std::wstring& name : watch)
+      if (name[0] == L'#' ? static_cast<size_t>(_wtoi(name.c_str() + 1)) == i
+                          : threads[i].name.find(name) != std::wstring::npos)
+        threads[i].watched = threads[i].sampled = true;
+  std::map<DWORD, size_t> by_id;
+  for (size_t i = 0; i < threads.size(); ++i) by_id[threads[i].id] = i;
+  // A thread waiting for a critical section (or another lock built on wait-on-address) sits in this system call's
+  // stub; ntdll is mapped at the same address in every process.
+  const auto lock_wait =
+      reinterpret_cast<uint64_t>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtWaitForAlertByThreadId"));
   std::vector<size_t> sampled;
   for (size_t i = 0; i < threads.size(); ++i)
     if (threads[i].sampled) sampled.push_back(i);
@@ -293,43 +358,76 @@ int wmain(int argc, wchar_t** argv) {
   auto next = start;
   auto last_tick = start;
   std::chrono::steady_clock::duration suspended{};
+  uint32_t tick = 0;
+  size_t waits_found = 0;
+  // Copies a thread's registers and the top of its stack: the snapshot's index, or -1.
+  auto take = [&](size_t index, double ran) -> ptrdiff_t {
+    Thread& t = threads[index];
+    if (snapshots.size() == snapshots.capacity() || stack_used + stack_bytes > stack_capacity) return -1;
+    Snapshot s;
+    s.thread = static_cast<uint32_t>(index);
+    s.weight = static_cast<float>(std::clamp(ran, 0.0, 1.0));
+    s.context.ContextFlags = CONTEXT_FULL;
+    const auto suspended_at = std::chrono::steady_clock::now();
+    LARGE_INTEGER taken;
+    QueryPerformanceCounter(&taken);
+    s.qpc = static_cast<uint64_t>(taken.QuadPart);
+    if (SuspendThread(t.handle) == static_cast<DWORD>(-1)) return -1;
+    bool ok = GetThreadContext(t.handle, &s.context) != 0;
+    if (ok) {
+      s.stack_address = s.context.Rsp;
+      uint64_t size = stack_bytes;
+      if (t.stack_base > s.stack_address) size = std::min<uint64_t>(size, t.stack_base - s.stack_address);
+      SIZE_T read = 0;
+      ok = ReadProcessMemory(process, reinterpret_cast<LPCVOID>(s.stack_address), stacks + stack_used, size, &read) !=
+               0 ||
+           read != 0;
+      s.stack_size = static_cast<uint32_t>(read);
+    }
+    ResumeThread(t.handle);
+    suspended += std::chrono::steady_clock::now() - suspended_at;
+    if (!ok) return -1;
+    s.stack_offset = static_cast<uint32_t>(stack_used / 16);  // in 16-byte units, so 3 GB fit
+    stack_used += (s.stack_size + 15) & ~size_t{15};
+    snapshots.push_back(s);
+    ++t.copied;
+    t.tick = tick;
+    return static_cast<ptrdiff_t>(snapshots.size() - 1);
+  };
   while (true) {
     const auto now = std::chrono::steady_clock::now();
     if (now - start >= std::chrono::duration<double>(seconds)) break;
     const double interval = std::chrono::duration<double>(now - last_tick).count();
     last_tick = now;
+    ++tick;
     for (size_t index : sampled) {
       Thread& t = threads[index];
       const uint64_t c = Cycles(t.handle);
       const double ran = interval > 0 ? static_cast<double>(c - t.cycles_last) / (cps * interval) : 0;
       t.cycles_last = c;
       ++t.samples;
-      if (ran < 0.02) continue;  // asleep for the whole interval
-      if (snapshots.size() == snapshots.capacity() || stack_used + stack_bytes > stack_capacity) continue;
-      Snapshot s;
-      s.thread = static_cast<uint32_t>(index);
-      s.weight = static_cast<float>(std::min(1.0, ran));
-      s.context.ContextFlags = CONTEXT_FULL;
-      const auto suspended_at = std::chrono::steady_clock::now();
-      if (SuspendThread(t.handle) == static_cast<DWORD>(-1)) continue;
-      bool ok = GetThreadContext(t.handle, &s.context) != 0;
-      if (ok) {
-        s.stack_address = s.context.Rsp;
-        uint64_t size = stack_bytes;
-        if (t.stack_base > s.stack_address) size = std::min<uint64_t>(size, t.stack_base - s.stack_address);
-        SIZE_T read = 0;
-        ok = ReadProcessMemory(process, reinterpret_cast<LPCVOID>(s.stack_address), stacks + stack_used, size,
-                               &read) != 0 ||
-             read != 0;
-        s.stack_size = static_cast<uint32_t>(read);
+      if (t.tick == tick) continue;            // copied already, as the owner of a lock a watched thread waits for
+      if (ran < 0.02 && !t.watched) continue;  // asleep for the whole interval
+      ptrdiff_t taken = take(index, ran);
+      // A watched thread in a wait: for whose critical section? The owner is copied too, asleep or not, and its
+      // own owner after it.
+      size_t waiter = index;
+      for (int depth = 0; taken >= 0 && t.watched && depth < 4; ++depth) {
+        const Snapshot& s = snapshots[static_cast<size_t>(taken)];
+        if (lock_wait == 0 || s.context.Rip < lock_wait || s.context.Rip >= lock_wait + 0x20) break;
+        uint64_t lock = 0;
+        const DWORD owner = LockOwner(process, stacks + size_t{s.stack_offset} * 16, s, threads[waiter], by_id, &lock);
+        if (owner == 0) break;
+        snapshots[static_cast<size_t>(taken)].owner = owner;
+        snapshots[static_cast<size_t>(taken)].lock = lock;
+        ++waits_found;
+        waiter = by_id[owner];
+        Thread& o = threads[waiter];
+        if (o.tick == tick) break;
+        const double owner_ran =
+            interval > 0 ? static_cast<double>(Cycles(o.handle) - o.cycles_last) / (cps * interval) : 0;
+        taken = take(waiter, owner_ran);
       }
-      ResumeThread(t.handle);
-      suspended += std::chrono::steady_clock::now() - suspended_at;
-      if (!ok) continue;
-      s.stack_offset = static_cast<uint32_t>(stack_used / 16);  // in 16-byte units, so 3 GB fit
-      stack_used += (s.stack_size + 15) & ~size_t{15};
-      snapshots.push_back(s);
-      ++t.copied;
     }
     next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(period);
     const auto wait = next - std::chrono::steady_clock::now();
@@ -378,6 +476,19 @@ int wmain(int argc, wchar_t** argv) {
   const double suspended_s = std::chrono::duration<double>(suspended).count();
   std::fprintf(f, "# elapsed %.3f s, %d Hz, cycles/s %.0f, threads suspended %.3f s in total\n", elapsed, hz, cps,
                suspended_s);
+  FILE* times = nullptr;
+  if (_wfopen_s(&times, (prefix + L"_times.tsv").c_str(), L"wb") != 0 || times == nullptr) return 1;
+  LARGE_INTEGER frequency;
+  QueryPerformanceFrequency(&frequency);
+  std::fprintf(times, "# performance counter ticks a second: %lld\n", frequency.QuadPart);
+  FILE* waits = nullptr;
+  if (_wfopen_s(&waits, (prefix + L"_waits.tsv").c_str(), L"wb") != 0 || waits == nullptr) return 1;
+  std::fprintf(waits, "sample\ttid\towner\tlock\n");
+  for (size_t i = 0; i < snapshots.size(); ++i)
+    if (snapshots[i].owner != 0)
+      std::fprintf(waits, "%zu\t%lu\t%lu\t%llx\n", i, threads[snapshots[i].thread].id, snapshots[i].owner,
+                   snapshots[i].lock);
+  std::fclose(waits);
   for (const Snapshot& s : snapshots) {
     g_walking = &s;
     g_walking_stack = stacks + size_t{s.stack_offset} * 16;
@@ -389,6 +500,7 @@ int wmain(int argc, wchar_t** argv) {
     frame.AddrStack.Mode = AddrModeFlat;
     frame.AddrFrame.Offset = ctx.Rbp;
     frame.AddrFrame.Mode = AddrModeFlat;
+    std::fprintf(times, "%llu\n", s.qpc);
     std::fprintf(f, "%lu\t%.3f\t", threads[s.thread].id, s.weight);
     for (int depth = 0; depth < 96; ++depth) {
       if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, threads[s.thread].handle, &frame, &ctx, ReadMemory,
@@ -397,16 +509,15 @@ int wmain(int argc, wchar_t** argv) {
       const uint64_t a = frame.AddrPC.Offset;
       if (a == 0) break;
       const int m = FindModule(modules, a);
-      if (m < 0)
-        std::fprintf(f, "%s?:%llx", depth ? ";" : "", a);
-      else
-        std::fprintf(f, "%s%d:%llx", depth ? ";" : "", m, a - modules[m].base);
+      if (m < 0) std::fprintf(f, "%s?:%llx", depth ? ";" : "", a);
+      else std::fprintf(f, "%s%d:%llx", depth ? ";" : "", m, a - modules[m].base);
       if (depth < 2 && m >= 0 && IsSystemModule(modules[m].path)) leaves.insert(a);
       ++frames_total;
     }
     std::fprintf(f, "\n");
   }
   std::fclose(f);
+  std::fclose(times);
   const double walk_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - walk_start).count();
 
   if (_wfopen_s(&f, (prefix + L"_symbols.tsv").c_str(), L"wb") != 0 || f == nullptr) return 1;
@@ -425,10 +536,11 @@ int wmain(int argc, wchar_t** argv) {
   for (auto& t : threads) CloseHandle(t.handle);
   SymCleanup(process);
   CloseHandle(process);
-  std::printf("%zu samples from %zu threads in %.1f s: %.1f us suspended per sample, %.1f frames per stack, walked in "
-              "%.1f s -> %s_*.tsv\n",
-              snapshots.size(), sampled.size(), elapsed, snapshots.empty() ? 0.0 : suspended_s * 1e6 / snapshots.size(),
-              snapshots.empty() ? 0.0 : static_cast<double>(frames_total) / snapshots.size(), walk_s,
-              Utf8(prefix).c_str());
+  std::printf(
+      "%zu samples from %zu threads in %.1f s: %.1f us suspended per sample, %.1f frames per stack, walked in "
+      "%.1f s; %zu waits for a critical section with a known owner -> %s_*.tsv\n",
+      snapshots.size(), sampled.size(), elapsed, snapshots.empty() ? 0.0 : suspended_s * 1e6 / snapshots.size(),
+      snapshots.empty() ? 0.0 : static_cast<double>(frames_total) / snapshots.size(), walk_s, waits_found,
+      Utf8(prefix).c_str());
   return 0;
 }

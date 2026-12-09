@@ -1,12 +1,11 @@
-// Which of the game's pipelines are which (addon_state.hpp): the environment passes by reflection (game_passes.hpp), the
-// skinned and GPU scene draws with the layout our passes read (draw_pipelines.hpp), the shadow depth draws, the sun's
-// shadow projections and its light draw, the game's AO resolve and the AO texture's readers; a View whose members are
-// not at view_layout.h's offsets leaves the pipeline alone.
-// SPDX-License-Identifier: MIT
-
-#include "addon_state.hpp"
+// Which of the game's pipelines are which (addon_state.hpp): the environment passes by reflection (game_passes.hpp),
+// the skinned and GPU scene draws with the layout our passes read (draw_pipelines.hpp), the shadow depth draws, the
+// sun's shadow projections and its light draw, the game's AO resolve and the AO texture's readers; a View whose members
+// are not at view_layout.h's offsets leaves the pipeline alone. SPDX-License-Identifier: MIT
 
 #include <deque>
+
+#include "addon_state.hpp"
 
 namespace ff7rt::addon {
 
@@ -57,7 +56,8 @@ PipelineInfo Classify(pipeline_subobject_type type, const shader_desc& s) {
 // While our clone of a pipeline is being made (its own init_pipeline, if one comes, is not another game pipeline).
 thread_local bool t_making_clone = false;
 
-// Deep copy of a game pipeline layout's parameters (for cloning a water root signature with +1 root SRV at t0, space99).
+// Deep copy of a game pipeline layout's parameters (for cloning a water root signature with +1 root SRV at t0,
+// space99).
 struct SavedLayout {
   std::vector<pipeline_layout_param> params;
   std::deque<std::vector<descriptor_range>> ranges;
@@ -94,7 +94,8 @@ bool CloneWaterLayout(device* dev, pipeline_layout src, ClonedWaterLayout* out, 
     return false;
   }
   std::vector<pipeline_layout_param> params = saved->second->params;
-  // Insert our root SRV (t0, space99) before any trailing static-sampler parameter so all game root param indices match.
+  // Insert our root SRV (t0, space99) before any trailing static-sampler parameter so all game root param indices
+  // match.
   size_t insert_at = params.size();
   while (insert_at > 0 && IsStaticSamplerParam(params[insert_at - 1])) --insert_at;
 
@@ -259,8 +260,8 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
     ff7r::ResourceInfo out_color;
     if (g_reflection.DescribeResource(cs.code, cs.code_size, "OutTextureColor", &out_color))
       info->composite_out = out_color.binding;
-    const char* direct_names[8] = {"SceneDepthTexture",   "GBufferATexture",        "GBufferBTexture",
-                                   "GBufferCTexture",     "GBufferDTexture",        "GBufferETexture",
+    const char* direct_names[8] = {"SceneDepthTexture",       "GBufferATexture",          "GBufferBTexture",
+                                   "GBufferCTexture",         "GBufferDTexture",          "GBufferETexture",
                                    "AmbientOcclusionTexture", "View_ThinFilmTableTexture"};
     ff7r::ResourceInfo direct_infos[8];
     if (g_reflection.DescribeResources(cs.code, cs.code_size, direct_names, 8, direct_infos)) {
@@ -277,8 +278,7 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
     // and kOurs (raw occlusion-aware irradiance for PathIndirect and HybridRr).
     if (g_gi_enabled) {
       info->clone = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kProbes, &info->clone_reflects);
-      info->clone_ours =
-          MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kOurs, &info->clone_ours_reflects);
+      info->clone_ours = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kOurs, &info->clone_ours_reflects);
     }
   }
   if (ff7rt::ContainsName(cs.code, cs.code_size, "RWEnvironmentIrradianceBTexture") &&
@@ -308,9 +308,13 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
         info->gi_view = infos[3].binding;
         info->gi_light = true;
         std::string clip_why;
-        info->gi_view_clip = ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size,
-                                                      ff7rt::kViewTranslatedWorldToClip, &clip_why);
+        info->gi_view_clip =
+            ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size, ff7rt::kViewTranslatedWorldToClip, &clip_why);
         if (!info->gi_view_clip) NoteLayout("SampleGI's View, for the lamps' frustum", clip_why);
+        std::string cut_why;
+        info->gi_view_cut =
+            ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size, ff7rt::kViewCameraCut, &cut_why);
+        if (!info->gi_view_cut) NoteLayout("SampleGI's View, for the camera cuts", cut_why);
       } else {
         NoteLayout("SampleGI's pipeline, for our first light", why);
       }
@@ -324,6 +328,10 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
                     pipeline pipeline) {
   if (t_making_clone) return;
   const Timer timer(kCbPipeline);
+  g_pipelines_made.fetch_add(1, std::memory_order_relaxed);
+  // What a shader's bytes decide is remembered (common/dxc.hpp); of a shader not seen yet, this callback's questions
+  // share one parse.
+  const ff7r::Dxc::Scope shared_parse;
   PipelineInfo info;
   bool shadow_depth = false;
   for (uint32_t i = 0; i < count && info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none; ++i)
@@ -422,19 +430,17 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
       } else if ((mask & 0xF) == 0xC && (ps_has("ShadowDepthTexture") || ps_has("StaticShadowDepthTileData"))) {
         info.local_projection = true;
         ++g_known_local_projections;
-      } else if (!rectangle && vs != nullptr && ps_has("LightAttenuationTexture") &&
-                 ps_has("DeferredLightUniforms")) {
-        // A local light's draw (stage 5's lamps & local-light shadows): its light volume, its uniforms read at the draw.
+      } else if (!rectangle && vs != nullptr && ps_has("LightAttenuationTexture") && ps_has("DeferredLightUniforms")) {
+        // A local light's draw (stage 5's lamps & local-light shadows): its light volume, its uniforms read at the
+        // draw.
         std::string why;
         if (ff7rt::MatchesLocalLight(g_reflection, vs->code, vs->code_size, ps->code, ps->code_size,
                                      &info.light_uniforms, &why)) {
           info.local_light = true;
           ++g_known_local_lights;
           std::string lwhy;
-          if (lighting("DeferredLightUniforms", &info.lighting, &lwhy))
-            info.local_layout = true;
-          else
-            NoteLayout("A local light's shadow inputs", lwhy);
+          if (lighting("DeferredLightUniforms", &info.lighting, &lwhy)) info.local_layout = true;
+          else NoteLayout("A local light's shadow inputs", lwhy);
         } else {
           ++g_local_light_layouts_unknown;
           NoteLayout("A local light's pipeline", why);
@@ -450,9 +456,9 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
           NoteLayout("The sun's light pipeline", why);
         }
       }
-      // The AO chain before the resolve (skip_ao): its main draw by the history and the closest-depth HZB it reads (8760:
-      // 30935), the blurs by the one texture each reads (30945, 30952, 30959: SourceTexture), taken for the chain's only
-      // between its main draw and its resolve in one list.
+      // The AO chain before the resolve (skip_ao): its main draw by the history and the closest-depth HZB it reads
+      // (8760: 30935), the blurs by the one texture each reads (30945, 30952, 30959: SourceTexture), taken for the
+      // chain's only between its main draw and its resolve in one list.
       if (rectangle && ps_has("HistoryTexture") && ps_has("CHZBTexture")) {
         info.ao_main = true;
         ++g_known_ao_mains;
@@ -511,6 +517,23 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
           }
         }
       }
+      // The game's subsurface pass's recombine draw (8760: 36259): the scene colour before the pass (SubsurfaceInput0)
+      // and the blurred half resolution one (SubsurfaceInput1) put together into a new scene colour. Our pass right
+      // after it makes Ray Reconstruction's subsurface guide from its inputs and its output (sss_guide.hpp).
+      if (ps_has("SubsurfaceInput0_Texture") && ps_has("SubsurfaceInput1_Texture")) {
+        const char* names[3] = {"SubsurfaceInput0_Texture", "SceneTexturesStruct_GBufferBTexture",
+                                "SceneTexturesStruct_GBufferCTexture"};
+        ff7r::ResourceInfo infos[3];
+        if (g_reflection.DescribeResources(ps->code, ps->code_size, names, 3, infos)) {
+          info.subsurface = true;
+          info.subsurface_before = infos[0].binding;
+          info.subsurface_gbuffer_b = infos[1].binding;
+          info.subsurface_gbuffer_c = infos[2].binding;
+          ++g_known_subsurface;
+        } else {
+          NoteLayout("The subsurface recombine's inputs, for Ray Reconstruction's guide", "not all declared");
+        }
+      }
     } else if (cs != nullptr && ff7rt::ContainsName(cs->code, cs->code_size, "AmbientOcclusionTexture")) {
       info.ao_reader = true;  // our pass cannot run at a dispatch: the game's AO stays when it reads first
       ++g_known_ao_readers;
@@ -519,7 +542,8 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
   }
   if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.shadow_depth && !info.sun_projection &&
       !info.local_projection && !info.sun_light && !info.ao_resolve && !info.ao_reader && !info.composite &&
-      !info.sample_gi && !info.local_light && !info.ssr && !info.ao_main && !info.ao_blur && !info.water)
+      !info.sample_gi && !info.local_light && !info.ssr && !info.ao_main && !info.ao_blur && !info.water &&
+      !info.subsurface)
     return;
   if (info.shadow_depth) ++g_known_shadow_depth;
   if (info.draw != Draw::none) {
@@ -545,15 +569,15 @@ void OnInitPipelineLayout(device*, uint32_t count, const pipeline_layout_param* 
     if ((p.type == pipeline_layout_param_type::descriptor_table ||
          p.type == pipeline_layout_param_type::push_descriptors_with_ranges) &&
         p.descriptor_table.count > 0 && p.descriptor_table.ranges != nullptr) {
-      auto& r = saved->ranges.emplace_back(p.descriptor_table.ranges,
-                                           p.descriptor_table.ranges + p.descriptor_table.count);
+      auto& r =
+          saved->ranges.emplace_back(p.descriptor_table.ranges, p.descriptor_table.ranges + p.descriptor_table.count);
       p.descriptor_table.ranges = r.data();
     } else if ((p.type == pipeline_layout_param_type::descriptor_table_with_flags ||
                 p.type == pipeline_layout_param_type::push_descriptors_with_ranges_and_flags) &&
                p.descriptor_table_with_flags.count > 0 && p.descriptor_table_with_flags.ranges != nullptr) {
-      auto& r = saved->ranges_flags.emplace_back(
-          p.descriptor_table_with_flags.ranges,
-          p.descriptor_table_with_flags.ranges + p.descriptor_table_with_flags.count);
+      auto& r =
+          saved->ranges_flags.emplace_back(p.descriptor_table_with_flags.ranges,
+                                           p.descriptor_table_with_flags.ranges + p.descriptor_table_with_flags.count);
       for (descriptor_range_with_flags& range : r) {
         if (range.static_samplers != nullptr && range.count > 0) {
           auto& s = saved->samplers.emplace_back(range.static_samplers, range.static_samplers + range.count);

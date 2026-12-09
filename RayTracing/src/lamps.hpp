@@ -39,8 +39,8 @@ struct UniformMember {
   uint32_t offset;
 };
 inline constexpr UniformMember kUniformMembers[] = {
-    {"DeferredLightUniforms_Position", 16},  {"DeferredLightUniforms_InvRadius", 28},
-    {"DeferredLightUniforms_Color", 32},     {"DeferredLightUniforms_Direction", 48},
+    {"DeferredLightUniforms_Position", 16},   {"DeferredLightUniforms_InvRadius", 28},
+    {"DeferredLightUniforms_Color", 32},      {"DeferredLightUniforms_Direction", 48},
     {"DeferredLightUniforms_SpotAngles", 80}, {"DeferredLightUniforms_SourceRadius", 96},
 };
 inline constexpr size_t kUniformMemberCount = sizeof(kUniformMembers) / sizeof(kUniformMembers[0]);
@@ -123,7 +123,7 @@ struct Settings {
   // A lamp out of view stays this long since it was last drawn. Build 47: 300 s (was 30): the lamps cost little since
   // build 46, and every drop is a change of light (session 81: standing still, 193 dropped in 5 s).
   double keep_seconds = 300;
-  float reach = 22400;        // cm: ... and while its sphere is this near the camera (the coarsest cascade's reach)
+  float reach = 22400;         // cm: ... and while its sphere is this near the camera (the coarsest cascade's reach)
   uint32_t missed_frames = 2;  // a lamp in view the game has not drawn for this many updates is gone
   // Lamps build 4: a lamp that comes, goes or changes its colour by more than colour_change (any channel, relative)
   // is marked for this many updates (frames in the add-on): the probes' change of light's length (probes.cpp's
@@ -131,19 +131,39 @@ struct Settings {
   uint32_t mark_updates = 640;
   float colour_change = 0.02f;
   // Build 47 (session 81: lamps' light switched on and off as the user ran round The Hold's bar): a lamp's light comes
-  // and goes over fade_seconds, a smoothstep in time (0: at once, the rule before); past the cap a kept lamp yields only
-  // to a new one keep_margin cm nearer, so the lamps at the list's edge do not flip as the camera moves a step.
+  // and goes over fade_seconds, a smoothstep in time (0: at once, the rule before); past the cap a kept lamp yields
+  // only to a new one keep_margin cm nearer, so the lamps at the list's edge do not flip as the camera moves a step.
   double fade_seconds = 1.0;
   float keep_margin = 1000;
+  // A lamp is surely in a view when its sphere shrunk to this share of its radius meets it. The game draws a lamp
+  // while its own bound of it meets the view, and that bound is not ours: the engine's stock sphere for a spot lies
+  // half-way down the cone, ours is the cone's smallest. Ours shrunk by half is within that one whatever the cone, so
+  // a lamp surely in view is one the game draws if it is on. Two rules go by it (2026-12-09, "lighting noticeably pops
+  // in as I run around": the first look down the ship's hall brought 214 lamps, and the hall's light with them, in
+  // over a second):
+  //  - a new lamp that was not surely in the last update's view was not switched on, the view turned to it: what it
+  //    lights comes into the picture lit, as in the game's own lighting, so it is there at once. One that comes on
+  //    within the view (the game's draw distance, a switch) still comes in over fade_seconds, and a lamp that goes
+  //    still goes over them;
+  //  - a kept lamp the game does not draw has gone only if it is surely in view (before, by our whole sphere: a lamp at
+  //    the picture's edge that the game had culled was dropped, and came in anew at the next look that way).
+  // In a new view (the first update, or the one after NewView: a camera cut) there is no picture a step would show in:
+  // every lamp it brings is there at once, and every fade under way ends.
+  // 0: the rules of build 47 (every lamp in over fade_seconds whatever the view; in view by our whole sphere).
+  float sure_share = 0.5f;
 };
 
 struct Stats {
-  uint32_t drawn = 0;            // this update's lamps, once each
-  uint32_t kept = 0;             // after it
-  uint32_t dropped_in_view = 0;  // in view and not drawn
+  uint32_t drawn = 0;                                   // this update's lamps, once each
+  uint32_t kept = 0;                                    // after it
+  uint32_t dropped_in_view = 0;                         // in view and not drawn
   uint32_t dropped_far = 0, dropped_old = 0, over = 0;  // out of reach, kept too long, past max_kept
   uint32_t marked = 0, gone = 0;  // lamps build 4: kept lamps marked; lamps gone still given (no colour, marked)
   uint32_t fading_in = 0, fading_out = 0;  // build 47: kept lamps given with part of their colour; lamps going
+  // Settings::sure_share: the lamps new this update, those of them there at once (they came with the view), and
+  // whether the update's view was a new one (the first, or a camera cut's).
+  uint32_t came = 0, came_at_once = 0;
+  bool new_view = false;
 };
 
 // The most lamps a frame sends the probes, the kept ones, those fading out and those lately gone (probes::UploadLamps).
@@ -169,6 +189,9 @@ class KeptList {
   const std::vector<uint32_t>& remap() const { return remap_; }
   const Stats& stats() const { return stats_; }
   void Clear();
+  // The next update's view is not the last one's a moment on (a camera cut): the lamps it brings come at once, and
+  // the fades under way end in it (Settings::sure_share).
+  void NewView() { have_last_view_ = false; }
 
  private:
   struct Entry {
@@ -186,7 +209,9 @@ class KeptList {
     bool leaving;
     uint32_t prev_given_index = ~0u;
   };
-  double last_now_ = -1;  // the last update's time (s); below 0, none
+  double last_now_ = -1;                         // the last update's time (s); below 0, none
+  float last_clip_[16] = {}, last_pre_[3] = {};  // the last update's view (Settings::sure_share)
+  bool have_last_view_ = false;
   std::vector<Entry> entries_;
   std::vector<Entry> gone_;  // lamps gone, their marks running out
   std::vector<Lamp> lamps_, given_;

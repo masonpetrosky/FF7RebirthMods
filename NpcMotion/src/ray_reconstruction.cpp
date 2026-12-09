@@ -4,14 +4,13 @@
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include <windows.h>
-#include <tlhelp32.h>
-
 #include <d3d12.h>
-#include <wrl/client.h>
-
+#include <dxgi1_6.h>
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers_dlssd_d3d.h>
+#include <tlhelp32.h>
+#include <windows.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <atomic>
@@ -21,14 +20,13 @@
 #include <cwctype>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <vector>
-
-#include <dxgi1_6.h>
 
 #include "common/links.hpp"
 #include "kRrGuides.h"
-#include "rr_preset.hpp"
 #include "kRrShowGuide.h"
+#include "rr_preset.hpp"
 
 namespace npcmotion::rr {
 namespace {
@@ -38,8 +36,8 @@ using Microsoft::WRL::ComPtr;
 // --- The driver's NGX exports ----------------------------------------------------------------------------------------
 // The game's NGX static library calls these through pointers it resolved from _nvngx.dll (the DLSS hooks swap two of
 // them); calling the exports directly works in the game's NGX context, so no second NVSDK_NGX_D3D12_Init is needed.
-using CreateFn = NVSDK_NGX_Result(NVSDK_CONV*)(ID3D12GraphicsCommandList*, NVSDK_NGX_Feature, const NVSDK_NGX_Parameter*,
-                                               NVSDK_NGX_Handle**);
+using CreateFn = NVSDK_NGX_Result(NVSDK_CONV*)(ID3D12GraphicsCommandList*, NVSDK_NGX_Feature,
+                                               const NVSDK_NGX_Parameter*, NVSDK_NGX_Handle**);
 using EvaluateFn = NVSDK_NGX_Result(NVSDK_CONV*)(ID3D12GraphicsCommandList*, const NVSDK_NGX_Handle*,
                                                  const NVSDK_NGX_Parameter*, PFN_NVSDK_NGX_ProgressCallback);
 using ParametersFn = NVSDK_NGX_Result(NVSDK_CONV*)(NVSDK_NGX_Parameter**);
@@ -64,11 +62,15 @@ Exports g_ngx;
 // The offline test (tests/rr_test.cpp) links NVIDIA's static library instead, the way the game does.
 #if !defined(NPCMOTION_RR_WITH_NGX_LIBRARY)
 extern "C" {
-void NVSDK_CONV NVSDK_NGX_Parameter_SetF(NVSDK_NGX_Parameter* p, const char* name, float value) { p->Set(name, value); }
+void NVSDK_CONV NVSDK_NGX_Parameter_SetF(NVSDK_NGX_Parameter* p, const char* name, float value) {
+  p->Set(name, value);
+}
 void NVSDK_CONV NVSDK_NGX_Parameter_SetUI(NVSDK_NGX_Parameter* p, const char* name, unsigned int value) {
   p->Set(name, value);
 }
-void NVSDK_CONV NVSDK_NGX_Parameter_SetI(NVSDK_NGX_Parameter* p, const char* name, int value) { p->Set(name, value); }
+void NVSDK_CONV NVSDK_NGX_Parameter_SetI(NVSDK_NGX_Parameter* p, const char* name, int value) {
+  p->Set(name, value);
+}
 void NVSDK_CONV NVSDK_NGX_Parameter_SetD3d12Resource(NVSDK_NGX_Parameter* p, const char* name, ID3D12Resource* value) {
   p->Set(name, value);
 }
@@ -106,26 +108,45 @@ namespace {
 
 void (*g_log)(int level, const char* text) = nullptr;
 
+// A texture our ray tracing writes for an evaluation, with the count of its writes (common/links.hpp): given while
+// that count moves on; after `stale` evaluations in a row with no new write it is not given.
+struct WrittenTexture {
+  unsigned long long last = 0;
+  int unchanged = 0;
+
+  template <typename Link>
+  ID3D12Resource* Take(Link& link, int stale) {
+    if (link.Find() != ff7r::links::Found::kYes) return nullptr;
+    void* texture = nullptr;
+    unsigned long long stamp = 0;
+    if (link.fn(&texture, &stamp) == 0 || texture == nullptr) return nullptr;
+    if (stamp == last) {
+      if (++unchanged > stale) return nullptr;
+    } else {
+      last = stamp;
+      unchanged = 0;
+    }
+    return static_cast<ID3D12Resource*>(texture);
+  }
+};
+
 // Our ray tracing's specular hit distance (FF7RebirthRayTracing's export FF7RT_SpecularHitDistance; its docs/plan.md,
 // stage 6, "Every effect as NVIDIA intends"): the guide reflections need (NVIDIA's DLSS-RR Integration Guide, 3.4.9),
 // an R32_FLOAT texture of world cm from the primary surface to the reflection's first hit, 65504 at the sky, in
 // NON_PIXEL_SHADER_RESOURCE as DLSS reads its inputs. Given while that add-on's RR form of its reflections runs and its
 // count of writes moves on (a stale texture, after two evaluations with no new write, is not given).
 ID3D12Resource* RayTracingHitDistance() {
-  auto& link = ff7r::links::SpecularHitDistance();
-  if (link.Find() != ff7r::links::Found::kYes) return nullptr;
-  void* texture = nullptr;
-  unsigned long long stamp = 0;
-  if (link.fn(&texture, &stamp) == 0 || texture == nullptr) return nullptr;
-  static unsigned long long last = 0;
-  static int unchanged = 0;
-  if (stamp == last) {
-    if (++unchanged > 2) return nullptr;
-  } else {
-    last = stamp;
-    unchanged = 0;
-  }
-  return static_cast<ID3D12Resource*>(texture);
+  static WrittenTexture written;
+  return written.Take(ff7r::links::SpecularHitDistance(), 2);
+}
+
+// The screen-space subsurface scattering guide (FF7RebirthRayTracing's export FF7RT_SubsurfaceGuide, its
+// src/sss_guide.hpp; NVIDIA's guide, 3.4.12): an R16_FLOAT texture of luminance(colour after the game's subsurface pass
+// - colour before it), 0 off subsurface materials, written at that pass's last draw. Only this frame's is given: a
+// frame with no subsurface pixel on screen has no such pass, and the last frame's guide would be of another picture.
+ID3D12Resource* RayTracingSubsurfaceGuide() {
+  static WrittenTexture written;
+  return written.Take(ff7r::links::SubsurfaceGuide(), 0);
 }
 
 // SetTestHitDistance's texture, while it is used.
@@ -174,8 +195,8 @@ ID3D12Resource* ColorBeforeSoftEdges(ID3D12Resource* color, const char** why) {
       logged = true;
       Log(1, "Ray Reconstruction: the soft edges' copy is " + std::to_string(a.Width) + "x" + std::to_string(a.Height) +
                  " in DXGI format " + std::to_string(a.Format) + ", the colour " + std::to_string(b.Width) + "x" +
-                 std::to_string(b.Height) + " in " + std::to_string(b.Format) + (scene == color ? " (the same texture)" : "") +
-                 ".");
+                 std::to_string(b.Height) + " in " + std::to_string(b.Format) +
+                 (scene == color ? " (the same texture)" : "") + ".");
     }
     *why = "the soft edges' copy is not of the colour's format and size";
     return nullptr;
@@ -296,23 +317,24 @@ NVSDK_NGX_Parameter* g_params = nullptr;
 // decides, as its camera is the new view's (the run's first frame can still have the camera before the cut: session
 // 97), or the first after it with a camera read that frame, within kPendingFrames (session 98: after the menu's close
 // the screen is black for a few frames, no character drawn, and the camera read stays the menu stage's; those frames
-// go on in the run's feature): where the cut began in another view (the menu), a view kept at an earlier cut with that camera resumes its
-// history there (the world after the menu as it was before it); else the new view goes on from the run's frames. A
-// cut that ends where it began (the game's reset with the camera unmoved) starts that view anew as the game asks, and
-// a history kept of it is dropped.
+// go on in the run's feature): where the cut began in another view (the menu), a view kept at an earlier cut with that
+// camera resumes its history there (the world after the menu as it was before it); else the new view goes on from the
+// run's frames. A cut that ends where it began (the game's reset with the camera unmoved) starts that view anew as the
+// game asks, and a history kept of it is dropped.
 struct View {
   NVSDK_NGX_Handle* feature = nullptr;
-  bool reset = true;   // its next evaluation starts its history anew (made, or last another view's)
-  bool kept = false;   // its history was kept at a cut, for a cut back to `camera`
-  Matrices camera{};   // the camera of its last frame
+  bool reset = true;     // its next evaluation starts its history anew (made, or last another view's)
+  bool kept = false;     // its history was kept at a cut, for a cut back to `camera`
+  Matrices camera{};     // the camera of its last frame
   uint64_t frames = 0;   // evaluations since its history started
   uint64_t kept_at = 0;  // g_evaluations when kept
 };
 View g_views[2];
-int g_view = 0;           // the one in use
-bool g_keep_view = true;  // the ini's RayReconstructionKeepView
+int g_view = 0;                                // the one in use
+bool g_keep_view = true;                       // the ini's RayReconstructionKeepView
 std::atomic<bool> g_transparency_guide{true};  // the ini's RayReconstructionTransparencyGuide
-bool g_in_cut = false;    // the last evaluation was in a run of the game's resets
+std::atomic<bool> g_subsurface_guide{true};    // the ini's RayReconstructionSubsurfaceGuide
+bool g_in_cut = false;                         // the last evaluation was in a run of the game's resets
 bool g_cut_away = false;  // that run began in another view than the one kept (a view kept at an earlier cut)
 bool g_pending = false;   // that run is over, its decision waiting for a camera read that frame
 uint32_t g_pending_frames = 0;
@@ -353,7 +375,7 @@ struct GuideConstants {
   uint32_t size[2];           // the render size
   uint32_t output_size[2];    // ShowGuide: the output size
   uint32_t guide;             // ShowGuide: which guide
-  uint32_t unused;
+  uint32_t given;             // ShowGuide 6: a subsurface guide is given
 };
 static_assert(sizeof(GuideConstants) == 20 * 4);
 constexpr uint32_t kSetSize = 12;  // t0-t5, u0-u3, t6-t7 (rr_guides.hlsl)
@@ -390,8 +412,7 @@ void ReleaseRetired(bool all) {
   for (size_t i = 0; i < g_retired_resources.size();)
     if (all || g_retired_resources[i].at <= g_evaluations)
       g_retired_resources.erase(g_retired_resources.begin() + static_cast<ptrdiff_t>(i));
-    else
-      ++i;
+    else ++i;
   for (size_t i = 0; i < g_retired_features.size();)
     if (all || g_retired_features[i].at <= g_evaluations) {
       if (g_ngx.release != nullptr) g_ngx.release(g_retired_features[i].handle);
@@ -483,10 +504,8 @@ bool SameCamera(const Matrices& a, const Matrices& b, float* entries, float* tra
   *entries = *translation = 0;
   for (int i = 0; i < 16; ++i) {
     const float d = std::fabs(a.world_to_view[i] - b.world_to_view[i]);
-    if (i >= 12 && i < 15)
-      *translation = std::max(*translation, d);
-    else
-      *entries = std::max(*entries, d);
+    if (i >= 12 && i < 15) *translation = std::max(*translation, d);
+    else *entries = std::max(*entries, d);
     *entries = std::max(*entries, std::fabs(a.view_to_clip[i] - b.view_to_clip[i]));
   }
   return *entries <= 1e-4f && *translation <= 0.1f;  // NaN fails
@@ -534,7 +553,9 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
            "Ray Reconstruction: %sfeature for %ux%u -> %ux%u, quality mode %d, flags 0x%X, preset %c asked (%s)%s: %s",
            second ? "a second " : "", key.width, key.height, key.out_width, key.out_height, key.quality,
            create.InFeatureCreateFlags, PresetLetter(g_preset), g_preset_why.c_str(),
-           second ? ", for the views a camera cut keeps" : recreated ? " (the game recreated its DLSS)" : "",
+           second      ? ", for the views a camera cut keeps"
+           : recreated ? " (the game recreated its DLSS)"
+                       : "",
            outcome.c_str());
   Log(made ? 0 : 2, line);
   if (made && !second) Log(0, "Ray Reconstruction: running from " + LoadedRayReconstruction());
@@ -638,15 +659,20 @@ bool EnsureTextures(uint32_t width, uint32_t height, std::string* why) {
 
 DXGI_FORMAT TypedFormat(DXGI_FORMAT format) {
   switch (format) {
-    case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
-    case DXGI_FORMAT_R32G32B32A32_TYPELESS: return DXGI_FORMAT_R32G32B32A32_FLOAT;
-    case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
-    case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM;
-    case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM;
-    default: return format;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+      return DXGI_FORMAT_R16G16B16A16_FLOAT;
+    case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+      return DXGI_FORMAT_R32G32B32A32_FLOAT;
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+      return DXGI_FORMAT_R10G10B10A2_UNORM;
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+      return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+      return DXGI_FORMAT_B8G8R8A8_UNORM;
+    default:
+      return format;
   }
 }
-
 
 // Writes this evaluation's descriptor set and records the guides pass; `set` is kept for the guide view.
 bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t color_width, uint32_t color_height,
@@ -716,11 +742,9 @@ bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
   for (int i = 0; i < 3; ++i) srv(g_pass.textures[i].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 3 + i);
   for (int i = 0; i < 3; ++i) uav(g_pass.textures[i].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 6 + i);
   const DXGI_FORMAT output_format = output != nullptr ? TypedFormat(output->GetDesc().Format) : DXGI_FORMAT_UNKNOWN;
-  if (output != nullptr && output_format != DXGI_FORMAT_UNKNOWN)
-    uav(output, output_format, 9);
-  else
-    uav(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, 9);  // a null view: only the guide view writes it
-  for (uint32_t i = 10; i < kSetSize; ++i) srv(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, i);  // ShowGuide's, guide 5
+  if (output != nullptr && output_format != DXGI_FORMAT_UNKNOWN) uav(output, output_format, 9);
+  else uav(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, 9);  // a null view: only the guide view writes it
+  for (uint32_t i = 10; i < kSetSize; ++i) srv(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, i);  // ShowGuide's, 5 and 6
 
   GuideConstants c = {};
   for (int r = 0; r < 3; ++r)
@@ -754,8 +778,8 @@ bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
   list->SetComputeRootSignature(g_pass.root.Get());
   list->SetPipelineState(g_pass.guides.Get());
   list->SetComputeRoot32BitConstants(0, sizeof(c) / 4, &c, 0);
-  list->SetComputeRootDescriptorTable(1, {g_pass.heap->GetGPUDescriptorHandleForHeapStart().ptr +
-                                          UINT64(*set) * kSetSize * g_pass.increment});
+  list->SetComputeRootDescriptorTable(
+      1, {g_pass.heap->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(*set) * kSetSize * g_pass.increment});
   list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
   list->ResourceBarrier(3, to_read);
   return true;
@@ -764,18 +788,20 @@ bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
 // Development: one guide over DLSS's output (after Ray Reconstruction wrote it). Guide 5 reads `color` and `before`
 // (the colour before transparency; null: none given), in NON_PIXEL_SHADER_RESOURCE as DLSS reads them.
 void ShowGuide(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t set, uint32_t width, uint32_t height,
-               int guide, ID3D12Resource* color, ID3D12Resource* before) {
+               int guide, ID3D12Resource* color, ID3D12Resource* before, ID3D12Resource* subsurface) {
   if (output == nullptr || TypedFormat(output->GetDesc().Format) == DXGI_FORMAT_UNKNOWN) return;
-  if (guide == 5) {
-    const SIZE_T base = g_pass.heap->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(set) * kSetSize * g_pass.increment;
-    const DXGI_FORMAT format = TypedFormat(color->GetDesc().Format);
+  if (guide == 5 || guide == 6) {
+    const SIZE_T base =
+        g_pass.heap->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(set) * kSetSize * g_pass.increment;
     D3D12_SHADER_RESOURCE_VIEW_DESC v = {};
-    v.Format = format;
+    v.Format = TypedFormat(color->GetDesc().Format);
     v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     v.Texture2D.MipLevels = 1;
     g_pass.device->CreateShaderResourceView(color, &v, {base + 10 * SIZE_T(g_pass.increment)});
-    g_pass.device->CreateShaderResourceView(before, &v, {base + 11 * SIZE_T(g_pass.increment)});
+    if (guide == 6) v.Format = DXGI_FORMAT_R16_FLOAT;
+    g_pass.device->CreateShaderResourceView(guide == 6 ? subsurface : before, &v,
+                                            {base + 11 * SIZE_T(g_pass.increment)});
   }
   const D3D12_RESOURCE_DESC d = output->GetDesc();
   GuideConstants c = {};
@@ -784,6 +810,7 @@ void ShowGuide(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
   c.output_size[0] = static_cast<uint32_t>(d.Width);
   c.output_size[1] = d.Height;
   c.guide = static_cast<uint32_t>(guide);
+  c.given = guide == 6 && subsurface != nullptr ? 1 : 0;
   D3D12_RESOURCE_BARRIER uav = {};
   uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
   uav.UAV.pResource = output;
@@ -793,25 +820,42 @@ void ShowGuide(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
   list->SetComputeRootSignature(g_pass.root.Get());
   list->SetPipelineState(g_pass.show.Get());
   list->SetComputeRoot32BitConstants(0, sizeof(c) / 4, &c, 0);
-  list->SetComputeRootDescriptorTable(1, {g_pass.heap->GetGPUDescriptorHandleForHeapStart().ptr +
-                                          UINT64(set) * kSetSize * g_pass.increment});
+  list->SetComputeRootDescriptorTable(
+      1, {g_pass.heap->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(set) * kSetSize * g_pass.increment});
   list->Dispatch((c.output_size[0] + 7) / 8, (c.output_size[1] + 7) / 8, 1);
   list->ResourceBarrier(1, &uav);
 }
 
 }  // namespace
 
-void SetLogger(void (*log)(int level, const char* text)) { g_log = log; }
+void SetLogger(void (*log)(int level, const char* text)) {
+  g_log = log;
+}
 
-void SetPreset(uint32_t preset) { g_preset_setting = preset; }
+void SetPreset(uint32_t preset) {
+  g_preset_setting = preset;
+}
 
-void SetTransparencyGuide(bool on) { g_transparency_guide = on; }
-bool transparency_guide() { return g_transparency_guide.load(); }
+void SetTransparencyGuide(bool on) {
+  g_transparency_guide = on;
+}
+bool transparency_guide() {
+  return g_transparency_guide.load();
+}
+
+void SetSubsurfaceGuide(bool on) {
+  g_subsurface_guide = on;
+}
 
 void SetKeepView(bool on) {
   std::lock_guard lock(g_mutex);
   g_keep_view = on;
   for (View& v : g_views) v.kept = false;
+}
+
+void ResetHistory() {
+  std::lock_guard lock(g_mutex);
+  g_reset_next = true;
 }
 
 void SetWanted(bool on) {
@@ -836,11 +880,17 @@ void TraceMarker(const char* what) {
   if (g_trace_lines.load(std::memory_order_relaxed) > 0) TraceLine(what);
 }
 
-bool wanted() { return g_wanted; }
+bool wanted() {
+  return g_wanted;
+}
 
-void SetGuideView(int guide) { g_guide_view = guide < 0 || guide > 5 ? 0 : guide; }
+void SetGuideView(int guide) {
+  g_guide_view = guide < 0 || guide > 6 ? 0 : guide;
+}
 
-int guide_view() { return g_guide_view; }
+int guide_view() {
+  return g_guide_view;
+}
 
 void OnGBuffer(ID3D12Resource* a, ID3D12Resource* b, ID3D12Resource* c, uint32_t format_a, uint32_t format_b,
                uint32_t format_c) {
@@ -878,15 +928,15 @@ void OnBarrier(const void* resource, uint32_t old_state, uint32_t new_state) {
   }
 }
 
-bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float pre_exposure,
-              const Matrices* matrices, bool camera_now) {
+bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float pre_exposure, const Matrices* matrices,
+              bool camera_now) {
   if (!g_wanted) return false;
   std::lock_guard lock(g_mutex);
   ++g_evaluations;
   if (g_trace_lines.load(std::memory_order_relaxed) > 0) {
     char what[96];
-    snprintf(what, sizeof(what), "DLSS evaluation; tracked states 0x%X/0x%X/0x%X", g_state[0].load(),
-             g_state[1].load(), g_state[2].load());
+    snprintf(what, sizeof(what), "DLSS evaluation; tracked states 0x%X/0x%X/0x%X", g_state[0].load(), g_state[1].load(),
+             g_state[2].load());
     TraceLine(what);
   }
   ReleaseRetired(false);
@@ -925,8 +975,9 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     snprintf(line, sizeof(line),
              "Ray Reconstruction: a camera cut; %s of %llu frames kept (the cut's first frame's camera %.2g, %.2g cm "
              "from its), the cut's frames on the other feature (%llu frames of history dropped).",
-             keep_other ? "the view kept at an earlier cut" : "the view before it", static_cast<unsigned long long>(
-                 kept.kept ? kept.frames : 0), entries, translation, static_cast<unsigned long long>(dropped));
+             keep_other ? "the view kept at an earlier cut" : "the view before it",
+             static_cast<unsigned long long>(kept.kept ? kept.frames : 0), entries, translation,
+             static_cast<unsigned long long>(dropped));
     if (cut_lines++ < 80) Log(0, line);
   } else if (g_keep_view && (run_over || g_pending) && !camera_now && g_pending_frames < kPendingFrames) {
     g_pending = true;  // the camera is an earlier frame's: the decision waits, these frames on the run's feature
@@ -1064,22 +1115,54 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     const char* now = before != nullptr ? "" : no_guide;
     if (now != said && lines < 60) {
       ++lines;
-      Log(0, before != nullptr
-                 ? "Ray Reconstruction: the colour before the Vegetation and Hair Fix's soft edges as the colour before "
-                   "transparency."
-                 : std::string("Ray Reconstruction: no colour before transparency (") + no_guide + ").");
+      Log(0,
+          before != nullptr
+              ? "Ray Reconstruction: the colour before the Vegetation and Hair Fix's soft edges as the colour before "
+                "transparency."
+              : std::string("Ray Reconstruction: no colour before transparency (") + no_guide + ").");
     }
     said = now;
+  }
+  // The game's subsurface pass's change of each pixel as the screen-space subsurface scattering guide
+  // (RayReconstructionSubsurfaceGuide; NVIDIA's guide, 3.4.12): that pass blurs skin's light before this evaluation,
+  // which turns the one-sample noise of our ray tracing there into soft blotches that Ray Reconstruction would keep as
+  // picture (worst right after a camera cut, with no history to average them). A line when it starts or stops being
+  // given (the first 20: it stops whenever no skin is on screen).
+  ID3D12Resource* subsurface = g_subsurface_guide.load() ? RayTracingSubsurfaceGuide() : nullptr;
+  if (subsurface != nullptr) {
+    const D3D12_RESOURCE_DESC guide_desc = subsurface->GetDesc();
+    if (guide_desc.Width != color_desc.Width || guide_desc.Height != color_desc.Height) {
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        Log(1, "Ray Reconstruction: the subsurface guide is " + std::to_string(guide_desc.Width) + "x" +
+                   std::to_string(guide_desc.Height) + ", the colour " + std::to_string(color_desc.Width) + "x" +
+                   std::to_string(color_desc.Height) + ": not given.");
+      }
+      subsurface = nullptr;
+    }
+  }
+  eval.pInScreenSpaceSubsurfaceScatteringGuide = subsurface;
+  {
+    static bool given = false;
+    static int lines = 0;
+    if ((subsurface != nullptr) != given && lines < 20) {
+      ++lines;
+      Log(0, subsurface != nullptr ? "Ray Reconstruction: the subsurface guide from FF7RebirthRayTracing (what the "
+                                     "game's subsurface pass changed)."
+                                   : "Ray Reconstruction: no subsurface guide.");
+    }
+    given = subsurface != nullptr;
   }
   const NVSDK_NGX_Result result = NGX_D3D12_EVALUATE_DLSSD_EXT(list, view.feature, g_params, &eval);
   if (NVSDK_NGX_FAILED(result)) return Fallback("Ray Reconstruction's evaluation failed " + Hex(result));
 
   const int guide = g_guide_view;
-  if (guide != 0) ShowGuide(list, output, set, width, height, guide, color, before);
+  if (guide != 0) ShowGuide(list, output, set, width, height, guide, color, before, subsurface);
   if (g_ran++ == 0) {
     char line[200];
-    snprintf(line, sizeof(line), "Ray Reconstruction: first evaluation, render %ux%u in %llux%u, pre-exposure %g", width,
-             height, static_cast<unsigned long long>(color_desc.Width), color_desc.Height, eval.InPreExposure);
+    snprintf(line, sizeof(line), "Ray Reconstruction: first evaluation, render %ux%u in %llux%u, pre-exposure %g",
+             width, height, static_cast<unsigned long long>(color_desc.Width), color_desc.Height, eval.InPreExposure);
     Log(0, line);
   }
   g_reset_next = false;
@@ -1095,7 +1178,9 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   return true;
 }
 
-void OnGameCreate() { g_game_recreated = true; }
+void OnGameCreate() {
+  g_game_recreated = true;
+}
 
 void SetTestHitDistance(bool use, ID3D12Resource* texture) {
   g_test_hit_distance = texture;
@@ -1128,3 +1213,10 @@ void Shutdown() {
 }
 
 }  // namespace npcmotion::rr
+
+// For FF7RebirthRayTracing's capture step toggle `cut` (tests): Ray Reconstruction's history anew at its next
+// evaluation, as after a camera cut of the game's.
+extern "C" __declspec(dllexport) void FF7NM_TestCut() {
+  npcmotion::rr::ResetHistory();
+}
+static_assert(std::is_same_v<decltype(&FF7NM_TestCut), ff7r::links::TestCutFn>);

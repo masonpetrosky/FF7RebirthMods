@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -119,8 +120,8 @@ bool ParseSequence(const std::string& spec, std::vector<Step>* out, std::string*
     }
     if (parts.size() >= 2 && !parts[1].empty()) {
       int n = 0;
-      if (!ParseInt(parts[1], &n) || n < 1 || n > 256) {
-        if (error) *error = "step '" + step.name + "': frames must be 1..256";
+      if (!ParseInt(parts[1], &n) || n < 1 || n > kMaxFrames) {
+        if (error) *error = "step '" + step.name + "': frames must be 1.." + std::to_string(kMaxFrames);
         return false;
       }
       step.frames = static_cast<uint32_t>(n);
@@ -153,6 +154,26 @@ bool ParseSequence(const std::string& spec, std::vector<Step>* out, std::string*
           if (error) *error = "step '" + step.name + "': bad toggle '" + kv + "'";
           return false;
         }
+        if (t.name == "every" || t.name == "scale") {  // the step's own (Step), not toggles
+          const bool every = t.name == "every";
+          if (t.value < 1 || t.value > (every ? 1000 : 16)) {
+            if (error) *error = "step '" + step.name + "': " + t.name + " must be 1.." + (every ? "1000" : "16");
+            return false;
+          }
+          (every ? step.every : step.scale) = static_cast<uint32_t>(t.value);
+          continue;
+        }
+        if (t.name == "x0" || t.name == "y0" || t.name == "x1" || t.name == "y1") {  // the step's box (Step)
+          if (t.value < 0 || t.value > 65535) {
+            if (error) *error = "step '" + step.name + "': " + t.name + " must be 0..65535";
+            return false;
+          }
+          (t.name == "x0"   ? step.x0
+           : t.name == "y0" ? step.y0
+           : t.name == "x1" ? step.x1
+                            : step.y1) = static_cast<uint32_t>(t.value);
+          continue;
+        }
         step.toggles.push_back(std::move(t));
       }
     }
@@ -166,7 +187,9 @@ bool ParseSequence(const std::string& spec, std::vector<Step>* out, std::string*
   return true;
 }
 
-Recorder::~Recorder() { Shutdown(); }
+Recorder::~Recorder() {
+  if (!abandoned_) Shutdown();
+}
 
 void Recorder::Log(bool is_error, const std::string& message) {
   if (callbacks_.log) callbacks_.log(is_error, message);
@@ -231,14 +254,22 @@ bool Recorder::Start(const std::filesystem::path& folder, const std::string& seq
     if (callbacks.log) callbacks.log(true, "Frame capture rejected: " + msg);
     return false;
   }
+  folder_ = folder;
+  if (!FreeSpaceLeft()) {
+    const std::string msg =
+        "under " + std::to_string(min_free_bytes_ >> 30) + " GB free on the drive of '" + folder.string() + "'";
+    if (error) *error = msg;
+    if (callbacks.log) callbacks.log(true, "Frame capture rejected: " + msg);
+    return false;
+  }
 
   callbacks_ = std::move(callbacks);
-  folder_ = folder;
   commit_ = commit;
   steps_ = std::move(parsed);
   saved_toggles_ = std::move(saved);
   step_index_ = 0;
   cancelled_ = false;
+  stalled_ = false;
   total_recorded_ = 0;
   total_expected_ = total_frames;
   writer_errors_.store(0, std::memory_order_relaxed);
@@ -267,6 +298,7 @@ void Recorder::EnterStep(size_t index) {
     if (callbacks_.set_toggle) callbacks_.set_toggle(t.name, t.value);
   }
   recorded_in_step_ = 0;
+  presents_in_step_ = 0;
   settle_left_ = std::max(step.settle, kMinOverlayHideSettle);
   phase_ = Phase::kSettling;
   hide_overlay_.store(settle_left_ <= kMinOverlayHideSettle, std::memory_order_relaxed);
@@ -305,6 +337,18 @@ void Recorder::Cancel(const char* reason) {
   FinishSequence(true, reason != nullptr ? reason : "cancelled");
 }
 
+std::string Recorder::StalledNote() {
+  return "the drive did not keep up (a frame waited " + std::to_string(kWriterWaitMs) +
+         " ms for the writer): film a box of the picture (x0, y0, x1, y1), fewer presents (every) or a smaller "
+         "picture (scale)";
+}
+
+bool Recorder::FreeSpaceLeft() const {
+  std::error_code ec;
+  const std::filesystem::space_info space = std::filesystem::space(folder_, ec);
+  return ec || space.available >= min_free_bytes_;  // a drive that cannot be asked is not held against the capture
+}
+
 bool Recorder::InitGpu(ID3D12Device* device, ID3D12CommandQueue* queue, const D3D12_RESOURCE_DESC& desc,
                        const char* color_space_name, std::string* error) {
   if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 || desc.Width == 0 ||
@@ -313,8 +357,8 @@ bool Recorder::InitGpu(ID3D12Device* device, ID3D12CommandQueue* queue, const D3
     return false;
   }
   device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint_, &num_rows_, &row_bytes_, &total_bytes_);
-  if (num_rows_ != desc.Height || row_bytes_ == 0 || total_bytes_ == 0 ||
-      row_bytes_ % desc.Width != 0 || footprint_.Footprint.RowPitch < row_bytes_) {
+  if (num_rows_ != desc.Height || row_bytes_ == 0 || total_bytes_ == 0 || row_bytes_ % desc.Width != 0 ||
+      footprint_.Footprint.RowPitch < row_bytes_) {
     if (error) *error = "unsupported swapchain format layout (format " + std::to_string(desc.Format) + ")";
     return false;
   }
@@ -394,23 +438,42 @@ void Recorder::CopySlotToWriter(GpuSlot& slot) {
     job.commit = commit_;
     job.frame_index = slot.frame_index;
     job.total_frames = slot.total_frames;
-    job.width = width_;
-    job.height = height_;
+    const uint32_t scale = std::max(slot.scale, 1u);
+    const uint32_t x0 = std::min(slot.x0, width_ - 1), y0 = std::min(slot.y0, height_ - 1);
+    const uint32_t x1 = slot.x1 == 0 ? width_ : std::clamp(slot.x1, x0 + 1, width_);
+    const uint32_t y1 = slot.y1 == 0 ? height_ : std::clamp(slot.y1, y0 + 1, height_);
+    job.crop[0] = x0, job.crop[1] = y0, job.crop[2] = x1, job.crop[3] = y1;
+    job.width = std::max((x1 - x0) / scale, 1u);
+    job.height = std::max((y1 - y0) / scale, 1u);
     job.dxgi_format = static_cast<uint32_t>(format_);
     job.bpp = bpp_;
     job.sequence_last = slot.sequence_last;
-    job.pixels.resize(static_cast<size_t>(height_) * static_cast<size_t>(row_bytes_));
+    job.every = slot.every;
+    job.scale = scale;
+    job.qpc = slot.qpc;
+    job.clock = slot.clock;
+    const size_t row = static_cast<size_t>(job.width) * bpp_;
+    job.pixels.resize(static_cast<size_t>(job.height) * row);
     const auto* src = static_cast<const uint8_t*>(mapped);
     uint8_t* dst = job.pixels.data();
     const size_t pitch = footprint_.Footprint.RowPitch;
-    const size_t row = static_cast<size_t>(row_bytes_);
-    if (pitch == row) {
-      std::memcpy(dst, src, job.pixels.size());
+    const uint8_t* box = src + static_cast<size_t>(y0) * pitch + static_cast<size_t>(x0) * bpp_;
+    if (scale == 1) {
+      if (pitch == row) {
+        std::memcpy(dst, box, job.pixels.size());
+      } else {
+        for (uint32_t y = 0; y < job.height; ++y) std::memcpy(dst + y * row, box + y * pitch, row);
+      }
     } else {
-      for (uint32_t y = 0; y < height_; ++y) std::memcpy(dst + y * row, src + y * pitch, row);
+      const size_t step = static_cast<size_t>(scale) * bpp_;
+      for (uint32_t y = 0; y < job.height; ++y) {
+        const uint8_t* from = box + static_cast<size_t>(y) * scale * pitch;
+        uint8_t* to = dst + y * row;
+        for (uint32_t x = 0; x < job.width; ++x) std::memcpy(to + static_cast<size_t>(x) * bpp_, from + x * step, bpp_);
+      }
     }
     slot.readback->Unmap(0, &write_range);
-    EnqueueWrite(std::move(job));
+    if (!EnqueueWrite(std::move(job))) stalled_ = true;
   } else {
     Log(true, "Frame capture readback Map failed on step " + slot.step_name);
   }
@@ -426,7 +489,8 @@ bool Recorder::DrainSlots(bool wait_all) {
   for (uint32_t i = 0; i < kSlots; ++i) {
     if (slots_[i].in_flight) order[count++] = i;
   }
-  std::sort(order, order + count, [&](uint32_t a, uint32_t b) { return slots_[a].fence_value < slots_[b].fence_value; });
+  std::sort(order, order + count,
+            [&](uint32_t a, uint32_t b) { return slots_[a].fence_value < slots_[b].fence_value; });
   bool all_done = true;
   for (uint32_t k = 0; k < count; ++k) {
     GpuSlot& s = slots_[order[k]];
@@ -493,7 +557,9 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
   if (phase_ == Phase::kIdle) return;
 
   if (phase_ == Phase::kDraining) {
-    if (DrainSlots(false)) {
+    const bool drained = DrainSlots(false);
+    if (stalled_ && !cancelled_) FinishSequence(true, StalledNote());  // its last frames: what is written stays
+    if (drained) {
       ReleaseGpu(false);
       phase_ = Phase::kIdle;
       active_.store(false, std::memory_order_relaxed);
@@ -519,6 +585,10 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
   }
 
   DrainSlots(false);
+  if (stalled_) {
+    FinishSequence(true, StalledNote());
+    return;
+  }
 
   if (phase_ == Phase::kSettling) {
     if (settle_left_ > 0) --settle_left_;
@@ -530,7 +600,9 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
     return;
   }
 
-  // phase_ == Phase::kRecording: copy this frame's backbuffer into the next ring slot.
+  // phase_ == Phase::kRecording: copy this frame's backbuffer into the next ring slot (of a step with every = N, the
+  // presents 0, N, 2N, ... only).
+  if (presents_in_step_++ % std::max(steps_[step_index_].every, 1u) != 0) return;
   GpuSlot& slot = slots_[next_slot_];
   next_slot_ = (next_slot_ + 1) % kSlots;
   if (slot.in_flight) {
@@ -599,9 +671,21 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
   slot.frame_index = recorded_in_step_;
   slot.total_frames = step.frames;
   slot.sequence_last = false;
+  slot.every = step.every;
+  slot.scale = step.scale;
+  slot.x0 = step.x0, slot.y0 = step.y0, slot.x1 = step.x1, slot.y1 = step.y1;
+  slot.qpc = QpcNow();
+  SYSTEMTIME local;
+  GetLocalTime(&local);
+  std::snprintf(slot.clock, sizeof(slot.clock), "%02u:%02u:%02u:%03u", local.wHour, local.wMinute, local.wSecond,
+                local.wMilliseconds);
 
   ++recorded_in_step_;
   ++total_recorded_;
+  if (total_recorded_ % kFreeSpaceCheckFrames == 0 && !FreeSpaceLeft()) {
+    FinishSequence(true, "under " + std::to_string(min_free_bytes_ >> 30) + " GB left on the capture's drive");
+    return;
+  }
 
   if (recorded_in_step_ >= step.frames) {
     if (step_index_ + 1 < steps_.size()) {
@@ -613,13 +697,17 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
   }
 }
 
-void Recorder::EnqueueWrite(WriteJob job) {
+bool Recorder::EnqueueWrite(WriteJob job) {
   std::unique_lock lock(writer_mutex_);
-  writer_cv_.wait(lock, [&] { return writer_stopping_ || writer_queue_.size() < kMaxQueuedFrames; });
-  if (writer_stopping_) return;
+  const bool sentinel = job.total_frames == 0;
+  if (!sentinel && !writer_cv_.wait_for(lock, std::chrono::milliseconds(kWriterWaitMs),
+                                        [&] { return writer_stopping_ || writer_queue_.size() < kMaxQueuedFrames; }))
+    return false;
+  if (writer_stopping_) return true;
   writer_queue_.push_back(std::move(job));
   lock.unlock();
   writer_cv_.notify_all();
+  return true;
 }
 
 void Recorder::StopWriter() {
@@ -639,6 +727,36 @@ void Recorder::WriterLoop() {
   std::filesystem::path open_path;
   bool step_ok = true;
   std::vector<ManifestEntry> manifest;
+  std::string times;   // the open step's frames: index, performance counter, local time
+  WriteJob open_step;  // the open step's last frame (without its pixels), and how many are written
+  uint32_t open_frames = 0;
+
+  // The step's <step>.json and <step>.times.txt, with the frames it holds (fewer than asked for when cancelled).
+  auto write_meta = [&](const WriteJob& job, uint32_t frames) {
+    std::filesystem::path times_path = job.meta_path;
+    times_path.replace_extension(".times.txt");
+    WriteTextFile(times_path, times);
+    char buf[640];
+    std::snprintf(buf, sizeof(buf),
+                  "{\n"
+                  "  \"name\": \"%s\",\n"
+                  "  \"frames\": %u,\n"
+                  "  \"width\": %u,\n"
+                  "  \"height\": %u,\n"
+                  "  \"dxgi_format\": %u,\n"
+                  "  \"bytes_per_pixel\": %u,\n"
+                  "  \"color_space\": \"%s\",\n"
+                  "  \"commit\": \"%s\",\n"
+                  "  \"every\": %u,\n"
+                  "  \"scale\": %u,\n"
+                  "  \"crop\": [%u, %u, %u, %u],\n"
+                  "  \"qpc_frequency\": %llu\n"
+                  "}\n",
+                  JsonEscape(job.step_name).c_str(), frames, job.width, job.height, job.dxgi_format, job.bpp,
+                  JsonEscape(job.color_space).c_str(), JsonEscape(job.commit).c_str(), job.every, job.scale,
+                  job.crop[0], job.crop[1], job.crop[2], job.crop[3], static_cast<unsigned long long>(QpcFreq()));
+    return WriteTextFile(job.meta_path, buf);
+  };
 
   auto close_current = [&]() {
     if (open_file != nullptr) {
@@ -660,8 +778,15 @@ void Recorder::WriterLoop() {
     writer_cv_.notify_all();
 
     if (job.total_frames == 0) {
-      // Cancel sentinel: close any partial file and discard pending manifest entries.
+      // Cancel sentinel: close any partial file and discard pending manifest entries. The frames the open step holds
+      // stay readable: a film is ended by cancelling it (its json says how many it has).
+      const bool partial = open_file != nullptr && open_frames != 0 && step_ok;
       close_current();
+      if (partial && write_meta(open_step, open_frames))
+        Log(false, "Frame capture step written (cancelled): " + open_step.step_name + " (" +
+                       std::to_string(open_frames) + " of " + std::to_string(open_step.total_frames) + " frames, " +
+                       std::to_string(open_step.width) + "x" + std::to_string(open_step.height) + ")");
+      open_frames = 0;
       manifest.clear();
       continue;
     }
@@ -669,6 +794,8 @@ void Recorder::WriterLoop() {
     if (job.frame_index == 0 || open_path != job.raw_path) {
       close_current();
       step_ok = true;
+      times.clear();
+      open_frames = 0;
       std::error_code ec;
       std::filesystem::create_directories(job.raw_path.parent_path(), ec);
       if (_wfopen_s(&open_file, job.raw_path.c_str(), L"wb") != 0 || open_file == nullptr) {
@@ -689,24 +816,22 @@ void Recorder::WriterLoop() {
       }
     }
 
+    {
+      char entry[64];
+      std::snprintf(entry, sizeof(entry), "%u %llu %s\n", job.frame_index, static_cast<unsigned long long>(job.qpc),
+                    job.clock.c_str());
+      times += entry;
+      ++open_frames;
+      std::vector<uint8_t> pixels = std::move(job.pixels);  // written above; the rest of the job is the step's meta
+      open_step = job;
+      job.pixels = std::move(pixels);
+    }
+
     if (job.frame_index + 1 >= job.total_frames) {
       close_current();
+      open_frames = 0;
       if (step_ok) {
-        char buf[512];
-        std::snprintf(buf, sizeof(buf),
-                      "{\n"
-                      "  \"name\": \"%s\",\n"
-                      "  \"frames\": %u,\n"
-                      "  \"width\": %u,\n"
-                      "  \"height\": %u,\n"
-                      "  \"dxgi_format\": %u,\n"
-                      "  \"bytes_per_pixel\": %u,\n"
-                      "  \"color_space\": \"%s\",\n"
-                      "  \"commit\": \"%s\"\n"
-                      "}\n",
-                      JsonEscape(job.step_name).c_str(), job.total_frames, job.width, job.height, job.dxgi_format,
-                      job.bpp, JsonEscape(job.color_space).c_str(), JsonEscape(job.commit).c_str());
-        if (!WriteTextFile(job.meta_path, buf)) {
+        if (!write_meta(job, job.total_frames)) {
           writer_errors_.fetch_add(1, std::memory_order_relaxed);
           Log(true, "Frame capture could not write " + job.meta_path.string());
         } else {

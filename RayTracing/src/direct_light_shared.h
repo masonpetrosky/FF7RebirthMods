@@ -28,6 +28,9 @@ FF7RT_DL_CONST kFlagSunOnly = 1u << 8;
 FF7RT_DL_CONST kFlagNoSsao = 1u << 9;
 FF7RT_DL_CONST kFlagNoGlossyRis = 1u << 10;
 FF7RT_DL_CONST kFlagCheckPrevFit = 1u << 11;
+FF7RT_DL_CONST kFlagCut = 1u << 12;  // tests: a camera cut on demand, no pixel reads its history this frame
+// Bits 16-23: path tracing's test switches (the add-on's g_pt_debug, 0 in play).
+FF7RT_DL_CONST kTestBitsShift = 16u;
 
 FF7RT_DL_CONST kHistoryEntryBytes = 20u;
 FF7RT_DL_CONST kFitPrevVerdictWord = 52u;  // matches scene_fit::kPrevVerdictAt

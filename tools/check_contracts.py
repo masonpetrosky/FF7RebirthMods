@@ -11,6 +11,10 @@ Checks structural invariants that are cheap to verify statically before building
   6. DRED crash markers: every enum value in RayTracing/src/gpu_crash.hpp has a MarkerName() case in gpu_crash.cpp.
   7. Context & map hygiene: CLAUDE.md files stay <= 60 lines, RayTracing/docs/state.md <= 40 lines, and every path
      listed in RayTracing/docs/map.md and tools/README.md exists on disk.
+  8. Disk writes off the game's threads: no add-on source calls reshade::log::message or WritePrivateProfileString*
+     itself. They go through Part::Log, Part::WriteIniString and Part::SaveIniString (common/part.hpp), so the
+     add-on's background queue (common/background.hpp) can take a render callback's writes: a log line written in
+     one cost 5-15 ms of a frame while the game streamed (2026-12-09).
 
 Usage:
   python tools/check_contracts.py
@@ -28,8 +32,13 @@ MODS: list[tuple[str, str, str]] = [
     ("Anisotropic", "Anisotropic/src", "Anisotropic/config/FF7RebirthAnisotropic.ini"),
     ("FrameLimit", "FrameLimit/src", "FrameLimit/config/FF7RebirthFrameLimit.ini"),
     ("NpcMotion", "NpcMotion/src", "NpcMotion/config/FF7RebirthNpcMotion.ini"),
-    ("VegetationAndHairFix", "VegetationAndHairFix/src", "VegetationAndHairFix/config/FF7RebirthVegetationAndHairFix.ini"),
+    (
+        "VegetationAndHairFix",
+        "VegetationAndHairFix/src",
+        "VegetationAndHairFix/config/FF7RebirthVegetationAndHairFix.ini",
+    ),
     ("RayTracing", "RayTracing/src", "RayTracing/FF7RebirthRayTracing.ini"),
+    ("StreamingFix", "StreamingFix/src", "StreamingFix/config/FF7RebirthStreamingFix.ini"),
 ]
 
 # Reserved by Windows, Steam, game, ReShade, or dropped by perf_session.py (docs/keys.md).
@@ -102,7 +111,7 @@ def check_include_boundaries() -> list[str]:
                 parts = [p for p in norm.split("/") if p not in ("", ".")]
                 for part in parts:
                     if part in mod_names and part != mod:
-                        errors.append(f"cross-mod include in {path.relative_to(ROOT)}: #include \"{inc}\"")
+                        errors.append(f'cross-mod include in {path.relative_to(ROOT)}: #include "{inc}"')
                         break
     return errors
 
@@ -153,7 +162,9 @@ def check_ini_and_keys() -> list[str]:
         for key_name, default_tok in CPP_KEY_DEFAULT_RE.findall(src_corpus):
             vk = _parse_vk(default_tok)
             if vk is not None and vk in FORBIDDEN_VK:
-                errors.append(f"{src_rel}: default {key_name}={default_tok} ({vk}) uses forbidden key {FORBIDDEN_VK[vk]}")
+                errors.append(
+                    f"{src_rel}: default {key_name}={default_tok} ({vk}) uses forbidden key {FORBIDDEN_VK[vk]}"
+                )
 
     for vk, owners in sorted(shipped_keys.items()):
         if len(owners) > 1:
@@ -206,9 +217,7 @@ def check_dred_markers() -> list[str]:
     enum_match = re.search(r"enum\s+class\s+Marker\s*:\s*uint8_t\s*\{([^}]+)\}", hpp, re.S)
     if not enum_match:
         return ["RayTracing/src/gpu_crash.hpp: could not locate enum class Marker"]
-    enum_vals = {
-        int(val): name for name, val in re.findall(r"\b(k[A-Za-z0-9_]+)\s*=\s*(\d+)", enum_match.group(1))
-    }
+    enum_vals = {int(val): name for name, val in re.findall(r"\b(k[A-Za-z0-9_]+)\s*=\s*(\d+)", enum_match.group(1))}
     switch_match = re.search(r"const\s+char\*\s+MarkerName\s*\([^)]*\)\s*\{([^}]+)\}", cpp, re.S)
     if not switch_match:
         return ["RayTracing/src/gpu_crash.cpp: could not locate MarkerName()"]
@@ -218,6 +227,27 @@ def check_dred_markers() -> list[str]:
             errors.append(f"RayTracing/src/gpu_crash.cpp: Marker::{name} ({val}) missing case in MarkerName()")
     for val in sorted(case_vals - set(enum_vals)):
         errors.append(f"RayTracing/src/gpu_crash.cpp: MarkerName() has case {val} with no Marker enum entry")
+    return errors
+
+
+DIRECT_WRITE_RE = re.compile(r"\b(reshade::log::message|WritePrivateProfileString[AW]?)\s*\(")
+
+
+def check_disk_writes() -> list[str]:
+    errors: list[str] = []
+    folders = [src_rel for _, src_rel, _ in MODS] + ["Combined/src", "common"]
+    for folder in folders:
+        for path in sorted((ROOT / folder).iterdir()):
+            if path.suffix not in (".cpp", ".hpp", ".h") or path.relative_to(ROOT).as_posix() == "common/part.hpp":
+                continue
+            lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+            for number, line in enumerate(lines, 1):
+                found = DIRECT_WRITE_RE.search(line.split("//", 1)[0])
+                if found:
+                    errors.append(
+                        f"{path.relative_to(ROOT).as_posix()}:{number}: calls {found.group(1)} itself; use Part::Log, "
+                        "Part::WriteIniString or Part::SaveIniString (common/part.hpp)"
+                    )
     return errors
 
 
@@ -262,6 +292,7 @@ def main() -> int:
         ("shipping shader hygiene", check_shipping_shaders),
         ("cross-addon link contracts", check_links),
         ("DRED crash markers", check_dred_markers),
+        ("disk writes off the game's threads", check_disk_writes),
         ("context & map hygiene", check_doc_and_map_hygiene),
     ]
     total_errors = 0

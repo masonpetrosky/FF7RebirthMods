@@ -10,6 +10,7 @@ releases (`Combined-v<version>`).
 | Frame Limit | one limit on the frames the display shows, frame generation included | [FrameLimit](../FrameLimit/README.md) |
 | NPC Motion | motion vectors of characters whose animation the game skipped, DLSS settings | [NpcMotion](../NpcMotion/README.md) |
 | Ray Tracing | not released yet, off (`Load=0`): ray-traced sun shadows, AO, ambient light and reflections, denoised by DLSS Ray Reconstruction (NPC Motion's, off too) | [RayTracing](../RayTracing/README.md) |
+| Streaming Fix | no long frames while the game streams: the engine keeps its upload memory, and ReShade's log lines no longer wait for the disk | [StreamingFix](../StreamingFix/README.md) |
 | Vegetation and Hair Fix | no dithered foliage, soft-edged hair and fur | [VegetationAndHairFix](../VegetationAndHairFix/README.md) |
 
 ## Installation

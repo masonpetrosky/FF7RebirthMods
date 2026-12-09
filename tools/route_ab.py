@@ -1,0 +1,367 @@
+"""Arms of one scripted route compared, run by turns:
+
+    route_ab.py OUT_DIR --arm NAME[:CHANGE+CHANGE...] [--arm ...] [--runs 3] [--first 1] [--route R] [--settle 45]
+                        [--watch] [--dry-run]
+    route_ab.py OUT_DIR --report [NAME...]
+    route_ab.py OUT_DIR --restore
+
+An arm is the installed build and ini with its changes, made before each of its runs and undone when the run ends,
+whatever happens:
+  ini=SECTION:KEY=VALUE  a key of the installed FF7RebirthMods.ini (added at its section's end, the section at the
+                         file's end, when missing); the file is put back byte for byte
+  off=PATH               a file or folder under the game's folder renamed to PATH.ab-off for the run; noscs and notex
+                         are short for SCSKiller's recorder (End/Binaries/Win64/d3d12.dll) and our texture package's
+                         folder (End/Content/Paks/~mods)
+  plain                  our add-on's file renamed away and the game started as game.py start --plain does
+A run is tools/game.py start --settle S, tools/route_session.py OUT_DIR/NAME-<i> --route R, tools/game.py close; the
+runs go by turns (a-1 b-1 c-1 a-2 b-2 c-2 ...), 15 s apart. Refuses while the game runs (it may be the user's own
+play). --restore undoes what a batch that was killed left changed (each run's folder records its changes while they stand).
+--watch (not a timing run) adds the CPU sampler watching the game's main threads (build/cpu_sampler.exe --watch
+-> OUT_DIR/NAME-<i>/cpu_*, read by cpu_hitches.py --waits) and a trace of Windows' graphics kernel (xperf ->
+OUT_DIR/NAME-<i>/gpu.etl; it can hold personal data: keep it out of the repository and delete it afterwards).
+
+Why by turns, and three runs or more an arm: one arm's slow-frame totals spread 2-3x from run to run (2026-12-09: 10
+to 155 ms of stalls a route on one build and ini), and what else the PC does drifts with the clock. Nothing else of
+ours may run meanwhile (no build, no GPU test, no heavy disk work).
+
+The table, per run and per arm (mean, least..most): the median frame; frames over it by 6..10 ms and by 10 ms or more
+(count, the excess in ms) - stalls, compared in ms; frames of 1.35..2x and of 2x the median or more (count) - jitter,
+compared as shares of the median, since a longer frame carries the same share as more milliseconds; the slowest
+frame. Then each run's frames of 10 ms or more over its median: when in the route, how long, the GPU's busy time.
+"""
+
+import argparse
+import filecmp
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from perf_session import GAME, GAME_DIR, game_running
+from route_session import load_frames, parse_route
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(TOOLS)
+GAME_ROOT = os.path.normpath(os.path.join(GAME_DIR, "..", "..", ".."))
+INI = os.path.join(GAME_DIR, "FF7RebirthMods.ini")
+ADDON = "End/Binaries/Win64/FF7RebirthMods.addon64"
+SHORT = {"noscs": "off=End/Binaries/Win64/d3d12.dll", "notex": "off=End/Content/Paks/~mods"}
+OFF = ".ab-off"
+ROUTE = "wait:2,:1.4@26,wait:5,w:3.0,w:3.0@13,wait:3,w:3.0,w:3.0@13,w:3.0,w:3.0@13,w:3.0,w:3.0@13,wait:2"
+XPERF = "C:/Program Files (x86)/Windows Kits/10/Windows Performance Toolkit/xperf.exe"
+SAMPLER = os.path.join(REPO, "build", "cpu_sampler.exe")
+TRACE = "FF7RouteAb"
+RECORD = "changes.json"
+STALL_MS = 10.0
+
+
+def now():
+    return time.strftime("%H:%M:%S")
+
+
+def parse_arm(spec):
+    """NAME[:CHANGE+CHANGE...] -> (name, changes), each change ("ini", section, key, value), ("off", path) or
+    ("plain",)."""
+    name, _, rest = spec.partition(":")
+    if not name.replace("_", "").isalnum():
+        sys.exit(f"an arm's name is letters, digits and _: {name!r}")
+    changes = []
+    for change in filter(None, rest.split("+")):
+        change = SHORT.get(change, change)
+        if change == "plain":
+            changes += [("plain",), ("off", ADDON)]
+        elif change.startswith("off="):
+            changes.append(("off", change[4:]))
+        elif change.startswith("ini=") and ":" in change and "=" in change.split(":", 1)[1]:
+            section, rest_of = change[4:].split(":", 1)
+            key, value = rest_of.split("=", 1)
+            changes.append(("ini", section, key, value))
+        else:
+            sys.exit(f"arm {name}: not a change: {change!r} (ini=SECTION:KEY=VALUE, off=PATH, noscs, notex, plain)")
+    return name, changes
+
+
+def set_ini(section, key, value):
+    """The key set in the installed ini, every other byte kept (each line's own ending)."""
+    text = open(INI, encoding="utf-8", errors="replace", newline="").read()
+    eol = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines(keepends=True)
+    start = next((i for i, line in enumerate(lines) if line.strip() == f"[{section}]"), None)
+    if start is None:
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += eol
+        lines += [f"[{section}]{eol}", f"{key}={value}{eol}"]
+    else:
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
+        at = next((i for i in range(start + 1, end) if lines[i].startswith(key + "=")), None)
+        if at is None:
+            while end > start + 1 and not lines[end - 1].strip():
+                end -= 1
+            lines.insert(end, f"{key}={value}{eol}")
+        else:
+            lines[at] = f"{key}={value}" + (eol if lines[at].endswith("\n") else "")
+    open(INI, "w", encoding="utf-8", newline="").write("".join(lines))
+
+
+class Changes:
+    """An arm's changes for one run: made by apply(), undone by undo() (also after a failure halfway)."""
+
+    def __init__(self, changes, run_dir):
+        self.changes = changes
+        self.ini_copy = os.path.join(run_dir, "FF7RebirthMods.ini.before")
+        self.record = os.path.join(run_dir, RECORD)  # the renames that stand, for --restore after a killed batch
+        self.renamed = json.load(open(self.record, encoding="utf-8")) if os.path.exists(self.record) else []
+
+    def apply(self):
+        for change in self.changes:
+            if change[0] == "ini":
+                if not os.path.exists(self.ini_copy):
+                    shutil.copyfile(INI, self.ini_copy)
+                set_ini(*change[1:])
+            elif change[0] == "off":
+                path = os.path.join(GAME_ROOT, change[1])
+                if not os.path.exists(path):
+                    raise RuntimeError(f"{path} is not there to switch off")
+                if os.path.exists(path + OFF):
+                    raise RuntimeError(
+                        f"{path}{OFF} is there already: route_ab.py OUT_DIR --restore undoes a killed batch"
+                    )
+                self.renamed.append(path)
+                json.dump(self.renamed, open(self.record, "w", encoding="utf-8"))
+                os.rename(path, path + OFF)
+
+    def undo(self):
+        """Everything put back; what there is to say about it."""
+        said = []
+        for path in reversed(self.renamed):
+            if not os.path.exists(path + OFF):
+                continue  # recorded, and the rename never happened
+            if not os.path.exists(path):
+                os.rename(path + OFF, path)
+            elif os.path.isfile(path) and filecmp.cmp(path, path + OFF, shallow=False):
+                # SCSKiller's app puts its recorder back by itself once the game has closed.
+                os.remove(path + OFF)
+                said.append(f"{os.path.basename(path)} was already back (the same bytes)")
+            else:
+                said.append(f"BOTH {path} AND ITS {OFF} COPY EXIST AND DIFFER: left as they are")
+        self.renamed = []
+        if os.path.exists(self.record):
+            os.remove(self.record)
+        if os.path.exists(self.ini_copy):
+            shutil.copyfile(self.ini_copy, INI)
+            if filecmp.cmp(self.ini_copy, INI, shallow=False):
+                os.remove(self.ini_copy)
+            else:
+                said.append(f"THE INI WAS NOT PUT BACK: {self.ini_copy}")
+        return said
+
+
+def tool(script, *args, log):
+    """One of the session tools, its output into `log`; its exit code."""
+    with open(log, "w", encoding="utf-8") as out:
+        return subprocess.run([sys.executable, os.path.join(TOOLS, script), *args], stdout=out, stderr=out).returncode
+
+
+def last_line(path):
+    lines = open(path, encoding="utf-8", errors="replace").read().splitlines() if os.path.exists(path) else []
+    return lines[-1][:160] if lines else ""
+
+
+def run_once(name, changes, run_dir, args):
+    """One run of an arm; False when the game was left open or never reached the world (the batch then stops)."""
+    os.makedirs(run_dir, exist_ok=True)
+    made = Changes(changes, run_dir)
+    sampler = None
+    try:
+        made.apply()
+        plain = ["--plain"] if ("plain",) in changes else []
+        code = tool("game.py", "start", *plain, "--settle", str(args.settle), log=os.path.join(run_dir, "start.log"))
+        print(f"  start exit {code}: {last_line(os.path.join(run_dir, 'start.log'))}", flush=True)
+        if code == 0:
+            if args.watch:
+                subprocess.run(
+                    [XPERF, "-start", TRACE, "-on", "Microsoft-Windows-DxgKrnl:0x50000000083080C3:5", "-f",
+                     os.path.join(run_dir, "gpu.etl"), "-BufferSize", "1024", "-MinBuffers", "128", "-MaxBuffers", "512"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )  # fmt: skip
+                seconds = sum(float(step.get("seconds", 0.0)) for step in parse_route(args.route)) + 10
+                sampler = subprocess.Popen(
+                    [SAMPLER, GAME, f"{seconds:.0f}", os.path.join(run_dir, "cpu"), "--hz", "500", "--threads", "200",
+                     "--stack", "32", "--watch", "RHIThread,RenderThread,#0"],
+                    stdout=open(os.path.join(run_dir, "sampler.log"), "w"), stderr=subprocess.STDOUT,
+                )  # fmt: skip
+            route = tool("route_session.py", run_dir, "--route", args.route, log=os.path.join(run_dir, "route.log"))
+            print(f"  route exit {route}", flush=True)
+            if args.watch:
+                subprocess.run([XPERF, "-stop", TRACE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if sampler is not None:
+                    sampler.wait(timeout=600)
+        closed = tool("game.py", "close", "--force", log=os.path.join(run_dir, "close.log")) if game_running() else 0
+        print(f"  close exit {closed}: {last_line(os.path.join(run_dir, 'close.log'))}", flush=True)
+        return code == 0 and not game_running()
+    finally:
+        if args.watch:
+            subprocess.run([XPERF, "-stop", TRACE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if game_running():
+            print(
+                "  THE GAME STILL RUNS: the arm's changes stand; route_ab.py OUT_DIR --restore once it is closed",
+                flush=True,
+            )
+        else:
+            for line in made.undo():
+                print("  " + line, flush=True)
+
+
+def restore(out_dir):
+    """What the runs in OUT_DIR left changed, put back (after a batch that was killed)."""
+    if game_running():
+        sys.exit("the game runs: nothing done")
+    found = 0
+    for entry in sorted(os.listdir(out_dir)):
+        run_dir = os.path.join(out_dir, entry)
+        made = Changes([], run_dir) if os.path.isdir(run_dir) else None
+        if made is None or not (made.renamed or os.path.exists(made.ini_copy)):
+            continue
+        found += 1
+        print(f"{entry}: put back" + "".join("; " + line for line in made.undo()))
+    print(f"{found} runs had changes standing")
+
+
+def route_frames(run_dir):
+    """The route's frames (route_session.load_frames) with the route's start (ticks) and the counter's frequency."""
+    route = json.load(open(os.path.join(run_dir, "route.json"), encoding="utf-8"))
+    first, last = route["steps"][0]["qpc"][0], route["steps"][-1]["qpc"][1]
+    frames = [f for f in load_frames(os.path.join(run_dir, "presentmon.csv")) if first <= f[0] < last]
+    return frames, first, route["qpc_frequency"]
+
+
+def measures(frames):
+    """median; count and excess ms of frames 6..10 and 10+ ms over it; counts at 1.35..2x and 2x+; the slowest."""
+    times = [f[1] for f in frames]
+    median = statistics.median(times)
+    small = [t - median for t in times if 6.0 <= t - median < STALL_MS]
+    stalls = [t - median for t in times if t - median >= STALL_MS]
+    return {
+        "median": median,
+        "small": len(small),
+        "small ms": sum(small),
+        "stalls": len(stalls),
+        "stall ms": sum(stalls),
+        "1.35x": sum(1.35 <= t / median < 2.0 for t in times),
+        "2x": sum(t / median >= 2.0 for t in times),
+        "slowest": max(times),
+    }
+
+
+COLUMNS = (("median", "{:6.2f}"), ("small", "{:3.0f}"), ("small ms", "{:5.0f}"), ("stalls", "{:3.0f}"),
+           ("stall ms", "{:5.0f}"), ("1.35x", "{:3.0f}"), ("2x", "{:3.0f}"), ("slowest", "{:6.1f}"))  # fmt: skip
+HEAD = "            median   6..10 ms: n   ms     10+ ms: n    ms   1.35..2x   2x+   slowest"
+
+
+def row(label, m):
+    v = [fmt.format(m[key]) for key, fmt in COLUMNS]
+    return f"{label:11s} {v[0]}       {v[1]} {v[2]}          {v[3]} {v[4]}     {v[5]}     {v[6]}   {v[7]}"
+
+
+def report(out_dir, names):
+    """The table of every run of the arms found in OUT_DIR (NAME-<i> folders), and each run's stalls."""
+    runs = {}
+    for entry in sorted(os.listdir(out_dir)):
+        stem, _, number = entry.rpartition("-")
+        if not stem or not number.isdigit() or (names and stem not in names):
+            continue
+        run_dir = os.path.join(out_dir, entry)
+        if os.path.exists(os.path.join(run_dir, "route.json")) and os.path.exists(
+            os.path.join(run_dir, "presentmon.csv")
+        ):
+            runs.setdefault(stem, []).append((int(number), run_dir))
+    if not runs:
+        print("no finished runs")
+        return
+    print(HEAD)
+    listed = []
+    for name in names or sorted(runs):
+        of_arm = []
+        for number, run_dir in sorted(runs.get(name, [])):
+            frames, first, frequency = route_frames(run_dir)
+            if len(frames) < 100:
+                print(f"{name}-{number}: {len(frames)} frames (too few)")
+                continue
+            m = measures(frames)
+            of_arm.append(m)
+            print(row(f"{name}-{number}", m))
+            listed.append((f"{name}-{number}", m["median"], frames, first, frequency))
+        if len(of_arm) > 1:
+            mean = {key: statistics.mean(m[key] for m in of_arm) for key, _ in COLUMNS}
+            print(row(f"{name} mean", mean))
+            print(
+                f"{name + ' range':11s} "
+                + "; ".join(
+                    f"{key} {min(m[key] for m in of_arm):.0f}..{max(m[key] for m in of_arm):.0f}"
+                    for key in ("small ms", "stall ms", "slowest")
+                )
+            )
+    print(f"\nFrames {STALL_MS:.0f} ms or more over the median (s into the route: frame ms, GPU busy ms):")
+    for label, median, frames, first, frequency in listed:
+        stalls = [f for f in frames if f[1] - median >= STALL_MS]
+        print(
+            f"  {label:10s} "
+            + ("  ".join(f"{(f[0] - first) / frequency:.1f}: {f[1]:.0f}, {f[2]:.0f}" for f in stalls) or "none")
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("out_dir")
+    parser.add_argument("names", nargs="*", help="with --report: only these arms")
+    parser.add_argument("--arm", action="append", default=[], help="NAME[:CHANGE+CHANGE...]")
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--first", type=int, default=1, help="the first run's number (to add runs to a batch)")
+    parser.add_argument("--route", default=ROUTE)
+    parser.add_argument("--settle", type=float, default=45.0)
+    parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--report", action="store_true")
+    parser.add_argument("--restore", action="store_true", help="undo what a killed batch left changed")
+    parser.add_argument("--dry-run", action="store_true", help="check the arms and print the plan")
+    args = parser.parse_args()
+    args.out_dir = os.path.abspath(args.out_dir)
+    if args.report:
+        report(args.out_dir, args.names)
+        return
+    if args.restore:
+        restore(args.out_dir)
+        return
+    arms = [parse_arm(spec) for spec in args.arm]
+    if not arms:
+        sys.exit("no --arm")
+    for name, changes in arms:
+        for change in changes:
+            if change[0] == "off" and not os.path.exists(os.path.join(GAME_ROOT, change[1])):
+                sys.exit(f"arm {name}: {os.path.join(GAME_ROOT, change[1])} is not there")
+    if args.watch and not (os.path.exists(SAMPLER) and os.path.exists(XPERF)):
+        sys.exit(f"--watch needs {SAMPLER} (build.ps1 cpu_sampler) and {XPERF}")
+    plan = [(name, changes, k) for k in range(args.first, args.first + args.runs) for name, changes in arms]
+    print(f"{len(plan)} runs, about {len(plan) * 3} minutes: " + " ".join(f"{name}-{k}" for name, _, k in plan))
+    if args.dry_run:
+        for name, changes in arms:
+            print(f"  {name}: {changes or 'as installed'}")
+        return
+    if game_running():
+        sys.exit("the game runs: nothing done")
+    os.makedirs(args.out_dir, exist_ok=True)
+    for i, (name, changes, k) in enumerate(plan):
+        print(f"== {name}-{k} {now()}", flush=True)
+        if not run_once(name, changes, os.path.join(args.out_dir, f"{name}-{k}"), args):
+            sys.exit(f"stopped at {name}-{k}")
+        if i + 1 < len(plan):
+            time.sleep(15)
+    print(f"batch done {now()}\n")
+    report(args.out_dir, [name for name, _ in arms])
+
+
+if __name__ == "__main__":
+    main()

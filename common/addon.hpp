@@ -1,6 +1,6 @@
 // What every one of our add-ons does the same way, part by part (docs/one-addon.md, steps 3b and 4): each part's log
 // lines, settings and keys (common/part.hpp), and the DllMain that registers the add-on with ReShade and loads and
-// unloads its parts: PartsMain for a standalone add-on, one part; CombinedMain for the combined add-on, all five
+// unloads its parts: PartsMain for a standalone add-on, one part; CombinedMain for the combined add-on, all of them
 // (FF7RebirthMods.addon64, Combined/).
 // The add-on includes <reshade.hpp> before this header, and <imgui.h> before that, with ImTextureID defined: ReShade
 // sets up its overlay functions only when it sees ImGui.
@@ -25,12 +25,28 @@
 
 namespace ff7r {
 
+// The add-on's background thread (common/background.hpp: its parts' log lines) runs while a device lives. At the
+// process's end Windows has ended it before the add-on is told.
+namespace background {
+inline void OnInitDevice(reshade::api::device*) {
+  Background().Start();
+}
+inline void OnDestroyDevice(reshade::api::device*) {
+  Background().Stop();
+}
+// After ReShade's register_addon, before any part loads: the thread starts before a part's init_device runs.
+inline void Register() {
+  reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
+}
+}  // namespace background
+
 // What the add-on does for one of its parts as it loads and unloads.
 struct PartEntry {
-  Part* part;                             // pointed at the add-on file before `load`
-  const char* title;                      // its name for the player (the combined add-on's overlay and log lines)
-  void (*load)(HMODULE module);           // after ReShade's register_addon: reads its settings, registers its events
-  void (*unload)() = nullptr;             // before ReShade's unregister_addon
+  Part* part;                    // pointed at the add-on file before `load`
+  const char* title;             // its name for the player (the combined add-on's overlay and log lines)
+  void (*load)(HMODULE module);  // after ReShade's register_addon: reads its settings, registers its events
+  void (*unload)() = nullptr;    // before ReShade's unregister_addon
   void (*unloaded)(bool process_ending) = nullptr;  // after it: puts back what the part changed in the game's memory
   void (*overlay)(reshade::api::effect_runtime* runtime) = nullptr;  // its settings in ReShade's Add-ons tab
   void (*link)() = nullptr;  // in the combined add-on, before any part loads: points the links it gives
@@ -44,6 +60,7 @@ extern const PartEntry kAnisotropic;
 extern const PartEntry kFrameLimit;
 extern const PartEntry kNpcMotion;
 extern const PartEntry kRayTracing;
+extern const PartEntry kStreamingFix;
 extern const PartEntry kVegetationAndHairFix;
 }  // namespace parts
 
@@ -56,6 +73,7 @@ inline BOOL PartsMain(HMODULE module, DWORD reason, LPVOID reserved, std::initia
   switch (reason) {
     case DLL_PROCESS_ATTACH:
       if (!reshade::register_addon(module)) return FALSE;
+      background::Register();
       for (const PartEntry* entry : parts) {
         entry->part->Locate(module);
         entry->load(module);
@@ -63,6 +81,7 @@ inline BOOL PartsMain(HMODULE module, DWORD reason, LPVOID reserved, std::initia
       }
       break;
     case DLL_PROCESS_DETACH:
+      if (reserved != nullptr) Background().Abandon();
       for (auto entry = std::rbegin(parts); entry != std::rend(parts); ++entry) {
         if ((*entry)->overlay != nullptr) reshade::unregister_overlay(nullptr, (*entry)->overlay);
         if ((*entry)->unload != nullptr) (*entry)->unload();
@@ -93,12 +112,9 @@ inline std::vector<Slot>& Slots() {
 inline void DrawOverlay(reshade::api::effect_runtime* runtime) {
   for (const Slot& slot : Slots()) {
     ImGui::PushID(slot.entry);
-    if (!slot.left_out.empty())
-      ImGui::TextDisabled("%s: %s", slot.entry->title, slot.left_out.c_str());
-    else if (slot.entry->overlay == nullptr)
-      ImGui::Text("%s: on", slot.entry->title);
-    else if (ImGui::CollapsingHeader(slot.entry->title))
-      slot.entry->overlay(runtime);
+    if (!slot.left_out.empty()) ImGui::TextDisabled("%s: %s", slot.entry->title, slot.left_out.c_str());
+    else if (slot.entry->overlay == nullptr) ImGui::Text("%s: on", slot.entry->title);
+    else if (ImGui::CollapsingHeader(slot.entry->title)) slot.entry->overlay(runtime);
     ImGui::PopID();
   }
 }
@@ -139,6 +155,7 @@ inline BOOL CombinedMain(HMODULE module, DWORD reason, LPVOID reserved, Part& ow
   switch (reason) {
     case DLL_PROCESS_ATTACH: {
       if (!reshade::register_addon(module)) return FALSE;
+      background::Register();
       own.Locate(module);
       const bool take_over = own.ReadIniString(L"ImportedOldInis", L"").empty();
       int taken = 0;
@@ -184,6 +201,7 @@ inline BOOL CombinedMain(HMODULE module, DWORD reason, LPVOID reserved, Part& ow
       break;
     }
     case DLL_PROCESS_DETACH:
+      if (reserved != nullptr) Background().Abandon();
       reshade::unregister_overlay(nullptr, combined::DrawOverlay);
       for (auto slot = slots.rbegin(); slot != slots.rend(); ++slot)
         if (slot->left_out.empty() && slot->entry->unload != nullptr) slot->entry->unload();

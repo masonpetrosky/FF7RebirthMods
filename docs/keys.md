@@ -18,7 +18,7 @@ Check this list before adding any key binding. Avoid **F10** (Windows menu key),
 
 ## Scripted / Test-Session-Only Keys (installed ini only)
 > Note: `tools/perf_session.py`'s switch table reflects legacy individual-pass keys (pre-`ToggleKey=F2` / `PathTraced=1` default).
-- **F13 / F15**: NPC Motion Ray Reconstruction test keys (F15 = 126 steps guide views; view 5 = pre-transparency diff)
+- **F13 / F15**: NPC Motion Ray Reconstruction test keys (F15 = 126 steps guide views; view 5 = pre-transparency diff, view 6 = the subsurface guide)
 - **233**: NPC Motion `RayReconstructionTransparencyGuideKey` (pre-transparency colour on/off)
 - **F14**: Frame Limit Reflex test key
 - **F16**: *(free; previously Ray Tracing `ProbesTestKey`)*

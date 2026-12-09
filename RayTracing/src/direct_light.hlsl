@@ -524,6 +524,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
   const float dist_p = length(surface - eye);
   float3 total_light = 0;
   float3 total_diffuse = 0;
+  const uint test_bits = (flags >> kTestBitsShift) & 0xFFu;  // tests (the add-on's g_pt_debug), 0 in play
 
   // --- Local lamps via ReSTIR DI (bijective frame-shifted 2x2 permutation + exact Pairwise MIS) ---
   DiReservoir mine = EmptyDiReservoir();
@@ -534,8 +535,10 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
     // Look up two previous-frame history neighbors for exact Pairwise MIS spatiotemporal reuse:
     //   r0: bijective frame-shifted 2x2 neighbor (1 px -> stays tight on shadow edges while breaking correlation),
     //   r1: random spatial neighbor in annulus [3, 12] px (propagates visible lamps across occluded dark shelves).
-    const bool try_temporal = !unshadowed_fallback && (flags & kFlagTemporal) != 0 && (flags & kFlagFresh) == 0 &&
-                              di_m_cap > 0;
+    // A first frame (kFlagFresh: ours did not run the frame before; kFlagCut: a camera cut on demand) has no history
+    // to read: every pixel of it is one newly in view, as a pixel whose history does not agree is.
+    const bool keeps_history = !unshadowed_fallback && (flags & kFlagTemporal) != 0 && di_m_cap > 0;
+    const bool try_temporal = keeps_history && (flags & (kFlagFresh | kFlagCut)) == 0;
     bool got0 = false;
     bool got1 = false;
     bool same_surface = false;
@@ -615,7 +618,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
       }
     }
 
-    const bool disoccluded = try_temporal && !same_surface;
+    const bool disoccluded = keeps_history && !same_surface;
     const bool is_dynamic_px = (flags & kFlagVelocity) != 0 && Velocity.Load(int3(pixel, 0)).x != 0.0;
     if (disoccluded) fast_moving = true;
     const bool glossy_or_metal = (s.model != kGameEye && s.gb.r > 0.25) || GameRoughness(s.gb.b, s.model) < 0.45;
@@ -941,6 +944,16 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
       total_diffuse += sun_vis * sun_diff;
       total_light += sun_vis * (sun_diff + sun_spec);
     }
+  }
+
+  // Test (bit 128): the game's velocity as our direct light, to see which pixels it calls moving on their own (a
+  // character, a weapon on its back) and how far a frame: none black, the others a grey that grows with the pixels
+  // moved (white from 20).
+  if ((test_bits & 128u) != 0) {
+    const float2 v = (flags & kFlagVelocity) != 0 ? Velocity.Load(int3(pixel, 0)).xy : 0.0;
+    const float2 moved = (v - 32768.0 / 65535.0) * 4.00018310546875 * 0.5 * float2(rect_size);
+    total_light = v.x != 0.0 ? (0.05 + 0.25 * saturate(length(moved) / 20.0)) / max(pre_exposure, 1e-6) : 0.0;
+    total_diffuse = 0;
   }
 
 #if TEST_OUT

@@ -1,8 +1,6 @@
 // Split module of probes_test.cpp: reflections, --rr-frames, --sword-test, --emissive-test, --rr-profile.
 // SPDX-License-Identifier: MIT
 
-#include "probes_test.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -16,6 +14,7 @@
 #include "kReflectTrace.h"
 #include "kReflectTrace2.h"
 #include "kSectionFinalize.h"
+#include "probes_test.hpp"
 #include "reflections.hpp"
 #include "view_layout.h"
 
@@ -27,7 +26,9 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
   const char* const argv5 = ctx.argv5;
   const char* const argv6 = ctx.argv6;
   const char* const argv7 = ctx.argv7;
-  (void)argv5; (void)argv6; (void)argv7;
+  (void)argv5;
+  (void)argv6;
+  (void)argv7;
   auto& scene = ctx.scene;
   auto& sample = scene.sample;
   auto& gpu = ctx.gpu;
@@ -117,21 +118,97 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
   const auto& pso = ctx.pso;
   const auto& bind_test = ctx.bind_test;
   const auto& finish = ctx.finish;
-  (void)scene; (void)sample; (void)gpu; (void)check; (void)in; (void)game_in; (void)every; (void)game_schedule;
-  (void)width; (void)height; (void)pixels; (void)ref_w; (void)ref_h; (void)pu; (void)su; (void)camera; (void)pre; (void)translated_camera; (void)pre_exposure;
-  (void)frame; (void)lamp_address; (void)lamp_count; (void)ref_lamp_address; (void)ref_lamp_count; (void)gbuffer_c_address;
-  (void)out; (void)zeros; (void)screen_out; (void)ao_out; (void)paths_pso; (void)paths_one_pso; (void)test_root; (void)error;
-  (void)gbv; (void)images; (void)lamps_dir; (void)lamp_copies; (void)gather; (void)gather_hits;
-  (void)floor_frames; (void)floor_reach; (void)floor_character_rays; (void)floor_details; (void)floor_first_dynamic; (void)contact_frames; (void)pixel_frames;
-  (void)pixel_hits; (void)bounce_cache; (void)pixel_lag; (void)pixel_tag; (void)character_flares; (void)flares_only; (void)character_rays; (void)character_reach;
-  (void)reflections; (void)rr_frames;
-  (void)rr_frame_count; (void)rr_upscaler; (void)emissive_bin; (void)rr_reflect_reach; (void)rr_reflect_rays;
-  (void)rr_glossy_form; (void)rr_fake_motion; (void)sword_test; (void)emissive_test; (void)rr_profile;
-  (void)fits; (void)gbuffer_c; (void)ssr_capture; (void)view; (void)facing; (void)ref; (void)ref_one; (void)light; (void)one_light;
-  (void)day_lamps; (void)load_lamps; (void)update; (void)sample_light; (void)probe_census; (void)run_reference;
-  (void)gather_raw; (void)gather_light;
-  (void)tiles_of; (void)independence;
-  (void)fitting_report; (void)against_gather; (void)as_composite; (void)ao_converged; (void)pso; (void)bind_test;
+  (void)scene;
+  (void)sample;
+  (void)gpu;
+  (void)check;
+  (void)in;
+  (void)game_in;
+  (void)every;
+  (void)game_schedule;
+  (void)width;
+  (void)height;
+  (void)pixels;
+  (void)ref_w;
+  (void)ref_h;
+  (void)pu;
+  (void)su;
+  (void)camera;
+  (void)pre;
+  (void)translated_camera;
+  (void)pre_exposure;
+  (void)frame;
+  (void)lamp_address;
+  (void)lamp_count;
+  (void)ref_lamp_address;
+  (void)ref_lamp_count;
+  (void)gbuffer_c_address;
+  (void)out;
+  (void)zeros;
+  (void)screen_out;
+  (void)ao_out;
+  (void)paths_pso;
+  (void)paths_one_pso;
+  (void)test_root;
+  (void)error;
+  (void)gbv;
+  (void)images;
+  (void)lamps_dir;
+  (void)lamp_copies;
+  (void)gather;
+  (void)gather_hits;
+  (void)floor_frames;
+  (void)floor_reach;
+  (void)floor_character_rays;
+  (void)floor_details;
+  (void)floor_first_dynamic;
+  (void)contact_frames;
+  (void)pixel_frames;
+  (void)pixel_hits;
+  (void)bounce_cache;
+  (void)pixel_lag;
+  (void)pixel_tag;
+  (void)character_flares;
+  (void)flares_only;
+  (void)character_rays;
+  (void)character_reach;
+  (void)reflections;
+  (void)rr_frames;
+  (void)rr_frame_count;
+  (void)rr_upscaler;
+  (void)emissive_bin;
+  (void)rr_reflect_reach;
+  (void)rr_reflect_rays;
+  (void)rr_glossy_form;
+  (void)rr_fake_motion;
+  (void)sword_test;
+  (void)emissive_test;
+  (void)rr_profile;
+  (void)fits;
+  (void)gbuffer_c;
+  (void)ssr_capture;
+  (void)view;
+  (void)facing;
+  (void)ref;
+  (void)ref_one;
+  (void)light;
+  (void)one_light;
+  (void)day_lamps;
+  (void)load_lamps;
+  (void)update;
+  (void)sample_light;
+  (void)probe_census;
+  (void)run_reference;
+  (void)gather_raw;
+  (void)gather_light;
+  (void)tiles_of;
+  (void)independence;
+  (void)fitting_report;
+  (void)against_gather;
+  (void)as_composite;
+  (void)ao_converged;
+  (void)pso;
+  (void)bind_test;
   (void)finish;
   if (!reflections.empty()) {
     ID3D12PipelineState* factor_pso = pso(kGiFactor, sizeof(kGiFactor), "the game's specular factor");
@@ -210,7 +287,9 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
     const auto shown = [&](const float* sum, size_t r, int c) {
       return sum[3] > 0 && !factor.empty() ? in.pre_exposure * sum[c] / sum[3] * factor[r * 4 + c] : 0.0f;
     };
-    const auto ref_pixel = [&](uint32_t i, uint32_t j) { return size_t{j * kStep + kStep / 2} * width + i * kStep + kStep / 2; };
+    const auto ref_pixel = [&](uint32_t i, uint32_t j) {
+      return size_t{j * kStep + kStep / 2} * width + i * kStep + kStep / 2;
+    };
     const auto write_ours = [&](const std::string& name, const std::vector<float>& sum) {
       if (sum.empty() || factor.empty()) return;
       std::vector<float> rgb(size_t{ref_w} * ref_h * 3, 0.0f);
@@ -267,11 +346,12 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
           // The characters and props (the faces' pass: green 2 where the camera's ray meets one), reported apart.
           if (!facing.empty() && facing[ref_pixel(i, j) * 3 + 1] > 1.5f) people.push_back(d);
         }
-      std::printf("  %s: its noise, each pixel's deviation over %zu frames over the larger of its mean and a tenth of "
-                  "its tile's: below roughness 0.4 %.3f at the median, %.3f at the 90th percentile; all %.3f, %.3f; "
-                  "the characters and props (%zu pixels) %.3f, %.3f\n",
-                  what, frames.size(), Percentile(smooth, 0.5), Percentile(smooth, 0.9), Percentile(all, 0.5),
-                  Percentile(all, 0.9), people.size(), Percentile(people, 0.5), Percentile(people, 0.9));
+      std::printf(
+          "  %s: its noise, each pixel's deviation over %zu frames over the larger of its mean and a tenth of "
+          "its tile's: below roughness 0.4 %.3f at the median, %.3f at the 90th percentile; all %.3f, %.3f; "
+          "the characters and props (%zu pixels) %.3f, %.3f\n",
+          what, frames.size(), Percentile(smooth, 0.5), Percentile(smooth, 0.9), Percentile(all, 0.5),
+          Percentile(all, 0.9), people.size(), Percentile(people, 0.5), Percentile(people, 0.9));
     };
     // The cost: a frame's GPU time (the median of 5 means of 16 frames, the first 16 a warm-up).
     ID3D12QueryHeap* queries = nullptr;
@@ -324,13 +404,14 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
           below[0] += factor[r * 4 + 3] < 0.6f;
           below[1] += factor[r * 4 + 3] < 0.4f;
         }
-        std::printf("  our reflections' ray pass a frame at %u x %u (the median of 5 means of 16 frames): one hit %.3f "
-                    "ms every pixel, %.3f below roughness 0.6, %.3f below 0.4; two hits %.3f, %.3f, %.3f (of the "
-                    "surface pixels %.1f%% below 0.6, %.1f%% below 0.4)\n",
-                    width, height, cost(single(trace1, 0)), cost(single(trace1, cutoff(0.6f))),
-                    cost(single(trace1, cutoff(0.4f))), cost(single(trace2, 0)), cost(single(trace2, cutoff(0.6f))),
-                    cost(single(trace2, cutoff(0.4f))), 100.0 * below[0] / std::max<size_t>(1, surface_pixels),
-                    100.0 * below[1] / std::max<size_t>(1, surface_pixels));
+        std::printf(
+            "  our reflections' ray pass a frame at %u x %u (the median of 5 means of 16 frames): one hit %.3f "
+            "ms every pixel, %.3f below roughness 0.6, %.3f below 0.4; two hits %.3f, %.3f, %.3f (of the "
+            "surface pixels %.1f%% below 0.6, %.1f%% below 0.4)\n",
+            width, height, cost(single(trace1, 0)), cost(single(trace1, cutoff(0.6f))),
+            cost(single(trace1, cutoff(0.4f))), cost(single(trace2, 0)), cost(single(trace2, cutoff(0.6f))),
+            cost(single(trace2, cutoff(0.4f))), 100.0 * below[0] / std::max<size_t>(1, surface_pixels),
+            100.0 * below[1] / std::max<size_t>(1, surface_pixels));
       }
     }
     // B and C, the module's passes (src/reflections.hpp; the rates and the history's length its Settings), each from a
@@ -374,7 +455,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       rr_char_far.character_reach = 3;
       rr_char_far.glossy_form = 1;  // build 55's: the reach on their glossy and metal parts too
       // Build 56's ("Ray Reconstruction offline": the far field's cosine-wide light made the sword's glossy metal
-      // matte): the glossy and metal parts' 3 rays all the way, the matte parts' to 100 cm; and every part's all the way.
+      // matte): the glossy and metal parts' 3 rays all the way, the matte parts' to 100 cm; and every part's all the
+      // way.
       ff7rt::reflections::Settings rr_char_glossy = rr_char_far;
       rr_char_glossy.glossy_form = 0;  // build 57's: offline, without motion vectors, build 56's (all the way)
       ff7rt::reflections::Settings rr_char_traced = rr_char_glossy;
@@ -413,8 +495,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
         run_frames(variant_frame, 1, 13256, &after);
         if (std::string(variant.name) == "rate_h") unfiltered_last = after[0];
         if (std::string(variant.name) == "rate_hf" && !unfiltered_last.empty() && !factor.empty()) {
-          // "Reflections in motion", check 2: the filter's bias at rest, per 64 px tile the mean shown R with the filter
-          // over without minus 1 on the frame after the 256, by class.
+          // "Reflections in motion", check 2: the filter's bias at rest, per 64 px tile the mean shown R with the
+          // filter over without minus 1 on the frame after the 256, by class.
           constexpr uint32_t kTileRef = 64 / kStep;
           const uint32_t tiles_x = (ref_w + kTileRef - 1) / kTileRef, tiles_y = (ref_h + kTileRef - 1) / kTileRef;
           std::vector<double> with[3], without[3];
@@ -430,8 +512,9 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
               with[c][t] += Luminance(shown(a, r, 0), shown(a, r, 1), shown(a, r, 2));
               without[c][t] += Luminance(shown(b, r, 0), shown(b, r, 1), shown(b, r, 2));
             }
-          std::printf("  the filter's bias at rest (the frame after 256), each 64 px tile's mean with it over without "
-                      "minus 1 at the 10th, 50th, 90th percentiles:");
+          std::printf(
+              "  the filter's bias at rest (the frame after 256), each 64 px tile's mean with it over without "
+              "minus 1 at the 10th, 50th, 90th percentiles:");
           const char* names[3] = {"below 0.4", "0.4-0.6", "above 0.6"};
           for (int c = 0; c < 3; ++c) {
             std::vector<double> v;
@@ -455,9 +538,9 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       // over 256 frames), as the composite would show them (R x the specular factor, pre-exposed), its luminance's
       // difference over the larger of the converged one and a tenth of its 64 px tile's mean, at the reference's pixels
       // the tests' scene holds, by class; and its grain alone: the same K frames again with other random numbers (frame
-      // numbers 10,000 on: the rates' turns alike), the two runs' difference over root 2 (the filter's blur, the same in
-      // both, drops out). K = 1 is a moving character's every frame (its history never kept), K = 4 a running camera's
-      // history on glossy wood.
+      // numbers 10,000 on: the rates' turns alike), the two runs' difference over root 2 (the filter's blur, the same
+      // in both, drops out). K = 1 is a moving character's every frame (its history never kept), K = 4 a running
+      // camera's history on glossy wood.
       const auto motion_error = [&](uint32_t k, const std::vector<float>& sums, const std::vector<float>& again) {
         if (sums.empty() || converged.empty() || factor.empty()) return;
         constexpr uint32_t kTileRef = 64 / kStep;
@@ -490,15 +573,16 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
             grain[c].push_back(g);
             grain[3].push_back(g);
           }
-        std::printf("  in motion, %u frame%s from a cleared history, each pixel's error against the converged R | its "
-                    "grain, at the median and 90th percentile: below 0.4 %.3f %.3f | %.3f %.3f, 0.4-0.6 %.3f %.3f | "
-                    "%.3f %.3f, above 0.6 %.3f %.3f | %.3f %.3f, all %.3f %.3f | %.3f %.3f\n",
-                    k, k == 1 ? "" : "s", Percentile(classes[0], 0.5), Percentile(classes[0], 0.9),
-                    Percentile(grain[0], 0.5), Percentile(grain[0], 0.9), Percentile(classes[1], 0.5),
-                    Percentile(classes[1], 0.9), Percentile(grain[1], 0.5), Percentile(grain[1], 0.9),
-                    Percentile(classes[2], 0.5), Percentile(classes[2], 0.9), Percentile(grain[2], 0.5),
-                    Percentile(grain[2], 0.9), Percentile(classes[3], 0.5), Percentile(classes[3], 0.9),
-                    Percentile(grain[3], 0.5), Percentile(grain[3], 0.9));
+        std::printf(
+            "  in motion, %u frame%s from a cleared history, each pixel's error against the converged R | its "
+            "grain, at the median and 90th percentile: below 0.4 %.3f %.3f | %.3f %.3f, 0.4-0.6 %.3f %.3f | "
+            "%.3f %.3f, above 0.6 %.3f %.3f | %.3f %.3f, all %.3f %.3f | %.3f %.3f\n",
+            k, k == 1 ? "" : "s", Percentile(classes[0], 0.5), Percentile(classes[0], 0.9), Percentile(grain[0], 0.5),
+            Percentile(grain[0], 0.9), Percentile(classes[1], 0.5), Percentile(classes[1], 0.9),
+            Percentile(grain[1], 0.5), Percentile(grain[1], 0.9), Percentile(classes[2], 0.5),
+            Percentile(classes[2], 0.9), Percentile(grain[2], 0.5), Percentile(grain[2], 0.9),
+            Percentile(classes[3], 0.5), Percentile(classes[3], 0.9), Percentile(grain[3], 0.5),
+            Percentile(grain[3], 0.9));
       };
       for (const uint32_t target : {0u, 8u, 16u}) {
         ff7rt::reflections::Settings motion = as_reference;
@@ -520,7 +604,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       const Frame sums_alone = [&](ID3D12GraphicsCommandList* list, ff7rt::gi::LightInputs& li) {
         ff7rt::reflections::RecordResolveTests(list, li, game_settings, screen_out->GetGPUVirtualAddress());
       };
-      if (!gbv) std::printf("  the sums alone (no history moved, no list, no rays): %.3f ms a frame\n", cost(sums_alone));
+      if (!gbv)
+        std::printf("  the sums alone (no history moved, no list, no rays): %.3f ms a frame\n", cost(sums_alone));
 
       // "Reflections, the game form", check 2: the game form (RecordResolve: the game's SSR as captured copied into the
       // output, ours over it, copied back into an R16G16B16A16 texture in the state the composite reads it in) against
@@ -539,9 +624,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
         td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         td.SampleDesc.Count = 1;
         ID3D12Resource* texture = nullptr;
-        check(SUCCEEDED(gpu.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &td,
-                                                            D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                                            IID_PPV_ARGS(&texture))),
+        check(SUCCEEDED(gpu.device->CreateCommittedResource(
+                  &heap, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&texture))),
               "the game form's texture not made");
         const uint32_t row_pitch = (width * 8 + 255) & ~255u;
         std::vector<uint8_t> rows(size_t{row_pitch} * height, 0);
@@ -650,9 +734,10 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
                 const double off = std::fabs(got - want) / std::max(std::fabs(want), 1e-3);
                 worst = std::max(worst, off);
                 if (off > 1.0 / 1024 && ++far_off <= 4)  // a half's rounding is at most 1 / 2048 of the value
-                  std::printf("    at %u,%u channel %d: the tests' form %.6g (R w %.6g, w %.6g, pre-exposure %.6g), "
-                              "the game form %.6g (alpha %.3f)\n",
-                              x, y, k, want, t[k], t[3], in.pre_exposure, got, half(g[3]));
+                  std::printf(
+                      "    at %u,%u channel %d: the tests' form %.6g (R w %.6g, w %.6g, pre-exposure %.6g), "
+                      "the game form %.6g (alpha %.3f)\n",
+                      x, y, k, want, t[k], t[3], in.pre_exposure, got, half(g[3]));
               }
             } else if (!marked) {
               const bool same = memcmp(g, c, 8) == 0;
@@ -660,21 +745,21 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
               changed += !same;
             }
           }
-        std::printf("  the game form (32nd frame, into the game's SSR as captured): our marker on %zu texels, the "
-                    "tests' form has weight on %zu (of them unmarked %zu; R beyond half rounding on %zu channels, the "
-                    "largest relative difference %.5f); without our marker %zu kept the game's SSR bit for bit, %zu "
-                    "changed; the capture's own alpha above 1.5 on %zu\n",
-                    ours, weighted, unmarked, far_off, worst, kept, changed, capture_marked);
-        check(resolved && weighted > pixels / 2 && unmarked == 0 && far_off == 0 && changed == 0 &&
-                  capture_marked == 0,
+        std::printf(
+            "  the game form (32nd frame, into the game's SSR as captured): our marker on %zu texels, the "
+            "tests' form has weight on %zu (of them unmarked %zu; R beyond half rounding on %zu channels, the "
+            "largest relative difference %.5f); without our marker %zu kept the game's SSR bit for bit, %zu "
+            "changed; the capture's own alpha above 1.5 on %zu\n",
+            ours, weighted, unmarked, far_off, worst, kept, changed, capture_marked);
+        check(resolved && weighted > pixels / 2 && unmarked == 0 && far_off == 0 && changed == 0 && capture_marked == 0,
               "the game form's output is not the tests' R with our marker over the game's SSR");
         // Its cost: a frame of the game form (the rays, the copies and the sums), against the tests' form's above.
         if (!gbv && texture != nullptr) {
           const Frame game_frame = [&](ID3D12GraphicsCommandList* list, ff7rt::gi::LightInputs& li) {
             std::string unused;
             ff7rt::reflections::RecordRays(list, li, game_settings);
-            ff7rt::reflections::RecordResolve(list, li, game_settings, texture, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
-                                              &unused);
+            ff7rt::reflections::RecordResolve(list, li, game_settings, texture,
+                                              D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, &unused);
           };
           gpu.Run([&](ID3D12GraphicsCommandList* list) {
             ff7rt::compute::Transition(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -685,9 +770,10 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
           // every one is filtered).
           clear_reflections();
           run_frames(at_rate(game_settings), 256, 18000, nullptr);
-          std::printf("  the game form at rest: %.3f ms a frame (the rays, the game's SSR copied in and out, the sums, "
-                      "the filter idle)\n",
-                      cost(game_frame));
+          std::printf(
+              "  the game form at rest: %.3f ms a frame (the rays, the game's SSR copied in and out, the sums, "
+              "the filter idle)\n",
+              cost(game_frame));
           ff7rt::reflections::Settings fresh = game_settings;
           fresh.fresh = true;
           std::printf("  a frame without history (every pixel traces, every pixel filtered): %.3f ms\n",
@@ -704,8 +790,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
     for (ID3D12PipelineState* p : {trace1, trace2, along})
       if (p != nullptr) p->Release();
   }
-  // Build 37's emissive learning (src/addon_passes.cpp, AtAoReader): the pre-lamp SceneColor `bin` (R16G16B16A16_FLOAT, as
-  // the game's at its first light draw) through screen::Pass::RecordEmissive and the sections' finalize, 16 frames
+  // Build 37's emissive learning (src/addon_passes.cpp, AtAoReader): the pre-lamp SceneColor `bin` (R16G16B16A16_FLOAT,
+  // as the game's at its first light draw) through screen::Pass::RecordEmissive and the sections' finalize, 16 frames
   // (the 4 x 4 grid's every cell), into the scene's section table, which our reflections' hits read; with `queries`,
   // each RecordEmissive's time into `ms`. False when the SceneColor is too small.
   const auto learn_emissive = [&](const std::string& bin, ID3D12QueryHeap* queries, ID3D12Resource* stamps,
@@ -805,11 +891,17 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
     std::string reflect_error;
     if (!ff7rt::reflections::Initialize(gpu.device, width, height, &reflect_error)) {
       std::printf("our reflections: %s\n", reflect_error.c_str());
-      { *exit_code = 2; return true; }
+      {
+        *exit_code = 2;
+        return true;
+      }
     }
     if (!emissive_bin.empty() && !learn_emissive(emissive_bin, nullptr, nullptr, 1, nullptr)) {
       std::printf("the emissive learning: %s is no 1920x1080 R16G16B16A16 SceneColor\n", emissive_bin.c_str());
-      { *exit_code = 2; return true; }
+      {
+        *exit_code = 2;
+        return true;
+      }
     }
     ff7rt::test::DispatchHarness& composite = scene.composite;
     const uint32_t b_id = composite.TextureAt(0, 14);   // EnvironmentIrradianceBTexture, t14
@@ -821,16 +913,21 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
     const std::vector<uint8_t> code = composite.shader();
     std::vector<uint8_t> clone, game_out;
     std::string why;
-    const bool patched = ff7rt::composite::Patch(scene.dxc, code.data(), code.size(), ff7rt::composite::Mode::kOurs,
-                                                 &clone, &why, true);
+    const bool patched =
+        ff7rt::composite::Patch(scene.dxc, code.data(), code.size(), ff7rt::composite::Mode::kOurs, &clone, &why, true);
     const bool ran = patched && composite.Run(code, &game_out, &error);
     const std::vector<uint8_t> upscaler = rr_upscaler.empty() ? game_out : ff7rt::test::ReadFile(rr_upscaler);
     if (b_id == 0 || ssr == nullptr || b_uav == sample.uav_count() || !ran || game_out.size() != pixels * 8 ||
         upscaler.size() != pixels * 8) {
-      std::printf("RR frames: B %u, SSR %u, SampleGI's B %s, the clone %s (%s), the composite %s, the upscaler's input "
-                  "%zu bytes\n", b_id, ssr_id, b_uav == sample.uav_count() ? "missing" : "found",
-                  patched ? "made" : "refused", why.c_str(), ran ? "ran" : error.c_str(), upscaler.size());
-      { *exit_code = 2; return true; }
+      std::printf(
+          "RR frames: B %u, SSR %u, SampleGI's B %s, the clone %s (%s), the composite %s, the upscaler's input "
+          "%zu bytes\n",
+          b_id, ssr_id, b_uav == sample.uav_count() ? "missing" : "found", patched ? "made" : "refused", why.c_str(),
+          ran ? "ran" : error.c_str(), upscaler.size());
+      {
+        *exit_code = 2;
+        return true;
+      }
     }
     std::filesystem::create_directories(rr_frames);
     {
@@ -848,6 +945,9 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
     reflect.character_rays = rr_reflect_rays;
     reflect.character_reach = rr_reflect_reach;
     reflect.glossy_form = rr_glossy_form;
+    reflect.held = ctx.pt_frames;                       // as the add-on resolves path tracing's samples (AtComposite)
+    reflect.held_test = (ctx.pt_test_bits >> 12) & 7u;  // --pt-test-bits 4096, 8192, 16384: the hold's tests
+    ff7rt::reflections::LightSums light;                // the hold's light over the frames kept
     constexpr uint32_t kWarm = 64;
     std::vector<ID3D12Resource*> fake_velocity;  // one a schedule's entry
     for (const auto& [px, frames] : rr_fake_motion) {
@@ -926,9 +1026,9 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
             ff7rt::probes::RecordBegin(list);
             ff7rt::probes::RecordBounceCache(list, pixel_in, f == 0);
             if (ctx.pt_frames) {
-              ff7rt::probes::RecordPathIndirect(
-                  list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), true, true,
-                  !emissive_bin.empty(), 0, true, 2);
+              ff7rt::probes::RecordPathIndirect(list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(),
+                                                true, true, !emissive_bin.empty(), 0, true, 2, ctx.pt_test_bits,
+                                                ctx.pt_since_cut);
             } else {
               ff7rt::probes::RecordPixelLight(list, pixel_in, 1, 1, 0, 3, 3, true, kDetails, nullptr, nullptr, 2, true);
             }
@@ -949,7 +1049,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
         scene.SetVelocity(fake_velocity[motion_at(f)]);
         li.velocity = scene.Slot(3);
       }
-      reflect.fresh = f == 0;
+      reflect.fresh = f == 0 || (f >= kWarm && f - kWarm == ctx.rr_cut_at);
       bool resolved = false;
       gpu.Run([&](ID3D12GraphicsCommandList* list) {
         ff7rt::probes::RecordBegin(list);
@@ -977,10 +1077,20 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       }
       if (f < kWarm) continue;
       ff7rt::reflections::MotionCounts motion;
-      if (!fake_velocity.empty() && !ctx.pt_frames && ff7rt::reflections::ReadMotion(&motion, true))
-        std::printf("RR frame %u: %s\n", f - kWarm, ff7rt::reflections::DescribeMotion(motion).c_str());
+      if (ff7rt::reflections::ReadMotion(&motion, true)) {
+        light.Add(motion);
+        if (!fake_velocity.empty())
+          std::printf("RR frame %u: %s\n", f - kWarm, ff7rt::reflections::DescribeMotion(motion).c_str());
+      }
       std::vector<uint8_t> ours;
-      if (!composite.SetTexture(b_id, sample.UavTexels(b_uav), &error) || !composite.Run(clone, &ours, &error)) {
+      const std::vector<uint8_t> b_texels = sample.UavTexels(b_uav);
+      if (ctx.rr_dump_b) {
+        char b_name[32];
+        snprintf(b_name, sizeof(b_name), "/b_%03u.bin", f - kWarm);
+        std::ofstream(rr_frames + b_name, std::ios::binary)
+            .write(reinterpret_cast<const char*>(b_texels.data()), static_cast<std::streamsize>(b_texels.size()));
+      }
+      if (!composite.SetTexture(b_id, b_texels, &error) || !composite.Run(clone, &ours, &error)) {
         std::printf("the composite's clone: %s\n", error.c_str());
         if (emissive_uav != nullptr) emissive_uav->Release();
         for (ID3D12Resource* v : fake_velocity) v->Release();
@@ -1020,11 +1130,60 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       std::ofstream(rr_frames + name, std::ios::binary)
           .write(reinterpret_cast<const char*>(hits.data()), static_cast<std::streamsize>(hits.size()));
     }
-    std::printf("RR frames (%s): %u written to %s (after %u warming; %s; the clone's output less the game's "
-                "composite's %.4g a pixel's luminance, pre-exposed)\n",
-                ctx.pt_frames ? "PathTraced" : "Hybrid", rr_frame_count, rr_frames.c_str(), kWarm,
-                emissive_bin.empty() ? "no emissive learning" : "the emissive sections learned",
-                change / std::max<double>(1.0, static_cast<double>(pixels) * rr_frame_count));
+    std::printf(
+        "RR frames (%s): %u written to %s (after %u warming; %s; the clone's output less the game's "
+        "composite's %.4g a pixel's luminance, pre-exposed)\n",
+        ctx.pt_frames ? "PathTraced" : "Hybrid", rr_frame_count, rr_frames.c_str(), kWarm,
+        emissive_bin.empty() ? "no emissive learning" : "the emissive sections learned",
+        change / std::max<double>(1.0, static_cast<double>(pixels) * rr_frame_count));
+    {
+      // The resolve's GPU time (timestamps, the median of 8 means of 16 back to back after a first round): with path
+      // tracing, with the hold on the characters' glossy parts and without it, in turn within each round (the GPU's
+      // clock state moves either by more than the hold costs from one run to the next), on the last frame's samples
+      // and motion. (A frame's own time in the loop above is no measure: the GPU idles while its files are written.)
+      ID3D12QueryHeap* queries = nullptr;
+      const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 64, 0};
+      gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+      ID3D12Resource* stamps = gpu.Uav(64 * sizeof(uint64_t));
+      UINT64 ticks = 1;
+      gpu.queue()->GetTimestampFrequency(&ticks);
+      ff7rt::gi::LightInputs li = in;
+      li.b = {};
+      if (!fake_velocity.empty()) li.velocity = scene.Slot(3);
+      reflect.fresh = false;
+      const bool held = reflect.held;
+      std::vector<double> means[2];  // [0] as set, [1] without the hold
+      for (uint32_t round = 0; round < 9; ++round) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          ff7rt::probes::RecordBegin(list);
+          list->SetDescriptorHeaps(1, &scene.heap);
+          for (uint32_t f = 0; f < 32; ++f) {
+            li.frame = (30000 + kWarm + rr_frame_count + round * 32 + f) & 0xFFFFu;
+            reflect.held = held && f < 16;
+            list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2);
+            ff7rt::reflections::RecordResolve(list, li, reflect, ssr, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                              &why);
+            list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2 + 1);
+          }
+          ff7rt::probes::RecordEnd(list);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 64, stamps, 0);
+        });
+        reflect.held = held;
+        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 64);
+        for (uint32_t half = 0; half < 2 && round > 0; ++half) {
+          double ms = 0;
+          for (uint32_t f = half * 16; f < half * 16 + 16; ++f)
+            ms += static_cast<double>(t[f * 2 + 1] - t[f * 2]) * 1000.0 / static_cast<double>(ticks) / 16;
+          means[half].push_back(ms);
+        }
+      }
+      if (held) std::printf("RR frames: %s\n", light.Describe().c_str());
+      std::printf("RR frames: our reflections' resolve %.3f ms", Percentile(means[0], 0.5));
+      if (held) std::printf(", %.3f ms without the hold on the glossy parts", Percentile(means[1], 0.5));
+      std::printf(" (timestamps, the median of 8 means of 16)\n");
+      stamps->Release();
+      queries->Release();
+    }
     if (emissive_uav != nullptr) emissive_uav->Release();
     for (ID3D12Resource* v : fake_velocity) v->Release();
     ff7rt::reflections::Shutdown();
@@ -1032,7 +1191,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
     return true;
   }
   if (!sword_test.empty()) {
-    // Session 64: RR reflections on characters & metallic sword (noise over 32 frames, spikes, accuracy vs baseline, cost).
+    // Session 64: RR reflections on characters & metallic sword (noise over 32 frames, spikes, accuracy vs baseline,
+    // cost).
     std::string reflect_error;
     if (ff7rt::reflections::Initialize(gpu.device, width, height, &reflect_error)) {
       const std::vector<uint8_t> gb_b = ff7rt::test::ReadFile(argv6);
@@ -1051,7 +1211,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
         bool sky_out;
         uint32_t char_rays;
         uint32_t char_reach;
-        bool one_hit = false;  // build 53's form: one traced hit (with --bounce-cache, the cache at it)
+        bool one_hit = false;        // build 53's form: one traced hit (with --bounce-cache, the cache at it)
         bool glossy_traced = false;  // build 56's: the glossy and metal parts all the way (else the reach on them too)
       };
       const Case cases[] = {
@@ -1192,14 +1352,15 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
           for (uint32_t f = 0; f < 16; ++f) m += static_cast<double>(t[f * 2 + 1] - t[f * 2]) * 1000.0 / ticks / 16;
           if (round > 0) ms.push_back(m);
         }
-        std::printf("SWORD %-10s | sw_noise med=%.3f p90=%.3f | sw_mean med=%.3f sum=%.3fx | sw_max p95=%.2f max=%.1f | "
-                    "zeros=%.1f%% >10=%zu >50=%zu | ch_noise=%.3f env=%.3f | %.3f ms\n",
-                    c.name, Percentile(sw_std, 0.5), Percentile(sw_std, 0.9), Percentile(sw_mean, 0.5),
-                    sw_sum_got / std::max(sw_sum_base, 1e-9), Percentile(sw_max, 0.95), Percentile(sw_max, 1.0),
-                    100.0 * sw_zeros / std::max<size_t>(1, sw_total), sw_gt10, sw_gt50, Percentile(ch_std, 0.5),
-                    Percentile(env_std, 0.5), Percentile(ms, 0.5));
-        if (std::string(c.name) == "b33_base" || std::string(c.name) == "c4_r100" ||
-            std::string(c.name) == "c4_r200" || std::string(c.name) == "c4_r0") {
+        std::printf(
+            "SWORD %-10s | sw_noise med=%.3f p90=%.3f | sw_mean med=%.3f sum=%.3fx | sw_max p95=%.2f max=%.1f | "
+            "zeros=%.1f%% >10=%zu >50=%zu | ch_noise=%.3f env=%.3f | %.3f ms\n",
+            c.name, Percentile(sw_std, 0.5), Percentile(sw_std, 0.9), Percentile(sw_mean, 0.5),
+            sw_sum_got / std::max(sw_sum_base, 1e-9), Percentile(sw_max, 0.95), Percentile(sw_max, 1.0),
+            100.0 * sw_zeros / std::max<size_t>(1, sw_total), sw_gt10, sw_gt50, Percentile(ch_std, 0.5),
+            Percentile(env_std, 0.5), Percentile(ms, 0.5));
+        if (std::string(c.name) == "b33_base" || std::string(c.name) == "c4_r100" || std::string(c.name) == "c4_r200" ||
+            std::string(c.name) == "c4_r0") {
           WritePfm(sword_test + "_" + c.name + "_f0.pfm", width, height, f0_rgb);
           WritePfm(sword_test + "_" + c.name + "_mean.pfm", width, height, mean_rgb);
         }
@@ -1248,7 +1409,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       const EmSec& e = glowing[i];
       std::printf("  slot=%4u weight=%6.0f | lum=%7.1f | rgb=(%.1f, %.1f, %.1f)\n", e.slot, e.w, e.lum, e.r, e.g, e.b);
     }
-    // Sweep emissive cap values in RR reflections (default Build 36 settings: rough_one_hit=1, char_rays=4, char_reach=3).
+    // Sweep emissive cap values in RR reflections (default Build 36 settings: rough_one_hit=1, char_rays=4,
+    // char_reach=3).
     std::string reflect_error;
     if (ff7rt::reflections::Initialize(gpu.device, width, height, &reflect_error)) {
       const std::vector<uint8_t> gb_b = ff7rt::test::ReadFile(argv6);
@@ -1261,12 +1423,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
         uint32_t k;
       };
       const EmCase cases[] = {
-          {"no_em", false, 0},
-          {"em_k4", true, 4},
-          {"em_k8", true, 8},
-          {"em_k16", true, 16},
-          {"em_k32", true, 32},
-          {"em_raw", true, 255},
+          {"no_em", false, 0},  {"em_k4", true, 4},   {"em_k8", true, 8},
+          {"em_k16", true, 16}, {"em_k32", true, 32}, {"em_raw", true, 255},
       };
       double base_sm_sum = 0, base_rg_sum = 0, base_sw_sum = 0;
       for (const EmCase& c : cases) {
@@ -1323,12 +1481,9 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
               const bool is_char = !facing.empty() && facing[p * 3 + 1] > 1.5f;
               const float met = p * 4 + 2 < gb_b.size() ? gb_b[p * 4 + 2] / 255.0f : 0.0f;
               const float rough = p * 4 < gb_b.size() ? gb_b[p * 4] / 255.0f : 1.0f;
-              if (is_char && met > 0.5f)
-                ++sw_gt50;
-              else if (!is_char && rough < 0.4f)
-                ++sm_gt50;
-              else if (!is_char && rough >= 0.4f)
-                ++rg_gt50;
+              if (is_char && met > 0.5f) ++sw_gt50;
+              else if (!is_char && rough < 0.4f) ++sm_gt50;
+              else if (!is_char && rough >= 0.4f) ++rg_gt50;
             }
           }
         }
@@ -1379,12 +1534,12 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
           for (uint32_t f = 0; f < 16; ++f) m += static_cast<double>(t[f * 2 + 1] - t[f * 2]) * 1000.0 / ticks / 16;
           if (round > 0) ms.push_back(m);
         }
-        std::printf("EM_REFL %-7s | sm=%.2fx noise=%.3f/%.3f >50=%6zu | rg=%.2fx noise=%.3f/%.3f >50=%6zu | "
-                    "sw=%.2fx noise=%.3f/%.3f >50=%5zu | %.3f ms\n",
-                    c.name, sm_sum / base_sm_sum, Percentile(sm_std, 0.5), Percentile(sm_std, 0.9), sm_gt50,
-                    rg_sum / base_rg_sum, Percentile(rg_std, 0.5), Percentile(rg_std, 0.9), rg_gt50,
-                    sw_sum / base_sw_sum, Percentile(sw_std, 0.5), Percentile(sw_std, 0.9), sw_gt50,
-                    Percentile(ms, 0.5));
+        std::printf(
+            "EM_REFL %-7s | sm=%.2fx noise=%.3f/%.3f >50=%6zu | rg=%.2fx noise=%.3f/%.3f >50=%6zu | "
+            "sw=%.2fx noise=%.3f/%.3f >50=%5zu | %.3f ms\n",
+            c.name, sm_sum / base_sm_sum, Percentile(sm_std, 0.5), Percentile(sm_std, 0.9), sm_gt50,
+            rg_sum / base_rg_sum, Percentile(rg_std, 0.5), Percentile(rg_std, 0.9), rg_gt50, sw_sum / base_sw_sum,
+            Percentile(sw_std, 0.5), Percentile(sw_std, 0.9), sw_gt50, Percentile(ms, 0.5));
         if (std::string(c.name) == "no_em" || std::string(c.name) == "em_k8" || std::string(c.name) == "em_k32" ||
             std::string(c.name) == "em_raw") {
           WritePfm(emissive_test + "_" + c.name + "_f0.pfm", width, height, f0_rgb);
@@ -1407,14 +1562,10 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       ++n_valid;
       if (!facing.empty() && facing[p * 3 + 1] > 1.5f) ++n_char;
       const float r = p * 4 < gb_b.size() ? gb_b[p * 4] / 255.0f : 1.0f;
-      if (r < 0.4f)
-        ++n_r04;
-      else if (r < 0.6f)
-        ++n_r06;
-      else if (r < 0.8f)
-        ++n_r08;
-      else
-        ++n_r10;
+      if (r < 0.4f) ++n_r04;
+      else if (r < 0.6f) ++n_r06;
+      else if (r < 0.8f) ++n_r08;
+      else ++n_r10;
     }
     std::printf("SCENE %ux%u | valid=%zu chars=%.2f%% | rough <0.4=%.1f%% 0.4-0.6=%.1f%% 0.6-0.8=%.1f%% >=0.8=%.1f%%\n",
                 width, height, n_valid, 100.0 * n_char / std::max<size_t>(1, n_valid),
@@ -1451,8 +1602,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       // cascades), bits22-25 far lookups/4, bit26 the environment's contact, bit27 the characters', bits28-31 open
       // tests/4 (0: twice the lookups)
       uint32_t details;
-      bool cache = false;  // the bounce cache, its update timed apart
-      uint32_t extra_hits = 0;  // the characters' pass's hits (0: `hits`; the add-on's RrCharacterHits)
+      bool cache = false;            // the bounce cache, its update timed apart
+      uint32_t extra_hits = 0;       // the characters' pass's hits (0: `hits`; the add-on's RrCharacterHits)
       bool characters_only = false;  // the characters alone in their pass, the props the environment's (build 54)
     };
     const uint32_t kGame = (3u << 26) | (3u << 22) | (2u << 2) | (242u << 8);
@@ -1461,9 +1612,10 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
         {"pl_game_cache", 2, 3, 3, true, kGame, true},
         {"pl_game_cache_1h", 1, 3, 3, true, kGame, true},
         {"pl_game_cache_1h_c2", 1, 3, 3, true, kGame, true, 2},
-        // The characters' pass in parts (build 53's form; "The characters' pass", docs/plan.md): its 24 tests to 12, its
-        // 12 far lookups to 4 (24 tests still), its 3 traced closed directions to 1, their hits' lamps off, the contact
-        // off, the far field off (the plain branch: 3 rays to the reach); and build 54's, the characters alone in it.
+        // The characters' pass in parts (build 53's form; "The characters' pass", docs/plan.md): its 24 tests to 12,
+        // its 12 far lookups to 4 (24 tests still), its 3 traced closed directions to 1, their hits' lamps off, the
+        // contact off, the far field off (the plain branch: 3 rays to the reach); and build 54's, the characters alone
+        // in it.
         {"pl_c_t12", 1, 3, 3, true, kGame | (3u << 28), true, 2},
         {"pl_c_f4_t24", 1, 3, 3, true, (kGame & ~(15u << 22)) | (1u << 22) | (6u << 28), true, 2},
         {"pl_c_f4_t8", 1, 3, 3, true, (kGame & ~(15u << 22)) | (1u << 22), true, 2},
@@ -1549,15 +1701,17 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       }
     }
     const double pl_base = Percentile(pl_ms[0], 0.5);
-    std::printf("\n--- PixelLight (1080p, median of 5 interleaved rounds; the environment's pass, the characters', the "
-                "floor's update) ---\n");
+    std::printf(
+        "\n--- PixelLight (1080p, median of 5 interleaved rounds; the environment's pass, the characters', the "
+        "floor's update) ---\n");
     for (size_t ci = 0; ci < kPlN; ++ci) {
       const double m = Percentile(pl_ms[ci], 0.5);
-      std::printf("  %-16s : %6.3f ms  (%+6.3f ms, %5.1f%%)  cache %5.3f  env %6.3f  chr %6.3f  floor %5.3f  "
-                  "[%.3f..%.3f]\n",
-                  pl_cases[ci].name, m, m - pl_base, 100.0 * m / pl_base, Percentile(pl_cache_ms[ci], 0.5),
-                  Percentile(pl_env_ms[ci], 0.5), Percentile(pl_chr_ms[ci], 0.5), Percentile(pl_floor_ms[ci], 0.5),
-                  Percentile(pl_ms[ci], 0.0), Percentile(pl_ms[ci], 1.0));
+      std::printf(
+          "  %-16s : %6.3f ms  (%+6.3f ms, %5.1f%%)  cache %5.3f  env %6.3f  chr %6.3f  floor %5.3f  "
+          "[%.3f..%.3f]\n",
+          pl_cases[ci].name, m, m - pl_base, 100.0 * m / pl_base, Percentile(pl_cache_ms[ci], 0.5),
+          Percentile(pl_env_ms[ci], 0.5), Percentile(pl_chr_ms[ci], 0.5), Percentile(pl_floor_ms[ci], 0.5),
+          Percentile(pl_ms[ci], 0.0), Percentile(pl_ms[ci], 1.0));
     }
 
     // 2. Reflections ablations (interleaved across 6 rounds of 8 frames each).

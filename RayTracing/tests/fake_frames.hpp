@@ -73,13 +73,20 @@ class FakeFrames {
     // The frames replay this one view, so the last frame's jitter is this frame's: TemporalAAJitter's .zw = .xy (the
     // capture's own pair differ; reflections.hlsl's LastPixelByMotion takes their difference off the motion vectors).
     if (view_bytes.size() >= FF7RT_VIEW_TEMPORAL_AA_JITTER + 16)
-      memcpy(view_bytes.data() + FF7RT_VIEW_TEMPORAL_AA_JITTER + 8, view_bytes.data() + FF7RT_VIEW_TEMPORAL_AA_JITTER, 8);
+      memcpy(view_bytes.data() + FF7RT_VIEW_TEMPORAL_AA_JITTER + 8, view_bytes.data() + FF7RT_VIEW_TEMPORAL_AA_JITTER,
+             8);
     view = gpu_.Upload(view_bytes);
     if (depth == nullptr || view == nullptr) return false;
     depth_info.depth = depth;
     depth_info.srv_format = DXGI_FORMAT_R32_FLOAT;
     depth_info.view = view->GetGPUVirtualAddress();
     depth_info.globals = game_.bindings[static_cast<int>(PassKind::kBase)].globals;
+    // $Globals' MassiveEnvironmentOrigin as the add-on reads it at the dispatch: the scenes' own copy of it.
+    for (uint32_t a = 0; a < 3; ++a) {
+      const uint32_t bits = game_.GlobalsWord(PassKind::kBase, 4 * a);
+      memcpy(&depth_info.origin[a], &bits, 4);
+    }
+    depth_info.origin_read = game_.has[static_cast<int>(PassKind::kBase)];
     return true;
   }
 
@@ -118,18 +125,32 @@ class FakeFrames {
   bool split_list = false;
   // A lighting list after the frame's list: the scene of the frame's view at the sun's draw, as in game (no pass).
   bool sun_scene = false;
+  // With sun_scene: the sun's draw in the frame's own list instead, after its characters and props, as the game
+  // records a frame of few draws in one list, lighting and all (a Queen's Blood match, 2026-12-08). other_heap_every,
+  // when not 0: every such draw's descriptors in the draws' second heap (FakeDraws::AddHeap), which is not the one
+  // bound at the sun's draw.
+  bool one_list = false;
+  uint32_t other_heap_every = 0;
   // When set, runs in that list where our pass would (after the scene, the game's heap bound), with the scene.
   std::function<void(ID3D12GraphicsCommandList*, const capture::Manager::SceneView&)> at_sun_draw;
+  // The game's own compute dispatches around its mesh passes, when given: `fills` at the list's start (a chain
+  // filling the buffers its mesh pass reads), `next_fills` after the mesh pass dispatches (the next batch's chain,
+  // filling the same buffers anew: the game's shadow batches share them). With `replay` the manager is handed the
+  // kept mesh pass dispatches before `next_fills`, as the add-on hands them before any compute dispatch of the game's
+  // (Manager::ReplayKept); without, they wait for the list's close.
+  std::function<void(ID3D12GraphicsCommandList*)> fills, next_fills;
+  bool replay = false;
   std::function<void()> lighting;     // when set, runs after the frame's lists and before its present
   std::function<void()> after_frame;  // when set, runs once the GPU is done with a frame, before its checks are taken
 
-  int frame = 0;                         // frames presented
-  uint32_t game_frame = 0;               // the next frame's View_StateFrameIndex
-  uint32_t frame_index = 0;              // the last frame's
-  uint32_t scene_instances = 0;          // in the last frame's sun_scene
-  double close_ms = 0, present_ms = 0;   // the manager's calls in the last frame: to its list's close, after it
+  int frame = 0;                        // frames presented
+  uint32_t game_frame = 0;              // the next frame's View_StateFrameIndex
+  uint32_t frame_index = 0;             // the last frame's
+  uint32_t scene_instances = 0;         // in the last frame's sun_scene
+  double close_ms = 0, present_ms = 0;  // the manager's calls in the last frame: to its list's close, after it
   // When set, the draw lists (draw_lists) are timed inside: draw_lists_gpu_ms, the GPU time within them summed, which
-  // is ours alone (the fake game's draws there are the manager's AtDraw calls, nothing on the GPU): the closes' staging.
+  // is ours alone (the fake game's draws there are the manager's AtDraw calls, nothing on the GPU): the closes'
+  // staging.
   bool time_frames = false;
   double draw_lists_gpu_ms = 0;
   std::vector<capture::CheckResult> checks;  // every check back so far
@@ -146,6 +167,7 @@ class FakeFrames {
     ID3D12GraphicsCommandList* list = nullptr;
     gpu_.NewList(&allocator, &list);
     list->SetDescriptorHeaps(1, &game_.heap);
+    if (fills) fills(list);
     LARGE_INTEGER t0, t1, t2, t3;
     QueryPerformanceCounter(&t0);
     frame_index = game_frame++;
@@ -242,13 +264,18 @@ class FakeFrames {
       if (base && g->has[kBa] && manager_.Wants(PassKind::kBase))
         manager_.AtBaseDispatch(&work_, g->bindings[kBa], g->heap, capture::DepthInfo{});
     }
-    if (draws && draw_lists == 0 && draws_ != nullptr && !draws_->draws.empty() && manager_.WantsDraws())
+    if (replay) manager_.ReplayKept(list, &work_, &game_.heap, 1);
+    if (next_fills) next_fills(list);
+    if (draws && draw_lists == 0 && draws_ != nullptr && !draws_->draws.empty() && manager_.WantsDraws()) {
+      uint32_t n = 0;
       for (const FakeDraw& f : draws_->draws) {
-        capture::DrawRecord r = draws_->Record(f);
+        capture::DrawRecord r = draws_->Record(f, other_heap_every != 0 && ++n % other_heap_every == 0 ? 1 : 0);
         r.view_frame = depth_info.view_frame;
         r.view_key = depth_info.view_key;
         manager_.AtDraw(&work_, r);
       }
+    }
+    const bool one_built = sun_scene && one_list && SunDraw(list, &work_);
     manager_.AtClose(list, &work_);
     QueryPerformanceCounter(&t1);
     list->Close();
@@ -268,6 +295,7 @@ class FakeFrames {
       gpu_.queue()->ExecuteCommandLists(1, base_lists);
     }
     manager_.AtExecute(gpu_.queue(), &work_);
+    if (sun_scene && one_list) scene_instances = one_built ? manager_.SceneInstances(depth_info.view_key) : 0;
     ID3D12CommandList* lists[] = {list};
     gpu_.queue()->ExecuteCommandLists(1, lists);
     ID3D12CommandAllocator* split_allocator = nullptr;
@@ -288,7 +316,7 @@ class FakeFrames {
     }
     ID3D12CommandAllocator* sun_allocator = nullptr;
     ID3D12GraphicsCommandList* sun_list = nullptr;
-    if (sun_scene) SunScene(&sun_allocator, &sun_list);
+    if (sun_scene && !one_list) SunScene(&sun_allocator, &sun_list);
     if (lighting) lighting();
     manager_.AtPresent();
     QueryPerformanceCounter(&t3);
@@ -352,19 +380,25 @@ class FakeFrames {
     gpu_.NewList(allocator, list);
     (*list)->SetDescriptorHeaps(1, &game_.heap);  // the game's heap, bound as in its lighting list
     capture::ListWork work;
-    capture::Manager::SceneView scene;
-    std::string why;
-    const bool built =
-        manager_.AtLightDraw(*list, &work, view->GetGPUVirtualAddress(), depth_info.view_key, &scene, &why);
-    check_(built, "the sun's draw has no scene: " + why);
-    if (built && at_sun_draw) at_sun_draw(*list, scene);
-    manager_.AtPassDone(*list, &work);
+    const bool built = SunDraw(*list, &work);
     manager_.AtClose(*list, &work);
     (*list)->Close();
     manager_.AtExecute(gpu_.queue(), &work);  // its characters and props chosen (build 3 (2))
     ID3D12CommandList* lists[] = {*list};
     gpu_.queue()->ExecuteCommandLists(1, lists);
     scene_instances = built ? manager_.SceneInstances(depth_info.view_key) : 0;
+  }
+
+  // The sun's draw in `list`, the game's heap bound there: the scene of the frame's view (no pass).
+  bool SunDraw(ID3D12GraphicsCommandList* list, capture::ListWork* work) {
+    capture::Manager::SceneView scene;
+    std::string why;
+    const bool built = manager_.AtLightDraw(list, work, view->GetGPUVirtualAddress(), depth_info.view_key, &scene, &why,
+                                            capture::Manager::kSunPass, game_.heap);
+    check_(built, "the sun's draw has no scene: " + why);
+    if (built && at_sun_draw) at_sun_draw(list, scene);
+    manager_.AtPassDone(list, work);
+    return built;
   }
 
   void EndFrame() {

@@ -26,8 +26,8 @@ struct PatchOptions {
 };
 
 // True if a DXIL container holds `name` as a bitcode string, such as a resource name in its reflection
-// data (the STAT part).
-bool ContainsName(const void* code, size_t size, std::string_view name);
+// data (the STAT part): the add-ons' shared search, remembered a container and name (common/dxc.hpp).
+using ff7r::ContainsName;
 
 struct PatchStats {
   int opacity_tests = 0;  // dithered opacity-mask comparisons that were rewritten

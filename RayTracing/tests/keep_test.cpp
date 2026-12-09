@@ -83,8 +83,9 @@ std::vector<uint64_t> DrawnBy(const FakeGame& game) {
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc < 5) {
-    std::printf("usage: keep_test <survey reference> <depth folder> <View cbuffer> <draws reference> "
-                "--more-chains <c2075,c2200,c2298,c2438,...> [--gbv]\n");
+    std::printf(
+        "usage: keep_test <survey reference> <depth folder> <View cbuffer> <draws reference> "
+        "--more-chains <c2075,c2200,c2298,c2438,...> [--gbv]\n");
     return 2;
   }
   bool gbv = false;
@@ -136,10 +137,10 @@ int main(int argc, char** argv) {
         in_view.push_back(fp);
   for (const uint64_t fp : GroupsOf(scene.game))
     if (manager.Ready(fp)) in_view.push_back(fp);
-  std::printf("the bar's scene: %zu groups, chain 2438's %zu (slot %u), 2200's slot %u, 2075's %zu in use (slot %u), "
-              "2298's slot %u; %zu groups in view throughout\n",
-              manager.group_count(), out2438.size(), slot2438, slot2200, out2075.size(), slot2075, slot2298,
-              in_view.size());
+  std::printf(
+      "the bar's scene: %zu groups, chain 2438's %zu (slot %u), 2200's slot %u, 2075's %zu in use (slot %u), "
+      "2298's slot %u; %zu groups in view throughout\n",
+      manager.group_count(), out2438.size(), slot2438, slot2200, out2075.size(), slot2075, slot2298, in_view.size());
   check(out2438.size() == 1 && manager.Ready(out2438[0]), "chain 2438's group is not in use after the scene opened");
   check(!out2075.empty(), "none of chain 2075's groups is in use");
   if (check.wrong != 0) return 1;
@@ -183,14 +184,15 @@ int main(int argc, char** argv) {
       back = back && manager.Ready(fp);
     }
     const auto s1 = manager.stats();
-    std::printf("A, build 50: out of view 300 frames, in use throughout: %s, the same generation and BLASes: %s, kept "
-                "%u; back in view: in use throughout %s, new groups %llu, first builds %llu, cuts %llu, BLAS builds "
-                "%llu; kept now %u\n",
-                ready ? "yes" : "NO", after.serial == before.serial && after.blas == before.blas ? "yes" : "NO", kept,
-                back ? "yes" : "NO", static_cast<unsigned long long>(s1.groups_new - s0.groups_new),
-                static_cast<unsigned long long>(s1.first_builds - s0.first_builds),
-                static_cast<unsigned long long>(s1.cuts_recorded - s0.cuts_recorded),
-                static_cast<unsigned long long>(s1.blas_built - s0.blas_built), manager.kept_groups());
+    std::printf(
+        "A, build 50: out of view 300 frames, in use throughout: %s, the same generation and BLASes: %s, kept "
+        "%u; back in view: in use throughout %s, new groups %llu, first builds %llu, cuts %llu, BLAS builds "
+        "%llu; kept now %u\n",
+        ready ? "yes" : "NO", after.serial == before.serial && after.blas == before.blas ? "yes" : "NO", kept,
+        back ? "yes" : "NO", static_cast<unsigned long long>(s1.groups_new - s0.groups_new),
+        static_cast<unsigned long long>(s1.first_builds - s0.first_builds),
+        static_cast<unsigned long long>(s1.cuts_recorded - s0.cuts_recorded),
+        static_cast<unsigned long long>(s1.blas_built - s0.blas_built), manager.kept_groups());
     check(ready && back, "A: chain 2438's group not in use throughout");
     check(after.serial == before.serial && after.blas == before.blas, "A: its generation or BLASes changed");
     check(kept == 1, "A: not counted kept out of its slot (was its slot given to chain 2200's group?)");
@@ -220,13 +222,14 @@ int main(int argc, char** argv) {
       ++back;
     }
     const auto s2 = manager.stats();
-    std::printf("B, build 49's rule: dropped %d frames after it went out of view (dropped %llu, for age %llu); back in "
-                "view, in use again after %d frames (session 82: 15-36 frames without our light at a time; new "
-                "groups %llu, first builds %llu)\n",
-                gone, static_cast<unsigned long long>(s1.groups_dropped - s0.groups_dropped),
-                static_cast<unsigned long long>(s1.kept_dropped_age - s0.kept_dropped_age), back,
-                static_cast<unsigned long long>(s2.groups_new - s1.groups_new),
-                static_cast<unsigned long long>(s2.first_builds - s1.first_builds));
+    std::printf(
+        "B, build 49's rule: dropped %d frames after it went out of view (dropped %llu, for age %llu); back in "
+        "view, in use again after %d frames (session 82: 15-36 frames without our light at a time; new "
+        "groups %llu, first builds %llu)\n",
+        gone, static_cast<unsigned long long>(s1.groups_dropped - s0.groups_dropped),
+        static_cast<unsigned long long>(s1.kept_dropped_age - s0.kept_dropped_age), back,
+        static_cast<unsigned long long>(s2.groups_new - s1.groups_new),
+        static_cast<unsigned long long>(s2.first_builds - s1.first_builds));
     check(gone >= 120 - kSightingSlack && s1.groups_dropped - s0.groups_dropped == 1 &&
               s1.kept_dropped_age == s0.kept_dropped_age,
           "B: build 49's rule did not drop the group once (at kReplacedFrames, not for age)");
@@ -263,11 +266,12 @@ int main(int argc, char** argv) {
     }
     const auto s1 = manager.stats();
     const bool longest_first = order.size() == candidates.size() && order.back() == fp;
-    std::printf("C, memory short: kept %u (in use: %s), then dropped %zu of %zu for room (counted %llu), one a "
-                "present: %s, chain 2438's last (the latest out of view): %s, every group in view in use: %s\n",
-                kept, kept_ready ? "yes" : "NO", order.size(), candidates.size(),
-                static_cast<unsigned long long>(s1.kept_dropped_room - s0.kept_dropped_room),
-                one_a_present ? "yes" : "NO", longest_first ? "yes" : "NO", view ? "yes" : "NO");
+    std::printf(
+        "C, memory short: kept %u (in use: %s), then dropped %zu of %zu for room (counted %llu), one a "
+        "present: %s, chain 2438's last (the latest out of view): %s, every group in view in use: %s\n",
+        kept, kept_ready ? "yes" : "NO", order.size(), candidates.size(),
+        static_cast<unsigned long long>(s1.kept_dropped_room - s0.kept_dropped_room), one_a_present ? "yes" : "NO",
+        longest_first ? "yes" : "NO", view ? "yes" : "NO");
     check(kept == candidates.size() && kept_ready,
           "C: the groups out of view were not all kept before memory ran short");
     check(order.size() == candidates.size() && s1.kept_dropped_room - s0.kept_dropped_room == candidates.size(),
@@ -344,8 +348,8 @@ int main(int argc, char** argv) {
       h.ptr += SIZE_T{static_cast<UINT>(i)} * increment;
       scene.gpu.device->CreateShaderResourceView(depths[i], nullptr, h);
     }
-    bool farther = true;     // the depth judged: the capture's 5% farther, or its own
-    uint32_t environment = 0;  // the last frame's scene's environment instances
+    bool farther = true;              // the depth judged: the capture's 5% farther, or its own
+    uint32_t environment = 0;         // the last frame's scene's environment instances
     ff7rt::scene_fit::Counts counts;  // a judgement of the last few
     frames.sun_scene = true;
     frames.at_sun_draw = [&](ID3D12GraphicsCommandList* list, const ff7rt::capture::Manager::SceneView& s) {
@@ -369,7 +373,8 @@ int main(int argc, char** argv) {
     frames.after_frame = [&]() {
       ff7rt::scene_fit::Named named;
       if (ff7rt::scene_fit::ReadNamed(&named))
-        manager.NoteFit({named.record, named.verdict, named.serial, named.frame, named.names, ff7rt::scene_fit::kGridY});
+        manager.NoteFit(
+            {named.record, named.verdict, named.serial, named.frame, named.names, ff7rt::scene_fit::kGridY, named.met});
       ff7rt::scene_fit::Read(&counts);
     };
     const auto view_of = [&](uint64_t g) {
@@ -384,7 +389,9 @@ int main(int argc, char** argv) {
     // The groups in our scene only chain 2075's base pass draws (its own and chain 2298's and 2200's, which have
     // none: of the bar's chains with a base pass, 2075's groups are the ones the judgement's grid meets, no ray of it
     // chain 2438's group) take the menu stage's part; every other group in our scene stays drawn.
-    const auto in = [](const std::vector<uint64_t>& v, uint64_t o) { return std::find(v.begin(), v.end(), o) != v.end(); };
+    const auto in = [](const std::vector<uint64_t>& v, uint64_t o) {
+      return std::find(v.begin(), v.end(), o) != v.end();
+    };
     std::vector<uint64_t> leaving, others;
     for (const uint64_t o : DrawnBy(g2075))
       if (manager.Ready(o) && !in(DrawnBy(scene.game), o) && !in(DrawnBy(g2438), o) && !in(leaving, o))
@@ -406,8 +413,9 @@ int main(int argc, char** argv) {
       for (const uint64_t o : v) n += view_of(o).absent;
       return n;
     };
-    // Of those, the ones the judgement's grid meets (named in E1: a group no ray of it meets is never named, and stays),
-    // and the ones it meets most (named in more than half E1's judgements, as the menu's stage, which fills the view).
+    // Of those, the ones the judgement's grid meets (named in E1: a group no ray of it meets is never named, and
+    // stays), and the ones it meets most (named in more than half E1's judgements, as the menu's stage, which fills the
+    // view).
     std::vector<uint64_t> met, often;
     // The environment instances of the last frame's scene with every one of them (a frame's scene is recorded before
     // the judgements read at its end). While timing (from a frame on): per group met, the frames of its first naming
@@ -425,8 +433,7 @@ int main(int argc, char** argv) {
         const auto v = view_of(o);
         if (frames.frame < timing_from + 8)  // judged up to the last frame drawn (read 7 frames on)
           named_before[o] = v.named;
-        else if (named_first.count(o) == 0 && v.named > named_before[o])
-          named_first[o] = frames.frame;
+        else if (named_first.count(o) == 0 && v.named > named_before[o]) named_first[o] = frames.frame;
         if (counted_first.count(o) == 0 && v.named_ago < static_cast<uint64_t>(frames.frame - timing_from))
           counted_first[o] = frames.frame;  // a naming that counts, of a frame after timing began
         if (out_at.count(o) == 0 && v.absent) out_at[o] = frames.frame;
@@ -442,8 +449,9 @@ int main(int argc, char** argv) {
       return s;
     };
     const auto built = [&](const ff7rt::capture::Manager::Stats& a, const ff7rt::capture::Manager::Stats& b) {
-      return std::to_string(b.groups_new - a.groups_new) + " new groups, " + std::to_string(b.first_builds - a.first_builds) +
-             " first builds, " + std::to_string(b.blas_built - a.blas_built) + " BLAS builds";
+      return std::to_string(b.groups_new - a.groups_new) + " new groups, " +
+             std::to_string(b.first_builds - a.first_builds) + " first builds, " +
+             std::to_string(b.blas_built - a.blas_built) + " BLAS builds";
     };
 
     // E1 (the menu: its stage drawn where ours does not fit): every chain drawn, the depth 5% farther. Not fit, chain
@@ -451,11 +459,12 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 100; ++i) run();
     const uint32_t with_all = with;
     counted("E1, every chain drawn, the depth 5% farther");
-    std::printf("the %zu groups only chain 2075's base pass draws (of %zu in our scene) marked drawn where ours fit: "
-                "%zu; groups out of our scene %u; judgements read %llu, instances named %llu\n",
-                leaving.size(), leaving.size() + others.size(), marked(leaving), manager.absent_groups(),
-                static_cast<unsigned long long>(manager.stats().fit_read),
-                static_cast<unsigned long long>(manager.stats().fit_names));
+    std::printf(
+        "the %zu groups only chain 2075's base pass draws (of %zu in our scene) marked drawn where ours fit: "
+        "%zu; groups out of our scene %u; judgements read %llu, instances named %llu\n",
+        leaving.size(), leaving.size() + others.size(), marked(leaving), manager.absent_groups(),
+        static_cast<unsigned long long>(manager.stats().fit_read),
+        static_cast<unsigned long long>(manager.stats().fit_names));
     std::printf("  named per chain, its groups in our scene:");
     for (size_t c = 0; c <= scene.more_games.size(); ++c) {
       const FakeGame& g = c == 0 ? scene.game : *scene.more_games[c - 1];
@@ -470,9 +479,10 @@ int main(int argc, char** argv) {
       if (view_of(o).named != 0) met.push_back(o);
       if (view_of(o).named * 2 > manager.stats().fit_read) often.push_back(o);
     }
-    std::printf("  of the %zu groups only chain 2075's base pass draws, the judgement's grid meets %zu, %zu of them in "
-                "more than half the judgements\n",
-                leaving.size(), met.size(), often.size());
+    std::printf(
+        "  of the %zu groups only chain 2075's base pass draws, the judgement's grid meets %zu, %zu of them in "
+        "more than half the judgements\n",
+        leaving.size(), met.size(), often.size());
     check(counts.verdict != 0, "E1: the depth 5% farther judged to fit our scene");
     check(met.size() >= 3 && !often.empty(), "E1: chain 2075's groups not named nearer than the depth 5% farther");
     check(marked(leaving) == 0, "E1: a group of chain 2075's marked drawn where ours fit");
@@ -490,9 +500,10 @@ int main(int argc, char** argv) {
     }
     for (int i = 0; i < 30; ++i) run();
     counted("E2, chain 2075 out of the frames, the capture's depth");
-    std::printf("the other %zu groups marked drawn where ours fit in %d frames (%zu not); chain 2075's marked %zu, out "
-                "of our scene %zu\n",
-                others.size(), marked_in, others.size() - marked(others), marked(leaving), out_of_scene(leaving));
+    std::printf(
+        "the other %zu groups marked drawn where ours fit in %d frames (%zu not); chain 2075's marked %zu, out "
+        "of our scene %zu\n",
+        others.size(), marked_in, others.size() - marked(others), marked(leaving), out_of_scene(leaving));
     check(counts.verdict == 0, "E2: the capture's depth not judged to fit our scene");
     check(marked(others) == others.size(), "E2: a group the game draws where ours fit not marked so");
     check(marked(leaving) == 0, "E2: a group of chain 2075's (out of the frames) marked drawn where ours fit");
@@ -518,11 +529,12 @@ int main(int argc, char** argv) {
     }
     for (int i = 0; i < 60; ++i) run();
     const auto s3b = manager.stats();
-    std::printf("E3, chain 2075 back in the frames, the depth 5%% farther: its groups back in our scene after %d frames "
-                "(back %llu of %zu), out again 60 frames on %zu, marked %zu; the scene's environment instances %u (with "
-                "them in E1: %u); %s\n",
-                back3, static_cast<unsigned long long>(s3b.groups_back - s3.groups_back), out3, out_of_scene(leaving),
-                marked(leaving), environment, with_all, built(s3, s3b).c_str());
+    std::printf(
+        "E3, chain 2075 back in the frames, the depth 5%% farther: its groups back in our scene after %d frames "
+        "(back %llu of %zu), out again 60 frames on %zu, marked %zu; the scene's environment instances %u (with "
+        "them in E1: %u); %s\n",
+        back3, static_cast<unsigned long long>(s3b.groups_back - s3.groups_back), out3, out_of_scene(leaving),
+        marked(leaving), environment, with_all, built(s3, s3b).c_str());
     check(back3 <= 60 + kSightingSlack + 4 && s3b.groups_back - s3.groups_back == out3,
           "E3: chain 2075's groups not back by the base pass's next survey");
     check(out_of_scene(leaving) == 0 && manager.absent_groups() == 0, "E3: a group the game draws out of our scene");
@@ -562,16 +574,20 @@ int main(int argc, char** argv) {
       if (in(often, o)) often_last = std::max(often_last, left_in < 0 ? 999 : left_in);
     }
     counted("E4, chain 2075 out of the frames again, the depth 5% farther");
-    std::printf("its %zu groups met: a naming counts against %zu, out of our scene %zu (left %llu); per group, frames "
-                "to its first naming / first counting / leaving:%s; the often named all out after %d frames; groups "
-                "out %u; the scene's environment instances %u, then %u\n",
-                met.size(), counted_against, out_of_scene(met),
-                static_cast<unsigned long long>(s4b.groups_absent - s4.groups_absent), times.c_str(), often_last,
-                manager.absent_groups(), with_all, without);
-    check(counted_against >= met.size() - 2, "E4: a naming counts against fewer of chain 2075's groups than the grid meets");
-    check(each, "E4: a group not out of our scene kAbsentFrames after the base pass last found it or at the naming that "
-                "counts, or out with none");
-    check(often_last >= 0 && often_last <= 40, "E4: a group named in most judgements not out of our scene within 40 frames");
+    std::printf(
+        "its %zu groups met: a naming counts against %zu, out of our scene %zu (left %llu); per group, frames "
+        "to its first naming / first counting / leaving:%s; the often named all out after %d frames; groups "
+        "out %u; the scene's environment instances %u, then %u\n",
+        met.size(), counted_against, out_of_scene(met),
+        static_cast<unsigned long long>(s4b.groups_absent - s4.groups_absent), times.c_str(), often_last,
+        manager.absent_groups(), with_all, without);
+    check(counted_against >= met.size() - 2,
+          "E4: a naming counts against fewer of chain 2075's groups than the grid meets");
+    check(each,
+          "E4: a group not out of our scene kAbsentFrames after the base pass last found it or at the naming that "
+          "counts, or out with none");
+    check(often_last >= 0 && often_last <= 40,
+          "E4: a group named in most judgements not out of our scene within 40 frames");
     check(manager.absent_groups() == counted_against && s4b.groups_absent - s4.groups_absent == counted_against,
           "E4: another group left our scene, or one left more than once");
     check(without < with_all, "E4: the scene's environment instances not fewer once they left");
@@ -587,10 +603,11 @@ int main(int argc, char** argv) {
     }
     for (int i = 0; i < 80; ++i) frames.Run();
     const auto s5b = manager.stats();
-    std::printf("E5, chain 2075 back in the frames: its groups back in our scene after %d frames (back %llu), out again "
-                "80 frames on %zu; the scene's environment instances %u (in E1: %u); %s\n",
-                back5, static_cast<unsigned long long>(s5b.groups_back - s5.groups_back), out_of_scene(leaving),
-                environment, with_all, built(s5, s5b).c_str());
+    std::printf(
+        "E5, chain 2075 back in the frames: its groups back in our scene after %d frames (back %llu), out again "
+        "80 frames on %zu; the scene's environment instances %u (in E1: %u); %s\n",
+        back5, static_cast<unsigned long long>(s5b.groups_back - s5.groups_back), out_of_scene(leaving), environment,
+        with_all, built(s5, s5b).c_str());
     check(back5 <= 60 + kSightingSlack + 4 && s5b.groups_back - s5.groups_back == counted_against,
           "E5: chain 2075's groups not back by the base pass's next survey");
     check(out_of_scene(leaving) == 0 && manager.absent_groups() == 0, "E5: a group the game draws out of our scene");
@@ -626,15 +643,16 @@ int main(int argc, char** argv) {
     }
     for (int i = 0; i < 20; ++i) frames.Run();
     const auto s6c = manager.stats();
-    std::printf("E5b, a camera cut, chain 2075 drawn in its two frames and then out of the frames (the depth 5%% farther, "
-                "not fit): out at the cut %u "
-                "groups (of its %zu, %zu in our scene before), groups out %u; 20 frames on its out %zu (back %llu), the "
-                "scene's environment instances %u then %u; drawn again: back after %d frames (back %llu), out 20 frames "
-                "on %zu; %s\n",
-                cut, leaving.size(), in_before, absent_at_cut, out_after,
-                static_cast<unsigned long long>(s6b.groups_back - s6.groups_back), environment_before,
-                environment_after, back6, static_cast<unsigned long long>(s6c.groups_back - s6b.groups_back),
-                out_of_scene(leaving), built(s6, s6c).c_str());
+    std::printf(
+        "E5b, a camera cut, chain 2075 drawn in its two frames and then out of the frames (the depth 5%% farther, "
+        "not fit): out at the cut %u "
+        "groups (of its %zu, %zu in our scene before), groups out %u; 20 frames on its out %zu (back %llu), the "
+        "scene's environment instances %u then %u; drawn again: back after %d frames (back %llu), out 20 frames "
+        "on %zu; %s\n",
+        cut, leaving.size(), in_before, absent_at_cut, out_after,
+        static_cast<unsigned long long>(s6b.groups_back - s6.groups_back), environment_before, environment_after, back6,
+        static_cast<unsigned long long>(s6c.groups_back - s6b.groups_back), out_of_scene(leaving),
+        built(s6, s6c).c_str());
     check(in_before == leaving.size() && cut == leaving.size() && out_at_cut == leaving.size() &&
               absent_at_cut == leaving.size(),
           "E5b: chain 2075's groups not all out at the cut, or another group out");
@@ -661,11 +679,12 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 150; ++i) frames.Run();
     bool stayed = true;
     for (const uint64_t g : leaving) stayed = stayed && !view_of(g).absent && manager.Ready(g);
-    std::printf("E6, the same groups drawn with the capture's depth: marked drawn where ours fit in %d frames (%zu of "
-                "%zu); out of the frames with the depth 5%% farther: in our scene 150 frames on: %s; named before %s, "
-                "after %s; groups out %u\n",
-                marking, marked(leaving), leaving.size(), stayed ? "yes" : "NO", named0.c_str(),
-                named(leaving).c_str(), manager.absent_groups());
+    std::printf(
+        "E6, the same groups drawn with the capture's depth: marked drawn where ours fit in %d frames (%zu of "
+        "%zu); out of the frames with the depth 5%% farther: in our scene 150 frames on: %s; named before %s, "
+        "after %s; groups out %u\n",
+        marking, marked(leaving), leaving.size(), stayed ? "yes" : "NO", named0.c_str(), named(leaving).c_str(),
+        manager.absent_groups());
     check(marked(leaving) == leaving.size(), "E6: chain 2075's groups not all marked drawn where ours fit");
     check(stayed && manager.absent_groups() == 0, "E6: a group marked drawn where ours fit left our scene");
     frames.more_games.push_back(&g2075);

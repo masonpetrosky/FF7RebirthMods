@@ -26,7 +26,9 @@ inline constexpr uint32_t kStep = 4;
 inline constexpr uint32_t kRefSamples = 32, kRefDispatches = 32;
 inline constexpr double kTileFloor = 0.1;
 
-inline double Luminance(double r, double g, double b) { return 0.2126 * r + 0.7152 * g + 0.0722 * b; }
+inline double Luminance(double r, double g, double b) {
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
 
 inline double Percentile(std::vector<double> v, double p) {
   if (v.empty()) return 0;
@@ -110,6 +112,10 @@ struct Context {
   std::string rr_frames;
   uint32_t rr_frame_count = 0;
   bool pt_frames = false;
+  uint32_t pt_test_bits = 0;
+  uint32_t pt_since_cut = 255;
+  uint32_t rr_cut_at = 0xFFFFFFFFu;
+  bool rr_dump_b = false;
   std::string rr_upscaler;
   std::string emissive_bin;
   uint32_t rr_reflect_reach = 3;
@@ -154,8 +160,8 @@ struct Context {
   std::function<std::vector<float>(const std::vector<float>&, const std::vector<float>&)> as_composite;
   std::function<std::vector<float>(bool)> ao_converged;
   std::function<ID3D12PipelineState*(const void*, size_t, const char*)> pso;
-  std::function<void(ID3D12GraphicsCommandList*, ID3D12PipelineState*, ID3D12Resource*,
-                     const ff7rt::gi::LightInputs&, uint32_t, uint32_t, uint32_t, const float*)>
+  std::function<void(ID3D12GraphicsCommandList*, ID3D12PipelineState*, ID3D12Resource*, const ff7rt::gi::LightInputs&,
+                     uint32_t, uint32_t, uint32_t, const float*)>
       bind_test;
   std::function<int()> finish;
 };

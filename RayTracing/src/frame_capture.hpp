@@ -30,6 +30,15 @@ struct Step {
   std::string name;
   uint32_t frames = 16;
   uint32_t settle = 60;
+  // A film of a longer stretch (a route through the world, 2026-12-08): every `every`-th present is recorded, and of
+  // each frame every `scale`-th pixel of every `scale`-th row is kept (in the swapchain's own format, unfiltered).
+  // Given in the step's toggle list (every=6,scale=4): reserved names, not toggles of the add-on. Each step also gets
+  // <step>.times.txt: per frame its index, the performance counter at its present and the local time.
+  uint32_t every = 1, scale = 1;
+  // A box of the picture alone (x0=1300,y0=800,x1=2300,y1=1900, the picture's own pixels, before `scale`; x1 or y1
+  // 0: to that edge): what one character fills at full resolution is a tenth of the bytes, so the drive keeps up and
+  // the game keeps its pace. Reserved names like every and scale; the step's json has the box kept ("crop").
+  uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
   std::vector<Toggle> toggles;
 };
 
@@ -42,6 +51,8 @@ struct Callbacks {
 
 // Parses a semicolon-separated sequence spec:
 //   name[:frames[:settle[:toggle=val,toggle=val,...]]]; ...
+// (frames 1..kMaxFrames; among the toggles every=N, scale=N and the box x0, y0, x1, y1 are the step's own, see Step.)
+inline constexpr int kMaxFrames = 100000;
 // Empty spec gives one default step ("capture:16:4"). Returns false with `error` on malformed input.
 bool ParseSequence(const std::string& spec, std::vector<Step>* out, std::string* error);
 
@@ -53,9 +64,15 @@ class Recorder {
   Recorder& operator=(const Recorder&) = delete;
 
   // Starts a capture sequence into `folder` (created if needed). Saves and later restores every toggle touched by
-  // `steps`. Returns false (and logs why) if already active, if `folder` is empty, or if any toggle name is unknown.
+  // `steps`. Returns false (and logs why) if already active, if `folder` is empty, if any toggle name is unknown, or
+  // if the folder's drive has less than the floor free.
   bool Start(const std::filesystem::path& folder, const std::string& sequence_spec, const std::string& commit,
              Callbacks callbacks, std::string* error = nullptr);
+
+  // What a capture must leave free on its drive (2026-12-09: a film whose stop key went unseen ran on towards its
+  // 92 GB): none starts below it, and one that reaches it is cancelled. Tests set their own.
+  static constexpr uint64_t kMinFreeBytes = 16ull << 30;
+  void SetMinFreeBytes(uint64_t bytes) { min_free_bytes_ = bytes; }
 
   // Cancels an active capture, restores all modified toggles, and lets in-flight GPU copies drain cleanly.
   void Cancel(const char* reason = "cancelled by user");
@@ -68,6 +85,13 @@ class Recorder {
   // Drains any pending GPU work and stops the background writer thread (called at OnDestroyDevice, never under the
   // loader lock).
   void Shutdown();
+  // At the process's end, when no Shutdown ran (the game exits without destroying its device): Windows has ended the
+  // writer thread with the others, perhaps inside a lock of ours, and frees what the recorder holds. The recorder
+  // lets go of everything as it is (no lock taken, no GPU work under the loader lock) and its destructor does nothing.
+  void Abandon() {
+    abandoned_ = true;
+    if (writer_thread_.joinable()) writer_thread_.detach();
+  }
 
   // True while a sequence is settling, recording, or draining GPU readbacks.
   bool Active() const { return active_.load(std::memory_order_relaxed); }
@@ -81,6 +105,12 @@ class Recorder {
  private:
   static constexpr uint32_t kSlots = 3;
   static constexpr size_t kMaxQueuedFrames = 6;
+  // A present waits for the writer's queue when it is full, so a film holds every frame; but a drive that falls far
+  // behind (a full SSD cache writes a frame a second) would hold each present that long, Windows would call the
+  // game hung, and its window then takes no key, the capture's own included. A frame that waits this long ends
+  // the capture instead.
+  static constexpr uint32_t kWriterWaitMs = 500;
+  static constexpr uint32_t kFreeSpaceCheckFrames = 32;
   static constexpr uint32_t kMinOverlayHideSettle = 2;
 
   enum class Phase { kIdle, kSettling, kRecording, kDraining };
@@ -96,6 +126,10 @@ class Recorder {
     uint32_t frame_index = 0;
     uint32_t total_frames = 0;
     bool sequence_last = false;
+    uint32_t every = 1, scale = 1;
+    uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // the step's box (Step)
+    uint64_t qpc = 0;                         // at the frame's present
+    char clock[16] = {};                      // the local time then, HH:MM:SS:mmm
   };
 
   struct WriteJob {
@@ -112,6 +146,10 @@ class Recorder {
     uint32_t dxgi_format = 0;
     uint32_t bpp = 0;
     bool sequence_last = false;
+    uint32_t every = 1, scale = 1;
+    uint32_t crop[4] = {};  // the box kept, in the picture's pixels: x0, y0, x1, y1
+    uint64_t qpc = 0;
+    std::string clock;
     std::vector<uint8_t> pixels;
   };
 
@@ -137,8 +175,11 @@ class Recorder {
   void SetStatus(std::string text, double ttl_seconds = 0.0);
   void Log(bool is_error, const std::string& message);
 
-  // Writer thread helpers
-  void EnqueueWrite(WriteJob job);
+  // Writer thread helpers. EnqueueWrite: false when the queue stayed full for kWriterWaitMs (the frame is dropped;
+  // CopySlotToWriter sets `stalled_` and AtPresent cancels the capture); the cancel sentinel always goes in.
+  bool EnqueueWrite(WriteJob job);
+  bool FreeSpaceLeft() const;
+  static std::string StalledNote();
   void StopWriter();
   void WriterLoop();
 
@@ -153,8 +194,11 @@ class Recorder {
   size_t step_index_ = 0;
   uint32_t settle_left_ = 0;
   uint32_t recorded_in_step_ = 0;
+  uint32_t presents_in_step_ = 0;  // while recording: a step with every = N records the presents 0, N, 2N, ...
   uint32_t total_recorded_ = 0;
   uint32_t total_expected_ = 0;
+  bool stalled_ = false;  // a frame waited kWriterWaitMs for the writer
+  uint64_t min_free_bytes_ = kMinFreeBytes;
 
   // GPU readback ring (allocated only while active):
   ID3D12Device* device_ = nullptr;
@@ -183,6 +227,7 @@ class Recorder {
 
   // Background disk writer:
   std::thread writer_thread_;
+  bool abandoned_ = false;  // Abandon ran: the destructor leaves everything as it is
   std::mutex writer_mutex_;
   std::condition_variable writer_cv_;
   std::deque<WriteJob> writer_queue_;

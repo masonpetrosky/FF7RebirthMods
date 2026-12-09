@@ -13,7 +13,9 @@
 // Shading model 0 (unlit: the sky, cleared pixels) gets NVIDIA's defaults: albedo 0.5, specular albedo 0, normal 0.
 // ShowGuide (development) writes one guide over DLSS's output, nearest sampled, to look at on screen; guide 5 is where
 // the colour and the colour before transparency differ, grey by the relative difference (white: 25% or more), the
-// transparencies Ray Reconstruction sees.
+// transparencies Ray Reconstruction sees; guide 6 is the subsurface guide against the colour: mid grey where the game's
+// subsurface pass changed nothing, lighter where it brightened the pixel and darker where it darkened it (white and
+// black: by 25% of the colour or more), black all over while no guide is given.
 // SPDX-License-Identifier: MIT
 
 cbuffer Constants : register(b0) {
@@ -23,8 +25,9 @@ cbuffer Constants : register(b0) {
   float2 ProjectionScale;  // ViewToClip[0][0], [1][1]
   uint2 Size;              // the render size (the view's top-left part of the textures)
   uint2 OutputSize;        // ShowGuide: DLSS's output size
-  uint Guide;              // ShowGuide: 1 diffuse albedo, 2 specular albedo, 3 normal, 4 roughness, 5 transparency
-  uint Unused;
+  uint Guide;              // ShowGuide: 1 diffuse albedo, 2 specular albedo, 3 normal, 4 roughness, 5 transparency,
+                           // 6 subsurface
+  uint Given;              // ShowGuide 6: a subsurface guide is given
 };
 Texture2D<float4> GBufferA : register(t0);
 Texture2D<float4> GBufferB : register(t1);
@@ -37,7 +40,7 @@ RWTexture2D<float4> SpecularAlbedo : register(u1);
 RWTexture2D<float4> NormalsRoughness : register(u2);
 RWTexture2D<float4> Output : register(u3);
 Texture2D<float4> Color : register(t6);               // ShowGuide 5: DLSS's colour
-Texture2D<float4> BeforeTransparency : register(t7);  // and the colour before transparency
+Texture2D<float4> BeforeTransparency : register(t7);  // and the colour before transparency (6: the subsurface guide)
 
 static const uint kUnlit = 0u;
 static const uint kSkin = 3u;  // SHADINGMODELID_PREINTEGRATED_SKIN
@@ -120,6 +123,10 @@ void ShowGuide(uint3 id : SV_DispatchThreadID) {
     const float3 b = max(BeforeTransparency.Load(p).rgb, 0.0);
     const float difference = dot(abs(a - b), 1.0) / max(dot(max(a, b), 1.0), 1e-6);
     c = saturate(difference * 4.0).xxx;
+  } else if (Guide == 6u) {
+    const float3 a = max(Color.Load(p).rgb, 0.0);
+    const float change = BeforeTransparency.Load(p).r / max((a.r + 2.0 * a.g + a.b) * 0.25, 1e-6);
+    c = Given != 0u ? saturate(0.5 + 2.0 * change).xxx : 0.0;
   } else
     c = GuideNormals.Load(p).www;
   Output[id.xy] = float4(c, 1.0);

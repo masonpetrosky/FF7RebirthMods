@@ -1,0 +1,42 @@
+# Places in ff7rebirth_.exe that show up in sampled call stacks (tools/cpu_sampler.cpp), named by hand from the
+# disassembly (tools/disasm.py). One line: the frame's RVA exactly as a stack shows it (a return address, hex), a name,
+# how it was told. A name that starts with "~" is plumbing: the tools skip it when they say what a thread waits for.
+# The table holds for one build of the game only: tools/cpu_hitches.py uses it when the sampled exe's image size is
+# the one below, and prints bare RVAs otherwise.
+# image size: 99d9000
+19955cc	~event wait	every sleeping game thread: WaitForSingleObjectEx's caller
+c06292	~task wait	a task-graph thread with no task to run
+4496bc9	~thread entry
+449907b	~thread run
+471c295	RHI thread's loop	idle when it is the first named frame of a wait
+471c04f	render thread's loop	idle when it is the first named frame of a wait
+471c40e	~render thread's loop (outer)
+c07774	waits for tasks	runs its own named-thread tasks meanwhile (c062b3)
+c062b3	~named-thread task loop
+19c47d6	~named-thread task loop (inner)
+199b473	~task executes
+874b5d	RHI command executes	the return after `call r9` in the RHI thread's command loop
+adf9ee	FD3D12Fence::WaitForFence	adf950; SetEventOnCompletion, then the wait
+183b986	waits for a command list's sync point	183b8ec: walks the queue of sync points, WaitForFence on each
+788819	render query result, blocking	flushes, waits for the query's sync point, adds the time to the counter at 8f49d2c
+791161	occlusion readback (bWait)	the caller of GDynamicRHI's slot 0x3e8 with bWait = 1
+87cc12	residency manager: ExecutionCS	D3DX12Residency ExecuteSubset inlined at 87cb..-87cd39; one lock for every ExecuteCommandLists
+792f54	residency manager: ProcessPagingWork	called inline from ExecuteSubset
+8f8edc	FD3D12SegList::FreeBlock: its lock	8f8ea0; the same lock is held across CreateHeap in AllocateBlock (call at 8f9448)
+adf67d	viewport present: waits for the frame before	adf5cc..: WaitForFence(viewport+0xd8) after the present
+11c3805	waits for the render thread	the game thread's frame sync
+27e2246	~engine tick	the game thread's loop
+2e8efcd	Reflex sleep	sl.reflex -> NvAPI_D3D_Sleep: a sleep, then a spin (the spin counts as running)
+b3733f	waits inside a task (unidentified)	the game thread blocks on an event while pool threads create resources
+b227cf	upload allocator: its lock	FD3D12FastAllocator::Allocate, b2278c (rcx = the allocator at device+0x14c0, edx = size, r8d = alignment): a request no larger than a page (4 MB, allocator+0x20) takes the lock at allocator+0x50 and, when the page in use has no room, asks the pool for one under it (b22904); a larger request branches off before the lock (b227c0 -> b22948)
+f4c732	upload page pool creates a page	f4c62c: a pool page whose reference count is 1 and whose frame fence has completed, else new (0x28 bytes), CreateBuffer (e69b44, the size at pool+0x10) and Map (784d94); called at b22904 under the allocator's lock
+e69c0a	~CreateBuffer	e69b44: a committed buffer
+e6af54	~CreateCommittedResource	the return after the device's call, which ReShade wraps
+b22995	upload buffer of its own (over a page)	the allocator's branch for a request over the page size: CreateBuffer (f4c59c) outside the lock
+786794	texture lock takes upload memory	the return after call b2278c, rcx = device+0x14c0, r8d = 0x200
+ae4369	streamed texture takes upload memory	the same call on a pool thread (ae4349 its other site)
+ae4349	streamed texture takes upload memory	see ae4369
+a4992d	end of frame: trims the upload page pool	a49916 takes the allocator's lock, then f4c7c0 (the pool, FrameLag 10) deletes one unused page a call while the pool holds more than d3d12.FastAllocator.MinPagesToRetain (the int at 6eecfbc, 5 as shipped)
+14b02da	waits for the render thread's command-list tasks	FRHICommandListBase::WaitForTasks (14b0264: the task array at 6f133b8, its count at 6f133e0), called from 1017410 with r8b = 1; the tasks are parallel rendering tasks on the TaskGraphThreadNP threads
+16da5ec	root signature manager: its lock	FD3D12RootSignatureManager::GetRootSignature (16da5bc): the lock at [rcx+8], then the map at +0x30 looked up (16da658); a layout not seen yet is created while the lock is held
+1863e69	creates a root signature	returns here from ID3D12Device::CreateRootSignature (call r14 at 1863e66: node mask 1, the blob, its size, the riid at 5b02ac0), under the root signature manager's lock (16da5ec); ReShade's hook raises create_pipeline_layout and init_pipeline_layout inside the call

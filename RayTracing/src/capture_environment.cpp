@@ -351,6 +351,7 @@ bool Manager::Impl::AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* w
 void Manager::Impl::AtBaseDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap,
                                    const DepthInfo& depth) {
   if (work->bases.size() < 32) work->bases.push_back({game, heap});
+  work->mesh_pass = true;
   if (depth.depth != nullptr) {
     work->depth = depth;
     work->depth_touched = false;
@@ -360,11 +361,13 @@ void Manager::Impl::AtBaseDispatch(ListWork* work, const survey::GameBindings& g
 void Manager::Impl::AtMaskedDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap) {
   std::lock_guard lock(mutex_);
   if (work->masked.size() < 8) work->masked.push_back({game, heap});
+  work->mesh_pass = true;
 }
 
 void Manager::Impl::AtAlbedoDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap) {
   std::lock_guard lock(mutex_);
   if (work->materials.size() < 16) work->materials.push_back({game, heap});
+  work->mesh_pass = true;
 }
 
 bool Manager::Impl::CopiesDone(const Group& g) {
@@ -380,12 +383,24 @@ bool Manager::Impl::RoundDue(const Group::Capture& c) const {
 // for the albedo at the base pass): rounds for the groups a survey of that pass found lately whose turn this list is
 // (Group::Capture's target), a survey per dispatch with every round's request (a round runs in every dispatch of the
 // list that draws its group, each claiming and copying its own materials: game_survey.hlsl "Masks" and "Albedo"), the
-// rounds' lists read back with the last.
-void Manager::Impl::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, CaptureKind kind) {
+// rounds' lists read back with the last. With `heaps` (RecordKept: before a compute dispatch of the game's) only the
+// dispatches of those heaps, which stay bound. True when anything was recorded.
+bool Manager::Impl::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, CaptureKind kind,
+                                   ID3D12DescriptorHeap* const* heaps, size_t heap_count) {
   const bool masks = kind == CaptureKind::kMasks;
   const std::vector<ListWork::Base>& dispatches = masks ? work->masked : work->materials;
   ID3D12Resource* const pool = masks ? masks_ : albedo_;
-  if (dispatches.empty() || pool == nullptr) return;
+  if (dispatches.empty() || pool == nullptr) return false;
+  const auto usable = [&](const ListWork::Base& m) {
+    if (heaps == nullptr) return true;
+    for (size_t i = 0; i < heap_count; ++i)
+      if (heaps[i] == m.heap) return true;
+    return false;
+  };
+  size_t usable_count = 0;
+  for (const ListWork::Base& m : dispatches) usable_count += usable(m);
+  stats_.replays_dropped += dispatches.size() - usable_count;
+  if (usable_count == 0) return false;
   // This list's place among the frame's lists with dispatches of the pass, in close order.
   CaptureCloses& closes = capture_closes_[masks ? 0 : 1];
   if (closes.frame != frame_) {
@@ -443,12 +458,13 @@ void Manager::Impl::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* wo
     rounds.push_back(fp);
   }
   if (cleared) compute::UavBarrier(list);
-  if (rounds.empty() && !(masks ? masked_surveys_ : albedo_surveys_)) return;
+  if (rounds.empty() && !(masks ? masked_surveys_ : albedo_surveys_)) return cleared;
   const PassKind pass = masks ? PassKind::kMasked : PassKind::kAlbedo;
   ID3D12DescriptorHeap* bound = nullptr;
   const uint32_t timing = BeginTiming(list);
   uint32_t last = kSlots;
   for (const ListWork::Base& m : dispatches) {
+    if (!usable(m)) continue;
     const uint32_t slot = AllocateSlot(Purpose::kSurvey);
     if (slot == kSlots) break;
     Slot& s = slots_[slot];
@@ -480,9 +496,9 @@ void Manager::Impl::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* wo
       }
       s.requests.push_back({fp, c.round.ticket});
     }
-    if (m.heap != bound) {
-      ID3D12DescriptorHeap* heaps[] = {m.heap};
-      list->SetDescriptorHeaps(1, heaps);
+    if (heaps == nullptr && m.heap != bound) {
+      ID3D12DescriptorHeap* own[] = {m.heap};
+      list->SetDescriptorHeaps(1, own);
       bound = m.heap;
     }
     Use(list, survey_, &work->survey, ListWork::State::kUav);
@@ -510,6 +526,7 @@ void Manager::Impl::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* wo
         !AddBulk(last, masks ? Bulk::What::kMaskList : Bulk::What::kAlbedoList, fp, c.round.ticket, c.round.list))
       EndRound(g, kind, nullptr);
   }
+  return cleared || last != kSlots;
 }
 
 // Per generation in use its mesh records (mesh_records.hlsl), when it is new or its group's masks or albedo changed.
@@ -1153,6 +1170,7 @@ void Manager::Impl::NoteFit(const FitJudgement& j) {
   ++stats_.fit_read;
   // Its frame in ours: it was judged a few frames ago, and kept its frame's low 32 bits.
   const uint64_t judged = frame_ - static_cast<uint32_t>(static_cast<uint32_t>(frame_) - j.frame);
+  const bool dropped = j.verdict != 0 && judged > last_unfit_ + kDropQuiet;  // noted below, with what it names
   if (j.verdict != 0) {
     last_unfit_ = std::max(last_unfit_, judged);
   } else {
@@ -1199,6 +1217,62 @@ void Manager::Impl::NoteFit(const FitJudgement& j) {
           if (gg.fit_drawn) ++fit_drawn_active;
           if (const auto hit = row_hits.find(fp); hit != row_hits.end()) active_row_hits += hit->second;
         }
+      }
+      // A drop's note (session 109: it took three test builds to learn that a one-frame drop on a run was a palm's
+      // frond 4 cm from the camera): what the judgement named, most rows first, where its rays met that and how far
+      // the game shows there, and what we know of its group.
+      if (dropped) {
+        struct Met {
+          uint32_t instance = 0, rows = 0;
+          float met = 0, shown = 0;
+        };
+        std::vector<Met> met;
+        uint32_t unnamed = 0;
+        for (uint32_t r = 0; r < j.count; ++r) {
+          const uint32_t i = j.names[r];
+          if (i >= l.environment) {
+            ++unnamed;
+            continue;
+          }
+          auto it = std::find_if(met.begin(), met.end(), [&](const Met& m) { return m.instance == i; });
+          if (it == met.end()) it = met.insert(met.end(), Met{i});
+          ++it->rows;
+          if (j.met != nullptr && j.met[2 * r] > 0 && (it->met == 0 || j.met[2 * r] < it->met)) {
+            it->met = j.met[2 * r];
+            it->shown = j.met[2 * r + 1];
+          }
+        }
+        std::sort(met.begin(), met.end(), [](const Met& a, const Met& b) { return a.rows > b.rows; });
+        std::string line = "The view of frame " + std::to_string(judged) + " stopped fitting. Of its " +
+                           std::to_string(j.count) + " rows " + std::to_string(unnamed) +
+                           " name nothing of the environment's";
+        for (size_t k = 0; k < met.size() && k < 3; ++k) {
+          const Met& m = met[k];
+          line += "; " + std::to_string(m.rows) + " name instance " + std::to_string(m.instance);
+          const auto at =
+              std::upper_bound(l.groups_at.begin(), l.groups_at.end(), m.instance,
+                               [](uint32_t v, const std::pair<uint32_t, uint64_t>& e) { return v < e.first; });
+          if (at != l.groups_at.begin()) {
+            line += " (group " + Hex(std::prev(at)->second) + "'s " + std::to_string(m.instance - std::prev(at)->first);
+            if (const auto g = groups_.find(std::prev(at)->second); g != groups_.end()) {
+              uint64_t drawn = 0;
+              for (const uint64_t f : g->second.drawn_at) drawn = std::max(drawn, f);
+              line += g->second.absent      ? ", out of our scene"
+                      : g->second.fit_drawn ? ", drawn where ours fit"
+                                            : ", never drawn where ours fit";
+              if (drawn >= judged) line += ", found drawn since";
+              else if (drawn != 0) line += ", last found drawn " + std::to_string(judged - drawn) + " frames before";
+            }
+            line += ")";
+          }
+          if (m.met > 0) {
+            char where[96];
+            snprintf(where, sizeof(where), ", met %.1f cm from the camera where the game shows %.1f cm", m.met,
+                     m.shown);
+            line += where;
+          }
+        }
+        Note(line + ".");
       }
     }
     for (uint32_t r = 0; r < j.count; ++r) {

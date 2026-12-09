@@ -15,6 +15,7 @@
 #include "capture_internal.hpp"
 #include "capture_manager.hpp"
 #include "compute.hpp"
+#include "gpu_crash.hpp"
 #include "survey.hpp"
 
 namespace ff7rt::capture {
@@ -25,9 +26,11 @@ using namespace internal;
 
 // The scene of a view (stage 2), recorded in `list` into the next region of scene_instances_ and its TLAS:
 //   - the environment's instances (group_instances.hlsl) placed with `view`, a View constant buffer of that view (the
-//     translated world they are in), and `globals`, a base pass $Globals (MassiveEnvironmentOrigin); the BLAS tables
-//     the CPU writes for them in a region of scene_tables_, given back once the GPU is done with the list (its scene
-//     slot read back) or when the list never runs;
+//     translated world they are in), and the base pass's MassiveEnvironmentOrigin: `origin`, our copy of it (written
+//     into the scene's table region, where the pass reads it), or, when null, `globals`, a buffer that starts with it
+//     (the check's own copy; a base pass $Globals in the offline tests). Neither: no environment. The BLAS tables the
+//     CPU writes for them in a region of scene_tables_, given back once the GPU is done with the list (its scene slot
+//     read back) or when the list never runs;
 //   - then kSceneDrawSlots of character and prop instances (scene_gather.hlsl): those of the lists of this view
 //     submitted before `list` is (their blocks of the draw ring, written in those lists), chosen when it is
 //     (FillScene, build 3 (2)); the slots left over hold inactive instances;
@@ -35,8 +38,8 @@ using namespace internal;
 // What it reads must be done on the GPU before `list` runs: the view's lists are submitted to the queue `list` goes to.
 // The scene's slot goes into work->records. Its region; kSceneRegions, with why, when nothing was recorded.
 uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
-                                    D3D12_GPU_VIRTUAL_ADDRESS globals, uint64_t view_key, uint8_t timing_kind,
-                                    std::string* why) {
+                                    D3D12_GPU_VIRTUAL_ADDRESS globals, const float* origin, uint64_t view_key,
+                                    uint8_t timing_kind, std::string* why) {
   if (scene_instances_ == nullptr) {
     *why = "no scene buffers";
     return kSceneRegions;
@@ -70,7 +73,7 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
   std::vector<Item>& items = scene_items_;  // build 3 (5f): its storage kept between scenes
   items.clear();
   uint32_t environment = 0, table_bytes = 0;
-  if (globals != 0) {
+  if (globals != 0 || origin != nullptr) {
     for (auto& [fp, g] : groups_) {
       const Generation& a = g.active;
       if (a.stage != Stage::kComplete || !g.has_origin || g.copies[kC][0].bytes == 0 || a.blas_addresses.empty())
@@ -81,7 +84,7 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
       }
       const uint32_t cps = g.counts[kC][0];
       const uint32_t table = static_cast<uint32_t>(a.blas_addresses.size() * 16);
-      if (environment + cps > settings_.max_instances || table_bytes + table > kResetTableAt) {
+      if (environment + cps > settings_.max_instances || table_bytes + table > kOriginTableAt) {
         ++stats_.scene_groups_left_out;  // no room: never silently (the tests' cap once dropped most of a view)
         continue;
       }
@@ -89,8 +92,6 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
       environment += cps;
       table_bytes += (table + 255) & ~255u;
     }
-  } else {
-    ++stats_.scene_no_globals;
   }
   if (!items.empty()) {
     // Per prefab: its BLAS, its first mesh record and its mesh count (no records yet: none, so forced opaque).
@@ -108,6 +109,11 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
       }
     }
     const D3D12_GPU_VIRTUAL_ADDRESS tables_va = scene_tables_->GetGPUVirtualAddress() + uint64_t{tr} * kTableHalf;
+    if (origin != nullptr) {  // our copy of the origin, the pass's Globals
+      const float ours[4] = {origin[0], origin[1], origin[2], 0};
+      memcpy(tables + kOriginTableAt, ours, sizeof(ours));
+      globals = tables_va + kOriginTableAt;
+    }
     // Build 3 (7b): a counter a group, of its control points placed nowhere for not being a rigid placement, read back
     // with the scene's slot and named then.
     Range guards;
@@ -292,16 +298,21 @@ void Manager::Impl::FillScene(uint32_t region) {
 }
 
 // At a light draw (the sun's, stage 2; the AO texture's first reader, stage 3), in the game's lighting list, before our
-// pass: the scene of the draw's view, built here (RecordScene, with the draw's own View and the $Globals of the last
-// base pass list submitted) the first time it is asked for, because everything it reads is done by then on the GPU:
-// every list submitted before this one (the frame's base pass lists, environment and characters; Unreal's RHI thread
-// submits them before it records the lighting) runs first on the queue. Before it, the view's characters and props
-// kept at their lists' closes, in one batch (build 3 (5b)) from what those closes staged: no descriptor of the game's
-// is read and no heap bound. Compute passes in the game's list: the caller puts the game's compute state and pipeline
-// back.
+// pass: the scene of the draw's view, built here (RecordScene, with the draw's own View and the environment's origin of
+// the last base pass list submitted) the first time it is asked for, because everything it reads is done by then on the
+// GPU: every list submitted before this one (the frame's base pass lists, environment and characters; Unreal's RHI
+// thread submits them before it records the lighting) runs first on the queue. Before it, the view's characters and
+// props kept at their lists' closes, in one batch (build 3 (5b)) from what those closes staged: no descriptor of the
+// game's is read and no heap bound. With `bound_heap`, this list's own draws of the view so far first, staged here
+// through that heap (KeepOwnDraws). Compute passes in the game's list: the caller puts the game's compute state and
+// pipeline back.
 bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
-                                uint64_t view_key, SceneView* scene, std::string* why, TimingKind pass) {
+                                uint64_t view_key, SceneView* scene, std::string* why, TimingKind pass,
+                                ID3D12DescriptorHeap* bound_heap) {
+  const auto asked = std::chrono::steady_clock::now();
   std::lock_guard lock(mutex_);
+  stats_.cpu_ns[kCpuLightWait] += static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - asked).count());
   const CpuTimer cpu(&stats_.cpu_ns[kCpuLight]);
   if (readback_bytes_ == nullptr || !settings_.frame_scene || !scene_on_ || scene_instances_ == nullptr) {
     *why = "no scene every frame";
@@ -323,8 +334,33 @@ bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work,
   }
   const bool built = region == kSceneRegions;
   if (built) {
-    RecordKeptDraws(list, work, view_key, false, &stats_.batches_sun);
-    region = RecordScene(list, work, view, env_globals_, view_key, kScene, why);
+    gpu_crash::Mark(list, gpu_crash::Marker::kLightOwnStage);
+    {
+      const CpuTimer part(&stats_.cpu_ns[kCpuLightOwn]);
+      KeepOwnDraws(list, work, view_key, bound_heap);
+    }
+    gpu_crash::Mark(list, gpu_crash::Marker::kLightBatch);
+    {
+      const CpuTimer part(&stats_.cpu_ns[kCpuLightBatch]);
+      RecordKeptDraws(list, work, view_key, false, &stats_.batches_sun);
+    }
+    gpu_crash::Mark(list, gpu_crash::Marker::kLightScene);
+    const CpuTimer scene_part(&stats_.cpu_ns[kCpuLightScene]);
+    // The environment only while the game draws it (kEnvironmentPresents), placed with our copy of its origin.
+    const bool known = env_base_frame_ != kNoFrame;
+    const bool drawn = known && frame_ - env_base_frame_ <= kEnvironmentPresents;
+    if (!known) ++stats_.scene_no_globals;
+    else if (!drawn) ++stats_.scene_environment_undrawn;
+    else if (!env_origin_read_) ++stats_.scene_origin_unread;
+    if (known && drawn != env_drawn_) {
+      env_drawn_ = drawn;
+      notes_.push_back(drawn ? "Scenes: the game draws the environment again; it is back in our scenes."
+                             : "Scenes: the game has drawn no environment for " +
+                                   std::to_string(frame_ - env_base_frame_) +
+                                   " presents; our scenes hold only characters and props until it does.");
+    }
+    region = RecordScene(list, work, view, drawn && !env_origin_read_ ? env_globals_ : 0,
+                         drawn && env_origin_read_ ? env_origin_ : nullptr, view_key, kScene, why);
     if (region == kSceneRegions) return false;
   }
   Use(list, records_, &work->mesh_records, ListWork::State::kReadPixel);
@@ -360,8 +396,8 @@ bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work,
 }
 
 bool Manager::Impl::AtGiPass(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
-                             uint64_t view_key, SceneView* scene, std::string* why) {
-  if (!AtLightDraw(list, work, view, view_key, scene, why, kGiSky)) return false;
+                             uint64_t view_key, SceneView* scene, std::string* why, ID3D12DescriptorHeap* bound_heap) {
+  if (!AtLightDraw(list, work, view, view_key, scene, why, kGiSky, bound_heap)) return false;
   std::lock_guard lock(mutex_);
   // Our light reads the sections' albedo (AtLightDraw put it in the read state), the albedo tiles and the soup.
   Use(list, albedo_, &work->albedo, ListWork::State::kReadPixel);
@@ -487,7 +523,7 @@ void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) 
   if (own) {
     std::string why;
     RecordKeptDraws(list, &work, pc.view_key, true, &stats_.batches_check);
-    region = RecordScene(list, &work, frame, frame + 4096, pc.view_key, kTlas, &why);
+    region = RecordScene(list, &work, frame, frame + 4096, nullptr, pc.view_key, kTlas, &why);
     if (region < kSceneRegions) FillScene(region);  // our list goes below, after every list of the view so far
   }
   if (region >= kSceneRegions) {  // no scene to trace
@@ -574,6 +610,8 @@ void Manager::Impl::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
   c.nearer = w[7];
   memcpy(c.bins, w + 8, sizeof(c.bins));
   memcpy(&c.alpha_out_of_range, bytes + 64 + 288, 4);  // depth_check.hlsl kAlphaOutOfRange
+  memcpy(&c.behind, bytes + 64 + 292, 4);              // ... kBehindAt
+  memcpy(&c.as_seen, bytes + 64 + 296, 4);             // ... kAsSeenAt
   c.samples_x = s.samples_x;
   c.samples_y = s.samples_y;
   c.groups = s.check_groups;
@@ -610,7 +648,15 @@ void Manager::Impl::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
            c.within, surface ? 100.0 * c.within / surface : 0.0, c.farther, surface ? 100.0 * c.farther / surface : 0.0,
            c.nearer, surface ? 100.0 * c.nearer / surface : 0.0, c.game_hit_ours_missed,
            surface ? 100.0 * c.game_hit_ours_missed / surface : 0.0, median.c_str());
-  notes_.push_back(line);         // never dropped
+  notes_.push_back(line);              // never dropped
+  if (c.nearer + c.sky_ours_hit != 0)  // session 109
+    notes_.push_back("Check: of the " + std::to_string(c.nearer + c.sky_ours_hit) +
+                     " samples where ours is nearer or hits the sky, " + std::to_string(c.as_seen) +
+                     " stay so seen as the game shows (from its near plane on; past the faces its rasterizer "
+                     "culls, which " +
+                     std::to_string(c.behind) +
+                     " met first, past cut-out surfaces, and past the characters and props it may hide around its "
+                     "camera).");
   if (c.alpha_out_of_range != 0)  // build 3 (8)
     notes_.push_back("Check: " + std::to_string(c.alpha_out_of_range) +
                      " alpha test reads would have left their buffers (a mesh record, UV or mask slot out of range); "
@@ -651,7 +697,44 @@ void Manager::Impl::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
       } else {
         what = "an unfilled character and prop slot";
       }
-      text += " " + std::to_string(counts[k].first) + " at instance " + std::to_string(index) + ", " + what + ";";
+      text += " " + std::to_string(counts[k].first) + " at instance " + std::to_string(index) + ", " + what;
+      // Where and how it stands, from those of the first kPlaced suspects that met it (depth_check.hlsl).
+      struct Placed {
+        uint32_t instance, distance_bits, triangle, id;
+        float mesh[3], world[3], camera[3], origin[3], axes[9];
+      };
+      static_assert(sizeof(Placed) == kPlacedBytes, "depth_check.hlsl's layout");
+      uint32_t met = 0, from_behind = 0;
+      float mesh_min[3] = {}, mesh_max[3] = {};
+      Placed first = {};
+      for (uint32_t i = 0; i < std::min(suspects, kPlaced); ++i) {
+        Placed p;
+        memcpy(&p, bytes + 64 + kPlacedAt + size_t{i} * kPlacedBytes, sizeof(p));
+        if (p.instance != index) continue;
+        if (met++ == 0) first = p;
+        from_behind += p.triangle >> 31;
+        for (int a = 0; a < 3; ++a) {
+          mesh_min[a] = met == 1 ? p.mesh[a] : std::min(mesh_min[a], p.mesh[a]);
+          mesh_max[a] = met == 1 ? p.mesh[a] : std::max(mesh_max[a], p.mesh[a]);
+        }
+      }
+      if (met != 0) {
+        const auto length = [](const float* v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); };
+        const float to_origin[3] = {first.origin[0] - first.camera[0], first.origin[1] - first.camera[1],
+                                    first.origin[2] - first.camera[2]};
+        char placed[480];
+        snprintf(placed, sizeof(placed),
+                 " (its ID %u; its origin at %.0f %.0f %.0f cm in the world, %.0f cm from the camera at %.0f %.0f "
+                 "%.0f; its axes %.3g, %.3g and %.3g long; %u of the first %u suspects met it, %u of them a "
+                 "one-sided face from behind, at mesh points from %.4g %.4g %.4g to %.4g %.4g %.4g, the first at "
+                 "triangle %u)",
+                 first.id, first.origin[0], first.origin[1], first.origin[2], length(to_origin), first.camera[0],
+                 first.camera[1], first.camera[2], length(first.axes), length(first.axes + 3), length(first.axes + 6),
+                 met, std::min(suspects, kPlaced), from_behind, mesh_min[0], mesh_min[1], mesh_min[2], mesh_max[0],
+                 mesh_max[1], mesh_max[2], first.triangle & 0x7FFFFFFFu);
+        text += placed;
+      }
+      text += ";";
     }
     notes_.push_back(text);  // never dropped
   }

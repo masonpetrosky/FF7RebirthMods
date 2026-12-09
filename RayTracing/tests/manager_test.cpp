@@ -430,6 +430,124 @@ int main(int argc, char** argv) {
         sun_check.within == check_a.within && sun_check.nearer == check_a.nearer ? "as against its own"
                                                                                  : "NOT as against its own");
   }
+  // The environment is in a scene only while the game draws it. In a Queen's Blood match (2026-12-08) the game drew no
+  // environment for minutes while its lighting went on; the scenes kept the old one, placed with a $Globals address
+  // the game had long reused, so in some frames it stood in front of the camera. With no base pass the scenes hold it
+  // for a few presents more (a frame's base pass list may be submitted late), then only the characters and props; the
+  // first base pass brings it back.
+  {
+    uint32_t environment = 0;
+    frames.at_sun_draw = [&](ID3D12GraphicsCommandList*, const ff7rt::capture::Manager::SceneView& s) {
+      environment = s.environment_instances;
+    };
+    const ff7rt::capture::Manager::Stats before = manager.stats();
+    frames.sun_scene = true;
+    for (int i = 0; i < 3; ++i) frames.Run();  // (past the check's frames, whose scenes hold the non-casters too)
+    const uint32_t drawn = environment, drawn_all = frames.scene_instances;
+    frames.base = false;
+    frames.Run();
+    const uint32_t next = environment;
+    int left = 0;
+    for (int i = 2; i <= 16 && left == 0; ++i) {
+      frames.Run();
+      if (environment == 0) left = i;
+    }
+    for (int i = 0; i < 4; ++i) frames.Run();
+    const uint32_t undrawn = environment, undrawn_all = frames.scene_instances;
+    frames.base = true;
+    frames.Run();
+    const uint32_t back = environment, back_all = frames.scene_instances;
+    frames.sun_scene = false;
+    frames.at_sun_draw = nullptr;
+    const ff7rt::capture::Manager::Stats after = manager.stats();
+    check(drawn == check_a.instances && next == drawn,
+          "A: the scene has " + std::to_string(drawn) + " environment instances, the check " +
+              std::to_string(check_a.instances) + "; " + std::to_string(next) + " a frame after the last base pass");
+    check(left != 0 && undrawn == 0 && undrawn_all == drawn_all - drawn,
+          "A: with no base pass the scenes keep " + std::to_string(undrawn) + " environment instances and " +
+              std::to_string(undrawn_all) + " in all (with it " + std::to_string(drawn_all) + ")");
+    check(back == drawn && back_all == drawn_all, "A: with the base pass back the scene has " + std::to_string(back) +
+                                                      " environment instances, not " + std::to_string(drawn));
+    check(after.scene_environment_undrawn > before.scene_environment_undrawn &&
+              after.scene_origin_unread == before.scene_origin_unread &&
+              after.scene_no_globals == before.scene_no_globals,
+          "A: scenes without the environment were not counted as such");
+    std::printf(
+        "A: with no base pass the environment (%u instances) left the scenes %d frames after the last one, the "
+        "characters and props staying (%u); back with the first base pass\n",
+        drawn, left, undrawn_all);
+  }
+  // A frame the game records in one list (2026-12-08). A pass of fewer than 64 draws goes into the list it is recorded
+  // in, and with no parallel pass after it the frame's characters, props and lighting are one list: all of a Queen's
+  // Blood match's, where the scene at the sun's draw had none of them (they were processed at the close, after it), the
+  // board was missing from it and the frame was judged unfit, flickering with the frames whose passes went parallel.
+  // The scene's light draw now takes the list's own draws so far, staged there through the heap bound there: the same
+  // scene as with the lighting in a list of its own, to the check's last sample.
+  if (!fake_draws.draws.empty()) {
+    using Stats = ff7rt::capture::Manager::Stats;
+    frames.sun_scene = true;
+    for (int i = 0; i < 3; ++i) frames.Run();
+    const uint32_t apart = frames.scene_instances;
+    const Stats before = manager.stats();
+    frames.one_list = true;
+    for (int i = 0; i < 4; ++i) frames.Run();
+    const uint32_t one = frames.scene_instances;
+    const Stats after = manager.stats();
+    const ff7rt::capture::CheckResult one_check = run_check("A in one list");
+    const Stats checked = manager.stats();
+    check(one == apart, "A in one list: the scene has " + std::to_string(one) + " instances, with the lighting in a " +
+                            "list of its own " + std::to_string(apart));
+    check(after.draw_lists_at_light == before.draw_lists_at_light + 4 && after.batches_sun == before.batches_sun + 4 &&
+              after.late_draw_lists == before.late_draw_lists &&
+              after.draw_lists_in_place == before.draw_lists_in_place &&
+              after.draws_other_heap == before.draws_other_heap,
+          "A in one list: of 4 frames " + std::to_string(after.draw_lists_at_light - before.draw_lists_at_light) +
+              " had their draws staged at the sun's draw, " +
+              std::to_string(after.late_draw_lists - before.late_draw_lists) + " lists were late, " +
+              std::to_string(after.draw_lists_in_place - before.draw_lists_in_place) + " processed in themselves");
+    check(checked.checks_sun_scene == after.checks_sun_scene + 1 && checked.checks_own_scene == after.checks_own_scene,
+          "A in one list: the check did not trace the sun's scene");
+    check(one_check.samples == check_a.samples && one_check.within == check_a.within &&
+              one_check.farther == check_a.farther && one_check.nearer == check_a.nearer &&
+              one_check.instances == check_a.instances && one_check.draw_instances == check_a.draw_instances &&
+              one_check.image == check_a.image,
+          "A in one list: the check differs from the one with lists apart (" + std::to_string(one_check.within) +
+              " within 1%, " + std::to_string(one_check.nearer) + " nearer, " +
+              std::to_string(one_check.draw_instances) + " character and prop instances)");
+    std::printf(
+        "A in one list (draws, then the sun's draw): the scene %u instances (lists apart %u); the check %u within 1%%, "
+        "%u nearer, %u character and prop instances: %s\n",
+        one, apart, one_check.within, one_check.nearer, one_check.draw_instances,
+        one_check.within == check_a.within && one_check.image == check_a.image ? "as with lists apart"
+                                                                               : "NOT as with lists apart");
+    // Draws whose descriptors are in another heap than the one bound at the sun's draw are not staged there (no heap
+    // of the game's is changed mid-list): they wait for the close as before, late for that scene, and are counted.
+    const int second = fake_draws.AddHeap(gpu, &error);
+    check(second == 1, "no second heap for the draws: " + error);
+    if (second == 1) {
+      frames.other_heap_every = 2;
+      for (int i = 0; i < 3; ++i) frames.Run();
+      const Stats other = manager.stats();
+      const uint32_t part = frames.scene_instances;
+      frames.other_heap_every = 0;
+      for (int i = 0; i < 3; ++i) frames.Run();
+      check(other.draws_other_heap > checked.draws_other_heap && other.late_draw_lists > checked.late_draw_lists &&
+                part < one && part > check_a.instances && frames.scene_instances == one,
+            "A in one list, every second draw of another heap: " +
+                std::to_string(other.draws_other_heap - checked.draws_other_heap) + " draws left for the close, " +
+                std::to_string(other.late_draw_lists - checked.late_draw_lists) + " late lists, the scene " +
+                std::to_string(part) + " instances, then " + std::to_string(frames.scene_instances));
+      std::printf(
+          "A in one list, every second draw of another heap: %llu draws left for the close in 3 frames, the "
+          "scene %u instances; then %u again\n",
+          static_cast<unsigned long long>(other.draws_other_heap - checked.draws_other_heap), part,
+          frames.scene_instances);
+    }
+    frames.one_list = false;
+    frames.sun_scene = false;
+    // (The halves of characters those frames split are dropped as unseen before the tests below count sections.)
+    for (int i = 0; i < 130; ++i) frames.Run();
+  }
   // With ours off (the add-on's key) characters and props are drawn only in a check's frame; their sections are kept
   // all the same (they age only in frames whose draws are processed), so a check after a long while off has every one
   // of them without waiting for builds, and so does the first scene once ours is back on (session 14: 65 and 126 of

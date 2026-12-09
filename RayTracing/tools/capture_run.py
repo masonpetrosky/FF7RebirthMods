@@ -1,5 +1,8 @@
 """Runs the installed ini's CaptureSequence once in game and waits for it:
-capture_run.py [--key VK] [--timeout S] [--press-at STEP=VK ...] [--press-after VK] [--presentmon CSV]
+capture_run.py [--sequence SPEC] [--key VK] [--timeout S] [--press-at STEP=VK ...] [--press-after VK] [--presentmon CSV]
+
+--sequence writes SPEC into the installed ini as its CaptureSequence first (the add-on re-reads it at each capture
+key), so a session takes differently named captures one after another without the game restarting.
 
 Presses the capture key (CaptureKey, 220 = '\\' in the test sessions' ini) once the game is in front with no modifier
 held, then follows ReShade.log until the frame capturer logs "Capture done" (its steps written into the ini's
@@ -16,6 +19,7 @@ even for a moment, is named at the end and the exit code is 2: redo it. Behind, 
 (session 92) and a key pressed in that moment is lost (session 93's first menu run: its Esc went in the second the
 Claude app took the front, and its "menu" frames show the bar).
 """
+
 import argparse
 import os
 import re
@@ -24,14 +28,18 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
+import installed_ini
 from perf_session import GAME, PRESENTMON, SESSION, bring_game_to_front, game_in_front, game_running, tap
 
-LOG = (r"C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64"
-       r"\ReShade.log")
+LOG = (
+    r"C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64"
+    r"\ReShade.log"
+)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--sequence", help="the CaptureSequence to write into the installed ini first")
     parser.add_argument("--key", type=lambda v: int(v, 0), default=220)
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--press-at", action="append", default=[], metavar="STEP=VK")
@@ -44,22 +52,40 @@ def main():
         press_at[step] = int(vk, 0)
     if not game_running():
         sys.exit("the game is not running")
+    if args.sequence:
+        installed_ini.set_value(installed_ini.RAY_TRACING, "CaptureSequence", args.sequence)
     pm = None
     if args.presentmon:
         if not os.path.exists(PRESENTMON):
             sys.exit(f"PresentMon not found: {PRESENTMON}")
         os.makedirs(os.path.dirname(os.path.abspath(args.presentmon)), exist_ok=True)
-        pm = subprocess.Popen([PRESENTMON, "--process_name", GAME, "--output_file", args.presentmon, "--qpc_time",
-                               "--no_console_stats", "--session_name", SESSION, "--stop_existing_session"],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pm = subprocess.Popen(
+            [
+                PRESENTMON,
+                "--process_name",
+                GAME,
+                "--output_file",
+                args.presentmon,
+                "--qpc_time",
+                "--no_console_stats",
+                "--session_name",
+                SESSION,
+                "--stop_existing_session",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         time.sleep(3.0)  # its trace session started
         print(f"{time.strftime('%H:%M:%S')} PresentMon recording into {args.presentmon}", flush=True)
     try:
         run(args, press_at)
     finally:
         if pm is not None:
-            subprocess.run([PRESENTMON, "--terminate_existing_session", "--session_name", SESSION],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(
+                [PRESENTMON, "--terminate_existing_session", "--session_name", SESSION],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
             try:
                 pm.wait(timeout=15)
             except subprocess.TimeoutExpired:
@@ -68,7 +94,7 @@ def main():
 
 
 def now():
-    return time.strftime('%H:%M:%S')
+    return time.strftime("%H:%M:%S")
 
 
 def run(args, press_at):
@@ -77,8 +103,11 @@ def run(args, press_at):
     start = os.path.getsize(LOG)
     if not game_in_front():
         ok = bring_game_to_front()
-        print(f"{now()} the game was not in front before the capture key: " + ("brought it" if ok else "COULD NOT bring it"),
-              flush=True)
+        print(
+            f"{now()} the game was not in front before the capture key: "
+            + ("brought it" if ok else "COULD NOT bring it"),
+            flush=True,
+        )
     if not tap(args.key, False, 30):
         sys.exit("the game never came to the front (or a modifier stayed held)")
     deadline = time.time() + args.timeout
@@ -104,25 +133,38 @@ def run(args, press_at):
                     if not game_in_front() and step not in behind_steps:
                         behind_steps.append(step)  # tap waits for the front: the key goes in late
                     ok = tap(vk, False, 30)
-                    print(f"{now()} pressed {vk} (0x{vk:02X}) as {step} started"
-                          + ("" if ok else ": NOT PRESSED, the game never came to the front"), flush=True)
+                    print(
+                        f"{now()} pressed {vk} (0x{vk:02X}) as {step} started"
+                        + ("" if ok else ": NOT PRESSED, the game never came to the front"),
+                        flush=True,
+                    )
             if "Capture done" in line:
                 step = None
                 if args.press_after is not None:
                     ok = tap(args.press_after, False, 30)
-                    print(f"{now()} pressed {args.press_after} (0x{args.press_after:02X}) after the capture"
-                          + ("" if ok else ": NOT PRESSED, the game never came to the front"), flush=True)
+                    print(
+                        f"{now()} pressed {args.press_after} (0x{args.press_after:02X}) after the capture"
+                        + ("" if ok else ": NOT PRESSED, the game never came to the front"),
+                        flush=True,
+                    )
                 outcome = 0 if "error" not in line else 1
                 break
-            if "Frame capture rejected" in line or "Frame capture sequence rejected" in line or \
-                    "Frame capture cancelled" in line:
+            if (
+                "Frame capture rejected" in line
+                or "Frame capture sequence rejected" in line
+                or "Frame capture cancelled" in line
+            ):
                 outcome = 1
                 break
         seen = len(lines)
         front = game_in_front()
         if front != in_front:
-            print(f"{now()} the game went " + ("back in front" if front else "behind")
-                  + (f" during {step}" if step else ""), flush=True)
+            print(
+                f"{now()} the game went "
+                + ("back in front" if front else "behind")
+                + (f" during {step}" if step else ""),
+                flush=True,
+            )
             in_front = front
         if not front and step is not None and step not in behind_steps:
             behind_steps.append(step)

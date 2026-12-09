@@ -20,7 +20,9 @@ float DistanceSq(const float a[3], const float b[3]) {
   return dx * dx + dy * dy + dz * dz;
 }
 
-float Distance(const float a[3], const float b[3]) { return std::sqrt(DistanceSq(a, b)); }
+float Distance(const float a[3], const float b[3]) {
+  return std::sqrt(DistanceSq(a, b));
+}
 
 // Five normalized frustum planes (left, right, bottom, top, near) from clip = (translated, 1) x M.
 struct Frustum {
@@ -45,8 +47,8 @@ struct Frustum {
       planes[4][i] = w[i] - z[i];  // near (reversed Z: z <= w)
     }
     for (int p = 0; p < 5; ++p) {
-      const float len = std::sqrt(planes[p][0] * planes[p][0] + planes[p][1] * planes[p][1] +
-                                  planes[p][2] * planes[p][2]);
+      const float len =
+          std::sqrt(planes[p][0] * planes[p][0] + planes[p][1] * planes[p][1] + planes[p][2] * planes[p][2]);
       valid[p] = len > 0;
       if (valid[p]) {
         const float inv = 1.0f / len;
@@ -86,8 +88,8 @@ bool FromUniforms(const GameUniforms& u, Lamp* lamp) {
   lamp->source_radius = std::max(0.0f, u.source_radius);
   lamp->spot_cos = u.spot_angles[0];
   lamp->spot_scale = u.spot_angles[1];
-  const float length = std::sqrt(u.direction[0] * u.direction[0] + u.direction[1] * u.direction[1] +
-                                 u.direction[2] * u.direction[2]);
+  const float length =
+      std::sqrt(u.direction[0] * u.direction[0] + u.direction[1] * u.direction[1] + u.direction[2] * u.direction[2]);
   const bool spot = lamp->spot_cos > -2;
   if (spot && !(length > 0)) return false;
   for (int i = 0; i < 3; ++i) lamp->direction[i] = length > 0 ? u.direction[i] / length : 0.0f;
@@ -209,6 +211,7 @@ void KeptList::Clear() {
   remap_.clear();
   stats_ = {};
   last_now_ = -1;
+  have_last_view_ = false;
 }
 
 namespace {
@@ -230,7 +233,10 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   // Build 47: how far a fade moves this update (1 with fade_seconds 0: at once, the rule before).
   const double dt = last_now_ < 0 ? 0.0 : std::max(0.0, now - last_now_);
   last_now_ = now;
-  const float step = settings.fade_seconds > 0 ? static_cast<float>(dt / settings.fade_seconds) : 1.0f;
+  // A new view (the first, or a camera cut's: NewView): its lamps and the fades under way at once, as with
+  // fade_seconds 0 (Settings::sure_share).
+  const bool new_view = settings.sure_share > 0 && !have_last_view_;
+  const float step = settings.fade_seconds > 0 && !new_view ? static_cast<float>(dt / settings.fade_seconds) : 1.0f;
   std::vector<Lamp> drawn;
   drawn.reserve(drawn_in.size());
   for (const Lamp& l : drawn_in)
@@ -241,15 +247,24 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   // this update drops (lamps build 4: marked as they go).
   std::vector<Entry> next, leaving, gone_now;
   next.reserve(entries_.size() + drawn.size());
+  // A lamp surely in a view (Settings::sure_share): its sphere shrunk to that share meets it; with 0, its sphere.
+  const float sure = settings.sure_share > 0 ? settings.sure_share : 1.0f;
+  // Whether a lamp drawn now and not before came with the view (it was not surely in the last one): at once then.
+  const Frustum last_view(last_clip_, last_pre_);
+  const auto entered = [&](const Lamp& l) {
+    if (!(settings.sure_share > 0)) return false;
+    if (!have_last_view_) return true;
+    float centre[3], radius = 0;
+    CullSphere(l, centre, &radius);
+    return !last_view.Contains(centre, sure * radius);
+  };
   // A lamp starts going: marked, its fade falling from this update (at once with fade_seconds 0).
   const auto go = [&](Entry e) {
     e.leaving = true;
     e.mark_left = settings.mark_updates;
     e.fade -= step;
-    if (e.fade > 0)
-      leaving.push_back(e);
-    else
-      gone_now.push_back(e);
+    if (e.fade > 0) leaving.push_back(e);
+    else gone_now.push_back(e);
   };
   for (Entry e : entries_) {
     if (e.mark_left > 0) --e.mark_left;
@@ -264,22 +279,22 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
       // Build 47: one going comes back from where its fade is, marked (its light changes again); its fade rises below,
       // once the cap has had its say (one drawn past the cap goes on falling, never stuck half-way).
       const bool changed = e.leaving || ColourChanged(e.lamp, drawn[m], settings.colour_change);
+      // (One going that the view has turned back to: there at once, as a new one.)
+      const float fade = e.leaving && entered(drawn[m]) ? 1.0f : e.fade;
       next.push_back(
-          {drawn[m], now, 0, changed ? settings.mark_updates : e.mark_left, true, e.fade, false, e.prev_given_index});
+          {drawn[m], now, 0, changed ? settings.mark_updates : e.mark_left, true, fade, false, e.prev_given_index});
       continue;
     }
     if (e.leaving) {  // going on, whatever the view
       e.fade -= step;
-      if (e.fade > 0)
-        leaving.push_back(e);
-      else
-        gone_now.push_back(e);
+      if (e.fade > 0) leaving.push_back(e);
+      else gone_now.push_back(e);
       continue;
     }
     float centre[3], radius = 0;
     CullSphere(e.lamp, centre, &radius);
-    if (frustum.Contains(centre, radius)) {
-      if (++e.missed >= settings.missed_frames) {  // the view holds it and the game no longer draws it
+    if (frustum.Contains(centre, sure * radius)) {
+      if (++e.missed >= settings.missed_frames) {  // the view surely holds it and the game no longer draws it
         ++stats_.dropped_in_view;
         go(e);
         continue;
@@ -300,9 +315,19 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     e.was_kept = true;
     next.push_back(e);
   }
-  // A new lamp, marked; its light coming in from nothing (at once with fade_seconds 0).
-  for (size_t i = 0; i < drawn.size(); ++i)
-    if (!matched[i]) next.push_back({drawn[i], now, 0, settings.mark_updates, false, 0.0f, false, ~0u});
+  // A new lamp, marked; its light there at once where it came with the view, else coming in from nothing (at once
+  // with fade_seconds 0).
+  stats_.new_view = new_view;
+  for (size_t i = 0; i < drawn.size(); ++i) {
+    if (matched[i]) continue;
+    const bool at_once = entered(drawn[i]);
+    ++stats_.came;
+    stats_.came_at_once += at_once;
+    next.push_back({drawn[i], now, 0, settings.mark_updates, false, at_once ? 1.0f : 0.0f, false, ~0u});
+  }
+  memcpy(last_clip_, clip, sizeof(last_clip_));
+  memcpy(last_pre_, pre, sizeof(last_pre_));
+  have_last_view_ = true;
   // The nearest first, by distance less radius (each lamp's distance once: no CullSphere or sqrt in the comparator);
   // build 47: a lamp kept before keep_margin nearer than it is, so a new one takes its place only that much nearer.
   std::vector<std::pair<float, size_t>> order;
@@ -312,10 +337,9 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     CullSphere(next[i].lamp, centre, &radius);
     order.push_back({Distance(camera, centre) - radius - (next[i].was_kept ? settings.keep_margin : 0.0f), i});
   }
-  std::stable_sort(order.begin(), order.end(),
-                   [](const std::pair<float, size_t>& a, const std::pair<float, size_t>& b) {
-                     return a.first < b.first;
-                   });
+  std::stable_sort(
+      order.begin(), order.end(),
+      [](const std::pair<float, size_t>& a, const std::pair<float, size_t>& b) { return a.first < b.first; });
   std::vector<Entry> sorted;
   sorted.reserve(next.size());
   for (const auto& [dist, idx] : order) sorted.push_back(next[idx]);

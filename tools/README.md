@@ -8,11 +8,18 @@
 - `tools/fetch_dlss_sdk.ps1` / `tools/fetch_dxc.ps1` — Fetch git-ignored NVIDIA DLSS SDK headers and pinned DXC release into `third_party/`.
 
 ## In-Game Performance, Noise & Visual Sessions
+- `tools/game.py` — `start` (through Steam, loads the newest save, waits for the world; `--settle 45` before a film: the game streams from the drive for half a minute after a load), `close` (only a game it started; exit code 3 when Windows recorded the exit as a crash), `status`. Never sends Esc.
+- `tools/route_session.py` — A scripted run-around, measured: `OUT_DIR --route KEYS:SECONDS[@DX],...` (`@DX` = mouse px per 1/100 s, about 20 px a degree; `wait:S`); prints frame times and spikes per step, each stop and start of the scene's fit, and the ray tracing's "Frame spikes" lines. `--film NAME [--every N --scale N --crop X0,Y0,X1,Y1 --toggles ...]` films the route with the add-on's capturer (guards the drive's free space; a filmed run is not a timing run); `--look PNG` takes one picture. Only the first route after `game.py start` begins at the save's place.
+- `tools/route_ab.py` — Arms of one route compared, run by turns: `OUT_DIR --arm NAME[:ini=SECTION:KEY=VALUE+off=PATH+noscs+notex+plain] ... [--runs 3]`; each arm's changes to the installed ini and the game's folder are undone after its run (`--restore` after a killed batch). `--report` prints the table (stalls in ms, jitter as shares of the median) and where in the route each run's stalls fall; `--watch` adds the CPU sampler's watch and a trace of Windows' graphics kernel to each run. One arm's stall totals spread 2-3x from run to run: three runs or more an arm.
+- `tools/installed_ini.py` — Reads or sets one key of the installed `FF7RebirthMods.ini`, keeping every other line and line ending.
+- `tools/crash_offset.py` — Lists the game's Application Error events and names an offset inside our add-on from the build's PDB.
 - `tools/perf_session.py` / `tools/perf_report.py` — Interleaved PresentMon frame-time tests and summary tables.
 - `tools/noise_session.py` — Temporal flicker/noise measurement with per-mod toggles.
 - `tools/orbit_session.py` / `tools/orbit_faces.py` — Camera-orbit motion smear/lag capture and face-blotch analysis.
 - `tools/framelimit_session.py` — Frame pacing / latency verification for `FrameLimit`.
-- `tools/cpu_sampler.cpp` / `tools/cpu_profile.py` / `tools/cpu_symbols.py` — Sampling CPU profiler and PDB symbol breakdown for game + add-ons.
+- `tools/log_stalls.py` — Which of a route run's long frames have a ReShade log line in them, and how long the log's writes took (the time between two lines one thread writes back to back: RenoDX's pair for each new root signature): `RUN_DIR... [--over 10] [--slow 4]` on folders of `route_session.py` / `route_ab.py`.
+- `tools/cpu_sampler.cpp` / `tools/cpu_profile.py` / `tools/cpu_symbols.py` — Sampling CPU profiler and PDB symbol breakdown for game + add-ons. `--threads 200` samples every thread (the default twelve busiest leave out pool threads that hold a lock), `--watch NAMES` records for the named threads what they wait for and which thread holds it.
+- `tools/cpu_hitches.py` — A sampling made during a route, read frame by frame: `PREFIX RUN_DIR [--over MS] [--waits] [--budget] [--build DLL]` prints what each thread did inside the slow frames beside an ordinary frame, the watched threads' waits with the lock's holder, and our add-on's time by callback. `tools/game_symbols.tsv` names the game's RVAs it has met (one build of the game).
 - `tools/gpu_timer.cpp` — Dev-only ReShade add-on timing Shader Injector passes on GPU.
 - `tools/shot_bands.py` / `tools/decode_png16.ps1` — Still-view texture-detail comparison and 16-bit HDR PQ PNG decoding.
 

@@ -32,10 +32,10 @@ const char* PassName(PassKind kind);
 struct PassResource {
   const char* name;
   uint32_t reg, space;
-  uint32_t type;         // D3D_SHADER_INPUT_TYPE
-  uint32_t return_type;  // typed buffers: D3D_RESOURCE_RETURN_TYPE, else 0
-  uint32_t stride;       // structured buffers, else 0
-  bool array;            // one element per rendering group, unbounded
+  uint32_t type;           // D3D_SHADER_INPUT_TYPE
+  uint32_t return_type;    // typed buffers: D3D_RESOURCE_RETURN_TYPE, else 0
+  uint32_t stride;         // structured buffers, else 0
+  bool array;              // one element per rendering group, unbounded
   uint32_t dimension = 1;  // D3D_SRV_DIMENSION: 1 a buffer, 4 a 2D texture
   bool pixel = false;      // declared by the pipeline's pixel shader (the others by its mesh or compute shader)
   bool optional = false;   // the kind matches without it (kShadowMesh's texture coordinates)
@@ -84,8 +84,9 @@ enum ViewMember : uint32_t {
   kViewStateFrameIndex = 1u << 5,
   kViewTemporalAAJitter = 1u << 8,  // build 58: the reflections' own motion (the game's motion vectors are unjittered)
   kViewAllMembers = ((1u << 6) - 1) | kViewTemporalAAJitter,  // what our shaders and the frames' identity read
-  kViewPreExposure = 1u << 6,       // stage 5: SampleGI's View, read on the CPU for our ambient light
+  kViewPreExposure = 1u << 6,            // stage 5: SampleGI's View, read on the CPU for our ambient light
   kViewTranslatedWorldToClip = 1u << 7,  // stage 5's lamps: SampleGI's View, its frustum read on the CPU
+  kViewCameraCut = 1u << 9,              // SampleGI's View, read on the CPU: a camera cut's first frame
 };
 // Whether a game shader's View constant buffer holds `members` at view_layout.h's offsets (one parse). False, with
 // the first that is missing or elsewhere in why.

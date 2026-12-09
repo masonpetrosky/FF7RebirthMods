@@ -1,7 +1,7 @@
 """Automated contract tests for Combined and standalone add-ons via build/load_trace.exe.
 
 Exercises load/unload lifecycle without requiring a GPU or the game installation:
-  1. Combined fresh load & unload with all 5 parts enabled (exports, single overlay, all 5 INI sections read).
+  1. Combined fresh load & unload with every part enabled (exports, single overlay, every INI section read).
   2. Load=0 suppression (disabled parts register nothing and read no settings beyond Load).
   3. ImportedOldInis migration on first start + idempotency (zero INI writes) on second start.
   4. Standalone coexistence guard (Combined yields a part when its standalone .addon64 is beside it).
@@ -27,6 +27,7 @@ STANDALONES: list[tuple[str, str]] = [
     ("FrameLimit", "FF7RebirthFrameLimit.addon64"),
     ("NpcMotion", "FF7RebirthNpcMotion.addon64"),
     ("RayTracing", "FF7RebirthRayTracing.addon64"),
+    ("StreamingFix", "FF7RebirthStreamingFix.addon64"),
     ("VegetationAndHairFix", "FF7RebirthVegetationAndHairFix.addon64"),
 ]
 
@@ -35,9 +36,7 @@ def run_trace(load_trace: Path, trace_file: Path, addons: list[Path]) -> list[st
     cmd = [str(load_trace), str(trace_file), *[str(a) for a in addons]]
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if res.returncode != 0:
-        raise AssertionError(
-            f"load_trace failed (rc={res.returncode})\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}"
-        )
+        raise AssertionError(f"load_trace failed (rc={res.returncode})\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}")
     if not trace_file.exists():
         raise AssertionError(f"load_trace did not create trace file {trace_file}")
     lines = trace_file.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -78,6 +77,7 @@ def test_combined_all_enabled(load_trace: Path, combined_src: Path) -> None:
             "[FrameLimit]\r\nLoad=1\r\n"
             "[NpcMotion]\r\nLoad=1\r\n"
             "[FF7RebirthRayTracing]\r\nLoad=1\r\n"
+            "[StreamingFix]\r\nLoad=1\r\n"
             "[VegetationAndHairFix]\r\nLoad=1\r\n",
             encoding="ascii",
         )
@@ -88,8 +88,17 @@ def test_combined_all_enabled(load_trace: Path, combined_src: Path) -> None:
         reg_overlays = [line for line in lines if line.startswith("register_overlay ")]
         unreg_overlays = [line for line in lines if line.startswith("unregister_overlay ")]
         if len(reg_overlays) != 1 or len(unreg_overlays) != 1:
-            raise AssertionError(f"[combined_all] expected 1 overlay register/unregister, got {reg_overlays} / {unreg_overlays}")
-        for section in ("[Anisotropic]", "[FrameLimit]", "[NpcMotion]", "[FF7RebirthRayTracing]", "[VegetationAndHairFix]"):
+            raise AssertionError(
+                f"[combined_all] expected 1 overlay register/unregister, got {reg_overlays} / {unreg_overlays}"
+            )
+        for section in (
+            "[Anisotropic]",
+            "[FrameLimit]",
+            "[NpcMotion]",
+            "[FF7RebirthRayTracing]",
+            "[StreamingFix]",
+            "[VegetationAndHairFix]",
+        ):
             assert_contains(lines, f"ini int {section}", "combined_all")
         assert_not_contains(lines, "ini write ", "combined_all")
 
@@ -106,6 +115,7 @@ def test_combined_load_zero(load_trace: Path, combined_src: Path) -> None:
             "[FrameLimit]\r\nLoad=1\r\n"
             "[NpcMotion]\r\nLoad=0\r\n"
             "[FF7RebirthRayTracing]\r\nLoad=0\r\n"
+            "[StreamingFix]\r\nLoad=0\r\n"
             "[VegetationAndHairFix]\r\nLoad=1\r\n",
             encoding="ascii",
         )
@@ -131,6 +141,7 @@ def test_combined_ini_migration(load_trace: Path, combined_src: Path) -> None:
             "[FrameLimit]\r\nLoad=1\r\nLimit=60\r\n"
             "[NpcMotion]\r\nLoad=0\r\n"
             "[FF7RebirthRayTracing]\r\nLoad=0\r\n"
+            "[StreamingFix]\r\nLoad=0\r\n"
             "[VegetationAndHairFix]\r\nLoad=0\r\n",
             encoding="ascii",
         )
@@ -164,6 +175,7 @@ def test_standalone_coexistence(load_trace: Path, combined_src: Path, aniso_src:
             "[FrameLimit]\r\nLoad=0\r\n"
             "[NpcMotion]\r\nLoad=0\r\n"
             "[FF7RebirthRayTracing]\r\nLoad=0\r\n"
+            "[StreamingFix]\r\nLoad=0\r\n"
             "[VegetationAndHairFix]\r\nLoad=0\r\n",
             encoding="ascii",
         )

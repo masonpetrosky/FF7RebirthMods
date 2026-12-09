@@ -1,7 +1,7 @@
 // Does our scene fit the view? (scene_fit.hlsl; docs/plan.md, stage 5, "Build 2 of the probes"; session 38: in the
 // pause menu our scene, the ship, stood in front of the menu's stage, and our sun shadows, AO and ambient light there
-// were the ship's.) A compute pass of rays from the camera to a grid of the view's scene depth, judged on the GPU into a
-// small buffer of ours. Our passes bind it (a root UAV) and read its first word: 0, our scene fits and they light the
+// were the ship's.) A compute pass of rays from the camera to a grid of the view's scene depth, judged on the GPU into
+// a small buffer of ours. Our passes bind it (a root UAV) and read its first word: 0, our scene fits and they light the
 // frame; else they leave it to the game's (the sun's and the AO's pixel shaders discard, the probes and the sky's
 // calibration return). Judged before our passes in each command list that lights a view, so it never lags the frame.
 // SPDX-License-Identifier: MIT
@@ -16,11 +16,18 @@
 namespace ff7rt::scene_fit {
 
 constexpr uint32_t kGridX = 64, kGridY = 36;  // the points judged (scene_fit.hlsl)
-constexpr uint32_t kWords = 64;               // the verdict buffer's (scene_fit.hlsl says what each holds)
+// Session 109: per row two floats from kMetAt on, where on its ray the row's named instance was met and the game's
+// distance there, in cm.
+constexpr uint32_t kMetAt = 64;
+constexpr uint32_t kWords = kMetAt + 2 * kGridY;  // the verdict buffer's (scene_fit.hlsl says what each holds)
 constexpr uint32_t kSerialAt = 14, kFrameAt = 15, kNamesAt = 16;  // build 61: the run's scene, frame, named instances
 constexpr uint32_t kPrevVerdictAt = kNamesAt + kGridY;            // previous frame's Fit[0] (used by AtLightingDraw)
 constexpr uint32_t kNoName = 0xFFFFFFFFu;
-static_assert(kPrevVerdictAt < kWords, "a name a row of the grid plus previous verdict");
+// Session 109: the judgement's points seen past what the game does not show (scene_rays.hlsli, TraceSceneAsSeen: a
+// face its rasterizer culls, a character or prop it hides around its camera), the run's sum of them, and the
+// judgements with more than its nearer limit of them (the camera inside a mesh).
+constexpr uint32_t kThroughAt = kPrevVerdictAt + 1, kThroughSumAt = kThroughAt + 1, kInsideAt = kThroughSumAt + 1;
+static_assert(kInsideAt < kMetAt, "a name a row of the grid, the previous verdict and the culled faces' counts");
 
 // What the pass reads.
 struct Inputs {
@@ -63,16 +70,20 @@ void EndPrevPredicate(ID3D12GraphicsCommandList* list);
 // For the log: the buffer as one of the last judgements left it (kWords words; scene_fit.hlsl). False before any.
 struct Counts {
   uint32_t verdict = 0, points = 0, within = 0, nearer = 0, farther = 0, no_hit = 0, fitted = 0, unfitted = 0;
+  uint32_t through = 0;  // of the points, those seen past what the game does not show (scene_fit.hlsl)
+  uint32_t inside = 0;   // the judgements so far with more than the nearer limit of their points so
 };
 bool Read(Counts* out);
 
 // Build 61: the newest judgement done on the GPU (the readback ring's oldest slot) with what it named: per row of the
 // grid an environment instance our rays met nearer than the game's depth (kNoName: none), the serial of the scene it
 // traced and the frame it was judged in. `record` numbers the judgements: the same one read again has the same.
+// `met`: per row, where on its ray that instance was met and the game's distance there (cm).
 struct Named {
   uint64_t record = 0;
   uint32_t verdict = 0, serial = 0, frame = 0;
   uint32_t names[kGridY] = {};
+  float met[2 * kGridY] = {};
 };
 bool ReadNamed(Named* out);
 

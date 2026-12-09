@@ -122,6 +122,12 @@ struct Manager::Impl {
                       const DepthInfo& depth);
   void AtMaskedDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap);
   void AtAlbedoDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap);
+  bool ReplayKept(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12DescriptorHeap* const* heaps, size_t count);
+  void DropKept(ListWork* work);
+  // The surveys and captures of the list's kept mesh pass dispatches, which then are kept no longer: with `heaps`
+  // (those the game has bound, before a compute dispatch of its own) only the dispatches of those heaps, the others
+  // dropped; without (the close) each with its own heap bound. True when anything was recorded.
+  bool RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12DescriptorHeap* const* heaps, size_t count);
   void AtClose(ID3D12GraphicsCommandList* list, ListWork* work);
   void ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work);
   void AtExecute(ID3D12CommandQueue* queue, ListWork* work);
@@ -133,9 +139,9 @@ struct Manager::Impl {
     limits[2] = mask_slots_;
   }
   bool AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, uint64_t view_key,
-                   SceneView* scene, std::string* why, TimingKind pass = kSunPass);
+                   SceneView* scene, std::string* why, TimingKind pass, ID3D12DescriptorHeap* bound_heap);
   bool AtGiPass(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view, uint64_t view_key,
-                SceneView* scene, std::string* why);
+                SceneView* scene, std::string* why, ID3D12DescriptorHeap* bound_heap);
   void NextPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, TimingKind next);
   void BeginPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, TimingKind kind);
   void AtPassDone(ID3D12GraphicsCommandList* list, ListWork* work);
@@ -523,14 +529,17 @@ struct Manager::Impl {
   // Build 3 (5b): at a list's close, through its draws' descriptors (their heaps bound in it), what the batches read:
   // each draw's bone rows or its instances' LocalToWorld rows into a slot of the staging ring (DrawRecord::stage), and
   // the masks due into the mask pool. Prep runs under mutex_; Record runs unlocked on the caller's command list.
+  // `bound`: the view heap already bound in `list` (a light draw, mid-list: no heap of the game's may be changed
+  // there, and KeepOwnDraws leaves the list only draws of that heap); null at a close, which binds each draw's heap.
   void StageDrawsPrep(ListWork* work);
   static void StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12Resource* stage_res,
-                               ID3D12Resource* masks_res);
+                               ID3D12Resource* masks_res, ID3D12DescriptorHeap* bound = nullptr);
   bool AllocateStage(uint32_t bytes, uint32_t* offset);  // in the staging ring; false when it went round too soon
   void DropSections();  // sections not drawn in the last kSectionUnseenFrames draw frames
   // The captures of the groups' materials (Group::Capture): masks at the masked prepass, albedo at the base pass.
   enum class CaptureKind : uint8_t { kMasks, kAlbedo };
-  void RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, CaptureKind kind);
+  bool RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, CaptureKind kind,
+                      ID3D12DescriptorHeap* const* heaps, size_t heap_count);
   bool RoundDue(const Group::Capture& c) const;
   // The copies a cut needs: the culling and meshlet passes', and the LOD pass's unless the group's prefabs are known
   // to have no LOD hierarchy (session 31: such groups waited for it all session).
@@ -541,9 +550,23 @@ struct Manager::Impl {
   void FreeCaptures(Group& g);  // the tables, the slots and the rounds in flight (after the quarantine)
   void RecordCheckList(ID3D12CommandQueue* queue, uint32_t region);  // kSceneRegions: the check builds its own scene
   uint32_t RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
-                       D3D12_GPU_VIRTUAL_ADDRESS globals, uint64_t view_key, uint8_t timing_kind, std::string* why);
-  // Build 3 (5b): a list's draws kept at its close for its view's batch (its serial in work->kept_serial).
-  void KeepDraws(ListWork* work);
+                       D3D12_GPU_VIRTUAL_ADDRESS globals, const float* origin, uint64_t view_key, uint8_t timing_kind,
+                       std::string* why);
+  // Build 3 (5b): a list's draws kept at its close for its view's batch (its serial in work->kept_serial), or
+  // `at_light`, at its own light draw (work->light_serial).
+  void KeepDraws(ListWork* work, bool at_light = false);
+  // At a light draw that builds its view's scene (2026-12-08): the list's own draws of that view so far, whose
+  // descriptors are in `bound_heap`, staged here and kept for the batch that follows, as a close would have (the game
+  // records a pass of fewer than 64 draws in the list it is in, and with no parallel pass between them a frame's
+  // characters, props and lighting are one list: all of a Queen's Blood match's, a few a frame in the open world).
+  // The list's other draws stay for its close. Their serial is submitted with the list, before its scenes are filled
+  // (SubmitKept in AtExecute).
+  void KeepOwnDraws(ID3D12GraphicsCommandList* list, ListWork* work, uint64_t view_key,
+                    ID3D12DescriptorHeap* bound_heap);
+  // A kept list (its serial, its view) is submitted to `queue`: its batch's blocks join scenes from now.
+  void SubmitKept(uint64_t serial, uint64_t view_key, ID3D12CommandQueue* queue);
+  // The kept draws of a list that will not run (its serial), dropped.
+  void DropKept(uint64_t serial);
   // A view's kept draws in one batch in `list`: those of lists already submitted first, then, unless
   // `submitted_only`, those of lists not yet submitted; a block per source list, which joins a scene only once that
   // list is submitted. `kind` counts it (stats).
@@ -634,6 +657,9 @@ struct Manager::Impl {
   // The check's suspects in its record (depth_check.hlsl): their count at kSuspectsAt past its counters, then up to
   // kSuspects TLAS instance indices.
   static constexpr uint32_t kSuspectsAt = 384, kSuspects = 255;
+  // Past them the first kPlaced suspects' placing, kPlacedBytes each (depth_check.hlsl says what).
+  static constexpr uint32_t kPlacedAt = kSuspectsAt + 4 + 4 * kSuspects, kPlaced = 12, kPlacedBytes = 100;
+  static_assert(64 + kPlacedAt + kPlaced * kPlacedBytes <= survey::kRecordBytes, "the check's record is read back");
   std::string DescribeRing(const RingInfo& r) const;
 
   static const char* PathName(uint8_t path);
@@ -727,6 +753,10 @@ struct Manager::Impl {
     uint32_t uses = 0;              // the frames it was taken in since it was last built
     uint32_t rebuild_after = 0;     // ... after how many it is due to be built again
     uint64_t last = 0;              // the draw frame (draw_frames_) it was last drawn in
+    // Session 109, for a check's note: the draw frames a base pass's and a shadow pass's draw of it were last taken
+    // in (0: none yet), and what its last draw said of it (DrawRecord's casts, masked, may_mask).
+    uint64_t last_base = 0, last_shadow = 0;
+    bool game_casts = false, game_masked = false, may_mask = false;
     // Whether it ages in frames: the game casts with it, or it was last taken as a kind of non-caster wanted every
     // frame (EveryFrame). One taken for checks alone ages in checks: the check (check_serial_) it was last drawn in.
     bool caster = true;
@@ -825,7 +855,8 @@ struct Manager::Impl {
   std::vector<DrawRecord> batch_records_;  // and those taken, in that order
   std::vector<uint64_t> batch_serials_;
   std::vector<DrawGroup> batch_groups_;
-  std::vector<KeptDraws> kept_spare_;  // the vectors of views taken or dropped, emptied, for the next one kept
+  std::vector<DrawRecord> light_rest_;  // KeepOwnDraws: the list's draws left for its close
+  std::vector<KeptDraws> kept_spare_;   // the vectors of views taken or dropped, emptied, for the next one kept
   void RecycleKept(KeptDraws& k);
   struct SceneItem {  // RecordScene: an environment group with its first instance and its table's offset
     const Group* g = nullptr;
@@ -852,6 +883,9 @@ struct Manager::Impl {
   // Before the block table, the slots the scene's Reset clears (RecordSectionAlbedo): kSceneResets, a uint each. The
   // environment's BLAS tables end before it.
   static constexpr uint32_t kSceneResets = 1024, kResetTableAt = kBlockTableAt - 4 * kSceneResets;
+  // Before those, the environment's origin as the scene's instance pass reads it (group_instances.hlsl's Globals): our
+  // copy of the base pass's MassiveEnvironmentOrigin, a constant buffer of the scene's own.
+  static constexpr uint32_t kOriginTableAt = kResetTableAt - 256;
   // A scene's table filled now (its list being submitted, or ours about to be): the blocks of its view submitted so
   // far, its draws and total set.
   void FillScene(uint32_t region);
@@ -886,7 +920,18 @@ struct Manager::Impl {
   Scene scenes_[kSceneRegions];
   uint32_t scene_next_ = 0;  // the region of the next scene
   std::vector<uint32_t> free_table_regions_;
-  D3D12_GPU_VIRTUAL_ADDRESS env_globals_ = 0;  // the $Globals of the last base pass list submitted
+  // The environment's place, from the last base pass list submitted: its MassiveEnvironmentOrigin read on the CPU
+  // (env_origin_read_; else its $Globals' address, as the offline tests give it), and our frame then. A scene holds the
+  // environment only while the game draws it: within kEnvironmentPresents of that list (the characters' and props'
+  // blocks live as long). In a Queen's Blood match the game draws no environment for minutes while its lighting goes
+  // on; the address then pointed into memory the game had reused, and the scenery landed anywhere, in some frames in
+  // front of the camera (2026-12-08: the whole frame flickered between our lighting and the game's).
+  static constexpr uint64_t kEnvironmentPresents = kDrawBlockPresents;
+  D3D12_GPU_VIRTUAL_ADDRESS env_globals_ = 0;
+  float env_origin_[3] = {};
+  bool env_origin_read_ = false;
+  uint64_t env_base_frame_ = kNoFrame;
+  bool env_drawn_ = true;  // whether the last scene at a light's draw held it (a note when that changes)
   uint64_t slot_uses_ = 0;
   // Whether a scene slot's list has been submitted: its use has moved past kRecorded (or the slot was reused).
   bool Submitted(uint32_t slot, uint64_t use) const {
@@ -981,6 +1026,7 @@ struct Manager::Impl {
   // (a ring, as recorded).
   static constexpr uint32_t kLayouts = 32;
   static constexpr uint64_t kDrawnWindow = 64, kDrawnMargin = 16, kWatchFrames = 64, kAbsentFrames = 24;
+  static constexpr uint64_t kDropQuiet = 30;  // a drop: the first judgement not to fit after so many frames
   struct Layout {
     uint32_t serial = 0, environment = 0;                  // serial 0: none
     std::vector<std::pair<uint32_t, uint64_t>> groups_at;  // each group's first instance (rising), its fingerprint

@@ -92,7 +92,8 @@ void OnBindPipelineStates(command_list* cmd_list, uint32_t count, const dynamic_
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return;
   for (uint32_t i = 0; i < count; ++i)
-    if (states[i] == dynamic_state::primitive_topology) data->topology = static_cast<D3D12_PRIMITIVE_TOPOLOGY>(values[i]);
+    if (states[i] == dynamic_state::primitive_topology)
+      data->topology = static_cast<D3D12_PRIMITIVE_TOPOLOGY>(values[i]);
 }
 
 // Direct3D 12 sets all of a list's viewports (or scissors) at once, from 0.
@@ -264,6 +265,7 @@ void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_lay
       break;
     default:
       bound.buffers[param] = {};  // not a root buffer we can put back
+      bound.buffers[param].opaque = true;
       break;
   }
 }
@@ -321,10 +323,30 @@ bool CanRestore(const ff7r::Layouts& layouts, const Bound& bound, std::string* w
   return true;
 }
 
+// Whether RestoreCompute puts back everything the game has set for the compute dispatch it is about to run: its layout
+// and every root buffer it gave since. One it never set under this layout its dispatch does not read, so unlike
+// CanRestore (the chains', whose layouts we know) this asks for no parameter the game left alone: it must hold before
+// any compute dispatch of the game's, whatever its pipeline.
+bool CanRestoreSet(const Bound& bound, std::string* why) {
+  if (bound.layout == 0) {
+    *why = "no compute layout";
+    return false;
+  }
+  for (size_t i = 0; i < bound.buffers.size(); ++i) {
+    const RootBuffer& b = bound.buffers[i];
+    if (b.opaque || (b.type != descriptor_type::sampler && b.range.buffer.handle == 0)) {
+      *why = "compute root parameter " + std::to_string(i) + " set to what we cannot put back";
+      return false;
+    }
+  }
+  return true;
+}
+
 void RestoreCompute(ID3D12GraphicsCommandList* list, const Bound& bound) {
   list->SetComputeRootSignature(reinterpret_cast<ID3D12RootSignature*>(bound.layout.handle));
   for (UINT i = 0; i < bound.tables.size(); ++i)
-    if (bound.tables[i] != 0) list->SetComputeRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{bound.tables[i].handle});
+    if (bound.tables[i] != 0)
+      list->SetComputeRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{bound.tables[i].handle});
   for (UINT i = 0; i < bound.buffers.size(); ++i) {
     const RootBuffer& b = bound.buffers[i];
     const D3D12_GPU_VIRTUAL_ADDRESS address = Address(b.range);
@@ -339,8 +361,8 @@ void RestoreCompute(ID3D12GraphicsCommandList* list, const Bound& bound) {
 }
 
 void RestoreGraphics(ID3D12GraphicsCommandList* list, const Bound& bound, ID3D12RootSignature* override_root) {
-  list->SetGraphicsRootSignature(override_root != nullptr ? override_root
-                                                          : reinterpret_cast<ID3D12RootSignature*>(bound.layout.handle));
+  list->SetGraphicsRootSignature(
+      override_root != nullptr ? override_root : reinterpret_cast<ID3D12RootSignature*>(bound.layout.handle));
   for (UINT i = 0; i < bound.tables.size(); ++i)
     if (bound.tables[i] != 0)
       list->SetGraphicsRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{bound.tables[i].handle});
@@ -354,7 +376,8 @@ void RestoreGraphics(ID3D12GraphicsCommandList* list, const Bound& bound, ID3D12
   }
   for (UINT i = 0; i < bound.constants.size(); ++i)
     if (!bound.constants[i].empty())
-      list->SetGraphicsRoot32BitConstants(i, static_cast<UINT>(bound.constants[i].size()), bound.constants[i].data(), 0);
+      list->SetGraphicsRoot32BitConstants(i, static_cast<UINT>(bound.constants[i].size()), bound.constants[i].data(),
+                                          0);
 }
 
 ID3D12DescriptorHeap* HeapOf(device* dev, uint64_t gpu_handle) {

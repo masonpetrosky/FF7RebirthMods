@@ -17,8 +17,8 @@
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include <windows.h>
 #include <d3d12.h>
+#include <windows.h>
 
 #define ImTextureID ImU64
 #include <imgui.h>
@@ -57,6 +57,7 @@ using namespace reshade::api;
 // The camera cuts' calls for Ray Tracing (dlss_probe.cpp; common/links.hpp).
 extern "C" unsigned long long FF7NM_CameraCuts();
 extern "C" bool FF7NM_InCameraCut();
+extern "C" void FF7NM_TestCut();  // ray_reconstruction.cpp
 
 namespace {
 
@@ -67,7 +68,8 @@ const char* const kViewVariables[5] = {"View_TemporalAAJitter", "View_TemporalAA
                                        "View_PreExposure", "View_TemporalSamplerBias"};
 // Ray Reconstruction's view matrices, looked up separately: a shader without them keeps the values above.
 // WorldToView = Translation(PreViewTranslation) * TranslatedWorldToView (Unreal's GetViewMatrix()), and ViewToClipNoAA
-// is the unjittered projection matrix (Unreal's GetProjectionNoAAMatrix()), matching NVIDIA's official UE DLSS-RR plugin.
+// is the unjittered projection matrix (Unreal's GetProjectionNoAAMatrix()), matching NVIDIA's official UE DLSS-RR
+// plugin.
 const char* const kViewMatrices[3] = {"View_TranslatedWorldToView", "View_ViewToClipNoAA", "View_PreViewTranslation"};
 constexpr char kPreviousBones[] = "PreviousBoneMatrices";
 
@@ -304,10 +306,9 @@ void EndUiAlphaDispatch(void* cmd_buf, void* unwrapped_cmd) {
       logged_restore = true;
       char msg[240];
       snprintf(msg, sizeof(msg),
-               "[DLSS-FG] RestoreCmdList: in=%p raw=%p matched=%d srv=%p smp=%p gfx_rs=%p cmp_rs=%p pso=%p",
-               cmd_buf, unwrapped_cmd, (data && data->native_list == unwrapped_cmd) ? 1 : 0,
-               static_cast<void*>(srv_h), static_cast<void*>(smp_h),
-               data ? reinterpret_cast<void*>(data->gfx.layout.handle) : nullptr,
+               "[DLSS-FG] RestoreCmdList: in=%p raw=%p matched=%d srv=%p smp=%p gfx_rs=%p cmp_rs=%p pso=%p", cmd_buf,
+               unwrapped_cmd, (data && data->native_list == unwrapped_cmd) ? 1 : 0, static_cast<void*>(srv_h),
+               static_cast<void*>(smp_h), data ? reinterpret_cast<void*>(data->gfx.layout.handle) : nullptr,
                data ? reinterpret_cast<void*>(data->cmp.layout.handle) : nullptr,
                data ? static_cast<void*>(data->last_pso) : nullptr);
       g_part.Log(reshade::log::level::info, msg);
@@ -329,9 +330,12 @@ void EndUiAlphaDispatch(void* cmd_buf, void* unwrapped_cmd) {
         for (UINT i = 0; i < data->gfx.buffers.size(); ++i) {
           const D3D12_GPU_VIRTUAL_ADDRESS va = BufferGpuVa(data->gfx.buffers[i].range);
           if (va == 0) continue;
-          if (data->gfx.buffers[i].type == descriptor_type::constant_buffer) list->SetGraphicsRootConstantBufferView(i, va);
-          else if (data->gfx.buffers[i].type == descriptor_type::buffer_shader_resource_view) list->SetGraphicsRootShaderResourceView(i, va);
-          else if (data->gfx.buffers[i].type == descriptor_type::buffer_unordered_access_view) list->SetGraphicsRootUnorderedAccessView(i, va);
+          if (data->gfx.buffers[i].type == descriptor_type::constant_buffer)
+            list->SetGraphicsRootConstantBufferView(i, va);
+          else if (data->gfx.buffers[i].type == descriptor_type::buffer_shader_resource_view)
+            list->SetGraphicsRootShaderResourceView(i, va);
+          else if (data->gfx.buffers[i].type == descriptor_type::buffer_unordered_access_view)
+            list->SetGraphicsRootUnorderedAccessView(i, va);
         }
         for (UINT i = 0; i < data->gfx.constants.size(); ++i)
           if (!data->gfx.constants[i].empty())
@@ -346,9 +350,12 @@ void EndUiAlphaDispatch(void* cmd_buf, void* unwrapped_cmd) {
         for (UINT i = 0; i < data->cmp.buffers.size(); ++i) {
           const D3D12_GPU_VIRTUAL_ADDRESS va = BufferGpuVa(data->cmp.buffers[i].range);
           if (va == 0) continue;
-          if (data->cmp.buffers[i].type == descriptor_type::constant_buffer) list->SetComputeRootConstantBufferView(i, va);
-          else if (data->cmp.buffers[i].type == descriptor_type::buffer_shader_resource_view) list->SetComputeRootShaderResourceView(i, va);
-          else if (data->cmp.buffers[i].type == descriptor_type::buffer_unordered_access_view) list->SetComputeRootUnorderedAccessView(i, va);
+          if (data->cmp.buffers[i].type == descriptor_type::constant_buffer)
+            list->SetComputeRootConstantBufferView(i, va);
+          else if (data->cmp.buffers[i].type == descriptor_type::buffer_shader_resource_view)
+            list->SetComputeRootShaderResourceView(i, va);
+          else if (data->cmp.buffers[i].type == descriptor_type::buffer_unordered_access_view)
+            list->SetComputeRootUnorderedAccessView(i, va);
         }
         for (UINT i = 0; i < data->cmp.constants.size(); ++i)
           if (!data->cmp.constants[i].empty())
@@ -473,8 +480,8 @@ void ApplyJitter() {
 // The game's materials sample every texture through one shared anisotropic sampler with the bias in
 // View.TemporalSamplerBias.y (r.MipMapLODBias does not reach them). Its jitter setup fills TemporalSamplerBias with
 // (scale, log2(scale), scale, log2(scale)), scale = render width / output width: -1 in DLSS Performance mode, where
-// NVIDIA's DLSS guide (3.5) asks for log2(scale) - 1. The add-on sends the four stores (rbx = the view) to a routine that
-// adds the extra bias to .y and .w when the game's own value is negative, i.e. while the image is upscaled. The
+// NVIDIA's DLSS guide (3.5) asks for log2(scale) - 1. The add-on sends the four stores (rbx = the view) to a routine
+// that adds the extra bias to .y and .w when the game's own value is negative, i.e. while the image is upscaled. The
 // routine (texture_bias_code.hpp) reads the extra bias from memory every frame, so changing it applies from the next
 // frame.
 namespace bias = npcmotion::texture_bias;
@@ -500,8 +507,8 @@ bool RedirectBiasStores() {
   uint8_t* const site = match + bias::kPatchOffset;
   // The routine's page and the constant's page. Never freed: a thread could still be in the routine when the stores
   // are put back at unload.
-  auto* const routine = static_cast<uint8_t*>(
-      VirtualAlloc(nullptr, 2 * bias::kConstantOffset, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  auto* const routine =
+      static_cast<uint8_t*>(VirtualAlloc(nullptr, 2 * bias::kConstantOffset, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
   if (routine == nullptr) return false;
   memcpy(routine, bias::kRoutine, sizeof(bias::kRoutine));
   const uint64_t back = reinterpret_cast<uint64_t>(site + bias::kPatchSize);
@@ -670,6 +677,7 @@ std::optional<SkinRegisters> InspectVertexShader(const shader_desc& vs) {
   std::optional<SkinRegisters> result;
   // The resource names are in the DXIL metadata, so most shaders are ruled out without reflection.
   if (Contains(vs.code, vs.code_size, kPreviousBones)) {
+    const ff7r::Dxc::Scope shared_parse;  // the three questions below: one parse of the shader by dxcompiler
     SkinRegisters regs;
     if (g_reflection.FindPair(vs.code, vs.code_size, kCurrentBones, kPreviousBones, &regs.current, &regs.previous)) {
       regs.has_view = g_reflection.FindConstants(vs.code, vs.code_size, "View", kViewVariables,
@@ -680,9 +688,7 @@ std::optional<SkinRegisters> InspectVertexShader(const shader_desc& vs) {
                                                      std::size(kViewMatrices), &matrices, regs.matrix_offsets) &&
                           matrices.reg == regs.view.reg && matrices.space == regs.view.space;
       result = regs;
-    }
-    else
-      ++g_reflection_failures;
+    } else ++g_reflection_failures;
   }
   std::lock_guard lock(g_shaders_mutex);
   g_shaders.emplace(hash, result);
@@ -899,11 +905,11 @@ void CaptureViewValues(device* dev, const ff7r::Layouts& layouts, const CommandL
     memcpy(tw2v, bytes + matrices[0] - first, sizeof(tw2v));
     memcpy(values.view_to_clip, bytes + matrices[1] - first, sizeof(values.view_to_clip));
     memcpy(pre, bytes + matrices[2] - first, sizeof(pre));
-    // Row-major, left-multiplication: [p_world, 1] * WorldToView = [p_world + PreViewTranslation, 1] * TranslatedWorldToView.
+    // Row-major, left-multiplication: [p_world, 1] * WorldToView = [p_world + PreViewTranslation, 1] *
+    // TranslatedWorldToView.
     memcpy(values.world_to_view, tw2v, sizeof(tw2v));
     for (int c = 0; c < 3; ++c) {
-      values.world_to_view[12 + c] =
-          tw2v[12 + c] + pre[0] * tw2v[0 + c] + pre[1] * tw2v[4 + c] + pre[2] * tw2v[8 + c];
+      values.world_to_view[12 + c] = tw2v[12 + c] + pre[0] * tw2v[0 + c] + pre[1] * tw2v[4 + c] + pre[2] * tw2v[8 + c];
     }
     values.world_to_view[15] = 1.0f;
     values.has_matrices = true;
@@ -981,7 +987,7 @@ void FixDraw(command_list* cmd_list) {
   }
   ++g_fixed;
   if (!g_enabled) return;
-  const descriptor_table_update update = {data->tables[previous_slot.param], previous_slot.binding, 0, 1,
+  const descriptor_table_update update = {data->tables[previous_slot.param],     previous_slot.binding, 0, 1,
                                           descriptor_type::shader_resource_view, &current_view};
   dev->update_descriptor_tables(1, &update);
 }
@@ -1101,7 +1107,7 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
   static bool rr_down = false, rr_guide_down = false;
   if (KeyPressed(g_rr_key, rr_down) && npcmotion::dlss_probe::enabled())
     npcmotion::rr::SetWanted(!npcmotion::rr::wanted());
-  if (KeyPressed(g_rr_guide_key, rr_guide_down)) npcmotion::rr::SetGuideView((npcmotion::rr::guide_view() + 1) % 6);
+  if (KeyPressed(g_rr_guide_key, rr_guide_down)) npcmotion::rr::SetGuideView((npcmotion::rr::guide_view() + 1) % 7);
   static bool rr_transparency_down = false;
   if (KeyPressed(g_rr_transparency_key, rr_transparency_down))
     npcmotion::rr::SetTransparencyGuide(!npcmotion::rr::transparency_guide());
@@ -1173,8 +1179,9 @@ void OnOverlay(effect_runtime*) {
   ImGui::Text("Skinned pipelines with previous bones: %zu", pipelines);
   ImGui::Text("Animation budget: %s (AnimationBudget in the ini, applies at the next start)", g_budget_status.c_str());
   ImGui::Text("Dynamic resolution limits in the graphics options: %s", g_menu_status.c_str());
-  ImGui::SetItemTooltip("BalancedStep in the ini adds 58%% at startup. Setting both limits to 58%% gives DLSS Balanced\n"
-                        "(1/1.7 of the output size per axis).");
+  ImGui::SetItemTooltip(
+      "BalancedStep in the ini adds 58%% at startup. Setting both limits to 58%% gives DLSS Balanced\n"
+      "(1/1.7 of the output size per axis).");
   if (!g_reflection.initialized()) ImGui::Text("Not working: %s", g_reflection_error.c_str());
   if (g_jitter_phases > 0 && g_taa_samples != nullptr) {
     bool on = g_jitter_on;
@@ -1186,14 +1193,16 @@ void OnOverlay(effect_runtime*) {
   if (g_bias_value != nullptr) {
     bool on = g_mip_bias_on;
     if (ImGui::Checkbox("Extra texture mip bias for DLSS", &on)) SetMipBias(on);
-    ImGui::SetItemTooltip("The game samples textures with a bias of log2(render width / output width), -1 in\n"
-                          "Performance mode. NVIDIA's DLSS guide asks for one level more (-1 here).");
+    ImGui::SetItemTooltip(
+        "The game samples textures with a bias of log2(render width / output width), -1 in\n"
+        "Performance mode. NVIDIA's DLSS guide asks for one level more (-1 here).");
     static float pending = NAN;
     if (std::isnan(pending)) pending = g_extra_mip_bias;
     ImGui::SliderFloat("Extra mip bias", &pending, -2.0f, 0.0f, "%.2f");
     const bool edited = ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::SetItemTooltip("Saved as ExtraMipBias in the ini. At 0 the add-on leaves the game's code alone from the\n"
-                          "next start, and these controls are not shown.");
+    ImGui::SetItemTooltip(
+        "Saved as ExtraMipBias in the ini. At 0 the add-on leaves the game's code alone from the\n"
+        "next start, and these controls are not shown.");
     if (edited) {
       g_extra_mip_bias = pending;
       g_part.WriteIniFloat(L"ExtraMipBias", pending);
@@ -1206,12 +1215,14 @@ void OnOverlay(effect_runtime*) {
   if (npcmotion::dlss_probe::enabled()) {
     bool pass = npcmotion::dlss_probe::pass_pre_exposure();
     if (ImGui::Checkbox("Pass the engine's pre-exposure to DLSS", &pass)) SetPassPreExposure(pass);
-    ImGui::SetItemTooltip("The game tells DLSS 1 although Unreal scales the scene colour by View.PreExposure.\n"
-                          "NVIDIA's DLSS guide: a pre-exposure must be passed at every evaluation.");
+    ImGui::SetItemTooltip(
+        "The game tells DLSS 1 although Unreal scales the scene colour by View.PreExposure.\n"
+        "NVIDIA's DLSS guide: a pre-exposure must be passed at every evaluation.");
     if (g_pre_exposure_key != 0) ImGui::Text("Pre-exposure toggle key: virtual-key %d", g_pre_exposure_key);
     ImGui::Text("DLSS: %s", npcmotion::dlss_probe::Mode().c_str());
-    ImGui::SetItemTooltip("The mode is NVIDIA's quality mode the game created DLSS with; the game picks it from the\n"
-                          "render scale (from 0.58 Balanced, from 0.66 Quality).");
+    ImGui::SetItemTooltip(
+        "The mode is NVIDIA's quality mode the game created DLSS with; the game picks it from the\n"
+        "render scale (from 0.58 Balanced, from 0.66 Quality).");
     ImGui::Text("DLSS hooks: %s", npcmotion::dlss_probe::Status().c_str());
     if (npcmotion::dlss_probe::logging() && ImGui::Button("Log the next 120 DLSS evaluations"))
       npcmotion::dlss_probe::Arm(120);
@@ -1219,14 +1230,15 @@ void OnOverlay(effect_runtime*) {
     ImGui::Spacing();
     bool rr = npcmotion::rr::wanted();
     if (ImGui::Checkbox("DLSS Ray Reconstruction instead of super resolution", &rr)) npcmotion::rr::SetWanted(rr);
-    ImGui::SetItemTooltip("NVIDIA's denoising DLSS, with guides from the game's G-buffer: the random per-pixel noise of\n"
-                          "screen-space effects (Shader Injector's SSGI and reflections) is denoised instead of\n"
-                          "upscaled. For this session; RayReconstruction in the ini sets the start.");
+    ImGui::SetItemTooltip(
+        "NVIDIA's denoising DLSS, with guides from the game's G-buffer: the random per-pixel noise of\n"
+        "screen-space effects (Shader Injector's SSGI and reflections) is denoised instead of\n"
+        "upscaled. For this session; RayReconstruction in the ini sets the start.");
     ImGui::TextWrapped("Ray Reconstruction: %s", npcmotion::rr::Status().c_str());
     if (g_rr_key != 0) ImGui::Text("Ray Reconstruction toggle key: virtual-key %d", g_rr_key);
     int guide = npcmotion::rr::guide_view();
     if (ImGui::Combo("Show a guide (development)", &guide,
-                     "Off\0Diffuse albedo\0Specular albedo\0Normals\0Roughness\0Transparency\0"))
+                     "Off\0Diffuse albedo\0Specular albedo\0Normals\0Roughness\0Transparency\0Subsurface\0"))
       npcmotion::rr::SetGuideView(guide);
   }
   ImGui::Spacing();
@@ -1235,15 +1247,17 @@ void OnOverlay(effect_runtime*) {
     npcmotion::dlss_fg::SetPresetB(fg_preset_b);
     g_part.WriteIniInt(L"DlssFgPresetB", fg_preset_b ? 1 : 0);
   }
-  ImGui::SetItemTooltip("Sets sl::DLSSGOptions::enableUserInterfaceRecomposition = eTrue so DLSS Frame Generation\n"
-                        "interpolates HUDless scene and UI separately (requires Streamline 2.11+ & nvngx_dlssg 310.5+).");
+  ImGui::SetItemTooltip(
+      "Sets sl::DLSSGOptions::enableUserInterfaceRecomposition = eTrue so DLSS Frame Generation\n"
+      "interpolates HUDless scene and UI separately (requires Streamline 2.11+ & nvngx_dlssg 310.5+).");
   bool fg_hdr_alpha = npcmotion::dlss_fg::hdr_ui_alpha();
   if (ImGui::Checkbox("HDR 8-bit UIAlpha extraction (fixes pause flicker)", &fg_hdr_alpha)) {
     npcmotion::dlss_fg::SetHdrUiAlpha(fg_hdr_alpha);
     g_part.WriteIniInt(L"DlssFgHdrUiAlpha", fg_hdr_alpha ? 1 : 0);
   }
-  ImGui::SetItemTooltip("Extracts full 8-bit UI opacity from Slate's CompositeSDRTexture into R8_UNORM UIAlpha(69),\n"
-                        "replacing FF7 Rebirth's 2-bit R10G10B10A2 alpha that causes brightness strobing on pause menus.");
+  ImGui::SetItemTooltip(
+      "Extracts full 8-bit UI opacity from Slate's CompositeSDRTexture into R8_UNORM UIAlpha(69),\n"
+      "replacing FF7 Rebirth's 2-bit R10G10B10A2 alpha that causes brightness strobing on pause menus.");
   ImGui::TextWrapped("DLSS-FG: %s", npcmotion::dlss_fg::Status().c_str());
 
   if (g_reflection_failures != 0)
@@ -1277,6 +1291,7 @@ void Initialize() {
   npcmotion::rr::SetGuideView(g_part.ReadIniInt(L"RayReconstructionGuide", 0));
   npcmotion::rr::SetKeepView(g_part.ReadIniInt(L"RayReconstructionKeepView", 1) != 0);
   npcmotion::rr::SetTransparencyGuide(g_part.ReadIniInt(L"RayReconstructionTransparencyGuide", 1) != 0);
+  npcmotion::rr::SetSubsurfaceGuide(g_part.ReadIniInt(L"RayReconstructionSubsurfaceGuide", 1) != 0);
   g_rr_transparency_key = g_part.ReadIniInt(L"RayReconstructionTransparencyGuideKey", 0);
   {
     std::string preset;
@@ -1295,8 +1310,7 @@ void Initialize() {
   if (g_reflection.Initialize(dll_dirs, std::size(dll_dirs), &g_reflection_error))
     g_part.Log(reshade::log::level::info,
                "Using " + g_reflection.path().string() + (g_enabled ? "; fix on." : "; fix off."));
-  else
-    g_part.Log(reshade::log::level::error, "Not working: " + g_reflection_error);
+  else g_part.Log(reshade::log::level::error, "Not working: " + g_reflection_error);
 }
 
 void Load(HMODULE) {
@@ -1342,6 +1356,7 @@ void Unloaded(bool process_ending) {
 void Link() {
   ff7r::links::CameraCuts().fn = &FF7NM_CameraCuts;
   ff7r::links::InCameraCut().fn = &FF7NM_InCameraCut;
+  ff7r::links::TestCut().fn = &FF7NM_TestCut;
 }
 
 }  // namespace

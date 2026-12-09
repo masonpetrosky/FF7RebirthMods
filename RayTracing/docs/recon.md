@@ -22,6 +22,13 @@ Evergreen renderer findings from RenderDoc captures and DXIL analysis. Chronolog
 - The game's lights (2026-11-22, captures 8775, 7739 and 10115)
 - The game's light shaders (2026-12-07, captures 9367, 8760 and 8775)
 - NVIDIA's Ray Reconstruction guide against our inputs (2026-11-27)
+- A frame with no world in it: a Queen's Blood match (2026-12-08)
+- A camera ray as the game shows along it (2026-12-09)
+- The subsurface pass and Ray Reconstruction (2026-12-09, capture 8760)
+- Camera cuts (2026-12-09)
+- Characters' glossy parts while they move: the hold (2026-12-09)
+- Lamps that come into view (2026-12-09)
+- Frame-time spikes while running (2026-12-09)
 
 ## No ray tracing in the game (2026-11-08)
 
@@ -628,3 +635,184 @@ into `third_party/dlss/doc`. The programming guide's sections the RR guide sends
 the mip bias, scene transitions, biasing the current frame) are the game's own DLSS integration, which NPC Motion
 passes on (its InReset, jitter, motion vector scales); its current-frame bias mask is marked not for the latest
 models. Nothing there changes the above.
+
+## A frame with no world in it: a Queen's Blood match (2026-12-08)
+
+The user's note: "Our lighting flickers in and out during Queen's blood." What a match's frames are, and what went
+wrong in each way:
+- **No environment for minutes, the lighting goes on.** The game stops drawing the world but keeps its light draws.
+  Our scenes placed the environment by the address of the base pass's `$Globals` (`MassiveEnvironmentOrigin`, its
+  first row): single-frame memory, written over once the world is not drawn, so the scenery landed anywhere, in some
+  frames in front of the camera, and the whole frame flickered between our lighting and the game's. Now the origin is
+  read on the CPU at the base pass (`AtBaseDispatch`), and a scene holds the environment only while the game draws it
+  (`kEnvironmentPresents`).
+- **One command list a frame.** The game records a pass of fewer than 64 draws in the list it is in; a match's
+  characters, props and lighting are one list, so its draws were not yet kept when its light draw built the scene.
+  `KeepDraws(at_light)` stages the list's own draws of that view at the light draw.
+- **Mesh pass surveys replayed too late (a GPU fault).** The game fills a view's work lists, counts and offsets with
+  compute dispatches, a frame's shadow batches all into the same buffers (8775: twelve fills of one work list).
+  Replayed at the list's close, an earlier batch's tables were read with the last batch's work list and the GPU
+  faulted on what its entries named (lists of 8 and 18 shadow batches). `ReplayKept` now runs before any compute
+  dispatch of the game's in a list with kept mesh dispatches; `gpu_crash`'s markers name the step.
+- **The exit "crash".** Every exit of a session that had written a check image was recorded as the game crashing in
+  our add-on (0xc0000409 in abort, 2026-12-04 to 2026-12-09): at the process's end Windows has ended our thread, the
+  `std::thread` reached its destructor attached. `Abandon` detaches it (`../common/background.hpp` likewise).
+
+## A camera ray as the game shows along it (2026-12-09)
+
+The user's note: "It happens while just being in the world too." The fit judgement (`scene_fit.hlsl`: a 64 x 36 grid
+of camera rays against the scene depth) leaves a frame to the game's lighting when our scene has too much nearer than
+the game shows (15% of the points); our histories begin again afterwards, so one such frame is a flash and a moment of
+sparkle. Nearer than the scene depth our scene may rightly hold what the game does not show, and each of these was
+judged a fault of ours until this session (`scene_rays.hlsli`, `TraceSceneAsSeen`; its users: the fit, the depth
+check's "as seen" count, `TraceCameraTo`):
+- **The game's near plane, 10 cm in play** (`Unproject(0, 1)`: reverse Z, device depth 1). Its rasterizer clips what
+  is nearer; our rays started at 1 cm. On a run through the ship's hall the camera brushes a palm's fronds (group
+  `28946a0a3d846081`'s instance 60): for one frame 1,722 of 2,238 points met a frond 4-10 cm from the camera where
+  the game shows 3.6-7.8 m, twice within 80 ms, in every run of the route. The ray now starts at the near plane.
+- **Cut-out surfaces.** Our cut-outs are a 1-bit mask of at most 512 x 512 over the decoded mesh, not the game's to
+  the texel: in the frames before those drops (the palm 0.3-2 m away) 187-271 of ~2,240 points were nearer, every one
+  on a cut-out surface, none on an opaque front. Nearer than the scene depth a cut-out surface is passed from either
+  side, however many.
+- **Faces the rasterizer culls** (one-sided back faces, up to `kCulledFaces` = 8) and **characters and props** (the
+  game fades or hides what stands around its camera: on the ship's deck the camera swung into a parasol's canopy,
+  which the game stops showing while it goes on drawing it; our rays met it on 93% of the view and the frame stayed
+  with the game's light for as long as the camera stood there).
+What stays in the way is an opaque front face of the environment beyond the near plane: scenery of another place.
+In game after the change: the route's two runs judged to fit 2,698 and 2,710 times, not to 0 (before: one or two
+drops a run). At a drop the manager now writes one note ("The view of frame N stopped fitting ... R rows name
+instance I (group G's K, drawn where ours fit / never drawn ...), met X cm from the camera where the game shows Y
+cm"): read it first; this cause took three test builds to find without it. Test: `fit_seen`.
+
+## The subsurface pass and Ray Reconstruction (2026-12-09, capture 8760)
+
+The user's note: "Noisy on people's skin, more so on camera cuts but even just normally too."
+- **The pass** (8760: the setup 36221 and two blurs 36238, 36246 at half resolution, compute; the recombine draw
+  36259) reads the scene colour as the lights left it, where subsurface pixels (shading models 3, 5 and 9 in G-buffer
+  B's alpha) hold their diffuse light without the base colour and its luminance in alpha, and writes
+  `(D + w tint (blurred - D)) base + S`, D = f rgb the diffuse light, S = (1 - f) rgb the specular, f = alpha /
+  luminance(rgb); every other pixel is copied. Checked on 8760's draw: within 0.2% on nine pixels in ten (the rest:
+  the blur's fade by depth).
+- **Why skin was noisy.** The pass comes before Ray Reconstruction. Our traced light is one sample's noise a pixel,
+  which RR takes out; blurred at half resolution it reaches RR as soft blotches a few pixels wide, which it cannot
+  tell from the picture without many frames of history, and a cut's first frames have none. Filmed at a cut made on
+  demand (the blotch on Cloud's skin: the RMS of a 9 x 9 mean's difference from the settled picture, PQ x 1000, in
+  the cut's frame and the three after): 2.41, 1.59, 0.66, 0.39 with the build the user played, the game's own
+  lighting 0.44, 0.29, 0.24, 0.19; for the skin's brightness (ours is the brighter there) 36-39 thousandths of its
+  level at the cut against the game's 8.7.
+- **What we do.** (1) RR's subsurface guide (NVIDIA's guide, 3.4.12): luminance(colour after the pass - before),
+  made right after the recombine draw on the draw's own descriptors (`src/sss_guide.*`) and handed to NPC Motion
+  (`../common/links.hpp`; its `RayReconstructionSubsurfaceGuide`). (2) Subsurface pixels take twice the rays from
+  quality 1 (8 for 4; 0.06 ms here), eight times in a cut's first frame and four in its second
+  (`probes::SubsurfaceRaysShift`). (3) A pixel's rays, and every aligned 2 x 2, 4 x 4, ... block's together, are
+  one net (`surface_rays.hlsli`; Ahmed and Wonka 2020): the blur averages neighbours that do not draw alike.
+  After, all three: 0.66, 0.44, 0.27, 0.20; for its brightness 10.4, 7.1, 4.3, 3.2 thousandths against the game's
+  8.7, 6.4, 5.6, 5.6; settled 0.11-0.15 against 0.11-0.16. Each part at the cut's frame: the guide alone 2.41 ->
+  1.53, with the net 1.17, eight rays 1.04, 32 in the cut's first frame 0.66 (RR's answer to a first frame's noise
+  is not linear in it; offline skin's noise a pixel falls as 1/N with the net: sd/mean 0.20, 0.11, 0.058, 0.032 at
+  4, 8, 16, 32 rays on 8760).
+- **Tools:** `tools/cut_noise.py` and `tools/still_noise.py` (films; a cut on demand is the capture toggle
+  `cut=N`), the `sss_guide` test, `probes_test --rr-frames`' `--pt-since-cut` and `--rr-cut-at`
+  (`docs/rr-offline.md`).
+
+## Camera cuts (2026-12-09)
+
+`View_CameraCut` (a float at 2812 of the View; `view_layout.h`) is not 0 in the first frame after a cut, read on the
+CPU at SampleGI's dispatch. It does not tell of every cut: none at the load into the world. So a cut's first frame is
+also one whose camera jumped (`CameraJumped`: more than 250 cm, more than 45 degrees, more than 100 cm with 15
+degrees, or the projection's scale by more than 12%); a fast flick of the mouse can pass for one, at no harm. The
+game's reset of its DLSS, which is RR's, is known only after the frame (NPC Motion's `FF7NM_InCameraCut`): a frame
+that follows one unseen counts as a cut's second. `FramesSinceCut` gives the count to the subsurface rays, the lamps
+(`KeptList::NewView`) and the reflections' hold (`fresh`); the log counts each kind ("Camera cuts' first frames").
+
+## Characters' glossy parts while they move: the hold (2026-12-09)
+
+The user's note: "Some sparkly noise on Cloud's sword."
+- **Cause.** Path tracing traces the characters' glossy and metal parts all the way (`path_indirect.hlsl`,
+  PathIndirectSpec) at SampleGI's dispatch, where the game's motion vectors are not bound yet. That is build 56's
+  form: rare bright rays, which RR averages over its history on a part that holds still and cannot on one whose
+  reflection turns every frame (session 89's crumpled foil). Builds 57-59 cured it in the RR form (HeldMotion); the
+  path-traced form had lost that. The light is long-tailed (the ship's hall, the log's "Glossy light" line): 37% of
+  it in rays over 4 times their mean, 20% over 16 times, 7% over 64 times.
+- **The hold** (`reflections.hlsl`, ReflectHold; at the composite's dispatch before the resolve, where the motion
+  vectors are bound): where PathIndirectSpec marked a character's glossy pixel, the part's own motion blends the
+  pixel's sample into a mean kept for its surface, over the neighbours on that surface (9 x 9, then every other one
+  of 17 x 17) and over 16 frames, carried where the surface goes; from a hold of 0.5 the hit distance is 0, so RR
+  follows the part's own motion vectors. Not the cascades' light as in the RR form: a cosine-wide average is not the
+  lobe's, and at the bar it made Cloud's metal 2.4 times as bright as traced the moment he ran.
+- **Two things a mean needs here.** (1) A bound on the rare rays: a frame's three brightest count up to 8 times the
+  mean kept times the square root of the rays in it; in the hall that costs 2.4% of the light (3.7% at half the
+  bound). A first bound at 4 times the neighbours' mean took a window's light off the blade (held squares dark
+  beside traced ones). (2) A step with the light's level: 16 frames trail a light that changes within them (a blade
+  turned to a window was grey beside white traced squares for eight frames), so where the neighbours' mean without
+  the three brightest leaves the one kept by more than a quarter and three times its noise, the mean kept steps by
+  the difference, the same share up and down in light (a step by the ratio overshot on the way up and lost 3% of
+  the light running).
+- **How it was measured.** The paired squares film (`pt_debug` 4096 / 8192: the hold shown on every other 128 pixel
+  square, so every frame holds both forms on the same part in the same light; `tools/film.py --squares`), and the
+  light ledger (`GlossyMotionLog=1`: the means kept against the light traced; `tools/glossy_light.py`), both on
+  the first route after a game start. A film says nothing about light lost, a ledger nothing about lag: both.
+- **Results.** Offline (8760, RR's history reset every 2 frames, the stand-in for a part in motion): the metal's
+  grain 0.010 against 0.038 traced, blotches 0.008 against 0.029, specks 0.016% of pixels against 0.23%, the mean
+  0.0280 against 0.0283. In game (the hall, four runs and turns of 65 degrees a second, 1,536 frames, 25,600 marked
+  pixels a frame): the means hold 0.990 of the traced light, 0.91-1.10 in each second (64 frames), standing 1.018;
+  over the film's whole box specks over 0.05 PQ 1.137 a frame per 10,000 pixels held against 1.251 traced
+  (+0.114 +- 0.028), the grain +0.00029 +- 0.00003 PQ less; no grey squares beside white ones in a turn's first
+  0.75 s. The resolve pass 0.21 ms without the hold, 0.27 ms with it (offline).
+- **Left.** Through a fast turn the reflection on the blade trails by the mean's quarter second: 0.9-1.8 s into
+  the turn the film's held squares are smooth at a level between their traced neighbours' (one frame: 8.3-11.1
+  nits held, 2.5-12.7 traced along the blade) while the second's ledger line reads 0.92. In play there are no
+  squares to show it, only a softer, later reflection. The lever is a shorter mean where the light changes fast
+  (kHeldShare), at the price of the patches that 16 frames average away (0.028 of the light in patches with the
+  neighbours alone, 0.006 with the frames too).
+
+## Lamps that come into view (2026-12-09)
+
+The user's note: "Lighting noticeably pops in as I run around." A lamp new to our list came in over `fade_seconds`
+(build 47, against a pop where the game's draw distance switches one on). But most new lamps are not switched on:
+the view turned to them, and what they light should come into the picture lit. The first look down the ship's hall
+brought 214 lamps, and the hall's light with them, in over a second. The game draws a lamp while its own bound of it
+meets the view (for a spot the engine's stock sphere half-way down the cone); ours shrunk by half (`sure_share`) lies
+within that whatever the cone, so a lamp "surely in view" is one the game draws if it is on. Two rules by it
+(`lamps.hpp`): a new lamp that was not surely in the last update's view is there at once; a kept lamp the game does
+not draw has gone only if it is surely in view (before, a lamp at the picture's edge that the game had culled was
+dropped and came in anew at the next look). A new view (a cut) brings every lamp at once. Judged in films by each
+tile's luminance against the settled picture (`tools/tile_ratio.py`, with the game's own lighting as the control: its
+exposure adapts over the same second): tiles under 0.8 of their final light 0.1 s into the look, 13.3% before, 7.5%
+after. Test: `lamps`.
+
+## Frame-time spikes while running (2026-12-09)
+
+The user's note: "Frame time spikes when running around." The log's "Frame spikes" line (`frame_spikes.hpp`) counts
+the presents later than 1.6 times the median of the 31 before them and 3 ms more, each with our work in that frame;
+`tools/spike_lines.py` prints a run's lines as a table. Time them with an unfilmed run on the user's own ini: a film
+slows the game and writes to the disk, and the log's timestamps do not show a blocked write. Two causes were ours:
+- **Log lines and settings writes from render callbacks.** ReShade writes each line through to the disk before
+  `reshade::log::message` returns: 0.1 ms on an idle disk, 5-15 ms while the game streams (two "A lamp" lines 21 ms
+  in one SampleGI callback; the `LastSky` settings write 6 ms). Now posted to a background thread
+  (`../common/background.hpp`, `../docs/one-addon.md` step 4; `../tools/check_contracts.py` forbids direct writes).
+- **A new pipeline's shaders.** Each question to dxcompiler's reflection parses the container (0.7 ms on average, up
+  to 2 ms), two or three a new character's pipeline in our callback (2.3 ms each; NPC Motion's three on top), and
+  the game makes them in bursts as people come into view: 28 in ten seconds, 14 of them in one frame (33.4 ms of a
+  48.4 ms present). An answer depends on the container's bytes alone, and the game makes many pipelines of one shader:
+  answers and name searches are now remembered by the container's own digest, and a callback's questions about a new
+  shader share one parse (`../common/dxc.hpp`). The same route after: 66 pipelines 11 ms in all (16 parses), against
+  98 ms. Left as it is: the first sight of a shader, one parse and a search a name (0.03 ms each, eight passes over
+  the container). The line's "most in one present" shows what that still comes to: 8 pipelines of shaders not seen
+  before in one present, 7.8 ms in our callback (7.3 ms of it parses), and that present was not late. If it ever
+  is: the answers kept on disk by digest between sessions, or the draw pipelines' layouts read on another thread.
+What remained on the route then was two or three late presents of 2,700 (27-62 ms) "with nothing of ours in them".
+They were not the game's own to live with, and not all of them without us. A sampling of the game's threads' stacks
+in those frames (`../tools/cpu_sampler.cpp --watch`, `../tools/cpu_hitches.py --waits`) named two causes, and the
+Streaming Fix part ends both (`../StreamingFix/docs/recon.md` has the evidence and the engine's code):
+- **Running into a new area:** the engine keeps 5 of its 4 MB upload pages and creates the rest again at every burst
+  of streaming, about 90 a route, each a wait of 2-4 ms under a lock the RHI thread needs (`UploadPagesKept=64`).
+- **A turn of the camera:** another add-on's log line is written through to the disk inside a root signature's
+  creation, under the engine's root-signature lock, 13-32 ms while the game streams; our own lines, written by the
+  background thread, go to the same file and made that wait longer (5-15 ms without our add-on). `CachedLog=1`
+  sends ReShade's log through Windows' file cache while the part is loaded.
+The route (`../tools/route_ab.py`, three runs each by turns, median frame 18.5 ms): slowest frame 54.2, 40.1, 28.4 ms
+as the game and ReShade are, 27.9, 29.4, 29.9 ms with both; time in frames 10 ms or more over the median 162, 81,
+10 ms against 0, 21, 12 ms. Left: a frame of 29-31 ms at the end of the route's first turn in most runs (new root
+signatures and pipelines created, not read further), and our 210 "A lamp" lines a route, which cost nothing while
+the log is cached and would lengthen another add-on's write where it is not.

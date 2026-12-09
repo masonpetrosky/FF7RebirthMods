@@ -35,6 +35,9 @@ void SetWanted(bool on);
 // ini's RayReconstructionPreset; taken at the feature's next creation.
 void SetPreset(uint32_t preset);
 bool wanted();
+// For tests (FF7NM_TestCut, common/links.hpp): the next evaluation starts its history anew, as the first after a
+// camera cut of the game's does; the view kept for the pause menu is left as it is.
+void ResetHistory();
 // The ini's RayReconstructionKeepView (RayTracing/docs/plan.md, "The world's light kept through the menu"):
 // a camera cut keeps the view before it in a second feature, and a later cut back to its camera resumes its history
 // (the pause menu's close: the world as before the menu); off, one feature, its history reset at each cut.
@@ -45,6 +48,11 @@ void SetKeepView(bool on);
 // moving soft hair keeps its history; off, none is given.
 void SetTransparencyGuide(bool on);
 bool transparency_guide();
+// The ini's RayReconstructionSubsurfaceGuide (docs/ray-reconstruction.md, "The subsurface guide"): what the game's
+// subsurface pass changed at each pixel, from FF7RebirthRayTracing (its FF7RT_SubsurfaceGuide), given to Ray
+// Reconstruction as its screen-space subsurface scattering guide (NVIDIA's DLSS-RR Integration Guide, 3.4.12), so
+// that the noise that pass blurs into blotches on skin is denoised; off, none is given.
+void SetSubsurfaceGuide(bool on);
 // Development: shows one guide over DLSS's output (0 off, 1 diffuse albedo, 2 specular albedo, 3 normals, 4 roughness,
 // 5 the transparencies: where the colour and the colour before transparency differ).
 void SetGuideView(int guide);

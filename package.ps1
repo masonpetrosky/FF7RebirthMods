@@ -3,7 +3,7 @@
 # every part's shipped ini, each section with Load=1 added (Load=0 for a part not released yet: Ray Tracing).
 # The version defaults to the one in <Mod>\CMakeLists.txt.
 param(
-  [Parameter(Mandatory)][ValidateSet('Anisotropic', 'FrameLimit', 'NpcMotion', 'VegetationAndHairFix', 'Combined')]
+  [Parameter(Mandatory)][ValidateSet('Anisotropic', 'FrameLimit', 'NpcMotion', 'StreamingFix', 'VegetationAndHairFix', 'Combined')]
   [string]$Mod,
   [string]$Version = '')
 $ErrorActionPreference = 'Stop'
@@ -45,6 +45,7 @@ if ($combined) {
     FrameLimit = 'FrameLimit\config\FF7RebirthFrameLimit.ini'
     NpcMotion = 'NpcMotion\config\FF7RebirthNpcMotion.ini'
     RayTracing = 'RayTracing\FF7RebirthRayTracing.ini'
+    StreamingFix = 'StreamingFix\config\FF7RebirthStreamingFix.ini'
     VegetationAndHairFix = 'VegetationAndHairFix\config\FF7RebirthVegetationAndHairFix.ini'
   }
   # Parts in the add-on but off in the shipped ini (Load=0), and why: Ray Tracing until it is released

@@ -27,7 +27,14 @@ function Undo-Session {
   foreach ($h in $hooks) {
     $off = Join-Path $win64 "$h.rdc-off"
     if (Test-Path $off) {
-      if (Test-Path (Join-Path $win64 $h)) { throw "both $h and $h.rdc-off exist in $win64" }
+      $on = Join-Path $win64 $h
+      if (Test-Path $on) {
+        # SCSKiller's app puts its recorder back by itself once the game has closed: the same file twice.
+        if ((Get-FileHash $on).Hash -ne (Get-FileHash $off).Hash) { throw "both $h and $h.rdc-off exist in $win64 and differ" }
+        Remove-Item $off
+        Write-Host "$h was already back (the same bytes); the copy set aside is removed."
+        continue
+      }
       Rename-Item $off $h
       Write-Host "$h restored."
     }

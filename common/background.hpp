@@ -1,0 +1,144 @@
+// What must not hold up the game's threads, done by a thread of the add-on's own, in the order it was posted: our
+// parts' log lines (common/part.hpp, Part::Log) and their writes to the settings file while the game runs.
+// Why: ReShade writes each log line through to the disk before its call returns (its log is opened so that a crash
+// loses no line), and a settings write rewrites the file. On an idle disk that is 0.1 ms a line, and nobody saw it;
+// while the game streams what comes into view it is 5 to 15 ms a line, which is exactly when our parts log (a lamp or
+// a group of meshes seen for the first time). Measured 2026-12-09 for the player's "frame time spikes when running
+// around": the ray tracing's SampleGI callback took 10 to 30 ms in the frames that logged 2 to 13 new lamps, all of
+// it inside the log's calls, and the sky's level saved to the ini took 6 ms of a present.
+// The thread runs while a device lives (Start at its init, Stop at its destruction, counted: ReShade unloads its
+// add-ons right after the last device's destruction, and a thread must be gone before its code is). Without it a job
+// runs in the caller, as before: the lines of an add-on's load and unload.
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <system_error>
+#include <thread>
+#include <utility>
+
+namespace ff7r {
+
+class BackgroundQueue {
+ public:
+  using Job = std::function<void()>;
+
+  BackgroundQueue() = default;
+  BackgroundQueue(const BackgroundQueue&) = delete;
+  BackgroundQueue& operator=(const BackgroundQueue&) = delete;
+  // (A queue of the add-on's whole life is never destroyed: Background() below.)
+  ~BackgroundQueue() {
+    {
+      std::lock_guard lock(mutex_);
+      devices_ = devices_ != 0 ? 1 : 0;
+    }
+    Stop();
+  }
+
+  // `job` runs on the queue's thread after every job posted before it; in the caller, now, while no thread runs.
+  // Past kMost jobs waiting (a disk that has stopped answering) a job is dropped and counted.
+  void Post(Job job) {
+    if (running_.load(std::memory_order_acquire)) {
+      std::unique_lock lock(mutex_);
+      if (!stopping_) {
+        if (jobs_.size() < kMost) jobs_.push_back(std::move(job));
+        else ++dropped_;
+        lock.unlock();
+        wake_.notify_one();
+        return;
+      }
+    }
+    job();
+  }
+
+  // A device lives: the thread runs from the first one's Start to the last one's Stop.
+  void Start() {
+    std::lock_guard lock(mutex_);
+    if (devices_++ != 0) return;
+    stopping_ = false;
+    try {
+      thread_ = std::thread([this] { Run(); });
+    } catch (const std::system_error&) {
+      return;  // no thread to be had: jobs go on running in the caller
+    }
+    running_.store(true, std::memory_order_release);
+  }
+
+  // The last device's: every job posted is done and the thread has ended when it returns. Not under the loader's
+  // lock (a thread cannot end while another holds it).
+  void Stop() {
+    std::thread thread;
+    {
+      std::lock_guard lock(mutex_);
+      if (devices_ == 0 || --devices_ != 0) return;
+      running_.store(false, std::memory_order_release);
+      stopping_ = true;
+      thread = std::move(thread_);
+    }
+    wake_.notify_all();
+    if (thread.joinable()) thread.join();
+  }
+
+  // Every job posted before the call is done when it returns (a crash report's lines, before the process may die).
+  // Not from a job.
+  void Flush() {
+    if (!running_.load(std::memory_order_acquire)) return;
+    std::unique_lock lock(mutex_);
+    idle_.wait(lock, [&] { return (jobs_.empty() && !busy_) || stopping_; });
+  }
+
+  // At the process's end: Windows has ended the thread already, wherever it was, and nothing ran Stop (the game
+  // exits without destroying its device). From here on jobs run in the caller. No lock is taken, as the thread may
+  // have been ended holding it, and the std::thread is let go: reaching its destructor attached is std::terminate.
+  void Abandon() {
+    running_.store(false, std::memory_order_release);
+    if (thread_.joinable()) thread_.detach();
+  }
+
+  uint64_t dropped() {
+    std::lock_guard lock(mutex_);
+    return dropped_;
+  }
+
+ private:
+  static constexpr size_t kMost = 1 << 16;
+
+  void Run() {
+    std::deque<Job> batch;
+    for (;;) {
+      {
+        std::unique_lock lock(mutex_);
+        busy_ = false;
+        if (jobs_.empty()) idle_.notify_all();
+        wake_.wait(lock, [&] { return stopping_ || !jobs_.empty(); });
+        if (jobs_.empty()) return;  // stopping, and everything done
+        batch.swap(jobs_);
+        busy_ = true;
+      }
+      for (Job& job : batch) job();
+      batch.clear();
+    }
+  }
+
+  std::mutex mutex_;
+  std::condition_variable wake_, idle_;
+  std::deque<Job> jobs_;
+  std::thread thread_;
+  std::atomic<bool> running_{false};  // jobs are queued: from Start until Stop or Abandon
+  bool stopping_ = false, busy_ = false;
+  int devices_ = 0;
+  uint64_t dropped_ = 0;
+};
+
+// The add-on file's one queue. Never destroyed: at the process's end its thread is gone and its lock may be held.
+inline BackgroundQueue& Background() {
+  static BackgroundQueue* const queue = new BackgroundQueue;
+  return *queue;
+}
+
+}  // namespace ff7r

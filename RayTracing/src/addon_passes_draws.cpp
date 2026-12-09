@@ -138,6 +138,7 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
   const bool may_mask = l.uv_slot != 0xFF && l.mask.reg != 0xFF;
   const uint8_t caster = shadow && !may_mask ? kCastsBit : CasterFlags(r.section);
   r.shadow = shadow;
+  r.may_mask = may_mask;
   r.casts = shadow || (caster & kCastsBit) != 0;
   if (!g_manager.TakesDraw(r.casts, r.skinned)) {
     ++g_draws_noncasting_left_out;
@@ -274,6 +275,12 @@ bool OnDraw(command_list* cmd_list, uint32_t vertex_count, uint32_t instance_cou
                     [&] { list->DrawInstanced(vertex_count, instance_count, first_vertex, first_instance); }))
       return true;
   }
+  if (data->current.subsurface) {
+    auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+    if (AtSubsurfaceDraw(cmd_list, *data,
+                         [&] { list->DrawInstanced(vertex_count, instance_count, first_vertex, first_instance); }))
+      return true;
+  }
   const ff7rt::screen::DrawCall draw = {false, vertex_count, instance_count, first_vertex, 0, first_instance};
   bool suppress = false;
   AtLightingDraw(cmd_list, *data, draw, &suppress);
@@ -287,6 +294,13 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instan
   if (data->current.water) {
     auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
     if (AtWaterDraw(cmd_list, *data, [&] {
+          list->DrawIndexedInstanced(index_count, instance_count, first_index, vertex_offset, first_instance);
+        }))
+      return true;
+  }
+  if (data->current.subsurface) {
+    auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+    if (AtSubsurfaceDraw(cmd_list, *data, [&] {
           list->DrawIndexedInstanced(index_count, instance_count, first_index, vertex_offset, first_instance);
         }))
       return true;

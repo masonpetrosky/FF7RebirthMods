@@ -7,6 +7,8 @@
 // these offsets; the others, such as the shadow projections' vertex shaders, have no View).
 // SPDX-License-Identifier: MIT
 
+#include "view_layout.h"
+
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -16,7 +18,6 @@
 
 #include "dxil_names.hpp"
 #include "game_passes.hpp"
-#include "view_layout.h"
 
 int main(int argc, char** argv) {
   if (argc < 3) {
@@ -72,11 +73,11 @@ int main(int argc, char** argv) {
   const Case cases[] = {
       {"the base pass's mesh shader (11450)", "meshdispatch_f8775_11450/eid_11450/shader_Mesh.bin",
        ff7rt::kViewAllMembers, true, "BatchedMeshletsOffset0"},
-      {"the sun's light pixel shader (14481)", "lighting_f8775/eid_14481/shader_Pixel.bin", ff7rt::kViewAllMembers, true,
-       "DeferredLightUniforms"},
+      {"the sun's light pixel shader (14481)", "lighting_f8775/eid_14481/shader_Pixel.bin", ff7rt::kViewAllMembers,
+       true, "DeferredLightUniforms"},
       {"SampleGI's compute shader (14538), our ambient light's View", "composite_f8775/eid_14538/shader_Compute.bin",
-       ff7rt::kViewAllMembers | ff7rt::kViewPreExposure | ff7rt::kViewTranslatedWorldToClip, true,
-       "RWEnvironmentIrradianceBTexture"},
+       ff7rt::kViewAllMembers | ff7rt::kViewPreExposure | ff7rt::kViewTranslatedWorldToClip | ff7rt::kViewCameraCut,
+       true, "RWEnvironmentIrradianceBTexture"},
       {"a skinned draw's vertex shader (12361)", "vsdraws_f8775/eid_12361/shader_Vertex.bin", kDraw, true,
        "PreviousBoneMatrices"},
       {"a GPU scene draw's vertex shader (12347)", "vsdraws_f8775/eid_12347/shader_Vertex.bin", kDraw, true,
@@ -90,11 +91,16 @@ int main(int argc, char** argv) {
     const std::vector<char> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     std::string why;
     const bool what = code.empty() || c.name == nullptr || ff7rt::ContainsName(code.data(), code.size(), c.name);
-    const bool matches = !code.empty() && ff7rt::ViewLayoutMatches(reflection, code.data(), code.size(), c.members, &why);
+    const bool matches =
+        !code.empty() && ff7rt::ViewLayoutMatches(reflection, code.data(), code.size(), c.members, &why);
     const bool ok = !code.empty() && what && matches == c.expected;
     std::printf("%-6s %s: %s%s%s\n", ok ? "ok" : "WRONG", c.what,
-                code.empty() ? "no container" : !what ? "not that shader" : matches ? "every member at its offset" : "",
-                why.empty() ? "" : why.c_str(), matches == c.expected ? "" : (c.expected ? " (expected to match)" : " (expected not to)"));
+                code.empty() ? "no container"
+                : !what      ? "not that shader"
+                : matches    ? "every member at its offset"
+                             : "",
+                why.empty() ? "" : why.c_str(),
+                matches == c.expected ? "" : (c.expected ? " (expected to match)" : " (expected not to)"));
     if (!ok) ++failures;
   }
   std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "addon_passes_internal.hpp"
+#include "common/links.hpp"
 #include "compute.hpp"
 #include "gpu_crash.hpp"
 #include "scene_fit.hpp"
@@ -22,6 +23,84 @@ void NoteGiSkip(const std::string& why) {
 bool ComputeEntry(device* dev, const ff7r::Layouts& layouts, const CommandListData& data, const ff7r::Binding& b,
                   bool unordered_access, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
   return BoundEntry(dev, layouts, data.compute, shader_stage::compute, b, unordered_access, handle);
+}
+
+// Whether this view frame's camera is not the last one's moved on: further than anything travels in a frame, turned
+// further than a hand turns it, moved and turned at once, or with another field of view. A cut by the picture alone:
+// the game's own flag does not tell of every one (session 109: none at the load into the world). A fast flick of the
+// mouse can pass for one, at no harm (a frame or two of more rays on skin). Called once a view frame.
+bool CameraJumped(const CommandListData& data) {
+  struct Camera {
+    bool known = false;
+    float position[3] = {}, forward[3] = {};
+    float scale = 0;  // the projection's, across
+  };
+  static Camera last;
+  static std::mutex mutex;
+  if (!data.view_clip_valid) return false;
+  const float* m = data.view_clip;  // row vectors: clip = world * m, so .w's column is the camera's forward
+  Camera now;
+  now.known = true;
+  for (int a = 0; a < 3; ++a) {
+    now.position[a] = data.view_camera[a];
+    now.forward[a] = m[a * 4 + 3];
+  }
+  now.scale = std::sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
+  Camera before;
+  {
+    std::lock_guard lock(mutex);
+    before = last;
+    last = now;
+  }
+  if (!before.known) return true;
+  float d2 = 0, dot = 0, n2 = 0, b2 = 0;
+  for (int a = 0; a < 3; ++a) {
+    const float d = now.position[a] - before.position[a];
+    d2 += d * d;
+    dot += now.forward[a] * before.forward[a];
+    n2 += now.forward[a] * now.forward[a];
+    b2 += before.forward[a] * before.forward[a];
+  }
+  if (!std::isfinite(d2) || !std::isfinite(dot) || !(n2 > 0.0f) || !(b2 > 0.0f) || !(before.scale > 0.0f)) return false;
+  const float distance = std::sqrt(d2), cosine = dot / std::sqrt(n2 * b2), zoom = now.scale / before.scale;
+  constexpr float kCos45 = 0.70711f, kCos15 = 0.96593f;
+  return distance > 250.0f || cosine < kCos45 || (distance > 100.0f && cosine < kCos15) || zoom > 1.12f || zoom < 0.89f;
+}
+
+// The frames since the last camera cut, 0 in a cut's first frame (g_since_cut, addon_state.hpp): counted once a view
+// frame at SampleGI's dispatch. A cut's first frame is one the View's View_CameraCut calls so (where the pipeline's
+// reflection has it: gi_view_cut), one whose camera jumped (CameraJumped), or one on demand (tests). The game's reset
+// of its DLSS, which is Ray Reconstruction's, is known only after the frame (NPC Motion's FF7NM_InCameraCut): a frame
+// that follows one unseen here counts as a cut's second. 255 while the View cannot be read.
+uint32_t FramesSinceCut(CommandListData& data, const buffer_range& view) {
+  const uint32_t frame = data.view_frame;
+  if (frame == 0xFFFFFFFFu) return 255;
+  if (g_cut_frame.exchange(frame, std::memory_order_relaxed) == frame)
+    return g_since_cut.load(std::memory_order_relaxed);  // (the frame's second view)
+  bool cut = g_test_cut_ambient.exchange(false, std::memory_order_relaxed);
+  if (data.current.gi_view_cut) {
+    uint8_t bytes[FF7RT_VIEW_CAMERA_CUT + 4];
+    float flag = 0;
+    if (ReadUploaded(data, view, sizeof(bytes), bytes)) memcpy(&flag, bytes + FF7RT_VIEW_CAMERA_CUT, 4);
+    if (flag != 0.0f) {
+      cut = true;
+      ++g_view_cut_frames;
+    }
+  }
+  if (CameraJumped(data) && !cut) {  // (called every frame: it keeps the last camera)
+    cut = true;
+    ++g_jump_cut_frames;
+  }
+  uint32_t since = cut ? 0u : std::min(g_since_cut.load(std::memory_order_relaxed) + 1u, 255u);
+  if (since > 1) {
+    auto& reset = ff7r::links::InCameraCut();
+    if (reset.Find() == ff7r::links::Found::kYes && reset.fn()) {
+      since = 1;
+      ++g_late_cut_frames;
+    }
+  }
+  g_since_cut.store(since, std::memory_order_relaxed);
+  return since;
 }
 
 // Stage 5 (docs/plan.md, "Step 1 in game", "Step 2"): at SampleGI's dispatch, while our ambient light is on, the
@@ -145,13 +224,15 @@ void NoteDirectSkip(const std::string& why) {
 bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z) {
   ++g_sample_gi_dispatches;
   if (!g_gi_enabled || !GiOn() || !g_gi_ready || !data.usable) return false;
-  const Timer timer(kCbLight);
+  const Timer timer(kCbLight, kLightSampleGi);
+  GiStepClock steps;
   device* dev = cmd_list->get_device();
   const auto* layouts = ff7r::Layouts::Of(dev);
   std::string why;
   D3D12_GPU_DESCRIPTOR_HANDLE b = {}, depth = {}, gbuffer_a = {}, gbuffer_b = {};
   uint64_t view = 0;
   buffer_range view_range = {};
+  uint32_t since_cut = 255;  // FramesSinceCut
   SunLight sun;
   if (g_composite_clones.load(std::memory_order_relaxed) == 0) {
     why = "no composite patched, so nothing would take what our pass writes";
@@ -182,6 +263,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       why = "SampleGI's View is no root constant buffer seen";
     } else {
       ViewIdentityOf(data, data.compute.buffers[param].range);
+      since_cut = FramesSinceCut(data, data.compute.buffers[param].range);
       view_range = data.compute.buffers[param].range;
       view = Address(data.compute.buffers[param].range);
       if (data.sun_noted_in_list) {
@@ -206,9 +288,13 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   // The view's scene (usually the sun's draw built it in this list already), then our block.
   ff7rt::capture::Manager::SceneView scene;
   Mark(list, Marker::kSceneAtLight);
-  const bool ours = g_manager.AtGiPass(list, &data.work, view, data.view_key, &scene, &why);
+  steps.Done(kGiSetup);
+  const bool ours =
+      g_manager.AtGiPass(list, &data.work, view, data.view_key, &scene, &why, HeapOfCached(dev, data, depth.ptr));
+  steps.Done(kGiScene);
   if (ours) {
     JudgeFit(list, data, depth, view, scene);  // where our scene does not fit the view, the game's light stays
+    steps.Done(kGiFit);
     ff7rt::gi::LightInputs in;
     in.fit = ff7rt::scene_fit::Address();
     in.depth = depth;
@@ -256,7 +342,9 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     ff7rt::probes::Settings settings = g_probe_settings;
     D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, lamp_remap = 0;
     uint32_t lamp_count = 0, prev_lamp_count = 0;
-    UpdateLamps(data, view_range, &lamps, &lamp_count, &lamp_remap, &prev_lamp_count);
+    steps.Done(kGiProbes);
+    UpdateLamps(data, view_range, &lamps, &lamp_count, &lamp_remap, &prev_lamp_count, since_cut <= 1);
+    steps.Done(kGiLamps);
     const AmbientEngine engine = ActiveAmbientEngine();
     const uint32_t quality = g_ambient_quality.load(std::memory_order_relaxed);
     const bool bounce = g_bounce_cache.load(std::memory_order_relaxed) &&
@@ -278,6 +366,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       ff7rt::probes::RecordBounceCache(list, in);
     }
     g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiSample);
+    steps.Done(kGiProbes);
     const uint32_t rr_hits = quality >= kQualityUltra ? 2u : g_rr_hits.load(std::memory_order_relaxed);
     if (engine == AmbientEngine::kPathIndirect && Made(g_reflections_made, dev, width, height) &&
         ff7rt::reflections::Buffer() != nullptr) {
@@ -288,7 +377,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       ff7rt::probes::RecordPathIndirect(list, pixel_in, rr_hits, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(),
                                         with_floor, (g_rr_contact.load(std::memory_order_relaxed) & 1u) != 0,
                                         g_emissive_reflections.load(std::memory_order_relaxed),
-                                        g_emissive_k.load(std::memory_order_relaxed), true, quality);
+                                        g_emissive_k.load(std::memory_order_relaxed), true, quality,
+                                        g_pt_debug.load(std::memory_order_relaxed), since_cut);
       if (with_floor) {
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiFloor);
         ff7rt::probes::RecordFloor(list, pixel_in, false);
@@ -321,12 +411,23 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     } else {
       ff7rt::probes::RecordSample(list, in);
     }
+    steps.Done(kGiPixels);
     // Stage 6: our reflections' inputs kept for the composite's dispatch (AtComposite), where their passes run after
     // the game's SSR draw, whose bindings give the game's motion vectors.
     if (ReflectionsWanted() && Made(g_reflections_made, dev, width, height)) {
       static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
+      static std::atomic<bool> last_path{false};
       ff7rt::reflections::Settings reflect;
+      // Afresh too where path tracing took over the samples or gave them back: it keeps its characters' glossy samples
+      // where the game form keeps a history (reflections.hlsl, TracedAt).
+      const bool path = data.reflections_skip_rays;
       reflect.fresh = last_frame.exchange(data.view_frame) + 1 != data.view_frame;
+      if (last_path.exchange(path) != path) reflect.fresh = true;
+      // And at a camera cut, for the hold on path tracing's glossy parts (ReflectHold): the means it keeps are the
+      // last shot's. A cut's first frame, or its second where the first went unseen (FramesSinceCut).
+      static std::atomic<uint32_t> last_since_cut{255};
+      const uint32_t cut_before = last_since_cut.exchange(since_cut);
+      if (path && (since_cut == 0 || (since_cut == 1 && cut_before > 1))) reflect.fresh = true;
       data.reflections_pending = true;
       data.reflections_in = in;
       data.reflections_settings = reflect;
@@ -354,6 +455,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   RestoreCompute(list, data.compute);
   list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
   Mark(list, Marker::kBackToGame);
+  steps.Done(kGiRest);
   if (ours) ++g_gi_passes;
   else NoteGiSkip(why);  // the game's dispatch issued, ours not
   return true;
@@ -363,7 +465,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
 // ReSTIR DI lamps + soft-disc sun additively into OutTextureColor UAV (where Fit == 0) before the composite runs.
 void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   data.direct_pending = false;
-  const Timer timer(kCbLight);
+  const Timer timer(kCbLight, kLightComposite);
   device* dev = cmd_list->get_device();
   const auto* layouts = ff7r::Layouts::Of(dev);
   std::string why;
@@ -427,6 +529,8 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   din.no_ssao = true;  // PathTraced traces exact ray visibility for lamps & sun; material AO (GBufferC.a) is kept
   din.no_glossy_ris = g_ambient_quality.load(std::memory_order_relaxed) <= kQualityMedium;
   din.check_prev_fit = true;  // sync with AtLightingDraw's prev-frame predicate (no 1-frame blackout or 2x flash)
+  din.cut = g_test_cut.exchange(false, std::memory_order_relaxed);
+  din.test_bits = g_pt_debug.load(std::memory_order_relaxed);
   static std::atomic<uint32_t> last_direct_frame{0xFFFFFFFFu};
   din.fresh = last_direct_frame.exchange(data.direct_frame) + 1 != data.direct_frame;
 
@@ -532,7 +636,7 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
 // own dispatch.
 void AtComposite(command_list* cmd_list, CommandListData& data) {
   data.reflections_pending = false;
-  const Timer timer(kCbLight);
+  const Timer timer(kCbLight, kLightComposite);
   const auto* layouts = ff7r::Layouts::Of(cmd_list->get_device());
   std::string why;
   const bool reflects = (data.current_pipeline == data.current.clone && data.current.clone_reflects) ||
@@ -575,6 +679,13 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
   Mark(list, Marker::kReflectionsPass);
   const bool skip_rays = data.reflections_skip_rays;
   data.reflections_skip_rays = false;
+  // Path tracing wrote the frame's samples at SampleGI's dispatch: its characters' glossy parts are held by their own
+  // motion here, where the game's motion vectors are bound (reflections.hpp, Settings::held).
+  if (skip_rays) {
+    settings.held = true;
+    settings.glossy_form = static_cast<uint32_t>(g_rr_glossy_form.load(std::memory_order_relaxed));
+    settings.held_test = (g_pt_debug.load(std::memory_order_relaxed) >> 12) & 7u;
+  }
   g_manager.BeginPassTiming(
       list, &data.work, skip_rays ? ff7rt::capture::Manager::kReflectResolve : ff7rt::capture::Manager::kReflectRays);
   ff7rt::probes::RecordBegin(list);

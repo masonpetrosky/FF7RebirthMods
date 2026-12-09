@@ -8,6 +8,7 @@ Run inside RenderDoc's embedded Python (qrenderdoc.exe --python tools/rdc_inspec
 For each event writes eid_<n>/state.txt (bindings, value ranges, constant buffers) and the shader
 disassembly per stage, then exits the RenderDoc process.
 """
+
 import os
 import traceback
 
@@ -55,8 +56,10 @@ def fmt_var(var, indent=0):
 def texture_stats(controller, rid, tex):
     try:
         lo, hi = controller.GetMinMax(rid, rd.Subresource(0, 0, 0), rd.CompType.Typeless)
-        return "min=(%s) max=(%s)" % (", ".join("%.4g" % v for v in lo.floatValue),
-                                      ", ".join("%.4g" % v for v in hi.floatValue))
+        return "min=(%s) max=(%s)" % (
+            ", ".join("%.4g" % v for v in lo.floatValue),
+            ", ".join("%.4g" % v for v in hi.floatValue),
+        )
     except Exception as exc:
         return "minmax failed: %s" % exc
 
@@ -77,7 +80,19 @@ def save_texture(controller, rid, path_base):
         log("save failed", int(rid), exc)
 
 
-def inspect(controller, eid, textures, buffers, names, targets):
+def action_kinds(controller):
+    """Event ID -> whether that action is a dispatch (False: a draw), from the capture's action tree."""
+    kinds = {}
+    stack = list(controller.GetRootActions())
+    while stack:
+        action = stack.pop()
+        if action.flags & (rd.ActionFlags.Dispatch | rd.ActionFlags.Drawcall | rd.ActionFlags.MeshDispatch):
+            kinds[action.eventId] = bool(action.flags & rd.ActionFlags.Dispatch)
+        stack.extend(action.children)
+    return kinds
+
+
+def inspect(controller, eid, textures, buffers, names, targets, kinds):
     out = os.path.join(OUT_DIR, "eid_%d" % eid)
     os.makedirs(out, exist_ok=True)
     controller.SetFrameEvent(eid, True)
@@ -89,9 +104,8 @@ def inspect(controller, eid, textures, buffers, names, targets):
     except Exception as exc:
         lines.append("viewport unavailable: %s" % exc)
     # D3D12 keeps the last compute pipeline bound during draws, so the action decides, not the bound shaders.
-    action = controller.GetAction(eid) if hasattr(controller, "GetAction") else None
-    if action is not None:
-        compute = bool(action.flags & rd.ActionFlags.Dispatch)
+    if eid in kinds:
+        compute = kinds[eid]
     else:
         compute = pipe.GetShader(rd.ShaderStage.Compute) != rd.ResourceId.Null()
     stages = [rd.ShaderStage.Compute] if compute else [rd.ShaderStage.Vertex, rd.ShaderStage.Pixel]
@@ -101,8 +115,14 @@ def inspect(controller, eid, textures, buffers, names, targets):
         key = int(rid)
         tex = textures.get(key)
         if tex is not None:
-            return "tex%d %dx%d %s mips=%d '%s'" % (key, tex.width, tex.height, tex.format.Name(),
-                                                    tex.mips, names.get(key, ""))
+            return "tex%d %dx%d %s mips=%d '%s'" % (
+                key,
+                tex.width,
+                tex.height,
+                tex.format.Name(),
+                tex.mips,
+                names.get(key, ""),
+            )
         buf = buffers.get(key)
         if buf is not None:
             return "buf%d %d bytes '%s'" % (key, buf.length, names.get(key, ""))
@@ -116,15 +136,17 @@ def inspect(controller, eid, textures, buffers, names, targets):
         lines.append("")
         lines.append("== %s shader%d entry=%s" % (stage, int(shader), entry))
         for title, used_list, refl_list in (
-                ("SRV", pipe.GetReadOnlyResources(stage, True), refl.readOnlyResources if refl else []),
-                ("UAV", pipe.GetReadWriteResources(stage, True), refl.readWriteResources if refl else [])):
+            ("SRV", pipe.GetReadOnlyResources(stage, True), refl.readOnlyResources if refl else []),
+            ("UAV", pipe.GetReadWriteResources(stage, True), refl.readWriteResources if refl else []),
+        ):
             for used in used_list:
                 idx = used.access.index
                 label = refl_list[idx].name if 0 <= idx < len(refl_list) else "#%d" % idx
                 rid = used.descriptor.resource
                 stats = texture_stats(controller, rid, textures[int(rid)]) if int(rid) in textures else ""
-                lines.append("  %s %-28s %s  view=%s  %s" % (title, label, describe(rid),
-                                                            used.descriptor.format.Name(), stats))
+                lines.append(
+                    "  %s %-28s %s  view=%s  %s" % (title, label, describe(rid), used.descriptor.format.Name(), stats)
+                )
                 seen.add(int(rid))
         # constant buffers with decoded variables when reflection allows it
         if refl:
@@ -133,9 +155,12 @@ def inspect(controller, eid, textures, buffers, names, targets):
                     used = pipe.GetConstantBlock(stage, slot, 0)
                     desc = used.descriptor
                     variables = controller.GetCBufferVariableContents(
-                        pipeline_obj, shader, stage, entry, slot, desc.resource, desc.byteOffset, desc.byteSize)
-                    lines.append("  CBV %s (slot %d, %s +%d, %d bytes)" % (
-                        block.name, slot, describe(desc.resource), desc.byteOffset, desc.byteSize))
+                        pipeline_obj, shader, stage, entry, slot, desc.resource, desc.byteOffset, desc.byteSize
+                    )
+                    lines.append(
+                        "  CBV %s (slot %d, %s +%d, %d bytes)"
+                        % (block.name, slot, describe(desc.resource), desc.byteOffset, desc.byteSize)
+                    )
                     for var in variables:
                         lines.extend(fmt_var(var, 2))
                 except Exception as exc:
@@ -143,8 +168,7 @@ def inspect(controller, eid, textures, buffers, names, targets):
         for target in targets[:1]:
             try:
                 text = controller.DisassembleShader(pipeline_obj, refl, target)
-                with open(os.path.join(out, "shader_%s.txt" % str(stage).split(".")[-1]), "w",
-                          encoding="utf-8") as f:
+                with open(os.path.join(out, "shader_%s.txt" % str(stage).split(".")[-1]), "w", encoding="utf-8") as f:
                     f.write(text)
             except Exception as exc:
                 lines.append("  disassembly failed: %s" % exc)
@@ -179,9 +203,10 @@ def main():
     names = {int(r.resourceId): r.name for r in controller.GetResources()}
     targets = controller.GetDisassemblyTargets(True)
     log("disassembly targets:", list(targets))
+    kinds = action_kinds(controller)
     for eid in EIDS:
         try:
-            inspect(controller, eid, textures, buffers, names, targets)
+            inspect(controller, eid, textures, buffers, names, targets, kinds)
         except Exception:
             log("event", eid, "failed", traceback.format_exc())
     controller.Shutdown()

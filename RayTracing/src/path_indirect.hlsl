@@ -41,12 +41,18 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
 // (counts.y, [n_pixels..2*n_pixels)).
 [numthreads(8, 8, 1)] void PathIndirectBase(uint3 tid : SV_DispatchThreadID) {
   const bool worked = ProbesWork();
-  if (tid.x == 0 && tid.y == 0) Out.Store(4u, worked ? 1u : 0u);
+  const uint frame = rays_and_frame >> 16;
+  if (tid.x == 0 && tid.y == 0) {
+    Out.Store(4u, worked ? 1u : 0u);
+    // The glossy parts' motion counts start at 0 with the frame's mark, as reflections.hlsl's Begin leaves them (its
+    // kMotionAt, 36 words from byte 144): ReflectHold counts into them at the composite.
+    [unroll] for (uint m = 0; m < 8u; ++m) Out.Store4(144u + m * 16u, uint4(0u, 0u, 0u, 0u));
+    Out.Store4(272u, uint4(0u, 0u, 0u, 0x10000u | frame));
+  }
   if (!worked) return;
 
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   const uint n_pixels = rect_size.x * rect_size.y;
-  const uint frame = rays_and_frame >> 16;
   const uint quality = (rays_and_frame >> 4) & 3u;
   const bool floor_on = (rays_and_frame & 0x8000u) != 0;
   const bool emissive_on = (rays_and_frame & 0x4000u) != 0;
@@ -259,9 +265,16 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
   const float sky_f = (sky_to_composite && sum_w > 0.0) ? saturate(sky_w / sum_w) : 0.0;
   const float hit = hit_w > 0.0 ? (hit_sum / hit_w) : 65504.0;
   const float w_out = sum_w > 0.0 ? (sky_f > 0.0 ? -(2.0 + sky_f) : 1.0) : 0.0;
-  Out.Store2(frame_at, uint2(f32tof16(min(rad.r, 60000.0)) | (f32tof16(min(rad.g, 60000.0)) << 16),
-                             f32tof16(min(rad.b, 60000.0)) | (f32tof16(w_out) << 16)));
-  Out.Store(hit_at, asuint(hit));
+  const uint2 sample = uint2(f32tof16(min(rad.r, 60000.0)) | (f32tof16(min(rad.g, 60000.0)) << 16),
+                             f32tof16(min(rad.b, 60000.0)) | (f32tof16(w_out) << 16));
+  Out.Store2(frame_at, sample);
+  // A character's glossy part, for the hold at the composite (reflections.hlsl, ReflectHold: while the part moves on
+  // its own its reflection is the mean of its neighbours' over the last frames): the hit distance's sign marks it (the
+  // resolve takes it off), and its sample is kept a second time where that pass's neighbours read it (TracedAt
+  // there). Not the eyes: a mean over a patch and a quarter second is no catchlight.
+  const bool held = is_char && model != kGameEye;
+  if (held) Out.Store2(288u + n_pixels * 12u + p_idx * 8u, sample);
+  Out.Store(hit_at, asuint(hit) | (held ? 0x80000000u : 0u));
   if (is_metal) {
     const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
     const float open = (hit_w == 0.0 || hit > kFloorOcclusion) ? 1.0 : 0.0;
@@ -305,14 +318,23 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
   const float3 ray_origin = SafeRayOrigin(s);
   const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
 
-  const uint d_rays = quality >= 2u ? 4u : 2u;
+  // Tests (the add-on's g_pt_debug): 2 no traced light, 16 eight rays, 256 each pixel's own stratified directions (no
+  // net over the pixels).
+  // A subsurface pixel (skin, eyes) takes 2, 4 or 8 times the rays (samples_pitch's bits 16-17, probes.cpp's
+  // SubsurfaceRaysShift): the game's subsurface pass blurs its light before Ray Reconstruction sees it, and noise
+  // blurred into blotches is cleaned by history alone, of which a camera cut's first frames have none.
+  const uint test_bits = samples_pitch & 0xFFFFu;
+  const bool subsurface = model == kGamePreintegratedSkin || model == kGameSubsurfaceProfile || model == kGameEye;
+  const uint d_rays = ((test_bits & 16u) != 0 ? 8u : (quality >= 2u ? 4u : 2u)) << (subsurface ? (samples_pitch >> 16) & 3u : 0u);
+  const bool net = (test_bits & 256u) == 0;
   float3 diff_rad = 0;
   float diff_first_t = -1.0;
   float open_sum = 0.0;
   const float diff_em_cap = emissive_on ? 5.0 : 0.0;
   [loop] for (uint r = 0u; r < d_rays; ++r) {
     float first_t = -1.0;
-    const float3 direction = RayDirectionStratified(s, pixel, frame, r, d_rays);
+    const float3 direction = net ? RayDirectionNet(s, pixel, frame, r, firstbithigh(d_rays))
+                                 : RayDirectionStratified(s, pixel, frame, r, d_rays);
     const float3 rad = GatherRaySharcFast(ray_origin, direction, sky, state, first_t, trace_mask, true, diff_em_cap,
                                           false, 100.0);
     diff_rad += rad;
@@ -341,6 +363,7 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
     }
     irradiance += FloorAt(world, 1u) * (open * kCharFloorGain);
   }
+  if ((test_bits & 2u) != 0) irradiance = 0;
   EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
 
   if (!has_spec) {

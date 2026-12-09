@@ -60,10 +60,8 @@ std::vector<Retired> g_retired;
 void DrainRetiredLocked() {
   size_t keep = 0;
   for (size_t i = 0; i < g_retired.size(); ++i) {
-    if (g_tick - g_retired[i].tick >= kRetireTicks)
-      g_retired[i].res->Release();
-    else
-      g_retired[keep++] = g_retired[i];
+    if (g_tick - g_retired[i].tick >= kRetireTicks) g_retired[i].res->Release();
+    else g_retired[keep++] = g_retired[i];
   }
   g_retired.resize(keep);
 }
@@ -117,17 +115,17 @@ ID3D12RootSignature* MakeRootSignature(ID3D12Device* device, std::string* error)
   const HRESULT hr = D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err_blob);
   if (FAILED(hr) || blob == nullptr) {
     if (error != nullptr)
-      *error = err_blob != nullptr ? std::string(static_cast<const char*>(err_blob->GetBufferPointer()),
-                                                 err_blob->GetBufferSize())
-                                   : "D3D12SerializeRootSignature failed";
+      *error = err_blob != nullptr
+                   ? std::string(static_cast<const char*>(err_blob->GetBufferPointer()), err_blob->GetBufferSize())
+                   : "D3D12SerializeRootSignature failed";
     if (err_blob != nullptr) err_blob->Release();
     if (blob != nullptr) blob->Release();
     return nullptr;
   }
   if (err_blob != nullptr) err_blob->Release();
   ID3D12RootSignature* root = nullptr;
-  const HRESULT made = device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
-                                                   IID_PPV_ARGS(&root));
+  const HRESULT made =
+      device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root));
   blob->Release();
   if (FAILED(made)) {
     if (error != nullptr) *error = "CreateRootSignature failed";
@@ -192,9 +190,9 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   g_constants = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kConstantSlots} * 256u,
                                     D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-  g_remap = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD,
-                                uint64_t{kRemapSlots} * lamps::kMaxGiven * sizeof(uint32_t), D3D12_RESOURCE_FLAG_NONE,
-                                D3D12_RESOURCE_STATE_GENERIC_READ);
+  g_remap =
+      compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kRemapSlots} * lamps::kMaxGiven * sizeof(uint32_t),
+                          D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
   if (g_state == nullptr || g_constants == nullptr || g_remap == nullptr) {
     if (error != nullptr) *error = "direct_light buffer allocation failed";
     Shutdown();
@@ -332,7 +330,8 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
             (in.lamp_remap != 0 && in.prev_lamp_count > 0 ? kFlagRemap : 0u) | (in.has_sun ? kFlagHasSun : 0u) |
             (in.fresh ? kFlagFresh : 0u) | (in.no_permute ? kFlagNoPermute : 0u) | (in.sun_only ? kFlagSunOnly : 0u) |
             (in.no_ssao ? kFlagNoSsao : 0u) | (in.no_glossy_ris ? kFlagNoGlossyRis : 0u) |
-            (in.check_prev_fit ? kFlagCheckPrevFit : 0u);
+            (in.check_prev_fit ? kFlagCheckPrevFit : 0u) | (in.cut ? kFlagCut : 0u) |
+            ((in.test_bits & 0xFFu) << kTestBitsShift);
   c.frame = in.frame;
   c.lamp_count = in.lamps != 0 ? in.lamp_count : 0u;
   c.di_candidates = in.di_candidates;

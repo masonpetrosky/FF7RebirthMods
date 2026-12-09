@@ -89,6 +89,17 @@ void AddReflection(uint2 offset, float4 value) {
 #endif
 }
 
+// The cascades' light a glossy lobe takes without a ray: their irradiance (over pi) at the surface toward the lobe's
+// dominant direction, the normal and the mirror direction blended by the roughness (Unreal's GetSpecularDominantDir;
+// `alpha` the roughness squared). Along's, and what a character's glossy part takes while it moves (build 55's form).
+float3 LobeFarField(SurfaceRays s, float3 v, float alpha) {
+  const float3 mirror = 2 * dot(v, s.normal) * s.normal - v;
+  const float3 dominant = normalize(lerp(s.normal, mirror, (1 - alpha) * (sqrt(1 - alpha) + alpha)));
+  float3 irradiance = 0;
+  ProbesIrradiance(s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, dominant, v, s.geometric, irradiance);
+  return irradiance;
+}
+
 #if REFLECT_TRACE
 
 [numthreads(8, 8, 1)] void Trace(uint3 id : SV_DispatchThreadID) {
@@ -130,17 +141,11 @@ void AddReflection(uint2 offset, float4 value) {
   float roughness, nov;
   float3 v;
   if (!ReflectSurface(id.xy, s, roughness, v, nov)) return;
-  const float a = roughness * roughness;
-  const float3 mirror = 2 * dot(v, s.normal) * s.normal - v;
-  const float3 dominant = normalize(lerp(s.normal, mirror, (1 - a) * (sqrt(1 - a) + a)));
-  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
-  float3 irradiance = 0;
-  ProbesIrradiance(s.surface - pre, dominant, v, s.geometric, irradiance);  // already over pi
-  AddReflection(id.xy, float4(irradiance, 1));
+  AddReflection(id.xy, float4(LobeFarField(s, v, roughness * roughness), 1));
 }
 
 #elif REFLECT_BEGIN || REFLECT_CLASSIFY || REFLECT_RAYS || REFLECT_ACCUMULATE || REFLECT_FILTER || REFLECT_REMEMBER || \
-    REFLECT_RR || REFLECT_RR_CHAR || REFLECT_RR_OUT
+    REFLECT_RR || REFLECT_RR_CHAR || REFLECT_HOLD || REFLECT_RR_OUT
 
 // "Reflections at budget" (docs/plan.md, stage 6), B and C, their game form ("Reflections, the game form") and their
 // motion ("Reflections in motion"): each pixel traces its own ray at a rate by its roughness (every frame, every other
@@ -192,10 +197,12 @@ void AddReflection(uint2 offset, float4 value) {
 static const float kReflectCutoff = 0.4, kReflectRougher = 0.6;
 static const uint kCountAt = 0, kWorkedAt = 4, kPrevAt = 16, kMotionAt = kPrevAt + 128, kListAt = kMotionAt + 144;
 // The glossy parts' own motion this frame (build 59; the log's, GlossyMotionLog), 36 words at kMotionAt: the pixels by
-// their own motion in bins of 0.25 render pixels (words 0-31, the last 7.75 and more); those whose hold is 0.5 or more
-// (32, hit distance 0); the sum of their forms' share of build 55's, 256 the whole (33); those without the last view
-// (34); and 65536 plus the frame's low 16 bits (35, Begin's).
-static const uint kMotionBins = 32, kMotionHeld = 32, kMotionHeldSum = 33, kMotionUnkept = 34, kMotionFrame = 35;
+// their own motion in bins of 0.5 render pixels (words 0-15, the last 7.5 and more); the path-traced form's hold's
+// light (16-31, CountLight); those whose hold is 0.5 or more (32, hit distance 0); the sum of their forms' share of
+// build 55's, 256 the whole (33); those without the last view (34); and 65536 plus the frame's low 16 bits (35,
+// Begin's).
+static const uint kMotionBins = 16, kMotionLight = 16, kMotionHeld = 32, kMotionHeldSum = 33, kMotionUnkept = 34,
+                  kMotionFrame = 35;
 static const uint kTraced = 1u << 16;  // in a history's third word: the pixel traces this frame
 static const float kYoungRays = 2;     // a history holding fewer rays traces every frame
 
@@ -203,6 +210,14 @@ uint2 RectSize() { return uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy); }
 uint ReflectPixels() { return RectSize().x * RectSize().y; }
 uint FrameAt() { return kListAt + ReflectPixels() * 4; }
 uint HistoryAt(uint parity) { return FrameAt() + ReflectPixels() * (8 + parity * 16); }
+// The path-traced form keeps no history here; where the first one lies, 8 bytes a pixel, PathIndirectSpec keeps each
+// character's glossy pixel's sample a second time (path_indirect.hlsl), for ReflectHold's neighbours: that pass writes
+// the samples themselves. (The add-on starts the game form afresh after frames of the path-traced one.)
+uint TracedAt() { return HistoryAt(0); }
+// And in the rest of the two, 12 bytes a pixel for each parity (WriteParity's, as the holds): the mean ReflectHold
+// keeps for each of those pixels over the frames (R, then in 16 bits the sky's share and the frames in it), and in
+// the third word the others' mean kept (HeldMean; a half, then in 8 bits the frames in it).
+uint HeldAt(uint parity) { return HistoryAt(0) + ReflectPixels() * (8 + parity * 12); }
 // Each traced pixel's first hit distance this frame (cm; 65504 where the first ray met the sky or no ray went): the
 // specular hit distance Ray Reconstruction takes ("Every effect as NVIDIA intends", docs/plan.md, stage 6), after the
 // two histories.
@@ -411,6 +426,77 @@ float4 ReflectRay(uint2 offset, out float hit) {
   if (single_missed_sky) value.w = -value.w;
   return value;
 }
+
+#if REFLECT_RR_CHAR || REFLECT_HOLD
+
+// Build 58 (session 90: as Cloud stopped, the sword's sway flipped it between the two forms, and each turn back to all
+// the way was a fresh traced signal on a part still moving, which RR showed as foil): a glossy part's own motion held.
+// Each listed glossy pixel keeps a hold, in one of two words a pixel after the hit distances by the histories' parity
+// (WriteParity: Remember turns it each frame ours ran), the frame's low 16 bits and the hold as a half: its own
+// motion's share of build 55's form times kHoldMax this frame, or the hold where its surface was last frame less
+// kHoldStep, whichever is more (that word taken only from the frame before: its frame 1 or 2 back, should the game's
+// count step by two, not a pixel that held no glossy part then and kept an older word). The form takes the hold up to
+// 1: a part keeps build 55's form (kHoldMax - 1) / kHoldStep frames after it last moved (16, a quarter second at the
+// game's 64 a second) and then turns back to all the way over 1 / kHoldStep more, still by then, so RR's history holds
+// through the turn.
+static const float kHoldMax = 2, kHoldStep = 1.0 / 16;
+uint HoldAt(uint parity) { return HitAt() + ReflectPixels() * (4 + parity * 4); }
+// A glossy pixel's own motion and form into the frame's counts (kMotionAt; build 59): an atomic a bin a wave.
+void CountMotion(bool kept, float own, float form) {
+  const uint bin = kept ? min(uint(own * 2), kMotionBins - 1) : kMotionUnkept;
+  bool counted = false;
+  [loop] while (!counted) {
+    const uint first = WaveReadLaneFirst(bin);
+    if (bin == first) {
+      const uint n = WaveActiveCountBits(true);
+      if (WaveIsFirstLane()) WorkBuf.InterlockedAdd(kMotionAt + first * 4, n);
+      counted = true;
+    }
+  }
+  const uint held = WaveActiveCountBits(form >= 0.5);
+  const uint share = WaveActiveSum(uint(round(form * 256)));
+  if (WaveIsFirstLane()) {
+    if (held > 0) WorkBuf.InterlockedAdd(kMotionAt + kMotionHeld * 4, held);
+    if (share > 0) WorkBuf.InterlockedAdd(kMotionAt + kMotionHeldSum * 4, share);
+  }
+}
+// `last_index`: the pixel the part's surface had last frame (the view rect's index), `last_fresh` where that pixel kept
+// a hold then (it was a glossy part's too). `afresh` (ReflectHold's, in a frame that starts afresh: a camera cut's
+// first, where the last view is another shot's and the motion against it means nothing): the hold starts at 1, the
+// part held this frame and back to all the way over the next 1 / kHoldStep unless it moves.
+float HeldMotion(uint2 offset, float3 translated, uint frame, bool afresh, out uint last_index, out bool last_fresh) {
+  float own;
+  float2 last;
+  const bool kept = OwnMotion(offset, translated, own, last);
+  const float own_share = saturate((own - kStillPixels) / (kMovingPixels - kStillPixels));
+  // Fast camera turns while running rotate the specular reflection lobe across the scene twice as fast as the camera;
+  // blend glossy character surfaces into the smooth cascade far-field during rapid screen-space motion (> 6..14 px).
+  const float screen_motion = kept ? length(float2(offset) - last) : 0;
+  const float cam_share = saturate((screen_motion - 6.0) / 8.0);
+  float hold = afresh ? 1 : max(own_share, cam_share) * kHoldMax;
+  const uint2 rect = RectSize();
+  const int2 q = int2(floor(last + 0.5));
+  const uint write = WriteParity();
+  last_index = 0;
+  last_fresh = false;
+  if (kept && !Fresh() && all(q >= 0) && all(q < int2(rect))) {
+    last_index = uint(q.y) * rect.x + uint(q.x);
+    const uint word = WorkBuf.Load(HoldAt(write ^ 1u) + last_index * 4);
+    const uint age = (frame - (word >> 16)) & 0xFFFFu;
+    last_fresh = age == 1 || age == 2;
+    if (last_fresh) hold = max(hold, f16tof32(word) - kHoldStep);
+  }
+  WorkBuf.Store(HoldAt(write) + ReflectIndex(offset) * 4, ((frame & 0xFFFFu) << 16) | f32tof16(hold));
+  CountMotion(kept, own, saturate(hold));
+  return saturate(hold);
+}
+float HeldMotion(uint2 offset, float3 translated, uint frame) {
+  uint last_index;
+  bool last_fresh;
+  return HeldMotion(offset, translated, frame, false, last_index, last_fresh);
+}
+
+#endif
 
 #if REFLECT_BEGIN
 
@@ -754,59 +840,6 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
 
 static const uint kRayGroupsWide = 1024;
 
-// Build 58 (session 90: as Cloud stopped, the sword's sway flipped it between the two forms, and each turn back to all
-// the way was a fresh traced signal on a part still moving, which RR showed as foil): a glossy part's own motion held.
-// Each listed glossy pixel keeps a hold, in one of two words a pixel after the hit distances by the histories' parity
-// (WriteParity: Remember turns it each frame ours ran), the frame's low 16 bits and the hold as a half: its own
-// motion's share of build 55's form times kHoldMax this frame, or the hold where its surface was last frame less
-// kHoldStep, whichever is more (that word taken only from the frame before: its frame 1 or 2 back, should the game's
-// count step by two, not a pixel that held no glossy part then and kept an older word). The form takes the hold up to
-// 1: a part keeps build 55's form (kHoldMax - 1) / kHoldStep frames after it last moved (16, a quarter second at the
-// game's 64 a second) and then turns back to all the way over 1 / kHoldStep more, still by then, so RR's history holds
-// through the turn.
-static const float kHoldMax = 2, kHoldStep = 1.0 / 16;
-uint HoldAt(uint parity) { return HitAt() + ReflectPixels() * (4 + parity * 4); }
-// A glossy pixel's own motion and form into the frame's counts (kMotionAt; build 59): an atomic a bin a wave.
-void CountMotion(bool kept, float own, float form) {
-  const uint bin = kept ? min(uint(own * 4), kMotionBins - 1) : kMotionUnkept;
-  bool counted = false;
-  [loop] while (!counted) {
-    const uint first = WaveReadLaneFirst(bin);
-    if (bin == first) {
-      const uint n = WaveActiveCountBits(true);
-      if (WaveIsFirstLane()) WorkBuf.InterlockedAdd(kMotionAt + first * 4, n);
-      counted = true;
-    }
-  }
-  const uint held = WaveActiveCountBits(form >= 0.5);
-  const uint share = WaveActiveSum(uint(round(form * 256)));
-  if (WaveIsFirstLane()) {
-    if (held > 0) WorkBuf.InterlockedAdd(kMotionAt + kMotionHeld * 4, held);
-    if (share > 0) WorkBuf.InterlockedAdd(kMotionAt + kMotionHeldSum * 4, share);
-  }
-}
-float HeldMotion(uint2 offset, float3 translated, uint frame) {
-  float own;
-  float2 last;
-  const bool kept = OwnMotion(offset, translated, own, last);
-  const float own_share = saturate((own - kStillPixels) / (kMovingPixels - kStillPixels));
-  // Fast camera turns while running rotate the specular reflection lobe across the scene twice as fast as the camera;
-  // blend glossy character surfaces into the smooth cascade far-field during rapid screen-space motion (> 6..14 px).
-  const float screen_motion = kept ? length(float2(offset) + 0.5 - last) : 0;
-  const float cam_share = saturate((screen_motion - 6.0) / 8.0);
-  float hold = max(own_share, cam_share) * kHoldMax;
-  const uint2 rect = RectSize();
-  const int2 q = int2(floor(last + 0.5));
-  const uint write = WriteParity();
-  if (kept && !Fresh() && all(q >= 0) && all(q < int2(rect))) {
-    const uint word = WorkBuf.Load(HoldAt(write ^ 1u) + (q.y * rect.x + q.x) * 4);
-    const uint age = (frame - (word >> 16)) & 0xFFFFu;
-    if (age == 1 || age == 2) hold = max(hold, f16tof32(word) - kHoldStep);
-  }
-  WorkBuf.Store(HoldAt(write) + ReflectIndex(offset) * 4, ((frame & 0xFFFFu) << 16) | f32tof16(hold));
-  CountMotion(kept, own, saturate(hold));
-  return saturate(hold);
-}
 [numthreads(64, 1, 1)] void ReflectRrChar(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   const uint i = (group.y * kRayGroupsWide + group.x) * 64 + lane;
   const uint max_pixels = ReflectPixels();
@@ -851,12 +884,7 @@ float HeldMotion(uint2 offset, float3 translated, uint frame) {
   // DDGI cascade irradiance along the specular dominant direction (same as Along) instead of tracing noisy short-reach
   // GGX rays that produce crumpled-foil streaks on Cloud's sword under weak DLSS-RR history.
   float3 smooth_far = 0;
-  if (moving > 0) {
-    const float3 mirror = 2 * dot(v, s.normal) * s.normal - v;
-    const float3 dominant = normalize(lerp(s.normal, mirror, (1 - alpha) * (sqrt(1 - alpha) + alpha)));
-    const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
-    ProbesIrradiance(s.surface - pre, dominant, v, s.geometric, smooth_far);
-  }
+  if (moving > 0) smooth_far = LobeFarField(s, v, alpha);
   [loop] for (uint r = 0; r < rays; ++r) {
     uint state = Hash(pixel.x * 0x8DA6B343u ^
                       Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ (0x7E1Fu + r * 0x9E3779B9u))));
@@ -904,6 +932,281 @@ float HeldMotion(uint2 offset, float3 translated, uint frame) {
   WorkBuf.Store(HitAt() + ReflectIndex(offset) * 4, asuint(hit));
 }
 
+#elif REFLECT_HOLD
+
+// The path-traced form's glossy parts held (2026-12-09; the user's session: "sparkly noise on Cloud's sword"). Path
+// tracing (path_indirect.hlsl, PathIndirectSpec) traces the characters' glossy and metal parts all the way at
+// SampleGI's dispatch, where the game's motion vectors are not bound yet: build 56's form, which showed as crumpled
+// foil while Cloud runs (session 89: rare bright rays, which Ray Reconstruction averages over its history on a part
+// that holds still and cannot on one whose reflection turns every frame) and which builds 57-59 cured in the RR form
+// (HeldMotion); the path-traced form had lost that. This pass gives it back, at the composite's dispatch before the
+// resolve (reflections.cpp, RecordResolve, Settings::held): a thread a pixel of the view rect; where PathIndirectSpec
+// marked the pixel a character's glossy part (its hit distance's sign), the part's motion held blends the pixel's
+// sample (pre-normalized: R, and w 1 or -(2 + the share of its weight that reached the sky, which the composite
+// fills)) into the mean kept for its surface (below), and from a hold of 0.5 its hit distance is 0 (Ray
+// Reconstruction then follows the part's own motion vectors), as ReflectRrChar's.
+// - The mean, not the cascades' light as in the RR form (LobeFarField): a cosine-wide average is not the lobe's, and
+//   at the bar (capture 8760) it made Cloud's metal 2.4 times as bright as traced the moment he ran.
+// - Over the neighbours on its surface (HeldMean) and over the frames (kHeldShare; the mean goes where the part's
+//   surface goes, by the game's motion vectors as the hold itself). The neighbours alone are not enough: 81 of them
+//   still leave a twentieth of the light coming and going in patches, which Ray Reconstruction with a short history
+//   shows as it showed the foil (offline, its history reset every 2 frames: 0.029 of the light in patches traced,
+//   0.028 with the neighbours' mean, 0.006 with the frames' too, 0.001 with the cascades' light).
+// - For every marked pixel in every frame, moving or not: a part that starts to move has its mean, and the pass costs
+//   the same before and after (a quarter of the neighbours a frame once the mean has settled, kHeldSettled).
+// - The glossy light is long-tailed (the ship's hall: a third of it in rays over 4 times the mean, a fifteenth in rays
+//   over 64 times), so a frame's three brightest rays count only up to a bound that grows with the rays the mean
+//   holds (HeldMean: what a clipped mean's bias and variance balance at), and a mean of 16 frames trails a light that
+//   changes within them, so it steps with the light's level where the neighbours' mean without those rays shows one
+//   (HeldMean; a blade turned to a window was grey for eight frames beside its traced squares).
+// GlossyForm 1 holds every such pixel, 2 none (all the way), 3 shows the hold: white where held, black where traced.
+// The paired test in play (Settings::held_test): the hold is shown on one colour of squares only, kHeldSquares of
+// them across the view (1: the squares whose column and row add up even, 2: the others, 3: none), and the rest stays
+// traced all the way as with form 2, the means kept everywhere as ever. A film then holds both forms in every frame,
+// on the same part in the same light (tools/film.py --squares), whatever the route. Plus 4: the means do not step
+// with the light's level (the step's own test: the same film with and without, from the same place).
+static const int kHeldReach = 4;              // the neighbours: 9 x 9 pixels in a mean's first frames,
+static const int kHeldSettledReach = 8;       // then every other one of 17 x 17
+static const float kHeldNormal = 0.9;         // on its surface: their normals within 26 degrees of the pixel's,
+static const float kHeldPlane = 3;            // and within 3 cm and half a percent of the distance of its plane
+static const float kHeldPlaneShare = 0.005;
+static const float kHeldTail = 8;             // the rare bright rays: a ray counts up to this many times the mean
+                                              // kept, times the square root of the rays in that mean,
+static const float kHeldPass = 0.005;         // and this share of itself past that (a light that comes on)
+static const float kHeldTrimFrom = 8;         // (the others' mean: where there are this many neighbours to go by)
+static const float kHeldShare = 1.0 / 16;     // a frame's share of the mean kept, once it holds 16 frames
+static const float kHeldChange = 0.25;        // the light's level changed: the others' mean differs from the one kept
+static const float kHeldChangeNoise = 3;      // by this share of it, and by this many times its own noise
+static const float kHeldStepFrom = 40;        // (where there are this many neighbours: the three brightest few of them)
+static const uint kHeldSettled = 4;           // frames in a mean before its pixel takes the wider quarter
+static const uint kHeldSquares = 30;          // the paired test's squares across the view (128 pixels each at 3840)
+
+// The mean of the traced samples (TracedAt) of the characters' glossy pixels round `offset` that lie on its surface:
+// R, and the share of the weight that reached the sky. False where none holds a sample. `reach`, `step`: every
+// `step`th column and row within `reach` pixels (2: this frame's quarter of them). `kept`: the luminance of the mean
+// kept for the pixel (below 0: none), into which this mean goes with the share `frame_share`. `others`: the
+// luminance of the neighbours' mean without the three brightest (below 0: too few neighbours), and `kept_others` the
+// one kept (below 0: none to go by). `scale`, `rise`, `moved`: the step the mean kept takes with the light's level
+// before this frame goes in (below): times `scale` plus `rise`; the others' mean kept plus `moved`.
+bool HeldMean(uint2 offset, uint frame, int reach, int step, float kept, float kept_others, float frame_share,
+              out float3 mean, out float sky_share, out float others, out float moved, out float scale,
+              out float3 rise) {
+  const int2 rect = int2(RectSize()), rect_min = int2(ViewRows[FF7RT_ROW_RECT_MIN].xy);
+  const int2 pixel = rect_min + int2(offset);
+  const float3 surface = SurfaceAt(pixel, Depth.Load(int3(pixel, 0)));
+  const float3 normal = normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
+  const float plane =
+      kHeldPlane + kHeldPlaneShare * length(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface);
+  // The frame's quarter: every other column and row of the view rect, turning with the frame. The same pixels for
+  // every thread, so neighbours' means share their rays (no grain of the means' own), and four frames take every ray.
+  const int2 phase = step == 2 ? int2((offset.x ^ frame) & 1u, (offset.y ^ (frame >> 1)) & 1u) : int2(0, 0);
+  float3 sum = 0, top0 = 0, top1 = 0, top2 = 0;  // the three brightest, by their luminance l0 >= l1 >= l2
+  float l0 = -1, l1 = -1, l2 = -1, sky = 0, n = 0, squares = 0;
+  [loop] for (int dy = -reach + phase.y; dy <= reach - phase.y; dy += step) {
+    [loop] for (int dx = -reach + phase.x; dx <= reach - phase.x; dx += step) {
+      const int2 q = int2(offset) + int2(dx, dy);
+      if (any(q < 0) || any(q >= rect)) continue;
+      const uint qi = uint(q.y * rect.x + q.x);
+      if ((WorkBuf.Load(HitAt() + qi * 4) >> 31) == 0) continue;
+      const int2 qp = rect_min + q;
+      if (abs(dot(SurfaceAt(qp, Depth.Load(int3(qp, 0))) - surface, normal)) > plane) continue;
+      if (dot(normalize(GBufferA.Load(int3(qp, 0)).xyz * 2 - 1), normal) < kHeldNormal) continue;
+      const uint2 s2 = WorkBuf.Load2(TracedAt() + qi * 8);
+      const float w = f16tof32(s2.y >> 16);
+      if (w == 0) continue;  // no direction above its surface
+      const float3 rgb = float3(f16tof32(s2.x), f16tof32(s2.x >> 16), f16tof32(s2.y));
+      const float l = Luminance(rgb);
+      sum += rgb;
+      squares += l * l;
+      sky += w <= -1.5 ? saturate(-(w + 2)) : 0;
+      n += 1;
+      if (l > l0) {
+        top2 = top1, l2 = l1, top1 = top0, l1 = l0, top0 = rgb, l0 = l;
+      } else if (l > l1) {
+        top2 = top1, l2 = l1, top1 = rgb, l1 = l;
+      } else if (l > l2) {
+        top2 = rgb, l2 = l;
+      }
+    }
+  }
+  mean = 0;
+  sky_share = 0;
+  others = -1;
+  moved = 0;
+  scale = 1;
+  rise = 0;
+  if (n == 0) return false;
+  sky_share = sky / n;
+  const float3 rest = max(sum - top0 - top1 - top2, 0);
+  const float level_others = n >= kHeldTrimFrom ? Luminance(rest) / (n - 3) : -1;
+  float others_noise = 0;  // the standard error of the others' mean, from their spread
+  if (n >= kHeldStepFrom) {
+    others = level_others;
+    const float spread = max((squares - l0 * l0 - l1 * l1 - l2 * l2) / (n - 3) - others * others, 0);
+    others_noise = sqrt(spread / (n - 3));
+  }
+  // The light's level. A mean over 16 frames trails a light that changes within them: a blade that turns to a window
+  // reflects several times the light a quarter second on, and the paired squares film of 2026-12-09 showed the held
+  // squares grey beside white traced ones for the eight frames after such a turn. The others' mean is the measure:
+  // without the rare rays it keeps within a few percent of itself from frame to frame (40 to 80 rays, kHeldStepFrom:
+  // on small facets it comes and goes with which rays are among the three), so where it leaves the one kept by more
+  // than kHeldChange of that and kHeldChangeNoise times its own noise, the light changed, and the mean kept steps
+  // with it, by the whole difference from twice that: the others' rise in their colour, or less their fall in its
+  // own. The rare rays' light is left as it is: it is other sources' as often as not, the frames bring what it has
+  // become, and a step by the two means' ratio overshot on the way up (a ratio kept in a darker place). The steps
+  // are the same share of the difference up and down, in light, so that they undo each other (by the ratio, part of
+  // the way, the steps down were the larger, and the running blade's means held 3% less light, the ledger). The
+  // noise that the mean has averaged away stays averaged, which a mean started anew would not give (its first
+  // frames are the neighbours alone: the patches of the pass's note above).
+  if (others >= 0 && kept_others >= 0) {
+    const float sure = max(max(kHeldChange * kept_others, kHeldChangeNoise * others_noise), 1e-12);
+    const float differ = others - kept_others;
+    moved = saturate(abs(differ) / sure - 1) * differ;
+    if (moved > 0) {
+      rise = rest * (moved / max(Luminance(rest), 1e-9));
+    } else if (moved < 0 && kept > 0) {
+      scale = saturate(1 + moved / kept);
+    }
+  }
+  if (kept >= 0) kept = kept * scale + Luminance(rise);
+  // The rare bright rays (a far lamp that one ray in thousands finds: a blotch over every pixel that counts the ray
+  // in, which takes the mean's 16 frames to fade). The rays' light is long-tailed (the log's "Glossy light"; the
+  // ship's hall of 2026-12-09: 37% of it in rays over 4 times their mean, 20% over 16 times, 7% over 64 times), so
+  // a bound costs light: a clipped mean's best bound grows with the square root of the rays in the mean, n /
+  // frame_share of them here (some 1,150 inside a part, where a ray then counts up to 270 times the mean and adds
+  // a quarter to it at most; 16 on a lone pixel). In that hall the means so bounded hold 2.4% less light than
+  // unbounded ones (at half the bound 3.7%), which hold what the rays do. Against the mean kept, or the others'
+  // mean this frame where that is more (a light that comes on, a part that turns to a window: the others see it
+  // too). Only the three brightest are held to it: more neighbours that bright in one frame are no rare rays.
+  // This pass's first bound (the three brightest of a quarter of 9 x 9 neighbours at 4 times the others' mean)
+  // took a lamp's or a window's light off the part wherever fewer than a fifth of the rays found it: the paired
+  // squares film of 2026-12-09 showed the held squares of Cloud's blade dark beside the traced ones, whose light
+  // those rays are.
+  const float level = max(kept, level_others);
+  if (level < 0) {
+    mean = sum / n;
+    return true;
+  }
+  const float bound = kHeldTail * sqrt(n / frame_share) * level;
+  const float3 counted = saturate(bound / max(float3(l0, l1, l2), 1e-9) + kHeldPass);
+  mean = (rest + top0 * counted.x + top1 * counted.y + top2 * counted.z) / n;
+  return true;
+}
+
+// The hold's light into the frame's counts (kMotionLight; the log's "Glossy light", reflections.hpp, LightSums): a
+// pixel's own traced sample by its luminance against the mean kept for it before this frame (bin 0: none kept yet;
+// then up to 4 times it, 16, 64, 256, 1024, and more), the pixels and their light a bin; then the means' light after
+// the frame and their change over it. Light pre-exposed, in 1/1024ths, a sample counting up to 1024.
+static const uint kLightBins = 7;
+uint LightCount(float l) { return uint(round(min(l * pre_exposure, 1024.0) * 1024.0)); }
+void CountLight(bool known, float traced, float before, float after) {
+  const float ratio = traced / max(before, 1e-12);
+  const uint bin =
+      !known ? 0 : ratio <= 4 ? 1 : ratio <= 16 ? 2 : ratio <= 64 ? 3 : ratio <= 256 ? 4 : ratio <= 1024 ? 5 : 6;
+  const uint light = LightCount(traced);
+  bool counted = false;
+  [loop] while (!counted) {
+    const uint first = WaveReadLaneFirst(bin);
+    if (bin == first) {
+      const uint n = WaveActiveCountBits(true), sum = WaveActiveSum(light);
+      if (WaveIsFirstLane()) {
+        WorkBuf.InterlockedAdd(kMotionAt + (kMotionLight + first * 2) * 4, n);
+        WorkBuf.InterlockedAdd(kMotionAt + (kMotionLight + first * 2 + 1) * 4, sum);
+      }
+      counted = true;
+    }
+  }
+  const uint kept = WaveActiveSum(LightCount(after));
+  const uint change = WaveActiveSum(known ? LightCount(abs(after - before)) : 0u);
+  if (WaveIsFirstLane()) {
+    WorkBuf.InterlockedAdd(kMotionAt + (kMotionLight + kLightBins * 2) * 4, kept);
+    WorkBuf.InterlockedAdd(kMotionAt + (kMotionLight + kLightBins * 2 + 1) * 4, change);
+  }
+}
+
+[numthreads(8, 8, 1)] void ReflectHold(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect = RectSize();
+  if (any(id.xy >= rect) || !Worked()) return;
+  const uint idx = ReflectIndex(id.xy);
+  const uint form = GlossyForm(), frame = rays_and_frame >> 16, write = WriteParity();
+  if ((WorkBuf.Load(HitAt() + idx * 4) >> 31) == 0 || form == 2) {
+    // A frame that starts afresh (the form just switched: the game form's histories lie where the means do, and a
+    // pixel's last hold of that form beside them) leaves no word here that the next frame could take for a mean's.
+    if (Fresh()) WorkBuf.Store(HoldAt(write) + idx * 4, ((frame + 0x8000u) & 0xFFFFu) << 16);
+    return;
+  }
+  const uint test = (rays_and_frame >> 12) & 3u;  // Settings::held_test's squares
+  const bool follows = (rays_and_frame & 0x800u) == 0;  // (its bit 2: the level's step off)
+  SurfaceRays s;
+  float roughness, nov;
+  float3 v;
+  if (!ReflectSurface(id.xy, s, roughness, v, nov)) return;
+  uint last_index;
+  bool last_fresh;
+  // In a frame that starts afresh (a camera cut's first: the add-on's, Settings::fresh) every part starts held, on
+  // this frame's neighbours alone: Ray Reconstruction has no history of the traced rays to average yet either.
+  const float held_motion = HeldMotion(id.xy, s.surface, frame, Fresh(), last_index, last_fresh);
+  const float moving = form == 1 ? 1 : held_motion;
+  // The mean kept where the part's surface was last frame (a pixel whose hold's word is fresh has a fresh mean beside
+  // it: R, and in the last 16 bits the frames in it and the sky's share), and this frame's neighbours into it: their
+  // plain mean while it holds fewer than 1 / kHeldShare frames.
+  float3 held = 0;
+  float held_sky = 0, held_others = 0;
+  uint frames = 0, others_frames = 0;
+  if (last_fresh) {
+    const uint3 k3 = WorkBuf.Load3(HeldAt(write ^ 1u) + last_index * 12);
+    held = float3(f16tof32(k3.x), f16tof32(k3.x >> 16), f16tof32(k3.y));
+    held_sky = ((k3.y >> 16) & 0xFFu) / 255.0;
+    frames = k3.y >> 24;
+    held_others = f16tof32(k3.z);
+    others_frames = (k3.z >> 16) & 0xFFu;
+  }
+  float3 now, rise;
+  float now_sky, now_others, moved, scale;
+  const float before = frames > 0 ? Luminance(held) : -1;
+  const bool settled = frames >= kHeldSettled;
+  const float share = max(kHeldShare, 1.0 / (frames + 1));
+  if (HeldMean(id.xy, frame, settled ? kHeldSettledReach : kHeldReach, settled ? 2 : 1, before,
+               follows && settled && others_frames >= kHeldSettled ? held_others : -1, share, now, now_sky,
+               now_others, moved, scale, rise)) {
+    held = lerp(held * scale + rise, now, share);
+    held_sky = lerp(held_sky, now_sky, share);
+    frames = min(frames + 1, 255u);
+    // The others' mean kept: the same frames' as the mean's while the neighbours are enough to give one.
+    if (now_others < 0) {
+      others_frames = 0;
+    } else {
+      held_others = others_frames == 0
+                        ? now_others
+                        : lerp(held_others + moved, now_others, max(share, 1.0 / (others_frames + 1)));
+      others_frames = min(others_frames + 1, 255u);
+    }
+  }
+  WorkBuf.Store3(HeldAt(write) + idx * 12,
+                 uint3(f32tof16(min(held.r, 60000)) | (f32tof16(min(held.g, 60000)) << 16),
+                       f32tof16(min(held.b, 60000)) | (uint(round(saturate(held_sky) * 255)) << 16) | (frames << 24),
+                       f32tof16(clamp(held_others, 0, 60000)) | (others_frames << 16)));
+  const uint2 s2 = WorkBuf.Load2(TracedAt() + idx * 8);
+  const float3 traced = float3(f16tof32(s2.x), f16tof32(s2.x >> 16), f16tof32(s2.y));
+  const float w = f16tof32(s2.y >> 16);
+  if (w != 0) CountLight(before >= 0, Luminance(traced), before, Luminance(held));
+  if (form == 3) {
+    const float3 sky = asfloat(SkyLevelIn.Load3(0));
+    StoreSample(id.xy, float4((moving * max(max(sky.x, sky.y), sky.z)).xxx, 1));
+    return;
+  }
+  if (!(moving > 0) || frames == 0) return;  // (no sample round it yet: the pixel keeps its own)
+  if (test != 0) {
+    const uint2 square = id.xy * kHeldSquares / rect.x;
+    if (((square.x ^ square.y) & 1u) != test - 1u) return;
+  }
+  const float traced_sky = w <= -1.5 ? saturate(-(w + 2)) : 0;
+  const float sky_share = lerp(traced_sky, held_sky, moving);
+  StoreSample(id.xy, float4(lerp(traced, held, moving), sky_share > 0 ? -(2 + sky_share) : 1));
+  // 0 cm, its mark kept: the neighbours' threads still count this pixel in.
+  if (moving >= 0.5) WorkBuf.Store(HitAt() + idx * 4, 0x80000000u);
+}
+
 #elif REFLECT_RR_OUT
 
 #if !ACCUMULATE
@@ -919,7 +1222,8 @@ RWByteAddressBuffer Output : register(u1);
   if (hit_pitch != 0) {
     const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
     const uint hit_at = (((out_pitch & 0xFFFFu) * (out_pitch >> 16) * 8 + 511) & ~511u);
-    const float hit = worked ? asfloat(WorkBuf.Load(HitAt() + idx * 4)) : kNoHit;
+    // Its sign is the path-traced form's mark of a character's glossy part (ReflectHold), no part of the distance.
+    const float hit = worked ? abs(asfloat(WorkBuf.Load(HitAt() + idx * 4))) : kNoHit;
     if (pixel.x < hit_pitch && pixel.y < (out_pitch >> 16))
       Output.Store(hit_at + (pixel.y * hit_pitch + pixel.x) * 4, asuint(hit));
   }

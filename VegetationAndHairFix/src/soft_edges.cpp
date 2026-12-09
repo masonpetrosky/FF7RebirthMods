@@ -67,7 +67,8 @@ ID3D12Resource* CreateTexture(ID3D12Device* device, uint32_t width, uint32_t hei
   desc.SampleDesc.Count = 1;
   desc.Flags = flags;
   ID3D12Resource* resource = nullptr;
-  if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, clear, IID_PPV_ARGS(&resource))))
+  if (FAILED(
+          device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, clear, IID_PPV_ARGS(&resource))))
     return nullptr;
   return resource;
 }
@@ -81,11 +82,15 @@ ID3D12PipelineState* CreateCompute(ID3D12Device* device, ID3D12RootSignature* ro
   return pso;
 }
 
-uint32_t LevelSize(uint32_t size, uint32_t level) { return std::max(size >> level, 1u); }
+uint32_t LevelSize(uint32_t size, uint32_t level) {
+  return std::max(size >> level, 1u);
+}
 
 }  // namespace
 
-const float* SoftEdges::ClearColor(uint32_t i) { return kClearColors[i]; }
+const float* SoftEdges::ClearColor(uint32_t i) {
+  return kClearColors[i];
+}
 
 SoftEdges::~SoftEdges() {
   ReleaseRetired(0, 0);
@@ -123,7 +128,8 @@ bool SoftEdges::Initialize(ID3D12Device* device, std::string* error) {
   ID3DBlob* blob = nullptr;
   ID3DBlob* errors = nullptr;
   if (FAILED(D3D12SerializeRootSignature(&root, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, &errors)) ||
-      FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_signature_)))) {
+      FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
+                                         IID_PPV_ARGS(&root_signature_)))) {
     if (error) *error = "could not create the root signature";
     Release(blob);
     Release(errors);
@@ -196,9 +202,11 @@ bool SoftEdges::EnsureSize(uint32_t width, uint32_t height, uint64_t frame) {
   }
   for (uint32_t i = 0; ok && i < kLevels; ++i) {
     levels_[i] = CreateTexture(device_, LevelSize(width, i), LevelSize(height, i), kLevelFormat,
-                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr);
+                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr);
     id_levels_[i] = CreateTexture(device_, LevelSize(width, i), LevelSize(height, i), kIdFormat,
-                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr);
+                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                  D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr);
     ok = levels_[i] != nullptr && id_levels_[i] != nullptr;
   }
   if (!ok) {
@@ -312,8 +320,7 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
   D3D12_RESOURCE_STATES scene_now = scene_state;
   if (settings.snapshot) {
     D3D12_RESOURCE_DESC desc = scene->GetDesc();
-    const DXGI_FORMAT format =
-        settings.snapshot_format != DXGI_FORMAT_UNKNOWN ? settings.snapshot_format : desc.Format;
+    const DXGI_FORMAT format = settings.snapshot_format != DXGI_FORMAT_UNKNOWN ? settings.snapshot_format : desc.Format;
     const bool convert = format != desc.Format;
     const bool fits = snapshot_ != nullptr && [&] {
       const D3D12_RESOURCE_DESC have = snapshot_->GetDesc();
@@ -333,8 +340,7 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
       if (SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, kRead, nullptr,
                                                      IID_PPV_ARGS(&snapshot_))))
         snapshot_->SetName(L"Soft edges: the scene colour before the fringe");
-      else
-        snapshot_ = nullptr;
+      else snapshot_ = nullptr;
     }
     if (snapshot_ != nullptr && convert) {
       D3D12_RESOURCE_BARRIER to_write[2];
@@ -350,9 +356,12 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
       cmd->ResourceBarrier(1, &rest);
       scene_now = kRead;
     } else if (snapshot_ != nullptr) {
-      const D3D12_RESOURCE_BARRIER to_copy[] = {Transition(scene, scene_state, D3D12_RESOURCE_STATE_COPY_SOURCE),
-                                                Transition(snapshot_, kRead, D3D12_RESOURCE_STATE_COPY_DEST)};
-      cmd->ResourceBarrier(_countof(to_copy), to_copy);
+      D3D12_RESOURCE_BARRIER to_copy[2];
+      UINT count = 0;
+      if (scene_state != D3D12_RESOURCE_STATE_COPY_SOURCE)
+        to_copy[count++] = Transition(scene, scene_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+      to_copy[count++] = Transition(snapshot_, kRead, D3D12_RESOURCE_STATE_COPY_DEST);
+      cmd->ResourceBarrier(count, to_copy);
       cmd->CopyResource(snapshot_, scene);
       const D3D12_RESOURCE_BARRIER rest = Transition(snapshot_, D3D12_RESOURCE_STATE_COPY_DEST, kRead);
       cmd->ResourceBarrier(1, &rest);
@@ -400,7 +409,8 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
   // Blend the fringe into the scene colour.
   {
     const D3D12_RESOURCE_BARRIER between[] = {Transition(levels_[kLevels - 1], kWrite, kRead),
-                                              Transition(id_levels_[kLevels - 1], kWrite, kRead), Transition(scene, kRead, kWrite)};
+                                              Transition(id_levels_[kLevels - 1], kWrite, kRead),
+                                              Transition(scene, kRead, kWrite)};
     cmd->ResourceBarrier(_countof(between), between);
     const Table table = NextTable();
     WriteSrv(table, 0, targets_[0], kTargetFormats[0]);
@@ -414,9 +424,11 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
     dispatch(composite_, table, width_, height_);
   }
   D3D12_RESOURCE_BARRIER after[kTargets + 1];
-  after[0] = Transition(scene, kWrite, scene_state);
-  for (uint32_t i = 0; i < kTargets; ++i) after[1 + i] = Transition(targets_[i], kRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
-  cmd->ResourceBarrier(_countof(after), after);
+  UINT count = 0;
+  if (scene_state != kWrite) after[count++] = Transition(scene, kWrite, scene_state);
+  for (uint32_t i = 0; i < kTargets; ++i)
+    after[count++] = Transition(targets_[i], kRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  cmd->ResourceBarrier(count, after);
   ClearTargets(cmd);
 }
 

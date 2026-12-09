@@ -15,6 +15,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+# A command after a pipe that stops early (Select-Object -First, Select-String -Quiet) ends this script where it
+# stands: the build's lines fill its quota and the copy never runs, with nothing said (2026-12-08). Refused outright;
+# a file takes the output instead.
+if ($MyInvocation.PipelinePosition -lt $MyInvocation.PipelineLength) {
+  throw 'install.ps1 must not be piped into another command (one that stops early would end the install halfway). Redirect instead: .\tools\install.ps1 ... *> build\install.log, then read the file''s tail.'
+}
+
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
 try {

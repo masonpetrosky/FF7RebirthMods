@@ -9,7 +9,7 @@
 #   -h | --help           show usage and exit
 # A full run writes run.txt (mode and failure count) at the end, which tools/test_baseline.py save|diff reads.
 
-ALL_TESTS="probes probes_rr gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture view_layout lamps draw_pipelines pass direct_light_hlsl"
+ALL_TESTS="probes probes_rr gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
 
 jobs=${JOBS:-4}
 only=""
@@ -285,6 +285,8 @@ r decode ./build/decode_test.exe $C/decode_reference_f8775 --cull $C/cut_referen
 r flat_table ./build/flat_table_test.exe
 r pass_times ./build/pass_times_test.exe
 r frame_capture ./build/frame_capture_test.exe "$@"
+r fit_seen ./build/fit_seen_test.exe "$@"
+r sss_guide ./build/sss_guide_test.exe $C/subsurface_f8760 "$@"
 r view_layout ./build/view_layout_test.exe "$D" $C
 # Stage 5's lamps on the CPU (tools/rdc_lights.py's folders of Kalm and the market): the light draws recognized and read
 # as RenderDoc reads them, the kept list's rules. (The probes' lamp checks, probes_test --lamps captures/lights_f8775,

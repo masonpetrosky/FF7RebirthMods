@@ -359,6 +359,33 @@ inline std::atomic<uint32_t> g_rr_diag{0};
 // Which of the RR form's two passes g_rr_diag acts in (tests, CaptureSequence toggle diag_pass): 0 both, 1 the
 // environment's alone (PixelLight), 2 the characters' alone (PixelLightExtra); the hair sparkles of 2026-12-06.
 inline std::atomic<uint32_t> g_rr_diag_pass{0};
+// Path tracing's test switches (tests, CaptureSequence toggle pt_debug=0..65535; 0 in play), each a sum of:
+//   2     no traced light on characters' diffuse (path_indirect.hlsl, which sees all 16 bits)
+//   16    eight diffuse rays on characters (path_indirect.hlsl)
+//   128   the game's velocity shown as our direct light: black where a pixel does not move on its own, a grey that
+//         grows with the pixels it moves a frame (direct_light.hlsl, which sees bits 0-7)
+//   256   characters' diffuse rays stratified a pixel on its own, not as one net over the pixels (path_indirect.hlsl)
+//   512   subsurface pixels with the rays of every character pixel (probes.cpp, SubsurfaceRaysShift)
+//   1024  subsurface pixels with no more rays after a camera cut (the same)
+//   4096, 8192  the characters' glossy hold shown on one colour of squares only, or on the other (reflections.hlsl,
+//         ReflectHold, Settings::held_test): both forms in every frame of a film, for tools/film.py --squares
+//   16384 the hold's mean does not step with the light's level (the same)
+inline std::atomic<uint32_t> g_pt_debug{0};
+// A camera cut on demand (tests, CaptureSequence toggle cut=N: at the N-th present after the step began, so with
+// N = the step's settle + 4 the step's fifth frame is the first after the cut): that frame's lamps start without
+// their history (direct_light.hlsl's kFlagCut) and Ray Reconstruction starts its history anew (NPC Motion's
+// FF7NM_TestCut), as after a cut of the game's between two views of one room.
+inline std::atomic<bool> g_test_cut{false};
+inline std::atomic<bool> g_test_cut_ambient{false};  // the same for the ambient light's passes (FramesSinceCut)
+// The frames since the last camera cut, 0 in a cut's first frame, 255 and more as 255 (addon_passes_gi.cpp's
+// FramesSinceCut, once a view frame at SampleGI's dispatch). Ray Reconstruction has no history of the picture in
+// that frame, so what only history cleans takes more rays then (probes.cpp, SubsurfaceRaysShift). g_cut_frame: the
+// view frame last counted. A cut's first frames by what told of them: the View's View_CameraCut, the camera's
+// jump from the frame before, and, a frame late, the game's reset of its DLSS (NPC Motion's FF7NM_InCameraCut).
+inline std::atomic<uint32_t> g_since_cut{255};
+inline std::atomic<uint32_t> g_cut_frame{0xFFFFFFFFu};
+inline std::atomic<uint64_t> g_view_cut_frames{0}, g_jump_cut_frames{0}, g_late_cut_frames{0};
+inline std::atomic<int> g_test_cut_in{0};  // presents until it
 // Hair pixels (G-buffer B's shading model) where our scene's camera ray finds no character taken as a character's
 // (tests, CaptureSequence toggle hair_kind=1; RecordPixelLight's details bit 7).
 inline std::atomic<bool> g_rr_hair_kind{false};
@@ -386,6 +413,9 @@ inline int g_rr_far_key = 0;
 // Native in-addon swapchain A/B frame capturer (frame_capture.hpp): CaptureKey starts or cancels CaptureSequence into
 // DumpFolder without needing an external screen grabber or synthetic keypresses.
 inline int g_capture_key = 0;
+// UnfitSnapshots (tests): at most this many times a run, when our scene stops fitting the view, the swapchain's frame
+// goes to DumpFolder's unfit folder and a depth check starts (0: never).
+inline int g_unfit_snapshots = 0;
 inline std::string g_capture_sequence;
 inline ff7rt::frame_capture::Recorder g_frame_capture;
 inline bool RrForm(uint32_t effect) {
@@ -458,12 +488,68 @@ enum CallbackKind : int {
 };
 
 inline std::atomic<uint64_t> g_callback_ticks[kCbKinds];
+// The light draws' callbacks one by one (the spikes' line: which of them a spike's time went to): SampleGI's dispatch
+// (our ambient light), the composites (our reflections' resolve and the direct light's), the sun's draw, the local
+// lights' draws, the AO texture's first reader.
+enum LightPart : int { kLightSampleGi, kLightComposite, kLightSun, kLightLocal, kLightAo, kLightParts };
+inline std::atomic<uint64_t> g_light_ticks[kLightParts];
+// And SampleGI's callback by its steps: the bindings found and the game's dispatch, the view's scene (AtGiPass), the
+// fit's judgement, the lamps' update, the sky and the probes' passes, the pixels' passes, the rest (the reflections'
+// and the direct light's buffers made, the game's state put back).
+enum GiStep : int { kGiSetup, kGiScene, kGiFit, kGiLamps, kGiProbes, kGiPixels, kGiRest, kGiSteps };
+inline std::atomic<uint64_t> g_gi_step_ticks[kGiSteps];
+
+// A frame's values for the frame-time spikes (frame_spikes.hpp; OnPresent): 0 our callbacks' time (ms), then each
+// kind's, then the capture's work in the frame.
+enum SpikeValue : int {
+  kSpikeBlas = 1 + kCbKinds,  // the environment's BLAS builds
+  kSpikeBlasTriangles,
+  kSpikeSectionsBuilt,  // the characters' and props'
+  kSpikeSectionsRefit,
+  kSpikeCharactersBuilt,
+  kSpikeDrawsStaged,
+  kSpikeStageBytes,
+  kSpikeSwaps,  // environment generations put in use
+  kSpikeDraws,  // character and prop sections drawn
+  kSpikeLight,  // the light draws' time by callback (kLightParts values, ms)
+  // The capture's scene step inside them (Manager::AtLightDraw, ms): waiting for its lock, this list's own draws
+  // staged, the batch of the view's kept draws (their BLAS builds and refits), the scene's instances and TLAS.
+  kSpikeSceneWait = kSpikeLight + kLightParts,
+  kSpikeSceneOwn,
+  kSpikeSceneBatch,
+  kSpikeSceneBuild,
+  kSpikeGiStep,  // SampleGI's callback by its steps (kGiSteps values, ms)
+  // The game's pipelines made (OnInitPipeline's count), and what their shaders cost all our parts: containers parsed
+  // by dxcompiler and name searches, each with its ms (common/dxc.hpp: what was not remembered).
+  kSpikePipelines = kSpikeGiStep + kGiSteps,
+  kSpikeParses,
+  kSpikeParseMs,
+  kSpikeSearches,
+  kSpikeSearchMs,
+  kSpikeValues
+};
+inline std::atomic<uint64_t> g_pipelines_made{0};
 
 struct Timer {
-  explicit Timer(CallbackKind k) : kind(k), start(Now()) {}
-  ~Timer() { g_callback_ticks[kind].fetch_add(Now() - start, std::memory_order_relaxed); }
+  explicit Timer(CallbackKind k, int light_part = -1) : kind(k), part(light_part), start(Now()) {}
+  ~Timer() {
+    const uint64_t ticks = Now() - start;
+    g_callback_ticks[kind].fetch_add(ticks, std::memory_order_relaxed);
+    if (part >= 0) g_light_ticks[part].fetch_add(ticks, std::memory_order_relaxed);
+  }
   CallbackKind kind;
+  int part;
   uint64_t start;
+};
+
+// SampleGI's steps: Done(step) gives the step the time since the last one.
+struct GiStepClock {
+  void Done(GiStep step) {
+    const uint64_t now = Now();
+    g_gi_step_ticks[step].fetch_add(now - last, std::memory_order_relaxed);
+    last = now;
+  }
+  uint64_t last = Now();
 };
 
 // The character and GPU scene draws' kinds and layouts (Draw, DrawLayout) are draw_pipelines.hpp's.
@@ -529,6 +615,7 @@ struct PipelineInfo {
   ff7r::Binding gi_depth{0xFF, 0}, gi_gbuffer_a{0xFF, 0}, gi_gbuffer_b{0xFF, 0}, gi_view{0xFF, 0};
   bool gi_light = false;
   bool gi_view_clip = false;  // its View holds View_TranslatedWorldToClip at +0 (the lamps' frustum)
+  bool gi_view_cut = false;   // and View_CameraCut where view_layout.h has it (FramesSinceCut)
   // Stage 5's lamps (docs/plan.md, "Lamps"): a local light's draw (game_passes.hpp, MatchesLocalLight), the register
   // of its DeferredLightUniforms, and whether its pixel shader bindings (Depth, GBufferA/B, View,
   // DeferredLightUniforms) are known for our local-light shadow passes (lighting).
@@ -541,6 +628,10 @@ struct PipelineInfo {
   uint64_t water_reflect_pso = 0;
   uint64_t water_reflect_layout = 0;
   uint32_t water_reflect_param = 0;
+  // The game's subsurface pass's recombine draw (8760: 36259; sss_guide.hpp): its pixel shader's scene colour before
+  // the pass (SubsurfaceInput0) and G-buffers B and C, which our pass reads right after the draw.
+  bool subsurface = false;
+  ff7r::Binding subsurface_before{0xFF, 0}, subsurface_gbuffer_b{0xFF, 0}, subsurface_gbuffer_c{0xFF, 0};
 };
 
 inline std::shared_mutex g_pipelines_mutex;
@@ -570,6 +661,7 @@ inline std::atomic<uint32_t> g_draw_layouts_unknown{0};
 struct RootBuffer {
   descriptor_type type = descriptor_type::sampler;  // sampler = not set
   buffer_range range = {};
+  bool opaque = false;  // set by the game to a descriptor we cannot put back
 };
 
 struct Bound {
@@ -720,6 +812,10 @@ inline std::atomic<uint64_t> g_draws[3];
 
 inline std::atomic<uint64_t> g_restores{0};
 
+// Replays of kept mesh pass surveys before a compute dispatch of the game's (ReplayKept, addon_passes_env.cpp) that
+// recorded work and put the game's compute state back.
+inline std::atomic<uint64_t> g_replays{0};
+
 inline std::atomic<uint64_t> g_skipped_restore{0};
 
 inline std::atomic<uint64_t> g_skipped_bindings{0};
@@ -805,6 +901,8 @@ struct LampWindow {
            no_frustum = 0;
   uint32_t most_marked = 0, most_gone = 0;           // lamps build 4: the kept list's marks
   uint32_t most_fading_in = 0, most_fading_out = 0;  // build 47: lamps given with part of their colour
+  // lamps::Settings::sure_share: the lamps that came, those of them at once with the view, and the new views.
+  uint32_t came = 0, came_at_once = 0, new_views = 0;
   // Build 45: their grid (lamps::GridStats): the most entries, the most lamps in a cell and live ones, the updates
   // whose grid was coarsened to fit and those with none (every lamp tested at every hit), the largest cell (cm).
   uint32_t grid_entries = 0, grid_most = 0, grid_most_live = 0, grid_coarsened = 0, grid_none = 0;
@@ -827,6 +925,19 @@ inline std::atomic<uint64_t> g_water_draws{0}, g_water_passes{0}, g_water_skippe
 inline std::mutex g_water_mutex;
 inline std::string g_water_why, g_water_skip_why;
 inline ff7rt::gi::LightInputs g_water_last_in;
+
+// DLSS Ray Reconstruction's subsurface guide (sss_guide.hpp), made right after the game's subsurface recombine draw
+// while NPC Motion's Ray Reconstruction asks for it (FF7RT_SubsurfaceGuide, addon.cpp: g_sss_asked_at is the count
+// of recombine draws at its last call; the pass runs for the kSssAskedDraws draws after one, so nothing is made
+// for a frame nobody reads). The capture toggle sss_guide (tests) switches it: off, none is given.
+inline std::atomic<bool> g_sss_ready{false};
+inline std::atomic<bool> g_sss_guide{true};
+inline std::atomic<uint32_t> g_known_subsurface{0};
+inline std::atomic<uint64_t> g_sss_draws{0}, g_sss_passes{0}, g_sss_skipped{0};
+inline std::atomic<uint64_t> g_sss_asked_at{~uint64_t{0}};
+constexpr uint64_t kSssAskedDraws = 8;
+inline std::mutex g_sss_mutex;
+inline std::string g_sss_skip_why;
 
 // In addon_pipelines.cpp.
 void OnInitPipelineLayout(device* dev, uint32_t count, const pipeline_layout_param* params, pipeline_layout layout);
@@ -862,6 +973,7 @@ void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layou
                      uint32_t first, uint32_t count, const void* values);
 D3D12_GPU_VIRTUAL_ADDRESS Address(const buffer_range& range);
 bool CanRestore(const ff7r::Layouts& layouts, const Bound& bound, std::string* why, const char* stage = "compute");
+bool CanRestoreSet(const Bound& bound, std::string* why);
 void RestoreCompute(ID3D12GraphicsCommandList* list, const Bound& bound);
 void RestoreGraphics(ID3D12GraphicsCommandList* list, const Bound& bound, ID3D12RootSignature* override_root = nullptr);
 ID3D12DescriptorHeap* HeapOf(device* dev, uint64_t gpu_handle);

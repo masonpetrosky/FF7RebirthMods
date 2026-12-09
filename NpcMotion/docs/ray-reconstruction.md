@@ -256,3 +256,40 @@ level is unchanged (median ratio 1.000; the two tiles past 5% in every round wer
 turning). The man's hair: lonely specks 0.53, 0.33, 0.77 a frame with the guide against 1.57, 0.87, 1.13 without (the
 game's own lighting's range); the window's median 0.98, 1.10, 0.98 nits against 0.96, 0.98, 0.92 (his gestures move
 it; the frame's level is unchanged).
+
+**Frames without it (2026-12-09).** In a 37-second run with turns the log's line about the guide went off and on for
+single frames, 2 to 14 times ("no soft edges blended this frame"), sometimes every other frame for a quarter second.
+The hair fix had left its blend out in those frames: the game there takes the scene colour out of the render-target
+state right after the fog draw (to 0xC0, a shader resource), before any command the blend can run at, and the blend
+ran only on a render target. So those frames showed hair without its soft tips, and Ray Reconstruction got no colour
+before transparency. The blend now takes the scene colour in whatever state it is in
+(`VegetationAndHairFix/src/addon.cpp`, `RunPendingComposite`); two runs after: no frame without the blend, the
+guide's line written once, and the hair fix's log names the other state the first time it blends in it. Its log also
+counts frames with fringe drawn and none blended (a warning once in 600 frames).
+
+## The subsurface guide: skin's light blurred before Ray Reconstruction (2026-12-09)
+
+The game's subsurface pass (skin and eyes; RayTracing/docs/recon.md, "The subsurface pass and Ray Reconstruction")
+blurs those pixels' diffuse light at half resolution before the upscaler's input. With our ray tracing that light
+is one sample's noise a pixel, which Ray Reconstruction takes out where it sees it; blurred first it arrives as soft
+blotches a few pixels wide that only many frames of history average away, and a camera cut's first frames have none
+(the user's note of 2026-12-08: "Noisy on people's skin, more so on camera cuts but even just normally too").
+NVIDIA's answer is the screen-space subsurface scattering guide (DLSS-RR Integration Guide 3.4.12,
+`pInScreenSpaceSubsurfaceScatteringGuide`): luminance(colour after the pass - colour before it), its luminance
+(r + 2 g + b) / 4, one FP16 channel of the input's size, exactly 0 on every pixel without a subsurface material.
+
+`RayReconstructionSubsurfaceGuide` (default 1) gives the ray tracing's texture (its export `FF7RT_SubsurfaceGuide`,
+`common/links.hpp`), made right after the game's recombine draw from that draw's own inputs and output. The call at
+each evaluation is what keeps it made, and it comes with the count of passes that wrote it: only a texture written
+since the last evaluation is given, as a frame with no skin on screen has no such pass and the last frame's guide
+would be of another picture. The log says when it starts and stops being given (the first 20 times); a guide of
+another size than the colour is not given (a warning names both).
+
+Guide view 6 (`RayReconstructionGuide=6`, or `RayReconstructionGuideKey` six times) shows it: mid grey where the pass
+changed nothing, lighter where it added light and darker where it took light away (the change against the pixel's
+own luminance, twice over), black while no guide is given.
+
+Measured with the ray tracing's own changes for skin (its docs/recon.md has the table): the blotch on the player
+character's skin in a cut's first frame, 2.41 thousandths of PQ with the build before, 1.53 with the guide alone,
+0.66 with the ray tracing's more rays for skin beside it; the game's own lighting 0.44, and for the skin's
+brightness ours is then at the game's level.

@@ -1,10 +1,12 @@
-// Sun shadow, local-light shadow, lamp collection, RT AO, SSR, and shadow-skip lighting hooks.
+// Sun shadow, local-light shadow, lamp collection, RT AO, SSR, and shadow-skip lighting hooks; the subsurface
+// recombine's (Ray Reconstruction's subsurface guide).
 // SPDX-License-Identifier: MIT
 
 #include "addon_passes_internal.hpp"
 #include "compute.hpp"
 #include "gpu_crash.hpp"
 #include "scene_fit.hpp"
+#include "sss_guide.hpp"
 
 namespace ff7rt::addon {
 
@@ -185,7 +187,10 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
   if (compute_set && !CanRestore(*layouts, data.compute, why)) return false;
   ff7rt::capture::Manager::SceneView scene;
   Mark(list, Marker::kSceneAtLight);
-  if (!g_manager.AtLightDraw(list, &data.work, in.view, view_key, &scene, why, timing)) {
+  // (The heap of the draw's own table is the one bound here: the list's own characters and props drawn before this
+  // point are staged through it for the scene, capture::Manager::AtLightDraw.)
+  if (!g_manager.AtLightDraw(list, &data.work, in.view, view_key, &scene, why, timing,
+                             HeapOfCached(dev, data, in.depth.ptr))) {
     Mark(list, Marker::kBackToGame);
     return false;
   }
@@ -302,7 +307,7 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   data.sun_drawn_in_list = true;
   data.local_attenuation_pending = false;
   if (!SunOn() || !g_screen_ready || !g_manager_ready || !data.usable) return;
-  const Timer timer(kCbLight);
+  const Timer timer(kCbLight, kLightSun);
   if (data.attenuation == nullptr) return SkipSun("no sun shadow projection before it in its command list");
   ff7rt::screen::Inputs in;
   in.kind = ff7rt::screen::Kind::kSun;
@@ -387,7 +392,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
     ++g_local_shadowed_draws;
     if (!LocalOn() || !g_screen_ready || !g_manager_ready || !data.usable || !have_lamp) return false;
     if ((uniforms.context_bits & 0x20000) == 0) return false;
-    const Timer timer(kCbLight);
+    const Timer timer(kCbLight, kLightLocal);
     if (data.attenuation == nullptr) {
       SkipLocal("no local shadow attenuation texture");
       return false;
@@ -446,7 +451,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
       return false;
   }
 
-  const Timer timer(kCbLight);
+  const Timer timer(kCbLight, kLightLocal);
   ff7rt::screen::Inputs in;
   in.kind = ff7rt::screen::Kind::kLocalComposite;
   in.normal_bias = g_normal_bias;
@@ -530,9 +535,54 @@ bool ReplaceWhereFits(command_list* cmd_list, const CommandListData& data, const
 
 }  // namespace
 
-// kept lamps for the probes' rays (*address, *count), else none.
+bool AtSubsurfaceDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue_draw)(void*), void* ctx) {
+  const uint64_t draw = g_sss_draws.fetch_add(1, std::memory_order_relaxed);
+  const uint64_t asked = g_sss_asked_at.load(std::memory_order_relaxed);
+  if (!g_sss_ready.load(std::memory_order_relaxed) || !g_sss_guide.load(std::memory_order_relaxed) ||
+      asked == ~uint64_t{0} || draw - asked > kSssAskedDraws)
+    return false;
+  const auto skip = [&](std::string why) {
+    ++g_sss_skipped;
+    std::lock_guard lock(g_sss_mutex);
+    g_sss_skip_why = std::move(why);
+    return false;
+  };
+  if (!data.usable || data.in_render_pass || data.rtv_count == 0)
+    return skip("no render target known, or drawn inside a render pass");
+  device* dev = cmd_list->get_device();
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (layouts == nullptr) return skip("no descriptor tracking");
+  // Our pass is a compute pass: the game's compute state, when it set one in this list (its blurs' dispatches come
+  // right before this draw), goes back after it.
+  std::string why;
+  const bool compute_set = data.compute.layout != 0;
+  if (compute_set && !CanRestore(*layouts, data.compute, &why)) return skip(why);
+  const PipelineInfo& p = data.current;
+  ff7rt::sss_guide::Inputs in;
+  if (!BoundEntry(dev, *layouts, data.graphics, shader_stage::pixel, p.subsurface_before, false, &in.before) ||
+      !BoundEntry(dev, *layouts, data.graphics, shader_stage::pixel, p.subsurface_gbuffer_b, false, &in.gbuffer_b) ||
+      !BoundEntry(dev, *layouts, data.graphics, shader_stage::pixel, p.subsurface_gbuffer_c, false, &in.gbuffer_c))
+    return skip("the recombine's textures are in no bound table (" + layouts->Describe(data.graphics.layout) + ")");
+  in.after = PlainTarget(dev, data.rtvs[0]);
+  if (in.after == nullptr) return skip("the recombine's render target is not a plain 2D texture");
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  issue_draw(ctx);
+  Mark(list, Marker::kSubsurfaceGuide);
+  if (ff7rt::sss_guide::Record(list, in, &why)) {
+    if (compute_set) RestoreCompute(list, data.compute);
+    list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
+    ++g_sss_passes;
+  } else {
+    skip(why);  // (nothing of ours was recorded)
+  }
+  Mark(list, Marker::kBackToGame);
+  return true;
+}
+
+// kept lamps for the probes' rays (*address, *count), else none. `camera_cut`: this frame's view is another shot's,
+// so the lamps it brings were not switched on, and come at once (lamps::KeptList::NewView).
 void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address, uint32_t* count,
-                 D3D12_GPU_VIRTUAL_ADDRESS* remap_address, uint32_t* prev_count) {
+                 D3D12_GPU_VIRTUAL_ADDRESS* remap_address, uint32_t* prev_count, bool camera_cut) {
   *address = 0;
   *count = 0;
   if (remap_address != nullptr) *remap_address = 0;
@@ -552,6 +602,7 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
   std::vector<std::string> lines;
   {
     std::lock_guard lock(g_lamps_mutex);
+    if (camera_cut) g_kept_lamps.NewView();
     if (frustum) {
       g_kept_lamps.Update(data.drawn_lamps, clip, pre, data.view_camera, seconds, ff7rt::lamps::Settings{});
     } else {
@@ -562,6 +613,7 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
       at_once.fade_seconds = 0;
       g_kept_lamps.Clear();
       g_kept_lamps.Update(data.drawn_lamps, none, zero, data.view_camera, seconds, at_once);
+      g_kept_lamps.NewView();  // (no view to tell the next frame's lamps from the ones a turn brings)
       ++g_lamp_window.no_frustum;
     }
     const ff7rt::lamps::Stats& s = g_kept_lamps.stats();
@@ -573,6 +625,9 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
     w.most_gone = std::max(w.most_gone, s.gone);
     w.most_fading_in = std::max(w.most_fading_in, s.fading_in);
     w.most_fading_out = std::max(w.most_fading_out, s.fading_out);
+    w.came += s.came;
+    w.came_at_once += s.came_at_once;
+    w.new_views += s.new_view;
     w.dropped_in_view += s.dropped_in_view;
     w.dropped_far += s.dropped_far;
     w.dropped_old += s.dropped_old;
@@ -622,6 +677,8 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
     }
   }
   data.drawn_lamps.clear();
+  // (Their lines: written by the add-on's background thread. In this callback each took 5-15 ms of the frame while
+  // the game streamed: the frame spikes of the first seconds of a run, 2026-12-09.)
   for (const std::string& line : lines) g_part.Log(reshade::log::level::info, line);
 }
 
@@ -644,7 +701,7 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
     g_ao_ran_at = g_presents.load(std::memory_order_relaxed);
     return;
   }
-  const Timer timer(kCbLight);
+  const Timer timer(kCbLight, kLightAo);
   if (dispatch) return SkipAo("its first reader is a dispatch");
   if (!data.current.ao_layout) return SkipAo("its first reader's bindings are not the known ones");
   ff7rt::screen::Inputs in;

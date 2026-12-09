@@ -17,13 +17,13 @@ struct Inputs {
   D3D12_GPU_DESCRIPTOR_HANDLE depth = {};
   D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_a = {};
   D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_b = {};
-  D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_c = {};      // sRGB view
+  D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_c = {};  // sRGB view
   D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_d = {};
   D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_e = {};
-  D3D12_GPU_DESCRIPTOR_HANDLE ao = {};             // ScreenSpaceAOTexture
-  D3D12_GPU_DESCRIPTOR_HANDLE thin_film = {};      // View_ThinFilmTableTexture
-  D3D12_GPU_DESCRIPTOR_HANDLE velocity = {};       // GBufferVelocityTexture (0 if unbound)
-  D3D12_GPU_DESCRIPTOR_HANDLE scene_color = {};    // OutTextureColor UAV (unused when test_out != 0)
+  D3D12_GPU_DESCRIPTOR_HANDLE ao = {};           // ScreenSpaceAOTexture
+  D3D12_GPU_DESCRIPTOR_HANDLE thin_film = {};    // View_ThinFilmTableTexture
+  D3D12_GPU_DESCRIPTOR_HANDLE velocity = {};     // GBufferVelocityTexture (0 if unbound)
+  D3D12_GPU_DESCRIPTOR_HANDLE scene_color = {};  // OutTextureColor UAV (unused when test_out != 0)
 
   // Constant buffers and acceleration structure / geometry buffers.
   D3D12_GPU_VIRTUAL_ADDRESS view = 0;
@@ -61,6 +61,8 @@ struct Inputs {
   bool no_ssao = false;
   bool no_glossy_ris = false;
   bool check_prev_fit = false;  // in-game: sync with AtLightingDraw's previous Fit verdict (scene_fit::kPrevVerdictAt)
+  bool cut = false;             // tests: a camera cut on demand (kFlagCut)
+  uint32_t test_bits = 0;       // tests: the add-on's g_pt_debug
   uint32_t di_candidates = 8;
   float di_m_cap = 20.0f;
 

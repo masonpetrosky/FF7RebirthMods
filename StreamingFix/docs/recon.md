@@ -1,0 +1,159 @@
+# Streaming Fix: how the stalls were found
+
+The player's note of 2026-12-08: "Frame time spikes when running around." This page is the record of what they were:
+the evidence, the engine's code by address, what the add-on changes and what is left. Addresses are RVAs in
+`ff7rebirth_.exe` of game build 23447986 (image size 0x99d9000). The numbers are from an RTX 5070 Ti with the game on
+an NVMe drive, our combined add-on's path tracing on (a median frame of 18.5 ms; the game alone 8.45 ms) and frame
+generation off, with ReShade 6.8, RenoDX and SCSKiller installed as the player has them.
+
+## Method
+
+- **One route, played by a script** (`tools/route_session.py`; the route is `ROUTE` in `tools/route_ab.py`): 37 s
+  from a fresh start of the game, a half turn of the camera 2.0 to 3.4 s in, then running with turns. PresentMon
+  times every frame.
+- **Arms by turns** (`tools/route_ab.py`): each arm three times or more, each run a fresh start of the game, nothing
+  else running on the PC. One arm's stall totals spread 2-3x from run to run, so a single pair of runs proves nothing.
+  A frame counts by how far it is over its own run's median: by 6..10 ms, by 10 ms or more.
+- **What a long frame's threads did** (`tools/cpu_sampler.cpp` with `--watch`, read by `tools/cpu_hitches.py
+  --waits`): the stacks of the game's threads 500 times a second, the watched threads' also while they wait, with
+  the owner of a critical section a thread waits for. `tools/game_symbols.tsv` names the engine's functions that
+  showed up, each told from its disassembly (`tools/disasm.py`, `tools/callers.py`, `tools/xref_addr.py`).
+- **What Windows did** (`route_ab.py --watch`): a trace of the graphics kernel's events (xperf, the DxgKrnl
+  provider: `docs/harness-issues.md` has the commands), every allocation with its size and thread.
+- **What the log cost** (`tools/log_stalls.py`): ReShade stamps a line before it writes it, so the time from a line
+  to the same thread's next one shows how long its write took.
+
+A long frame with nothing of ours in it is not "the game's own" until its threads have been read: both stalls below
+were first written off that way.
+
+## 1. The engine creates its upload pages again at every burst of streaming
+
+**The frame.** Running into a new area, one frame of 30 to 100 ms: the RHI thread waits for a critical section, and
+the pool threads that hold it one after another are each inside `CreateCommittedResource`, waiting 2 to 4 ms for
+Windows to commit and lock 4 MB (the kernel trace: one 4,194,304-byte allocation after another on the video memory
+manager's worker, in that frame and in no ordinary one).
+
+**The code.** Unreal Engine 4.26's D3D12 RHI takes upload memory for streamed textures from the device's
+`FD3D12FastAllocator` (device+0x14c0; its page pool at +0x14d0, its lock at +0x1510) in pages of 4 MB (pool+0x10),
+each a committed upload buffer of its own.
+- `Allocate` (b2278c): a request larger than a page branches off before the lock (b227c0 -> b22948: a buffer of its
+  own). Any other takes the lock (returns to b227cf) and, when the page in use has no room, asks the pool for a page
+  while it holds it (call f4c62c at b22904).
+- The pool (f4c62c): a page nobody refers to whose frame fence has passed, else a new one: `new`, `CreateBuffer`
+  (e69b44, returns to f4c732) and `Map`. The RHI thread takes the same lock for its own texture locks (786794), the
+  streaming's pool threads at ae4369 and ae4349.
+- The end of every frame (a4990c -> f4c7c0, returns to a4992d): while the pool holds more pages than the integer at
+  0x6eecfbc, one unused page whose fence passed ten frames ago is deleted. That integer is the console variable
+  `d3d12.FastAllocator.MinPagesToRetain` (read once, at f4c7de: `8B 05 disp32`, then `cmp [rcx+30h], eax`), and the
+  game leaves it at Unreal's 5.
+
+So the pages of one burst are gone a second later, and the next burst creates its dozens again, under the lock.
+
+**With SCSKiller** (which the player has) the engine's buffers are placed in heaps SCSKiller's proxy makes, and the same
+re-creation shows as one heap creation of 6 to 52 ms in the middle of the route ("upload buffers 128 MB made in 51.7
+ms" in `scskiller.log`), with the route's longest frame on it (61.2 ms).
+
+**The change.** `UploadPagesKept` (64) is written to that integer; the add-on finds it from the variable's
+registration and takes it only when exactly one trim of the pool reads it (`src/game_code.hpp`;
+`streaming_fix_test` runs the search on the installed executable). The pool then keeps what a burst needed for the
+next one, the loading screen's first: at most 256 MB of system memory, and only what the game has once needed at the
+same time. 64 and 128 pages could not be told apart over three runs each, so the default is the smaller.
+
+**Measured before the part existed** (the count written into the running game's memory by a script; the player's
+setup, three runs an arm by turns):
+
+| Pages kept | Frames 6..10 ms over the median | 10 ms or more over | Slowest frame | Heap creations in the route |
+| --- | --- | --- | --- | --- |
+| 5 (the game's) | 18, 9, 13 (138, 68, 102 ms) | 4, 5, 4 (99, 69, 55 ms) | 61.2, 43.3, 38.3 ms | 5, 1, 5 (125, 6, 47 ms) |
+| 64 | 6, 6, 6 (40, 47, 41 ms) | 2, 3, 2 (40, 50, 57 ms) | 47.3, 46.1, 54.9 ms | none |
+| 128 | 8, 6, 2 (62, 47, 15 ms) | 3, 3, 2 (52, 32, 47 ms) | 42.3, 29.6, 43.1 ms | none |
+
+Without SCSKiller, one traced run each: the slowest frame 105.2 ms with the game's 5 pages, 30.0 ms with 128 kept and
+not one 4 MB allocation in the whole route.
+
+## 2. A log line written inside a root signature's creation
+
+What the table above still shows with the pages kept: one or two frames of 39 to 55 ms right at the turn of the
+camera, in every arm, also without our add-on (there 18 to 27 ms where the others take 8.5).
+
+**The frame** (a sampled run, 45.5 ms and 39.1 ms): the game thread waits for the render thread; the render thread
+waits 20 ms for its command-list tasks (`FRHICommandListBase::WaitForTasks`, 14b0264); the RHI thread has nothing to
+do; and the task threads wait for one critical section, held by a task thread that is inside `NtWriteFile`:
+
+    NtWriteFile < WriteFile < ReShade (log::message) < ReShadeLogMessage < RenoDX
+      < ReShade (create_pipeline_layout) < ReShade's hook of ID3D12Device::CreateRootSignature < the game (1863e66)
+
+- The lock is `FD3D12RootSignatureManager`'s: `GetRootSignature` (16da5bc) takes it, looks the layout up, and
+  creates a layout it has not seen yet while it holds it (1863e66 is the call of `CreateRootSignature`). Every task
+  that needs any root signature waits meanwhile.
+- RenoDX adds its constants to each new root signature and logs one line before the creation and one after it
+  (`mods::shader::OnCreatePipelineLayout`, `OnInitPipelineLayout`).
+- ReShade opens its log with `FILE_FLAG_WRITE_THROUGH` and writes each line with one `WriteFile` in the caller: the
+  line is on the disk before the call returns. On an idle disk that is 0.05 ms. At the turn the game streams, and the
+  log's own stamps show what the write then takes (the time from RenoDX's first line to its second, same thread):
+  13 to 32 ms in each of the nine runs of the table above, 5 to 15 ms without our add-on. The difference is most
+  likely ours: our parts' lines (some 350 in the route, 210 of them Ray Tracing's "A lamp" lines at the turn) are
+  written by a background thread (`common/background.hpp`) and hold no frame themselves, but writes to one file wait
+  for one another, so the game's thread waited for a line of ours as well as for its own.
+- The turn brings the first sight of materials whose layouts the engine has not made yet, 13 of them in this route.
+  Each layout is made once a session, so the stall comes back at every first sight of something new, not at every
+  turn.
+
+Not the cause, though it looked like one in the kernel trace: about ten pool threads that each submit a copy command
+list and wait for its fence, 160 times in the frame. That is the engine's asynchronous texture upload, and it goes
+on in the frames around it just the same.
+
+**The change.** `CachedLog` (1): while the add-on is loaded, ReShade's log file is written through Windows' file
+cache (`src/log_file.hpp`).
+- Windows lets the mode of an open file be changed: `NtSetInformationFile` with `FileModeInformation`, whose
+  settable flags are `FILE_WRITE_THROUGH`, `FILE_SEQUENTIAL_ONLY` and the two synchronous ones, which must be given
+  back as the file was opened
+  ([MS-FSCC 2.4.30](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/52df7798-8330-474b-ac31-9afe8075640c),
+  [FILE_MODE_INFORMATION](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_mode_information)).
+  The I/O manager keeps the mode in the file object and NTFS reads it at each write. Measured on a file opened as
+  ReShade opens its log (`log_file_test`): a line 45 us written through, 1.5 us with the flag cleared, 45 us with it
+  set again.
+- Nothing gives out ReShade's handle to its log. The add-on asks ReShade for a line and looks at which file it goes
+  to: for the length of that one call ReShade's import of `WriteFile` points at a function of the add-on's that
+  notes the file a line with the add-on's sentence in it is written to and passes every write on unchanged
+  (ReShade 6.8's `log::message` calls `WriteFile` through its import table: `call [rip+...]` at dxgi.dll+0x4449a).
+  Where no such line is seen (another ReShade, no log file) nothing is changed.
+- What it costs: a line reaches the disk about a second after it was written, not before the game goes on. The
+  cache is Windows', so a crash of the game loses no line; a crash of Windows itself or a power cut could lose that
+  last second. The mode is put back when the add-on unloads.
+- A change to how ReShade runs, made from outside it: the alternative would have been a patch to RenoDX or to
+  ReShade, which is not ours to ship. `CachedLog=0` leaves ReShade as it is.
+
+## 3. The part as installed, with and without
+
+Three runs of each state by turns, the installed combined add-on (22d0c60 plus this part), the states set by the
+part's two ini keys; the player's setup as above. "Pages created" is what the part's own count logged in the run;
+"the longest pair" is the longest time from RenoDX's line before a root signature's creation to its line after it.
+
+| State | Pages created | The longest pair | Frames 6..10 ms over | 10 ms or more over | Slowest frame |
+| --- | --- | --- | --- | --- | --- |
+| `UploadPagesKept=0`, `CachedLog=0` (the game and ReShade as they are) | 91, 99, 87 | 1, 25, 13 ms | 27, 18, 19 (207, 136, 145 ms) | 12, 6, 1 (162, 81, 10 ms) | 54.2, 40.1, 28.4 ms |
+| `UploadPagesKept=64`, `CachedLog=0` | 9, 0, 0 | 1, 19, 25 ms | 9, 17, 12 (59, 117, 86 ms) | 6, 1, 4 (74, 23, 54 ms) | 34.3, 40.9, 36.1 ms |
+| both (the defaults) | 0, 10, 0 | 0, 1, 1 ms | 9, 6, 17 (68, 41, 128 ms) | 0, 2, 1 (0, 21, 12 ms) | 27.9, 29.4, 29.9 ms |
+
+- With the pages kept the game creates none or ten in the route where it creates about ninety as it is (up to 24 in
+  one frame), and the 54 ms frame of the first run (five long frames in a row at 21.3 s, no log line in them) has no
+  like in the six runs with them kept.
+- The write-through log is slow only while the disk is busy: two of the six runs with it caught the disk idle at
+  every creation (1 ms), the other four had nine pairs of 4 to 25 ms between them, and five of their frames of 30 to
+  41 ms have one in them (the pairs of 16 ms or more all do). Through the cache no pair took more than 1 ms in four
+  runs (52 pairs).
+- A first run with the installed build before this batch: slowest frame 31.0 ms, two frames 10 ms or more over.
+
+**What is left** with both on: a frame of 29 to 31 ms at the end of the camera's first turn in three runs of four (in
+one, four root signatures are created in it, their log lines 0 to 1 ms: the creations themselves, under the same lock)
+and one at 21.2 s in one run (24 ms of GPU work in it where the median frame has 16.5); the frames 6..10 ms over, 41
+to 128 ms a run, are no fewer than with the pages kept alone.
+
+## Looked at and left
+
+- The engine has settings that spread texture uploads over frames (`r.Streaming.MaxNumTexturesToStreamPerFrame`,
+  `r.Streaming.AmortizeCPUToGPUCopy`, `r.Streaming.FramesForFullUpdate`) and `D3D12.AsyncDeferredDeletion`; all four
+  are in the executable. Neither stall was the uploads themselves, so none was tried.
+- A request larger than a page (a buffer of its own) is created outside the allocator's lock: it holds its own
+  thread only.

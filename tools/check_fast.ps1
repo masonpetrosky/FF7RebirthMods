@@ -49,8 +49,9 @@ $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
   if ($Build) {
-    $targets = @('rr_preset_test', 'bias_routine_test', 'flat_table_test', 'pass_times_test', 'load_trace',
-                 'FF7RebirthMods', 'FF7RebirthAnisotropic')
+    $targets = @('rr_preset_test', 'bias_routine_test', 'flat_table_test', 'pass_times_test', 'background_test',
+                 'shader_memory_test', 'log_file_test', 'frame_limit_test', 'streaming_fix_test', 'load_trace', 'FF7RebirthMods',
+                 'FF7RebirthAnisotropic')
     if ($ShowOutput) {
       Invoke-Step 'build CPU test & Combined targets' { & "$root\build.ps1" @targets }
     } else {
@@ -69,13 +70,37 @@ try {
     'build\NpcMotion\rr_preset_test.exe',
     'build\NpcMotion\bias_routine_test.exe',
     'build\RayTracing\flat_table_test.exe',
-    'build\RayTracing\pass_times_test.exe'
+    'build\RayTracing\pass_times_test.exe',
+    'build\common\background_test.exe',
+    'build\StreamingFix\log_file_test.exe'
   )
   foreach ($exe in $cpuTests) {
     if (-not (Test-Path $exe)) {
       throw "Missing $exe (re-run with -Build)"
     }
     Invoke-Step (Split-Path -Leaf $exe) { & $exe }
+  }
+
+  # What a shader container answered, remembered (common/dxc.hpp): the name search always; the reflection's questions
+  # too where dxcompiler and RayTracing's captured shader containers are (git-ignored, so not in CI).
+  $memoryTest = 'build\common\shader_memory_test.exe'
+  if (-not (Test-Path $memoryTest)) { throw "Missing $memoryTest (re-run with -Build)" }
+  $memoryArgs = @()
+  $dxcLine = Select-String -Path 'build\CMakeCache.txt' -Pattern '^DXC_EXE:FILEPATH=(.+)$' -ErrorAction SilentlyContinue
+  if ($dxcLine -and (Test-Path 'RayTracing\captures')) {
+    $memoryArgs = @((Split-Path $dxcLine.Matches[0].Groups[1].Value), 'RayTracing\captures')
+  }
+  Invoke-Step 'shader_memory_test.exe' { & $memoryTest @memoryArgs }
+
+  # The searches in the game's executable (FrameLimit's and StreamingFix's game_code.hpp), where the game is installed
+  # (so not in CI): after a patch of the game they say at once which add-on no longer finds its place. The executable
+  # is only mapped and read.
+  $gameExe = 'C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64\ff7rebirth_.exe'
+  if (Test-Path $gameExe) {
+    foreach ($exe in 'build\FrameLimit\frame_limit_test.exe', 'build\StreamingFix\streaming_fix_test.exe') {
+      if (-not (Test-Path $exe)) { throw "Missing $exe (re-run with -Build)" }
+      Invoke-Step (Split-Path -Leaf $exe) { & $exe $gameExe }
+    }
   }
 
   Invoke-Step 'load_trace add-on contract tests' { & python tools\test_load_trace.py --build-dir build }

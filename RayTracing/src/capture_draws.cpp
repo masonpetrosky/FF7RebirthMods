@@ -15,6 +15,7 @@
 #include "capture_internal.hpp"
 #include "capture_manager.hpp"
 #include "compute.hpp"
+#include "gpu_crash.hpp"
 
 namespace ff7rt::capture {
 using namespace internal;
@@ -137,10 +138,9 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
 }
 
 void Manager::Impl::StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12Resource* stage_res,
-                                     ID3D12Resource* masks_res) {
+                                     ID3D12Resource* masks_res, ID3D12DescriptorHeap* bound) {
   if (stage_res == nullptr || (work->draws.empty() && work->stage_masks.empty())) return;
   const D3D12_GPU_VIRTUAL_ADDRESS stage_va = stage_res->GetGPUVirtualAddress();
-  ID3D12DescriptorHeap* bound = nullptr;
   const auto bind = [&](ID3D12DescriptorHeap* heap) {
     if (heap == nullptr || heap == bound) return;
     ID3D12DescriptorHeap* heaps[] = {heap};
@@ -208,6 +208,37 @@ bool Manager::Impl::AllocateBatchUpload(uint32_t bytes, uint32_t* offset) {
   *offset = batch_upload_next_;
   batch_upload_next_ += bytes;
   return true;
+}
+
+void Manager::Impl::KeepOwnDraws(ID3D12GraphicsCommandList* list, ListWork* work, uint64_t view_key,
+                                 ID3D12DescriptorHeap* bound_heap) {
+  if (bound_heap == nullptr || stage_ == nullptr || work->light_serial != 0 || work->draws.empty()) return;
+  // The draws staged here: the view's, through the heap bound here. The rest wait for the close, as before.
+  std::vector<DrawRecord>& rest = light_rest_;
+  rest.clear();
+  size_t out = 0;
+  for (size_t i = 0; i < work->draws.size(); ++i) {
+    DrawRecord& d = work->draws[i];
+    if (d.view_key == view_key && d.heap == bound_heap) {
+      if (out != i) work->draws[out] = std::move(d);
+      ++out;
+    } else {
+      stats_.draws_other_heap += d.view_key == view_key;
+      rest.push_back(std::move(d));
+    }
+  }
+  work->draws.resize(out);
+  if (!work->draws.empty()) {
+    StageDrawsPrep(work);
+    StageDrawsRecord(list, work, stage_, masks_, bound_heap);
+    if (!work->draws.empty()) {  // (none: every one a character an earlier list of the view staged)
+      KeepDraws(work, true);
+      ++stats_.draw_lists_at_light;
+    }
+  }
+  work->stage_masks.clear();
+  work->draws.insert(work->draws.end(), std::make_move_iterator(rest.begin()), std::make_move_iterator(rest.end()));
+  rest.clear();
 }
 
 // A list's characters and props processed in the list itself, at its close (its block registered at its submission).
@@ -454,6 +485,10 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     }
     Section& s = sections_[key];
     s.last = draw_frames_;
+    (d.shadow ? s.last_shadow : s.last_base) = draw_frames_;
+    s.game_casts = d.casts;
+    s.game_masked = d.masked;
+    s.may_mask = d.may_mask;
     s.caster = d.casts || EveryFrame(d.skinned);
     if (!d.casts) s.last_check = check_serial_;
     // Its mesh record (alpha.hlsli: a masked section's UVs and mask; stage 4: every section's albedo record beside
@@ -826,6 +861,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     scratch_at += it.scratch.bytes;
   }
   const uint32_t timing = BeginTiming(list);
+  gpu_crash::Mark(list, gpu_crash::Marker::kDrawsSkin);
   // The geometry: counters cleared, then a pass a section, the characters' (from their staged bones) and then the
   // props', with what they share set once (build 3 (5c)). A section's UVs go to the UV soup once its mask is there
   // (its record). Counters in the items' order.
@@ -879,6 +915,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     }
   }
   // The BLASes: built, or refit in place.
+  gpu_crash::Mark(list, gpu_crash::Marker::kDrawsBlas);
   Use(list, soup_, &work->soup, ListWork::State::kRead);
   for (const Item& it : items) {
     if (it.work == Work::kKeep) continue;
@@ -895,6 +932,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
   }
   list4->Release();
   compute::UavBarrier(list);
+  gpu_crash::Mark(list, gpu_crash::Marker::kDrawsInstances);
   // The instances, in this block: a group's consecutive (its records were).
   Use(list, draw_instances_, &work->draw_instances, ListWork::State::kUav);
   draw_ring_next_ = block + list_instances;
