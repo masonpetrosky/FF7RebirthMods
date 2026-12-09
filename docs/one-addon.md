@@ -301,6 +301,14 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
    listing the other parts' fixes too. The GitHub release went back to a draft the same day (the user: "Yes, make it
    a draft"): hidden from visitors with its zip and notes, the tag `Combined-v0.1.0` still public; publish it again
    or replace it at the launch.
+   *The standalone add-ons (the user, 2026-12-09, asked whether the hair soft-edge fix of d4963e3 should go out as
+   Vegetation and Hair Fix 0.3.2: "Aren't we deprecating vegetation and hair fix anyway when we publish path
+   tracing"):* the launch deprecates them, so no standalone add-on gets a point release meanwhile; what is fixed
+   since their last releases ships in the combined add-on at the launch (the Vegetation and Hair Fix's list is the
+   comment at the top of its `docs/release-notes.md`). An inference, not the user's words: the same holds for
+   Anisotropic, Frame Limit and NPC Motion, and a crash or a break after a patch of the game before the launch is
+   asked anew. What deprecating means on each of the four Nexus pages beside the note pointing to the new page (its
+   files archived or left) is decided at the launch, each a public step.
 
 ## Decisions for the user
 
@@ -311,4 +319,5 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
 - **The release** (step 5): each public step (the GitHub release's tag, the new Nexus page, the four pages' notes
   pointing to it) waits for the user's OK for that step. Decided 2026-12-06: the Nexus launch waits for Ray Tracing
   (and its path tracing) to be ready, then one page named for ray tracing and path tracing, with the other fixes in
-  its description (step 5's note above).
+  its description (step 5's note above). Decided 2026-12-09: the launch deprecates the standalone add-ons, and none
+  gets a point release meanwhile (step 5's second note).
