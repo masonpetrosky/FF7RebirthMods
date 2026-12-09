@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 #include "compute.hpp"
@@ -80,11 +81,29 @@ ID3D12PipelineState* g_pixel_tag = nullptr;  // tests only (RecordPixelTag)
 // The bake's floor (the RR form's PixelLight fits it, probes.hlsl FloorUpdate keeps it; floor.hlsli) and its buffer:
 // 16 bytes, a cell 48 bytes and 64 bytes of sums (floor.hlsli's), kFloorCells of them, followed by the compacted list.
 ID3D12PipelineState* g_floor_update = nullptr;
+std::mutex g_floor_mutex;
 ID3D12Resource* g_floor = nullptr;
-std::vector<ID3D12Resource*> g_floor_old;
+struct RetiredFloor {
+  ID3D12Resource* res;
+  uint64_t tick;
+};
+std::vector<RetiredFloor> g_floor_old;
+uint64_t g_floor_tick = 0;
+constexpr uint64_t kFloorRetireTicks = 32;
 uint64_t g_floor_pixels = 0;
 bool g_floor_fresh = false;  // made and not yet zeroed by an update
 constexpr uint64_t kFloorBytes = 16 + uint64_t{kFloorCells} * (48 + 64);
+
+void DrainRetiredFloorsLocked() {
+  size_t keep = 0;
+  for (size_t i = 0; i < g_floor_old.size(); ++i) {
+    if (g_floor_tick - g_floor_old[i].tick >= kFloorRetireTicks)
+      compute::Release(g_floor_old[i].res);
+    else
+      g_floor_old[keep++] = g_floor_old[i];
+  }
+  g_floor_old.resize(keep);
+}
 ID3D12PipelineState* g_sample_accumulate = nullptr;
 ID3D12Resource* g_rays = nullptr;
 ID3D12Resource* g_irradiance = nullptr;
@@ -368,10 +387,14 @@ void Shutdown() {
   g_bounce_clear = g_bounce_begin = g_bounce_list = g_bounce_update = g_bounce_emissive = nullptr;
   g_bounce_cleared = false;
   g_floor_update = nullptr;
-  g_floor = nullptr;
-  for (ID3D12Resource* r : g_floor_old) compute::Release(r);
-  g_floor_old.clear();
-  g_floor_pixels = 0;
+  {
+    std::lock_guard lock(g_floor_mutex);
+    g_floor = nullptr;
+    for (const RetiredFloor& r : g_floor_old) compute::Release(r.res);
+    g_floor_old.clear();
+    g_floor_pixels = 0;
+    g_floor_tick = 0;
+  }
   g_root = nullptr;
   g_rays = g_irradiance = g_distance = g_state = g_constants = g_lamps = g_lamps_video = nullptr;
   g_constants_last = 0;
@@ -626,6 +649,9 @@ void RecordPixelTag(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, 
 }
 
 void MakeFloor(ID3D12GraphicsCommandList* list, uint64_t pixels = 0) {
+  std::lock_guard lock(g_floor_mutex);
+  ++g_floor_tick;
+  if (!g_floor_old.empty()) DrainRetiredFloorsLocked();
   const uint64_t want = std::max<uint64_t>(pixels, g_floor_pixels);
   if (g_floor == nullptr || pixels > g_floor_pixels) {
     ID3D12Device* device = nullptr;
@@ -636,7 +662,7 @@ void MakeFloor(ID3D12GraphicsCommandList* list, uint64_t pixels = 0) {
     device->Release();
     if (made == nullptr) return;
     made->SetName(L"FF7RT the bake's floor");
-    if (g_floor != nullptr) g_floor_old.push_back(g_floor);
+    if (g_floor != nullptr) g_floor_old.push_back({g_floor, g_floor_tick});
     g_floor = made;
     g_floor_pixels = want;
     // Zeroed by its first update (keys none: every cell taken afresh, sums cleared) before any read of it.
@@ -735,7 +761,16 @@ void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   compute::UavBarrier(list);
 }
 
-ID3D12Resource* FloorBuffer() { return g_floor; }
+ID3D12Resource* FloorBuffer() {
+  std::lock_guard lock(g_floor_mutex);
+  return g_floor;
+}
+
+void Tick() {
+  std::lock_guard lock(g_floor_mutex);
+  ++g_floor_tick;
+  if (!g_floor_old.empty()) DrainRetiredFloorsLocked();
+}
 
 ID3D12RootSignature* RootSignature() { return g_root; }
 

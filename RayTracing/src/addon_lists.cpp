@@ -47,6 +47,8 @@ void OnResetCommandList(command_list* cmd_list) {
   data->attenuation_state = D3D12_RESOURCE_STATE_COMMON;
   data->local_attenuation_pending = false;
   data->sun_drawn_in_list = false;
+  data->sun_noted_in_list = false;
+  data->list_sun = {};
   data->ao = nullptr;
   data->ao_state = D3D12_RESOURCE_STATE_COMMON;
   data->ao_pending = false;
@@ -60,6 +62,7 @@ void OnResetCommandList(command_list* cmd_list) {
   data->reflections_skip_rays = false;
   data->direct_skipped_lights = false;
   data->direct_pending = false;
+  data->direct_has_sun = false;
   data->direct_remap = 0;
   data->direct_prev_lamps = 0;
   data->direct_frame = 0;

@@ -21,7 +21,8 @@ ID3D12RootSignature* g_root = nullptr;
 ID3D12PipelineState* g_pipeline = nullptr;
 ID3D12Resource* g_buffer = nullptr;
 ID3D12Resource* g_readback = nullptr;
-ID3D12Resource* g_predicate = nullptr;  // the verdict's copy (its first word; the second stays 0), at rest in COMMON
+ID3D12Resource* g_predicate = nullptr;       // the verdict's copy (its first word; the second stays 0), at rest in COMMON
+ID3D12Resource* g_prev_predicate = nullptr;  // verdict prior to latest Record() (what AtLightingDraw predicated on)
 const uint8_t* g_mapped = nullptr;
 std::atomic<uint64_t> g_records{0};
 
@@ -47,8 +48,10 @@ bool Initialize(ID3D12Device* device, std::string* error) {
                                    D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
   g_predicate = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, 8, D3D12_RESOURCE_FLAG_NONE,
                                     D3D12_RESOURCE_STATE_COMMON);  // zeroed when made: fits until judged
+  g_prev_predicate = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, 8, D3D12_RESOURCE_FLAG_NONE,
+                                         D3D12_RESOURCE_STATE_COMMON);
   void* mapped = nullptr;
-  if (g_buffer == nullptr || g_readback == nullptr || g_predicate == nullptr ||
+  if (g_buffer == nullptr || g_readback == nullptr || g_predicate == nullptr || g_prev_predicate == nullptr ||
       FAILED(g_readback->Map(0, nullptr, &mapped)) || mapped == nullptr) {
     *error = "the scene's fit's buffers were not made";
     return false;
@@ -58,6 +61,7 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   g_buffer->SetName(L"FF7RT scene fit");
   g_readback->SetName(L"FF7RT scene fit readback");
   g_predicate->SetName(L"FF7RT scene fit predicate");
+  g_prev_predicate->SetName(L"FF7RT scene fit prev predicate");
   return true;
 }
 
@@ -69,11 +73,11 @@ void Shutdown() {
   g_mapped = nullptr;
   for (IUnknown* p : {static_cast<IUnknown*>(g_pipeline), static_cast<IUnknown*>(g_root),
                       static_cast<IUnknown*>(g_buffer), static_cast<IUnknown*>(g_readback),
-                      static_cast<IUnknown*>(g_predicate)})
+                      static_cast<IUnknown*>(g_predicate), static_cast<IUnknown*>(g_prev_predicate)})
     compute::Release(p);
   g_pipeline = nullptr;
   g_root = nullptr;
-  g_buffer = g_readback = g_predicate = nullptr;
+  g_buffer = g_readback = g_predicate = g_prev_predicate = nullptr;
 }
 
 bool ready() { return g_pipeline != nullptr && g_buffer != nullptr && g_mapped != nullptr; }
@@ -100,12 +104,16 @@ void Record(ID3D12GraphicsCommandList* list, const Inputs& in) {
   // returning to COMMON so the GPU front-end flushes predication reads when ReplaceWhereFits runs immediately after.
   compute::Transition(list, g_buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
   compute::Transition(list, g_predicate, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+  compute::Transition(list, g_prev_predicate, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
   const uint64_t record = g_records.fetch_add(1);
   list->CopyBufferRegion(g_readback, (record % kReadbackSlots) * kBytes, g_buffer, 0, kBytes);
   list->CopyBufferRegion(g_predicate, 0, g_buffer, 0, 4);
+  list->CopyBufferRegion(g_prev_predicate, 0, g_buffer, kPrevVerdictAt * 4, 4);
   compute::Transition(list, g_buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   compute::Transition(list, g_predicate, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PREDICATION);
   compute::Transition(list, g_predicate, D3D12_RESOURCE_STATE_PREDICATION, D3D12_RESOURCE_STATE_COMMON);
+  compute::Transition(list, g_prev_predicate, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PREDICATION);
+  compute::Transition(list, g_prev_predicate, D3D12_RESOURCE_STATE_PREDICATION, D3D12_RESOURCE_STATE_COMMON);
 }
 
 // D3D12 skips the commands under a predicate where its value matches the operation: EQUAL_ZERO skips them where the
@@ -123,6 +131,17 @@ void Predicate(ID3D12GraphicsCommandList* list, Run run) {
 void EndPredicate(ID3D12GraphicsCommandList* list) {
   list->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
   compute::Transition(list, g_predicate, D3D12_RESOURCE_STATE_PREDICATION, D3D12_RESOURCE_STATE_COMMON);
+}
+
+void BeginPrevPredicate(ID3D12GraphicsCommandList* list, Run run) {
+  compute::Transition(list, g_prev_predicate, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PREDICATION);
+  list->SetPredication(g_prev_predicate, 0,
+                       run == Run::kWhereNotFits ? D3D12_PREDICATION_OP_EQUAL_ZERO : D3D12_PREDICATION_OP_NOT_EQUAL_ZERO);
+}
+
+void EndPrevPredicate(ID3D12GraphicsCommandList* list) {
+  list->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+  compute::Transition(list, g_prev_predicate, D3D12_RESOURCE_STATE_PREDICATION, D3D12_RESOURCE_STATE_COMMON);
 }
 
 bool Read(Counts* out) {

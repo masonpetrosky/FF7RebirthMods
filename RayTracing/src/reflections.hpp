@@ -17,9 +17,11 @@
 
 namespace ff7rt::reflections {
 
-// Every pass and the buffer, on probes::RootSignature(), for a view rect of at most max_width x max_height (at most
-// 3840 x 2160).
+// Every pass and the buffer, on probes::RootSignature(), for a view rect of at most max_width x max_height (up to
+// 7680 x 4320); EnsureSize grows the working buffer cleanly if DRS or settings raise the render resolution.
 bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, std::string* error);
+bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, std::string* error = nullptr);
+void Tick();  // advances deferred-release clock for resized reflection buffers and hit-distance textures
 void Shutdown();
 
 // The rays' rates and the history (reflections.hlsl's samples_pitch). Each roughness class's rate: 0 every frame, 1

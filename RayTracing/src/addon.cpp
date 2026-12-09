@@ -569,6 +569,10 @@ std::string VideoMemory() {
 
 void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, uint32_t, const rect*) {
   g_presents.fetch_add(1, std::memory_order_relaxed);  // OursRanLately's clock
+  ff7rt::direct_light::Tick();
+  ff7rt::reflections::Tick();
+  ff7rt::water::Tick();
+  ff7rt::probes::Tick();
   {
     std::lock_guard lock(g_local_pick_mutex);  // Tier 2's next frame: its nearest lamps from this one's
     g_local_pick.EndFrame(g_local_unshadowed_max_count, g_local_unshadowed_max_screens);
@@ -1070,10 +1074,13 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
         std::lock_guard lock(g_sun_light_mutex);
         sun = g_sun_light;
       }
-      if (g_gi_enabled && sun.seen) {
+      const uint64_t now_present = g_presents.load(std::memory_order_relaxed);
+      if (g_gi_enabled && sun.seen && now_present - sun.last_present <= 4) {
         snprintf(line, sizeof(line), " The sun %.0f %.0f %.0f lux, toward %.3f %.3f %.3f.", sun.color[0],
                  sun.color[1], sun.color[2], sun.to_sun[0], sun.to_sun[1], sun.to_sun[2]);
         gi_line += line;
+      } else if (g_gi_enabled) {
+        gi_line += " No active sun in this view.";
       }
       g_part.Log(reshade::log::level::info, gi_line);
       last_dispatches = dispatches;

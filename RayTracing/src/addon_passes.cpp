@@ -301,12 +301,14 @@ bool ComputeEntry(device* dev, const ff7r::Layouts& layouts, const CommandListDa
 // screen probes, stage 6's reflections. A view larger than that later, or a failure, leaves them off for good (logged
 // once, with what the picture keeps without them).
 struct MadeAtSampleGi {
-  const char* name;     // "the screen probes"
-  const char* without;  // "the probes alone light the picture"
+  const char* name;     // "our reflections"
+  const char* without;  // "the game's reflections stay"
   bool (*initialize)(ID3D12Device*, uint32_t, uint32_t, std::string*);
+  bool (*ensure_size)(ID3D12Device*, uint32_t, uint32_t, std::string*);
   std::atomic<bool>* ready;
   std::atomic<bool>* failed;
-  uint32_t* size;  // the view rect they were made for
+  uint32_t* size;  // high-water-mark view rect they were made/resized for
+  uint32_t failed_resize[2] = {};
   std::mutex mutex;
 };
 
@@ -315,9 +317,10 @@ bool Made(MadeAtSampleGi& m, device* dev, uint32_t width, uint32_t height) {
   if (m.failed->load()) return false;
   std::string name = m.name;
   name[0] = static_cast<char>(toupper(name[0]));
+  auto* d3d = reinterpret_cast<ID3D12Device*>(dev->get_native());
   if (!m.ready->load()) {
     std::string error;
-    if (!m.initialize(reinterpret_cast<ID3D12Device*>(dev->get_native()), width, height, &error)) {
+    if (!m.initialize(d3d, width, height, &error)) {
       *m.failed = true;
       g_part.Log(reshade::log::level::warning, name + " not made, " + m.without + ": " + error + ".");
       return false;
@@ -326,21 +329,50 @@ bool Made(MadeAtSampleGi& m, device* dev, uint32_t width, uint32_t height) {
     m.size[1] = height;
     *m.ready = true;
     g_part.Log(reshade::log::level::info,
-        name + " made for a view of " + std::to_string(width) + " x " + std::to_string(height) + ".");
+               name + " made for a view of " + std::to_string(width) + " x " + std::to_string(height) + ".");
+    return true;
   }
   if (uint64_t{width} * height > uint64_t{m.size[0]} * m.size[1]) {
-    *m.failed = true;
-    g_part.Log(reshade::log::level::warning, "A view of " + std::to_string(width) + " x " + std::to_string(height) +
-                                          ", larger than " + m.name + " were made for: " + m.without + " from now.");
+    std::string error;
+    if (m.ensure_size != nullptr && m.ensure_size(d3d, width, height, &error)) {
+      m.size[0] = width;
+      m.size[1] = height;
+      m.failed_resize[0] = m.failed_resize[1] = 0;
+      g_part.Log(reshade::log::level::info,
+                 name + " resized for a view of " + std::to_string(width) + " x " + std::to_string(height) + ".");
+      return true;
+    }
+    if (m.failed_resize[0] != width || m.failed_resize[1] != height) {
+      m.failed_resize[0] = width;
+      m.failed_resize[1] = height;
+      g_part.Log(reshade::log::level::warning, "A view of " + std::to_string(width) + " x " + std::to_string(height) +
+                                                   " could not resize " + m.name +
+                                                   (error.empty() ? "" : " (" + error + ")") + ": " + m.without +
+                                                   " at this size.");
+    }
     return false;
   }
   return true;
 }
 
-MadeAtSampleGi g_reflections_made = {"our reflections", "the game's reflections stay", ff7rt::reflections::Initialize,
-                                     &g_reflections_ready, &g_reflections_failed, g_reflections_size, {}};
-MadeAtSampleGi g_direct_made = {"our direct light", "the game's light draws stay", ff7rt::direct_light::Initialize,
-                                &g_direct_ready, &g_direct_failed, g_direct_size, {}};
+MadeAtSampleGi g_reflections_made = {"our reflections",
+                                     "the game's reflections stay",
+                                     ff7rt::reflections::Initialize,
+                                     ff7rt::reflections::EnsureSize,
+                                     &g_reflections_ready,
+                                     &g_reflections_failed,
+                                     g_reflections_size,
+                                     {},
+                                     {}};
+MadeAtSampleGi g_direct_made = {"our direct light",
+                                "the game's light draws stay",
+                                ff7rt::direct_light::Initialize,
+                                ff7rt::direct_light::EnsureSize,
+                                &g_direct_ready,
+                                &g_direct_failed,
+                                g_direct_size,
+                                {},
+                                {}};
 
 // RecordPixelLight's `details` (probes.hpp): on with the characters' treatment, the view key's view, detail rays
 // (bits 2-5), each ray its own white noise (bit 6, g_rr_white), the threshold (bits 8-15), bits 16-21
@@ -407,14 +439,15 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       ViewIdentityOf(data, data.compute.buffers[param].range);
       view_range = data.compute.buffers[param].range;
       view = Address(data.compute.buffers[param].range);
-      {
+      if (data.sun_noted_in_list) {
+        sun = data.list_sun;
+      } else {
         std::lock_guard lock(g_sun_light_mutex);
-        sun = g_sun_light;
+        const uint64_t now_present = g_presents.load(std::memory_order_relaxed);
+        if (g_sun_light.seen && now_present - g_sun_light.last_present <= 4) sun = g_sun_light;
       }
       if (data.view_key == 0 || !(data.view_pre_exposure > 0))
         why = "SampleGI's View could not be read";
-      else if (!sun.seen)
-        why = "no sun's light draw seen yet";
     }
   }
   if (!why.empty()) {
@@ -564,6 +597,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     // this list, schedule DirectLightPT for AtComposite (after SSR provides motion vectors).
     if (PathTracedActive() && Made(g_direct_made, dev, width, height) && data.direct_skipped_lights) {
       data.direct_pending = true;
+      data.direct_has_sun = sun.seen;
+      if (sun.seen) memcpy(data.direct_sun_rows, sun.rows, sizeof(data.direct_sun_rows));
       data.direct_in = in;
       data.direct_remap = lamp_remap;
       data.direct_prev_lamps = prev_lamp_count;
@@ -651,11 +686,8 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   din.lamps = ff7rt::probes::LastLamps(&din.lamp_count);
   din.lamp_remap = data.direct_remap;
   din.prev_lamp_count = data.direct_prev_lamps;
-  {
-    std::lock_guard lock(g_sun_light_mutex);
-    din.has_sun = g_sun_light.seen;
-    if (din.has_sun) memcpy(din.sun_rows, g_sun_light.rows, sizeof(din.sun_rows));
-  }
+  din.has_sun = data.direct_has_sun;
+  if (din.has_sun) memcpy(din.sun_rows, data.direct_sun_rows, sizeof(din.sun_rows));
   din.width = data.direct_in.width;
   din.height = data.direct_in.height;
   din.frame = data.direct_frame;
@@ -669,6 +701,7 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   din.soft_sun = RrForm(kRrSun);
   din.no_ssao = true;  // PathTraced traces exact ray visibility for lamps & sun; material AO (GBufferC.a) is kept
   din.no_glossy_ris = g_ambient_quality.load(std::memory_order_relaxed) <= kQualityMedium;
+  din.check_prev_fit = true;  // sync with AtLightingDraw's prev-frame predicate (no 1-frame blackout or 2x flash)
   static std::atomic<uint32_t> last_direct_frame{0xFFFFFFFFu};
   din.fresh = last_direct_frame.exchange(data.direct_frame) + 1 != data.direct_frame;
 
@@ -716,11 +749,13 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
       ein.sample_emissive = g_emissive_reflections.load(std::memory_order_relaxed);
       ein.sample_albedo = true;
       ff7rt::compute::Transition(list, sections_res, sec_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      ff7rt::scene_fit::BeginPrevPredicate(list, ff7rt::scene_fit::Run::kWhereFits);
       bool sampled = false;
       {
         std::lock_guard lock(g_screen_mutex);
         sampled = g_screen_pass.RecordEmissiveUav(list, ein);
       }
+      ff7rt::scene_fit::EndPrevPredicate(list);
       ff7rt::compute::Transition(list, sections_res, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, sec_state);
       if (sampled && ein.sample_emissive) ++g_emissive_passes;
     }
@@ -729,6 +764,8 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   ff7rt::probes::RecordBegin(list);
   // Phase 2: splat pure base-pass emissive from pre-lamp OutTextureColor UAV into SHaRC world cells (<0.05 ms) so
   // neon signs, floor puck lights, Mako pools, and bar lights emit real colored multi-bounce GI and reflections.
+  // Predicated on prev_verdict == 0 (alongside Fit[0] == 0 inside the shader) so 1->0 Fit transitions never sample
+  // game-lit SceneColor as emissive.
   if (g_emissive_reflections.load(std::memory_order_relaxed) && ff7rt::probes::BounceCacheOn() &&
       din.pre_exposure > 0.0f) {
     ff7rt::gi::LightInputs ein_b = data.direct_in;
@@ -739,7 +776,9 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
     ein_b.velocity = din.velocity;
     ein_b.frame = din.frame;
     ein_b.pre_exposure = din.pre_exposure;
+    ff7rt::scene_fit::BeginPrevPredicate(list, ff7rt::scene_fit::Run::kWhereFits);
     ff7rt::probes::RecordBounceEmissive(list, ein_b);
+    ff7rt::scene_fit::EndPrevPredicate(list);
   }
   const bool done = ff7rt::direct_light::Record(list, din, &why);
   ff7rt::probes::RecordEnd(list);
@@ -905,7 +944,8 @@ bool AtWaterDraw(command_list* cmd_list, CommandListData& data, IssueDraw&& issu
   const uint32_t rt_w = static_cast<uint32_t>(rt_desc.Width);
   const uint32_t rt_h = rt_desc.Height;
   auto* d3d_dev = reinterpret_cast<ID3D12Device*>(dev->get_native());
-  if (!ff7rt::water::EnsureSize(d3d_dev, rt_w, rt_h)) return skip("water resource allocation failed");
+  ff7rt::water::Target water_target;
+  if (!ff7rt::water::EnsureSize(d3d_dev, rt_w, rt_h, &water_target)) return skip("water resource allocation failed");
 
   // Collect the game's active descriptor heaps (CBV_SRV_UAV and optional SAMPLER) so we can restore them after
   // WaterReflectCS binds our own 2-descriptor SRV heap.
@@ -928,14 +968,13 @@ bool AtWaterDraw(command_list* cmd_list, CommandListData& data, IssueDraw&& issu
   t_in_water_draw = true;
 
   // Pass 1: WaterGbufPS -> WaterGbuf (R.xyz) + WaterDepth (SV_Position.z), depth-tested against game's DSV.
-  ff7rt::water::BeginGbuf(list);
-  const D3D12_CPU_DESCRIPTOR_HANDLE water_rtv = ff7rt::water::RtvStart();
-  list->OMSetRenderTargets(2, &water_rtv, TRUE, &dsv);
+  ff7rt::water::BeginGbuf(list, water_target);
+  list->OMSetRenderTargets(2, &water_target.rtv_start, TRUE, &dsv);
   list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current.water_gbuf_pso));
   issue_draw();
 
   // Pass 2: WaterReflectCS -> trace 1 coherent ray per water pixel against our TLAS + sun/lamps/cascades/emissives.
-  ff7rt::water::RecordTrace(list, water_in, g_emissive_reflections.load(std::memory_order_relaxed));
+  ff7rt::water::RecordTrace(list, water_target, water_in, g_emissive_reflections.load(std::memory_order_relaxed));
 
   // Pass 3: Restore game heaps + RTVs + DSV, bind cloned root signature + WaterReflect root SRV (t0, space99) +
   // WaterPatchPS, and draw the water mesh.
@@ -950,11 +989,11 @@ bool AtWaterDraw(command_list* cmd_list, CommandListData& data, IssueDraw&& issu
   list->OMSetRenderTargets(data.rtv_count, game_rtvs, FALSE, &dsv);
 
   RestoreGraphics(list, data.graphics, reinterpret_cast<ID3D12RootSignature*>(data.current.water_reflect_layout));
-  list->SetGraphicsRootShaderResourceView(data.current.water_reflect_param, ff7rt::water::ReflectVa());
+  list->SetGraphicsRootShaderResourceView(data.current.water_reflect_param, water_target.reflect->GetGPUVirtualAddress());
   list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current.water_reflect_pso));
   issue_draw();
 
-  ff7rt::water::EndShade(list);
+  ff7rt::water::EndShade(list, water_target);
 
   // Restore game's original graphics root signature, root arguments, and pipeline for any following draws.
   RestoreGraphics(list, data.graphics);
@@ -1548,7 +1587,10 @@ void NoteSunLight(command_list* cmd_list, CommandListData& data) {
   const float length = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
   if (!(length > 0)) return;
   for (int i = 0; i < 3; ++i) sun.to_sun[i] = d[i] / length;
+  sun.last_present = g_presents.load(std::memory_order_relaxed);
   sun.seen = true;
+  data.list_sun = sun;
+  data.sun_noted_in_list = true;
   std::lock_guard lock(g_sun_light_mutex);
   g_sun_light = sun;
 }

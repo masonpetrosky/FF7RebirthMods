@@ -171,6 +171,7 @@ void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
 void RecordFloor(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh);
 // The floor's buffer (the tests' reads), or null.
 ID3D12Resource* FloorBuffer();
+void Tick();  // advances deferred-release clock for resized floor/worklist buffers
 
 // Tests only: each pixel's one ray (PixelLight's, two traced hits) with what its light was, float4 a pixel written into
 // `out`: the light's luminance, the largest term's kind (0 sun, 1 lamps, 2 sky, 3 the cascades) + 4 x its hit, that

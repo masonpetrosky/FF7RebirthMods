@@ -18,8 +18,9 @@ namespace ff7rt::scene_fit {
 constexpr uint32_t kGridX = 64, kGridY = 36;  // the points judged (scene_fit.hlsl)
 constexpr uint32_t kWords = 64;               // the verdict buffer's (scene_fit.hlsl says what each holds)
 constexpr uint32_t kSerialAt = 14, kFrameAt = 15, kNamesAt = 16;  // build 61: the run's scene, frame, named instances
+constexpr uint32_t kPrevVerdictAt = kNamesAt + kGridY;            // previous frame's Fit[0] (used by AtLightingDraw)
 constexpr uint32_t kNoName = 0xFFFFFFFFu;
-static_assert(kNamesAt + kGridY <= kWords, "a name a row of the grid");
+static_assert(kPrevVerdictAt < kWords, "a name a row of the grid plus previous verdict");
 
 // What the pass reads.
 struct Inputs {
@@ -55,6 +56,9 @@ enum class Run { kWhereNotFits, kWhereFits };
 void BeginPredicate(ID3D12GraphicsCommandList* list, Run run);
 void Predicate(ID3D12GraphicsCommandList* list, Run run);
 void EndPredicate(ID3D12GraphicsCommandList* list);
+// Same predicate for the verdict that held BEFORE the latest Record() (what AtLightingDraw predicated on in PT mode).
+void BeginPrevPredicate(ID3D12GraphicsCommandList* list, Run run);
+void EndPrevPredicate(ID3D12GraphicsCommandList* list);
 
 // For the log: the buffer as one of the last judgements left it (kWords words; scene_fit.hlsl). False before any.
 struct Counts {

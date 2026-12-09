@@ -15,28 +15,34 @@
 
 namespace ff7rt::water {
 
+struct Target {
+  ID3D12Resource* gbuf = nullptr;
+  ID3D12Resource* depth = nullptr;
+  ID3D12Resource* reflect = nullptr;
+  D3D12_CPU_DESCRIPTOR_HANDLE rtv_start = {};
+  D3D12_GPU_DESCRIPTOR_HANDLE srv_start = {};
+  uint32_t width = 0;
+  uint32_t height = 0;
+};
+
 bool Initialize(ID3D12Device* device, std::string* error);
+void Tick();  // advances deferred-release clock for resized water targets
 void Shutdown();
 bool ready();
 
-// Ensure resources match `(width, height)` of the scene render target. False if allocation failed.
-bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height);
+// Ensure resources are at least `(width, height)` (high-water-mark, ring-buffered descriptors, deferred release).
+bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, Target* out);
 
 // Transition WaterGbuf + WaterDepth -> RENDER_TARGET and clear WaterDepth to 0 (no water).
-// Caller binds RTVs via RtvStart() (2 contiguous descriptors: [0]=WaterGbuf, [1]=WaterDepth) + game's DSV.
-void BeginGbuf(ID3D12GraphicsCommandList* list);
+// Caller binds RTVs via target.rtv_start (2 contiguous descriptors: [0]=WaterGbuf, [1]=WaterDepth) + game's DSV.
+void BeginGbuf(ID3D12GraphicsCommandList* list, const Target& target);
 
 // Transition WaterGbuf + WaterDepth -> NON_PIXEL_SHADER_RESOURCE, WaterReflect -> UNORDERED_ACCESS,
 // dispatch WaterReflectCS on probes' root signature, then transition WaterReflect -> PIXEL_SHADER_RESOURCE
 // and WaterGbuf/WaterDepth -> COMMON. Caller must restore the game's descriptor heaps afterward.
-void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& base_in, bool emissive);
+void RecordTrace(ID3D12GraphicsCommandList* list, const Target& target, const gi::LightInputs& base_in, bool emissive);
 
 // Transition WaterReflect -> COMMON after the water draw completes.
-void EndShade(ID3D12GraphicsCommandList* list);
-
-D3D12_CPU_DESCRIPTOR_HANDLE RtvStart();
-D3D12_GPU_VIRTUAL_ADDRESS ReflectVa();
-uint32_t Width();
-uint32_t Height();
+void EndShade(ID3D12GraphicsCommandList* list, const Target& target);
 
 }  // namespace ff7rt::water

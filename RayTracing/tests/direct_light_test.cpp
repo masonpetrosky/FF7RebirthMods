@@ -18,6 +18,7 @@
 #include "capture_manager.hpp"
 #include "compute.hpp"
 #include "direct_light.hpp"
+#include "scene_fit.hpp"
 #include "kLocalDiInitial.h"
 #include "kLocalDiShade.h"
 #include "kLocalDirect.h"
@@ -1038,6 +1039,61 @@ int main(int argc, char** argv) {
               }
               std::printf("DirectLightPT (sun indoor check): %u lit pixels, %u non-finite\n", sun_lit, sun_bad);
               check(sun_bad == 0, "DirectLightPT sun check produced non-finite output");
+            }
+
+            // Fit-transition sync (check_prev_fit) + EnsureSize/Tick deferred-release check under GBV:
+            //   1->0 (prev=1, cur=0): AtLightingDraw ran the game's lights -> DirectLightPT skips (0 lit pixels).
+            //   0->1 (prev=0, cur=1): AtLightingDraw skipped game lights -> DirectLightPT runs unshadowed (>0 lit).
+            {
+              std::vector<uint32_t> fit_words(ff7rt::scene_fit::kWords, 0u);
+              ID3D12Resource* full_fit = gpu.Uav(fit_words.size() * 4);
+              const auto run_fit_case = [&](uint32_t cur, uint32_t prev) -> uint32_t {
+                std::fill(fit_words.begin(), fit_words.end(), 0u);
+                fit_words[0] = cur;
+                fit_words[ff7rt::scene_fit::kPrevVerdictAt] = prev;
+                ID3D12Resource* up = gpu.Upload(fit_words.data(), fit_words.size() * 4);
+                zero_buf(di_out, n * 16);
+                gpu.Run([&](ID3D12GraphicsCommandList* list) {
+                  list->CopyBufferRegion(full_fit, 0, up, 0, fit_words.size() * 4);
+                  D3D12_RESOURCE_BARRIER b = {};
+                  b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                  b.Transition = {full_fit, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST,
+                                  D3D12_RESOURCE_STATE_UNORDERED_ACCESS};
+                  list->ResourceBarrier(1, &b);
+                  list->SetDescriptorHeaps(1, &heap);
+                  ff7rt::direct_light::Inputs fin = pt_in;
+                  fin.fit = full_fit->GetGPUVirtualAddress();
+                  fin.check_prev_fit = true;
+                  fin.test_accumulate = false;
+                  fin.fresh = true;
+                  fin.frame = 62000u + (cur * 2u + prev);
+                  ff7rt::direct_light::Record(list, fin);
+                });
+                up->Release();
+                const std::vector<float> raw = gpu.ReadArray<float>(di_out, n * 4);
+                uint32_t lit = 0;
+                for (size_t i = 0; i < n; ++i)
+                  if (std::isfinite(raw[i * 4 + 3]) && raw[i * 4 + 3] > 0.0f) ++lit;
+                return lit;
+              };
+              const uint32_t lit_1to0 = run_fit_case(0u, 1u);
+              const uint32_t lit_0to1 = run_fit_case(1u, 0u);
+              check(lit_1to0 == 0u, "DirectLightPT 1->0 Fit transition wrote direct light over game's lights");
+              check(lit_0to1 > 0u, "DirectLightPT 0->1 Fit transition blacked out instead of unshadowed fallback");
+
+              std::string resize_err;
+              check(ff7rt::direct_light::EnsureSize(gpu.device, width + 64u, height + 64u, &resize_err),
+                    "direct_light::EnsureSize failed: " + resize_err);
+              gpu.Run([&](ID3D12GraphicsCommandList* list) {
+                list->SetDescriptorHeaps(1, &heap);
+                ff7rt::direct_light::Inputs rin = pt_in;
+                rin.test_accumulate = false;
+                rin.fresh = true;
+                rin.frame = 62010u;
+                ff7rt::direct_light::Record(list, rin);
+              });
+              for (int t = 0; t < 40; ++t) ff7rt::direct_light::Tick();
+              full_fit->Release();
             }
 
             if (timing) {

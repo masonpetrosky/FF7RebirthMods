@@ -46,10 +46,11 @@ cbuffer Constants : register(b0, space99) {
 static const uint kGridX = 64, kGridY = 36;  // scene_fit.hpp's
 static const float kNear = 10000;            // cm
 static const uint kMinPoints = 64;
-static const uint kFitShare = 70, kUnfitShare = 60;  // percent within: to fit again, to stop fitting (allows ocean/water)
-static const uint kNearerUnfit = 25;                 // percent nearer: wrong/menu scene sitting in front of view
+static const uint kFitShare = 70, kUnfitShare = 60;   // percent within: to fit again, to stop fitting (allows ocean/water)
+static const uint kNearerUnfit = 15, kNearerFit = 8;  // percent nearer: wrong/menu scene sitting in front (with hysteresis)
 static const uint kSums = 9;                 // Fit's word of the run's first sum
 static const uint kSerialAt = 14, kFrameAt = 15, kNamesAt = 16;  // scene_fit.hpp's
+static const uint kPrevVerdictAt = 52;                           // Fit[0] prior to this run's update
 static const uint kNone = 0xFFFFFFFFu;
 
 groupshared uint g_counts[5];  // points, within, nearer, farther, no hit
@@ -104,14 +105,16 @@ groupshared uint g_pick;       // the row's named point: its column's distance f
   uint sums[5];
   for (uint j = 0; j < 5; ++j) Fit.InterlockedExchange((kSums + j) * 4, 0, sums[j]);
   Fit.Store(8 * 4, 0);
-  uint verdict = Fit.Load(0);
+  const uint prev_verdict = Fit.Load(0);
+  uint verdict = prev_verdict;
   if (sums[0] >= kMinPoints) {
     const uint share = sums[1] * 100 / sums[0];         // at most 2,304 points: no overflow
     const uint nearer_share = sums[2] * 100 / sums[0];  // wrong scene / pause stage sitting in front of camera
     verdict = verdict == 0 ? ((share < kUnfitShare || nearer_share > kNearerUnfit) ? 1 : 0)
-                           : ((share >= kFitShare && nearer_share <= kNearerUnfit) ? 0 : 1);
+                           : ((share >= kFitShare && nearer_share <= kNearerFit) ? 0 : 1);
   }
   Fit.Store(0, verdict);
+  Fit.Store(kPrevVerdictAt * 4, prev_verdict);
   for (uint k = 0; k < 5; ++k) Fit.Store((1 + k) * 4, sums[k]);
   Fit.Store(kSerialAt * 4, scene_serial);
   Fit.Store(kFrameAt * 4, judged_frame);

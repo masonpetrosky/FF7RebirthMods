@@ -27,8 +27,10 @@ FF7RT_DL_CONST kFlagNoPermute = 1u << 7;
 FF7RT_DL_CONST kFlagSunOnly = 1u << 8;
 FF7RT_DL_CONST kFlagNoSsao = 1u << 9;
 FF7RT_DL_CONST kFlagNoGlossyRis = 1u << 10;
+FF7RT_DL_CONST kFlagCheckPrevFit = 1u << 11;
 
 FF7RT_DL_CONST kHistoryEntryBytes = 20u;
+FF7RT_DL_CONST kFitPrevVerdictWord = 52u;  // matches scene_fit::kPrevVerdictAt
 
 // Constant buffer layout (192 bytes; sun_rows starts at byte 80, 16-byte aligned in both C++ and HLSL).
 #define FF7RT_DIRECT_LIGHT_CONSTANTS_FIELDS \

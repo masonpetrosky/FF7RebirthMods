@@ -60,6 +60,7 @@ struct Inputs {
   bool sun_only = false;
   bool no_ssao = false;
   bool no_glossy_ris = false;
+  bool check_prev_fit = false;  // in-game: sync with AtLightingDraw's previous Fit verdict (scene_fit::kPrevVerdictAt)
   uint32_t di_candidates = 8;
   float di_m_cap = 20.0f;
 
@@ -69,6 +70,8 @@ struct Inputs {
 };
 
 bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, std::string* error);
+bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, std::string* error = nullptr);
+void Tick();  // advances deferred-release clock for resized state buffers
 void Shutdown();
 bool ready();
 

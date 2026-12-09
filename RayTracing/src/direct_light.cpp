@@ -3,8 +3,11 @@
 #include "direct_light.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstring>
+#include <mutex>
+#include <vector>
 
 #include "compute.hpp"
 #include "direct_light_shared.h"
@@ -14,12 +17,15 @@
 #include "kDirectLightTest.h"
 #endif
 #include "lamps.hpp"
+#include "scene_fit.hpp"
 
 namespace ff7rt::direct_light {
 namespace {
 
 constexpr uint32_t kConstantSlots = 128;
 constexpr uint32_t kRemapSlots = 64;
+constexpr uint64_t kRetireTicks = 32;
+constexpr uint32_t kMaxDimW = 7680, kMaxDimH = 4320;
 
 struct ConstantsData {
   FF7RT_DIRECT_LIGHT_CONSTANTS_FIELDS
@@ -27,6 +33,8 @@ struct ConstantsData {
 static_assert(sizeof(ConstantsData) == 192, "DirectLight constants layout matches direct_light.hlsl");
 static_assert(offsetof(ConstantsData, sun_rows) == 80, "sun_rows must be 16-byte aligned for HLSL cbuffer packing");
 static_assert(sizeof(ConstantsData) <= 256, "DirectLight constants fit in one 256-byte CBV slot");
+static_assert(kFitPrevVerdictWord == scene_fit::kPrevVerdictAt,
+              "DirectLightPT kFitPrevVerdictWord must match scene_fit::kPrevVerdictAt");
 
 ID3D12RootSignature* g_root = nullptr;
 ID3D12PipelineState* g_pt_pso = nullptr;
@@ -35,12 +43,30 @@ ID3D12PipelineState* g_finish_pso = nullptr;
 ID3D12Resource* g_state = nullptr;
 ID3D12Resource* g_constants = nullptr;
 uint8_t* g_constants_mapped = nullptr;
-uint32_t g_constants_next = 0;
+std::atomic<uint32_t> g_constants_next{0};
 ID3D12Resource* g_remap = nullptr;
 uint8_t* g_remap_mapped = nullptr;
-uint32_t g_remap_next = 0;
+std::atomic<uint32_t> g_remap_next{0};
+std::mutex g_state_mutex;
 uint64_t g_max_pixels = 0;
 uint32_t g_history_stride = 0;
+uint64_t g_tick = 0;
+struct Retired {
+  ID3D12Resource* res;
+  uint64_t tick;
+};
+std::vector<Retired> g_retired;
+
+void DrainRetiredLocked() {
+  size_t keep = 0;
+  for (size_t i = 0; i < g_retired.size(); ++i) {
+    if (g_tick - g_retired[i].tick >= kRetireTicks)
+      g_retired[i].res->Release();
+    else
+      g_retired[keep++] = g_retired[i];
+  }
+  g_retired.resize(keep);
+}
 
 ID3D12RootSignature* MakeRootSignature(ID3D12Device* device, std::string* error) {
   D3D12_DESCRIPTOR_RANGE ranges[10] = {};
@@ -139,7 +165,11 @@ void Transition(ID3D12GraphicsCommandList* list, ID3D12Resource* res, D3D12_RESO
 
 bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, std::string* error) {
   Shutdown();
-  if (device == nullptr || max_width == 0 || max_height == 0) return false;
+  if (device == nullptr || max_width == 0 || max_height == 0 || max_width > kMaxDimW || max_height > kMaxDimH) {
+    if (error != nullptr)
+      *error = "invalid direct_light view size " + std::to_string(max_width) + " x " + std::to_string(max_height);
+    return false;
+  }
   g_root = MakeRootSignature(device, error);
   if (g_root == nullptr) return false;
   g_pt_pso = MakePso(device, kDirectLightPT, sizeof(kDirectLightPT), "DirectLightPT", error);
@@ -182,7 +212,41 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
   return true;
 }
 
+bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, std::string* error) {
+  std::lock_guard lock(g_state_mutex);
+  if (g_pt_pso == nullptr || g_finish_pso == nullptr || device == nullptr || width == 0 || height == 0 ||
+      width > kMaxDimW || height > kMaxDimH) {
+    if (error != nullptr)
+      *error = "direct_light cannot resize to " + std::to_string(width) + " x " + std::to_string(height);
+    return false;
+  }
+  const uint64_t pixels = uint64_t{width} * height;
+  if (g_state != nullptr && pixels <= g_max_pixels) return true;
+  const uint32_t stride = static_cast<uint32_t>((pixels * kHistoryEntryBytes + 15u) & ~15u);
+  const uint64_t state_bytes = 128u + uint64_t{stride} * 2u;
+  ID3D12Resource* made = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, state_bytes,
+                                             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  if (made == nullptr) {
+    if (error != nullptr) *error = "direct_light state buffer resize failed";
+    return false;
+  }
+  made->SetName(L"FF7RT direct light state");
+  if (g_state != nullptr) g_retired.push_back({g_state, g_tick});
+  g_state = made;
+  g_max_pixels = pixels;
+  g_history_stride = stride;
+  DrainRetiredLocked();
+  return true;
+}
+
+void Tick() {
+  std::lock_guard lock(g_state_mutex);
+  ++g_tick;
+  if (!g_retired.empty()) DrainRetiredLocked();
+}
+
 void Shutdown() {
+  std::lock_guard lock(g_state_mutex);
   if (g_constants != nullptr) {
     if (g_constants_mapped != nullptr) g_constants->Unmap(0, nullptr);
     g_constants->Release();
@@ -192,6 +256,8 @@ void Shutdown() {
     g_remap->Release();
   }
   if (g_state != nullptr) g_state->Release();
+  for (const Retired& r : g_retired) r.res->Release();
+  g_retired.clear();
   if (g_pt_pso != nullptr) g_pt_pso->Release();
   if (g_test_pso != nullptr) g_test_pso->Release();
   if (g_finish_pso != nullptr) g_finish_pso->Release();
@@ -200,29 +266,44 @@ void Shutdown() {
   g_constants_mapped = g_remap_mapped = nullptr;
   g_pt_pso = g_test_pso = g_finish_pso = nullptr;
   g_root = nullptr;
-  g_constants_next = g_remap_next = 0;
+  g_constants_next.store(0, std::memory_order_relaxed);
+  g_remap_next.store(0, std::memory_order_relaxed);
   g_max_pixels = 0;
   g_history_stride = 0;
+  g_tick = 0;
 }
 
-bool ready() { return g_state != nullptr && g_pt_pso != nullptr && g_finish_pso != nullptr; }
+bool ready() {
+  std::lock_guard lock(g_state_mutex);
+  return g_state != nullptr && g_pt_pso != nullptr && g_finish_pso != nullptr;
+}
 
 D3D12_GPU_VIRTUAL_ADDRESS UploadRemap(const uint32_t* remap, uint32_t count) {
   if (g_remap == nullptr || g_remap_mapped == nullptr || remap == nullptr || count == 0) return 0;
   const uint32_t n = std::min(count, lamps::kMaxGiven);
-  const uint32_t slot = g_remap_next;
-  g_remap_next = (g_remap_next + 1) % kRemapSlots;
+  const uint32_t slot = g_remap_next.fetch_add(1, std::memory_order_relaxed) % kRemapSlots;
   const uint64_t offset = uint64_t{slot} * lamps::kMaxGiven * sizeof(uint32_t);
   memcpy(g_remap_mapped + offset, remap, size_t{n} * sizeof(uint32_t));
   return g_remap->GetGPUVirtualAddress() + offset;
 }
 
 bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why) {
-  if (!ready() || list == nullptr) {
+  ID3D12Resource* state = nullptr;
+  uint64_t max_pixels = 0;
+  uint32_t history_stride = 0;
+  {
+    std::lock_guard lock(g_state_mutex);
+    ++g_tick;
+    if (!g_retired.empty()) DrainRetiredLocked();
+    state = g_state;
+    max_pixels = g_max_pixels;
+    history_stride = g_history_stride;
+  }
+  if (state == nullptr || g_pt_pso == nullptr || g_finish_pso == nullptr || list == nullptr) {
     if (why != nullptr) *why = "direct_light not initialized";
     return false;
   }
-  if (in.width == 0 || in.height == 0 || uint64_t{in.width} * in.height > g_max_pixels) {
+  if (in.width == 0 || in.height == 0 || uint64_t{in.width} * in.height > max_pixels) {
     if (why != nullptr) *why = "direct_light view exceeds allocated buffer";
     return false;
   }
@@ -250,13 +331,14 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
             (in.temporal ? kFlagTemporal : 0u) | (in.velocity.ptr != 0 ? kFlagVelocity : 0u) |
             (in.lamp_remap != 0 && in.prev_lamp_count > 0 ? kFlagRemap : 0u) | (in.has_sun ? kFlagHasSun : 0u) |
             (in.fresh ? kFlagFresh : 0u) | (in.no_permute ? kFlagNoPermute : 0u) | (in.sun_only ? kFlagSunOnly : 0u) |
-            (in.no_ssao ? kFlagNoSsao : 0u) | (in.no_glossy_ris ? kFlagNoGlossyRis : 0u);
+            (in.no_ssao ? kFlagNoSsao : 0u) | (in.no_glossy_ris ? kFlagNoGlossyRis : 0u) |
+            (in.check_prev_fit ? kFlagCheckPrevFit : 0u);
   c.frame = in.frame;
   c.lamp_count = in.lamps != 0 ? in.lamp_count : 0u;
   c.di_candidates = in.di_candidates;
   c.width = in.width;
   c.height = in.height;
-  c.history_stride_bytes = g_history_stride;
+  c.history_stride_bytes = history_stride;
   c.di_m_cap = in.di_m_cap;
   c.lamp_clearance = in.lamp_clearance;
   c.pre_exposure = in.pre_exposure;
@@ -264,14 +346,13 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   c.test_accumulate = in.test_accumulate ? 1u : 0u;
   if (in.has_sun) memcpy(c.sun_rows, in.sun_rows, sizeof(c.sun_rows));
 
-  const uint32_t slot = g_constants_next;
-  g_constants_next = (g_constants_next + 1) % kConstantSlots;
+  const uint32_t slot = g_constants_next.fetch_add(1, std::memory_order_relaxed) % kConstantSlots;
   memcpy(g_constants_mapped + uint64_t{slot} * 256u, &c, sizeof(c));
   const D3D12_GPU_VIRTUAL_ADDRESS cbv_va = g_constants->GetGPUVirtualAddress() + uint64_t{slot} * 256u;
-  const D3D12_GPU_VIRTUAL_ADDRESS state_va = g_state->GetGPUVirtualAddress();
+  const D3D12_GPU_VIRTUAL_ADDRESS state_va = state->GetGPUVirtualAddress();
   const D3D12_GPU_VIRTUAL_ADDRESS dummy_srv = g_remap->GetGPUVirtualAddress();
 
-  Transition(list, g_state, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  Transition(list, state, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
   list->SetComputeRootSignature(g_root);
   list->SetComputeRootConstantBufferView(0, cbv_va);
@@ -305,7 +386,7 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   list->Dispatch(1u, 1u, 1u);
   compute::UavBarrier(list);
 
-  Transition(list, g_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  Transition(list, state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   return true;
 }
 

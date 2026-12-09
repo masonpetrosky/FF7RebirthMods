@@ -2,6 +2,8 @@
 
 #include "water.hpp"
 
+#include <algorithm>
+#include <mutex>
 #include <vector>
 
 #include "compute.hpp"
@@ -11,20 +13,37 @@
 namespace ff7rt::water {
 namespace {
 
+constexpr uint32_t kDescSlots = 16;  // ring of descriptor pairs so resizes never overwrite in-flight GPU descriptors
+constexpr uint64_t kRetireTicks = 32;
+constexpr uint32_t kMaxDimW = 7680, kMaxDimH = 4320;
+
+std::mutex g_mutex;
 ID3D12PipelineState* g_pso = nullptr;
 ID3D12DescriptorHeap* g_rtv_heap = nullptr;
 ID3D12DescriptorHeap* g_srv_heap = nullptr;
 UINT g_rtv_inc = 0;
 UINT g_srv_inc = 0;
+uint32_t g_desc_slot = kDescSlots - 1;
 
-ID3D12Resource* g_gbuf = nullptr;
-ID3D12Resource* g_depth = nullptr;
-ID3D12Resource* g_reflect = nullptr;
-uint32_t g_width = 0;
-uint32_t g_height = 0;
+Target g_target;
+uint64_t g_tick = 0;
 
-// Old resources kept alive until Shutdown (in-flight frames may still reference them after a resize).
-std::vector<ID3D12Resource*> g_retired;
+struct Retired {
+  ID3D12Resource* res;
+  uint64_t tick;
+};
+std::vector<Retired> g_retired;
+
+void DrainRetiredLocked() {
+  size_t keep = 0;
+  for (size_t i = 0; i < g_retired.size(); ++i) {
+    if (g_tick - g_retired[i].tick >= kRetireTicks)
+      g_retired[i].res->Release();
+    else
+      g_retired[keep++] = g_retired[i];
+  }
+  g_retired.resize(keep);
+}
 
 ID3D12Resource* MakeTexture2D(ID3D12Device* device, uint32_t w, uint32_t h, DXGI_FORMAT fmt, const wchar_t* name) {
   D3D12_HEAP_PROPERTIES heap = {};
@@ -71,7 +90,7 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   }
   D3D12_DESCRIPTOR_HEAP_DESC rtv = {};
   rtv.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-  rtv.NumDescriptors = 2;
+  rtv.NumDescriptors = kDescSlots * 2;
   if (FAILED(device->CreateDescriptorHeap(&rtv, IID_PPV_ARGS(&g_rtv_heap)))) {
     if (error != nullptr) *error = "water RTV descriptor heap failed";
     return false;
@@ -81,7 +100,7 @@ bool Initialize(ID3D12Device* device, std::string* error) {
 
   D3D12_DESCRIPTOR_HEAP_DESC srv = {};
   srv.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-  srv.NumDescriptors = 2;
+  srv.NumDescriptors = kDescSlots * 2;
   srv.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
   if (FAILED(device->CreateDescriptorHeap(&srv, IID_PPV_ARGS(&g_srv_heap)))) {
     Shutdown();
@@ -105,29 +124,50 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   return true;
 }
 
+void Tick() {
+  std::lock_guard lock(g_mutex);
+  ++g_tick;
+  if (!g_retired.empty()) DrainRetiredLocked();
+}
+
 void Shutdown() {
+  std::lock_guard lock(g_mutex);
   if (g_pso != nullptr) { g_pso->Release(); g_pso = nullptr; }
-  if (g_gbuf != nullptr) { g_gbuf->Release(); g_gbuf = nullptr; }
-  if (g_depth != nullptr) { g_depth->Release(); g_depth = nullptr; }
-  if (g_reflect != nullptr) { g_reflect->Release(); g_reflect = nullptr; }
-  for (ID3D12Resource* r : g_retired) r->Release();
+  if (g_target.gbuf != nullptr) g_target.gbuf->Release();
+  if (g_target.depth != nullptr) g_target.depth->Release();
+  if (g_target.reflect != nullptr) g_target.reflect->Release();
+  g_target = {};
+  for (const Retired& r : g_retired) r.res->Release();
   g_retired.clear();
   if (g_rtv_heap != nullptr) { g_rtv_heap->Release(); g_rtv_heap = nullptr; }
   if (g_srv_heap != nullptr) { g_srv_heap->Release(); g_srv_heap = nullptr; }
-  g_width = 0;
-  g_height = 0;
+  g_desc_slot = kDescSlots - 1;
+  g_tick = 0;
 }
 
-bool ready() { return g_pso != nullptr && g_rtv_heap != nullptr && g_srv_heap != nullptr; }
+bool ready() {
+  std::lock_guard lock(g_mutex);
+  return g_pso != nullptr && g_rtv_heap != nullptr && g_srv_heap != nullptr;
+}
 
-bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height) {
-  if (!ready() || device == nullptr || width == 0 || height == 0) return false;
-  if (g_gbuf != nullptr && g_depth != nullptr && g_reflect != nullptr && g_width == width && g_height == height)
+bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, Target* out) {
+  std::lock_guard lock(g_mutex);
+  if (g_pso == nullptr || g_rtv_heap == nullptr || g_srv_heap == nullptr || device == nullptr || width == 0 ||
+      height == 0 || width > kMaxDimW || height > kMaxDimH || out == nullptr)
+    return false;
+  ++g_tick;
+  if (!g_retired.empty()) DrainRetiredLocked();
+  if (g_target.gbuf != nullptr && g_target.depth != nullptr && g_target.reflect != nullptr &&
+      width <= g_target.width && height <= g_target.height) {
+    *out = g_target;
     return true;
+  }
 
-  ID3D12Resource* gbuf = MakeTexture2D(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, L"FF7RT water Gbuf");
-  ID3D12Resource* depth = MakeTexture2D(device, width, height, DXGI_FORMAT_R32_FLOAT, L"FF7RT water Depth");
-  const uint64_t bytes = 16ull + uint64_t{width} * height * 8ull;
+  const uint32_t alloc_w = std::max(width, g_target.width);
+  const uint32_t alloc_h = std::max(height, g_target.height);
+  ID3D12Resource* gbuf = MakeTexture2D(device, alloc_w, alloc_h, DXGI_FORMAT_R16G16B16A16_FLOAT, L"FF7RT water Gbuf");
+  ID3D12Resource* depth = MakeTexture2D(device, alloc_w, alloc_h, DXGI_FORMAT_R32_FLOAT, L"FF7RT water Depth");
+  const uint64_t bytes = 16ull + uint64_t{alloc_w} * alloc_h * 8ull;
   ID3D12Resource* reflect = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, bytes,
                                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   if (gbuf == nullptr || depth == nullptr || reflect == nullptr) {
@@ -138,66 +178,75 @@ bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height) {
   }
   reflect->SetName(L"FF7RT water Reflect");
 
-  if (g_gbuf != nullptr) g_retired.push_back(g_gbuf);
-  if (g_depth != nullptr) g_retired.push_back(g_depth);
-  if (g_reflect != nullptr) g_retired.push_back(g_reflect);
-  g_gbuf = gbuf;
-  g_depth = depth;
-  g_reflect = reflect;
-  g_width = width;
-  g_height = height;
+  if (g_target.gbuf != nullptr) g_retired.push_back({g_target.gbuf, g_tick});
+  if (g_target.depth != nullptr) g_retired.push_back({g_target.depth, g_tick});
+  if (g_target.reflect != nullptr) g_retired.push_back({g_target.reflect, g_tick});
 
-  // RTVs: [0] WaterGbuf, [1] WaterDepth.
-  D3D12_CPU_DESCRIPTOR_HANDLE rtv = g_rtv_heap->GetCPUDescriptorHandleForHeapStart();
-  device->CreateRenderTargetView(g_gbuf, nullptr, rtv);
+  g_desc_slot = (g_desc_slot + 1) % kDescSlots;
+  const uint32_t pair_index = g_desc_slot * 2;
+
+  // RTVs: [0] WaterGbuf, [1] WaterDepth in this ring slot (never overwriting in-flight descriptor slots).
+  D3D12_CPU_DESCRIPTOR_HANDLE rtv_start = g_rtv_heap->GetCPUDescriptorHandleForHeapStart();
+  rtv_start.ptr += SIZE_T{pair_index} * g_rtv_inc;
+  D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_start;
+  device->CreateRenderTargetView(gbuf, nullptr, rtv);
   rtv.ptr += g_rtv_inc;
-  device->CreateRenderTargetView(g_depth, nullptr, rtv);
+  device->CreateRenderTargetView(depth, nullptr, rtv);
 
-  // SRVs: [0] WaterDepth (t0), [1] WaterGbuf (t1).
+  // SRVs: [0] WaterDepth (t0), [1] WaterGbuf (t1) in this ring slot.
   D3D12_SHADER_RESOURCE_VIEW_DESC srv_d = {};
   srv_d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
   srv_d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
   srv_d.Texture2D.MipLevels = 1;
-  D3D12_CPU_DESCRIPTOR_HANDLE srv = g_srv_heap->GetCPUDescriptorHandleForHeapStart();
+  D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu = g_srv_heap->GetCPUDescriptorHandleForHeapStart();
+  srv_cpu.ptr += SIZE_T{pair_index} * g_srv_inc;
   srv_d.Format = DXGI_FORMAT_R32_FLOAT;
-  device->CreateShaderResourceView(g_depth, &srv_d, srv);
-  srv.ptr += g_srv_inc;
+  device->CreateShaderResourceView(depth, &srv_d, srv_cpu);
+  srv_cpu.ptr += g_srv_inc;
   srv_d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-  device->CreateShaderResourceView(g_gbuf, &srv_d, srv);
+  device->CreateShaderResourceView(gbuf, &srv_d, srv_cpu);
+
+  D3D12_GPU_DESCRIPTOR_HANDLE srv_start = g_srv_heap->GetGPUDescriptorHandleForHeapStart();
+  srv_start.ptr += UINT64{pair_index} * g_srv_inc;
+
+  g_target = {gbuf, depth, reflect, rtv_start, srv_start, alloc_w, alloc_h};
+  *out = g_target;
   return true;
 }
 
-void BeginGbuf(ID3D12GraphicsCommandList* list) {
+void BeginGbuf(ID3D12GraphicsCommandList* list, const Target& target) {
   D3D12_RESOURCE_BARRIER b[2] = {};
   b[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-  b[0].Transition.pResource = g_gbuf;
+  b[0].Transition.pResource = target.gbuf;
   b[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
   b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
   b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
   b[1] = b[0];
-  b[1].Transition.pResource = g_depth;
+  b[1].Transition.pResource = target.depth;
   list->ResourceBarrier(2, b);
 
   // Clear WaterDepth to 0 (non-water pixels skipped in WaterReflectCS).
   const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-  D3D12_CPU_DESCRIPTOR_HANDLE depth_rtv = g_rtv_heap->GetCPUDescriptorHandleForHeapStart();
+  D3D12_CPU_DESCRIPTOR_HANDLE depth_rtv = target.rtv_start;
   depth_rtv.ptr += g_rtv_inc;
   list->ClearRenderTargetView(depth_rtv, zero, 0, nullptr);
 }
 
-void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& base_in, bool emissive) {
-  if (!ready() || g_gbuf == nullptr || g_depth == nullptr || g_reflect == nullptr) return;
+void RecordTrace(ID3D12GraphicsCommandList* list, const Target& target, const gi::LightInputs& base_in, bool emissive) {
+  if (g_pso == nullptr || g_srv_heap == nullptr || target.gbuf == nullptr || target.depth == nullptr ||
+      target.reflect == nullptr)
+    return;
 
   D3D12_RESOURCE_BARRIER b_in[3] = {};
   b_in[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-  b_in[0].Transition.pResource = g_gbuf;
+  b_in[0].Transition.pResource = target.gbuf;
   b_in[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
   b_in[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
   b_in[0].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
   b_in[1] = b_in[0];
-  b_in[1].Transition.pResource = g_depth;
+  b_in[1].Transition.pResource = target.depth;
   b_in[2].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-  b_in[2].Transition.pResource = g_reflect;
+  b_in[2].Transition.pResource = target.reflect;
   b_in[2].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
   b_in[2].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
   b_in[2].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -207,44 +256,39 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& base_in
   list->SetDescriptorHeaps(1, heaps);
 
   gi::LightInputs in = base_in;
-  D3D12_GPU_DESCRIPTOR_HANDLE srv = g_srv_heap->GetGPUDescriptorHandleForHeapStart();
+  D3D12_GPU_DESCRIPTOR_HANDLE srv = target.srv_start;
   in.depth = srv;
   srv.ptr += g_srv_inc;
   in.gbuffer_a = srv;
   in.gbuffer_b = {0};
   in.b = {0};
   in.velocity = {0};
-  in.out_pitch = g_width;
+  in.out_pitch = target.width;
   in.rays = (in.rays & ~0xFFFFu) | (emissive ? 0x80u : 0u);
 
   probes::RecordBegin(list);
-  probes::RecordWithProbes(list, in, g_pso, g_reflect->GetGPUVirtualAddress(), 0, (in.width + 7) / 8,
+  probes::RecordWithProbes(list, in, g_pso, target.reflect->GetGPUVirtualAddress(), 0, (in.width + 7) / 8,
                            (in.height + 7) / 8);
   probes::RecordEnd(list);
 
   D3D12_RESOURCE_BARRIER b_out[3] = {};
   b_out[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-  b_out[0].Transition.pResource = g_reflect;
+  b_out[0].Transition.pResource = target.reflect;
   b_out[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
   b_out[0].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
   b_out[0].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
   b_out[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-  b_out[1].Transition.pResource = g_gbuf;
+  b_out[1].Transition.pResource = target.gbuf;
   b_out[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
   b_out[1].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
   b_out[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
   b_out[2] = b_out[1];
-  b_out[2].Transition.pResource = g_depth;
+  b_out[2].Transition.pResource = target.depth;
   list->ResourceBarrier(3, b_out);
 }
 
-void EndShade(ID3D12GraphicsCommandList* list) {
-  Barrier(list, g_reflect, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+void EndShade(ID3D12GraphicsCommandList* list, const Target& target) {
+  Barrier(list, target.reflect, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
 }
-
-D3D12_CPU_DESCRIPTOR_HANDLE RtvStart() { return g_rtv_heap->GetCPUDescriptorHandleForHeapStart(); }
-D3D12_GPU_VIRTUAL_ADDRESS ReflectVa() { return g_reflect != nullptr ? g_reflect->GetGPUVirtualAddress() : 0; }
-uint32_t Width() { return g_width; }
-uint32_t Height() { return g_height; }
 
 }  // namespace ff7rt::water

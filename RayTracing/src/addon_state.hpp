@@ -130,6 +130,10 @@ inline std::atomic<bool> g_gi_on{true};
 
 inline std::atomic<bool> g_gi_ready{false};
 
+// Stage 5: the composite's pipelines (patched into a clone, or refused: the last reason) and SampleGI's pipelines.
+inline std::atomic<uint32_t> g_known_composites{0}, g_composite_clones{0}, g_composite_refused{0},
+    g_known_sample_gi{0};
+
 // DDGI probe cascades (probes.hpp): far-field bounce cache for PathIndirect/HybridRr, and direct ambient source on
 // Low quality or RrForm=0. ProbesAoSpacing scales AO radius while probes light the picture directly.
 inline ff7rt::probes::Settings g_probe_settings;
@@ -276,6 +280,8 @@ inline bool ReflectionsOn() { return LightingOn() && g_reflections_on.load(std::
 
 inline bool PathTracedActive() {
   return g_path_traced.load(std::memory_order_relaxed) && g_gi_enabled && GiOn() &&
+         g_gi_ready.load(std::memory_order_relaxed) && g_probes_ready.load(std::memory_order_relaxed) &&
+         g_composite_clones.load(std::memory_order_relaxed) > 0 &&
          g_manager_ready.load(std::memory_order_relaxed) && g_fit_ready.load(std::memory_order_relaxed) &&
          !g_direct_failed.load(std::memory_order_relaxed);
 }
@@ -404,6 +410,7 @@ struct SunLight {
   float color[3] = {};
   float to_sun[3] = {0, 0, 1};
   float rows[28] = {};  // full 112-byte DeferredLightUniforms (stage 7: GameSunRadiance + SourceRadius)
+  uint64_t last_present = 0;
   bool seen = false;
 };
 
@@ -620,6 +627,8 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   D3D12_RESOURCE_STATES attenuation_state = D3D12_RESOURCE_STATE_COMMON;
   bool local_attenuation_pending = false;
   bool sun_drawn_in_list = false;
+  bool sun_noted_in_list = false;
+  SunLight list_sun;
   // The AO texture: RT0 of the game's AO resolve in this list, its state followed through the list's barriers from
   // there, and the resolve's viewport (what it wrote); pending until the first reader after the resolve (our AO pass
   // runs there once).
@@ -670,6 +679,8 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   // inputs for AtComposite (reads G-buffer/AO/ThinFilm/OutTextureColor directly from Composite's own bound heap).
   bool direct_skipped_lights = false;
   bool direct_pending = false;
+  bool direct_has_sun = false;
+  float direct_sun_rows[28] = {};
   ff7rt::gi::LightInputs direct_in;
   D3D12_GPU_VIRTUAL_ADDRESS direct_remap = 0;
   uint32_t direct_prev_lamps = 0;
@@ -751,11 +762,7 @@ inline std::mutex g_ao_skip_mutex;
 
 inline std::string g_ao_skip_why;
 
-// Stage 5: the composite's pipelines (patched into a clone, or refused: the last reason), SampleGI's pipelines; and
-// SampleGI's dispatches, our passes there, those skipped (the last reason) and the clone's binds.
-inline std::atomic<uint32_t> g_known_composites{0}, g_composite_clones{0}, g_composite_refused{0},
-    g_known_sample_gi{0};
-
+// Stage 5: SampleGI's dispatches, our passes there, those skipped (the last reason) and the clone's binds.
 inline std::atomic<uint64_t> g_sample_gi_dispatches{0}, g_gi_passes{0}, g_gi_skipped{0}, g_clone_binds{0};
 
 // Stage 5's lamps (docs/plan.md, "Lamps"): the local light pipelines known and refused, their draws and the reads of
