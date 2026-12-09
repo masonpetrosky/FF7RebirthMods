@@ -269,7 +269,8 @@ endif()
 
 # The add-on's code as a part (FF7RebirthMods' docs/one-addon.md, step 3b): an object library, every object kept, for
 # this add-on and the combined one; what links it gets the shared headers.
-add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp src/addon_passes.cpp
+add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp
+            src/addon_passes_env.cpp src/addon_passes_gi.cpp src/addon_passes_draws.cpp src/addon_passes_lights.cpp
             src/addon_overlay.cpp src/frame_capture.cpp
             src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp

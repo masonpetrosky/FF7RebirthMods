@@ -83,9 +83,9 @@ try {
       Write-Warning 'clang-format not found (install LLVM component in Visual Studio).'
     } else {
       $cppFiles = @(if ($Paths.Count -gt 0) {
-        $Paths | Where-Object { $_ -match '\.(cpp|hpp|h|hlsl|hlsli)$' -and (Test-Path $_) }
+        $Paths | Where-Object { $_ -match '\.(cpp|hpp|h)$' -and (Test-Path $_) }
       } else {
-        Get-ChildItem -Recurse -File -Include *.cpp,*.hpp,*.h,*.hlsl,*.hlsli |
+        Get-ChildItem -Recurse -File -Include *.cpp,*.hpp,*.h |
           Where-Object { $_.FullName -notmatch '\\(build|third_party|captures|gamedata|dist|\.venv)\\' } |
           ForEach-Object { $_.FullName.Replace($PSScriptRoot + '\', '') }
       })

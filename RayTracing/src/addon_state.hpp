@@ -1,8 +1,8 @@
 // The FF7 Rebirth Ray Tracing add-on's state and what its source files share (addon.cpp: the registration, the
 // settings, the device, the present and the log; addon_pipelines.cpp: which of the game's pipelines are which;
-// addon_lists.cpp: each command list's bindings, and putting the game's compute state back; addon_passes.cpp: our work
-// at the game's environment passes, character and prop draws and its light draws: the AO texture's first reader and
-// the sun's draw). Not for other files.
+// addon_lists.cpp: each command list's bindings, and putting the game's compute state back; addon_passes_*.cpp: our
+// work at the game's environment passes, character and prop draws, light draws, GI/composite, and water). Not for other
+// files.
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -49,8 +49,8 @@ namespace fs = std::filesystem;
 
 inline ff7r::Dxc g_reflection;
 
-// The add-on's log lines and settings: FF7RebirthRayTracing.ini, its own section and log prefix (tools/session_summary.py
-// reads the prefix).
+// The add-on's log lines and settings: FF7RebirthRayTracing.ini, its own section and log prefix
+// (tools/session_summary.py reads the prefix).
 inline ff7r::Part g_part("RayTracing", "FF7RebirthRayTracing", "FF7 Rebirth Ray Tracing: ");
 
 inline UINT g_srv_increment = 0;
@@ -81,9 +81,10 @@ inline std::atomic<bool> g_face_shadows{false};
 inline int g_face_shadows_key = 0;
 inline std::atomic<bool> g_local_unshadowed{true};
 inline std::atomic<int> g_local_soft_override{-1};  // -1: follow RrForm(kRrSun); 0: point ray; 1: area-light soft disc
-inline float g_local_clearance = 0.0f;               // cm stopped short of shadowed light source (Tier 1)
-inline float g_local_unshadowed_clearance = 25.0f;   // cm stopped short of unshadowed light source (Tier 2)
-inline float g_local_unshadowed_min_radius = 250.0f; // cm minimum radius to shadow in Tier 2 (skips small sconces/bulbs)
+inline float g_local_clearance = 0.0f;              // cm stopped short of shadowed light source (Tier 1)
+inline float g_local_unshadowed_clearance = 25.0f;  // cm stopped short of unshadowed light source (Tier 2)
+inline float g_local_unshadowed_min_radius =
+    250.0f;  // cm minimum radius to shadow in Tier 2 (skips small sconces/bulbs)
 inline float g_local_unshadowed_max_dist = 10000.0f;  // cm maximum distance from camera to CullSphere edge in Tier 2
 // Tier 2's lamps a frame, the nearest (lamps::NearestPick): at most this many and their boxes this many screens.
 inline uint32_t g_local_unshadowed_max_count = 32;
@@ -131,8 +132,7 @@ inline std::atomic<bool> g_gi_on{true};
 inline std::atomic<bool> g_gi_ready{false};
 
 // Stage 5: the composite's pipelines (patched into a clone, or refused: the last reason) and SampleGI's pipelines.
-inline std::atomic<uint32_t> g_known_composites{0}, g_composite_clones{0}, g_composite_refused{0},
-    g_known_sample_gi{0};
+inline std::atomic<uint32_t> g_known_composites{0}, g_composite_clones{0}, g_composite_refused{0}, g_known_sample_gi{0};
 
 // DDGI probe cascades (probes.hpp): far-field bounce cache for PathIndirect/HybridRr, and direct ambient source on
 // Low quality or RrForm=0. ProbesAoSpacing scales AO radius while probes light the picture directly.
@@ -162,7 +162,10 @@ inline int g_quality_key = 0;
 inline std::atomic<uint32_t> g_ambient_quality{kQualityHigh};
 
 inline const char* QualityName(uint32_t quality) {
-  return quality == kQualityLow ? "low" : quality == kQualityMedium ? "medium" : quality == kQualityHigh ? "high" : "ultra";
+  return quality == kQualityLow      ? "low"
+         : quality == kQualityMedium ? "medium"
+         : quality == kQualityHigh   ? "high"
+                                     : "ultra";
 }
 
 // Which ambient lighting engine writes EnvironmentIrradianceB at SampleGI (and determines which composite clone binds):
@@ -174,17 +177,21 @@ enum class AmbientEngine : uint8_t { kOff = 0, kPathIndirect, kHybridRr, kProbes
 
 inline const char* AmbientEngineName(AmbientEngine engine) {
   switch (engine) {
-    case AmbientEngine::kPathIndirect: return "PathIndirect (Software-SER 3-pass)";
-    case AmbientEngine::kHybridRr: return "RR per-pixel indirect";
-    case AmbientEngine::kProbesOnly: return "DDGI probes";
-    default: return "off";
+    case AmbientEngine::kPathIndirect:
+      return "PathIndirect (Software-SER 3-pass)";
+    case AmbientEngine::kHybridRr:
+      return "RR per-pixel indirect";
+    case AmbientEngine::kProbesOnly:
+      return "DDGI probes";
+    default:
+      return "off";
   }
 }
 
 // Stage 6's reflections (docs/plan.md, "Reflections, the game form"; reflections.hpp): Reflections in the ini (the
 // composite's clones patched for the specular path at all), ours now (switched by ReflectionsKey, 0: no key; F17 in the
-// test sessions' ini), made at the first SampleGI's dispatch for its view rect (failed: off for good, logged). They need
-// the probes (GiMode 3 or 4) and our ambient light on: their rays take the cascades for the light past their hits.
+// test sessions' ini), made at the first SampleGI's dispatch for its view rect (failed: off for good, logged). They
+// need the probes (GiMode 3 or 4) and our ambient light on: their rays take the cascades for the light past their hits.
 inline bool g_reflections_enabled = true;
 inline std::atomic<bool> g_reflections_on{true};
 inline int g_reflections_key = 0;
@@ -218,8 +225,8 @@ inline std::atomic<bool> g_bounce_cache{true};
 // from RrFormHits: with the bounce cache their second hit costs nearly nothing (8760: 2.20 ms against 2.27 with one)
 // and spares them the cascades where a ray meets a character or a cell not filled yet (session 69's blotches).
 inline std::atomic<uint32_t> g_rr_character_hits{2};
-// BounceCacheKey (tests: 226, VK_OEM_102, on no US keyboard, in the test sessions' ini): build 53's form (the cache, one
-// hit) against build 52's (no cache, two hits), for an orbit or capture A/B by one key.
+// BounceCacheKey (tests: 226, VK_OEM_102, on no US keyboard, in the test sessions' ini): build 53's form (the cache,
+// one hit) against build 52's (no cache, two hits), for an orbit or capture A/B by one key.
 inline int g_bounce_cache_key = 0;
 // PropsAsEnvironment (build 54, docs/plan.md "The characters' pass"): the characters alone (skinned draws) take the
 // characters' and detail pixels' own pass, a prop's pixels the environment's rays (RR keeps the history of what stands
@@ -271,19 +278,30 @@ inline std::atomic<uint64_t> g_direct_passes{0}, g_direct_skipped{0}, g_skipped_
     g_skipped_local_projections{0}, g_skipped_sun_lights{0};
 inline std::mutex g_direct_mutex;
 inline std::string g_direct_skip_why;
-inline bool LightingOn() { return g_lighting_enabled.load(std::memory_order_relaxed); }
-inline bool SunOn() { return LightingOn() && g_sun_enabled.load(std::memory_order_relaxed); }
-inline bool LocalOn() { return LightingOn() && g_local_enabled.load(std::memory_order_relaxed); }
-inline bool AoOn() { return LightingOn() && g_ao_enabled.load(std::memory_order_relaxed); }
-inline bool GiOn() { return LightingOn() && g_gi_on.load(std::memory_order_relaxed); }
-inline bool ReflectionsOn() { return LightingOn() && g_reflections_on.load(std::memory_order_relaxed); }
+inline bool LightingOn() {
+  return g_lighting_enabled.load(std::memory_order_relaxed);
+}
+inline bool SunOn() {
+  return LightingOn() && g_sun_enabled.load(std::memory_order_relaxed);
+}
+inline bool LocalOn() {
+  return LightingOn() && g_local_enabled.load(std::memory_order_relaxed);
+}
+inline bool AoOn() {
+  return LightingOn() && g_ao_enabled.load(std::memory_order_relaxed);
+}
+inline bool GiOn() {
+  return LightingOn() && g_gi_on.load(std::memory_order_relaxed);
+}
+inline bool ReflectionsOn() {
+  return LightingOn() && g_reflections_on.load(std::memory_order_relaxed);
+}
 
 inline bool PathTracedActive() {
   return g_path_traced.load(std::memory_order_relaxed) && g_gi_enabled && GiOn() &&
          g_gi_ready.load(std::memory_order_relaxed) && g_probes_ready.load(std::memory_order_relaxed) &&
-         g_composite_clones.load(std::memory_order_relaxed) > 0 &&
-         g_manager_ready.load(std::memory_order_relaxed) && g_fit_ready.load(std::memory_order_relaxed) &&
-         !g_direct_failed.load(std::memory_order_relaxed);
+         g_composite_clones.load(std::memory_order_relaxed) > 0 && g_manager_ready.load(std::memory_order_relaxed) &&
+         g_fit_ready.load(std::memory_order_relaxed) && !g_direct_failed.load(std::memory_order_relaxed);
 }
 inline bool OursRanLately(const std::atomic<uint64_t>& ran_at) {
   const uint64_t ran = ran_at.load(std::memory_order_relaxed);
@@ -296,9 +314,9 @@ inline std::atomic<uint32_t> g_emissive_k{0};  // 0: default roughness-aware cap
 inline std::atomic<uint64_t> g_emissive_passes{0};
 // The RR form's ambient light on the characters and props (docs/plan.md, stage 6, "The characters' far field"): Ray
 // Reconstruction keeps little history there, so a rare bright ray (the sky through an opening) showed as a dot
-// (session 54). RrCharacterReach (0-7; 3, 1 m, the default): their first ray traced that far (25 cm x 2^(code - 1)), the
-// far field past it from the cascades (offline their noise 0.19x, their flares' light 78% -> 1.5%, no cost; their light
-// 0.98x the reference against 1.05x, hair 0.83x against 1.08x); 0 their rays all the way. RrCharacterRays (1-15,
+// (session 54). RrCharacterReach (0-7; 3, 1 m, the default): their first ray traced that far (25 cm x 2^(code - 1)),
+// the far field past it from the cascades (offline their noise 0.19x, their flares' light 78% -> 1.5%, no cost; their
+// light 0.98x the reference against 1.05x, hair 0.83x against 1.08x); 0 their rays all the way. RrCharacterRays (1-15,
 // default 3 since build 41, 4 before): their rays a frame (with the far field their rays stop at 1 m; with
 // RrCharacterFarLookups they bring only what they meet within it, the open directions' far field coming from those).
 // The bake's floor has a channel of their own (floor.hlsli). RrCharacterKey switches both off and on (0: none; F21 in
@@ -313,8 +331,8 @@ inline int g_rr_character_key = 0;
 // RrFloorKey switches it (0: none; F22 in the test sessions' ini).
 inline std::atomic<bool> g_rr_floor{true};
 inline int g_rr_floor_key = 0;
-// Contact shading (RrFormContact, a mask; session 81's end: Cloud's feet and the chairs ungrounded): 1 (build 48) the RR
-// form's environment pixels' first hop meets the characters and props too, not the environment alone, so what stands
+// Contact shading (RrFormContact, a mask; session 81's end: Cloud's feet and the chairs ungrounded): 1 (build 48) the
+// RR form's environment pixels' first hop meets the characters and props too, not the environment alone, so what stands
 // on a floor occludes its light and the floor's openness there (RecordPixelLight's details bit 26); 2 (build 49) the
 // characters' own pixels' first hop within their reach likewise (bit 27: an arm by the body, a seated person). 3, both,
 // the default.
@@ -325,9 +343,10 @@ inline std::atomic<uint32_t> g_rr_contact{3};
 // switches it (0: none; F23 in the test sessions' ini).
 inline std::atomic<bool> g_rr_detail{false};
 inline int g_rr_detail_key = 0;
-// RrDetailNormal: a neighbour's normal at a smaller cosine than this marks a detail pixel (default 0.95, ~18 degrees: the
-// rounded bevels too, whose normal turns over several pixels; session 59's wall corner. Build 28 had 0.8, ~37 degrees). RrDetailViewKey (tests, F24): the ambient
-// light shows the detail pixels white and the characters' half as bright, instead of the light.
+// RrDetailNormal: a neighbour's normal at a smaller cosine than this marks a detail pixel (default 0.95, ~18 degrees:
+// the rounded bevels too, whose normal turns over several pixels; session 59's wall corner. Build 28 had 0.8, ~37
+// degrees). RrDetailViewKey (tests, F24): the ambient light shows the detail pixels white and the characters' half as
+// bright, instead of the light.
 inline float g_rr_detail_normal = 0.95f;
 // RrDetailRays (0-15, default 2; 0: same as RrCharacterRays): rays per static detail pixel (leaves, rivets, edges)
 // while moving characters still take full RrCharacterRays (4). Cuts Kalm PixelLight by ~1.2 ms with 1 m far-field kept.
@@ -377,8 +396,7 @@ inline bool RrForm(uint32_t effect) {
 // specular path is made (no composite would take what the rays bring).
 inline bool ReflectionsWanted() {
   return g_reflections_enabled && ReflectionsOn() && g_gi_enabled &&
-         !g_reflections_failed.load(std::memory_order_relaxed) &&
-         g_specular_clones.load(std::memory_order_relaxed) > 0;
+         !g_reflections_failed.load(std::memory_order_relaxed) && g_specular_clones.load(std::memory_order_relaxed) > 0;
 }
 
 // Single source of truth for which ambient engine writes B at SampleGI and which composite clone consumes it.
@@ -428,7 +446,15 @@ inline uint64_t Now() {
 // pass or masked prepass dispatch, a character's or prop's draw, the light draws (the AO texture's first reader, the
 // sun's draw), a list's close, its submission, the present. The manager's own times under its lock are in its report.
 enum CallbackKind : int {
-  kCbPipeline, kCbChain, kCbEnvironment, kCbDraw, kCbLight, kCbClose, kCbSubmit, kCbPresent, kCbKinds
+  kCbPipeline,
+  kCbChain,
+  kCbEnvironment,
+  kCbDraw,
+  kCbLight,
+  kCbClose,
+  kCbSubmit,
+  kCbPresent,
+  kCbKinds
 };
 
 inline std::atomic<uint64_t> g_callback_ticks[kCbKinds];
@@ -478,15 +504,16 @@ struct PipelineInfo {
   bool ao_main = false, ao_blur = false;
   DrawLayout layout;
   LightLayout lighting;  // the sun's light draw's, or an AO reader's
-  // Stage 5: the game's ambient composite (composite::IsComposite) and our clone of its pipeline with its shader patched
-  // (0: none, refused or Gi off), bound in its place while ours is on; SampleGI, which writes EnvironmentIrradianceB,
-  // and the register of B's UAV in it, through which our pass writes B.
+  // Stage 5: the game's ambient composite (composite::IsComposite) and our clone of its pipeline with its shader
+  // patched (0: none, refused or Gi off), bound in its place while ours is on; SampleGI, which writes
+  // EnvironmentIrradianceB, and the register of B's UAV in it, through which our pass writes B.
   bool composite = false;
   ff7r::Binding composite_out{0xFF, 0};  // OutTextureColor UAV (stage 7: direct_light writes SceneColor directly)
-  LightLayout composite_direct;          // Composite's own Depth/GBufferA-E/AO/ThinFilm SRVs (same heap as OutTextureColor)
-  uint64_t clone = 0;       // Mode::kProbes: DDGI probes alone (keeps composite AO)
-  uint64_t clone_ours = 0;  // Mode::kOurs: PathIndirect / RR-form per-pixel indirect (occlusion already traced)
-  // Stage 6: each clone patched for the specular path too (composite_patch.hpp: SSR's alpha above 1.5 ours, taken whole).
+  LightLayout composite_direct;  // Composite's own Depth/GBufferA-E/AO/ThinFilm SRVs (same heap as OutTextureColor)
+  uint64_t clone = 0;            // Mode::kProbes: DDGI probes alone (keeps composite AO)
+  uint64_t clone_ours = 0;       // Mode::kOurs: PathIndirect / RR-form per-pixel indirect (occlusion already traced)
+  // Stage 6: each clone patched for the specular path too (composite_patch.hpp: SSR's alpha above 1.5 ours, taken
+  // whole).
   bool clone_reflects = false, clone_ours_reflects = false;
   // The game's SSR draw (ScreenSpaceReflectionsPS: SSRParams, HZBUvFactorAndInvFactor, HZB and SceneColor): its render
   // target is the ScreenSpaceReflectionsTexture the composite reads; its pixel shader's scene depth, G-buffers A and B
@@ -503,8 +530,8 @@ struct PipelineInfo {
   bool gi_light = false;
   bool gi_view_clip = false;  // its View holds View_TranslatedWorldToClip at +0 (the lamps' frustum)
   // Stage 5's lamps (docs/plan.md, "Lamps"): a local light's draw (game_passes.hpp, MatchesLocalLight), the register
-  // of its DeferredLightUniforms, and whether its pixel shader bindings (Depth, GBufferA/B, View, DeferredLightUniforms)
-  // are known for our local-light shadow passes (lighting).
+  // of its DeferredLightUniforms, and whether its pixel shader bindings (Depth, GBufferA/B, View,
+  // DeferredLightUniforms) are known for our local-light shadow passes (lighting).
   bool local_light = false;
   bool local_layout = false;
   ff7r::Binding light_uniforms{0xFF, 0};
@@ -610,7 +637,7 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   uint32_t lamp_bind_param = 0xFFFFFFFFu;
   Bound graphics;
   Bound compute;
-  uint64_t dsv = 0;  // the depth-stencil view bound for drawing
+  uint64_t dsv = 0;             // the depth-stencil view bound for drawing
   uint32_t render_targets = 0;  // bound for drawing (the base pass binds the G-buffer: seven)
   uint32_t rtv_count = 0;       // the render target views as bound (CPU descriptor handles), for our passes
   uint64_t rtvs[8] = {};
@@ -774,12 +801,12 @@ inline std::atomic<uint64_t> g_lamp_draws{0}, g_lamp_reads_failed{0};
 inline std::mutex g_lamps_mutex;
 inline ff7rt::lamps::KeptList g_kept_lamps;
 struct LampWindow {
-  uint32_t updates = 0, most_drawn = 0, most_kept = 0, dropped_in_view = 0, dropped_far = 0, dropped_old = 0,
-           over = 0, no_frustum = 0;
-  uint32_t most_marked = 0, most_gone = 0;  // lamps build 4: the kept list's marks
+  uint32_t updates = 0, most_drawn = 0, most_kept = 0, dropped_in_view = 0, dropped_far = 0, dropped_old = 0, over = 0,
+           no_frustum = 0;
+  uint32_t most_marked = 0, most_gone = 0;           // lamps build 4: the kept list's marks
   uint32_t most_fading_in = 0, most_fading_out = 0;  // build 47: lamps given with part of their colour
-  // Build 45: their grid (lamps::GridStats): the most entries, the most lamps in a cell and live ones, the updates whose
-  // grid was coarsened to fit and those with none (every lamp tested at every hit), the largest cell (cm).
+  // Build 45: their grid (lamps::GridStats): the most entries, the most lamps in a cell and live ones, the updates
+  // whose grid was coarsened to fit and those with none (every lamp tested at every hit), the largest cell (cm).
   uint32_t grid_entries = 0, grid_most = 0, grid_most_live = 0, grid_coarsened = 0, grid_none = 0;
   float grid_cell = 0;
 };
@@ -843,7 +870,7 @@ bool MakeBindings(device* dev, const ff7r::Layouts& layouts, const Bound& bound,
                   shader_stage stage, ff7rt::survey::GameBindings* game, ID3D12DescriptorHeap** heap, std::string* why,
                   uint32_t groups_register = 2);
 
-// In addon_passes.cpp.
+// In addon_passes_env.cpp / addon_passes_draws.cpp.
 void InstallExecuteIndirectHook(ID3D12GraphicsCommandList* native);
 bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z);
 bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t);

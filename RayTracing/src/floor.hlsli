@@ -71,8 +71,8 @@ float3 FloorOf(float3 world, uint channel, out bool found) {
     uint i;
     if (!FloorIndex(cell, i)) continue;
     const uint at = FloorCellAt(i);
-    if (any(int3(ScreenProbes.Load3(at)) != cell)) continue;
-    const float4 v = asfloat(ScreenProbes.Load4(at + FloorValueAt(channel)));
+    if (any(int3(WorkBuf.Load3(at)) != cell)) continue;
+    const float4 v = asfloat(WorkBuf.Load4(at + FloorValueAt(channel)));
     if (!(v.w > 0)) continue;
     const float3 w3 = lerp(1 - f, f, float3(o));
     const float w = w3.x * w3.y * w3.z;

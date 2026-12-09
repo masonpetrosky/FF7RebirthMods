@@ -3,8 +3,6 @@
 // sample, rays and readback.
 // SPDX-License-Identifier: MIT
 
-#include "capture_manager.hpp"
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -15,6 +13,7 @@
 #include "accel.hpp"
 #include "capture.hpp"
 #include "capture_internal.hpp"
+#include "capture_manager.hpp"
 #include "compute.hpp"
 #include "survey.hpp"
 
@@ -35,9 +34,9 @@ using namespace internal;
 //   - then the TLAS over both.
 // What it reads must be done on the GPU before `list` runs: the view's lists are submitted to the queue `list` goes to.
 // The scene's slot goes into work->records. Its region; kSceneRegions, with why, when nothing was recorded.
-uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
-                              D3D12_GPU_VIRTUAL_ADDRESS globals, uint64_t view_key, uint8_t timing_kind,
-                              std::string* why) {
+uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
+                                    D3D12_GPU_VIRTUAL_ADDRESS globals, uint64_t view_key, uint8_t timing_kind,
+                                    std::string* why) {
   if (scene_instances_ == nullptr) {
     *why = "no scene buffers";
     return kSceneRegions;
@@ -102,9 +101,9 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
       for (size_t p = 0; p < a.blas_addresses.size(); ++p) {
         const std::pair<uint32_t, uint32_t> meshes =
             with_records && p < it.g->prefabs.size() ? it.g->prefabs[p] : std::pair<uint32_t, uint32_t>{1, 0};
-        const uint32_t entry[4] = {static_cast<uint32_t>(a.blas_addresses[p]),
-                                   static_cast<uint32_t>(a.blas_addresses[p] >> 32), a.records.offset / 8 + meshes.first,
-                                   meshes.first <= meshes.second ? meshes.second - meshes.first + 1 : 0};
+        const uint32_t entry[4] = {
+            static_cast<uint32_t>(a.blas_addresses[p]), static_cast<uint32_t>(a.blas_addresses[p] >> 32),
+            a.records.offset / 8 + meshes.first, meshes.first <= meshes.second ? meshes.second - meshes.first + 1 : 0};
         memcpy(tables + it.table_offset + 16 * p, entry, 16);
       }
     }
@@ -197,8 +196,8 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
   RecordSectionAlbedo(list, work, tr);
   EndTiming(list, work, timing, timing_kind);
   Scene& sc = scenes_[region];
-  sc = {view_key, environment, 0, environment, static_cast<uint32_t>(items.size()), slot, slots_[slot].use, frame_, 0,
-        tr, false};
+  sc = {view_key, environment, 0,  environment, static_cast<uint32_t>(items.size()), slot, slots_[slot].use,
+        frame_,   0,           tr, false};
   for (const Item& it : items) sc.groups_at.push_back({it.first_instance, it.g->fingerprint});
   // Build 61: its layout kept by serial, for its fit judgements read later (NoteFit).
   if (++scene_serial_ == 0) scene_serial_ = 1;  // 0: no layout
@@ -211,7 +210,7 @@ uint32_t Manager::RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D
   return region;
 }
 
-uint32_t Manager::SectionAlbedoRecord(Section& s) {
+uint32_t Manager::Impl::SectionAlbedoRecord(Section& s) {
   if (s.albedo == kNoWord) {
     Range slot;
     if (section_albedo_ == nullptr || !section_alloc_.Allocate(256, &slot)) {
@@ -225,7 +224,7 @@ uint32_t Manager::SectionAlbedoRecord(Section& s) {
   return survey::kAlbedoSection | s.albedo;
 }
 
-std::vector<uint32_t> Manager::SectionSlots() {
+std::vector<uint32_t> Manager::Impl::SectionSlots() {
   std::lock_guard lock(mutex_);
   std::vector<uint32_t> slots;
   for (const auto& [key, s] : sections_)
@@ -233,7 +232,7 @@ std::vector<uint32_t> Manager::SectionSlots() {
   return slots;
 }
 
-void Manager::RecordSectionAlbedo(ID3D12GraphicsCommandList* list, ListWork* work, uint32_t table_region) {
+void Manager::Impl::RecordSectionAlbedo(ID3D12GraphicsCommandList* list, ListWork* work, uint32_t table_region) {
   if (section_albedo_ == nullptr || section_reset_pso_ == nullptr || section_finalize_pso_ == nullptr) return;
   Use(list, section_albedo_, &work->sections, ListWork::State::kUav);
   list->SetComputeRootSignature(section_root_);
@@ -264,7 +263,7 @@ void Manager::RecordSectionAlbedo(ID3D12GraphicsCommandList* list, ListWork* wor
 // so far (still alive), in its table for the gather (scene_gather.hlsl) to copy before its TLAS is built. Called as
 // the scene's list is submitted (AtExecute, before the GPU runs it), or just before our own list with the check's own
 // scene goes. Blocks past kSceneDrawSlots (or the table's entries) are left out and counted.
-void Manager::FillScene(uint32_t region) {
+void Manager::Impl::FillScene(uint32_t region) {
   Scene& sc = scenes_[region];
   if (sc.filled || sc.table_region >= kSceneTableRegions) return;
   uint8_t* table = scene_tables_bytes_ + size_t{sc.table_region} * kTableHalf + kBlockTableAt;
@@ -300,8 +299,8 @@ void Manager::FillScene(uint32_t region) {
 // kept at their lists' closes, in one batch (build 3 (5b)) from what those closes staged: no descriptor of the game's
 // is read and no heap bound. Compute passes in the game's list: the caller puts the game's compute state and pipeline
 // back.
-bool Manager::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
-                          uint64_t view_key, SceneView* scene, std::string* why, TimingKind pass) {
+bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
+                                uint64_t view_key, SceneView* scene, std::string* why, TimingKind pass) {
   std::lock_guard lock(mutex_);
   const CpuTimer cpu(&stats_.cpu_ns[kCpuLight]);
   if (readback_bytes_ == nullptr || !settings_.frame_scene || !scene_on_ || scene_instances_ == nullptr) {
@@ -360,8 +359,8 @@ bool Manager::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work, D3D12
   return true;
 }
 
-bool Manager::AtGiPass(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
-                       uint64_t view_key, SceneView* scene, std::string* why) {
+bool Manager::Impl::AtGiPass(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
+                             uint64_t view_key, SceneView* scene, std::string* why) {
   if (!AtLightDraw(list, work, view, view_key, scene, why, kGiSky)) return false;
   std::lock_guard lock(mutex_);
   // Our light reads the sections' albedo (AtLightDraw put it in the read state), the albedo tiles and the soup.
@@ -373,7 +372,7 @@ bool Manager::AtGiPass(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GP
   return true;
 }
 
-void Manager::NextPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, TimingKind next) {
+void Manager::Impl::NextPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, TimingKind next) {
   std::lock_guard lock(mutex_);
   if (work->pass_timing == kNoWord) return;
   EndTiming(list, work, work->pass_timing, static_cast<TimingKind>(work->pass_kind));
@@ -381,14 +380,14 @@ void Manager::NextPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, Ti
   work->pass_kind = next;
 }
 
-void Manager::BeginPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, TimingKind kind) {
+void Manager::Impl::BeginPassTiming(ID3D12GraphicsCommandList* list, ListWork* work, TimingKind kind) {
   std::lock_guard lock(mutex_);
   if (work->pass_timing != kNoWord) EndTiming(list, work, work->pass_timing, static_cast<TimingKind>(work->pass_kind));
   work->pass_timing = BeginTiming(list);
   work->pass_kind = kind;
 }
 
-void Manager::AtPassDone(ID3D12GraphicsCommandList* list, ListWork* work) {
+void Manager::Impl::AtPassDone(ID3D12GraphicsCommandList* list, ListWork* work) {
   std::lock_guard lock(mutex_);
   if (work->pass_timing == kNoWord) return;
   EndTiming(list, work, work->pass_timing, static_cast<TimingKind>(work->pass_kind));
@@ -400,7 +399,7 @@ void Manager::AtPassDone(ID3D12GraphicsCommandList* list, ListWork* work) {
 
 // At a base pass close with the scene depth: our copy of its samples, the View rows and the origin, for the check
 // recorded at a present (depth_check.hlsl, Sample), traced against the scene of this dispatch's view.
-void Manager::RecordSample(ID3D12GraphicsCommandList* list, ListWork* work) {
+void Manager::Impl::RecordSample(ID3D12GraphicsCommandList* list, ListWork* work) {
   bool any = false;
   for (auto& [fp, g] : groups_) any = any || (g.active.stage == Stage::kComplete && g.has_origin);
   if (!any) return;
@@ -413,7 +412,7 @@ void Manager::RecordSample(ID3D12GraphicsCommandList* list, ListWork* work) {
     compute::Release(check_frame_);
     check_frame_bytes_ = static_cast<uint32_t>((bytes + (1u << 20) - 1) & ~uint64_t{(1u << 20) - 1});
     check_frame_ = compute::MakeBuffer(device_, D3D12_HEAP_TYPE_DEFAULT, check_frame_bytes_,
-                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+                                       D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     if (check_frame_ != nullptr) check_frame_->SetName(L"FF7RT check frame");
     if (check_frame_ == nullptr) {
       check_frame_bytes_ = 0;
@@ -465,7 +464,7 @@ void Manager::RecordSample(ID3D12GraphicsCommandList* list, ListWork* work) {
 // the check measures the very TLAS the sun's pass traces); kSceneRegions when none came (the scene is off, or there was
 // no sun's draw for that view), and it is then built first in this list (RecordScene, with the sample's own copy of
 // the View rows and the origin), after the view's kept characters and props in a batch (build 3 (5b)).
-void Manager::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
+void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
   const PendingCheck pc = pending_check_;
   pending_check_ = PendingCheck{};
   check_recorded_ = false;  // unless recorded below
@@ -556,7 +555,7 @@ void Manager::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
   ++(own ? stats_.checks_own_scene : stats_.checks_sun_scene);
 }
 
-void Manager::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
+void Manager::Impl::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
   check_recorded_ = false;
   uint32_t w[8 + 64];
   memcpy(w, bytes + 64, sizeof(w));
@@ -598,20 +597,20 @@ void Manager::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
     }
   }
   const uint32_t surface = hits + c.game_hit_ours_missed;
-  const std::string median = median_bin < 0    ? "none"
-                             : median_bin == 0 ? "below 2^-23"
-                                               : "between 2^" + std::to_string(median_bin - 24) + " and 2^" +
-                                                     std::to_string(median_bin - 23);
+  const std::string median =
+      median_bin < 0    ? "none"
+      : median_bin == 0 ? "below 2^-23"
+                        : "between 2^" + std::to_string(median_bin - 24) + " and 2^" + std::to_string(median_bin - 23);
   char line[640];
   snprintf(line, sizeof(line),
            "Check: %u groups, %u instances, %u character and prop instances; %u samples. Where the game shows sky: "
            "%u, ours hit there %u. Where it shows a surface (%u): ours within 1%% %u (%.1f%%), farther %u (%.1f%%), "
            "nearer %u (%.2f%%), no hit %u (%.1f%%); median |difference| %s.",
-           c.groups, c.instances, c.draw_instances, c.samples, c.sky_both + c.sky_ours_hit, c.sky_ours_hit, surface, c.within,
-           surface ? 100.0 * c.within / surface : 0.0, c.farther, surface ? 100.0 * c.farther / surface : 0.0,
+           c.groups, c.instances, c.draw_instances, c.samples, c.sky_both + c.sky_ours_hit, c.sky_ours_hit, surface,
+           c.within, surface ? 100.0 * c.within / surface : 0.0, c.farther, surface ? 100.0 * c.farther / surface : 0.0,
            c.nearer, surface ? 100.0 * c.nearer / surface : 0.0, c.game_hit_ours_missed,
            surface ? 100.0 * c.game_hit_ours_missed / surface : 0.0, median.c_str());
-  notes_.push_back(line);  // never dropped
+  notes_.push_back(line);         // never dropped
   if (c.alpha_out_of_range != 0)  // build 3 (8)
     notes_.push_back("Check: " + std::to_string(c.alpha_out_of_range) +
                      " alpha test reads would have left their buffers (a mesh record, UV or mask slot out of range); "

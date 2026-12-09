@@ -3,8 +3,6 @@
 // surveys that start them and the readbacks that move them on.
 // SPDX-License-Identifier: MIT
 
-#include "capture_manager.hpp"
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -15,6 +13,7 @@
 #include "accel.hpp"
 #include "capture.hpp"
 #include "capture_internal.hpp"
+#include "capture_manager.hpp"
 #include "compute.hpp"
 
 namespace ff7rt::capture {
@@ -23,7 +22,7 @@ using namespace internal;
 // ---------------------------------------------------------------------------------------------------------------
 // Groups and generations
 
-bool Manager::PlanCopy(Group& g, PassKind kind, uint32_t mask) {
+bool Manager::Impl::PlanCopy(Group& g, PassKind kind, uint32_t mask) {
   const int k = Index(kind);
   CopyRequest r;
   Range ranges[5] = {};
@@ -57,12 +56,12 @@ bool Manager::PlanCopy(Group& g, PassKind kind, uint32_t mask) {
   return true;
 }
 
-void Manager::CancelCopy(CopyRequest& r) {
+void Manager::Impl::CancelCopy(CopyRequest& r) {
   copy_words_.Give(r.status_word, frame_);
   r = CopyRequest{};
 }
 
-void Manager::StartGeneration(Group& g) {
+void Manager::Impl::StartGeneration(Group& g) {
   g.next = Generation{};
   Enter(g.next, Stage::kCopying);
   g.next.serial = next_serial_++;
@@ -70,8 +69,9 @@ void Manager::StartGeneration(Group& g) {
   g.rebuild_frame = frame_;
 }
 
-void Manager::FreeGeneration(Generation& n) {
-  for (Range* r : {&n.runs, &n.entries, &n.mesh_triangles, &n.entry_offsets, &n.mesh_base}) work_alloc_.Free(*r, frame_);
+void Manager::Impl::FreeGeneration(Generation& n) {
+  for (Range* r : {&n.runs, &n.entries, &n.mesh_triangles, &n.entry_offsets, &n.mesh_base})
+    work_alloc_.Free(*r, frame_);
   records_alloc_.Free(n.records, frame_);
   soup_alloc_.Free(n.soup, frame_);
   for (const Range& r : n.blas) blas_alloc_.Free(r, frame_);
@@ -80,7 +80,7 @@ void Manager::FreeGeneration(Generation& n) {
   n = Generation{};
 }
 
-void Manager::Swap(Group& g) {
+void Manager::Impl::Swap(Group& g) {
   Generation& a = g.active;
   Generation& n = g.next;
   const bool rebuild = a.stage == Stage::kComplete;
@@ -113,7 +113,7 @@ void Manager::Swap(Group& g) {
   n = Generation{};
 }
 
-void Manager::FreeCaptures(Group& g) {
+void Manager::Impl::FreeCaptures(Group& g) {
   for (const CaptureKind kind : {CaptureKind::kMasks, CaptureKind::kAlbedo}) {
     const bool masks = kind == CaptureKind::kMasks;
     Group::Capture& c = masks ? g.masks : g.albedo;
@@ -130,7 +130,7 @@ void Manager::FreeCaptures(Group& g) {
   }
 }
 
-void Manager::Drop(Group& g) {
+void Manager::Impl::Drop(Group& g) {
   FreeCaptures(g);
   FreeGeneration(g.next);
   FreeGeneration(g.active);
@@ -148,7 +148,7 @@ void Manager::Drop(Group& g) {
   ++stats_.groups_dropped;
 }
 
-void Manager::Advance(Group& g) {
+void Manager::Impl::Advance(Group& g) {
   Generation& n = g.next;
   if (n.stage == Stage::kSize && n.size.mode == 0) {
     const uint32_t meshes = g.counts[kC][2], entries = std::max<uint32_t>(n.cut_counters[0], 1);
@@ -233,7 +233,7 @@ void Manager::Advance(Group& g) {
 
 // Per prefab: no triangles (no BLAS), the generation in use's BLAS (a rebuild where none of its meshes changed), or a
 // build.
-void Manager::PlanPrefabs(Group& g) {
+void Manager::Impl::PlanPrefabs(Group& g) {
   Generation& n = g.next;
   const Generation& a = g.active;
   const bool rebuild = a.stage == Stage::kComplete;
@@ -273,7 +273,7 @@ void Manager::PlanPrefabs(Group& g) {
 
 // First generations start at once; a rebuild starts when the resident mips differ from the copy's, at most every
 // rebuild_frames per group and max_rebuilding at a time (the longest waiting first).
-void Manager::PlanRebuilds() {
+void Manager::Impl::PlanRebuilds() {
   uint32_t rebuilding = 0;
   std::vector<Group*> waiting;
   for (auto& [fp, g] : groups_) {
@@ -314,7 +314,7 @@ void Manager::PlanRebuilds() {
 // ---------------------------------------------------------------------------------------------------------------
 // Recording
 
-bool Manager::AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* work, const survey::GameBindings& game) {
+bool Manager::Impl::AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* work, const survey::GameBindings& game) {
   std::lock_guard lock(mutex_);
   const int k = Index(game.kind);
   if (readback_bytes_ == nullptr || !wants_[k]) return false;
@@ -348,8 +348,8 @@ bool Manager::AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* work, c
   return true;
 }
 
-void Manager::AtBaseDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap,
-                             const DepthInfo& depth) {
+void Manager::Impl::AtBaseDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap,
+                                   const DepthInfo& depth) {
   if (work->bases.size() < 32) work->bases.push_back({game, heap});
   if (depth.depth != nullptr) {
     work->depth = depth;
@@ -357,21 +357,21 @@ void Manager::AtBaseDispatch(ListWork* work, const survey::GameBindings& game, I
   }
 }
 
-void Manager::AtMaskedDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap) {
+void Manager::Impl::AtMaskedDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap) {
   std::lock_guard lock(mutex_);
   if (work->masked.size() < 8) work->masked.push_back({game, heap});
 }
 
-void Manager::AtAlbedoDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap) {
+void Manager::Impl::AtAlbedoDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap) {
   std::lock_guard lock(mutex_);
   if (work->materials.size() < 16) work->materials.push_back({game, heap});
 }
 
-bool Manager::CopiesDone(const Group& g) {
+bool Manager::Impl::CopiesDone(const Group& g) {
   return g.copy[kC].done && g.copy[kM].done && (g.copy[kL].done || (g.prefabs_known && !g.lod_prefabs));
 }
 
-bool Manager::RoundDue(const Group::Capture& c) const {
+bool Manager::Impl::RoundDue(const Group::Capture& c) const {
   if (c.round.active || c.seen_frame == 0 || frame_ - c.seen_frame > kCaptureSeenFrames) return false;
   return frame_ >= c.next_round;
 }
@@ -381,7 +381,7 @@ bool Manager::RoundDue(const Group::Capture& c) const {
 // (Group::Capture's target), a survey per dispatch with every round's request (a round runs in every dispatch of the
 // list that draws its group, each claiming and copying its own materials: game_survey.hlsl "Masks" and "Albedo"), the
 // rounds' lists read back with the last.
-void Manager::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, CaptureKind kind) {
+void Manager::Impl::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, CaptureKind kind) {
   const bool masks = kind == CaptureKind::kMasks;
   const std::vector<ListWork::Base>& dispatches = masks ? work->masked : work->materials;
   ID3D12Resource* const pool = masks ? masks_ : albedo_;
@@ -513,7 +513,7 @@ void Manager::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, Ca
 }
 
 // Per generation in use its mesh records (mesh_records.hlsl), when it is new or its group's masks or albedo changed.
-void Manager::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work) {
+void Manager::Impl::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work) {
   if (records_pso_ == nullptr) return;
   bool bound = false;
   uint32_t timing = kNoWord;
@@ -558,7 +558,7 @@ void Manager::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* work) {
   }
 }
 
-void Manager::EndRound(Group& g, CaptureKind kind, const uint8_t* list) {
+void Manager::Impl::EndRound(Group& g, CaptureKind kind, const uint8_t* list) {
   const bool masks = kind == CaptureKind::kMasks;
   Group::Capture& c = masks ? g.masks : g.albedo;
   Group::Capture::Round& r = c.round;
@@ -582,10 +582,8 @@ void Manager::EndRound(Group& g, CaptureKind kind, const uint8_t* list) {
     if (!masks && record == survey::kAlbedoNone) ++stats_.albedo_none;
     // Unused: back at once when read back (the round's list is done on the GPU), else after the quarantine (an undone
     // round's list may still run).
-    if (list != nullptr)
-      pool.FreeNow({(r.first_slot + i) * 256, 256});
-    else
-      pool.Free({(r.first_slot + i) * 256, 256}, frame_);
+    if (list != nullptr) pool.FreeNow({(r.first_slot + i) * 256, 256});
+    else pool.Free({(r.first_slot + i) * 256, 256}, frame_);
   }
   // The next round: after one that claimed, in the same list again (a round claims at most `claims`); after one that
   // claimed nothing (its list drew none of the group's materials not yet captured), in the next list, until
@@ -611,15 +609,13 @@ void Manager::EndRound(Group& g, CaptureKind kind, const uint8_t* list) {
       c.next_round = frame_ + kCaptureIdleFrames;
     }
   }
-  if (list != nullptr)
-    work_alloc_.FreeNow(r.list);
-  else
-    work_alloc_.Free(r.list, frame_);
+  if (list != nullptr) work_alloc_.FreeNow(r.list);
+  else work_alloc_.Free(r.list, frame_);
   work_words_.Give(r.status_word, frame_);
   r = Group::Capture::Round{};
 }
 
-void Manager::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWork* work) {
+void Manager::Impl::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWork* work) {
   Generation& n = g.next;
   CutInputs in;
   in.mesh_count = g.counts[kC][2];
@@ -689,7 +685,7 @@ void Manager::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWork* wor
 
 // The wanted prefabs' BLASes, first generations before rebuilds (each the longest waiting first), within the frame's
 // budget. Each build has its own scratch range, given back once the slot is read.
-void Manager::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
+void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
   const auto over_budget = [&](uint64_t triangles) {
     return builds_this_frame_ != 0 && (builds_this_frame_ >= settings_.blas_builds_per_frame ||
                                        triangles_this_frame_ + triangles > settings_.blas_triangles_per_frame);
@@ -731,9 +727,9 @@ void Manager::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
         break;
       }
       D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
-      desc.Inputs = accel::BlasInputs(geometries, &descs,
-                                      D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
-                                      D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
+      desc.Inputs =
+          accel::BlasInputs(geometries, &descs, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+                            D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
       D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
       device5_->GetRaytracingAccelerationStructurePrebuildInfo(&desc.Inputs, &info);
       Range blas, scratch;
@@ -793,7 +789,7 @@ void Manager::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
 // ---------------------------------------------------------------------------------------------------------------
 // Readbacks
 
-void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
+void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
   const int k = Index(s.kind);
   // The masked prepass and the albedo: which groups it reads (it makes none: the chains do); rounds: their lists.
   if (s.kind == PassKind::kMasked || s.kind == PassKind::kAlbedo) {
@@ -801,8 +797,7 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       const survey::ElementInfo& info = record.elements[e];
       if (!info.referenced) continue;
       const auto it = groups_.find(info.fingerprint);
-      if (it != groups_.end())
-        (s.kind == PassKind::kMasked ? it->second.masks : it->second.albedo).seen_frame = frame_;
+      if (it != groups_.end()) (s.kind == PassKind::kMasked ? it->second.masks : it->second.albedo).seen_frame = frame_;
     }
     return;
   }
@@ -854,8 +849,10 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       memcpy(g.origin, info.origin, sizeof(g.origin));
       g.has_origin = true;
     }
-    if (s.kind == PassKind::kBase && g.drawn_at[(g.drawn_next + Group::kDrawnFrames - 1) % Group::kDrawnFrames] != s.frame)
-      g.drawn_at[g.drawn_next++ % Group::kDrawnFrames] = s.frame;  // build 61: drawn in the frame the survey was recorded
+    if (s.kind == PassKind::kBase &&
+        g.drawn_at[(g.drawn_next + Group::kDrawnFrames - 1) % Group::kDrawnFrames] != s.frame)
+      g.drawn_at[g.drawn_next++ % Group::kDrawnFrames] =
+          s.frame;  // build 61: drawn in the frame the survey was recorded
     if (s.kind == PassKind::kBase && g.absent && s.frame >= g.absent_from) {  // build 61: the game draws it again
       g.absent = false;
       ++stats_.groups_back;
@@ -884,13 +881,11 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     }
     if (s.kind == PassKind::kCulling) {
       g.mips_hash = info.mips_hash;  // a difference from the copy's is rebuilt (PlanRebuilds)
-      if (g.mips_hash == g.copied_mips_hash)
-        g.mips_changed_frame = 0;
-      else if (g.mips_changed_frame == 0)
-        g.mips_changed_frame = frame_;
+      if (g.mips_hash == g.copied_mips_hash) g.mips_changed_frame = 0;
+      else if (g.mips_changed_frame == 0) g.mips_changed_frame = frame_;
     }
-    if (CopyMask(s.kind) != 0 && !g.copy[k].active && !g.copy[k].done &&
-        PlanCopy(g, s.kind, CopyMask(s.kind)) && s.kind == PassKind::kCulling) {
+    if (CopyMask(s.kind) != 0 && !g.copy[k].active && !g.copy[k].done && PlanCopy(g, s.kind, CopyMask(s.kind)) &&
+        s.kind == PassKind::kCulling) {
       g.copied_mips_hash = info.mips_hash;
       g.mips_changed_frame = 0;
     }
@@ -924,10 +919,8 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     if (n.stage != Stage::kDecode || n.decode.mode != 2 || n.decode.ticket != s.requests[i].second ||
         (status != 1 && status != 3))
       continue;
-    if (status == 1)
-      memcpy(n.decode_counters, record.request_counters[i], sizeof(n.decode_counters));
-    else
-      ++stats_.decodes_unchecked;  // the record of the dispatch that ran it was not read before this one
+    if (status == 1) memcpy(n.decode_counters, record.request_counters[i], sizeof(n.decode_counters));
+    else ++stats_.decodes_unchecked;  // the record of the dispatch that ran it was not read before this one
     work_words_.Give(n.decode.status_word, frame_);
     n.decode.status_word = kNoWord;
     ++stats_.decodes_done;
@@ -964,7 +957,7 @@ void Manager::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
   }
 }
 
-void Manager::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
+void Manager::Impl::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
   const auto it = groups_.find(s.fingerprint);
   if (it == groups_.end()) return;
   Group& g = it->second;
@@ -1003,10 +996,8 @@ void Manager::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
       ++changed;
       if (m >= a.cut.size()) continue;
       const float now = Float(n.cut[m].limit), before = Float(a.cut[m].limit);
-      if (now < before)
-        ++stats_.meshes_finer;
-      else if (now > before)
-        ++stats_.meshes_coarser;
+      if (now < before) ++stats_.meshes_finer;
+      else if (now > before) ++stats_.meshes_coarser;
     }
     if (changed == 0) {  // the mips that changed do not change the cut: keep the generation in use
       ++stats_.rebuilds_unchanged;
@@ -1024,7 +1015,7 @@ void Manager::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
   Enter(n, Stage::kSize);
 }
 
-void Manager::ProcessBlas(Slot& s) {
+void Manager::Impl::ProcessBlas(Slot& s) {
   for (const Range& r : s.scratch) scratch_alloc_.FreeNow(r);  // the builds are done
   s.scratch.clear();
   std::vector<uint64_t> touched;
@@ -1050,14 +1041,14 @@ void Manager::ProcessBlas(Slot& s) {
 // ---------------------------------------------------------------------------------------------------------------
 // For tests
 
-uint32_t Manager::RecordsOf(uint64_t fingerprint) {
+uint32_t Manager::Impl::RecordsOf(uint64_t fingerprint) {
   std::lock_guard lock(mutex_);
   const auto it = groups_.find(fingerprint);
   if (it == groups_.end() || it->second.active.records_masks == kNoWord) return kNoWord;
   return it->second.active.records.offset / 8;
 }
 
-bool Manager::CutOf(uint64_t fingerprint, CutView* view) {
+bool Manager::Impl::CutOf(uint64_t fingerprint, CutView* view) {
   std::lock_guard lock(mutex_);
   const auto it = groups_.find(fingerprint);
   if (it == groups_.end() || it->second.active.stage != Stage::kComplete) return false;
@@ -1070,7 +1061,7 @@ bool Manager::CutOf(uint64_t fingerprint, CutView* view) {
   return true;
 }
 
-bool Manager::SoupOf(uint64_t fingerprint, uint32_t* first, std::vector<uint32_t>* mesh_triangles) {
+bool Manager::Impl::SoupOf(uint64_t fingerprint, uint32_t* first, std::vector<uint32_t>* mesh_triangles) {
   std::lock_guard lock(mutex_);
   const auto it = groups_.find(fingerprint);
   if (it == groups_.end() || it->second.active.stage != Stage::kComplete) return false;
@@ -1079,7 +1070,7 @@ bool Manager::SoupOf(uint64_t fingerprint, uint32_t* first, std::vector<uint32_t
   return true;
 }
 
-bool Manager::GroupOf(uint64_t fingerprint, GroupView* view) {
+bool Manager::Impl::GroupOf(uint64_t fingerprint, GroupView* view) {
   std::lock_guard lock(mutex_);
   const auto it = groups_.find(fingerprint);
   if (it == groups_.end()) return false;
@@ -1101,7 +1092,7 @@ bool Manager::GroupOf(uint64_t fingerprint, GroupView* view) {
   return true;
 }
 
-bool Manager::CopyOf(uint64_t fingerprint, PassKind kind, uint32_t array, uint32_t* offset, uint32_t* bytes) {
+bool Manager::Impl::CopyOf(uint64_t fingerprint, PassKind kind, uint32_t array, uint32_t* offset, uint32_t* bytes) {
   std::lock_guard lock(mutex_);
   const auto it = groups_.find(fingerprint);
   const int k = Index(kind);
@@ -1113,7 +1104,7 @@ bool Manager::CopyOf(uint64_t fingerprint, PassKind kind, uint32_t array, uint32
   return true;
 }
 
-bool Manager::MasksOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_t>* slots) {
+bool Manager::Impl::MasksOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_t>* slots) {
   std::lock_guard lock(mutex_);
   const auto it = groups_.find(fingerprint);
   if (it == groups_.end() || it->second.masks.table.bytes == 0) return false;
@@ -1122,7 +1113,7 @@ bool Manager::MasksOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_
   return true;
 }
 
-bool Manager::AlbedoOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_t>* tiles) {
+bool Manager::Impl::AlbedoOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_t>* tiles) {
   std::lock_guard lock(mutex_);
   const auto it = groups_.find(fingerprint);
   if (it == groups_.end() || it->second.albedo.table.bytes == 0) return false;
@@ -1131,30 +1122,30 @@ bool Manager::AlbedoOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32
   return true;
 }
 
-bool Manager::Ready(uint64_t fingerprint) {
+bool Manager::Impl::Ready(uint64_t fingerprint) {
   std::lock_guard lock(mutex_);
   const auto it = groups_.find(fingerprint);
   return it != groups_.end() && it->second.active.stage == Stage::kComplete;
 }
 
-size_t Manager::group_count() {
+size_t Manager::Impl::group_count() {
   std::lock_guard lock(mutex_);
   return groups_.size();
 }
 
-uint32_t Manager::kept_groups() {
+uint32_t Manager::Impl::kept_groups() {
   std::lock_guard lock(mutex_);
   return kept_groups_;
 }
 
-uint32_t Manager::absent_groups() {
+uint32_t Manager::Impl::absent_groups() {
   std::lock_guard lock(mutex_);
   uint32_t n = 0;
   for (const auto& [fp, g] : groups_) n += g.absent;
   return n;
 }
 
-void Manager::NoteFit(const FitJudgement& j) {
+void Manager::Impl::NoteFit(const FitJudgement& j) {
   std::lock_guard lock(mutex_);
   if (j.record == last_fit_record_) return;  // read already (no judgement since)
   last_fit_record_ = j.record;
@@ -1192,8 +1183,9 @@ void Manager::NoteFit(const FitJudgement& j) {
       for (uint32_t r = 0; r < j.count; ++r) {
         const uint32_t i = j.names[r];
         if (i >= l.environment) continue;
-        const auto at = std::upper_bound(l.groups_at.begin(), l.groups_at.end(), i,
-                                         [](uint32_t v, const std::pair<uint32_t, uint64_t>& e) { return v < e.first; });
+        const auto at =
+            std::upper_bound(l.groups_at.begin(), l.groups_at.end(), i,
+                             [](uint32_t v, const std::pair<uint32_t, uint64_t>& e) { return v < e.first; });
         if (at != l.groups_at.begin()) ++row_hits[std::prev(at)->second];
       }
       // Only allow overriding fit_drawn during real gameplay when actively-drawn world groups fit the game's depth
@@ -1264,7 +1256,7 @@ void Manager::NoteFit(const FitJudgement& j) {
   }
 }
 
-uint32_t Manager::NoteCut() {
+uint32_t Manager::Impl::NoteCut() {
   std::lock_guard lock(mutex_);
   ++stats_.camera_cuts;
   const uint64_t since = last_cut_;  // the view the cut ends began with the cut before (its first frame's, recorded)
@@ -1287,13 +1279,13 @@ uint32_t Manager::NoteCut() {
   return left;
 }
 
-void Manager::NoteCutGoesOn() {
+void Manager::Impl::NoteCutGoesOn() {
   std::lock_guard lock(mutex_);
   for (auto& [fp, g] : groups_)
     if (g.absent && g.absent_from != 0) g.absent_from = std::max(g.absent_from, frame_ + 2);
 }
 
-void Manager::SetKeep(uint32_t unseen_frames, uint32_t free_percent) {
+void Manager::Impl::SetKeep(uint32_t unseen_frames, uint32_t free_percent) {
   std::lock_guard lock(mutex_);
   settings_.keep_unseen_frames = unseen_frames;
   settings_.keep_free_percent = free_percent;

@@ -174,7 +174,7 @@ void AddReflection(uint2 offset, float4 value) {
 //       sky's pixels, and every pixel in a frame the probes do not work in, keep what the output holds (the game's SSR).
 //   Remember (REFLECT_REMEMBER): this frame's view kept and the histories' parity turned (none kept in a frame the
 //       probes did not work in: the next frame starts afresh).
-// The u9 buffer (ScreenProbes' register; the reflections' own bound there): the list's count and the frame's verdict
+// The u9 work buffer (WorkBuf; reflections bind their own buffer at u9): the list's count and the frame's verdict
 // (16 bytes), the last view (RememberView's, 128), the glossy parts' motion counts (kMotionAt, 144; build 59), the list
 // (a word a pixel of the view rect: x | y << 16), this frame's samples (8 bytes a pixel; read only where the history
 // marks a trace), two histories (History, 16 bytes a pixel), the hit distances (HitAt, 4 bytes a pixel) and two glossy
@@ -210,9 +210,9 @@ uint HitAt() { return FrameAt() + ReflectPixels() * 40; }
 static const float kNoHit = 65504;  // NVIDIA's guide: FP16's largest at the sky
 uint ReflectIndex(uint2 offset) { return offset.y * RectSize().x + offset.x; }
 // The history this frame writes: the one Remember did not mark as written last.
-uint WriteParity() { return (ScreenProbes.Load(kPrevAt + 96) & 1) ^ 1; }
+uint WriteParity() { return (WorkBuf.Load(kPrevAt + 96) & 1) ^ 1; }
 bool Fresh() { return (samples_pitch & (1u << 26)) != 0; }
-bool Worked() { return ScreenProbes.Load(kWorkedAt) != 0; }  // Begin's verdict
+bool Worked() { return WorkBuf.Load(kWorkedAt) != 0; }  // Begin's verdict
 bool Characters() { return (samples_pitch & 0x80u) != 0; }
 bool SkyToComposite() { return (samples_pitch & (1u << 27)) != 0; }
 float FilterTarget() { return float((samples_pitch >> 28) & 7u) * 4; }
@@ -316,7 +316,7 @@ uint4 PackHistory(History h, inout uint state) {
 // This frame's sample at a pixel, as halves (w negative where the first ray reached the sky).
 void StoreSample(uint2 offset, float4 value) {
   value = all(isfinite(value)) ? clamp(value, -60000, 60000) : 0;
-  ScreenProbes.Store2(FrameAt() + ReflectIndex(offset) * 8,
+  WorkBuf.Store2(FrameAt() + ReflectIndex(offset) * 8,
                       uint2(f32tof16(value.r) | (f32tof16(value.g) << 16), f32tof16(value.b) | (f32tof16(value.w) << 16)));
 }
 
@@ -415,9 +415,9 @@ float4 ReflectRay(uint2 offset, out float hit) {
 #if REFLECT_BEGIN
 
 [numthreads(1, 1, 1)] void Begin() {
-  ScreenProbes.Store4(kCountAt, uint4(0, ProbesWork() ? 1 : 0, 0, 0));
-  [unroll] for (uint i = 0; i < 8; ++i) ScreenProbes.Store4(kMotionAt + i * 16, uint4(0, 0, 0, 0));
-  ScreenProbes.Store4(kMotionAt + 128, uint4(0, 0, 0, 0x10000u | (rays_and_frame >> 16)));
+  WorkBuf.Store4(kCountAt, uint4(0, ProbesWork() ? 1 : 0, 0, 0));
+  [unroll] for (uint i = 0; i < 8; ++i) WorkBuf.Store4(kMotionAt + i * 16, uint4(0, 0, 0, 0));
+  WorkBuf.Store4(kMotionAt + 128, uint4(0, 0, 0, 0x10000u | (rays_and_frame >> 16)));
 }
 
 #elif REFLECT_CLASSIFY
@@ -450,7 +450,7 @@ bool ReflectHistory(float3 world, float3 n, float3 v, float roughness, uint2 off
     const int2 corner = int2(i & 1, i >> 1);
     const int2 q = base + corner;
     if (any(q < 0) || any(q >= int2(rect))) continue;
-    const History g = UnpackHistory(ScreenProbes.Load4(read_at + (q.y * rect.x + q.x) * 16));
+    const History g = UnpackHistory(WorkBuf.Load4(read_at + (q.y * rect.x + q.x) * 16));
     if (!HistoryAgrees(g.distance, expected, g.n, n)) continue;
     const float2 bilinear = lerp(1 - a, a, float2(corner));
     const float b = bilinear.x * bilinear.y;
@@ -468,8 +468,8 @@ bool ReflectHistory(float3 world, float3 n, float3 v, float roughness, uint2 off
   // The view direction's turn at the point since the last view (the camera's move: its turn alone changes none), against
   // the lobe's width: twice the half-angle holding 75% of GGX's normals (atan(3 alpha): Frostbite's course notes, NRD's
   // GetSpecularLobeHalfAngle), the reflected directions spreading twice as far as the normals.
-  const float3 last_camera = asfloat(ScreenProbes.Load3(kPrevAt + 80));
-  const float3 last_v = normalize(last_camera - (world + asfloat(ScreenProbes.Load3(kPrevAt + 64))));
+  const float3 last_camera = asfloat(WorkBuf.Load3(kPrevAt + 80));
+  const float3 last_v = normalize(last_camera - (world + asfloat(WorkBuf.Load3(kPrevAt + 64))));
   const float turned = 2 * asin(saturate(0.5 * length(last_v - v)));
   const float alpha = roughness * roughness;
   const float keep = saturate(1 - turned / max(2 * atan(3 * alpha), 1e-4));
@@ -486,7 +486,7 @@ bool ReflectHistory(float3 world, float3 n, float3 v, float roughness, uint2 off
     const uint write_at = HistoryAt(WriteParity()) + ReflectIndex(id.xy) * 16;
     const float device_z = Depth.Load(int3(pixel, 0));
     if (!(device_z > 0)) {
-      ScreenProbes.Store4(write_at, uint4(0, 0, f32tof16(-1.0), 0));  // the sky
+      WorkBuf.Store4(write_at, uint4(0, 0, f32tof16(-1.0), 0));  // the sky
     } else {
       const float3 surface = SurfaceAt(int2(pixel), device_z);
       const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface;
@@ -511,15 +511,15 @@ bool ReflectHistory(float3 world, float3 n, float3 v, float roughness, uint2 off
       h.roughness = roughness;
       h.n = n;
       uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash((rays_and_frame >> 16) * 0xCB1AB31Fu ^ 0xC1A5u)));
-      ScreenProbes.Store4(write_at, PackHistory(h, state));
+      WorkBuf.Store4(write_at, PackHistory(h, state));
     }
   }
   // Appended a wave at a time: one atomic a wave.
   const uint lanes = WaveActiveCountBits(traces), before = WavePrefixCountBits(traces);
   uint base = 0;
-  if (WaveIsFirstLane() && lanes > 0) ScreenProbes.InterlockedAdd(kCountAt, lanes, base);
+  if (WaveIsFirstLane() && lanes > 0) WorkBuf.InterlockedAdd(kCountAt, lanes, base);
   base = WaveReadLaneFirst(base);
-  if (traces) ScreenProbes.Store(kListAt + (base + before) * 4, id.x | (id.y << 16));
+  if (traces) WorkBuf.Store(kListAt + (base + before) * 4, id.x | (id.y << 16));
 }
 
 #elif REFLECT_RAYS
@@ -530,12 +530,12 @@ static const uint kRayGroupsWide = 1024;
 
 [numthreads(64, 1, 1)] void ListRays(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   const uint i = (group.y * kRayGroupsWide + group.x) * 64 + lane;
-  if (i >= min(ScreenProbes.Load(kCountAt), ReflectPixels())) return;
-  const uint packed = ScreenProbes.Load(kListAt + i * 4);
+  if (i >= min(WorkBuf.Load(kCountAt), ReflectPixels())) return;
+  const uint packed = WorkBuf.Load(kListAt + i * 4);
   const uint2 offset = uint2(packed & 0xFFFFu, packed >> 16);
   float hit;
   StoreSample(offset, ReflectRay(offset, hit));
-  ScreenProbes.Store(HitAt() + ReflectIndex(offset) * 4, asuint(hit));
+  WorkBuf.Store(HitAt() + ReflectIndex(offset) * 4, asuint(hit));
 }
 
 #elif REFLECT_ACCUMULATE
@@ -544,9 +544,9 @@ static const uint kRayGroupsWide = 1024;
   const uint2 rect = RectSize();
   if (any(id.xy >= rect) || !Worked()) return;
   const uint at = HistoryAt(WriteParity()) + ReflectIndex(id.xy) * 16;
-  History h = UnpackHistory(ScreenProbes.Load4(at));
+  History h = UnpackHistory(WorkBuf.Load4(at));
   if (!(h.distance > 0) || !h.traced) return;  // the sky, or no ray this frame
-  const uint2 s2 = ScreenProbes.Load2(FrameAt() + ReflectIndex(id.xy) * 8);
+  const uint2 s2 = WorkBuf.Load2(FrameAt() + ReflectIndex(id.xy) * 8);
   const float4 sample = float4(f16tof32(s2.x), f16tof32(s2.x >> 16), f16tof32(s2.y), f16tof32(s2.y >> 16));
   const float w = abs(sample.w), weights = h.w + w;
   if (weights > 0) {
@@ -557,7 +557,7 @@ static const uint kRayGroupsWide = 1024;
   h.rays += 1;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash((rays_and_frame >> 16) * 0xCB1AB31Fu ^ 0xA11Cu)));
-  ScreenProbes.Store4(at, PackHistory(h, state));
+  WorkBuf.Store4(at, PackHistory(h, state));
 }
 
 #elif REFLECT_FILTER
@@ -587,7 +587,7 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
   const uint2 rect = RectSize();
   if (any(id.xy >= rect)) return;
   const uint read_at = HistoryAt(WriteParity());
-  const History h = UnpackHistory(ScreenProbes.Load4(read_at + ReflectIndex(id.xy) * 16));
+  const History h = UnpackHistory(WorkBuf.Load4(read_at + ReflectIndex(id.xy) * 16));
 #if !ACCUMULATE
   // The RR form: the specular hit distance (rays_and_frame's low 16 bits the rows' pitch in floats, 0: none), a float
   // a pixel in rows after the SSR texture's (512-byte aligned), which RecordResolve copies into its R32_FLOAT texture
@@ -596,7 +596,7 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
   if (hit_pitch != 0) {
     const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
     const uint hit_at = (((out_pitch & 0xFFFFu) * (out_pitch >> 16) * 8 + 511) & ~511u);
-    const float hit = Worked() && h.distance > 0 && h.traced ? asfloat(ScreenProbes.Load(HitAt() + ReflectIndex(id.xy) * 4))
+    const float hit = Worked() && h.distance > 0 && h.traced ? asfloat(WorkBuf.Load(HitAt() + ReflectIndex(id.xy) * 4))
                                                              : kNoHit;
     if (pixel.x < hit_pitch && pixel.y < (out_pitch >> 16)) Output.Store(hit_at + (pixel.y * hit_pitch + pixel.x) * 4, asuint(hit));
   }
@@ -621,7 +621,7 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
       const float r = radius * sqrt((i + 0.5) / kFilterTaps), angle = turn + i * 2.39996323;
       const int2 q = int2(id.xy) + int2(round(r * float2(cos(angle), sin(angle))));
       if (any(q < 0) || any(q >= int2(rect)) || all(q == int2(id.xy))) continue;
-      const History g = UnpackHistory(ScreenProbes.Load4(read_at + ReflectIndex(uint2(q)) * 16));
+      const History g = UnpackHistory(WorkBuf.Load4(read_at + ReflectIndex(uint2(q)) * 16));
       if (!(g.distance > 0) || !(g.w > 0)) continue;
       const int2 step = q - int2(id.xy);
       const float3 q_near = near + near_x * step.x + near_y * step.y;
@@ -669,7 +669,7 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
     const uint idx = ReflectIndex(id.xy);
     if (!ReflectSurface(id.xy, s, roughness, v, nov)) {
       StoreSample(id.xy, 0);
-      ScreenProbes.Store(HitAt() + idx * 4, asuint(kNoHit));
+      WorkBuf.Store(HitAt() + idx * 4, asuint(kNoHit));
     } else {
       const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
       const float4 gb_b = GBufferB.Load(int3(pixel, 0));
@@ -678,7 +678,7 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
         // Hair stores strand tangent (not surface normal) in GBufferA and has GameRoughness=0.48 (<0.5); skip GGX
         // specular tracing (matching PathIndirect) so full-reach sky rays don't cause dancing white/blue hair sparkles.
         StoreSample(id.xy, float4(0, 0, 0, 1));
-        ScreenProbes.Store(HitAt() + idx * 4, asuint(kNoHit));
+        WorkBuf.Store(HitAt() + idx * 4, asuint(kNoHit));
       } else {
         bool defer = false;
         if (split && IsCharacterSurface(s.surface)) {
@@ -696,16 +696,16 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
   if (split) {
     const uint m_lanes = WaveActiveCountBits(defer_multi), m_before = WavePrefixCountBits(defer_multi);
     uint m_base = 0;
-    if (WaveIsFirstLane() && m_lanes > 0) ScreenProbes.InterlockedAdd(kCountAt, m_lanes, m_base);
+    if (WaveIsFirstLane() && m_lanes > 0) WorkBuf.InterlockedAdd(kCountAt, m_lanes, m_base);
     m_base = WaveReadLaneFirst(m_base);
-    if (defer_multi) ScreenProbes.Store(kListAt + (m_base + m_before) * 4, id.x | (id.y << 16));
+    if (defer_multi) WorkBuf.Store(kListAt + (m_base + m_before) * 4, id.x | (id.y << 16));
     const uint s_lanes = WaveActiveCountBits(defer_single), s_before = WavePrefixCountBits(defer_single);
     uint s_base = 0;
-    if (WaveIsFirstLane() && s_lanes > 0) ScreenProbes.InterlockedAdd(kCountAt + 8, s_lanes, s_base);
+    if (WaveIsFirstLane() && s_lanes > 0) WorkBuf.InterlockedAdd(kCountAt + 8, s_lanes, s_base);
     s_base = WaveReadLaneFirst(s_base);
     if (defer_single) {
       const uint max_pixels = rect.x * rect.y;
-      ScreenProbes.Store(kListAt + (max_pixels - 1u - (s_base + s_before)) * 4, id.x | (id.y << 16));
+      WorkBuf.Store(kListAt + (max_pixels - 1u - (s_base + s_before)) * 4, id.x | (id.y << 16));
     }
   }
   if (!trace_here) return;
@@ -747,7 +747,7 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
     }
   }
   StoreSample(id.xy, value);
-  ScreenProbes.Store(HitAt() + ReflectIndex(id.xy) * 4, asuint(hit));
+  WorkBuf.Store(HitAt() + ReflectIndex(id.xy) * 4, asuint(hit));
 }
 
 #elif REFLECT_RR_CHAR
@@ -774,15 +774,15 @@ void CountMotion(bool kept, float own, float form) {
     const uint first = WaveReadLaneFirst(bin);
     if (bin == first) {
       const uint n = WaveActiveCountBits(true);
-      if (WaveIsFirstLane()) ScreenProbes.InterlockedAdd(kMotionAt + first * 4, n);
+      if (WaveIsFirstLane()) WorkBuf.InterlockedAdd(kMotionAt + first * 4, n);
       counted = true;
     }
   }
   const uint held = WaveActiveCountBits(form >= 0.5);
   const uint share = WaveActiveSum(uint(round(form * 256)));
   if (WaveIsFirstLane()) {
-    if (held > 0) ScreenProbes.InterlockedAdd(kMotionAt + kMotionHeld * 4, held);
-    if (share > 0) ScreenProbes.InterlockedAdd(kMotionAt + kMotionHeldSum * 4, share);
+    if (held > 0) WorkBuf.InterlockedAdd(kMotionAt + kMotionHeld * 4, held);
+    if (share > 0) WorkBuf.InterlockedAdd(kMotionAt + kMotionHeldSum * 4, share);
   }
 }
 float HeldMotion(uint2 offset, float3 translated, uint frame) {
@@ -799,23 +799,23 @@ float HeldMotion(uint2 offset, float3 translated, uint frame) {
   const int2 q = int2(floor(last + 0.5));
   const uint write = WriteParity();
   if (kept && !Fresh() && all(q >= 0) && all(q < int2(rect))) {
-    const uint word = ScreenProbes.Load(HoldAt(write ^ 1u) + (q.y * rect.x + q.x) * 4);
+    const uint word = WorkBuf.Load(HoldAt(write ^ 1u) + (q.y * rect.x + q.x) * 4);
     const uint age = (frame - (word >> 16)) & 0xFFFFu;
     if (age == 1 || age == 2) hold = max(hold, f16tof32(word) - kHoldStep);
   }
-  ScreenProbes.Store(HoldAt(write) + ReflectIndex(offset) * 4, ((frame & 0xFFFFu) << 16) | f32tof16(hold));
+  WorkBuf.Store(HoldAt(write) + ReflectIndex(offset) * 4, ((frame & 0xFFFFu) << 16) | f32tof16(hold));
   CountMotion(kept, own, saturate(hold));
   return saturate(hold);
 }
 [numthreads(64, 1, 1)] void ReflectRrChar(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   const uint i = (group.y * kRayGroupsWide + group.x) * 64 + lane;
   const uint max_pixels = ReflectPixels();
-  const uint c_multi = min(ScreenProbes.Load(kCountAt), max_pixels);
-  const uint c_single = ScreenProbes.Load(kCountAt + 8);
+  const uint c_multi = min(WorkBuf.Load(kCountAt), max_pixels);
+  const uint c_single = WorkBuf.Load(kCountAt + 8);
   if (i >= min(c_multi + c_single, max_pixels)) return;
   const bool is_multi = i < c_multi;
   const uint slot = is_multi ? i : (max_pixels - 1u - (i - c_multi));
-  const uint packed = ScreenProbes.Load(kListAt + slot * 4);
+  const uint packed = WorkBuf.Load(kListAt + slot * 4);
   const uint2 offset = uint2(packed & 0xFFFFu, packed >> 16);
   SurfaceRays s;
   float roughness, nov;
@@ -901,7 +901,7 @@ float HeldMotion(uint2 offset, float3 translated, uint frame) {
   // reflection the sky's level), black where they are traced all the way.
   if (form == 3 && is_multi) value.rgb = value.w * moving * max(max(sky.x, sky.y), sky.z);
   StoreSample(offset, value);
-  ScreenProbes.Store(HitAt() + ReflectIndex(offset) * 4, asuint(hit));
+  WorkBuf.Store(HitAt() + ReflectIndex(offset) * 4, asuint(hit));
 }
 
 #elif REFLECT_RR_OUT
@@ -919,13 +919,13 @@ RWByteAddressBuffer Output : register(u1);
   if (hit_pitch != 0) {
     const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
     const uint hit_at = (((out_pitch & 0xFFFFu) * (out_pitch >> 16) * 8 + 511) & ~511u);
-    const float hit = worked ? asfloat(ScreenProbes.Load(HitAt() + idx * 4)) : kNoHit;
+    const float hit = worked ? asfloat(WorkBuf.Load(HitAt() + idx * 4)) : kNoHit;
     if (pixel.x < hit_pitch && pixel.y < (out_pitch >> 16))
       Output.Store(hit_at + (pixel.y * hit_pitch + pixel.x) * 4, asuint(hit));
   }
 #endif
   if (!worked) return;
-  const uint2 s2 = ScreenProbes.Load2(FrameAt() + idx * 8);
+  const uint2 s2 = WorkBuf.Load2(FrameAt() + idx * 8);
   const float4 sample = float4(f16tof32(s2.x), f16tof32(s2.x >> 16), f16tof32(s2.y), f16tof32(s2.y >> 16));
   const float w = abs(sample.w);
   if (!(w > 0)) return;

@@ -509,18 +509,18 @@ uint PixelSurfaceKind(SurfaceRays s) {
     const bool defer_char = defer && channel != 0;
     const uint d_lanes = WaveActiveCountBits(defer_detail), d_before = WavePrefixCountBits(defer_detail);
     uint d_base = 0;
-    if (WaveIsFirstLane() && d_lanes > 0) ScreenProbes.InterlockedAdd(kPixelListCountAt, d_lanes, d_base);
+    if (WaveIsFirstLane() && d_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt, d_lanes, d_base);
     d_base = WaveReadLaneFirst(d_base);
     // Bit 31: a prop's detail pixel (build 54), which gives the floor's fit no sample.
     if (defer_detail)
-      ScreenProbes.Store(kPixelListAt + (d_base + d_before) * 4, id.x | (id.y << 15) | (prop ? 0x80000000u : 0u));
+      WorkBuf.Store(kPixelListAt + (d_base + d_before) * 4, id.x | (id.y << 15) | (prop ? 0x80000000u : 0u));
     const uint c_lanes = WaveActiveCountBits(defer_char), c_before = WavePrefixCountBits(defer_char);
     uint c_base = 0;
-    if (WaveIsFirstLane() && c_lanes > 0) ScreenProbes.InterlockedAdd(kPixelListCountAt + 4, c_lanes, c_base);
+    if (WaveIsFirstLane() && c_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt + 4, c_lanes, c_base);
     c_base = WaveReadLaneFirst(c_base);
     if (defer_char) {
       const uint max_pixels = rect_size.x * rect_size.y;
-      ScreenProbes.Store(kPixelListAt + (max_pixels - 1u - (c_base + c_before)) * 4,
+      WorkBuf.Store(kPixelListAt + (max_pixels - 1u - (c_base + c_before)) * 4,
                          id.x | (id.y << 15) | (1u << 30));
     }
   }
@@ -562,11 +562,11 @@ uint PixelSurfaceKind(SurfaceRays s) {
       if (all(isfinite(diff))) {
         const int3 q = int3(round(diff * kFloorScale));
         const uint at = FloorSumsAt(cell_i, channel);
-        ScreenProbes.InterlockedAdd(at, asuint(q.x));
-        ScreenProbes.InterlockedAdd(at + 4, asuint(q.y));
-        ScreenProbes.InterlockedAdd(at + 8, asuint(q.z));
-        ScreenProbes.InterlockedAdd(at + 12, 1u);
-        ScreenProbes.InterlockedAdd(at + 16, uint(round(open / rays * 256)));
+        WorkBuf.InterlockedAdd(at, asuint(q.x));
+        WorkBuf.InterlockedAdd(at + 4, asuint(q.y));
+        WorkBuf.InterlockedAdd(at + 8, asuint(q.z));
+        WorkBuf.InterlockedAdd(at + 12, 1u);
+        WorkBuf.InterlockedAdd(at + 16, uint(round(open / rays * 256)));
       }
     }
     irradiance += FloorAt(world, channel) * (open / rays);
@@ -590,7 +590,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
 #elif PROBE_PIXEL_BEGIN
 
 #include "floor.hlsli"
-[numthreads(1, 1, 1)] void PixelBegin() { ScreenProbes.Store4(kPixelListCountAt, uint4(0, 0, 0, 0)); }
+[numthreads(1, 1, 1)] void PixelBegin() { WorkBuf.Store4(kPixelListCountAt, uint4(0, 0, 0, 0)); }
 
 #elif PROBE_PIXEL_EXTRA
 
@@ -604,12 +604,12 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   const uint max_pixels = rect_size.x * rect_size.y;
   const uint idx = (group.y * kPixelExtraGroupsWide + group.x) * 64 + lane;
-  const uint2 counts = ScreenProbes.Load2(kPixelListCountAt);
+  const uint2 counts = WorkBuf.Load2(kPixelListCountAt);
   const uint detail_count = min(counts.x, max_pixels);
   const uint total = min(detail_count + counts.y, max_pixels);
   if (idx >= total) return;
   const uint slot = idx < detail_count ? idx : (max_pixels - 1u - (idx - detail_count));
-  const uint packed = ScreenProbes.Load(kPixelListAt + slot * 4);
+  const uint packed = WorkBuf.Load(kPixelListAt + slot * 4);
   const uint2 id = uint2(packed & 0x7FFFu, (packed >> 15) & 0x7FFFu);
   const uint channel = (packed >> 30) & 1u;
   const bool prop = (packed >> 31) != 0;  // a prop's detail pixel (build 54): no fit sample
@@ -774,11 +774,11 @@ uint PixelSurfaceKind(SurfaceRays s) {
       if (all(isfinite(diff))) {
         const int3 q = int3(round(diff * kFloorScale));
         const uint at = FloorSumsAt(cell_i, channel);
-        ScreenProbes.InterlockedAdd(at, asuint(q.x));
-        ScreenProbes.InterlockedAdd(at + 4, asuint(q.y));
-        ScreenProbes.InterlockedAdd(at + 8, asuint(q.z));
-        ScreenProbes.InterlockedAdd(at + 12, 1u);
-        ScreenProbes.InterlockedAdd(at + 16, uint(round(fit_open * 256)));
+        WorkBuf.InterlockedAdd(at, asuint(q.x));
+        WorkBuf.InterlockedAdd(at + 4, asuint(q.y));
+        WorkBuf.InterlockedAdd(at + 8, asuint(q.z));
+        WorkBuf.InterlockedAdd(at + 12, 1u);
+        WorkBuf.InterlockedAdd(at + 16, uint(round(fit_open * 256)));
       }
     }
     irradiance += FloorAt(world, channel) * (open / rays);
@@ -797,22 +797,22 @@ uint PixelSurfaceKind(SurfaceRays s) {
   if (i >= kFloorCells) return;
   const uint at = FloorCellAt(i);
   const int3 expected = FloorExpectedCell(i);
-  const bool afresh = any(int3(ScreenProbes.Load3(at)) != expected) || (rays_and_frame & 0x8000u) != 0;
-  if (afresh) ScreenProbes.Store3(at, asuint(expected));
+  const bool afresh = any(int3(WorkBuf.Load3(at)) != expected) || (rays_and_frame & 0x8000u) != 0;
+  if (afresh) WorkBuf.Store3(at, asuint(expected));
   [unroll] for (uint channel = 0; channel < 2; ++channel) {
     const uint value = at + FloorValueAt(channel), sums = FloorSumsAt(i, channel);
-    const uint4 s = ScreenProbes.Load4(sums);
+    const uint4 s = WorkBuf.Load4(sums);
     if (!afresh && s.w == 0) continue;
     float3 floor_rgb = 0;
     float weight = 0;
     if (!afresh) {
-      const float4 v = asfloat(ScreenProbes.Load4(value));
+      const float4 v = asfloat(WorkBuf.Load4(value));
       if (all(isfinite(v.xyz))) {
         floor_rgb = v.xyz;
         weight = v.w;
       }
     }
-    const float open = float(ScreenProbes.Load(sums + 16)) / 256;  // the rays' openness summed over the pixels
+    const float open = float(WorkBuf.Load(sums + 16)) / 256;  // the rays' openness summed over the pixels
     if (s.w > 0 && open > 0.05 * float(s.w)) {
       const float3 fit = float3(int3(s.xyz)) / (kFloorScale * open);
       // A cell seen by few pixels this frame moves less (its fit is noisier).
@@ -820,9 +820,9 @@ uint PixelSurfaceKind(SurfaceRays s) {
       floor_rgb = weight > 0 ? lerp(floor_rgb, fit, take) : fit;
       weight = 1;
     }
-    ScreenProbes.Store4(value, asuint(float4(floor_rgb, weight)));
-    ScreenProbes.Store4(sums, uint4(0, 0, 0, 0));
-    ScreenProbes.Store4(sums + 16, uint4(0, 0, 0, 0));
+    WorkBuf.Store4(value, asuint(float4(floor_rgb, weight)));
+    WorkBuf.Store4(sums, uint4(0, 0, 0, 0));
+    WorkBuf.Store4(sums + 16, uint4(0, 0, 0, 0));
   }
 }
 

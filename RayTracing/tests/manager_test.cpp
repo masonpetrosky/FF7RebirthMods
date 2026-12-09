@@ -22,7 +22,7 @@
 //      dispatch still ask for the base pass. Once it is drawn again both finish as the references say, and back at
 //      A's mips everything is as after A.
 // manager_test <survey reference> <cut reference> <chain reference file> <depth dump folder> <View cbuffer file>
-//              [--gbv | --timing] [--image <file>] [--draws <draws reference folder>]
+//              [--gbv | --timing] [--verbose] [--image <file>] [--draws <draws reference folder>]
 // With --draws, Kalm's base pass characters and props (tools/export_draws_reference.py, tests/fake_draws.hpp) are drawn
 // in every frame the manager wants them (a check's frame): the check then holds them too, and must agree with the
 // game's depth on many more samples (the characters and props) with none nearer.
@@ -57,8 +57,12 @@ void* operator new(size_t bytes) {
   if (void* p = std::malloc(bytes != 0 ? bytes : 1)) return p;
   throw std::bad_alloc();
 }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, size_t) noexcept { std::free(p); }
+void operator delete(void* p) noexcept {
+  std::free(p);
+}
+void operator delete(void* p, size_t) noexcept {
+  std::free(p);
+}
 
 namespace {
 
@@ -77,24 +81,28 @@ T Load(const std::vector<uint8_t>& bytes, size_t at) {
   return ff7rt::test::LoadAt<T>(bytes, at);
 }
 
-uint32_t FirstArray(PassKind kind) { return ff7rt::FirstArrayResource(kind); }
+uint32_t FirstArray(PassKind kind) {
+  return ff7rt::FirstArrayResource(kind);
+}
 
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 6) {
-    std::printf("usage: manager_test <survey reference> <cut reference> <chain reference> <depth folder> "
-                "<View cbuffer> [--gbv] [--image <file>]\n");
+    std::printf(
+        "usage: manager_test <survey reference> <cut reference> <chain reference> <depth folder> "
+        "<View cbuffer> [--gbv] [--verbose] [--image <file>]\n");
     return 2;
   }
   setvbuf(stdout, nullptr, _IONBF, 0);
   const std::filesystem::path cut_root = argv[2];
-  bool gbv = false, timing = false;  // --timing: no debug layer, for the manager's CPU times as in the game
-  bool lists_bench = false;          // --lists-bench (with --draws): build 3's (5a), then exit
+  bool gbv = false, timing = false, verbose = false;  // --timing: no debug layer; --verbose: print per-frame Report()
+  bool lists_bench = false;                           // --lists-bench (with --draws): build 3's (5a), then exit
   std::string image_path, draws_path;
   for (int i = 6; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--timing") timing = true;
+    if (std::string(argv[i]) == "--verbose") verbose = true;
     if (std::string(argv[i]) == "--lists-bench") lists_bench = timing = true;
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image_path = argv[++i];
     if (std::string(argv[i]) == "--draws" && i + 1 < argc) draws_path = argv[++i];
@@ -136,8 +144,8 @@ int main(int argc, char** argv) {
   }
   // --lists-bench: Kalm's characters and props in 1, 4 and 16 lists a frame (and 1 again, for the drift), as
   // Unreal's worker threads record a pass in several lists, with the frame's sun's draw in a lighting list after them:
-  // our GPU time for them a frame and our CPU time for them under the capture's lock (build 3's (5a): whether the lists'
-  // count costs time; (5b): one batch a frame at the sun's draw, so it should not).
+  // our GPU time for them a frame and our CPU time for them under the capture's lock (build 3's (5a): whether the
+  // lists' count costs time; (5b): one batch a frame at the sun's draw, so it should not).
   if (lists_bench) {
     using M = ff7rt::capture::Manager;
     frames.sun_scene = true;
@@ -156,18 +164,18 @@ int main(int argc, char** argv) {
       const M::Stats b = manager.stats();
       const double allocations_a_frame = double(g_allocations.load() - allocations) / (frames.frame - f0);
       const double n = frames.frame - f0;
-      std::printf("%2u lists a frame: GPU %.3f ms a frame for the characters and props (%.1f sections taken, %.1f "
-                  "refit, %.1f built; %.2f batches at the sun's draw, %.2f lists processed in themselves; the scene %u "
-                  "instances), the closes' staging %.3f ms in the lists; under the lock %.3f ms for them, "
-                  "%.3f ms for the closes, %.3f ms at the sun's draw; allocations a frame (the test's whole process) "
-                  "%.1f\n",
-                  k, double(b.gpu_ns[M::kDraws] - a.gpu_ns[M::kDraws]) / 1e6 / n, double(b.draws - a.draws) / n,
-                  double(b.sections_refit - a.sections_refit) / n, double(b.sections_built - a.sections_built) / n,
-                  double(b.batches_sun - a.batches_sun) / n,
-                  double(b.draw_lists_in_place - a.draw_lists_in_place) / n, frames.scene_instances, frame_ms / n,
-                  double(b.cpu_ns[M::kCpuDraws] - a.cpu_ns[M::kCpuDraws]) / 1e6 / n,
-                  double(b.cpu_ns[M::kCpuClose] - a.cpu_ns[M::kCpuClose]) / 1e6 / n,
-                  double(b.cpu_ns[M::kCpuLight] - a.cpu_ns[M::kCpuLight]) / 1e6 / n, allocations_a_frame);
+      std::printf(
+          "%2u lists a frame: GPU %.3f ms a frame for the characters and props (%.1f sections taken, %.1f "
+          "refit, %.1f built; %.2f batches at the sun's draw, %.2f lists processed in themselves; the scene %u "
+          "instances), the closes' staging %.3f ms in the lists; under the lock %.3f ms for them, "
+          "%.3f ms for the closes, %.3f ms at the sun's draw; allocations a frame (the test's whole process) "
+          "%.1f\n",
+          k, double(b.gpu_ns[M::kDraws] - a.gpu_ns[M::kDraws]) / 1e6 / n, double(b.draws - a.draws) / n,
+          double(b.sections_refit - a.sections_refit) / n, double(b.sections_built - a.sections_built) / n,
+          double(b.batches_sun - a.batches_sun) / n, double(b.draw_lists_in_place - a.draw_lists_in_place) / n,
+          frames.scene_instances, frame_ms / n, double(b.cpu_ns[M::kCpuDraws] - a.cpu_ns[M::kCpuDraws]) / 1e6 / n,
+          double(b.cpu_ns[M::kCpuClose] - a.cpu_ns[M::kCpuClose]) / 1e6 / n,
+          double(b.cpu_ns[M::kCpuLight] - a.cpu_ns[M::kCpuLight]) / 1e6 / n, allocations_a_frame);
     }
     return 0;
   }
@@ -213,8 +221,8 @@ int main(int argc, char** argv) {
                               std::to_string(cut_wrong) + " meshes");
     check(decode_wrong == 0, "group " + std::to_string(e) + ": the C++ decode differs from the Python decode in " +
                                  std::to_string(decode_wrong) + " meshes");
-    std::printf("references: group %u, %zu meshes, C++ cut and decode as the Python tools' (%d, %d meshes differ)\n",
-                e, cut.size(), cut_wrong, decode_wrong);
+    std::printf("references: group %u, %zu meshes, C++ cut and decode as the Python tools' (%d, %d meshes differ)\n", e,
+                cut.size(), cut_wrong, decode_wrong);
   }
 
   // The frames (tests/fake_frames.hpp): the base pass's dispatch while frames.base. The characters and props are
@@ -240,10 +248,10 @@ int main(int argc, char** argv) {
     for (const std::string& line : manager.Report()) {
       if (line.rfind("Check named:", 0) == 0) named_checks.push_back(line);
       if (line.rfind("Guard:", 0) == 0) guard_lines.push_back(line);
-      if (line.rfind("Capture:", 0) != 0 && line.rfind("Streaming", 0) != 0 && line.rfind("GPU time", 0) != 0 &&
-          line.rfind("Characters and props kept:", 0) != 0 && line.rfind("Masks this window", 0) != 0 &&
-          line.rfind("Guards", 0) != 0 && line.rfind("The sun's pass this window", 0) != 0 &&
-          line.rfind("Stale decodes", 0) != 0)
+      if (verbose && line.rfind("Capture:", 0) != 0 && line.rfind("Streaming", 0) != 0 &&
+          line.rfind("GPU time", 0) != 0 && line.rfind("Characters and props kept:", 0) != 0 &&
+          line.rfind("Masks this window", 0) != 0 && line.rfind("Guards", 0) != 0 &&
+          line.rfind("The sun's pass this window", 0) != 0 && line.rfind("Stale decodes", 0) != 0)
         std::printf("frame %d: %s\n", frames.frame, line.c_str());
     }
     const uint64_t built = manager.stats().blas_built;
@@ -319,12 +327,14 @@ int main(int argc, char** argv) {
   const auto print_cpu = [&](const char* phase) {
     const ff7rt::capture::Manager::Stats now = manager.stats();
     double gpu_ms = 0;
-    for (int k = 0; k < ff7rt::capture::Manager::kTimingKinds; ++k) gpu_ms += (now.gpu_ns[k] - phase_start.gpu_ns[k]) / 1e6;
-    std::printf("%s: %d frames, the manager's calls %.3f ms a frame on average, %.3f ms at most; at most %u BLAS "
-                "builds in a frame; our GPU work %.3f ms a frame (%llu blocks timed)\n",
-                phase, cpu_frames, cpu_frames ? cpu_total / cpu_frames : 0.0, cpu_most, most_builds,
-                cpu_frames ? gpu_ms / cpu_frames : 0.0,
-                static_cast<unsigned long long>(now.gpu_blocks - phase_start.gpu_blocks));
+    for (int k = 0; k < ff7rt::capture::Manager::kTimingKinds; ++k)
+      gpu_ms += (now.gpu_ns[k] - phase_start.gpu_ns[k]) / 1e6;
+    std::printf(
+        "%s: %d frames, the manager's calls %.3f ms a frame on average, %.3f ms at most; at most %u BLAS "
+        "builds in a frame; our GPU work %.3f ms a frame (%llu blocks timed)\n",
+        phase, cpu_frames, cpu_frames ? cpu_total / cpu_frames : 0.0, cpu_most, most_builds,
+        cpu_frames ? gpu_ms / cpu_frames : 0.0,
+        static_cast<unsigned long long>(now.gpu_blocks - phase_start.gpu_blocks));
     check(now.gpu_blocks > phase_start.gpu_blocks, std::string(phase) + ": no GPU block was timed");
     phase_start = now;
     cpu_total = cpu_most = 0;
@@ -360,9 +370,10 @@ int main(int argc, char** argv) {
     const M::Stats after = manager.stats();
     const auto ms = [&](int k) { return (after.gpu_ns[k] - before_check.gpu_ns[k]) / 1e6; };
     check(ms(M::kTlas) > 0 && ms(M::kCheck) > 0, "A: the check's TLAS and rays were not timed");
-    std::printf("A: the check's GPU time: instances and TLAS %.3f ms (%u instances), depth sample and rays %.3f ms, "
-                "characters and props %.3f ms\n",
-                ms(M::kTlas), check_a.instances + check_a.draw_instances, ms(M::kCheck), ms(M::kDraws));
+    std::printf(
+        "A: the check's GPU time: instances and TLAS %.3f ms (%u instances), depth sample and rays %.3f ms, "
+        "characters and props %.3f ms\n",
+        ms(M::kTlas), check_a.instances + check_a.draw_instances, ms(M::kCheck), ms(M::kDraws));
   }
   if (!fake_draws.draws.empty()) {
     // Two frames with no draws first: the last frames' counters are still on their way back.
@@ -372,13 +383,13 @@ int main(int argc, char** argv) {
     const ff7rt::capture::Manager::Stats st = manager.stats();
     // Every draw in a check's frame, a character's sections one instance (build 3 (5d)).
     const uint32_t check_draws = fake_draws.BatchInstances(true);
-    check(check_a.draw_instances == check_draws,
-          "A: " + std::to_string(check_a.draw_instances) + " character and prop instances in the check, not " +
-              std::to_string(check_draws));
+    check(check_a.draw_instances == check_draws, "A: " + std::to_string(check_a.draw_instances) +
+                                                     " character and prop instances in the check, not " +
+                                                     std::to_string(check_draws));
     // Session 11 (2026-11-08) read 256-byte rounded counter ranges and summed the stale words past them.
-    check(st.draw_counters_read == st.draw_geometry,
-          "A: counters of " + std::to_string(st.draw_counters_read) + " sections read back, not " +
-              std::to_string(st.draw_geometry));
+    check(st.draw_counters_read == st.draw_geometry, "A: counters of " + std::to_string(st.draw_counters_read) +
+                                                         " sections read back, not " +
+                                                         std::to_string(st.draw_geometry));
     check(st.draw_inactive == 0 && st.draw_bones_out == 0 && st.draws_no_room == 0,
           "A: draws with inactive triangles " + std::to_string(st.draw_inactive) + ", bone rows out of range " +
               std::to_string(st.draw_bones_out) + ", no room " + std::to_string(st.draws_no_room));
@@ -388,9 +399,10 @@ int main(int argc, char** argv) {
     check(check_a.within >= 34108 + 8000 && check_a.nearer * 2000 <= check_a.samples,
           "A: with the characters and props, " + std::to_string(check_a.within) + " samples within 1% and " +
               std::to_string(check_a.nearer) + " nearer");
-    std::printf("A: with %u character and prop instances the check has %u samples within 1%% (34108 without them), "
-                "%u farther (70178), %u nearer\n",
-                check_a.draw_instances, check_a.within, check_a.farther, check_a.nearer);
+    std::printf(
+        "A: with %u character and prop instances the check has %u samples within 1%% (34108 without them), "
+        "%u farther (70178), %u nearer\n",
+        check_a.draw_instances, check_a.within, check_a.farther, check_a.nearer);
   }
   // The same check against the scene the sun's draw builds (with the frame's View and the base pass's $Globals, the
   // check's own scene with its copies of them): the same instances, so the same numbers.
@@ -411,11 +423,12 @@ int main(int argc, char** argv) {
           "A: the check against the sun's scene differs from the one against its own");
     // (The scene of the check's frame: its instances above. The last frame's sun scene may come after the check,
     // without the sections the game does not cast with, build 3.)
-    std::printf("A: against the sun's scene (%u instances) the check has %u samples within 1%%, %u farther, %u nearer: "
-                "%s\n",
-                sun_check.instances + sun_check.draw_instances, sun_check.within, sun_check.farther, sun_check.nearer,
-                sun_check.within == check_a.within && sun_check.nearer == check_a.nearer ? "as against its own"
-                                                                                       : "NOT as against its own");
+    std::printf(
+        "A: against the sun's scene (%u instances) the check has %u samples within 1%%, %u farther, %u nearer: "
+        "%s\n",
+        sun_check.instances + sun_check.draw_instances, sun_check.within, sun_check.farther, sun_check.nearer,
+        sun_check.within == check_a.within && sun_check.nearer == check_a.nearer ? "as against its own"
+                                                                                 : "NOT as against its own");
   }
   // With ours off (the add-on's key) characters and props are drawn only in a check's frame; their sections are kept
   // all the same (they age only in frames whose draws are processed), so a check after a long while off has every one
@@ -429,9 +442,9 @@ int main(int argc, char** argv) {
     const ff7rt::capture::Manager::Stats before = manager.stats();
     const ff7rt::capture::CheckResult off = run_check("A with ours off");
     const ff7rt::capture::Manager::Stats after = manager.stats();
-    check(off.draw_instances == check_a.draw_instances,
-          "A with ours off: " + std::to_string(off.draw_instances) + " character and prop instances in the check, not " +
-              std::to_string(check_a.draw_instances));
+    check(off.draw_instances == check_a.draw_instances, "A with ours off: " + std::to_string(off.draw_instances) +
+                                                            " character and prop instances in the check, not " +
+                                                            std::to_string(check_a.draw_instances));
     check(after.sections_dropped == before.sections_dropped && after.sections_waiting == before.sections_waiting,
           "A with ours off: sections dropped " + std::to_string(after.sections_dropped - before.sections_dropped) +
               ", waiting for the build budget " + std::to_string(after.sections_waiting - before.sections_waiting));
@@ -445,9 +458,10 @@ int main(int argc, char** argv) {
           "A with ours back on: the first scene has " + std::to_string(frames.scene_instances) + " instances, not " +
               std::to_string(check_a.instances + casting));
     check(manager.stats().sections_waiting == on.sections_waiting, "A with ours back on: sections waited for builds");
-    std::printf("A with ours off for 150 frames: the check has %u character and prop instances (with ours on %u), "
-                "within 1%% %u; back on, the first scene %u instances\n",
-                off.draw_instances, check_a.draw_instances, off.within, frames.scene_instances);
+    std::printf(
+        "A with ours off for 150 frames: the check has %u character and prop instances (with ours on %u), "
+        "within 1%% %u; back on, the first scene %u instances\n",
+        off.draw_instances, check_a.draw_instances, off.within, frames.scene_instances);
     // Frame generation's presents (two a frame): sections are built again as often per frame as with one (build 3:
     // the rebuild period counts the frames a section is taken in, not presents; session 15 had twice the builds).
     const auto builds_over = [&](bool generated) {
@@ -533,24 +547,23 @@ int main(int argc, char** argv) {
     int bad = 0;
     for (size_t p = 0; p < g12.prefabs.size() && p < blas_b.size() && p < blas_a.size(); ++p) {
       const bool empty = prefab_triangles(g12, p, cut_b) == 0;
-      if (empty)
-        bad += blas_b[p] != 0;
-      else if (prefab_changed(g12, p, changed_b))
-        bad += blas_b[p] == 0 || blas_b[p] == blas_a[p];
-      else
-        bad += blas_b[p] != blas_a[p];
+      if (empty) bad += blas_b[p] != 0;
+      else if (prefab_changed(g12, p, changed_b)) bad += blas_b[p] == 0 || blas_b[p] == blas_a[p];
+      else bad += blas_b[p] != blas_a[p];
     }
     check(bad == 0 && blas_b.size() == g12.prefabs.size(),
           "B: " + std::to_string(bad) + " prefabs rebuilt or kept wrongly");
   }
-  check(after_b.rebuilds_done - before_b.rebuilds_done == 1 && after_b.prefabs_rebuilt - before_b.prefabs_rebuilt == prefabs_b &&
+  check(after_b.rebuilds_done - before_b.rebuilds_done == 1 &&
+            after_b.prefabs_rebuilt - before_b.prefabs_rebuilt == prefabs_b &&
             after_b.prefabs_reused - before_b.prefabs_reused == kept_b,
         "B: " + std::to_string(after_b.rebuilds_done - before_b.rebuilds_done) + " rebuilds, " +
             std::to_string(after_b.prefabs_rebuilt - before_b.prefabs_rebuilt) + " prefabs rebuilt and " +
             std::to_string(after_b.prefabs_reused - before_b.prefabs_reused) + " kept");
   check(serial(g13) == serial_a13 && blas_of(g13) == blas_a13, "B: group 13 was rebuilt");
   std::printf("B: rebuilt in %d frames, %llu prefabs rebuilt, %llu kept; meshes finer %llu, coarser %llu\n",
-              frames.frame - start_b, static_cast<unsigned long long>(after_b.prefabs_rebuilt - before_b.prefabs_rebuilt),
+              frames.frame - start_b,
+              static_cast<unsigned long long>(after_b.prefabs_rebuilt - before_b.prefabs_rebuilt),
               static_cast<unsigned long long>(after_b.prefabs_reused - before_b.prefabs_reused),
               static_cast<unsigned long long>(after_b.meshes_finer - before_b.meshes_finer),
               static_cast<unsigned long long>(after_b.meshes_coarser - before_b.meshes_coarser));
@@ -575,12 +588,9 @@ int main(int argc, char** argv) {
   {
     int bad = 0;
     for (size_t p = 0; p < g12.prefabs.size() && p < blas_c.size(); ++p) {
-      if (prefab_triangles(g12, p, cut_a) == 0)
-        bad += blas_c[p] != 0;
-      else if (prefab_changed(g12, p, changed_b))
-        bad += blas_c[p] == 0 || blas_c[p] == blas_b[p];
-      else
-        bad += blas_c[p] != blas_a[p];
+      if (prefab_triangles(g12, p, cut_a) == 0) bad += blas_c[p] != 0;
+      else if (prefab_changed(g12, p, changed_b)) bad += blas_c[p] == 0 || blas_c[p] == blas_b[p];
+      else bad += blas_c[p] != blas_a[p];
     }
     check(bad == 0, "C: " + std::to_string(bad) + " prefabs rebuilt or kept wrongly");
   }
@@ -590,9 +600,10 @@ int main(int argc, char** argv) {
             check_c.sky_both == check_a.sky_both && check_c.sky_ours_hit == check_a.sky_ours_hit &&
             memcmp(check_c.bins, check_a.bins, sizeof(check_a.bins)) == 0,
         "C: the check differs from A's");
-  std::printf("C: rebuilt %d frames after B's rebuild began; the check as in A (within 1%% %u of %u samples, "
-              "nearer %u, no hit %u)\n",
-              start_c - start_b, check_c.within, check_c.samples, check_c.nearer, check_c.game_hit_ours_missed);
+  std::printf(
+      "C: rebuilt %d frames after B's rebuild began; the check as in A (within 1%% %u of %u samples, "
+      "nearer %u, no hit %u)\n",
+      start_c - start_b, check_c.within, check_c.samples, check_c.nearer, check_c.game_hit_ours_missed);
   print_cpu("C");
 
   // D. Churn, once with the mips changed again just after a rebuild began, ending at A's mips.
@@ -651,10 +662,11 @@ int main(int argc, char** argv) {
         "D: " + std::to_string(manager.status_words_in_use()) + " status words in use, after A " +
             std::to_string(words_a));
   const ff7rt::capture::Manager::Stats end = manager.stats();
-  std::printf("D: %llu rebuilds started, %llu done, %llu found nothing to rebuild; memory and status words in use "
-              "as after A\n",
-              static_cast<unsigned long long>(end.rebuilds), static_cast<unsigned long long>(end.rebuilds_done),
-              static_cast<unsigned long long>(end.rebuilds_unchanged));
+  std::printf(
+      "D: %llu rebuilds started, %llu done, %llu found nothing to rebuild; memory and status words in use "
+      "as after A\n",
+      static_cast<unsigned long long>(end.rebuilds), static_cast<unsigned long long>(end.rebuilds_done),
+      static_cast<unsigned long long>(end.rebuilds_unchanged));
   check(end.meshes_unexpected == 0 && end.no_room == 0 && end.no_status == 0 && end.stale == 0,
         "unexpected triangle counts " + std::to_string(end.meshes_unexpected) + ", no room " +
             std::to_string(end.no_room) + ", no status word " + std::to_string(end.no_status) + ", stale records " +
@@ -699,10 +711,11 @@ int main(int argc, char** argv) {
     const int back = frames.frame;
     run_until([&]() { return serial(g12) != before12 && serial(g13) != before13; }, 200, true,
               "E: both rebuilds finishing once the base pass is drawn again");
-    std::printf("E: the second rebuild began %d frames after the first, while it waited (stuck after %u frames); "
-                "the base pass's surveys then wanted in %d of 20 frames; both done %d frames after it was drawn "
-                "again\n",
-                second - began, settings.stuck_frames, wanted, frames.frame - back);
+    std::printf(
+        "E: the second rebuild began %d frames after the first, while it waited (stuck after %u frames); "
+        "the base pass's surveys then wanted in %d of 20 frames; both done %d frames after it was drawn "
+        "again\n",
+        second - began, settings.stuck_frames, wanted, frames.frame - back);
     verify(g12, cut_b, &stored, "E");
     verify(g13, CpuCut(g13), &stored, "E");
   }
@@ -763,8 +776,8 @@ int main(int argc, char** argv) {
       for (int k = 0; k < 12; ++k) rows[k] *= factor;
       if (factor != 1.0f)
         for (int k = 0; k < 3; ++k)
-          rows[12 + k] = view[304 + k] - view[312 + k] -
-                         (centre[0] * rows[k] + centre[1] * rows[4 + k] + centre[2] * rows[8 + k]);
+          rows[12 + k] =
+              view[304 + k] - view[312 + k] - (centre[0] * rows[k] + centre[1] * rows[4 + k] + centre[2] * rows[8 + k]);
       void* mapped = nullptr;
       grown->prim_buf->Map(0, nullptr, &mapped);
       memcpy(mapped, rows.data(), 64);
@@ -794,11 +807,12 @@ int main(int argc, char** argv) {
               std::to_string(grown_check.sky_ours_hit) + " of " + std::to_string(grown_check.samples) + ", named " +
               (named ? named_checks.back() : std::string("nothing")) + "; back as it was: nearer " +
               std::to_string(back.nearer) + " (before " + std::to_string(before_grown.nearer) + ")");
-    std::printf("a character grown 50 times (event %u): ours nearer on %u and hitting the sky on %u of %u samples "
-                "(within %u, farther %u; before: within %u, farther %u); %s\n",
-                grown->eid, grown_check.nearer, grown_check.sky_ours_hit, grown_check.samples, grown_check.within,
-                grown_check.farther, before_grown.within, before_grown.farther,
-                named ? named_checks.back().c_str() : "no check named");
+    std::printf(
+        "a character grown 50 times (event %u): ours nearer on %u and hitting the sky on %u of %u samples "
+        "(within %u, farther %u; before: within %u, farther %u); %s\n",
+        grown->eid, grown_check.nearer, grown_check.sky_ours_hit, grown_check.samples, grown_check.within,
+        grown_check.farther, before_grown.within, before_grown.farther,
+        named ? named_checks.back().c_str() : "no check named");
   }
   // Build 3 (7b), after session 20's slivers: a control point of group 12's copy that has a BLAS given a quaternion of
   // length 10 (as a copy caught while its group streams might hold): the sun's scenes place nothing for it, count it
@@ -847,10 +861,11 @@ int main(int argc, char** argv) {
             "a garbage quaternion: " + std::to_string(while_bad) + " placements guarded while it was there, " +
                 std::to_string(settled) + " then " + std::to_string(later) + " after it was put back, group 12 " +
                 (named ? "named" : "not named"));
-      std::printf("a control point of group 12 given a quaternion of length 10: placed nowhere and counted in %llu "
-                  "scenes, its group %s; put back, the count stayed at %llu\n",
-                  static_cast<unsigned long long>(while_bad), named ? "named" : "NOT named",
-                  static_cast<unsigned long long>(later));
+      std::printf(
+          "a control point of group 12 given a quaternion of length 10: placed nowhere and counted in %llu "
+          "scenes, its group %s; put back, the count stayed at %llu\n",
+          static_cast<unsigned long long>(while_bad), named ? "named" : "NOT named",
+          static_cast<unsigned long long>(later));
       bad->Release();
       good->Release();
     }
@@ -935,13 +950,14 @@ int main(int argc, char** argv) {
       std::printf("%s: FAILED (above)\n", label.c_str());
       return;
     }
-    std::printf("%s: a vertex of B's cut of group 12 moved 1 km: %llu rebuilds dropped as stale (%llu triangles), the "
-                "generation in use kept and no BLAS built from them, the group named; put back, rebuilt with B's "
-                "references (%llu dropped in all), then A's mips back with A's triangles; no decode without its "
-                "counters\n",
-                label.c_str(), static_cast<unsigned long long>(dropped.stale_decodes - start.stale_decodes),
-                static_cast<unsigned long long>(dropped.stale_triangles - start.stale_triangles),
-                static_cast<unsigned long long>(rebuilt.stale_decodes - start.stale_decodes));
+    std::printf(
+        "%s: a vertex of B's cut of group 12 moved 1 km: %llu rebuilds dropped as stale (%llu triangles), the "
+        "generation in use kept and no BLAS built from them, the group named; put back, rebuilt with B's "
+        "references (%llu dropped in all), then A's mips back with A's triangles; no decode without its "
+        "counters\n",
+        label.c_str(), static_cast<unsigned long long>(dropped.stale_decodes - start.stale_decodes),
+        static_cast<unsigned long long>(dropped.stale_triangles - start.stale_triangles),
+        static_cast<unsigned long long>(rebuilt.stale_decodes - start.stale_decodes));
   };
   if (movable) {
     stale_rebuild("(7c) one list");
@@ -973,18 +989,19 @@ int main(int argc, char** argv) {
                       memcmp(moving.bins, still.bins, sizeof(still.bins)) == 0;
     check(refit != 0 && built * 10 <= built + refit && after.characters_dropped == before.characters_dropped &&
               after.sections_dropped == before.sections_dropped && same,
-          "Primitive buffers moving every frame: in 30 frames characters built " + std::to_string(built) +
-              ", refit " + std::to_string(refit) + ", dropped " +
+          "Primitive buffers moving every frame: in 30 frames characters built " + std::to_string(built) + ", refit " +
+              std::to_string(refit) + ", dropped " +
               std::to_string(after.characters_dropped - before.characters_dropped) + ", sections dropped " +
               std::to_string(after.sections_dropped - before.sections_dropped) + "; the check " +
               (same ? "as before" : "changed"));
-    std::printf("Primitive buffers moving every frame (as the game's): in 30 frames characters built %llu and refit "
-                "%llu, dropped %llu, sections dropped %llu; the check %s (within 1%% %u of %u samples, %u character "
-                "and prop instances)\n",
-                static_cast<unsigned long long>(built), static_cast<unsigned long long>(refit),
-                static_cast<unsigned long long>(after.characters_dropped - before.characters_dropped),
-                static_cast<unsigned long long>(after.sections_dropped - before.sections_dropped),
-                same ? "as before" : "CHANGED", moving.within, moving.samples, moving.draw_instances);
+    std::printf(
+        "Primitive buffers moving every frame (as the game's): in 30 frames characters built %llu and refit "
+        "%llu, dropped %llu, sections dropped %llu; the check %s (within 1%% %u of %u samples, %u character "
+        "and prop instances)\n",
+        static_cast<unsigned long long>(built), static_cast<unsigned long long>(refit),
+        static_cast<unsigned long long>(after.characters_dropped - before.characters_dropped),
+        static_cast<unsigned long long>(after.sections_dropped - before.sections_dropped),
+        same ? "as before" : "CHANGED", moving.within, moving.samples, moving.draw_instances);
   }
 
   manager.AtPresent();

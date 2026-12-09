@@ -37,7 +37,7 @@ RWByteAddressBuffer Irradiance : register(u5);  // a probe's 8 x 8 texels, half4
 RWByteAddressBuffer Distance : register(u6);    // a probe's 16 x 16 texels, half2 each (in spacings)
 RWByteAddressBuffer State : register(u7);       // a probe's ProbeState, 32 bytes
 RWByteAddressBuffer Fit : register(u8);         // scene_fit.hlsl's verdict: word 0, 0 when our scene fits the view
-RWByteAddressBuffer ScreenProbes : register(u9);  // screen_probes.hlsl's (its layout there)
+RWByteAddressBuffer WorkBuf : register(u9);  // shared work buffer (probes/PathIndirect pixel lists + floor; reflections history/lists)
 
 cbuffer View : register(b1) {
   float4 ViewRows[FF7RT_VIEW_ROWS];  // the members in view_layout.h
@@ -571,12 +571,12 @@ bool ProbesWork() {
 // writes: their parity turns.
 void RememberView(uint at, bool worked) {
   const uint2 rect = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
-  const uint parity = ScreenProbes.Load(at + 96) & 1;
+  const uint parity = WorkBuf.Load(at + 96) & 1;
   [unroll] for (uint r = 0; r < 4; ++r)
-    ScreenProbes.Store4(at + r * 16, asuint(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + r]));
-  ScreenProbes.Store3(at + 64, asuint(ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz));
-  ScreenProbes.Store3(at + 80, asuint(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz));
-  ScreenProbes.Store4(at + 96, uint4(worked ? parity ^ 1 : parity, worked ? 1 : 0, rect.x | (rect.y << 16), 0));
+    WorkBuf.Store4(at + r * 16, asuint(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + r]));
+  WorkBuf.Store3(at + 64, asuint(ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz));
+  WorkBuf.Store3(at + 80, asuint(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz));
+  WorkBuf.Store4(at + 96, uint4(worked ? parity ^ 1 : parity, worked ? 1 : 0, rect.x | (rect.y << 16), 0));
 }
 
 // Where the last frame's view (RememberView's at `at`) saw the world point `world` (cm): its position in the view rect
@@ -585,18 +585,18 @@ void RememberView(uint at, bool worked) {
 // lies behind it.
 bool LastViewPixel(uint at, float3 world, out float2 f, out float expected, out uint parity) {
   const uint2 rect = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
-  const uint4 info = ScreenProbes.Load4(at + 96);
+  const uint4 info = WorkBuf.Load4(at + 96);
   f = 0;
   expected = 0;
   parity = info.x & 1;
   if (info.y == 0 || info.z != (rect.x | (rect.y << 16))) return false;
-  const float3 p = world + asfloat(ScreenProbes.Load3(at + 64));  // the last frame's translated world
-  const float4 c = p.x * asfloat(ScreenProbes.Load4(at)) + p.y * asfloat(ScreenProbes.Load4(at + 16)) +
-                   p.z * asfloat(ScreenProbes.Load4(at + 32)) + asfloat(ScreenProbes.Load4(at + 48));
+  const float3 p = world + asfloat(WorkBuf.Load3(at + 64));  // the last frame's translated world
+  const float4 c = p.x * asfloat(WorkBuf.Load4(at)) + p.y * asfloat(WorkBuf.Load4(at + 16)) +
+                   p.z * asfloat(WorkBuf.Load4(at + 32)) + asfloat(WorkBuf.Load4(at + 48));
   if (!(c.w > 0)) return false;
   const float2 ndc = c.xy / c.w;
   f = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * float2(rect) - 0.5;
-  expected = length(p - asfloat(ScreenProbes.Load3(at + 80)));
+  expected = length(p - asfloat(WorkBuf.Load3(at + 80)));
   return true;
 }
 

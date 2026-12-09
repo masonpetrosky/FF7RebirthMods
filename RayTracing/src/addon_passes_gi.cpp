@@ -1,0 +1,600 @@
+// SampleGI, PathIndirect, DDGI probes, Reflections, and PathTraced DirectLightPT composite hooks.
+// SPDX-License-Identifier: MIT
+
+#include "addon_passes_internal.hpp"
+#include "compute.hpp"
+#include "gpu_crash.hpp"
+#include "scene_fit.hpp"
+
+namespace ff7rt::addon {
+
+using ff7rt::gpu_crash::Mark;
+using ff7rt::gpu_crash::Marker;
+
+namespace {
+
+void NoteGiSkip(const std::string& why) {
+  ++g_gi_skipped;
+  std::lock_guard lock(g_gi_mutex);
+  g_gi_skip_why = why;
+}
+
+bool ComputeEntry(device* dev, const ff7r::Layouts& layouts, const CommandListData& data, const ff7r::Binding& b,
+                  bool unordered_access, D3D12_GPU_DESCRIPTOR_HANDLE* handle) {
+  return BoundEntry(dev, layouts, data.compute, shader_stage::compute, b, unordered_access, handle);
+}
+
+// Stage 5 (docs/plan.md, "Step 1 in game", "Step 2"): at SampleGI's dispatch, while our ambient light is on, the
+// game's dispatch, then ours writing EnvironmentIrradianceB through the game's own UAV descriptor of it (still in
+// that state; no resource of ours needed): step 1's marker, our first light, or the probes (the view's scene from the
+// manager, then the parts, each timed: the sky's calibration from the bake in B and its level; our rays and the reuse
+// into B, or the probes' rays, their blend and each pixel's light from them into B); then the game's compute state
+// back. True: the original call is skipped, issued here first.
+// Passes made at the first SampleGI's dispatch, for its view rect (after the probes: their root signature): GiMode=4's
+// screen probes, stage 6's reflections. A view larger than that later, or a failure, leaves them off for good (logged
+// once, with what the picture keeps without them).
+struct MadeAtSampleGi {
+  const char* name;     // "our reflections"
+  const char* without;  // "the game's reflections stay"
+  bool (*initialize)(ID3D12Device*, uint32_t, uint32_t, std::string*);
+  bool (*ensure_size)(ID3D12Device*, uint32_t, uint32_t, std::string*);
+  std::atomic<bool>* ready;
+  std::atomic<bool>* failed;
+  uint32_t* size;  // high-water-mark view rect they were made/resized for
+  uint32_t failed_resize[2] = {};
+  std::mutex mutex;
+};
+
+bool Made(MadeAtSampleGi& m, device* dev, uint32_t width, uint32_t height) {
+  std::lock_guard lock(m.mutex);
+  if (m.failed->load()) return false;
+  std::string name = m.name;
+  name[0] = static_cast<char>(toupper(name[0]));
+  auto* d3d = reinterpret_cast<ID3D12Device*>(dev->get_native());
+  if (!m.ready->load()) {
+    std::string error;
+    if (!m.initialize(d3d, width, height, &error)) {
+      *m.failed = true;
+      g_part.Log(reshade::log::level::warning, name + " not made, " + m.without + ": " + error + ".");
+      return false;
+    }
+    m.size[0] = width;
+    m.size[1] = height;
+    *m.ready = true;
+    g_part.Log(reshade::log::level::info,
+               name + " made for a view of " + std::to_string(width) + " x " + std::to_string(height) + ".");
+    return true;
+  }
+  if (uint64_t{width} * height > uint64_t{m.size[0]} * m.size[1]) {
+    std::string error;
+    if (m.ensure_size != nullptr && m.ensure_size(d3d, width, height, &error)) {
+      m.size[0] = width;
+      m.size[1] = height;
+      m.failed_resize[0] = m.failed_resize[1] = 0;
+      g_part.Log(reshade::log::level::info,
+                 name + " resized for a view of " + std::to_string(width) + " x " + std::to_string(height) + ".");
+      return true;
+    }
+    if (m.failed_resize[0] != width || m.failed_resize[1] != height) {
+      m.failed_resize[0] = width;
+      m.failed_resize[1] = height;
+      g_part.Log(reshade::log::level::warning,
+                 "A view of " + std::to_string(width) + " x " + std::to_string(height) + " could not resize " + m.name +
+                     (error.empty() ? "" : " (" + error + ")") + ": " + m.without + " at this size.");
+    }
+    return false;
+  }
+  return true;
+}
+
+MadeAtSampleGi g_reflections_made = {"our reflections",
+                                     "the game's reflections stay",
+                                     ff7rt::reflections::Initialize,
+                                     ff7rt::reflections::EnsureSize,
+                                     &g_reflections_ready,
+                                     &g_reflections_failed,
+                                     g_reflections_size,
+                                     {},
+                                     {}};
+MadeAtSampleGi g_direct_made = {"our direct light",
+                                "the game's light draws stay",
+                                ff7rt::direct_light::Initialize,
+                                ff7rt::direct_light::EnsureSize,
+                                &g_direct_ready,
+                                &g_direct_failed,
+                                g_direct_size,
+                                {},
+                                {}};
+
+// RecordPixelLight's `details` (probes.hpp): on with the characters' treatment, the view key's view, detail rays
+// (bits 2-5), each ray its own white noise (bit 6, g_rr_white), the threshold (bits 8-15), bits 16-21
+// term-isolation diagnostics (g_rr_diag), the characters' far field's lookups over 4 (bits 22-25, g_rr_far_lookups)
+// and their open directions' tests over 4 (bits 28-31, g_rr_open_tests),
+// and the first hop meeting the characters and props, the environment's (bit 26) and the characters' (bit 27,
+// g_rr_contact's bits 1 and 2).
+uint32_t DetailBits(bool characters) {
+  uint32_t bits = (g_rr_diag.load(std::memory_order_relaxed) & 0x3Fu) << 16;
+  if (g_rr_white.load(std::memory_order_relaxed)) bits |= 0x40u;
+  if (g_rr_hair_kind.load(std::memory_order_relaxed)) bits |= 0x80u;
+  bits |= (g_rr_contact.load(std::memory_order_relaxed) & 3u) << 26;
+  if (!characters) return bits;
+  if (g_rr_far_on.load(std::memory_order_relaxed))
+    bits |= (std::min(g_rr_far_lookups.load(std::memory_order_relaxed) / 4u, 15u)) << 22 |
+            (std::min(g_rr_open_tests.load(std::memory_order_relaxed) / 4u, 15u)) << 28;
+  if (g_rr_detail.load(std::memory_order_relaxed)) bits |= 1u;
+  if (g_rr_detail_view.load(std::memory_order_relaxed)) bits |= 2u;
+  bits |= (g_rr_detail_rays.load(std::memory_order_relaxed) & 15u) << 2;
+  const uint32_t code = static_cast<uint32_t>(std::clamp(g_rr_detail_normal * 255.0f + 0.5f, 1.0f, 255.0f));
+  return bits | (code << 8);
+}
+
+void NoteReflectionSkip(const std::string& why) {
+  ++g_reflections_skipped;
+  std::lock_guard lock(g_reflections_mutex);
+  g_reflections_skip_why = why;
+}
+
+void NoteDirectSkip(const std::string& why) {
+  ++g_direct_skipped;
+  std::lock_guard lock(g_direct_mutex);
+  g_direct_skip_why = why;
+}
+
+}  // namespace
+
+bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z) {
+  ++g_sample_gi_dispatches;
+  if (!g_gi_enabled || !GiOn() || !g_gi_ready || !data.usable) return false;
+  const Timer timer(kCbLight);
+  device* dev = cmd_list->get_device();
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  std::string why;
+  D3D12_GPU_DESCRIPTOR_HANDLE b = {}, depth = {}, gbuffer_a = {}, gbuffer_b = {};
+  uint64_t view = 0;
+  buffer_range view_range = {};
+  SunLight sun;
+  if (g_composite_clones.load(std::memory_order_relaxed) == 0) {
+    why = "no composite patched, so nothing would take what our pass writes";
+  } else if (layouts == nullptr) {
+    why = "no descriptor tracking";
+  } else if (CanRestore(*layouts, data.compute, &why)) {
+    if (!ComputeEntry(dev, *layouts, data, data.current.gi_b, true, &b))
+      why = "B's UAV is in no bound table or known heap (" + layouts->Describe(data.compute.layout) + ")";
+  }
+  if (why.empty()) {
+    uint32_t param = 0;
+    const ff7r::Binding& v = data.current.gi_view;
+    if (!data.current.gi_light) {
+      why = "SampleGI's bindings for our light are not the known ones";
+    } else if (!g_probes_ready) {
+      why = "the probes' buffers were not made";
+    } else if (!g_fit_ready) {
+      why = "no verdict on whether our scene fits the view (its pass was not made)";
+    } else if (!g_manager_ready) {
+      why = "no scene (the capture is off)";
+    } else if (!ComputeEntry(dev, *layouts, data, data.current.gi_depth, false, &depth) ||
+               !ComputeEntry(dev, *layouts, data, data.current.gi_gbuffer_a, false, &gbuffer_a) ||
+               !ComputeEntry(dev, *layouts, data, data.current.gi_gbuffer_b, false, &gbuffer_b)) {
+      why = "SampleGI's scene depth or G-buffers are in no bound table";
+    } else if (!layouts->LocateRootConstantBuffer(data.compute.layout, shader_stage::compute, v.reg, v.space, &param) ||
+               param >= data.compute.buffers.size() ||
+               data.compute.buffers[param].type != descriptor_type::constant_buffer) {
+      why = "SampleGI's View is no root constant buffer seen";
+    } else {
+      ViewIdentityOf(data, data.compute.buffers[param].range);
+      view_range = data.compute.buffers[param].range;
+      view = Address(data.compute.buffers[param].range);
+      if (data.sun_noted_in_list) {
+        sun = data.list_sun;
+      } else {
+        std::lock_guard lock(g_sun_light_mutex);
+        const uint64_t now_present = g_presents.load(std::memory_order_relaxed);
+        if (g_sun_light.seen && now_present - g_sun_light.last_present <= 4) sun = g_sun_light;
+      }
+      if (data.view_key == 0 || !(data.view_pre_exposure > 0)) why = "SampleGI's View could not be read";
+    }
+  }
+  if (!why.empty()) {
+    NoteGiSkip(why);
+    return false;
+  }
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  cmd_list->dispatch(x, y, z);  // the game's SampleGI
+  Mark(list, Marker::kAmbientPass);
+  ff7rt::compute::UavBarrier(list);
+  const uint32_t width = x * data.current.gi_group[0], height = y * data.current.gi_group[1];
+  // The view's scene (usually the sun's draw built it in this list already), then our block.
+  ff7rt::capture::Manager::SceneView scene;
+  Mark(list, Marker::kSceneAtLight);
+  const bool ours = g_manager.AtGiPass(list, &data.work, view, data.view_key, &scene, &why);
+  if (ours) {
+    JudgeFit(list, data, depth, view, scene);  // where our scene does not fit the view, the game's light stays
+    ff7rt::gi::LightInputs in;
+    in.fit = ff7rt::scene_fit::Address();
+    in.depth = depth;
+    in.gbuffer_a = gbuffer_a;
+    in.gbuffer_b = gbuffer_b;
+    in.b = b;
+    in.view = view;
+    in.tlas = scene.tlas;
+    in.records = scene.records;
+    in.uv_soup = scene.uv_soup;
+    in.masks = scene.masks;
+    in.albedo_records = scene.albedo_records;
+    in.albedo_tiles = scene.albedo_tiles;
+    in.section_albedo = scene.sections;
+    in.soup = scene.soup;
+    memcpy(in.alpha_limits, scene.alpha_limits, sizeof(in.alpha_limits));
+    in.albedo_tile_count = scene.albedo_tile_count;
+    in.section_slots = scene.section_slots;
+    in.environment_instances = scene.environment_instances;
+    in.soup_triangles = scene.alpha_limits[1];
+    in.normal_bias = g_ao_normal_bias;
+    in.normal_scale = g_ao_normal_scale;
+    in.rays = 1;
+    in.frame = data.view_frame & 0xFFFFu;
+    in.pre_exposure = data.view_pre_exposure;
+    memcpy(in.sun_color, sun.color, sizeof(in.sun_color));
+    memcpy(in.to_sun, sun.to_sun, sizeof(in.to_sun));
+    in.width = width;
+    in.height = height;
+    // The seconds since the last block (the sky's blend), at most a quarter (a pause or a load is not an hour).
+    static std::atomic<int64_t> last_block{0};
+    LARGE_INTEGER now = {}, frequency = {};
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    const int64_t before = last_block.exchange(now.QuadPart);
+    in.dt = before == 0
+                ? 1.0f / 60
+                : static_cast<float>(std::clamp(
+                      static_cast<double>(now.QuadPart - before) / static_cast<double>(frequency.QuadPart), 0.0, 0.25));
+    // Our block in its parts, each timed (the manager's pass timing began as kGiSky in AtGiPass).
+    Mark(list, Marker::kAmbientPass);
+    ff7rt::gi::RecordSky(list, in, ff7rt::gi::LevelSettings{});
+    g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiRays);
+    ff7rt::probes::RecordBegin(list);
+    ff7rt::probes::Settings settings = g_probe_settings;
+    D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, lamp_remap = 0;
+    uint32_t lamp_count = 0, prev_lamp_count = 0;
+    UpdateLamps(data, view_range, &lamps, &lamp_count, &lamp_remap, &prev_lamp_count);
+    const AmbientEngine engine = ActiveAmbientEngine();
+    const uint32_t quality = g_ambient_quality.load(std::memory_order_relaxed);
+    const bool bounce = g_bounce_cache.load(std::memory_order_relaxed) &&
+                        (engine == AmbientEngine::kPathIndirect || engine == AmbientEngine::kHybridRr ||
+                         (quality >= kQualityMedium && RrForm(kRrReflections) && ReflectionsWanted()));
+    ff7rt::probes::SetBounceCache(bounce);
+    // Once Full-Irradiance SHaRC owns environment bounces and DDGI has warmed up (16 frames), double DDGI probe
+    // periods ({8, 16, 16}) so every frame stays evenly paced while halving DDGI ProbeTrace + ProbeBlend GPU time.
+    static std::atomic<uint32_t> probe_updates{0};
+    const uint32_t pu = probe_updates.fetch_add(1, std::memory_order_relaxed);
+    if (PathTracedActive() && bounce && pu >= 16u) {
+      for (uint32_t c = 0; c < ff7rt::probes::kCascades; ++c) settings.periods[c] *= 2u;
+    }
+    ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count);
+    g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
+    ff7rt::probes::RecordBlend(list, in);
+    if (bounce) {
+      g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiCache);
+      ff7rt::probes::RecordBounceCache(list, in);
+    }
+    g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiSample);
+    const uint32_t rr_hits = quality >= kQualityUltra ? 2u : g_rr_hits.load(std::memory_order_relaxed);
+    if (engine == AmbientEngine::kPathIndirect && Made(g_reflections_made, dev, width, height) &&
+        ff7rt::reflections::Buffer() != nullptr) {
+      Mark(list, Marker::kPathIndirectPass);
+      ff7rt::gi::LightInputs pixel_in = in;
+      pixel_in.frame = data.view_frame & 0xFFFFu;
+      const bool with_floor = g_rr_floor.load(std::memory_order_relaxed);
+      ff7rt::probes::RecordPathIndirect(list, pixel_in, rr_hits, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(),
+                                        with_floor, (g_rr_contact.load(std::memory_order_relaxed) & 1u) != 0,
+                                        g_emissive_reflections.load(std::memory_order_relaxed),
+                                        g_emissive_k.load(std::memory_order_relaxed), true, quality);
+      if (with_floor) {
+        g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiFloor);
+        ff7rt::probes::RecordFloor(list, pixel_in, false);
+      }
+      data.reflections_skip_rays = true;
+    } else if (engine == AmbientEngine::kPathIndirect || engine == AmbientEngine::kHybridRr) {
+      ff7rt::gi::LightInputs pixel_in = in;
+      pixel_in.frame = data.view_frame & 0xFFFFu;
+      const bool characters = g_rr_character_on.load(std::memory_order_relaxed);
+      const bool with_floor = g_rr_floor.load(std::memory_order_relaxed);
+      const uint32_t base_char_rays = g_rr_far_on.load(std::memory_order_relaxed) ? g_rr_character_rays : 4u;
+      const uint32_t character_rays = quality <= kQualityMedium ? 1u : (quality >= kQualityUltra ? 4u : base_char_rays);
+      struct Between {
+        ID3D12GraphicsCommandList* list;
+        CommandListData* data;
+      } between = {list, &data};
+      ff7rt::probes::RecordPixelLight(
+          list, pixel_in, 1, rr_hits, 0, characters && character_rays > 1 ? character_rays : 0,
+          characters ? g_rr_character_reach : 0, with_floor, DetailBits(characters),
+          [](void* c) {
+            auto* b = static_cast<Between*>(c);
+            g_manager.NextPassTiming(b->list, &b->data->work, ff7rt::capture::Manager::kGiExtra);
+          },
+          &between, g_rr_character_hits.load(std::memory_order_relaxed),
+          g_props_as_environment.load(std::memory_order_relaxed), g_rr_diag_pass.load(std::memory_order_relaxed));
+      if (with_floor) {
+        g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiFloor);
+        ff7rt::probes::RecordFloor(list, pixel_in, false);
+      }
+    } else {
+      ff7rt::probes::RecordSample(list, in);
+    }
+    // Stage 6: our reflections' inputs kept for the composite's dispatch (AtComposite), where their passes run after
+    // the game's SSR draw, whose bindings give the game's motion vectors.
+    if (ReflectionsWanted() && Made(g_reflections_made, dev, width, height)) {
+      static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
+      ff7rt::reflections::Settings reflect;
+      reflect.fresh = last_frame.exchange(data.view_frame) + 1 != data.view_frame;
+      data.reflections_pending = true;
+      data.reflections_in = in;
+      data.reflections_settings = reflect;
+      {
+        std::lock_guard lock(g_water_mutex);
+        g_water_last_in = in;
+      }
+    }
+    // Stage 7 (PathTraced): initialize direct_light at SampleGI's view size; if we skipped the game's light draws in
+    // this list, schedule DirectLightPT for AtComposite (after SSR provides motion vectors).
+    if (PathTracedActive() && Made(g_direct_made, dev, width, height) && data.direct_skipped_lights) {
+      data.direct_pending = true;
+      data.direct_has_sun = sun.seen;
+      if (sun.seen) memcpy(data.direct_sun_rows, sun.rows, sizeof(data.direct_sun_rows));
+      data.direct_in = in;
+      data.direct_remap = lamp_remap;
+      data.direct_prev_lamps = prev_lamp_count;
+      data.direct_frame = data.view_frame;
+    }
+    ff7rt::probes::RecordEnd(list);
+    ff7rt::gi::RecordEnd(list, in);
+    g_manager.AtPassDone(list, &data.work);
+  }
+  ff7rt::compute::UavBarrier(list);
+  RestoreCompute(list, data.compute);
+  list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
+  Mark(list, Marker::kBackToGame);
+  if (ours) ++g_gi_passes;
+  else NoteGiSkip(why);  // the game's dispatch issued, ours not
+  return true;
+}
+
+// Stage 7 item 3 (PathTraced): runs DirectLightPT + DirectLightFinish at the composite's dispatch, writing our
+// ReSTIR DI lamps + soft-disc sun additively into OutTextureColor UAV (where Fit == 0) before the composite runs.
+void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
+  data.direct_pending = false;
+  const Timer timer(kCbLight);
+  device* dev = cmd_list->get_device();
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  std::string why;
+  D3D12_GPU_DESCRIPTOR_HANDLE scene_color = {};
+  D3D12_GPU_DESCRIPTOR_HANDLE srvs[8] = {};
+  const LightLayout& dl = data.current.composite_direct;
+  if (!dl.has_direct_inputs()) why = "composite G-buffer/AO/ThinFilm bindings not known";
+  else if (data.current.composite_out.reg == 0xFF) why = "composite OutTextureColor UAV binding not known";
+  else if (layouts == nullptr) why = "no descriptor tracking";
+  else if (!CanRestore(*layouts, data.compute, &why))
+    ;
+  else if (!ComputeEntry(dev, *layouts, data, data.current.composite_out, true, &scene_color))
+    why = "composite OutTextureColor UAV not in bound table";
+  else {
+    const ff7r::Binding bindings[8] = {dl.depth,     dl.gbuffer_a, dl.gbuffer_b, dl.gbuffer_c,
+                                       dl.gbuffer_d, dl.gbuffer_e, dl.ao,        dl.thin_film};
+    for (int i = 0; i < 8; ++i) {
+      if (!ComputeEntry(dev, *layouts, data, bindings[i], false, &srvs[i])) {
+        why = "composite G-buffer/AO/ThinFilm SRV not in bound table";
+        break;
+      }
+    }
+  }
+  if (!why.empty()) return NoteDirectSkip(why);
+
+  ff7rt::direct_light::Inputs din;
+  din.depth = srvs[0];
+  din.gbuffer_a = srvs[1];
+  din.gbuffer_b = srvs[2];
+  din.gbuffer_c = srvs[3];
+  din.gbuffer_d = srvs[4];
+  din.gbuffer_e = srvs[5];
+  din.ao = srvs[6];
+  din.thin_film = srvs[7];
+  if (data.ssr_velocity.ptr != 0 && HeapOf(dev, data.ssr_velocity.ptr) == HeapOf(dev, scene_color.ptr))
+    din.velocity = data.ssr_velocity;
+  din.scene_color = scene_color;
+  din.view = data.direct_in.view;
+  din.tlas = data.direct_in.tlas;
+  din.records = data.direct_in.records;
+  din.uv_soup = data.direct_in.uv_soup;
+  din.masks = data.direct_in.masks;
+  memcpy(din.alpha_limits, data.direct_in.alpha_limits, sizeof(din.alpha_limits));
+  din.fit = data.direct_in.fit;
+  din.lamps = ff7rt::probes::LastLamps(&din.lamp_count);
+  din.lamp_remap = data.direct_remap;
+  din.prev_lamp_count = data.direct_prev_lamps;
+  din.has_sun = data.direct_has_sun;
+  if (din.has_sun) memcpy(din.sun_rows, data.direct_sun_rows, sizeof(din.sun_rows));
+  din.width = data.direct_in.width;
+  din.height = data.direct_in.height;
+  din.frame = data.direct_frame;
+  din.pre_exposure = data.direct_in.pre_exposure;
+  din.normal_bias = g_normal_bias;
+  din.normal_scale = g_normal_scale;
+  din.light_bias = g_light_bias;
+  din.hair_bias = g_hair_bias;
+  din.lamp_clearance = g_local_unshadowed_clearance;
+  din.soft_lamp = true;
+  din.soft_sun = RrForm(kRrSun);
+  din.no_ssao = true;  // PathTraced traces exact ray visibility for lamps & sun; material AO (GBufferC.a) is kept
+  din.no_glossy_ris = g_ambient_quality.load(std::memory_order_relaxed) <= kQualityMedium;
+  din.check_prev_fit = true;  // sync with AtLightingDraw's prev-frame predicate (no 1-frame blackout or 2x flash)
+  static std::atomic<uint32_t> last_direct_frame{0xFFFFFFFFu};
+  din.fresh = last_direct_frame.exchange(data.direct_frame) + 1 != data.direct_frame;
+
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  Mark(list, Marker::kDirectLightPass);
+  // Sample pre-lamp OutTextureColor UAV (base-pass emissive only, since local/sun light draws were skipped under
+  // ReplaceWhereFits where Fit == 0) + diffuse section albedo right before DirectLightPT adds direct light.
+  if (g_screen_ready.load(std::memory_order_relaxed) && din.pre_exposure > 0.0f && data.direct_in.section_slots > 0) {
+    if (ID3D12Resource* sections_res = g_manager.section_albedo()) {
+      const auto state_of = [](ff7rt::capture::ListWork::State s) {
+        using S = ff7rt::capture::ListWork::State;
+        switch (s) {
+          case S::kUav:
+            return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+          case S::kRead:
+            return D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+          case S::kReadPixel:
+            return D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+          case S::kCopySource:
+            return D3D12_RESOURCE_STATE_COPY_SOURCE;
+          case S::kCopyDest:
+            return D3D12_RESOURCE_STATE_COPY_DEST;
+          default:
+            return D3D12_RESOURCE_STATE_COMMON;
+        }
+      };
+      const D3D12_RESOURCE_STATES sec_state = state_of(data.work.sections);
+      static std::atomic<uint32_t> pt_emissive_samplings{0};
+      const uint32_t n = pt_emissive_samplings.fetch_add(1, std::memory_order_relaxed);
+      ff7rt::screen::EmissiveUavInputs ein;
+      ein.depth = din.depth;
+      ein.gbuffer_b = din.gbuffer_b;
+      ein.gbuffer_c = din.gbuffer_c;
+      ein.scene_color = din.scene_color;
+      ein.view = din.view;
+      ein.tlas = din.tlas;
+      ein.records = din.records;
+      ein.uv_soup = din.uv_soup;
+      ein.masks = din.masks;
+      ein.albedo_records = data.direct_in.albedo_records;
+      ein.sections = data.direct_in.section_albedo;
+      ein.fit = din.fit;
+      memcpy(ein.alpha_limits, din.alpha_limits, sizeof(ein.alpha_limits));
+      ein.section_slots = data.direct_in.section_slots;
+      ein.width = din.width;
+      ein.height = din.height;
+      ein.inv_pre_exposure = 1.0f / din.pre_exposure;
+      ein.emissive_cell = ff7rt::survey::SectionEmissiveCell(n);
+      ein.albedo_subcell = ((n >> 4) & 3u) | (((n >> 6) & 3u) << 8);
+      ein.sample_emissive = g_emissive_reflections.load(std::memory_order_relaxed);
+      ein.sample_albedo = true;
+      ff7rt::compute::Transition(list, sections_res, sec_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      ff7rt::scene_fit::BeginPrevPredicate(list, ff7rt::scene_fit::Run::kWhereFits);
+      bool sampled = false;
+      {
+        std::lock_guard lock(g_screen_mutex);
+        sampled = g_screen_pass.RecordEmissiveUav(list, ein);
+      }
+      ff7rt::scene_fit::EndPrevPredicate(list);
+      ff7rt::compute::Transition(list, sections_res, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, sec_state);
+      if (sampled && ein.sample_emissive) ++g_emissive_passes;
+    }
+  }
+  g_manager.BeginPassTiming(list, &data.work, ff7rt::capture::Manager::kDirectLight);
+  ff7rt::probes::RecordBegin(list);
+  // Phase 2: splat pure base-pass emissive from pre-lamp OutTextureColor UAV into SHaRC world cells (<0.05 ms) so
+  // neon signs, floor puck lights, Mako pools, and bar lights emit real colored multi-bounce GI and reflections.
+  // Predicated on prev_verdict == 0 (alongside Fit[0] == 0 inside the shader) so 1->0 Fit transitions never sample
+  // game-lit SceneColor as emissive.
+  if (g_emissive_reflections.load(std::memory_order_relaxed) && ff7rt::probes::BounceCacheOn() &&
+      din.pre_exposure > 0.0f) {
+    ff7rt::gi::LightInputs ein_b = data.direct_in;
+    ein_b.depth = din.depth;
+    ein_b.gbuffer_a = din.gbuffer_a;
+    ein_b.gbuffer_b = din.gbuffer_b;
+    ein_b.b = din.scene_color;
+    ein_b.velocity = din.velocity;
+    ein_b.frame = din.frame;
+    ein_b.pre_exposure = din.pre_exposure;
+    ff7rt::scene_fit::BeginPrevPredicate(list, ff7rt::scene_fit::Run::kWhereFits);
+    ff7rt::probes::RecordBounceEmissive(list, ein_b);
+    ff7rt::scene_fit::EndPrevPredicate(list);
+  }
+  const bool done = ff7rt::direct_light::Record(list, din, &why);
+  ff7rt::probes::RecordEnd(list);
+  g_manager.AtPassDone(list, &data.work);
+  RestoreCompute(list, data.compute);
+  list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
+  Mark(list, Marker::kBackToGame);
+  if (done) {
+    ++g_direct_passes;
+    g_direct_ran_at = g_presents.load(std::memory_order_relaxed);
+  } else {
+    NoteDirectSkip(why);
+  }
+}
+
+// Stage 6 (docs/plan.md, "Reflections, the game form", "Reflections in motion"): at the composite's dispatch, with the
+// inputs this list's SampleGI kept and our clone patched for the specular path bound: our rays (reflections.hpp,
+// RecordRays: with the SSR draw's scene depth, G-buffers and motion vectors where they were found, else SampleGI's
+// descriptors and no motion vectors), then the game's SSR texture through our sums (RecordResolve: copied into our
+// output, ours over it where we have a surface, copied back), then the game's compute state back for the composite's
+// own dispatch.
+void AtComposite(command_list* cmd_list, CommandListData& data) {
+  data.reflections_pending = false;
+  const Timer timer(kCbLight);
+  const auto* layouts = ff7r::Layouts::Of(cmd_list->get_device());
+  std::string why;
+  const bool reflects = (data.current_pipeline == data.current.clone && data.current.clone_reflects) ||
+                        (data.current_pipeline == data.current.clone_ours && data.current.clone_ours_reflects);
+  if (!reflects) why = "the composite bound is no clone of ours with the specular path";
+  else if (data.ssr_texture == nullptr) why = "no SSR draw before the composite in its command list";
+  else if ((data.ssr_state & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) == 0)
+    why = "the SSR texture is in no state the composite reads it in (" + std::to_string(data.ssr_state) + ")";
+  else if (layouts == nullptr) why = "no descriptor tracking";
+  else CanRestore(*layouts, data.compute, &why);
+  if (!why.empty()) return NoteReflectionSkip(why);
+  ff7rt::gi::LightInputs in = data.reflections_in;
+  ff7rt::reflections::Settings settings = data.reflections_settings;
+  if (data.ssr_depth.ptr != 0 && data.ssr_gbuffer_a.ptr != 0 && data.ssr_gbuffer_b.ptr != 0 &&
+      data.ssr_velocity.ptr != 0) {
+    in.depth = data.ssr_depth;
+    in.gbuffer_a = data.ssr_gbuffer_a;
+    in.gbuffer_b = data.ssr_gbuffer_b;
+    in.velocity = data.ssr_velocity;
+    settings.velocity = true;
+  }
+  in.b = {};  // our passes write no B
+  settings.emissive = g_emissive_reflections.load(std::memory_order_relaxed);
+  settings.emissive_k = g_emissive_k.load(std::memory_order_relaxed);
+  // The RR form ("Every effect as NVIDIA intends", docs/plan.md): every pixel's ray every frame, nothing kept or
+  // filtered, its hit distance for Ray Reconstruction (FF7RT_SpecularHitDistance, NPC Motion's evaluation).
+  if (RrForm(kRrReflections)) {
+    const uint32_t rr_hits = g_rr_hits.load(std::memory_order_relaxed);
+    settings = ff7rt::reflections::RrForm(settings);
+    settings.smooth_one_hit = rr_hits <= 1;
+    settings.rough_one_hit = settings.rougher_one_hit =
+        rr_hits <= 1 || g_rr_rough_one_hit.load(std::memory_order_relaxed);
+    if (g_rr_character_on.load(std::memory_order_relaxed)) {
+      settings.character_rays = g_rr_character_rays > 1 ? g_rr_character_rays : 0;
+      settings.character_reach = g_rr_character_reach;
+      settings.glossy_form = static_cast<uint32_t>(g_rr_glossy_form.load(std::memory_order_relaxed));
+    }
+  }
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  Mark(list, Marker::kReflectionsPass);
+  const bool skip_rays = data.reflections_skip_rays;
+  data.reflections_skip_rays = false;
+  g_manager.BeginPassTiming(
+      list, &data.work, skip_rays ? ff7rt::capture::Manager::kReflectResolve : ff7rt::capture::Manager::kReflectRays);
+  ff7rt::probes::RecordBegin(list);
+  if (!skip_rays) {
+    ff7rt::reflections::RecordRays(list, in, settings);
+    ++g_reflection_rays;
+    g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectResolve);
+  }
+  const bool done = ff7rt::reflections::RecordResolve(list, in, settings, data.ssr_texture, data.ssr_state, &why);
+  ff7rt::probes::RecordEnd(list);
+  g_manager.AtPassDone(list, &data.work);
+  RestoreCompute(list, data.compute);
+  list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
+  Mark(list, Marker::kBackToGame);
+  if (done) {
+    ++g_reflection_resolves;
+    g_reflections_ran_at = g_presents.load(std::memory_order_relaxed);
+  } else {
+    NoteReflectionSkip(why);
+  }
+}
+
+}  // namespace ff7rt::addon

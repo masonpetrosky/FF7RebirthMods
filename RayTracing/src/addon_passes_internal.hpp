@@ -1,0 +1,40 @@
+// Helpers shared across the add-on's pass-hook source files (addon_passes_env.cpp, addon_passes_gi.cpp,
+// addon_passes_draws.cpp, addon_passes_lights.cpp). Not for other files.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <type_traits>
+
+#include "addon_state.hpp"
+
+namespace ff7rt::addon {
+
+// In addon_passes_env.cpp.
+void JudgeFit(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_DESCRIPTOR_HANDLE depth,
+              D3D12_GPU_VIRTUAL_ADDRESS view, const ff7rt::capture::Manager::SceneView& scene);
+bool ReadUploaded(CommandListData& data, const buffer_range& range, size_t size, void* out);
+void ViewIdentityOf(CommandListData& data, const buffer_range& range);
+bool BoundEntry(device* dev, const ff7r::Layouts& layouts, const Bound& bound, shader_stage stage,
+                const ff7r::Binding& b, bool unordered_access, D3D12_GPU_DESCRIPTOR_HANDLE* handle);
+bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue_draw)(void*), void* ctx);
+template <typename IssueDraw>
+inline bool AtWaterDraw(command_list* cmd_list, CommandListData& data, IssueDraw&& issue_draw) {
+  auto fn = [](void* p) { (*static_cast<std::remove_reference_t<IssueDraw>*>(p))(); };
+  return AtWaterDrawImpl(cmd_list, data, fn, &issue_draw);
+}
+
+// In addon_passes_gi.cpp.
+bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z);
+void AtCompositeDirect(command_list* cmd_list, CommandListData& data);
+void AtComposite(command_list* cmd_list, CommandListData& data);
+
+// In addon_passes_lights.cpp.
+void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch);
+void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address, uint32_t* count,
+                 D3D12_GPU_VIRTUAL_ADDRESS* remap_address = nullptr, uint32_t* prev_count = nullptr);
+bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::screen::DrawCall& draw,
+                    bool* suppress_draw);
+bool SkipShadow(command_list* cmd_list, CommandListData& data);
+
+}  // namespace ff7rt::addon

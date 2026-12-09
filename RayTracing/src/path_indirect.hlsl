@@ -109,15 +109,15 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
   {
     const uint s_lanes = WaveActiveCountBits(defer_spec), s_before = WavePrefixCountBits(defer_spec);
     uint s_base = 0;
-    if (WaveIsFirstLane() && s_lanes > 0) ScreenProbes.InterlockedAdd(kPixelListCountAt, s_lanes, s_base);
+    if (WaveIsFirstLane() && s_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt, s_lanes, s_base);
     s_base = WaveReadLaneFirst(s_base);
-    if (defer_spec) ScreenProbes.Store(kPixelListAt + (s_base + s_before) * 4, packed_spec);
+    if (defer_spec) WorkBuf.Store(kPixelListAt + (s_base + s_before) * 4, packed_spec);
 
     const uint c_lanes = WaveActiveCountBits(defer_char), c_before = WavePrefixCountBits(defer_char);
     uint c_base = 0;
-    if (WaveIsFirstLane() && c_lanes > 0) ScreenProbes.InterlockedAdd(kPixelListCountAt + 4, c_lanes, c_base);
+    if (WaveIsFirstLane() && c_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt + 4, c_lanes, c_base);
     c_base = WaveReadLaneFirst(c_base);
-    if (defer_char) ScreenProbes.Store(kPixelListAt + (n_pixels + c_base + c_before) * 4, packed_char);
+    if (defer_char) WorkBuf.Store(kPixelListAt + (n_pixels + c_base + c_before) * 4, packed_char);
   }
 
   if (!valid || is_char || !need_diff) return;
@@ -144,11 +144,11 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
         if (all(isfinite(diff))) {
           const int3 q = int3(round(diff * kFloorScale));
           const uint at = FloorSumsAt(cell_i, 0u);
-          ScreenProbes.InterlockedAdd(at, asuint(q.x));
-          ScreenProbes.InterlockedAdd(at + 4, asuint(q.y));
-          ScreenProbes.InterlockedAdd(at + 8, asuint(q.z));
-          ScreenProbes.InterlockedAdd(at + 12, 1u);
-          ScreenProbes.InterlockedAdd(at + 16, uint(round(open * 256.0)));
+          WorkBuf.InterlockedAdd(at, asuint(q.x));
+          WorkBuf.InterlockedAdd(at + 4, asuint(q.y));
+          WorkBuf.InterlockedAdd(at + 8, asuint(q.z));
+          WorkBuf.InterlockedAdd(at + 12, 1u);
+          WorkBuf.InterlockedAdd(at + 16, uint(round(open * 256.0)));
         }
       }
     }
@@ -182,10 +182,10 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   const uint n_pixels = rect_size.x * rect_size.y;
   const uint idx = (group.y * kPixelExtraGroupsWide + group.x) * 64u + lane;
-  const uint count = min(ScreenProbes.Load(kPixelListCountAt), n_pixels);
+  const uint count = min(WorkBuf.Load(kPixelListCountAt), n_pixels);
   if (idx >= count) return;
 
-  const uint packed = ScreenProbes.Load(kPixelListAt + idx * 4u);
+  const uint packed = WorkBuf.Load(kPixelListAt + idx * 4u);
   const uint2 id = uint2(packed & 0x7FFFu, (packed >> 15) & 0x7FFFu);
   const bool is_char = (packed & 0x40000000u) != 0u;
   const bool is_metal = (packed >> 31) != 0u;
@@ -279,10 +279,10 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   const uint n_pixels = rect_size.x * rect_size.y;
   const uint idx = (group.y * kPixelExtraGroupsWide + group.x) * 64u + lane;
-  const uint count = min(ScreenProbes.Load(kPixelListCountAt + 4u), n_pixels);
+  const uint count = min(WorkBuf.Load(kPixelListCountAt + 4u), n_pixels);
   if (idx >= count) return;
 
-  const uint packed = ScreenProbes.Load(kPixelListAt + (n_pixels + idx) * 4u);
+  const uint packed = WorkBuf.Load(kPixelListAt + (n_pixels + idx) * 4u);
   const uint2 id = uint2(packed & 0x7FFFu, (packed >> 15) & 0x7FFFu);
   const bool has_spec = (packed & 0x40000000u) != 0u;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;
@@ -332,11 +332,11 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
       if (all(isfinite(diff))) {
         const int3 q = int3(round(diff * kFloorScale));
         const uint at = FloorSumsAt(cell_i, 1u);
-        ScreenProbes.InterlockedAdd(at, asuint(q.x));
-        ScreenProbes.InterlockedAdd(at + 4, asuint(q.y));
-        ScreenProbes.InterlockedAdd(at + 8, asuint(q.z));
-        ScreenProbes.InterlockedAdd(at + 12, 1u);
-        ScreenProbes.InterlockedAdd(at + 16, uint(round(open * 256.0)));
+        WorkBuf.InterlockedAdd(at, asuint(q.x));
+        WorkBuf.InterlockedAdd(at + 4, asuint(q.y));
+        WorkBuf.InterlockedAdd(at + 8, asuint(q.z));
+        WorkBuf.InterlockedAdd(at + 12, 1u);
+        WorkBuf.InterlockedAdd(at + 16, uint(round(open * 256.0)));
       }
     }
     irradiance += FloorAt(world, 1u) * (open * kCharFloorGain);

@@ -3,8 +3,6 @@
 // ring.
 // SPDX-License-Identifier: MIT
 
-#include "capture_manager.hpp"
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -15,6 +13,7 @@
 #include "accel.hpp"
 #include "capture.hpp"
 #include "capture_internal.hpp"
+#include "capture_manager.hpp"
 #include "compute.hpp"
 
 namespace ff7rt::capture {
@@ -25,15 +24,13 @@ using namespace internal;
 // heap's descriptors out again once the lists that used them have run). Split into StageDrawsPrep (under mutex_:
 // deduplicates repeated characters, allocates staging slots, plans mask copies) and StageDrawsRecord (unlocked:
 // records the batched compute dispatches on this thread's private command list without stalling other worker threads).
-void Manager::StageDrawsPrep(ListWork* work) {
+void Manager::Impl::StageDrawsPrep(ListWork* work) {
   work->stage_masks.clear();
   if (stage_ == nullptr || work->draws.empty()) return;
   if (++stage_stamp_ == 0) ++stage_stamp_;
   const uint32_t stamp = stage_stamp_;
   const uint64_t list_view_key = work->draws.front().view_key;
-  const auto character_key = [](const DrawRecord& d) {
-    return (d.primitive * 0x9E3779B97F4A7C15ull) ^ d.section;
-  };
+  const auto character_key = [](const DrawRecord& d) { return (d.primitive * 0x9E3779B97F4A7C15ull) ^ d.section; };
   const KeptDraws* kept_view = nullptr;
   for (const KeptDraws& k : kept_)
     if (k.view_key == list_view_key) {
@@ -139,8 +136,8 @@ void Manager::StageDrawsPrep(ListWork* work) {
   work->draws.resize(out);
 }
 
-void Manager::StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12Resource* stage_res,
-                               ID3D12Resource* masks_res) {
+void Manager::Impl::StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12Resource* stage_res,
+                                     ID3D12Resource* masks_res) {
   if (stage_res == nullptr || (work->draws.empty() && work->stage_masks.empty())) return;
   const D3D12_GPU_VIRTUAL_ADDRESS stage_va = stage_res->GetGPUVirtualAddress();
   ID3D12DescriptorHeap* bound = nullptr;
@@ -186,7 +183,7 @@ void Manager::StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* work, 
 
 // A slot of `bytes` (16-byte aligned) in the staging ring. The ring wraps no sooner than kStageLapPresents after it
 // last did, so a slot is not written again before the batches that read it have run.
-bool Manager::AllocateStage(uint32_t bytes, uint32_t* offset) {
+bool Manager::Impl::AllocateStage(uint32_t bytes, uint32_t* offset) {
   bytes = (bytes + 15) & ~15u;
   if (bytes > kStageBytes) return false;
   if (stage_next_ + bytes > kStageBytes) {
@@ -200,7 +197,7 @@ bool Manager::AllocateStage(uint32_t bytes, uint32_t* offset) {
 }
 
 // A piece of `bytes` (256-byte aligned) of the batches' upload ring, under the staging ring's rule.
-bool Manager::AllocateBatchUpload(uint32_t bytes, uint32_t* offset) {
+bool Manager::Impl::AllocateBatchUpload(uint32_t bytes, uint32_t* offset) {
   bytes = (bytes + 255) & ~255u;
   if (bytes > kBatchUploadBytes) return false;
   if (batch_upload_next_ + bytes > kBatchUploadBytes) {
@@ -214,7 +211,7 @@ bool Manager::AllocateBatchUpload(uint32_t bytes, uint32_t* offset) {
 }
 
 // A list's characters and props processed in the list itself, at its close (its block registered at its submission).
-void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
+void Manager::Impl::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
   if (work->draws.empty()) return;
   std::vector<DrawRecord> records;
   records.swap(work->draws);
@@ -232,8 +229,8 @@ void Manager::ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work) {
 // check's own scene, or at a present. Each source list's instances form a block of their own, which joins a scene
 // (FillScene) only once that list is submitted: what (2) asks. The records of lists already submitted go first, so a
 // character drawn in several lists is taken from one that runs before `list` (whose staging is there by then).
-void Manager::RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, uint64_t view_key, bool submitted_only,
-                              uint64_t* kind) {
+void Manager::Impl::RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, uint64_t view_key,
+                                    bool submitted_only, uint64_t* kind) {
   const auto k = std::find_if(kept_.begin(), kept_.end(), [&](const KeptDraws& x) { return x.view_key == view_key; });
   if (k == kept_.end()) return;
   // Whether a serial's list is submitted; a list's draws are consecutive, so the last answer is kept.
@@ -280,8 +277,8 @@ void Manager::RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, u
   ++*kind;
   for (const DrawGroup& g : groups) {
     const auto kl = kept_lists_.find(g.serial);
-    draw_blocks_.push_back(
-        {block + g.first, g.count, view_key, kl != kept_lists_.end() ? kl->second.submitted : kNoFrame, g.serial, frame_});
+    draw_blocks_.push_back({block + g.first, g.count, view_key,
+                            kl != kept_lists_.end() ? kl->second.submitted : kNoFrame, g.serial, frame_});
   }
   if (draw_blocks_.size() > kMaxDrawBlocks)
     draw_blocks_.erase(draw_blocks_.begin(), draw_blocks_.begin() + (draw_blocks_.size() - kMaxDrawBlocks));
@@ -291,12 +288,12 @@ void Manager::RecordKeptDraws(ID3D12GraphicsCommandList* list, ListWork* work, u
 // kCheckOwnScenePresents went by) with no scene to take them, in a batch of ours on the queue their lists went to
 // (their sections then stay as every frame keeps them, and a check's own scene takes their blocks). A view whose lists
 // are not on a queue yet, or whose batch finds our lists still on the GPU, waits for a later present.
-void Manager::RecordPresentBatches() {
+void Manager::Impl::RecordPresentBatches() {
   for (size_t i = 0; i < kept_.size();) {
     const KeptDraws& k = kept_[i];
-    const bool past = (view_frame_known_ && k.view_frame != kNoWord &&
-                       static_cast<int32_t>(newest_view_frame_ - k.view_frame) > 0) ||
-                      frame_ - k.kept >= kCheckOwnScenePresents;
+    const bool past =
+        (view_frame_known_ && k.view_frame != kNoWord && static_cast<int32_t>(newest_view_frame_ - k.view_frame) > 0) ||
+        frame_ - k.kept >= kCheckOwnScenePresents;
     ID3D12CommandQueue* queue = nullptr;
     for (const uint64_t s : k.serials) {
       const auto kl = kept_lists_.find(s);
@@ -313,10 +310,8 @@ void Manager::RecordPresentBatches() {
     ListWork work;
     const uint64_t view_key = k.view_key;
     RecordKeptDraws(list, &work, view_key, true, &stats_.batches_present);  // takes kept_[i] out
-    if (work.records.empty())
-      list->Close();  // nothing recorded
-    else
-      SubmitOwnList(&batch_own_, queue, &work);
+    if (work.records.empty()) list->Close();                                // nothing recorded
+    else SubmitOwnList(&batch_own_, queue, &work);
   }
 }
 
@@ -329,9 +324,9 @@ void Manager::RecordPresentBatches() {
 // (`serials`, per record: its list's; empty: one group) are consecutive, and so are their instances: `groups` gets each
 // group's share of the block. The scene of a view (RecordScene) takes the blocks of its view. False when nothing was
 // recorded.
-bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const std::vector<DrawRecord>& records,
-                          const std::vector<uint64_t>& serials, uint32_t* block_out, std::vector<DrawGroup>* groups,
-                          DrawPath path) {
+bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const std::vector<DrawRecord>& records,
+                                const std::vector<uint64_t>& serials, uint32_t* block_out,
+                                std::vector<DrawGroup>* groups, DrawPath path) {
   groups->clear();
   if (records.empty()) return false;
   const CpuTimer cpu(&stats_.cpu_ns[kCpuDraws]);
@@ -411,8 +406,8 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     if (d.masked && d.geometry.uvs != 0 && d.geometry.uv_stride != 0) {
       const auto m = draw_masks_.find(d.section);
       if (m != draw_masks_.end() && m->second.copied != 0)
-        mask_record = 0xC0000000u | (draws::kMaskGrid - 1) << 21 | (draws::kMaskGrid - 1) << 12 |
-                      (m->second.slot & 0xFFFu);
+        mask_record =
+            0xC0000000u | (draws::kMaskGrid - 1) << 21 | (draws::kMaskGrid - 1) << 12 | (m->second.slot & 0xFFFu);
     }
     if (d.skinned && d.primitive != 0 && d.casts) {
       uint32_t& index = draw_character_items_[d.primitive];  // its character's item + 1 (0: none yet in this batch)
@@ -480,8 +475,8 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       blas_alloc_.Free(s.prior, frame_);
       s.prior = Range{};
     }
-    if (pending && (s.prior.bytes == 0 || s.prior_triangles != triangles || s.prior_opaque != opaque ||
-                    s.skinned != d.skinned)) {
+    if (pending &&
+        (s.prior.bytes == 0 || s.prior_triangles != triangles || s.prior_opaque != opaque || s.skinned != d.skinned)) {
       ++stats_.sections_pending;
       continue;
     }
@@ -493,10 +488,10 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       continue;
     }
     it.opaque = opaque;
-    it.work = it.prior ? (d.skinned ? Work::kRefit : Work::kKeep)
+    it.work = it.prior                     ? (d.skinned ? Work::kRefit : Work::kKeep)
               : changed || (due && budget) ? Work::kBuild
-              : d.skinned ? Work::kRefit
-                          : Work::kKeep;
+              : d.skinned                  ? Work::kRefit
+                                           : Work::kKeep;
     // Its BLAS's inputs: a character's allows updates; a masked one is not opaque (its candidates test the mask).
     if (it.work != Work::kKeep) {
       if (it.work == Work::kBuild && s.soup.bytes < triangles) {
@@ -512,8 +507,9 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
           d.skinned ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
                           D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
                     : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-      it.inputs = accel::BlasInput({soup_va + uint64_t{s.soup.offset} * 36, triangles}, &it.desc, flags,
-                                   opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
+      it.inputs =
+          accel::BlasInput({soup_va + uint64_t{s.soup.offset} * 36, triangles}, &it.desc, flags,
+                           opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
       // The sizes depend on the triangle count and the flags alone (one geometry): asked once per triple, and kept in
       // the section for its refits.
       const uint64_t prebuild_key = uint64_t{triangles} * 4 + (opaque ? 0 : 1) + (d.skinned ? 2 : 0);
@@ -552,7 +548,8 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
           it.fresh = true;
         }
       }
-      const uint64_t scratch = it.work == Work::kBuild ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
+      const uint64_t scratch =
+          it.work == Work::kBuild ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
       if (scratch > scratch_bytes_) {
         ++stats_.draws_no_room;
         if (it.work == Work::kBuild) UndoBuild(s, it.fresh);  // built when there is room
@@ -562,7 +559,8 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
       if (it.work == Work::kBuild) {
         ++builds_this_frame_;
         triangles_this_frame_ += triangles;
-        const uint64_t period = d.skinned ? std::max<uint32_t>(settings_.character_rebuild_frames, 1) : kPropRefreshFrames;
+        const uint64_t period =
+            d.skinned ? std::max<uint32_t>(settings_.character_rebuild_frames, 1) : kPropRefreshFrames;
         // Spread over the period by the section's key, so that sections first seen together are not rebuilt together.
         s.rebuild_after = static_cast<uint32_t>(period + (s.built == 0 ? (key >> 17) % period : 0));
         s.uses = 0;
@@ -803,16 +801,14 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     if (it.work != Work::kKeep) scratch_total += it.scratch.bytes;
   Range counters, batch_scratch;
   uint32_t upload = 0;
-  if (items.empty() || ring_full || scratch_total > scratch_bytes_ ||
-      !work_alloc_.Allocate(counter_bytes, &counters) || !AllocateBatchUpload(upload_bytes, &upload) ||
+  if (items.empty() || ring_full || scratch_total > scratch_bytes_ || !work_alloc_.Allocate(counter_bytes, &counters) ||
+      !AllocateBatchUpload(upload_bytes, &upload) ||
       (scratch_total != 0 && !scratch_alloc_.Allocate(static_cast<uint32_t>(scratch_total), &batch_scratch))) {
     if (counters.bytes != 0) work_alloc_.FreeNow(counters);
     for (Item& it : items) {
       if (it.work == Work::kBuild) {  // its BLAS was not built: built again next time
-        if (it.c != nullptr)
-          UndoCharacterBuild(*it.c, it.fresh);
-        else
-          UndoBuild(*it.s, it.fresh);
+        if (it.c != nullptr) UndoCharacterBuild(*it.c, it.fresh);
+        else UndoBuild(*it.s, it.fresh);
       }
       if (it.taken != 0) occurrences(*it.d).taken.Erase(it.taken);  // another list's draw of it may stand in
       for (uint32_t j = 0; it.c != nullptr && j < it.member_count; ++j)
@@ -965,8 +961,12 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
                            it.serial,
                            frame_,
                            it.triangles,
-                           static_cast<uint8_t>(it.c != nullptr ? 2 : d.skinned ? 1 : 0),
-                           static_cast<uint8_t>(it.work == Work::kKeep ? 0 : it.work == Work::kRefit ? 1 : 2),
+                           static_cast<uint8_t>(it.c != nullptr ? 2
+                                                : d.skinned     ? 1
+                                                                : 0),
+                           static_cast<uint8_t>(it.work == Work::kKeep    ? 0
+                                                : it.work == Work::kRefit ? 1
+                                                                          : 2),
                            static_cast<uint8_t>(path)};
     for (uint32_t i = 0; i < e.count && block + it.instance_first + i < kDrawRing; ++i)
       ring_info_[block + it.instance_first + i] = info;
@@ -985,9 +985,9 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
     Use(list, records_, &work->mesh_records, ListWork::State::kUav);
     Use(list, albedo_records_, &work->albedo_records, ListWork::State::kUav);
   }
-  draws::RecordInstances(list, batch_upload_->GetGPUVirtualAddress() + upload,
-                         static_cast<uint32_t>(items.size()), draw_instances_->GetGPUVirtualAddress(), block,
-                         list_instances, stage_va, any_record ? records_->GetGPUVirtualAddress() : 0,
+  draws::RecordInstances(list, batch_upload_->GetGPUVirtualAddress() + upload, static_cast<uint32_t>(items.size()),
+                         draw_instances_->GetGPUVirtualAddress(), block, list_instances, stage_va,
+                         any_record ? records_->GetGPUVirtualAddress() : 0,
                          any_record ? albedo_records_->GetGPUVirtualAddress() : 0, work_va,
                          counters.offset + draws::kCounterBytes * geometry_items);
   EndTiming(list, work, timing, kDraws);
@@ -1007,7 +1007,7 @@ bool Manager::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work, const
   return true;
 }
 
-void Manager::UndoCharacterBuild(Character& c, bool fresh) {
+void Manager::Impl::UndoCharacterBuild(Character& c, bool fresh) {
   if (fresh && c.blas.bytes != 0) {
     blas_alloc_.FreeNow(c.blas);
     c.blas = Range{};
@@ -1020,7 +1020,7 @@ void Manager::UndoCharacterBuild(Character& c, bool fresh) {
   c.build_slot = kNoWord;
 }
 
-void Manager::UndoBuild(Section& s, bool fresh) {
+void Manager::Impl::UndoBuild(Section& s, bool fresh) {
   if (fresh && s.blas.bytes != 0) {
     blas_alloc_.FreeNow(s.blas);
     s.blas = Range{};
@@ -1036,7 +1036,7 @@ void Manager::UndoBuild(Section& s, bool fresh) {
 // Sections not drawn in the last kSectionUnseenFrames frames whose draws were processed (draw_frames_), or, for one the
 // game does not cast with that was last taken for a check alone (not wanted every frame: Section::caster), in the last
 // kNonCasterUnseenChecks checks: their triangles, BLAS and record freed (after the quarantine).
-void Manager::DropSections() {
+void Manager::Impl::DropSections() {
   for (auto it = sections_.begin(); it != sections_.end();) {
     Section& s = it->second;
     const bool seen = s.caster ? draw_frames_ - s.last <= kSectionUnseenFrames
