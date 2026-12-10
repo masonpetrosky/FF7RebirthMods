@@ -400,11 +400,15 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       ff7rt::gi::LightInputs pixel_in = in;
       pixel_in.frame = data.view_frame & 0xFFFFu;
       const bool with_floor = g_rr_floor.load(std::memory_order_relaxed);
-      ff7rt::probes::RecordPathIndirect(list, pixel_in, rr_hits, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(),
-                                        with_floor, (g_rr_contact.load(std::memory_order_relaxed) & 1u) != 0,
-                                        g_emissive_reflections.load(std::memory_order_relaxed),
-                                        g_emissive_k.load(std::memory_order_relaxed), true, quality,
-                                        g_pt_debug.load(std::memory_order_relaxed), since_cut);
+      const bool recorded = ff7rt::probes::RecordPathIndirect(
+          list, pixel_in, rr_hits, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), with_floor,
+          (g_rr_contact.load(std::memory_order_relaxed) & 1u) != 0,
+          g_emissive_reflections.load(std::memory_order_relaxed), g_emissive_k.load(std::memory_order_relaxed), true,
+          quality, g_pt_debug.load(std::memory_order_relaxed), since_cut);
+      // R4: what its glow samples met, for the walk's learned visibility (UpdateLamps reads it frames on).
+      if (recorded && glow.count != 0)
+        ff7rt::glow::RecordSeen(list, ff7rt::probes::FloorBuffer(), ff7rt::probes::GlowSeenAt(), data.view_frame,
+                                glow.generation);
       if (with_floor) {
         g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiFloor);
         ff7rt::probes::RecordFloor(list, pixel_in, false);

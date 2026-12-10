@@ -26,6 +26,7 @@
 #ifndef FF7RT_FLOOR_HLSLI
 #define FF7RT_FLOOR_HLSLI
 
+#include "glow_shared.h"
 #include "probes_shared.h"
 
 static const float kFloorCell = 200;  // cm (4 m: no smoother outdoors, the hall 0.117 against 0.089)
@@ -114,9 +115,20 @@ float3 FloorAt(float3 world, uint channel = 0) {
 }
 
 // Compact worklist after the floor's cells & sums in the same u9 buffer (probes.hlsl PixelLight -> PixelLightExtra):
-// count at kPixelListCountAt (16 bytes), packed (x | y<<15 | channel<<30 | a prop's detail pixel<<31) at kPixelListAt.
+// count at kPixelListCountAt (16 bytes), the pixel pass's glow counts at kGlowSeenAt (glow_shared.h's), packed
+// (x | y<<15 | channel<<30 | a prop's detail pixel<<31) at kPixelListAt (probes.cpp's kPixelListOffset the same).
 static const uint kFloorBytes = 16 + kFloorCells * 112;
 static const uint kPixelListCountAt = kFloorBytes;
-static const uint kPixelListAt = kFloorBytes + 16;
+static const uint kGlowSeenAt = kFloorBytes + 16;
+static const uint kPixelListAt = kGlowSeenAt + FF7RT_GLOW_SEEN_BYTES;
+// R4 (path_indirect.hlsl's PathGlow), after the path-traced passes' two lists (n_pixels words each): each pixel's glow
+// start, 8 bytes {its rays' start less its surface, x and y in halves; z in a half and in the high half the bake's
+// luminance over the exposure, bit 31 set where the pixel takes a glow sample (none: 0)}; then each 4x4 block's fit
+// pixel's fit for the glow pass to finish, 20 bytes {the bake less the pixel's light without the glow (3 floats), the
+// pixel's open share, its cell (0xFFFFFFFF: no fit)} (sized by probes.cpp's RecordPathIndirect).
+uint GlowStartAt(uint n_pixels, uint idx) { return kPixelListAt + n_pixels * 8u + idx * 8u; }
+uint GlowFitAt(uint n_pixels, uint2 rect_size, uint2 id) {
+  return kPixelListAt + n_pixels * 16u + ((id.y >> 2) * ((rect_size.x + 3u) >> 2) + (id.x >> 2)) * 20u;
+}
 
 #endif  // FF7RT_FLOOR_HLSLI

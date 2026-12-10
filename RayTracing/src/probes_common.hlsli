@@ -29,7 +29,7 @@ Texture2D<float2> Velocity : register(t13);
 #if ACCUMULATE || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR
 RWByteAddressBuffer Out : register(u1);      // float4 a pixel of the view rect, out_pitch pixels a row (or reflections buffer)
 #endif
-#if !ACCUMULATE && (PROBE_SAMPLE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || BOUNCE_EMISSIVE)
+#if !ACCUMULATE && (PROBE_SAMPLE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || PATH_GLOW || BOUNCE_EMISSIVE)
 RWTexture2D<float4> EnvironmentIrradianceB : register(u0);
 #endif
 RWByteAddressBuffer Rays : register(u4);        // the updated probes' rays: float4 (radiance, signed distance)

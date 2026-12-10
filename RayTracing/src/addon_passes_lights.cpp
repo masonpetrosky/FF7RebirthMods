@@ -671,7 +671,14 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
     // A find older than a second was made before a pause of finds (the mode off, a load): its props may have gone.
     const bool glow_on = glow != nullptr && glow->on;
     if (glow_on) {
-      static std::vector<ff7rt::glow::Piece> pieces;  // (one SampleGI a frame: no other thread here)
+      // R4: the counts of the newest frame the GPU has finished, learned before the upload (a camera cut forgets what
+      // was learned: today's tree until the next count).
+      static ff7rt::glow::SeenRecord seen;  // (one SampleGI a frame: no other thread here)
+      const uint64_t learn_start = Now();
+      if (camera_cut) g_glow.Forget();
+      if (ff7rt::glow::ReadSeen(&seen)) g_glow.Learn(seen);
+      g_glow_learn_ticks.fetch_add(Now() - learn_start, std::memory_order_relaxed);
+      static std::vector<ff7rt::glow::Piece> pieces;
       uint32_t found = 0, made = 0;
       ff7rt::glow::FindView v;
       if (ff7rt::glow::ReadPieces(false, &pieces, &found, &made, &v, data.view_frame)) {
@@ -715,13 +722,15 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
       *count = lamps_given ? static_cast<uint32_t>(g_kept_lamps.given().size()) : 0u;
       ff7rt::lamps::GridStats grid;
       uint32_t glow_written = 0;
-      *address = ff7rt::probes::UploadLamps(lamps_given ? g_kept_lamps.given().data() : nullptr, *count, true, &grid,
-                                            glow_given != 0 ? g_glow.given().data() : nullptr, glow_given,
-                                            glow_given != 0 ? g_glow.given_boxes().data() : nullptr, &g_glow.tree(),
-                                            &glow_written);
+      *address = ff7rt::probes::UploadLamps(
+          lamps_given ? g_kept_lamps.given().data() : nullptr, *count, true, &grid,
+          glow_given != 0 ? g_glow.given().data() : nullptr, glow_given,
+          glow_given != 0 ? g_glow.given_boxes().data() : nullptr, &g_glow.tree(), &glow_written,
+          g_glow.given_scale().size() == glow_given ? g_glow.given_scale().data() : nullptr);
       if (*address == 0) *count = 0;
       if (*address != 0 && glow_written != 0) {
         glow->count = glow_written;
+        glow->generation = g_glow.generation();
         GlowWindow& gw = g_glow_window;
         gw.tree_nodes = std::max(gw.tree_nodes, g_glow.tree_stats().nodes);
         gw.tree_depth = std::max(gw.tree_depth, g_glow.tree_stats().depth);

@@ -92,6 +92,14 @@ lamps::Settings KeptSettings() {
 }
 
 void Lights::Clear() {
+  seen_.clear();
+  seen_free_.clear();
+  seen_by_key_.clear();
+  given_seen_.clear();
+  given_scale_.clear();
+  given_prop_.clear();
+  for (Generation& g : generations_) g = Generation{};
+  seen_stats_ = SeenStats{};
   kept_.Clear();
   sets_.clear();
   free_.clear();
@@ -170,6 +178,7 @@ void Lights::Update(const std::vector<Piece>& pieces, const Settings& settings, 
   // loses its room (given()'s comment).
   given_.clear();
   given_boxes_.clear();
+  given_prop_.clear();
   room_ = RoomStats{};
   const std::vector<lamps::Lamp>& props = kept_.given();
   std::vector<float> fade(props.size(), -1.0f);
@@ -236,6 +245,7 @@ void Lights::Update(const std::vector<Piece>& pieces, const Settings& settings, 
         for (float& x : light.color) x *= share;
         given_.push_back(light);
         given_boxes_.push_back(set.boxes[i]);
+        given_prop_.push_back(w.prop);
       }
     }
   for (size_t k = 0; k < props.size(); ++k)
@@ -243,10 +253,13 @@ void Lights::Update(const std::vector<Piece>& pieces, const Settings& settings, 
   room_fade_ = std::move(fade);
   last_now_ = now;
   new_view_ = false;
-  // Their tree, with them until the next update (probes::UploadLamps copies it).
+  // Their tree, with them until the next update (probes::UploadLamps copies it), each light's light times what it
+  // has shown (R4).
+  AssignSeen();
   tree_.clear();
   tree_stats_ = TreeStats{};
-  if (!given_.empty()) BuildTree(given_.data(), static_cast<uint32_t>(given_.size()), &tree_, &tree_stats_);
+  if (!given_.empty())
+    BuildTree(given_.data(), static_cast<uint32_t>(given_.size()), &tree_, &tree_stats_, given_scale_.data());
   // A set no prop gives, made before this update, is free (one made in it may be a prop's still pending).
   for (uint32_t i = 0; i < sets_.size(); ++i)
     if (!used[i] && sets_[i].update != updates_ && !sets_[i].lights.empty()) {
@@ -254,6 +267,127 @@ void Lights::Update(const std::vector<Piece>& pieces, const Settings& settings, 
       sets_[i].boxes.clear();
       free_.push_back(i);
     }
+}
+
+void Lights::Rescale() {
+  given_scale_.resize(given_.size());
+  const double prior = learning_.prior;
+  for (size_t at = 0; at < given_.size();) {
+    size_t end = at;
+    double met = 0, through = 0;
+    for (; end < given_.size() && given_prop_[end] == given_prop_[at]; ++end) {
+      met += seen_[given_seen_[end]].met;
+      through += seen_[given_seen_[end]].through;
+    }
+    const double prop = (met + prior) / (through + prior);
+    for (; at < end; ++at) {
+      const Seen& s = seen_[given_seen_[at]];
+      const double v = (s.met + prior * prop) / (s.through + prior);
+      const double f = learning_.power == 1 ? v : std::pow(v, double{learning_.power});
+      given_scale_[at] = static_cast<float>(std::clamp(f, double{learning_.floor}, 1.0));
+    }
+  }
+}
+
+void Lights::AssignSeen() {
+  ++generation_;
+  given_seen_.resize(given_.size());
+  given_scale_.resize(given_.size());
+  for (size_t i = 0; i < given_.size(); ++i) {
+    const lamps::Lamp& l = given_[i];
+    std::vector<uint32_t>& same_key = seen_by_key_[l.key];
+    uint32_t at = ~0u;
+    for (uint32_t e : same_key) {
+      const Seen& s = seen_[e];
+      const float dx = s.position[0] - l.position[0], dy = s.position[1] - l.position[1],
+                  dz = s.position[2] - l.position[2];
+      if (dx * dx + dy * dy + dz * dz <= kSeenNear * kSeenNear) {
+        at = e;
+        break;
+      }
+    }
+    if (at == ~0u) {
+      if (!seen_free_.empty()) {
+        at = seen_free_.back();
+        seen_free_.pop_back();
+      } else {
+        at = static_cast<uint32_t>(seen_.size());
+        seen_.emplace_back();
+      }
+      Seen& s = seen_[at];
+      s = Seen{};
+      s.key = l.key;
+      memcpy(s.position, l.position, sizeof(s.position));
+      same_key.push_back(at);
+    }
+    seen_[at].given = generation_;
+    given_seen_[i] = at;
+  }
+  Rescale();
+  Generation& g = generations_[generation_ % kGenerations];
+  g.number = generation_;
+  g.seen = given_seen_;
+  // Let go of the lights not given for kSeenForget generations (no generation kept names them).
+  for (uint32_t e = 0; e < seen_.size(); ++e) {
+    Seen& s = seen_[e];
+    if (s.key == 0 || s.given + kSeenForget >= generation_) continue;
+    auto it = seen_by_key_.find(s.key);
+    if (it != seen_by_key_.end()) {
+      std::erase(it->second, e);
+      if (it->second.empty()) seen_by_key_.erase(it);
+    }
+    s = Seen{};
+    seen_free_.push_back(e);
+  }
+}
+
+bool Lights::Learn(const SeenRecord& record) {
+  const Generation& g = generations_[record.generation % kGenerations];
+  if (record.generation == 0 || g.number != record.generation) {
+    ++seen_stats_.dropped;
+    return false;
+  }
+  const size_t n = std::min({g.seen.size(), record.counts.size(), size_t{record.lights}});
+  for (size_t i = 0; i < n; ++i) {
+    Seen& s = seen_[g.seen[i]];
+    if (s.key == 0) continue;  // (let go since)
+    const SeenCounts& c = record.counts[i];
+    s.through = s.through * learning_.keep + c.through;
+    s.met = s.met * learning_.keep + c.met;
+  }
+  Rescale();
+  RefitTree(given_.data(), static_cast<uint32_t>(given_.size()), given_scale_.data(), &tree_);
+  // (The record's lights given now too: their picks against their factor now.)
+  double picks = 0, hidden = 0;
+  float least_shown = 1;
+  seen_stats_.picks = seen_stats_.through = seen_stats_.met = 0;
+  for (size_t i = 0; i < n; ++i) {
+    seen_stats_.picks += record.counts[i].picks;
+    seen_stats_.through += record.counts[i].through;
+    seen_stats_.met += record.counts[i].met;
+  }
+  if (record.generation == generation_)
+    for (size_t i = 0; i < n && i < given_scale_.size(); ++i) {
+      const SeenCounts& c = record.counts[i];
+      picks += c.picks;
+      if (given_scale_[i] <= learning_.floor) hidden += c.picks;
+      if (c.through >= 64 && c.met * 4 >= c.through) least_shown = std::min(least_shown, given_scale_[i]);
+    }
+  seen_stats_.records++;
+  seen_stats_.hidden_picks = picks > 0 ? hidden / picks : 0.0;
+  seen_stats_.least_shown = least_shown;
+  seen_stats_.lights = static_cast<uint32_t>(n);
+  return true;
+}
+
+void Lights::Forget() {
+  for (Seen& s : seen_) s.through = s.met = 0;
+  for (float& f : given_scale_) f = 1;
+  ++generation_;
+  Generation& g = generations_[generation_ % kGenerations];
+  g.number = generation_;
+  g.seen = given_seen_;
+  RefitTree(given_.data(), static_cast<uint32_t>(given_.size()), given_scale_.data(), &tree_);
 }
 
 namespace {
@@ -268,7 +402,8 @@ struct Bound {
   bool two_sided = false;
 };
 
-constexpr double kSpreadMargin = 2e-3;  // rad: the axis's rounding (two snorm16) and the cones' arithmetic
+constexpr double kSpreadMargin = 2e-3;  // rad: the cones' arithmetic
+constexpr double kAxisMargin = 3e-3;    // on a cone's term: its axis's rounding (three unorm10: 1.7e-3 at most)
 
 double Length(const double v[3]) {
   return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
@@ -342,18 +477,19 @@ Bound Union(const Bound& a, const Bound& b) {
   return u;
 }
 
-uint32_t OctEncode(const double v[3]) {
-  const double s = std::abs(v[0]) + std::abs(v[1]) + std::abs(v[2]);
-  double x = v[0] / s, y = v[1] / s;
-  if (v[2] < 0) {
-    const double ox = x, oy = y;
-    x = (1 - std::abs(oy)) * (ox >= 0 ? 1 : -1);
-    y = (1 - std::abs(ox)) * (oy >= 0 ? 1 : -1);
-  }
-  const auto snorm = [](double f) {
-    return static_cast<uint32_t>(static_cast<int32_t>(std::lround(std::clamp(f, -1.0, 1.0) * 32767))) & 0xFFFFu;
-  };
-  return snorm(x) | snorm(y) << 16;
+// A unit vector as three unorm10, x low (glow_lights.hlsli's GlowAxis: q / 511.5 - 1).
+uint32_t AxisEncode(const double v[3]) {
+  uint32_t word = 0;
+  for (int a = 0; a < 3; ++a)
+    word |= static_cast<uint32_t>(std::lround(std::clamp((v[a] + 1) * 511.5, 0.0, 1023.0))) << (10 * a);
+  return word;
+}
+
+// A cone's term (glow_lights.hlsli's GlowImportance) for its half angle: the sine up to 90 degrees, then 1 + the
+// excess over 90 degrees in right angles (2: every way).
+double ConeTerm(double spread) {
+  const double right = double{kPi} / 2;
+  return spread <= right ? std::sin(spread) : 1 + std::min(spread - right, right) / right;
 }
 
 struct Node {
@@ -361,7 +497,7 @@ struct Node {
   float radius;
   float light;
   uint32_t axis;
-  float cos_spread;
+  float cone;
   uint32_t child;
 };
 static_assert(sizeof(Node) == FF7RT_GLOW_NODE_BYTES, "glow_shared.h's node");
@@ -381,8 +517,8 @@ struct TreeBuilder {
     }
     node.radius = static_cast<float>(b.radius * (1 + 1e-6) + 1e-3 + 1e-6 * farthest);  // (rounding: round, not in)
     node.light = static_cast<float>(b.light);
-    node.axis = OctEncode(b.axis);
-    node.cos_spread = b.spread + kSpreadMargin >= kPi ? -1.0f : static_cast<float>(std::cos(b.spread + kSpreadMargin));
+    node.axis = AxisEncode(b.axis);
+    node.cone = static_cast<float>(ConeTerm(b.spread + kSpreadMargin) + kAxisMargin);
     node.child = child | (b.two_sided ? FF7RT_GLOW_TWO_SIDED : 0u);
   }
 
@@ -415,13 +551,17 @@ struct TreeBuilder {
 
 }  // namespace
 
-void BuildTree(const lamps::Lamp* lights, uint32_t count, std::vector<uint8_t>* out, TreeStats* stats) {
+void BuildTree(const lamps::Lamp* lights, uint32_t count, std::vector<uint8_t>* out, TreeStats* stats,
+               const float* scale) {
   if (stats != nullptr) *stats = TreeStats{};
   count = std::min(count, kMaxGiven);
   if (lights == nullptr || count == 0) return;
   TreeBuilder tree;
   tree.leaves.reserve(count);
-  for (uint32_t i = 0; i < count; ++i) tree.leaves.push_back(LeafBound(lights[i]));
+  for (uint32_t i = 0; i < count; ++i) {
+    tree.leaves.push_back(LeafBound(lights[i]));
+    if (scale != nullptr) tree.leaves.back().light *= scale[i];
+  }
   tree.order.resize(count);
   std::iota(tree.order.begin(), tree.order.end(), 0u);
   tree.nodes.resize(size_t{2} * count - 1);
@@ -434,6 +574,26 @@ void BuildTree(const lamps::Lamp* lights, uint32_t count, std::vector<uint8_t>* 
     stats->nodes = static_cast<uint32_t>(tree.nodes.size());
     stats->depth = tree.depth;
   }
+}
+
+void RefitTree(const lamps::Lamp* lights, uint32_t count, const float* scale, std::vector<uint8_t>* tree) {
+  const size_t n = tree->size() / sizeof(Node);
+  if (lights == nullptr || n == 0 || n != size_t{2} * std::min(count, kMaxGiven) - 1) return;
+  std::vector<Node> nodes(n);
+  memcpy(nodes.data(), tree->data(), n * sizeof(Node));
+  std::vector<double> light(n);
+  for (size_t k = n; k-- > 0;) {
+    const uint32_t child = nodes[k].child & FF7RT_GLOW_INDEX;
+    if ((nodes[k].child & FF7RT_GLOW_LEAF) != 0) {
+      if (child >= count) return;
+      light[k] = LightOf(lights[child]) * (scale != nullptr ? scale[child] : 1.0f);
+    } else {
+      if (child + 1 >= n || child <= k) return;
+      light[k] = light[child] + light[child + 1];
+    }
+    nodes[k].light = static_cast<float>(light[k]);
+  }
+  memcpy(tree->data(), nodes.data(), n * sizeof(Node));
 }
 
 }  // namespace ff7rt::glow

@@ -17,11 +17,13 @@
 //                     longest side), a part in the cell of its centre. A piece is a cell's parts: the centroid of their
 //                     area, their farthest corner from it, their axis (the eigenvector of their normals' second moment
 //                     whose eigenvalue stands apart most: a flat piece's normal, a tube's length) and the area their
-//                     front faces show along the axis, against it and, the mean round it, across it, and the cell's box
-//                     (the cells part the instance's box, its outer sides FF7RT_GLOW_BOX_MARGIN out: glow_lights.hlsli
-//                     takes a hit on the section as a piece's where it is in the piece's box, so the sphere of a cell
-//                     holds what of the surface is in its box: a part across a side of its cell reaches the spheres of
-//                     the cells its box meets). The group shares its triangles' parts out among its lanes (AddParts).
+//                     front faces show along the axis, against it and, the mean round it, across it, and its box: the
+//                     bounds of the surface in its cell, a margin out (the cells part the instance's box, its outer
+//                     sides FF7RT_GLOW_BOX_MARGIN out: glow_lights.hlsli takes a hit on the section as a piece's where
+//                     it is in the piece's box and draws its directions in the box, so a cell's sphere and box hold
+//                     what of the surface is in the cell: a part across a side of its cell reaches the sphere and the
+//                     box of each cell its own box meets). The group shares its triangles' parts out among its lanes
+//                     (AddParts).
 //                     Sums in groupshared fixed point (2^24 the instance's area), a lane's run of one cell's parts
 //                     summed before it is added. Each piece open on every side until GlowOpen (glow_open.hlsl) looks.
 // Bindings (src/glow.cpp): the scene's instance descriptions t0 (from its first), the mesh records t1 (alpha.hlsli),
@@ -100,6 +102,9 @@ groupshared float4 g_cut[4 * FF7RT_GLOW_PIECE_LANES];  // AddParts: a chunk's tr
 // against it and across it; its radius (cm, a float's bits).
 groupshared int g_cell[FF7RT_GLOW_CELLS * 17];
 groupshared float3 g_axis[FF7RT_GLOW_CELLS], g_centre[FF7RT_GLOW_CELLS];
+// Each cell's box (Tighten): the bounds of the parts that meet it, clipped to it, in 16-bit fractions of its side: the
+// least x, y and z, then the most.
+groupshared uint g_tight[FF7RT_GLOW_CELLS * 6];
 static const uint kArea = 0, kCentre = 1, kVector = 4, kMoment = 7, kToward = 13, kAgainst = 14, kAcross = 15,
                   kRadius = 16, kCellWords = 17;
 static const float kFixed = 16777216.0;  // 2^24: the instance's area
@@ -185,6 +190,21 @@ struct Grid {
 uint CellOf(Grid g, float3 p) {
   const int3 c = clamp(int3(floor((p - g.low) / g.size)), 0, int3(g.dims) - 1);
   return uint(c.x) + g.dims.x * (uint(c.y) + g.dims.y * uint(c.z));
+}
+
+// The bounds `lo`-`hi` (translated world) of a part that meets the cell `cell`, clipped to the cell, into its box.
+void Tighten(Grid g, uint cell, float3 lo, float3 hi) {
+  const uint3 at3 = uint3(cell % g.dims.x, (cell / g.dims.x) % g.dims.y, cell / (g.dims.x * g.dims.y));
+  const float3 base = g.low + float3(at3) * g.size;
+  const uint3 a = uint3(floor(saturate((lo - base) / g.size) * 65535));
+  const uint3 b = uint3(ceil(saturate((hi - base) / g.size) * 65535));
+  const uint at = cell * 6;
+  InterlockedMin(g_tight[at], a.x);
+  InterlockedMin(g_tight[at + 1], a.y);
+  InterlockedMin(g_tight[at + 2], a.z);
+  InterlockedMax(g_tight[at + 3], b.x);
+  InterlockedMax(g_tight[at + 4], b.y);
+  InterlockedMax(g_tight[at + 5], b.z);
 }
 
 // A triangle's grid parts a side: 2^k, k from its longest side over the cells' (1 uncut).
@@ -321,9 +341,10 @@ struct Run {
   uint cell;
   float4 a, b, c, d;  // kArea.. (16 words: phase 1's 13, or phase 2's 3 in a)
   float radius;
+  float3 lo, hi;  // phase 2: its parts' bounds
 };
 
-void Flush(inout Run r, bool phase2) {
+void Flush(inout Run r, bool phase2, Grid g) {
   if (r.cell == 0xFFFFFFFFu) return;
   const uint at = r.cell * kCellWords;
   if (!phase2) {
@@ -338,16 +359,20 @@ void Flush(inout Run r, bool phase2) {
       if (f != 0) InterlockedAdd(g_cell[at + kToward + k], f);
     }
     InterlockedMax(g_cell[at + kRadius], asint(r.radius));  // (a float >= 0 orders as its bits)
+    if (all(r.lo <= r.hi)) Tighten(g, r.cell, r.lo, r.hi);
   }
   r.a = 0;
   r.b = 0;
   r.c = 0;
   r.d = 0;
   r.radius = 0;
+  r.lo = 1e30;
+  r.hi = -1e30;
 }
 
-// A part of the cell `cell` (its corners c0-c2): the sphere of every other cell its box meets reaches its corners, so
-// it holds the part's points in that cell's box (a cell with no area of its own is no piece: its radius is unused).
+// A part of the cell `cell` (its corners c0-c2): the sphere of every other cell its box meets reaches its corners and
+// that cell's box its bounds there, so they hold the part's points in that cell (a cell with no area of its own is no
+// piece: its radius and box are unused).
 void ReachOthers(Grid g, uint cell, float3 c0, float3 c1, float3 c2) {
   const int3 a = clamp(int3(floor((min(c0, min(c1, c2)) - g.low) / g.size)), 0, int3(g.dims) - 1);
   const int3 b = clamp(int3(floor((max(c0, max(c1, c2)) - g.low) / g.size)), 0, int3(g.dims) - 1);
@@ -359,6 +384,7 @@ void ReachOthers(Grid g, uint cell, float3 c0, float3 c1, float3 c2) {
         const float3 o = g_centre[k];
         InterlockedMax(g_cell[k * kCellWords + kRadius],
                        asint(max(length(c0 - o), max(length(c1 - o), length(c2 - o)))));
+        Tighten(g, k, min(c0, min(c1, c2)), max(c0, max(c1, c2)));
       }
 }
 
@@ -378,6 +404,8 @@ void AddParts(uint4 found, float4 r0, float4 r1, float4 r2, Grid g, float inv_ar
   run.c = 0;
   run.d = 0;
   run.radius = 0;
+  run.lo = 1e30;
+  run.hi = -1e30;
   float3 axis = 0, o = 0;  // phase 2: the run's cell's axis and centre
   for (uint first = 0; first < found.w; first += FF7RT_GLOW_PIECE_LANES) {
     Cut c = (Cut)0;
@@ -418,7 +446,7 @@ void AddParts(uint4 found, float4 r0, float4 r1, float4 r2, Grid g, float inv_ar
       const float3 centre = (c0 + c1 + c2) / 3;
       const uint cell = CellOf(g, centre);
       if (cell != run.cell) {
-        Flush(run, phase2);
+        Flush(run, phase2, g);
         run.cell = cell;
         if (phase2) {
           axis = g_axis[cell];
@@ -436,12 +464,14 @@ void AddParts(uint4 found, float4 r0, float4 r1, float4 r2, Grid g, float inv_ar
         const float along = dot(n, axis);
         run.a.xyz += part * float3(max(along, 0.0), max(-along, 0.0), sqrt(saturate(1 - along * along)) / kPi);
         run.radius = max(run.radius, max(length(c0 - o), max(length(c1 - o), length(c2 - o))));
+        run.lo = min(run.lo, min(c0, min(c1, c2)));
+        run.hi = max(run.hi, max(c0, max(c1, c2)));
         if (g.cut) ReachOthers(g, cell, c0, c1, c2);
       }
     }
     GroupMemoryBarrierWithGroupSync();  // (the chunk's sums and cuts read before the next one's are written)
   }
-  Flush(run, phase2);
+  Flush(run, phase2, g);
 }
 
 [numthreads(FF7RT_GLOW_PIECE_LANES, 1, 1)] void GlowPieces(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
@@ -480,6 +510,7 @@ void AddParts(uint4 found, float4 r0, float4 r1, float4 r2, Grid g, float inv_ar
   const uint cells = g.dims.x * g.dims.y * g.dims.z;
   if (cells > FF7RT_GLOW_CELLS) return;  // (uniform; never, by the loop's end)
   for (uint w = lane; w < FF7RT_GLOW_CELLS * kCellWords; w += FF7RT_GLOW_PIECE_LANES) g_cell[w] = 0;
+  for (uint v = lane; v < FF7RT_GLOW_CELLS * 6; v += FF7RT_GLOW_PIECE_LANES) g_tight[v] = v % 6 < 3 ? 0xFFFFu : 0u;
   if (lane < FF7RT_GLOW_CELLS) {
     g_axis[lane] = float3(0, 0, 1);
     g_centre[lane] = 0;
@@ -527,10 +558,20 @@ void AddParts(uint4 found, float4 r0, float4 r1, float4 r2, Grid g, float inv_ar
   Work.Store4(piece + 48, uint4(asuint(against), asuint(g_cell[c + kAcross] / kFixed * area), (slot << 6) | lane,
                                 group.x));
   Work.Store4(piece + 64, uint4(asuint(1.0), asuint(1.0), asuint(1.0), 0));
-  // Its cell's box (CellOf's), the instance's outer sides FF7RT_GLOW_BOX_MARGIN out.
+  // Its box: the bounds of the surface in its cell (Tighten), out by 0.05 cm and four of a world coordinate's float
+  // steps (kept in world, met in translated world: glow_lights.hlsli), within its cell (CellOf's), whose sides on the
+  // instance's outer sides stand FF7RT_GLOW_BOX_MARGIN out.
   const uint3 at3 = uint3(lane % g.dims.x, (lane / g.dims.x) % g.dims.y, lane / (g.dims.x * g.dims.y));
-  const float3 box_low = g.low + float3(at3) * g.size - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
-  const float3 box_high = box_low + g.size;
-  Work.Store4(piece + 80, asuint(float4(box_low - FF7RT_GLOW_BOX_MARGIN * float3(at3 == 0), 0)));
-  Work.Store4(piece + 96, asuint(float4(box_high + FF7RT_GLOW_BOX_MARGIN * float3(at3 + 1 == g.dims), 0)));
+  const float3 cell_low = g.low + float3(at3) * g.size - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;  // (world)
+  const float step = g.size / 65535;
+  const uint t = lane * 6;
+  const float3 tight_low = cell_low + float3(g_tight[t], g_tight[t + 1], g_tight[t + 2]) * step;
+  const float3 tight_high = cell_low + float3(g_tight[t + 3], g_tight[t + 4], g_tight[t + 5]) * step;
+  const float3 margin = 0.05 + 4.8e-7 * max(abs(tight_low), abs(tight_high));
+  const float3 outer_low = FF7RT_GLOW_BOX_MARGIN * float3(at3 == 0);
+  const float3 outer_high = FF7RT_GLOW_BOX_MARGIN * float3(at3 + 1 == g.dims);
+  const float3 box_low = max(tight_low - margin, cell_low - outer_low);
+  const float3 box_high = min(tight_high + margin, cell_low + g.size + outer_high);
+  Work.Store4(piece + 80, asuint(float4(box_low, 0)));
+  Work.Store4(piece + 96, asuint(float4(box_high, 0)));
 }

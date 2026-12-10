@@ -33,10 +33,12 @@ void AtComposite(command_list* cmd_list, CommandListData& data);
 void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch);
 // Stage 7 item 6: the glow lights' part of a frame's lamps (UpdateLamps). In: whether they are on (the path-traced
 // mode and GlowLights; off, the kept props are let go). Out: how many it gave (in the lamps' slot, after them:
-// probes::UploadLamps) and this frame's view, for its find (glow::RecordFind).
+// probes::UploadLamps), their list's generation (R4: glow::RecordSeen's, after the pixel pass) and this frame's view,
+// for its find (glow::RecordFind).
 struct GlowFrame {
   bool on = false;
   uint32_t count = 0;
+  uint64_t generation = 0;
   ff7rt::glow::FindView view;
 };
 void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address, uint32_t* count,

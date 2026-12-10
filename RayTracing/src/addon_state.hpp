@@ -507,6 +507,8 @@ inline std::atomic<uint64_t> g_light_ticks[kLightParts];
 // and the direct light's buffers made, the game's state put back).
 enum GiStep : int { kGiSetup, kGiScene, kGiFit, kGiLamps, kGiProbes, kGiPixels, kGiRest, kGiSteps };
 inline std::atomic<uint64_t> g_gi_step_ticks[kGiSteps];
+// In the lamps' step, the glow lights' learning: the newest counts read and learned (glow::ReadSeen, Lights::Learn).
+inline std::atomic<uint64_t> g_glow_learn_ticks{0};
 
 // A frame's values for the frame-time spikes (frame_spikes.hpp; OnPresent): 0 our callbacks' time (ms), then each
 // kind's, then the capture's work in the frame.
@@ -535,6 +537,7 @@ enum SpikeValue : int {
   kSpikeParseMs,
   kSpikeSearches,
   kSpikeSearchMs,
+  kSpikeGlowLearn,  // in the lamps' step, the glow lights' learning (g_glow_learn_ticks, ms)
   kSpikeValues
 };
 inline std::atomic<uint64_t> g_pipelines_made{0};

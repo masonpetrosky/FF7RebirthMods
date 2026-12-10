@@ -416,54 +416,44 @@ struct TreeNode {
   float radius;
   float light;
   uint32_t axis;
-  float cos_spread;
+  float cone;
   uint32_t child;
 };
 
-void OctDecode(uint32_t v, float d[3]) {
-  const float ex = std::max(static_cast<int16_t>(v & 0xFFFFu) / 32767.0f, -1.0f);
-  const float ey = std::max(static_cast<int16_t>(v >> 16) / 32767.0f, -1.0f);
-  d[0] = ex;
-  d[1] = ey;
-  d[2] = 1 - std::fabs(ex) - std::fabs(ey);
-  const float t = std::max(0.0f, -d[2]);
-  d[0] += d[0] >= 0 ? -t : t;
-  d[1] += d[1] >= 0 ? -t : t;
+void AxisDecode(uint32_t v, float d[3]) {
+  for (int a = 0; a < 3; ++a) d[a] = static_cast<float>((v >> (10 * a)) & 0x3FFu) / 511.5f - 1;
+}
+
+// The axis made unit (for angles: acos of a dot 0.3% short of 1 is 77 mrad).
+void UnitAxis(uint32_t v, float d[3]) {
+  AxisDecode(v, d);
   const float length = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
   for (int a = 0; a < 3; ++a) d[a] /= length;
+}
+
+// A cone's half angle from its term (glow::BuildTree's ConeTerm, less the axis's 3e-3 margin).
+float TermSpread(float cone) {
+  const float t = cone - 3e-3f;
+  return t <= 1 ? std::asin(std::max(t, 0.0f)) : 1.57079633f * t;
 }
 
 float Importance(const TreeNode& node, const float p[3], const float n[3]) {
   const float to[3] = {node.centre[0] - p[0], node.centre[1] - p[1], node.centre[2] - p[2]};
   const float d2 = to[0] * to[0] + to[1] * to[1] + to[2] * to[2], r2 = node.radius * node.radius;
   if (!(d2 > r2)) return node.light / std::max(r2, 1.0f);
-  const float inv_d = 1 / std::sqrt(d2);
-  const float l[3] = {to[0] * inv_d, to[1] * inv_d, to[2] * inv_d};
-  const float sin_b = node.radius * inv_d, cos_b = std::sqrt(std::max(0.0f, 1 - sin_b * sin_b));
-  const float cos_i = n[0] * l[0] + n[1] * l[1] + n[2] * l[2], sin_i = std::sqrt(std::max(0.0f, 1 - cos_i * cos_i));
-  const float near_i = cos_i >= cos_b ? 1.0f : cos_i * cos_b + sin_i * sin_b;
-  if (!(near_i > 0)) return 0;
-  float near_o = 1;
-  if (node.cos_spread > -1) {
-    float axis[3];
-    OctDecode(node.axis, axis);
-    float cos_w = -(axis[0] * l[0] + axis[1] * l[1] + axis[2] * l[2]);
-    if ((node.child & FF7RT_GLOW_TWO_SIDED) != 0) cos_w = std::fabs(cos_w);
-    const float cos_o = node.cos_spread;
-    const float sin_w = std::sqrt(std::max(0.0f, 1 - cos_w * cos_w)),
-                sin_o = std::sqrt(std::max(0.0f, 1 - cos_o * cos_o));
-    const bool within = cos_w >= cos_o;
-    const float cos_x = within ? 1.0f : cos_w * cos_o + sin_w * sin_o;
-    const float sin_x = within ? 0.0f : sin_w * cos_o - cos_w * sin_o;
-    near_o = cos_x >= cos_b ? 1.0f : cos_x * cos_b + sin_x * sin_b;
-    if (!(near_o > 0)) return 0;
-  }
+  const float inv_d = 1 / std::sqrt(d2), sin_b = node.radius * inv_d;
+  float axis[3];
+  AxisDecode(node.axis, axis);
+  float cos_w = -(axis[0] * to[0] + axis[1] * to[1] + axis[2] * to[2]) * inv_d;
+  if ((node.child & FF7RT_GLOW_TWO_SIDED) != 0) cos_w = std::fabs(cos_w);
+  const float near_i = std::clamp((n[0] * to[0] + n[1] * to[1] + n[2] * to[2]) * inv_d + sin_b, 0.0f, 1.0f);
+  const float near_o = std::clamp(cos_w + node.cone + sin_b, 0.0f, 1.0f);
   return node.light * near_i * near_o / d2;
 }
 
 // The tree over lights of each form (a flat one-sided disc, a flat two-sided sheet, one-sided with sides, every way)
 // at random places, sizes and axes: every light one leaf; a node's sphere round its children's, its light their sum,
-// its cone round theirs (within half the cones' 2 mrad margin: the axes' snorm16 and the cosines' floats); at random
+// its cone round theirs (within the axes' rounding, 1.7 mrad each: the cone's term carries a margin for it); at random
 // points and normals, a node whose child has an importance has one too and every light with an importance is walked
 // to at a chance above 0 (nothing that may light the point is cut off), and a light that shows any of itself toward a
 // point far off along a direction (glow::Shows) is not cut off by its own cone. Reported: the walks' mean chance of
@@ -538,20 +528,20 @@ void TreeChecks() {
       stack.push_back(c);
       stack.push_back(c + 1);
       float axis[3];
-      OctDecode(node.axis, axis);
-      const float spread = node.cos_spread > -1 ? std::acos(node.cos_spread) : 4.0f;
+      UnitAxis(node.axis, axis);
+      const float spread = TermSpread(node.cone);
       for (const uint32_t ck : {c, c + 1}) {
         const TreeNode& ch = tree[ck];
         float d2 = 0;
         for (int a = 0; a < 3; ++a) d2 += (ch.centre[a] - node.centre[a]) * (ch.centre[a] - node.centre[a]);
         worst_sphere = std::max(worst_sphere, std::sqrt(d2) + ch.radius - node.radius);
         if ((ch.child & FF7RT_GLOW_TWO_SIDED) != 0 && (node.child & FF7RT_GLOW_TWO_SIDED) == 0) sides = false;
-        if (spread < 3.2f) {
+        if (spread < 3.13f) {
           float ch_axis[3];
-          OctDecode(ch.axis, ch_axis);
+          UnitAxis(ch.axis, ch_axis);
           const float cosine =
               std::clamp(axis[0] * ch_axis[0] + axis[1] * ch_axis[1] + axis[2] * ch_axis[2], -1.0f, 1.0f);
-          const float ch_spread = ch.cos_spread > -1 ? std::acos(ch.cos_spread) : 4.0f;
+          const float ch_spread = TermSpread(ch.cone);
           worst_cone = std::max(worst_cone, std::acos(cosine) + ch_spread - spread);
         }
       }
@@ -564,7 +554,7 @@ void TreeChecks() {
         "%.4f cm, cones %.5f rad, light sums off %.2e\n",
         count, nodes, stats.depth, worst_sphere, worst_cone, worst_light);
     Check(once, "glow::BuildTree: a light not one leaf, or a node not reached once");
-    Check(worst_sphere <= 0.01f && worst_cone <= 1e-3f && worst_light <= 1e-5f && sides,
+    Check(worst_sphere <= 0.01f && worst_cone <= 4e-3f && worst_light <= 1e-5f && sides,
           "glow::BuildTree: a node's bounds not round its children's");
     // At random points: no child with an importance under a node with none; every light with one walked to.
     int cut_off = 0, unwalked = 0, lit = 0;

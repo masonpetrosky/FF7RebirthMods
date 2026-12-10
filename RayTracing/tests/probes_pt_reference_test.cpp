@@ -165,15 +165,19 @@ void RunProbesPtReference(Context& ctx) {
       std::vector<uint8_t> ignored;
       if (!sample.Run(sample.shader(), &ignored, &ctx.error, [&](ID3D12GraphicsCommandList* list) {
             ff7rt::probes::RecordBegin(list);
+            if (ctx.glow_learning != nullptr) ctx.glow_learning->Before(list);
             ff7rt::probes::RecordBounceCache(list, pixel_in, f == 0);
-            ff7rt::probes::RecordPathIndirect(list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(),
-                                              installed, installed, false, 0, installed, 2, ctx.pt_test_bits, 255);
+            const bool recorded = ff7rt::probes::RecordPathIndirect(
+                list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), installed, installed, false, 0,
+                installed, 2, ctx.pt_test_bits, 255);
+            if (recorded && ctx.glow_learning != nullptr) ctx.glow_learning->After(list, pixel_in.frame);
             if (installed) ff7rt::probes::RecordFloor(list, pixel_in, f == 0);
             ff7rt::probes::RecordEnd(list);
           })) {
         check(false, "--pt-reference: SampleGI and PathIndirect: " + ctx.error);
         return false;
       }
+      if (ctx.glow_learning != nullptr) ctx.glow_learning->Learn();
       if (f < kWarm) continue;
       if (specular != nullptr)
         gpu.Run([&](ID3D12GraphicsCommandList* list) {
@@ -276,6 +280,7 @@ void RunProbesPtReference(Context& ctx) {
         ctx.give_glow(v == 0);
         gpu.Run([&](ID3D12GraphicsCommandList* list) {
           ff7rt::probes::RecordBegin(list);
+          if (ctx.glow_learning != nullptr) ctx.glow_learning->Before(list);
           ID3D12DescriptorHeap* sample_heap = sample.heap();  // (where the passes' descriptors are: SlotHandle)
           list->SetDescriptorHeaps(1, &sample_heap);
           for (uint32_t f = 0; f < 16; ++f) {
@@ -284,13 +289,17 @@ void RunProbesPtReference(Context& ctx) {
             list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3);
             ff7rt::probes::RecordBounceCache(list, pixel_in, false);
             list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 1);
-            ff7rt::probes::RecordPathIndirect(list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(),
-                                              true, true, false, 0, true, 2, ctx.pt_test_bits, 255);
+            const bool recorded = ff7rt::probes::RecordPathIndirect(
+                list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), true, true, false, 0, true, 2,
+                ctx.pt_test_bits, 255);
+            // (R4: the counts' copy timed with the pass, as the add-on records it after each.)
+            if (recorded && ctx.glow_learning != nullptr) ctx.glow_learning->After(list, pixel_in.frame);
             list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 2);
           }
           ff7rt::probes::RecordEnd(list);
           list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 48, stamps, 0);
         });
+        if (ctx.glow_learning != nullptr) ctx.glow_learning->Learn();
         if (round == 0) continue;
         const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 48);
         double ms = 0, cache_ms = 0;
@@ -325,7 +334,8 @@ void RunProbesPtReference(Context& ctx) {
   // Checks 1 to 4: as the references see the scene.
   std::vector<float> diffuse, specular;
   Noise noise;
-  if (!run(false, 41000, &diffuse, glow_only ? nullptr : &specular, &noise)) return end();
+  const uint32_t first = 41000u + ctx.pt_seed;
+  if (!run(false, first, &diffuse, glow_only ? nullptr : &specular, &noise)) return end();
   // A view's array of `from` (ours) on the pixels of the class.
   const auto of_class = [&](bool character, const std::vector<float>& from) {
     std::vector<float> values = from;
@@ -416,13 +426,56 @@ void RunProbesPtReference(Context& ctx) {
     };
     const Sparkles sparkles = sparkles_of(noise);
     print_sparkles(ctx.glow_lights ? "with" : "without", sparkles);
+    // R4, check 3: the walk learned which lights show (its picks on lights left at the learning's floor; the least
+    // factor of a light met a quarter of the time or more), from the last frame's counts.
+    if (ctx.glow_lights && ctx.glow_learning != nullptr && ctx.glow_learning->on) {
+      const ff7rt::glow::Lights::SeenStats& s = ctx.glow_learning->lights.seen_stats();
+      std::printf(
+          "  the glow lights' learning (R4): %llu frames learned (%llu records dropped); at the last, %.1f%% of the "
+          "walk's picks on lights left at the learning's least factor, the least factor of a light met a quarter of "
+          "the time %.3f, %u lights counted; its counts %llu picked, %llu through, %llu met\n",
+          static_cast<unsigned long long>(s.records), static_cast<unsigned long long>(s.dropped),
+          100.0 * s.hidden_picks, s.least_shown, s.lights, static_cast<unsigned long long>(s.picks),
+          static_cast<unsigned long long>(s.through), static_cast<unsigned long long>(s.met));
+      check(s.records > 0 && s.hidden_picks <= 0.25,
+            "R4: the walk's picks on lights it learned hidden are more than a quarter (77-89% before it learned)");
+      check(s.least_shown >= 0.2, "R4: a light met a quarter of the time or more weighs under 0.2 in the tree");
+    }
     if (glow_only) {
+      if (!ctx.images.empty()) {
+        // At the reference's pixels, pre-exposed: ours with the glow lights (<prefix>_glow_ours.pfm), the reference
+        // with what glows and without it (_glow_reference.pfm, _glow_reference_plain.pfm), and ours' noise
+        // (_glow_noise.pfm: red its spread over the frames over its mean, green its brightest frame over its mean,
+        // blue 1 on the environment's pixels the checks count in the glow's tiles, 0.5 in the rest).
+        std::vector<float> ours(ref_pixels * 3, 0.0f), theirs(ours), theirs_plain(ours), spread(ours);
+        for (size_t r = 0; r < ref_pixels; ++r) {
+          const size_t p = ref_pixel(r);
+          for (int c = 0; c < 3; ++c) {
+            if (diffuse[p * 4 + 3] > 0) ours[r * 3 + c] = pre_exposure * diffuse[p * 4 + c] / diffuse[p * 4 + 3];
+            if (ctx.ref[r * 4 + 3] > 0) theirs[r * 3 + c] = pre_exposure * ctx.ref[r * 4 + c] / ctx.ref[r * 4 + 3];
+            if (ctx.ref_plain[r * 4 + 3] > 0)
+              theirs_plain[r * 3 + c] = pre_exposure * ctx.ref_plain[r * 4 + c] / ctx.ref_plain[r * 4 + 3];
+          }
+          const uint32_t n = noise.frames[r];
+          if (!env_pixel(r) || n < 2) continue;
+          const double mean = noise.sums[r * 6] / n, square = noise.sums[r * 6 + 1] / n;
+          if (mean > 0) {
+            spread[r * 3] = static_cast<float>(std::sqrt(std::max(square - mean * mean, 0.0)) / mean);
+            spread[r * 3 + 1] = static_cast<float>(noise.most[r] / mean);
+          }
+          spread[r * 3 + 2] = glows[tile_of(r)] != 0 ? 1.0f : 0.5f;
+        }
+        WritePfm(ctx.images + "_glow_ours.pfm", ref_w, ref_h, ours);
+        WritePfm(ctx.images + "_glow_reference.pfm", ref_w, ref_h, theirs);
+        WritePfm(ctx.images + "_glow_reference_plain.pfm", ref_w, ref_h, theirs_plain);
+        WritePfm(ctx.images + "_glow_noise.pfm", ref_w, ref_h, spread);
+      }
       // The control: ours without the glow lights over the same frames (an update of the probes between, their count
       // 0), against the reference without what glows.
       std::vector<float> plain;
       Noise plain_noise;
       ctx.give_glow(false);
-      const bool ran = run(false, 41000, &plain, nullptr, &plain_noise);
+      const bool ran = run(false, first, &plain, nullptr, &plain_noise);
       ctx.give_glow(true);
       if (!ran) return end();
       std::vector<double> plain_off;

@@ -357,6 +357,189 @@ without more noise needs the lights' visibility before the ray: the glow pieces 
 ReSTIR pass, one ray for both (RTXDI's emissive triangles), or the diffuse ray's own hits weighed against the light's by
 MIS with the light's ray at a share of the pixels.
 
+*Stage 7 item 6, the glow lights in the lamps' reservoirs (brief, 2026-12-10, the user: "stop delaying stuff until after
+launch, let's make this mod excellent before launch. Do the real fix").* The pixel pass traces one ray toward a glow
+light at every pixel (+0.91 ms in the ship's hall), one sample with no reuse, while DirectLightPT traces the lamps' rays
+at every pixel with ReSTIR DI (RIS 8, a 2x2 temporal and an 8x8 spatial neighbour, pairwise MIS with each sample's
+visibility tested before it is combined). A glow light becomes a sample of those reservoirs, as RTXDI takes emissive
+triangles: the rays the lamps' reservoirs trace serve both, and the glow lights' samples are reused across pixels and
+frames. (1) A reservoir's sample is a lamp or a glow light: its word's bit 31, the light's index in bits 0-9 and its
+given list's generation in bits 16-29 (a sample of the list before the last read's goes through glow::Lights' remap, by
+prop and piece key, uploaded with the lamps'; an older one is dropped). Its 12-bit seed gives its direction in the cone
+of its light's sphere (64 x 64, as a lamp's seed gives its point on the lamp's disc): at another pixel the same light
+and seed give that pixel's own direction, so a reused sample is traced where it is reused (random replay, no Jacobian).
+(2) Its target: its leaf's bound at the point (GlowImportance) times the diffuse colour's luminance over pi, in
+DiTarget's units; one candidate a stream by a walk of the tree, its chance the candidate's pdf, beside the lamps' RIS.
+The two-sample form takes one in each stream and the exact glossy form one beside its five, so every stream covers lamps
+and glow lights alike, and a pixel without lamps in its cell takes its glow light too. (3) Its visibility: the cone
+trace glow_lights.hlsli makes now (the nearest hit within the sphere its own section's front face in its box; the
+environment, the characters and the props), from the lamps' ray origin. Its light: its glow times the cone's solid
+angle, shaded as the game shades a light's diffuse (GameShade toward its direction); the specular is left to the glossy
+rays, which keep the glow they meet. (4) The floor's fit needs the glow at its pixels before DirectLightPT runs (at the
+composite, after the pixel pass): the pixel pass keeps its own glow sample on the fit's 4x4 stride, for the fit alone.
+(5) A test switch (pt_debug 32 and 32768, a square's colour each) gives the pixel pass's glow, as now, to those
+squares and the reservoirs' to the rest, for an A/B in one frame offline and in game; pt_glow runs DirectLightPT after the pixel pass as the add-on
+records them, the glow's light over pi in a second test plane.
+
+Checks: (1) 9367, 64 frames after 64 warming: the glow's tiles against the reference within the runs' spread of today's
+(-0.409 / +0.000 / +0.203, the sums 0.948), the environment's lines as today's; (2) the glow's tiles' sparkles at 5x,
+20x and 50x no more than today's; (3) the pixel pass's glow and the reservoirs', each over the whole view for 256
+frames: their means by tile within 2% at the median tile and 5% at the 90th; (4) with 9367's lamps: the lamps' direct
+light within 1% of the lamps-only run's mean at the median lamp-lit tile, and the sparkles of the lamps' and the glow's
+light together no more than today's (the reservoirs' lamps and the pixel pass's glow); (5) the cost on 9367: the pixel
+pass, the bounce cache and DirectLightPT with the glow lights over without them, at most half of today's +0.54 ms; (6)
+in game in the ship's hall, three runs a build by turns: our GPU work with the glow lights at most +0.55 ms over without
+(today +1.04), long frames as without; the squares (32) filmed: their tiles within 2% of each other at the median,
+the grain no worse on the reservoirs' side; (7) the suite under GPU-based validation, the perf tests, check_fast.
+
+*Stage 7 item 6, the reservoirs' glow revised (2026-12-10, the first form measured).* The first form cost +1.47 ms on
+9367 with its 130 lamps: DirectLightPT +1.21 (+0.31 without the glow's rays, +0.15 without its walks too: the ray that
+looks for the light's own surface, which every glow test was, cost 0.9), the pixel pass's fit sample +0.2-0.3 (one
+lane in 16 takes it and its wave waits), the cache +0.04. The glow's tiles held (-0.433 / -0.022 / +0.217 against the
+reference, the sums 0.936) and sparkled less (77.7% / 20.1% / 6.1%, from 92.3% / 32.4% / 7.3%), but a walk's chance
+was far from its leaf's bound at many pixels (inside a node's sphere the node weighs its light over its radius
+squared, wherever the point is in it): a candidate's weight spiked, and the lamps' light alone, the glow beside it in
+the reservoirs, had a frame 50x its mean at 12% of the pixels (a uniform pick of the light: 8.7%). Revised: (1) A
+candidate by cell: GlowCells, each frame before DirectLightPT, holds for a grid round the camera (16 x 16 x 8 cells of
+1 m inside 16 x 16 x 8 of 4 m) each given light's bound over each cell (its leaf's light over the square of its
+least distance to the cell, at the horizon of its cone) as a running sum a cell; a stream's glow candidate is a
+light drawn by its cell's sums, its weight its target over its share, so never above the cell's sum (the walk where
+the grid ends). (2) Its target: the light's own diffuse at the pixel as its piece shows it (its glow times what it
+shows toward the pixel and that side's openness, over the distance squared, at the pixel's horizon; at most pi times
+its glow), not the leaf's bound. (3) The new candidate alone is traced in the cone (the nearest hit its own section's
+front face in its box); where it meets the light the sample becomes that point (14 bits a coordinate in its piece's
+box, its face's normal in 16 bits from the hit triangle in the scene's soup), its weight carried to area (times the
+cone's solid angle and the distance squared over the cosine at the light). A reused glow sample is that point: its
+target its diffuse at the pixel (the cosines at both ends over the distance squared), its test a lamp's shadow ray
+to it (stopping short of it), its light the game's diffuse shading toward it. (4) The fit: DirectLightPT keeps its
+shown glow at the next frame's fit pixels (a sixteenth of them) for the pixel pass's fit: no glow ray in the pixel
+pass. Checks as the first form's, with (3) over the tiles where the glow is a tenth or more of the light, (4) as
+written (the lamps' light alone within 1%; the lamps' and the glow's together sparkling no more than the lamps'
+reservoirs with the pixel pass's glow sample), (5) +0.27 ms at most with 9367's lamps, GlowCells in it.
+
+*Stage 7 item 6, the reservoirs' glow measured and dropped; the pixel pass's sample made cheap and sure (2026-12-10).*
+The revised form held the glow's tiles (-0.365 / -0.021 / +0.212 against the reference, the sums 0.946) and sparkled
+less (76.7% / 20.4% / 6.1%), but failed checks 3-5: the two glows 0.29 apart at the median tile; the lamps' light
+alone, the glow beside it in the reservoirs, sparkling at 68.9% / 20.1% / 6.8% (4.5% / 1.2% / 0.5% without it); +0.99
+ms with 9367's lamps (DirectLightPT +0.73) and +1.01 with the glow alone, against +0.27 and the pixel pass's own
++0.54. The lamps reach 34,102 of the ~114,000 pixels the glow lights in that test: at the other 70% a glow sample
+brings the reservoirs' whole round where the pixel pass spent one ray, so one ray for both serves 30% of the view.
+Split by kept executables (with 9367's lamps): the reuse with no glow ray at all (the light's centre taken as met)
+0.36 ms, the candidates 0.09, the creation's rays 0.13, the reuse's 0.15, GlowCells 0.06. The pixel pass's own sample
+split the same way: its ray 0.30 of its 0.50 (every direction taken as met: 0.20), its walk 0.10 (a light picked
+evenly: 0.41), the rest 0.10; a shadow ray (its first hit ends it) to the sphere's near side in place of the nearest
+hit: 0.34. One ray a pixel is the floor at the sample's noise, and a cone of the sphere wastes it: a flat sign's
+sphere shows about three times its face, so most of its rays miss it and the rest carry three times its light.
+
+Brief (R3): the pixel pass keeps its one sample, made cheap and sure. (1) Each piece's box is its surface's: GlowPieces
+keeps in each cell the bounds of the parts that meet it, clipped to the cell (16 bits a side), out by a margin of two
+of a world coordinate's float steps and 0.05 cm, within the cell (its outer sides FF7RT_GLOW_BOX_MARGIN out, as now):
+the boxes still part the surface between the pieces. (2) A direction is drawn in the box's solid angle: a face the
+point sees, by its area times its cosine over its distance squared; on it uniformly in solid angle (Urena, Fajardo and
+King 2013, a spherical rectangle) where its longest side is a tenth of its distance or more, else uniformly by area;
+from inside the box, cosine-weighted round the normal as now. (3) The ray in two: the nearest hit inside the box (its
+own section's front face, or a cut-out's kept face), then, where that is the light, a shadow ray to the box's face
+(its first hit ends it). (4) Further if the cost check fails: the tree with four children a node (half the walk's
+dependent loads), then the sample in a pass of its own. Checks: (1) 9367, 64 frames after 64 warming: the glow's
+tiles against the reference within the runs' spread of today's (-0.409 / +0.000 / +0.203, the sums 0.948); (2) the
+glow's tiles' sparkles at 5x, 20x and 50x at most the reservoirs' (76.7% / 20.4% / 6.1%); (3) the cost on 9367, the
+pixel pass and the cache, by turns with today's build: at most +0.30 ms; (4) in game in the ship's hall, three runs a
+build by turns: our GPU work with the glow lights at most +0.55 ms over without (today +1.04), long frames as without;
+(5) the suite under GPU-based validation, the perf tests, check_fast.
+
+*Stage 7 item 6, R3 measured: the walk spends its samples on lights nothing sees (2026-12-10, session 111).* R3 as
+briefed cost +0.579 ms on 9367 (today +0.549) and sparkled more (98.5% / 33.8% / 8.0% in the glow's tiles): a
+direction drawn by a face of the box carries a weight that changes with the face, and the nearest hit searched first
+paid for every blocked direction. By turns, each with the tight boxes (1): the sphere's cone with the shadow ray first
++0.573; the box's faces by area +0.465 and by their exact solid angles +0.501, both at 98.6% / 33.4% / 7.8%; the
+sphere's cone again, the box culling the directions that miss it before any ray, then a shadow ray to the box and the
+nearest hit inside it (v4) +0.361 at today's noise (92.6% / 33.4% / 7.3%) and lines (-0.410 / +0.003 / +0.205, the sums
+0.947); the smaller of the cone and the box +0.483 at 91.9% / 31.7% / 7.2%. v4's samples in the glow's tiles (each
+counted where it ends): 0.5% no light, 8.5% under the horizon, 65.4% past the box (no ray), 8.9% blocked, 2.0% the
+surface missed in the box, 14.7% met. The walk gives 77% of them (89% in the rest) to the 90 pieces of two 4 m glowing
+discs 8 cm under the deck (slot 39, 86% of the lights' power, open below alone): met 0.01-0.03% of the time, their light
+0.3% of the glow in the glow's tiles. Standing in for a learned visibility, the discs at 1/32 of their light in the
+tree: 75.9% / 19.9% / 6.1% (the reservoirs' 76.7% / 20.4% / 6.1% met) at +0.53 ms (more samples reach a light that
+shows and trace it). Its sums at the suite's one seed, 0.930-0.934 against 0.945-0.950, were that seed's: the glow
+alone over five seeds, the glow's tiles' mean 1.297 +- 0.018 today and 1.285 +- 0.003 with the discs at 1/32 (the
+rest 0.2414 +- 0.0014 and 0.2399 +- 0.0003); today's seed gave 1.320. The flat pieces weighed by their upper side's
+openness alone (the pick is the point's, the openness the light's) took the discs' share from 77% to 68%: 86.0% /
+29.2% / 6.7%. Skipping the sample at a chance (four times the root's bound over the bake's light, 77% kept) saved
+nothing (+0.538): a wave waits for its slowest lane.
+
+Brief (R4): the walk learns which lights show, and the sample costs only what it traces. (1) Counting: at a sixteenth
+of the base pass's environment pixels a frame (the floor fit's 4x4 stride, turning with the frame), each glow sample
+adds to the work buffer by its light's index: a pick, a direction through the light's box over the horizon, a light
+met (glow_lights.hlsli's GlowsOverPi tells its caller which). PixelBegin clears the counts and stamps the frame; after
+the pixel pass the counts are copied into a readback ring (glow::RecordSeen, as the reflections' motion counts are),
+the given list's generation kept with each slot. (2) Learning: each frame the add-on reads the newest record the GPU
+has finished (its stamp; a torn read mixes two frames' counts and is harmless), and glow::Lights keeps for each light
+(its key and position, SameLight's rule) a running sum of its through and met counts (the last frame's half), its
+visibility (met + 2) / (through + 2) and its light in the tree times that, at least 1/32: a hidden light stays sampled
+enough to be learned again when it shows. The tree keeps its shape; its nodes' light is summed again from the leaves
+(RefitTree) at each record read. A cut forgets what was learned (today's noise until the next count, never worse).
+The bounce cache's update walks the same tree and counts nothing. (3) The cost, measured after (1)-(2): the sample in a
+pass of its own (PathGlow, after the base pass's classification: each environment pixel's walk, the samples that need
+a ray compacted within each group of 256 before their rays, the light into the work buffer for the base pass to add),
+then the tree four children a node. Checks: (1) 9367, the glow suite with the learning from the first warming frame:
+the glow alone over five seeds within twice its spread of today's mean in the glow's tiles and in the rest, the suite's
+lines within today's (-0.41 / +0.00 / +0.20, the sums 0.945 +- 0.015); (2) the glow's tiles' sparkles at most the
+reservoirs' (76.7% / 20.4% / 6.1%), the rest's no more than today's; (3) the discs' learned visibility under 1%, the
+lights met a quarter of the time or more over 0.2; (4) the cost on 9367 by turns with today's build, the counting and
+copy in it: at most +0.30 ms; the learning's CPU time at most 0.05 ms a frame; (5) in game in the ship's hall, three
+runs a build by turns: our GPU work with the glow lights at most +0.55 ms over without (today +1.04), long frames as
+without, a filmed walk from the deck into the hall with no flash or lasting grain where the discs come into view; (6)
+the suite under GPU-based validation, the perf tests, check_fast.
+
+*Stage 7 item 6, R4 measured (2026-12-10, sessions 111-112).* (1)-(2) as briefed, with a prior by prop (a piece seen
+little takes its prop's visibility: the deck's discs, 90 pieces, each held near 2 / its through by a prior of 1) and a
+light's factor its visibility to the power a half, at least 1/256: the walk's picks and the roulette's keep both take
+it, so a light's rays go as its visibility. The counts are kept in four copies, a 4x4 block's in one of them by turns
+(one copy cost the glow pass 0.01 ms more; four and sixteen alike, by turns). The discs learned under 1% (check 3), the
+least factor of a light met a quarter of the time 0.52. (3) The sample in a pass of its own (`PathGlow`, after the base
+pass, beside the specular and character passes; the base pass leaves each pixel's rays' start and the bake's light):
++0.39-0.40 ms on 9367 by turns (R3 with the discs at 1/32: +0.53). Its parts, by kept executables: the loads and the
+base pass's starts +0.081 (the bounce cache's glow 0.031 of it), the walk 0.111, the direction, roulette and fit 0.035,
+the trace 0.157 (the ray's code in the pass but never traced +0.240, no ray code +0.229, the pass +0.397). The trace's
+cost follows neither its rays nor the waves that trace them: 37% fewer rays (the roulette at k = 1) saved 0.03 ms, and
+the kept rays packed into full waves (in 8x8 and 16x16 groups) nothing. Kept: the nodes' axes in 10 bits and the cone's
+term as a sine (one importance cheaper: -0.015 ms); the roulette weighed by the light's learned factor (20% fewer rays
+at the same sparkles: -0.02 ms). Dropped: the walk in the base pass with the kept rays listed for the glow pass (+0.49:
+the base pass's waves wait on the walk); a roulette before the walk, the walkers listed by the base pass for the glow
+pass (+0.44 against +0.40: the list +0.03, and 68% of the pixels still walk); directions by the box's faces where the
+box is far (+0.56: 21% of the rays met against 49%: the pieces' surfaces fill their spheres' cones better than their
+boxes' faces); the tree split where the learned light halves, rebuilt when a factor moves 2x (+0.40 against +0.40, 11
+steps deep against 8: a wave waits for its longest walk). The traced rays' ends: 51% met, 38% blocked before the box, 8%
+through it without meeting the surface, 3% another glowing section in it.
+
+Checks: (1) met: over five seeds the glow alone 1.279 +- 0.003 in the glow's tiles (R0 1.297 +- 0.018), 0.2402 +- 0.0006
+in the rest (0.2414 +- 0.0014), the spread a sixth of R0's; the suite's lines -0.43 / -0.04 / +0.21, the sums
+0.929-0.933 at its seed, which are that seed's (R0's gave 1.320 against its mean of 1.297). (2) At the reservoirs'
+level, not under it: in the glow's tiles 77.1-77.8% / 20.2-20.7% / 6.1-6.2% over the session's runs against their 76.7 /
+20.4 / 6.1 (one run; a run's spread at 5x +-0.6) and R0's 92.5 / 32.6 / 7.4; the rest 96.8 / 44.1-44.3 / 12.1 against
+R0's 98.6 / 49.2 / 12.3. (3) Met. (4) Not met offline: +0.39-0.40 against +0.30 (R0 +0.54). The learning on the render
+thread 0.038 ms a present in the ship's hall (the lamps' step 0.29 ms against 0.13 without them; R0's 0.24 against
+0.12): met. (5) In the ship's hall, three runs a build by turns, twice: our GPU work +0.54 ms over without both times
+(7.44 against 6.89 ms; the pixels' passes +0.47, the probes' rays +0.04, the bounce cache's update +0.05; R0 +1.04), the
+frame 19.55 ms against 19.00 (R0 19.63 against 18.51). Long frames: the slowest as without (30-31 ms against 28-32; one
+run with them 51 ms at the orbit's start, where both forms spend 8-13 ms of our callbacks in one present on the game's
+new pipelines), frames 1.35-2x the median 7 a run against 6, but frames 10 ms or more over the median 12 against 4 over
+six runs each: at the sprint's end three runs with them, none without (the render thread 30 ms a frame, the GPU idle 6-7
+ms of it and busy 2-4 ms longer than in the frames round it; our callbacks at most 4.4 ms over their mean in that
+window: what of ours is in it is not known, the spike lines listing a present from 1.6x the median and these
+1.53-1.56x). Item 5's route filmed with them on one colour of squares, each square against itself in the other film: at
+the first rest the median tile +2.0% with them, the 95th percentile +17% (R0 +1.6%, the boards round the lamps up to
++20%); 1 s into the rests after the orbit, the look and the sprint 4.7-5.8%, 3.6-6.6% and 14.8-20.8% of the still tiles
+more than 10% off the settled picture with them, 3.8-5.5%, 5.7-7.3% and 17.5-18.5% without (the game's own 0.7%, 3.0%
+and 14.4%); specks and grain within 6% either way at every step but the sprint, where the small specks are 16% more with
+them (R0's film 15%). The walk from the deck not filmed: four scouting films from the save's place found neither the way
+up to the deck (25 m off, 4.7 m up) nor the discs from the hall's floor (a look-up orbit there shows its chandeliers,
+lanterns and the mezzanine's lights); the props that come into view at the orbit (175 at once with the view) settle as
+without them, and a light that shows is relearned within a few frames of its counts (the sums halve each frame). (6) 35
+of 35 under GPU-based validation; the tests without glowing props print what R0's baseline printed but `probes_rr`'s and
+`pt_reference`'s lines that move from run to run, all within their spread but `probes_rr`'s stretch, 4.1-4.5% over
+R4's three runs against 3.7-3.75% over R0's two (its base pass compiled anew), the perf tests, `check_fast`.
+
 **Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK. Before it: the
 lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each
 frame, where build 46 leaves it in system memory (session 80: a crowd of lamps 3 ms slower there).

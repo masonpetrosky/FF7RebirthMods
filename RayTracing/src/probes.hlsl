@@ -590,7 +590,18 @@ uint PixelSurfaceKind(SurfaceRays s) {
 #elif PROBE_PIXEL_BEGIN
 
 #include "floor.hlsli"
-[numthreads(1, 1, 1)] void PixelBegin() { WorkBuf.Store4(kPixelListCountAt, uint4(0, 0, 0, 0)); }
+// The lists' counts, and the glow samples' counts (glow_shared.h) cleared under the frame's mark.
+[numthreads(256, 1, 1)] void PixelBegin(uint lane : SV_GroupIndex) {
+  if (lane == 0) {
+    WorkBuf.Store4(kPixelListCountAt, uint4(0, 0, 0, 0));
+    WorkBuf.Store4(kGlowSeenAt, uint4(0x10000u | (rays_and_frame >> 16), glow_count, 0, 0));
+  }
+  const uint per = min(glow_count, uint(FF7RT_GLOW_MAX_LIGHTS)) * 3u;  // (the given lights' counts in a copy)
+  for (uint i = lane; i < per * FF7RT_GLOW_SEEN_STRIPES; i += 256u) {
+    const uint copy = i / per;
+    WorkBuf.Store(kGlowSeenAt + 16 + (copy * FF7RT_GLOW_MAX_LIGHTS * 3u + (i - copy * per)) * 4, 0u);
+  }
+}
 
 #elif PROBE_PIXEL_EXTRA
 

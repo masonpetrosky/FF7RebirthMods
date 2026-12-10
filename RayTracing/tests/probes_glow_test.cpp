@@ -325,10 +325,36 @@ void GlowCensus(ff7rt::test::Gpu& gpu, ff7rt::test::GiScene& scene, ff7rt::test:
   glow::Shutdown();
 }
 
+void GlowLearning::Before(ID3D12GraphicsCommandList* list) {
+  if (fresh == 0) return;
+  ff7rt::probes::UseLamps(list, fresh);
+  fresh = 0;
+}
+
+void GlowLearning::After(ID3D12GraphicsCommandList* list, uint32_t frame) {
+  if (!on || count == nullptr || *count == 0) return;
+  glow::RecordSeen(list, ff7rt::probes::FloorBuffer(), ff7rt::probes::GlowSeenAt(), frame, lights.generation());
+}
+
+void GlowLearning::Learn() {
+  if (!on || count == nullptr || *count == 0) return;
+  glow::SeenRecord record;
+  if (!glow::ReadSeen(&record) || !lights.Learn(record)) return;
+  const std::vector<lamps::Lamp>& given = lights.given();
+  uint32_t written = 0;
+  const D3D12_GPU_VIRTUAL_ADDRESS slot = ff7rt::probes::UploadLamps(
+      lamps.empty() ? nullptr : lamps.data(), static_cast<uint32_t>(lamps.size()), true, nullptr, given.data(),
+      static_cast<uint32_t>(given.size()), lights.given_boxes().data(), &lights.tree(), &written,
+      lights.given_scale().size() == given.size() ? lights.given_scale().data() : nullptr);
+  if (slot == 0 || written != given.size()) return;
+  fresh = slot;
+  if (address != nullptr) *address = slot;
+}
+
 D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiScene& scene, ff7rt::test::Checks& check,
                                          const ff7rt::gi::LightInputs& in, const std::vector<uint8_t>& view,
                                          const float camera[3], const std::vector<lamps::Lamp>& lamps,
-                                         uint32_t* glow_count, bool judge_time) {
+                                         uint32_t* glow_count, bool judge_time, GlowLearning* learning) {
   *glow_count = 0;
   std::string error;
   if (view.size() < FF7RT_VIEW_PRE_VIEW_TRANSLATION + 12 || !glow::Initialize(gpu.device, &error)) {
@@ -379,14 +405,16 @@ D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiS
   std::vector<glow::Piece> pieces;
   uint32_t found = 0, made = 0;
   const bool read = glow::ReadPieces(true, &pieces, &found, &made);
-  glow::Shutdown();
+  // (glow:: kept up for R4's counts between the frames: GlowLearning; the test's finish shuts it down.)
   check(read, "--glow: the glow lights' find read back");
   if (!read) return 0;
   static_assert(FF7RT_VIEW_TRANSLATED_WORLD_TO_CLIP == 0, "the View's clip from its start");
   float clip[16], pre[3];
   memcpy(clip, view.data(), sizeof(clip));
   memcpy(pre, view.data() + FF7RT_VIEW_PRE_VIEW_TRANSLATION, sizeof(pre));
-  glow::Lights lights;
+  glow::Lights& lights = learning->lights;
+  lights.Clear();
+  learning->lamps = lamps;
   for (int k = 0; k < 3; ++k) lights.Update(pieces, settings, clip, pre, camera, k);
   const std::vector<lamps::Lamp>& given = lights.given();
   // The kept list's update with its tree on the CPU, a find's (every glow::kFindFrames-th frame), and the tree alone
@@ -446,7 +474,8 @@ D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiS
   const D3D12_GPU_VIRTUAL_ADDRESS address =
       ff7rt::probes::UploadLamps(lamps.empty() ? nullptr : lamps.data(), static_cast<uint32_t>(lamps.size()), true,
                                  nullptr, given.empty() ? nullptr : given.data(), static_cast<uint32_t>(given.size()),
-                                 given.empty() ? nullptr : lights.given_boxes().data(), &lights.tree(), &written);
+                                 given.empty() ? nullptr : lights.given_boxes().data(), &lights.tree(), &written,
+                                 lights.given_scale().size() == given.size() ? lights.given_scale().data() : nullptr);
   check(given.empty() || written == given.size(), "--glow: the glow lights not all written with their tree");
   *glow_count = address != 0 ? written : 0u;
   std::printf(

@@ -170,10 +170,16 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
 // specular + hit distance to `reflect_buffer` (u1, reflections::Buffer()) in place of PixelLight + ReflectRr.
 // `since_cut`: the frames since the game's last camera cut (0: this is a cut's first frame; 255: long ago), for the
 // subsurface pixels' rays (SubsurfaceRaysShift).
-void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t hits,
+// False where nothing was recorded (not ready, no fit, no buffer).
+bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t hits,
                         D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool with_floor, bool contact, bool emissive,
                         uint32_t emissive_k, bool sky_to_composite = true, uint32_t quality = 2, uint32_t test_bits = 0,
                         uint32_t since_cut = 255);
+// R4: where in FloorBuffer() a RecordPathIndirect leaves its glow samples' counts (glow_shared.h; glow::RecordSeen).
+uint64_t GlowSeenAt();
+// Tests: the lamps' slot `lamps` (UploadLamps's; its copy where they are copied, made in `list`, a probes block) for
+// the passes after, in place of the last RecordTrace's (the same counts: its constants stay).
+void UseLamps(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS lamps);
 // How many times the character pixels' diffuse rays a subsurface pixel (skin, eyes) takes, as a power of two
 // (PathIndirectChar: 2 rays below quality 2, 4 from there). The game's subsurface pass blurs these pixels' light before
 // Ray Reconstruction sees it, so their noise reaches it as soft blotches that it cannot tell from the picture and only
@@ -218,12 +224,13 @@ void LightChanged();
 // tree `glow_tree` after them (glow::BuildTree's over these lights, whatever `grid`: glow::Lights::tree), and their
 // pieces' boxes `glow_boxes` (FF7RT_GLOW_BOX_BYTES each, glow.hpp's Box) from FF7RT_GLOW_BOXES_AT (no tree or boxes:
 // no glow lights); a slot is made for them with no lamps too (RecordTrace's lamp_count 0 then). `glow_written`: the
-// glow lights written (0 with none, or a tree not 2 glow_count - 1 nodes).
+// glow lights written (0 with none, or a tree not 2 glow_count - 1 nodes). `glow_scale`: each glow light's learned
+// factor (R4: glow::Lights::given_scale; none: 1), written over its inv_radius in the slot (glow_shared.h).
 D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid = true,
                                       lamps::GridStats* stats = nullptr, const lamps::Lamp* glow = nullptr,
                                       uint32_t glow_count = 0, const void* glow_boxes = nullptr,
-                                      const std::vector<uint8_t>* glow_tree = nullptr,
-                                      uint32_t* glow_written = nullptr);
+                                      const std::vector<uint8_t>* glow_tree = nullptr, uint32_t* glow_written = nullptr,
+                                      const float* glow_scale = nullptr);
 // Stage 7 (ReSTIR DI): the lamp buffer + grid address (copied into video memory where LampsWhere() is kCopied) and lamp
 // count from the last RecordTrace.
 D3D12_GPU_VIRTUAL_ADDRESS LastLamps(uint32_t* count = nullptr);

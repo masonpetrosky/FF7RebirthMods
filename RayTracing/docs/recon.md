@@ -892,3 +892,17 @@ nothing on 9367 (+0.543 ms, then +0.550): what a light gives where its ray meets
 at the point (the walk picks each light by its share of that), a quarter of the bake's level or more nearly everywhere
 in the hall, while most of the rays meet a housing, a frame or a wall first. Fewer rays need the lights' visibility
 before the ray: ReSTIR's reuse, or one ray shared with the lamps' (RTXDI's emissive triangles).
+
+The sample in a pass of its own (`PathGlow`, R4, session 111; 9367 offline, kept executables by turns): +0.397 ms over
+none, in parts the loads and the base pass's starts +0.081 (the bounce cache's glow 0.031 of it), the walk 0.111, the
+direction, roulette and fit 0.035, the trace 0.157. The trace's cost follows neither how many rays nor how they fill
+the waves: 37% fewer rays (the roulette at k = 1) saved 0.03 ms; the kept rays packed into full waves saved nothing
+(8x8 groups +0.461-0.465 against +0.461 unpacked, 16x16 +0.512); the ray's code in the pass but never traced cost
++0.240 against +0.229 without it. The ray (`GlowMeets`) asks the nearest hit from the pixel to the far side of the
+light's box, cut-outs tested by their texture: 51% meet the light, 38% something before the box, 8% pass through the
+box without meeting its surface, 3% another glowing section in it. Untested: the part before the box as a shadow ray
+(the first hit ends it), the nearest hit asked only inside the box.
+
+9367's camera stands at -1947 1531 848 (world cm, minus `View_PreViewTranslation`): 25 m from the save's place in the
+ship's hall (-1433 4009 376, from the lamps the add-on logs and their distances to the camera, 1.1 m RMS) and 4.7 m
+above it; its two discs (-1095 and -699, 1728, 592) are 23-24 m from the save's place, 2.2 m above its camera.

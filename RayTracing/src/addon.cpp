@@ -684,6 +684,10 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
         v[kSpikeGiStep + k] = 1e3 * static_cast<double>(ticks - last_step[k]) / ticks_a_second;
         last_step[k] = ticks;
       }
+      static uint64_t last_learn = 0;
+      const uint64_t learn = g_glow_learn_ticks.load(std::memory_order_relaxed);
+      v[kSpikeGlowLearn] = 1e3 * static_cast<double>(learn - last_learn) / ticks_a_second;
+      last_learn = learn;
     }
     {
       static uint64_t last_made = 0;
@@ -1050,7 +1054,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                "draws staged %.0f (%.2f MB); the light draws: SampleGI %.2f, composites %.2f, sun %.2f, local lights "
                "%.2f, AO reader %.2f; in them the capture's scene: waiting for its lock %.2f, own draws %.2f, the "
                "batch %.2f, the scene %.2f; SampleGI's steps: bindings and the game's dispatch %.2f, the scene %.2f, "
-               "the fit %.2f, lamps %.2f, the sky and the probes %.2f, the pixels %.2f, the rest %.2f",
+               "the fit %.2f, lamps %.2f (the glow lights' learning %.3f), the sky and the probes %.2f, the pixels "
+               "%.2f, the rest %.2f",
                v[0], v[1 + kCbPipeline], v[1 + kCbChain], v[1 + kCbEnvironment], v[1 + kCbDraw], v[1 + kCbLight],
                v[1 + kCbClose], v[1 + kCbSubmit], v[1 + kCbPresent], v[kSpikePipelines], v[kSpikeParses],
                v[kSpikeParseMs], v[kSpikeSearches], v[kSpikeSearchMs], v[kSpikeBlas], v[kSpikeBlasTriangles] / 1e3,
@@ -1059,7 +1064,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                v[kSpikeLight + kLightComposite], v[kSpikeLight + kLightSun], v[kSpikeLight + kLightLocal],
                v[kSpikeLight + kLightAo], v[kSpikeSceneWait], v[kSpikeSceneOwn], v[kSpikeSceneBatch],
                v[kSpikeSceneBuild], v[kSpikeGiStep + kGiSetup], v[kSpikeGiStep + kGiScene], v[kSpikeGiStep + kGiFit],
-               v[kSpikeGiStep + kGiLamps], v[kSpikeGiStep + kGiProbes], v[kSpikeGiStep + kGiPixels],
+               v[kSpikeGiStep + kGiLamps], v[kSpikeGlowLearn], v[kSpikeGiStep + kGiProbes], v[kSpikeGiStep + kGiPixels],
                v[kSpikeGiStep + kGiRest]);
       return std::string(part);
     };

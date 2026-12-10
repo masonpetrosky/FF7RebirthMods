@@ -4,6 +4,8 @@
 //   Pass 2a (PATH_INDIRECT_SPEC): compacted glossy/metallic specular (exact GGX VNDF + direct sun/RIS lamps +
 //     DDGI far-field + 2nd-bounce metallic continuation + fractional sky handoff to Composite).
 //   Pass 2b (PATH_INDIRECT_CHAR): compacted character diffuse (2-4 stratified rays + bake floor + rough-spec reuse).
+//   Pass 3 (PATH_GLOW, R4): the glow lights' sample at each of the base pass's pixels, its ray kept by a roulette on
+//     its light against the bake's (beside 2a and 2b: the pixels it writes are the base pass's alone).
 // SPDX-License-Identifier: MIT
 
 #include "probes_common.hlsli"
@@ -40,6 +42,17 @@ bool GlowLightsAt(uint2 id, uint2 rect_size) {
   if (which == 0u) return true;
   const uint2 square = id * kGlowSquares / rect_size.x;
   return which != 3u && ((square.x ^ square.y) & 1u) == which - 1u;
+}
+// A fit pixel's sample of its cell's fit (FloorFitSample's `diff` with its open share) into the cell's sums of
+// `channel` (0 the environment's, 1 the characters').
+void FloorFitAdd(uint cell, uint channel, float3 diff, float open) {
+  const int3 q = int3(round(diff * kFloorScale));
+  const uint at = FloorSumsAt(cell, channel);
+  WorkBuf.InterlockedAdd(at, asuint(q.x));
+  WorkBuf.InterlockedAdd(at + 4, asuint(q.y));
+  WorkBuf.InterlockedAdd(at + 8, asuint(q.z));
+  WorkBuf.InterlockedAdd(at + 12, 1u);
+  WorkBuf.InterlockedAdd(at + 16, uint(round(open * 256.0)));
 }
 
 #if PATH_INDIRECT_SPEC
@@ -147,6 +160,8 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   const uint idx = id.y * rect_size.x + id.x;
   const uint frame_at = 288u + n_pixels * 4u + idx * 8u;
   const uint hit_at = 288u + n_pixels * 44u + idx * 4u;
+  // R4: the glow pass's start for the pixel (floor.hlsli's GlowStartAt), none until it takes a glow sample below.
+  if (in_rect && glow_count != 0) WorkBuf.Store2(GlowStartAt(n_pixels, idx), uint2(0u, 0u));
 
   float device_z = 0.0;
   bool valid = false;
@@ -239,38 +254,46 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
     ray_origin = open_origin;
   }
   // Stage 7 item 6: the glow lights' light at the pixel, in place of the glow the ray took off a glowing prop
-  // (g_first_glow; the rough reflection the ray serves keeps it).
+  // (g_first_glow; the rough reflection the ray serves keeps it), added by the glow pass (R4, PathGlow) from the start
+  // left for it here; a fit pixel's fit is finished there, with its sample.
   const bool glow_here = GlowLightsAt(id, rect_size);
-  float3 diff_rad = (ray_rad - (glow_here ? g_first_glow : 0)) * diff_weight;
-  if (glow_here)
-    diff_rad += GlowsOverPi(s.surface, s.normal, ray_origin, trace_mask, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz,
-                            state);
+  const float3 diff_rad = (ray_rad - (glow_here ? g_first_glow : 0)) * diff_weight;
+  const bool fit_pixel = (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u);
   const float open = (diff_first_t < 0.0 || diff_first_t > kFloorOcclusion) ? diff_weight : 0.0;
 
   const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float3 irradiance = diff_rad;
+  const float4 bake = (glow_here || fit_pixel) ? EnvironmentIrradianceB[pixel] : 0;  // (the game's, until written)
+  uint fit_cell = 0xFFFFFFFFu;  // a glow pixel's fit, for the glow pass (none)
+  float3 fit_less = 0;
   if (floor_on) {
     uint cell_i;
-    if (!g_first_dynamic && kind == 0u && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) &&
-        pre_exposure > 0.0) {
-      const float4 bake = EnvironmentIrradianceB[pixel];
-      if (bake.a != 0.0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
+    if (!g_first_dynamic && kind == 0u && fit_pixel && pre_exposure > 0.0 && bake.a != 0.0 &&
+        FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
+      if (glow_here) {
+        fit_cell = cell_i;
+        fit_less = bake.rgb / pre_exposure - diff_rad;
+      } else {
         // (The one ray's difference whole where it is open: `open` is its weight, the sums' share of the floor.)
         const float3 diff = FloorFitSample(bake.rgb / pre_exposure, diff_rad, open > 0.0 ? 1.0 : 0.0);
-        if (all(isfinite(diff))) {
-          const int3 q = int3(round(diff * kFloorScale));
-          const uint at = FloorSumsAt(cell_i, 0u);
-          WorkBuf.InterlockedAdd(at, asuint(q.x));
-          WorkBuf.InterlockedAdd(at + 4, asuint(q.y));
-          WorkBuf.InterlockedAdd(at + 8, asuint(q.z));
-          WorkBuf.InterlockedAdd(at + 12, 1u);
-          WorkBuf.InterlockedAdd(at + 16, uint(round(open * 256.0)));
-        }
+        if (all(isfinite(diff))) FloorFitAdd(cell_i, 0u, diff, open);
       }
     }
     irradiance += FloorAt(world, 0u) * (open * kEnvFloorGain);
   }
   EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
+  if (glow_here) {
+    const float3 off = ray_origin - s.surface;
+    const float bake_light =
+        bake.a != 0.0 && pre_exposure > 0.0 ? min(Luminance(max(bake.rgb, 0.0)) / pre_exposure, 60000.0) : 0.0;
+    WorkBuf.Store2(GlowStartAt(n_pixels, idx), uint2(f32tof16(off.x) | (f32tof16(off.y) << 16),
+                                                     f32tof16(off.z) | ((f32tof16(bake_light) | 0x8000u) << 16)));
+    if (fit_pixel) {
+      const uint at = GlowFitAt(n_pixels, rect_size, id);
+      WorkBuf.Store4(at, uint4(asuint(fit_less), asuint(open)));
+      WorkBuf.Store(at + 16, fit_cell);
+    }
+  }
 
   if (!need_spec) {
     if (reuse_rough_spec) {
@@ -477,15 +500,7 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
     if (!g_first_dynamic && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && bake.a != 0.0 &&
         pre_exposure > 0.0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
       const float3 diff = FloorFitSample(bake.rgb / pre_exposure, diff_rad, open);
-      if (all(isfinite(diff))) {
-        const int3 q = int3(round(diff * kFloorScale));
-        const uint at = FloorSumsAt(cell_i, 1u);
-        WorkBuf.InterlockedAdd(at, asuint(q.x));
-        WorkBuf.InterlockedAdd(at + 4, asuint(q.y));
-        WorkBuf.InterlockedAdd(at + 8, asuint(q.z));
-        WorkBuf.InterlockedAdd(at + 12, 1u);
-        WorkBuf.InterlockedAdd(at + 16, uint(round(open * 256.0)));
-      }
+      if (all(isfinite(diff))) FloorFitAdd(cell_i, 1u, diff, open);
     }
     irradiance += FloorAt(world, 1u) * (open * kCharFloorGain);
   }
@@ -504,4 +519,81 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   }
 }
 
+#elif PATH_GLOW
+
+// Pass 3 (R4, docs/plan.md; stage 7 item 6): the glow lights' sample of each pixel the base pass left a start for
+// (floor.hlsli's GlowStartAt), in a pass of its own, where a ray the roulette skips saves its share of the rays' cost
+// (in the base pass a ray cost its wave's slowest lane: a roulette there saved nothing). The walk and the light's
+// direction (glow_lights.hlsli's GlowSample), then a roulette on the light that direction would bring against the
+// bake's at the pixel: kept at kGlowKeep times its share of it times the light's learned factor (its visibility to the
+// half, over inv_radius in the lamps' copy: glow::Lights::Learn; with the walk's picks a light's rays go as its
+// visibility), at least kGlowKeepLeast, and over that chance when kept. The kept sample is traced (GlowMeets); what
+// meets its light is added to the pixel's irradiance, and a fit pixel's fit (GlowFitAt) is finished with its sample,
+// whatever became of it. The counts for the learned visibility (glow::Lights::Learn) at the fit pixels: a light's
+// samples through its box, those kept and traced, those met.
+static const float kGlowKeep = 2.0, kGlowKeepLeast = 1.0 / 16;
+
+// One of a fit pixel's counts (glow_shared.h: 0 through its light's box, 1 kept and traced, 2 met), in its copy.
+void GlowSeenAdd(uint light, uint which, uint2 id) {
+  const uint copy = ((id.x >> 2) + (id.y >> 2) * 5u) % FF7RT_GLOW_SEEN_STRIPES;  // (its 4x4 block's)
+  WorkBuf.InterlockedAdd(kGlowSeenAt + 16 + (copy * FF7RT_GLOW_MAX_LIGHTS + light) * 12 + which * 4, 1u);
+}
+
+// A fit pixel's fit, finished with its glow sample's light `glow` (0: none, left out or not met).
+void GlowFitFinish(uint n_pixels, uint2 rect_size, uint2 id, float3 glow) {
+  const uint at = GlowFitAt(n_pixels, rect_size, id);
+  const uint cell = WorkBuf.Load(at + 16);
+  if (cell == 0xFFFFFFFFu) return;
+  const float4 f = asfloat(WorkBuf.Load4(at));
+  const float3 diff = FloorFitSample(f.xyz, glow, f.w > 0.0 ? 1.0 : 0.0);
+  if (all(isfinite(diff))) FloorFitAdd(cell, 0u, diff, f.w);
+}
+
+[numthreads(8, 8, 1)] void PathGlow(uint3 thread : SV_DispatchThreadID) {
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint2 id = thread.xy;
+  if (id.x >= rect_size.x || id.y >= rect_size.y) return;
+  const uint n_pixels = rect_size.x * rect_size.y;
+  const uint2 start = WorkBuf.Load2(GlowStartAt(n_pixels, id.y * rect_size.x + id.x));
+  if ((start.y >> 31) == 0) return;
+  const uint frame = rays_and_frame >> 16;
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;
+  // The pixel's point and shading normal (SurfaceRaysAt's), its rays' start and the bake's light (the base pass's).
+  const float3 surface = SurfaceAt(int2(pixel), Depth.Load(int3(pixel, 0)));
+  const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface;
+  const uint model = uint(round(GBufferB.Load(int3(pixel, 0)).a * 255)) & 15u;
+  float3 normal = model == kHair ? to_camera / max(length(to_camera), 1e-3)
+                                 : normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
+  if (dot(normal, to_camera) < 0) normal = -normal;
+  const float3 origin = surface + float3(f16tof32(start.x), f16tof32(start.x >> 16), f16tof32(start.y));
+  const float bake = f16tof32((start.y >> 16) & 0x7FFFu);
+
+  const bool fit_pixel = (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u);
+  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x61C8u)));
+  uint light;
+  float3 dir, glow;
+  float t_in, t_out;
+  bool met = false;
+  if (GlowSample(surface, normal, origin, pre, state, light, dir, t_in, t_out, glow)) {
+    if (fit_pixel) GlowSeenAdd(light, 0u, id);
+    const float shown = asfloat(LampsIn.Load(FF7RT_GLOW_LIGHTS_AT + light * 64 + 12));  // (its learned factor)
+    const float keep =
+        bake > 0.0 ? clamp(kGlowKeep * Luminance(glow) * shown / bake, kGlowKeepLeast, 1.0) : 1.0;
+    if (GlowRandom(state) < keep) {
+      glow /= keep;
+      const uint trace_mask = (samples_pitch & 0x4000000u) != 0 ? (kStatic | kDynamic) : kStatic;
+      met = GlowMeets(FF7RT_GLOW_LIGHTS_AT + light * 64, origin, dir, t_in, t_out, trace_mask);
+      if (fit_pixel) {
+        GlowSeenAdd(light, 1u, id);
+        if (met) GlowSeenAdd(light, 2u, id);
+      }
+      if (met) {
+        const float4 was = EnvironmentIrradianceB[pixel];
+        EnvironmentIrradianceB[pixel] = float4(min(was.rgb + glow * pre_exposure, 60000.0), was.a);
+      }
+    }
+  }
+  if (fit_pixel) GlowFitFinish(n_pixels, rect_size, id, met ? glow : 0);
+}
 #endif

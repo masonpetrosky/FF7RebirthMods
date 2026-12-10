@@ -13,8 +13,9 @@
 // What it shows toward a direction at cosine c to its axis: sqrt((s c)^2 + across^2 (1 - c^2)), s what it shows
 // along the axis (c >= 0) or against it (Shows): its intensity is its glow times that (cd per nit). How open a side
 // is (glow_open.hlsl) weighs only a point's pick among the lights (glow_lights.hlsli), never the light it gives.
-// Beside each light its piece's cell's box (Box): the light it gives is its section's glow where a ray toward it
-// meets that section in the box first (glow_lights.hlsli), so a prop's pieces part its surface between them.
+// Beside each light its piece's box (Box: the bounds of its surface in its cell): the light it gives is its section's
+// glow where a ray toward it meets that section in the box first, its rays drawn in the box (glow_lights.hlsli), so a
+// prop's pieces part its surface between them.
 // A point finds its light through a tree over the lights (BuildTree): it walks from the root to one light by each
 // node's bound on its light there, and traces that one (glow_lights.hlsli).
 // SPDX-License-Identifier: MIT
@@ -25,6 +26,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "glow_shared.h"
@@ -57,7 +59,8 @@ struct FindInputs {
   uint32_t alpha_records = 0, section_slots = 0, soup_triangles = 0;
 };
 
-// A piece's cell's box (world, cm; glow_shared.h's): a hit on its section is its light where it is in the box.
+// A piece's box (world, cm; glow_shared.h's): the bounds of its surface in its cell, a margin out; a hit on its
+// section is its light where it is in the box.
 struct Box {
   float low[3] = {};
   uint32_t spare = 0;
@@ -80,7 +83,7 @@ struct Piece {
   uint32_t found;             // its prop's index in the find's found list
   float open[3] = {1, 1, 1};  // how open it is along its axis, against it, across it (glow_open.hlsl)
   uint32_t spare = 0;
-  Box box;  // its cell's
+  Box box;  // its surface's in its cell
 };
 static_assert(sizeof(Piece) == FF7RT_GLOW_PIECE_BYTES, "glow_shared.h's piece");
 
@@ -126,6 +129,28 @@ bool ReadPieces(bool latest, std::vector<Piece>* out, uint32_t* found = nullptr,
 // Tests: the work buffer (glow_shared.h; COMMON between finds).
 ID3D12Resource* WorkBuffer();
 
+// R4 (docs/plan.md): what the pixel pass's glow samples met in a frame (glow_shared.h, FF7RT_GLOW_SEEN_BYTES): for
+// each light given, by its index, the samples that picked it, those whose direction met its box over the horizon and
+// those that met it, at a sixteenth of the base pass's pixels (its copies summed).
+struct SeenCounts {
+  uint32_t picks = 0, through = 0, met = 0;
+};
+struct SeenRecord {
+  uint32_t frame = 0;              // the frame's low 16 bits
+  uint32_t lights = 0;             // the glow lights given in it
+  uint64_t generation = 0;         // their list's (Lights::generation)
+  std::vector<SeenCounts> counts;  // `lights` of them
+};
+// The counts at `at` in `work` (the pixel pass's work buffer, probes::FloorBuffer at probes::GlowSeenAt: from
+// UNORDERED_ACCESS, where the pass promoted it, and back) into the next slot of a readback ring of kSeenSlots, with
+// `frame` and the given list's `generation`.
+constexpr uint32_t kSeenSlots = 8;
+void RecordSeen(ID3D12GraphicsCommandList* list, ID3D12Resource* work, uint64_t at, uint32_t frame,
+                uint64_t generation);
+// The newest record the GPU has finished (its stamp, PixelBegin's, the frame recorded) and none newer read yet (the
+// tests', the GPU idle: the last recorded); false when there is none. The GPU may run kSeenSlots - 1 records behind.
+bool ReadSeen(SeenRecord* out);
+
 // --- glow_lights.cpp (the CPU's, no device) ---
 
 // The most a piece shows any way (cm^2).
@@ -147,11 +172,16 @@ struct TreeStats {
 
 // The tree over `count` glow lights (the form above; at most kMaxGiven): glow_shared.h's nodes, appended to `out`.
 // A light's bound: its sphere; its light, its glow's luminance times the most it shows any way times its most open
-// side's openness (at least 1/16); its cone, the directions its faces show (Shows: along its axis alone, a flat one;
-// also across it, the half sphere; also against it, two-sided where flat, else every way). A node's: the sphere round
-// its children's, the sum of their light, the cone round theirs. Split at the median of the longest side of its
-// lights' centres.
-void BuildTree(const lamps::Lamp* lights, uint32_t count, std::vector<uint8_t>* out, TreeStats* stats = nullptr);
+// side's openness (at least 1/16), times `scale`'s (R4's learned visibility, Lights::Learn; none: 1); its cone, the
+// directions its faces show (Shows: along its axis alone, a flat one; also across it, the half sphere; also against
+// it, two-sided where flat, else every way). A node's: the sphere round its children's, the sum of their light, the
+// cone round theirs. Split at the median of the longest side of its lights' centres (its shape owes nothing to the
+// light).
+void BuildTree(const lamps::Lamp* lights, uint32_t count, std::vector<uint8_t>* out, TreeStats* stats = nullptr,
+               const float* scale = nullptr);
+// R4: `tree`'s (BuildTree's over these lights, alone in it) nodes' light anew with `scale`: its leaves' as BuildTree
+// makes them, each node's the sum of its children's (a node's children come after it).
+void RefitTree(const lamps::Lamp* lights, uint32_t count, const float* scale, std::vector<uint8_t>* tree);
 
 // The kept list's settings for the glowing props (lamps::Settings::follow): kept 300 s as the lamps are; one found
 // in two reads in a row before it is given; never dropped for being in view and not found (the game culls a prop
@@ -200,7 +230,67 @@ class Lights {
   }
   void Clear();
 
+  // R4 (docs/plan.md): the walk learns which lights show. Each update makes a generation of the given list (a
+  // SeenRecord's indices are its generation's). Learn takes a frame's counts (ReadSeen's): each light, known by its
+  // key and position (within kSeenNear cm), keeps running sums of its samples through its box and of those that met it
+  // (the record's added to `keep` of the last); its prop's visibility is (its pieces' met + prior) / (their through +
+  // prior), and its own (met + prior x its prop's) / (through + prior): a piece seen little takes its prop's (session
+  // 111: the deck's discs, 90 pieces, each held near 2 / its through by a prior of 1). Its light in the tree is times
+  // its visibility to the `power`, at least `floor` (a hidden light stays sampled enough to be learned again when it
+  // shows); the tree's light refitted (RefitTree). False where the record's generation is not kept (kGenerations).
+  // The power a half (session 111): PathGlow's roulette takes the factor again (its keep), so a light's rays go as
+  // its visibility.
+  // Forget (a camera cut): nothing learned (today's tree until the next count), the records before it dropped.
+  struct Learning {
+    float floor = 1.0f / 256;
+    float power = 0.5f;
+    float prior = 2;
+    float keep = 0.5f;
+  };
+  static constexpr uint32_t kGenerations = 8;
+  static constexpr float kSeenNear = 5;
+  static constexpr uint64_t kSeenForget = 64;  // a light not given for this many generations is let go
+  uint64_t generation() const { return generation_; }
+  bool Learn(const SeenRecord& record);
+  void Forget();
+  void SetLearning(const Learning& learning) { learning_ = learning; }
+  // Each given light's factor in the tree (1 where nothing is learned).
+  const std::vector<float>& given_scale() const { return given_scale_; }
+  // The last record learned: its picks' share on lights it left under 1% visible (the floor's), the least factor of a
+  // light met a quarter of the time or more in it (through 64 times or more; 1 none), and the lights it counted.
+  struct SeenStats {
+    uint64_t records = 0, dropped = 0;
+    double hidden_picks = 0;
+    uint64_t picks = 0, through = 0, met = 0;  // the last record's sums
+    float least_shown = 1;
+    uint32_t lights = 0;
+  };
+  const SeenStats& seen_stats() const { return seen_stats_; }
+
  private:
+  struct Seen {
+    uint32_t key = 0;  // 0: free
+    float position[3] = {};
+    double through = 0, met = 0;
+    uint64_t given = 0;  // the last generation that gave it
+  };
+  void AssignSeen();                  // a generation of the given list, each light's Seen
+  void Rescale();                     // given_scale_ from the running sums, by prop
+  std::vector<uint32_t> given_prop_;  // each given light's prop (its run of the list: Update's order)
+  std::vector<Seen> seen_;
+  std::vector<uint32_t> seen_free_;
+  std::unordered_map<uint32_t, std::vector<uint32_t>> seen_by_key_;
+  std::vector<uint32_t> given_seen_;  // each given light's in seen_
+  std::vector<float> given_scale_;
+  struct Generation {
+    uint64_t number = 0;
+    std::vector<uint32_t> seen;
+  };
+  Generation generations_[kGenerations];
+  uint64_t generation_ = 0;
+  Learning learning_;
+  SeenStats seen_stats_;
+
   struct Set {
     float glow[3] = {};
     double light = 0;                 // its lights' light (BuildTree's leaves', summed)

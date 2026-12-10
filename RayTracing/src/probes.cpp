@@ -14,6 +14,7 @@
 #include "kBounceEmissive.h"
 #include "kBounceList.h"
 #include "kBounceUpdate.h"
+#include "kPathGlow.h"
 #include "kPathIndirectBase.h"
 #include "kPathIndirectChar.h"
 #include "kPathIndirectSpec.h"
@@ -100,6 +101,7 @@ ID3D12PipelineState* g_pixel_extra1 = nullptr;
 ID3D12PipelineState* g_path_base = nullptr;  // Software-SER pass 1: full-res SHaRC diffuse + 2-queue compact
 ID3D12PipelineState* g_path_spec = nullptr;  // Software-SER pass 2a: compacted direct-lit glossy/mirror specular
 ID3D12PipelineState* g_path_char = nullptr;  // Software-SER pass 2b: compacted characters (2 diff + 1-2 spec)
+ID3D12PipelineState* g_path_glow = nullptr;  // pass 3 (R4): the glow lights' samples (PathGlow), a pixel a lane
 ID3D12PipelineState* g_pixel_tag = nullptr;  // tests only (RecordPixelTag)
 // The bake's floor (the RR form's PixelLight fits it, probes.hlsl FloorUpdate keeps it; floor.hlsli) and its buffer:
 // 16 bytes, a cell 48 bytes and 64 bytes of sums (floor.hlsli's), kFloorCells of them, followed by the compacted list.
@@ -116,6 +118,8 @@ constexpr uint64_t kFloorRetireTicks = 32;
 uint64_t g_floor_pixels = 0;
 bool g_floor_fresh = false;  // made and not yet zeroed by an update
 constexpr uint64_t kFloorBytes = 16 + uint64_t{kFloorCells} * (48 + 64);
+// floor.hlsli's: the lists' counts (16 bytes), the glow samples' counts (R4), the lists.
+constexpr uint64_t kGlowSeenOffset = kFloorBytes + 16, kPixelListOffset = kGlowSeenOffset + FF7RT_GLOW_SEEN_BYTES;
 
 void DrainRetiredFloorsLocked() {
   size_t keep = 0;
@@ -153,6 +157,7 @@ uint64_t g_lamps_pending[kLampSlots] = {};  // the bytes UploadLamps wrote into 
 std::vector<uint8_t> g_grid;                // UploadLamps's grid, built here first
 uint32_t g_constants_next = 0;
 D3D12_GPU_VIRTUAL_ADDRESS g_constants_last = 0;  // the last update's constants (the blend's and the sampling's)
+uint32_t g_glow_count_last = 0;                  // their glow lights (the glow pass runs where there are some)
 D3D12_GPU_VIRTUAL_ADDRESS g_lamps_last = 0;      // ... and its lamps (lamps::Upload's; 0: none)
 uint32_t g_lamps_count_last = 0;
 uint32_t g_updated_last = 0, g_rays_last = 0;  // the last update's probes and rays a probe (the blend's)
@@ -311,7 +316,10 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
                                       "path-traced indirect direct-lit glossy/mirror specular", error);
   g_path_char = compute::MakePipeline(device, g_root, kPathIndirectChar, sizeof(kPathIndirectChar),
                                       "path-traced indirect characters", error);
-  if (g_path_base == nullptr || g_path_spec == nullptr || g_path_char == nullptr) return false;
+  g_path_glow =
+      compute::MakePipeline(device, g_root, kPathGlow, sizeof(kPathGlow), "path-traced glow lights' samples", error);
+  if (g_path_base == nullptr || g_path_spec == nullptr || g_path_char == nullptr || g_path_glow == nullptr)
+    return false;
   g_max_updated = max_updated;
   g_max_rays = std::min(max_rays, kMaxRays);
   const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -369,6 +377,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_lamps_next = 0;
   g_constants_next = 0;
   g_constants_last = 0;
+  g_glow_count_last = 0;
   g_lamps_last = 0;
   g_lamps_count_last = 0;
   g_updated_last = g_rays_last = 0;
@@ -395,13 +404,14 @@ void Shutdown() {
                       static_cast<IUnknown*>(g_pixel_begin),  static_cast<IUnknown*>(g_pixel_extra),
                       static_cast<IUnknown*>(g_pixel_extra1), static_cast<IUnknown*>(g_path_base),
                       static_cast<IUnknown*>(g_path_spec),    static_cast<IUnknown*>(g_path_char),
-                      static_cast<IUnknown*>(g_root),         static_cast<IUnknown*>(g_rays),
-                      static_cast<IUnknown*>(g_irradiance),   static_cast<IUnknown*>(g_distance),
-                      static_cast<IUnknown*>(g_state),        static_cast<IUnknown*>(g_constants),
-                      static_cast<IUnknown*>(g_lamps),        static_cast<IUnknown*>(g_lamps_video)})
+                      static_cast<IUnknown*>(g_path_glow),    static_cast<IUnknown*>(g_root),
+                      static_cast<IUnknown*>(g_rays),         static_cast<IUnknown*>(g_irradiance),
+                      static_cast<IUnknown*>(g_distance),     static_cast<IUnknown*>(g_state),
+                      static_cast<IUnknown*>(g_constants),    static_cast<IUnknown*>(g_lamps),
+                      static_cast<IUnknown*>(g_lamps_video)})
     compute::Release(p);
   g_trace = g_blend = g_sample = g_sample_accumulate = g_pixel = g_pixel_accumulate = g_pixel1 = g_pixel1_accumulate =
-      g_pixel_begin = g_pixel_extra = g_pixel_extra1 = g_path_base = g_path_spec = g_path_char = nullptr;
+      g_pixel_begin = g_pixel_extra = g_pixel_extra1 = g_path_base = g_path_spec = g_path_char = g_path_glow = nullptr;
   compute::Release(g_pixel_tag);
   g_pixel_tag = nullptr;
   for (IUnknown* p : {static_cast<IUnknown*>(g_floor_update), static_cast<IUnknown*>(g_floor)}) compute::Release(p);
@@ -435,7 +445,8 @@ void LightChanged() {
 
 D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid, lamps::GridStats* stats,
                                       const lamps::Lamp* glow, uint32_t glow_count, const void* glow_boxes,
-                                      const std::vector<uint8_t>* glow_tree, uint32_t* glow_written) {
+                                      const std::vector<uint8_t>* glow_tree, uint32_t* glow_written,
+                                      const float* glow_scale) {
   if (glow_written != nullptr) *glow_written = 0;
   if (lamps == nullptr) count = 0;
   // (A tree over other lights than these, or more than the slot holds: none given.)
@@ -460,6 +471,10 @@ D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, 
   if (glow_count != 0) {
     memcpy(at + FF7RT_GLOW_BOXES_AT, glow_boxes, size_t{glow_count} * FF7RT_GLOW_BOX_BYTES);
     memcpy(at + FF7RT_GLOW_LIGHTS_AT, glow, glow_count * sizeof(lamps::Lamp));
+    for (uint32_t i = 0; i < glow_count; ++i) {  // (the learned factor over the reach: glow_shared.h)
+      const float scale = glow_scale != nullptr ? glow_scale[i] : 1.0f;
+      memcpy(at + FF7RT_GLOW_LIGHTS_AT + i * sizeof(lamps::Lamp) + offsetof(lamps::Lamp, inv_radius), &scale, 4);
+    }
     memcpy(at + FF7RT_GLOW_LIGHTS_AT + glow_count * sizeof(lamps::Lamp), glow_tree->data(), glow_tree->size());
     written = FF7RT_GLOW_LIGHTS_AT + glow_count * sizeof(lamps::Lamp) + glow_tree->size();
     if (glow_written != nullptr) *glow_written = glow_count;
@@ -602,6 +617,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   g_constants_next = (g_constants_next + 1) % kConstantSlots;
   memcpy(g_constants_mapped + uint64_t{slot} * 256, &k, sizeof(k));
   g_constants_last = g_constants->GetGPUVirtualAddress() + uint64_t{slot} * 256;
+  g_glow_count_last = k.glow_count;
   g_updated_last = k.updated;
   g_rays_last = k.rays;
   if (k.updated == 0 || k.rays == 0) return;
@@ -719,7 +735,7 @@ void MakeFloor(ID3D12GraphicsCommandList* list, uint64_t pixels = 0) {
   if (g_floor == nullptr || pixels > g_floor_pixels) {
     ID3D12Device* device = nullptr;
     if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) return;
-    const uint64_t bytes = kFloorBytes + 16 + want * 4;
+    const uint64_t bytes = kPixelListOffset + want * 4;
     ID3D12Resource* made = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, bytes,
                                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     device->Release();
@@ -798,17 +814,19 @@ uint32_t SubsurfaceRaysShift(uint32_t since_cut, uint32_t quality, uint32_t test
   return always + (since_cut == 0 ? 2u : since_cut == 1 ? 1u : 0u);
 }
 
-void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t /*hits*/,
+bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t /*hits*/,
                         D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool with_floor, bool contact, bool emissive,
                         uint32_t emissive_k, bool sky_to_composite, uint32_t quality, uint32_t test_bits,
                         uint32_t since_cut) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0 || reflect_buffer == 0)
-    return;
+    return false;
   const uint64_t pixels = uint64_t{in.width} * in.height;
   // Two non-overlapping worklists in g_floor: [0..pixels) = all glossy/metal specular (env + char);
-  // [pixels..2*pixels) = character diffuse (100% disjoint writes, zero collision even at 100% overlap).
-  MakeFloor(list, pixels * 2);
-  if (g_floor == nullptr) return;
+  // [pixels..2*pixels) = character diffuse (100% disjoint writes, zero collision even at 100% overlap); then the glow
+  // pass's starts (2 words a pixel) and fits (5 words a 4x4 block: floor.hlsli's GlowStartAt, GlowFitAt).
+  const uint64_t blocks = uint64_t{(in.width + 3) / 4} * ((in.height + 3) / 4);
+  MakeFloor(list, pixels * 4 + blocks * 5);
+  if (g_floor == nullptr) return false;
   gi::LightInputs p = in;
   const uint32_t ek = emissive_k >= 63u ? 31u : std::min(emissive_k, 30u);
   p.rays = 1u | ((quality & 3u) << 4) | (ek << 8) | (sky_to_composite ? 0x2000u : 0u) | (emissive ? 0x4000u : 0u) |
@@ -832,7 +850,20 @@ void RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   list->Dispatch(gx, gy, 1);
   list->SetPipelineState(g_path_char);
   list->Dispatch(gx, gy, 1);
+  if (g_glow_count_last != 0) {  // (the base pass left the starts: none where the constants give no glow lights)
+    list->SetPipelineState(g_path_glow);
+    list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+  }
   compute::UavBarrier(list);
+  return true;
+}
+
+uint64_t GlowSeenAt() {
+  return kGlowSeenOffset;
+}
+
+void UseLamps(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS lamps) {
+  g_lamps_last = lamps != 0 ? CopiedLamps(list, lamps) : 0;
 }
 
 ID3D12Resource* FloorBuffer() {

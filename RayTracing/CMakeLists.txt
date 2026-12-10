@@ -230,6 +230,7 @@ shader(kBounceEmissive probes.hlsl cs_6_5 BounceInjectEmissive BOUNCE_EMISSIVE=1
 shader(kPathIndirectBase path_indirect.hlsl cs_6_5 PathIndirectBase PATH_INDIRECT_BASE=1 NO_REACH=1)
 shader(kPathIndirectSpec path_indirect.hlsl cs_6_5 PathIndirectSpec PATH_INDIRECT_SPEC=1 NO_REACH=1)
 shader(kPathIndirectChar path_indirect.hlsl cs_6_5 PathIndirectChar PATH_INDIRECT_CHAR=1 GATHER_HITS=1)
+shader(kPathGlow path_indirect.hlsl cs_6_5 PathGlow PATH_GLOW=1 NO_REACH=1)  # R4: the glow samples' pass
 # Stage 7 item 6: light from what glows (src/glow.hlsl: the glowing props of a frame's scene found, cut into pieces).
 shader(kGlowClear glow.hlsl cs_6_0 Clear)
 shader(kGlowFind glow.hlsl cs_6_0 GlowFind)

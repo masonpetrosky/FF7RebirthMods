@@ -36,6 +36,13 @@ uint32_t g_stamps[kReadbackSlots] = {};  // each slot's find's stamp
 FindView g_views[kReadbackSlots];        // ... and its view
 uint64_t g_finds = 0;                    // finds recorded since Initialize
 uint64_t g_read = 0;                     // finds read (not `latest`): the next to read
+// R4: the pixel pass's glow counts' ring (RecordSeen), kSeenSlots of FF7RT_GLOW_SEEN_BYTES, mapped for good.
+ID3D12Resource* g_seen = nullptr;
+const uint8_t* g_seen_mapped = nullptr;
+uint32_t g_seen_frames[kSeenSlots] = {};
+uint64_t g_seen_generations[kSeenSlots] = {};
+uint64_t g_seen_records = 0;  // recorded since Initialize
+uint64_t g_seen_read = 0;     // records up to this one read or passed
 
 }  // namespace
 
@@ -70,6 +77,18 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   memset(g_stamps, 0, sizeof(g_stamps));
   g_finds = 0;
   g_read = 0;
+  g_seen = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, uint64_t{kSeenSlots} * FF7RT_GLOW_SEEN_BYTES,
+                               D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+  void* seen_mapped = nullptr;
+  if (g_seen == nullptr || FAILED(g_seen->Map(0, nullptr, &seen_mapped)) || seen_mapped == nullptr) {
+    *error = "the glow lights' counts' readback was not made";
+    return false;
+  }
+  g_seen_mapped = static_cast<const uint8_t*>(seen_mapped);
+  memset(g_seen_frames, 0, sizeof(g_seen_frames));
+  g_seen_records = 0;
+  g_seen_read = 0;
+  g_seen->SetName(L"FF7RT glow counts readback");
   g_work->SetName(L"FF7RT glow find");
   g_readback->SetName(L"FF7RT glow readback");
   return true;
@@ -81,15 +100,22 @@ void Shutdown() {
     g_readback->Unmap(0, &none);
   }
   g_mapped = nullptr;
+  if (g_seen != nullptr && g_seen_mapped != nullptr) {
+    const D3D12_RANGE none = {0, 0};
+    g_seen->Unmap(0, &none);
+  }
+  g_seen_mapped = nullptr;
   for (IUnknown* p : {static_cast<IUnknown*>(g_root), static_cast<IUnknown*>(g_clear), static_cast<IUnknown*>(g_find),
                       static_cast<IUnknown*>(g_pieces), static_cast<IUnknown*>(g_open), static_cast<IUnknown*>(g_work),
-                      static_cast<IUnknown*>(g_readback)})
+                      static_cast<IUnknown*>(g_readback), static_cast<IUnknown*>(g_seen)})
     compute::Release(p);
   g_root = nullptr;
   g_clear = g_find = g_pieces = g_open = nullptr;
-  g_work = g_readback = nullptr;
+  g_work = g_readback = g_seen = nullptr;
   g_finds = 0;
   g_read = 0;
+  g_seen_records = 0;
+  g_seen_read = 0;
 }
 
 bool ready() {
@@ -187,6 +213,50 @@ bool ReadPieces(bool latest, std::vector<Piece>* out, uint32_t* found, uint32_t*
   if (made != nullptr) *made = header[2];
   if (view != nullptr) *view = g_views[slot];
   return true;
+}
+
+void RecordSeen(ID3D12GraphicsCommandList* list, ID3D12Resource* work, uint64_t at, uint32_t frame,
+                uint64_t generation) {
+  if (g_seen_mapped == nullptr || work == nullptr) return;
+  const uint32_t slot = static_cast<uint32_t>(g_seen_records % kSeenSlots);
+  compute::Transition(list, work, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  list->CopyBufferRegion(g_seen, uint64_t{slot} * FF7RT_GLOW_SEEN_BYTES, work, at, FF7RT_GLOW_SEEN_BYTES);
+  compute::Transition(list, work, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  g_seen_frames[slot] = frame & 0xFFFFu;
+  g_seen_generations[slot] = generation;
+  ++g_seen_records;
+}
+
+bool ReadSeen(SeenRecord* out) {
+  if (g_seen_mapped == nullptr) return false;
+  // From the newest recorded down to the oldest whose slot is not yet taken again (a slot holds its record until the
+  // one kSeenSlots on is recorded, on this thread): the first whose stamp is its frame's is done on the GPU (a read in
+  // the copy's midst mixes two frames' counts: harmless to running sums).
+  for (uint64_t r = g_seen_records; r > g_seen_read && r + kSeenSlots > g_seen_records; --r) {
+    const uint32_t slot = static_cast<uint32_t>((r - 1) % kSeenSlots);
+    const uint8_t* bytes = g_seen_mapped + uint64_t{slot} * FF7RT_GLOW_SEEN_BYTES;
+    uint32_t header[2];
+    memcpy(header, bytes, sizeof(header));
+    if (header[0] != (0x10000u | g_seen_frames[slot])) continue;
+    out->frame = g_seen_frames[slot];
+    out->generation = g_seen_generations[slot];
+    out->lights = std::min<uint32_t>(header[1], FF7RT_GLOW_MAX_LIGHTS);
+    out->counts.assign(out->lights, SeenCounts{});
+    static_assert(sizeof(SeenCounts) == 12, "glow_shared.h's counts");
+    for (uint32_t copy = 0; copy < FF7RT_GLOW_SEEN_STRIPES; ++copy) {  // (summed: glow_shared.h's copies)
+      const uint8_t* from = bytes + 16 + size_t{copy} * FF7RT_GLOW_MAX_LIGHTS * sizeof(SeenCounts);
+      for (uint32_t i = 0; i < out->lights; ++i) {
+        SeenCounts c;
+        memcpy(&c, from + size_t{i} * sizeof(SeenCounts), sizeof(c));
+        out->counts[i].picks += c.picks;
+        out->counts[i].through += c.through;
+        out->counts[i].met += c.met;
+      }
+    }
+    g_seen_read = r;
+    return true;
+  }
+  return false;
 }
 
 }  // namespace ff7rt::glow

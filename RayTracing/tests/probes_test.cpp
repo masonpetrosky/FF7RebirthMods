@@ -271,6 +271,13 @@ int main(int argc, char** argv) {
   // and the control without them against the references with and without what glows, and their cost
   // (probes_pt_reference_test.cpp; tools/run_tests.sh's pt_glow).
   bool glow_only = false;
+  // --no-glow-learning (with the glow lights): their tree as before R4, nothing learned between the frames;
+  // --glow-learn-floor <f> and --glow-learn-power <p>: the learning's least factor and power (glow::Lights::Learning).
+  bool no_glow_learning = false;
+  float glow_learn_floor = ff7rt::glow::Lights::Learning{}.floor,
+        glow_learn_power = ff7rt::glow::Lights::Learning{}.power;
+  // --pt-seed <n>: the suite's runs from n frames later (another seed for their random numbers: the glow's bias).
+  uint32_t pt_seed = 0;
   // --floor N: the bake's level, our shape (docs/plan.md, stage 6): the RR form's light into B after SampleGI, without
   // and with the bake's floor (probes::RecordFloor), over N frames (the first 64 the floor settling); the mean B
   // against the bake per 64 px tile, and the floor's cells (smooth: the change to a neighbour against its level).
@@ -407,6 +414,12 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--glow-census") glow = glow_census = true;
     if (std::string(argv[i]) == "--no-glow-lights") no_glow_lights = true;
     if (std::string(argv[i]) == "--glow-only") glow = glow_only = true;
+    if (std::string(argv[i]) == "--no-glow-learning") no_glow_learning = true;
+    if (std::string(argv[i]) == "--glow-learn-floor" && i + 1 < argc)
+      glow_learn_floor = static_cast<float>(std::atof(argv[++i]));
+    if (std::string(argv[i]) == "--glow-learn-power" && i + 1 < argc)
+      glow_learn_power = static_cast<float>(std::atof(argv[++i]));
+    if (std::string(argv[i]) == "--pt-seed" && i + 1 < argc) pt_seed = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--floor-details") floor_details |= 1;
     // The RR form's first hop meeting the characters and props too (RecordPixelLight's details bit 26).
     if (std::string(argv[i]) == "--floor-first-dynamic") floor_first_dynamic = 1u << 26;
@@ -605,6 +618,7 @@ int main(int argc, char** argv) {
   D3D12_GPU_VIRTUAL_ADDRESS gbuffer_c_address = 0, e_table_address = 0;
   uint32_t lamp_count = 0, ref_lamp_count = 0;
   uint32_t glow_count = 0;  // stage 7 item 6: the glow lights after the lamps in lamp_address's slot (--glow)
+  ff7rt::probes_test::GlowLearning glow_learning;  // R4: their learning between frames (GiveGlowLights' lights)
   // The lamps of a folder of tools/rdc_lights.py's: every light draw's that makes a lamp, once (the translucency
   // volume's draws repeat the radial draws' lights; the sun's makes none).
   const auto load_lamps = [](const std::string& dir) {
@@ -783,6 +797,7 @@ int main(int argc, char** argv) {
                         static_cast<IUnknown*>(above_pso), static_cast<IUnknown*>(test_root)})
       r->Release();
     ff7rt::probes::Shutdown();
+    ff7rt::glow::Shutdown();
     ff7rt::gi::Shutdown();
     ff7rt::scene_fit::Shutdown();
     scene.kalm.manager.Shutdown();
@@ -1451,8 +1466,15 @@ int main(int argc, char** argv) {
       // Stage 7 item 6: ours with the glow lights (the lamps' slot given again with them after the lamps), one
       // update of the probes to take them (with --no-glow-lights too: the same probes in both).
       if (!no_glow_lights) {
-        lamp_address =
-            ff7rt::probes_test::GiveGlowLights(gpu, scene, check, in, view, camera, day_lamps, &glow_count, !gbv);
+        glow_learning.address = &lamp_address;
+        glow_learning.count = &glow_count;
+        glow_learning.on = !no_glow_learning;
+        ff7rt::glow::Lights::Learning learn;
+        learn.floor = glow_learn_floor;
+        learn.power = glow_learn_power;
+        glow_learning.lights.SetLearning(learn);
+        lamp_address = ff7rt::probes_test::GiveGlowLights(gpu, scene, check, in, view, camera, day_lamps, &glow_count,
+                                                          !gbv, &glow_learning);
         lamp_count = lamp_address != 0 ? static_cast<uint32_t>(day_lamps.size()) : 0u;
         ref_lamp_address = lamp_address;
         ref_lamp_count = lamp_count;
@@ -1846,6 +1868,8 @@ int main(int argc, char** argv) {
   ctx.ref_plain = std::move(ref_plain);
   ctx.glow_lights = glow_count != 0;
   ctx.glow_only = glow_only;
+  ctx.glow_learning = glow_count != 0 ? &glow_learning : nullptr;
+  ctx.pt_seed = pt_seed;
   const uint32_t glow_given = glow_count;
   ctx.give_glow = [&, glow_given](bool on) {
     glow_count = on ? glow_given : 0u;

@@ -17,6 +17,7 @@
 #include "ao_trace.hpp"
 #include "gi.hpp"
 #include "gi_scene.hpp"
+#include "glow.hpp"
 #include "lamps.hpp"
 #include "probes.hpp"
 
@@ -176,6 +177,28 @@ struct Context {
   // Check 4: an update of the probes with the glow lights (true) or without them (their count 0), the passes after it
   // reading its constants.
   std::function<void(bool)> give_glow;
+  // R4: the glow lights' learning between the frames (GlowLearning; null: none given), and --pt-seed's offset to the
+  // first frame of the suite's runs (another seed for their random numbers).
+  struct GlowLearning* glow_learning = nullptr;
+  uint32_t pt_seed = 0;
+};
+
+// R4 (docs/plan.md, tests): the glow lights' learning between frames as the add-on runs it (glow::Lights::Learn):
+// Before in a frame's list ahead of its pixel pass (a probes block: the last learned tree's slot for the passes
+// after), After behind it (its counts copied: glow::RecordSeen), Learn with the GPU idle after the frame's list (the
+// counts read and learned, the lights given again with the tree refitted: probes::UploadLamps, *address kept to it
+// for the probes' updates). Nothing while *count (the glow lights the probes' constants give) is 0 or `on` is false
+// (--no-glow-learning: the tree as before R4).
+struct GlowLearning {
+  ff7rt::glow::Lights lights;
+  std::vector<ff7rt::lamps::Lamp> lamps;  // before them in the slot
+  D3D12_GPU_VIRTUAL_ADDRESS* address = nullptr;
+  const uint32_t* count = nullptr;
+  D3D12_GPU_VIRTUAL_ADDRESS fresh = 0;  // uploaded since the last Before
+  bool on = true;
+  void Before(ID3D12GraphicsCommandList* list);
+  void After(ID3D12GraphicsCommandList* list, uint32_t frame);
+  void Learn();
 };
 
 // Split modules (linked into probes_test.exe).
@@ -197,10 +220,11 @@ void GlowCensus(ff7rt::test::Gpu& gpu, ff7rt::test::GiScene& scene, ff7rt::test:
 // confirmed at the second and faded in by the third), uploaded after `lamps` (probes::UploadLamps). Returns the
 // slot (0: none), the glow lights in it in *glow_count. Check 4: the find's GPU time and the kept list's and its
 // grid's CPU time, judged with `judge_time` (not under GPU-based validation).
+// `learning`: its lights and lamps kept there (R4's learning between the frames).
 D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiScene& scene, ff7rt::test::Checks& check,
                                          const ff7rt::gi::LightInputs& in, const std::vector<uint8_t>& view,
                                          const float camera[3], const std::vector<ff7rt::lamps::Lamp>& lamps,
-                                         uint32_t* glow_count, bool judge_time);
+                                         uint32_t* glow_count, bool judge_time, GlowLearning* learning);
 void RunProbesPtReference(Context& ctx);
 // The game's specular factor at the reference's pixels (tests/gi_reference.hlsl, Factor: float4 a reference pixel,
 // the factor and the roughness), what the composite multiplies R by; empty, and a failed check, without its pipeline
