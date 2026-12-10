@@ -1086,6 +1086,12 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       snprintf(line, sizeof(line), " A spike of %.1f ms (median %.1f) %.1f s ago: ", s.ms, s.median, clock - s.at);
       text += line + work(s.values) + ".";
     }
+    if (w.presents != 0 && !w.slowest_late) {
+      const ff7rt::FrameSpikes::Spike& s = w.slowest_present;
+      snprintf(line, sizeof(line), " The slowest present, no spike: %.1f ms (median %.1f) %.1f s ago: ", s.ms, s.median,
+               clock - s.at);
+      text += line + work(s.values) + ".";
+    }
     g_part.Log(reshade::log::level::info, text);
   }
   if (g_manager_ready) {

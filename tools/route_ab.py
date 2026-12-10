@@ -1,7 +1,7 @@
 """Arms of one scripted route compared, run by turns:
 
     route_ab.py OUT_DIR --arm NAME[:CHANGE+CHANGE...] [--arm ...] [--runs 3] [--first 1] [--route R] [--settle 45]
-                        [--watch] [--film FOLDER [--film-every 2] [--film-scale 2]] [--dry-run]
+                        [--watch] [--film FOLDER [--film-every 2] [--film-scale 2]] [--no-monitor] [--dry-run]
     route_ab.py OUT_DIR --report [NAME...]
     route_ab.py OUT_DIR --restore
 
@@ -37,7 +37,10 @@ The table, per run and per arm (mean, least..most): the median frame; frames ove
 (count, the excess in ms) - stalls, compared in ms; frames of 1.35..2x and of 2x the median or more (count) - jitter,
 compared as shares of the median, since a longer frame carries the same share as more milliseconds; the slowest
 frame. Then each run's frames of 10 ms or more over its median: when in the route, how long, the GPU's busy time.
-A run PresentMon recorded nothing of (no monitor on: perf_session.monitor_on) is listed by the ray tracing's own "Frame
+A timing batch needs a monitor on (PresentMon sees no present without one): without one it refuses to start unless
+--no-monitor (2026-12-10: the fourth batch in four days timed with nobody at the PC and the monitor off), and a run
+that began without one says so. A run PresentMon recorded nothing of (no monitor on: perf_session.monitor_on) is
+listed by the ray tracing's own "Frame
 spikes" log lines instead: its presents from up to ten seconds before the route to its end, their mean, those later
 than 1.6x the median of the 31 before them and 3 ms more, their time over those medians, the slowest.
 """
@@ -55,7 +58,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import frame_spikes
 from installed_ini import RAY_TRACING
-from perf_session import GAME, GAME_DIR, game_running
+from perf_session import GAME, GAME_DIR, game_running, monitor_on
 from route_session import load_frames, parse_route
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
@@ -430,6 +433,9 @@ def main():
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--restore", action="store_true", help="undo what a killed batch left changed")
     parser.add_argument("--dry-run", action="store_true", help="check the arms and print the plan")
+    parser.add_argument(
+        "--no-monitor", action="store_true", help="time the runs by the add-on's own lines when no monitor is on"
+    )
     args = parser.parse_args()
     args.out_dir = os.path.abspath(args.out_dir)
     if args.report:
@@ -467,8 +473,10 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
     if args.film:
         os.makedirs(args.film, exist_ok=True)
+    if not args.film and not args.no_monitor and not monitor_on():
+        sys.exit("no monitor is on: PresentMon would record nothing (switch one on, or --no-monitor): nothing done")
     for i, (name, changes, k) in enumerate(plan):
-        print(f"== {name}-{k} {now()}", flush=True)
+        print(f"== {name}-{k} {now()}" + ("" if monitor_on() else " (no monitor on)"), flush=True)
         if not run_once(name, changes, os.path.join(args.out_dir, f"{name}-{k}"), args):
             sys.exit(f"stopped at {name}-{k}")
         if i + 1 < len(plan):

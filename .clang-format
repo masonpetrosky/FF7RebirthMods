@@ -9,3 +9,23 @@ AllowShortLoopsOnASingleLine: true
 AllowShortFunctionsOnASingleLine: Inline
 DerivePointerAlignment: false
 SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+IncludeCategories:
+  # <windows.h> first among the C headers: the other Windows headers need its types (dbghelp.h, psapi.h, ...).
+  # Google's sorting put dbghelp.h above it in tools/cpu_sampler.cpp on 2026-12-09, which then no longer compiled.
+  # (A SortPriority of 0 reads as unset: the Priority then sorts.)
+  - Regex: '^<windows\.h>$'
+    Priority: 1
+    SortPriority: 1
+  - Regex: '^<ext/.*\.h>'
+    Priority: 2
+    SortPriority: 3
+  - Regex: '^<.*\.h>'
+    Priority: 1
+    SortPriority: 2
+  - Regex: '^<.*'
+    Priority: 2
+    SortPriority: 3
+  - Regex: '.*'
+    Priority: 3
+    SortPriority: 4

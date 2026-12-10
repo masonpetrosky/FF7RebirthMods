@@ -7,9 +7,9 @@
 
 #pragma once
 
+#include <windows.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
-#include <windows.h>
 
 #include <algorithm>
 #include <cstdint>

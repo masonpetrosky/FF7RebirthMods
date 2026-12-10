@@ -10,8 +10,8 @@
 
 #include "gpu_crash.hpp"
 
-#include <d3d12.h>
 #include <windows.h>
+#include <d3d12.h>
 
 #include <cstdio>
 #include <cstdlib>

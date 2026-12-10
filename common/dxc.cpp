@@ -8,9 +8,9 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <windows.h>
 #include <d3d12shader.h>
 #include <dxcapi.h>
-#include <windows.h>
 
 #include <algorithm>
 #include <atomic>

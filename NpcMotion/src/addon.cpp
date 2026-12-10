@@ -17,8 +17,8 @@
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include <d3d12.h>
 #include <windows.h>
+#include <d3d12.h>
 
 #define ImTextureID ImU64
 #include <imgui.h>

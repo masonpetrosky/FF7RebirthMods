@@ -303,21 +303,21 @@ def main():  # noqa: C901
 
         try:
             capture(base)
-            for key, label, vk, extended in switches:
+            for key, switch_label, vk, extended in switches:
                 for press in range(on):  # a key that cycles: its presses to the state compared
                     if press > 0:
                         time.sleep(0.5)
                     if not tap(vk, extended, 0):
                         if press > 0:  # partway round the cycle: the rest of it brings the key back to the start
-                            off = (key, label, vk, extended)
+                            off = (key, switch_label, vk, extended)
                             presses_left = on + back - press
                         raise RuntimeError("the game left the front")
-                off = (key, label, vk, extended)
+                off = (key, switch_label, vk, extended)
                 presses_left = back
                 capture(f"{key}{suffix}")
                 while presses_left > 0:
                     if not tap(vk, extended, 600):
-                        raise RuntimeError(f"could not switch {label} back")
+                        raise RuntimeError(f"could not switch {switch_label} back")
                     presses_left -= 1
                     if presses_left > 0:
                         time.sleep(0.5)

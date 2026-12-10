@@ -21,11 +21,11 @@
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <windows.h>
 #include <dbghelp.h>
 #include <mmsystem.h>
 #include <psapi.h>
 #include <tlhelp32.h>
-#include <windows.h>
 #include <winternl.h>
 
 #include <algorithm>

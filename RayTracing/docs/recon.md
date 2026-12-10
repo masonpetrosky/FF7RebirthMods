@@ -900,8 +900,20 @@ the waves: 37% fewer rays (the roulette at k = 1) saved 0.03 ms; the kept rays p
 (8x8 groups +0.461-0.465 against +0.461 unpacked, 16x16 +0.512); the ray's code in the pass but never traced cost
 +0.240 against +0.229 without it. The ray (`GlowMeets`) asks the nearest hit from the pixel to the far side of the
 light's box, cut-outs tested by their texture: 51% meet the light, 38% something before the box, 8% pass through the
-box without meeting its surface, 3% another glowing section in it. Untested: the part before the box as a shadow ray
-(the first hit ends it), the nearest hit asked only inside the box.
+box without meeting its surface, 3% another glowing section in it.
+
+Where the pass's time goes (session 112, the same deck, R4's kept executable by turns with each variant, two rounds;
+R4 +0.391-0.393 ms). The trace is its stretch before the light's box: traced only inside the box, +0.254-0.255. The
+stretch as a shadow ray (the first hit ends it) and the nearest hit asked only inside the box: +0.416-0.427, no
+cheaper. Every surface taken as opaque (no cut-out tested): +0.393-0.394, so the cut-out tests cost nothing. What
+costs is incoherence: each 8x8 group walking with one random sequence (its lanes mostly reach one light; each pixel's
+direction and roulette its own) cost +0.275-0.278, and never traced +0.164-0.165 against R4's +0.239-0.240. So the
+walk's node loads, each lane at a node of its own, cost 0.075 ms, and rays to lights at random 0.04 ms more than rays
+to one light from neighbours (0.153 against 0.112). Of the samples 40% are traced (the learning's counts: 22,681 of
+56,306), and 60% of the walks skipped at random saved 0.052 ms never traced: the most a roulette before the walk could
+save. A random sequence shared by neighbours correlates their noise in blocks, which Ray Reconstruction would take
+for detail; the coherence has to come from order instead: a group's pixels sorted by the subtree their walk reaches,
+then walked on and traced in that order.
 
 9367's camera stands at -1947 1531 848 (world cm, minus `View_PreViewTranslation`): 25 m from the save's place in the
 ship's hall (-1433 4009 376, from the lamps the add-on logs and their distances to the camera, 1.1 m RMS) and 4.7 m

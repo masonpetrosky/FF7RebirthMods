@@ -117,12 +117,24 @@ int main() {
         "a stretch of 25 ms presents after 10 ms ones: " + std::to_string(stretch_spikes) + " spikes");
   fw = frames.TakeWindow();
   check(frames.TakeWindow().presents == 0, "the frames' window after a take is not empty");
+  // A window whose slowest present is no spike (1.5x the median): kept with its values all the same.
+  for (int i = 0; i < 100; ++i) {
+    ff7rt::FrameSpikes::Values v = {};
+    v[0] = i == 60 ? 7.0 : 2.0;
+    frames.Add(i == 60 ? 17.4 : 11.6, i * 0.0116, v);
+  }
+  fw = frames.TakeWindow();
+  check(fw.spikes == 0 && !fw.slowest_late && fw.slowest_present.ms == 17.4 && fw.slowest_present.values[0] == 7.0 &&
+            std::abs(fw.slowest_present.median - 11.6) < 1e-9 && std::abs(fw.slowest_present.at - 60 * 0.0116) < 1e-9,
+        "the slowest present, no spike, with its values: " + std::to_string(fw.slowest_present.ms) + " ms, value 0 " +
+            std::to_string(fw.slowest_present.values[0]));
   ff7rt::FrameSpikes early_frames;
   for (int i = 0; i < 10; ++i) early_frames.Add(10.0, 0, {});
   check(!early_frames.Add(80.0, 0, {}), "a frame spike before kRecent presents are known");
   std::printf(
       "FrameSpikes: 3 late presents of 600 found, the worst first with their frames' values; a present under "
-      "the floor none; of nine the worst %zu kept; a slow stretch %d spikes at its start\n",
+      "the floor none; of nine the worst %zu kept; a slow stretch %d spikes at its start; a window's slowest "
+      "present kept with its values where it was no spike\n",
       ff7rt::FrameSpikes::kWorst, stretch_spikes);
 
   std::printf(

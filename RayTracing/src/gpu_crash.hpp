@@ -6,8 +6,8 @@
 
 #pragma once
 
-#include <d3d12.h>
 #include <windows.h>
+#include <d3d12.h>
 
 #include <atomic>
 #include <functional>

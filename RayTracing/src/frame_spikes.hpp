@@ -3,8 +3,11 @@
 // before it and at least kFloorMs later than it is a spike, kept with what this add-on did in its frame (the caller's
 // values: its callbacks' CPU time by kind, the capture's builds and staging). A window gives its presents, spikes and
 // slowest present, each value's mean over all its presents (what a frame of ours costs when nothing spikes) and its
-// kWorst worst spikes by how much later than the median they came. Of a long slow stretch only the first
-// kRecent / 2 + 1 presents are spikes (the median follows it then): a stretch is a lower frame rate, not a spike.
+// kWorst worst spikes by how much later than the median they came, and its slowest present with its values where
+// that was no spike (session 112: frames 10 ms over a 19.5 ms median at a sprint's end, 1.53x it, came and went
+// with the glow lights, and the window showed only that our callbacks took 7 ms in one of its presents). Of a long
+// slow stretch only the first kRecent / 2 + 1 presents are spikes (the median follows it then): a stretch is a
+// lower frame rate, not a spike.
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -43,7 +46,14 @@ class FrameSpikes {
     next_ = (next_ + 1) % kRecent;
     recent_count_ = std::min(recent_count_ + 1, kRecent);
     ++window_.presents;
-    window_.slowest = std::max(window_.slowest, ms);
+    if (ms > window_.slowest) {
+      window_.slowest = ms;
+      window_.slowest_present.ms = ms;
+      window_.slowest_present.median = median;
+      window_.slowest_present.at = at;
+      window_.slowest_present.values = values;
+      window_.slowest_late = spike;
+    }
     window_.ms += ms;
     for (size_t i = 0; i < kValues; ++i) {
       window_.mean[i] += values[i];
@@ -74,6 +84,8 @@ class FrameSpikes {
     Values mean = {};            // per present
     Values most = {};            // each value's most in one present (a burst of work that made no spike shows here)
     std::vector<Spike> worst;
+    Spike slowest_present;      // (its median 0 before kRecent presents are known)
+    bool slowest_late = false;  // whether it was a spike (then among `worst`, or later than them all)
   };
   // The presents since the last call.
   Window TakeWindow() {
