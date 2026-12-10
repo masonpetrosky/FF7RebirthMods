@@ -50,10 +50,21 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "RayTracing", "tools"))
+import frame_spikes
 import installed_ini
 from frame_capture import decode_frame_to_scrgb, to_sdr
 from orbit_session import clock, key
-from perf_session import GAME, GAME_DIR, PRESENTMON, bring_game_to_front, game_in_front, game_running, tap
+from perf_session import (
+    GAME,
+    GAME_DIR,
+    NO_MONITOR,
+    PRESENTMON,
+    bring_game_to_front,
+    game_in_front,
+    game_running,
+    monitor_on,
+    tap,
+)
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -298,7 +309,8 @@ def start_presentmon(csv_path):
     """PresentMon recording the game's presents into `csv_path` (any file there from a start given up is removed).
 
     2026-12-08 and 2026-12-09: now and then a start records nothing at all while the next one does, so the route
-    checks the file three seconds on (the game presents all the time, and PresentMon writes as it goes)."""
+    checks the file three seconds on (the game presents all the time, and PresentMon writes as it goes). With no
+    monitor on it never records anything (perf_session.monitor_on): the route says so and starts it once."""
     if os.path.exists(csv_path):
         os.remove(csv_path)
     return subprocess.Popen(
@@ -366,7 +378,7 @@ def describe(frames, name, start, frequency):
 def analyse(out_dir):
     route = json.load(open(os.path.join(out_dir, "route.json")))
     csv_path = os.path.join(out_dir, "presentmon.csv")
-    if not os.path.exists(csv_path):  # 2026-12-08, after a Windows update: PresentMon 2.6.0 started and wrote nothing
+    if not os.path.exists(csv_path):  # no monitor on (2026-12-08: taken for a Windows update's doing), or a bad start
         print("PresentMon wrote no frames: no frame times (the ray tracing's own Frame spikes lines below stand).")
     frames = load_frames(csv_path) if os.path.exists(csv_path) else []
     frequency = route["qpc_frequency"]
@@ -397,11 +409,11 @@ def analyse(out_dir):
             fit += int(judged.group(1))
             unfit += int(judged.group(2))
         elif text.startswith("Frame spikes:"):
-            spikes = re.search(r"Frame spikes: (\d+) of (\d+) presents.*?in all; the slowest present ([\d.]+) ms", text)
+            spikes = frame_spikes.window(text)
             if spikes:
-                spike_count += int(spikes.group(1))
-                presents += int(spikes.group(2))
-                slowest = max(slowest, float(spikes.group(3)))
+                spike_count += int(spikes["late"])
+                presents += int(spikes["presents"])
+                slowest = max(slowest, spikes["slowest"])
             for spike in re.findall(r"A spike of [^A]*?staged \d+ \([\d.]+ MB\)\.", text):
                 print(f"  {stamp} {spike[:400]}")
         elif text.startswith("Guard:") or text.startswith("Late list"):
@@ -483,6 +495,9 @@ def main():
     log_start = os.path.getsize(LOG) if os.path.exists(LOG) else 0
     route = {"label": args.label, "route": args.route, "steps": [], "film": args.film, "qpc_frequency": qpc_frequency()}
     csv_path = os.path.join(args.out_dir, "presentmon.csv")
+    dark = not monitor_on()
+    if dark:
+        print(f"{clock()} {NO_MONITOR}: the ray tracing's own Frame spikes lines time this run", flush=True)
     pm = start_presentmon(csv_path)
     route["presentmon"] = clock()
     behind_steps: list[str] = []
@@ -493,7 +508,7 @@ def main():
         if not bring_game_to_front():
             print("the game did not come in front", flush=True)
         for _ in range(2):  # a start that records nothing is given up and made again, twice at most
-            if os.path.exists(csv_path) and os.path.getsize(csv_path) > 0:
+            if dark or (os.path.exists(csv_path) and os.path.getsize(csv_path) > 0):
                 break
             print(f"{clock()} PresentMon wrote no frame in its first 3 s: stopped and started again", flush=True)
             stop_presentmon(pm)

@@ -40,6 +40,7 @@ with none (nolamps-on). Leaving or entering the lamps-out state restarts the pro
 13 s at the 48 fps of a lamp-lit bar), noisier while it lasts: --settle 16 records after it (session 44, 2026-11-23,
 settled 3 s, recorded inside it and its two all-on states differed more than the lamps did).
 """
+
 import argparse
 import glob
 import json
@@ -53,10 +54,20 @@ from PIL import Image
 from scipy.ndimage import grey_opening, label
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from perf_session import game_in_front, game_running, tap
+from perf_session import NO_MONITOR, game_in_front, game_running, monitor_on, tap
 
-FFMPEG = glob.glob(os.path.join(os.environ["LOCALAPPDATA"], "Microsoft", "WinGet", "Packages",
-                                "Gyan.FFmpeg.Essentials_*", "ffmpeg-*-essentials_build", "bin", "ffmpeg.exe"))
+FFMPEG = glob.glob(
+    os.path.join(
+        os.environ["LOCALAPPDATA"],
+        "Microsoft",
+        "WinGet",
+        "Packages",
+        "Gyan.FFmpeg.Essentials_*",
+        "ffmpeg-*-essentials_build",
+        "bin",
+        "ffmpeg.exe",
+    )
+)
 W, H = 3840, 2160
 FRAME_BYTES = W * H * 8
 FLICKER_WHITE = 0.04  # PQ deviation drawn white
@@ -67,10 +78,10 @@ SPARKLE_RATIO, SPARKLE_NITS, SPARKLE_SIZE, SPARKLE_FIXED = 4.0, 2.0, 7, 0.5
 # name, label, virtual key, extended key (for the scan code)
 SWITCHES = [
     ("vegetation", "Vegetation and Hair Fix", 0x77, False),  # F8
-    ("softedges", "soft edges", 0x75, False),                # F6
-    ("npcmotion", "NPC Motion fix", 0x76, False),            # F7
-    ("jitter", "DLSS jitter phases", 0x74, False),           # F5
-    ("preexposure", "DLSS pre-exposure", 0x73, False),       # F4
+    ("softedges", "soft edges", 0x75, False),  # F6
+    ("npcmotion", "NPC Motion fix", 0x76, False),  # F7
+    ("jitter", "DLSS jitter phases", 0x74, False),  # F5
+    ("preexposure", "DLSS pre-exposure", 0x73, False),  # F4
     # Delete: FF7RebirthRayTracing's SunShadowsKey (perf_session.py's switch 6); off = the game's shadows
     ("raytracing", "ray tracing's sun shadows", 0x2E, True),
     # Insert: FF7RebirthRayTracing's RtAoKey (perf_session.py's switch 7, since 2026-11-20); off = the game's AO
@@ -82,10 +93,26 @@ def record(path, frames, timeout=60, crop=None):
     """Records the next `frames` new frames of the main display (no duplicates) as raw rgbaf16le; `crop` (x, y, w, h)
     only that region."""
     region = f":offset_x={crop[0]}:offset_y={crop[1]}:video_size={crop[2]}x{crop[3]}" if crop else ""
-    cmd = [FFMPEG[0], "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-           "ddagrab=output_idx=0:framerate=240:output_fmt=16bit:dup_frames=0:draw_mouse=0" + region,
-           "-vf", "hwdownload,format=rgbaf16le", "-frames:v", str(frames), "-fps_mode", "passthrough",
-           "-f", "rawvideo", path]
+    cmd = [
+        FFMPEG[0],
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "ddagrab=output_idx=0:framerate=240:output_fmt=16bit:dup_frames=0:draw_mouse=0" + region,
+        "-vf",
+        "hwdownload,format=rgbaf16le",
+        "-frames:v",
+        str(frames),
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "rawvideo",
+        path,
+    ]
     start = time.time()
     subprocess.run(cmd, check=True, timeout=timeout)
     return time.time() - start
@@ -162,14 +189,22 @@ def analyse(raw_path, out_prefix, size=(W, H)):
         specks += label(m)[1]
     seen = np.sum(masks, axis=0) if masks else np.zeros((h, w))
     gray(seen.astype(np.float32), 3.0).save(out_prefix + "-sparkles.png")
-    tiles = std[:h // TILE * TILE, :w // TILE * TILE].reshape(h // TILE, TILE, w // TILE, TILE).mean(axis=(1, 3))
+    tiles = std[: h // TILE * TILE, : w // TILE * TILE].reshape(h // TILE, TILE, w // TILE, TILE).mean(axis=(1, 3))
     order = np.argsort(tiles.ravel())[::-1][:6]
-    worst = [{"x": int(c * TILE), "y": int(r * TILE), "mean": float(tiles[r, c])}
-             for r, c in zip(*np.unravel_index(order, tiles.shape))]
-    return {"frames": n, "median": float(np.median(std)), "mean": float(std.mean()),
-            "p99": float(np.percentile(std, 99)), "worst_tiles_120px": worst,
-            "sparkle_pixels": pixels / max(n, 1), "sparkle_specks": specks / max(n, 1),
-            "fixed_highlight_pixels": int(fixed.sum())}
+    worst = [
+        {"x": int(c * TILE), "y": int(r * TILE), "mean": float(tiles[r, c])}
+        for r, c in zip(*np.unravel_index(order, tiles.shape))
+    ]
+    return {
+        "frames": n,
+        "median": float(np.median(std)),
+        "mean": float(std.mean()),
+        "p99": float(np.percentile(std, 99)),
+        "worst_tiles_120px": worst,
+        "sparkle_pixels": pixels / max(n, 1),
+        "sparkle_specks": specks / max(n, 1),
+        "fixed_highlight_pixels": int(fixed.sum()),
+    }
 
 
 def main():  # noqa: C901
@@ -178,16 +213,33 @@ def main():  # noqa: C901
     parser.add_argument("--frames", type=int, default=16, help="frames per state (default 16)")
     parser.add_argument("--settle", type=float, default=3.0, help="seconds after a switch (default 3)")
     parser.add_argument("--only", default="", help="comma-separated switches, e.g. vegetation,jitter (default all)")
-    parser.add_argument("--toggle", action="append", default=[], metavar="NAME=VK[:ext]",
-                        help="instead of the mods' switches, a key that switches something ON, e.g. rr=0x7C (NPC "
-                             "Motion's Ray Reconstruction on F13); the states are then 'base' and '<NAME>-on'")
+    parser.add_argument(
+        "--toggle",
+        action="append",
+        default=[],
+        metavar="NAME=VK[:ext]",
+        help="instead of the mods' switches, a key that switches something ON, e.g. rr=0x7C (NPC "
+        "Motion's Ray Reconstruction on F13); the states are then 'base' and '<NAME>-on'",
+    )
     parser.add_argument("--rounds", type=int, default=1, help="times through the switches (default 1)")
-    parser.add_argument("--on", type=int, default=1,
-                        help="presses of a --toggle key that switch it on (default 1; more for a key that cycles)")
-    parser.add_argument("--back", type=int, default=1,
-                        help="presses of a --toggle key that switch it back (default 1; 2 for a three-state cycle)")
-    parser.add_argument("--crop", default="", metavar="X,Y,W,H",
-                        help="record only this region of the screen (W and H rounded down to 120 pixels)")
+    parser.add_argument(
+        "--on",
+        type=int,
+        default=1,
+        help="presses of a --toggle key that switch it on (default 1; more for a key that cycles)",
+    )
+    parser.add_argument(
+        "--back",
+        type=int,
+        default=1,
+        help="presses of a --toggle key that switch it back (default 1; 2 for a three-state cycle)",
+    )
+    parser.add_argument(
+        "--crop",
+        default="",
+        metavar="X,Y,W,H",
+        help="record only this region of the screen (W and H rounded down to 120 pixels)",
+    )
     parser.add_argument("--analyse-only", action="store_true", help="analyse the raw frames already in OUT_DIR")
     parser.add_argument("--capture-only", action="store_true", help="record, then leave the analysis for later")
     args = parser.parse_args()
@@ -230,6 +282,8 @@ def main():  # noqa: C901
     else:
         if not game_running():
             sys.exit("the game is not running")
+        if not monitor_on():
+            sys.exit(NO_MONITOR + ": nothing done")
         print("Waiting for the game to be in front...", flush=True)
         while not game_in_front():
             time.sleep(0.25)
@@ -285,15 +339,17 @@ def main():  # noqa: C901
 
     for i, s in enumerate(states):
         s.update(analyse(s["raw"], os.path.join(args.out_dir, f"{i:02d}-{s['name']}"), size))
-        print(f"  {s['name']:18s} frames {s['frames']:3d}  median {s['median']:.4f}  mean {s['mean']:.4f}  "
-              f"p99 {s['p99']:.4f}  sparkles a frame {s['sparkle_pixels']:.1f} px in {s['sparkle_specks']:.1f} specks",
-              flush=True)
+        print(
+            f"  {s['name']:18s} frames {s['frames']:3d}  median {s['median']:.4f}  mean {s['mean']:.4f}  "
+            f"p99 {s['p99']:.4f}  sparkles a frame {s['sparkle_pixels']:.1f} px in {s['sparkle_specks']:.1f} specks",
+            flush=True,
+        )
 
     def std_of(i):
         return np.load(os.path.join(args.out_dir, f"{i:02d}-{states[i]['name']}-std.npy")).astype(np.float32)
 
     def tiles_of(a):
-        a = a[:tiles_down * TILE, :tiles_across * TILE]
+        a = a[: tiles_down * TILE, : tiles_across * TILE]
         return a.reshape(tiles_down, TILE, tiles_across, TILE).mean(axis=(1, 3))
 
     def share_of(i, neighbours):
@@ -317,11 +373,17 @@ def main():  # noqa: C901
     print(f"A/A floor (an all-on state treated as a switch): mean {floor:.5f}, largest tile {floor_tile.max():.5f}")
     # The sparkles' A/A floor: how far an all-on state's count is from the mean of its all-on neighbours.
     base_sparkles = [states[i]["sparkle_pixels"] for i in ons]
-    sparkle_floor = [abs(base_sparkles[k] - 0.5 * (base_sparkles[k - 1] + base_sparkles[k + 1]))
-                     for k in range(1, len(base_sparkles) - 1)]
+    sparkle_floor = [
+        abs(base_sparkles[k] - 0.5 * (base_sparkles[k - 1] + base_sparkles[k + 1]))
+        for k in range(1, len(base_sparkles) - 1)
+    ]
     if base_sparkles:
-        print(f"Sparkles in the {base} states: " + ", ".join(f"{v:.1f}" for v in base_sparkles) + " px a frame"
-              + (f"; A/A floor {max(sparkle_floor):.1f}" if sparkle_floor else ""))
+        print(
+            f"Sparkles in the {base} states: "
+            + ", ".join(f"{v:.1f}" for v in base_sparkles)
+            + " px a frame"
+            + (f"; A/A floor {max(sparkle_floor):.1f}" if sparkle_floor else "")
+        )
     for i, s in enumerate(states):
         if s["name"] == base:
             continue
@@ -333,16 +395,21 @@ def main():  # noqa: C901
         s["adds_mean"], s["removes_mean"] = float(adds.mean()), float(removes.mean())
         over = tiles_of(adds) - floor_tile
         order = np.argsort(over.ravel())[::-1][:4]
-        s["adds_tiles_120px"] = [{"x": int(c * (W // 32)), "y": int(r * (H // 18)), "over_floor": float(over[r, c])}
-                                 for r, c in zip(*np.unravel_index(order, over.shape))]
+        s["adds_tiles_120px"] = [
+            {"x": int(c * (W // 32)), "y": int(r * (H // 18)), "over_floor": float(over[r, c])}
+            for r, c in zip(*np.unravel_index(order, over.shape))
+        ]
         tiles_over = int((over > 0).sum())
         around = [states[j]["sparkle_pixels"] for j in neighbours]
-        print(f"  {s['name']:18s} flicker only in the {base} states {s['adds_mean']:.5f}, only in this one "
-              f"{s['removes_mean']:.5f} (floor {floor:.5f}); tiles above the floor: {tiles_over} of "
-              f"{tiles_down * tiles_across}, most at "
-              + ", ".join(f"({t['x']},{t['y']}) +{t['over_floor']:.4f}" for t in s["adds_tiles_120px"][:3])
-              + f"; sparkles a frame {s['sparkle_pixels']:.1f} px against "
-              + " and ".join(f"{v:.1f}" for v in around) + f" in the {base} states beside it")
+        print(
+            f"  {s['name']:18s} flicker only in the {base} states {s['adds_mean']:.5f}, only in this one "
+            f"{s['removes_mean']:.5f} (floor {floor:.5f}); tiles above the floor: {tiles_over} of "
+            f"{tiles_down * tiles_across}, most at "
+            + ", ".join(f"({t['x']},{t['y']}) +{t['over_floor']:.4f}" for t in s["adds_tiles_120px"][:3])
+            + f"; sparkles a frame {s['sparkle_pixels']:.1f} px against "
+            + " and ".join(f"{v:.1f}" for v in around)
+            + f" in the {base} states beside it"
+        )
     summary = {"floor": floor, "floor_means": floor_means, "crop": crop, "states": states}
     with open(os.path.join(args.out_dir, "states.json"), "w") as f:
         json.dump(summary, f, indent=1)

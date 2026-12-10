@@ -21,6 +21,7 @@ The ray tracing's reflections (stage 6, ReflectionsKey=128, F17, in its test ses
 states) and --presses N (the switched state N presses from the base; back the other C - N), e.g. the ray tracing's
 GlossyFormKey (230: build 57, build 56, the debug view): --toggle debug=0xE6 --cycle 3 --presses 2.
 """
+
 import argparse
 import ctypes
 import json
@@ -35,7 +36,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from noise_session import FFMPEG, FRAME_BYTES, frames_of, pq, to_sdr
-from perf_session import game_in_front, game_running, tap, wait_for_game
+from perf_session import NO_MONITOR, game_in_front, game_running, monitor_on, tap, wait_for_game
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 MOUSEEVENTF_MOVE = 0x0001
@@ -98,10 +99,26 @@ def record_turn(path, args, times):
     """Records while the camera turns (and Cloud runs, with --move) and for --hold seconds after; returns the frames
     recorded. `times` (a dict) gets the recording's start and the turn's start and end."""
     frames = int((args.seconds + args.hold) * args.fps) + 2
-    cmd = [FFMPEG[0], "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-           f"ddagrab=output_idx=0:framerate={args.fps}:output_fmt=16bit:dup_frames=0:draw_mouse=0",
-           "-vf", "hwdownload,format=rgbaf16le", "-frames:v", str(frames), "-fps_mode", "passthrough",
-           "-f", "rawvideo", path]
+    cmd = [
+        FFMPEG[0],
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        f"ddagrab=output_idx=0:framerate={args.fps}:output_fmt=16bit:dup_frames=0:draw_mouse=0",
+        "-vf",
+        "hwdownload,format=rgbaf16le",
+        "-frames:v",
+        str(frames),
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "rawvideo",
+        path,
+    ]
     recorder = subprocess.Popen(cmd)
     times["recording"] = clock()
     time.sleep(0.3)  # ffmpeg's first frame
@@ -127,12 +144,19 @@ def main():
     parser.add_argument("--fps", type=int, default=10, help="frames recorded a second at most (default 10)")
     parser.add_argument("--settle", type=float, default=3.0, help="seconds after a switch (default 3)")
     parser.add_argument("--rounds", type=int, default=1, help="times through base and switched (default 1)")
-    parser.add_argument("--move", default="", metavar="GO:BACK",
-                        help="movement keys held while turning, going and coming back (e.g. W:S; default none)")
-    parser.add_argument("--manual", action="store_true",
-                        help="no injected input: each state records --seconds while the user plays")
+    parser.add_argument(
+        "--move",
+        default="",
+        metavar="GO:BACK",
+        help="movement keys held while turning, going and coming back (e.g. W:S; default none)",
+    )
+    parser.add_argument(
+        "--manual", action="store_true", help="no injected input: each state records --seconds while the user plays"
+    )
     parser.add_argument("--cycle", type=int, default=2, help="the states the key cycles through (default 2)")
-    parser.add_argument("--presses", type=int, default=1, help="presses from the base to the switched state (default 1)")
+    parser.add_argument(
+        "--presses", type=int, default=1, help="presses from the base to the switched state (default 1)"
+    )
     args = parser.parse_args()
 
     name, _, key = args.toggle.partition("=")
@@ -148,10 +172,13 @@ def main():
             if not tap(vk, extended, 600):
                 return False
         return True
+
     if not FFMPEG:
         sys.exit("ffmpeg (Gyan.FFmpeg.Essentials, winget) not found")
     if not game_running():
         sys.exit("the game is not running")
+    if not monitor_on():
+        sys.exit(NO_MONITOR + ": nothing done")
     os.makedirs(args.out_dir, exist_ok=True)
     states = []
     for _r in range(args.rounds):
@@ -195,10 +222,15 @@ def main():
         elif base_frames is not None:
             entry["from_base"] = [float(np.mean(np.abs(a - b))) for a, b in zip(lum, base_frames)]
         report[label] = entry
-        print(f"{label}: the picture moved {moved:.4f} PQ through the turn"
-              + ("" if "from_base" not in entry else
-                 ", from the base before it per frame " + " ".join(f"{d:.4f}" for d in entry["from_base"])),
-              flush=True)
+        print(
+            f"{label}: the picture moved {moved:.4f} PQ through the turn"
+            + (
+                ""
+                if "from_base" not in entry
+                else ", from the base before it per frame " + " ".join(f"{d:.4f}" for d in entry["from_base"])
+            ),
+            flush=True,
+        )
     with open(os.path.join(args.out_dir, "orbit.json"), "w") as f:
         json.dump({"args": vars(args), "states": report}, f, indent=1)
 

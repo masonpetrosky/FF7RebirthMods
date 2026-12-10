@@ -9,7 +9,6 @@
 
 #include "composite_patch.hpp"
 #include "compute.hpp"
-#include "kGiFactor.h"
 #include "kReflectAlong.h"
 #include "kReflectTrace.h"
 #include "kReflectTrace2.h"
@@ -211,23 +210,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
   (void)bind_test;
   (void)finish;
   if (!reflections.empty()) {
-    ID3D12PipelineState* factor_pso = pso(kGiFactor, sizeof(kGiFactor), "the game's specular factor");
-    ID3D12Resource* c_buffer = gbuffer_c.size() >= pixels * 4 ? gpu.Default(gbuffer_c.data(), pixels * 4) : nullptr;
-    check(factor_pso != nullptr && c_buffer != nullptr, "the reflections' factor: no pipeline or no G-buffer C");
-    std::vector<float> factor;
-    if (factor_pso != nullptr && c_buffer != nullptr) {
-      gbuffer_c_address = c_buffer->GetGPUVirtualAddress();
-      ID3D12Resource* f = gpu.Uav(size_t{ref_w} * ref_h * 16);
-      gpu.Run([&](ID3D12GraphicsCommandList* list) {
-        bind_test(list, factor_pso, f, in, kStep, ref_w, 0, nullptr);
-        list->Dispatch((ref_w + 7) / 8, (ref_h + 7) / 8, 1);
-      });
-      factor = gpu.ReadArray<float>(f, size_t{ref_w} * ref_h * 4);
-      f->Release();
-      gbuffer_c_address = 0;
-    }
-    if (factor_pso != nullptr) factor_pso->Release();
-    if (c_buffer != nullptr) c_buffer->Release();
+    const std::vector<float> factor = GameFactor(ctx);
     const auto make = [&](const void* code, size_t size, const char* name) {
       ID3D12PipelineState* state =
           ff7rt::compute::MakePipeline(gpu.device, ff7rt::probes::RootSignature(), code, size, name, &error);
@@ -1834,7 +1817,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
               ff7rt::probes::RecordBounceCache(list, gi);
               list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 1);
               ff7rt::probes::RecordPathIndirect(list, gi, 1, reflect_buffer->GetGPUVirtualAddress(), true, true, true,
-                                                0, true, 2);
+                                                0, true, 2, ctx.pt_test_bits);
               list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 2);
             }
             ff7rt::probes::RecordEnd(list);
@@ -1852,7 +1835,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
           }
         }
         const double mc = Percentile(pi_cache_ms, 0.5), mpi = Percentile(pi_ms, 0.5);
-        std::printf("\n--- PathIndirect Software-SER (1080p, median of 5 rounds x 8 frames) ---\n");
+        std::printf("\n--- PathIndirect Software-SER (1080p, median of 5 rounds x 8 frames%s) ---\n",
+                    ctx.pt_test_bits != 0 ? ", with --pt-test-bits" : "");
         std::printf("  path_indirect    : cache=%5.3f ms  indirect=%6.3f ms  total=%6.3f ms\n", mc, mpi, mc + mpi);
       }
       reflect_zeros->Release();

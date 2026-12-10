@@ -656,7 +656,8 @@ void TagTerm(uint kind, uint hop, float3 term, float d) {
 // The start of a surface's rays: pull slightly toward the camera first (always inside the room and clear of our own
 // flipped two-sided foliage at s.surface), then lift along s.geometric clamped short of any opaque front-facing wall
 // from TMin = 0 so even 1-3 mm rivet/bevel edges cannot poke through an adjacent single-sided wall (sessions 61-62).
-float3 SafeRayOrigin(SurfaceRays s) {
+// `met`: the lift met such a wall.
+float3 SafeRayOrigin(SurfaceRays s, out bool met) {
   const float3 cam_dir = (ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface) / max(s.distance, 1e-3);
   const float3 base = s.surface + cam_dir * min(0.5, 0.25 * s.bias);
   RayDesc lift;
@@ -667,8 +668,107 @@ float3 SafeRayOrigin(SurfaceRays s) {
   RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_CULL_NON_OPAQUE> q;
   q.TraceRayInline(Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_CULL_NON_OPAQUE, kStatic, lift);
   q.Proceed();
-  return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? base + s.geometric * (0.5 * q.CommittedRayT())
-                                                       : base + s.geometric * s.bias;
+  met = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+  return met ? base + s.geometric * (0.5 * q.CommittedRayT()) : base + s.geometric * s.bias;
+}
+
+float3 SafeRayOrigin(SurfaceRays s) {
+  bool met;
+  return SafeRayOrigin(s, met);
+}
+
+// What the camera sees through (docs/plan.md, stage 7 item 5). Our scene holds things the game's picture does not
+// show over a surface it does show: a face the game culls (Kalm's paving has a second sheet 2 cm over the first with
+// some of its triangles flipped), plants and litter it does not draw at that distance or cuts out with a mask we do
+// not hold. The rays of the ground under them started beneath them and every one ended on them: no light and no
+// floor, a black band along Kalm's flower bed (1.3% of the view's pixels under a tenth of the reference's light).
+//   SeenThroughOrigin: a start over whatever of our scene the camera's own ray crosses within SEEN_THROUGH_BAND (in
+//   s.bias) over the surface; false where it crosses nothing. The surface is lifted in place, by the crossing's
+//   height and kSeenThroughClear cm: carried along the camera's ray it would slide tens of centimetres at a grazing
+//   view, and through a wall the camera looks through from behind. Only where the place over the surface is itself
+//   inside what the ray crossed from its front (the ground under a mound) the start is taken toward the crossing, as
+//   far as that is open. Past the crossing SafeRayOrigin's lift for the rest of s.bias.
+//   Asked for every pixel it cost 0.10 ms (Kalm) to 0.45 ms (The Hold's bar) a frame at 1080p, so it is asked where
+//   something says the surface is covered (path_indirect.hlsl):
+//   OpenRayOrigin, a pixel's start: where SafeRayOrigin's lift met a face within s.bias (a sheet over the surface that
+//   faces it, Kalm's; or a real wall a finger off, where the camera's ray crosses nothing).
+//   SeenThroughSuspect, after a ray: its first hit the environment's own opaque surface (a gather's g_first_face)
+//   within the band over the surface's plane, where whatever covers the surface is (inside a mound every ray ends on
+//   its back); the ray is then traced again from the start found.
+#ifndef SEEN_THROUGH_BAND
+#define SEEN_THROUGH_BAND 2.0
+#endif
+#ifndef SEEN_THROUGH_FACES
+#define SEEN_THROUGH_FACES 1  // the least g_first_face that is suspect (tests: 2, back faces alone)
+#endif
+static const float kSeenThroughClear = 0.1;
+// A gather's first hit: 0 not the environment's opaque surface (nothing, a character, a cut-out's kept texel), 1 its
+// front, 2 its back.
+static uint g_first_face = 0;
+
+bool SeenThroughSuspect(SurfaceRays s, float3 origin, float3 direction, float first_t) {
+  if (g_first_face < SEEN_THROUGH_FACES || first_t < 0) return false;
+  const float height = dot(origin + direction * first_t - s.surface, s.geometric);
+  return height > -s.bias && height < SEEN_THROUGH_BAND * s.bias;
+}
+
+bool SeenThroughOrigin(SurfaceRays s, out float3 origin) {
+  origin = s.surface;
+  const float3 cam_dir = (ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface) / max(s.distance, 1e-3);
+  const float pull = min(0.5, 0.25 * s.bias);
+  const float facing = dot(cam_dir, s.geometric), slope = max(facing, 0.1);
+  const float reach = SEEN_THROUGH_BAND * s.bias / slope;
+  if (!(reach > pull)) return false;
+  RayDesc seen;
+  seen.Origin = s.surface + cam_dir * reach;
+  seen.Direction = -cam_dir;
+  seen.TMin = 0;
+  seen.TMax = reach - pull;
+  RayQuery<RAY_FLAG_CULL_NON_OPAQUE> through;
+  through.TraceRayInline(Scene, RAY_FLAG_CULL_NON_OPAQUE, kStatic, seen);
+  through.Proceed();
+  if (through.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+  const float crossing = reach - through.CommittedRayT();  // from the surface, along the camera's ray
+  const float over = max(0.0, crossing * facing) + kSeenThroughClear;
+  float3 base = s.surface + cam_dir * pull + s.geometric * over;
+  if (through.CommittedTriangleFrontFace()) {
+    const float3 open = s.surface + cam_dir * (crossing + kSeenThroughClear / slope);
+    const float3 to_base = base - open;
+    const float span = length(to_base);
+    if (span > 1e-3) {
+      RayDesc across;
+      across.Origin = open;
+      across.Direction = to_base / span;
+      across.TMin = 0;
+      across.TMax = span;
+      RayQuery<RAY_FLAG_CULL_NON_OPAQUE> blocked;
+      blocked.TraceRayInline(Scene, RAY_FLAG_CULL_NON_OPAQUE, kStatic, across);
+      blocked.Proceed();
+      if (blocked.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+        base = open + across.Direction * (0.5 * blocked.CommittedRayT());
+    }
+  }
+  origin = base;
+  if (over < s.bias) {
+    RayDesc lift;
+    lift.Origin = base;
+    lift.Direction = s.geometric;
+    lift.TMin = 0;
+    lift.TMax = s.bias - over;
+    RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_CULL_NON_OPAQUE> q;
+    q.TraceRayInline(Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_CULL_NON_OPAQUE, kStatic, lift);
+    q.Proceed();
+    origin = base + s.geometric * (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.5 * q.CommittedRayT()
+                                                                                 : s.bias - over);
+  }
+  return true;
+}
+
+// `asked`: SeenThroughOrigin was asked for this pixel (once a pixel a frame is enough).
+float3 OpenRayOrigin(SurfaceRays s, out bool asked) {
+  float3 origin = SafeRayOrigin(s, asked), open;
+  if (asked && SeenThroughOrigin(s, open)) origin = open;
+  return origin;
 }
 
 #if !NO_REACH
@@ -767,6 +867,7 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
   float3 weight = 1, radiance = 0;
   first_t = -1;
   g_first_dynamic = false;
+  g_first_face = 0;
   float reach = first_reach;
   uint max_hops = 1;
   for (uint h = 0; h < max_hops; ++h) {
@@ -811,6 +912,7 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
     if (h == 0) {
       first_t = t;
       g_first_dynamic = !env_hit;
+      g_first_face = env_hit && t != masked_t ? (query.CommittedTriangleFrontFace() ? 1u : 2u) : 0u;
     }
     if (!query.CommittedTriangleFrontFace() && t != masked_t && env_hit) break;
     const float3 hit = ray.Origin + ray.Direction * t;
@@ -863,6 +965,11 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
   float3 weight = 1, radiance = 0;
   first_t = -1;
   uint max_hops = 1;
+  // Tests (the add-on's pt_debug, addon_state.hpp): 4 a hit is a diffuse surface alone, as the tests' references'
+  // hits are (no reflection off a metal on from it, none of a metal's colour in what it gives back); 64 no bounced
+  // light at the first hit (with 0 and the reference, the measure of the note at the first hop below).
+  const bool lambert_hits = (samples_pitch & 4u) != 0;
+  g_first_face = 0;
   for (uint h = 0; h < max_hops; ++h) {
     RayDesc ray;
     ray.Origin = origin;
@@ -886,7 +993,10 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
     }
     const float t = query.CommittedRayT();
     const bool env_hit = query.CommittedInstanceIndex() < environment_instances;
-    if (h == 0) first_t = t;
+    if (h == 0) {
+      first_t = t;
+      g_first_face = env_hit && t != masked_t ? (query.CommittedTriangleFrontFace() ? 1u : 2u) : 0u;
+    }
     if (!query.CommittedTriangleFrontFace() && t != masked_t && env_hit) break;
     const float3 hit = ray.Origin + ray.Direction * t;
     const float bias = normal_bias + normal_scale * length(hit - camera);
@@ -915,9 +1025,18 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
                            ? sun_color * (sun_facing / kPi)
                            : 0;
     const float3 lamps = LampsOverPiStochastic(hit, normal, bias, kStatic, pre, state);
+    // The cascades' light read on a surface is the light in the open air in front of it: at these hits 1.2 times
+    // (Kalm), 1.4 times (The Hold's bar and deck) and 1.8 times (the market) the bounced light of the tests'
+    // reference, the reflections 4% to 15% over it (docs/plan.md, stage 7 item 5). Left so: the reference's hits are
+    // diffuse surfaces alone and a hit takes no floor, and against the game's own picture our reflections are no
+    // brighter for it (through Ray Reconstruction the bar's glossy surfaces 0.96 of the game's, the deck's 0.92,
+    // Kalm's 1.02); by 0.7 they matched the reference within 2% and took Cloud's sword in the bar from 0.70 of the
+    // game's to 0.51. The cache holds the right amount and pulses in a reflection (commit 620e1dc); one more ray from
+    // the hit (100 cm: the cache where it ends, the cascades in the open past it) came within 5% for 0.3 ms a frame.
     float3 bounced = 0;
-    if ((probe_flags & kOneBounce) == 0) ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, bounced);
-    const float3 bounce_alb = env_hit ? albedo : (albedo + hit_base * (hit_metal * 0.65));
+    if ((probe_flags & kOneBounce) == 0 && (samples_pitch & 64u) == 0)
+      ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, bounced);
+    const float3 bounce_alb = env_hit || lambert_hits ? albedo : (albedo + hit_base * (hit_metal * 0.65));
     radiance += weight * bounce_alb * (sun + lamps + bounced);
     if (emissive_cap > 0.0) {
       if (!env_hit) {
@@ -928,7 +1047,7 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
         if (any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
       }
     }
-    if (env_hit && hit_metal > 0.20) {
+    if (env_hit && hit_metal > 0.20 && !lambert_hits) {
       const float3 r2 = reflect(ray.Direction, normal);
       if (dot(r2, normal) > 0.0) {
         weight *= hit_base * hit_metal;

@@ -4,11 +4,17 @@
 // cells of kFloorCell round the camera (kFloorDims, toroidal: a cell's key its world coordinates, a cell whose key is
 // not the one the window expects taken afresh), each its colour (absolute: E / pi) and whether it holds one. Each
 // frame the RR form's PixelLight adds the floor at its pixel where its ray met nothing within kFloorOcclusion, and, on
-// a 4 x 4 stride turning a frame, into its cell the bake (B as SampleGI wrote it) minus its own light and how much of
-// it its rays left open; then (probes.hlsl) FloorUpdate sets each cell's floor to the sums' difference over their open
-// share, blended over frames (kFloorKeep): our light + the floor x its openness then averages to the bake. (Fitted
-// against our cascades' light instead, the floor was a quarter short: our light is ~0.75x theirs indoors, near the
-// reference, and the openness cut the rest; ours + it 0.66x the bake.)
+// a 4 x 4 stride turning a frame, into its cell the bake (B as SampleGI wrote it) minus its own light, times how much
+// of it its rays left open (FloorFitSample), and that openness; then (probes.hlsl) FloorUpdate sets each cell's floor
+// to the sums' difference over their openness, blended over frames (kFloorKeep): the open pixels' own shortfall, so
+// our light + the floor then averages to the bake where the rays are open. (Fitted against our cascades' light
+// instead, the floor was a quarter short: our light is ~0.75x theirs indoors, near the reference, and the openness cut
+// the rest; ours + it 0.66x the bake.)
+// Until 2026-12-09 a pixel's whole difference went in whatever its openness, the cell's floor the sum over the
+// openness: the closed pixels' shortfall (the bake has no shade of the things a metre round a pixel) was handed to
+// the open ones, up to 20x where a cell was 5% open. A wall our scene still held a coarse mesh over (its rays all
+// closed) built that up, and flashed when the finer mesh came: 3x to 40x its light for a frame, gone at kFloorKeep a
+// frame (the films of session 110).
 // Two floors a cell: the environment's, and the characters' and props' (channel 1: fitted from their pixels alone, whose
 // far light comes from the cascades: on the environment's floor they ran 1.17-1.38x the bake while it sat at 0.985x;
 // where a cell holds none of theirs, the environment's).
@@ -29,6 +35,25 @@ static const float kFloorClamp = 8192;   // a pixel's difference at most (absolu
 static const float kFloorKeep = 0.98;    // a cell's floor: at least this share its last (0.95: 3.8% a frame at the 90th)
 static const float kFloorFullCount = 64;  // a frame's fit from this many pixels or more moves a cell's floor fully
 static const float kFloorOcclusion = 100;  // cm: the floor reaches a pixel along a ray that meets nothing this near
+static const float kFloorFitOpen = 0.5;    // a frame's fit needs this much openness summed over its pixels
+
+// What the floor counts for along an open ray, the environment's and the characters' and props', in both modes
+// (FloorAt is added on open rays alone: crevices, corners and contact shadows keep the rays' own shade). Over 1: a
+// pixel whose rays are closed gets none, and what its rays meet is lit by our light alone, so with the open pixels'
+// own shortfall (1.0) a 64 px tile's diffuse light sits under the bake: the median tile -0.080 in Kalm, -0.008 in the
+// bar, -0.139 on the deck. At 1.20 it is -0.034, +0.070, -0.028 (probes_test --pt-reference, "as installed"), the
+// characters' and props' at 1.40 -0.082, +0.166, +0.031 (the bar's by our own light: +0.146 at 1.15), and through
+// Ray Reconstruction the whole view is 0.95, 0.99 and 0.88 of the game's own (tools/verify_pt_offline.py; the fit
+// before, at 0.85 and 0.95 in the path-traced mode: 0.96, 0.95, 0.82).
+static const float kEnvFloorGain = 1.20;
+static const float kCharFloorGain = 1.40;
+float FloorGain(uint channel) { return channel == 0u ? kEnvFloorGain : kCharFloorGain; }
+
+// A pixel's sample of the fit, for its cell's sums: its difference from the bake as far as its rays were open (0-1, or
+// a single ray's weight).
+float3 FloorFitSample(float3 bake, float3 light, float open) {
+  return clamp(bake - light, -kFloorClamp, kFloorClamp) * open;
+}
 
 uint FloorCellAt(uint i) { return 16 + i * 48; }
 uint FloorSumsAt(uint i, uint channel) { return 16 + kFloorCells * 48 + i * 64 + channel * 32; }

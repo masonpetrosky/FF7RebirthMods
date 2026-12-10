@@ -1,5 +1,5 @@
 // Shared harness state for probes_test.cpp and its split test modules (probes_lamps_test.cpp,
-// probes_rr_test.cpp, probes_pixel_test.cpp).
+// probes_rr_test.cpp, probes_pixel_test.cpp, probes_pt_reference_test.cpp).
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -114,6 +114,7 @@ struct Context {
   bool pt_frames = false;
   uint32_t pt_test_bits = 0;
   uint32_t pt_since_cut = 255;
+  uint32_t pt_reference = 0;
   uint32_t rr_cut_at = 0xFFFFFFFFu;
   bool rr_dump_b = false;
   std::string rr_upscaler;
@@ -163,6 +164,7 @@ struct Context {
   std::function<void(ID3D12GraphicsCommandList*, ID3D12PipelineState*, ID3D12Resource*, const ff7rt::gi::LightInputs&,
                      uint32_t, uint32_t, uint32_t, const float*)>
       bind_test;
+  std::function<std::vector<float>()> specular_light;
   std::function<int()> finish;
 };
 
@@ -170,5 +172,10 @@ struct Context {
 int RunProbesLampChecks(Context& ctx);
 bool RunProbesRrChecks(Context& ctx, int* exit_code);
 void RunProbesPixelChecks(Context& ctx);
+void RunProbesPtReference(Context& ctx);
+// The game's specular factor at the reference's pixels (tests/gi_reference.hlsl, Factor: float4 a reference pixel,
+// the factor and the roughness), what the composite multiplies R by; empty, and a failed check, without its pipeline
+// or G-buffer C.
+std::vector<float> GameFactor(Context& ctx);
 
 }  // namespace ff7rt::probes_test

@@ -558,7 +558,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
     uint cell_i;
     if (!met_dynamic && !prop && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && bake.a != 0 &&
         pre_exposure > 0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
-      const float3 diff = clamp(bake.rgb / pre_exposure - irradiance, -kFloorClamp, kFloorClamp);
+      const float3 diff = FloorFitSample(bake.rgb / pre_exposure, irradiance, open / rays);
       if (all(isfinite(diff))) {
         const int3 q = int3(round(diff * kFloorScale));
         const uint at = FloorSumsAt(cell_i, channel);
@@ -569,7 +569,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
         WorkBuf.InterlockedAdd(at + 16, uint(round(open / rays * 256)));
       }
     }
-    irradiance += FloorAt(world, channel) * (open / rays);
+    irradiance += FloorAt(world, channel) * (open / rays * FloorGain(channel));
   }
   if ((samples_pitch & 2u) != 0) irradiance = 500.0 * shown;
 #endif
@@ -770,7 +770,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
     const float4 bake = EnvironmentIrradianceB[pixel];
     uint cell_i;
     if (fit_here && !fit_skip && bake.a != 0 && pre_exposure > 0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
-      const float3 diff = clamp(bake.rgb / pre_exposure - fit_light, -kFloorClamp, kFloorClamp);
+      const float3 diff = FloorFitSample(bake.rgb / pre_exposure, fit_light, fit_open);
       if (all(isfinite(diff))) {
         const int3 q = int3(round(diff * kFloorScale));
         const uint at = FloorSumsAt(cell_i, channel);
@@ -781,7 +781,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
         WorkBuf.InterlockedAdd(at + 16, uint(round(fit_open * 256)));
       }
     }
-    irradiance += FloorAt(world, channel) * (open / rays);
+    irradiance += FloorAt(world, channel) * (open / rays * FloorGain(channel));
   }
   EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000), 2);
 }
@@ -789,8 +789,8 @@ uint PixelSurfaceKind(SurfaceRays s) {
 #elif PROBE_FLOOR_UPDATE
 
 // The bake's floor's cells (floor.hlsli), after the RR form's PixelLight added this frame's sums: a thread a cell; a
-// cell the window now puts elsewhere taken afresh (none: rays_and_frame's bit 15 too), the sums' difference over their
-// openness blended into its floor, the sums cleared.
+// cell the window now puts elsewhere taken afresh (none: rays_and_frame's bit 15 too), the sums' difference (each
+// pixel's by its openness: FloorFitSample) over their openness blended into its floor, the sums cleared.
 #include "floor.hlsli"
 [numthreads(64, 1, 1)] void FloorUpdate(uint3 id : SV_DispatchThreadID) {
   const uint i = id.x;
@@ -813,10 +813,10 @@ uint PixelSurfaceKind(SurfaceRays s) {
       }
     }
     const float open = float(WorkBuf.Load(sums + 16)) / 256;  // the rays' openness summed over the pixels
-    if (s.w > 0 && open > 0.05 * float(s.w)) {
+    if (s.w > 0 && open > kFloorFitOpen) {
       const float3 fit = float3(int3(s.xyz)) / (kFloorScale * open);
-      // A cell seen by few pixels this frame moves less (its fit is noisier).
-      const float take = (1 - kFloorKeep) * min(1.0, float(s.w) / kFloorFullCount);
+      // A cell few open pixels saw this frame moves less (its fit is noisier).
+      const float take = (1 - kFloorKeep) * min(1.0, open / kFloorFullCount);
       floor_rgb = weight > 0 ? lerp(floor_rgb, fit, take) : fit;
       weight = 1;
     }

@@ -1536,8 +1536,9 @@ void Initialize() {
   g_dump_folder = g_part.ReadIniString(L"DumpFolder", L"");
   g_settings.check_image = !g_dump_folder.empty();
   g_settings.survey_every = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"SurveyEvery", 60), 1, 600));
-  g_settings.rebuild_frames = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RebuildFrames", 300), 0, 100000));
-  g_settings.max_rebuilding = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"MaxRebuilding", 2), 1, 64));
+  g_settings.rebuild_frames = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RebuildFrames", 20), 0, 100000));
+  g_settings.max_rebuilding = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"MaxRebuilding", 8), 1, 64));
+  g_settings.coarsen_frames = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CoarsenFrames", 1800), 0, 1000000));
   g_settings.stuck_frames = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"StuckFrames", 300), 10, 100000));
   g_settings.blas_builds_per_frame =
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"BlasBuildsPerFrame", 64), 1, 100000));
@@ -1697,7 +1698,8 @@ void Initialize() {
                    "; capture " + (g_capture_enabled ? "on" : "off") + ", survey every " +
                    std::to_string(g_settings.survey_every) + " frames, rebuilds at most every " +
                    std::to_string(g_settings.rebuild_frames) + " frames (" + std::to_string(g_settings.max_rebuilding) +
-                   " at a time), BLAS builds at most " + std::to_string(g_settings.blas_builds_per_frame) + " and " +
+                   " at a time, a cut only coarser after " + std::to_string(g_settings.coarsen_frames) +
+                   " frames), BLAS builds at most " + std::to_string(g_settings.blas_builds_per_frame) + " and " +
                    std::to_string(g_settings.blas_triangles_per_frame) + " triangles a frame; using " +
                    g_reflection.path().string() + ".");
   } else {

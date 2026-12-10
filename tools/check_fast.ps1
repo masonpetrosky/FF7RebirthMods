@@ -104,6 +104,14 @@ try {
   }
 
   Invoke-Step 'load_trace add-on contract tests' { & python tools\test_load_trace.py --build-dir build }
+  # The session tools' own decisions (whose game game.py may close, route_ab.py's swap of the installed add-on): no
+  # game and no Steam needed, but the packages the session tools import (numpy, Pillow, scipy): the shared analysis
+  # Python in the Tools folder beside the Projects folder that holds this repository, as launch_rdc.ps1 finds it
+  # (FF7REBIRTH_PYTHON overrides it). Not in CI, and skipped where that Python is not there.
+  $sessionPython = $env:FF7REBIRTH_PYTHON ?? (Join-Path $root '..\..\Tools\Python\analysis\Scripts\python.exe')
+  if (Test-Path $sessionPython) {
+    Invoke-Step 'session tool tests' { & $sessionPython tools\test_session_tools.py }
+  }
 
   $shaderDirs = @(
     @{ Dir = 'build\RayTracing\shaders'; Extra = @() },

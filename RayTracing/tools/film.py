@@ -169,13 +169,19 @@ def pops(meta, raw, frame_bytes, times, min_tiles):
     return kept
 
 
-def frames_during(times, route_step, skip_seconds=0.4):
-    # ROUTE.json:N[:SKIP[:UNTIL]]: the path itself holds a drive's colon, so the numbers are taken from the end.
+def during_parts(route_step):
+    """ROUTE.json:N[:SKIP[:UNTIL]] -> the path and its numbers as written (the path itself holds a drive's colon, so
+    the numbers are taken from the end)."""
     parts = route_step.split(":")
     numbers = []
     while len(parts) > 1 and len(numbers) < 3 and parts[-1].replace(".", "", 1).isdigit():
         numbers.insert(0, parts.pop())
-    path, index = ":".join(parts), numbers[0]
+    return ":".join(parts), numbers
+
+
+def frames_during(times, route_step, skip_seconds=0.4):
+    path, numbers = during_parts(route_step)
+    index = numbers[0]
     until = None
     if len(numbers) > 1:
         skip_seconds = float(numbers[1])

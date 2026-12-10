@@ -1,19 +1,22 @@
-// The bounce cache (docs/plan.md, "The indoor cost"; AMD's GI-1.0 world cache, NVIDIA's SHaRC): the light arriving
-// at the environment's surfaces from everything but the sun and the lamps (what the cascades give a ray's last hit,
-// `bounced` in GatherRayAt), kept in cells of a hash table over the frames. A ray's hit on the environment where the
-// cache holds light ends there, its sun and lamps traced as before and the cache's light for the rest; where it holds
-// none the hit claims a cell, which the next frames' updates fill, and the ray goes on as before.
+// The bounce cache (docs/plan.md, "The indoor cost"; AMD's GI-1.0 world cache, NVIDIA's SHaRC): all the light
+// arriving at the environment's surfaces, over pi (the sun's, the lamps' and what the surfaces around send on: until
+// the Software-SER builds the last alone, the sun and the lamps traced at each hit), kept in cells of a hash table
+// over the frames. A ray's hit on the environment where the cache holds light ends there with the cell's light and
+// no ray to the sun or a lamp; where it holds none the hit claims a cell, which the next frames' updates fill, and
+// takes the cascades' light meanwhile. The glossy rays of the path-traced mode do not read it at their first hit
+// (GatherRayDirectSpec: a cell's light moves as its samples come in, and a reflection shows that as pulsing).
 //   Cells: 2^k cm across from 1/64 of their distance from the camera (4 cm the least), apart by the normal's main axis
 //   (6); a lookup jittered by up to half a cell along its surface, so their edges never show. Buckets of kBounceWays
 //   slots by one hash of the cell, a slot's key a second (never 0, which marks a free slot).
 //   Each frame (probes.hlsl): BounceList frees the cells no ray asked for in kBounceKeepFrames of the cache's clock
 //   (the frames our scene fits the view, counted by BounceBegin: build 62; by the game's frame count, the pause menu's
 //   frames, which ask for nothing, emptied it), takes each live cell's last update as its light and lists it; on a
-//   frame our scene does not fit it lists nothing. BounceUpdate traces one cosine ray from each listed cell's point,
-//   one hit with the sun, the lamps and the cache's light there (the cascades where it has none: further bounces
-//   come in through the cache), and mixes it into the cell's next light at 1/n, at least 1/kBounceMaxSamples. The
-//   update's rays only read the cache: they neither claim cells nor keep them (claiming, they spread it over every
-//   surface their rays reach, each new cell's rays claiming more: 9367 filled the table, 521,655 cells).
+//   frame our scene does not fit it lists nothing. BounceUpdate takes the sun and the lamps at each listed cell's
+//   point and traces one cosine ray from it, its hit with the cache's light there (the cascades where it has none:
+//   further bounces come in through the cache), and mixes the sum into the cell's next light at 1/n, at least
+//   1/kBounceMaxSamples. The update's rays only read the cache: they neither claim cells nor keep them (claiming,
+//   they spread it over every surface their rays reach, each new cell's rays claiming more: 9367 filled the table,
+//   521,655 cells).
 // Included by probes_common.hlsli where BOUNCE_CACHE is set (the RR form's passes and the cache's own); in State,
 // after the probes' states (probes.cpp makes it that much larger). bounce_flags (ProbeConstants) switches it on.
 // SPDX-License-Identifier: MIT

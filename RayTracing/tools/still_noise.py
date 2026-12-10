@@ -3,6 +3,9 @@ still_noise.py FOLDER STEP                      the whole picture: <step>_noise.
 still_noise.py FOLDER STEP --box X0,Y0,X1,Y1    a region at full size: <step>_box_X0_Y0.png = four panels side by side:
                                                 frames 0 and 1, the mean of all frames, and the noise picture
 [--other STEP2]   the same numbers and panels for a second step of the same view beside the first (e.g. the add-on off)
+[--during ROUTE.json:N[:SKIP[:UNTIL]]]   STEP is a film of a route (../tools/route_session.py --film): only its frames
+                  in the route's step N, a wait (from 0; without the step's first 0.4 s or SKIP seconds, and only up
+                  to UNTIL seconds into it); the pictures are then named <step>_sN_...
 [--out DIR] [--zoom N]
 
 What is measured, per pixel, on PQ luminance (perceptually even: 0.01 is a just visible step in the mid tones, no hue
@@ -23,24 +26,30 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import film
 from frame_capture import decode_frame_to_scrgb, pq_encode, to_sdr
 
 WHITE = 0.03
 SPARKLE = 0.08
 
 
-def load(folder, step, box):
-    """The step's frames, cut to the box: PQ luminance (N, H, W) float32, and frames 0 and 1 and the mean as SDR."""
+def load(folder, step, box, during=""):
+    """The step's frames (with `during`: those of that route step), cut to the box: PQ luminance (N, H, W) float32,
+    and the first two frames and the mean as SDR."""
     meta = json.load(open(os.path.join(folder, f"{step}.json"), encoding="utf-8"))
     w, h = meta["width"], meta["height"]
     frame_bytes = w * h * meta["bytes_per_pixel"]
     raw = os.path.join(folder, f"{step}.raw")
-    n = os.path.getsize(raw) // frame_bytes
+    first, n = 0, os.path.getsize(raw) // frame_bytes
+    if during:
+        first, last = film.frames_during(film.load(folder, step)[3], during)
+        n = last - first + 1
     x0, y0, x1, y1 = box or (0, 0, w, h)
     lum = np.empty((n, y1 - y0, x1 - x0), np.float32)
     shown = []
     total = np.zeros((y1 - y0, x1 - x0, 3), np.float64)
     with open(raw, "rb") as f:
+        f.seek(first * frame_bytes)
         for i in range(n):
             rgb = decode_frame_to_scrgb(
                 f.read(frame_bytes), w, h, meta["dxgi_format"], meta.get("color_space", "unknown")
@@ -90,20 +99,22 @@ def main():
     parser.add_argument("step")
     parser.add_argument("--box", action="append", default=[], help="X0,Y0,X1,Y1 in the frame's pixels")
     parser.add_argument("--other", default="", help="a second step of the same view, shown below the first")
+    parser.add_argument("--during", default="", help="ROUTE.json:N[:SKIP[:UNTIL]]: a film's frames in that route step")
     parser.add_argument("--out", default="")
     parser.add_argument("--zoom", type=int, default=2)
     args = parser.parse_args()
     out = args.out or args.folder
     os.makedirs(out, exist_ok=True)
     steps = [args.step] + ([args.other] if args.other else [])
+    part = f"_s{film.during_parts(args.during)[1][0]}" if args.during else ""
     if not args.box:
         for step in steps:
-            lum, _ = load(args.folder, step, None)
+            lum, _ = load(args.folder, step, None, args.during)
             noise, flashes = measure(lum)
-            describe(step, noise, flashes)
+            describe(f"{step}{part} ({lum.shape[0]} frames)", noise, flashes)
             h, w = noise.shape
             small = noise[: h // 4 * 4, : w // 4 * 4].reshape(h // 4, 4, w // 4, 4).max(axis=(1, 3))
-            path = os.path.join(out, f"{step}_noise.png")
+            path = os.path.join(out, f"{step}{part}_noise.png")
             Image.fromarray(gray(small)).save(path)
             print(f"  {path} (the largest of each 4 x 4 pixels; white = {WHITE} PQ)")
         return
@@ -111,14 +122,14 @@ def main():
         box = tuple(int(v) for v in text.split(","))
         rows = []
         for step in steps:
-            lum, shown = load(args.folder, step, box)
+            lum, shown = load(args.folder, step, box, args.during)
             noise, flashes = measure(lum)
-            describe(f"{step} box {text}", noise, flashes)
+            describe(f"{step}{part} box {text} ({lum.shape[0]} frames)", noise, flashes)
             rows.append(np.concatenate([*shown, gray(noise)], axis=1))
         picture = Image.fromarray(np.concatenate(rows, axis=0))
         if args.zoom > 1:
             picture = picture.resize((picture.width * args.zoom, picture.height * args.zoom), Image.Resampling.NEAREST)
-        path = os.path.join(out, f"{args.step}_box_{box[0]}_{box[1]}.png")
+        path = os.path.join(out, f"{args.step}{part}_box_{box[0]}_{box[1]}.png")
         picture.save(path)
         print(f"  {path}: frame 0, frame 1, the mean, the noise" + (f"; below, {args.other}" if args.other else ""))
 

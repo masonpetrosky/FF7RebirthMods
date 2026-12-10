@@ -96,6 +96,7 @@ void Manager::Impl::Swap(Group& g) {
     }
     bytes += n.blas[p].bytes;
   }
+  g.take_coarser = false;
   if (rebuild) {
     ++stats_.rebuilds_done;
     stats_.prefabs_rebuilt += built;
@@ -272,9 +273,21 @@ void Manager::Impl::PlanPrefabs(Group& g) {
 }
 
 // First generations start at once; a rebuild starts when the resident mips differ from the copy's, at most every
-// rebuild_frames per group and max_rebuilding at a time (the longest waiting first).
+// rebuild_frames per group and max_rebuilding at a time (the longest waiting first). A cut left as only coarser
+// (ProcessCut) is taken by a rebuild of its own once it has stood coarsen_frames or memory runs short: one such at a
+// time, after the groups whose mips changed, and only of a group the base pass draws (another's would wait for a pass
+// that does not come, and be swapped in when the group is looked at again: the coarse cut just when the finer one is
+// wanted).
 void Manager::Impl::PlanRebuilds() {
-  uint32_t rebuilding = 0;
+  uint32_t rebuilding = 0, coarsening = 0;
+  int memory_short = -1;  // not asked yet
+  const auto coarsen_due = [&](const Group& g) {
+    if (g.coarser_frame == 0 || g.found_frame[kB] == 0 || frame_ - g.found_frame[kB] > settings_.survey_every)
+      return false;
+    if (frame_ - g.coarser_frame >= settings_.coarsen_frames) return true;
+    if (memory_short < 0) memory_short = MemoryShort() ? 1 : 0;
+    return memory_short == 1;
+  };
   std::vector<Group*> waiting;
   for (auto& [fp, g] : groups_) {
     if (g.active.stage == Stage::kNone && g.next.stage == Stage::kNone) {
@@ -290,21 +303,29 @@ void Manager::Impl::PlanRebuilds() {
     if (g.active.stage != Stage::kComplete) continue;
     if (g.next.stage != Stage::kNone) {
       // One waiting for a pass that does not come (its group out of view) does not hold the others up.
-      if (g.next.stage == Stage::kBuild || frame_ - g.next.since < settings_.stuck_frames) ++rebuilding;
+      if (g.next.stage == Stage::kBuild || frame_ - g.next.since < settings_.stuck_frames) {
+        ++rebuilding;
+        coarsening += g.take_coarser;
+      }
       continue;
     }
-    if (g.copy[kC].done && (g.mips_hash != g.copied_mips_hash || g.redo_copy) &&
-        frame_ - g.rebuild_frame >= settings_.rebuild_frames)
-      waiting.push_back(&g);
+    if (!g.copy[kC].done || frame_ - g.rebuild_frame < settings_.rebuild_frames) continue;
+    if (g.mips_hash != g.copied_mips_hash || g.redo_copy || coarsen_due(g)) waiting.push_back(&g);
   }
-  std::sort(waiting.begin(), waiting.end(),
-            [](const Group* x, const Group* y) { return x->mips_changed_frame < y->mips_changed_frame; });
+  const auto order = [](const Group* g) {  // (a cut left that is due, its mips as copied: after those that changed)
+    return g->redo_copy || g->mips_changed_frame != 0 ? g->mips_changed_frame : (uint64_t{1} << 62) + g->coarser_frame;
+  };
+  std::sort(waiting.begin(), waiting.end(), [&](const Group* x, const Group* y) { return order(x) < order(y); });
   for (Group* g : waiting) {
     if (rebuilding >= settings_.max_rebuilding) break;
+    const bool take = coarsen_due(*g);
+    if (g->mips_hash == g->copied_mips_hash && !g->redo_copy && (!take || coarsening != 0)) continue;
     if (!PlanCopy(*g, PassKind::kCulling, kMipsMask)) break;  // no room: later
     g->copied_mips_hash = g->mips_hash;
     g->mips_changed_frame = 0;
     g->redo_copy = false;
+    g->take_coarser = take;
+    coarsening += take;
     StartGeneration(*g);
     ++rebuilding;
     ++stats_.rebuilds;
@@ -1006,21 +1027,36 @@ void Manager::Impl::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
     // A rebuild: the meshes whose cut changed (a smaller error limit is finer); every mesh when the generation in use
     // is UV-less (this one is for the UVs: the same cut, decoded again).
     n.changed.assign(meshes, 0);
-    uint32_t changed = 0;
+    uint32_t changed = 0, finer = 0, coarser = 0;
     for (uint32_t m = 0; m < meshes; ++m) {
       if (!a.uv_less && m < a.cut.size() && n.cut[m] == a.cut[m]) continue;
       n.changed[m] = 1;
       ++changed;
       if (m >= a.cut.size()) continue;
       const float now = Float(n.cut[m].limit), before = Float(a.cut[m].limit);
-      if (now < before) ++stats_.meshes_finer;
-      else if (now > before) ++stats_.meshes_coarser;
+      if (now < before) ++finer;
+      else if (now > before) ++coarser;
     }
+    const bool take = g.take_coarser;
     if (changed == 0) {  // the mips that changed do not change the cut: keep the generation in use
       ++stats_.rebuilds_unchanged;
+      g.coarser_frame = 0;  // (the game's cut is the one in use again: none stands coarser)
+      g.take_coarser = false;
       FreeGeneration(n);
       return;
     }
+    // Session 110: only coarser (the game streamed mips out). The generation in use stays, its finer meshes there when
+    // the view comes back; PlanRebuilds takes the cut once it has stood coarsen_frames, or memory runs short.
+    if (coarser == changed && !a.uv_less && !take && settings_.coarsen_frames != 0) {
+      ++stats_.rebuilds_held;
+      if (g.coarser_frame == 0) g.coarser_frame = frame_;
+      FreeGeneration(n);
+      return;
+    }
+    stats_.meshes_finer += finer;
+    stats_.meshes_coarser += coarser;
+    stats_.coarsenings += take && coarser == changed;
+    g.coarser_frame = 0;
   } else {
     char line[256];
     snprintf(line, sizeof(line),
@@ -1363,6 +1399,11 @@ void Manager::Impl::SetKeep(uint32_t unseen_frames, uint32_t free_percent) {
   std::lock_guard lock(mutex_);
   settings_.keep_unseen_frames = unseen_frames;
   settings_.keep_free_percent = free_percent;
+}
+
+void Manager::Impl::SetCoarsenFrames(uint32_t frames) {
+  std::lock_guard lock(mutex_);
+  settings_.coarsen_frames = frames;
 }
 
 }  // namespace ff7rt::capture

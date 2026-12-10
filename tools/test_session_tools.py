@@ -1,0 +1,267 @@
+"""The session tools' own decisions, tested with no game and no Steam: python tools/test_session_tools.py
+
+game.py      Steam's console log read into launches (the launch of 2026-12-09 that stood two minutes at an install
+             script, with a second request made meanwhile); which running game is this script's to close
+route_ab.py  an arm's addon=FILE change on a made-up game folder (made, undone, put back after a killed batch, never
+             over a file something else wrote); a run PresentMon recorded nothing of, listed by the ray tracing's
+             Frame spikes lines; an arm's toggles
+"""
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import frame_spikes
+import game
+import route_ab
+
+GAME_EXE = r"C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\ff7rebirth.exe"
+
+
+def at(clock):
+    """A time of 2026-12-09 on this PC's clock, as seconds."""
+    return time.mktime(time.strptime("2026-12-09 " + clock, "%Y-%m-%d %H:%M:%S"))
+
+
+def launch_lines(clock_tasks, action):
+    return [
+        f'[2026-12-09 {clock}] GameAction [AppID 2909400, ActionID {action}] : LaunchApp changed task to {task} with ""'
+        for clock, task in clock_tasks
+    ]
+
+
+def process_line(clock, verb, pid):
+    return f'[2026-12-09 {clock}] Game process {verb} : AppID 2909400 ""{GAME_EXE}"", ProcID {pid}, IP 0.0.0.0:0'
+
+
+# Steam's console log of 2026-12-09, the lines game.py reads: a launch that took two seconds, then the one that stood
+# at RunningInstallScript from 18:43:33 to 18:45:35 (Steam updated its shared redistributables), asked for again at
+# 18:44:32 (no launch of that request's own: Steam went on with the first).
+QUICK = [
+    '[2026-12-09 18:32:21] ExecuteSteamURL: "steam://rungameid/2909400"',
+    *launch_lines([("18:32:21", "CheckShaderDepotManifest"), ("18:32:22", "RunningInstallScript")], 107),
+    *launch_lines([("18:32:22", "SynchronizingCloud"), ("18:32:23", "CreatingProcess")], 107),
+    process_line("18:32:23", "added", 28496),
+    *launch_lines([("18:32:23", "WaitingGameWindow"), ("18:32:23", "Completed")], 107),
+    process_line("18:32:25", "updated", 27740),
+]
+SLOW_HELD = [
+    '[2026-12-09 18:43:31] ExecuteSteamURL: "steam://rungameid/2909400"',
+    *launch_lines([("18:43:31", "CheckShaderDepotManifest"), ("18:43:31", "DownloadingDepots")], 108),
+    *launch_lines([("18:43:33", "RunningInstallScript")], 108),
+    '[2026-12-09 18:44:32] ExecuteSteamURL: "steam://rungameid/2909400"',
+]
+SLOW_DONE = [
+    *launch_lines([("18:45:35", "SynchronizingCloud"), ("18:45:36", "CreatingProcess")], 108),
+    '[2026-12-09 18:45:36] GameAction [AppID 2909400, ActionID 108] : LaunchApp waiting for user response to CreatingProcess ""',
+    process_line("18:45:36", "added", 21000),
+    *launch_lines([("18:45:36", "WaitingGameWindow"), ("18:45:36", "Completed")], 108),
+    process_line("18:45:38", "updated", 5940),
+]
+
+
+def test_steam_launches():
+    launches = game.steam_launches("\n".join(QUICK + SLOW_HELD + SLOW_DONE))
+    assert [launch["action"] for launch in launches] == ["107", "108"], launches
+    assert launches[0] == {"action": "107", "asked": at("18:32:21"), "moved": at("18:32:23"), "task": "Completed",
+                           "pids": [28496, 27740]}, launches[0]  # fmt: skip
+    assert launches[1] == {"action": "108", "asked": at("18:43:31"), "moved": at("18:45:36"), "task": "Completed",
+                           "pids": [21000, 5940]}, launches[1]  # fmt: skip
+    held = game.steam_launches("\n".join(QUICK + SLOW_HELD))[1]
+    assert held["task"] == "RunningInstallScript" and held["moved"] == at("18:43:33") and held["pids"] == [], held
+    # A game that comes up minutes after a launch's last line is not that launch's (started without Steam's launch).
+    late = game.steam_launches("\n".join([*QUICK, process_line("18:40:00", "added", 777)]))
+    assert late[0]["pids"] == [28496, 27740], late
+    # Steam counts its actions afresh after a restart: the same number after "Completed" is a new launch.
+    again = game.steam_launches("\n".join(QUICK + launch_lines([("19:00:00", "CheckShaderDepotManifest")], 107)))
+    assert [(launch["asked"], launch["task"]) for launch in again] == [
+        (at("18:32:21"), "Completed"),
+        (at("19:00:00"), "CheckShaderDepotManifest"),
+    ], again
+
+
+def test_whose_game(root):
+    os.makedirs(root)
+    log = os.path.join(root, "console_log.txt")
+    game.steam_log = lambda: log
+    game.MARKER = os.path.join(root, "build", "game_session.json")
+    first, second = at("18:43:31") + 0.4, at("18:44:32") + 0.2  # this script's two requests
+
+    def state(lines, marker, running):
+        """Steam's log, the marker and the running game's processes (number -> when it began) for one case."""
+        open(log, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+        game.write_marker(marker)
+        game.game_pids = lambda: sorted(running)
+        game.process_created = running.get
+
+    # While Steam stands at the install script: under way for the first request, and for a marker with both; the
+    # second request alone has no launch (the marker keeps a day's requests, so the first is never missing).
+    state(QUICK + SLOW_HELD, {"asked": [first]}, {})
+    held, both = game.under_way(game.read_marker()), game.under_way({"asked": [first, second]})
+    assert held is not None and held["task"] == "RunningInstallScript", held
+    assert both is not None and both["asked"] == at("18:43:31"), both
+    assert game.under_way({"asked": [second]}) is None and game.under_way({}) is None
+    assert not game.ours()
+    # A launch that is done is not under way.
+    state(QUICK + SLOW_HELD + SLOW_DONE, {"asked": [first, second]}, {5940: at("18:45:36") + 0.3})
+    assert game.under_way(game.read_marker()) is None
+    # The game Steam started two minutes after the request is this script's by Steam's log ...
+    assert game.ours()
+    # ... not without the request in the marker (the user's own launch) ...
+    state(QUICK + SLOW_HELD + SLOW_DONE, {"asked": [at("12:00:00")]}, {5940: at("18:45:36") + 0.3})
+    assert not game.ours()
+    state(QUICK + SLOW_HELD + SLOW_DONE, {}, {5940: at("18:45:36") + 0.3})
+    assert not game.ours()
+    # ... and not a process that began before the launch did (its number given out again by Windows).
+    state(QUICK + SLOW_HELD + SLOW_DONE, {"asked": [first]}, {5940: at("18:40:00")})
+    assert not game.ours()
+    # Steam's last line of a launch comes a second before the game's own process and two before the log names it
+    # (2026-12-09 21:04:28: a start gave up there and close left the game open). The start still waits then ...
+    done = QUICK + SLOW_HELD + SLOW_DONE[:-1]  # "Completed" at 18:45:36, the game's own process not named yet
+    state(done, {"asked": [first]}, {})
+    assert game.under_way(game.read_marker()) is None
+    assert game.coming(game.read_marker(), at("18:45:36") + 0.7)
+    assert not game.coming(game.read_marker(), at("18:46:30")) and not game.coming({}, at("18:45:37"))
+    # ... a launch Steam has not finished may bring the game however long it stands ...
+    state(QUICK + SLOW_HELD, {"asked": [first]}, {})
+    assert game.coming(game.read_marker(), at("19:30:00"))
+    # ... and a game that began by then is this script's without its name, one that began minutes later is not.
+    state(done, {"asked": [first]}, {5940: at("18:45:36") + 0.8})
+    assert game.ours()
+    state(done, {"asked": [first]}, {5940: at("18:50:00")})
+    assert not game.ours()
+    state(done, {"asked": [at("12:00:00")]}, {5940: at("18:45:36") + 0.8})
+    assert not game.ours()
+    # A process the marker names is this script's by its number and the time it began together.
+    state(QUICK, {"games": [[27740, at("18:32:24") + 0.5]]}, {27740: at("18:32:24") + 0.6})
+    assert game.ours()
+    state(QUICK, {"games": [[27740, at("18:32:24") + 0.5]]}, {27740: at("20:15:00")})
+    assert not game.ours()
+    # claim() keeps the marker's requests and names what runs.
+    state(QUICK, {"asked": [at("18:32:21")]}, {27740: at("18:32:24")})
+    game.claim()
+    marker = game.read_marker()
+    assert marker["asked"] == [at("18:32:21")] and marker["games"] == [[27740, at("18:32:24")]], marker
+    # A marker of the form before 2026-12-09 ({"pids": [...]}) names no game any more: nothing is closed by it.
+    state(QUICK, {"pids": [27740], "started": "2026-12-09 18:32:29"}, {27740: at("20:15:00")})
+    assert not game.ours()
+
+
+def test_swap(root):
+    os.makedirs(root)
+    route_ab.GAME_ROOT = os.path.join(root, "game")
+    addon = os.path.join(route_ab.GAME_ROOT, route_ab.ADDON)
+    os.makedirs(os.path.dirname(addon))
+    open(addon, "wb").write(b"installed build")
+    other = os.path.join(root, "old.addon64")
+    open(other, "wb").write(b"the build before")
+    name, changes = route_ab.parse_arm(f"old:addon={other}")
+    assert name == "old" and changes == [("swap", route_ab.ADDON, os.path.abspath(other))], changes
+    assert route_ab.parse_arm("game:toggles=enabled=0,pt_debug=64") == ("game", [("toggles", "enabled=0,pt_debug=64")])
+
+    def run_dir(number):
+        path = os.path.join(root, f"run{number}")
+        os.makedirs(path)
+        return path
+
+    def installed():
+        return open(addon, "rb").read() == b"installed build" and not os.path.exists(addon + route_ab.OFF)
+
+    # Made and undone.
+    run = run_dir(1)
+    made = route_ab.Changes(changes, run)
+    made.apply()
+    assert open(addon, "rb").read() == b"the build before"
+    assert open(addon + route_ab.OFF, "rb").read() == b"installed build"
+    assert os.path.exists(os.path.join(run, route_ab.RECORD))
+    assert made.undo() == [] and installed() and not os.path.exists(os.path.join(run, route_ab.RECORD))
+    # A killed batch: the run's record alone brings the installed build back.
+    run = run_dir(2)
+    route_ab.Changes(changes, run).apply()
+    again = route_ab.Changes([], run)
+    assert again.renamed == [addon] and again.swapped == {addon: os.path.abspath(other)}
+    assert again.undo() == [] and installed()
+    # A second swap over a standing one is refused, and nothing is lost.
+    first = route_ab.Changes(changes, run_dir(3))
+    first.apply()
+    try:
+        route_ab.Changes(changes, run_dir(4)).apply()
+        raise AssertionError("a second swap over a standing one was not refused")
+    except RuntimeError as error:
+        assert "is there already" in str(error)
+    assert first.undo() == [] and installed()
+    # Something else wrote the add-on meanwhile (an install): both files are left, and said.
+    made = route_ab.Changes(changes, run_dir(5))
+    made.apply()
+    open(addon, "wb").write(b"a third build")
+    said = made.undo()
+    assert len(said) == 1 and "DIFFER" in said[0], said
+    assert (
+        open(addon, "rb").read() == b"a third build" and open(addon + route_ab.OFF, "rb").read() == b"installed build"
+    )
+    os.remove(addon)
+    os.rename(addon + route_ab.OFF, addon)
+    # A record of the form before addon=FILE (a list of the renamed paths) is still read.
+    run = run_dir(6)
+    os.rename(addon, addon + route_ab.OFF)
+    json.dump([addon], open(os.path.join(run, route_ab.RECORD), "w"))
+    legacy = route_ab.Changes([], run)
+    assert legacy.renamed == [addon] and legacy.swapped == {}
+    assert legacy.undo() == [] and installed()
+    # off=PATH as ever.
+    made = route_ab.Changes([("off", route_ab.ADDON)], run_dir(7))
+    made.apply()
+    assert not os.path.exists(addon) and os.path.exists(addon + route_ab.OFF)
+    assert made.undo() == [] and installed()
+
+
+def test_report_by_log(root):
+    """Two runs with a route and no PresentMon file: listed by their logs' Frame spikes lines."""
+    out = os.path.join(root, "ab")
+    line = frame_spikes.sample()  # 3 of 3 presents late, 37 ms over, the slowest 39.3, the mean 17.52
+    for run, lines in (("new-1", [line]), ("new-2", [line, line.replace("3 of 3", "1 of 9").replace("39.3", "50.1")])):
+        os.makedirs(os.path.join(out, run))
+        json.dump({"steps": [{"qpc": [0, 10]}], "qpc_frequency": 10}, open(os.path.join(out, run, "route.json"), "w"))
+        open(os.path.join(out, run, "reshade.log"), "w", encoding="utf-8").write(
+            "".join(
+                f"18:33:5{i}:000 [01234] | INFO  | [FF7 Rebirth Ray Tracing] {text}\n" for i, text in enumerate(lines)
+            )
+        )
+    assert route_ab.log_measures(os.path.join(out, "new-1")) == {
+        "presents": 3, "mean": 17.52, "late": 3, "late ms": 37.0, "slowest": 39.3,
+    }  # fmt: skip
+    two = route_ab.log_measures(os.path.join(out, "new-2"))
+    assert two is not None and (two["presents"], two["late"], two["late ms"], two["slowest"]) == (12, 4, 74.0, 50.1), (
+        two
+    )
+    os.makedirs(os.path.join(out, "new-3"))  # a run that never reached its route: no route.json, not listed
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        route_ab.report(out, ["new"])
+    text = printed.getvalue()
+    assert "PresentMon recorded nothing of these runs" in text and "new-1" in text and "new-2" in text, text
+    assert "new mean" in text and "new-3" not in text and "median" not in text, text
+
+
+def main():
+    root = tempfile.mkdtemp(prefix="session_tools_")
+    kept = (game.steam_log, game.MARKER, game.game_pids, game.process_created, route_ab.GAME_ROOT)
+    try:
+        test_steam_launches()
+        test_whose_game(os.path.join(root, "game_py"))
+        test_swap(os.path.join(root, "swap"))
+        test_report_by_log(root)
+    finally:
+        game.steam_log, game.MARKER, game.game_pids, game.process_created, route_ab.GAME_ROOT = kept
+        shutil.rmtree(root, ignore_errors=True)
+    print("session tools: all passed")
+
+
+if __name__ == "__main__":
+    main()

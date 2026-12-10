@@ -9,7 +9,7 @@
 #   -h | --help           show usage and exit
 # A full run writes run.txt (mode and failure count) at the end, which tools/test_baseline.py save|diff reads.
 
-ALL_TESTS="probes probes_rr gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
+ALL_TESTS="probes probes_rr pt_reference gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
 
 jobs=${JOBS:-4}
 only=""
@@ -203,19 +203,13 @@ r() {
 # drift; builds 48-49's contact shading, the RR form's light with the characters and props in its first hop, the
 # environment's and the characters' own; build 53's bounce cache in the RR form's ambient light with one hit, its
 # table's fill (its lag with the lamps switched off: tools/run_f9367.sh --pixel-lag, Kalm has no lamps here)).
-MORE=$C/survey_reference_f8775_c2642,$C/survey_reference_f8775_c2764,$C/survey_reference_f8775_c2875
-MORE=$MORE,$C/survey_reference_f8775_c3006,$C/survey_reference_f8775_c3129,$C/survey_reference_f8775_c3251
-MORE=$MORE,$C/survey_reference_f8775_c3466,$C/survey_reference_f8775_c3720
-r probes ./build/probes_test.exe $C/survey_reference_f8775 $C/depth_f8775 \
-  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin $C/draws_f8775 $C/composite_f8775/eid_14538/tex2315_s0_m0.bin \
-  $C/composite_f8775/eid_14538/tex2320_s0_m0.bin $C/composite_f8775/eid_14568/manifest.txt \
-  $C/composite_f8775/eid_14538/manifest.txt $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin "$D" \
-  --more-chains "$MORE" "$@"
-r probes_rr ./build/probes_test.exe $C/survey_reference_f8775 $C/depth_f8775 \
-  $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin $C/draws_f8775 $C/composite_f8775/eid_14538/tex2315_s0_m0.bin \
-  $C/composite_f8775/eid_14538/tex2320_s0_m0.bin $C/composite_f8775/eid_14568/manifest.txt \
-  $C/composite_f8775/eid_14538/manifest.txt $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin "$D" \
-  --more-chains "$MORE" --rr-only --contact 24 --pixel-light 32 --pixel-light-hits 1 --bounce-cache "$@"
+# The scene's inputs are tools/run_f8775.sh's.
+r probes sh tools/run_f8775.sh "$@"
+r probes_rr sh tools/run_f8775.sh --rr-only --contact 24 --pixel-light 32 --pixel-light-hits 1 --bounce-cache "$@"
+# Stage 7 item 5: the path-traced mode's light (PathIndirect as the add-on records it, each frame as Ray
+# Reconstruction gets it, the mean of 64) against the tests' path tracer there: the diffuse light by tile and the
+# pixels it leaves dark, the specular light by class, the floor's level against the bake.
+r pt_reference sh tools/run_f8775.sh --pt-reference 64 "$@"
 # Stage 5 step 2a, our first light on Kalm's scene (SampleGI's own G-buffers, its sun's DeferredLightUniforms).
 r gi ./build/gi_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin \
   $C/draws_f8775 $C/composite_f8775/eid_14538/tex2315_s0_m0.bin $C/composite_f8775/eid_14538/tex2320_s0_m0.bin \

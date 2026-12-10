@@ -1726,7 +1726,7 @@ void Manager::Impl::AtPresent() {
 std::vector<std::string> Manager::Impl::Report() {
   std::lock_guard lock(mutex_);
   std::vector<std::string> lines;
-  uint32_t complete = 0, building = 0, rebuilding = 0, waiting = 0, uv_less = 0;
+  uint32_t complete = 0, building = 0, rebuilding = 0, waiting = 0, uv_less = 0, finer_kept = 0;
   uint64_t triangles = 0, blas_bytes = 0;
   for (auto& [fp, g] : groups_) {
     const bool in_use = g.active.stage == Stage::kComplete, built = g.next.stage != Stage::kNone;
@@ -1735,6 +1735,7 @@ std::vector<std::string> Manager::Impl::Report() {
     building += built;
     rebuilding += in_use && built;
     waiting += in_use && !built && g.mips_hash != g.copied_mips_hash;
+    finer_kept += in_use && g.coarser_frame != 0;
     if (in_use)
       for (const uint32_t t : g.active.triangles) triangles += t;
     for (const Range& r : g.active.blas) blas_bytes += r.bytes;
@@ -1885,15 +1886,17 @@ std::vector<std::string> Manager::Impl::Report() {
       cpu_us[kCpuSubmit], cpu_us[kCpuPresent], cpu_us[kCpuDraws]);
   lines.push_back(line);
   snprintf(line, sizeof(line),
-           "Streaming this window: first builds %llu; rebuilds started %llu, done %llu, nothing to rebuild %llu; "
-           "meshes cut finer %llu, coarser %llu (triangle counts changed with the same cut: %llu); prefabs rebuilt "
-           "%llu, kept %llu. Now %u groups with changed mips wait for a rebuild. Characters and props: %llu "
+           "Streaming this window: first builds %llu; rebuilds started %llu, done %llu, nothing to rebuild %llu, "
+           "left as only coarser %llu (taken later %llu); meshes cut finer %llu, coarser %llu (triangle counts "
+           "changed with the same cut: %llu); prefabs rebuilt %llu, kept %llu. Now %u groups with changed mips wait "
+           "for a rebuild, %u hold a finer cut than the game's mips give. Characters and props: %llu "
            "sections drawn, %.2f M triangles (no room %llu; triangles out of range %llu, bone rows out of range %llu); "
            "masked %llu (masks copied %llu, left opaque for want of room %llu).",
            d(n.first_builds, o.first_builds), d(n.rebuilds, o.rebuilds), d(n.rebuilds_done, o.rebuilds_done),
-           d(n.rebuilds_unchanged, o.rebuilds_unchanged), d(n.meshes_finer, o.meshes_finer),
-           d(n.meshes_coarser, o.meshes_coarser), d(n.meshes_unexpected, o.meshes_unexpected),
-           d(n.prefabs_rebuilt, o.prefabs_rebuilt), d(n.prefabs_reused, o.prefabs_reused), waiting, d(n.draws, o.draws),
+           d(n.rebuilds_unchanged, o.rebuilds_unchanged), d(n.rebuilds_held, o.rebuilds_held),
+           d(n.coarsenings, o.coarsenings), d(n.meshes_finer, o.meshes_finer), d(n.meshes_coarser, o.meshes_coarser),
+           d(n.meshes_unexpected, o.meshes_unexpected), d(n.prefabs_rebuilt, o.prefabs_rebuilt),
+           d(n.prefabs_reused, o.prefabs_reused), waiting, finer_kept, d(n.draws, o.draws),
            (n.draw_triangles - o.draw_triangles) / 1e6, d(n.draws_no_room, o.draws_no_room),
            d(n.draw_inactive, o.draw_inactive), d(n.draw_bones_out, o.draw_bones_out),
            d(n.draws_masked, o.draws_masked), d(n.draw_masks_copied, o.draw_masks_copied),
@@ -2221,6 +2224,9 @@ uint32_t Manager::kept_groups() {
 }
 void Manager::SetKeep(uint32_t unseen_frames, uint32_t free_percent) {
   impl_->SetKeep(unseen_frames, free_percent);
+}
+void Manager::SetCoarsenFrames(uint32_t frames) {
+  impl_->SetCoarsenFrames(frames);
 }
 uint32_t Manager::status_words_in_use() {
   return impl_->status_words_in_use();

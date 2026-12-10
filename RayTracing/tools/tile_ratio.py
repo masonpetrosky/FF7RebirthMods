@@ -2,9 +2,13 @@
 
 During route step STEP (a wait: the camera stands), each tile's luminance (20 x 20 kept pixels, linear nits) at some
 times into the step over its luminance at the step's end (the mean of the last half second): the distribution of that
-ratio over the picture's tiles (percentiles, shares below 0.5 / 0.8 and above 1.25 / 2). A picture whose light is
-still arriving has tiles well under 1; exposure adapting moves every tile alike (the median). --map writes the ratio
-maps side by side (mid grey: 1; black: half or less; white: double or more)."""
+ratio over the picture's tiles (percentiles, shares below 0.5 / 0.8 and above 1.25 / 2, and the share more than 10%
+off the median tile's ratio either way). A picture whose light is still arriving has tiles well under 1; exposure
+adapting moves every tile alike (the median). People who walk or sway change their tiles under any lighting, so the
+last column counts the same share among the tiles that hold still at the end alone (every frame of the step's last
+second within STILL of the end's mean; how many do is printed, and a light that is still arriving there lowers it:
+compare with the game's own lighting on the same route). --map writes the ratio maps side by side (mid grey: 1;
+black: half or less; white: double or more)."""
 
 import json
 import os
@@ -17,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import film
 
 TILE = 20
+STILL = 0.05
 
 
 def main():
@@ -38,10 +43,17 @@ def main():
         lum = (0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]) * 80.0
         return lum[: th * TILE, : tw * TILE].reshape(th, TILE, tw, TILE).mean(axis=(1, 3))
 
-    last = [i for i, s in zip(inside, seconds) if s >= length - 0.5]
-    ref = np.mean([tiles_of(i) for i in last], axis=0)
-    print(f"{name} step {step} ({route['steps'][step]['step']}): each tile's nits over its nits at the step's end")
-    print("   s     p5    p25  median   p75    p95   under 0.5  under 0.8  over 1.25  over 2")
+    late = {i: tiles_of(i) for i, s in zip(inside, seconds) if s >= length - 1.0}
+    ref = np.mean([late[i] for i, s in zip(inside, seconds) if s >= length - 0.5], axis=0)
+    still = np.max([np.abs(tiles / np.maximum(ref, 1e-4) - 1) for tiles in late.values()], axis=0) <= STILL
+    print(
+        f"{name} step {step} ({route['steps'][step]['step']}): each tile's nits over its nits at the step's end;"
+        f" {100 * still.mean():.1f}% of the tiles hold still in its last second"
+    )
+    print(
+        "   s     p5    p25  median   p75    p95   under 0.5  under 0.8  over 1.25  over 2  10% off the median"
+        "  of the still tiles"
+    )
     maps = []
     for t in [float(x) for x in times_arg.split(",")]:
         if t > length:
@@ -53,6 +65,8 @@ def main():
             f"  {t:4.2f} {p[0]:6.2f} {p[1]:6.2f} {p[2]:6.2f} {p[3]:6.2f} {p[4]:6.2f}"
             f"   {100 * np.mean(ratio < 0.5):6.1f}%   {100 * np.mean(ratio < 0.8):6.1f}%"
             f"   {100 * np.mean(ratio > 1.25):6.1f}%  {100 * np.mean(ratio > 2):5.1f}%"
+            f"   {100 * np.mean(np.abs(ratio / p[2] - 1) > 0.1):6.1f}%"
+            f"          {100 * np.mean(np.abs(ratio[still] / p[2] - 1) > 0.1) if still.any() else 0:6.1f}%"
         )
         grey = np.clip(0.5 + 0.5 * np.log2(np.maximum(ratio, 1e-4)), 0, 1)
         maps.append(np.kron(grey, np.ones((8, 8))))

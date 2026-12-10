@@ -151,7 +151,6 @@
 #include "gi_scene.hpp"
 #include "kGiAbove.h"
 #include "kGiFacing.h"
-#include "kGiFactor.h"
 #include "kGiFurnace.h"
 #include "kGiOurDepth.h"
 #include "kGiPaths.h"
@@ -195,6 +194,10 @@ int main(int argc, char** argv) {
   }
   bool gbv = false;
   bool rr_only = false;  // --rr-only: run only the RR pixel/contact/bounce-cache checks (parallelized in run_tests.sh)
+  // --pt-reference N: the path-traced mode's indirect light (PathIndirect, as the add-on records it) over N frames
+  // against the references of every bounce and of the specular light, by class, and with the floor against the bake
+  // (tests/probes_pt_reference_test.cpp; docs/plan.md, stage 7 item 5). The test ends after it.
+  uint32_t pt_reference = 0;
   std::string images;
   uint32_t rays = ff7rt::probes::Settings{}.rays;
   float lift[2] = {ff7rt::probes::Settings{}.normal_lift, ff7rt::probes::Settings{}.view_lift};
@@ -418,6 +421,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--gather-hits" && i + 1 < argc) gather_hits = std::clamp(std::atoi(argv[++i]), 1, 2);
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--rr-only") rr_only = true;
+    if (std::string(argv[i]) == "--pt-reference" && i + 1 < argc)
+      pt_reference = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--images" && i + 1 < argc) images = argv[++i];
     if (std::string(argv[i]) == "--rays" && i + 1 < argc)
       rays = std::clamp(static_cast<uint32_t>(std::atoi(argv[++i])), 1u, ff7rt::probes::kMaxRays);
@@ -440,6 +445,15 @@ int main(int argc, char** argv) {
       lift[0] = static_cast<float>(std::atof(argv[++i]));
       lift[1] = static_cast<float>(std::atof(argv[++i]));
     }
+  }
+  // Options that do nothing alone (2026-12-09: a profile that printed nothing and said nothing).
+  if (rr_profile && reflections.empty()) {
+    std::fprintf(stderr, "--rr-profile needs --reflections <prefix>: the profile runs in the reflections' block\n");
+    return 2;
+  }
+  if (!above.empty() && light_only.empty()) {
+    std::fprintf(stderr, "--above needs --light-only <prefix>: the grids are written with the light\n");
+    return 2;
   }
   ff7rt::test::GiScene scene;
   scene.more_surveys = more_chains;
@@ -791,7 +805,8 @@ int main(int argc, char** argv) {
 
   // 3's half first: one bounce, converged (by day: not in the lamps' checks, nor what needs it below).
   const bool lamp_checks = !lamps_dir.empty();
-  const bool diag_only = !sword_test.empty() || !emissive_test.empty() || rr_profile || !rr_frames.empty() || rr_only;
+  const bool diag_only =
+      !sword_test.empty() || !emissive_test.empty() || rr_profile || !rr_frames.empty() || rr_only || pt_reference > 0;
   ff7rt::probes::Settings one = every;
   one.one_bounce = true;
   std::vector<float> one_light, light;
@@ -1196,19 +1211,19 @@ int main(int argc, char** argv) {
     sum->Release();
     return values;
   };
-  // Stage 6's reference (--specular-reference <prefix>; docs/plan.md, stage 6, "The path tracer's first piece"): the
-  // furnace (its check 2), then the specular light at the reference's pixels twice, 1,024 paths a pixel each run with
-  // its own seed (check 3), its multiple-scattering compensation's E from the furnace's quadratures; written for the
-  // comparison with the game's (tools/specular_compare.py):
-  // <prefix>_specular.bin, float32 x 8 a reference pixel in rows of ref_w (the first run's light, pre-exposed rgb; the
-  // roughness the composite shades with; the second run's; 1 where the tests' scene holds the pixel), and with
-  // --images the mean as a picture. Then the test ends: the rest of its checks are not run.
-  if (!specular_reference.empty()) {
+  // Stage 6's reference (docs/plan.md, stage 6, "The path tracer's first piece"): the furnace (its check 2), then the
+  // specular light at the reference's pixels twice, 1,024 paths a pixel each run with its own seed (check 3), its
+  // multiple-scattering compensation's E from the furnace's quadratures: float32 x 8 a reference pixel in rows of
+  // ref_w (the first run's light, pre-exposed rgb; the roughness the composite shades with; the second run's; 1 where
+  // the tests' scene holds the pixel); empty when its pipelines could not be made. --specular-reference <prefix>
+  // writes it to <prefix>_specular.bin (with --images the mean as a picture) and ends the test; --pt-reference
+  // compares the path-traced mode's specular light with it.
+  const auto specular_light = [&]() -> std::vector<float> {
     ID3D12PipelineState* furnace_pso = pso(kGiFurnace, sizeof(kGiFurnace), "the GGX sampling's furnace");
     ID3D12PipelineState* specular_pso = pso(kGiSpecular, sizeof(kGiSpecular), "the specular reference");
     if (furnace_pso == nullptr || specular_pso == nullptr) {
       std::printf("%s\n", error.c_str());
-      return 2;
+      return {};
     }
     // Check 2 and E's table: 64 x 64 cells of roughness by N.V, the sampling's mean of 16 x 65,535 samples a cell, the
     // quadrature and the game's fit (gi_reference.hlsl, Furnace). The sampling judged against the quadrature on the
@@ -1288,7 +1303,7 @@ int main(int argc, char** argv) {
     e_table->Release();
     // The roughness the composite shades with (path_trace.hlsli's GameRoughness), from G-buffer B's bytes.
     const std::vector<uint8_t> gbuffer_b = ff7rt::test::ReadFile(argv[6]);
-    std::vector<float> written(size_t{ref_w} * ref_h * 8, 0.0f), mean_rgb(size_t{ref_w} * ref_h * 3, 0.0f);
+    std::vector<float> written(size_t{ref_w} * ref_h * 8, 0.0f);
     std::vector<double> tile_first, tile_second;
     constexpr uint32_t kTileRef = 64 / kStep;  // reference pixels a 64 px tile's side
     const uint32_t tiles_x = (ref_w + kTileRef - 1) / kTileRef, tiles_y = (ref_h + kTileRef - 1) / kTileRef;
@@ -1310,7 +1325,6 @@ int main(int argc, char** argv) {
         for (int c = 0; c < 3; ++c) {
           o[c] = in.pre_exposure * first[r * 4 + c] / first[r * 4 + 3];
           o[4 + c] = in.pre_exposure * second[r * 4 + c] / second[r * 4 + 3];
-          mean_rgb[r * 3 + c] = (o[c] + o[4 + c]) / 2;
         }
         if (!fits[p]) continue;
         const size_t t = size_t{j / kTileRef} * tiles_x + i / kTileRef;
@@ -1329,6 +1343,13 @@ int main(int argc, char** argv) {
         kRefDispatches * kRefSamples, ratios.size(), p10, p50, p90);
     check(std::fabs(p50) <= 0.02 && std::fabs(p10) <= 0.05 && std::fabs(p90) <= 0.05,
           "the specular reference's two runs differ (not converged)");
+    furnace_pso->Release();
+    specular_pso->Release();
+    return written;
+  };
+  if (!specular_reference.empty()) {
+    const std::vector<float> written = specular_light();
+    if (written.empty()) return 2;
     {
       std::ofstream f(specular_reference + "_specular.bin", std::ios::binary);
       f.write(reinterpret_cast<const char*>(written.data()), static_cast<std::streamsize>(written.size() * 4));
@@ -1336,9 +1357,12 @@ int main(int argc, char** argv) {
       std::printf("  written to %s_specular.bin (%u x %u reference pixels, 8 floats each)\n",
                   specular_reference.c_str(), ref_w, ref_h);
     }
-    if (!images.empty()) WritePfm(images + "_specular.pfm", ref_w, ref_h, mean_rgb);
-    furnace_pso->Release();
-    specular_pso->Release();
+    if (!images.empty()) {
+      std::vector<float> mean_rgb(size_t{ref_w} * ref_h * 3, 0.0f);
+      for (size_t r = 0; r < size_t{ref_w} * ref_h; ++r)
+        for (int c = 0; c < 3; ++c) mean_rgb[r * 3 + c] = (written[r * 8 + c] + written[r * 8 + 4 + c]) / 2;
+      WritePfm(images + "_specular.pfm", ref_w, ref_h, mean_rgb);
+    }
     return finish();
   }
 
@@ -1397,7 +1421,7 @@ int main(int argc, char** argv) {
     ref = run_reference(paths_pso);
     ref_long = run_reference(paths_long_pso);
     ref_one = run_reference(paths_one_pso);
-  } else if (rr_only) {
+  } else if (rr_only || pt_reference > 0) {
     ref = run_reference(paths_pso);
   }
   if (bake && !ref.empty()) {
@@ -1719,6 +1743,7 @@ int main(int argc, char** argv) {
                                   pt_frames,
                                   pt_test_bits,
                                   pt_since_cut,
+                                  pt_reference,
                                   rr_cut_at,
                                   rr_dump_b,
                                   rr_upscaler,
@@ -1760,9 +1785,11 @@ int main(int argc, char** argv) {
                                   {},
                                   pso,
                                   bind_test,
+                                  specular_light,
                                   finish};
   ff7rt::probes_test::RunProbesPixelChecks(ctx);
-  if (rr_only) return finish();
+  if (pt_reference > 0) ff7rt::probes_test::RunProbesPtReference(ctx);
+  if (rr_only || pt_reference > 0) return finish();
   // reference: h1 and h2 (a ray a pixel a frame, one or two traced hits, over 256 frames: the ratio of sums), along
   // (the cascades along the reflection), screen (the screen probes along it, 64 frames), and each pixel's own rays at a
   // rate by roughness, their sums kept over frames, as the game runs them (src/reflections.hpp), each over 256 frames,

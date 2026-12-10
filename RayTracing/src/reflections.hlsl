@@ -975,6 +975,7 @@ static const float kHeldTail = 8;             // the rare bright rays: a ray cou
 static const float kHeldPass = 0.005;         // and this share of itself past that (a light that comes on)
 static const float kHeldTrimFrom = 8;         // (the others' mean: where there are this many neighbours to go by)
 static const float kHeldShare = 1.0 / 16;     // a frame's share of the mean kept, once it holds 16 frames
+static const float kHeldSkyMax = 4.0;         // the most of the sky's share (a sample's weight) a mean keeps
 static const float kHeldChange = 0.25;        // the light's level changed: the others' mean differs from the one kept
 static const float kHeldChangeNoise = 3;      // by this share of it, and by this many times its own noise
 static const float kHeldStepFrom = 40;        // (where there are this many neighbours: the three brightest few of them)
@@ -1018,7 +1019,7 @@ bool HeldMean(uint2 offset, uint frame, int reach, int step, float kept, float k
       const float l = Luminance(rgb);
       sum += rgb;
       squares += l * l;
-      sky += w <= -1.5 ? saturate(-(w + 2)) : 0;
+      sky += w <= -1.5 ? clamp(-(w + 2), 0, kHeldSkyMax) : 0;
       n += 1;
       if (l > l0) {
         top2 = top1, l2 = l1, top1 = top0, l1 = l0, top0 = rgb, l0 = l;
@@ -1156,7 +1157,7 @@ void CountLight(bool known, float traced, float before, float after) {
   if (last_fresh) {
     const uint3 k3 = WorkBuf.Load3(HeldAt(write ^ 1u) + last_index * 12);
     held = float3(f16tof32(k3.x), f16tof32(k3.x >> 16), f16tof32(k3.y));
-    held_sky = ((k3.y >> 16) & 0xFFu) / 255.0;
+    held_sky = ((k3.y >> 16) & 0xFFu) * (kHeldSkyMax / 255.0);
     frames = k3.y >> 24;
     held_others = f16tof32(k3.z);
     others_frames = (k3.z >> 16) & 0xFFu;
@@ -1184,7 +1185,8 @@ void CountLight(bool known, float traced, float before, float after) {
   }
   WorkBuf.Store3(HeldAt(write) + idx * 12,
                  uint3(f32tof16(min(held.r, 60000)) | (f32tof16(min(held.g, 60000)) << 16),
-                       f32tof16(min(held.b, 60000)) | (uint(round(saturate(held_sky) * 255)) << 16) | (frames << 24),
+                       f32tof16(min(held.b, 60000)) | (uint(round(saturate(held_sky / kHeldSkyMax) * 255)) << 16) |
+                           (frames << 24),
                        f32tof16(clamp(held_others, 0, 60000)) | (others_frames << 16)));
   const uint2 s2 = WorkBuf.Load2(TracedAt() + idx * 8);
   const float3 traced = float3(f16tof32(s2.x), f16tof32(s2.x >> 16), f16tof32(s2.y));
@@ -1200,7 +1202,7 @@ void CountLight(bool known, float traced, float before, float after) {
     const uint2 square = id.xy * kHeldSquares / rect.x;
     if (((square.x ^ square.y) & 1u) != test - 1u) return;
   }
-  const float traced_sky = w <= -1.5 ? saturate(-(w + 2)) : 0;
+  const float traced_sky = w <= -1.5 ? clamp(-(w + 2), 0, kHeldSkyMax) : 0;
   const float sky_share = lerp(traced_sky, held_sky, moving);
   StoreSample(id.xy, float4(lerp(traced, held, moving), sky_share > 0 ? -(2 + sky_share) : 1));
   // 0 cm, its mark kept: the neighbours' threads still count this pixel in.
@@ -1239,7 +1241,7 @@ RWByteAddressBuffer Output : register(u1);
   // sample.w <= -1.5: pre-normalized PathIndirect sample carrying exact fractional sky cubemap weight -(sample.w + 2).
   const bool frac_sky = sample.w <= -1.5;
   const float3 r = frac_sky ? sample.rgb : (sample.rgb / w);
-  const float f = frac_sky ? saturate(-(sample.w + 2.0)) : (sample.w < 0 ? 1.0 : 0.0);
+  const float f = frac_sky ? max(0.0, -(sample.w + 2.0)) : (sample.w < 0 ? 1.0 : 0.0);
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   const uint pitch = out_pitch & 0xFFFFu, rows = out_pitch >> 16;
   const float3 c = min(r * pre_exposure, 60000);

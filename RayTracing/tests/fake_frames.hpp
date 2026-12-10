@@ -45,6 +45,7 @@ inline capture::Settings FakeSettings() {
   settings.blas_mb = 256;
   settings.scratch_mb = 128;
   settings.survey_every = 2;
+  settings.coarsen_frames = 0;  // every cut taken at once, as the tests' streaming expects (manager_test's F sets it)
   settings.max_instances = 1 << 16;
   settings.spike_checks = false;
   return settings;

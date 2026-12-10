@@ -23,6 +23,7 @@ Writes OUT_DIR/presentmon.csv, gpu.csv, timeline.json and cpu_*.tsv (and gpu_tim
 timer add-on's log, if it is installed; see tools/gpu_timer.cpp), then prints tools/perf_report.py's table.
 Needs PresentMon 2.6.0 in Documents\\Tools\\PresentMon (runs without elevation for the user's own game).
 """
+
 import argparse
 import ctypes
 import json
@@ -41,10 +42,10 @@ SESSION = "FF7RebirthModsPerf"
 
 # label, virtual key, extended key (for the scan code)
 SWITCHES = [
-    ("Shader Injector", None, False),          # was Delete; removed from the game 2026-11-08 (Delete is switch 6 now)
-    ("NPC Motion fix", 0x76, False),           # F7
+    ("Shader Injector", None, False),  # was Delete; removed from the game 2026-11-08 (Delete is switch 6 now)
+    ("NPC Motion fix", 0x76, False),  # F7
     ("Vegetation and Hair Fix", 0x77, False),  # F8
-    ("soft edges", 0x75, False),               # F6
+    ("soft edges", 0x75, False),  # F6
     # Switches DLSS Ray Reconstruction ON (NPC Motion's RayReconstructionKey; the user's ini sets F13 for tests only):
     # its "off" segments are Ray Reconstruction's. Not in the default run: --only 5.
     ("NPC Motion's Ray Reconstruction (switched on)", 0x7C, False),  # F13
@@ -69,8 +70,12 @@ user32.GetAsyncKeyState.restype = ctypes.c_short
 user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
 kernel32.OpenProcess.restype = wintypes.HANDLE
-kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
-                                                ctypes.POINTER(wintypes.DWORD)]
+kernel32.QueryFullProcessImageNameW.argtypes = [
+    wintypes.HANDLE,
+    wintypes.DWORD,
+    wintypes.LPWSTR,
+    ctypes.POINTER(wintypes.DWORD),
+]
 
 
 def qpc():
@@ -83,6 +88,33 @@ def qpc_frequency():
     value = ctypes.c_int64()
     kernel32.QueryPerformanceFrequency(ctypes.byref(value))
     return value.value
+
+
+class _DisplayDevice(ctypes.Structure):
+    _fields_ = [("cb", wintypes.DWORD), ("DeviceName", wintypes.WCHAR * 32), ("DeviceString", wintypes.WCHAR * 128),
+                ("StateFlags", wintypes.DWORD), ("DeviceID", wintypes.WCHAR * 128), ("DeviceKey", wintypes.WCHAR * 128)]  # fmt: skip
+
+
+NO_MONITOR = (
+    "no monitor is on (switched off or unplugged): Windows keeps the desktop and the game renders at its usual pace, "
+    "but no present completes, so PresentMon records nothing of any program and a screen recording gets no frame"
+)
+
+
+def monitor_on():
+    """Whether a monitor hangs on one of the desktop's display outputs. With the monitor switched off Windows shows no
+    present: PresentMon then writes no row and Desktop Duplication (ffmpeg's ddagrab) returns no frame, while the
+    game and the add-on's own frame capturer go on as ever (2026-12-07, 12-08 and 12-09: taken for a fault that came
+    and went; each time nobody was at the PC)."""
+    index = 0
+    while True:
+        adapter = _DisplayDevice(cb=ctypes.sizeof(_DisplayDevice))
+        if not user32.EnumDisplayDevicesW(None, index, ctypes.byref(adapter), 0):
+            return False
+        monitor = _DisplayDevice(cb=ctypes.sizeof(_DisplayDevice))
+        if adapter.StateFlags & 1 and user32.EnumDisplayDevicesW(adapter.DeviceName, 0, ctypes.byref(monitor), 0):
+            return True
+        index += 1
 
 
 def game_in_front():
@@ -103,8 +135,9 @@ def game_in_front():
 
 def game_windows():
     """The game's visible top-level windows with a title (its one game window)."""
-    out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME}", "/NH", "/FO", "CSV"], capture_output=True,
-                         text=True).stdout
+    out = subprocess.run(
+        ["tasklist", "/FI", f"IMAGENAME eq {GAME}", "/NH", "/FO", "CSV"], capture_output=True, text=True
+    ).stdout
     pids = {int(line.split('","')[1]) for line in out.splitlines() if line.lower().startswith(f'"{GAME}"')}
     found = []
 
@@ -149,8 +182,11 @@ def wait_for_game(deadline, what):
     said = False
     while not game_in_front() or modifiers_held():
         if not said and time.time() - start > 1.0:
-            print(f"{time.strftime('%H:%M:%S')} waiting for the game to come in front (or a modifier key to be let go) "
-                  f"for {what}", flush=True)
+            print(
+                f"{time.strftime('%H:%M:%S')} waiting for the game to come in front (or a modifier key to be let go) "
+                f"for {what}",
+                flush=True,
+            )
             said = True
         if deadline is not None and time.time() > deadline:
             return False
@@ -179,8 +215,10 @@ def claude_overlay():
             try:
                 buffer = ctypes.create_unicode_buffer(1024)
                 size = wintypes.DWORD(1024)
-                if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)) and \
-                        os.path.basename(buffer.value).lower() == "claude.exe":
+                if (
+                    kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size))
+                    and os.path.basename(buffer.value).lower() == "claude.exe"
+                ):
                     title = ctypes.create_unicode_buffer(256)
                     user32.GetWindowTextW(hwnd, title, 256)
                     found.append(f"window {hwnd} {title.value!r}")
@@ -199,8 +237,10 @@ def tap(vk, extended, wait_seconds):
     if vk == 0x1B:
         overlay = claude_overlay()
         if overlay:
-            raise RuntimeError(f"Esc not sent: the Claude app has a topmost window ({overlay}), its computer use, which "
-                               "takes any Esc as its Stop")
+            raise RuntimeError(
+                f"Esc not sent: the Claude app has a topmost window ({overlay}), its computer use, which "
+                "takes any Esc as its Stop"
+            )
     if not wait_for_game(time.time() + wait_seconds, f"key {vk} (0x{vk:02X})"):
         return False
     scan = user32.MapVirtualKeyW(vk, 0)
@@ -212,8 +252,10 @@ def tap(vk, extended, wait_seconds):
     seen = (user32.GetAsyncKeyState(vk) & 0x8000) != 0
     user32.keybd_event(vk, scan, flags | 2, 0)  # KEYEVENTF_KEYUP
     if not seen:
-        raise RuntimeError(f"key {vk} (0x{vk:02X}) sent but never seen as down by GetAsyncKeyState: the add-ons cannot "
-                           "read it; choose another key")
+        raise RuntimeError(
+            f"key {vk} (0x{vk:02X}) sent but never seen as down by GetAsyncKeyState: the add-ons cannot "
+            "read it; choose another key"
+        )
     return True
 
 
@@ -223,12 +265,19 @@ def main():  # noqa: C901
     parser.add_argument("--segment", type=float, default=10.0, help="seconds per state (default 10)")
     parser.add_argument("--rounds", type=int, default=2, help="A/B/A rounds per switch (default 2)")
     parser.add_argument("--profile", type=float, default=15.0, help="seconds of CPU sampling at the end, 0 = none")
-    parser.add_argument("--profile-off", action="store_true",
-                        help="after the CPU sample with all on, another with the first tested switch off")
-    parser.add_argument("--only", default="", help="comma-separated switch numbers to test (1-9; 1 = Shader Injector, "
-                                                   "no longer installed; 5 = NPC Motion's Ray Reconstruction; 6 = the "
-                                                   "ray tracing's sun shadows; 7 = its AO; 8 = its ambient light, "
-                                                   "switched on; 9 = its reflections, F17), default 2-4, 6 and 7")
+    parser.add_argument(
+        "--profile-off",
+        action="store_true",
+        help="after the CPU sample with all on, another with the first tested switch off",
+    )
+    parser.add_argument(
+        "--only",
+        default="",
+        help="comma-separated switch numbers to test (1-9; 1 = Shader Injector, "
+        "no longer installed; 5 = NPC Motion's Ray Reconstruction; 6 = the "
+        "ray tracing's sun shadows; 7 = its AO; 8 = its ambient light, "
+        "switched on; 9 = its reflections, F17), default 2-4, 6 and 7",
+    )
     parser.add_argument("--no-keys", action="store_true", help="press nothing: the same segments, all on")
     args = parser.parse_args()
 
@@ -236,6 +285,8 @@ def main():  # noqa: C901
         sys.exit(f"{GAME} is not running")
     if not os.path.exists(PRESENTMON):
         sys.exit(f"PresentMon not found: {PRESENTMON}")
+    if not monitor_on():
+        sys.exit(NO_MONITOR + ": nothing done (the ray tracing's log still has the frame time a window)")
     if args.profile > 0 and not os.path.exists(SAMPLER):
         sys.exit(f"{SAMPLER} missing: run .\\build.ps1 cpu_sampler")
     numbers = [int(i) for i in args.only.split(",")] if args.only else list(DEFAULT_SWITCHES)
@@ -256,13 +307,34 @@ def main():  # noqa: C901
     gpu_log = open(os.path.join(args.out_dir, "gpu.csv"), "w")
     gpu_log.write("timestamp,memory_used_mib,gpu_util_pct,clock_mhz,power_w,temp_c,pstate,clock_event_reasons\n")
     gpu_log.flush()
-    smi = subprocess.Popen(["nvidia-smi", "--query-gpu=timestamp,memory.used,utilization.gpu,clocks.gr,power.draw,"
-                            "temperature.gpu,pstate,clocks_event_reasons.active", "--format=csv,noheader,nounits",
-                            "-lms", "1000"], stdout=gpu_log, stderr=subprocess.DEVNULL)
-    pm = subprocess.Popen([PRESENTMON, "--process_name", GAME, "--output_file",
-                           os.path.join(args.out_dir, "presentmon.csv"), "--qpc_time", "--no_console_stats",
-                           "--session_name", SESSION, "--stop_existing_session"],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    smi = subprocess.Popen(
+        [
+            "nvidia-smi",
+            "--query-gpu=timestamp,memory.used,utilization.gpu,clocks.gr,power.draw,"
+            "temperature.gpu,pstate,clocks_event_reasons.active",
+            "--format=csv,noheader,nounits",
+            "-lms",
+            "1000",
+        ],
+        stdout=gpu_log,
+        stderr=subprocess.DEVNULL,
+    )
+    pm = subprocess.Popen(
+        [
+            PRESENTMON,
+            "--process_name",
+            GAME,
+            "--output_file",
+            os.path.join(args.out_dir, "presentmon.csv"),
+            "--qpc_time",
+            "--no_console_stats",
+            "--session_name",
+            SESSION,
+            "--stop_existing_session",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     off = None  # the switch that is off right now
     try:
         # A ReShade screenshot (M6, Page Down) of the measured view; the 16-bit PNG takes about 2 s to save, so it
@@ -303,8 +375,11 @@ def main():  # noqa: C901
                 print(f"{name} switched back on")
             else:
                 print(f"WARNING: {name} is still OFF; press its key in the game")
-        subprocess.run([PRESENTMON, "--terminate_existing_session", "--session_name", SESSION],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            [PRESENTMON, "--terminate_existing_session", "--session_name", SESSION],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         try:
             pm.wait(timeout=15)
         except subprocess.TimeoutExpired:
@@ -316,8 +391,10 @@ def main():  # noqa: C901
 
     def sample(prefix):
         start = qpc()
-        subprocess.run([SAMPLER, GAME, str(args.profile), os.path.join(args.out_dir, prefix), "--hz", "250",
-                        "--threads", "16"], check=False)
+        subprocess.run(
+            [SAMPLER, GAME, str(args.profile), os.path.join(args.out_dir, prefix), "--hz", "250", "--threads", "16"],
+            check=False,
+        )
         return {"start": start, "seconds": args.profile}
 
     if args.profile > 0:
@@ -349,11 +426,14 @@ def main():  # noqa: C901
                     dst.write(line)
     print("Done; the game can be played again.", flush=True)
     # 2026-12-07 (session 104, past midnight): PresentMon saw no presents of any program, so it wrote no file, while
-    # the game ran at its usual rate (the display off, it seems; ffmpeg's ddagrab hung too). Say so, not a traceback;
-    # the add-on's log ("The frame:" each window) still times the frame.
+    # the game ran at its usual rate: the monitor was off (monitor_on, checked at the start since 2026-12-09; here for
+    # one switched off during the run). Say so, not a traceback; the add-on's log ("The frame:" each window) still
+    # times the frame.
     if not os.path.exists(os.path.join(args.out_dir, "presentmon.csv")):
-        sys.exit("PresentMon recorded no presents (none of any program: is the display on?); no report. The ray "
-                 "tracing's log still has the frame time a window (RayTracing/tools/session_summary.py).")
+        sys.exit(
+            "PresentMon recorded no presents (none of any program: is the monitor on?); no report. The ray "
+            "tracing's log still has the frame time a window (RayTracing/tools/session_summary.py)."
+        )
     subprocess.run([sys.executable, os.path.join(ROOT, "tools", "perf_report.py"), args.out_dir], check=False)
 
 

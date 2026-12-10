@@ -1,7 +1,7 @@
 """Arms of one scripted route compared, run by turns:
 
     route_ab.py OUT_DIR --arm NAME[:CHANGE+CHANGE...] [--arm ...] [--runs 3] [--first 1] [--route R] [--settle 45]
-                        [--watch] [--dry-run]
+                        [--watch] [--film FOLDER [--film-every 2] [--film-scale 2]] [--dry-run]
     route_ab.py OUT_DIR --report [NAME...]
     route_ab.py OUT_DIR --restore
 
@@ -13,12 +13,21 @@ whatever happens:
                          are short for SCSKiller's recorder (End/Binaries/Win64/d3d12.dll) and our texture package's
                          folder (End/Content/Paks/~mods)
   plain                  our add-on's file renamed away and the game started as game.py start --plain does
+  addon=FILE             another build of our add-on (a copy of its FF7RebirthMods.addon64, e.g. the installed one
+                         kept before an install) in the installed one's place for the run, which waits beside it as
+                         .ab-off: two builds compared by turns
+  toggles=T              with --film: the capture step's toggles held for the route (route_session.py --toggles), such
+                         as enabled=0 for the game's own lighting: the control of a film
 A run is tools/game.py start --settle S, tools/route_session.py OUT_DIR/NAME-<i> --route R, tools/game.py close; the
 runs go by turns (a-1 b-1 c-1 a-2 b-2 c-2 ...), 15 s apart. Refuses while the game runs (it may be the user's own
 play). --restore undoes what a batch that was killed left changed (each run's folder records its changes while they stand).
 --watch (not a timing run) adds the CPU sampler watching the game's main threads (build/cpu_sampler.exe --watch
 -> OUT_DIR/NAME-<i>/cpu_*, read by cpu_hitches.py --waits) and a trace of Windows' graphics kernel (xperf ->
 OUT_DIR/NAME-<i>/gpu.etl; it can hold personal data: keep it out of the repository and delete it afterwards).
+--film FOLDER (not a timing run either: no table) films each run's route with the ray tracing's own capturer
+(route_session.py --film: every --film-every-th present at 1/--film-scale size) into FOLDER/NAME-<i>.raw, the ini's
+DumpFolder set for the run; RayTracing/tools/film.py, still_noise.py --during and tile_ratio.py read the films with
+OUT_DIR/NAME-<i>/route.json. Each run starts the game afresh, so every film begins at the save's place.
 
 Why by turns, and three runs or more an arm: one arm's slow-frame totals spread 2-3x from run to run (2026-12-09: 10
 to 155 ms of stalls a route on one build and ini), and what else the PC does drifts with the clock. Nothing else of
@@ -28,6 +37,9 @@ The table, per run and per arm (mean, least..most): the median frame; frames ove
 (count, the excess in ms) - stalls, compared in ms; frames of 1.35..2x and of 2x the median or more (count) - jitter,
 compared as shares of the median, since a longer frame carries the same share as more milliseconds; the slowest
 frame. Then each run's frames of 10 ms or more over its median: when in the route, how long, the GPU's busy time.
+A run PresentMon recorded nothing of (no monitor on: perf_session.monitor_on) is listed by the ray tracing's own "Frame
+spikes" log lines instead: its presents from up to ten seconds before the route to its end, their mean, those later
+than 1.6x the median of the 31 before them and 3 ms more, their time over those medians, the slowest.
 """
 
 import argparse
@@ -41,6 +53,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import frame_spikes
+from installed_ini import RAY_TRACING
 from perf_session import GAME, GAME_DIR, game_running
 from route_session import load_frames, parse_route
 
@@ -64,8 +78,8 @@ def now():
 
 
 def parse_arm(spec):
-    """NAME[:CHANGE+CHANGE...] -> (name, changes), each change ("ini", section, key, value), ("off", path) or
-    ("plain",)."""
+    """NAME[:CHANGE+CHANGE...] -> (name, changes), each change ("ini", section, key, value), ("off", path),
+    ("swap", path, file) or ("plain",)."""
     name, _, rest = spec.partition(":")
     if not name.replace("_", "").isalnum():
         sys.exit(f"an arm's name is letters, digits and _: {name!r}")
@@ -76,12 +90,19 @@ def parse_arm(spec):
             changes += [("plain",), ("off", ADDON)]
         elif change.startswith("off="):
             changes.append(("off", change[4:]))
+        elif change.startswith("addon="):
+            changes.append(("swap", ADDON, os.path.abspath(change[6:])))
+        elif change.startswith("toggles=") and change[8:]:
+            changes.append(("toggles", change[8:]))
         elif change.startswith("ini=") and ":" in change and "=" in change.split(":", 1)[1]:
             section, rest_of = change[4:].split(":", 1)
             key, value = rest_of.split("=", 1)
             changes.append(("ini", section, key, value))
         else:
-            sys.exit(f"arm {name}: not a change: {change!r} (ini=SECTION:KEY=VALUE, off=PATH, noscs, notex, plain)")
+            sys.exit(
+                f"arm {name}: not a change: {change!r} (ini=SECTION:KEY=VALUE, off=PATH, noscs, notex, plain, "
+                "addon=FILE, toggles=T)"
+            )
     return name, changes
 
 
@@ -114,7 +135,19 @@ class Changes:
         self.changes = changes
         self.ini_copy = os.path.join(run_dir, "FF7RebirthMods.ini.before")
         self.record = os.path.join(run_dir, RECORD)  # the renames that stand, for --restore after a killed batch
-        self.renamed = json.load(open(self.record, encoding="utf-8")) if os.path.exists(self.record) else []
+        self.renamed, self.swapped = [], {}  # paths renamed to .ab-off; of those, the ones a file took the place of
+        if os.path.exists(self.record):
+            kept = json.load(open(self.record, encoding="utf-8"))
+            self.renamed, self.swapped = (kept, {}) if isinstance(kept, list) else (kept["renamed"], kept["swapped"])
+
+    def rename_away(self, path, swapped_for=None):
+        if os.path.exists(path + OFF):
+            raise RuntimeError(f"{path}{OFF} is there already: route_ab.py OUT_DIR --restore undoes a killed batch")
+        self.renamed.append(path)
+        if swapped_for:
+            self.swapped[path] = swapped_for
+        json.dump({"renamed": self.renamed, "swapped": self.swapped}, open(self.record, "w", encoding="utf-8"))
+        os.rename(path, path + OFF)
 
     def apply(self):
         for change in self.changes:
@@ -126,13 +159,13 @@ class Changes:
                 path = os.path.join(GAME_ROOT, change[1])
                 if not os.path.exists(path):
                     raise RuntimeError(f"{path} is not there to switch off")
-                if os.path.exists(path + OFF):
-                    raise RuntimeError(
-                        f"{path}{OFF} is there already: route_ab.py OUT_DIR --restore undoes a killed batch"
-                    )
-                self.renamed.append(path)
-                json.dump(self.renamed, open(self.record, "w", encoding="utf-8"))
-                os.rename(path, path + OFF)
+                self.rename_away(path)
+            elif change[0] == "swap":
+                path, source = os.path.join(GAME_ROOT, change[1]), change[2]
+                if not (os.path.isfile(path) and os.path.isfile(source)):
+                    raise RuntimeError(f"{path} and {source} are not both there to swap")
+                self.rename_away(path, source)
+                shutil.copyfile(source, path)
 
     def undo(self):
         """Everything put back; what there is to say about it."""
@@ -140,6 +173,9 @@ class Changes:
         for path in reversed(self.renamed):
             if not os.path.exists(path + OFF):
                 continue  # recorded, and the rename never happened
+            source = self.swapped.get(path)
+            if source and os.path.isfile(path) and os.path.isfile(source) and filecmp.cmp(path, source, shallow=False):
+                os.remove(path)  # the file that took its place for the run
             if not os.path.exists(path):
                 os.rename(path + OFF, path)
             elif os.path.isfile(path) and filecmp.cmp(path, path + OFF, shallow=False):
@@ -148,7 +184,7 @@ class Changes:
                 said.append(f"{os.path.basename(path)} was already back (the same bytes)")
             else:
                 said.append(f"BOTH {path} AND ITS {OFF} COPY EXIST AND DIFFER: left as they are")
-        self.renamed = []
+        self.renamed, self.swapped = [], {}
         if os.path.exists(self.record):
             os.remove(self.record)
         if os.path.exists(self.ini_copy):
@@ -194,8 +230,19 @@ def run_once(name, changes, run_dir, args):
                      "--stack", "32", "--watch", "RHIThread,RenderThread,#0"],
                     stdout=open(os.path.join(run_dir, "sampler.log"), "w"), stderr=subprocess.STDOUT,
                 )  # fmt: skip
-            route = tool("route_session.py", run_dir, "--route", args.route, log=os.path.join(run_dir, "route.log"))
+            film = []
+            if args.film:
+                film = ["--film", os.path.basename(run_dir), "--every", str(args.film_every)]
+                film += ["--scale", str(args.film_scale)]
+                for change in changes:
+                    if change[0] == "toggles":
+                        film += ["--toggles", change[1]]
+            route_log = os.path.join(run_dir, "route.log")
+            route = tool("route_session.py", run_dir, "--route", args.route, *film, log=route_log)
             print(f"  route exit {route}", flush=True)
+            for line in open(route_log, encoding="utf-8", errors="replace").read().splitlines() if args.film else []:
+                if " film " in line or "Frames judged" in line or "not in front" in line:
+                    print("  " + line[:300], flush=True)
             if args.watch:
                 subprocess.run([XPERF, "-stop", TRACE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 if sampler is not None:
@@ -232,11 +279,40 @@ def restore(out_dir):
 
 
 def route_frames(run_dir):
-    """The route's frames (route_session.load_frames) with the route's start (ticks) and the counter's frequency."""
+    """The route's frames (route_session.load_frames; none where PresentMon wrote no file) with the route's start
+    (ticks) and the counter's frequency."""
     route = json.load(open(os.path.join(run_dir, "route.json"), encoding="utf-8"))
     first, last = route["steps"][0]["qpc"][0], route["steps"][-1]["qpc"][1]
-    frames = [f for f in load_frames(os.path.join(run_dir, "presentmon.csv")) if first <= f[0] < last]
+    path = os.path.join(run_dir, "presentmon.csv")
+    frames = [f for f in load_frames(path) if first <= f[0] < last] if os.path.exists(path) else []
     return frames, first, route["qpc_frequency"]
+
+
+LOG_COLUMNS = (("presents", "{:8.0f}"), ("mean", "{:7.2f}"), ("late", "{:5.1f}"), ("late ms", "{:7.0f}"),
+               ("slowest", "{:8.1f}"))  # fmt: skip
+LOG_HEAD = "            presents    mean   late: n  ms over   slowest"
+
+
+def log_measures(run_dir):
+    """A run by the ray tracing's "Frame spikes" lines in its copy of the log (None without one)."""
+    path = os.path.join(run_dir, "reshade.log")
+    if not os.path.exists(path):
+        return None
+    windows = frame_spikes.windows(open(path, encoding="utf-8", errors="replace").read())
+    presents = sum(w["presents"] for w in windows)
+    if presents == 0:
+        return None
+    return {
+        "presents": presents,
+        "mean": sum(w["mean"] * w["presents"] for w in windows) / presents,
+        "late": sum(w["late"] for w in windows),
+        "late ms": sum(w["late ms"] for w in windows),
+        "slowest": max(w["slowest"] for w in windows),
+    }
+
+
+def log_row(label, m):
+    return f"{label:11s} " + "  ".join(fmt.format(m[key]) for key, fmt in LOG_COLUMNS)
 
 
 def measures(frames):
@@ -275,24 +351,28 @@ def report(out_dir, names):
         if not stem or not number.isdigit() or (names and stem not in names):
             continue
         run_dir = os.path.join(out_dir, entry)
-        if os.path.exists(os.path.join(run_dir, "route.json")) and os.path.exists(
-            os.path.join(run_dir, "presentmon.csv")
-        ):
+        if os.path.exists(os.path.join(run_dir, "route.json")):
             runs.setdefault(stem, []).append((int(number), run_dir))
     if not runs:
         print("no finished runs")
         return
-    print(HEAD)
     listed = []
+    by_log = {}  # the runs PresentMon recorded nothing of, by the add-on's own lines
     for name in names or sorted(runs):
         of_arm = []
         for number, run_dir in sorted(runs.get(name, [])):
             frames, first, frequency = route_frames(run_dir)
             if len(frames) < 100:
-                print(f"{name}-{number}: {len(frames)} frames (too few)")
+                m = log_measures(run_dir)
+                if m is None:
+                    print(f"{name}-{number}: {len(frames)} frames (too few)")
+                else:
+                    by_log.setdefault(name, []).append((number, m))
                 continue
             m = measures(frames)
             of_arm.append(m)
+            if not listed:
+                print(HEAD)
             print(row(f"{name}-{number}", m))
             listed.append((f"{name}-{number}", m["median"], frames, first, frequency))
         if len(of_arm) > 1:
@@ -305,6 +385,26 @@ def report(out_dir, names):
                     for key in ("small ms", "stall ms", "slowest")
                 )
             )
+    if by_log:
+        print(
+            ("\n" if listed else "")
+            + "PresentMon recorded nothing of these runs (no monitor on?): by the ray tracing's own Frame spikes lines, "
+            "from up to 10 s before the route to its end\n" + LOG_HEAD
+        )
+        for name, of_arm in by_log.items():
+            for number, m in of_arm:
+                print(log_row(f"{name}-{number}", m))
+            if len(of_arm) > 1:
+                print(log_row(f"{name} mean", {k: statistics.mean(m[k] for _, m in of_arm) for k, _ in LOG_COLUMNS}))
+                print(
+                    f"{name + ' range':11s} "
+                    + "; ".join(
+                        f"{key} {min(m[key] for _, m in of_arm):.{digits}f}..{max(m[key] for _, m in of_arm):.{digits}f}"
+                        for key, digits in (("mean", 2), ("late ms", 0), ("slowest", 1))
+                    )
+                )
+    if not listed:
+        return
     print(f"\nFrames {STALL_MS:.0f} ms or more over the median (s into the route: frame ms, GPU busy ms):")
     for label, median, frames, first, frequency in listed:
         stalls = [f for f in frames if f[1] - median >= STALL_MS]
@@ -324,6 +424,9 @@ def main():
     parser.add_argument("--route", default=ROUTE)
     parser.add_argument("--settle", type=float, default=45.0)
     parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--film", default="", metavar="FOLDER", help="film each run's route into FOLDER/NAME-<i>.raw")
+    parser.add_argument("--film-every", type=int, default=2, help="with --film: every N-th present (default 2)")
+    parser.add_argument("--film-scale", type=int, default=2, help="with --film: 1/N size (default 2)")
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--restore", action="store_true", help="undo what a killed batch left changed")
     parser.add_argument("--dry-run", action="store_true", help="check the arms and print the plan")
@@ -338,10 +441,19 @@ def main():
     arms = [parse_arm(spec) for spec in args.arm]
     if not arms:
         sys.exit("no --arm")
+    if args.film:
+        # The capturer writes where the ini's DumpFolder says: set for the run like any other change of an arm (the
+        # ini, with the CaptureSequence route_session.py writes into it, is put back byte for byte after the run).
+        folder = os.path.abspath(args.film).replace(os.sep, "/")
+        arms = [(name, [("ini", RAY_TRACING, "DumpFolder", folder), *changes]) for name, changes in arms]
     for name, changes in arms:
+        if not args.film and any(change[0] == "toggles" for change in changes):
+            sys.exit(f"arm {name}: toggles=T is for a film (--film FOLDER)")
         for change in changes:
-            if change[0] == "off" and not os.path.exists(os.path.join(GAME_ROOT, change[1])):
+            if change[0] in ("off", "swap") and not os.path.exists(os.path.join(GAME_ROOT, change[1])):
                 sys.exit(f"arm {name}: {os.path.join(GAME_ROOT, change[1])} is not there")
+            if change[0] == "swap" and not os.path.isfile(change[2]):
+                sys.exit(f"arm {name}: {change[2]} is not there")
     if args.watch and not (os.path.exists(SAMPLER) and os.path.exists(XPERF)):
         sys.exit(f"--watch needs {SAMPLER} (build.ps1 cpu_sampler) and {XPERF}")
     plan = [(name, changes, k) for k in range(args.first, args.first + args.runs) for name, changes in arms]
@@ -353,6 +465,8 @@ def main():
     if game_running():
         sys.exit("the game runs: nothing done")
     os.makedirs(args.out_dir, exist_ok=True)
+    if args.film:
+        os.makedirs(args.film, exist_ok=True)
     for i, (name, changes, k) in enumerate(plan):
         print(f"== {name}-{k} {now()}", flush=True)
         if not run_once(name, changes, os.path.join(args.out_dir, f"{name}-{k}"), args):
@@ -360,7 +474,10 @@ def main():
         if i + 1 < len(plan):
             time.sleep(15)
     print(f"batch done {now()}\n")
-    report(args.out_dir, [name for name, _ in arms])
+    if args.film:
+        print(f"films in {os.path.abspath(args.film)} (not timing runs: no table)")
+    else:
+        report(args.out_dir, [name for name, _ in arms])
 
 
 if __name__ == "__main__":

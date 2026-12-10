@@ -21,6 +21,10 @@
 //      request; one waiting longer than stuck_frames no longer holds the other back, and only the surveys of every
 //      dispatch still ask for the base pass. Once it is drawn again both finish as the references say, and back at
 //      A's mips everything is as after A.
+//   F  Finer at once, coarser late (Settings::coarsen_frames, 0 in A to E: every cut taken): group 12's mips to B's
+//      (only coarser) leave the generation in use, and back at A's nothing is rebuilt, then or later; left at B's the
+//      coarser cut is taken once it has stood coarsen_frames, the finer one (A's mips again) as soon as rebuild_frames
+//      allows; with memory short a coarser cut is taken without that wait. Everything as after A at the end.
 // manager_test <survey reference> <cut reference> <chain reference file> <depth dump folder> <View cbuffer file>
 //              [--gbv | --timing] [--verbose] [--image <file>] [--draws <draws reference folder>]
 // With --draws, Kalm's base pass characters and props (tools/export_draws_reference.py, tests/fake_draws.hpp) are drawn
@@ -862,6 +866,98 @@ int main(int argc, char** argv) {
   check(end_e.meshes_unexpected == 0 && end_e.no_room == 0 && end_e.no_status == 0 && end_e.stale == 0,
         "E: unexpected triangle counts, no room, no status word or stale records");
   print_cpu("E");
+
+  // F. Finer at once, coarser late.
+  {
+    const uint32_t hold = 60;
+    manager.SetCoarsenFrames(hold);
+    const uint32_t before = serial(g12);
+    const ff7rt::capture::Manager::Stats s0 = manager.stats();
+    set_mips(g12, mips_b);
+    run_until([&]() { return manager.stats().rebuilds_held > s0.rebuilds_held; }, 200, true, "F: the coarser cut left");
+    check(serial(g12) == before && building(g12) == 0, "F: a generation built or begun from mips only coarser");
+    set_mips(g12, original_mips_first);
+    run_until([&]() { return manager.stats().rebuilds_unchanged > s0.rebuilds_unchanged; }, 200, true,
+              "F: the mips back, nothing to rebuild");
+    for (uint32_t i = 0; i < hold + 40; ++i) frames.Run();  // and nothing is taken later
+    const ff7rt::capture::Manager::Stats s1 = manager.stats();
+    check(serial(g12) == before && building(g12) == 0 && s1.rebuilds_done == s0.rebuilds_done &&
+              s1.coarsenings == s0.coarsenings && all_ready(),
+          "F: a rebuild was done though the mips came back (" + std::to_string(s1.rebuilds_done - s0.rebuilds_done) +
+              " done, " + std::to_string(s1.coarsenings - s0.coarsenings) + " coarser cuts taken)");
+    verify(g12, cut_a, &stored, "F (left)");
+    check(stored == stored_a[g12.element], "F: group 12's triangles are not stored as in A while its cut was left");
+
+    // Left at B's mips: taken once it has stood `hold` frames.
+    set_mips(g12, mips_b);
+    run_until([&]() { return manager.stats().rebuilds_held > s1.rebuilds_held; }, 200, true,
+              "F: the coarser cut left again");
+    const int left = frames.frame;
+    run_until([&]() { return serial(g12) != before; }, 400, true, "F: the coarser cut taken");
+    const int taken = frames.frame;
+    const ff7rt::capture::Manager::Stats s2 = manager.stats();
+    check(taken - left >= static_cast<int>(hold), "F: the coarser cut taken " + std::to_string(taken - left) +
+                                                      " frames after it was left, before " + std::to_string(hold));
+    check(s2.coarsenings - s1.coarsenings == 1 && s2.rebuilds_done - s1.rebuilds_done == 1,
+          "F: " + std::to_string(s2.coarsenings - s1.coarsenings) + " coarser cuts taken in " +
+              std::to_string(s2.rebuilds_done - s1.rebuilds_done) + " rebuilds");
+    verify(g12, cut_b, &stored, "F (taken)");
+
+    // Finer: as soon as rebuild_frames allows, never left.
+    const uint32_t coarse = serial(g12);
+    set_mips(g12, original_mips_first);
+    const int finer_from = frames.frame;
+    run_until([&]() { return serial(g12) != coarse; }, 200, true, "F: the finer cut");
+    const ff7rt::capture::Manager::Stats s3 = manager.stats();
+    check(s3.rebuilds_held == s2.rebuilds_held &&
+              frames.frame - finer_from <= static_cast<int>(settings.rebuild_frames) + 40,
+          "F: the finer cut " + std::to_string(frames.frame - finer_from) + " frames after the mips, " +
+              std::to_string(s3.rebuilds_held - s2.rebuilds_held) + " cuts left meanwhile");
+    verify(g12, cut_a, &stored, "F (finer)");
+    check(stored == stored_a[g12.element], "F: group 12's triangles are not stored as in A");
+    std::printf(
+        "F: a coarser cut left %llu times; taken %d frames after it was left (coarsen_frames %u), the finer "
+        "one %d frames after its mips\n",
+        static_cast<unsigned long long>(s3.rebuilds_held - s0.rebuilds_held), taken - left, hold,
+        frames.frame - finer_from);
+
+    // Memory short (every buffer under keep_free_percent free): a coarser cut is taken without the wait, by the
+    // rebuild after the one that left it.
+    manager.SetCoarsenFrames(100000);
+    manager.SetKeep(18000, 100);
+    const uint32_t fine = serial(g12);
+    set_mips(g12, mips_b);
+    const int short_from = frames.frame;
+    run_until([&]() { return serial(g12) != fine; }, 200, true, "F: the coarser cut with memory short");
+    const ff7rt::capture::Manager::Stats s4 = manager.stats();
+    check(s4.coarsenings - s3.coarsenings == 1 &&
+              frames.frame - short_from <= 2 * static_cast<int>(settings.rebuild_frames) + 40,
+          "F: with memory short " + std::to_string(s4.coarsenings - s3.coarsenings) + " coarser cuts taken, " +
+              std::to_string(frames.frame - short_from) + " frames after the mips");
+    std::printf("F: with memory short the coarser cut taken %d frames after its mips\n", frames.frame - short_from);
+    verify(g12, cut_b, &stored, "F (memory short)");
+    manager.SetKeep(18000, 12);
+    const uint32_t short_serial = serial(g12);
+    set_mips(g12, original_mips_first);
+    run_until([&]() { return serial(g12) != short_serial; }, 200, true, "F: back to A's mips");
+    verify(g12, cut_a, &stored, "F (back)");
+    check(stored == stored_a[g12.element], "F: group 12's triangles are not stored as in A at the end");
+    manager.SetCoarsenFrames(0);
+    frames.draws = false;
+    settle();
+    frames.draws = true;
+    uint64_t in_use_f[5];
+    manager.InUse(in_use_f);
+    for (int b = 0; b < 5; ++b)
+      check(in_use_f[b] == in_use_a[b], std::string("F: ") + buffers[b] + " in use " + std::to_string(in_use_f[b]) +
+                                            ", after A " + std::to_string(in_use_a[b]));
+    check(manager.status_words_in_use() == 0,
+          "F: " + std::to_string(manager.status_words_in_use()) + " status words in use");
+    const ff7rt::capture::Manager::Stats end_f = manager.stats();
+    check(end_f.meshes_unexpected == 0 && end_f.no_room == 0 && end_f.no_status == 0 && end_f.stale == 0,
+          "F: unexpected triangle counts, no room, no status word or stale records");
+    print_cpu("F");
+  }
   check(manager.group_count() == elements.size(), "groups found: " + std::to_string(manager.group_count()));
 
   // Build 3 (7), after session 20's fault: a character 50 times its size at the camera (its Primitive's basis scaled:

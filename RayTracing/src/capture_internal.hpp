@@ -160,6 +160,7 @@ struct Manager::Impl {
   size_t group_count();
   uint32_t kept_groups();
   void SetKeep(uint32_t unseen_frames, uint32_t free_percent);
+  void SetCoarsenFrames(uint32_t frames);
   uint32_t status_words_in_use();
   void InUse(uint64_t bytes[5]);
   std::vector<uint32_t> SectionSlots();
@@ -345,6 +346,10 @@ struct Manager::Impl {
     uint64_t copied_mips_hash = 0;    // the mips the latest copy holds
     uint64_t mips_changed_frame = 0;  // when they first differed (0: they do not)
     uint64_t rebuild_frame = 0;       // when the last generation started
+    // Session 110 (Settings::coarsen_frames): a rebuild found the resident mips' cut only coarser than the one in use
+    // and left it, the first such at this frame (0: none stands); the rebuild now planned is to take it.
+    uint64_t coarser_frame = 0;
+    bool take_coarser = false;
     bool redo_copy = false;  // build 3 (7c): a decode was dropped as stale: the mips are copied again before the next
     CopyRequest copy[kPassKinds];  // culling, LOD, meshlet
     Range copies[kPassKinds][5];   // in copies_ (array 0 = control points)

@@ -361,12 +361,18 @@ inline std::atomic<uint32_t> g_rr_diag{0};
 inline std::atomic<uint32_t> g_rr_diag_pass{0};
 // Path tracing's test switches (tests, CaptureSequence toggle pt_debug=0..65535; 0 in play), each a sum of:
 //   2     no traced light on characters' diffuse (path_indirect.hlsl, which sees all 16 bits)
+//   4     a glossy ray's hit is a diffuse surface alone, as the hits of the tests' reference are: no reflection off a
+//         metal on from it, none of a metal's colour in what it gives back (probes_common.hlsli, GatherRayDirectSpec)
 //   16    eight diffuse rays on characters (path_indirect.hlsl)
+//   64    no bounced light at a glossy ray's first hit (GatherRayDirectSpec; with 0 and the tests' reference, the
+//         measure of the cascades' light there: probes_test --pt-reference)
 //   128   the game's velocity shown as our direct light: black where a pixel does not move on its own, a grey that
 //         grows with the pixels it moves a frame (direct_light.hlsl, which sees bits 0-7)
 //   256   characters' diffuse rays stratified a pixel on its own, not as one net over the pixels (path_indirect.hlsl)
 //   512   subsurface pixels with the rays of every character pixel (probes.cpp, SubsurfaceRaysShift)
 //   1024  subsurface pixels with no more rays after a camera cut (the same)
+//   2048  the glossy samples as before stage 7 item 5: a frame's rays summed over their own weights' sum, a rough
+//         dielectric's reflection the cosine ray's light unweighted (path_indirect.hlsl)
 //   4096, 8192  the characters' glossy hold shown on one colour of squares only, or on the other (reflections.hlsl,
 //         ReflectHold, Settings::held_test): both forms in every frame of a film, for tools/film.py --squares
 //   16384 the hold's mean does not step with the light's level (the same)

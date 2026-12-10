@@ -13,12 +13,21 @@
 #endif
 #include "floor.hlsli"
 #include "game_surface.hlsli"
+#include "ggx.hlsli"
 
-// Calibrated bake-floor gains: FloorAt is only added on open rays (first_t < 0 || first_t > 100 cm), so crevices,
-// corners, and contact shadows always keep 100% dark path-traced occlusion while open indoor rooms stay faithfully
-// exposed to the game's art direction and auto-exposure target.
-static const float kEnvFloorGain = 0.85;
-static const float kCharFloorGain = 0.95;
+// A frame's specular sample for Ray Reconstruction is the ray's light times the ray's weight over the weights' mean:
+// the frames' mean is then the lobe's weighted mean, which the composite's factor (that mean of the weights, by the
+// game's own fit, times the multiple-scattering term) turns into the specular light. Until stage 7 item 5 the sample
+// was the ray's light alone (a GGX ray's weight divided by itself; a rough surface's cosine ray unweighted): the plain
+// mean of the light where the weighted mean belongs, 27% too bright at Kalm's median tile for the surfaces with GGX
+// rays of their own and 31-52% for the rough ones (docs/plan.md). The mean of a GGX sample's weights for `f0`:
+float GgxMeanWeight(float f0, float roughness, float nov) {
+  float e, bias;
+  GameDfgFit(roughness, nov, e, bias);
+  return max(f0 * (e - bias) + bias, 1e-4);
+}
+// The most of the sky's share a frame's sample hands to the composite (the share is such a weight, not a fraction).
+static const float kSkyShareMax = 16.0;
 
 #if PATH_INDIRECT_SPEC
 #include "path_trace.hlsli"
@@ -33,6 +42,66 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
 #endif
 
 #if PATH_INDIRECT_BASE
+
+// The diffuse colour RoughRay takes a surface to have (the passes do not read the base colour), and the least and
+// the most of the frames it gives the lobe.
+#ifndef ROUGH_ALBEDO
+#define ROUGH_ALBEDO 0.3
+#endif
+static const float kRoughLobeLeast = 0.1, kRoughLobeMost = 0.6;
+
+// A rough dielectric's one ray a frame, for its diffuse and its specular light at once (one-sample multiple importance
+// sampling; white noise a pixel and frame, RayDirectionWhite's own numbers): from the GGX lobe's visible normals in a
+// share of the frames (a reflection below the shading plane mirrored above it), else cosine-weighted. The share is
+// the specular light's part of what the surface gives back (the composite's factor against a diffuse colour of
+// ROUGH_ALBEDO): then a ray's weight in the two lights together is nearly the same wherever it goes, and their sum's
+// noise is the light's own. `diff_weight` and `spec_weight` are what the ray's light counts for in each light: that
+// light's own density over the mixture's, the specular one over the lobe's mean weight as well (GgxMeanWeight).
+float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f0, out float diff_weight,
+                out float spec_weight) {
+  const uint h0 = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(0xA0E1u))));
+  const uint h1 = Hash(h0), h2 = Hash(h1);
+  const float2 u = float2(h0 >> 8, h1 >> 8) * (1.0 / 16777216.0);
+  const float3 to_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
+  const float nov = max(1e-5, abs(dot(s.normal, to_camera)));
+  const float3 v = float3(dot(to_camera, s.tangent), dot(to_camera, s.bitangent), nov);
+  const float alpha = max(roughness * roughness, 1e-4);
+  float e, bias;
+  GameDfgFit(roughness, nov, e, bias);
+  const float mean_weight = max(f0 * (e - bias) + bias, 1e-4);
+  const float factor = saturate((1 + f0 * ((1 - e) / e)) * mean_weight);
+  const float share = clamp(factor / (ROUGH_ALBEDO + factor), kRoughLobeLeast, kRoughLobeMost);
+  float3 l;
+  if (float(h2 >> 8) * (1.0 / 16777216.0) < share) {
+    const float3 m = SampleGgxVndf(v, alpha, u);
+    l = 2.0 * dot(v, m) * m - v;
+    l.z = abs(l.z);
+  } else {
+    const float phi = 2 * kPi * u.x, r = sqrt(u.y);
+    l = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1 - u.y)));
+  }
+  l.z = max(l.z, 1e-4);
+  l = normalize(l);
+  // The lobe's density at l: its own, and that of the reflection below the plane that mirrors onto l (a visible
+  // normal gives it while the half vector of v and that reflection is above the plane).
+  const float3 half_vector = normalize(v + l);
+  float lobe = GgxVndfPdf(half_vector.z, nov, alpha);
+  if (v.z > l.z) lobe += GgxVndfPdf(normalize(float3(v.xy + l.xy, v.z - l.z)).z, nov, alpha);
+  const float cosine = l.z / kPi;
+  const float density = share * lobe + (1 - share) * cosine;
+  diff_weight = cosine / density;
+  spec_weight = GgxBrdfCos(f0, alpha, nov, l.z, half_vector.z, dot(v, half_vector)).x / (density * mean_weight);
+  float3 direction = normalize(l.x * s.tangent + l.y * s.bitangent + l.z * s.normal);
+  // Under the geometric surface (a normal map's tilt): mirrored above it for the diffuse light, as RayDirectionOf's;
+  // no specular light from there, as PathIndirectSpec's rays and the reference's have none (the surface's own
+  // shape is in the way).
+  const float below = dot(direction, s.geometric);
+  if (below < 0) {
+    direction -= 2 * below * s.geometric;
+    spec_weight = 0;
+  }
+  return direction;
+}
 
 // Pass 1 of Software-SER PathIndirect: ultra-lean full-resolution environment diffuse pass (~34 KB DXIL, 5 TraceRayInline
 // sites, 0 groupshared, 0 barriers -> maximum SM occupancy). Every pixel traces its own spatially independent white-noise
@@ -85,6 +154,7 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
   bool need_spec = false;
   bool reuse_rough_spec = false;
   float roughness = 1.0;
+  float f0 = 0.04;
 
   if (valid) {
     s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
@@ -102,6 +172,7 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
     const float glossy_cut = quality == 0u ? 0.20 : quality == 1u ? 0.35 : 0.45;
     need_spec = model != kGameHair && model != 0u && !is_skin && (metallic >= 0.10 || roughness < glossy_cut);
     reuse_rough_spec = !need_spec && model != kGameHair && model != 0u;
+    if (reuse_rough_spec) f0 = GameF0(GBufferA.Load(int3(pixel, 0)).a, metallic, model, 0.7).x;
   }
 
   // Software-SER 2-queue compaction (1 atomic per warp per queue; all 32 lanes participate uniformly):
@@ -132,11 +203,30 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
   const float diff_em_cap = emissive_on ? 8.0 : 0.0;
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x9E37u)));
   float diff_first_t = -1.0;
-  const float3 ray_origin = SafeRayOrigin(s);
-  const float3 direction = RayDirectionWhite(s, pixel, frame, 0u);
-  const float3 diff_rad =
-      GatherRaySharcFast(ray_origin, direction, sky, state, diff_first_t, trace_mask, true, diff_em_cap, false);
-  const float open = (diff_first_t < 0.0 || diff_first_t > kFloorOcclusion) ? 1.0 : 0.0;
+  bool start_checked;
+  float3 ray_origin = OpenRayOrigin(s, start_checked);
+  // The ray's weights in the two lights it serves (RoughRay): 1 and none for a cosine ray of the diffuse light alone.
+  float diff_weight = 1.0, spec_weight = 0.0;
+  float3 direction;
+  if (reuse_rough_spec && (samples_pitch & 2048u) == 0) {
+    direction = RoughRay(s, pixel, frame, roughness, f0, diff_weight, spec_weight);
+  } else {
+    direction = RayDirectionWhite(s, pixel, frame, 0u);
+    spec_weight = 1.0;  // (tests' bit 2048: the cosine ray's light unweighted, as until stage 7 item 5)
+  }
+  // A ray that ended just over the surface: traced again from over what the camera sees through there, if anything
+  // (probes_common.hlsli, SeenThroughOrigin).
+  float3 ray_rad = 0;
+  [loop] for (uint attempt = 0u; attempt < 2u; ++attempt) {
+    ray_rad = GatherRaySharcFast(ray_origin, direction, sky, state, diff_first_t, trace_mask, true, diff_em_cap, false);
+    float3 open_origin;
+    if (attempt != 0u || start_checked || !SeenThroughSuspect(s, ray_origin, direction, diff_first_t) ||
+        !SeenThroughOrigin(s, open_origin))
+      break;
+    ray_origin = open_origin;
+  }
+  const float3 diff_rad = ray_rad * diff_weight;
+  const float open = (diff_first_t < 0.0 || diff_first_t > kFloorOcclusion) ? diff_weight : 0.0;
 
   const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float3 irradiance = diff_rad;
@@ -146,7 +236,8 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
         pre_exposure > 0.0) {
       const float4 bake = EnvironmentIrradianceB[pixel];
       if (bake.a != 0.0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
-        const float3 diff = clamp(bake.rgb / pre_exposure - diff_rad, -kFloorClamp, kFloorClamp);
+        // (The one ray's difference whole where it is open: `open` is its weight, the sums' share of the floor.)
+        const float3 diff = FloorFitSample(bake.rgb / pre_exposure, diff_rad, open > 0.0 ? 1.0 : 0.0);
         if (all(isfinite(diff))) {
           const int3 q = int3(round(diff * kFloorScale));
           const uint at = FloorSumsAt(cell_i, 0u);
@@ -164,9 +255,10 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
 
   if (!need_spec) {
     if (reuse_rough_spec) {
+      // A ray into the sky: no light of ours, and its weight the share of the composite's own sky reflection.
       const bool spec_sky = sky_to_composite && diff_first_t < 0.0;
-      const float3 spec_rgb = spec_sky ? 0 : diff_rad;
-      const float w_out = spec_sky ? -1.0 : 1.0;
+      const float3 spec_rgb = spec_sky ? 0 : ray_rad * spec_weight;
+      const float w_out = spec_sky ? -(2.0 + min(spec_weight, kSkyShareMax)) : 1.0;
       Out.Store2(frame_at, uint2(f32tof16(min(spec_rgb.r, 60000.0)) | (f32tof16(min(spec_rgb.g, 60000.0)) << 16),
                                  f32tof16(min(spec_rgb.b, 60000.0)) | (f32tof16(w_out) << 16)));
       Out.Store(hit_at, asuint(diff_first_t >= 0.0 ? diff_first_t : 65504.0));
@@ -225,7 +317,8 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x7A21u)));
 
   const float3 sky = asfloat(SkyLevelIn.Load3(0));
-  const float3 ray_origin = SafeRayOrigin(s);
+  bool start_checked;  // SeenThroughOrigin asked for this pixel (once: here, or by the first ray that ends over it)
+  float3 ray_origin = OpenRayOrigin(s, start_checked);
   const float emissive_cap = PathEmissiveCap(emissive_on, model, emissive_code, alpha, is_char);
   const uint s_rays = (is_char && (metallic >= 0.20 || roughness < 0.35)) ? 2u : 1u;
 
@@ -246,8 +339,15 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
         sum_w += w;
         if (dot(l, s.geometric) > 0.0) {
           float first_t = -1.0;
-          const float3 s_rad =
-              GatherRayDirectSpec(ray_origin, l, sky, state, first_t, trace_mask, !sky_to_composite, emissive_cap);
+          float3 s_rad = 0;
+          [loop] for (uint attempt = 0u; attempt < 2u; ++attempt) {
+            s_rad = GatherRayDirectSpec(ray_origin, l, sky, state, first_t, trace_mask, !sky_to_composite, emissive_cap);
+            float3 open_origin;
+            if (start_checked || !SeenThroughSuspect(s, ray_origin, l, first_t)) break;
+            start_checked = true;
+            if (!SeenThroughOrigin(s, open_origin)) break;
+            ray_origin = open_origin;
+          }
           sum_rgb += w * s_rad;
           if (first_t >= 0.0) {
             hit_sum += w * first_t;
@@ -261,10 +361,13 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
       }
     }
   }
-  const float3 rad = sum_w > 0.0 ? (sum_rgb / sum_w) : 0;
-  const float sky_f = (sky_to_composite && sum_w > 0.0) ? saturate(sky_w / sum_w) : 0.0;
+  // The rays' light by their weights, over the weights' mean (GgxMeanWeight's note); a frame whose rays all went
+  // below the surface is a sample of no light, not a frame without one (the game's own reflection stayed there).
+  const float mean_w = (samples_pitch & 2048u) != 0 ? max(sum_w, 1e-6) : GgxMeanWeight(f0, roughness, nov) * float(s_rays);
+  const float3 rad = sum_rgb / mean_w;
+  const float sky_f = sky_to_composite ? min(sky_w / mean_w, kSkyShareMax) : 0.0;
   const float hit = hit_w > 0.0 ? (hit_sum / hit_w) : 65504.0;
-  const float w_out = sum_w > 0.0 ? (sky_f > 0.0 ? -(2.0 + sky_f) : 1.0) : 0.0;
+  const float w_out = sky_f > 0.0 ? -(2.0 + sky_f) : 1.0;
   const uint2 sample = uint2(f32tof16(min(rad.r, 60000.0)) | (f32tof16(min(rad.g, 60000.0)) << 16),
                              f32tof16(min(rad.b, 60000.0)) | (f32tof16(w_out) << 16));
   Out.Store2(frame_at, sample);
@@ -350,7 +453,7 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
     uint cell_i;
     if (!g_first_dynamic && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && bake.a != 0.0 &&
         pre_exposure > 0.0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
-      const float3 diff = clamp(bake.rgb / pre_exposure - diff_rad, -kFloorClamp, kFloorClamp);
+      const float3 diff = FloorFitSample(bake.rgb / pre_exposure, diff_rad, open);
       if (all(isfinite(diff))) {
         const int3 q = int3(round(diff * kFloorScale));
         const uint at = FloorSumsAt(cell_i, 1u);

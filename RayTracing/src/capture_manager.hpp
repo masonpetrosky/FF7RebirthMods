@@ -26,7 +26,12 @@ struct Settings {
   uint32_t max_instances = 1u << 18;
   uint32_t check_step = 4;   // depth check pixel stride in x and y
   bool check_image = false;  // read depth-check distances back for an image
-  uint32_t rebuild_frames = 300, max_rebuilding = 2;
+  // A group whose resident mips changed is rebuilt at most every rebuild_frames, max_rebuilding groups at a time. A
+  // cut that is only coarser than the one in use (the game streamed mips out: the group out of view, or its residents
+  // wavering at rest) is left until it has stood coarsen_frames, or memory runs short, and the base pass draws the
+  // group: the finer meshes are there when the view comes back (0: taken at once). Until session 110 every cut was
+  // taken, 300 frames apart and 2 at a time: a wall looked at again stood in its coarse cut for 3 s.
+  uint32_t rebuild_frames = 20, max_rebuilding = 8, coarsen_frames = 1800;
   uint32_t stuck_frames = 300;
   uint32_t keep_unseen_frames = 18000, keep_free_percent = 12;
   uint32_t blas_builds_per_frame = 64, blas_triangles_per_frame = 1u << 19;
@@ -290,6 +295,7 @@ class Manager {
     // state could not be put back).
     uint64_t replays_early = 0, replays_dropped = 0;
     uint64_t first_builds = 0, rebuilds = 0, rebuilds_done = 0, rebuilds_unchanged = 0;
+    uint64_t rebuilds_held = 0, coarsenings = 0;  // cuts only coarser: left; taken later (Settings::coarsen_frames)
     uint64_t uv_rebuilds = 0, shadow_decodes = 0;
     uint64_t meshes_finer = 0, meshes_coarser = 0, meshes_unexpected = 0, prefabs_rebuilt = 0, prefabs_reused = 0;
     uint64_t gpu_ns[kTimingKinds] = {}, gpu_blocks = 0;
@@ -364,6 +370,7 @@ class Manager {
   size_t group_count();
   uint32_t kept_groups();
   void SetKeep(uint32_t unseen_frames, uint32_t free_percent);
+  void SetCoarsenFrames(uint32_t frames);  // Settings::coarsen_frames
   uint32_t status_words_in_use();
   void InUse(uint64_t bytes[5]);
 

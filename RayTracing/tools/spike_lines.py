@@ -9,8 +9,12 @@ Time spikes with an unfilmed run on the user's own ini (a film slows the game an
     python ../tools/route_session.py OUT --route "wait:20,w:3.0,w:3.0@13,..."   then   spike_lines.py OUT/reshade.log
 """
 
+import os
 import re
 import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
+import frame_spikes
 
 HEAD = ["callbacks", "pipelines", "chains", "environment", "draws", "light", "closes", "submissions", "presents"]
 # From 2026-12-09 on: the game's pipelines made, and what their shaders cost (common/dxc.hpp).
@@ -45,11 +49,7 @@ def main() -> None:
         when = stamp.group(0) if stamp else ""
         if start and when < start:
             continue
-        head = re.search(
-            r"Frame spikes: (\d+) of (\d+) presents.*?medians (\d+) ms in all; the slowest present ([\d.]+) ms, "
-            r"the mean ([\d.]+)\)",
-            line,
-        )
+        head = frame_spikes.window(line)
         if head is None:
             print(when, line[at : at + 120])
             continue
@@ -58,12 +58,12 @@ def main() -> None:
         mean_text, _, most_text = parts[0].split(": ", 1)[1].partition(" The most in one present: ")
         mean = values(mean_text)
         most = re.search(r"our callbacks ([\d.]+) ms, of them the pipelines' ([\d.]+) ms", most_text)
-        total_spikes += int(head.group(1))
-        total_presents += int(head.group(2))
-        total_over += float(head.group(3))
+        total_spikes += int(head["late"])
+        total_presents += int(head["presents"])
+        total_over += head["late ms"]
         print(
-            f"{when}  {head.group(1):>3} of {head.group(2):>4} presents late, {head.group(3):>5} ms over, slowest "
-            f"{float(head.group(4)):7.1f}, mean {float(head.group(5)):5.2f} | our callbacks {mean['callbacks']:.2f} "
+            f"{when}  {head['late']:>3.0f} of {head['presents']:>4.0f} presents late, {head['late ms']:>5.0f} ms over, "
+            f"slowest {head['slowest']:7.1f}, mean {head['mean']:5.2f} | our callbacks {mean['callbacks']:.2f} "
             f"(env {mean['environment']:.2f} draws {mean['draws']:.2f} light {mean['light']:.2f} closes "
             f"{mean['closes']:.2f})"
             + (f", the most in a present {most.group(1)} (pipelines {most.group(2)})" if most else "")

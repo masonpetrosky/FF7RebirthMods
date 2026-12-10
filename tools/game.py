@@ -1,12 +1,18 @@
 """The game started and closed for a test session: game.py start [--title] [--plain] [--world-timeout S] [--settle S]
+                                                                  [--launch-timeout S]
                                                    game.py close [--force]
                                                    game.py status
 
 start   refuses when the game already runs (it may be the user's own play: left alone). Starts it through Steam,
         waits for the ray tracing's device line in ReShade.log, then from the title screen loads the newest save
         (Enter three times, four seconds apart: the title's prompt, Continue, its confirmation) and waits for the
-        world (the ray tracing's lamp line with local lights drawn). --title stops at the title screen. The game's
-        process id goes to build/game_session.json: close closes only a game this script started. --settle S waits
+        world (the ray tracing's lamp line with local lights drawn). --title stops at the title screen. The request's
+        time and the game's process go to build/game_session.json: close closes only a game this script started.
+        Steam can take minutes over a launch (2026-12-09: an update of its shared redistributables ran an install
+        script for two, two starts gave up after one and the game came up after both, with nobody to close it): while
+        Steam's own log (logs/console_log.txt) shows a launch this script asked for under way, start waits for the
+        process up to --launch-timeout (600 s) and says where Steam is; a game Steam starts after that is still this
+        script's by that log (status says so, close closes it). --settle S waits
         that long in the world before it returns: for half a minute after a load the game streams from the drive, and
         a full-size film begun then waits on its writer (2026-12-09: two presents of half a second, and the film
         cancelled itself with "the drive did not keep up"; the same drive idle wrote 1.5 GB a second). Use 45 before
@@ -18,8 +24,10 @@ close   asks the game's window to close (no key is sent) and waits for the proce
         Refuses a game this script did not start. Says so when Windows recorded the exit as a crash (an Application
         Error event: crash_offset.py names its offset), and then exits with code 3: the game is closed, but something
         of ours or the game's failed on the way out (2026-12-09: our add-on had aborted at every exit for days,
-        unnoticed).
-status  whether the game runs, whether this script started it, whether it is in front.
+        unnoticed). With no game running and Steam still at a launch this script asked for, it says so and exits
+        with 1: the game may yet come.
+status  whether the game runs, whether this script started it, whether it is in front, and a launch of this script's
+        that Steam has not finished.
 
 No Esc is ever sent (the Claude app takes a system-wide Esc as its Stop). Exit code 0: done; 1: not done, said why;
 3: closed, its exit recorded as a crash.
@@ -33,6 +41,7 @@ import re
 import subprocess
 import sys
 import time
+import winreg
 from ctypes import wintypes
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -40,12 +49,31 @@ import crash_offset
 from perf_session import GAME, GAME_DIR, bring_game_to_front, game_in_front, game_running, game_windows, tap
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 LOG = os.path.join(GAME_DIR, "ReShade.log")
 MARKER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "game_session.json")
 STEAM_URL = "steam://rungameid/2909400"
 DEVICE_LINE = "Ray Tracing: Device"
 PLAIN_DEVICE_LINE = "Redirecting D3D12CreateDevice"  # ReShade's own, 3 s before the ray tracing's
 WORLD_LINE = re.compile(r"Lamps \(at the probes' hits\): local light draws [1-9]")
+# Steam's console log: a launch is the lines of one ActionID, from its first task to "Completed"; the processes it
+# made are named after them (the launcher's, then the game's own a second or two later).
+STEAM_TASK = re.compile(
+    r"^\[([\d-]+ [\d:]+)\] GameAction \[AppID 2909400, ActionID (\d+)\] : LaunchApp changed task to (\w+)"
+)
+STEAM_PROCESS = re.compile(r"^\[([\d-]+ [\d:]+)\] Game process (?:added|updated) : AppID 2909400 .*ProcID (\d+)")
+# Steam's first line of a launch against this script's request for it, seconds: the same second as a rule (the log's
+# times are whole seconds), a minute and more when Steam itself has to start first.
+ASKED_FROM, ASKED_TO = -1.5, 90.0
+# The game's own process begins a second after Steam's last line of the launch, and Steam's log names it a second
+# after that. For this long after that line a start still waits for the process, and a game that began by then is
+# the launch's without its name (2026-12-09: a start gave up in that second, close took the game for the user's
+# own, and it stayed open with a batch's build in place).
+LAUNCH_GRACE = 30.0
 WM_CLOSE = 0x0010
 
 
@@ -60,13 +88,124 @@ def game_pids():
     return sorted(int(line.split('","')[1]) for line in out.splitlines() if line.lower().startswith(f'"{GAME}"'))
 
 
-def ours():
-    """True when the running game is the one this script started."""
+def process_created(pid):
+    """When the process began, seconds since 1970 (None when it cannot be asked)."""
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    times = [wintypes.FILETIME() for _ in range(4)]
+    done = kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times])
+    kernel32.CloseHandle(handle)
+    if not done:
+        return None
+    return ((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime) / 1e7 - 11644473600.0
+
+
+def read_marker():
     try:
         marker = json.load(open(MARKER, encoding="utf-8"))
     except (OSError, ValueError):
-        return False
-    return bool(set(marker.get("pids", [])) & set(game_pids()))
+        return {}
+    return marker if isinstance(marker, dict) else {}
+
+
+def write_marker(marker):
+    os.makedirs(os.path.dirname(MARKER), exist_ok=True)
+    with open(MARKER, "w", encoding="utf-8") as out:
+        json.dump(marker, out)
+
+
+def steam_log():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+            root = winreg.QueryValueEx(key, "SteamPath")[0]
+    except OSError:
+        root = os.path.join(GAME_DIR, *[".."] * 6)  # the game in Steam's own library
+    return os.path.normpath(os.path.join(root, "logs", "console_log.txt"))
+
+
+def steam_launches(text):
+    """The game's launches in Steam's console log, oldest first: when each began and last moved, its task now, the
+    processes Steam named for it (a process line counts for the launch before it only within two minutes of that
+    launch's last line: a game started without Steam's launch is none of its)."""
+    launches = []
+    for line in text.splitlines():
+        task = STEAM_TASK.match(line)
+        if task:
+            when = time.mktime(time.strptime(task.group(1), "%Y-%m-%d %H:%M:%S"))
+            last = launches[-1] if launches else None
+            if last is None or last["action"] != task.group(2) or last["task"] == "Completed":
+                launches.append(
+                    {"action": task.group(2), "asked": when, "moved": when, "task": task.group(3), "pids": []}
+                )
+            else:
+                last["task"], last["moved"] = task.group(3), when
+            continue
+        process = STEAM_PROCESS.match(line)
+        if process and launches:
+            when = time.mktime(time.strptime(process.group(1), "%Y-%m-%d %H:%M:%S"))
+            if when - launches[-1]["moved"] <= 120.0:
+                launches[-1]["pids"].append(int(process.group(2)))
+    return launches
+
+
+def launches_asked(marker):
+    """Steam's launches of the game that this script asked for (the marker's requests), oldest first."""
+    try:
+        with open(steam_log(), "rb") as log:
+            log.seek(0, os.SEEK_END)
+            log.seek(max(0, log.tell() - 1_000_000))
+            text = log.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    asked = marker.get("asked", [])
+    return [
+        launch
+        for launch in steam_launches(text)
+        if any(ASKED_FROM <= launch["asked"] - request <= ASKED_TO for request in asked)
+    ]
+
+
+def under_way(marker):
+    """The launch this script asked for that Steam has not finished (None when there is none)."""
+    launches = [launch for launch in launches_asked(marker) if launch["task"] != "Completed"]
+    return launches[-1] if launches else None
+
+
+def coming(marker, when=None):
+    """True while the game's process may yet come from a launch this script asked for: Steam has not finished the
+    launch, or finished it less than LAUNCH_GRACE ago."""
+    when = time.time() if when is None else when
+    launches = launches_asked(marker)
+    return any(launch["task"] != "Completed" for launch in launches) or (
+        bool(launches) and when - launches[-1]["moved"] < LAUNCH_GRACE
+    )
+
+
+def ours():
+    """True when the running game is one this script started: a process the marker names (by its number and the
+    time it began: Windows gives a number out again), or one of a launch this script asked for: Steam's log names
+    it, or it began within LAUNCH_GRACE of that launch's last line (before the log names it)."""
+    marker = read_marker()
+    running = {pid: process_created(pid) for pid in game_pids()}
+    for pid, created in marker.get("games", []):
+        if running.get(pid) is not None and abs(running[pid] - created) < 2.0:
+            return True
+    for launch in launches_asked(marker):
+        for pid, created in running.items():
+            if created is None or created < launch["asked"] + ASKED_FROM:
+                continue
+            if pid in launch["pids"] or created <= launch["moved"] + LAUNCH_GRACE:
+                return True
+    return False
+
+
+def claim():
+    """The running game's processes into the marker: this script's from here on."""
+    marker = read_marker()
+    marker["games"] = [[pid, created] for pid in game_pids() if (created := process_created(pid)) is not None]
+    marker["started"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    write_marker(marker)
 
 
 def log_since(started):
@@ -79,13 +218,42 @@ def log_since(started):
         return ""
 
 
+def steam_note(launch):
+    return (
+        f"; Steam is still at {launch['task']} with a launch this script asked for at "
+        f"{time.strftime('%H:%M:%S', time.localtime(launch['asked']))}: the game may yet come (game.py close closes it)"
+    )
+
+
+def wait_for_process(started, timeout):
+    """True once the game's process is there: within a minute, or within `timeout` while Steam's log shows the launch
+    this script asked for under way or just finished (where Steam is gets a line once it has stood there for ten
+    seconds)."""
+    said = ""
+    while not game_running():
+        waited = time.time() - started
+        marker = read_marker()
+        launch = under_way(marker)
+        if launch and launch["task"] != said and time.time() - launch["moved"] >= 10.0:
+            said = launch["task"]
+            since = time.strftime("%H:%M:%S", time.localtime(launch["moved"]))
+            print(f"{now()} Steam is at {said} (since {since})", flush=True)
+        if waited > timeout or (waited > 60.0 and not coming(marker)):
+            print(f"{now()} the game is not running" + (steam_note(launch) if launch else ""), flush=True)
+            return False
+        time.sleep(1.0)
+    return True
+
+
 def wait_for(started, found, timeout, what):
+    """True once ReShade.log (written since `started`) has what `found` looks for; the game's process is there when
+    this is called, so a game no longer running has ended."""
     end = time.time() + timeout
     while time.time() < end:
         if found(log_since(started)):
             print(f"{now()} {what}", flush=True)
             return True
-        if not game_running() and time.time() - started > 60:
+        if not game_running():
             print(f"{now()} the game is not running", flush=True)
             return False
         time.sleep(1.0)
@@ -101,8 +269,14 @@ def start(args):
         )
         return 1
     started = time.time()
+    # The request goes into the marker before Steam has it: whatever Steam makes of it, and whenever, is this
+    # script's (a day's requests are kept: Steam's log ties a late game to the one it came from).
+    write_marker({"asked": [t for t in read_marker().get("asked", []) if started - t < 86400.0] + [started]})
     os.startfile(STEAM_URL)
     print(f"{now()} started through Steam", flush=True)
+    if not wait_for_process(started, args.launch_timeout):
+        return 1
+    claim()
     device_line, said = (
         (PLAIN_DEVICE_LINE, "ReShade has the game's device")
         if args.plain
@@ -110,8 +284,7 @@ def start(args):
     )
     if not wait_for(started, lambda text: device_line in text, 240, said):
         return 1
-    os.makedirs(os.path.dirname(MARKER), exist_ok=True)
-    json.dump({"pids": game_pids(), "started": time.strftime("%Y-%m-%d %H:%M:%S")}, open(MARKER, "w"))
+    claim()  # the launcher's process has made way for the game's own by now
     if args.title:
         return 0
     time.sleep(19.0 if args.plain else 16.0)  # the logos, to the title's prompt
@@ -151,8 +324,9 @@ def exit_crash(asked):
 
 def close(args):
     if not game_running():
-        print("the game is not running")
-        return 0
+        launch = under_way(read_marker())
+        print("the game is not running" + (steam_note(launch) if launch else ""))
+        return 1 if launch else 0
     if not ours():
         print("the running game was not started by this script (the user's own?): left alone")
         return 1
@@ -175,7 +349,11 @@ def close(args):
 
 
 def status(_args):
-    print(f"running {game_running()} (pids {game_pids()}), started by this script {ours()}, in front {game_in_front()}")
+    launch = under_way(read_marker())
+    print(
+        f"running {game_running()} (pids {game_pids()}), started by this script {ours()}, in front {game_in_front()}"
+        + (steam_note(launch) if launch else "")
+    )
     return 0
 
 
@@ -187,6 +365,7 @@ def main():
     start_parser.add_argument("--plain", action="store_true", help="the game without our add-on: no line of ours")
     start_parser.add_argument("--world-timeout", type=float, default=240.0)
     start_parser.add_argument("--settle", type=float, default=0.0, help="seconds in the world before returning")
+    start_parser.add_argument("--launch-timeout", type=float, default=600.0, help="for Steam to start the game")
     close_parser = commands.add_parser("close")
     close_parser.add_argument("--force", action="store_true")
     commands.add_parser("status")

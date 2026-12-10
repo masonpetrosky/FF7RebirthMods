@@ -65,7 +65,9 @@ float HalfToFloat(uint16_t h) {
   return out;
 }
 
-inline float Lum(float r, float g, float b) { return 0.2126f * r + 0.7152f * g + 0.0722f * b; }
+inline float Lum(float r, float g, float b) {
+  return 0.2126f * r + 0.7152f * g + 0.0722f * b;
+}
 
 struct Frame1080 {
   std::vector<float> rgb;      // kPix * 3 (2x2 mean of 4K, or 1080p half4)
@@ -387,8 +389,8 @@ MaskReport CompareMask(const Frame1080& van, const Frame1080& hyb, const Frame10
   return r;
 }
 
-void WriteSideBySideCrop(const std::string& path, const Frame1080& a, const Frame1080& b, const Frame1080& c,
-                         int x0, int y0, int cw, int ch, float ev) {
+void WriteSideBySideCrop(const std::string& path, const Frame1080& a, const Frame1080& b, const Frame1080& c, int x0,
+                         int y0, int cw, int ch, float ev) {
   x0 = std::clamp(x0, 0, kW - cw);
   y0 = std::clamp(y0, 0, kH - ch);
   const int gap = 4;
@@ -412,7 +414,8 @@ void WriteSideBySideCrop(const std::string& path, const Frame1080& a, const Fram
   WritePpm(path, W, ch, out);
 }
 
-void WriteHalfComparison(const std::string& path, const Frame1080& a, const Frame1080& b, const Frame1080& c, float ev) {
+void WriteHalfComparison(const std::string& path, const Frame1080& a, const Frame1080& b, const Frame1080& c,
+                         float ev) {
   const int hw = kW / 2, hh = kH / 2, gap = 4;
   const int W = hw * 3 + gap * 2;
   std::vector<uint8_t> out(static_cast<size_t>(W) * hh * 3, 255);
@@ -453,7 +456,8 @@ void WriteHeatmapComparison(const std::string& path, const std::vector<float>& h
       for (int x = 0; x < hw; ++x) {
         float m = 0;
         for (int dy = 0; dy < 2; ++dy)
-          for (int dx = 0; dx < 2; ++dx) m = std::max(m, (*maps[p])[static_cast<size_t>(y * 2 + dy) * kW + (x * 2 + dx)]);
+          for (int dx = 0; dx < 2; ++dx)
+            m = std::max(m, (*maps[p])[static_cast<size_t>(y * 2 + dy) * kW + (x * 2 + dx)]);
         // 0% -> black, 15% -> bright red, 30%+ -> yellow/white
         const float v = std::clamp(m * 4.0f, 0.0f, 1.0f);
         const uint8_t r = static_cast<uint8_t>(std::clamp(v * 2.0f, 0.0f, 1.0f) * 255.0f);
@@ -494,8 +498,9 @@ int main(int argc, char** argv) {
     }
   }
   if (vanilla_path.empty() || hybrid_prefix.empty() || pt_prefix.empty()) {
-    std::printf("usage: rr_verify --vanilla <file> --hybrid <prefix|.r11> --pt <prefix|.r11> "
-                "[--gbuffer-b <bin>] [--characters <bin>] [--frames 16,32] [--out-prefix <pfx>] [--label <name>]\n");
+    std::printf(
+        "usage: rr_verify --vanilla <file> --hybrid <prefix|.r11> --pt <prefix|.r11> "
+        "[--gbuffer-b <bin>] [--characters <bin>] [--frames 16,32] [--out-prefix <pfx>] [--label <name>]\n");
     return 2;
   }
 
@@ -540,9 +545,8 @@ int main(int argc, char** argv) {
               label.c_str(), hyb_seq.size(), pt_seq.size(), scene_med);
 
   const auto view_rep = CompareMask(van, hs.mean, ps.mean, lit_floor, [&](size_t) { return true; });
-  std::printf("WHOLE VIEW   (%7zu px): PT/Van med=%.3fx sum=%.3fx | PT/Hyb med=%.3fx sum=%.3fx\n",
-              view_rep.count, view_rep.pt_over_van_med, view_rep.pt_over_van_sum,
-              view_rep.pt_over_hyb_med, view_rep.pt_over_hyb_sum);
+  std::printf("WHOLE VIEW   (%7zu px): PT/Van med=%.3fx sum=%.3fx | PT/Hyb med=%.3fx sum=%.3fx\n", view_rep.count,
+              view_rep.pt_over_van_med, view_rep.pt_over_van_sum, view_rep.pt_over_hyb_med, view_rep.pt_over_hyb_sum);
 
   // 64x64 tile brightness distribution
   std::vector<double> t_pv, t_ph;
@@ -574,6 +578,12 @@ int main(int argc, char** argv) {
       const uint8_t m = gb_b[i * 4 + 3] & 15u;
       return chars[i] != 0 && (m == 5 || m == 6);
     });
+    // The characters and props that are neither metal nor skin (cloth, leather, wood): the level of their diffuse
+    // light, the characters' floor in it.
+    const auto other_rep = CompareMask(van, hs.mean, ps.mean, lit_floor * 0.25f, [&](size_t i) {
+      const uint8_t m = gb_b[i * 4 + 3] & 15u;
+      return chars[i] != 0 && m != 0 && m != 5 && m != 6 && m != 7 && gb_b[i * 4 + 2] < 128;
+    });
     const auto glossy_rep = CompareMask(van, hs.mean, ps.mean, lit_floor, [&](size_t i) {
       const uint8_t m = gb_b[i * 4 + 3] & 15u;
       return chars[i] == 0 && m != 0 && m != 7 && (gb_b[i * 4 + 0] < 115 || gb_b[i * 4 + 2] >= 26);
@@ -582,34 +592,45 @@ int main(int argc, char** argv) {
       const uint8_t m = gb_b[i * 4 + 3] & 15u;
       return chars[i] == 0 && m != 0 && m != 7 && gb_b[i * 4 + 0] >= 115 && gb_b[i * 4 + 2] < 26;
     });
-    std::printf("CHAR METAL   (%7zu px): PT/Van med=%.3fx sum=%.3fx | PT/Hyb med=%.3fx sum=%.3fx | contrast(log2) Van=%.2f Hyb=%.2f PT=%.2f\n",
-                metal_rep.count, metal_rep.pt_over_van_med, metal_rep.pt_over_van_sum,
-                metal_rep.pt_over_hyb_med, metal_rep.pt_over_hyb_sum,
-                metal_rep.van_spread, metal_rep.hyb_spread, metal_rep.pt_spread);
-    std::printf("CHAR SKIN    (%7zu px): PT/Van med=%.3fx sum=%.3fx | PT/Hyb med=%.3fx sum=%.3fx\n",
-                skin_rep.count, skin_rep.pt_over_van_med, skin_rep.pt_over_van_sum,
-                skin_rep.pt_over_hyb_med, skin_rep.pt_over_hyb_sum);
-    std::printf("ENV GLOSSY   (%7zu px): PT/Van med=%.3fx sum=%.3fx | PT/Hyb med=%.3fx sum=%.3fx\n",
-                glossy_rep.count, glossy_rep.pt_over_van_med, glossy_rep.pt_over_van_sum,
-                glossy_rep.pt_over_hyb_med, glossy_rep.pt_over_hyb_sum);
-    std::printf("ENV ROUGH    (%7zu px): PT/Van med=%.3fx sum=%.3fx | PT/Hyb med=%.3fx sum=%.3fx\n",
-                rough_rep.count, rough_rep.pt_over_van_med, rough_rep.pt_over_van_sum,
-                rough_rep.pt_over_hyb_med, rough_rep.pt_over_hyb_sum);
+    std::printf(
+        "CHAR METAL   (%7zu px): PT/Van med=%.3fx sum=%.3fx | PT/Hyb med=%.3fx sum=%.3fx | contrast(log2) Van=%.2f "
+        "Hyb=%.2f PT=%.2f\n",
+        metal_rep.count, metal_rep.pt_over_van_med, metal_rep.pt_over_van_sum, metal_rep.pt_over_hyb_med,
+        metal_rep.pt_over_hyb_sum, metal_rep.van_spread, metal_rep.hyb_spread, metal_rep.pt_spread);
+    std::printf("CHAR SKIN    (%7zu px): PT/Van med=%.3fx sum=%.3fx | PT/Hyb med=%.3fx sum=%.3fx\n", skin_rep.count,
+                skin_rep.pt_over_van_med, skin_rep.pt_over_van_sum, skin_rep.pt_over_hyb_med, skin_rep.pt_over_hyb_sum);
+    std::printf("CHAR OTHER   (%7zu px): PT/Van med=%.3fx sum=%.3fx | PT/Hyb med=%.3fx sum=%.3fx\n", other_rep.count,
+                other_rep.pt_over_van_med, other_rep.pt_over_van_sum, other_rep.pt_over_hyb_med,
+                other_rep.pt_over_hyb_sum);
+    std::printf("ENV GLOSSY   (%7zu px): PT/Van med=%.3fx sum=%.3fx | PT/Hyb med=%.3fx sum=%.3fx\n", glossy_rep.count,
+                glossy_rep.pt_over_van_med, glossy_rep.pt_over_van_sum, glossy_rep.pt_over_hyb_med,
+                glossy_rep.pt_over_hyb_sum);
+    std::printf("ENV ROUGH    (%7zu px): PT/Van med=%.3fx sum=%.3fx | PT/Hyb med=%.3fx sum=%.3fx\n", rough_rep.count,
+                rough_rep.pt_over_van_med, rough_rep.pt_over_van_sum, rough_rep.pt_over_hyb_med,
+                rough_rep.pt_over_hyb_sum);
   }
 
-  std::printf("FIREFLIES    (4K max/med): Hyb >3x=%d >5x=%d (max=%.2fx @ %d,%d) | PT >3x=%d >5x=%d (max=%.2fx @ %d,%d f+%d)\n",
-              hs.fireflies_3x, hs.fireflies_5x, hs.max_spike_ratio, hs.spike_x, hs.spike_y,
-              ps.fireflies_3x, ps.fireflies_5x, ps.max_spike_ratio, ps.spike_x, ps.spike_y, ps.spike_f);
-  std::printf("PULSING ALL  (64px range): Hyb med=%.2f%% p90=%.2f%% max=%.2f%% @(%d,%d) | PT med=%.2f%% p90=%.2f%% max=%.2f%% @(%d,%d)\n",
-              hs.tile_range_med * 100, hs.tile_range_p90 * 100, hs.tile_range_max * 100, hs.worst_tile_x, hs.worst_tile_y,
-              ps.tile_range_med * 100, ps.tile_range_p90 * 100, ps.tile_range_max * 100, ps.worst_tile_x, ps.worst_tile_y);
-  std::printf("PULSING GLOS (64px range): Hyb med=%.2f%% p90=%.2f%% max=%.2f%% (b4 p90=%.2f%%) | PT med=%.2f%% p90=%.2f%% max=%.2f%% @(%d,%d) (b4 p90=%.2f%% max=%.2f%%)\n",
-              hs.glossy_tile_range_med * 100, hs.glossy_tile_range_p90 * 100, hs.glossy_tile_range_max * 100, hs.glossy_block4_rms_p90 * 100,
-              ps.glossy_tile_range_med * 100, ps.glossy_tile_range_p90 * 100, ps.glossy_tile_range_max * 100, ps.worst_glossy_x, ps.worst_glossy_y,
-              ps.glossy_block4_rms_p90 * 100, ps.glossy_block4_rms_max * 100);
-  std::printf("CHAR JITTER  (frame RMS ): Hyb metal med=%.2f%% p90=%.2f%% p99=%.2f%% skin p90=%.2f%% | PT metal med=%.2f%% p90=%.2f%% p99=%.2f%% skin p90=%.2f%%\n",
-              hs.metal_jitter_med * 100, hs.metal_jitter_p90 * 100, hs.metal_jitter_p99 * 100, hs.skin_jitter_p90 * 100,
-              ps.metal_jitter_med * 100, ps.metal_jitter_p90 * 100, ps.metal_jitter_p99 * 100, ps.skin_jitter_p90 * 100);
+  std::printf(
+      "FIREFLIES    (4K max/med): Hyb >3x=%d >5x=%d (max=%.2fx @ %d,%d) | PT >3x=%d >5x=%d (max=%.2fx @ %d,%d f+%d)\n",
+      hs.fireflies_3x, hs.fireflies_5x, hs.max_spike_ratio, hs.spike_x, hs.spike_y, ps.fireflies_3x, ps.fireflies_5x,
+      ps.max_spike_ratio, ps.spike_x, ps.spike_y, ps.spike_f);
+  std::printf(
+      "PULSING ALL  (64px range): Hyb med=%.2f%% p90=%.2f%% max=%.2f%% @(%d,%d) | PT med=%.2f%% p90=%.2f%% max=%.2f%% "
+      "@(%d,%d)\n",
+      hs.tile_range_med * 100, hs.tile_range_p90 * 100, hs.tile_range_max * 100, hs.worst_tile_x, hs.worst_tile_y,
+      ps.tile_range_med * 100, ps.tile_range_p90 * 100, ps.tile_range_max * 100, ps.worst_tile_x, ps.worst_tile_y);
+  std::printf(
+      "PULSING GLOS (64px range): Hyb med=%.2f%% p90=%.2f%% max=%.2f%% (b4 p90=%.2f%%) | PT med=%.2f%% p90=%.2f%% "
+      "max=%.2f%% @(%d,%d) (b4 p90=%.2f%% max=%.2f%%)\n",
+      hs.glossy_tile_range_med * 100, hs.glossy_tile_range_p90 * 100, hs.glossy_tile_range_max * 100,
+      hs.glossy_block4_rms_p90 * 100, ps.glossy_tile_range_med * 100, ps.glossy_tile_range_p90 * 100,
+      ps.glossy_tile_range_max * 100, ps.worst_glossy_x, ps.worst_glossy_y, ps.glossy_block4_rms_p90 * 100,
+      ps.glossy_block4_rms_max * 100);
+  std::printf(
+      "CHAR JITTER  (frame RMS ): Hyb metal med=%.2f%% p90=%.2f%% p99=%.2f%% skin p90=%.2f%% | PT metal med=%.2f%% "
+      "p90=%.2f%% p99=%.2f%% skin p90=%.2f%%\n",
+      hs.metal_jitter_med * 100, hs.metal_jitter_p90 * 100, hs.metal_jitter_p99 * 100, hs.skin_jitter_p90 * 100,
+      ps.metal_jitter_med * 100, ps.metal_jitter_p90 * 100, ps.metal_jitter_p99 * 100, ps.skin_jitter_p90 * 100);
 
   if (!out_prefix.empty()) {
     const float ev = 0.22f / std::max(scene_med, 1e-4f);
@@ -633,8 +654,8 @@ int main(int argc, char** argv) {
       std::printf("  saved %s_skin.ppm (box %d,%d %dx%d)\n", out_prefix.c_str(), cx - cw / 2, cy - ch / 2, cw, ch);
     }
     if (ps.glossy_tile_range_max > 0) {
-      WriteSideBySideCrop(out_prefix + "_worst_glossy.ppm", van, hs.mean, ps.mean,
-                          ps.worst_glossy_x - 128, ps.worst_glossy_y - 128, 320, 320, ev);
+      WriteSideBySideCrop(out_prefix + "_worst_glossy.ppm", van, hs.mean, ps.mean, ps.worst_glossy_x - 128,
+                          ps.worst_glossy_y - 128, 320, 320, ev);
     }
     std::printf("  saved %s_full.ppm and %s_heatmap.ppm\n", out_prefix.c_str(), out_prefix.c_str());
   }

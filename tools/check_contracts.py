@@ -26,6 +26,8 @@ import re
 import sys
 from pathlib import Path
 
+import frame_spikes
+
 ROOT = Path(__file__).resolve().parents[1]
 
 MODS: list[tuple[str, str, str]] = [
@@ -251,6 +253,23 @@ def check_disk_writes() -> list[str]:
     return errors
 
 
+def check_log_readers() -> list[str]:
+    """A tool that reads a log line of an add-on's finds the words the source writes (a reworded line would leave the
+    tool reading nothing, and saying nothing)."""
+    errors: list[str] = []
+    source = (ROOT / frame_spikes.SOURCE).read_text(encoding="utf-8", errors="ignore")
+    joined = re.sub(r'"\s*\n\s*"', "", source)  # a format string's literals, one after the other
+    for words in frame_spikes.WORDS:
+        if words not in joined:
+            errors.append(
+                f"{frame_spikes.SOURCE}: the Frame spikes line no longer has {words!r} (tools/frame_spikes.py)"
+            )
+    found = frame_spikes.window(frame_spikes.sample())
+    if found != {"late": 3, "presents": 3, "late ms": 37.0, "slowest": 39.3, "mean": 17.52}:
+        errors.append(f"tools/frame_spikes.py: its reader does not read its own words' line: {found}")
+    return errors
+
+
 def check_doc_and_map_hygiene() -> list[str]:
     errors: list[str] = []
     claude_files = [ROOT / "CLAUDE.md", *sorted(ROOT.glob("*/CLAUDE.md"))]
@@ -293,6 +312,7 @@ def main() -> int:
         ("cross-addon link contracts", check_links),
         ("DRED crash markers", check_dred_markers),
         ("disk writes off the game's threads", check_disk_writes),
+        ("log lines the tools read", check_log_readers),
         ("context & map hygiene", check_doc_and_map_hygiene),
     ]
     total_errors = 0
