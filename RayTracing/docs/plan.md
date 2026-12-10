@@ -277,6 +277,58 @@ halves 9.55 and 9.60). ReShade's shots differ only on the people who moved (the 
 device removed. PresentMon recorded no presents of any program and ffmpeg's grab hung (past midnight, the display off
 it seems), so the frame time is the add-on's own count; `perf_session.py` now says so instead of a traceback.
 
+*Stage 8 (brief, 2026-12-09): the launch.* What a player gets from one zip: Ray Tracing loaded, the path-traced mode
+its default and NPC Motion's Ray Reconstruction its denoiser, in the combined add-on, on one Nexus page named for ray
+tracing and path tracing with the other parts' fixes in its description (the user, 2026-12-06); the launch deprecates
+the standalone add-ons (2026-12-09). First the user plays `s110-floor-pace-2` (the user, 2026-12-09: "Shouldn't I
+play it first"): what they note is fixed before anything here. Then, each found out before it is built:
+1. **As a player gets it.** Nothing in `src/` asks whether Ray Reconstruction runs, and NPC Motion's
+   `RayReconstruction` is 0 in its code and its shipped ini: a player who loads the part may get our raw rays. RR on
+   wherever Ray Tracing is loaded; where RR cannot run (another upscaler in the game's settings, a card without it, no
+   `nvngx_dlssd.dll` on the game's path, no DXR 1.1) ours stays off, the game's lighting in place, one log line saying
+   why. The shipped ini says what the code does: a key's value in it is the code's default (not so today:
+   `CharacterRebuildFrames` 64 against 128; `CopiesMB`, `WorkMB` and `ScratchMB` 128 against 256), checked by
+   `../tools/check_contracts.py`. Its text is for players (what a setting does, its range), the developers' notes kept
+   in `docs/`; no test key in it (the session tools to add theirs to the installed ini); every key it binds does
+   something in the path-traced mode (what Delete and Insert, the sun shadows' and the AO's, do there is to be found)
+   and stands in `../docs/keys.md`.
+2. **The DLSS file a player has.** The game ships `nvngx_dlssd.dll` 310.3.0, whose default is preset D; ours was
+   judged with NVIDIA's 310.9.16 and preset F (`../NpcMotion/docs/ray-reconstruction.md`). The path-traced mode
+   through the game's own file (`..\..\Backups\FF7Rebirth\2026-11-08-before-dlssd-310.9.1`) offline
+   (`tools/rr_offline.sh`, `tools/verify_pt_offline.py`), in game only if the two differ; where F is needed, the
+   README says how to get it, and NVIDIA's file goes in the zip only as its licence allows.
+3. **Other PCs.** Only this one has run it (RTX 5070 Ti, 16 GB, a GPU upload heap). Without the heap: the route in
+   game with `LampsMemory=1` (build 65's test). Video memory: the capture's budgets come to 1.9 GB (`CopiesMB` 128,
+   `WorkMB` 128, `SoupMB` 512, `BlasMB` 1024, `ScratchMB` 128) beside the game's own at 4K; what we hold and the
+   game's measured at the save's place, the bar and the deck (DXGI's budget and usage), the need stated in the README;
+   below it the budgets smaller or the part left off with a log line.
+4. **The log.** `src/addon_passes_lights.cpp` writes a line for each lamp that comes (210 on a route in the play
+   notes): the lamps' news in the `LogSeconds` summary instead; Ray Tracing's lines counted on the route and at rest.
+5. **What a player reads.** `README.md` (a player's part first: what it does, what it needs (an RTX card, DLSS in the
+   game's settings, ReShade with add-on support, the video memory) and its cost here; installing, F2, the settings
+   that matter, the limits a player could meet from stage 7 item 5's Left, switching it off and removing it; the
+   developers' part after), `../Combined/README.md`'s row, `../Combined/docs/release-notes.md` for the launch's
+   version, and the Nexus page's text and pictures in `../Combined/docs/nexus.md` (the game's lighting against ours at
+   the save's place, the bar and the deck, from `../tools/route_ab.py --film` frames mapped to SDR, each labelled).
+6. **The zip.** `../package.ps1 Combined` with Ray Tracing's `Load=1` (its `$off` entry gone at the launch); the
+   notices complete for what is compiled in (the bounce cache follows AMD's GI-1.0 and NVIDIA's SHaRC, the lamps'
+   reuse Wyman et al.: our own code, or its licence in the notices).
+7. **The public steps**, each on the user's OK: the version (0.2.0: the tag `Combined-v0.1.0` is public already),
+   the tag, the GitHub release, the Nexus page and its file, the notes on the four pages (2441-2443, 2498) pointing
+   to it.
+Checks: (1) the contract check passes, the shipped ini's values the code's; in game with NPC Motion's
+`RayReconstruction=0` the game's lighting in every frame, one line in ReShade.log, no fault. (2) Through the game's
+own DLSS file, offline against 310.9.16's: the whole view within 2%, fireflies above 5x none, the tiles' pulsing and
+the characters' jitter at p90 no more than 1.25x; else the README's way to F. (3) With `LampsMemory=1`, the route in
+game: no fault, the frame time and the picture within the runs' spread; our video memory measured and the need
+stated. (4) Past the start's lines, the route and a minute at rest write the `LogSeconds` summaries alone. (5) A
+fresh reader (an agent given only the zip's files and the page's text) installs, switches and removes it from them
+and lists what was unclear: nothing left; nothing claimed that a measurement here does not show. (6) The zip holds
+the add-on, its ini, `dxcompiler.dll` and every licence; `../tools/load_trace` traces it fresh and over the standalone
+add-ons' inis; installed as a player gets it (its own ini, nothing else), the route filmed: our passes in every
+frame, the noise at rest and the long frames as the installed build's. (7) GBV clean, every other test as its
+baseline, `check_fast`, CI.
+
 ## Risks
 
 - The meshlet format may be quantised or compressed and mesh streaming may evict data a BLAS needs; the scene only
