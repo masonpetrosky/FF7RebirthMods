@@ -209,13 +209,14 @@ class Gpu {
     WaitForSingleObject(event_, 60000);
   }
 
-  // The first `size` bytes of a default-heap buffer (zeros past its end or when the readback fails).
-  std::vector<uint8_t> Read(ID3D12Resource* buffer, size_t size) {
+  // `size` bytes of a default-heap buffer from `offset` (zeros past its end or when the readback fails).
+  std::vector<uint8_t> Read(ID3D12Resource* buffer, size_t size, uint64_t offset = 0) {
     std::vector<uint8_t> bytes(size);
-    const size_t available = std::min<size_t>(size, static_cast<size_t>(buffer->GetDesc().Width));
+    const uint64_t width = buffer->GetDesc().Width;
+    const size_t available = std::min<size_t>(size, static_cast<size_t>(width - std::min(offset, width)));
     if (size > available) std::printf("  (read of %zu bytes past the buffer's %zu)\n", size, available);
     ID3D12Resource* readback = Buffer(D3D12_HEAP_TYPE_READBACK, available, D3D12_RESOURCE_FLAG_NONE);
-    Run([&](ID3D12GraphicsCommandList* list) { list->CopyBufferRegion(readback, 0, buffer, 0, available); });
+    Run([&](ID3D12GraphicsCommandList* list) { list->CopyBufferRegion(readback, 0, buffer, offset, available); });
     void* mapped = nullptr;
     D3D12_RANGE range = {0, available};
     if (FAILED(readback->Map(0, &range, &mapped)) || mapped == nullptr) {

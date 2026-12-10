@@ -44,9 +44,10 @@ static_assert(sizeof(CascadeConstants) == 48, "probes_shared.h's Cascade");
 struct ProbeConstants {
   FF7RT_PROBE_CONSTANTS_FIELDS(CascadeConstants)
 };
-static_assert(sizeof(ProbeConstants) == 252, "probes_shared.h's ProbeConstants (a 256-byte slot)");
+static_assert(sizeof(ProbeConstants) == 256, "probes_shared.h's ProbeConstants (a 256-byte slot)");
 static_assert(offsetof(ProbeConstants, probe_max_distance) == 208, "probes_shared.h's probe_max_distance");
 static_assert(offsetof(ProbeConstants, bounce_flags) == 248, "probes_shared.h's bounce_flags");
+static_assert(offsetof(ProbeConstants, glow_count) == 252, "probes_shared.h's glow_count");
 constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped for good (frames in flight use a few)
 
 // The root signature's parameters (probes.hlsl's registers).
@@ -140,7 +141,13 @@ LampsMemory g_lamps_asked = LampsMemory::kAuto;  // SetLampsMemory
 uint8_t* g_lamps_mapped = nullptr;
 uint32_t g_lamps_next = 0;
 constexpr uint32_t kLampSlots = 128;
-constexpr uint64_t kLampSlotBytes = uint64_t{lamps::kMaxGiven} * sizeof(lamps::Lamp) + lamps::kGridMaxBytes;
+// Stage 7 item 6: the glow lights' boxes after them, from FF7RT_GLOW_BOXES_AT, then the glow lights from
+// FF7RT_GLOW_LIGHTS_AT and their tree (its pairs of children 64-byte aligned: glow_shared.h).
+static_assert(FF7RT_GLOW_BOXES_AT == uint64_t{lamps::kMaxGiven} * sizeof(lamps::Lamp) + lamps::kGridMaxBytes,
+              "glow_shared.h's FF7RT_GLOW_BOXES_AT");
+static_assert(FF7RT_GLOW_BOXES_AT % 16 == 0 && FF7RT_GLOW_LIGHTS_AT % 64 == 32, "glow_shared.h's offsets");
+constexpr uint64_t kLampSlotBytes =
+    FF7RT_GLOW_LIGHTS_AT + uint64_t{FF7RT_GLOW_MAX_LIGHTS} * sizeof(lamps::Lamp) + FF7RT_GLOW_TREE_MAX_BYTES;
 ID3D12Resource* g_lamps_video = nullptr;    // the copies (a default heap; COMMON between blocks)
 uint64_t g_lamps_pending[kLampSlots] = {};  // the bytes UploadLamps wrote into a slot since its copy (0: none)
 std::vector<uint8_t> g_grid;                // UploadLamps's grid, built here first
@@ -426,21 +433,38 @@ void LightChanged() {
   g_responsive_left = kResponsiveFrames;
 }
 
-D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid, lamps::GridStats* stats) {
-  if (g_lamps_mapped == nullptr || lamps == nullptr || count == 0) return 0;
+D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid, lamps::GridStats* stats,
+                                      const lamps::Lamp* glow, uint32_t glow_count, const void* glow_boxes,
+                                      const std::vector<uint8_t>* glow_tree, uint32_t* glow_written) {
+  if (glow_written != nullptr) *glow_written = 0;
+  if (lamps == nullptr) count = 0;
+  // (A tree over other lights than these, or more than the slot holds: none given.)
+  if (glow_count == 0 || glow == nullptr || glow_boxes == nullptr || glow_tree == nullptr ||
+      glow_count > FF7RT_GLOW_MAX_LIGHTS || glow_tree->size() != (2 * size_t{glow_count} - 1) * FF7RT_GLOW_NODE_BYTES)
+    glow_count = 0;
+  if (stats != nullptr) *stats = lamps::GridStats{};
+  if (g_lamps_mapped == nullptr || (count == 0 && glow_count == 0)) return 0;
   const uint32_t slot = g_lamps_next;
   g_lamps_next = (g_lamps_next + 1) % kLampSlots;
   count = std::min(count, lamps::kMaxGiven);
-  memcpy(g_lamps_mapped + slot * kLampSlotBytes, lamps, count * sizeof(lamps::Lamp));
+  uint8_t* at = g_lamps_mapped + slot * kLampSlotBytes;
+  if (count != 0) memcpy(at, lamps, count * sizeof(lamps::Lamp));
   g_grid.clear();
   if (grid) {
     lamps::BuildGrid(lamps, count, &g_grid, stats);
   } else {
     g_grid.resize(lamps::kGridHeaderBytes, 0);  // no cells: every lamp tested
-    if (stats != nullptr) *stats = lamps::GridStats{};
   }
-  memcpy(g_lamps_mapped + slot * kLampSlotBytes + count * sizeof(lamps::Lamp), g_grid.data(), g_grid.size());
-  if (g_lamps_video != nullptr) g_lamps_pending[slot] = count * sizeof(lamps::Lamp) + g_grid.size();
+  memcpy(at + count * sizeof(lamps::Lamp), g_grid.data(), g_grid.size());
+  uint64_t written = count * sizeof(lamps::Lamp) + g_grid.size();
+  if (glow_count != 0) {
+    memcpy(at + FF7RT_GLOW_BOXES_AT, glow_boxes, size_t{glow_count} * FF7RT_GLOW_BOX_BYTES);
+    memcpy(at + FF7RT_GLOW_LIGHTS_AT, glow, glow_count * sizeof(lamps::Lamp));
+    memcpy(at + FF7RT_GLOW_LIGHTS_AT + glow_count * sizeof(lamps::Lamp), glow_tree->data(), glow_tree->size());
+    written = FF7RT_GLOW_LIGHTS_AT + glow_count * sizeof(lamps::Lamp) + glow_tree->size();
+    if (glow_written != nullptr) *glow_written = glow_count;
+  }
+  if (g_lamps_video != nullptr) g_lamps_pending[slot] = written;
   return g_lamps->GetGPUVirtualAddress() + slot * kLampSlotBytes;
 }
 
@@ -518,7 +542,7 @@ D3D12_GPU_VIRTUAL_ADDRESS CopiedLamps(ID3D12GraphicsCommandList* list, D3D12_GPU
 }  // namespace
 
 void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
-                 const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamp_count) {
+                 const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamp_count, uint32_t glow_count) {
   if (!ready() || in.fit == 0) return;
   ProbeConstants k = {};
   int origins[kCascades][3];
@@ -549,6 +573,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   k.normal_lift = settings.normal_lift;
   k.view_lift = settings.view_lift;
   k.lamp_count = lamps != 0 ? std::min(lamp_count, lamps::kMaxGiven) : 0;
+  k.glow_count = lamps != 0 ? std::min<uint32_t>(glow_count, FF7RT_GLOW_MAX_LIGHTS) : 0;
   k.too_near = settings.too_near;
   k.behind_margin = settings.behind_margin;
   k.bounce_flags = g_bounce_flags;
@@ -648,8 +673,8 @@ void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in) {
 }
 
 void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
-                  const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamp_count) {
-  RecordTrace(list, in, camera, frame, settings, lamps, lamp_count);
+                  const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamp_count, uint32_t glow_count) {
+  RecordTrace(list, in, camera, frame, settings, lamps, lamp_count, glow_count);
   RecordBlend(list, in);
 }
 

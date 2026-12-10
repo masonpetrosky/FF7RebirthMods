@@ -230,6 +230,11 @@ shader(kBounceEmissive probes.hlsl cs_6_5 BounceInjectEmissive BOUNCE_EMISSIVE=1
 shader(kPathIndirectBase path_indirect.hlsl cs_6_5 PathIndirectBase PATH_INDIRECT_BASE=1 NO_REACH=1)
 shader(kPathIndirectSpec path_indirect.hlsl cs_6_5 PathIndirectSpec PATH_INDIRECT_SPEC=1 NO_REACH=1)
 shader(kPathIndirectChar path_indirect.hlsl cs_6_5 PathIndirectChar PATH_INDIRECT_CHAR=1 GATHER_HITS=1)
+# Stage 7 item 6: light from what glows (src/glow.hlsl: the glowing props of a frame's scene found, cut into pieces).
+shader(kGlowClear glow.hlsl cs_6_0 Clear)
+shader(kGlowFind glow.hlsl cs_6_0 GlowFind)
+shader(kGlowPieces glow.hlsl cs_6_0 GlowPieces)
+shader(kGlowOpen glow_open.hlsl cs_6_5 GlowOpen)
 # Stage 6, our reflections (src/reflections.hlsl). The tests' own: a ray a pixel (one or two traced hits), and the
 # cascades along the reflection.
 test_shader(kReflectTrace reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=1 ACCUMULATE=1)
@@ -278,7 +283,7 @@ add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addo
             src/addon_overlay.cpp src/frame_capture.cpp
             src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
-            src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp
+            src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/glow.cpp src/glow_lights.cpp
             src/reflections.cpp src/direct_light.cpp src/water.cpp src/water_patch.cpp src/sss_guide.cpp
             ${SHADER_HEADERS})
 target_include_directories(RayTracingPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR}
@@ -367,7 +372,8 @@ target_link_libraries(pass_test PRIVATE ff7r_common)
 
 # Offline check of stage 5's lamps on the CPU (tests/lamps_test.cpp): the game's light draws recognized and read as
 # RenderDoc reads them, the kept list's rules (the folders from tools/rdc_lights.py).
-add_executable(lamps_test tests/lamps_test.cpp src/lamps.cpp src/game_passes.cpp src/dxil_names.cpp)
+add_executable(lamps_test tests/lamps_test.cpp src/lamps.cpp src/glow_lights.cpp src/game_passes.cpp
+                          src/dxil_names.cpp)
 target_include_directories(lamps_test PRIVATE src)
 target_link_libraries(lamps_test PRIVATE ff7r_common)
 
@@ -443,9 +449,9 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 # light before its AO (units), and the pass in game form after SampleGI.
 gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp)
 gpu_test(probes_test tests/probes_test.cpp tests/probes_lamps_test.cpp tests/probes_rr_test.cpp
-         tests/probes_pixel_test.cpp tests/probes_pt_reference_test.cpp ${MANAGER_TEST_SOURCES}
-         src/composite_patch.cpp src/dxil_names.cpp
-         src/gi.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/reflections.cpp)
+         tests/probes_pixel_test.cpp tests/probes_pt_reference_test.cpp tests/probes_glow_test.cpp
+         ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
+         src/gi.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/reflections.cpp src/glow.cpp src/glow_lights.cpp)
 
 # Offline GPU check of the native swapchain A/B frame capturer (tests/frame_capture_test.cpp).
 gpu_test(frame_capture_test tests/frame_capture_test.cpp src/frame_capture.cpp)

@@ -1,0 +1,439 @@
+// Stage 7 item 6: the glowing props as lights on the CPU (glow.hpp): a piece as a glow light, and the props kept
+// across frames. No device: the CPU tests link it alone (tests/lamps_test.cpp).
+// SPDX-License-Identifier: MIT
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <numeric>
+
+#include "glow.hpp"
+
+namespace ff7rt::glow {
+
+namespace {
+
+constexpr float kPi = 3.14159265f;
+const float kLum[3] = {0.2126f, 0.7152f, 0.0722f};
+
+float Luminance(const float c[3]) {
+  return c[0] * kLum[0] + c[1] * kLum[1] + c[2] * kLum[2];
+}
+
+// A glow light's light (BuildTree's leaf's, nits cm^2): its glow's luminance times the most it shows any way times
+// its most open side's openness (a sixteenth at least).
+double LightOf(const lamps::Lamp& l) {
+  const double total = std::sqrt(double{l.direction[0]} * l.direction[0] + double{l.direction[1]} * l.direction[1] +
+                                 double{l.direction[2]} * l.direction[2]);
+  const double toward = std::max(0.0f, l.spot_scale), against = std::max(0.0f, l.extra);
+  const double across = std::max(0.0, total - toward - against);
+  double open = 1.0 / 16;
+  for (int s = 0; s < 3; ++s) open = std::max(open, ((l.marked >> (10 * s)) & 1023u) / 1023.0);
+  return Luminance(l.color) * std::max(toward, std::max(against, across)) * open;
+}
+
+}  // namespace
+
+float Most(const Piece& p) {
+  return std::max(p.toward, std::max(p.against, p.across));
+}
+
+bool ToLamp(const Piece& p, float prop_most, const Settings& settings, lamps::Lamp* lamp) {
+  for (int a = 0; a < 3; ++a)
+    if (!std::isfinite(p.centre[a]) || !std::isfinite(p.glow[a]) || p.glow[a] < 0 || !std::isfinite(p.axis[a]))
+      return false;
+  if (!(p.radius >= 0) || !(p.radius < settings.max_radius) || !(p.toward >= 0) || !(p.against >= 0) ||
+      !(p.across >= 0) || !std::isfinite(p.toward + p.against + p.across))
+    return false;
+  const float total = p.toward + p.against + p.across, lum = Luminance(p.glow);
+  if (!(total > 0) || !(lum > 0)) return false;
+  // Its prop's light over pi at distance d, the way it shines most: lum x prop_most / (pi d^2); floor_nits at the
+  // reach.
+  const float least = 2 * p.radius + 50;
+  const float most = std::max(prop_most, Most(p));
+  const float reach =
+      std::clamp(std::sqrt(lum * most / (kPi * settings.floor_nits)), least, std::max(settings.max_reach, least));
+  *lamp = lamps::Lamp{};
+  memcpy(lamp->position, p.centre, sizeof(lamp->position));
+  lamp->inv_radius = 1 / reach;
+  memcpy(lamp->color, p.glow, sizeof(lamp->color));
+  lamp->source_radius = p.radius;
+  for (int a = 0; a < 3; ++a) lamp->direction[a] = p.axis[a] * total;
+  lamp->spot_cos = -2;
+  lamp->spot_scale = p.toward;
+  lamp->key = p.key + 1;
+  lamp->extra = p.against;
+  for (int s = 0; s < 3; ++s) {
+    const float open = std::isfinite(p.open[s]) ? std::clamp(p.open[s], 0.0f, 1.0f) : 1.0f;
+    lamp->marked |= static_cast<uint32_t>(std::lround(open * 1023)) << (10 * s);
+  }
+  return true;
+}
+
+float Shows(const lamps::Lamp& lamp, const float dir[3]) {
+  const float* d = lamp.direction;
+  const float total = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+  if (!(total > 0)) return 0;
+  const float c = (d[0] * dir[0] + d[1] * dir[1] + d[2] * dir[2]) / total;
+  const float along = c >= 0 ? lamp.spot_scale : lamp.extra;
+  const float across = std::max(0.0f, total - lamp.spot_scale - lamp.extra);
+  return std::sqrt(along * along * c * c + across * across * std::max(0.0f, 1 - c * c));
+}
+
+lamps::Settings KeptSettings() {
+  lamps::Settings s;
+  s.max_kept = lamps::kMaxLamps;
+  s.missed_frames = 0xFFFFFFFFu;  // (follow's rules decide)
+  s.mark_updates = 0;
+  s.fade_seconds = 0.25;
+  s.follow = true;
+  s.confirm_updates = 2;
+  return s;
+}
+
+void Lights::Clear() {
+  kept_.Clear();
+  sets_.clear();
+  free_.clear();
+  found_.clear();
+  given_.clear();
+  given_boxes_.clear();
+  tree_.clear();
+  tree_stats_ = TreeStats{};
+  room_fade_.clear();
+  last_now_ = 0;
+  new_view_ = true;
+  room_ = RoomStats{};
+}
+
+void Lights::Update(const std::vector<Piece>& pieces, const Settings& settings, const float clip[16],
+                    const float pre[3], const float camera[3], double now) {
+  ++updates_;
+  found_.clear();
+  // The pieces by prop (the find writes them in no order).
+  std::vector<uint32_t> order(pieces.size());
+  std::iota(order.begin(), order.end(), 0u);
+  std::stable_sort(order.begin(), order.end(),
+                   [&](uint32_t a, uint32_t b) { return pieces[a].found < pieces[b].found; });
+  for (size_t at = 0; at < order.size();) {
+    size_t end = at;
+    float prop_most = 0;
+    while (end < order.size() && pieces[order[end]].found == pieces[order[at]].found)
+      prop_most += Most(pieces[order[end++]]);
+    Set set;
+    set.update = updates_;
+    double area = 0, centre[3] = {};
+    for (size_t k = at; k < end; ++k) {
+      const Piece& p = pieces[order[k]];
+      lamps::Lamp light;
+      if (!ToLamp(p, prop_most, settings, &light)) continue;
+      set.lights.push_back(light);
+      set.boxes.push_back(p.box);
+      set.light += LightOf(light);
+      area += p.area;
+      for (int a = 0; a < 3; ++a) centre[a] += double{p.area} * p.centre[a];
+    }
+    const Piece& first = pieces[order[at]];
+    at = end;
+    if (set.lights.empty() || !(area > 0)) continue;
+    memcpy(set.glow, first.glow, sizeof(set.glow));
+    // The prop as a lamp (the class's comment).
+    lamps::Lamp prop{};
+    for (int a = 0; a < 3; ++a) prop.position[a] = static_cast<float>(centre[a] / area);
+    float radius = 0, reach = 0;
+    for (const lamps::Lamp& l : set.lights) {
+      const float dx = l.position[0] - prop.position[0], dy = l.position[1] - prop.position[1],
+                  dz = l.position[2] - prop.position[2];
+      radius = std::max(radius, std::sqrt(dx * dx + dy * dy + dz * dz) + l.source_radius);
+      reach = std::max(reach, 1 / l.inv_radius);
+    }
+    prop.inv_radius = 1 / reach;
+    memcpy(prop.color, set.glow, sizeof(prop.color));
+    prop.source_radius = radius;
+    prop.spot_cos = -2;
+    prop.key = (first.key >> 6) + 1;
+    uint32_t index;
+    if (!free_.empty()) {
+      index = free_.back();
+      free_.pop_back();
+      sets_[index] = std::move(set);
+    } else {
+      index = static_cast<uint32_t>(sets_.size());
+      sets_.push_back(std::move(set));
+    }
+    prop.extra = static_cast<float>(index);
+    found_.push_back(prop);
+  }
+  const lamps::Settings kept_settings = KeptSettings();
+  kept_.Update(found_, clip, pre, camera, now, kept_settings);
+  // Their pieces, each prop's light faded as the kept list fades it (its colour over its glow) and as it gains or
+  // loses its room (given()'s comment).
+  given_.clear();
+  given_boxes_.clear();
+  room_ = RoomStats{};
+  const std::vector<lamps::Lamp>& props = kept_.given();
+  std::vector<float> fade(props.size(), -1.0f);
+  const std::vector<uint32_t>& remap = kept_.remap();
+  for (size_t i = 0; i < remap.size() && i < room_fade_.size(); ++i)
+    if (remap[i] < fade.size()) fade[remap[i]] = room_fade_[i];
+  struct Want {
+    double importance;
+    uint32_t prop, set;
+    float share;  // the kept list's
+  };
+  std::vector<Want> wants;
+  std::vector<uint8_t> used(sets_.size(), 0), wanted(props.size(), 0);
+  for (uint32_t k = 0; k < props.size(); ++k) {
+    const lamps::Lamp& prop = props[k];
+    const uint32_t index = static_cast<uint32_t>(prop.extra);
+    if (!(prop.extra >= 0) || index >= sets_.size() || sets_[index].lights.empty()) continue;
+    used[index] = 1;
+    const Set& set = sets_[index];
+    const int c = set.glow[0] >= set.glow[1] && set.glow[0] >= set.glow[2] ? 0 : set.glow[1] >= set.glow[2] ? 1 : 2;
+    const float share = set.glow[c] > 0 ? std::clamp(prop.color[c] / set.glow[c], 0.0f, 1.0f) : 0.0f;
+    if (!(share > 0)) continue;  // (one gone: no colour)
+    double d2 = 0;
+    for (int a = 0; a < 3; ++a) d2 += (double{prop.position[a]} - camera[a]) * (double{prop.position[a]} - camera[a]);
+    d2 = std::max({d2, double{prop.source_radius} * prop.source_radius, 1.0});
+    wants.push_back({set.light * share / d2 * (fade[k] > 0 ? kRoomKeep : 1.0), k, index, share});
+    wanted[k] = 1;
+  }
+  std::stable_sort(wants.begin(), wants.end(),
+                   [](const Want& a, const Want& b) { return a.importance > b.importance; });
+  std::vector<uint8_t> in(props.size(), 0);
+  uint32_t room = kMaxGiven - kRoomForGoing;
+  for (const Want& w : wants) {
+    const uint32_t pieces_of = static_cast<uint32_t>(sets_[w.set].lights.size());
+    if (pieces_of > room) continue;
+    in[w.prop] = 1;
+    room -= pieces_of;
+  }
+  const float step = new_view_ || !(kept_settings.fade_seconds > 0)
+                         ? 1.0f
+                         : static_cast<float>(std::clamp((now - last_now_) / kept_settings.fade_seconds, 0.0, 1.0));
+  for (const Want& w : wants) {
+    float& f = fade[w.prop];
+    if (in[w.prop] != 0) {
+      f = f < 0 ? 1.0f : std::min(1.0f, f + step);
+    } else {
+      f = f < 0 ? 0.0f : std::max(0.0f, f - step);
+      ++room_.past;
+      room_.going += f > 0;
+    }
+  }
+  for (int pass = 0; pass < 2; ++pass)
+    for (const Want& w : wants) {
+      if ((in[w.prop] != 0) != (pass == 0) || !(fade[w.prop] > 0)) continue;
+      const Set& set = sets_[w.set];
+      if (given_.size() + set.lights.size() > kMaxGiven) {
+        fade[w.prop] = 0;
+        ++room_.cut;
+        continue;
+      }
+      const float share = w.share * lamps::FadeShare(fade[w.prop]);
+      for (size_t i = 0; i < set.lights.size(); ++i) {
+        lamps::Lamp light = set.lights[i];
+        for (float& x : light.color) x *= share;
+        given_.push_back(light);
+        given_boxes_.push_back(set.boxes[i]);
+      }
+    }
+  for (size_t k = 0; k < props.size(); ++k)
+    if (wanted[k] == 0) fade[k] = -1;  // (gone, or no set: new to the room if it comes again)
+  room_fade_ = std::move(fade);
+  last_now_ = now;
+  new_view_ = false;
+  // Their tree, with them until the next update (probes::UploadLamps copies it).
+  tree_.clear();
+  tree_stats_ = TreeStats{};
+  if (!given_.empty()) BuildTree(given_.data(), static_cast<uint32_t>(given_.size()), &tree_, &tree_stats_);
+  // A set no prop gives, made before this update, is free (one made in it may be a prop's still pending).
+  for (uint32_t i = 0; i < sets_.size(); ++i)
+    if (!used[i] && sets_[i].update != updates_ && !sets_[i].lights.empty()) {
+      sets_[i].lights.clear();
+      sets_[i].boxes.clear();
+      free_.push_back(i);
+    }
+}
+
+namespace {
+
+// A tree node's bound (BuildTree), in doubles until written.
+struct Bound {
+  double centre[3] = {};
+  double radius = 0;
+  double light = 0;
+  double axis[3] = {0, 0, 1};
+  double spread = 0;  // the cone's half angle (rad; kPi and over: every way)
+  bool two_sided = false;
+};
+
+constexpr double kSpreadMargin = 2e-3;  // rad: the axis's rounding (two snorm16) and the cones' arithmetic
+
+double Length(const double v[3]) {
+  return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+}
+
+Bound LeafBound(const lamps::Lamp& l) {
+  Bound b;
+  for (int a = 0; a < 3; ++a) b.centre[a] = l.position[a];
+  b.radius = std::max(0.0f, l.source_radius);
+  double dir[3] = {l.direction[0], l.direction[1], l.direction[2]};
+  const double total = Length(dir);
+  double toward = std::max(0.0f, l.spot_scale), against = std::max(0.0f, l.extra);
+  const double across = std::max(0.0, total - toward - against);
+  for (int a = 0; a < 3; ++a) b.axis[a] = total > 0 ? dir[a] / total : a == 2;
+  if (against > toward) {  // (its larger side along its axis)
+    std::swap(toward, against);
+    for (double& x : b.axis) x = -x;
+  }
+  b.light = LightOf(l);
+  const bool flat = across <= 1e-3 * total, one_sided = against <= 1e-3 * total;
+  b.two_sided = flat && !one_sided;
+  b.spread = flat ? 0.0 : one_sided ? kPi / 2 : kPi;
+  return b;
+}
+
+Bound Union(const Bound& a, const Bound& b) {
+  Bound u;
+  // The sphere round both.
+  double d[3];
+  for (int k = 0; k < 3; ++k) d[k] = b.centre[k] - a.centre[k];
+  const double dist = Length(d);
+  if (dist + b.radius <= a.radius) {
+    memcpy(u.centre, a.centre, sizeof(u.centre));
+    u.radius = a.radius;
+  } else if (dist + a.radius <= b.radius) {
+    memcpy(u.centre, b.centre, sizeof(u.centre));
+    u.radius = b.radius;
+  } else {
+    u.radius = (dist + a.radius + b.radius) / 2;
+    for (int k = 0; k < 3; ++k) u.centre[k] = a.centre[k] + d[k] * ((u.radius - a.radius) / dist);
+  }
+  u.light = a.light + b.light;
+  u.two_sided = a.two_sided || b.two_sided;
+  // The cone round both (pbrt-v4's DirectionCone Union).
+  memcpy(u.axis, a.axis, sizeof(u.axis));
+  u.spread = kPi;
+  if (a.spread >= kPi || b.spread >= kPi) return u;
+  double cross[3] = {a.axis[1] * b.axis[2] - a.axis[2] * b.axis[1], a.axis[2] * b.axis[0] - a.axis[0] * b.axis[2],
+                     a.axis[0] * b.axis[1] - a.axis[1] * b.axis[0]};
+  const double sin_d = Length(cross), cos_d = a.axis[0] * b.axis[0] + a.axis[1] * b.axis[1] + a.axis[2] * b.axis[2];
+  const double theta_d = std::atan2(sin_d, cos_d);
+  if (std::min(theta_d + b.spread, double{kPi}) <= a.spread) {
+    u.spread = a.spread;
+    return u;
+  }
+  if (std::min(theta_d + a.spread, double{kPi}) <= b.spread) {
+    memcpy(u.axis, b.axis, sizeof(u.axis));
+    u.spread = b.spread;
+    return u;
+  }
+  const double theta_o = (a.spread + theta_d + b.spread) / 2;
+  if (theta_o >= kPi || !(sin_d > 1e-9)) return u;  // (every way; opposite axes too)
+  // a's axis turned theta_o - a.spread toward b's, in their plane.
+  const double turn = theta_o - a.spread;
+  double toward_b[3];
+  for (int k = 0; k < 3; ++k) toward_b[k] = (b.axis[k] - a.axis[k] * cos_d) / sin_d;
+  for (int k = 0; k < 3; ++k) u.axis[k] = a.axis[k] * std::cos(turn) + toward_b[k] * std::sin(turn);
+  const double length = Length(u.axis);
+  for (double& x : u.axis) x /= length;
+  u.spread = theta_o;
+  return u;
+}
+
+uint32_t OctEncode(const double v[3]) {
+  const double s = std::abs(v[0]) + std::abs(v[1]) + std::abs(v[2]);
+  double x = v[0] / s, y = v[1] / s;
+  if (v[2] < 0) {
+    const double ox = x, oy = y;
+    x = (1 - std::abs(oy)) * (ox >= 0 ? 1 : -1);
+    y = (1 - std::abs(ox)) * (oy >= 0 ? 1 : -1);
+  }
+  const auto snorm = [](double f) {
+    return static_cast<uint32_t>(static_cast<int32_t>(std::lround(std::clamp(f, -1.0, 1.0) * 32767))) & 0xFFFFu;
+  };
+  return snorm(x) | snorm(y) << 16;
+}
+
+struct Node {
+  float centre[3];
+  float radius;
+  float light;
+  uint32_t axis;
+  float cos_spread;
+  uint32_t child;
+};
+static_assert(sizeof(Node) == FF7RT_GLOW_NODE_BYTES, "glow_shared.h's node");
+
+struct TreeBuilder {
+  std::vector<Bound> leaves;
+  std::vector<uint32_t> order;
+  std::vector<Node> nodes;
+  uint32_t next = 1, depth = 0;
+
+  void Write(uint32_t n, const Bound& b, uint32_t child) {
+    Node& node = nodes[n];
+    double farthest = 0;
+    for (int a = 0; a < 3; ++a) {
+      node.centre[a] = static_cast<float>(b.centre[a]);
+      farthest = std::max(farthest, std::abs(b.centre[a]));
+    }
+    node.radius = static_cast<float>(b.radius * (1 + 1e-6) + 1e-3 + 1e-6 * farthest);  // (rounding: round, not in)
+    node.light = static_cast<float>(b.light);
+    node.axis = OctEncode(b.axis);
+    node.cos_spread = b.spread + kSpreadMargin >= kPi ? -1.0f : static_cast<float>(std::cos(b.spread + kSpreadMargin));
+    node.child = child | (b.two_sided ? FF7RT_GLOW_TWO_SIDED : 0u);
+  }
+
+  Bound Build(uint32_t n, uint32_t first, uint32_t end, uint32_t level) {
+    if (end - first == 1) {
+      const Bound& b = leaves[order[first]];
+      Write(n, b, FF7RT_GLOW_LEAF | order[first]);
+      depth = std::max(depth, level);
+      return b;
+    }
+    double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+    for (uint32_t k = first; k < end; ++k)
+      for (int a = 0; a < 3; ++a) {
+        lo[a] = std::min(lo[a], leaves[order[k]].centre[a]);
+        hi[a] = std::max(hi[a], leaves[order[k]].centre[a]);
+      }
+    const int axis = hi[0] - lo[0] >= hi[1] - lo[1] ? (hi[0] - lo[0] >= hi[2] - lo[2] ? 0 : 2)
+                                                    : (hi[1] - lo[1] >= hi[2] - lo[2] ? 1 : 2);
+    const uint32_t mid = first + (end - first) / 2;
+    std::nth_element(order.begin() + first, order.begin() + mid, order.begin() + end,
+                     [&](uint32_t x, uint32_t y) { return leaves[x].centre[axis] < leaves[y].centre[axis]; });
+    const uint32_t child = next;
+    next += 2;
+    const Bound left = Build(child, first, mid, level + 1), right = Build(child + 1, mid, end, level + 1);
+    const Bound both = Union(left, right);
+    Write(n, both, child);
+    return both;
+  }
+};
+
+}  // namespace
+
+void BuildTree(const lamps::Lamp* lights, uint32_t count, std::vector<uint8_t>* out, TreeStats* stats) {
+  if (stats != nullptr) *stats = TreeStats{};
+  count = std::min(count, kMaxGiven);
+  if (lights == nullptr || count == 0) return;
+  TreeBuilder tree;
+  tree.leaves.reserve(count);
+  for (uint32_t i = 0; i < count; ++i) tree.leaves.push_back(LeafBound(lights[i]));
+  tree.order.resize(count);
+  std::iota(tree.order.begin(), tree.order.end(), 0u);
+  tree.nodes.resize(size_t{2} * count - 1);
+  tree.Build(0, 0, count, 0);
+  const size_t start = out->size(), bytes = tree.nodes.size() * sizeof(Node);
+  out->resize(start + bytes);
+  memcpy(out->data() + start, tree.nodes.data(), bytes);
+  if (stats != nullptr) {
+    stats->lights = count;
+    stats->nodes = static_cast<uint32_t>(tree.nodes.size());
+    stats->depth = tree.depth;
+  }
+}
+
+}  // namespace ff7rt::glow

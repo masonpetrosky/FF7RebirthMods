@@ -9,7 +9,7 @@
 #   -h | --help           show usage and exit
 # A full run writes run.txt (mode and failure count) at the end, which tools/test_baseline.py save|diff reads.
 
-ALL_TESTS="probes probes_rr pt_reference gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
+ALL_TESTS="probes probes_rr pt_reference pt_glow gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
 
 jobs=${JOBS:-4}
 only=""
@@ -210,6 +210,11 @@ r probes_rr sh tools/run_f8775.sh --rr-only --contact 24 --pixel-light 32 --pixe
 # Reconstruction gets it, the mean of 64) against the tests' path tracer there: the diffuse light by tile and the
 # pixels it leaves dark, the specular light by class, the floor's level against the bake.
 r pt_reference sh tools/run_f8775.sh --pt-reference 64 "$@"
+# Stage 7 item 6: the glow lights (the deck's 45 glowing props as lights, where a ray took 8 nits off them before), ours
+# with them against the tests' path tracer with what glows beside ours without them against it without (the
+# environment's fit and its sparkles no worse with them), their cost, and the find's own checks (probes_glow_test.cpp:
+# the props' pieces, their power, the light tree, the find's time).
+r pt_glow sh tools/run_f9367.sh --pt-reference 64 --glow-only --emissive $C/lampunits_f9367/target_21783_before.bin "$@"
 # Stage 5 step 2a, our first light on Kalm's scene (SampleGI's own G-buffers, its sun's DeferredLightUniforms).
 r gi ./build/gi_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin \
   $C/draws_f8775 $C/composite_f8775/eid_14538/tex2315_s0_m0.bin $C/composite_f8775/eid_14538/tex2320_s0_m0.bin \

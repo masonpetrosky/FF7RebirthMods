@@ -239,6 +239,124 @@ light, up to 4x in the 2.4% of tiles next to 3 textured lamps); a rebuild that m
 still takes the coarser cuts of its others (it decodes the whole group from what the game holds), and a late
 coarsening begun within `SurveyEvery` frames of a group leaving the view waits for the base pass.
 
+*Stage 7 item 6 (brief, 2026-12-09, at the user's word before the launch): light from what glows.* A diffuse ray of
+ours keeps at most 8 nits of a glowing surface it meets (`diff_em_cap`, 61e84aa: a ray that meets a 1,000-nit bulb
+is a sparkle), and the fixtures glow at 300-1,100 nits: what they light round them, a fifth of the bake's extra light
+in capture 9367 (`docs/recon.md`, 2026-12-09), is missing, and the floor puts it back as a level without its shape.
+Each glowing prop becomes a light, the lamps' way:
+- found on the GPU each frame at the ambient light's dispatch (`GlowFind`): every prop instance of the frame's scene
+  whose section's learned glow (stage 4's `SectionAlbedo`) is bright enough; its sphere from the section's triangles
+  and the instance's transform; its light the glow times the section's mean projected area (a quarter of its area,
+  half where it is flat: two-sided, as the reference's glow is);
+- read back eight frames later (the sky's ring) into a kept list of its own (`lamps::KeptList`: kept 300 s, at once
+  when new, never dropped for being in view and undrawn, since the game culls props behind walls), and sent after the
+  lamps in their upload slot with a grid of its own (the probes' root signature has no word left);
+- lit where the floor's fit sees it: `PathIndirect`'s environment and character diffuse light, one light picked among
+  its cell's by its unshadowed light and one shadow ray to a point of its sphere, stopped at the sphere (the fitting's
+  own geometry does not shadow it); a prop's glow at a diffuse ray's first hit then left out (its light comes this
+  way); the bounce cache's update lights its cells the same way (the light off what a glow lights). A character's
+  glow keeps the capped ray: it moves, and a light eight frames late would trail it.
+Checks (before any data): (1) `probes_test --pt-reference --glow` on 9367 (the reference with what glows, ours with
+the glow lights): the environment's diffuse light against the reference within item 5's check 1 (0.03 at the median
+tile, 0.10 at the 10th and 90th percentiles), and the median of the tiles where the glow is a quarter or more of the
+reference's light within 0.10. (2) No sparkles: over the same frames, the share of pixels with a frame over 5x their
+mean no more than without the glow lights, in the glow's tiles and in the rest. (3) No glowing prop, no change: a
+scene without one as its baseline. (4) Cost on 9367 at the tests' resolution: `PathIndirect` and the cache's update
++0.30 ms at most (paired rounds), the find and its readback 0.05 ms, the kept list and its grid 0.2 ms of CPU a frame.
+(5) Through Ray Reconstruction (`tools/verify_pt_offline.py` on 9367 and 8760): fireflies over 5x no more than the
+control's, the whole view's level within 0.03 of before (the floor keeps the bake's level). (6) In game at 9367's
+place: a turn (the light of a lantern behind the camera stays: `tools/tile_ratio.py` within 10% of the settled
+picture), squares with and without the glow lights (`pt_debug`), long frames no worse than the play notes' close-out.
+(7) GBV clean, every other test as its baseline, the new check in the suite.
+
+*Stage 7 item 6, revised (2026-12-10): a light tree in place of the grid.* The first form missed both the light and
+the cost. A shadow ray to a point of a piece's sphere lit a lantern alone 0.68 of the reference (0.81 from inside its
+shape: its frame and housing stood where the glass shows); a direction traced in the cone of the piece's sphere, its
+glow taken where the nearest hit is its section inside its piece's box (the boxes part a prop's surface between its
+pieces, each sphere grown over its box's surface), lit it 0.98, the 33 fixtures 0.96 and every ninth of the view
+0.95-0.98 with all of them on (session 110). But each piece carried its whole prop's reach, so the grid's cells grew
+to 26 m with all 133 lights in each, and 32 candidates a point cost 2.2 ms (8 candidates 0.73 ms; the traced ray
+0.35 ms of it). Revised: the pieces in a light tree, built on the CPU at each upload (two children a node, split at
+the median of its longest side). A node holds its sphere, the sum of its pieces' most light (glow times the most they
+show, times their most open side's openness) and the cone of their faces' directions (one-sided flat, one-sided with
+sides, two-sided flat, every way). A point walks from the root to one piece, each step taking a child by its
+importance there (its light over its distance, at the horizon of its sphere from the point's surface and of its
+cone), and that piece's light is traced as before, over the chance the walk took it. No reach and no window at the
+point: a far piece is included at its chance (the reach stays the kept list's, for which props it keeps), and the
+kept list's fade brings props in and out. Checks (1)-(3) and (5)-(7) as before; (4) revised: the ray is the light's
+own (0.35 ms where the glow reaches nearly every pixel, as in 9367), so `PathIndirect` and the cache's update +0.55 ms
+at most on 9367, the walk and the rest at most 0.20 ms of it; the find and its readback 0.05 ms; the kept list and
+its tree 0.2 ms of CPU a frame.
+
+*Stage 7 item 6, results (2026-12-10, session 110).* The find as the add-on records it: 0.035 ms on 9367 (the clear
+0.002, `GlowFind` 0.003, `GlowPieces` 0.018, `GlowOpen` 0.006, the copy 0.006), 0.036-0.038 ms on 8760. There a lane a
+triangle took `GlowPieces` 0.233 ms: the bar's long thin props (8.5 m across, needles) were cut into 256 parts a
+triangle; the group's parts shared among its 256 lanes took 0.062 ms, and a needle cut into strips across its longest
+side (63 parts) 0.020 ms. The census: 9367 45 props in 133 pieces, 8760 88 in 224 (four of them a twin's: one mesh drawn
+twice at one transform, kept as one); the pieces' area within 0.01% of the props', the light given 1.0000 of the
+pieces'. (1) On 9367 over 256 frames, ours with the glow lights against the reference with what glows: the environment
+-0.127 / -0.003 / +0.133 at the 10th, 50th and 90th percentiles; the control (ours without them against the reference
+without what glows) -0.133 / -0.004 / +0.144. The brief's 0.10 at the 10th and 90th percentiles is past 9367's own
+spread, so the suite's check (`pt_glow`, 64 frames) holds the median to 0.03 and the spread to the control's plus 0.03.
+The glow's tiles +0.001 at the median; the environment's dark pixels 1.77% (4.93% without them). (2) Fewer sparkles with
+them, in the glow's tiles and the rest, at 5x, 20x and 50x a pixel's mean (64 frames, the glow's tiles: 92.3%, 32.8%,
+7.3% of the pixels against 99.6%, 50.2%, 11.1%). (3) Every test of the suite without a glowing prop prints what its
+baseline printed, but for the lines that move from run to run, within their spread (`probes_rr`'s darkest tenth
+0.987-1.016 over five runs: its noted spread widened to 0.03). (4) `PathIndirect` and the cache's update +0.50 to +0.54
+ms on 9367 over the session's runs (the walk 0.14 of it), the find 0.035 ms, the kept list 0.013-0.033 ms and its tree
+0.011-0.022 ms of CPU (both 0.027 ms a find once a find is every 4th frame). (5) Through Ray Reconstruction, the control
+and then ours with them: the view's level against the game's own 0.992 and 1.001 on 8760, 0.885 and 0.879 on 9367;
+fireflies over 5x none in all four, over 3x 180 and 182, 352 and 357; the pulsing at the 90th percentile 1.38% and
+1.40%, 1.39% and 1.53%. On 9367 the band over a wall lantern is darker with them (0.60-0.66 of the control's tiles),
+where the reference has it as ours with them: the floor's 2 m cell gives less once the lantern's light round it is there
+(`docs/recon.md`, 2026-12-10). (6) In game at the save's place in the ship's hall, item 5's route filmed with the glow
+lights on one colour of squares (`pt_debug` 32, then 32768) and with the game's own lighting: with them against without
+them, paired across the two films, specks and grain within their run-to-run spread at every step, the level +1.6% at the
+first rest (the boards round the lamps set in them up to +20%); 1 s after the orbit, the look and the sprint, 4.2-5.4%,
+7.4-7.9% and 14.8% of the still tiles more than 10% off the settled picture with them, 4.5-6.6%, 8.6-9.0% and 16.6%
+without (the game's own 1.9%, 1.7% and 14.8%: the sprint's end is the game's own change). After the orbit the hall's
+props filled the lights a frame gives (336 props kept, 1,218 pieces in one find at most): the nearest props' pieces up
+to `kMaxGiven` left the farthest props' light out mid-prop and at once as the camera moved, so the given lights are
+whole props by their importance at the camera (their light over their distance squared), faded over a quarter second at
+the room's edge, a prop with room keeping it against one up to twice as important (`glow::Lights::given`; `lamps_test`:
+896 of 1,608 pieces given whole, a prop as bright as 50 of the others 25 m off among them; a walk 20 m past them trades
+89 props, each once, by fading, none cut at once). Timed unfilmed, three runs a build by turns: the frame 18.51 ms
+without them and 19.63 ms with them (19.90 with a find each frame and the tree at each upload), long frames 17-35 ms
+over a run and the slowest 34.8-37.0 ms against 17-41 and 34.1-43.7 without them (the cost by pass in the paragraph
+after next). (7) 35 of 35 under GPU-based validation, `pt_glow` among them; `pt_debug` 32 and 32768 show the glow lights
+on one colour of squares only (`GlowLightsAt`), for films of the paired test (`tools/film.py --squares`,
+`tools/tile_ratio.py --squares`).
+
+*Stage 7 item 6, its cost in game (brief, 2026-12-10).* In the ship's hall (item 5's route, three runs a build by turns)
+the glow lights took our GPU work from 6.91 to 8.01 ms a present: `PathIndirect` +0.88 ms, the find with the probes'
+rays +0.16 ms, the bounce cache's update +0.08 ms; the lamps' step on the render thread from 0.11 to 0.40 ms of CPU; the
+frame from 18.57 to 19.86 ms. There the find meets 185 glowing props at once (9367's capture 45) and 896 lights are
+given (the capture's 133), so check (4), set on 9367, is passed twice over. The cuts: (a) a find every 4th frame (and at
+a camera cut), each read 8 frames on as before, the kept list's update with it; (b) the lights' tree built at that
+update, with the given list it is over, not at each upload; (c) at a pixel, a light reached whose traced light would be
+under a share of the game's irradiance there (the bake the floor is fitted to) is traced at that share of the time and
+its light taken over that share when it is (Russian roulette: the estimate stays whole, and a light kept so adds that
+share of the bake's level at most), so the rays go where the glow lights' light counts against the pixel's. Checks: on
+9367 `pt_glow`'s lines against the reference as before within the runs' spread, sparkles no more; `PathIndirect` and the
+cache's update cheaper by most of the rays a share skips; the lamps test's fades whole at a find every 4th frame. In
+game: the GPU cost at most half of before (+0.55 ms), the lamps' step at most +0.10 ms of CPU, long frames as the old
+build's.
+
+*Stage 7 item 6, its cost in game, results (2026-12-10, session 110).* (a) and (b) as briefed (`glow::kFindFrames`,
+`glow::Lights::tree`). Three unfilmed runs a build by turns: the frame 18.51 ms without the glow lights, 19.90 ms with
+them before the cuts, 19.63 ms after; our GPU work +1.20 ms before, +1.04 ms after (the find with the probes' rays
++0.17, then +0.04; the pixel pass +0.91 both times; the bounce cache's update +0.08 both); the lamps' step +0.30 ms of
+CPU, then +0.10 (met); long frames 17-35 ms over a run and the slowest 34.8-37.0 ms, against 17-41 and 34.1-43.7 without
+them (met). (c) saved nothing and is gone: on 9367 +0.543 ms without it, +0.550 and +0.552 with it at a quarter of the
+game's irradiance, its lines against the reference within their spread. A light reached gives about the whole unshadowed
+glow at the point where its ray meets it (the walk picks each light by its share of that), a quarter of the bake's level
+or more nearly everywhere in the hall, while most of the rays meet a housing, a frame or a wall first. So the GPU check
+(+0.55 ms) is not met: the pixel pass's +0.91 ms is the light's own ray at each pixel and the walk to it. Taken at half
+the pixels, it would cost half and double the variance the glow lights carry: not taken, the picture first. Cutting it
+without more noise needs the lights' visibility before the ray: the glow pieces as candidates beside the lamps in a
+ReSTIR pass, one ray for both (RTXDI's emissive triangles), or the diffuse ray's own hits weighed against the light's by
+MIS with the light's ray at a share of the pixels.
+
 **Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK. Before it: the
 lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each
 frame, where build 46 leaves it in system memory (session 80: a crowd of lamps 3 ms slower there).

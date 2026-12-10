@@ -33,6 +33,7 @@
 #include "frame_capture.hpp"
 #include "game_passes.hpp"
 #include "gi.hpp"
+#include "glow.hpp"
 #include "lamps.hpp"
 #include "probes.hpp"
 #include "reflections.hpp"
@@ -364,6 +365,8 @@ inline std::atomic<uint32_t> g_rr_diag_pass{0};
 //   4     a glossy ray's hit is a diffuse surface alone, as the hits of the tests' reference are: no reflection off a
 //         metal on from it, none of a metal's colour in what it gives back (probes_common.hlsli, GatherRayDirectSpec)
 //   16    eight diffuse rays on characters (path_indirect.hlsl)
+//   32, 32768  the glow lights on one colour of squares only, the even ones or the odd, the others as without them
+//         (path_indirect.hlsl, GlowLightsAt): both forms in every frame of a film, for tools/film.py --squares
 //   64    no bounced light at a glossy ray's first hit (GatherRayDirectSpec; with 0 and the tests' reference, the
 //         measure of the cascades' light there: probes_test --pt-reference)
 //   128   the game's velocity shown as our direct light: black where a pixel does not move on its own, a grey that
@@ -915,6 +918,21 @@ struct LampWindow {
   float grid_cell = 0;
 };
 inline LampWindow g_lamp_window;
+// Stage 7 item 6 (docs/plan.md): glowing props as lights in the path-traced mode (the ini's GlowLights, the console's
+// "glow"): found on the GPU every glow::kFindFrames-th frame (glow.hpp), read back glow::kReadFrames frames later and
+// kept in g_glow under g_lamps_mutex, their pieces given in the lamps' slot (UpdateLamps); the window's counts for
+// the log.
+inline std::atomic<bool> g_glow_lights{true};
+inline bool g_glow_ready = false;  // glow::Initialize done
+inline ff7rt::glow::Lights g_glow;
+struct GlowWindow {
+  uint32_t updates = 0, stale = 0, no_view = 0, most_found = 0, most_made = 0, most_props = 0, most_given = 0;
+  uint32_t came = 0, came_at_once = 0, followed = 0, most_pending = 0, dropped_in_view = 0, dropped_far = 0,
+           dropped_old = 0, over = 0, new_views = 0;
+  uint32_t most_past = 0, most_going = 0, cut = 0;  // glow::Lights::RoomStats: the most in an update, cut summed
+  uint32_t tree_nodes = 0, tree_depth = 0;
+};
+inline GlowWindow g_glow_window;
 inline std::vector<ff7rt::lamps::Lamp> g_lamps_logged;
 constexpr size_t kLampsLogged = 256;
 inline bool g_probes_lamps = false;

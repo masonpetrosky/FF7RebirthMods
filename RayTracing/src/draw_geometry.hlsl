@@ -279,6 +279,7 @@ static const uint kFrontCounterClockwise = 0x2;
   const uint4 a = Items.Load4(at), b = Items.Load4(at + 16), c = Items.Load4(at + 32);
   const uint first = a.x, count = a.y, id_mask = b.x, slot = b.y, stamp = b.z, flags = b.w;
   const uint item_record = c.x, item_soup_first = c.y, item_albedo = Items.Load(at + 48);
+  const uint item_triangles = Items.Load(at + 52);
   const uint i = t - first;
   if (i >= count) return;  // past the item's instances (not written: the CPU counts exactly)
   // Its staged placement, if its list has run (the stamp): a character's LocalToWorld, or the prop instance's rows (its
@@ -320,8 +321,10 @@ static const uint kFrontCounterClockwise = 0x2;
                      asuint(float4(rows[0][r], rows[1][r], rows[2][r], rows[3][r] + translation[r])));
   Instances.Store(index * 64 + 48, ok ? id_mask : 0);  // InstanceID, InstanceMask (0: never hit)
   // The game's winding; the contribution to the hit group index (no ray here uses hit groups) 1 on a character's
-  // instance, 0 on a prop's (scene_rays.hlsli, DynamicSurfaceKind).
-  Instances.Store(index * 64 + 52, (kFrontCounterClockwise << 24) | (character ? 1u : 0u));
+  // instance (scene_rays.hlsli, DynamicSurfaceKind), on a prop's its section's triangles over bit 0 (stage 7 item 6:
+  // glow.hlsl measures a glowing one by them).
+  Instances.Store(index * 64 + 52,
+                  (kFrontCounterClockwise << 24) | (character ? 1u : min(item_triangles, 0x7FFFFFu) << 1));
   Instances.Store2(index * 64 + 56, a.zw);             // the BLAS
   // A section's mesh record, at its InstanceID: its first triangle's UV soup slot and its mask's record (0: opaque);
   // and its albedo record beside it (stage 4).

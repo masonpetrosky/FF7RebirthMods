@@ -166,6 +166,16 @@ struct Context {
       bind_test;
   std::function<std::vector<float>()> specular_light;
   std::function<int()> finish;
+
+  // Stage 7 item 6 (--glow with --pt-reference): the reference without what glows, beside ctx.ref with it (the
+  // glow's tiles), and whether ours has the glow lights (not with --no-glow-lights).
+  std::vector<float> ref_plain;
+  bool glow_lights = false;
+  // --glow-only: the glow lights' suite check alone (tools/run_tests.sh's pt_glow), ours with and without them.
+  bool glow_only = false;
+  // Check 4: an update of the probes with the glow lights (true) or without them (their count 0), the passes after it
+  // reading its constants.
+  std::function<void(bool)> give_glow;
 };
 
 // Split modules (linked into probes_test.exe).
@@ -178,6 +188,19 @@ bool LearnEmissive(ff7rt::test::Gpu& gpu, ff7rt::test::GiScene& scene, ff7rt::te
                    const ff7rt::gi::LightInputs& in, uint32_t width, uint32_t height, const std::string& bin,
                    ID3D12QueryHeap* queries, ID3D12Resource* stamps, UINT64 ticks, std::vector<double>* ms);
 void RunProbesPixelChecks(Context& ctx);
+// Stage 7 item 6 (--glow-census, after LearnEmissive): the glow lights' find on this scene, each light against the
+// same measured on the CPU from the scene's triangles (tests/probes_glow_test.cpp).
+void GlowCensus(ff7rt::test::Gpu& gpu, ff7rt::test::GiScene& scene, ff7rt::test::Checks& check,
+                const ff7rt::gi::LightInputs& in, const float pre[3]);
+// Stage 7 item 6 (--glow with --pt-reference): the glow lights as the add-on gives them, from the find on this scene
+// in the View `view` (its bytes) seen from `camera` (world): kept over three updates a second apart (a new prop is
+// confirmed at the second and faded in by the third), uploaded after `lamps` (probes::UploadLamps). Returns the
+// slot (0: none), the glow lights in it in *glow_count. Check 4: the find's GPU time and the kept list's and its
+// grid's CPU time, judged with `judge_time` (not under GPU-based validation).
+D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiScene& scene, ff7rt::test::Checks& check,
+                                         const ff7rt::gi::LightInputs& in, const std::vector<uint8_t>& view,
+                                         const float camera[3], const std::vector<ff7rt::lamps::Lamp>& lamps,
+                                         uint32_t* glow_count, bool judge_time);
 void RunProbesPtReference(Context& ctx);
 // The game's specular factor at the reference's pixels (tests/gi_reference.hlsl, Factor: float4 a reference pixel,
 // the factor and the roughness), what the composite multiplies R by; empty, and a failed check, without its pipeline

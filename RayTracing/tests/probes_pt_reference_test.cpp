@@ -80,6 +80,7 @@ Surface SurfaceAt(const std::vector<uint8_t>& gbuffer_b, const std::vector<float
 struct Noise {
   std::vector<double> sums;  // 6 a pixel: diffuse, its square, specular, its square, both, its square
   std::vector<uint32_t> frames;
+  std::vector<double> most;  // a pixel's brightest frame of the diffuse light (stage 7 item 6's sparkles)
 };
 
 struct ClassTiles {
@@ -147,6 +148,7 @@ void RunProbesPtReference(Context& ctx) {
     if (noise != nullptr) {
       noise->sums.assign(ref_pixels * 6, 0.0);
       noise->frames.assign(ref_pixels, 0);
+      noise->most.assign(ref_pixels, 0.0);
     }
     ff7rt::probes::SetBounceCache(true, true);
     if (specular != nullptr)
@@ -215,6 +217,7 @@ void RunProbesPtReference(Context& ctx) {
           noise->sums[r * 6 + k * 2] += lums[k];
           noise->sums[r * 6 + k * 2 + 1] += lums[k] * lums[k];
         }
+        noise->most[r] = std::max(noise->most[r], lums[0]);
         ++noise->frames[r];
       }
     }
@@ -254,13 +257,78 @@ void RunProbesPtReference(Context& ctx) {
     return out;
   };
   const auto end = [&]() { ff7rt::reflections::Shutdown(); };
+  // Stage 7 item 6, check 4: run after the checks (ctx.glow_lights with ctx.give_glow).
+  const auto glow_cost = [&]() {
+    // Stage 7 item 6, check 4 (revised: the light's own traced ray 0.35 ms of it on 9367): the glow lights' cost,
+    // PathIndirect and the bounce cache's update a frame as the add-on records them, with the glow lights and without
+    // (an update of the probes between, its constants' count 0), in turn: the median of 8 means of 16 frames each
+    // after a first round (timestamps; the GPU's clock moves from one run to the next by more than the bound). Last:
+    // the updates move the probes.
+    ID3D12QueryHeap* queries = nullptr;
+    const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 48, 0};
+    gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
+    ID3D12Resource* stamps = gpu.Uav(48 * sizeof(uint64_t));
+    UINT64 ticks = 1;
+    gpu.queue()->GetTimestampFrequency(&ticks);
+    std::vector<double> means[2], cache[2];  // [0] with the glow lights, [1] without; the bounce cache's part
+    for (uint32_t round = 0; round < 9 && queries != nullptr; ++round)
+      for (uint32_t v = 0; v < 2; ++v) {
+        ctx.give_glow(v == 0);
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          ff7rt::probes::RecordBegin(list);
+          ID3D12DescriptorHeap* sample_heap = sample.heap();  // (where the passes' descriptors are: SlotHandle)
+          list->SetDescriptorHeaps(1, &sample_heap);
+          for (uint32_t f = 0; f < 16; ++f) {
+            ff7rt::gi::LightInputs pixel_in = ctx.game_in;
+            pixel_in.frame = (40000 + round * 32 + v * 16 + f) & 0xFFFFu;
+            list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3);
+            ff7rt::probes::RecordBounceCache(list, pixel_in, false);
+            list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 1);
+            ff7rt::probes::RecordPathIndirect(list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(),
+                                              true, true, false, 0, true, 2, ctx.pt_test_bits, 255);
+            list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 2);
+          }
+          ff7rt::probes::RecordEnd(list);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 48, stamps, 0);
+        });
+        if (round == 0) continue;
+        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 48);
+        double ms = 0, cache_ms = 0;
+        for (uint32_t f = 0; f < 16; ++f) {
+          ms += static_cast<double>(t[f * 3 + 2] - t[f * 3]) * 1000.0 / static_cast<double>(ticks) / 16;
+          cache_ms += static_cast<double>(t[f * 3 + 1] - t[f * 3]) * 1000.0 / static_cast<double>(ticks) / 16;
+        }
+        means[v].push_back(ms);
+        cache[v].push_back(cache_ms);
+      }
+    ctx.give_glow(true);
+    const double with = Percentile(means[0], 0.5), without = Percentile(means[1], 0.5);
+    std::printf(
+        "  the glow lights' cost: PathIndirect and the bounce cache's update %.3f ms a frame with them, %.3f "
+        "without, %+.3f (the cache %+.3f; timestamps, the median of 8 means of 16, in turn)\n",
+        with, without, with - without, Percentile(cache[0], 0.5) - Percentile(cache[1], 0.5));
+    if (ctx.gbv) {
+      std::printf("  (not judged under GPU-based validation: its timings spread more than the bound)\n");
+    } else {
+      check(!means[0].empty() && with - without <= 0.55,
+            "the glow lights cost PathIndirect and the bounce cache more than 0.55 ms a frame");
+    }
+    stamps->Release();
+    if (queries != nullptr) queries->Release();
+  };
+  // Stage 7 item 6's suite check (--glow-only, tools/run_tests.sh's pt_glow): ours with the glow lights against the
+  // reference with what glows beside ours without them against the reference without it (the control), over the same
+  // frames: the environment's fit and its sparkles no worse with them (checks 1 and 2), and their cost (check 4); item
+  // 5's own checks are pt_reference's.
+  const bool glow_only = ctx.glow_only && ctx.glow_lights && !ctx.ref_plain.empty() && ctx.give_glow;
 
   // Checks 1 to 4: as the references see the scene.
   std::vector<float> diffuse, specular;
   Noise noise;
-  if (!run(false, 41000, &diffuse, &specular, &noise)) return end();
-  const auto of_class = [&](bool character) {
-    std::vector<float> values = diffuse;
+  if (!run(false, 41000, &diffuse, glow_only ? nullptr : &specular, &noise)) return end();
+  // A view's array of `from` (ours) on the pixels of the class.
+  const auto of_class = [&](bool character, const std::vector<float>& from) {
+    std::vector<float> values = from;
     for (size_t r = 0; r < ref_pixels; ++r)
       if (surfaces[r].character != character || surfaces[r].metal) values[ref_pixel(r) * 4 + 3] = 0;
     return values;
@@ -269,13 +337,119 @@ void RunProbesPtReference(Context& ctx) {
       "the path-traced mode against the references (stage 7 item 5), %u frames after %u warming, as the "
       "references see the scene (no floor, the environment alone, no glow, our sky)%s:\n",
       frames, kWarm, ctx.pt_test_bits != 0 ? ", with --pt-test-bits" : "");
-  const Fitting env = ctx.fitting_report("the environment's diffuse light (no character, no metal)", of_class(false),
-                                         false, nullptr, "pt_diffuse");
-  check(std::fabs(env.median) <= 0.03 && std::fabs(env.p10) <= 0.10 && std::fabs(env.p90) <= 0.10,
-        "the path-traced mode's diffuse light is off the reference (3% at the median tile, 10% at the 10th or 90th "
-        "percentile)");
-  check(env.dark >= 0.85 && env.dark <= 1.15,
-        "the path-traced mode's diffuse light is off the reference in the darkest tenth of the tiles (15%)");
+  const Fitting env = ctx.fitting_report("the environment's diffuse light (no character, no metal)",
+                                         of_class(false, diffuse), false, nullptr, "pt_diffuse");
+  if (!glow_only) {
+    check(std::fabs(env.median) <= 0.03 && std::fabs(env.p10) <= 0.10 && std::fabs(env.p90) <= 0.10,
+          "the path-traced mode's diffuse light is off the reference (3% at the median tile, 10% at the 10th or 90th "
+          "percentile)");
+    check(env.dark >= 0.85 && env.dark <= 1.15,
+          "the path-traced mode's diffuse light is off the reference in the darkest tenth of the tiles (15%)");
+  }
+  if (!ctx.ref_plain.empty()) {
+    // Stage 7 item 6 (--glow: the reference with what glows; ours with the glow lights, or without them with
+    // --no-glow-lights): the 64 px tiles where the glow is a quarter or more of the reference's light on the
+    // environment (the reference without it against it), ours there (check 1), and the sparkles, a pixel with a
+    // frame over 5x its mean, there and in the rest (check 2); with --glow-only the control's too, then the cost.
+    const auto tile_of = [&](size_t r) { return (r / ref_w / kTileRef) * tiles_x + r % ref_w / kTileRef; };
+    const auto env_pixel = [&](size_t r) {
+      return ctx.fits[ref_pixel(r)] && !surfaces[r].character && !surfaces[r].metal && ctx.ref[r * 4 + 3] > 0 &&
+             ctx.ref_plain[r * 4 + 3] > 0;
+    };
+    const auto lum_of = [](const float* v) { return v[3] > 0 ? Luminance(v[0], v[1], v[2]) / v[3] : 0.0; };
+    std::vector<double> with(size_t{tiles_x} * tiles_y, 0.0), without(with.size(), 0.0);
+    for (size_t r = 0; r < ref_pixels; ++r) {
+      if (!env_pixel(r)) continue;
+      with[tile_of(r)] += lum_of(ctx.ref.data() + r * 4);
+      without[tile_of(r)] += lum_of(ctx.ref_plain.data() + r * 4);
+    }
+    std::vector<uint8_t> glows(with.size(), 0);
+    size_t glow_tiles = 0, lit_tiles = 0;
+    for (size_t t = 0; t < with.size(); ++t) {
+      glows[t] = with[t] > 0 && with[t] - without[t] >= 0.25 * with[t];
+      glow_tiles += glows[t];
+      lit_tiles += with[t] > 0;
+    }
+    const ClassTiles g = class_tiles([&](size_t r) { return env_pixel(r) && glows[tile_of(r)] != 0; },
+                                     [&](size_t r) { return lum_of(diffuse.data() + ref_pixel(r) * 4); },
+                                     [&](size_t r) { return lum_of(ctx.ref.data() + r * 4); }, 64, nullptr);
+    const double g_median = Percentile(g.off, 0.5);
+    std::printf(
+        "  the glow's tiles (what glows a quarter or more of the reference's light: %zu of %zu), ours %s the glow "
+        "lights over the reference minus 1 at the 10th, 50th, 90th percentiles %+.3f %+.3f %+.3f; the sums %.3f\n",
+        glow_tiles, lit_tiles, ctx.glow_lights ? "with" : "without", Percentile(g.off, 0.1), g_median,
+        Percentile(g.off, 0.9), g.reference > 0 ? g.ours / g.reference : 0.0);
+    if (ctx.glow_lights)
+      check(g.off.empty() || std::fabs(g_median) <= 0.10,
+            "the path-traced mode's diffuse light with the glow lights is off the reference where the glow is a "
+            "quarter of its light or more (10% at the median tile)");
+    // (Over 5x a pixel's mean is the brief's measure; one ray's light in a frame passes it nearly everywhere, so
+    // the rarer 20x and 50x too.)
+    struct Sparkles {
+      double glow[3] = {}, rest[3] = {};  // in percent of the pixels there
+      size_t in_glow = 0, in_rest = 0;
+    };
+    const auto sparkles_of = [&](const Noise& of) {
+      constexpr double kOver[3] = {5, 20, 50};
+      size_t glow[3] = {}, rest[3] = {};
+      Sparkles s;
+      for (size_t r = 0; r < ref_pixels; ++r) {
+        const uint32_t n = of.frames[r];
+        if (!env_pixel(r) || n < 2) continue;
+        const double mean = of.sums[r * 6] / n;
+        const bool glow_tile = glows[tile_of(r)] != 0;
+        ++(glow_tile ? s.in_glow : s.in_rest);
+        for (int k = 0; k < 3; ++k)
+          if (mean > 0 && of.most[r] > kOver[k] * mean) ++(glow_tile ? glow[k] : rest[k]);
+      }
+      for (int k = 0; k < 3; ++k) {
+        s.glow[k] = s.in_glow > 0 ? 100.0 * glow[k] / s.in_glow : 0.0;
+        s.rest[k] = s.in_rest > 0 ? 100.0 * rest[k] / s.in_rest : 0.0;
+      }
+      return s;
+    };
+    const auto print_sparkles = [](const char* whose, const Sparkles& s) {
+      std::printf(
+          "  sparkles (a pixel with a frame over 5x, 20x, 50x its mean diffuse light), ours %s the glow lights: in "
+          "the glow's tiles %.3f%% %.3f%% %.3f%% of %zu pixels, in the rest %.3f%% %.3f%% %.3f%% of %zu\n",
+          whose, s.glow[0], s.glow[1], s.glow[2], s.in_glow, s.rest[0], s.rest[1], s.rest[2], s.in_rest);
+    };
+    const Sparkles sparkles = sparkles_of(noise);
+    print_sparkles(ctx.glow_lights ? "with" : "without", sparkles);
+    if (glow_only) {
+      // The control: ours without the glow lights over the same frames (an update of the probes between, their count
+      // 0), against the reference without what glows.
+      std::vector<float> plain;
+      Noise plain_noise;
+      ctx.give_glow(false);
+      const bool ran = run(false, 41000, &plain, nullptr, &plain_noise);
+      ctx.give_glow(true);
+      if (!ran) return end();
+      std::vector<double> plain_off;
+      for (const Tile& t : ctx.tiles_of(of_class(false, plain), ctx.ref_plain, &ctx.fits))
+        if (t.valid) plain_off.push_back(t.ratio - 1);
+      const double plain_p10 = Percentile(plain_off, 0.1), plain_p90 = Percentile(plain_off, 0.9);
+      std::printf(
+          "  the control, ours without the glow lights against the reference without what glows: in %zu tiles minus 1 "
+          "at the 10th, 50th, 90th percentiles %+.3f %+.3f %+.3f\n",
+          plain_off.size(), plain_p10, Percentile(plain_off, 0.5), plain_p90);
+      check(!plain_off.empty() && std::fabs(env.median) <= 0.03 && env.p10 >= plain_p10 - 0.03 &&
+                env.p90 <= plain_p90 + 0.03,
+            "the glow lights take the environment's diffuse light off the reference (3% at the median tile, or 3% "
+            "further than the control at the 10th or 90th percentile)");
+      const Sparkles plain_sparkles = sparkles_of(plain_noise);
+      print_sparkles("without", plain_sparkles);
+      bool fewer = true;
+      for (int k = 0; k < 3; ++k)
+        fewer = fewer && sparkles.glow[k] <= plain_sparkles.glow[k] + 1.0 &&
+                sparkles.rest[k] <= plain_sparkles.rest[k] + 1.0;
+      check(fewer,
+            "the glow lights add sparkles (a pixel with a frame over 5x, 20x or 50x its mean diffuse light: a point "
+            "more than the control, in the glow's tiles or the rest)");
+      glow_cost();
+      return end();
+    }
+  }
   {
     // The environment's pixels ours leaves dark where the reference has light: rays that start under something the
     // camera sees through (probes_common.hlsli, SafeRayOrigin).
@@ -299,7 +473,7 @@ void RunProbesPtReference(Context& ctx) {
     const Fitting them = ctx.fitting_report(
         "the characters' and props' diffuse light (100 cm traced, the cascades "
         "past it)",
-        of_class(true), false, nullptr, "pt_diffuse_characters");
+        of_class(true, diffuse), false, nullptr, "pt_diffuse_characters");
     check(std::fabs(them.median) <= 0.10,
           "the path-traced mode's diffuse light on the characters and props is off "
           "the reference (10% at the median tile)");
@@ -454,11 +628,29 @@ void RunProbesPtReference(Context& ctx) {
                 &specular_picture);
     WritePfm(ctx.images + "_pt_diffuse.pfm", ref_w, ref_h, ours_d);
     WritePfm(ctx.images + "_pt_diffuse_reference.pfm", ref_w, ref_h, their_d);
+    if (!ctx.ref_plain.empty()) {  // (--glow: the reference without what glows too)
+      std::vector<float> plain_d(ref_pixels * 3, 0.0f);
+      for (size_t r = 0; r < ref_pixels; ++r)
+        for (int c = 0; c < 3; ++c)
+          if (ctx.ref_plain[r * 4 + 3] > 0)
+            plain_d[r * 3 + c] = pre_exposure * ctx.ref_plain[r * 4 + c] / ctx.ref_plain[r * 4 + 3];
+      WritePfm(ctx.images + "_pt_diffuse_reference_plain.pfm", ref_w, ref_h, plain_d);
+    }
+    // Which pixels the checks count as the environment's (where our scene fits the game's depth; red), the
+    // characters' (green), metal (blue).
+    std::vector<float> class_picture(ref_pixels * 3, 0.0f);
+    for (size_t r = 0; r < ref_pixels; ++r) {
+      class_picture[r * 3] = ctx.fits[ref_pixel(r)] && !surfaces[r].character && !surfaces[r].metal ? 1.0f : 0.0f;
+      class_picture[r * 3 + 1] = surfaces[r].character ? 1.0f : 0.0f;
+      class_picture[r * 3 + 2] = surfaces[r].metal ? 1.0f : 0.0f;
+    }
+    WritePfm(ctx.images + "_pt_classes.pfm", ref_w, ref_h, class_picture);
     WritePfm(ctx.images + "_pt_specular.pfm", ref_w, ref_h, ours_s);
     WritePfm(ctx.images + "_pt_specular_reference.pfm", ref_w, ref_h, their_s);
     WritePfm(ctx.images + "_pt_specular_tiles.pfm", tiles_x, tiles_y, specular_picture);
     WritePfm(ctx.images + "_pt_floor_tiles.pfm", tiles_x, tiles_y, floor_picture);
   }
+  if (ctx.glow_lights && ctx.give_glow) glow_cost();
   end();
 }
 

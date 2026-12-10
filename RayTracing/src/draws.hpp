@@ -26,9 +26,9 @@ constexpr uint32_t kMaskGrid = 512;
 
 // One section's geometry: its indices and positions (and, for a character, its skin and bones).
 struct Geometry {
-  D3D12_GPU_VIRTUAL_ADDRESS indices = 0;   // 4-byte aligned, at or before the section's first index
-  uint32_t index_byte_offset = 0;          // the first index's offset from `indices`
-  uint32_t index_bytes = 0;                // bytes readable from `indices`
+  D3D12_GPU_VIRTUAL_ADDRESS indices = 0;  // 4-byte aligned, at or before the section's first index
+  uint32_t index_byte_offset = 0;         // the first index's offset from `indices`
+  uint32_t index_bytes = 0;               // bytes readable from `indices`
   uint32_t index_count = 0, index_size = 2;
   int32_t base_vertex = 0;
   D3D12_GPU_VIRTUAL_ADDRESS positions = 0;  // vertex buffer 0's view: float3, 12 bytes a vertex
@@ -82,8 +82,12 @@ struct Stage {
   uint32_t offset = 0, rows = 0, stamp = 0;
 };
 constexpr uint32_t kSlotTranslation = 16, kSlotLocalToWorld = 32, kSlotBones = 96, kSlotPropRows = 32;
-constexpr uint32_t CharacterSlotBytes(uint32_t rows) { return kSlotBones + 16 * rows; }
-constexpr uint32_t PropSlotBytes(uint32_t instances) { return kSlotPropRows + 64 * instances; }
+constexpr uint32_t CharacterSlotBytes(uint32_t rows) {
+  return kSlotBones + 16 * rows;
+}
+constexpr uint32_t PropSlotBytes(uint32_t instances) {
+  return kSlotPropRows + 64 * instances;
+}
 // The bone rows a character's slot can need: an 8-bit bone index reaches row 4 * 255 + 3.
 constexpr uint32_t kMaxBoneRows = 1024;
 
@@ -103,7 +107,10 @@ struct InstanceItem {
   // record, albedo record) triples at byte record_table of the items' buffer.
   uint32_t record_table = 0, record_count = 0;
   uint32_t albedo_record = 0;
-  uint32_t unused[3] = {};
+  // Stage 7 item 6: a prop section's triangles, in its instances' contribution to the hit group index over bit 0
+  // (glow.hlsl measures a glowing one's sphere from them).
+  uint32_t triangles = 0;
+  uint32_t unused[2] = {};
 };
 static_assert(sizeof(InstanceItem) == 64, "draw_geometry.hlsl kItemBytes");
 constexpr uint32_t kItemCharacter = 1, kItemRecord = 2;
@@ -148,8 +155,8 @@ void RecordGeometry(ID3D12GraphicsCommandList* list, const Geometry& g, const Ou
 // A batch's geometry passes (build 3 (5c)), with what they share set once: BeginGeometryBatch binds our root signature
 // and the views every pass of the batch writes or reads (`shared`'s soup, UV soup and counters, all three set, and
 // the staging ring `staged`); then for each kind in turn SetGeometryKind (`skinned`: the characters' pipeline, else
-// the props') and RecordBatchGeometry for each of its sections (`out` as for RecordGeometry, its views the shared ones).
-// One pass a section still: one ExecuteIndirect for all costs the GPU about 0.25 us more a section (draws_test
+// the props') and RecordBatchGeometry for each of its sections (`out` as for RecordGeometry, its views the shared
+// ones). One pass a section still: one ExecuteIndirect for all costs the GPU about 0.25 us more a section (draws_test
 // --timing), the passes no longer overlapping.
 void BeginGeometryBatch(ID3D12GraphicsCommandList* list, const Outputs& shared, D3D12_GPU_VIRTUAL_ADDRESS staged);
 void SetGeometryKind(ID3D12GraphicsCommandList* list, bool skinned);

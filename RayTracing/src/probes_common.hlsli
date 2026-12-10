@@ -60,6 +60,7 @@ cbuffer ProbeConstants : register(b2) {
 #include "surface_rays.hlsli"
 #include "gi_light.hlsli"
 #include "lamps.hlsli"
+#include "glow_lights.hlsli"
 
 static const int3 kDims = int3(32, 32, 16);
 // Every probe's irradiance map (probes.hpp's kProbes of them), then each probe's texels' moments.
@@ -811,6 +812,10 @@ static bool g_far_elsewhere = false;
 static bool g_dynamic_ends = false;
 // Set by GatherRayAt: its first hop met a character or prop (the contact's; build 49, the floor's fit leaves it out).
 static bool g_first_dynamic = false;
+// Stage 7 item 6: set by GatherRaySharcFast to the glow its first hop took off a prop that glows (FF7RT_GLOW_MIN_NITS
+// on; a character's never) while glow lights are given (glow_count): a pixel's diffuse light leaves it out, the glow
+// lights' light at the pixel (GlowsOverPi) in its place; what the ray serves besides (a rough reflection) keeps it.
+static float3 g_first_glow = 0;
 
 // Whether the sun is seen from `hit` past what `mask` holds within `within` cm (the characters' own shadows on
 // themselves at the contact's hits, build 49).
@@ -868,6 +873,7 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
   first_t = -1;
   g_first_dynamic = false;
   g_first_face = 0;
+  g_first_glow = 0;
   float reach = first_reach;
   uint max_hops = 1;
   for (uint h = 0; h < max_hops; ++h) {
@@ -929,7 +935,12 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
       }
     } else {
       if ((probe_flags & kOneBounce) == 0) ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr);
-      if (h == 0 && emissive_cap > 0.0) em = HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex());
+      if (h == 0 && emissive_cap > 0.0) {
+        em = HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex());
+        if (glow_count != 0 && (query.CommittedInstanceContributionToHitGroupIndex() & 1u) == 0 &&
+            dot(em, float3(0.2126, 0.7152, 0.0722)) >= FF7RT_GLOW_MIN_NITS)
+          g_first_glow = weight * ClampEmissive(em, emissive_cap);
+      }
     }
     if (emissive_cap > 0.0 && any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
     if (allow_metal_bounce && h == 0 && env_hit && hit_metal > 0.20) {
@@ -949,6 +960,7 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
     radiance += weight * (albedo + hit_base * (hit_metal * 0.65)) * irr;
     break;
   }
+  if (!all(isfinite(radiance))) g_first_glow = 0;
   return all(isfinite(radiance)) ? radiance : 0;
 }
 #endif

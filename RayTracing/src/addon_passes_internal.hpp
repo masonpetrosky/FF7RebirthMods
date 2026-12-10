@@ -31,9 +31,17 @@ void AtComposite(command_list* cmd_list, CommandListData& data);
 
 // In addon_passes_lights.cpp.
 void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch);
+// Stage 7 item 6: the glow lights' part of a frame's lamps (UpdateLamps). In: whether they are on (the path-traced
+// mode and GlowLights; off, the kept props are let go). Out: how many it gave (in the lamps' slot, after them:
+// probes::UploadLamps) and this frame's view, for its find (glow::RecordFind).
+struct GlowFrame {
+  bool on = false;
+  uint32_t count = 0;
+  ff7rt::glow::FindView view;
+};
 void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address, uint32_t* count,
                  D3D12_GPU_VIRTUAL_ADDRESS* remap_address = nullptr, uint32_t* prev_count = nullptr,
-                 bool camera_cut = false);
+                 bool camera_cut = false, GlowFrame* glow = nullptr);
 bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::screen::DrawCall& draw,
                     bool* suppress_draw);
 bool SkipShadow(command_list* cmd_list, CommandListData& data);

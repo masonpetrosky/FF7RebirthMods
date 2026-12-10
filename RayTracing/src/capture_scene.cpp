@@ -367,6 +367,7 @@ bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work,
   Use(list, soup_uv_, &work->soup_uv, ListWork::State::kReadPixel);
   Use(list, masks_, &work->masks, ListWork::State::kReadPixel);
   scene->tlas = scene_tlas_[region]->GetGPUVirtualAddress();
+  scene->instances = scene_instances_->GetGPUVirtualAddress() + uint64_t{region} * scene_capacity_ * 64;
   scene->records = records_->GetGPUVirtualAddress();
   scene->uv_soup = soup_uv_->GetGPUVirtualAddress();
   scene->masks = masks_->GetGPUVirtualAddress();
@@ -402,6 +403,7 @@ bool Manager::Impl::AtGiPass(ID3D12GraphicsCommandList* list, ListWork* work, D3
   // Our light reads the sections' albedo (AtLightDraw put it in the read state), the albedo tiles and the soup.
   Use(list, albedo_, &work->albedo, ListWork::State::kReadPixel);
   Use(list, soup_, &work->soup, ListWork::State::kReadPixel);
+  Use(list, scene_instances_, &work->scene_instances, ListWork::State::kRead);  // the glow lights' find
   scene->albedo_tiles = albedo_->GetGPUVirtualAddress();
   scene->albedo_tile_count = albedo_tiles_;
   scene->soup = soup_->GetGPUVirtualAddress();
@@ -704,7 +706,8 @@ void Manager::Impl::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
         float mesh[3], world[3], camera[3], origin[3], axes[9];
       };
       static_assert(sizeof(Placed) == kPlacedBytes, "depth_check.hlsl's layout");
-      uint32_t met = 0, from_behind = 0;
+      // (Which suspect the GPU wrote first changes from run to run: the least of their triangles is named.)
+      uint32_t met = 0, from_behind = 0, least_triangle = 0;
       float mesh_min[3] = {}, mesh_max[3] = {};
       Placed first = {};
       for (uint32_t i = 0; i < std::min(suspects, kPlaced); ++i) {
@@ -712,6 +715,7 @@ void Manager::Impl::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
         memcpy(&p, bytes + 64 + kPlacedAt + size_t{i} * kPlacedBytes, sizeof(p));
         if (p.instance != index) continue;
         if (met++ == 0) first = p;
+        least_triangle = met == 1 ? p.triangle & 0x7FFFFFFFu : std::min(least_triangle, p.triangle & 0x7FFFFFFFu);
         from_behind += p.triangle >> 31;
         for (int a = 0; a < 3; ++a) {
           mesh_min[a] = met == 1 ? p.mesh[a] : std::min(mesh_min[a], p.mesh[a]);
@@ -726,12 +730,12 @@ void Manager::Impl::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
         snprintf(placed, sizeof(placed),
                  " (its ID %u; its origin at %.0f %.0f %.0f cm in the world, %.0f cm from the camera at %.0f %.0f "
                  "%.0f; its axes %.3g, %.3g and %.3g long; %u of the first %u suspects met it, %u of them a "
-                 "one-sided face from behind, at mesh points from %.4g %.4g %.4g to %.4g %.4g %.4g, the first at "
-                 "triangle %u)",
+                 "one-sided face from behind, at mesh points from %.4g %.4g %.4g to %.4g %.4g %.4g, the least of "
+                 "their triangles %u)",
                  first.id, first.origin[0], first.origin[1], first.origin[2], length(to_origin), first.camera[0],
                  first.camera[1], first.camera[2], length(first.axes), length(first.axes + 3), length(first.axes + 6),
                  met, std::min(suspects, kPlaced), from_behind, mesh_min[0], mesh_min[1], mesh_min[2], mesh_max[0],
-                 mesh_max[1], mesh_max[2], first.triangle & 0x7FFFFFFFu);
+                 mesh_max[1], mesh_max[2], least_triangle);
         text += placed;
       }
       text += ";";

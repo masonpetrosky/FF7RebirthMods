@@ -70,7 +70,8 @@ FF7RT_PR_CONST kPixelExtraGroupsWide = 1024u;
   FF7RT_PR_INT z_shift;       \
   FF7RT_PR_UINT2(padding);
 
-// ProbeConstants cbuffer layout (252 bytes, fits in one 256-byte root CBV slot at b2).
+// ProbeConstants cbuffer layout (256 bytes, one root CBV slot at b2). glow_count: the glow lights in the lamps' upload
+// slot (glow_shared.h, glow_lights.hlsli; stage 7 item 6).
 #define FF7RT_PROBE_CONSTANTS_FIELDS(CascadeType) \
   CascadeType cascades[3];                        \
   FF7RT_PR_FLOAT4_ARRAY(rotation, 3);             \
@@ -86,6 +87,7 @@ FF7RT_PR_CONST kPixelExtraGroupsWide = 1024u;
   FF7RT_PR_UINT responsive;                       \
   float too_near;                                 \
   float behind_margin;                            \
-  FF7RT_PR_UINT bounce_flags;
+  FF7RT_PR_UINT bounce_flags;                     \
+  FF7RT_PR_UINT glow_count;
 
 #endif

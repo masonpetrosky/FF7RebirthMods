@@ -239,6 +239,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_rr_hits.load(std::memory_order_relaxed));
   } else if (name == "bounce") {
     *out = g_bounce_cache.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "glow") {
+    *out = g_glow_lights.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "chr_hits") {
     *out = static_cast<int>(g_rr_character_hits.load(std::memory_order_relaxed));
   } else if (name == "props_env") {
@@ -336,6 +338,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
   } else if (name == "bounce") {
     g_bounce_cache = value != 0;
+  } else if (name == "glow") {
+    g_glow_lights = value != 0;
   } else if (name == "chr_hits") {
     g_rr_character_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
   } else if (name == "props_env") {
@@ -528,6 +532,11 @@ void OnInitDevice(device* dev) {
     if (ff7rt::probes::Initialize(native, ff7rt::probes::UpdatedCount(g_probe_settings), g_probe_settings.rays,
                                   &probes_error)) {
       g_probes_ready = true;
+      if (!g_glow_ready) {
+        std::string glow_error;
+        if (ff7rt::glow::Initialize(native, &glow_error)) g_glow_ready = true;
+        else text += "; glowing props as lights not available: " + glow_error;
+      }
       if (g_reflections_enabled && !g_water_ready) {
         std::string water_error;
         if (ff7rt::water::Initialize(native, &water_error)) g_water_ready = true;
@@ -598,6 +607,12 @@ void OnDestroyDevice(device* dev) {
   ff7rt::direct_light::Shutdown();
   g_probes_ready = false;
   ff7rt::probes::Shutdown();
+  g_glow_ready = false;
+  ff7rt::glow::Shutdown();
+  {
+    std::lock_guard lock(g_lamps_mutex);
+    g_glow.Clear();
+  }
   g_fit_ready = false;
   ff7rt::scene_fit::Shutdown();
   g_sss_ready = false;
@@ -1487,6 +1502,28 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       last_lamp_draws = draws;
       last_failed = failed;
     }
+    {
+      // Stage 7 item 6: the glowing props kept as lights (the path-traced mode).
+      GlowWindow gw;
+      {
+        std::lock_guard lock(g_lamps_mutex);
+        gw = g_glow_window;
+        g_glow_window = GlowWindow{};
+      }
+      if (gw.updates != 0 || gw.stale != 0 || gw.no_view != 0) {
+        snprintf(line, sizeof(line),
+                 "Glow lights: at %u updates at most %u glowing props found and %u pieces made, %u props kept and %u "
+                 "lights given (%u pending); %u came, %u of them at once with the view (%u new views), %u followed; "
+                 "dropped in view %u, beyond the reach %u, after %.0f s %u, past the most %u; past the lights' "
+                 "room at most %u props (%u of them going), %u cut at once; finds older than a second %u, without a "
+                 "frustum %u. Their tree: at most %u nodes, %u steps from its root to a light.",
+                 gw.updates, gw.most_found, gw.most_made, gw.most_props, gw.most_given, gw.most_pending, gw.came,
+                 gw.came_at_once, gw.new_views, gw.followed, gw.dropped_in_view, gw.dropped_far,
+                 ff7rt::glow::KeptSettings().keep_seconds, gw.dropped_old, gw.over, gw.most_past, gw.most_going, gw.cut,
+                 gw.stale, gw.no_view, gw.tree_nodes, gw.tree_depth);
+        g_part.Log(reshade::log::level::info, line);
+      }
+    }
     for (const std::string& report : g_manager.Report()) g_part.Log(reshade::log::level::info, report);
     // The check's distances, for an image (tools/check_image.py), when a dump folder is set: written by
     // g_file_writer's thread, not this one.
@@ -1619,6 +1656,7 @@ void Initialize() {
   g_rr_form_key = std::clamp(g_part.ReadIniInt(L"RrFormKey", 0), 0, 255);
   g_rr_hits = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrFormHits", 1), 1, 2));
   g_bounce_cache = g_part.ReadIniInt(L"BounceCache", 1) != 0;
+  g_glow_lights = g_part.ReadIniInt(L"GlowLights", 1) != 0;
   g_rr_character_hits = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrCharacterHits", 2), 1, 2));
   g_bounce_cache_key = std::clamp(g_part.ReadIniInt(L"BounceCacheKey", 0), 0, 255);
   g_props_as_environment = g_part.ReadIniInt(L"PropsAsEnvironment", 1) != 0;

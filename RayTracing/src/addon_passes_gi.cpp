@@ -343,9 +343,35 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, lamp_remap = 0;
     uint32_t lamp_count = 0, prev_lamp_count = 0;
     steps.Done(kGiProbes);
-    UpdateLamps(data, view_range, &lamps, &lamp_count, &lamp_remap, &prev_lamp_count, since_cut <= 1);
-    steps.Done(kGiLamps);
     const AmbientEngine engine = ActiveAmbientEngine();
+    // Stage 7 item 6: glowing props as lights, in the path-traced mode: an earlier find given with the lamps, and
+    // every glow::kFindFrames-th frame's (a camera cut's at once) recorded, read glow::kReadFrames frames on with
+    // its frame's view.
+    GlowFrame glow;
+    glow.on = g_glow_ready && engine == AmbientEngine::kPathIndirect && g_glow_lights.load(std::memory_order_relaxed) &&
+              scene.instances != 0;
+    UpdateLamps(data, view_range, &lamps, &lamp_count, &lamp_remap, &prev_lamp_count, since_cut <= 1, &glow);
+    static std::atomic<uint32_t> frames_since_find{ff7rt::glow::kFindFrames};  // (SampleGI's thread alone)
+    uint32_t since_find = std::min(frames_since_find.load(std::memory_order_relaxed) + 1, ff7rt::glow::kFindFrames);
+    const bool find_now = glow.on && (glow.view.cut || since_find >= ff7rt::glow::kFindFrames);
+    if (find_now) since_find = 0;
+    frames_since_find.store(since_find, std::memory_order_relaxed);
+    if (find_now) {
+      ff7rt::glow::FindInputs find;
+      find.instances = scene.instances;
+      find.environment = scene.environment_instances;
+      find.records = scene.records;
+      find.albedo_records = scene.albedo_records;
+      find.sections = scene.sections;
+      find.soup = scene.soup;
+      find.view = view;
+      find.tlas = scene.tlas;
+      find.alpha_records = scene.alpha_limits[0];
+      find.section_slots = scene.section_slots;
+      find.soup_triangles = scene.alpha_limits[1];
+      ff7rt::glow::RecordFind(list, find, data.view_frame, ff7rt::glow::Settings{}, glow.view);
+    }
+    steps.Done(kGiLamps);
     const uint32_t quality = g_ambient_quality.load(std::memory_order_relaxed);
     const bool bounce = g_bounce_cache.load(std::memory_order_relaxed) &&
                         (engine == AmbientEngine::kPathIndirect || engine == AmbientEngine::kHybridRr ||
@@ -358,7 +384,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     if (PathTracedActive() && bounce && pu >= 16u) {
       for (uint32_t c = 0; c < ff7rt::probes::kCascades; ++c) settings.periods[c] *= 2u;
     }
-    ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count);
+    ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count, glow.count);
     g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
     ff7rt::probes::RecordBlend(list, in);
     if (bounce) {

@@ -984,6 +984,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       e.soup_first = it.s->soup.offset;
       e.mask_record = it.mask_record;
       e.albedo_record = SectionAlbedoRecord(*it.s);
+      e.triangles = it.s->triangles;
       stats_.draws_masked += it.mask_record != 0;
     }
     // Characters and props are not static: the probes' rays (kStatic) pass them by.

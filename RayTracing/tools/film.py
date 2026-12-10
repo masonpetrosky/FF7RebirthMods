@@ -17,7 +17,9 @@ film.py FOLDER STEP --held-mask PNG [--range | --during] [--white 0.6] [--share 
 film.py FOLDER STEP --squares even|odd [--range | --during] [--speck 0.05] [--square 128] [--rim 24]
                     [--level LO:HI]       a film of the paired test (toggle pt_debug=4096: the characters' glossy
                                           hold shown on the even squares only, 8192: on the odd): the sparkle and
-                                          grain in the traced squares less those in the held ones (see below)
+                                          grain in the traced squares less those in the held ones (see below); the
+                                          glow lights' (pt_debug=32: on the even squares, 32768: on the odd) the same
+                                          way, "held" the squares with them
 film.py FOLDER STEP --held-part ROUTE.json:N:FROM-TO:WHITE_FROM-WHITE_TO [--white 0.6] [--speck 0.05]
                                           the sparkle and the grain on a part that sways (a blade as its bearer
                                           runs), in the frames FROM to TO seconds into route step N, by the outlines

@@ -29,6 +29,8 @@ Evergreen renderer findings from RenderDoc captures and DXIL analysis. Chronolog
 - Characters' glossy parts while they move: the hold (2026-12-09)
 - Lamps that come into view (2026-12-09)
 - Frame-time spikes while running (2026-12-09)
+- The bake's extra light indoors (2026-12-09, capture 9367)
+- Glowing props as lights (2026-12-10, captures 9367 and 8760)
 
 ## No ray tracing in the game (2026-11-08)
 
@@ -846,3 +848,47 @@ off screen are not in the capture), none above the learning's 2,000-nit clamp (t
 1,164 the brightest). So the glow is a real part where the fixtures are; the even level is not it. Ours keeps at
 most 8 nits of a glowing surface a diffuse ray meets (`diff_em_cap`, 61e84aa, against fireflies), so most of the
 light that reaches a surface straight from a fixture is not in ours.
+
+## Glowing props as lights (2026-12-10, captures 9367 and 8760)
+
+What stage 7 item 6's find meets (`src/glow.hlsl`; `probes_test --glow --glow-census`, `tests/probes_glow_test.cpp`):
+- 9367, the hold's deck: 45 props glow, cut into 133 pieces. Two 4 m discs 8 cm under the deck (a strip of one shows
+  at the frame's edge) are 86% of the glow found. The deck closes them off: nearly every light picked on them for a
+  point of the deck met the deck on the way, until their sides' openness (`GlowOpen`) weighed them in the light tree.
+- 8760, the bar: 88 props in 224 pieces. Four pieces are a twin's: a prop drawn twice in one place (two instances of
+  one mesh at one transform), which the kept list takes as one (`lamps::SameLight`). Its long thin props, 8.5 m
+  across, are needles (a triangle's shortest side under half a cell): a grid of 4^k parts cut one into 256, strips
+  across its longest side into 63, and the find's time follows the parts (`GlowPieces` 0.233 ms a lane a triangle).
+- None of them moves, and none glows over the learning's 2,000-nit clamp.
+
+The floor and the glow lights in one cell (9367, the wall over a lantern by the deck's door): through Ray
+Reconstruction the band above the lantern is 0.60-0.66 of the control's light with the glow lights (tiles 22-24 by
+0-4; Ray Reconstruction's input, the mean of 32 frames, the same: 0.0981 against 0.1449), while the reference has
+the band as ours with them (the floor off: 0.999 of it, the control 0.945). The floor gives each 2 m cell its mean
+shortfall against the bake on its open pixels (`src/floor.hlsli`): the glow lights light the wall round the lantern,
+so the cell's shortfall falls and the band above gets less of it. The shape is the reference's and the cell's level
+the bake's, as the rule is; the view's level held (0.885 of the game's own before, 0.879 after). The band is short
+without the glow lights too, 0.55 of the game's own picture there (the lantern's surroundings 0.92): why is not known.
+A lamp in the lantern shadowed by the lantern's own roof is the first guess, untested.
+
+In game, the ship's hall at the save's place (the glow lights on one colour of squares, `pt_debug` 32 and 32768,
+filmed in turn): one turn brings the hall's props into the kept list, 336 of them (1,218 pieces in one find at most),
+past the 1,024 lights a frame gives. The nearest props' pieces up to that cap left the farthest props' light out
+mid-prop and at once as the camera moved; the given lights are now whole props by their importance at the camera,
+faded at the room's edge (`glow::Lights::given`). At the first rest the picture with them is 1.6% brighter than
+without, the boards round the lamps set in them up to 20%; specks and grain do not change, and the turns settle as
+they do without them.
+
+Their cost there (unfilmed, three runs a build by turns, `../tools/route_ab.py`): with a find each frame and the tree
+built at each upload, our GPU work went from 6.91 to 8.01 ms a present (`PathIndirect` +0.88 ms, the find with the
+probes' rays +0.16, the bounce cache's update +0.08) and the lamps' step on the render thread from 0.11 to 0.40 ms; the
+frame from 18.57 to 19.86 ms. In game the find meets 185 glowing props at once and 896 lights are given (9367's capture:
+45 and 133), and the render rect is larger than the tests' 1080p (`PathIndirect` without them 3.5 ms in game, 2.65 ms
+offline). A find every 4th frame with the tree built at its update (`glow::kFindFrames`, `glow::Lights::tree`): the find
+with the probes' rays +0.04 ms (from +0.17), the lamps' step +0.10 ms (from +0.30), the frame 19.63 ms against 19.90
+before and 18.51 without them; the pixel pass stays +0.91 ms, the light's own ray at each pixel and the walk to it.
+Russian roulette of a light reached, by its traced light against a quarter of the game's irradiance at the pixel, saved
+nothing on 9367 (+0.543 ms, then +0.550): what a light gives where its ray meets it is about the whole unshadowed glow
+at the point (the walk picks each light by its share of that), a quarter of the bake's level or more nearly everywhere
+in the hall, while most of the rays meet a housing, a frame or a wall first. Fewer rays need the lights' visibility
+before the ray: ReSTIR's reuse, or one ray shared with the lamps' (RTXDI's emissive triangles).

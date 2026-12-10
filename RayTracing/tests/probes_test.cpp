@@ -259,8 +259,18 @@ int main(int argc, char** argv) {
   bool bake = false;
   // --glow (with --emissive <the pre-lamp SceneColor>): the reference of every bounce with what glows along its rays
   // (path_trace.hlsli, PATH_GLOW: the characters' and props' emitted radiance as build 37 learns it from that
-  // picture); with --bake, how much of the bake's extra light indoors the glow could be.
+  // picture); with --bake, how much of the bake's extra light indoors the glow could be; with --pt-reference or
+  // --rr-frames, ours with stage 7 item 6's glow lights too (tools/rr_offline.sh DIR SCENE --glow: its check 5).
   bool glow = false;
+  // --glow-census (with --glow): stage 7 item 6's find on this scene, each glowing prop it measures against the CPU's
+  // measure and the area it shows from every side (tests/probes_glow_test.cpp); ends after.
+  bool glow_census = false;
+  // --no-glow-lights (with --glow and --pt-reference): ours without stage 7 item 6's glow lights (the control).
+  bool no_glow_lights = false;
+  // --glow-only (with --pt-reference; --glow implied): stage 7 item 6's suite check alone, ours with the glow lights
+  // and the control without them against the references with and without what glows, and their cost
+  // (probes_pt_reference_test.cpp; tools/run_tests.sh's pt_glow).
+  bool glow_only = false;
   // --floor N: the bake's level, our shape (docs/plan.md, stage 6): the RR form's light into B after SampleGI, without
   // and with the bake's floor (probes::RecordFloor), over N frames (the first 64 the floor settling); the mean B
   // against the bake per 64 px tile, and the floor's cells (smooth: the change to a neighbour against its level).
@@ -394,6 +404,9 @@ int main(int argc, char** argv) {
       character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 127));
     if (std::string(argv[i]) == "--bake") bake = true;
     if (std::string(argv[i]) == "--glow") glow = true;
+    if (std::string(argv[i]) == "--glow-census") glow = glow_census = true;
+    if (std::string(argv[i]) == "--no-glow-lights") no_glow_lights = true;
+    if (std::string(argv[i]) == "--glow-only") glow = glow_only = true;
     if (std::string(argv[i]) == "--floor-details") floor_details |= 1;
     // The RR form's first hop meeting the characters and props too (RecordPixelLight's details bit 26).
     if (std::string(argv[i]) == "--floor-first-dynamic") floor_first_dynamic = 1u << 26;
@@ -591,6 +604,7 @@ int main(int argc, char** argv) {
   // The specular reference's G-buffer C and E's table (none: placeholders).
   D3D12_GPU_VIRTUAL_ADDRESS gbuffer_c_address = 0, e_table_address = 0;
   uint32_t lamp_count = 0, ref_lamp_count = 0;
+  uint32_t glow_count = 0;  // stage 7 item 6: the glow lights after the lamps in lamp_address's slot (--glow)
   // The lamps of a folder of tools/rdc_lights.py's: every light draw's that makes a lamp, once (the translucency
   // volume's draws repeat the radial draws' lights; the sun's makes none).
   const auto load_lamps = [](const std::string& dir) {
@@ -755,7 +769,7 @@ int main(int argc, char** argv) {
         list->SetDescriptorHeaps(1, &scene.heap);
         ff7rt::probes::RecordBegin(list);
         for (uint32_t g = f; g < std::min(f + 8, frames_count); ++g)
-          ff7rt::probes::RecordUpdate(list, in, at, frame++, s, lamp_address, lamp_count);
+          ff7rt::probes::RecordUpdate(list, in, at, frame++, s, lamp_address, lamp_count, glow_count);
         ff7rt::probes::RecordEnd(list);
       });
   };
@@ -1429,6 +1443,22 @@ int main(int argc, char** argv) {
       return 2;
     }
     std::printf("--glow: what glows learned from %s\n", emissive_bin.c_str());
+    if (glow_census) {
+      ff7rt::probes_test::GlowCensus(gpu, scene, check, in, pre);
+      return finish();
+    }
+    if (pt_reference > 0 || !rr_frames.empty()) {
+      // Stage 7 item 6: ours with the glow lights (the lamps' slot given again with them after the lamps), one
+      // update of the probes to take them (with --no-glow-lights too: the same probes in both).
+      if (!no_glow_lights) {
+        lamp_address =
+            ff7rt::probes_test::GiveGlowLights(gpu, scene, check, in, view, camera, day_lamps, &glow_count, !gbv);
+        lamp_count = lamp_address != 0 ? static_cast<uint32_t>(day_lamps.size()) : 0u;
+        ref_lamp_address = lamp_address;
+        ref_lamp_count = lamp_count;
+      }
+      update(game_schedule, 1, camera);
+    }
   }
   const bool skip_ref = lamp_checks || diag_only;
   std::vector<float> ref, ref_long, ref_one;
@@ -1438,6 +1468,17 @@ int main(int argc, char** argv) {
     ref_one = run_reference(paths_one_pso);
   } else if (rr_only || pt_reference > 0) {
     ref = run_reference(paths_pso);
+  }
+  // Stage 7 item 6: with --glow, the reference without what glows too (where the glow is in the reference's light).
+  std::vector<float> ref_plain;
+  if (glow && pt_reference > 0) {
+    ID3D12PipelineState* plain_pso = pso(kGiPaths, sizeof(kGiPaths), "the reference of every bounce");
+    if (plain_pso == nullptr) {
+      std::printf("%s\n", error.c_str());
+      return 2;
+    }
+    ref_plain = run_reference(plain_pso);
+    plain_pso->Release();
   }
   if (bake && !ref.empty()) {
     const std::vector<uint8_t>& b = sample.expected(1);  // B: SampleGI's u1 (its u0 another bake)
@@ -1802,6 +1843,14 @@ int main(int argc, char** argv) {
                                   bind_test,
                                   specular_light,
                                   finish};
+  ctx.ref_plain = std::move(ref_plain);
+  ctx.glow_lights = glow_count != 0;
+  ctx.glow_only = glow_only;
+  const uint32_t glow_given = glow_count;
+  ctx.give_glow = [&, glow_given](bool on) {
+    glow_count = on ? glow_given : 0u;
+    update(game_schedule, 1, camera);
+  };
   ff7rt::probes_test::RunProbesPixelChecks(ctx);
   if (pt_reference > 0) ff7rt::probes_test::RunProbesPtReference(ctx);
   if (rr_only || pt_reference > 0) return finish();

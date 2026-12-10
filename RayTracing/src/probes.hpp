@@ -13,6 +13,8 @@
 #include <string>
 
 #include "gi.hpp"
+#include "glow.hpp"
+#include "glow_shared.h"
 #include "lamps.hpp"
 #include "probes_shared.h"
 
@@ -105,12 +107,16 @@ void RecordEnd(ID3D12GraphicsCommandList* list);
 // two parts for the add-on's timing: RecordTrace (this frame's constants and the rays), RecordBlend (the last
 // RecordTrace's probes). On the GPU they do nothing where the verdict says our scene does not fit the view, or before
 // the sky's first update (probes.hlsl, ProbesWork).
-// `lamps` the game's lamps at their hits (UploadLamps's address, `lamp_count` of them; 0: none).
+// `lamps` the game's lamps at their hits (UploadLamps's address, `lamp_count` of them; 0: none), and in its slot
+// `glow_count` glow lights (stage 7 item 6: UploadLamps's `glow`; the path-traced passes and the bounce cache's update
+// light by them, glow_lights.hlsli).
 void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
-                 const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0);
+                 const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0,
+                 uint32_t glow_count = 0);
 void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in);
 void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
-                  const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0);
+                  const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0,
+                  uint32_t glow_count = 0);
 
 // The bounce cache in the RR form's rays (RecordPixelLight, the reflections' RR passes), on or off from the next
 // RecordTrace; with `now` also in the last one's constants (the tests switch it between runs, the GPU idle; never in
@@ -207,9 +213,17 @@ void LightChanged();
 // tests' check that the grid changes no light), 128 slots (frames in flight use a few), or 0 with none. Where the
 // lamps are copied (LampsWhere kCopied), RecordTrace reads the slot's copy, made in its list unless made since the
 // slot was written; anything else may read the address as it is (system memory, the tests' reference).
-// `stats`, if given: the grid's (lamps::GridStats).
+// `stats`, if given: the grid's (lamps::GridStats). Stage 7 item 6: `glow`, `glow_count` of them (at most
+// FF7RT_GLOW_MAX_LIGHTS), the glow lights (glow.hpp's form), written from FF7RT_GLOW_LIGHTS_AT in the slot with their
+// tree `glow_tree` after them (glow::BuildTree's over these lights, whatever `grid`: glow::Lights::tree), and their
+// pieces' boxes `glow_boxes` (FF7RT_GLOW_BOX_BYTES each, glow.hpp's Box) from FF7RT_GLOW_BOXES_AT (no tree or boxes:
+// no glow lights); a slot is made for them with no lamps too (RecordTrace's lamp_count 0 then). `glow_written`: the
+// glow lights written (0 with none, or a tree not 2 glow_count - 1 nodes).
 D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid = true,
-                                      lamps::GridStats* stats = nullptr);
+                                      lamps::GridStats* stats = nullptr, const lamps::Lamp* glow = nullptr,
+                                      uint32_t glow_count = 0, const void* glow_boxes = nullptr,
+                                      const std::vector<uint8_t>* glow_tree = nullptr,
+                                      uint32_t* glow_written = nullptr);
 // Stage 7 (ReSTIR DI): the lamp buffer + grid address (copied into video memory where LampsWhere() is kCopied) and lamp
 // count from the last RecordTrace.
 D3D12_GPU_VIRTUAL_ADDRESS LastLamps(uint32_t* count = nullptr);

@@ -265,6 +265,9 @@ class Manager {
     uint32_t serial = 0, frame = 0;
     D3D12_GPU_VIRTUAL_ADDRESS albedo_tiles = 0, soup = 0;
     uint32_t albedo_tile_count = 0;
+    // Stage 7 item 6: its instance descriptions, from its first (the environment's, then kSceneDrawSlots of
+    // characters and props); readable at AtGiPass (glow.hpp's find).
+    D3D12_GPU_VIRTUAL_ADDRESS instances = 0;
   };
   void AlphaLimits(uint32_t limits[3]) const;
   // `bound_heap`: the shader-visible view heap the game has bound in `list` here, when the caller knows it. The list's

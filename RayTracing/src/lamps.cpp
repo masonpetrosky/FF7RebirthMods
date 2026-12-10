@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <tuple>
 
 namespace ff7rt::lamps {
 namespace {
@@ -113,6 +114,15 @@ void CullSphere(const Lamp& lamp, float centre[3], float* radius) {
   }
 }
 
+void ViewSphere(const Lamp& lamp, float centre[3], float* radius) {
+  if (lamp.key == 0) {
+    CullSphere(lamp, centre, radius);
+    return;
+  }
+  memcpy(centre, lamp.position, 12);
+  *radius = lamp.source_radius;
+}
+
 bool SphereInView(const float clip[16], const float pre[3], const float centre[3], float radius) {
   return Frustum(clip, pre).Contains(centre, radius);
 }
@@ -193,6 +203,7 @@ void NearestPick::EndFrame(uint32_t count, float budget) {
 }
 
 bool SameLight(const Lamp& a, const Lamp& b) {
+  if (a.key != b.key) return false;
   const float dx = a.position[0] - b.position[0];
   if (std::fabs(dx) > 1.0f) return false;
   const float dy = a.position[1] - b.position[1];
@@ -200,12 +211,13 @@ bool SameLight(const Lamp& a, const Lamp& b) {
   const float dz = a.position[2] - b.position[2];
   if (std::fabs(dz) > 1.0f) return false;
   return dx * dx + dy * dy + dz * dz <= 1.0f &&
-         std::fabs(a.inv_radius - b.inv_radius) <= 0.001f * std::max(a.inv_radius, b.inv_radius);
+         (a.key != 0 || std::fabs(a.inv_radius - b.inv_radius) <= 0.001f * std::max(a.inv_radius, b.inv_radius));
 }
 
 void KeptList::Clear() {
   entries_.clear();
   gone_.clear();
+  pending_.clear();
   lamps_.clear();
   given_.clear();
   remap_.clear();
@@ -214,15 +226,10 @@ void KeptList::Clear() {
   have_last_view_ = false;
 }
 
-namespace {
-
-// Build 47: a lamp's share of its colour at fade f (0-1, linear in time): a smoothstep, its steepest 1.5 f a second's.
 float FadeShare(float f) {
   f = std::clamp(f, 0.0f, 1.0f);
   return f * f * (3 - 2 * f);
 }
-
-}  // namespace
 
 void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], const float pre[3],
                       const float camera[3], double now, const Settings& settings) {
@@ -255,9 +262,48 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     if (!(settings.sure_share > 0)) return false;
     if (!have_last_view_) return true;
     float centre[3], radius = 0;
-    CullSphere(l, centre, &radius);
+    ViewSphere(l, centre, &radius);
     return !last_view.Contains(centre, sure * radius);
   };
+  // Each entry's lamp drawn now (drawn.size(): none): the same light, in the entries' order; then, following
+  // (Settings::follow), the nearest within a move's reach, the nearest pairs first.
+  const auto distance2 = [](const Lamp& a, const Lamp& b) {
+    const float dx = a.position[0] - b.position[0], dy = a.position[1] - b.position[1],
+                dz = a.position[2] - b.position[2];
+    return dx * dx + dy * dy + dz * dz;
+  };
+  // Pairs of `from` (their match[] none) and drawn lamps not matched that `near(from, drawn, d2)` takes, nearest first.
+  const auto pair_up = [&](const std::vector<Entry>& from, std::vector<size_t>* match, auto near) {
+    std::vector<std::tuple<float, size_t, size_t>> pairs;
+    for (size_t k = 0; k < from.size(); ++k) {
+      if ((*match)[k] != drawn.size()) continue;
+      for (size_t i = 0; i < drawn.size(); ++i) {
+        if (matched[i]) continue;
+        const float d2 = distance2(from[k].lamp, drawn[i]);
+        if (near(from[k], drawn[i], d2)) pairs.emplace_back(d2, k, i);
+      }
+    }
+    std::sort(pairs.begin(), pairs.end());
+    for (const auto& [d2, k, i] : pairs) {
+      if ((*match)[k] != drawn.size() || matched[i]) continue;
+      (*match)[k] = i;
+      matched[i] = 1;
+    }
+  };
+  const auto within_near = [&](const Entry& e, const Lamp& l, float d2) {
+    const float reach =
+        std::max(settings.follow_near, settings.follow_share * std::max(e.lamp.source_radius, l.source_radius));
+    return d2 <= reach * reach;
+  };
+  std::vector<size_t> match(entries_.size(), drawn.size());
+  for (size_t k = 0; k < entries_.size(); ++k)
+    for (size_t i = 0; i < drawn.size(); ++i)
+      if (!matched[i] && SameLight(entries_[k].lamp, drawn[i])) {
+        match[k] = i;
+        matched[i] = 1;
+        break;
+      }
+  if (settings.follow) pair_up(entries_, &match, within_near);
   // A lamp starts going: marked, its fade falling from this update (at once with fade_seconds 0).
   const auto go = [&](Entry e) {
     e.leaving = true;
@@ -266,23 +312,29 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     if (e.fade > 0) leaving.push_back(e);
     else gone_now.push_back(e);
   };
-  for (Entry e : entries_) {
+  for (size_t k = 0; k < entries_.size(); ++k) {
+    Entry e = entries_[k];
     if (e.mark_left > 0) --e.mark_left;
-    size_t m = drawn.size();
-    for (size_t i = 0; i < drawn.size(); ++i)
-      if (!matched[i] && SameLight(e.lamp, drawn[i])) {
-        m = i;
-        break;
-      }
+    const size_t m = match[k];
     if (m < drawn.size()) {  // drawn again: the game's values of this frame, marked anew if its colour moved
-      matched[m] = 1;
       // Build 47: one going comes back from where its fade is, marked (its light changes again); its fade rises below,
       // once the cap has had its say (one drawn past the cap goes on falling, never stuck half-way).
       const bool changed = e.leaving || ColourChanged(e.lamp, drawn[m], settings.colour_change);
       // (One going that the view has turned back to: there at once, as a new one.)
       const float fade = e.leaving && entered(drawn[m]) ? 1.0f : e.fade;
-      next.push_back(
-          {drawn[m], now, 0, changed ? settings.mark_updates : e.mark_left, true, fade, false, e.prev_given_index});
+      Entry kept = e;
+      if (!SameLight(e.lamp, drawn[m])) {  // followed (Settings::follow)
+        kept.moved = now;
+        ++stats_.followed;
+      }
+      kept.lamp = drawn[m];
+      kept.last_drawn = now;
+      kept.missed = 0;
+      kept.mark_left = changed ? settings.mark_updates : e.mark_left;
+      kept.was_kept = true;
+      kept.fade = fade;
+      kept.leaving = false;
+      next.push_back(kept);
       continue;
     }
     if (e.leaving) {  // going on, whatever the view
@@ -291,10 +343,15 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
       else gone_now.push_back(e);
       continue;
     }
-    float centre[3], radius = 0;
+    float centre[3], radius = 0, seen_centre[3], seen_radius = 0;
     CullSphere(e.lamp, centre, &radius);
-    if (frustum.Contains(centre, sure * radius)) {
-      if (++e.missed >= settings.missed_frames) {  // the view surely holds it and the game no longer draws it
+    ViewSphere(e.lamp, seen_centre, &seen_radius);
+    // (Following: a light long still is kept whatever the view; one that came or moved lately goes as a lamp does.)
+    const uint32_t missed_frames = !settings.follow                                            ? settings.missed_frames
+                                   : now - std::max(e.came, e.moved) < settings.settle_seconds ? settings.settle_missed
+                                                                                               : 0xFFFFFFFFu;
+    if (frustum.Contains(seen_centre, sure * seen_radius)) {
+      if (++e.missed >= missed_frames) {  // the view surely holds it and the game no longer draws it
         ++stats_.dropped_in_view;
         go(e);
         continue;
@@ -318,13 +375,48 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   // A new lamp, marked; its light there at once where it came with the view, else coming in from nothing (at once
   // with fade_seconds 0).
   stats_.new_view = new_view;
+  // ... once found confirm_updates times in a row (Settings::confirm_updates): the pending ones found again (the
+  // same light, or following the nearest within a move's reach), the rest dropped; a lamp found anew is pending.
+  const auto come = [&](Entry e) {
+    ++stats_.came;
+    stats_.came_at_once += e.at_once;
+    e.last_drawn = now;
+    e.missed = 0;
+    e.mark_left = settings.mark_updates;
+    e.was_kept = false;
+    e.fade = e.at_once ? 1.0f : 0.0f;
+    e.leaving = false;
+    e.prev_given_index = ~0u;
+    e.came = now;
+    next.push_back(e);
+  };
+  std::vector<size_t> pending_match(pending_.size(), drawn.size());
+  for (size_t k = 0; k < pending_.size(); ++k)
+    for (size_t i = 0; i < drawn.size(); ++i)
+      if (!matched[i] && SameLight(pending_[k].lamp, drawn[i])) {
+        pending_match[k] = i;
+        matched[i] = 1;
+        break;
+      }
+  if (settings.follow) pair_up(pending_, &pending_match, within_near);
+  std::vector<Entry> pending;
+  for (size_t k = 0; k < pending_.size(); ++k) {
+    if (pending_match[k] == drawn.size()) continue;  // not found in a row: never kept
+    Entry e = pending_[k];
+    e.lamp = drawn[pending_match[k]];
+    if (++e.seen >= settings.confirm_updates) come(e);
+    else pending.push_back(e);
+  }
   for (size_t i = 0; i < drawn.size(); ++i) {
     if (matched[i]) continue;
-    const bool at_once = entered(drawn[i]);
-    ++stats_.came;
-    stats_.came_at_once += at_once;
-    next.push_back({drawn[i], now, 0, settings.mark_updates, false, at_once ? 1.0f : 0.0f, false, ~0u});
+    Entry e{drawn[i], now, 0, settings.mark_updates, false, 0.0f, false, ~0u};
+    e.seen = 1;
+    e.at_once = entered(drawn[i]);
+    if (e.seen >= settings.confirm_updates) come(e);
+    else pending.push_back(e);
   }
+  pending_ = std::move(pending);
+  stats_.pending = static_cast<uint32_t>(pending_.size());
   memcpy(last_clip_, clip, sizeof(last_clip_));
   memcpy(last_pre_, pre, sizeof(last_pre_));
   have_last_view_ = true;
@@ -371,8 +463,12 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   // The lamps gone: the earlier ones' marks run down, this update's start theirs.
   std::vector<Entry> gone;
   for (Entry g : gone_)
-    if (--g.mark_left > 0) gone.push_back(g);
-  for (Entry g : gone_now) {
+    if (g.mark_left > 1) {
+      --g.mark_left;
+      gone.push_back(g);
+    }
+  for (Entry g : gone_now) {  // (none with no marks: mark_updates 0)
+    if (settings.mark_updates == 0) break;
     g.mark_left = settings.mark_updates;
     gone.push_back(g);
   }

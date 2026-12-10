@@ -56,9 +56,12 @@ struct Lamp {
   float spot_scale;
   // Lamps build 4: 1 while its coming, going or a change of its colour is recent (the kept list's marks): a probe
   // whose rays meet its reach then follows its light at the base hysteresis (probes.hlsl). A lamp gone is given on that
-  // long with no colour, its mark alone.
+  // long with no colour, its mark alone. A glow light's: how open its sides are (glow.hpp).
   uint32_t marked;
-  float padding[2];
+  // Stage 7 item 6: 0 on a lamp of the game's; a glow light's identity (glow.hpp: its section's slot and cell): two
+  // lights with a key are the same light where their keys and positions agree, whatever their reach (SameLight).
+  uint32_t key;
+  float extra;  // a glow light's: what it shows against its axis (glow.hpp)
 };
 static_assert(sizeof(Lamp) == 64, "lamps.hlsli's Lamp");
 
@@ -68,6 +71,11 @@ bool FromUniforms(const GameUniforms& u, Lamp* lamp);
 // The sphere the game culls a light by (Unreal's: a point light's whole radius; a spot's the cone's bounding sphere,
 // FMath::ComputeBoundingSphereForCone), world, cm.
 void CullSphere(const Lamp& lamp, float centre[3], float* radius);
+
+// The sphere whose view says whether the game would draw the light's source (the kept list's in-view rules): a
+// lamp's cull sphere; a glow light's (Lamp::key) the piece of its prop, at its centre with its source radius (the
+// game draws a prop while its own bound meets the view, whatever its light reaches).
+void ViewSphere(const Lamp& lamp, float centre[3], float* radius);
 
 // Whether a sphere (world, cm) meets the view's frustum: `clip` the View's TranslatedWorldToClip (row-major as the game
 // keeps it: clip = (translated, 1) x clip), `pre` its PreViewTranslation (translated = world + pre). The near plane
@@ -151,6 +159,20 @@ struct Settings {
   // every lamp it brings is there at once, and every fade under way ends.
   // 0: the rules of build 47 (every lamp in over fade_seconds whatever the view; in view by our whole sphere).
   float sure_share = 0.5f;
+  // Stage 7 item 6, the glowing props (glow.hpp): lights we find, not the game's, that may move (the prop moved) or
+  // change their key (the game drew another of the prop's meshes, a coarser one far off). Following, a kept light
+  // that is not the same light as one found (SameLight) is the nearest found within follow_near cm, or follow_share
+  // of the larger source radius, whatever its key (the nearest pairs first). Nothing farther: a row of the same
+  // bulbs would trade lights as one left the view and another came into it. One in view and not found is gone
+  // after settle_missed updates if it came or moved within settle_seconds; else never for that (the game culls a
+  // prop hidden behind a wall), only out of reach or keep_seconds on.
+  bool follow = false;
+  float follow_near = 25, follow_share = 0.5f;
+  double settle_seconds = 1.0;
+  uint32_t settle_missed = 8;
+  // A new lamp is kept once found in this many updates in a row (1: at once); till then it is pending, given
+  // nothing. Whether it came with the view is judged by the view before it was first found.
+  uint32_t confirm_updates = 1;
 };
 
 struct Stats {
@@ -164,6 +186,8 @@ struct Stats {
   // whether the update's view was a new one (the first, or a camera cut's).
   uint32_t came = 0, came_at_once = 0;
   bool new_view = false;
+  uint32_t pending = 0;   // Settings::confirm_updates: new lamps not yet kept
+  uint32_t followed = 0;  // Settings::follow: kept lamps found moved (or with another key)
 };
 
 // The most lamps a frame sends the probes, the kept ones, those fading out and those lately gone (probes::UploadLamps).
@@ -208,19 +232,29 @@ class KeptList {
     float fade;
     bool leaving;
     uint32_t prev_given_index = ~0u;
+    // Settings::follow: when it came and when it last moved (s); Settings::confirm_updates: the updates in a row a
+    // pending lamp was found, and whether it came with the view (judged at its first).
+    double came = 0, moved = -1e30;
+    uint32_t seen = 0;
+    bool at_once = false;
   };
   double last_now_ = -1;                         // the last update's time (s); below 0, none
   float last_clip_[16] = {}, last_pre_[3] = {};  // the last update's view (Settings::sure_share)
   bool have_last_view_ = false;
   std::vector<Entry> entries_;
-  std::vector<Entry> gone_;  // lamps gone, their marks running out
+  std::vector<Entry> gone_;     // lamps gone, their marks running out
+  std::vector<Entry> pending_;  // new lamps not yet found Settings::confirm_updates times in a row
   std::vector<Lamp> lamps_, given_;
   std::vector<uint32_t> remap_;
   Stats stats_;
 };
 
-// Whether two lamps are the same light: the same position (within 1 cm) and radius (within 0.1%).
+// Whether two lamps are the same light: the same position (within 1 cm), key and (keyless, the game's) radius
+// (within 0.1%).
 bool SameLight(const Lamp& a, const Lamp& b);
+
+// Build 47: a lamp's share of its colour at fade f (0-1, linear in time): a smoothstep, its steepest 1.5 f a second's.
+float FadeShare(float f);
 
 // The most lamps a frame sends the probes (probes::UploadLamps).
 constexpr uint32_t kMaxLamps = 512;

@@ -582,9 +582,10 @@ bool AtSubsurfaceDrawImpl(command_list* cmd_list, CommandListData& data, void (*
 // kept lamps for the probes' rays (*address, *count), else none. `camera_cut`: this frame's view is another shot's,
 // so the lamps it brings were not switched on, and come at once (lamps::KeptList::NewView).
 void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address, uint32_t* count,
-                 D3D12_GPU_VIRTUAL_ADDRESS* remap_address, uint32_t* prev_count, bool camera_cut) {
+                 D3D12_GPU_VIRTUAL_ADDRESS* remap_address, uint32_t* prev_count, bool camera_cut, GlowFrame* glow) {
   *address = 0;
   *count = 0;
+  if (glow != nullptr) glow->count = 0;
   if (remap_address != nullptr) *remap_address = 0;
   if (prev_count != nullptr) *prev_count = 0;
   static_assert(FF7RT_VIEW_TRANSLATED_WORLD_TO_CLIP == 0, "the View is read from its start");
@@ -599,6 +600,18 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
   QueryPerformanceCounter(&now);
   QueryPerformanceFrequency(&frequency);
   const double seconds = static_cast<double>(now.QuadPart) / static_cast<double>(frequency.QuadPart);
+  if (glow != nullptr) {
+    ff7rt::glow::FindView& v = glow->view;
+    v = ff7rt::glow::FindView{};
+    if (frustum) {
+      memcpy(v.clip, clip, sizeof(v.clip));
+      memcpy(v.pre, pre, sizeof(v.pre));
+    }
+    memcpy(v.camera, data.view_camera, sizeof(v.camera));
+    v.seconds = seconds;
+    v.valid = frustum;
+    v.cut = camera_cut;
+  }
   std::vector<std::string> lines;
   {
     std::lock_guard lock(g_lamps_mutex);
@@ -654,14 +667,66 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
                    : "");
       lines.push_back(line);
     }
+    // Stage 7 item 6: the glowing props of the find glow::kReadFrames frames ago (in the view it was made in), kept.
+    // A find older than a second was made before a pause of finds (the mode off, a load): its props may have gone.
+    const bool glow_on = glow != nullptr && glow->on;
+    if (glow_on) {
+      static std::vector<ff7rt::glow::Piece> pieces;  // (one SampleGI a frame: no other thread here)
+      uint32_t found = 0, made = 0;
+      ff7rt::glow::FindView v;
+      if (ff7rt::glow::ReadPieces(false, &pieces, &found, &made, &v, data.view_frame)) {
+        GlowWindow& gw = g_glow_window;
+        if (!(seconds - v.seconds <= 1.0)) {
+          ++gw.stale;
+        } else if (!v.valid) {
+          ++gw.no_view;
+        } else {
+          if (v.cut) g_glow.NewView();
+          g_glow.Update(pieces, ff7rt::glow::Settings{}, v.clip, v.pre, v.camera, v.seconds);
+          const ff7rt::lamps::Stats& gs = g_glow.stats();
+          ++gw.updates;
+          gw.most_found = std::max(gw.most_found, found);
+          gw.most_made = std::max(gw.most_made, made);
+          gw.most_props = std::max(gw.most_props, gs.kept);
+          gw.most_given = std::max(gw.most_given, static_cast<uint32_t>(g_glow.given().size()));
+          gw.came += gs.came;
+          gw.came_at_once += gs.came_at_once;
+          gw.followed += gs.followed;
+          gw.most_pending = std::max(gw.most_pending, gs.pending);
+          gw.dropped_in_view += gs.dropped_in_view;
+          gw.dropped_far += gs.dropped_far;
+          gw.dropped_old += gs.dropped_old;
+          gw.over += gs.over;
+          gw.new_views += gs.new_view;
+          const ff7rt::glow::Lights::RoomStats& room = g_glow.room_stats();
+          gw.most_past = std::max(gw.most_past, room.past);
+          gw.most_going = std::max(gw.most_going, room.going);
+          gw.cut += room.cut;
+        }
+      }
+    } else if (!g_glow.props().empty()) {
+      g_glow.Clear();  // (off: let go, so the next time on begins from what is there then)
+    }
+    const uint32_t glow_given = glow_on ? static_cast<uint32_t>(g_glow.given().size()) : 0u;
     // The kept lamps and those lately gone (lamps build 4: their marks let the probes follow a lamp's coming and
-    // going).
-    if (g_probes_lamps && !g_kept_lamps.given().empty()) {
-      *count = static_cast<uint32_t>(g_kept_lamps.given().size());
+    // going), and the glow lights after them.
+    const bool lamps_given = g_probes_lamps && !g_kept_lamps.given().empty();
+    if (lamps_given || glow_given != 0) {
+      *count = lamps_given ? static_cast<uint32_t>(g_kept_lamps.given().size()) : 0u;
       ff7rt::lamps::GridStats grid;
-      *address = ff7rt::probes::UploadLamps(g_kept_lamps.given().data(), *count, true, &grid);
+      uint32_t glow_written = 0;
+      *address = ff7rt::probes::UploadLamps(lamps_given ? g_kept_lamps.given().data() : nullptr, *count, true, &grid,
+                                            glow_given != 0 ? g_glow.given().data() : nullptr, glow_given,
+                                            glow_given != 0 ? g_glow.given_boxes().data() : nullptr, &g_glow.tree(),
+                                            &glow_written);
       if (*address == 0) *count = 0;
-      if (*address != 0) {  // under g_lamps_mutex, in the window above
+      if (*address != 0 && glow_written != 0) {
+        glow->count = glow_written;
+        GlowWindow& gw = g_glow_window;
+        gw.tree_nodes = std::max(gw.tree_nodes, g_glow.tree_stats().nodes);
+        gw.tree_depth = std::max(gw.tree_depth, g_glow.tree_stats().depth);
+      }
+      if (*count != 0) {  // under g_lamps_mutex, in the window above
         w.grid_entries = std::max(w.grid_entries, grid.entries);
         w.grid_most = std::max(w.grid_most, grid.most);
         w.grid_most_live = std::max(w.grid_most_live, grid.most_live);

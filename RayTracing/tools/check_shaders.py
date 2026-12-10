@@ -45,6 +45,10 @@ HOT_SHADERS = (
     "kReflectHold",
     "kReflectRrOut",
     "kWaterReflect",
+    "kGlowClear",  # stage 7 item 6's find of what glows, every frame in the path-traced mode
+    "kGlowFind",
+    "kGlowPieces",
+    "kGlowOpen",
 )
 
 ALLOCA_RE = re.compile(r"alloca\s+\[(\d+)\s+x\s+([^\]]+)\]")

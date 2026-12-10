@@ -36,20 +36,25 @@ bool TracePath(RayDesc ray, inout RayQuery<RAY_FLAG_NONE> query, out bool front)
 
 #if PATH_GLOW
 // What glows (tests only: probes_test --glow): the characters' and props' emitted radiance as build 37 learns it
-// (albedo.hlsli, HitEmissive) where `ray` meets one; the path goes on as if it were not there (their own light and
-// shadows stay out of the reference).
+// (albedo.hlsli, HitEmissive) where `ray` meets one at its front, or either side of a cut-out surface (as TracePath
+// takes the environment's: the game culls a one-sided face's back); the path goes on as if it were not there (their
+// own light and shadows stay out of the reference).
 float3 PathGlow(RayDesc ray) {
   RayQuery<RAY_FLAG_NONE> query;
   query.TraceRayInline(Scene, RAY_FLAG_NONE, 0x04, ray);  // kDynamic (draws.hpp): the characters and props alone
+  float masked_t = -1;
   while (query.Proceed()) {
     if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
         EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
-                         query.CandidateTriangleBarycentrics()))
+                         query.CandidateTriangleBarycentrics())) {
+      masked_t = query.CandidateTriangleRayT();
       query.CommitNonOpaqueTriangleHit();
+    }
   }
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT
-             ? HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex())
-             : 0;
+  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT ||
+      !(query.CommittedTriangleFrontFace() || query.CommittedRayT() == masked_t))
+    return 0;
+  return HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex());
 }
 #endif
 

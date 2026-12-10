@@ -28,6 +28,19 @@ float GgxMeanWeight(float f0, float roughness, float nov) {
 }
 // The most of the sky's share a frame's sample hands to the composite (the share is such a weight, not a fraction).
 static const float kSkyShareMax = 16.0;
+// Whether the glow lights light the pixel `id` of the view (stage 7 item 6: their light in place of the glow a ray
+// took off a glowing prop). Tests (the add-on's pt_debug 32, 32768): on one colour of squares only, the even ones
+// (column and row adding up even) or the odd, the others as with GlowLights=0 (the glow a ray meets, capped); both
+// bits, on none. The squares are reflections.hlsl's for the hold (kHeldSquares across the view), so a film holds both
+// forms in every frame (tools/film.py --squares); the floor's fit takes both, and the bounce cache's cells keep them.
+static const uint kGlowSquares = 30;
+bool GlowLightsAt(uint2 id, uint2 rect_size) {
+  if (glow_count == 0) return false;
+  const uint which = ((samples_pitch >> 5) & 1u) | ((samples_pitch >> 14) & 2u);  // 1 even, 2 odd, 3 none
+  if (which == 0u) return true;
+  const uint2 square = id * kGlowSquares / rect_size.x;
+  return which != 3u && ((square.x ^ square.y) & 1u) == which - 1u;
+}
 
 #if PATH_INDIRECT_SPEC
 #include "path_trace.hlsli"
@@ -225,7 +238,13 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
       break;
     ray_origin = open_origin;
   }
-  const float3 diff_rad = ray_rad * diff_weight;
+  // Stage 7 item 6: the glow lights' light at the pixel, in place of the glow the ray took off a glowing prop
+  // (g_first_glow; the rough reflection the ray serves keeps it).
+  const bool glow_here = GlowLightsAt(id, rect_size);
+  float3 diff_rad = (ray_rad - (glow_here ? g_first_glow : 0)) * diff_weight;
+  if (glow_here)
+    diff_rad += GlowsOverPi(s.surface, s.normal, ray_origin, trace_mask, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz,
+                            state);
   const float open = (diff_first_t < 0.0 || diff_first_t > kFloorOcclusion) ? diff_weight : 0.0;
 
   const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
@@ -434,18 +453,22 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   float diff_first_t = -1.0;
   float open_sum = 0.0;
   const float diff_em_cap = emissive_on ? 5.0 : 0.0;
+  const bool glow_here = GlowLightsAt(id, rect_size);
   [loop] for (uint r = 0u; r < d_rays; ++r) {
     float first_t = -1.0;
     const float3 direction = net ? RayDirectionNet(s, pixel, frame, r, firstbithigh(d_rays))
                                  : RayDirectionStratified(s, pixel, frame, r, d_rays);
     const float3 rad = GatherRaySharcFast(ray_origin, direction, sky, state, first_t, trace_mask, true, diff_em_cap,
                                           false, 100.0);
-    diff_rad += rad;
+    diff_rad += rad - (glow_here ? g_first_glow : 0);  // (stage 7 item 6: the glow lights' light below in its place)
     open_sum += (first_t < 0.0 || first_t > kFloorOcclusion) ? 1.0 : 0.0;
     if (r == 0u) diff_first_t = first_t;
   }
   const float inv_d = 1.0 / float(d_rays);
   diff_rad *= inv_d;
+  if (glow_here)
+    diff_rad += GlowsOverPi(s.surface, s.normal, ray_origin, trace_mask, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz,
+                            state);
   const float open = open_sum * inv_d;
   float3 irradiance = diff_rad;
   if (floor_on) {
