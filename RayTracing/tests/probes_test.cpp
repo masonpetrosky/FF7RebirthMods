@@ -154,6 +154,7 @@
 #include "kGiFurnace.h"
 #include "kGiOurDepth.h"
 #include "kGiPaths.h"
+#include "kGiPathsGlow.h"
 #include "kGiPathsLong.h"
 #include "kGiPathsOne.h"
 #include "kGiSpecular.h"
@@ -256,6 +257,10 @@ int main(int argc, char** argv) {
   // per 64 px tile at the reference's pixels: what light the bake holds that the reference's scene does not (session
   // 50: 3.60x in the lamp-lit hall; the lamps off screen, docs/plan.md, stage 6, "The lamps off screen").
   bool bake = false;
+  // --glow (with --emissive <the pre-lamp SceneColor>): the reference of every bounce with what glows along its rays
+  // (path_trace.hlsli, PATH_GLOW: the characters' and props' emitted radiance as build 37 learns it from that
+  // picture); with --bake, how much of the bake's extra light indoors the glow could be.
+  bool glow = false;
   // --floor N: the bake's level, our shape (docs/plan.md, stage 6): the RR form's light into B after SampleGI, without
   // and with the bake's floor (probes::RecordFloor), over N frames (the first 64 the floor settling); the mean B
   // against the bake per 64 px tile, and the floor's cells (smooth: the change to a neighbour against its level).
@@ -388,6 +393,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--character-rays" && i + 1 < argc)
       character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 127));
     if (std::string(argv[i]) == "--bake") bake = true;
+    if (std::string(argv[i]) == "--glow") glow = true;
     if (std::string(argv[i]) == "--floor-details") floor_details |= 1;
     // The RR form's first hop meeting the characters and props too (RecordPixelLight's details bit 26).
     if (std::string(argv[i]) == "--floor-first-dynamic") floor_first_dynamic = 1u << 26;
@@ -567,7 +573,8 @@ int main(int argc, char** argv) {
     return test_root == nullptr ? nullptr
                                 : ff7rt::compute::MakePipeline(gpu.device, test_root, code, size, name, &error);
   };
-  ID3D12PipelineState* paths_pso = pso(kGiPaths, sizeof(kGiPaths), "the reference of every bounce");
+  ID3D12PipelineState* paths_pso = glow ? pso(kGiPathsGlow, sizeof(kGiPathsGlow), "the reference with what glows")
+                                        : pso(kGiPaths, sizeof(kGiPaths), "the reference of every bounce");
   ID3D12PipelineState* paths_long_pso = pso(kGiPathsLong, sizeof(kGiPathsLong), "the reference to 16 hits");
   ID3D12PipelineState* paths_one_pso = pso(kGiPathsOne, sizeof(kGiPathsOne), "the reference of one bounce");
   ID3D12PipelineState* facing_pso = pso(kGiFacing, sizeof(kGiFacing), "the faces the camera sees");
@@ -1415,6 +1422,14 @@ int main(int argc, char** argv) {
   };
   const auto gather_light = [&]() { return place_gathered(gather_raw()); };
   ID3D12Resource* screen_out = gpu.Uav(pixels * 16);
+  if (glow) {  // what glows learned before the reference reads it
+    if (emissive_bin.empty() || !ff7rt::probes_test::LearnEmissive(gpu, scene, check, in, width, height, emissive_bin,
+                                                                   nullptr, nullptr, 1, nullptr)) {
+      std::printf("--glow: needs --emissive <a %u x %u R16G16B16A16_FLOAT pre-lamp SceneColor>\n", width, height);
+      return 2;
+    }
+    std::printf("--glow: what glows learned from %s\n", emissive_bin.c_str());
+  }
   const bool skip_ref = lamp_checks || diag_only;
   std::vector<float> ref, ref_long, ref_one;
   if (!skip_ref) {

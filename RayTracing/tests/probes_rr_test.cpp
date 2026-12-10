@@ -19,6 +19,103 @@
 
 namespace ff7rt::probes_test {
 
+// Build 37's learning of what glows, offline (probes_test.hpp).
+bool LearnEmissive(ff7rt::test::Gpu& gpu, ff7rt::test::GiScene& scene, ff7rt::test::Checks& check,
+                   const ff7rt::gi::LightInputs& in, uint32_t width, uint32_t height, const std::string& bin,
+                   ID3D12QueryHeap* queries, ID3D12Resource* stamps, UINT64 ticks, std::vector<double>* ms) {
+  const size_t pixels = size_t{width} * height;
+  const std::vector<uint8_t> em_raw = ff7rt::test::ReadFile(bin);
+  if (em_raw.size() < pixels * 8) return false;
+  // Upload R16G16B16A16_FLOAT 2D texture in RENDER_TARGET state (exact game state at AtAoReader).
+  D3D12_RESOURCE_DESC td = {};
+  td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  td.Width = width;
+  td.Height = height;
+  td.DepthOrArraySize = 1;
+  td.MipLevels = 1;
+  td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  td.SampleDesc.Count = 1;
+  td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+  D3D12_HEAP_PROPERTIES hp = {};
+  hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+  ID3D12Resource* sc_tex = nullptr;
+  check(SUCCEEDED(gpu.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                      nullptr, IID_PPV_ARGS(&sc_tex))),
+        "create SceneColor test texture");
+  const uint32_t row_pitch =
+      (width * 8 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+  std::vector<uint8_t> pitched(size_t{row_pitch} * height, 0);
+  for (uint32_t y = 0; y < height; ++y)
+    memcpy(pitched.data() + size_t{y} * row_pitch, em_raw.data() + size_t{y} * width * 8, size_t{width} * 8);
+  ID3D12Resource* sc_up = gpu.Upload(pitched);
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
+    src.pResource = sc_up;
+    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    src.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, 1, row_pitch};
+    dst.pResource = sc_tex;
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    ff7rt::compute::Transition(list, sc_tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  });
+  sc_up->Release();
+  ff7rt::screen::Pass screen_pass;
+  std::string pass_err;
+  check(screen_pass.Initialize(gpu.device, &pass_err), "screen_pass.Initialize: " + pass_err);
+  // Make Finalize PSO to flush emissive sums into section averages.
+  ID3D12RootSignature* fin_root = ff7rt::compute::MakeRootSignature(
+      gpu.device,
+      {ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 9, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE),
+       ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE),
+       ff7rt::compute::RootConstants(0, 99, 6)},
+      "emissive finalize", &pass_err);
+  ID3D12PipelineState* fin_pso =
+      fin_root ? ff7rt::compute::MakePipeline(gpu.device, fin_root, kSectionFinalize, sizeof(kSectionFinalize),
+                                              "emissive finalize", &pass_err)
+               : nullptr;
+  check(fin_pso != nullptr, "finalize pso: " + pass_err);
+  ff7rt::screen::Inputs si;
+  si.depth = scene.Slot(0);
+  si.view = in.view;
+  si.tlas = in.tlas;
+  si.records = in.records;
+  si.uv_soup = in.uv_soup;
+  si.masks = in.masks;
+  memcpy(si.alpha_limits, in.alpha_limits, sizeof(si.alpha_limits));
+  si.albedo_records = in.albedo_records;
+  si.sections = in.section_albedo;
+  si.section_slots = in.section_slots;
+  si.fit = in.fit;
+  for (uint32_t f = 0; f < 16; ++f) {
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      list->SetDescriptorHeaps(1, &scene.heap);
+      if (queries != nullptr) list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+      const bool ok = screen_pass.RecordEmissive(list, si, sc_tex, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                 1.0f / scene.pre_exposure, ff7rt::survey::SectionEmissiveCell(f));
+      check(ok, "RecordEmissive returned false");
+      if (queries != nullptr) list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+      list->SetComputeRootSignature(fin_root);
+      list->SetPipelineState(fin_pso);
+      list->SetComputeRootShaderResourceView(0, in.records);  // unused by Finalize
+      list->SetComputeRootUnorderedAccessView(1, in.section_albedo);
+      const uint32_t fc[6] = {0, 0, 0, ff7rt::survey::kNoSampleCell, in.section_slots, 0};
+      list->SetComputeRoot32BitConstants(2, 6, fc, 0);
+      list->Dispatch((in.section_slots + 63) / 64, 1, 1);
+      ff7rt::compute::UavBarrier(list);
+      if (queries != nullptr) list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
+    });
+    if (queries != nullptr) {
+      const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
+      ms->push_back(static_cast<double>(t[1] - t[0]) * 1000.0 / ticks);
+    }
+  }
+  fin_pso->Release();
+  fin_root->Release();
+  screen_pass.Shutdown();
+  sc_tex->Release();
+  return true;
+}
+
 bool RunProbesRrChecks(Context& ctx, int* exit_code) {
   const bool lamp_checks = !ctx.lamps_dir.empty();
   (void)lamp_checks;
@@ -779,96 +876,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
   // each RecordEmissive's time into `ms`. False when the SceneColor is too small.
   const auto learn_emissive = [&](const std::string& bin, ID3D12QueryHeap* queries, ID3D12Resource* stamps,
                                   UINT64 ticks, std::vector<double>* ms) {
-    const std::vector<uint8_t> em_raw = ff7rt::test::ReadFile(bin);
-    if (em_raw.size() < pixels * 8) return false;
-    // Upload R16G16B16A16_FLOAT 2D texture in RENDER_TARGET state (exact game state at AtAoReader).
-    D3D12_RESOURCE_DESC td = {};
-    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    td.Width = width;
-    td.Height = height;
-    td.DepthOrArraySize = 1;
-    td.MipLevels = 1;
-    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    td.SampleDesc.Count = 1;
-    td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-    D3D12_HEAP_PROPERTIES hp = {};
-    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-    ID3D12Resource* sc_tex = nullptr;
-    check(SUCCEEDED(gpu.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
-                                                        nullptr, IID_PPV_ARGS(&sc_tex))),
-          "create SceneColor test texture");
-    const uint32_t row_pitch =
-        (width * 8 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
-    std::vector<uint8_t> pitched(size_t{row_pitch} * height, 0);
-    for (uint32_t y = 0; y < height; ++y)
-      memcpy(pitched.data() + size_t{y} * row_pitch, em_raw.data() + size_t{y} * width * 8, size_t{width} * 8);
-    ID3D12Resource* sc_up = gpu.Upload(pitched);
-    gpu.Run([&](ID3D12GraphicsCommandList* list) {
-      D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
-      src.pResource = sc_up;
-      src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-      src.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, 1, row_pitch};
-      dst.pResource = sc_tex;
-      dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-      list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-      ff7rt::compute::Transition(list, sc_tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    });
-    sc_up->Release();
-    ff7rt::screen::Pass screen_pass;
-    std::string pass_err;
-    check(screen_pass.Initialize(gpu.device, &pass_err), "screen_pass.Initialize: " + pass_err);
-    // Make Finalize PSO to flush emissive sums into section averages.
-    ID3D12RootSignature* fin_root = ff7rt::compute::MakeRootSignature(
-        gpu.device,
-        {ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 9, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE),
-         ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE),
-         ff7rt::compute::RootConstants(0, 99, 6)},
-        "emissive finalize", &pass_err);
-    ID3D12PipelineState* fin_pso =
-        fin_root ? ff7rt::compute::MakePipeline(gpu.device, fin_root, kSectionFinalize, sizeof(kSectionFinalize),
-                                                "emissive finalize", &pass_err)
-                 : nullptr;
-    check(fin_pso != nullptr, "finalize pso: " + pass_err);
-    ff7rt::screen::Inputs si;
-    si.depth = scene.Slot(0);
-    si.view = in.view;
-    si.tlas = in.tlas;
-    si.records = in.records;
-    si.uv_soup = in.uv_soup;
-    si.masks = in.masks;
-    memcpy(si.alpha_limits, in.alpha_limits, sizeof(si.alpha_limits));
-    si.albedo_records = in.albedo_records;
-    si.sections = in.section_albedo;
-    si.section_slots = in.section_slots;
-    si.fit = in.fit;
-    for (uint32_t f = 0; f < 16; ++f) {
-      gpu.Run([&](ID3D12GraphicsCommandList* list) {
-        list->SetDescriptorHeaps(1, &scene.heap);
-        if (queries != nullptr) list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-        const bool ok = screen_pass.RecordEmissive(list, si, sc_tex, D3D12_RESOURCE_STATE_RENDER_TARGET,
-                                                   1.0f / scene.pre_exposure, ff7rt::survey::SectionEmissiveCell(f));
-        check(ok, "RecordEmissive returned false");
-        if (queries != nullptr) list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-        list->SetComputeRootSignature(fin_root);
-        list->SetPipelineState(fin_pso);
-        list->SetComputeRootShaderResourceView(0, in.records);  // unused by Finalize
-        list->SetComputeRootUnorderedAccessView(1, in.section_albedo);
-        const uint32_t fc[6] = {0, 0, 0, ff7rt::survey::kNoSampleCell, in.section_slots, 0};
-        list->SetComputeRoot32BitConstants(2, 6, fc, 0);
-        list->Dispatch((in.section_slots + 63) / 64, 1, 1);
-        ff7rt::compute::UavBarrier(list);
-        if (queries != nullptr) list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamps, 0);
-      });
-      if (queries != nullptr) {
-        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 2);
-        ms->push_back(static_cast<double>(t[1] - t[0]) * 1000.0 / ticks);
-      }
-    }
-    fin_pso->Release();
-    fin_root->Release();
-    screen_pass.Shutdown();
-    sc_tex->Release();
-    return true;
+    return LearnEmissive(gpu, scene, check, in, width, height, bin, queries, stamps, ticks, ms);
   };
   if (!rr_frames.empty()) {
     std::string reflect_error;

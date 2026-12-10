@@ -254,6 +254,7 @@ test_shader(kReflectRrOutTests reflections.hlsl cs_6_5 ReflectRrOut REFLECT_RR_O
 test_shader(kGiReference ../tests/gi_reference.hlsl cs_6_5 Reference REFERENCE=1)
 test_shader(kGiNormals ../tests/gi_reference.hlsl cs_6_5 Normals NORMALS=1)
 test_shader(kGiPaths ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1)  # every bounce: the probes' reference
+test_shader(kGiPathsGlow ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_GLOW=1)  # and what glows (--glow)
 test_shader(kGiPathsLong ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_HITS=16)  # past the sixth bounce
 test_shader(kGiPathsOne ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_HITS=1)  # one bounce: the probes' with it
 test_shader(kGiSpecular ../tests/gi_reference.hlsl cs_6_5 Specular SPECULAR=1)  # the specular reference (stage 6)

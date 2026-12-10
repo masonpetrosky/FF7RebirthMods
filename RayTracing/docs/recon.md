@@ -834,4 +834,15 @@ levels give are 150 cm or less), so little stands between a lamp and what it lig
 tests' reference leaves out and our path tracing takes at a hit (`PathEmissiveCap`, build 37's sections); more
 bounce in the developers' bake (brighter surfaces or more bounces: indoors nearly all the light has bounced,
 outdoors the sky's dominates); outside light carried in by the bake's coarse probes; an ambient level a room (art
-direction). First to test: the reference with the glow at a hit, against the bake.
+direction).
+The glow, tested the same day: `--glow --emissive captures/lampunits_f9367/target_21783_before.bin` gives the
+reference the characters' and props' emitted radiance as build 37 learns it from the pre-lamp SceneColor where a
+path's ray meets one (`path_trace.hlsli`, PATH_GLOW; the path goes on as if the prop were not there). The bake over
+the reference falls to 1.42x, 2.21x and 5.27x, 2.20x in the sums: the glow is a fifth of the bake's excess. It sits
+round the fixtures: over the tiles its light spreads 5.0 stops from the 10th to the 90th percentile, the excess 1.4.
+In the left third of the view, away from them, it covers 5% of the excess (the bake 2.34x the reference at the
+median tile, 2.25x with the glow), in the rest 25% (4.01x, 2.12x). Only the fixtures drawn in the frame glow (those
+off screen are not in the capture), none above the learning's 2,000-nit clamp (their pixels 324 nits at the median,
+1,164 the brightest). So the glow is a real part where the fixtures are; the even level is not it. Ours keeps at
+most 8 nits of a glowing surface a diffuse ray meets (`diff_em_cap`, 61e84aa, against fireflies), so most of the
+light that reaches a surface straight from a fixture is not in ours.

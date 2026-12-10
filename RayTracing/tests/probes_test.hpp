@@ -171,6 +171,12 @@ struct Context {
 // Split modules (linked into probes_test.exe).
 int RunProbesLampChecks(Context& ctx);
 bool RunProbesRrChecks(Context& ctx, int* exit_code);
+// Build 37's learning of what glows, offline: the pre-lamp SceneColor in `bin` (R16G16B16A16_FLOAT, width x height)
+// through every cell of the screen pass's emissive grid, Finalize after each, into in.section_albedo's emissive
+// slots (albedo.hlsli, HitEmissive). False when `bin` is no such picture; with `queries`, each cell's time into `ms`.
+bool LearnEmissive(ff7rt::test::Gpu& gpu, ff7rt::test::GiScene& scene, ff7rt::test::Checks& check,
+                   const ff7rt::gi::LightInputs& in, uint32_t width, uint32_t height, const std::string& bin,
+                   ID3D12QueryHeap* queries, ID3D12Resource* stamps, UINT64 ticks, std::vector<double>* ms);
 void RunProbesPixelChecks(Context& ctx);
 void RunProbesPtReference(Context& ctx);
 // The game's specular factor at the reference's pixels (tests/gi_reference.hlsl, Factor: float4 a reference pixel,

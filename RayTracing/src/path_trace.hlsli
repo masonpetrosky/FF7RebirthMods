@@ -34,6 +34,25 @@ bool TracePath(RayDesc ray, inout RayQuery<RAY_FLAG_NONE> query, out bool front)
   return true;
 }
 
+#if PATH_GLOW
+// What glows (tests only: probes_test --glow): the characters' and props' emitted radiance as build 37 learns it
+// (albedo.hlsli, HitEmissive) where `ray` meets one; the path goes on as if it were not there (their own light and
+// shadows stay out of the reference).
+float3 PathGlow(RayDesc ray) {
+  RayQuery<RAY_FLAG_NONE> query;
+  query.TraceRayInline(Scene, RAY_FLAG_NONE, 0x04, ray);  // kDynamic (draws.hpp): the characters and props alone
+  while (query.Proceed()) {
+    if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+        EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
+                         query.CandidateTriangleBarycentrics()))
+      query.CommitNonOpaqueTriangleHit();
+  }
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT
+             ? HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex())
+             : 0;
+}
+#endif
+
 // The light arriving along the ray from `origin` (translated world; hits nearer than `start` cm the surface itself) in
 // `direction`, times `weight`, added into `sum` bounce by bounce (added there, not returned, so the diffuse reference
 // sums its paths in the order it always did).
@@ -49,9 +68,19 @@ void AddPathLight(float3 origin, float start, float3 direction, float3 weight, u
     RayQuery<RAY_FLAG_NONE> query;
     bool front;
     if (!TracePath(ray, query, front)) {
+#if PATH_GLOW
+      sum += weight * PathGlow(ray);
+#endif
       if (sky_on != 0) sum += weight * SkyShare(direction) * sky_color;
       break;
     }
+#if PATH_GLOW
+    {
+      RayDesc glow_ray = ray;
+      glow_ray.TMax = query.CommittedRayT();
+      sum += weight * PathGlow(glow_ray);
+    }
+#endif
     if (!front) break;  // inside geometry: no light
     const float3 hit_point = ray.Origin + ray.Direction * query.CommittedRayT();
     const float bias = normal_bias + normal_scale * length(hit_point - camera);
