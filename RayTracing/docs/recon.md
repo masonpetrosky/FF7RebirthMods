@@ -816,3 +816,22 @@ as the game and ReShade are, 27.9, 29.4, 29.9 ms with both; time in frames 10 ms
 10 ms against 0, 21, 12 ms. Left: a frame of 29-31 ms at the end of the route's first turn in most runs (new root
 signatures and pipelines created, not read further), and our 210 "A lamp" lines a route, which cost nothing while
 the log is cached and would lengthen another add-on's write where it is not.
+
+## The bake's extra light indoors (2026-12-09, capture 9367)
+
+Indoors the bake (B, SampleGI's u1) is about three times the reference, 1.2x where the reference is brightest and
+6x where it is darkest: our light plus a near-constant floor (in the market, 7739, it about matches ours; November's
+work is in `archive/plan-stages-0-6.md` from "THE LAMPS OFF SCREEN"). The game draws most lamps without a shadow
+(in 9367 all but 5 of those drawn; 1,484 of the 1,776 lights in the ship's light level cast none), so the
+developers' bake might have let them light through what stands in their way. Not to any weight: with no shadow ray
+to a lamp (an `#if` round `LampsOverPi`'s ray in a `kGiPaths` variant, not kept), `tools/run_f9367.sh --day-lamps
+captures/lights_f9367_all --sky 944 556 473 --bake` (448 lamps: those drawn and those within 40 m not) gives the
+bake over the reference per 64 px tile 1.72x, 3.40x and 6.25x at the 10th, 50th and 90th percentiles and 2.94x in
+the sums, against 1.77x, 3.59x, 6.73x and 3.07x with the shadows (November's 1.75x, 3.59x, 6.71x and 3.06x). The
+lamps unshadowed add 4-6% to the reference: most reach a metre or two (1,232 of the 1,686 radii the ship's light
+levels give are 150 cm or less), so little stands between a lamp and what it lights. Left, none tested: what glows
+(the bulbs, the lanterns' glass, the bar's strip: on screen 5.7x every lamp's light) baked as light, which the
+tests' reference leaves out and our path tracing takes at a hit (`PathEmissiveCap`, build 37's sections); more
+bounce in the developers' bake (brighter surfaces or more bounces: indoors nearly all the light has bounced,
+outdoors the sky's dominates); outside light carried in by the bake's coarse probes; an ambient level a room (art
+direction). First to test: the reference with the glow at a hit, against the bake.
