@@ -24,7 +24,9 @@ Remove the separate add-ons (`FF7RebirthNpcMotion.addon64` and the others) and t
 (below), after which they can go too. A separate add-on still there is loaded by ReShade as before, and its part in
 `FF7RebirthMods.addon64` stays off, with a warning in `ReShade.log`. The Vegetation and Hair Fix part keeps its cache
 of patched shaders in `FF7RebirthMods\cache`: move the old `FF7RebirthVegetationAndHairFix\cache` folder there to keep
-it, or the part patches the shaders again over the first seconds of play.
+it, or the part patches the shaders again over the first seconds of play. The add-on also keeps there what its parts
+learn from the game's shaders (`shader-answers.bin`, added to as new shaders appear), so a later start does not read
+them again; deleting it costs only that.
 
 ## Settings
 

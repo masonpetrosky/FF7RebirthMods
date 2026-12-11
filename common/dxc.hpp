@@ -37,18 +37,35 @@ bool ContainerDigest(const void* code, size_t size, uint64_t digest[2]);
 
 // True when `name` occurs in the DXIL container at any bit offset: LLVM bitcode writes a string's characters as 8-bit
 // fields that start at any bit, so a plain byte search misses most names (in this game's environment, LOD, culling
-// and GPU-scene shaders all of them: shifts 1-7). Remembered a container and name as the reflection's answers are
-// (each search reads the container eight times: 0.035 ms a name at 40 KB, and a pipeline's creation asks a dozen).
+// and GPU-scene shaders all of them: shifts 1-7). Remembered a container and name as the reflection's answers are,
+// and kept as they are (KeepAnswers): each search reads the container eight times, 0.035 ms a name at 40 KB, and a
+// pipeline's creation asks a dozen.
 bool ContainsName(const void* code, size_t size, std::string_view name);
 // The search itself, nothing remembered (ContainsName's on a container not seen with this name; tests compare).
 bool SearchName(const void* code, size_t size, std::string_view name);
-// ContainsName's questions in this process: asked, answered from memory, searched and the time in the searches; and
-// the different names asked so far, of which the first 64 are remembered (a 65th is searched every time).
+// ContainsName's questions in this process: asked, answered from memory, searched and the time in the searches.
 struct NameStats {
   uint64_t asked = 0, remembered = 0, searches = 0, search_ns = 0;
-  size_t names = 0;
 };
 NameStats ContainsNameStats();
+
+// Keeps what ContainsName and Dxc's questions answer from one game start to the next, in `folder`/cache/
+// shader-answers.bin (the add-on's folder of files, Part::files: FF7RebirthMods/): the answers kept there are read
+// now, and each one asked anew is added to the file by the add-on's background thread (common/background.hpp). Before
+// it every start asked dxcompiler again: session 112 measured our callbacks at the game's new pipelines at up to 124 ms
+// of one present while the game loaded and up to 8 ms of one in the world, nearly all of it dxcompiler's parses, on
+// the game's task-graph threads that make its pipelines. Called by each part that asks, at its load, before any
+// question: the first call reads the file, later ones do nothing. A line for the part's log, or nothing (no file yet,
+// or read already). An answer is kept by the container's digest and the question, a reflection question's with the
+// dxcompiler.dll build that answered it (another build asks anew); the file's form and what each question's answer
+// holds have one version (dxc.cpp, kStoreVersion). A file of another version or over 64 MB is written afresh, and
+// from a batch cut off or changed on (the process ended in its write) the next batch takes its place.
+std::string KeepAnswers(const std::filesystem::path& folder);
+// The answers KeepAnswers read, those written since, and the writes that failed (their answers go with the next).
+struct KeptStats {
+  uint64_t read = 0, written = 0, failed_writes = 0;
+};
+KeptStats KeptAnswersStats();
 
 class Dxc {
  public:
@@ -62,10 +79,11 @@ class Dxc {
 
   // The questions below are answered by dxcompiler's reflection, a parse of the container each (0.7 ms on average on
   // this game's shaders and up to 2 ms, on the thread that creates the pipeline: session 109 measured 14 new character
-  // pipelines in one frame at 2.3 ms each). An answer depends on the container's bytes and the question alone, so it is
-  // remembered by the container's digest (ContainerDigest) and the question, for every Dxc of the process: the game
-  // makes many pipelines of one shader, and several of our parts ask about the same one. A question whose answer is
-  // false writes nothing to its outputs.
+  // pipelines in one frame at 2.3 ms each). An answer depends on the container's bytes, the question and the
+  // dxcompiler.dll build alone, so it is remembered by the container's digest (ContainerDigest), the question and the
+  // build, for every Dxc of the process (the game makes many pipelines of one shader, and several of our parts ask
+  // about the same one), and kept from one game start to the next (KeepAnswers). A question whose answer is false
+  // writes nothing to its outputs.
 
   // Finds a named resource's declaration in a DXIL container. False when it is missing.
   bool DescribeResource(const void* code, size_t size, const char* name, ResourceInfo* info) const;
@@ -91,7 +109,8 @@ class Dxc {
     uint64_t asked = 0, remembered = 0, parses = 0, parse_ns = 0;
   };
   static Stats stats();
-  // Tests: with `on` false every question parses its container afresh (the answers kept so far are dropped).
+  // Tests: with `on` false every question parses its container afresh: the answers remembered so far are dropped,
+  // and KeepAnswers' file is let go (a later KeepAnswers reads it again, as the next game start would).
   static void Remember(bool on);
 
   // While one lives, its thread's questions about one container (the same bytes at the same address) share one parse:
@@ -116,6 +135,7 @@ class Dxc {
   CreateInstanceProc create_ = nullptr;
   CreateInstanceProc create_validator_ = nullptr;
   std::filesystem::path path_;
+  uint64_t build_ = 0;  // the dxcompiler.dll's build (its link time and image size): a part of each question
 };
 
 }  // namespace ff7r

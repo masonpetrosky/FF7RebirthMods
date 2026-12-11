@@ -15,13 +15,19 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <shared_mutex>
+#include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "DxilHash.h"
+#include "common/background.hpp"
 
 namespace ff7r {
 namespace {
@@ -49,58 +55,203 @@ uint64_t NsSince(std::chrono::steady_clock::time_point start) {
 
 // --- What containers answered, remembered (dxc.hpp, above Dxc's questions) -----------------------------------------
 
-struct Digest {
-  uint64_t v[2] = {};
-  bool operator==(const Digest& o) const { return v[0] == o.v[0] && v[1] == o.v[1]; }
-};
 struct Question {
-  Digest digest;
-  uint64_t what = 0;  // the question's kind and names, hashed (WhatOf)
-  bool operator==(const Question& o) const { return digest == o.digest && what == o.what; }
+  uint64_t digest[2] = {};  // the container's (ContainerDigest)
+  uint64_t what = 0;        // the question: its kind, its names and the dxcompiler build asked (WhatOf, WhatOfName)
+  bool operator==(const Question& o) const {
+    return digest[0] == o.digest[0] && digest[1] == o.digest[1] && what == o.what;
+  }
 };
 struct QuestionHash {  // a digest's bits are as good as a hash's
-  size_t operator()(const Question& q) const { return static_cast<size_t>(q.digest.v[0] ^ q.what); }
-  size_t operator()(const Digest& d) const { return static_cast<size_t>(d.v[0]); }
+  size_t operator()(const Question& q) const { return static_cast<size_t>(q.digest[0] ^ q.what); }
 };
 struct Answer {
   bool ok = false;
-  std::vector<uint32_t> words;  // what the question's outputs are filled from
-};
-struct NameBits {
-  uint64_t known = 0, found = 0;  // a bit a name of Memory::names
+  std::vector<uint32_t> words;  // what the question's outputs are filled from (none for a name's search)
 };
 
 // Never destroyed: a callback of the game's may still ask while the process ends.
 struct Memory {
   std::atomic<bool> on{true};
   std::shared_mutex mutex;
-  std::unordered_map<Question, Answer, QuestionHash> answers;
+  std::unordered_map<Question, Answer, QuestionHash> answers;  // Dxc's questions' and ContainsName's
   std::atomic<uint64_t> asked{0}, remembered{0}, parses{0}, parse_ns{0};
-  // ContainsName's: the names asked so far (a name's place is its bit; a 65th would be searched each time) and what
-  // each container has of them.
-  std::shared_mutex names_mutex;
-  std::vector<std::string> names;
-  std::unordered_map<Digest, NameBits, QuestionHash> shaders;
   std::atomic<uint64_t> names_asked{0}, names_remembered{0}, searches{0}, search_ns{0};
+  // KeepAnswers' file (empty: none) and, under `mutex`: the length of its header and whole batches, where the next
+  // batch goes (0: the file is written afresh, from its header), and the answers remembered since that are not in it
+  // yet, as its records.
+  std::filesystem::path store;
+  uint64_t whole = 0;
+  std::string unwritten;
+  uint32_t unwritten_count = 0;
+  bool write_posted = false;  // a WriteAnswers is posted that has not yet taken `unwritten`
+  std::atomic<uint64_t> kept_read{0}, kept_written{0}, failed_writes{0};
 };
 Memory& TheMemory() {
   static Memory* const memory = new Memory;
   return *memory;
 }
 
-constexpr uint8_t kAskResources = 1, kAskConstants = 2, kAskGroup = 3;
+constexpr uint8_t kAskResources = 1, kAskConstants = 2, kAskGroup = 3, kAskName = 4;
+constexpr uint64_t kFnvBasis = 0xCBF29CE484222325ull;
 
-// A question's kind and names as one number: FNV-1a over the kind and each name with its terminator (so "a", "bc" is
-// not "ab", "c").
-uint64_t WhatOf(uint8_t kind, const char* first, const char* const* names, size_t count) {
-  uint64_t h = 0xCBF29CE484222325ull;
-  const auto add = [&](const char* text, size_t n) {
-    for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<uint8_t>(text[i])) * 0x100000001B3ull;
-  };
-  add(reinterpret_cast<const char*>(&kind), 1);
-  if (first != nullptr) add(first, strlen(first) + 1);
-  for (size_t i = 0; i < count; ++i) add(names[i], strlen(names[i]) + 1);
+uint64_t Fnv(uint64_t h, const void* data, size_t n) {
+  const auto* bytes = static_cast<const uint8_t*>(data);
+  for (size_t i = 0; i < n; ++i) h = (h ^ bytes[i]) * 0x100000001B3ull;
   return h;
+}
+
+// A reflection question's kind, the dxcompiler build asked (Dxc::build_) and its names as one number: FNV-1a over
+// them, each name with its terminator (so "a", "bc" is not "ab", "c").
+uint64_t WhatOf(uint8_t kind, uint64_t build, const char* first, const char* const* names, size_t count) {
+  uint64_t h = Fnv(Fnv(kFnvBasis, &kind, 1), &build, sizeof(build));
+  if (first != nullptr) h = Fnv(h, first, strlen(first) + 1);
+  for (size_t i = 0; i < count; ++i) h = Fnv(h, names[i], strlen(names[i]) + 1);
+  return h;
+}
+
+// ContainsName's question: its name (a search is no dxcompiler's).
+uint64_t WhatOfName(std::string_view name) {
+  return Fnv(Fnv(Fnv(kFnvBasis, &kAskName, 1), name.data(), name.size()), "", 1);
+}
+
+// --- KeepAnswers' file -----------------------------------------------------------------------------------------------
+
+// A header (kStoreMagic, kStoreVersion and a zero), then batches of records, each as one WriteAnswers added it: the
+// records' length in bytes, their count and their FNV-1a, then the records. A record: the container's digest, the
+// question (`what`), the answer's count of words, its yes or no and a zero (28 bytes), then its words. A read stops at
+// a batch cut off or changed, and the next batch is written in its place.
+constexpr char kStoreMagic[8] = {'F', 'F', '7', 'R', 'A', 'N', 'S', 'W'};
+// The form above and the words each question's answer is kept as (DescribeResources, FindConstants and ThreadGroupSize
+// fill them; a ResourceInfo is 7): another version's file is written afresh.
+constexpr uint32_t kStoreVersion = 1;
+static_assert(sizeof(ResourceInfo) == 7 * sizeof(uint32_t), "a ResourceInfo is kept as 7 words: change kStoreVersion");
+constexpr size_t kStoreHeader = 16, kBatchHeader = 16, kRecordHead = 28;
+constexpr uint64_t kStoreMost = 64ull << 20;  // a file over this is written afresh (the questions of older builds)
+constexpr uint64_t kMostFailedWrites = 8;     // then the file is let go for the rest of the process
+
+void PutRecord(std::string* out, const Question& q, const Answer& a) {
+  char head[kRecordHead] = {};
+  const uint16_t words = static_cast<uint16_t>(a.words.size());
+  memcpy(head, q.digest, 16);
+  memcpy(head + 16, &q.what, 8);
+  memcpy(head + 24, &words, 2);
+  head[26] = a.ok ? 1 : 0;
+  out->append(head, kRecordHead);
+  if (words != 0) out->append(reinterpret_cast<const char*>(a.words.data()), words * sizeof(uint32_t));
+}
+
+// Adds the records of the batch at `at` of `bytes` to `out` and gives the batch's end; false, adding none, when the
+// batch is cut off, changed or no records.
+bool ReadBatch(const std::string& bytes, size_t at, std::vector<std::pair<Question, Answer>>* out, size_t* end) {
+  if (bytes.size() - at < kBatchHeader) return false;
+  uint32_t length = 0, count = 0;
+  uint64_t check = 0;
+  memcpy(&length, bytes.data() + at, 4);
+  memcpy(&count, bytes.data() + at + 4, 4);
+  memcpy(&check, bytes.data() + at + 8, 8);
+  const size_t first = at + kBatchHeader, last = first + length;
+  if (bytes.size() - first < length || Fnv(kFnvBasis, bytes.data() + first, length) != check) return false;
+  std::vector<std::pair<Question, Answer>> records;
+  for (size_t p = first; p < last;) {
+    if (last - p < kRecordHead) return false;
+    const char* const r = bytes.data() + p;
+    Question question;
+    Answer answer;
+    uint16_t words = 0;
+    memcpy(question.digest, r, 16);
+    memcpy(&question.what, r + 16, 8);
+    memcpy(&words, r + 24, 2);
+    answer.ok = r[26] != 0;
+    p += kRecordHead;
+    if (last - p < words * sizeof(uint32_t)) return false;
+    answer.words.resize(words);
+    if (words != 0) memcpy(answer.words.data(), bytes.data() + p, words * sizeof(uint32_t));
+    p += words * sizeof(uint32_t);
+    records.emplace_back(question, std::move(answer));
+  }
+  if (records.size() != count) return false;
+  for (auto& record : records) out->push_back(std::move(record));
+  *end = last;
+  return true;
+}
+
+// Writes `bytes` at `at` of the file and ends the file there; false when any of it failed.
+bool WriteAt(const std::filesystem::path& file, uint64_t at, const std::string& bytes) {
+  const HANDLE handle =
+      CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) return false;
+  LARGE_INTEGER to = {};
+  to.QuadPart = static_cast<LONGLONG>(at);
+  DWORD wrote = 0;
+  const bool ok = SetFilePointerEx(handle, to, nullptr, FILE_BEGIN) &&
+                  WriteFile(handle, bytes.data(), static_cast<DWORD>(bytes.size()), &wrote, nullptr) &&
+                  wrote == bytes.size() && SetEndOfFile(handle);
+  CloseHandle(handle);
+  return ok;
+}
+
+// The background thread's (Remember posts it): the answers remembered since its last run, added to KeepAnswers' file
+// as one batch. Those of a failed write go with the next.
+void WriteAnswers() {
+  Memory& memory = TheMemory();
+  std::filesystem::path file;
+  std::string records;
+  uint32_t count = 0;
+  uint64_t at = 0;
+  {
+    std::unique_lock lock(memory.mutex);
+    memory.write_posted = false;
+    if (memory.store.empty() || memory.unwritten.empty()) return;
+    file = memory.store;
+    records.swap(memory.unwritten);
+    count = memory.unwritten_count;
+    memory.unwritten_count = 0;
+    at = memory.whole;
+  }
+  std::string bytes;
+  if (at == 0) {
+    const uint32_t version[2] = {kStoreVersion, 0};
+    bytes.append(kStoreMagic, sizeof(kStoreMagic));
+    bytes.append(reinterpret_cast<const char*>(version), sizeof(version));
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+  }
+  const uint32_t length = static_cast<uint32_t>(records.size());
+  const uint64_t check = Fnv(kFnvBasis, records.data(), records.size());
+  bytes.append(reinterpret_cast<const char*>(&length), sizeof(length));
+  bytes.append(reinterpret_cast<const char*>(&count), sizeof(count));
+  bytes.append(reinterpret_cast<const char*>(&check), sizeof(check));
+  bytes += records;
+  const bool ok = WriteAt(file, at, bytes);
+  std::unique_lock lock(memory.mutex);
+  if (memory.store != file) return;  // let go meanwhile (Dxc::Remember)
+  if (ok) {
+    memory.whole = at + bytes.size();
+    memory.kept_written.fetch_add(count, std::memory_order_relaxed);
+  } else if (memory.failed_writes.fetch_add(1, std::memory_order_relaxed) + 1 >= kMostFailedWrites) {
+    memory.store.clear();  // a folder that cannot be written: the answers stay in memory alone
+  } else {
+    memory.unwritten.insert(0, records);
+    memory.unwritten_count += count;
+  }
+}
+
+// Remembers a container's answer to a question; with KeepAnswers' file, it goes there too, written by the background
+// thread (a game thread's callback does not wait for the disk).
+void Remember(Memory& memory, const Question& question, Answer answer) {
+  bool post = false;
+  {
+    std::unique_lock lock(memory.mutex);
+    const auto [at, added] = memory.answers.emplace(question, std::move(answer));
+    if (added && !memory.store.empty() && at->second.words.size() <= 0xFFFF) {
+      PutRecord(&memory.unwritten, question, at->second);
+      ++memory.unwritten_count;
+      post = !memory.write_posted;
+      memory.write_posted = true;
+    }
+  }
+  if (post) Background().Post(WriteAnswers);
 }
 
 // The thread's container parsed last under a Dxc::Scope, for the scope's next question about it.
@@ -148,7 +299,7 @@ bool Answered(CreateInstanceProc create, const void* code, size_t size, uint64_t
   memory.asked.fetch_add(1, std::memory_order_relaxed);
   Question question;
   question.what = what;
-  const bool keyed = memory.on.load(std::memory_order_relaxed) && ContainerDigest(code, size, question.digest.v);
+  const bool keyed = memory.on.load(std::memory_order_relaxed) && ContainerDigest(code, size, question.digest);
   if (keyed) {
     std::shared_lock lock(memory.mutex);
     const auto found = memory.answers.find(question);
@@ -165,10 +316,7 @@ bool Answered(CreateInstanceProc create, const void* code, size_t size, uint64_t
   if (!answer.ok) answer.words.clear();
   *words = answer.words;
   const bool ok = answer.ok;
-  if (keyed) {
-    std::unique_lock lock(memory.mutex);
-    memory.answers.emplace(question, std::move(answer));
-  }
+  if (keyed) Remember(memory, question, std::move(answer));
   return ok;
 }
 
@@ -216,6 +364,11 @@ bool Dxc::Initialize(const std::filesystem::path* folders, size_t count, std::st
     create_ = reinterpret_cast<CreateInstanceProc>(GetProcAddress(module, "DxcCreateInstance"));
     if (create_ == nullptr) continue;
     path_ = dll;
+    // Its build: the link time and image size in the headers of the module as loaded.
+    const auto* image = reinterpret_cast<const uint8_t*>(module);
+    const auto* headers =
+        reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+    build_ = uint64_t{headers->FileHeader.TimeDateStamp} << 32 | headers->OptionalHeader.SizeOfImage;
     const std::filesystem::path validator = folder / L"dxil.dll";
     if (std::filesystem::exists(validator, ec))
       if (HMODULE v = LoadLibraryExW(validator.c_str(), nullptr,
@@ -271,50 +424,85 @@ bool SearchName(const void* code, size_t size, std::string_view name) {
 bool ContainsName(const void* code, size_t size, std::string_view name) {
   Memory& memory = TheMemory();
   memory.names_asked.fetch_add(1, std::memory_order_relaxed);
-  Digest digest;
-  const bool keyed = memory.on.load(std::memory_order_relaxed) && ContainerDigest(code, size, digest.v);
-  const auto bit_of = [&]() {
-    for (size_t i = 0; i < memory.names.size(); ++i)
-      if (memory.names[i] == name) return static_cast<int>(i);
-    return -1;
-  };
-  int bit = -1;
+  Question question;
+  question.what = WhatOfName(name);
+  const bool keyed = memory.on.load(std::memory_order_relaxed) && ContainerDigest(code, size, question.digest);
   if (keyed) {
-    std::shared_lock lock(memory.names_mutex);
-    bit = bit_of();
-    const auto found = bit >= 0 ? memory.shaders.find(digest) : memory.shaders.end();
-    if (found != memory.shaders.end() && (found->second.known >> bit & 1) != 0) {
+    std::shared_lock lock(memory.mutex);
+    const auto found = memory.answers.find(question);
+    if (found != memory.answers.end()) {
       memory.names_remembered.fetch_add(1, std::memory_order_relaxed);
-      return (found->second.found >> bit & 1) != 0;
+      return found->second.ok;
     }
   }
   const auto start = std::chrono::steady_clock::now();
   const bool has = SearchName(code, size, name);
   memory.searches.fetch_add(1, std::memory_order_relaxed);
   memory.search_ns.fetch_add(NsSince(start), std::memory_order_relaxed);
-  if (keyed) {
-    std::unique_lock lock(memory.names_mutex);
-    bit = bit_of();  // afresh: another thread may have asked for the name meanwhile, or a test emptied the names
-    if (bit < 0 && memory.names.size() < 64) {
-      bit = static_cast<int>(memory.names.size());
-      memory.names.emplace_back(name);
-    }
-    if (bit >= 0) {
-      NameBits& bits = memory.shaders[digest];
-      bits.known |= uint64_t{1} << bit;
-      if (has) bits.found |= uint64_t{1} << bit;
-    }
-  }
+  if (keyed) Remember(memory, question, Answer{has, {}});
   return has;
 }
 
 NameStats ContainsNameStats() {
+  const Memory& memory = TheMemory();
+  return {memory.names_asked.load(), memory.names_remembered.load(), memory.searches.load(), memory.search_ns.load()};
+}
+
+std::string KeepAnswers(const std::filesystem::path& folder) {
   Memory& memory = TheMemory();
-  NameStats stats = {memory.names_asked.load(), memory.names_remembered.load(), memory.searches.load(),
-                     memory.search_ns.load()};
-  std::shared_lock lock(memory.names_mutex);
-  stats.names = memory.names.size();
-  return stats;
+  const std::filesystem::path file = folder / L"cache" / L"shader-answers.bin";
+  {
+    std::shared_lock lock(memory.mutex);
+    if (!memory.on.load() || !memory.store.empty()) return {};
+  }
+  const auto start = std::chrono::steady_clock::now();
+  std::error_code ec;
+  const uintmax_t size = std::filesystem::file_size(file, ec);
+  const bool found = !ec;
+  std::string bytes;
+  if (found && size <= kStoreMost) {
+    std::ifstream in(file, std::ios::binary);
+    bytes.resize(static_cast<size_t>(size));
+    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    bytes.resize(static_cast<size_t>(in.gcount()));
+  }
+  std::vector<std::pair<Question, Answer>> records;
+  size_t whole = 0;  // where the next batch goes: 0, the file written afresh
+  uint32_t version = 0;
+  if (bytes.size() >= kStoreHeader) memcpy(&version, bytes.data() + sizeof(kStoreMagic), sizeof(version));
+  std::string note;
+  if (!found) {
+  } else if (size > kStoreMost) {
+    note = "; it was over 64 MB, so it is written afresh";
+  } else if (bytes.size() < kStoreHeader || memcmp(bytes.data(), kStoreMagic, sizeof(kStoreMagic)) != 0 ||
+             version != kStoreVersion) {
+    note = "; it was no file of this version, so it is written afresh";
+  } else {
+    whole = kStoreHeader;
+    for (size_t end = 0; ReadBatch(bytes, whole, &records, &end);) whole = end;
+    if (whole < bytes.size())
+      note = "; its last " + std::to_string(bytes.size() - whole) +
+             " bytes were cut off or changed, and the next answers go in their place";
+  }
+  uint64_t read = 0;
+  {
+    std::unique_lock lock(memory.mutex);
+    if (!memory.store.empty()) return {};
+    for (auto& [question, answer] : records) read += memory.answers.emplace(question, std::move(answer)).second ? 1 : 0;
+    memory.store = file;
+    memory.whole = whole;
+  }
+  memory.kept_read.store(read, std::memory_order_relaxed);
+  if (!found) return {};
+  char text[96];
+  snprintf(text, sizeof(text), " (%.0f KB, read in %.1f ms)", static_cast<double>(size) / 1024.0,
+           static_cast<double>(NsSince(start)) / 1e6);
+  return "Shader answers: " + std::to_string(read) + " kept in " + file.string() + text + note + ".";
+}
+
+KeptStats KeptAnswersStats() {
+  const Memory& memory = TheMemory();
+  return {memory.kept_read.load(), memory.kept_written.load(), memory.failed_writes.load()};
 }
 
 Dxc::Stats Dxc::stats() {
@@ -326,13 +514,12 @@ void Dxc::Remember(bool on) {
   Memory& memory = TheMemory();
   memory.on.store(on);
   if (on) return;
-  {
-    std::unique_lock lock(memory.mutex);
-    memory.answers.clear();
-  }
-  std::unique_lock lock(memory.names_mutex);
-  memory.shaders.clear();
-  memory.names.clear();
+  std::unique_lock lock(memory.mutex);
+  memory.answers.clear();
+  memory.store.clear();
+  memory.whole = 0;
+  memory.unwritten.clear();
+  memory.unwritten_count = 0;
 }
 
 Dxc::Scope::Scope() {
@@ -354,7 +541,7 @@ bool Dxc::DescribeResources(const void* code, size_t size, const char* const* na
                             ResourceInfo* infos) const {
   constexpr size_t kWords = 7;  // a ResourceInfo's
   std::vector<uint32_t> words;
-  const bool ok = Answered(create_, code, size, WhatOf(kAskResources, nullptr, names, count), &words,
+  const bool ok = Answered(create_, code, size, WhatOf(kAskResources, build_, nullptr, names, count), &words,
                            [&](ID3D12ShaderReflection* reflection, std::vector<uint32_t>* out) {
                              for (size_t i = 0; i < count; ++i) {
                                D3D12_SHADER_INPUT_BIND_DESC desc = {};
@@ -387,7 +574,7 @@ bool Dxc::FindPair(const void* code, size_t size, const char* first, const char*
 bool Dxc::FindConstants(const void* code, size_t size, const char* buffer, const char* const* variables, size_t count,
                         Binding* binding, uint32_t* offsets) const {
   std::vector<uint32_t> words;
-  const bool ok = Answered(create_, code, size, WhatOf(kAskConstants, buffer, variables, count), &words,
+  const bool ok = Answered(create_, code, size, WhatOf(kAskConstants, build_, buffer, variables, count), &words,
                            [&](ID3D12ShaderReflection* reflection, std::vector<uint32_t>* out) {
                              D3D12_SHADER_INPUT_BIND_DESC bind = {};
                              if (FAILED(reflection->GetResourceBindingDescByName(buffer, &bind))) return false;
@@ -411,7 +598,7 @@ bool Dxc::FindConstants(const void* code, size_t size, const char* buffer, const
 
 bool Dxc::ThreadGroupSize(const void* code, size_t size, uint32_t group[3]) const {
   std::vector<uint32_t> words;
-  const bool ok = Answered(create_, code, size, WhatOf(kAskGroup, nullptr, nullptr, 0), &words,
+  const bool ok = Answered(create_, code, size, WhatOf(kAskGroup, build_, nullptr, nullptr, 0), &words,
                            [&](ID3D12ShaderReflection* reflection, std::vector<uint32_t>* out) {
                              UINT x = 0, y = 0, z = 0;
                              if (reflection->GetThreadGroupSize(&x, &y, &z) == 0) return false;

@@ -1708,6 +1708,9 @@ void Initialize() {
   g_ao_normal_scale = std::clamp(g_part.ReadIniFloat(L"AoNormalScale", 0.002f), 0.0f, 0.1f);
   g_ao_strength = std::clamp(g_part.ReadIniFloat(L"AoStrength", 1.0f), 0.0f, 1.0f);
   g_ao_power = std::clamp(g_part.ReadIniFloat(L"AoPower", 1.0f), 0.1f, 8.0f);
+  // What our parts ask of the game's shaders, kept from one game start to the next (common/dxc.hpp).
+  if (const std::string kept = ff7r::KeepAnswers(g_part.files); !kept.empty())
+    g_part.Log(reshade::log::level::info, kept);
   // NPC Motion and the Vegetation and Hair Fix ship dxcompiler.dll in their folders.
   const fs::path dll_dirs[] = {g_part.files, dir / "FF7RebirthRayTracing", dir / "FF7RebirthNpcMotion",
                                dir / "FF7RebirthVegetationAndHairFix"};

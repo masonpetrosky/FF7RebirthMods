@@ -1303,6 +1303,9 @@ void Initialize() {
     g_probe_key = probe ? g_part.ReadIniInt(L"DlssProbeKey", 117) : 0;  // F6
     npcmotion::dlss_probe::Initialize(probe ? dir / "FF7RebirthNpcMotion_dlss.log" : fs::path(), pre_exposure);
   }
+  // What our parts ask of the game's shaders, kept from one game start to the next (common/dxc.hpp).
+  if (const std::string kept = ff7r::KeepAnswers(g_part.files); !kept.empty())
+    g_part.Log(reshade::log::level::info, kept);
   // The Vegetation and Hair Fix ships the same dxcompiler.dll; before its 0.3.0 it was called the Vegetation Fix, and
   // before 0.2.0 the Hair Fix.
   const fs::path dll_dirs[] = {g_part.files, dir / "FF7RebirthNpcMotion", dir / "FF7RebirthVegetationAndHairFix",

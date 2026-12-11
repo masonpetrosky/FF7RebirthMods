@@ -12,6 +12,9 @@ whatever happens:
   off=PATH               a file or folder under the game's folder renamed to PATH.ab-off for the run; noscs and notex
                          are short for SCSKiller's recorder (End/Binaries/Win64/d3d12.dll) and our texture package's
                          folder (End/Content/Paks/~mods)
+  fresh=PATH             a file the game or our add-on keeps under the game's folder, none for the run: renamed to
+                         PATH.ab-off when it is there, and the file the run writes in its place deleted after it;
+                         noanswers is short for our add-on's shader answers (common/dxc.hpp, KeepAnswers)
   plain                  our add-on's file renamed away and the game started as game.py start --plain does
   addon=FILE             another build of our add-on (a copy of its FF7RebirthMods.addon64, e.g. the installed one
                          kept before an install) in the installed one's place for the run, which waits beside it as
@@ -66,7 +69,11 @@ REPO = os.path.dirname(TOOLS)
 GAME_ROOT = os.path.normpath(os.path.join(GAME_DIR, "..", "..", ".."))
 INI = os.path.join(GAME_DIR, "FF7RebirthMods.ini")
 ADDON = "End/Binaries/Win64/FF7RebirthMods.addon64"
-SHORT = {"noscs": "off=End/Binaries/Win64/d3d12.dll", "notex": "off=End/Content/Paks/~mods"}
+SHORT = {
+    "noscs": "off=End/Binaries/Win64/d3d12.dll",
+    "notex": "off=End/Content/Paks/~mods",
+    "noanswers": "fresh=End/Binaries/Win64/FF7RebirthMods/cache/shader-answers.bin",
+}
 OFF = ".ab-off"
 ROUTE = "wait:2,:1.4@26,wait:5,w:3.0,w:3.0@13,wait:3,w:3.0,w:3.0@13,w:3.0,w:3.0@13,w:3.0,w:3.0@13,wait:2"
 XPERF = "C:/Program Files (x86)/Windows Kits/10/Windows Performance Toolkit/xperf.exe"
@@ -82,7 +89,7 @@ def now():
 
 def parse_arm(spec):
     """NAME[:CHANGE+CHANGE...] -> (name, changes), each change ("ini", section, key, value), ("off", path),
-    ("swap", path, file) or ("plain",)."""
+    ("fresh", path), ("swap", path, file) or ("plain",)."""
     name, _, rest = spec.partition(":")
     if not name.replace("_", "").isalnum():
         sys.exit(f"an arm's name is letters, digits and _: {name!r}")
@@ -93,6 +100,8 @@ def parse_arm(spec):
             changes += [("plain",), ("off", ADDON)]
         elif change.startswith("off="):
             changes.append(("off", change[4:]))
+        elif change.startswith("fresh="):
+            changes.append(("fresh", change[6:]))
         elif change.startswith("addon="):
             changes.append(("swap", ADDON, os.path.abspath(change[6:])))
         elif change.startswith("toggles=") and change[8:]:
@@ -103,8 +112,8 @@ def parse_arm(spec):
             changes.append(("ini", section, key, value))
         else:
             sys.exit(
-                f"arm {name}: not a change: {change!r} (ini=SECTION:KEY=VALUE, off=PATH, noscs, notex, plain, "
-                "addon=FILE, toggles=T)"
+                f"arm {name}: not a change: {change!r} (ini=SECTION:KEY=VALUE, off=PATH, fresh=PATH, noscs, notex, "
+                "noanswers, plain, addon=FILE, toggles=T)"
             )
     return name, changes
 
@@ -139,9 +148,19 @@ class Changes:
         self.ini_copy = os.path.join(run_dir, "FF7RebirthMods.ini.before")
         self.record = os.path.join(run_dir, RECORD)  # the renames that stand, for --restore after a killed batch
         self.renamed, self.swapped = [], {}  # paths renamed to .ab-off; of those, the ones a file took the place of
+        self.fresh = []  # paths whose file the run writes is deleted when it ends (fresh=PATH)
         if os.path.exists(self.record):
             kept = json.load(open(self.record, encoding="utf-8"))
-            self.renamed, self.swapped = (kept, {}) if isinstance(kept, list) else (kept["renamed"], kept["swapped"])
+            if isinstance(kept, list):
+                self.renamed = kept
+            else:
+                self.renamed, self.swapped, self.fresh = kept["renamed"], kept["swapped"], kept.get("fresh", [])
+
+    def save_record(self):
+        json.dump(
+            {"renamed": self.renamed, "swapped": self.swapped, "fresh": self.fresh},
+            open(self.record, "w", encoding="utf-8"),
+        )
 
     def rename_away(self, path, swapped_for=None):
         if os.path.exists(path + OFF):
@@ -149,7 +168,7 @@ class Changes:
         self.renamed.append(path)
         if swapped_for:
             self.swapped[path] = swapped_for
-        json.dump({"renamed": self.renamed, "swapped": self.swapped}, open(self.record, "w", encoding="utf-8"))
+        self.save_record()
         os.rename(path, path + OFF)
 
     def apply(self):
@@ -163,6 +182,12 @@ class Changes:
                 if not os.path.exists(path):
                     raise RuntimeError(f"{path} is not there to switch off")
                 self.rename_away(path)
+            elif change[0] == "fresh":
+                path = os.path.join(GAME_ROOT, change[1])
+                self.fresh.append(path)
+                self.save_record()
+                if os.path.exists(path):
+                    self.rename_away(path)
             elif change[0] == "swap":
                 path, source = os.path.join(GAME_ROOT, change[1]), change[2]
                 if not (os.path.isfile(path) and os.path.isfile(source)):
@@ -173,6 +198,10 @@ class Changes:
     def undo(self):
         """Everything put back; what there is to say about it."""
         said = []
+        for path in self.fresh:
+            if os.path.isfile(path):
+                os.remove(path)  # the run's own
+        self.fresh = []
         for path in reversed(self.renamed):
             if not os.path.exists(path + OFF):
                 continue  # recorded, and the rename never happened
@@ -274,7 +303,7 @@ def restore(out_dir):
     for entry in sorted(os.listdir(out_dir)):
         run_dir = os.path.join(out_dir, entry)
         made = Changes([], run_dir) if os.path.isdir(run_dir) else None
-        if made is None or not (made.renamed or os.path.exists(made.ini_copy)):
+        if made is None or not (made.renamed or made.fresh or os.path.exists(made.ini_copy)):
             continue
         found += 1
         print(f"{entry}: put back" + "".join("; " + line for line in made.undo()))

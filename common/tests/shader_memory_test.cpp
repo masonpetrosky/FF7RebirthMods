@@ -1,6 +1,8 @@
 // What a shader container answered, remembered (common/dxc.hpp): ContainsName and Dxc's reflection questions give
 // the answers a fresh search and a fresh parse give, from memory the second time; what has no digest of its own is
-// remembered nothing; one Dxc::Scope shares one parse among a container's questions.
+// remembered nothing; one Dxc::Scope shares one parse among a container's questions; and what KeepAnswers keeps in
+// its file is read by a later start (as the next game start would), the file's end cut off, a byte changed, another
+// version and a folder that cannot be written included.
 //   shader_memory_test [DXCOMPILER_FOLDER CONTAINERS_FOLDER]
 // Without arguments the name search alone, on containers made here. With them also every reflection question on the
 // game's shader containers found under the folder (shader_*.bin, *_vs.bin, *_ps.bin: RayTracing's captures), with what
@@ -17,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/background.hpp"
 #include "common/dxc.hpp"
 
 namespace {
@@ -161,7 +164,8 @@ int main(int argc, char** argv) {
 
   // --- ContainsName: the search's answers, the second time from memory ------------------------------------------
   std::vector<std::string> names;
-  for (int i = 0; i < 80; ++i) names.push_back("Material_Texture2D_" + std::to_string(i) + (i % 3 == 0 ? "Sampler" : ""));
+  for (int i = 0; i < 80; ++i)
+    names.push_back("Material_Texture2D_" + std::to_string(i) + (i % 3 == 0 ? "Sampler" : ""));
   std::vector<Bytes> containers;
   std::vector<std::vector<bool>> expected;
   for (int k = 0; k < 16; ++k) {
@@ -178,7 +182,7 @@ int main(int argc, char** argv) {
     for (const auto& has : expected)
       for (bool h : has) held += h ? 1 : 0;
     check(held > 150 && held < 16 * 80 - 150, "the containers made here hold some of the names and lack others");
-    // The first 64 names asked are kept a bit each; names past them are searched every time.
+    // 64 names first, then 16 more (before session 112 only the first 64 were remembered).
     const auto round = [&](int first, int last, uint64_t* searched, uint64_t* remembered) {
       const ff7r::NameStats before = ff7r::ContainsNameStats();
       bool same = true;
@@ -200,15 +204,16 @@ int main(int argc, char** argv) {
       const Bytes copy = containers[5];
       const ff7r::NameStats before = ff7r::ContainsNameStats();
       bool same = true;
-      for (int i = 0; i < 64; ++i) same = same && ff7r::ContainsName(copy.data(), copy.size(), names[i]) == expected[5][i];
+      for (int i = 0; i < 64; ++i)
+        same = same && ff7r::ContainsName(copy.data(), copy.size(), names[i]) == expected[5][i];
       check(same && ff7r::ContainsNameStats().searches == before.searches,
             "a copy of a container at another address: from memory too");
     }
     bool right = round(64, 80, &searched, &remembered);
     const uint64_t first_searched = searched;
     right = round(64, 80, &searched, &remembered) && right;
-    check(right && first_searched == 16 * 16 && searched == 16 * 16 && remembered == 0,
-          "names past the 64 kept: right answers, searched each time");
+    check(right && first_searched == 16 * 16 && searched == 0 && remembered == 16 * 16,
+          "names past the first 64: right answers, remembered as well");
     // Threads asking at once.
     std::vector<std::thread> threads;
     std::vector<int> wrong(8, 0);
@@ -268,8 +273,8 @@ int main(int argc, char** argv) {
     const ff7r::NameStats off_before = ff7r::ContainsNameStats();
     bool off_right = true;
     for (int pass = 0; pass < 2; ++pass)
-      off_right = off_right &&
-                  ff7r::ContainsName(containers[0].data(), containers[0].size(), names[0]) == expected[0][0];
+      off_right =
+          off_right && ff7r::ContainsName(containers[0].data(), containers[0].size(), names[0]) == expected[0][0];
     const ff7r::NameStats off_after = ff7r::ContainsNameStats();
     ff7r::Dxc::Remember(true);
     const bool again = ff7r::ContainsName(containers[0].data(), containers[0].size(), names[0]) == expected[0][0];
@@ -277,6 +282,135 @@ int main(int argc, char** argv) {
     check(off_right && again && off_after.searches - off_before.searches == 2 &&
               on_after.searches - off_after.searches == 1,
           "with the memory off every question is searched, and turned on again it starts empty");
+  }
+
+  // --- Kept from one game start to the next (KeepAnswers) ----------------------------------------------------------
+  {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path folder = fs::temp_directory_path() / "ff7r_shader_memory_test";
+    fs::remove_all(folder, ec);
+    const fs::path file = folder / "cache" / "shader-answers.bin";
+    const auto start_game = [&](const fs::path& where) {  // the memory empty, the file read
+      ff7r::Dxc::Remember(false);
+      ff7r::Dxc::Remember(true);
+      return ff7r::KeepAnswers(where);
+    };
+    const size_t all = containers.size() * 80;
+    const auto ask_all = [&](uint64_t* searched) {  // every name of every container: the search's answers?
+      const ff7r::NameStats before = ff7r::ContainsNameStats();
+      bool same = true;
+      for (size_t k = 0; k < containers.size(); ++k)
+        for (int i = 0; i < 80; ++i)
+          same = same && ff7r::ContainsName(containers[k].data(), containers[k].size(), names[i]) == expected[k][i];
+      *searched = ff7r::ContainsNameStats().searches - before.searches;
+      return same;
+    };
+    const auto bytes_of = [&]() { return ReadFile(file); };
+    const auto batches_of = [](const Bytes& b) {  // each batch's place and count of records
+      std::vector<std::pair<size_t, uint32_t>> out;
+      for (size_t at = 16; at + 16 <= b.size();) {
+        uint32_t length = 0, count = 0;
+        memcpy(&length, b.data() + at, 4);
+        memcpy(&count, b.data() + at + 4, 4);
+        out.emplace_back(at, count);
+        at += 16 + length;
+      }
+      return out;
+    };
+    const auto write = [&](const Bytes& bytes) {
+      std::ofstream(file, std::ios::binary | std::ios::trunc)
+          .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    };
+    uint64_t searched = 0;
+    // The first start, with the background thread running as in the game: every answer goes to the file, in batches.
+    const std::string none = start_game(folder);
+    const uint64_t written_before = ff7r::KeptAnswersStats().written;
+    ff7r::Background().Start();
+    bool right = ask_all(&searched);
+    ff7r::Background().Flush();
+    ff7r::Background().Stop();
+    const uint64_t written = ff7r::KeptAnswersStats().written - written_before;
+    const Bytes first = bytes_of();
+    const size_t batch_bytes = first.size() - 16 - 28 * all;  // 16 a batch
+    check(none.empty() && right && searched == all && written == all && first.size() > 16 + 28 * all &&
+              batch_bytes % 16 == 0 && batch_bytes / 16 < all,
+          "the first start: no file to read, every name searched, and each answer written to the file by the "
+          "background thread, in " +
+              std::to_string(batch_bytes / 16) + " batches");
+    // The next start: all read, nothing searched or written.
+    const std::string read = start_game(folder);
+    right = ask_all(&searched);
+    check(read.rfind("Shader answers: " + std::to_string(all) + " kept in ", 0) == 0 && right && searched == 0 &&
+              bytes_of() == first,
+          "the next start: every answer read and the same, none searched, the file unchanged: " + read);
+    // The file's end cut off (the process ended in a write): the last batch's answers are asked again, and written in
+    // its place.
+    {
+      const auto batches = batches_of(first);
+      Bytes cut = first;
+      cut.resize(cut.size() - 5);
+      write(cut);
+      const std::string note = start_game(folder);
+      right = ask_all(&searched);
+      const std::string again = start_game(folder);
+      uint64_t searched_again = 0;
+      const bool right_again = ask_all(&searched_again);
+      check(note.find("were cut off or changed") != std::string::npos && right && searched == batches.back().second &&
+                again.rfind("Shader answers: " + std::to_string(all) + " kept in ", 0) == 0 &&
+                again.find("cut off") == std::string::npos && right_again && searched_again == 0,
+            "its end cut off: the whole batches read, the " + std::to_string(searched) +
+                " answers of the last asked again and written in its place; the start after reads them all");
+    }
+    // A byte changed in the first batch: it and every batch after it dropped, all asked again, the file rewritten.
+    {
+      Bytes changed = first;
+      changed[16 + 16 + 28 * batches_of(first).front().second / 2] ^= 0x20;
+      write(changed);
+      const std::string note = start_game(folder);
+      right = ask_all(&searched);
+      const std::string again = start_game(folder);
+      uint64_t searched_again = 0;
+      const bool right_again = ask_all(&searched_again);
+      check(note.rfind("Shader answers: 0 kept in ", 0) == 0 && note.find("cut off or changed") != std::string::npos &&
+                right && searched == all && again.rfind("Shader answers: " + std::to_string(all) + " kept", 0) == 0 &&
+                right_again && searched_again == 0,
+            "a byte of its first batch changed: nothing of it read, every answer asked again and the file rewritten");
+    }
+    // Another version: written afresh.
+    {
+      Bytes other = first;
+      other[8] = static_cast<uint8_t>(other[8] + 1);
+      write(other);
+      const std::string note = start_game(folder);
+      right = ask_all(&searched);
+      const Bytes rewritten = bytes_of();
+      const std::string again = start_game(folder);
+      check(note.find("no file of this version, so it is written afresh") != std::string::npos && right &&
+                searched == all && rewritten.size() >= 16 && memcmp(rewritten.data(), first.data(), 16) == 0 &&
+                again.rfind("Shader answers: " + std::to_string(all) + " kept", 0) == 0,
+            "a file of another version: written afresh, from its header");
+    }
+    // A folder that cannot be written (its cache folder is a file): the answers right from memory, the writes given up
+    // after 8 failures.
+    {
+      const fs::path blocked = folder / "blocked";
+      fs::create_directories(blocked, ec);
+      std::ofstream(blocked / "cache") << "not a folder";
+      const uint64_t failed_before = ff7r::KeptAnswersStats().failed_writes;
+      const std::string note = start_game(blocked);
+      right = ask_all(&searched);
+      uint64_t searched_again = 0;
+      const bool right_again = ask_all(&searched_again);
+      const uint64_t failed = ff7r::KeptAnswersStats().failed_writes - failed_before;
+      check(note.empty() && right && searched == all && right_again && searched_again == 0 && failed == 8,
+            "a folder that cannot be written: every answer right, from memory the second time, and the writes given "
+            "up after " +
+                std::to_string(failed) + " failures");
+    }
+    ff7r::Dxc::Remember(false);  // the file let go
+    ff7r::Dxc::Remember(true);
+    fs::remove_all(folder, ec);
   }
 
   // --- The reflection's questions on the game's containers --------------------------------------------------------
@@ -326,8 +460,8 @@ int main(int argc, char** argv) {
           at += outputs[q];
         }
       }
-      check(s1.asked - s0.asked == kQuestions * shaders.size() && s1.parses - s0.parses == kQuestions * shaders.size() &&
-                s1.remembered == s0.remembered,
+      check(s1.asked - s0.asked == kQuestions * shaders.size() &&
+                s1.parses - s0.parses == kQuestions * shaders.size() && s1.remembered == s0.remembered,
             "with the memory off each of the " + std::to_string(kQuestions) + " questions a container parses it");
       check(yes > shaders.size() && no > shaders.size() && untouched_wrong == 0,
             "the questions have " + std::to_string(yes) + " answers yes and " + std::to_string(no) +
@@ -380,19 +514,28 @@ int main(int argc, char** argv) {
       dxc.DescribeResource(shaders[0].data(), shaders[0].size(), "View", &info);
       const ff7r::Dxc::Stats s7 = ff7r::Dxc::stats();
       ff7r::Dxc::Remember(true);
-      check(shared_same && s5.parses - s4.parses == scoped,
-            "under a scope a container's " + std::to_string(kQuestions) + " questions share one parse, the same answers");
+      check(
+          shared_same && s5.parses - s4.parses == scoped,
+          "under a scope a container's " + std::to_string(kQuestions) + " questions share one parse, the same answers");
       check(s6.parses - s5.parses == 6 && s7.parses - s6.parses == 2,
             "a scope keeps one container's parse (two in turn parse each time), and none is kept past its end");
-      const double parse_ms = static_cast<double>(s1.parse_ns - s0.parse_ns) / 1e6 / static_cast<double>(s1.parses - s0.parses);
-      printf("      (%zu containers: a parse %.3f ms on average; a container's %llu questions %.3f ms afresh, %.3f ms "
-             "with the memory on first, %.4f ms remembered)\n",
-             shaders.size(), parse_ms, static_cast<unsigned long long>(kQuestions), fresh_ms / shaders.size(),
-             first_ms / shaders.size(), again_ms / shaders.size());
+      const double parse_ms =
+          static_cast<double>(s1.parse_ns - s0.parse_ns) / 1e6 / static_cast<double>(s1.parses - s0.parses);
+      printf(
+          "      (%zu containers: a parse %.3f ms on average; a container's %llu questions %.3f ms afresh, %.3f ms "
+          "with the memory on first, %.4f ms remembered)\n",
+          shaders.size(), parse_ms, static_cast<unsigned long long>(kQuestions), fresh_ms / shaders.size(),
+          first_ms / shaders.size(), again_ms / shaders.size());
       // The names the add-ons ask at a pipeline's creation, searched and remembered.
-      const char* const asked[] = {"LightAttenuationTexture", "SSRParams", "SceneTexturesStruct_ScreenSpaceAOTexture",
-                                   "TranslucentBasePass_HZBTexture", "SubsurfaceInput0_Texture", "ShadowDepthPass",
-                                   "BoneMatrices", "View_PrimitiveSceneData", "DrawRectangleParameters"};
+      const char* const asked[] = {"LightAttenuationTexture",
+                                   "SSRParams",
+                                   "SceneTexturesStruct_ScreenSpaceAOTexture",
+                                   "TranslucentBasePass_HZBTexture",
+                                   "SubsurfaceInput0_Texture",
+                                   "ShadowDepthPass",
+                                   "BoneMatrices",
+                                   "View_PrimitiveSceneData",
+                                   "DrawRectangleParameters"};
       bool names_same = true;
       size_t held = 0;
       start = std::chrono::steady_clock::now();
@@ -414,8 +557,36 @@ int main(int argc, char** argv) {
       check(names_same && held > 0,
             "the nine names a pipeline's creation asks, on every container: ContainsName as the search, " +
                 std::to_string(held) + " held");
-      printf("      (the nine names of a container: %.4f ms searched, %.5f ms remembered)\n", search_ms / shaders.size(),
-             remembered_ms / shaders.size());
+      printf("      (the nine names of a container: %.4f ms searched, %.5f ms remembered)\n",
+             search_ms / shaders.size(), remembered_ms / shaders.size());
+      // Kept from one start to the next: a later start's questions all answered from the file.
+      {
+        std::error_code ec;
+        const std::filesystem::path folder = std::filesystem::temp_directory_path() / "ff7r_shader_memory_test_dxc";
+        std::filesystem::remove_all(folder, ec);
+        ff7r::Dxc::Remember(false);
+        ff7r::Dxc::Remember(true);
+        ff7r::KeepAnswers(folder);
+        ff7r::Background().Start();
+        for (const Bytes& c : shaders) AskAll(dxc, c);
+        ff7r::Background().Flush();
+        ff7r::Background().Stop();
+        ff7r::Dxc::Remember(false);
+        ff7r::Dxc::Remember(true);
+        const std::string read = ff7r::KeepAnswers(folder);
+        const ff7r::Dxc::Stats before = ff7r::Dxc::stats();
+        bool same = true;
+        for (size_t i = 0; i < shaders.size(); ++i) same = same && AskAll(dxc, shaders[i]) == fresh[i];
+        const ff7r::Dxc::Stats after = ff7r::Dxc::stats();
+        check(same && after.parses == before.parses &&
+                  after.remembered - before.remembered == kQuestions * shaders.size(),
+              "a later start: every question of every container answered from the file, the same answers, nothing "
+              "parsed: " +
+                  read);
+        ff7r::Dxc::Remember(false);  // the file let go
+        ff7r::Dxc::Remember(true);
+        std::filesystem::remove_all(folder, ec);
+      }
     }
   } else {
     printf("      (no dxcompiler folder and containers folder given: the reflection's questions not asked)\n");

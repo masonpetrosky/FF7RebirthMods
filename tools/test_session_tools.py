@@ -3,8 +3,9 @@
 game.py      Steam's console log read into launches (the launch of 2026-12-09 that stood two minutes at an install
              script, with a second request made meanwhile); which running game is this script's to close
 route_ab.py  an arm's addon=FILE change on a made-up game folder (made, undone, put back after a killed batch, never
-             over a file something else wrote); a run PresentMon recorded nothing of, listed by the ray tracing's
-             Frame spikes lines; an arm's toggles
+             over a file something else wrote); an arm's fresh=PATH (the kept file away for the run and back after
+             it, the run's own deleted, after a killed batch too); a run PresentMon recorded nothing of, listed by the
+             ray tracing's Frame spikes lines; an arm's toggles
 """
 
 import contextlib
@@ -221,6 +222,51 @@ def test_swap(root):
     assert made.undo() == [] and installed()
 
 
+def test_fresh(root):
+    os.makedirs(root)
+    route_ab.GAME_ROOT = os.path.join(root, "game")
+    name, changes = route_ab.parse_arm("fresh:noanswers")
+    assert name == "fresh" and changes == [("fresh", "End/Binaries/Win64/FF7RebirthMods/cache/shader-answers.bin")]
+    kept = os.path.join(route_ab.GAME_ROOT, changes[0][1])
+    os.makedirs(os.path.dirname(kept))
+
+    def run_dir(number):
+        path = os.path.join(root, f"run{number}")
+        os.makedirs(path)
+        return path
+
+    def as_kept():
+        return open(kept, "rb").read() == b"kept answers" and not os.path.exists(kept + route_ab.OFF)
+
+    # The kept file away for the run; the run's own deleted after it, the kept one back.
+    open(kept, "wb").write(b"kept answers")
+    run = run_dir(1)
+    made = route_ab.Changes(changes, run)
+    made.apply()
+    assert not os.path.exists(kept) and open(kept + route_ab.OFF, "rb").read() == b"kept answers"
+    open(kept, "wb").write(b"the run's answers")
+    assert made.undo() == [] and as_kept() and not os.path.exists(os.path.join(run, route_ab.RECORD))
+    # A killed batch: the run's record alone deletes the run's file and brings the kept one back.
+    run = run_dir(2)
+    route_ab.Changes(changes, run).apply()
+    open(kept, "wb").write(b"the run's answers")
+    again = route_ab.Changes([], run)
+    assert again.fresh == [kept] and again.renamed == [kept], (again.fresh, again.renamed)
+    assert again.undo() == [] and as_kept()
+    # No kept file: nothing renamed, and the run's own deleted after it, by the record too.
+    os.remove(kept)
+    for number, killed in ((3, False), (4, True)):
+        run = run_dir(number)
+        made = route_ab.Changes(changes, run)
+        made.apply()
+        assert made.renamed == [] and os.path.exists(os.path.join(run, route_ab.RECORD))
+        open(kept, "wb").write(b"the run's answers")
+        if killed:
+            made = route_ab.Changes([], run)
+            assert made.fresh == [kept] and made.renamed == []
+        assert made.undo() == [] and not os.path.exists(kept) and not os.path.exists(kept + route_ab.OFF)
+
+
 def test_report_by_log(root):
     """Two runs with a route and no PresentMon file: listed by their logs' Frame spikes lines."""
     out = os.path.join(root, "ab")
@@ -256,6 +302,7 @@ def main():
         test_steam_launches()
         test_whose_game(os.path.join(root, "game_py"))
         test_swap(os.path.join(root, "swap"))
+        test_fresh(os.path.join(root, "fresh"))
         test_report_by_log(root)
     finally:
         game.steam_log, game.MARKER, game.game_pids, game.process_created, route_ab.GAME_ROOT = kept

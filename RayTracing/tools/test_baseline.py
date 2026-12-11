@@ -66,6 +66,12 @@ def normal_lines(text):
     return out
 
 
+def kept(path):
+    """A test's output a baseline holds: not the run's summary, nor run_perf_tests.sh's timings (perf_*.txt, written
+    into the same folder: a save after the perf tests kept them once, and every later diff found them missing)."""
+    return path.name != "run.txt" and not path.name.startswith("perf_")
+
+
 def run_of(folder):
     """The run's mode and failures from its run.txt; None when the run did not finish."""
     path = folder / "run.txt"
@@ -87,7 +93,7 @@ def main():
         return 2
     mode, failed = run
     baseline = BASELINES / mode
-    outputs = sorted(p for p in OUTPUT.glob("*.txt") if p.name != "run.txt")
+    outputs = sorted(p for p in OUTPUT.glob("*.txt") if kept(p))
     if sys.argv[1] == "save":
         if failed != 0:
             print(f"the run has {failed} failed tests: not kept as a baseline")
@@ -103,7 +109,7 @@ def main():
         print(f"no {mode} baseline in {baseline}: test_baseline.py save after a run")
         return 2
     differ = 0
-    names = sorted({p.name for p in outputs} | {p.name for p in baseline.glob("*.txt") if p.name != "run.txt"})
+    names = sorted({p.name for p in outputs} | {p.name for p in baseline.glob("*.txt") if kept(p)})
     for name in names:
         ours, theirs = OUTPUT / name, baseline / name
         if not ours.exists() or not theirs.exists():

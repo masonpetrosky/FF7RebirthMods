@@ -827,6 +827,19 @@ task graph and running the game's own tasks meanwhile, four of which run only in
 at 0xb38974 and 0xdb5f76 4-11 ms a slow frame, 0xf8ed6e 4-9, 0xbd6648 3-4, none in an ordinary frame:
 `../tools/cpu_hitches.py --game "thread #0"` on the three runs with such frames), while the render and RHI threads
 wait for it; our callbacks in them are at their window's mean or 1.2 ms over it.
+Our callbacks at the game's new pipelines (session 112) run where the game makes them, on its task-graph threads
+(`TaskGraphThreadNP 0-9` in the sampler's stacks, never the render or RHI thread), and their time was dxcompiler's:
+a game start's windows held about 155 parses (155 ms) and 1,750 name searches (28 ms), one present at the loading's end 124
+ms of them (76 pipelines made, 56 ms parsing), and the route 15 parses and about 205 searches, 10-20 ms in all and up
+to 16 ms in one present at the first turn (8-13 pipelines). The first turn's 37-53 ms frame is not theirs: its threads
+wait on the driver building the game's pipelines (its shader cache's lock: `nvwgf2umx` sleeping in a function of its
+disk cache on the game thread), dxcompiler 0.06 ms of it. The answers depend on a shader's bytes alone, so they are now
+kept from one start to the next (`../common/dxc.hpp`, `KeepAnswers`: `FF7RebirthMods\cache\shader-answers.bin`,
+2,171 answers and 81 KB after the hall's route, read in 0.4 ms): four runs an arm by turns (`../tools/route_ab.py
+--arm kept --arm fresh:noanswers`), every run the same 60-61 pipelines in the route, the kept runs parsed nothing and
+searched 0-5 names, at most 0.07-0.09 ms of our callbacks in a present against 7.6-16.4 ms. Frame times alike within
+the runs' spread (median 19.45 ms both; stalls of 10 ms or more 0-23 ms a run kept, 18-65 fresh, three runs against
+five: not told apart).
 
 ## The bake's extra light indoors (2026-12-09, capture 9367)
 
