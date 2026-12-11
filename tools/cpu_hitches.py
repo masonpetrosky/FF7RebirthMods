@@ -1,6 +1,7 @@
 """What the game's threads did inside a route's slow frames.
 
 cpu_hitches.py PREFIX RUN_DIR [--over MS] [--build DLL] [--top N] [--threads N] [--frames N] [--waits] [--budget]
+               [--game THREAD]
 
 PREFIX is the output prefix of a build/cpu_sampler.exe sampling that ran while route_session.py played the route (its
 _times.tsv dates each sample by the performance counter); RUN_DIR is that run's OUT_DIR (presentmon.csv, route.json).
@@ -16,7 +17,11 @@ A frame is slow when it runs over the route's median by --over ms or more (12). 
   time lines (from..to ms into the frame, the share of it the thread ran, the stack leaf first) and, under a wait for
   a critical section, the thread that held it with what that thread was doing in the same tick (up to four owners);
 - with --budget, for the same kind of sampling: the watched threads' milliseconds a frame by what they ran or waited
-  for, in the slow frames beside the ordinary ones.
+  for, in the slow frames beside the ordinary ones;
+- with --game THREAD (a name as the frames list it, e.g. "thread #0", the game thread): the game's own functions on
+  that thread, each counted wherever it is on a sample's stack (so a caller holds its callees' time), in the slow
+  frames beside the ordinary ones: what of the game's own work grew (session 112: four functions that ran only in
+  the ship's hall's slow frames, `RayTracing/docs/recon.md`).
 The game's frames print as RVAs, or by name where tools/game_symbols.tsv knows them (for one build of the game).
 A thread asleep through a sampling interval gets no sample unless it is watched, so an unwatched thread that mostly
 waited shows few milliseconds: the frame's time is then on the thread that ran, or on what a watched thread waited
@@ -246,6 +251,7 @@ def main():  # noqa: C901
     parser.add_argument("--waits", action="store_true", help="the watched threads' time lines in each listed frame")
     parser.add_argument("--budget", action="store_true", help="the watched threads' ms a frame by activity")
     parser.add_argument("--depth", type=int, default=10, help="stack frames printed by --waits (10)")
+    parser.add_argument("--game", default="", help="a thread's name: the game's own functions on it")
     args = parser.parse_args()
 
     modules = load_modules(args.prefix)
@@ -364,6 +370,35 @@ def main():  # noqa: C901
             "The add-on's time by its innermost function:",
             slow_inner,
             ordinary_inner,
+            len(slow),
+            len(ordinary),
+            args.top,
+        )
+    if args.game:
+        game_tids = {tid for tid, name in names.items() if name == args.game}
+        if not game_tids:
+            sys.exit(f"no thread named {args.game!r} in {args.prefix}_threads.tsv")
+
+        def game_functions(chosen):
+            """The game's functions on the thread, inclusive: milliseconds over the frames of `chosen`."""
+            inclusive = collections.Counter()
+            spans = sorted((f[0], f[1]) for f in chosen)
+            position = 0
+            for counter, tid, weight, stack in samples:
+                while position < len(spans) and spans[position][1] < counter:
+                    position += 1
+                if position == len(spans):
+                    break
+                if tid not in game_tids or counter <= spans[position][0]:
+                    continue
+                for name in {labels.of(f) for f in stack if labels.stem(f) + ".exe" == GAME_EXE}:
+                    inclusive[name] += weight * period
+            return inclusive
+
+        table(
+            f"The game's own functions on {args.game}, each wherever it is on a stack (a caller holds its callees):",
+            game_functions(slow),
+            game_functions(ordinary),
             len(slow),
             len(ordinary),
             args.top,

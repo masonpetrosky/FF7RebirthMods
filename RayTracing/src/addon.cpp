@@ -1574,6 +1574,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
 void Initialize() {
   const fs::path& dir = g_part.folder;
   g_log_seconds = std::max(1, g_part.ReadIniInt(L"LogSeconds", 10));
+  g_lamp_log = g_part.ReadIniInt(L"LampLog", 0) != 0;
   g_capture_enabled = g_part.ReadIniInt(L"Capture", 1) != 0;
   g_settings.copies_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CopiesMB", 256), 16, 2048));
   g_settings.work_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"WorkMB", 256), 16, 2048));

@@ -817,7 +817,16 @@ The route (`../tools/route_ab.py`, three runs each by turns, median frame 18.5 m
 as the game and ReShade are, 27.9, 29.4, 29.9 ms with both; time in frames 10 ms or more over the median 162, 81,
 10 ms against 0, 21, 12 ms. Left: a frame of 29-31 ms at the end of the route's first turn in most runs (new root
 signatures and pipelines created, not read further), and our 210 "A lamp" lines a route, which cost nothing while
-the log is cached and would lengthen another add-on's write where it is not.
+the log is cached and would lengthen another add-on's write where it is not (since session 112 only with `LampLog=1`).
+Session 112, the ship's hall, three runs an arm by turns with and without the glow lights, the CPU sampler on and each
+window's slowest present logged with our work in it: the frames 10 ms or more over the median after the route's first
+seconds came at the same places in both arms (12.5, 17.0 and 23.7 s in; four with the glow lights, eight without:
+the three of six with them and none without before were chance). They are CPU-bound (CPU busy 30-33 ms, the GPU 17-18
+ms) and the game's: its game thread runs 20-25 ms of its frame against 9.6-9.9 in an ordinary one, waiting on its
+task graph and running the game's own tasks meanwhile, four of which run only in these frames (in `ff7rebirth_.exe`
+at 0xb38974 and 0xdb5f76 4-11 ms a slow frame, 0xf8ed6e 4-9, 0xbd6648 3-4, none in an ordinary frame:
+`../tools/cpu_hitches.py --game "thread #0"` on the three runs with such frames), while the render and RHI threads
+wait for it; our callbacks in them are at their window's mean or 1.2 ms over it.
 
 ## The bake's extra light indoors (2026-12-09, capture 9367)
 
@@ -912,8 +921,9 @@ walk's node loads, each lane at a node of its own, cost 0.075 ms, and rays to li
 to one light from neighbours (0.153 against 0.112). Of the samples 40% are traced (the learning's counts: 22,681 of
 56,306), and 60% of the walks skipped at random saved 0.052 ms never traced: the most a roulette before the walk could
 save. A random sequence shared by neighbours correlates their noise in blocks, which Ray Reconstruction would take
-for detail; the coherence has to come from order instead: a group's pixels sorted by the subtree their walk reaches,
-then walked on and traced in that order.
+for detail. Order instead (R5, `docs/plan.md`: a 16x16 group's walks sorted in groupshared by the path's first steps)
+bought back 0.04-0.07 ms, and its groups, copies and barriers cost 0.10. The walk is bound by its chain of loads, each
+step's waiting on the step before, not by their number: two more scattered 16-byte loads a step cost 0.011 ms.
 
 9367's camera stands at -1947 1531 848 (world cm, minus `View_PreViewTranslation`): 25 m from the save's place in the
 ship's hall (-1433 4009 376, from the lamps the add-on logs and their distances to the camera, 1.1 m RMS) and 4.7 m

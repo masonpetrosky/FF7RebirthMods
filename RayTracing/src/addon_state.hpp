@@ -937,6 +937,9 @@ struct GlowWindow {
 };
 inline GlowWindow g_glow_window;
 inline std::vector<ff7rt::lamps::Lamp> g_lamps_logged;
+// LampLog: a line for each lamp of g_lamps_logged as it comes (session 112: 210-220 at a route's first turn, read by
+// no tool; for test sessions).
+inline bool g_lamp_log = false;
 constexpr size_t kLampsLogged = 256;
 inline bool g_probes_lamps = false;
 inline int g_lamps_memory = 0;  // the ini's LampsMemory (build 65): 0 the device decides, 1 copied, 2 system

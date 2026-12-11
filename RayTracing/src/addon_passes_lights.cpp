@@ -651,6 +651,7 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
                       [&](const ff7rt::lamps::Lamp& k) { return ff7rt::lamps::SameLight(k, l); }))
         continue;
       g_lamps_logged.push_back(l);
+      if (!g_lamp_log) continue;  // (counted for the window's "lamps seen" alone)
       double d = 0;
       for (int a = 0; a < 3; ++a) d += (l.position[a] - data.view_camera[a]) * (l.position[a] - data.view_camera[a]);
       char line[320];

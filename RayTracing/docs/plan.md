@@ -540,6 +540,33 @@ of 35 under GPU-based validation; the tests without glowing props print what R0'
 `pt_reference`'s lines that move from run to run, all within their spread but `probes_rr`'s stretch, 4.1-4.5% over
 R4's three runs against 3.7-3.75% over R0's two (its base pass compiled anew), the perf tests, `check_fast`.
 
+*R5 brief (session 112): the glow pass in order.* R4's pass costs +0.39 ms on the deck against its brief's +0.30,
+and 0.115 ms of it is incoherence (`docs/recon.md`, "Where the pass's time goes"): the walk's node loads, a lane at
+a node of its own (0.075), and rays to lights at random (0.04). Neighbours sharing their random numbers would buy it
+back but correlate their noise in blocks; R5 keeps each pixel's choices and changes the order its work is done in.
+`PathGlow` in groups of 16x16 pixels: each lane takes its own pixel's start, walks its first k steps and keys the
+pixel by the node reached (its path's bits); the group's pixels are sorted by that key in groupshared memory (a
+count, a prefix sum and a scatter, each pixel with its point, normal, start and random state); each lane then takes
+the pixel at its place in that order, walks on, draws the direction, keeps or drops the ray and traces it, so a
+wave walks one subtree's nodes and traces to lights that stand together. The cache's samples (`GlowsOverPi`) keep
+the whole walk. Checks: (1) the same picture: each pixel's random sequence is R4's, so `pt_glow` and the glow suite
+print R4's numbers within their run-to-run spread (`CLAUDE.md`), and a frame's glow pass differs from R4's by float
+rounding alone; (2) +0.30 ms or less on the deck, by turns with R4's kept executable (k chosen by timing: 3, 4, 5;
+a third phase that packs the kept rays into full waves only if it pays); (3) in the ship's hall, three runs an arm
+by turns: our GPU work over without the glow lights below R4's +0.54 ms; (4) the gate.
+*R5's result: not taken; R4's form stays.* Built as briefed (the walk's start, steps and the light's direction in
+pieces, `PathGlow` in groups of 16x16 with the walks sorted in groupshared), timed by turns on the deck against R4's
+kept executable, two rounds each, by the frame's time with the glow lights (the time without them moved by up to
+0.1 ms between runs of one build): R4 3.64-3.67 ms; sorted by the path's first 3, 4 or 5 steps 3.70-3.74 (+0.05 to
++0.08). Taken apart: the phases in the lane's own order 3.75 (the groups, the groupshared copy of each walk and the
+two barriers cost 0.10), packed but not sorted 3.75, sorted by four steps 3.68-3.71: the order bought back
+0.04-0.07 of the 0.115 that order could, so even all of it would only have met R4. What R4's walk is bound by: two
+more scattered 16-byte loads a step (+50% of its loads) cost 0.011 ms (3.668 against 3.657 over three rounds), so
+not the loads' throughput but their chain, each step's loads waiting on the step before (smaller nodes would save
+about as little). Not pursued, each estimated at 0.03-0.05 ms of the 0.39 (in the ship's hall a fifth of a percent
+of the frame): a tree of four children a node (half the steps), the tree's top levels in groupshared (a
+breadth-first layout and a copy in every group). The pass's cost stands as measured.
+
 **Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK. Before it: the
 lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each
 frame, where build 46 leaves it in system memory (session 80: a crowd of lamps 3 ms slower there).

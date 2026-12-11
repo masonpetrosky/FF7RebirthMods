@@ -463,7 +463,8 @@ def main():
     if args.watch and not (os.path.exists(SAMPLER) and os.path.exists(XPERF)):
         sys.exit(f"--watch needs {SAMPLER} (build.ps1 cpu_sampler) and {XPERF}")
     plan = [(name, changes, k) for k in range(args.first, args.first + args.runs) for name, changes in arms]
-    print(f"{len(plan)} runs, about {len(plan) * 3} minutes: " + " ".join(f"{name}-{k}" for name, _, k in plan))
+    minutes = len(plan) * (6 if args.watch else 3)  # (--watch: xperf and the sampler's files take 3 minutes more a run)
+    print(f"{len(plan)} runs, about {minutes} minutes: " + " ".join(f"{name}-{k}" for name, _, k in plan))
     if args.dry_run:
         for name, changes in arms:
             print(f"  {name}: {changes or 'as installed'}")
