@@ -352,7 +352,7 @@ bool CaptureSetToggle(const std::string& name, int value) {
   } else if (name == "path_indirect") {
     g_path_indirect = value != 0;
   } else if (name == "pt_debug") {
-    g_pt_debug = static_cast<uint32_t>(std::clamp(value, 0, 65535));
+    g_pt_debug = static_cast<uint32_t>(std::clamp(value, 0, 2097151));
   } else if (name == "sss_guide") {
     g_sss_guide = value != 0;
   } else if (name == "cut") {

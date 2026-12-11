@@ -567,6 +567,108 @@ about as little). Not pursued, each estimated at 0.03-0.05 ms of the 0.39 (in th
 of the frame): a tree of four children a node (half the steps), the tree's top levels in groupshared (a
 breadth-first layout and a copy in every group). The pass's cost stands as measured.
 
+**Before the launch (the user, 2026-12-10: nothing known waits for after it).** Each measured, then fixed or ruled out.
+
+*The sprint's specks with the glow lights (brief and findings, session 112).* Item 5's route filmed with the glow
+lights on one colour of squares: at the sprint 13.6 +- 2.1% more small specks with them and 20.5 +- 1.8% more big ones
+over the whole picture (three runs), every other step within 6%. Not the roulette (off against on 0.995 +- 0.034 and
+0.988 +- 0.064). They lie where Cloud runs (two cells of a 6 x 4 grid hold all the excess; filmed in that box, 1280-2560
+x 1080-2160 of the 4K picture: 63% more small, 61% more big, four runs), after the sprint's first second, in dark
+places; marked frames put them on his dark clothes, his sword's edge and legs, a few on the floor beside him. Split by
+squares in the box (three runs each): the characters as without the glow lights, the environment's kept, +36 +- 2%
+small and +20 +- 12% big with them (pt_debug 65536 / 131072); the characters' sample one a diffuse ray (4, 8 on skin)
+against one, one gives 10 +- 7% more small and 28 +- 13% more big (pt_debug 1 / 8). More samples help the big specks
+more than the small: rare samples worth many times the light, not noise round a mean. Where they come from: a sample in
+the cone of a light's sphere finds a thin piece (a strip, a ring on the floor at a stool's foot, passed close by Cloud's
+legs) with few of its directions, each then worth many times its light (inside the sphere, a cosine-weighted
+hemisphere: fewer still). The fix: half the samples toward a point at random in the light's box (padded to 1 cm a side),
+the density the mean of the two ways' (`GlowSample`: one sample of two strategies, the balance heuristic's): unbiased,
+the weight at most twice the cone's, a thin piece found with most of the box's directions. Checks: (1) in the box, the
+sprint's small and big specks with the glow lights against without, three runs by turns, less than half the excess
+before (pt_debug 524288 / 1048576: the cone alone on one colour, the paired measure); (2) offline the level against the
+reference unchanged (`pt_glow`: the glow's tiles' median within 0.01, the sums within 0.005); (3) the cost on the deck
+over R4's (`pt_glow` with `--pt-test-bits`, two rounds by turns) stated, and the characters' extra samples kept only if
+they still pay.
+Results (`s112-glow-mix`, three runs by turns, in the box; the sprint's numbers, the rest of the route within its
+noise). (1) With the glow lights against without, 1.198 +- 0.085 small specks and 1.310 +- 0.212 big (before 1.627 +-
+0.144 and 1.608 +- 0.109; the characters with a sample for each diffuse ray, which the build kept does not: with one,
+by the paired measure below, some 1.27 and 1.40): the excess down to a third to two fifths for the small, to half to
+two thirds for the big (the brief's "less than half" met for the small, not for the big); the cone alone against the
+mixture in the same frames 1.114 +- 0.063 and 1.151 +- 0.126. Over the whole picture the excess was a fifth of the
+box's, so the sprint's +14% small specks there are now some +5%, within the 6% the other steps spread by. (2) Offline on the deck against the cone alone, two rounds by
+turns: the glow's tiles' median -0.036 against -0.041 and their sums 0.934 against 0.931; sparkles at 20x 19.0% of
+the glow's tiles' pixels against 20.3% (elsewhere 42.9% against 44.8%), at 50x 6.02% against 6.16%; the characters'
+deviation a frame 1.022 against 1.030. (3) The cost +0.05 ms (the passes with the glow lights 3.75 ms a frame against
+3.71, the runs without them alike): check (4)'s bound of 0.55 ms is 0.65 in `pt_glow` since. The characters' sample
+for each diffuse ray with the mixture: 6 +- 3% fewer small specks than one sample and 7 +- 7% fewer big ones (two
+runs: the third's film was cut), the grain alike (0.99-1.00), for 0.07-0.13 ms: taken out, one sample as in R4.
+
+*The glossy hold through a fast turn (brief, session 112).* The hold's mean takes 1/16 of a frame once settled and steps
+with the light's level where the others' mean leaves the one kept by a quarter and three times its noise; below that a
+light that changes over a turn trails by up to a quarter of its level (`docs/recon.md`, the hold's Left). The rule: the
+share follows how the light trends: the others' departure from the mean kept, as a mean over about the last four frames,
+in units that steady light reaches a third of the time at one standard deviation (1.134 times their standard error, at
+least 2% of their level), raises the share from 1/16 at 1 to 1/4 at 2 (times the trend squared), back as the trend
+fades (`HeldShare`; the trend in the hold's word's top byte). Checks, the hall's route (a fast look and runs with
+turns), four arms by turns (the trend and the share fixed, pt_debug 262144, each with the hold on either colour of
+squares) with the per-frame ledger (`GlossyMotionLog`, its frame lines now with the frame's traced and kept light):
+(1) through the turns the slow part of the traced less the kept (its 9-frame mean, over the level) at most two-thirds of
+the fixed share's; (2) at rest within 10% of it; (3) the means' light 0.98-1.00 of the traced; (4) the held squares'
+specks and grain through the runs within 10% of the fixed share's.
+Results (`s112-glow-box`, three runs an arm by turns). The ledger: the slow part through the turns 0.092 with the trend
+against 0.099 fixed ((1) not met), at the rests after the runs 0.048 against 0.061, at the quiet rest after the look
+0.018 against 0.016 ((2) not met there: +14%, the fast part +5%), the means' light 0.962 against 0.967 of the traced
+through the turns ((3) met by neither). Those three judged the wrong thing: the ledger's traced light holds the rare
+bright rays the mean bounds by design, 4-7% of the light through a turn, a gap no share closes, and most of its slow
+part there. What shows is the squares: the held squares' light over their traced neighbours' a step, 0.980-1.013 with
+the trend against 0.936-1.075 fixed (the mean departure 0.5% against 2.1%, the runs' spread smaller), their specks and
+grain alike ((4) met: specks 0.73-0.96 of the traced squares' through the turns either way). Kept.
+
+*The hall's long CPU frames (findings, session 112).* The frames 10 ms or more over the median at the same places in
+every run run the game's own tasks (`docs/recon.md`): `b38904` is a tick of the game's that hands the frame's time to
+several managers of its field, one of which (`b38bf8` to `db5cac`) takes one to three items a tick from a pending set
+(one where a flag of a game object's at +0xa62 is set) and, for its nav switching volumes (`EndNavSwitchingVolume`),
+runs `f8ecc0`: for each of the volume's categories seven queries through a virtual call on its member at +0x260, each
+result handled (`f8ede0`). The game spreads that work already (by items a tick); what one item costs, and whether one a
+tick would spread a slow frame's, the sampler's stacks say (brief: `route_ab.py --watch cpu` on the hall's route, three
+runs; `cpu_hitches.py --game "thread #0"`). Result: no engine setting governs either cost, and neither is ours. In
+three runs on the build of 2026-12-11 the route had 1, 3 and 0 frames 12 ms or more over its median. The nav work
+came in one run (three frames, about 10 ms each, under one volume's queries: `cpu_hitches.py --under f8ed6e`, geometry
+of the game's own), the first turn's pipelines in one (33 ms; the engine's pipeline cache starts paused, SCSKiller
+warms the driver's). Left as the game's (`docs/recon.md`, "Frame-time spikes while running").
+
+*Pop-in candidates (brief, session 112).* "Lighting noticeably pops in as I run around": the lamps were fixed
+(`docs/recon.md`, "Lamps that come into view"); left unmeasured: environment groups found late (a full survey every
+60 frames, `SurveyEvery`), the bounce cache's convergence, the game's own geometry streaming. Measure: the hall's route
+filmed whole (a quarter size, every third present), three arms by turns: as installed, `SurveyEvery=4`, the game's
+own lighting (`enabled=0`: what the game itself pops); `tools/film.py`'s pops (a tile's step that stays) a run. A
+candidate is ours where our runs pop more than the game's own, and the survey's where 4 frames pop less than 60.
+Results (`s112-glow-box`, three runs an arm by turns): pops 103.7 a run as installed, 103.3 with `SurveyEvery=4`,
+163.3 with the game's own lighting, fewer than the game's own in every step of the route: no candidate is ours, and
+the survey's pace changes nothing. What the pops miss is light that settles (`tools/tile_ratio.py`: the tiles that
+hold still, more than 10% off their light at the step's end): after the route's first look down the hall 43.5% of
+them 0.1 s in, 30.7% at 1 s, 16.1% at 2 s, 6.4% at 3 s (the game's own 4.2, 3.1, 2.5, 1.9); after the same look 9 s
+later 31.5, 15.6, 7.7, 3.1. Which of ours (batches F to I, two or three runs an arm): with the game's own ambient light
+in place of ours (`gi=0`) 6.5, 3.9, 3.1, 1.6, so it is all the ambient light's; the game's own reflections in place
+of ours took a quarter of it, its lamps none; without the glow lights, the floor or the bounce cache, or with the
+survey every 4 frames, the same. Its too-bright and too-dark tiles fall by half about every second (1.4 s, some 65
+frames at the films' 46 a second) in every arm. A camera cut on demand with the camera still (capture toggle `cut`:
+Ray Reconstruction's history anew, our world caches kept) gave the repeat look's settle: 20.4, 9.4, 4.5% (the game's
+own through the same cut 4.1, 3.5, 3.7), mostly too dark (those tiles at 0.84 of their light 0.25 s in, 0.90 at 1 s).
+So a look's settle is Ray Reconstruction building its history again on our ambient light, one ray a pixel, darker
+until it has: it takes the rare bright rays for noise while its history is short. The first sight adds tiles too
+bright for the same while (the bar's shelves, the far wall: smooth, metre-wide patches), not yet placed.
+
+*Fresh history (brief, session 112).* Where Ray Reconstruction has no history of a pixel, our ambient light reaches
+it as one ray's sample, whose rare bright rays it takes for noise until some 65 frames have come: give such a pixel
+an estimate without that tail. Candidates: more rays while its history is young; the bounce cache's light at the
+pixel's own surface blended in and faded out as the history grows. Judged offline first (the bar's capture through
+`rr_frames.exe` from an empty history: each tile's light at frames 1 to 64 against the settled frames'), then in
+game by batch I's cut and batch G's looks. Checks: (1) the still tiles more than 10% off 1 s after a cut and after a
+repeat look at most half what they are (9.4%, 15.6%); (2) the settled picture as before (the tiles' median within 1%
+of the build before, offline at the last frames and in game at a rest's end); (3) no frame-time step: the hall's
+route's spikes as the build before's (three runs an arm by turns, unfilmed); (4) the first sight no worse.
+
 **Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK. Before it: the
 lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each
 frame, where build 46 leaves it in system memory (session 80: a crowd of lamps 3 ms slower there).

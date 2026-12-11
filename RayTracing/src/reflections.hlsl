@@ -974,7 +974,13 @@ static const float kHeldTail = 8;             // the rare bright rays: a ray cou
                                               // kept, times the square root of the rays in that mean,
 static const float kHeldPass = 0.005;         // and this share of itself past that (a light that comes on)
 static const float kHeldTrimFrom = 8;         // (the others' mean: where there are this many neighbours to go by)
-static const float kHeldShare = 1.0 / 16;     // a frame's share of the mean kept, once it holds 16 frames
+static const float kHeldShare = 1.0 / 16;     // a frame's share of the mean kept, once it holds 16 frames,
+static const float kHeldShareFast = 1.0 / 4;  // and up to this where its light trends (HeldShare):
+static const float kHeldTrendShare = 1.0 / 4; // the trend, a mean over the last frames (about four) of the others'
+static const float kHeldTrendSure = 1.134;    // departure from the one kept, in units of this many times their
+static const float kHeldTrendLeast = 0.02;    // standard error (at least this share of their level): steady light
+static const float kHeldTrendMost = 4;        // gives it a third of one at one standard deviation; one frame counts up
+static const float kHeldTrendScale = 32;      // to 4 units (in the hold's word: its top byte, signed, x 32)
 static const float kHeldSkyMax = 4.0;         // the most of the sky's share (a sample's weight) a mean keeps
 static const float kHeldChange = 0.25;        // the light's level changed: the others' mean differs from the one kept
 static const float kHeldChangeNoise = 3;      // by this share of it, and by this many times its own noise
@@ -990,8 +996,8 @@ static const uint kHeldSquares = 30;          // the paired test's squares acros
 // one kept (below 0: none to go by). `scale`, `rise`, `moved`: the step the mean kept takes with the light's level
 // before this frame goes in (below): times `scale` plus `rise`; the others' mean kept plus `moved`.
 bool HeldMean(uint2 offset, uint frame, int reach, int step, float kept, float kept_others, float frame_share,
-              out float3 mean, out float sky_share, out float others, out float moved, out float scale,
-              out float3 rise) {
+              out float3 mean, out float sky_share, out float others, out float others_noise, out float moved,
+              out float scale, out float3 rise) {
   const int2 rect = int2(RectSize()), rect_min = int2(ViewRows[FF7RT_ROW_RECT_MIN].xy);
   const int2 pixel = rect_min + int2(offset);
   const float3 surface = SurfaceAt(pixel, Depth.Load(int3(pixel, 0)));
@@ -1033,6 +1039,7 @@ bool HeldMean(uint2 offset, uint frame, int reach, int step, float kept, float k
   mean = 0;
   sky_share = 0;
   others = -1;
+  others_noise = 0;
   moved = 0;
   scale = 1;
   rise = 0;
@@ -1040,7 +1047,7 @@ bool HeldMean(uint2 offset, uint frame, int reach, int step, float kept, float k
   sky_share = sky / n;
   const float3 rest = max(sum - top0 - top1 - top2, 0);
   const float level_others = n >= kHeldTrimFrom ? Luminance(rest) / (n - 3) : -1;
-  float others_noise = 0;  // the standard error of the others' mean, from their spread
+  // others_noise: the standard error of the others' mean, from their spread
   if (n >= kHeldStepFrom) {
     others = level_others;
     const float spread = max((squares - l0 * l0 - l1 * l1 - l2 * l2) / (n - 3) - others * others, 0);
@@ -1125,6 +1132,16 @@ void CountLight(bool known, float traced, float before, float after) {
   }
 }
 
+// A frame's share of the mean kept with `frames` in it: their plain mean while it holds fewer than 1 / kHeldShare,
+// then kHeldShare; where its light trends, more, up to kHeldShareFast (`trend`, the others' departure from the mean
+// kept over the last frames: 1 at the level noise alone reaches a third of the time; the share x trend squared). A
+// mean of 16 frames trails a light that changes within them: through a fast turn the blade's reflection came a
+// quarter second late (session 111's paired squares film), the level's step above taking a departure of a quarter.
+float HeldShare(uint frames, float trend) {
+  const float t = abs(trend);
+  return max(1.0 / (frames + 1), min(kHeldShareFast, kHeldShare * max(t * t, 1.0)));
+}
+
 [numthreads(8, 8, 1)] void ReflectHold(uint3 id : SV_DispatchThreadID) {
   const uint2 rect = RectSize();
   if (any(id.xy >= rect) || !Worked()) return;
@@ -1138,6 +1155,7 @@ void CountLight(bool known, float traced, float before, float after) {
   }
   const uint test = (rays_and_frame >> 12) & 3u;  // Settings::held_test's squares
   const bool follows = (rays_and_frame & 0x800u) == 0;  // (its bit 2: the level's step off)
+  const bool trends = (rays_and_frame & 0x400u) == 0;   // (its bit 3: the share fixed, as before session 112)
   SurfaceRays s;
   float roughness, nov;
   float3 v;
@@ -1152,7 +1170,7 @@ void CountLight(bool known, float traced, float before, float after) {
   // it: R, and in the last 16 bits the frames in it and the sky's share), and this frame's neighbours into it: their
   // plain mean while it holds fewer than 1 / kHeldShare frames.
   float3 held = 0;
-  float held_sky = 0, held_others = 0;
+  float held_sky = 0, held_others = 0, trend = 0;
   uint frames = 0, others_frames = 0;
   if (last_fresh) {
     const uint3 k3 = WorkBuf.Load3(HeldAt(write ^ 1u) + last_index * 12);
@@ -1161,15 +1179,24 @@ void CountLight(bool known, float traced, float before, float after) {
     frames = k3.y >> 24;
     held_others = f16tof32(k3.z);
     others_frames = (k3.z >> 16) & 0xFFu;
+    trend = trends ? float(int(k3.z) >> 24) / kHeldTrendScale : 0;
   }
   float3 now, rise;
-  float now_sky, now_others, moved, scale;
+  float now_sky, now_others, others_noise, moved, scale;
   const float before = frames > 0 ? Luminance(held) : -1;
   const bool settled = frames >= kHeldSettled;
-  const float share = max(kHeldShare, 1.0 / (frames + 1));
+  const float share = HeldShare(frames, trend);
+  const bool kept_others = settled && others_frames >= kHeldSettled;
   if (HeldMean(id.xy, frame, settled ? kHeldSettledReach : kHeldReach, settled ? 2 : 1, before,
-               follows && settled && others_frames >= kHeldSettled ? held_others : -1, share, now, now_sky,
-               now_others, moved, scale, rise)) {
+               follows && kept_others ? held_others : -1, share, now, now_sky, now_others, others_noise, moved,
+               scale, rise)) {
+    // The trend, from this frame's others against the mean of them kept (for the next frame's share).
+    if (trends && kept_others && now_others >= 0 && held_others > 0) {
+      const float sure = max(kHeldTrendSure * others_noise, kHeldTrendLeast * held_others);
+      trend = lerp(trend, clamp((now_others - held_others) / sure, -kHeldTrendMost, kHeldTrendMost), kHeldTrendShare);
+    } else {
+      trend = 0;
+    }
     held = lerp(held * scale + rise, now, share);
     held_sky = lerp(held_sky, now_sky, share);
     frames = min(frames + 1, 255u);
@@ -1187,7 +1214,8 @@ void CountLight(bool known, float traced, float before, float after) {
                  uint3(f32tof16(min(held.r, 60000)) | (f32tof16(min(held.g, 60000)) << 16),
                        f32tof16(min(held.b, 60000)) | (uint(round(saturate(held_sky / kHeldSkyMax) * 255)) << 16) |
                            (frames << 24),
-                       f32tof16(clamp(held_others, 0, 60000)) | (others_frames << 16)));
+                       f32tof16(clamp(held_others, 0, 60000)) | (others_frames << 16) |
+                           (uint(clamp(int(round(trend * kHeldTrendScale)), -128, 127)) << 24)));
   const uint2 s2 = WorkBuf.Load2(TracedAt() + idx * 8);
   const float3 traced = float3(f16tof32(s2.x), f16tof32(s2.x >> 16), f16tof32(s2.y));
   const float w = f16tof32(s2.y >> 16);

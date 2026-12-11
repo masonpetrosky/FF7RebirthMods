@@ -332,14 +332,24 @@ std::string DescribeMotion(const MotionCounts& m) {
     if (b * kMotionBinPixels >= 3.0f) from_moving += m.bins[b];
   }
   const double share = pixels > 0 ? 1.0 / pixels : 0;
-  char line[400];
+  // The hold's light this frame (LightSums' line sums 64 of them): its pixels' traced light and the means kept.
+  uint64_t lit = 0, traced = 0;
+  for (uint32_t b = 0; b < kLightBins; ++b) {
+    lit += m.traced[b].pixels;
+    traced += m.traced[b].light;
+  }
+  const double per_lit = lit > 0 ? 1.0 / 1024.0 / static_cast<double>(lit) : 0;
+  char line[480];
   snprintf(
       line, sizeof(line),
       "Glossy motion, frame %u: %llu pixels (%u without the last view); own motion p10 %s, p50 %s, p90 %s, p99 %s, "
-      "max %s px; %.1f%% from 1.5 px, %.1f%% from 3; held form %.3f on average, %.1f%% at 0.5 or more.",
+      "max %s px; %.1f%% from 1.5 px, %.1f%% from 3; held form %.3f on average, %.1f%% at 0.5 or more; light of %llu: "
+      "traced %.5f, kept %.5f.",
       m.frame, static_cast<unsigned long long>(pixels), m.unkept, at(0.1).c_str(), at(0.5).c_str(), at(0.9).c_str(),
       at(0.99).c_str(), at(1.0).c_str(), 100.0 * from_still / std::max<uint64_t>(n, 1),
-      100.0 * from_moving / std::max<uint64_t>(n, 1), m.held_sum / 256.0 * share, 100.0 * m.held * share);
+      100.0 * from_moving / std::max<uint64_t>(n, 1), m.held_sum / 256.0 * share, 100.0 * m.held * share,
+      static_cast<unsigned long long>(lit), static_cast<double>(traced) * per_lit,
+      static_cast<double>(m.kept_light) * per_lit);
   return line;
 }
 
@@ -557,7 +567,7 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
       h.b = {};
       h.samples_pitch = Pack(settings);
       h.rays = (std::min(settings.glossy_form, 3u) << 14) | ((settings.held_test & 3u) << 12) |
-               ((settings.held_test & 4u) << 9);
+               ((settings.held_test & 4u) << 9) | ((settings.held_test & 8u) << 7);
       probes::RecordWithProbes(list, h, g_hold, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
       compute::UavBarrier(list);
       CopyMotion(list, buf);

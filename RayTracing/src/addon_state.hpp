@@ -360,8 +360,8 @@ inline std::atomic<uint32_t> g_rr_diag{0};
 // Which of the RR form's two passes g_rr_diag acts in (tests, CaptureSequence toggle diag_pass): 0 both, 1 the
 // environment's alone (PixelLight), 2 the characters' alone (PixelLightExtra); the hair sparkles of 2026-12-06.
 inline std::atomic<uint32_t> g_rr_diag_pass{0};
-// Path tracing's test switches (tests, CaptureSequence toggle pt_debug=0..65535; 0 in play), each a sum of:
-//   2     no traced light on characters' diffuse (path_indirect.hlsl, which sees all 16 bits)
+// Path tracing's test switches (tests, CaptureSequence toggle pt_debug=0..2097151; 0 in play), each a sum of:
+//   2     no traced light on characters' diffuse (path_indirect.hlsl, which sees the low 16 bits)
 //   4     a glossy ray's hit is a diffuse surface alone, as the hits of the tests' reference are: no reflection off a
 //         metal on from it, none of a metal's colour in what it gives back (probes_common.hlsli, GatherRayDirectSpec)
 //   16    eight diffuse rays on characters (path_indirect.hlsl)
@@ -379,6 +379,13 @@ inline std::atomic<uint32_t> g_rr_diag_pass{0};
 //   4096, 8192  the characters' glossy hold shown on one colour of squares only, or on the other (reflections.hlsl,
 //         ReflectHold, Settings::held_test): both forms in every frame of a film, for tools/film.py --squares
 //   16384 the hold's mean does not step with the light's level (the same)
+//   65536, 131072  the characters as without the glow lights on one colour of squares only, the even ones or the
+//         odd, the environment's kept (path_indirect.hlsl, PathIndirectChar; probes.cpp passes these two bits on)
+//   262144 the hold's share of a frame fixed as before session 112, not raised where the light trends
+//         (reflections.hlsl, HeldShare; Settings::held_test's bit 3)
+//   524288, 1048576  the glow lights' samples by the cone of a light's sphere alone, as before session 112, on one
+//         colour of squares only, the even ones or the odd; both bits, everywhere (glow_lights.hlsli, GlowSample; the
+//         bounce cache's samples take the box's way too whatever the bits)
 inline std::atomic<uint32_t> g_pt_debug{0};
 // A camera cut on demand (tests, CaptureSequence toggle cut=N: at the N-th present after the step began, so with
 // N = the step's settle + 4 the step's fifth frame is the first after the cut): that frame's lamps start without

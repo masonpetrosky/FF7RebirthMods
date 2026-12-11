@@ -714,7 +714,8 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
   if (skip_rays) {
     settings.held = true;
     settings.glossy_form = static_cast<uint32_t>(g_rr_glossy_form.load(std::memory_order_relaxed));
-    settings.held_test = (g_pt_debug.load(std::memory_order_relaxed) >> 12) & 7u;
+    const uint32_t pt_debug = g_pt_debug.load(std::memory_order_relaxed);
+    settings.held_test = ((pt_debug >> 12) & 7u) | (((pt_debug >> 18) & 1u) << 3);
   }
   g_manager.BeginPassTiming(
       list, &data.work, skip_rays ? ff7rt::capture::Manager::kReflectResolve : ff7rt::capture::Manager::kReflectRays);

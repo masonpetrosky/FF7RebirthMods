@@ -767,6 +767,12 @@ The user's note: "Some sparkly noise on Cloud's sword."
   squares to show it, only a softer, later reflection. The lever is a shorter mean where the light changes fast
   (kHeldShare), at the price of the patches that 16 frames average away (0.028 of the light in patches with the
   neighbours alone, 0.006 with the frames too).
+- **Session 112: the share by the light's trend** (`HeldShare`): the neighbours' departure from the mean of them kept,
+  over about the last four frames and in units of their noise, raises a frame's share from 1/16 to as much as 1/4.
+  The hall's route (three runs an arm, the hold on either colour of squares): the held squares' light over the traced
+  ones' 0.980-1.013 a step against 0.936-1.075 with the share fixed, specks and grain alike. The ledger's slow part
+  through a turn barely moved (0.092 against 0.099): most of it is the rare bright rays the mean bounds, which the
+  ledger's traced light holds and the mean is meant to leave out.
 
 ## Lamps that come into view (2026-12-09)
 
@@ -840,6 +846,22 @@ kept from one start to the next (`../common/dxc.hpp`, `KeepAnswers`: `FF7Rebirth
 searched 0-5 names, at most 0.07-0.09 ms of our callbacks in a present against 7.6-16.4 ms. Frame times alike within
 the runs' spread (median 19.45 ms both; stalls of 10 ms or more 0-23 ms a run kept, 18-65 fresh, three runs against
 five: not told apart).
+What the game's four functions are (session 112: `ff7rebirth_.exe` read with capstone, the sampler's stacks with
+`../tools/cpu_hitches.py --under RVA`). They are one chain on the game thread: a tick of the game's (`b38904`) hands the
+frame's time to managers of its field; one (`b38bf8`, returning at 0xb38974, to `db5cac`) takes one to three items a
+tick from a pending set (three, one where a flag at +0xa62 of a game object is set), looks up
+`EndNavSwitchingVolume`, `EndFieldActionNavLinkActor` and `EndEnvironmentStaticMeshActor` ("/Script/EndGame"), and
+for a nav switching volume runs `f8ecc0` (returning at 0xdb5f76): for each of the volume's categories (a byte array)
+seven queries through a virtual call (returning at 0xf8ed6e) into an array, each result handled. Below the query, the
+time is a loop-heavy chain without strings (`f8fac8`, `f8fe94`, `f8ff74`, `f9024c`, then `bd61dc` at 0xbd6648 with
+`bd7b3c` and `bda51c`, the last with 18 loops and two callbacks): geometry of the game's own, not Detour's navmesh
+tiles (no 'DNAV'). No engine setting governs it: the game counts items a tick, not time. Three runs of the hall's route
+on the build of 2026-12-11 (`../tools/route_ab.py --watch cpu`): frames 12 ms or more over the median 1, 3 and 0 a
+run (8 ms or more: 4, 5, 2); the nav work in one run, three frames of 17-21 ms of the game's own work on its game
+thread (4.6 ms in an ordinary frame); the first turn's pipelines in one, a frame of 33 ms (the game's pipelines through
+ReShade to the driver 6.9 ms, the game thread asleep in the driver's disk cache). The engine's pipeline cache is on and
+starts paused (`r.ShaderPipelineCache.StartupMode=0`: the game resumes it), and SCSKiller warms the driver's cache from
+its recording: nothing of ours or of the engine's settings to change. Left as the game's.
 
 ## The bake's extra light indoors (2026-12-09, capture 9367)
 
@@ -937,6 +959,17 @@ save. A random sequence shared by neighbours correlates their noise in blocks, w
 for detail. Order instead (R5, `docs/plan.md`: a 16x16 group's walks sorted in groupshared by the path's first steps)
 bought back 0.04-0.07 ms, and its groups, copies and barriers cost 0.10. The walk is bound by its chain of loads, each
 step's waiting on the step before, not by their number: two more scattered 16-byte loads a step cost 0.011 ms.
+
+Thin pieces (session 112, the ship's hall, films in turns with the glow lights on one colour of squares,
+`docs/plan.md`'s "Before the launch"). A direction in the cone of a light's sphere (from inside the sphere, the
+cosine hemisphere round the normal) meets a thin piece (a strip, the ring at a stool's foot) with few of its
+directions, each then worth many times the light: on Cloud's sprint past the stools his part of the picture had 63%
+more small specks and 61% more big ones with the glow lights than without (four runs), about two thirds of the small
+ones' excess and half of the big ones' his own (the characters' glow lights off on one colour of squares). A sample of two ways, half toward a point at random
+in the light's box (padded to 1 cm a side) and half as before, weighted by the mean of their densities (`GlowSample`:
+the weight at most twice the cone's), brought that to 20% and 31% (three runs), the level unchanged on the deck, for
+0.05 ms. A sample for each of the characters' diffuse rays had cut their part of it (28% fewer big specks with the
+cone alone); with the two ways it cut 7 +- 7%, and was taken out.
 
 9367's camera stands at -1947 1531 848 (world cm, minus `View_PreViewTranslation`): 25 m from the save's place in the
 ship's hall (-1433 4009 376, from the lamps the add-on logs and their distances to the camera, 1.1 m RMS) and 4.7 m

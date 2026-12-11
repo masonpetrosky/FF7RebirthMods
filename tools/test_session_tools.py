@@ -93,13 +93,16 @@ def test_whose_game(root):
     game.steam_log = lambda: log
     game.MARKER = os.path.join(root, "build", "game_session.json")
     first, second = at("18:43:31") + 0.4, at("18:44:32") + 0.2  # this script's two requests
+    steam_began = at("18:00:00")  # the running Steam began before every launch of the cases but where one says
 
-    def state(lines, marker, running):
-        """Steam's log, the marker and the running game's processes (number -> when it began) for one case."""
+    def state(lines, marker, running, steam=steam_began):
+        """Steam's log, the marker, the running game's processes (number -> when it began) and when the running
+        Steam began (None: none runs) for one case."""
         open(log, "w", encoding="utf-8").write("\n".join(lines) + "\n")
         game.write_marker(marker)
         game.game_pids = lambda: sorted(running)
         game.process_created = running.get
+        game.steam_started = lambda: steam
 
     # While Steam stands at the install script: under way for the first request, and for a marker with both; the
     # second request alone has no launch (the marker keeps a day's requests, so the first is never missing).
@@ -109,6 +112,31 @@ def test_whose_game(root):
     assert both is not None and both["asked"] == at("18:43:31"), both
     assert game.under_way({"asked": [second]}) is None and game.under_way({}) is None
     assert not game.ours()
+    # A launch Steam left unfinished before it restarted, or with no Steam running, is gone; a finished one stays.
+    state(QUICK + SLOW_HELD, {"asked": [at("18:32:21"), first]}, {}, steam=at("18:44:00"))
+    assert game.under_way(game.read_marker()) is None
+    assert [launch["action"] for launch in game.launches_asked(game.read_marker())] == ["107"]
+    state(QUICK + SLOW_HELD, {"asked": [first]}, {}, steam=None)
+    assert game.under_way(game.read_marker()) is None
+    # Steam holds a launch for a person's answer (2026-12-11: its cloud sync failed 20 s into the launch): said once
+    # it has stood HELD_AFTER; a launch that goes on passes such a line within its second (CreatingProcess "").
+    cloud = [
+        '[2026-12-09 18:50:00] ExecuteSteamURL: "steam://rungameid/2909400"',
+        *launch_lines([("18:50:00", "CheckShaderDepotManifest"), ("18:50:01", "SynchronizingCloud")], 109),
+        "[2026-12-09 18:50:21] GameAction [AppID 2909400, ActionID 109] : LaunchApp waiting for user response to "
+        'SynchronizingCloud "syncfailed"',
+    ]
+    state(QUICK + cloud, {"asked": [at("18:50:00") + 0.3]}, {})
+    held = game.under_way(game.read_marker())
+    assert held is not None and held["waiting"] == 'SynchronizingCloud "syncfailed"', held
+    assert held["moved"] == at("18:50:21") and held["task"] == "SynchronizingCloud", held
+    assert not game.held_for_answer(held, at("18:50:25")) and game.held_for_answer(held, at("18:50:31"))
+    note = game.held_note(held)
+    assert 'at 18:50:00 for a person\'s answer to SynchronizingCloud "syncfailed" (since 18:50:21)' in note, note
+    state(QUICK + SLOW_HELD + SLOW_DONE[:3], {"asked": [first]}, {})
+    passing = game.under_way(game.read_marker())
+    assert passing is not None and passing["waiting"] == 'CreatingProcess ""', passing
+    assert not game.held_for_answer(passing, at("18:45:37")) and not game.held_for_answer(None)
     # A launch that is done is not under way.
     state(QUICK + SLOW_HELD + SLOW_DONE, {"asked": [first, second]}, {5940: at("18:45:36") + 0.3})
     assert game.under_way(game.read_marker()) is None

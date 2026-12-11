@@ -831,9 +831,10 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   const uint32_t ek = emissive_k >= 63u ? 31u : std::min(emissive_k, 30u);
   p.rays = 1u | ((quality & 3u) << 4) | (ek << 8) | (sky_to_composite ? 0x2000u : 0u) | (emissive ? 0x4000u : 0u) |
            (with_floor ? 0x8000u : 0u);
-  // The low 16: the add-on's g_pt_debug; bits 16-17: the subsurface pixels' rays (PathIndirectChar).
-  p.samples_pitch =
-      (contact ? 0x4000000u : 0u) | (SubsurfaceRaysShift(since_cut, quality, test_bits) << 16) | (test_bits & 0xFFFFu);
+  // The low 16: the add-on's g_pt_debug; bits 16-17: the subsurface pixels' rays (PathIndirectChar); bits 18-22:
+  // g_pt_debug's bits 16-20.
+  p.samples_pitch = (contact ? 0x4000000u : 0u) | (SubsurfaceRaysShift(since_cut, quality, test_bits) << 16) |
+                    (test_bits & 0xFFFFu) | (((test_bits >> 16) & 0x1Fu) << 18);
   Bind(list, p, g_constants_last, reflect_buffer, g_floor->GetGPUVirtualAddress());
   list->SetPipelineState(g_pixel_begin);
   list->Dispatch(1, 1, 1);

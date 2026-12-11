@@ -19,7 +19,10 @@ film.py FOLDER STEP --squares even|odd [--range | --during] [--speck 0.05] [--sq
                                           hold shown on the even squares only, 8192: on the odd): the sparkle and
                                           grain in the traced squares less those in the held ones (see below); the
                                           glow lights' (pt_debug=32: on the even squares, 32768: on the odd) the same
-                                          way, "held" the squares with them
+                                          way, "held" the squares with them; the characters' glow lights
+                                          (pt_debug=65536: off on the even squares, 131072: on the odd), "held" the
+                                          squares without them; the glow samples by the cone alone (pt_debug=524288:
+                                          on the even squares, 1048576: on the odd), "held" the squares with it
 film.py FOLDER STEP --held-part ROUTE.json:N:FROM-TO:WHITE_FROM-WHITE_TO [--white 0.6] [--speck 0.05]
                                           the sparkle and the grain on a part that sways (a blade as its bearer
                                           runs), in the frames FROM to TO seconds into route step N, by the outlines
@@ -121,7 +124,8 @@ def seconds_of(clock):
     return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
 
 
-def pops(meta, raw, frame_bytes, times, min_tiles):
+def find_pops(meta, raw, frame_bytes, min_tiles):
+    """The film's pops: (frame, tiles, of them brighter, mean step in PQ, box x0 y0 x1 y1 in the film's pixels)."""
     n = meta["count"]
     th, tw = meta["height"] // TILE, meta["width"] // TILE
     tiles = np.zeros((n, th, tw), np.float32)
@@ -154,6 +158,12 @@ def pops(meta, raw, frame_bytes, times, min_tiles):
                 kept[-1] = f
         else:
             kept.append(f)
+    return kept
+
+
+def pops(meta, raw, frame_bytes, times, min_tiles):
+    kept = find_pops(meta, raw, frame_bytes, min_tiles)
+    n, th, tw = meta["count"], meta["height"] // TILE, meta["width"] // TILE
     span = (times[-1][0] - times[0][0]) / meta["qpc_frequency"] if len(times) > 1 else 0.0
     print(
         f"{n} frames of {meta['width']}x{meta['height']} (every {meta.get('every', 1)}th present, 1/"

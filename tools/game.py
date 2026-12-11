@@ -12,7 +12,13 @@ start   refuses when the game already runs (it may be the user's own play: left 
         script for two, two starts gave up after one and the game came up after both, with nobody to close it): while
         Steam's own log (logs/console_log.txt) shows a launch this script asked for under way, start waits for the
         process up to --launch-timeout (600 s) and says where Steam is; a game Steam starts after that is still this
-        script's by that log (status says so, close closes it). --settle S waits
+        script's by that log (status says so, close closes it). A launch Steam holds for a person's answer (2026-12-11:
+        its cloud sync failed 20 s into a launch, "waiting for user response to SynchronizingCloud "syncfailed"") is
+        said once it has stood ten seconds (a launch that goes on passes such a line within its second: CreatingProcess
+        "" on 2026-12-09), and while Steam holds it start asks for no other (Steam takes none: two requests came to nothing)
+        and says so. Closing its "Launching..." window only hid it; a graceful restart of Steam (steam.exe -shutdown,
+        then steam.exe -silent as its Run key has it, started outside the shell's process tree) let it go. A launch
+        from before the running Steam began is gone. --settle S waits
         that long in the world before it returns: for half a minute after a load the game streams from the drive, and
         a full-size film begun then waits on its writer (2026-12-09: two presents of half a second, and the film
         cancelled itself with "the drive did not keep up"; the same drive idle wrote 1.5 GB a second). Use 45 before
@@ -66,6 +72,11 @@ STEAM_TASK = re.compile(
     r"^\[([\d-]+ [\d:]+)\] GameAction \[AppID 2909400, ActionID (\d+)\] : LaunchApp changed task to (\w+)"
 )
 STEAM_PROCESS = re.compile(r"^\[([\d-]+ [\d:]+)\] Game process (?:added|updated) : AppID 2909400 .*ProcID (\d+)")
+# A launch that waits for a person: its task and Steam's reason (SynchronizingCloud "syncfailed").
+STEAM_WAITING = re.compile(
+    r"^\[([\d-]+ [\d:]+)\] GameAction \[AppID 2909400, ActionID (\d+)\] : LaunchApp waiting for user response to "
+    r'(\w+) "([^"]*)"'
+)
 # Steam's first line of a launch against this script's request for it, seconds: the same second as a rule (the log's
 # times are whole seconds), a minute and more when Steam itself has to start first.
 ASKED_FROM, ASKED_TO = -1.5, 90.0
@@ -74,6 +85,9 @@ ASKED_FROM, ASKED_TO = -1.5, 90.0
 # the launch's without its name (2026-12-09: a start gave up in that second, close took the game for the user's
 # own, and it stayed open with a batch's build in place).
 LAUNCH_GRACE = 30.0
+# A launch that goes on passes Steam's "waiting for user response" within its second (CreatingProcess "" on
+# 2026-12-09); one that has stood this long waits for a person.
+HELD_AFTER = 10.0
 WM_CLOSE = 0x0010
 
 
@@ -140,6 +154,12 @@ def steam_launches(text):
                 )
             else:
                 last["task"], last["moved"] = task.group(3), when
+                last.pop("waiting", None)
+            continue
+        waiting = STEAM_WAITING.match(line)
+        if waiting and launches and launches[-1]["action"] == waiting.group(2):
+            when = time.mktime(time.strptime(waiting.group(1), "%Y-%m-%d %H:%M:%S"))
+            launches[-1]["waiting"], launches[-1]["moved"] = f'{waiting.group(3)} "{waiting.group(4)}"', when
             continue
         process = STEAM_PROCESS.match(line)
         if process and launches:
@@ -159,11 +179,40 @@ def launches_asked(marker):
     except OSError:
         return []
     asked = marker.get("asked", [])
+    since = steam_started()
     return [
         launch
         for launch in steam_launches(text)
         if any(ASKED_FROM <= launch["asked"] - request <= ASKED_TO for request in asked)
+        # An unfinished launch older than the running Steam (or with none running) is one Steam no longer holds.
+        and (launch["task"] == "Completed" or (since is not None and launch["moved"] >= since - 1.0))
     ]
+
+
+def steam_started():
+    """When the running Steam began, seconds since 1970 (None when it does not run; the log's times are whole
+    seconds, hence the second's grace where it is asked)."""
+    out = subprocess.run(
+        ["tasklist", "/FI", "IMAGENAME eq steam.exe", "/NH", "/FO", "CSV"], capture_output=True, text=True
+    ).stdout
+    pids = [int(line.split('","')[1]) for line in out.splitlines() if line.lower().startswith('"steam.exe"')]
+    times = [created for pid in pids if (created := process_created(pid)) is not None]
+    return min(times) if times else None
+
+
+def held_for_answer(launch, when=None):
+    """True when Steam has held this launch for a person's answer for HELD_AFTER or longer."""
+    when = time.time() if when is None else when
+    return bool(launch and launch.get("waiting")) and when - launch["moved"] >= HELD_AFTER
+
+
+def held_note(launch):
+    return (
+        f"Steam holds the launch this script asked for at {time.strftime('%H:%M:%S', time.localtime(launch['asked']))} "
+        f"for a person's answer to {launch['waiting']} (since {time.strftime('%H:%M:%S', time.localtime(launch['moved']))}"
+        "): nothing comes of it, and Steam takes no other launch, until someone answers in Steam or Steam restarts "
+        "(steam.exe -shutdown, then steam.exe -silent outside the shell)"
+    )
 
 
 def under_way(marker):
@@ -234,6 +283,9 @@ def wait_for_process(started, timeout):
         waited = time.time() - started
         marker = read_marker()
         launch = under_way(marker)
+        if held_for_answer(launch):
+            print(f"{now()} the game is not running: {held_note(launch)}", flush=True)
+            return False
         if launch and launch["task"] != said and time.time() - launch["moved"] >= 10.0:
             said = launch["task"]
             since = time.strftime("%H:%M:%S", time.localtime(launch["moved"]))
@@ -267,6 +319,10 @@ def start(args):
             f"the game already runs ({'started by this script' if ours() else 'not started by this script'}): "
             "nothing started"
         )
+        return 1
+    held = under_way(read_marker())
+    if held_for_answer(held):
+        print(f"{held_note(held)}: nothing started")
         return 1
     started = time.time()
     # The request goes into the marker before Steam has it: whatever Steam makes of it, and whenever, is this

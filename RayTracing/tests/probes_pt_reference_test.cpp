@@ -319,8 +319,10 @@ void RunProbesPtReference(Context& ctx) {
     if (ctx.gbv) {
       std::printf("  (not judged under GPU-based validation: its timings spread more than the bound)\n");
     } else {
-      check(!means[0].empty() && with - without <= 0.55,
-            "the glow lights cost PathIndirect and the bounce cache more than 0.55 ms a frame");
+      // (Stage 7 item 6's bound, 0.55 ms, raised by the samples' way to a point in the light's box: +0.05 ms for
+      // fewer samples worth many times the light, session 112; docs/plan.md.)
+      check(!means[0].empty() && with - without <= 0.65,
+            "the glow lights cost PathIndirect and the bounce cache more than 0.65 ms a frame");
     }
     stamps->Release();
     if (queries != nullptr) queries->Release();
@@ -492,6 +494,41 @@ void RunProbesPtReference(Context& ctx) {
             "further than the control at the 10th or 90th percentile)");
       const Sparkles plain_sparkles = sparkles_of(plain_noise);
       print_sparkles("without", plain_sparkles);
+      // Session 112: the characters' diffuse light (no metal), a frame's deviation over its mean (the pixels' summed
+      // over their means' sum) and the pixels with a frame over 2x and 4x their mean, with the glow lights and
+      // without: in game a running character's pixels have little history in Ray Reconstruction, and the glow
+      // lights' sample there showed as specks (docs/plan.md, stage 7 item 6).
+      struct CharacterNoise {
+        double deviation = 0, over2 = 0, over4 = 0;
+        size_t pixels = 0;
+      };
+      const auto characters_of = [&](const Noise& of) {
+        CharacterNoise c;
+        double deviation = 0, means = 0;
+        size_t over2 = 0, over4 = 0;
+        for (size_t r = 0; r < ref_pixels; ++r) {
+          const uint32_t n = of.frames[r];
+          if (!ctx.fits[ref_pixel(r)] || !surfaces[r].character || surfaces[r].metal || n < 2) continue;
+          const double m = of.sums[r * 6] / n;
+          if (!(m > 0)) continue;
+          deviation += std::sqrt(std::max(0.0, of.sums[r * 6 + 1] / n - m * m) * n / (n - 1));
+          means += m;
+          ++c.pixels;
+          over2 += of.most[r] > 2 * m;
+          over4 += of.most[r] > 4 * m;
+        }
+        c.deviation = means > 0 ? deviation / means : 0.0;
+        c.over2 = c.pixels > 0 ? 100.0 * over2 / c.pixels : 0.0;
+        c.over4 = c.pixels > 0 ? 100.0 * over4 / c.pixels : 0.0;
+        return c;
+      };
+      const CharacterNoise chars = characters_of(noise), plain_chars = characters_of(plain_noise);
+      std::printf(
+          "  the characters' diffuse light (no metal, %zu pixels): a frame's deviation over the mean %.3f with the "
+          "glow lights, %.3f without; pixels with a frame over 2x, 4x their mean %.2f%% %.2f%% with them, %.2f%% "
+          "%.2f%% without\n",
+          chars.pixels, chars.deviation, plain_chars.deviation, chars.over2, chars.over4, plain_chars.over2,
+          plain_chars.over4);
       bool fewer = true;
       for (int k = 0; k < 3; ++k)
         fewer = fewer && sparkles.glow[k] <= plain_sparkles.glow[k] + 1.0 &&

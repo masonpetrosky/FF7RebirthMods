@@ -1,7 +1,8 @@
 """Arms of one scripted route compared, run by turns:
 
     route_ab.py OUT_DIR --arm NAME[:CHANGE+CHANGE...] [--arm ...] [--runs 3] [--first 1] [--route R] [--settle 45]
-                        [--watch] [--film FOLDER [--film-every 2] [--film-scale 2]] [--no-monitor] [--dry-run]
+                        [--watch [cpu]] [--film FOLDER [--film-every 2] [--film-scale 2] [--film-crop X0,Y0,X1,Y1]]
+                        [--no-monitor] [--dry-run]
     route_ab.py OUT_DIR --report [NAME...]
     route_ab.py OUT_DIR --restore
 
@@ -26,9 +27,12 @@ runs go by turns (a-1 b-1 c-1 a-2 b-2 c-2 ...), 15 s apart. Refuses while the ga
 play). --restore undoes what a batch that was killed left changed (each run's folder records its changes while they stand).
 --watch (not a timing run) adds the CPU sampler watching the game's main threads (build/cpu_sampler.exe --watch
 -> OUT_DIR/NAME-<i>/cpu_*, read by cpu_hitches.py --waits) and a trace of Windows' graphics kernel (xperf ->
-OUT_DIR/NAME-<i>/gpu.etl; it can hold personal data: keep it out of the repository and delete it afterwards).
+OUT_DIR/NAME-<i>/gpu.etl; it can hold personal data: keep it out of the repository and delete it afterwards);
+--watch cpu the sampler alone (what the game's threads ran: no GPU times, no trace, a run's files some 100 MB).
 --film FOLDER (not a timing run either: no table) films each run's route with the ray tracing's own capturer
-(route_session.py --film: every --film-every-th present at 1/--film-scale size) into FOLDER/NAME-<i>.raw, the ini's
+(route_session.py --film: every --film-every-th present at 1/--film-scale size, of the box --film-crop of the
+picture alone if given: a whole picture at half size every second present is some 6 GB a run, and after about 30
+GB in a batch the drive fell behind and cut five films of twelve, 2026-12-10) into FOLDER/NAME-<i>.raw, the ini's
 DumpFolder set for the run; RayTracing/tools/film.py, still_noise.py --during and tile_ratio.py read the films with
 OUT_DIR/NAME-<i>/route.json. Each run starts the game afresh, so every film begins at the save's place.
 
@@ -250,12 +254,13 @@ def run_once(name, changes, run_dir, args):
         code = tool("game.py", "start", *plain, "--settle", str(args.settle), log=os.path.join(run_dir, "start.log"))
         print(f"  start exit {code}: {last_line(os.path.join(run_dir, 'start.log'))}", flush=True)
         if code == 0:
-            if args.watch:
+            if args.watch == "all":
                 subprocess.run(
                     [XPERF, "-start", TRACE, "-on", "Microsoft-Windows-DxgKrnl:0x50000000083080C3:5", "-f",
                      os.path.join(run_dir, "gpu.etl"), "-BufferSize", "1024", "-MinBuffers", "128", "-MaxBuffers", "512"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )  # fmt: skip
+            if args.watch:
                 seconds = sum(float(step.get("seconds", 0.0)) for step in parse_route(args.route)) + 10
                 sampler = subprocess.Popen(
                     [SAMPLER, GAME, f"{seconds:.0f}", os.path.join(run_dir, "cpu"), "--hz", "500", "--threads", "200",
@@ -265,7 +270,7 @@ def run_once(name, changes, run_dir, args):
             film = []
             if args.film:
                 film = ["--film", os.path.basename(run_dir), "--every", str(args.film_every)]
-                film += ["--scale", str(args.film_scale)]
+                film += ["--scale", str(args.film_scale)] + (["--crop", args.film_crop] if args.film_crop else [])
                 for change in changes:
                     if change[0] == "toggles":
                         film += ["--toggles", change[1]]
@@ -275,15 +280,15 @@ def run_once(name, changes, run_dir, args):
             for line in open(route_log, encoding="utf-8", errors="replace").read().splitlines() if args.film else []:
                 if " film " in line or "Frames judged" in line or "not in front" in line:
                     print("  " + line[:300], flush=True)
-            if args.watch:
+            if args.watch == "all":
                 subprocess.run([XPERF, "-stop", TRACE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                if sampler is not None:
-                    sampler.wait(timeout=600)
+            if args.watch and sampler is not None:
+                sampler.wait(timeout=600)
         closed = tool("game.py", "close", "--force", log=os.path.join(run_dir, "close.log")) if game_running() else 0
         print(f"  close exit {closed}: {last_line(os.path.join(run_dir, 'close.log'))}", flush=True)
         return code == 0 and not game_running()
     finally:
-        if args.watch:
+        if args.watch == "all":
             subprocess.run([XPERF, "-stop", TRACE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if game_running():
             print(
@@ -455,10 +460,17 @@ def main():
     parser.add_argument("--first", type=int, default=1, help="the first run's number (to add runs to a batch)")
     parser.add_argument("--route", default=ROUTE)
     parser.add_argument("--settle", type=float, default=45.0)
-    parser.add_argument("--watch", action="store_true")
+    parser.add_argument(
+        "--watch",
+        nargs="?",
+        const="all",
+        choices=["all", "cpu"],
+        help="the CPU sampler and xperf's trace (cpu: the sampler)",
+    )
     parser.add_argument("--film", default="", metavar="FOLDER", help="film each run's route into FOLDER/NAME-<i>.raw")
     parser.add_argument("--film-every", type=int, default=2, help="with --film: every N-th present (default 2)")
     parser.add_argument("--film-scale", type=int, default=2, help="with --film: 1/N size (default 2)")
+    parser.add_argument("--film-crop", default="", metavar="X0,Y0,X1,Y1", help="with --film: that box of the picture")
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--restore", action="store_true", help="undo what a killed batch left changed")
     parser.add_argument("--dry-run", action="store_true", help="check the arms and print the plan")
@@ -489,10 +501,10 @@ def main():
                 sys.exit(f"arm {name}: {os.path.join(GAME_ROOT, change[1])} is not there")
             if change[0] == "swap" and not os.path.isfile(change[2]):
                 sys.exit(f"arm {name}: {change[2]} is not there")
-    if args.watch and not (os.path.exists(SAMPLER) and os.path.exists(XPERF)):
-        sys.exit(f"--watch needs {SAMPLER} (build.ps1 cpu_sampler) and {XPERF}")
+    if args.watch and not (os.path.exists(SAMPLER) and (args.watch == "cpu" or os.path.exists(XPERF))):
+        sys.exit(f"--watch needs {SAMPLER} (build.ps1 cpu_sampler)" + (f" and {XPERF}" if args.watch == "all" else ""))
     plan = [(name, changes, k) for k in range(args.first, args.first + args.runs) for name, changes in arms]
-    minutes = len(plan) * (6 if args.watch else 3)  # (--watch: xperf and the sampler's files take 3 minutes more a run)
+    minutes = len(plan) * {"all": 6, "cpu": 4}.get(args.watch, 3)  # (--watch: xperf and the sampler's files)
     print(f"{len(plan)} runs, about {minutes} minutes: " + " ".join(f"{name}-{k}" for name, _, k in plan))
     if args.dry_run:
         for name, changes in arms:

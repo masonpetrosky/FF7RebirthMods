@@ -63,7 +63,8 @@ struct Settings {
   // While held, a pixel's reflection is the mean of its neighbours' samples on its surface, kept over the frames.
   // held_test, the paired test in play: the hold shown on one colour of squares only (1, 2: the other; 3: on none),
   // so that a film holds both forms in every frame (tools/film.py --squares); plus 4: the mean kept does not step
-  // with the light's level (reflections.hlsl, HeldMean).
+  // with the light's level (reflections.hlsl, HeldMean); plus 8: its share of a frame is not raised where its light
+  // trends (HeldShare).
   bool held = false;
   uint32_t held_test = 0;
   // Learned per-section emissive fixtures (string-light bulbs, wall lanterns, neon strips) in reflections; emissive_k

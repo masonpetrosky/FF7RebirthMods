@@ -6,12 +6,19 @@
 // the point's horizon and at its cone of faces, 0 where pbrt-v4's light bounds are and without their square roots),
 // and that light's traced light over the chance of its path is the estimate. A node's importance is 0 only where none
 // of its lights can light the point, so the estimate is whole whatever the bounds' errors: they weigh the walk alone.
-// The light reached is traced, not modelled: one direction at random in the cone of its sphere (from inside the
-// sphere, cosine-weighted round `n`) that meets its box, against the instances `mask` selects and the characters and
-// props whatever the caller's mask (a housing, a shade, a table: the reference's glow is the nearest prop's). Where
-// the ray's nearest hit is in the box and is its section's front face (or a cut-out's kept face), its glow is the
-// radiance from there, the cosine over the direction's density its weight (GlowMeets). The boxes part a prop's surface
-// between its pieces, so a point of a glowing surface is one light's.
+// The light reached is traced, not modelled: one direction at random that meets its box, against the instances
+// `mask` selects and the characters and props whatever the caller's mask (a housing, a shade, a table: the
+// reference's glow is the nearest prop's). Where the ray's nearest hit is in the box and is its section's front face
+// (or a cut-out's kept face), its glow is the radiance from there, the cosine over the direction's density its weight
+// (GlowMeets). The boxes part a prop's surface between its pieces, so a point of a glowing surface is one light's.
+// The direction (session 112): half the time toward a point at random in the box (padded to kGlowBoxLeast a side),
+// else in the cone of its sphere (from inside the sphere, cosine-weighted round `n`); its density the mean of the two
+// ways' (one sample of two strategies, the balance heuristic's). The cone alone found a thin piece (a strip, a ring
+// on the floor) with few of its directions, each then worth many times the light: the ship's hall showed them as
+// specks on Cloud running past the stools (63% more small ones in his part of the picture with the glow lights, two
+// thirds of the excess on him; 20% with the box's way too: docs/plan.md). The box's way finds such a piece with most
+// of its own; its density alone grows without bound near a piece (a distance squared over the piece's face), the
+// mixture's weight is at most twice the cone's.
 // Session 110, capture 9367, each alone against the reference: a lantern 0.98, a section's 33 small fixtures 0.96.
 // A shadow ray to a point of the piece gave the lantern 0.68 (on the ellipsoid of its shape) and 0.81 (inside it):
 // the lantern's frame, base and housing stood in its way where the cone finds the glass that shows. Taken by sphere,
@@ -30,6 +37,7 @@
 #include "glow_shared.h"
 
 static const uint kGlowMostSteps = 32u;  // (a tree of FF7RT_GLOW_MAX_LIGHTS split at medians: 10)
+static const float kGlowBoxLeast = 1.0;  // cm: a flat piece's box sampled as this thick
 
 // A random number in [0, 1) from PCG's high 23 bits by the float's bits (Random's integer to float conversion runs at
 // a quarter of the rate: a walk takes one a step).
@@ -102,12 +110,12 @@ bool GlowMeets(uint light_at, float3 origin, float3 dir, float t_from, float tma
 
 // A glow light's sample at `hit` (translated world) with normal `n`: `pre` the View's PreViewTranslation (translated =
 // world + pre), the walk from the tree's root to a light (`light`), then a direction `dir` from `origin` (off the
-// surface) in the cone of its sphere (from inside the sphere, cosine-weighted round `n`) and [t_in, t_out] its box
-// along it. True where the direction meets the box over the horizon: `glow` is then the light it brings over pi,
-// where the nearest hit in the box is the light's own surface and nothing stands before it (GlowMeets): its radiance
-// times the direction's cosine over its chance.
-bool GlowSample(float3 hit, float3 n, float3 origin, float3 pre, inout uint state, out uint light, out float3 dir,
-                out float t_in, out float t_out, out float3 glow) {
+// surface; above: toward a point in its box or in the cone of its sphere, the box's way left out where `box_too` is
+// false: the paired test's) and [t_in, t_out] its box along it. True where the direction meets the box over the
+// horizon: `glow` is then the light it brings over pi, where the nearest hit in the box is the light's own surface and
+// nothing stands before it (GlowMeets): its radiance times the direction's cosine over its chance.
+bool GlowSample(float3 hit, float3 n, float3 origin, float3 pre, bool box_too, inout uint state, out uint light,
+                out float3 dir, out float t_in, out float t_out, out float3 glow) {
   light = 0;
   dir = 0;
   t_in = t_out = 0;
@@ -142,26 +150,52 @@ bool GlowSample(float3 hit, float3 n, float3 origin, float3 pre, inout uint stat
   const float3 to = asfloat(LampsIn.Load3(light_at0)) + from;  // its centre
   const float r = asfloat(LampsIn.Load(light_at0 + 28));
   const float d2 = dot(to, to), r2 = r * r;
-  float3 t, bt;
-  float weight;  // the direction's cosine over its chance
-  if (d2 > r2) {
-    const float3 w = to * rsqrt(d2);
-    const float cos_max = sqrt(saturate(1 - r2 / d2));
-    const float cos_t = 1 - GlowRandom(state) * (1 - cos_max), phi = 2 * kPi * GlowRandom(state);
-    const float sin_t = sqrt(saturate(1 - cos_t * cos_t));
-    Basis(w, t, bt);
-    dir = cos_t * w + sin_t * (cos(phi) * t + sin(phi) * bt);
-    weight = max(dot(n, dir), 0.0) * 2 * kPi * (1 - cos_max);
-  } else {
-    Basis(n, t, bt);
-    const float u = GlowRandom(state), phi = 2 * kPi * GlowRandom(state);
-    dir = sqrt(u) * (cos(phi) * t + sin(phi) * bt) + sqrt(1 - u) * n;
-    weight = kPi;
+  const bool outside = d2 > r2;
+  const float3 lo = asfloat(LampsIn.Load3(box_at)) + from, hi = asfloat(LampsIn.Load3(box_at + 16)) + from;
+  const float3 middle = (lo + hi) * 0.5, half = max((hi - lo) * 0.5, kGlowBoxLeast * 0.5);  // the box sampled
+  float3 w = 0;
+  float cos_max = 0;
+  if (outside) {
+    w = to * rsqrt(d2);
+    cos_max = sqrt(saturate(1 - r2 / d2));
   }
-  if (!(weight > 0)) return false;
-  GlowBoxSpan(asfloat(LampsIn.Load3(box_at)) + from, asfloat(LampsIn.Load3(box_at + 16)) + from, dir, t_in, t_out);
+  const bool by_box = box_too && GlowRandom(state) < 0.5;
+  if (by_box) {
+    const float3 p = middle + half * (2 * float3(GlowRandom(state), GlowRandom(state), GlowRandom(state)) - 1);
+    const float p2 = dot(p, p);
+    if (!(p2 > 1e-8)) return false;
+    dir = p * rsqrt(p2);
+  } else {
+    float3 t, bt;
+    if (outside) {
+      const float cos_t = 1 - GlowRandom(state) * (1 - cos_max), phi = 2 * kPi * GlowRandom(state);
+      const float sin_t = sqrt(saturate(1 - cos_t * cos_t));
+      Basis(w, t, bt);
+      dir = cos_t * w + sin_t * (cos(phi) * t + sin(phi) * bt);
+    } else {
+      Basis(n, t, bt);
+      const float u = GlowRandom(state), phi = 2 * kPi * GlowRandom(state);
+      dir = sqrt(u) * (cos(phi) * t + sin(phi) * bt) + sqrt(1 - u) * n;
+    }
+  }
+  const float cos_n = dot(n, dir);
+  if (!(cos_n > 0)) return false;
+  GlowBoxSpan(lo, hi, dir, t_in, t_out);  // (the piece's own box: GlowMeets's span)
   if (!(t_out > t_in)) return false;
-  glow = asfloat(LampsIn.Load3(light_at0 + 16)) * (weight / (chance * kPi));
+  // The direction's density: the cone's (uniform in it; from inside the sphere cosine-weighted), and with the box's
+  // way the mean of it and the box's (a point uniform in its volume: the span's t cubed over three volumes).
+  // (A direction the cone drew is in it: tested again, a small far light's would fall out to rounding.)
+  float density = outside ? (!by_box || dot(dir, w) >= cos_max ? 1.0 / (2 * kPi * (1 - cos_max)) : 0.0) : cos_n / kPi;
+  if (box_too) {
+    float b_in, b_out;
+    GlowBoxSpan(middle - half, middle + half, dir, b_in, b_out);
+    const float by_volume = b_out > b_in ? (b_out - b_in) * (b_out * b_out + b_out * b_in + b_in * b_in) /
+                                               (24 * half.x * half.y * half.z)
+                                         : 0.0;  // (the cubes' difference factored: far from a thin box)
+    density = 0.5 * (density + by_volume);
+  }
+  if (!(density > 0)) return false;
+  glow = asfloat(LampsIn.Load3(light_at0 + 16)) * (cos_n / (density * chance * kPi));
   return true;
 }
 
@@ -169,11 +203,11 @@ bool GlowSample(float3 hit, float3 n, float3 origin, float3 pre, inout uint stat
 // cache's update; the base pass's pixels take theirs in PathGlow, path_indirect.hlsl): GlowSample's, where the
 // nearest hit from `origin` in its light's box is that light's surface, against the instances `mask` selects and the
 // characters and props (environment_instances: light_constants.hlsli's, the TLAS's first prop).
-float3 GlowsOverPi(float3 hit, float3 n, float3 origin, uint mask, float3 pre, inout uint state) {
+float3 GlowsOverPi(float3 hit, float3 n, float3 origin, uint mask, float3 pre, bool box_too, inout uint state) {
   uint light;
   float3 dir, glow;
   float t_in, t_out;
-  if (!GlowSample(hit, n, origin, pre, state, light, dir, t_in, t_out, glow)) return 0;
+  if (!GlowSample(hit, n, origin, pre, box_too, state, light, dir, t_in, t_out, glow)) return 0;
   return GlowMeets(FF7RT_GLOW_LIGHTS_AT + light * 64, origin, dir, t_in, t_out, mask) ? glow : 0;
 }
 

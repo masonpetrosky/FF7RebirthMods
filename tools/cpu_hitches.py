@@ -1,7 +1,7 @@
 """What the game's threads did inside a route's slow frames.
 
 cpu_hitches.py PREFIX RUN_DIR [--over MS] [--build DLL] [--top N] [--threads N] [--frames N] [--waits] [--budget]
-               [--game THREAD]
+               [--game THREAD] [--under RVA]
 
 PREFIX is the output prefix of a build/cpu_sampler.exe sampling that ran while route_session.py played the route (its
 _times.tsv dates each sample by the performance counter); RUN_DIR is that run's OUT_DIR (presentmon.csv, route.json).
@@ -21,7 +21,11 @@ A frame is slow when it runs over the route's median by --over ms or more (12). 
 - with --game THREAD (a name as the frames list it, e.g. "thread #0", the game thread): the game's own functions on
   that thread, each counted wherever it is on a sample's stack (so a caller holds its callees' time), in the slow
   frames beside the ordinary ones: what of the game's own work grew (session 112: four functions that ran only in
-  the ship's hall's slow frames, `RayTracing/docs/recon.md`).
+  the ship's hall's slow frames, `RayTracing/docs/recon.md`);
+- with --under RVA (one of the game's frames as --game prints it, e.g. f8ed6e: a call's return address): on any
+  thread, the frames below it on a sample's stack (its callees: the game's as RVAs, another module's as
+  module!offset or an export's name), each counted once a sample, in the slow frames beside the ordinary ones, and
+  the threads it ran on.
 The game's frames print as RVAs, or by name where tools/game_symbols.tsv knows them (for one build of the game).
 A thread asleep through a sampling interval gets no sample unless it is watched, so an unwatched thread that mostly
 waited shows few milliseconds: the frame's time is then on the thread that ran, or on what a watched thread waited
@@ -252,6 +256,7 @@ def main():  # noqa: C901
     parser.add_argument("--budget", action="store_true", help="the watched threads' ms a frame by activity")
     parser.add_argument("--depth", type=int, default=10, help="stack frames printed by --waits (10)")
     parser.add_argument("--game", default="", help="a thread's name: the game's own functions on it")
+    parser.add_argument("--under", default="", help="a game frame's RVA (hex): what runs below it, on any thread")
     args = parser.parse_args()
 
     modules = load_modules(args.prefix)
@@ -399,6 +404,54 @@ def main():  # noqa: C901
             f"The game's own functions on {args.game}, each wherever it is on a stack (a caller holds its callees):",
             game_functions(slow),
             game_functions(ordinary),
+            len(slow),
+            len(ordinary),
+            args.top,
+        )
+    if args.under:
+        mark = int(args.under, 16)
+
+        def below(chosen):
+            """The frames below `mark` (its callees) over the frames of `chosen`, inclusive, and its threads: ms."""
+            inclusive, threads = collections.Counter(), collections.Counter()
+            spans = sorted((f[0], f[1]) for f in chosen)
+            position = 0
+            for counter, tid, weight, stack in samples:
+                while position < len(spans) and spans[position][1] < counter:
+                    position += 1
+                if position == len(spans):
+                    break
+                if counter <= spans[position][0]:
+                    continue
+                at = next(
+                    (
+                        k
+                        for k, f in enumerate(stack)
+                        if labels.stem(f) + ".exe" == GAME_EXE and int(f.split(":")[1], 16) == mark
+                    ),
+                    None,
+                )
+                if at is None:
+                    continue
+                threads[names.get(tid, tid)] += weight * period
+                for name in {labels.of(f) for f in stack[:at]} or {"(the frame itself)"}:
+                    inclusive[name] += weight * period
+            return inclusive, threads
+
+        slow_below, slow_threads = below(slow)
+        ordinary_below, ordinary_threads = below(ordinary)
+        table(
+            f"The threads with the game's frame {args.under} on their stacks:",
+            slow_threads,
+            ordinary_threads,
+            len(slow),
+            len(ordinary),
+            args.top,
+        )
+        table(
+            f"What runs below the game's frame {args.under}, each wherever it is below it (a caller holds its callees):",
+            slow_below,
+            ordinary_below,
             len(slow),
             len(ordinary),
             args.top,

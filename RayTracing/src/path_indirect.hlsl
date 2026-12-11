@@ -36,12 +36,23 @@ static const float kSkyShareMax = 16.0;
 // bits, on none. The squares are reflections.hlsl's for the hold (kHeldSquares across the view), so a film holds both
 // forms in every frame (tools/film.py --squares); the floor's fit takes both, and the bounce cache's cells keep them.
 static const uint kGlowSquares = 30;
+// The colour of the pixel `id`'s square: 0 even, 1 odd.
+uint GlowSquare(uint2 id, uint2 rect_size) {
+  const uint2 square = id * kGlowSquares / rect_size.x;
+  return (square.x ^ square.y) & 1u;
+}
 bool GlowLightsAt(uint2 id, uint2 rect_size) {
   if (glow_count == 0) return false;
   const uint which = ((samples_pitch >> 5) & 1u) | ((samples_pitch >> 14) & 2u);  // 1 even, 2 odd, 3 none
   if (which == 0u) return true;
-  const uint2 square = id * kGlowSquares / rect_size.x;
-  return which != 3u && ((square.x ^ square.y) & 1u) == which - 1u;
+  return which != 3u && GlowSquare(id, rect_size) == which - 1u;
+}
+// Whether the glow lights' samples at the pixel `id` take their light's box's way too (glow_lights.hlsli, GlowSample).
+// Tests (the add-on's pt_debug 524288, 1048576, here samples_pitch's bits 21, 22): the cone alone on one colour of
+// squares only, the even ones or the odd; both bits, everywhere.
+bool GlowBoxAt(uint2 id, uint2 rect_size) {
+  const uint which = (samples_pitch >> 21) & 3u;
+  return which == 0u || (which != 3u && GlowSquare(id, rect_size) != which - 1u);
 }
 // A fit pixel's sample of its cell's fit (FloorFitSample's `diff` with its open share) into the cell's sums of
 // `channel` (0 the environment's, 1 the characters').
@@ -476,7 +487,11 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   float diff_first_t = -1.0;
   float open_sum = 0.0;
   const float diff_em_cap = emissive_on ? 5.0 : 0.0;
-  const bool glow_here = GlowLightsAt(id, rect_size);
+  // Tests (the add-on's pt_debug 65536, 131072, here samples_pitch's bits 18, 19): the characters as without the
+  // glow lights on one colour of squares only, the even ones or the odd, the environment's kept; both bits, everywhere.
+  const uint char_off = (samples_pitch >> 18) & 3u;
+  const bool glow_here = GlowLightsAt(id, rect_size) &&
+                         (char_off == 0u || (char_off != 3u && GlowSquare(id, rect_size) != char_off - 1u));
   [loop] for (uint r = 0u; r < d_rays; ++r) {
     float first_t = -1.0;
     const float3 direction = net ? RayDirectionNet(s, pixel, frame, r, firstbithigh(d_rays))
@@ -489,9 +504,11 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   }
   const float inv_d = 1.0 / float(d_rays);
   diff_rad *= inv_d;
+  // One glow sample beside the 2-4 diffuse rays: a sample for each ray (session 112) gave 6 +- 3% fewer specks on
+  // Cloud's sprint once the samples took the box's way too, no less grain, for 0.07-0.13 ms (docs/plan.md).
   if (glow_here)
     diff_rad += GlowsOverPi(s.surface, s.normal, ray_origin, trace_mask, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz,
-                            state);
+                            GlowBoxAt(id, rect_size), state);
   const float open = open_sum * inv_d;
   float3 irradiance = diff_rad;
   if (floor_on) {
@@ -575,7 +592,7 @@ void GlowFitFinish(uint n_pixels, uint2 rect_size, uint2 id, float3 glow) {
   float3 dir, glow;
   float t_in, t_out;
   bool met = false;
-  if (GlowSample(surface, normal, origin, pre, state, light, dir, t_in, t_out, glow)) {
+  if (GlowSample(surface, normal, origin, pre, GlowBoxAt(id, rect_size), state, light, dir, t_in, t_out, glow)) {
     if (fit_pixel) GlowSeenAdd(light, 0u, id);
     const float shown = asfloat(LampsIn.Load(FF7RT_GLOW_LIGHTS_AT + light * 64 + 12));  // (its learned factor)
     const float keep =

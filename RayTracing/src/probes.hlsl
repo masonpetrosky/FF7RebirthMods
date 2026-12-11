@@ -937,7 +937,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
   if (sun_facing > 0 && any(sun_color > 0) && SunSeen(bounce_origin, normal, 0.0, kStatic))
     direct += sun_color * (sun_facing / kPi);
   direct += LampsOverPiStochastic(bounce_origin, normal, 0.0, kStatic, pre, state);
-  direct += GlowsOverPi(bounce_origin, normal, bounce_origin, kStatic, pre, state);  // stage 7 item 6
+  direct += GlowsOverPi(bounce_origin, normal, bounce_origin, kStatic, pre, true, state);  // stage 7 item 6
   const float3 bounced = (probe_flags & kOneBounce) == 0
                              ? GatherRayAt(bounce_origin, 0, direction, 1, asfloat(SkyLevelIn.Load3(0)), state, first_t,
                                            first_normal, kStatic, true, 0.0, 0u, false, 30.0)
