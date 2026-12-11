@@ -668,6 +668,45 @@ game by batch I's cut and batch G's looks. Checks: (1) the still tiles more than
 repeat look at most half what they are (9.4%, 15.6%); (2) the settled picture as before (the tiles' median within 1%
 of the build before, offline at the last frames and in game at a rest's end); (3) no frame-time step: the hall's
 route's spikes as the build before's (three runs an arm by turns, unfilmed); (4) the first sight no worse.
+Results, offline (the bar 8760 through `rr_frames.exe`, an 80 px tile's median against the run's own frames 241-256,
+the share of tiles more than 10% off at frames 1, 4, 16 and 32; a cut with the bounce cache emptied, `--rr-cut-at 0
+--rr-cut-cache`, is the cold cut) and in game (three runs an arm by turns). (a) More rays while the history is young
+failed. Ray Reconstruction settles at a level that follows our input's noise (darker the noisier: four rays over one
++7.8% at the median tile in game), and the settle's length follows it too (steady rays through batch I's cut, batch
+L: one 21.2, 10.0, 6.1% at 0.1, 1, 2 s, four 11.2, 3.4, 0.0). Rays that fall back to one when a pixel's history grows
+old (two or four for 32 frames, each pixel's age kept through the view's moves and its size's changes) hand RR one
+ray's level later, reached over the same settle: at 1 s after the cut 8.3 and 9.3% against one ray's 8.6 (batch J);
+taken out. So check (2) as written cannot hold for a change of the input's noise; restated: the input's mean as
+before, the level within 1% or moved toward the reference. A net over the screen in place of white noise a pixel, and
+rays given where the light varies, settled no sooner. (b) Offline a cut also showed our caches' cold start: the cold
+cut 28.3, 18.0, 10.1, 4.2 against 15.1, 8.8, 5.0, 2.0 with the cache kept; RR keeps the cut's first frames (started 8
+frames late, the cold cut 16.0, 11.1, 6.4, 3.4); the floor is not the slow part (without it every case worse). Three
+faults (`docs/recon.md`, "The bounce cache's cold start"), fixed: a cell's first update is its light at once; a miss
+is lit as the update lights a cell (one more hop of the gather's own loop), the update's own rays' misses too; cells
+unasked for kept to 4096 frames, a full bucket's stalest giving its slot. The cold cut 16.5-16.7, 11.0-11.5, 5.9-6.5,
+3.2-3.3 over two runs (a cold start varies from run to run; the warm 15.1, 9.4, 4.9, 2.2); without the update's hop
+17.1, 11.1, 6.1, 3.0, with neither hop 29.9, 15.4, 8.6, 3.5. (c) In game nothing moved (batch M): the cut's still
+tiles 9.2% off at 1 s against 9.1, the repeat look's 15.5 against 14.8, the first look's 30.7 against 31.3; the
+settled level the same (the tiles' medians 0.996 of the build before's, its A/A 0.992-1.008). Check (1) not met: in
+game our caches are warm through a look and a cut, and what shows is RR's settle on one ray a pixel, which the input's
+noise sets (a); checks (2) and (4) met; (3) met for the spikes (the hall's route unfilmed, three runs an arm by turns:
+stalls 0-46 ms a run against 0-61, the slowest frame 28-48 ms against 29-42), but the median frame is 0.18 ms longer
+(19.63 against 19.45 ms, every run above), where offline at rest the passes cost 0.05 ms more (4.05 against 4.00 at
+the bar): the rest comes with motion, where cells are new and the hop runs (not measured apart). (d) Found on the way: 3 of 20 hall runs went white for seconds, a
+section's running mean past its cap (`docs/recon.md`, "The picture gone white"); fixed, none in 8 runs after.
+
+*Steady noise (brief, session 112).* What lets RR settle sooner is an input with less noise all its life (above, a).
+The bounce cache's health (`tools/health_lines.py`, 8 hall runs) shows one source: a cell's update meets a glow
+light's sample of up to 4.6·10^6 (the update's brightest in 41 of 48 windows, the lamps' at most 400, no glow light
+brighter than 274 nits: the sample's chance far below its light's share at that cell), the brightest cells near
+their clamp (57,000 of 60,000) and some 67,000 a window stepping past 8x their last light; a pixel ray that meets such
+a cell is a bright ray RR must average out. A lead: the tree's learned scale (down to 1/256, from what the view's
+pixels show) also picks the cells' samples, which the view does not show. Measure first, offline at the bar with the
+glow lights and their learning (`--glow --rr-glow-learning`: the settle runs above had neither): each pixel's light
+over frames against its mean, as installed and with the cells' glow samples drawn without the learned scale, and the
+share of that noise from cells past their usual light. Checks: (1) the still tiles more than 10% off 1 s
+after a cut and after a repeat look at most half (9.2%, 15.5%); (2) the input's mean as before, RR's level within 1%
+or toward the reference; (3) no frame-time step (as above); (4) the glow lights' sparkle (`pt_glow`) no worse.
 
 **Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK. Before it: the
 lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each

@@ -117,7 +117,11 @@ struct Context {
   uint32_t pt_since_cut = 255;
   uint32_t pt_reference = 0;
   uint32_t rr_cut_at = 0xFFFFFFFFu;
+  bool rr_cut_cache = false;
+  bool rr_no_floor = false;
   bool rr_dump_b = false;
+  bool bounce_watch = false;
+  bool rr_glow_learning = false;
   std::string rr_upscaler;
   std::string emissive_bin;
   uint32_t rr_reflect_reach = 3;

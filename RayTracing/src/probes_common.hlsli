@@ -65,6 +65,34 @@ cbuffer ProbeConstants : register(b2) {
 static const int3 kDims = int3(32, 32, 16);
 // Every probe's irradiance map (probes.hpp's kProbes of them), then each probe's texels' moments.
 static const uint kTexelMoments = kCascades * uint(kDims.x * kDims.y * kDims.z) * kIrradianceBytes;
+// The bounce cache's health block (128 B after its cells' emissive light: probes.hpp's kBounceBytes, probes::Health):
+// a frame's counts of what feeds the environment's light, stamped and cleared by BounceBegin and copied back at the
+// next frame's RecordBounceCache, so a run whose environment whitens names the source in the log (2026-12-11: a
+// hall run's environment rose 1.17x a frame to the display's peak, its characters as they were; docs/recon.md).
+static const uint kHealthAt = kCascades * uint(kDims.x * kDims.y * kDims.z) * kStateBytes + kBounceSlots * 52 + 16;
+static const uint kHealthStamp = 0, kHealthCells = 1, kHealthCellsJumped = 2, kHealthCellMost = 3,
+                  kHealthDirectMost = 4, kHealthBouncedMost = 5, kHealthUnfinite = 6, kHealthVisited = 7,
+                  kHealthInjected = 8, kHealthInjectedCapped = 9, kHealthPixels = 10, kHealthPixelsBright = 11,
+                  kHealthPixelsFloor = 12, kHealthPixelMost = 13, kHealthGlowBright = 14, kHealthFloorMost = 15,
+                  kHealthPixelsOurs = 16, kHealthBakeMost = 17, kHealthGlowMost = 18, kHealthEmissionMost = 19,
+                  kHealthPreExposure = 20, kHealthPixelSum = 21, kHealthBakeSum = 22, kHealthFloorSum = 23,
+                  kHealthGlowSum = 24, kHealthLampsMost = 25, kHealthGlowsMost = 26, kHealthFields = 32;
+// A wave's count of its lanes where `yes`, into a field of the block; its most of `value` (a float's bits order as
+// a uint's where it is 0 or more); its sum of `value` in half nits, each lane's at most 4096 nits (a frame's fit
+// pixels, 518k at 4K DLAA, stay under the field's 2^32).
+void HealthCount(uint field, bool yes) {
+  const uint n = WaveActiveCountBits(yes);
+  if (WaveIsFirstLane() && n != 0) State.InterlockedAdd(kHealthAt + field * 4, n);
+}
+void HealthMost(uint field, float value) {
+  const float most = WaveActiveMax(isfinite(value) ? max(value, 0.0) : 0.0);
+  uint was;
+  if (WaveIsFirstLane() && most > 0) State.InterlockedMax(kHealthAt + field * 4, asuint(most), was);
+}
+void HealthSum(uint field, float value) {
+  const uint sum = WaveActiveSum(uint(clamp(isfinite(value) ? value : 4096.0, 0.0, 4096.0) * 2.0));
+  if (WaveIsFirstLane() && sum != 0) State.InterlockedAdd(kHealthAt + field * 4, sum);
+}
 static const uint kStatic = 0x02;           // InstanceMask bit of the environment alone (draws.hpp)
 static const uint kDynamic = 0x04;          // InstanceMask bit of the characters and props alone (draws.hpp)
 static const uint kActive = 1, kLit = 2;    // a probe's flags: not in geometry; blended since it took its cell
@@ -860,6 +888,27 @@ float3 ClampEmissive(float3 em, float cap) {
   return peak > cap ? em * (cap / peak) : em;
 }
 
+// A surface point's rays' start `bias` off it along its normal, clamped short of any opposing wall within `bias`, so
+// a point on the back of pipes/trim facing a thin exterior bulkhead never starts its rays on the exterior side of the
+// wall (the bounce cache's update and a pixel ray's hit with no cell's light).
+float3 WallSafeOrigin(float3 at, float3 normal, float bias) {
+  float3 origin = at + normal * bias;
+  const float start_off = min(0.05, 0.25 * bias);
+  const float span = max(0.0, bias - start_off);
+  if (span > 1e-3) {
+    RayDesc qray;
+    qray.Origin = at + normal * start_off;
+    qray.Direction = normal;
+    qray.TMin = 0;
+    qray.TMax = span;
+    RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q;
+    q.TraceRayInline(Scene, RAY_FLAG_CULL_NON_OPAQUE, kStatic, qray);
+    q.Proceed();
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) origin = qray.Origin + normal * (0.5 * q.CommittedRayT());
+  }
+  return origin;
+}
+
 #if PATH_INDIRECT_BASE || PATH_INDIRECT_CHAR
 // Ultra-lean SHaRC-only ray gather for Software-SER passes: ONLY 1 TraceRayInline site (zero SunSeen, zero LampsOverPi,
 // zero ClampProbeLift -> 3x smaller DXIL and higher SM occupancy on Blackwell). Supports optional far-field reach
@@ -876,6 +925,7 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
   g_first_glow = 0;
   float reach = first_reach;
   uint max_hops = 1;
+  bool missed = false;  // a hit with no cell's light lit on (below): once a path
   for (uint h = 0; h < max_hops; ++h) {
     RayDesc ray;
     ray.Origin = origin;
@@ -930,7 +980,37 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
                                           hit_base, hit_metal);
     float3 irr = 0, em = 0;
     if (env_hit) {
-      if (!BounceCacheOn() || !BounceLight(hit, normal, state, irr, em)) {
+      if (!BounceCacheOn() || !BounceLight(hit, normal, state, irr, em, !missed)) {
+        if (!missed && BounceCacheOn() && (bounce_flags & kBounceMissCascades) == 0 &&
+            (probe_flags & kOneBounce) == 0 && !(allow_metal_bounce && h == 0 && hit_metal > 0.20)) {
+          // A hit with no cell's light (one claimed this frame: a place first seen; one ray in 10,000 once the cache
+          // has the view) lit as the cache's update lights a cell (probes.hlsl, BounceUpdate): the sun, the lamps
+          // and the glow lights at it now, its bounce by one more hop of this loop, a cosine ray whose hit gives
+          // its cell's light, read and never claimed (the cascades' where it has none). The cascades in its place
+          // were no cell's light: a dark cell's twice and more, a lit one's a third (they leave its direct light
+          // out), and Ray Reconstruction kept the frame a view first took them in its history (docs/plan.md,
+          // "Fresh history"). In this loop, not a gather of its own: GatherRayAt's call doubled the pass's code.
+          missed = true;
+          const float3 diffuse = albedo + hit_base * (hit_metal * 0.65);
+          const float3 at = WallSafeOrigin(hit, normal, normal_bias + normal_scale * length(hit - camera));
+          const float sun_facing = dot(normal, to_sun);
+          float3 direct = (sun_facing > 0 && any(sun_color > 0) && SunSeen(at, normal, 0.0, kStatic))
+                              ? sun_color * (sun_facing / kPi)
+                              : 0;
+          direct += LampsOverPiStochastic(at, normal, 0.0, kStatic, pre, state);
+          direct += GlowsOverPi(at, normal, at, kStatic, pre, true, state);
+          if (emissive_cap > 0.0 && any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
+          radiance += weight * diffuse * direct;
+          weight *= diffuse;
+          float3 tb, bb;
+          Basis(normal, tb, bb);
+          const float u = Random(state), v = 2 * kPi * Random(state);
+          direction = normalize(sqrt(u) * cos(v) * tb + sqrt(u) * sin(v) * bb + sqrt(max(0.0, 1 - u)) * normal);
+          origin = at;
+          reach = 0.0;
+          max_hops = h + 2u;
+          continue;
+        }
         if ((probe_flags & kOneBounce) == 0) ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr);
       }
     } else {
@@ -1160,6 +1240,7 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     float3 normal, albedo;
     float3 hit_base = kNeutralAlbedo;
     float hit_metal = 0.0;
+    bool traced_on = false;  // (the update's first hop) no cell's light at the hit: lit below, one hop more
 #if BOUNCE_CACHE
     if ((use_bounce_cache || h > 0) && BounceCacheOn() && env_hit && diag_skip == 0) {
       normal = HitNormal(query, ray.Direction);
@@ -1167,30 +1248,42 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
                                query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), hit_base,
                                hit_metal);
       float3 cached_irr = 0, cached_em = 0;
-      if (!BounceLight(hit, normal, state, cached_irr, cached_em)) {
-        // Cold cell (claimed above for next frame's BounceUpdate): fall back to DDGI irradiance instead of launching
-        // secondary shadow rays so 100% of environment SHaRC warps stay warp-coherent on the 1-ray fast path.
-        if ((probe_flags & kOneBounce) == 0)
-          ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, cached_irr, false, t);
-      }
-      radiance += weight * (allow_metal_bounce ? albedo : (albedo + hit_base * (hit_metal * 0.65))) * cached_irr;
-      if (emissive_cap > 0.0 && any(cached_em > 0.0)) radiance += weight * ClampEmissive(cached_em, emissive_cap);
-      if (h == 0) first_normal = normal;
-      // Phase 3: 2nd-bounce specular continuation when a reflection ray hits a metallic environment surface (brass
-      // railings, chrome trim, mirrors, steel hulls) so reflected metals gleam instead of turning pitch black.
-      if (allow_metal_bounce && h == 0 && hit_metal > 0.20) {
-        const float3 r2 = reflect(ray.Direction, normal);
-        if (dot(r2, normal) > 0.0) {
-          weight *= hit_base * hit_metal;
-          origin = hit + normal * bias;
-          direction = r2;
-          start = 0;
-          reach = 0;
-          max_hops = max(max_hops, 2u);
-          continue;
+      const bool cached = BounceLight(hit, normal, state, cached_irr, cached_em);
+#if BOUNCE_UPDATE
+      // The update's ray meets no cell with light: the hit lit as a traced path lights it (its sun, lamps and glow
+      // lights, below) and one hop on, the cache read there, as SHaRC's paths go on past a cell not yet learnt. The
+      // cascades in its place are no cell's light (docs/plan.md, "Fresh history": a dark cell's twice and more, a
+      // lit one's a third, its direct light theirs to leave out), and a new cell kept them in its mean a second.
+      traced_on = !cached && h == 0 && (bounce_flags & (kBounceMissCascades | kBounceUpdateMissCascades)) == 0;
+#endif
+      if (!traced_on) {
+        if (!cached) {
+          // Cold cell (claimed above for next frame's BounceUpdate): fall back to DDGI irradiance instead of
+          // launching secondary shadow rays so 100% of environment SHaRC warps stay warp-coherent on the 1-ray fast
+          // path.
+          if ((probe_flags & kOneBounce) == 0)
+            ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, cached_irr, false, t);
         }
+        radiance += weight * (allow_metal_bounce ? albedo : (albedo + hit_base * (hit_metal * 0.65))) * cached_irr;
+        if (emissive_cap > 0.0 && any(cached_em > 0.0)) radiance += weight * ClampEmissive(cached_em, emissive_cap);
+        if (h == 0) first_normal = normal;
+        // Phase 3: 2nd-bounce specular continuation when a reflection ray hits a metallic environment surface (brass
+        // railings, chrome trim, mirrors, steel hulls) so reflected metals gleam instead of turning pitch black.
+        if (allow_metal_bounce && h == 0 && hit_metal > 0.20) {
+          const float3 r2 = reflect(ray.Direction, normal);
+          if (dot(r2, normal) > 0.0) {
+            weight *= hit_base * hit_metal;
+            origin = hit + normal * bias;
+            direction = r2;
+            start = 0;
+            reach = 0;
+            max_hops = max(max_hops, 2u);
+            continue;
+          }
+        }
+        break;
       }
-      break;
+      max_hops = max(max_hops, h + 2u);
     }
 #endif
     // A first hop's hit on a character or prop (the contact's, builds 48-49; the reflections' of characters) has its
@@ -1213,7 +1306,15 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     bool marked = false;
     const float3 lamps = (diag_skip & 2u) != 0 ? 0 : LampsOverPi(hit, normal, bias, shadow_mask, pre, marked);
 #else
-    const float3 lamps = (diag_skip & 2u) != 0 ? 0 : LampsOverPiStochastic(hit, normal, bias, kStatic, pre, state);
+#if BOUNCE_CACHE
+    const bool hop_lamps = !traced_on || (bounce_flags & kBounceHopNoLamps) == 0;
+    const bool hop_glows = traced_on && (bounce_flags & kBounceHopNoGlows) == 0;
+#else
+    const bool hop_lamps = true, hop_glows = false;
+#endif
+    float3 lamps =
+        (diag_skip & 2u) != 0 || !hop_lamps ? 0 : LampsOverPiStochastic(hit, normal, bias, kStatic, pre, state);
+    if (hop_glows) lamps += GlowsOverPi(hit, normal, hit + normal * bias, kStatic, pre, true, state);
 #endif
     radiance += weight * albedo * (sun + lamps);
     if (h == 0 && emissive_cap > 0 && !env_hit) {

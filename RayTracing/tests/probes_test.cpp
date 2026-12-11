@@ -302,6 +302,10 @@ int main(int argc, char** argv) {
   uint32_t pt_test_bits = 0;    // --pt-test-bits <n>: PathIndirect's test bits (the add-on's pt_debug, addon_state.hpp)
   uint32_t pt_since_cut = 255;  // --pt-since-cut <n>: every frame as the n-th after a camera cut (0: a cut's first)
   uint32_t rr_cut_at = 0xFFFFFFFFu;  // --rr-cut-at <n>: our reflections start afresh in the written frame n (a cut)
+  bool rr_cut_cache = false;  // --rr-cut-cache: the bounce cache emptied at that cut too (every cell learned anew)
+  bool rr_no_floor = false;   // --rr-no-floor: the path-traced frames without the floor's light (with the same rays)
+  bool bounce_watch = false;  // --bounce-watch: the bounce cache's cells' light after each written frame
+  bool rr_glow_learning = false;  // --rr-glow-learning: the RR frames learn the glow lights' visibility (R4)
   bool rr_dump_b = false;   // --rr-dump-b: each written frame's B too (b_NNN.bin, R16G16B16A16_FLOAT: our irradiance)
   std::string rr_upscaler;  // --rr-upscaler <file>: the capture's upscaler input, our light's change added to it
   uint32_t rr_reflect_reach = 3;  // --rr-reach <code>: the reflections' character_reach there (0: all the way)
@@ -382,6 +386,12 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--pt-since-cut" && i + 1 < argc)
       pt_since_cut = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--rr-cut-at" && i + 1 < argc) rr_cut_at = static_cast<uint32_t>(std::atoi(argv[++i]));
+    if (std::string(argv[i]) == "--rr-cut-cache") rr_cut_cache = true;
+    if (std::string(argv[i]) == "--rr-no-floor") rr_no_floor = true;
+    if (std::string(argv[i]) == "--bounce-watch") bounce_watch = true;
+    if (std::string(argv[i]) == "--rr-glow-learning") rr_glow_learning = true;
+    if (std::string(argv[i]) == "--bounce-test" && i + 1 < argc)  // <bits>: probes::SetBounceTest
+      ff7rt::probes::SetBounceTest(static_cast<uint32_t>(std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--rr-dump-b") rr_dump_b = true;
     if (std::string(argv[i]) == "--rr-upscaler" && i + 1 < argc) rr_upscaler = argv[++i];
     if (std::string(argv[i]) == "--rr-reach" && i + 1 < argc)
@@ -487,6 +497,22 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "--above needs --light-only <prefix>: the grids are written with the light\n");
     return 2;
   }
+  // (2026-12-11: a cold cut's run without --rr-cut-at was a warm one, and its numbers were taken for the cold.)
+  if ((rr_cut_cache || rr_no_floor || bounce_watch || rr_glow_learning) && rr_frames.empty()) {
+    std::fprintf(stderr, "--rr-cut-cache, --rr-no-floor, --bounce-watch and --rr-glow-learning need --rr-frames\n");
+    return 2;
+  }
+  if (rr_cut_cache && rr_cut_at == 0xFFFFFFFFu) {
+    std::fprintf(stderr, "--rr-cut-cache needs --rr-cut-at <n>: the cache is emptied at that cut\n");
+    return 2;
+  }
+  if (rr_glow_learning && !glow) {
+    std::fprintf(stderr, "--rr-glow-learning needs --glow: without it the RR frames have no glow lights\n");
+    return 2;
+  }
+  // The game's path-traced frames have the glow lights (stage 7 item 6); these only with --glow.
+  if (!rr_frames.empty() && pt_frames && !glow)
+    std::printf("the RR frames: no glow lights (--glow gives them, as the game has them)\n");
   ff7rt::test::GiScene scene;
   scene.more_surveys = more_chains;
   scene.shadow_draws = shadow_draws;
@@ -1823,7 +1849,11 @@ int main(int argc, char** argv) {
                                   pt_since_cut,
                                   pt_reference,
                                   rr_cut_at,
+                                  rr_cut_cache,
+                                  rr_no_floor,
                                   rr_dump_b,
+                                  bounce_watch,
+                                  rr_glow_learning,
                                   rr_upscaler,
                                   emissive_bin,
                                   rr_reflect_reach,

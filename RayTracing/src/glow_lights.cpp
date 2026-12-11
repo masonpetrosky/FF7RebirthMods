@@ -8,6 +8,7 @@
 #include <numeric>
 
 #include "glow.hpp"
+#include "survey.hpp"
 
 namespace ff7rt::glow {
 
@@ -46,7 +47,8 @@ bool ToLamp(const Piece& p, float prop_most, const Settings& settings, lamps::La
       !(p.across >= 0) || !std::isfinite(p.toward + p.against + p.across))
     return false;
   const float total = p.toward + p.against + p.across, lum = Luminance(p.glow);
-  if (!(total > 0) || !(lum > 0)) return false;
+  // (A section's glow is a mean of samples at most survey::kEmissiveMaxSample: one brighter is no glow of the game's.)
+  if (!(total > 0) || !(lum > 0) || !(lum <= survey::kEmissiveMaxSample)) return false;
   // Its prop's light over pi at distance d, the way it shines most: lum x prop_most / (pi d^2); floor_nits at the
   // reach.
   const float least = 2 * p.radius + 50;

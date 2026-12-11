@@ -697,6 +697,8 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
           gw.most_made = std::max(gw.most_made, made);
           gw.most_props = std::max(gw.most_props, gs.kept);
           gw.most_given = std::max(gw.most_given, static_cast<uint32_t>(g_glow.given().size()));
+          for (const ff7rt::lamps::Lamp& l : g_glow.given())
+            gw.brightest = std::max(gw.brightest, 0.2126f * l.color[0] + 0.7152f * l.color[1] + 0.0722f * l.color[2]);
           gw.came += gs.came;
           gw.came_at_once += gs.came_at_once;
           gw.followed += gs.followed;

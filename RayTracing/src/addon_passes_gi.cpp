@@ -14,6 +14,93 @@ using ff7rt::gpu_crash::Marker;
 
 namespace {
 
+// The bounce cache's health (probes::Health; 2026-12-11, a hall run whose environment rose 1.17x a frame to the
+// display's peak): each frame the GPU finished into the log's window, and a line a frame from kHealthBefore frames
+// before one whose light at the fit pixels is past 2.5x the frames' before (and 1.5x its bake) to kHealthAfter frames
+// after the last such, so the lines show which term rose first: at most kHealthRuns runs a game start, each at most
+// kHealthLines lines (posted: Part::Log).
+constexpr uint32_t kHealthBefore = 60, kHealthAfter = 120, kHealthRuns = 8, kHealthLines = 900;
+
+std::string HealthLine(const ff7rt::probes::Health& h, const char* when) {
+  char line[768];
+  const double n = h.pixels > 0 ? h.pixels : 1;
+  snprintf(line, sizeof(line),
+           "Health, %s: frame %u (+%u); at %u fit pixels ours %.2f a pixel, the bake %.2f, the floor's part %.2f, the "
+           "glow pass's %.2f; ours past 16x the bake %u, the floor's past 2x %u, the bake ours %u; the brightest ours "
+           "%.0f, bake %.0f, glow %.0f; cells %u, past 8x their last %u, not finite %u, the brightest %.0f (an "
+           "update's own %.0f: lamps %.0f, glow lights %.0f; its ray's %.0f); emission read %u, past 80 %u, the "
+           "brightest %.0f; the floor's brightest %.0f; pre-exposure %.3g.",
+           when, h.frame, h.frames, h.pixels, h.pixel_sum / n, h.bake_sum / n, h.floor_sum / n, h.glow_sum / n,
+           h.pixels_bright, h.pixels_floor, h.pixels_ours, h.pixel_most, h.bake_most, h.glow_most, h.cells,
+           h.cells_jumped, h.unfinite, h.cell_most, h.direct_most, h.lamps_most, h.glows_most, h.bounced_most,
+           h.injected, h.injected_capped, h.emission_most, h.floor_most, h.pre_exposure);
+  return line;
+}
+
+void NoteHealth() {
+  static ff7rt::probes::Health before[kHealthBefore];
+  static uint32_t before_count = 0, before_next = 0, after = 0, runs = 0, lines = 0;
+  static double usual = 0;  // the frames' ratio of ours to the bake, blended over ~32 frames outside a run
+  ff7rt::probes::Health h;
+  while (ff7rt::probes::ReadHealth(&h)) {
+    const double ratio = h.bake_sum > 0 ? h.pixel_sum / h.bake_sum : 0;
+    const bool jumped = h.pixels >= 256 && usual > 0 && ratio > 1.5 && ratio > 2.5 * usual;
+    const bool begins = jumped && after == 0 && runs < kHealthRuns;
+    {
+      std::lock_guard lock(g_health_mutex);
+      HealthWindow& w = g_health_window;
+      ++w.frames;
+      w.runs += begins ? 1 : 0;
+      w.pixels += h.pixels;
+      w.pixels_bright += h.pixels_bright;
+      w.pixels_ours += h.pixels_ours;
+      w.cells_jumped += h.cells_jumped;
+      w.unfinite += h.unfinite;
+      w.injected_capped += h.injected_capped;
+      w.pixel_sum += h.pixel_sum;
+      w.bake_sum += h.bake_sum;
+      w.floor_sum += h.floor_sum;
+      w.glow_sum += h.glow_sum;
+      if (h.pixels >= 256) w.ratio_most = std::max(w.ratio_most, ratio);
+      w.pixel_most = std::max(w.pixel_most, h.pixel_most);
+      w.bake_most = std::max(w.bake_most, h.bake_most);
+      w.glow_most = std::max(w.glow_most, h.glow_most);
+      w.cell_most = std::max(w.cell_most, h.cell_most);
+      w.direct_most = std::max(w.direct_most, h.direct_most);
+      w.bounced_most = std::max(w.bounced_most, h.bounced_most);
+      w.lamps_most = std::max(w.lamps_most, h.lamps_most);
+      w.glows_most = std::max(w.glows_most, h.glows_most);
+      w.emission_most = std::max(w.emission_most, h.emission_most);
+      w.floor_most = std::max(w.floor_most, h.floor_most);
+    }
+    if (begins) {
+      ++runs;
+      lines = 0;
+      char line[256];
+      snprintf(line, sizeof(line),
+               "Health: our light at the fit pixels %.2fx the bake, against %.2fx in the frames before: a line a "
+               "frame from %u frames before (run %u of at most %u).",
+               ratio, usual, before_count, runs, kHealthRuns);
+      g_part.Log(reshade::log::level::warning, line);
+      for (uint32_t i = 0; i < before_count; ++i)
+        g_part.Log(reshade::log::level::info,
+                   HealthLine(before[(before_next + kHealthBefore - before_count + i) % kHealthBefore], "before"));
+      before_count = 0;
+    }
+    if (jumped && (begins || after > 0)) after = kHealthAfter;
+    if (after > 0) {
+      g_part.Log(reshade::log::level::info, HealthLine(h, jumped ? "jumped" : "after"));
+      --after;
+      if (++lines >= kHealthLines) after = 0;
+    } else {
+      before[before_next] = h;
+      before_next = (before_next + 1) % kHealthBefore;
+      before_count = std::min(before_count + 1, kHealthBefore);
+      if (h.pixels >= 256) usual = usual == 0 ? ratio : usual + (ratio - usual) / 32;
+    }
+  }
+}
+
 void NoteGiSkip(const std::string& why) {
   ++g_gi_skipped;
   std::lock_guard lock(g_gi_mutex);
@@ -376,6 +463,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     const bool bounce = g_bounce_cache.load(std::memory_order_relaxed) &&
                         (engine == AmbientEngine::kPathIndirect || engine == AmbientEngine::kHybridRr ||
                          (quality >= kQualityMedium && RrForm(kRrReflections) && ReflectionsWanted()));
+    ff7rt::probes::SetBounceTest(g_bounce_test.load(std::memory_order_relaxed));
     ff7rt::probes::SetBounceCache(bounce);
     // Once Full-Irradiance SHaRC owns environment bounces and DDGI has warmed up (16 frames), double DDGI probe
     // periods ({8, 16, 16}) so every frame stays evenly paced while halving DDGI ProbeTrace + ProbeBlend GPU time.
@@ -391,6 +479,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiCache);
       ff7rt::probes::RecordBounceCache(list, in);
     }
+    NoteHealth();
     g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiSample);
     steps.Done(kGiProbes);
     const uint32_t rr_hits = quality >= kQualityUltra ? 2u : g_rr_hits.load(std::memory_order_relaxed);

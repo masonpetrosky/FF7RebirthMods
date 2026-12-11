@@ -31,6 +31,7 @@ Evergreen renderer findings from RenderDoc captures and DXIL analysis. Chronolog
 - Frame-time spikes while running (2026-12-09)
 - The bake's extra light indoors (2026-12-09, capture 9367)
 - Glowing props as lights (2026-12-10, captures 9367 and 8760)
+- Our light where Ray Reconstruction has no history (2026-12-11)
 
 ## No ray tracing in the game (2026-11-08)
 
@@ -965,8 +966,8 @@ Thin pieces (session 112, the ship's hall, films in turns with the glow lights o
 cosine hemisphere round the normal) meets a thin piece (a strip, the ring at a stool's foot) with few of its
 directions, each then worth many times the light: on Cloud's sprint past the stools his part of the picture had 63%
 more small specks and 61% more big ones with the glow lights than without (four runs), about two thirds of the small
-ones' excess and half of the big ones' his own (the characters' glow lights off on one colour of squares). A sample of two ways, half toward a point at random
-in the light's box (padded to 1 cm a side) and half as before, weighted by the mean of their densities (`GlowSample`:
+ones' excess and half of the big ones' his own (the characters' glow lights off on one colour of squares). A sample
+of two ways, half toward a point at random in the light's box (padded to 1 cm a side) and half as before, weighted by the mean of their densities (`GlowSample`:
 the weight at most twice the cone's), brought that to 20% and 31% (three runs), the level unchanged on the deck, for
 0.05 ms. A sample for each of the characters' diffuse rays had cut their part of it (28% fewer big specks with the
 cone alone); with the two ways it cut 7 +- 7%, and was taken out.
@@ -974,3 +975,69 @@ cone alone); with the two ways it cut 7 +- 7%, and was taken out.
 9367's camera stands at -1947 1531 848 (world cm, minus `View_PreViewTranslation`): 25 m from the save's place in the
 ship's hall (-1433 4009 376, from the lamps the add-on logs and their distances to the camera, 1.1 m RMS) and 4.7 m
 above it; its two discs (-1095 and -699, 1728, 592) are 23-24 m from the save's place, 2.2 m above its camera.
+
+## Our light where Ray Reconstruction has no history (2026-12-11)
+
+Measured in game through a camera cut on demand (capture toggle `cut`: Ray Reconstruction's history anew, our world
+caches kept) and offline (the bar's capture 8760 through `rr_frames.exe` from an empty history; each 80 px tile's
+median against the same run's frames 241-256), the share of tiles more than 10% off their settled light:
+- **Its settle follows our noise.** Steady rays a pixel through the cut in game (three runs an arm): one ray 21.2% at
+  0.1 s, 10.0% at 1 s, 6.1% at 2 s; four rays 11.2, 3.4, 0.0.
+- **So does its settled level.** It takes the rare bright rays of a noisy input partly for noise, so a noisier input
+  settles darker: four rays over one +7.8% at the median tile in game. A change of the input's noise over a pixel's
+  life is a change of level, reached over the same settle: two or four rays for a pixel's first 32 frames and one
+  after left 8.3% and 9.3% of the tiles off 1 s after the cut against one ray's 8.6%. Rays a pixel must stay steady.
+- **It keeps a cut's first frames.** With our light wrong in them (offline, the bounce cache emptied at the cut), it
+  carried that for tens of frames: 28.3% of the tiles off at the cut's first frame and 10.1% at its 16th, against
+  15.1 and 5.0 with the cache kept; started 2 or 8 frames late, 19.7 and 16.0 (7.6 and 6.4 at the 16th).
+What that asks of our light: right from the first frame a surface is seen, with the same noise all its life.
+
+The bounce cache's cold start (`src/bounce_cache.hlsli`; the pixel rays claim cells at their hits, the update lights
+each listed cell once a frame):
+- **A new cell's light came two frames late.** Claimed in a frame's pixel pass, listed the next frame, its first
+  update written to its next light and taken as its light the frame after: every pixel ray missed in a cut's first two
+  frames. Since 2026-12-11 the first update is the cell's light at once: 0.7% miss in the second frame (100% in the
+  first, 0.01% once the cache has the view).
+- **A miss took the cascades' light, which is no cell's.** Over the bar's 110,000 converged cells, a cell's light over
+  the cascades' at its point: median 0.52 (log -0.65), spread a factor 3 (log sd 1.15); the cells with no direct light
+  (92%) 0.50, the cascades too bright where a wall or a corner hides what a probe sees; those lit directly 3.3, the
+  cascades leave the direct light out. No one factor fits (one learned each frame went to its clamp at 0.5 and left
+  the dark tiles under). Since 2026-12-11 a miss is lit as the update lights a cell: the sun, the lamps and the glow
+  lights at it, its bounce by one cosine ray whose hit gives its cell's light (read, never claimed; the cascades' where
+  there is none). The cold cut then settles near a warm one: 16.5-16.7, 11.0-11.5, 5.9-6.5, 3.2-3.3% at frames 1, 4,
+  16, 32 over two runs (a cold start varies from run to run) against the warm cut's 15.1, 9.4, 4.9, 2.2 (28.3, 18.0,
+  10.1, 4.2 before; without the update's own hop 17.1, 11.1, 6.1, 3.0). In game a look and the cut settled as before
+  (the cut's still tiles 9.2% off at 1 s against 9.1): there our caches are warm, and the settle is RR's own (above).
+- **A cell out of view for 64 frames was freed**, so a look back met it cold. Since 2026-12-11 such a cell stays,
+  unlisted, up to 4096 frames, a full bucket giving its slot to a new cell (the cell unasked longest).
+- **What it costs.** In the lean pixel gather (`GatherRaySharcFast`: one trace site), the miss's light as a call of the
+  update's whole gather doubled the passes' code (77 KB and 22 trace sites against 40 and 11) and cost 0.48 ms a frame
+  with the cache warm, where that code never runs; as one more hop of the gather's own loop (its own trace) nothing
+  measurable (3.74 ms against 3.76). A loop over rays a pixel cost 0.2 ms at one ray. A key picked by a variable index
+  out of a `uint4` put every lookup's keys in local memory. A cut to a place never seen costs about 1.4 ms in its first
+  frame, when every pixel ray misses. With the update's hop and the health readout, the bar at rest 4.05 ms against
+  4.00 before; the hall's route in game 0.18 ms more a frame at the median (19.63 against 19.45, three runs an arm),
+  its spikes as before: the rest comes with motion, where cells are new.
+
+## The picture gone white: a section's running mean past its cap (2026-12-11)
+
+On the ship's hall route 3 runs of 20 went white from one frame to the next for 4.6 to 17 s (a film's median 990
+nits, the HDR tone map's peak, with 75-83% of the picture past 500). The bounce cache's health in the log named the term
+(`tools/health_lines.py`: our light at the fit pixels against the bake, the floor's and the glow pass's parts, the
+cells' updates, the emission taken in; a line a frame from 60 frames before a jump of our light against the bake).
+In the run caught first the glow pass's light at a fit pixel rose before anything else (0.2, 5, 57, 198, then 560, a
+pixel's part counted at most 4096) in steps four frames apart, the glow lights' updates; its brightest sample went from 2.5·10^5 to
+10^19, ten times every 3-4 frames; the cells' updates' direct light rose with it to 5·10^20, the cells at their clamp
+(60000) from the eighth frame, and the rest of our light followed through them (12 to 2400 a pixel). The floor, the
+emission taken in and the cache's own loop were as before until then; no fit pixel held our own light.
+
+A glow light's light is its section's learned glow (`src/section_albedo.hlsl`, `Finalize`): a running mean of its
+pixels' emission, a frame of n samples blended at n / weight with the weight capped at 4096 (the albedo's at 16384).
+A frame with more samples than the cap stepped past its own mean, and with more than twice the cap overshot it by
+more than the gap: the error times n / cap - 1 each frame, its sign turning. The emission grid takes a pixel in 16 a
+frame, so a glowing prop near the camera over some 4-6% of the view was enough; at three times the cap the glow
+doubles a frame. Fixed: the step goes at most the whole way to the frame's mean, and no glow light is made brighter
+than a sample can be (2000 nits). `tests/albedo_test.cpp` gives a slot a frame of 40,000 albedo and 20,000 emission
+samples past their caps: the fix takes their means at once, the blend before gave -0.110 and 588 nits, then 0.769 and
+-1308. With the fix none of 8 hall runs went white (a film's brightest median 10.9-16.7 nits) and no glow light given
+was brighter than 274 nits.

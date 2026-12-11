@@ -73,6 +73,7 @@
 
 #include "game_passes.hpp"
 #include "glow.hpp"
+#include "survey.hpp"
 #include "view_layout.h"
 
 namespace {
@@ -280,9 +281,9 @@ void GlowChecks(const float clip[16], const float pre[3], const float camera[3],
               a_fading);
   Check(lights.given().size() == 4 && a_fading > 0 && a_fading < 214 && lights.props().empty(),
         "glow::Lights: a prop going is not given its pieces fading");
-  // Many props (200 of 8 pieces, one section's at 214 nits, and one 50x as bright 25 m off): whole props given, the
-  // most important first (light over distance squared: the bright far one, then the nearest) while their pieces fit
-  // in kMaxGiven less kRoomForGoing.
+  // Many props (200 of 8 pieces, one section's at 214 nits, and one 9x as bright 20 m off, near the brightest a
+  // section's glow can be: survey::kEmissiveMaxSample): whole props given, the most important first (light over
+  // distance squared: the bright far one, then the nearest) while their pieces fit in kMaxGiven less kRoomForGoing.
   std::vector<glow::Piece> many;
   for (uint32_t f = 0; f < 200; ++f)
     for (uint32_t c = 0; c < 8; ++c) {
@@ -290,7 +291,7 @@ void GlowChecks(const float clip[16], const float pre[3], const float camera[3],
       p.centre[1] += 3.0f * f;
       many.push_back(p);
     }
-  for (uint32_t c = 0; c < 8; ++c) many.push_back(piece(0, 2500.0f + 10.0f * c, 39, c, 200, 214 * 50));
+  for (uint32_t c = 0; c < 8; ++c) many.push_back(piece(0, 2000.0f + 10.0f * c, 39, c, 200, 214 * 9));
   const uint32_t many_props = 201;
   // Each prop's share of its light given (-1: a prop part given, or its pieces at more than one share), by its
   // pieces' centres (each piece's own).
@@ -335,7 +336,7 @@ void GlowChecks(const float clip[16], const float pre[3], const float camera[3],
   }
   const glow::Lights::RoomStats first_room = lights.room_stats();
   std::printf(
-      "glow::Lights: 200 props of 8 pieces and a bright one 25 m off: %zu lights given (kMaxGiven %u less %u), the "
+      "glow::Lights: 200 props of 8 pieces and a bright one 20 m off: %zu lights given (kMaxGiven %u less %u), the "
       "bright one's share %.2f, %u of the 200 whole (the farthest %.0f cm off, the nearest left out %.0f); past the "
       "room %u, going %u, cut %u\n",
       lights.given().size(), glow::kMaxGiven, glow::kRoomForGoing, share[200], given_props, farthest_given, nearest_not,
@@ -344,6 +345,26 @@ void GlowChecks(const float clip[16], const float pre[3], const float camera[3],
             given_props == (glow::kMaxGiven - glow::kRoomForGoing) / 8 - 1 && farthest_given <= nearest_not &&
             first_room.past == many_props - given_props - 1 && first_room.going == 0 && first_room.cut == 0,
         "glow::Lights: not whole props, the most important first, within kMaxGiven less kRoomForGoing");
+  {
+    // A glow past the brightest a section's can be (a sample's most, survey::kEmissiveMaxSample, which a running mean
+    // never passes) is no glow of the game's: refused; one just under it given (2026-12-11: a section's mean that ran
+    // away to 10^20 was the glow lights' light).
+    const float most = ff7rt::survey::kEmissiveMaxSample;
+    size_t given[2] = {};
+    for (int past = 0; past < 2; ++past) {
+      glow::Lights bound;
+      const std::vector<glow::Piece> one = {piece(8, 0, 39, 0, 0, most * (past != 0 ? 1.01f : 0.99f))};
+      bound.Update(one, gs, clip, pre, camera, 30.0);
+      bound.Update(one, gs, clip, pre, camera, 30.05);
+      given[past] = bound.given().size();
+    }
+    std::printf(
+        "glow::Lights: a piece at %.0f nits given %zu light, one at %.0f %zu (the most a section's glow can "
+        "be %.0f)\n",
+        most * 0.99f, given[0], most * 1.01f, given[1], most);
+    Check(given[0] == 1 && given[1] == 0,
+          "glow::Lights: a glow past the brightest a section's can be given, or one under it not");
+  }
   // A walk past them, 2 m/s along x for 10 s (an update each find, every glow::kFindFrames-th frame at the ship's
   // hall's 50 frames a second: 80 ms): props trade their room as the camera moves, and none switches (its share moves
   // at most a fade step's worth an update: the smoothstep's slope 1.5 times the update's 80 ms over the quarter

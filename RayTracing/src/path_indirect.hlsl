@@ -276,10 +276,10 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   float3 irradiance = diff_rad;
   const float4 bake = (glow_here || fit_pixel) ? EnvironmentIrradianceB[pixel] : 0;  // (the game's, until written)
   uint fit_cell = 0xFFFFFFFFu;  // a glow pixel's fit, for the glow pass (none)
-  float3 fit_less = 0;
+  float3 fit_less = 0, floor_light = 0;
   if (floor_on) {
     uint cell_i;
-    if (!g_first_dynamic && kind == 0u && fit_pixel && pre_exposure > 0.0 && bake.a != 0.0 &&
+    if (!g_first_dynamic && kind == 0u && fit_pixel && pre_exposure > 0.0 && GameBake(bake) &&
         FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
       if (glow_here) {
         fit_cell = cell_i;
@@ -290,13 +290,29 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
         if (all(isfinite(diff))) FloorFitAdd(cell_i, 0u, diff, open);
       }
     }
-    irradiance += FloorAt(world, 0u) * (open * kEnvFloorGain);
+    floor_light = FloorAt(world, 0u) * (open * kEnvFloorGain);
+    irradiance += floor_light;
+  }
+  // The cache's health (probes_common.hlsli): our light at the fit pixels against the bake there (and a bake that
+  // is our own output, its alpha ours: the game's SampleGI did not write the pixel this frame).
+  if (fit_pixel && kind == 0u && !g_first_dynamic && bake.a != 0.0 && pre_exposure > 0.0) {
+    const float baked = Luminance(max(bake.rgb, 0.0)) / pre_exposure, ours = Luminance(irradiance);
+    HealthCount(kHealthPixels, true);
+    HealthCount(kHealthPixelsOurs, bake.a > 1.5);
+    HealthCount(kHealthPixelsBright, ours > 16 * baked + 1);
+    HealthCount(kHealthPixelsFloor, Luminance(floor_light) > 2 * baked + 1);
+    HealthMost(kHealthPixelMost, ours);
+    HealthMost(kHealthBakeMost, baked);
+    HealthMost(kHealthPreExposure, pre_exposure);
+    HealthSum(kHealthPixelSum, ours);
+    HealthSum(kHealthBakeSum, baked);
+    HealthSum(kHealthFloorSum, Luminance(floor_light));
   }
   EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000.0), 2.0);
   if (glow_here) {
     const float3 off = ray_origin - s.surface;
     const float bake_light =
-        bake.a != 0.0 && pre_exposure > 0.0 ? min(Luminance(max(bake.rgb, 0.0)) / pre_exposure, 60000.0) : 0.0;
+        GameBake(bake) && pre_exposure > 0.0 ? min(Luminance(max(bake.rgb, 0.0)) / pre_exposure, 60000.0) : 0.0;
     WorkBuf.Store2(GlowStartAt(n_pixels, idx), uint2(f32tof16(off.x) | (f32tof16(off.y) << 16),
                                                      f32tof16(off.z) | ((f32tof16(bake_light) | 0x8000u) << 16)));
     if (fit_pixel) {
@@ -514,7 +530,7 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   if (floor_on) {
     const float4 bake = EnvironmentIrradianceB[pixel];
     uint cell_i;
-    if (!g_first_dynamic && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && bake.a != 0.0 &&
+    if (!g_first_dynamic && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && GameBake(bake) &&
         pre_exposure > 0.0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
       const float3 diff = FloorFitSample(bake.rgb / pre_exposure, diff_rad, open);
       if (all(isfinite(diff))) FloorFitAdd(cell_i, 1u, diff, open);
@@ -611,6 +627,11 @@ void GlowFitFinish(uint n_pixels, uint2 rect_size, uint2 id, float3 glow) {
       }
     }
   }
-  if (fit_pixel) GlowFitFinish(n_pixels, rect_size, id, met ? glow : 0);
+  if (fit_pixel) {
+    GlowFitFinish(n_pixels, rect_size, id, met ? glow : 0);
+    HealthCount(kHealthGlowBright, met && Luminance(glow) > 8 * bake + 1);
+    HealthMost(kHealthGlowMost, met ? Luminance(glow) : 0.0);
+    HealthSum(kHealthGlowSum, met ? Luminance(glow) : 0.0);
+  }
 }
 #endif

@@ -2,6 +2,7 @@
 
 #include "probes.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -90,6 +91,7 @@ ID3D12PipelineState* g_bounce_list = nullptr;
 ID3D12PipelineState* g_bounce_update = nullptr;
 ID3D12PipelineState* g_bounce_emissive = nullptr;
 uint32_t g_bounce_flags = 0;                        // the next RecordTrace's bounce_flags
+uint32_t g_bounce_test = 0;                         // tests: bounce_flags bits 2-6 (SetBounceTest)
 bool g_bounce_cleared = false;                      // the cache's slots cleared since Initialize
 ID3D12PipelineState* g_pixel = nullptr;             // the RR form's PixelLight, into B (two traced hits)
 ID3D12PipelineState* g_pixel_accumulate = nullptr;  // ... into Out (the tests')
@@ -134,6 +136,14 @@ ID3D12Resource* g_rays = nullptr;
 ID3D12Resource* g_irradiance = nullptr;
 ID3D12Resource* g_distance = nullptr;
 ID3D12Resource* g_state = nullptr;
+// The health block's ring (probes.hpp, Health): kHealthSlots copies mapped for good, each its stamp's frame and the
+// frames since the copy before it; the frame BounceBegin stamped last (~0u: none since the cache was cleared).
+constexpr uint32_t kHealthSlots = 8;
+ID3D12Resource* g_health = nullptr;
+const uint8_t* g_health_mapped = nullptr;
+uint32_t g_health_frames[kHealthSlots] = {}, g_health_spans[kHealthSlots] = {};
+uint64_t g_health_records = 0, g_health_read = 0;
+uint32_t g_health_stamped = ~0u;
 ID3D12Resource* g_constants = nullptr;
 uint8_t* g_constants_mapped = nullptr;
 // The lamps' upload ring: kLampSlots slots, each lamps::kMaxGiven lamps and their grid (lamps::BuildGrid) after them;
@@ -337,6 +347,13 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_state = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kStateBytes + kBounceBytes, uav,
                                 D3D12_RESOURCE_STATE_COMMON);
   g_bounce_cleared = false;
+  g_health = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, uint64_t{kHealthSlots} * kHealthBytes,
+                                 D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+  void* health_mapped = nullptr;
+  if (g_health != nullptr && SUCCEEDED(g_health->Map(0, nullptr, &health_mapped)))
+    g_health_mapped = static_cast<const uint8_t*>(health_mapped);
+  g_health_records = g_health_read = 0;
+  g_health_stamped = ~0u;
   g_constants = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kConstantSlots} * 256,
                                     D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
   // Build 46: the lamps' ring in video memory the CPU writes (a GPU upload heap: Resizable BAR) where the device has
@@ -421,6 +438,10 @@ void Shutdown() {
     compute::Release(p);
   g_bounce_clear = g_bounce_begin = g_bounce_list = g_bounce_update = g_bounce_emissive = nullptr;
   g_bounce_cleared = false;
+  if (g_health != nullptr && g_health_mapped != nullptr) g_health->Unmap(0, nullptr);
+  compute::Release(g_health);
+  g_health = nullptr;
+  g_health_mapped = nullptr;
   g_floor_update = nullptr;
   {
     std::lock_guard lock(g_floor_mutex);
@@ -628,7 +649,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
 }
 
 void SetBounceCache(bool on, bool now, bool age_by_frame) {
-  g_bounce_flags = on ? (1u | (age_by_frame ? 2u : 0u)) : 0u;
+  g_bounce_flags = on ? (1u | (age_by_frame ? 2u : 0u) | (g_bounce_test << 2)) : 0u;
   if (now && g_constants_last != 0 && g_constants_mapped != nullptr) {
     const uint64_t slot = (g_constants_last - g_constants->GetGPUVirtualAddress()) / 256;
     memcpy(g_constants_mapped + slot * 256 + offsetof(ProbeConstants, bounce_flags), &g_bounce_flags, 4);
@@ -639,10 +660,64 @@ bool BounceCacheOn() {
   return (g_bounce_flags & 1u) != 0;
 }
 
+void SetBounceTest(uint32_t bits) {
+  g_bounce_test = bits & 31u;
+  if (g_bounce_flags != 0) g_bounce_flags = (g_bounce_flags & ~(31u << 2)) | (g_bounce_test << 2);
+}
+
 // bounce_cache.hlsli's kBounceCountAt: after the probes' states, the slots' keys, frames, points, lights, next lights
 // and list (44 B per slot; kBounceEmissiveAt sits after the 16 B count/clock header).
 uint64_t BounceCountOffset() {
   return uint64_t{kProbes} * kStateBytes + uint64_t{kBounceSlots} * 44;
+}
+
+bool ReadHealth(Health* out) {
+  if (g_health_mapped == nullptr) return false;
+  // The records still in the ring, oldest first: the GPU finishes them in order, so the first not stamped with its
+  // frame is not done and nor is any after it.
+  if (g_health_records > kHealthSlots && g_health_read < g_health_records - kHealthSlots)
+    g_health_read = g_health_records - kHealthSlots;
+  if (g_health_read >= g_health_records) return false;
+  const uint32_t slot = static_cast<uint32_t>(g_health_read % kHealthSlots);
+  uint32_t u[32];
+  static_assert(sizeof(u) == kHealthBytes, "probes_common.hlsli's health block");
+  memcpy(u, g_health_mapped + uint64_t{slot} * kHealthBytes, sizeof(u));
+  if (u[0] != (0x10000u | g_health_frames[slot])) return false;
+  const auto f = [&](int i) {
+    float v;
+    memcpy(&v, &u[i], 4);
+    return v;
+  };
+  *out = Health{g_health_frames[slot],
+                g_health_spans[slot],
+                u[1],
+                u[2],
+                f(3),
+                f(4),
+                f(5),
+                u[6],
+                u[7],
+                u[8],
+                u[9],
+                u[10],
+                u[11],
+                u[12],
+                f(13),
+                u[14],
+                f(15),
+                u[16],
+                f(17),
+                f(18),
+                f(19),
+                f(20),
+                u[21] / 2.0,
+                u[22] / 2.0,
+                u[23] / 2.0,
+                u[24] / 2.0,
+                f(25),
+                f(26)};
+  ++g_health_read;
+  return true;
 }
 
 void RecordBounceEmissive(ID3D12GraphicsCommandList* list, const gi::LightInputs& in) {
@@ -669,6 +744,18 @@ void RecordBounceCache(ID3D12GraphicsCommandList* list, const gi::LightInputs& i
     compute::UavBarrier(list);
     g_bounce_cleared = true;
   }
+  // The health block of the frame BounceBegin stamped last, copied back before this frame's clears it.
+  if (g_health_mapped != nullptr && g_health_stamped != ~0u) {
+    const uint32_t slot = static_cast<uint32_t>(g_health_records % kHealthSlots);
+    compute::Transition(list, g_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyBufferRegion(g_health, uint64_t{slot} * kHealthBytes, g_state,
+                           BounceCountOffset() + 16 + uint64_t{kBounceSlots} * 8, kHealthBytes);
+    compute::Transition(list, g_state, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    g_health_frames[slot] = g_health_stamped & 0xFFFFu;
+    g_health_spans[slot] = (in.frame - g_health_stamped) & 0xFFFFu;
+    ++g_health_records;
+  }
+  g_health_stamped = in.frame;
   list->SetPipelineState(g_bounce_begin);
   list->Dispatch(1, 1, 1);
   compute::UavBarrier(list);

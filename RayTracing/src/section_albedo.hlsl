@@ -3,8 +3,9 @@
 //   Reset (64):    the slots in Resets (reset_count of them, uint each) cleared: a slot a new section has taken starts
 //                  from no average and no sums.
 //   Finalize (64): each slot's sums of the frames since the last Finalize taken into its average, then cleared: with
-//                  n samples of mean m, weight' = min(weight + n, kWeightCap), average' = average + (m - average) n /
-//                  weight' (the plain mean until the cap, then a running one that follows a section that changes).
+//                  n samples of mean m, weight' = min(weight + n, kWeightCap), average' = average + (m - average)
+//                  min(n / weight', 1) (the plain mean until the cap, then a running one that follows a section that
+//                  changes; a frame of more samples than the cap is taken whole, never stepped past).
 //   SampleCS (8, 8): the offline test's compute form of the game form's sampling (SampleSection in our screen
 //                  passes): a thread a cell of the grid over the view rect, its pixel the cell's `sample_cell` place.
 // Bindings: the table t0-t2 (the scene depth, G-buffer A, G-buffer B) and t7 (G-buffer C, its sRGB view), the scene
@@ -47,7 +48,8 @@ cbuffer Constants : register(b0, space99) {
 
 static const float kWeightCap = 16384;          // survey.hpp kSectionWeightCap
 static const float kEmissiveWeightCap = 4096;   // survey.hpp kEmissiveWeightCap
-static const float kEmissiveMaxSample = 2000;   // per-pixel clamp (nits) so uint32 sums never overflow
+static const float kEmissiveMaxSample = 2000;   // survey.hpp kEmissiveMaxSample: per-pixel clamp (nits) so uint32
+                                                // sums never overflow
 
 [numthreads(64, 1, 1)] void Reset(uint3 thread : SV_DispatchThreadID) {
   if (thread.x >= reset_count) return;
@@ -60,6 +62,12 @@ static const float kEmissiveMaxSample = 2000;   // per-pixel clamp (nits) so uin
   SectionAlbedo.Store4(base + 48, uint4(0, 0, 0, 0));
 }
 
+// Each slot's frame sums blended into its average: n samples at n / weight, the weight capped (the older samples'
+// share fades past it), and the step at most the whole way to the frame's mean. Without that bound a frame with more
+// samples than the cap stepped past its own mean, and past twice the cap overshot it by more than the gap, the sign
+// turning each frame: a glowing prop near the camera, over more than 8192 of a frame's emissive samples (the grid takes
+// a pixel in 16: some 4-6% of the view), had its glow grow 2x a frame to 10^20, and the glow lights took it as their
+// light (2026-12-11: hall runs that went white, docs/recon.md).
 [numthreads(64, 1, 1)] void Finalize(uint3 thread : SV_DispatchThreadID) {
   const uint slot = thread.x;
   if (slot >= section_slots) return;
@@ -70,7 +78,7 @@ static const float kEmissiveMaxSample = 2000;   // per-pixel clamp (nits) so uin
     const float n = float(sums.w);
     const float3 mean = float3(sums.xyz) / (n * kSectionSumScale);
     const float weight = min(average.w + n, kWeightCap);
-    const float3 blended = average.rgb + (mean - average.rgb) * (n / weight);
+    const float3 blended = average.rgb + (mean - average.rgb) * min(n / weight, 1.0);
     SectionAlbedo.Store4(base, asuint(float4(blended, weight)));
     SectionAlbedo.Store4(base + 16, uint4(0, 0, 0, 0));
   }
@@ -80,7 +88,7 @@ static const float kEmissiveMaxSample = 2000;   // per-pixel clamp (nits) so uin
     const float n = float(em_sums.w);
     const float3 mean = float3(em_sums.xyz) / (n * kEmissiveSumScale);
     const float weight = min(em_avg.w + n, kEmissiveWeightCap);
-    const float3 blended = em_avg.rgb + (mean - em_avg.rgb) * (n / weight);
+    const float3 blended = em_avg.rgb + (mean - em_avg.rgb) * min(n / weight, 1.0);
     SectionAlbedo.Store4(base + 32, asuint(float4(blended, weight)));
     SectionAlbedo.Store4(base + 48, uint4(0, 0, 0, 0));
   }

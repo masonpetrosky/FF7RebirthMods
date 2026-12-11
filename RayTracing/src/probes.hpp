@@ -44,8 +44,10 @@ inline void CascadesForAo(float spacings[kCascades], float reach[3], float z_shi
 }
 constexpr uint32_t kRayBytes = 16;
 // Existing offsets kBounceKeysAt..kBounceClockAt stay at [0 .. slots*44+16); kBounceEmissiveAt (+slots*8 = +8 MB)
-// sits right after for screen-to-world emissive GI & reflection injection.
-constexpr uint64_t kBounceBytes = uint64_t{kBounceSlots} * (4 + 4 + 16 + 8 + 8 + 4) + 16 + uint64_t{kBounceSlots} * 8;
+// sits right after for screen-to-world emissive GI & reflection injection, then the health block (kHealthBytes).
+constexpr uint64_t kHealthBytes = 128;
+constexpr uint64_t kBounceBytes =
+    uint64_t{kBounceSlots} * (4 + 4 + 16 + 8 + 8 + 4) + 16 + uint64_t{kBounceSlots} * 8 + kHealthBytes;
 
 // The defaults are tests/probes_test.cpp's on Kalm (docs/plan.md, stage 5, "The probes offline"): 64 rays pass every
 // check at 0.81 ms (128: 1.31 ms, the same light, less noise that nothing needed); the lift mostly along the normal
@@ -124,6 +126,11 @@ void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, co
 // frames our scene does not fit too (build 61's rule, which emptied it in the pause menu; build 62 ages them by the
 // frames it fits).
 void SetBounceCache(bool on, bool now = false, bool age_by_frame = false);
+// Tests: the build before's ways, a bit each (bounce_flags bits 2-6): 1 a ray's hit with no cell's light takes the
+// cascades' in place of being lit and traced on (probes_common.hlsli, GatherRaySharcFast and GatherRayAt); 2 a cell
+// unasked for 64 frames freed in place of kept (probes.hlsl, BounceList); 4 the update's misses alone the cascades';
+// 8 and 16 the update's hop without the glow lights and without the lamps.
+void SetBounceTest(uint32_t bits);
 bool BounceCacheOn();
 // Its frame, after RecordTrace and before the RR form's rays: its cells nobody asked for lately freed, the others' last
 // update taken, a ray from each into its next light (`in.frame` the frame: the same as the rays'). Nothing while it is
@@ -134,6 +141,29 @@ void RecordBounceCache(ID3D12GraphicsCommandList* list, const gi::LightInputs& i
 void RecordBounceEmissive(ID3D12GraphicsCommandList* list, const gi::LightInputs& in);
 // Tests: where in StateBuffer() its live cells' count is (after the last RecordBounceCache).
 uint64_t BounceCountOffset();
+// The bounce cache's health in a frame (probes_common.hlsli, kHealthAt; 2026-12-11, a hall run whose environment
+// whitened): what fed the environment's light, counted by the passes that make it, copied back at the next
+// RecordBounceCache. `frames` the frames it covers (1, or more where the cache's passes did not run between).
+struct Health {
+  uint32_t frame = 0, frames = 0;
+  uint32_t cells = 0, cells_jumped = 0;  // the cells updated; of them, their light past 8x its last + 1
+  float cell_most = 0, direct_most = 0, bounced_most = 0;    // the brightest cell, update's own light, its ray's
+  uint32_t unfinite = 0;                                     // the update's estimates not finite (dropped)
+  uint32_t visited = 0, injected = 0, injected_capped = 0;   // the emissive injection's pixels: read, taken, past 80
+  uint32_t pixels = 0, pixels_bright = 0, pixels_floor = 0;  // fit pixels with a bake: ours past 16x it + 1, the
+  float pixel_most = 0;                                      // floor's part past 2x it + 1; the brightest ours
+  uint32_t glow_bright = 0;                               // fit pixels where the glow pass added past 8x the bake + 1
+  float floor_most = 0;                                   // the environment's brightest floor cell
+  uint32_t pixels_ours = 0;                               // fit pixels whose bake was our own output (its alpha ours)
+  float bake_most = 0, glow_most = 0, emission_most = 0;  // the brightest bake, glow added, emission read
+  float pre_exposure = 0;
+  // At the fit pixels with a bake, each at most 4096: our light's sum, the bake's, the floor's part, the glow pass's.
+  double pixel_sum = 0, bake_sum = 0, floor_sum = 0, glow_sum = 0;
+  float lamps_most = 0, glows_most = 0;  // of the update's own light, its lamps' term and its glow lights'
+};
+// The oldest frame's health not read before that the GPU has finished (a frame or more late; frames older than the
+// ring are skipped): call until false for each in turn.
+bool ReadHealth(Health* out);
 
 // Each pixel's light from the probes (the last update's placing): into B through `in.b` (the game form), or, with
 // `out` (the tests' form, kProbeSampleAccumulate), added into it at in.out_pitch pixels a row.

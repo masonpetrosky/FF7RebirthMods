@@ -15,6 +15,7 @@
 #include "kSectionFinalize.h"
 #include "probes_test.hpp"
 #include "reflections.hpp"
+#include "textures.hpp"
 #include "view_layout.h"
 
 namespace ff7rt::probes_test {
@@ -1007,19 +1008,44 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       }
     }
     ff7rt::probes::SetBounceCache(true, true);
+    std::vector<float> watch_peak, watch_last;  // --bounce-watch: each slot's brightest light since the cut, its last
+    const auto learned = [&]() {
+      if (!ctx.rr_glow_learning || ctx.glow_learning == nullptr) return;
+      const auto& st = ctx.glow_learning->lights.seen_stats();
+      const std::vector<float>& scale = ctx.glow_learning->lights.given_scale();
+      size_t low = 0, floor = 0;
+      float least = 1;
+      for (float s : scale) {
+        low += s < 0.1f;
+        floor += s <= 1.0f / 255;
+        least = std::min(least, s);
+      }
+      std::printf(
+          "glow learning: %llu records, %u lights counted; %zu factors, %zu under 0.1, %zu at the floor, "
+          "least %.4g\n",
+          static_cast<unsigned long long>(st.records), st.lights, scale.size(), low, floor, least);
+    };
     double change = 0;  // the clone's output less the game's, luminance a pixel, summed over the frames written
     for (uint32_t f = 0; f < kWarm + rr_frame_count; ++f) {
       const uint32_t view_frame = (30000 + f) & 0xFFFFu;
       ff7rt::gi::LightInputs pixel_in = game_in;
       pixel_in.frame = view_frame;
+      // A cut on demand (--rr-cut-at n) counts its frames from the written frame n, as the add-on's since_cut does.
+      const uint32_t since_cut = ctx.rr_cut_at != 0xFFFFFFFFu && f >= kWarm + ctx.rr_cut_at
+                                     ? std::min<uint32_t>(f - kWarm - ctx.rr_cut_at, 255u)
+                                     : ctx.pt_since_cut;
       std::vector<uint8_t> ignored;
       if (!sample.Run(sample.shader(), &ignored, &error, [&](ID3D12GraphicsCommandList* list) {
             ff7rt::probes::RecordBegin(list);
-            ff7rt::probes::RecordBounceCache(list, pixel_in, f == 0);
+            if (ctx.rr_glow_learning && ctx.glow_learning != nullptr) ctx.glow_learning->Before(list);
+            ff7rt::probes::RecordBounceCache(list, pixel_in,
+                                             f == 0 || (ctx.rr_cut_cache && f >= kWarm && f - kWarm == ctx.rr_cut_at));
             if (ctx.pt_frames) {
-              ff7rt::probes::RecordPathIndirect(list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(),
-                                                true, true, !emissive_bin.empty(), 0, true, 2, ctx.pt_test_bits,
-                                                ctx.pt_since_cut);
+              const bool recorded = ff7rt::probes::RecordPathIndirect(
+                  list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), !ctx.rr_no_floor, true,
+                  !emissive_bin.empty(), 0, true, 2, ctx.pt_test_bits, since_cut);
+              if (recorded && ctx.rr_glow_learning && ctx.glow_learning != nullptr)
+                ctx.glow_learning->After(list, pixel_in.frame);
             } else {
               ff7rt::probes::RecordPixelLight(list, pixel_in, 1, 1, 0, 3, 3, true, kDetails, nullptr, nullptr, 2, true);
             }
@@ -1066,7 +1092,68 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
         *exit_code = 1;
         return true;
       }
+      if (ctx.rr_glow_learning && ctx.glow_learning != nullptr) ctx.glow_learning->Learn();
+      if (f + 1 == kWarm || f + 1 == kWarm + rr_frame_count) learned();
       if (f < kWarm) continue;
+      if (ctx.bounce_watch && ff7rt::probes::StateBuffer() != nullptr) {
+        // The live cells' light (keys, then light as half4: rgb and its samples), as probes_pixel_test's reads.
+        const uint64_t slots = ff7rt::probes::kBounceSlots;
+        const uint64_t keys_at = uint64_t{ff7rt::probes::kProbes} * ff7rt::probes::kStateBytes;
+        const uint64_t light_at = keys_at + slots * (4 + 4 + 16);
+        ID3D12Resource* copy = gpu.Uav(slots * (4 + 8));
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          list->CopyBufferRegion(copy, 0, ff7rt::probes::StateBuffer(), keys_at, slots * 4);
+          list->CopyBufferRegion(copy, slots * 4, ff7rt::probes::StateBuffer(), light_at, slots * 8);
+        });
+        const std::vector<uint32_t> words = gpu.ReadArray<uint32_t>(copy, slots * 3);
+        copy->Release();
+        if (watch_peak.empty()) watch_peak.assign(slots, 0.0f), watch_last.assign(slots, 0.0f);
+        if (ctx.rr_cut_at != 0xFFFFFFFFu && f - kWarm == ctx.rr_cut_at)
+          std::fill(watch_peak.begin(), watch_peak.end(), 0.0f);
+        std::vector<float> lum;
+        float most = 0;
+        uint32_t most_slot = 0;
+        for (uint64_t s = 0; s < slots; ++s) {
+          const uint32_t x = words[slots + s * 2], y = words[slots + s * 2 + 1];
+          if (words[s] == 0 || !(ff7rt::test::HalfToFloat(static_cast<uint16_t>(y >> 16)) > 0)) continue;
+          const float l = 0.2126f * ff7rt::test::HalfToFloat(static_cast<uint16_t>(x & 0xFFFFu)) +
+                          0.7152f * ff7rt::test::HalfToFloat(static_cast<uint16_t>(x >> 16)) +
+                          0.0722f * ff7rt::test::HalfToFloat(static_cast<uint16_t>(y & 0xFFFFu));
+          lum.push_back(l);
+          watch_peak[s] = std::max(watch_peak[s], l);
+          watch_last[s] = (y >> 16) >= 0x4C00u ? l : -1.0f;  // (16 samples or more: half 16.0 is 0x4C00)
+          if (l > most) {
+            most = l;
+            most_slot = static_cast<uint32_t>(s);
+          }
+        }
+        if (!lum.empty()) {
+          std::vector<float> sorted = lum;
+          std::sort(sorted.begin(), sorted.end());
+          const float median = sorted[sorted.size() / 2], high = sorted[sorted.size() * 999 / 1000];
+          const auto past = [&](float k) {
+            return std::count_if(lum.begin(), lum.end(), [&](float l) { return l > k * median; });
+          };
+          std::printf(
+              "watch %u: %zu cells, median %.4g, 99.9th %.4g, most %.4g (slot %u), past 100x %zd, past "
+              "1000x %zd\n",
+              f - kWarm, lum.size(), median, high, most, most_slot, past(100.0f), past(1000.0f));
+        }
+        if (f + 1 == kWarm + rr_frame_count) {  // the settled cells (16 samples or more) once far past their light
+          size_t settled = 0, x10 = 0, x100 = 0;
+          float worst = 0;
+          for (uint64_t s = 0; s < slots; ++s) {
+            if (!(watch_last[s] > 0)) continue;
+            ++settled;
+            const float r = watch_peak[s] / watch_last[s];
+            x10 += r > 10;
+            x100 += r > 100;
+            worst = std::max(worst, r);
+          }
+          std::printf("watch peaks: %zu cells settled, once past 10x their light %zu, past 100x %zu, most %.4g x\n",
+                      settled, x10, x100, worst);
+        }
+      }
       ff7rt::reflections::MotionCounts motion;
       if (ff7rt::reflections::ReadMotion(&motion, true)) {
         light.Add(motion);

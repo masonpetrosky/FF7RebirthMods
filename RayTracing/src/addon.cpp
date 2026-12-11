@@ -237,6 +237,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_rr_detail_view.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "rr_hits") {
     *out = static_cast<int>(g_rr_hits.load(std::memory_order_relaxed));
+  } else if (name == "bounce_test") {
+    *out = static_cast<int>(g_bounce_test.load(std::memory_order_relaxed));
   } else if (name == "bounce") {
     *out = g_bounce_cache.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "glow") {
@@ -336,6 +338,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_detail_view = value != 0;
   } else if (name == "rr_hits") {
     g_rr_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
+  } else if (name == "bounce_test") {
+    g_bounce_test = static_cast<uint32_t>(std::clamp(value, 0, 31));
   } else if (name == "bounce") {
     g_bounce_cache = value != 0;
   } else if (name == "glow") {
@@ -1527,11 +1531,38 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                  "lights given (%u pending); %u came, %u of them at once with the view (%u new views), %u followed; "
                  "dropped in view %u, beyond the reach %u, after %.0f s %u, past the most %u; past the lights' "
                  "room at most %u props (%u of them going), %u cut at once; finds older than a second %u, without a "
-                 "frustum %u. Their tree: at most %u nodes, %u steps from its root to a light.",
+                 "frustum %u. Their tree: at most %u nodes, %u steps from its root to a light. The brightest light "
+                 "given: %.0f nits.",
                  gw.updates, gw.most_found, gw.most_made, gw.most_props, gw.most_given, gw.most_pending, gw.came,
                  gw.came_at_once, gw.new_views, gw.followed, gw.dropped_in_view, gw.dropped_far,
                  ff7rt::glow::KeptSettings().keep_seconds, gw.dropped_old, gw.over, gw.most_past, gw.most_going, gw.cut,
-                 gw.stale, gw.no_view, gw.tree_nodes, gw.tree_depth);
+                 gw.stale, gw.no_view, gw.tree_nodes, gw.tree_depth, gw.brightest);
+        g_part.Log(reshade::log::level::info, line);
+      }
+    }
+    {
+      // The bounce cache's health (probes::Health): the window's frames the GPU finished.
+      HealthWindow hw;
+      {
+        std::lock_guard lock(g_health_mutex);
+        hw = g_health_window;
+        g_health_window = HealthWindow{};
+      }
+      if (hw.frames != 0) {
+        const double px = hw.pixels > 0 ? static_cast<double>(hw.pixels) : 1.0;
+        snprintf(line, sizeof(line),
+                 "Health: %u frames; at the fit pixels ours %.2f a pixel against the bake's %.2f (a frame's most "
+                 "%.2fx it), the floor's part %.2f, the glow pass's %.2f; ours past 16x the bake %llu of %llu, the "
+                 "bake ours %llu; the brightest ours %.0f, bake %.0f, glow %.0f; cells past 8x their last %llu, not "
+                 "finite %llu, the brightest %.0f (an update's own %.0f: lamps %.0f, glow lights %.0f; its ray's "
+                 "%.0f); emission past 80 %llu, the brightest read %.0f; the floor's brightest %.0f; runs of lines "
+                 "%u.",
+                 hw.frames, hw.pixel_sum / px, hw.bake_sum / px, hw.ratio_most, hw.floor_sum / px, hw.glow_sum / px,
+                 static_cast<unsigned long long>(hw.pixels_bright), static_cast<unsigned long long>(hw.pixels),
+                 static_cast<unsigned long long>(hw.pixels_ours), hw.pixel_most, hw.bake_most, hw.glow_most,
+                 static_cast<unsigned long long>(hw.cells_jumped), static_cast<unsigned long long>(hw.unfinite),
+                 hw.cell_most, hw.direct_most, hw.lamps_most, hw.glows_most, hw.bounced_most,
+                 static_cast<unsigned long long>(hw.injected_capped), hw.emission_most, hw.floor_most, hw.runs);
         g_part.Log(reshade::log::level::info, line);
       }
     }

@@ -50,6 +50,11 @@ static const float kEnvFloorGain = 1.20;
 static const float kCharFloorGain = 1.40;
 float FloorGain(uint channel) { return channel == 0u ? kEnvFloorGain : kCharFloorGain; }
 
+// B holding the game's bake: SampleGI's alpha is 1 on the surfaces it lights (0 on the sky) and every write of ours
+// is 2, so a pixel it did not write this frame holds our own output, which the floor's fit must never take for a
+// bake (2026-12-11: the hall run whose environment whitened; the health lines count such pixels, Health's ours).
+bool GameBake(float4 bake) { return bake.a != 0.0 && bake.a < 1.5; }
+
 // A pixel's sample of the fit, for its cell's sums: its difference from the bake as far as its rays were open (0-1, or
 // a single ray's weight).
 float3 FloorFitSample(float3 bake, float3 light, float open) {

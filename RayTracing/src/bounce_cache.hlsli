@@ -8,10 +8,12 @@
 //   Cells: 2^k cm across from 1/64 of their distance from the camera (4 cm the least), apart by the normal's main axis
 //   (6); a lookup jittered by up to half a cell along its surface, so their edges never show. Buckets of kBounceWays
 //   slots by one hash of the cell, a slot's key a second (never 0, which marks a free slot).
-//   Each frame (probes.hlsl): BounceList frees the cells no ray asked for in kBounceKeepFrames of the cache's clock
-//   (the frames our scene fits the view, counted by BounceBegin: build 62; by the game's frame count, the pause menu's
-//   frames, which ask for nothing, emptied it), takes each live cell's last update as its light and lists it; on a
-//   frame our scene does not fit it lists nothing. BounceUpdate takes the sun and the lamps at each listed cell's
+//   Each frame (probes.hlsl): BounceList takes each live cell's last update as its light and lists it, a cell no ray
+//   asked for in kBounceKeepFrames of the cache's clock (the frames our scene fits the view, counted by BounceBegin:
+//   build 62; by the game's frame count, the pause menu's frames, which ask for nothing, emptied it) kept as it is,
+//   unlisted, until a ray asks for it again (a look back finds its light: docs/plan.md, "Fresh history"), a new
+//   cell in its full bucket takes its slot (the one unasked longest), or kBounceForgetFrames pass; on a frame our
+//   scene does not fit it lists nothing. BounceUpdate takes the sun and the lamps at each listed cell's
 //   point and traces one cosine ray from it, its hit with the cache's light there (the cascades where it has none:
 //   further bounces come in through the cache), and mixes the sum into the cell's next light at 1/n, at least
 //   1/kBounceMaxSamples. The update's rays only read the cache: they neither claim cells nor keep them (claiming,
@@ -34,8 +36,14 @@ static const uint kBounceClockAt = kBounceCountAt + 4;                   // uint
 static const uint kBounceEmissiveAt = kBounceCountAt + 16;               // half4: outgoing emissive nits, samples
 static const uint kBounceOn = 1;                                         // bounce_flags
 static const uint kBounceAgeByFrame = 2;  // bounce_flags (tests): the clock the game's frame count (build 61's rule)
+static const uint kBounceMissCascades = 4;  // bounce_flags (tests): a miss takes the cascades (the build before's way)
+static const uint kBounceForgetSoon = 8;  // bounce_flags (tests): a cell unasked kBounceKeepFrames freed (the same)
+static const uint kBounceUpdateMissCascades = 16;  // bounce_flags (tests): the update's misses alone the cascades'
+static const uint kBounceHopNoGlows = 32;          // bounce_flags (tests): the update's hop without the glow lights
+static const uint kBounceHopNoLamps = 64;          // bounce_flags (tests): the update's hop without the lamps
 static const float kBounceMaxSamples = 32;
 static const uint kBounceKeepFrames = 64;
+static const uint kBounceForgetFrames = 4096;  // (under the 16-bit clock's turn)
 
 bool BounceCacheOn() { return (bounce_flags & kBounceOn) != 0; }
 uint BounceFrame() { return rays_and_frame >> 16; }  // the game's frame (16 bits): the update rays' seed
@@ -112,7 +120,34 @@ uint BounceSlot(uint bucket, uint key, float3 world, float3 normal, out bool fou
     }
     if (held == key) return first + j;  // another ray claimed it just now
   }
-  return ~0u;
+  // The bucket full: the cell unasked longest, if past kBounceKeepFrames (kept, unlisted), gives its slot.
+  const uint clock = BounceClock();
+  // (Unrolled: its key taken by a constant index a way; an index by a variable put the keys in local memory, the
+  // lookups' too.)
+  uint stalest = ~0u, longest = kBounceKeepFrames, was = 0;
+  [unroll] for (uint k = 0; k < kBounceWays; ++k) {
+    const uint idle = (clock - State.Load(kBounceAskedAt + (first + k) * 4)) & 0xFFFFu;
+    if (idle > longest) {
+      longest = idle;
+      stalest = k;
+      was = k < 4 ? a[k] : b[k - 4];
+    }
+  }
+  if (stalest == ~0u) return ~0u;
+  // Its light emptied before its key changes: a ray that finds the new key in this pass finds no light yet (a miss),
+  // never the old cell's (somewhere else: its bucket is its hash's). A ray asking for the old cell meanwhile finds
+  // none either, as it would once the slot is given.
+  State.Store2(kBounceLightAt + (first + stalest) * 8, uint2(0, 0));
+  State.Store2(kBounceNextAt + (first + stalest) * 8, uint2(0, 0));
+  State.Store2(kBounceEmissiveAt + (first + stalest) * 8, uint2(0, 0));
+  DeviceMemoryBarrier();
+  uint held;
+  State.InterlockedCompareExchange(kBounceKeysAt + (first + stalest) * 4, was, key, held);
+  if (held == key) return first + stalest;  // another ray took it for the same cell just now
+  if (held != was) return ~0u;
+  State.Store4(kBouncePointsAt + (first + stalest) * 16, uint4(asuint(world), BounceOct(normal)));
+  State.Store(kBounceAskedAt + (first + stalest) * 4, clock);
+  return first + stalest;
 }
 
 // Unpacks kBounceEmissiveAt (half3 rgb + uint16 frame tag; tag == 0 means no emissive in this cell).
@@ -145,7 +180,9 @@ float3 BounceEmissiveReadOnly(float3 hit, float3 normal, inout uint state) {
 // The cache's light at a ray's hit on the environment (`hit` translated world, its `normal`): true where its cell holds
 // converged incoming irradiance (`light`), which marks the cell asked for this frame; false where it holds none yet
 // (the cell claimed for the update). `emissive` always receives any injected outgoing emissive radiance on a found cell.
-bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, out float3 emissive) {
+// Without `claim` (the update's own rays always) the cell is only read: none claimed, none marked asked.
+bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, out float3 emissive,
+                 bool claim = true) {
   light = 0;
   emissive = 0;
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
@@ -153,23 +190,26 @@ bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, 
   const float2 jitter = float2(Random(state), Random(state));
   uint bucket;
   const uint key = BounceKey(world, normal, length(hit - camera), jitter, bucket);
-#if BOUNCE_UPDATE
-  // The update's own rays: the cell if it is there, nothing claimed or kept.
   uint slot = ~0u;
-  const uint first = bucket * kBounceWays;
-  const uint4 a = State.Load4(kBounceKeysAt + first * 4), b = State.Load4(kBounceKeysAt + first * 4 + 16);
-  [unroll] for (uint i = 0; i < 4; ++i) {
-    if (a[i] == key) slot = first + i;
-    if (b[i] == key) slot = first + 4 + i;
-  }
-  if (slot == ~0u) return false;
-#else
-  bool found;
-  const uint slot = BounceSlot(bucket, key, world, normal, found);
-  if (slot == ~0u || !found) return false;
-  const uint clock = BounceClock();
-  if (State.Load(kBounceAskedAt + slot * 4) != clock) State.Store(kBounceAskedAt + slot * 4, clock);
+#if !BOUNCE_UPDATE
+  if (claim) {
+    bool found;
+    slot = BounceSlot(bucket, key, world, normal, found);
+    if (slot == ~0u || !found) return false;
+    const uint clock = BounceClock();
+    if (State.Load(kBounceAskedAt + slot * 4) != clock) State.Store(kBounceAskedAt + slot * 4, clock);
+  } else
 #endif
+  {
+    // The cell if it is there, nothing claimed or kept.
+    const uint first = bucket * kBounceWays;
+    const uint4 a = State.Load4(kBounceKeysAt + first * 4), b = State.Load4(kBounceKeysAt + first * 4 + 16);
+    [unroll] for (uint i = 0; i < 4; ++i) {
+      if (a[i] == key) slot = first + i;
+      if (b[i] == key) slot = first + 4 + i;
+    }
+    if (slot == ~0u) return false;
+  }
   emissive = BounceUnpackEmissive(State.Load2(kBounceEmissiveAt + slot * 8));
   const float4 v = BounceUnpack(State.Load2(kBounceLightAt + slot * 8));
   if (!(v.w > 0)) return false;

@@ -132,6 +132,9 @@ void WriteAlbedoRequest(void* destination, const AlbedoRequest& request);
 constexpr uint32_t kAlbedoSection = 0x80000000u;
 constexpr uint32_t kSectionBytes = 64, kSectionSumScale = 1024, kSectionWeightCap = 16384, kSectionGrid = 16;
 constexpr uint32_t kEmissiveSumScale = 16, kEmissiveWeightCap = 4096, kEmissiveGrid = 4;
+// A sample's emissive at most (nits; section_albedo.hlsl's): no section's glow is brighter, its running mean never
+// steps past a frame's mean (Finalize).
+constexpr float kEmissiveMaxSample = 2000;
 // The cell (x | y << 8) a view's `n`th sampling takes: n's low 8 bits reversed, so each run of frames spreads over the
 // grid and every 256 cover it.
 constexpr uint32_t SectionSampleCell(uint32_t n) {

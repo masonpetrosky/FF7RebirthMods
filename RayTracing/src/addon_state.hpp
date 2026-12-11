@@ -219,6 +219,10 @@ inline int g_rr_form_key = 0;
 // reflections (roughness >= 0.4) trace 1 hit + stochastic cascades (halves rough noise, -0.8 ms Kalm / -0.3 ms hall).
 // RrAoRays=1 (default): AO rays per pixel in RR-form (DLSS-RR denoises 1-spp white noise; halves AO GPU cost).
 inline std::atomic<uint32_t> g_rr_hits{1};
+// The bounce cache as the build before session 112's had it, a bit each (probes.hpp's SetBounceTest: 1 a miss the
+// cascades' light, 2 unasked cells freed after 64 frames, 4-16 the update's hop in parts; tests, CaptureSequence
+// toggle bounce_test=0..31).
+inline std::atomic<uint32_t> g_bounce_test{0};
 // The bounce cache (BounceCache; bounce_cache.hlsli, docs/plan.md "The indoor cost"): the RR form's rays end at an
 // environment hit where it holds light, that light for the rest; its update each frame after the probes' blend.
 inline std::atomic<bool> g_bounce_cache{true};
@@ -941,8 +945,20 @@ struct GlowWindow {
            dropped_old = 0, over = 0, new_views = 0;
   uint32_t most_past = 0, most_going = 0, cut = 0;  // glow::Lights::RoomStats: the most in an update, cut summed
   uint32_t tree_nodes = 0, tree_depth = 0;
+  float brightest = 0;  // the brightest light given, its glow's luminance (nits)
 };
 inline GlowWindow g_glow_window;
+// The bounce cache's health (probes::Health; 2026-12-11, a hall run whose environment whitened): the window's frames
+// the GPU finished, summed for the log's line (NoteHealth, addon_passes_gi.cpp; under g_health_mutex).
+struct HealthWindow {
+  uint32_t frames = 0, runs = 0;  // runs: of a line a frame, begun at a jump of our light against the bake
+  uint64_t pixels = 0, pixels_bright = 0, pixels_ours = 0, cells_jumped = 0, unfinite = 0, injected_capped = 0;
+  double pixel_sum = 0, bake_sum = 0, floor_sum = 0, glow_sum = 0, ratio_most = 0;
+  float pixel_most = 0, bake_most = 0, glow_most = 0, cell_most = 0, direct_most = 0, bounced_most = 0,
+        emission_most = 0, floor_most = 0, lamps_most = 0, glows_most = 0;
+};
+inline std::mutex g_health_mutex;
+inline HealthWindow g_health_window;
 inline std::vector<ff7rt::lamps::Lamp> g_lamps_logged;
 // LampLog: a line for each lamp of g_lamps_logged as it comes (session 112: 210-220 at a route's first turn, read by
 // no tool; for test sessions).

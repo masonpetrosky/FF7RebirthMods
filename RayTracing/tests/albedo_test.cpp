@@ -59,9 +59,10 @@
 #include "fake_game.hpp"
 #include "gpu.hpp"
 #include "kAlbedoProbe.h"
-#include "kalm_scene.hpp"
+#include "kSectionFinalize.h"
 #include "kSectionSample.h"
 #include "kSrgbTable.h"
+#include "kalm_scene.hpp"
 #include "pixel_pass.hpp"
 #include "survey.hpp"
 #include "textures.hpp"
@@ -117,7 +118,9 @@ uint32_t TileLevel(const SavedTexture& t, uint32_t* width, uint32_t* height) {
   return mip;
 }
 
-float FromSrgb(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+float FromSrgb(float c) {
+  return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
 
 float Quantile(std::vector<float> v, float q) {
   if (v.empty()) return 0;
@@ -131,8 +134,9 @@ float Quantile(std::vector<float> v, float q) {
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps the lines before it
   if (argc < 8) {
-    std::printf("usage: albedo_test <survey reference> <depth folder> <View cbuffer> <draws reference> "
-                "<G-buffer A raw> <G-buffer B raw> <G-buffer C raw> [--gbv] [--image <file>]\n");
+    std::printf(
+        "usage: albedo_test <survey reference> <depth folder> <View cbuffer> <draws reference> "
+        "<G-buffer A raw> <G-buffer B raw> <G-buffer C raw> [--gbv] [--image <file>]\n");
     return 2;
   }
   bool gbv = false;
@@ -204,9 +208,11 @@ int main(int argc, char** argv) {
     }
     size_t second_alone = 0;
     for (const auto& key : second_part) second_alone += first_part.count(key) == 0;
-    std::printf("the base pass as two dispatches in two lists: the first draws %zu of the materials, the second %zu, %zu of them "
-                "the second alone\n",
-                first_part.size(), second_part.size(), second_alone);
+    std::printf(
+        "the base pass as two dispatches in two lists: the first draws %zu of the materials, the second %zu, %zu of "
+        "them "
+        "the second alone\n",
+        first_part.size(), second_part.size(), second_alone);
     check(second_alone != 0, "the second dispatch draws no material of its own: the split tests nothing");
   }
 
@@ -278,8 +284,8 @@ int main(int argc, char** argv) {
     }
     SavedTexture base, metallic;
     if (!LoadTexture(texture_dirs[m.base], m.base, &base) || base.format.rfind("BC1", 0) != 0 ||
-        (m.metallic >= 0 && (!LoadTexture(texture_dirs[m.metallic], m.metallic, &metallic) ||
-                             metallic.format.rfind("BC4", 0) != 0))) {
+        (m.metallic >= 0 &&
+         (!LoadTexture(texture_dirs[m.metallic], m.metallic, &metallic) || metallic.format.rfind("BC4", 0) != 0))) {
       check(false, what + ": its textures not loaded as BC1 and BC4");
       continue;
     }
@@ -333,32 +339,35 @@ int main(int argc, char** argv) {
     texels_spec += as_spec;
     texels_nvidia += as_nvidia;
     check(mean_max <= 1.0f, what + ": tile mean off its source by " + std::to_string(mean_max) + " (of 255)");
-    check(texel_max <= 1.0f, what + ": a tile texel off both decodes of its source by " + std::to_string(texel_max) +
-                                 " (of 255)");
+    check(texel_max <= 1.0f,
+          what + ": a tile texel off both decodes of its source by " + std::to_string(texel_max) + " (of 255)");
     // (Not its tile: the claims take tiles in whatever order the GPU's atomics give.)
-    std::printf("  %s (%u meshlets): base %lld (%ux%u at mip %u of %ux%u), metallic %lld: mean off by "
-                "%.2f; texels within 1 of the specification's decode %u, of NVIDIA's %u (of %u)\n",
-                what.c_str(), m.meshlets, static_cast<long long>(m.base), bw, bh, bm, base.width, base.height,
-                static_cast<long long>(m.metallic), mean_max, as_spec, as_nvidia, kSide * kSide);
+    std::printf(
+        "  %s (%u meshlets): base %lld (%ux%u at mip %u of %ux%u), metallic %lld: mean off by "
+        "%.2f; texels within 1 of the specification's decode %u, of NVIDIA's %u (of %u)\n",
+        what.c_str(), m.meshlets, static_cast<long long>(m.base), bw, bh, bm, base.width, base.height,
+        static_cast<long long>(m.metallic), mean_max, as_spec, as_nvidia, kSide * kSide);
     if (texel_max > 1) {
       const uint32_t x = worst % bw, y = worst / bw;
-      std::printf("    the worst, off by %.2f, at mip texel (%u, %u): ours %u %u %u %u, the specification's %.2f %.2f "
-                  "%.2f %.2f, NVIDIA's %.0f %.0f %.0f\n",
-                  texel_max, x, y, worst_word & 255u, (worst_word >> 8) & 255u, (worst_word >> 16) & 255u,
-                  worst_word >> 24, worst_spec[0], worst_spec[1], worst_spec[2], worst_spec[3], worst_nvidia[0],
-                  worst_nvidia[1], worst_nvidia[2]);
+      std::printf(
+          "    the worst, off by %.2f, at mip texel (%u, %u): ours %u %u %u %u, the specification's %.2f %.2f "
+          "%.2f %.2f, NVIDIA's %.0f %.0f %.0f\n",
+          texel_max, x, y, worst_word & 255u, (worst_word >> 8) & 255u, (worst_word >> 16) & 255u, worst_word >> 24,
+          worst_spec[0], worst_spec[1], worst_spec[2], worst_spec[3], worst_nvidia[0], worst_nvidia[1],
+          worst_nvidia[2]);
     }
   }
-  std::printf("tiles against their sources: %u checked; means off by at most %.2f; texels off both decodes by at "
-              "most %.0f; within 1 of the specification's %llu, of NVIDIA's %llu (of %u)\n",
-              tiles_checked, worst_mean, worst_texel, static_cast<unsigned long long>(texels_spec),
-              static_cast<unsigned long long>(texels_nvidia), tiles_checked * kSide * kSide);
+  std::printf(
+      "tiles against their sources: %u checked; means off by at most %.2f; texels off both decodes by at "
+      "most %.0f; within 1 of the specification's %llu, of NVIDIA's %llu (of %u)\n",
+      tiles_checked, worst_mean, worst_texel, static_cast<unsigned long long>(texels_spec),
+      static_cast<unsigned long long>(texels_nvidia), tiles_checked * kSide * kSide);
 
   // Primary rays from the camera (tests/albedo_probe.hlsl) through the last check's TLAS (run right after a check,
   // while its characters' BLASes are in their quarantine): per pixel of the view rect our albedo (float3) and its
   // code.
-  D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0,
-                                   D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
+  D3D12_DESCRIPTOR_RANGE1 range = {
+      D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
   const auto none = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
   std::vector<D3D12_ROOT_PARAMETER1> params = {ff7rt::compute::RootTable(&range)};
   for (UINT i = 3; i <= 9; ++i) params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i, 0, none));
@@ -424,18 +433,17 @@ int main(int argc, char** argv) {
   {
     std::vector<uint8_t> ramp(256 * 4, 0);
     for (uint32_t i = 0; i < 256; ++i) ramp[i * 4 + 2] = static_cast<uint8_t>(i);  // B8G8R8A8: red is byte 2
-    ID3D12Resource* ramp_texture =
-        ff7rt::test::UploadTexture(gpu, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, 256, 1, {ramp});
-    D3D12_DESCRIPTOR_RANGE1 ramp_range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0,
-                                          D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
+    ID3D12Resource* ramp_texture = ff7rt::test::UploadTexture(gpu, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, 256, 1, {ramp});
+    D3D12_DESCRIPTOR_RANGE1 ramp_range = {
+        D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
     ID3D12RootSignature* ramp_root = ff7rt::compute::MakeRootSignature(
         gpu.device,
         {ff7rt::compute::RootTable(&ramp_range), ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, none)},
         "sRGB table", &error);
     ID3D12PipelineState* ramp_pso =
-        ramp_root == nullptr ? nullptr
-                             : ff7rt::compute::MakePipeline(gpu.device, ramp_root, kSrgbTable, sizeof(kSrgbTable),
-                                                            "sRGB table", &error);
+        ramp_root == nullptr
+            ? nullptr
+            : ff7rt::compute::MakePipeline(gpu.device, ramp_root, kSrgbTable, sizeof(kSrgbTable), "sRGB table", &error);
     ID3D12DescriptorHeap* ramp_heap = nullptr;
     gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&ramp_heap));
     if (ramp_texture == nullptr || ramp_pso == nullptr || ramp_heap == nullptr) {
@@ -461,9 +469,10 @@ int main(int argc, char** argv) {
       most = std::max(most, off);
       differ += off > 1e-6f;
     }
-    std::printf("the GPU's sRGB decode against the formula: %u of the 256 values off by more than 1e-6, by at most "
-                "%.6f\n",
-                differ, most);
+    std::printf(
+        "the GPU's sRGB decode against the formula: %u of the 256 values off by more than 1e-6, by at most "
+        "%.6f\n",
+        differ, most);
     for (IUnknown* u : std::initializer_list<IUnknown*>{ramp_texture, ramp_root, ramp_pso, ramp_heap, table})
       ff7rt::compute::Release(u);
   }
@@ -515,13 +524,14 @@ int main(int argc, char** argv) {
   const size_t hits = per_texel.size() + neutral;
   const float median = Quantile(per_texel, 0.5f), p90 = Quantile(per_texel, 0.9f);
   const float median_material = Quantile(per_material, 0.5f), p90_material = Quantile(per_material, 0.9f);
-  std::printf("primary rays: %u x %u pixels, %zu environment hits, %zu with their tile (%.2f%%), %u the neutral grey; "
-              "%u character and prop hits; %u no hit\n",
-              rw, rh, hits, per_texel.size(), hits == 0 ? 0.0 : 100.0 * per_texel.size() / hits, neutral, draw_hits,
-              no_hit);
-  std::printf("  our albedo against the G-buffer's (largest channel difference): median %.4f, 90th percentile %.4f; "
-              "each material's mean colour in its place: median %.4f, 90th percentile %.4f\n",
-              median, p90, median_material, p90_material);
+  std::printf(
+      "primary rays: %u x %u pixels, %zu environment hits, %zu with their tile (%.2f%%), %u the neutral grey; "
+      "%u character and prop hits; %u no hit\n",
+      rw, rh, hits, per_texel.size(), hits == 0 ? 0.0 : 100.0 * per_texel.size() / hits, neutral, draw_hits, no_hit);
+  std::printf(
+      "  our albedo against the G-buffer's (largest channel difference): median %.4f, 90th percentile %.4f; "
+      "each material's mean colour in its place: median %.4f, 90th percentile %.4f\n",
+      median, p90, median_material, p90_material);
   check(hits >= 1000, "only " + std::to_string(hits) + " environment hits");
   check(per_texel.size() * 100 >= hits * 99, "coverage below 99%");
   check(median <= 0.02f && p90 <= 0.08f, "our albedo off the G-buffer's");
@@ -549,9 +559,10 @@ int main(int argc, char** argv) {
   const uint64_t rounds_before = manager.stats().albedo_rounds;
   for (int i = 0; i < 400 || (manager.capture_rounds_in_flight() != 0 && i < 800); ++i) frames.Run();
   const uint64_t later_rounds = manager.stats().albedo_rounds - rounds_before;
-  std::printf("the pool after %llu later rounds (400 frames and on to none in flight): %u tiles in use, the groups "
-              "hold %zu (%zu before)\n",
-              static_cast<unsigned long long>(later_rounds), manager.albedo_tiles_in_use(), held_tiles(), held_before);
+  std::printf(
+      "the pool after %llu later rounds (400 frames and on to none in flight): %u tiles in use, the groups "
+      "hold %zu (%zu before)\n",
+      static_cast<unsigned long long>(later_rounds), manager.albedo_tiles_in_use(), held_tiles(), held_before);
   check(later_rounds >= 4, "only " + std::to_string(later_rounds) + " later rounds");
   check(held_tiles() == held_before && manager.albedo_tiles_in_use() == held_before,
         "the pool's tiles in use are not the groups' own");
@@ -637,9 +648,9 @@ int main(int argc, char** argv) {
     std::vector<uint32_t> distinct = cells;
     std::sort(distinct.begin(), distinct.end());
     distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
-    check(cells.size() == 256 && distinct.size() == 256,
-          "the samplings took " + std::to_string(cells.size()) + " cells, " + std::to_string(distinct.size()) +
-              " distinct, not every one of the 256");
+    check(cells.size() == 256 && distinct.size() == 256, "the samplings took " + std::to_string(cells.size()) +
+                                                             " cells, " + std::to_string(distinct.size()) +
+                                                             " distinct, not every one of the 256");
   }
   const std::vector<uint8_t> sections_bytes = gpu.Read(manager.section_albedo(), section_bytes);
   // Each pixel's section, by a probe through the scene the sampling traced: a frame's own, with the characters and
@@ -692,7 +703,7 @@ int main(int argc, char** argv) {
       const float weight = std::min(e.weight + n, static_cast<float>(ff7rt::survey::kSectionWeightCap));
       for (int k = 0; k < 3; ++k) {
         const float mean = static_cast<float>(s[k]) / (n * ff7rt::survey::kSectionSumScale);
-        e.average[k] = e.average[k] + (mean - e.average[k]) * (n / weight);
+        e.average[k] = e.average[k] + (mean - e.average[k]) * std::min(n / weight, 1.0f);
       }
       e.weight = weight;
     }
@@ -717,12 +728,13 @@ int main(int argc, char** argv) {
         (e.sum[0] * e.sum[0] + e.sum[1] * e.sum[1] + e.sum[2] * e.sum[2]) / (double(e.pixels) * e.pixels);
     spreads.push_back(static_cast<float>(std::sqrt(std::max(0.0, e.square / e.pixels - mean_square))));
   }
-  std::printf("sections: %zu seen over the 256 samplings (%u with at least 16 samples); their averages against the "
-              "CPU's blend of the same samples off by at most %.7f (%u sections by more than 1e-6; weights differ "
-              "on %u), against each one's plain mean by at most %.4f; the per-pixel spread about the mean (RMS over "
-              "the channels): median %.3f, 90th percentile %.3f\n",
-              emulated.size(), plain_checked, worst_emulated, off_emulated, weights_differ, worst_plain,
-              Quantile(spreads, 0.5f), Quantile(spreads, 0.9f));
+  std::printf(
+      "sections: %zu seen over the 256 samplings (%u with at least 16 samples); their averages against the "
+      "CPU's blend of the same samples off by at most %.7f (%u sections by more than 1e-6; weights differ "
+      "on %u), against each one's plain mean by at most %.4f; the per-pixel spread about the mean (RMS over "
+      "the channels): median %.3f, 90th percentile %.3f\n",
+      emulated.size(), plain_checked, worst_emulated, off_emulated, weights_differ, worst_plain,
+      Quantile(spreads, 0.5f), Quantile(spreads, 0.9f));
   check(emulated.size() >= 8, "only " + std::to_string(emulated.size()) + " sections seen");
   check(weights_differ == 0, std::to_string(weights_differ) + " sections' sample counts differ from the CPU's");
   check(worst_emulated <= 1e-5f, "the averages off the CPU's blend");
@@ -741,10 +753,11 @@ int main(int argc, char** argv) {
       per_section.push_back(difference(ours, game_albedo));
       per_grey.push_back(difference(grey, game_albedo));
     }
-  std::printf("  on %zu character and prop pixels, our albedo against the G-buffer's: median %.4f, 90th percentile "
-              "%.4f; the neutral grey's: median %.4f, 90th percentile %.4f\n",
-              per_section.size(), Quantile(per_section, 0.5f), Quantile(per_section, 0.9f), Quantile(per_grey, 0.5f),
-              Quantile(per_grey, 0.9f));
+  std::printf(
+      "  on %zu character and prop pixels, our albedo against the G-buffer's: median %.4f, 90th percentile "
+      "%.4f; the neutral grey's: median %.4f, 90th percentile %.4f\n",
+      per_section.size(), Quantile(per_section, 0.5f), Quantile(per_section, 0.9f), Quantile(per_grey, 0.5f),
+      Quantile(per_grey, 0.9f));
   check(!per_section.empty() && Quantile(per_section, 0.5f) < Quantile(per_grey, 0.5f) &&
             Quantile(per_section, 0.9f) < Quantile(per_grey, 0.9f),
         "the sections' averages no nearer the G-buffer than the neutral grey");
@@ -800,10 +813,11 @@ int main(int argc, char** argv) {
       compute_samples += c[3] - b[3];
       game_samples += g[3] - b[3];
     }
-    std::printf("the AO pass in game form sampling cell %u: %s; %llu samples (the compute form's %llu), slots whose "
-                "sums differ %u\n",
-                cell, r.ran ? "ran" : why.c_str(), static_cast<unsigned long long>(game_samples),
-                static_cast<unsigned long long>(compute_samples), slots_differ);
+    std::printf(
+        "the AO pass in game form sampling cell %u: %s; %llu samples (the compute form's %llu), slots whose "
+        "sums differ %u\n",
+        cell, r.ran ? "ran" : why.c_str(), static_cast<unsigned long long>(game_samples),
+        static_cast<unsigned long long>(compute_samples), slots_differ);
     check(r.ran, "the AO pass in game form did not run: " + why);
     check(compute_samples != 0 && slots_differ == 0, "the game form's sampling is not the compute form's");
   }
@@ -837,15 +851,99 @@ int main(int argc, char** argv) {
                  sums[3] == 0;
     }
     const uint64_t resets = manager.stats().section_resets - resets_before;
-    std::printf("slots: %zu held; 3 checks and 200 frames without the draws: %u in use, %zu sections keep one; drawn "
-                "again: %zu taken (%u of them held an average before), %llu cleared by the scene, %u read back "
-                "cleared\n",
-                held.size(), in_use_dropped, kept_dropped, retaken.size(), had_average,
-                static_cast<unsigned long long>(resets), cleared);
+    std::printf(
+        "slots: %zu held; 3 checks and 200 frames without the draws: %u in use, %zu sections keep one; drawn "
+        "again: %zu taken (%u of them held an average before), %llu cleared by the scene, %u read back "
+        "cleared\n",
+        held.size(), in_use_dropped, kept_dropped, retaken.size(), had_average, static_cast<unsigned long long>(resets),
+        cleared);
     check(in_use_dropped == 0 && kept_dropped == 0, "the dropped sections' slots not given back");
     check(!retaken.empty() && resets >= retaken.size() && cleared == retaken.size(),
           "the slots taken again did not start cleared");
     check(had_average != 0, "no slot taken again had held an average (the check shows nothing)");
+  }
+
+  {
+    // The sections' running means never step past their frame's mean (section_albedo.hlsl's Finalize; 2026-12-11: a
+    // glowing prop near the camera gave its section more emissive samples in a frame than twice the weight's cap, and
+    // its glow, stepped at n / weight past its own mean, grew 2x a frame with the sign turning, to 10^20 in a hall
+    // run: the glow lights' light). Two slots finalized twice from the same frame sums: one past both caps (40000
+    // albedo samples of 0.25 on 0.5 at its cap, 20000 emissive samples of 200 nits on 100 at its cap: the blend
+    // before gave -0.110 and 588, then 0.770 and -1308), at its frame's means at once and held there; one within
+    // them (100 samples of 0.25 and of 20 nits on 0.5 and 10 at a weight of 100): the plain means of all.
+    std::string error;
+    ID3D12RootSignature* section_root = ff7rt::compute::MakeRootSignature(
+        gpu.device,
+        {ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 9, 0),
+         ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0), ff7rt::compute::RootConstants(0, 99, 6)},
+        "section albedo", &error);
+    ID3D12PipelineState* finalize =
+        section_root == nullptr ? nullptr
+                                : ff7rt::compute::MakePipeline(gpu.device, section_root, kSectionFinalize,
+                                                               sizeof(kSectionFinalize), "section finalize", &error);
+    check(finalize != nullptr, "the sections' Finalize pipeline: " + error);
+    if (finalize != nullptr) {
+      std::vector<uint32_t> words(2 * 16, 0);
+      const auto set = [&](uint32_t slot, float average, float weight, uint32_t n, float sample, float glow,
+                           float glow_weight, uint32_t glow_n, float glow_sample) {
+        uint32_t* w = words.data() + slot * 16;
+        const uint32_t q = static_cast<uint32_t>(sample * ff7rt::survey::kSectionSumScale + 0.5f) * n;
+        const uint32_t eq = static_cast<uint32_t>(glow_sample * ff7rt::survey::kEmissiveSumScale + 0.5f) * glow_n;
+        for (int k = 0; k < 3; ++k) {
+          memcpy(&w[k], &average, 4);
+          w[4 + k] = q;
+          memcpy(&w[8 + k], &glow, 4);
+          w[12 + k] = eq;
+        }
+        memcpy(&w[3], &weight, 4);
+        w[7] = n;
+        memcpy(&w[11], &glow_weight, 4);
+        w[15] = glow_n;
+      };
+      set(0, 0.5f, float(ff7rt::survey::kSectionWeightCap), 40000, 0.25f, 100.0f,
+          float(ff7rt::survey::kEmissiveWeightCap), 20000, 200.0f);
+      set(1, 0.5f, 100.0f, 100, 0.25f, 10.0f, 100.0f, 100, 20.0f);
+      ID3D12Resource* sections = gpu.Uav(words.size() * 4);
+      ID3D12Resource* staged = gpu.Upload(words);  // (also the root SRV of resets, which Finalize does not read)
+      std::vector<float> after[2];
+      for (int round = 0; round < 2; ++round) {
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {  // the whole slots, then their frame sums alone again
+          for (uint32_t slot = 0; slot < 2; ++slot)
+            for (uint32_t at : {0u, 16u, 32u, 48u})
+              if (round == 0 || at == 16u || at == 48u)
+                list->CopyBufferRegion(sections, slot * 64 + at, staged, slot * 64 + at, 16);
+        });
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          list->SetComputeRootSignature(section_root);
+          list->SetComputeRootShaderResourceView(0, staged->GetGPUVirtualAddress());
+          list->SetComputeRootUnorderedAccessView(1, sections->GetGPUVirtualAddress());
+          const uint32_t constants[6] = {0, 0, 0, ff7rt::survey::kNoSampleCell, 2, 0};
+          list->SetComputeRoot32BitConstants(2, 6, constants, 0);
+          list->SetPipelineState(finalize);
+          list->Dispatch(1, 1, 1);
+        });
+        after[round] = gpu.ReadArray<float>(sections, words.size());
+      }
+      // Each round's albedo and glow of each slot (channel 0; the three alike), and what they must be.
+      const float want[2][2][2] = {{{0.25f, 200.0f}, {0.375f, 15.0f}}, {{0.25f, 200.0f}, {1.0f / 3, 50.0f / 3}}};
+      float off = 0;
+      for (int round = 0; round < 2; ++round)
+        for (uint32_t slot = 0; slot < 2; ++slot)
+          for (int k = 0; k < 3; ++k) {
+            off = std::max(off, std::fabs(after[round][slot * 16 + k] - want[round][slot][0]));
+            off = std::max(off, std::fabs(after[round][slot * 16 + 8 + k] - want[round][slot][1]) / 200.0f);
+          }
+      std::printf(
+          "the sections' blend past its caps (a frame of 40000 albedo samples, 20000 emissive): %.4f and "
+          "%.2f nits, then %.4f and %.2f (its frame's means 0.25 and 200); within them %.4f and %.2f, then "
+          "%.4f and %.2f (the plain means 0.3333 and 16.67)\n",
+          after[0][0], after[0][8], after[1][0], after[1][8], after[0][16], after[0][24], after[1][16], after[1][24]);
+      check(off <= 1e-5f, "the sections' blend stepped past a frame's mean, or off the plain mean within its caps");
+      sections->Release();
+      staged->Release();
+      finalize->Release();
+    }
+    if (section_root != nullptr) section_root->Release();
   }
 
   gbuffer_a_texture->Release();

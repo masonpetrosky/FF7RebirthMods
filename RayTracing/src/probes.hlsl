@@ -556,7 +556,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
     // the fit went onto the cell's other pixels).
     const float4 bake = EnvironmentIrradianceB[pixel];
     uint cell_i;
-    if (!met_dynamic && !prop && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && bake.a != 0 &&
+    if (!met_dynamic && !prop && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && GameBake(bake) &&
         pre_exposure > 0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
       const float3 diff = FloorFitSample(bake.rgb / pre_exposure, irradiance, open / rays);
       if (all(isfinite(diff))) {
@@ -832,6 +832,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
       weight = 1;
     }
     WorkBuf.Store4(value, asuint(float4(floor_rgb, weight)));
+    if (channel == 0) HealthMost(kHealthFloorMost, Luminance(floor_rgb));
     WorkBuf.Store4(sums, uint4(0, 0, 0, 0));
     WorkBuf.Store4(sums + 16, uint4(0, 0, 0, 0));
   }
@@ -856,28 +857,32 @@ uint PixelSurfaceKind(SurfaceRays s) {
 #elif BOUNCE_BEGIN
 
 // The list's count cleared; the cache's clock on by a frame where our scene fits the view (build 62: in the pause menu
-// it stands still, so no cell ages there).
+// it stands still, so no cell ages there); the frame's health block stamped and cleared (probes_common.hlsli).
 [numthreads(1, 1, 1)] void BounceBegin() {
   State.Store(kBounceCountAt, 0);
   if (ProbesWork()) State.Store(kBounceClockAt, State.Load(kBounceClockAt) + 1);
+  State.Store4(kHealthAt, uint4(0x10000u | BounceFrame(), 0, 0, 0));
+  [unroll] for (uint at = 16; at < kHealthFields * 4; at += 16) State.Store4(kHealthAt + at, uint4(0, 0, 0, 0));
 }
 
 #elif BOUNCE_LIST
 
-// Each slot: freed (with its light) when no ray asked for it in kBounceKeepFrames of the cache's clock; else its last
-// update taken as its light and the slot listed for this frame's. Where our scene does not fit the view, nothing
+// Each slot: its last update taken as its light and the slot listed for this frame's where a ray asked for it in
+// kBounceKeepFrames of the cache's clock; kept as it is, unlisted, until kBounceForgetFrames, and freed (with its
+// light) after. Where our scene does not fit the view, nothing
 // (build 62: an update's rays would meet what the game shows there, the pause menu's stage; build 61's rule, the game's
 // frame count, kept for the tests, ran it there too).
 [numthreads(64, 1, 1)] void BounceList(uint id : SV_DispatchThreadID) {
   bool live = false;
   const bool work = ProbesWork() || (bounce_flags & kBounceAgeByFrame) != 0;
   if (work && id < kBounceSlots && State.Load(kBounceKeysAt + id * 4) != 0) {
-    if (((BounceClock() - State.Load(kBounceAskedAt + id * 4)) & 0xFFFFu) > kBounceKeepFrames) {
+    const uint idle = (BounceClock() - State.Load(kBounceAskedAt + id * 4)) & 0xFFFFu;
+    if (idle > ((bounce_flags & kBounceForgetSoon) != 0 ? kBounceKeepFrames : kBounceForgetFrames)) {
       State.Store(kBounceKeysAt + id * 4, 0);
       State.Store2(kBounceLightAt + id * 8, uint2(0, 0));
       State.Store2(kBounceNextAt + id * 8, uint2(0, 0));
       State.Store2(kBounceEmissiveAt + id * 8, uint2(0, 0));
-    } else {
+    } else if (idle <= kBounceKeepFrames) {
       State.Store2(kBounceLightAt + id * 8, State.Load2(kBounceNextAt + id * 8));
       live = true;
     }
@@ -893,8 +898,11 @@ uint PixelSurfaceKind(SurfaceRays s) {
 
 // A listed cell's ray: from its point over its normal's hemisphere by the cosine, one traced hit with the sun, the
 // lamps and the cache's light there (this frame's lookups read the light BounceList took, never what this pass
-// writes); its light at that hit is an estimate of the cell's light (the cosine-weighted mean radiance arriving:
-// irradiance over pi, the cascades' `bounced`), mixed into the cell's next light.
+// writes, but a new cell's first); its light at that hit is an estimate of the cell's light (the cosine-weighted
+// mean radiance arriving: irradiance over pi, the cascades' `bounced`), mixed into the cell's next light. A new
+// cell's first light goes into its light too: the pixels meet it this frame, not the next (docs/plan.md, "Fresh
+// history": a cleared cache's pixels took the cascades two frames, and Ray Reconstruction kept them in its
+// history; another cell's ray this frame meets it or meets a cell not yet lit, either a cell's light).
 [numthreads(64, 1, 1)] void BounceUpdate(uint id : SV_DispatchThreadID) {
   if (id >= State.Load(kBounceCountAt) || Fit.Load(0) != 0) return;
   const uint slot = State.Load(kBounceListAt + id * 4);
@@ -910,25 +918,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const float3 direction = normalize(sqrt(u) * cos(v) * t + sqrt(u) * sin(v) * b + sqrt(max(0.0, 1 - u)) * normal);
   float first_t;
   float3 first_normal;
-  // Clamp the cell's ray origin short of any opposing wall within `bias` so cells on the back of pipes/trim facing a
-  // thin exterior bulkhead never start their bounce ray on the exterior side of the wall.
-  float3 bounce_origin = at + normal * bias;
-  {
-    const float start_off = min(0.05, 0.25 * bias);
-    const float span = max(0.0, bias - start_off);
-    if (span > 1e-3) {
-      RayDesc qray;
-      qray.Origin = at + normal * start_off;
-      qray.Direction = normal;
-      qray.TMin = 0;
-      qray.TMax = span;
-      RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q;
-      q.TraceRayInline(Scene, RAY_FLAG_CULL_NON_OPAQUE, kStatic, qray);
-      q.Proceed();
-      if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-        bounce_origin = qray.Origin + normal * (0.5 * q.CommittedRayT());
-    }
-  }
+  const float3 bounce_origin = WallSafeOrigin(at, normal, bias);
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   // Direct incoming irradiance (sun + lamps, / pi) at this cell's thin-wall-safe surface origin, plus multi-bounce
   // irradiance arriving over the cosine hemisphere (reading SHaRC at its hit -> full infinite-bounce rendering eq.).
@@ -936,8 +926,9 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const float sun_facing = dot(normal, to_sun);
   if (sun_facing > 0 && any(sun_color > 0) && SunSeen(bounce_origin, normal, 0.0, kStatic))
     direct += sun_color * (sun_facing / kPi);
-  direct += LampsOverPiStochastic(bounce_origin, normal, 0.0, kStatic, pre, state);
-  direct += GlowsOverPi(bounce_origin, normal, bounce_origin, kStatic, pre, true, state);  // stage 7 item 6
+  const float3 lamps = LampsOverPiStochastic(bounce_origin, normal, 0.0, kStatic, pre, state);
+  const float3 glows = GlowsOverPi(bounce_origin, normal, bounce_origin, kStatic, pre, true, state);  // stage 7 item 6
+  direct += lamps + glows;
   const float3 bounced = (probe_flags & kOneBounce) == 0
                              ? GatherRayAt(bounce_origin, 0, direction, 1, asfloat(SkyLevelIn.Load3(0)), state, first_t,
                                            first_normal, kStatic, true, 0.0, 0u, false, 30.0)
@@ -946,7 +937,17 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const float4 before = BounceUnpack(State.Load2(kBounceLightAt + slot * 8));
   const float n = min(max(before.w, 0) + 1, kBounceMaxSamples);
   const float3 light = clamp(lerp(before.rgb, estimate, 1 / n), 0, 60000);
-  State.Store2(kBounceNextAt + slot * 8, BouncePack(float4(all(isfinite(light)) ? light : before.rgb, n)));
+  const uint2 packed = BouncePack(float4(all(isfinite(light)) ? light : before.rgb, n));
+  HealthCount(kHealthCells, true);
+  HealthCount(kHealthUnfinite, !all(isfinite(estimate)));
+  HealthCount(kHealthCellsJumped, before.w > 0 && Luminance(light) > 8 * Luminance(before.rgb) + 1);
+  HealthMost(kHealthCellMost, Luminance(light));
+  HealthMost(kHealthDirectMost, Luminance(direct));
+  HealthMost(kHealthLampsMost, Luminance(lamps));
+  HealthMost(kHealthGlowsMost, Luminance(glows));
+  HealthMost(kHealthBouncedMost, Luminance(bounced));
+  State.Store2(kBounceNextAt + slot * 8, packed);
+  if (!(before.w > 0)) State.Store2(kBounceLightAt + slot * 8, packed);
 }
 
 #elif BOUNCE_EMISSIVE
@@ -997,6 +998,10 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const uint key = BounceKey(world, normal, dist, float2(0.5, 0.5), bucket);
 
   const uint cur_tag = 0x8000u | (f & 0x7FFFu);
+  HealthCount(kHealthVisited, true);
+  HealthCount(kHealthInjected, em_lum > 0.15);
+  HealthCount(kHealthInjectedCapped, em_lum > 80.0);
+  HealthMost(kHealthEmissionMost, em_lum);
   if (em_lum > 0.15) {
     // Skip standing-still dynamic characters/props (only ~0.2-0.4% of pixels reach here); their emissive is already
     // tracked per-section by SampleEmissiveUavCS so glowing Materia/weapons never stamp ghost glow into static world cells.
