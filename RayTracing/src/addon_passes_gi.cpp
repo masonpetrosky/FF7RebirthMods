@@ -464,6 +464,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
                         (engine == AmbientEngine::kPathIndirect || engine == AmbientEngine::kHybridRr ||
                          (quality >= kQualityMedium && RrForm(kRrReflections) && ReflectionsWanted()));
     ff7rt::probes::SetBounceTest(g_bounce_test.load(std::memory_order_relaxed));
+    ff7rt::probes::SetPathRays(g_path_rays.load(std::memory_order_relaxed));
     ff7rt::probes::SetBounceCache(bounce);
     // Once Full-Irradiance SHaRC owns environment bounces and DDGI has warmed up (16 frames), double DDGI probe
     // periods ({8, 16, 16}) so every frame stays evenly paced while halving DDGI ProbeTrace + ProbeBlend GPU time.

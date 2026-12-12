@@ -5,7 +5,7 @@
 // no ray to the sun or a lamp; where it holds none the hit claims a cell, which the next frames' updates fill, and
 // takes the cascades' light meanwhile. The glossy rays of the path-traced mode do not read it at their first hit
 // (GatherRayDirectSpec: a cell's light moves as its samples come in, and a reflection shows that as pulsing).
-//   Cells: 2^k cm across from 1/64 of their distance from the camera (4 cm the least), apart by the normal's main axis
+//   Cells: 2^k cm across from 1/32 of their distance from the camera (8 cm the least), apart by the normal's main axis
 //   (6); a lookup jittered by up to half a cell along its surface, so their edges never show. Buckets of kBounceWays
 //   slots by one hash of the cell, a slot's key a second (never 0, which marks a free slot).
 //   Each frame (probes.hlsl): BounceList takes each live cell's last update as its light and lists it, a cell no ray
@@ -216,3 +216,4 @@ bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, 
   light = v.rgb;
   return true;
 }
+

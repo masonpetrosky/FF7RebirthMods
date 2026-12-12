@@ -95,8 +95,9 @@ static const float kRoughLobeLeast = 0.1, kRoughLobeMost = 0.6;
 // noise is the light's own. `diff_weight` and `spec_weight` are what the ray's light counts for in each light: that
 // light's own density over the mixture's, the specular one over the lobe's mean weight as well (GgxMeanWeight).
 float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f0, out float diff_weight,
-                out float spec_weight) {
-  const uint h0 = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(0xA0E1u))));
+                out float spec_weight, uint i = 0) {
+  const uint h0 =
+      Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(0xA0E1u + i))));
   const uint h1 = Hash(h0), h2 = Hash(h1);
   const float2 u = float2(h0 >> 8, h1 >> 8) * (1.0 / 16777216.0);
   const float3 to_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
@@ -246,11 +247,16 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   float3 ray_origin = OpenRayOrigin(s, start_checked);
   // The ray's weights in the two lights it serves (RoughRay): 1 and none for a cosine ray of the diffuse light alone.
   float diff_weight = 1.0, spec_weight = 0.0;
+  // Rays a pixel (RecordPathIndirect's bits 1-3, by the quality: docs/plan.md, "Steady noise"): Ray Reconstruction
+  // settles a cut's light as fast as its input's noise lets it, so the diffuse light is a mean of that many rays,
+  // stratified (RayDirectionStratified), this the first of them (and the rough reflection's alone, RoughRay).
+  const uint rays = 1u + ((rays_and_frame >> 1) & 7u);
+  const bool rough = reuse_rough_spec && (samples_pitch & 2048u) == 0;
   float3 direction;
-  if (reuse_rough_spec && (samples_pitch & 2048u) == 0) {
+  if (rough) {
     direction = RoughRay(s, pixel, frame, roughness, f0, diff_weight, spec_weight);
   } else {
-    direction = RayDirectionWhite(s, pixel, frame, 0u);
+    direction = rays > 1u ? RayDirectionStratified(s, pixel, frame, 0u, rays) : RayDirectionWhite(s, pixel, frame, 0u);
     spec_weight = 1.0;  // (tests' bit 2048: the cosine ray's light unweighted, as until stage 7 item 5)
   }
   // A ray that ended just over the surface: traced again from over what the camera sees through there, if anything
@@ -268,9 +274,28 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   // (g_first_glow; the rough reflection the ray serves keeps it), added by the glow pass (R4, PathGlow) from the start
   // left for it here; a fit pixel's fit is finished there, with its sample.
   const bool glow_here = GlowLightsAt(id, rect_size);
-  const float3 diff_rad = (ray_rad - (glow_here ? g_first_glow : 0)) * diff_weight;
+  float3 diff_rad = (ray_rad - (glow_here ? g_first_glow : 0)) * diff_weight;
+  const bool first_dynamic = g_first_dynamic;  // (the further rays below set it again)
   const bool fit_pixel = (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u);
-  const float open = (diff_first_t < 0.0 || diff_first_t > kFloorOcclusion) ? diff_weight : 0.0;
+  float open = (diff_first_t < 0.0 || diff_first_t > kFloorOcclusion) ? diff_weight : 0.0;
+  // The floor's fit takes the first ray alone, as one ray's fit does: its sample is that ray's difference where it is
+  // open (the rays' mean where any is open, over their mean openness, fitted it about twice as high: the light 11%
+  // over with four rays, docs/plan.md, "Steady noise"). The floor's light below takes all the rays' openness.
+  const float3 fit_rad = diff_rad;
+  const float fit_open = open;
+  if (rays > 1u) {  // the further rays, their diffuse light and openness averaged with the first's
+    [loop] for (uint r = 1u; r < rays; ++r) {
+      float w = 1.0, sw;
+      const float3 d =
+          rough ? RoughRay(s, pixel, frame, roughness, f0, w, sw, r) : RayDirectionStratified(s, pixel, frame, r, rays);
+      float t;
+      const float3 l = GatherRaySharcFast(ray_origin, d, sky, state, t, trace_mask, true, diff_em_cap, false);
+      diff_rad += (l - (glow_here ? g_first_glow : 0)) * w;
+      open += (t < 0.0 || t > kFloorOcclusion) ? w : 0.0;
+    }
+    diff_rad /= float(rays);
+    open /= float(rays);
+  }
 
   const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float3 irradiance = diff_rad;
@@ -279,15 +304,15 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   float3 fit_less = 0, floor_light = 0;
   if (floor_on) {
     uint cell_i;
-    if (!g_first_dynamic && kind == 0u && fit_pixel && pre_exposure > 0.0 && GameBake(bake) &&
+    if (!first_dynamic && kind == 0u && fit_pixel && pre_exposure > 0.0 && GameBake(bake) &&
         FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
       if (glow_here) {
         fit_cell = cell_i;
-        fit_less = bake.rgb / pre_exposure - diff_rad;
+        fit_less = bake.rgb / pre_exposure - fit_rad;
       } else {
         // (The one ray's difference whole where it is open: `open` is its weight, the sums' share of the floor.)
-        const float3 diff = FloorFitSample(bake.rgb / pre_exposure, diff_rad, open > 0.0 ? 1.0 : 0.0);
-        if (all(isfinite(diff))) FloorFitAdd(cell_i, 0u, diff, open);
+        const float3 diff = FloorFitSample(bake.rgb / pre_exposure, fit_rad, fit_open > 0.0 ? 1.0 : 0.0);
+        if (all(isfinite(diff))) FloorFitAdd(cell_i, 0u, diff, fit_open);
       }
     }
     floor_light = FloorAt(world, 0u) * (open * kEnvFloorGain);
@@ -295,7 +320,7 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   }
   // The cache's health (probes_common.hlsli): our light at the fit pixels against the bake there (and a bake that
   // is our own output, its alpha ours: the game's SampleGI did not write the pixel this frame).
-  if (fit_pixel && kind == 0u && !g_first_dynamic && bake.a != 0.0 && pre_exposure > 0.0) {
+  if (fit_pixel && kind == 0u && !first_dynamic && bake.a != 0.0 && pre_exposure > 0.0) {
     const float baked = Luminance(max(bake.rgb, 0.0)) / pre_exposure, ours = Luminance(irradiance);
     HealthCount(kHealthPixels, true);
     HealthCount(kHealthPixelsOurs, bake.a > 1.5);
@@ -317,7 +342,7 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
                                                      f32tof16(off.z) | ((f32tof16(bake_light) | 0x8000u) << 16)));
     if (fit_pixel) {
       const uint at = GlowFitAt(n_pixels, rect_size, id);
-      WorkBuf.Store4(at, uint4(asuint(fit_less), asuint(open)));
+      WorkBuf.Store4(at, uint4(asuint(fit_less), asuint(fit_open)));
       WorkBuf.Store(at + 16, fit_cell);
     }
   }

@@ -92,6 +92,7 @@ ID3D12PipelineState* g_bounce_update = nullptr;
 ID3D12PipelineState* g_bounce_emissive = nullptr;
 uint32_t g_bounce_flags = 0;                        // the next RecordTrace's bounce_flags
 uint32_t g_bounce_test = 0;                         // tests: bounce_flags bits 2-6 (SetBounceTest)
+uint32_t g_path_rays = 0;                           // tests: the environment's rays a pixel, 0 by the quality
 bool g_bounce_cleared = false;                      // the cache's slots cleared since Initialize
 ID3D12PipelineState* g_pixel = nullptr;             // the RR form's PixelLight, into B (two traced hits)
 ID3D12PipelineState* g_pixel_accumulate = nullptr;  // ... into Out (the tests')
@@ -665,6 +666,10 @@ void SetBounceTest(uint32_t bits) {
   if (g_bounce_flags != 0) g_bounce_flags = (g_bounce_flags & ~(31u << 2)) | (g_bounce_test << 2);
 }
 
+void SetPathRays(uint32_t rays) {
+  g_path_rays = std::min(rays, 8u);
+}
+
 // bounce_cache.hlsli's kBounceCountAt: after the probes' states, the slots' keys, frames, points, lights, next lights
 // and list (44 B per slot; kBounceEmissiveAt sits after the 16 B count/clock header).
 uint64_t BounceCountOffset() {
@@ -901,6 +906,13 @@ uint32_t SubsurfaceRaysShift(uint32_t since_cut, uint32_t quality, uint32_t test
   return always + (since_cut == 0 ? 2u : since_cut == 1 ? 1u : 0u);
 }
 
+// The environment's rays a pixel (path_indirect.hlsl, PathIndirectBase; docs/plan.md, "Steady noise"): one at the
+// low and medium qualities, four at the high (the release's), eight at the ultra; or the tests' (SetPathRays).
+uint32_t PathRays(uint32_t quality) {
+  if (g_path_rays != 0) return std::min(g_path_rays, 8u);
+  return quality <= 1 ? 1u : quality == 2 ? 4u : 8u;
+}
+
 bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t /*hits*/,
                         D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool with_floor, bool contact, bool emissive,
                         uint32_t emissive_k, bool sky_to_composite, uint32_t quality, uint32_t test_bits,
@@ -916,8 +928,9 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   if (g_floor == nullptr) return false;
   gi::LightInputs p = in;
   const uint32_t ek = emissive_k >= 63u ? 31u : std::min(emissive_k, 30u);
-  p.rays = 1u | ((quality & 3u) << 4) | (ek << 8) | (sky_to_composite ? 0x2000u : 0u) | (emissive ? 0x4000u : 0u) |
-           (with_floor ? 0x8000u : 0u);
+  // Bit 0 set as ever; bits 1-3: the environment's rays a pixel less one (PathRays).
+  p.rays = 1u | ((PathRays(quality) - 1u) << 1) | ((quality & 3u) << 4) | (ek << 8) |
+           (sky_to_composite ? 0x2000u : 0u) | (emissive ? 0x4000u : 0u) | (with_floor ? 0x8000u : 0u);
   // The low 16: the add-on's g_pt_debug; bits 16-17: the subsurface pixels' rays (PathIndirectChar); bits 18-22:
   // g_pt_debug's bits 16-20.
   p.samples_pitch = (contact ? 0x4000000u : 0u) | (SubsurfaceRaysShift(since_cut, quality, test_bits) << 16) |

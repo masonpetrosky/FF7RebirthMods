@@ -1933,6 +1933,32 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
         std::printf("\n--- PathIndirect Software-SER (1080p, median of 5 rounds x 8 frames%s) ---\n",
                     ctx.pt_test_bits != 0 ? ", with --pt-test-bits" : "");
         std::printf("  path_indirect    : cache=%5.3f ms  indirect=%6.3f ms  total=%6.3f ms\n", mc, mpi, mc + mpi);
+        // A view's first frame at places never seen (docs/plan.md, "Steady noise"): the bounce cache emptied, so every
+        // ray's hit is a cell with no light yet, then the two frames after it (the cells it claimed lit by then).
+        std::vector<double> cold_ms[3];
+        for (int round = 0; round < 6; ++round) {
+          std::vector<uint8_t> prof_out;
+          sample.Run(sample.shader(), &prof_out, &error, [&](ID3D12GraphicsCommandList* list) {
+            ff7rt::probes::RecordBegin(list);
+            for (uint32_t f = 0; f < 3; ++f) {
+              ff7rt::gi::LightInputs gi = game_in;
+              gi.frame = 71000 + round * 16 + f;
+              ff7rt::probes::RecordBounceCache(list, gi, f == 0);
+              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2 + 0);
+              ff7rt::probes::RecordPathIndirect(list, gi, 1, reflect_buffer->GetGPUVirtualAddress(), true, true, true,
+                                                0, true, 2, ctx.pt_test_bits);
+              list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2 + 1);
+            }
+            ff7rt::probes::RecordEnd(list);
+            list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 6, stamps, 0);
+          });
+          const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 6);
+          if (round > 0)
+            for (uint32_t f = 0; f < 3; ++f)
+              cold_ms[f].push_back(static_cast<double>(t[f * 2 + 1] - t[f * 2 + 0]) * 1000.0 / ticks);
+        }
+        std::printf("  a cold frame     : indirect=%6.3f ms, the next %6.3f, the one after %6.3f (the cache emptied)\n",
+                    Percentile(cold_ms[0], 0.5), Percentile(cold_ms[1], 0.5), Percentile(cold_ms[2], 0.5));
       }
       reflect_zeros->Release();
       ff7rt::reflections::Shutdown();

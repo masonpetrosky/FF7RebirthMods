@@ -239,6 +239,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_rr_hits.load(std::memory_order_relaxed));
   } else if (name == "bounce_test") {
     *out = static_cast<int>(g_bounce_test.load(std::memory_order_relaxed));
+  } else if (name == "path_rays") {
+    *out = static_cast<int>(g_path_rays.load(std::memory_order_relaxed));
   } else if (name == "bounce") {
     *out = g_bounce_cache.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "glow") {
@@ -340,6 +342,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
   } else if (name == "bounce_test") {
     g_bounce_test = static_cast<uint32_t>(std::clamp(value, 0, 31));
+  } else if (name == "path_rays") {
+    g_path_rays = static_cast<uint32_t>(std::clamp(value, 0, 8));
   } else if (name == "bounce") {
     g_bounce_cache = value != 0;
   } else if (name == "glow") {

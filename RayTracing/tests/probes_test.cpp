@@ -392,6 +392,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--rr-glow-learning") rr_glow_learning = true;
     if (std::string(argv[i]) == "--bounce-test" && i + 1 < argc)  // <bits>: probes::SetBounceTest
       ff7rt::probes::SetBounceTest(static_cast<uint32_t>(std::atoi(argv[++i])));
+    if (std::string(argv[i]) == "--path-rays" && i + 1 < argc)  // <1-8>: probes::SetPathRays (0: by the quality)
+      ff7rt::probes::SetPathRays(static_cast<uint32_t>(std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--rr-dump-b") rr_dump_b = true;
     if (std::string(argv[i]) == "--rr-upscaler" && i + 1 < argc) rr_upscaler = argv[++i];
     if (std::string(argv[i]) == "--rr-reach" && i + 1 < argc)

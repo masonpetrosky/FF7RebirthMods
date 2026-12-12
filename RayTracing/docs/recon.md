@@ -982,11 +982,23 @@ Measured in game through a camera cut on demand (capture toggle `cut`: Ray Recon
 caches kept) and offline (the bar's capture 8760 through `rr_frames.exe` from an empty history; each 80 px tile's
 median against the same run's frames 241-256), the share of tiles more than 10% off their settled light:
 - **Its settle follows our noise.** Steady rays a pixel through the cut in game (three runs an arm): one ray 21.2% at
-  0.1 s, 10.0% at 1 s, 6.1% at 2 s; four rays 11.2, 3.4, 0.0.
+  0.1 s, 10.0% at 1 s, 6.1% at 2 s; four rays 11.2, 3.4, 0.0 (batch N: one 21.0, 9.2, 4.5; two 15.2, 6.6, 2.0;
+  three 13.9, 4.4, 0.3; four 12.3, 2.9, 0.0). Four rays a pixel since 2026-12-11 (`docs/plan.md`, "Steady noise"):
+  our GPU time in game 10.78 ms a present against 7.86, the passes at the bar offline 7.66 ms against 4.18.
+- **A look's settle does not.** Through the look route's repeat look the still tiles off at 1 s went from 15.3% with
+  one ray to 11.1% with four (nine runs), where the game's own ambient light leaves 2.7%: what of ours changes as the
+  view comes back, or RR's own after a turn (`docs/plan.md`, "Light that comes back with the view").
 - **So does its settled level.** It takes the rare bright rays of a noisy input partly for noise, so a noisier input
-  settles darker: four rays over one +7.8% at the median tile in game. A change of the input's noise over a pixel's
+  settles darker: four rays over one +2.0 to +2.3% at the median tile in game, +1.0% offline, where its input's mean
+  is the same (the +7.8% measured first was the floor's fit taking the rays' mean). A change of the input's noise over a pixel's
   life is a change of level, reached over the same settle: two or four rays for a pixel's first 32 frames and one
   after left 8.3% and 9.3% of the tiles off 1 s after the cut against one ray's 8.6%. Rays a pixel must stay steady.
+- **Every ray counts in the mean.** A ray left out of a pixel's mean by what its hit holds biases it: further rays
+  dropped where their hit's cell had no light yet (to spare their hop on a view's first frame) kept the rays that
+  escape and dropped those that met places first seen, and a cold cut offline came out 75% of the tiles more than 10%
+  off at its first frame against 16% with one ray, too bright, for some 60 frames. Every ray lighting its own such hit,
+  four rays settle a cold cut sooner than one (8.8% at the first frame); its frame costs the pass 16-18 ms at the
+  bar offline against 6.1 (warm 7.4 and 4.0), where the hall's turns in game cost 0.3 ms more over their median.
 - **It keeps a cut's first frames.** With our light wrong in them (offline, the bounce cache emptied at the cut), it
   carried that for tens of frames: 28.3% of the tiles off at the cut's first frame and 10.1% at its 16th, against
   15.1 and 5.0 with the cache kept; started 2 or 8 frames late, 19.7 and 16.0 (7.6 and 6.4 at the 16th).

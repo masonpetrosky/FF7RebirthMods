@@ -131,6 +131,9 @@ void SetBounceCache(bool on, bool now = false, bool age_by_frame = false);
 // unasked for 64 frames freed in place of kept (probes.hlsl, BounceList); 4 the update's misses alone the cascades';
 // 8 and 16 the update's hop without the glow lights and without the lamps.
 void SetBounceTest(uint32_t bits);
+// The environment's rays a pixel in RecordPathIndirect, 1 to 8 (tests: the capture toggle path_rays, probes_test's
+// --path-rays); 0, as at the start, by the quality (one at low and medium, four at high, eight at ultra).
+void SetPathRays(uint32_t rays);
 bool BounceCacheOn();
 // Its frame, after RecordTrace and before the RR form's rays: its cells nobody asked for lately freed, the others' last
 // update taken, a ray from each into its next light (`in.frame` the frame: the same as the rays'). Nothing while it is
@@ -199,7 +202,7 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
 // Stage 7 item 4: unified 1-path-per-pixel indirect (BRDF-sampled diffuse + specular) writing diffuse to B (u0) and
 // specular + hit distance to `reflect_buffer` (u1, reflections::Buffer()) in place of PixelLight + ReflectRr.
 // `since_cut`: the frames since the game's last camera cut (0: this is a cut's first frame; 255: long ago), for the
-// subsurface pixels' rays (SubsurfaceRaysShift).
+// subsurface pixels' rays (SubsurfaceRaysShift). `quality` also sets the environment's rays a pixel (SetPathRays).
 // False where nothing was recorded (not ready, no fit, no buffer).
 bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t hits,
                         D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool with_floor, bool contact, bool emissive,

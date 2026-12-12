@@ -223,6 +223,9 @@ inline std::atomic<uint32_t> g_rr_hits{1};
 // cascades' light, 2 unasked cells freed after 64 frames, 4-16 the update's hop in parts; tests, CaptureSequence
 // toggle bounce_test=0..31).
 inline std::atomic<uint32_t> g_bounce_test{0};
+// The environment's rays a pixel in the path-traced mode (probes::SetPathRays: 0 by the quality; tests,
+// CaptureSequence toggle path_rays=0..8).
+inline std::atomic<uint32_t> g_path_rays{0};
 // The bounce cache (BounceCache; bounce_cache.hlsli, docs/plan.md "The indoor cost"): the RR form's rays end at an
 // environment hit where it holds light, that light for the rest; its update each frame after the probes' blend.
 inline std::atomic<bool> g_bounce_cache{true};

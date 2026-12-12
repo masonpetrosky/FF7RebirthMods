@@ -707,6 +707,76 @@ over frames against its mean, as installed and with the cells' glow samples draw
 share of that noise from cells past their usual light. Checks: (1) the still tiles more than 10% off 1 s
 after a cut and after a repeat look at most half (9.2%, 15.5%); (2) the input's mean as before, RR's level within 1%
 or toward the reference; (3) no frame-time step (as above); (4) the glow lights' sparkle (`pt_glow`) no worse.
+Measured (E1, the bar through a warm cut, our input's frames 64-207 by pixel): the lead does not hold there. A pixel's
+deviation over its mean 1.27 at the median with the glow lights learned, 1.28 unlearned, 1.22 with none; a frame past
+5x its mean 1.28%, 1.28%, 1.24% of them; the cells' outliers the same in all three (once past 10x their settled light
+7418, 7407, 7635 of 134,000; none past 1000x the median cell) and RR's settle too (frame 4: 9.2, 8.9, 9.7% of the
+tiles off). The bar has no light at the learning's floor (the least factor 0.023), so the hall's samples of 10^6 may
+still be the floor's: checked in game when the hall is measured again. What sets RR's settle is the one ray itself.
+E2 (the same run, five ways; `--bounce-test` bits, taken out after): the share of tiles more than 10% off at frames
+1, 4, 16 and 32 one ray 16.1, 10.6, 6.0, 3.1; two rays a pixel (stratified) 8.3, 4.2, 2.2, 0.7; four 4.9, 1.9, 0.9,
+0.0; RR's settled level over one ray's +2.9% and +4.8% at the median tile (in game four +7.8%), its flicker over 16
+frames in a row (8 px blocks) 0.0019 and 0.0017 against 0.0021 (those levels wrong: below). The ray blended at a half with its own surface's
+cell (the update's bounced light, a mean of 32) failed: the input's noise down (a pixel's deviation over its mean
+0.78 against 1.27) but RR settled no sooner (22.1, 19.7, 11.9, 4.5), its picture flickered 2.6x as much in blocks
+(the cells' own noise: a mean of 32 rays, shared by every pixel of a cell and changing slowly, is what RR keeps), and
+the input's mean fell 3% against four rays' (15% in the corners); only the far rays blended (past two cells, the near
+and what meets a character or prop whole) the same. So the input's noise must come down by rays: two cost 0.9 ms
+in game and four 2.7 (batch L's GPU time, 4.37, 7.05 and 17.1 ms for one, four and fifteen rays: 0.9 ms a ray).
+E3: rays a pixel as its own surface's cell's one-ray spread asks (the variance over the mean squared of the cell's
+bounced light, a mean at its light's 1/n), where the light is long-tailed and not elsewhere, against two and four.
+First the floor's fit was found taking E2's mean of the rays where any was open over their mean openness: it fitted
+the floor about twice as high (B 11% brighter with four rays, 0.1% once the fit takes the first ray alone, as one
+ray's fit does). Fixed, at frames 1, 4, 16, 32: one ray 14.8, 9.0, 4.8, 2.2; two 10.3, 5.3, 2.5, 0.7; four 6.7, 3.2,
+1.0, 0.2; by the spread 5.2, 2.9, 0.6, 0.1 (to a variance of a half the mean squared) and 5.2, 2.6, 0.5, 0.2 (to
+one). RR's settled level over one ray's at the median tile +0.1, +1.0, +0.4, +0.5% (so batch L's +7.8% in game was
+most likely the same fit's), RR's picture over its own input's mean 0.962 to 0.967 in every arm; the flicker 0.0017
+to 0.0020 against one ray's 0.0021. The cost offline (the passes at the bar, three rounds by turns): one ray 4.20 ms,
+two 5.18, four 7.5, by the spread 12.2 and 11.1: the bar's light is long-tailed nearly everywhere, so the spread asks
+for eight rays where four do as much. Rays a pixel it is, the same everywhere. Batch N in game (`s112-rays`, the
+capture toggle `bounce_test`, three runs an arm by turns): the cut's still tiles more than 10% off at 0.1, 1 and 2 s
+one ray 21.0, 9.2, 4.5; two 15.2, 6.6, 2.0; three 13.9, 4.4, 0.3; four 12.3, 2.9, 0.0. RR's settled level over one
+ray's +2.0 to +2.3% at the median tile (the arms' A/A within 1.2%): toward its input's mean, which the rays leave as
+it was (offline RR's picture 3.6% under that mean with one ray, 3.2% with four). Our GPU time 7.86, 8.99, 9.97 and
+10.78 ms a present with one to four rays (their light at the pixels 4.60, 5.67, 6.62, 7.57). The repeat look moved
+little: 15.3% at 1 s with one ray, 12.3 with two, 11.1 with four (nine runs over batches N to P, 9.7 to 14.7); the
+first look 29.5 against 24. So check (1) holds for the cut with three or four rays and for the look with none: what
+slows a look is not the input's noise (the next brief). Taken: four rays a pixel at the high quality, the release's
+(one at the low and medium, eight at the ultra: `probes::SetPathRays`, the capture toggle `path_rays`, probes_test's
+`--path-rays`), the floor's fit from the first ray alone. Built (E5, the bar as E3), at frames 1, 4, 16, 32: one ray
+16.1, 10.3, 6.2, 3.2, four 5.9, 2.9, 1.2, 0.2; RR's level +1.0% at the median tile, its flicker 0.0018 against 0.0022;
+the passes 7.66 ms against 4.18 offline. Through a cold cut (E7, the cache emptied at the cut) 8.8, 4.6, 1.2, 0.2
+against one ray's 16.0, 10.0, 4.9, 2.1, the picture's 5th and 95th percentile tiles at the first frame 0.95 and 1.11
+(one ray 0.92 and 1.16); such a frame's pass 16.1 to 18.4 ms against 7.4 warm (one ray 6.1 against 4.0), the frames
+after it warm. The gate: (2) the tests moved where the rays do (`probes_rr`'s stretch of tiles 3.26% -> 2.97%,
+`pt_reference`'s environment against the reference -0.038, -0.008, +0.048 at the 10th, 50th, 90th percentiles against
+-0.039, -0.003, +0.046, `pt_glow`'s -0.129, -0.009, +0.128 against -0.235, -0.022, +0.209); (4) `pt_glow`'s sparkle
+shares are frames past 5, 20, 50x a pixel's own mean, which four rays change (its glow tiles 73.6, 28.0, 7.6% against
+77.2, 18.8, 5.9, the control's 97.1, 42.1, 15.6 against 99.7, 51.0, 11.2): judged by what shows instead, the look
+route's specks in game (`tools/film.py --specks`, steps 2 and 6 of batch N's films, three runs an arm) 0.22 a frame
+against one ray's 0.34, their pixels 0.27 against 0.55; (3) the hall route unfilmed by turns (`s112-final` against
+`s112-rays4`, three runs an arm): the median frame 19.64 -> 23.04 ms, the frames through the route's four turns over
+their run's median +2.2 ms against +2.1 (the GPU's +2.0 against +1.7), the slowest 1.45x the median against 1.46x,
+frames 1.35x the median or more 3 a run against 7; its four frames past the report's 10 ms line (none before) are the
+same share of a frame 17% longer. Tried and taken out (E6): only a pixel's first ray lighting a hit with no cell's
+light, a further one's left out of the frame's mean (to spare its hop on a view's first frame): the rays that escape
+were kept and those that met places first seen dropped, so a cold cut came out 75.2% of the tiles off at its first
+frame and 30.7% at its 8th, too bright (the 95th percentile tile 1.72), some 60 frames to settle.
+
+*Light that comes back with the view (brief, session 112).* With four rays a pixel the repeat look's still tiles stay
+11% more than 10% off at 1 s, 5-6% at 2 s, 3% at 3 s, where the game's own ambient light in place of ours (`gi=0`)
+leaves 2.7, 2.8, 1.9 (batches O and P, three runs an arm by turns, every arm with four rays): with the game's
+reflections in place of ours 11.5, 5.5, 3.0; with its lamps 12.1, 5.9, 3.2; without the glow lights 14.4, 7.1, 3.4;
+without the floor 15.1, 7.6, 3.2. The route's turn is wide (the view between shares little with the look's), so the
+look is new to Ray Reconstruction almost everywhere, as after a cut, yet a cut with the camera still settles to 2.9%:
+the look differs in what of ours changes as the view comes back, or in RR's own settle after a turn. The slow tiles
+lie on the bar's bottle shelves and along the counter's row of bottles and glasses (`tools/tile_ratio.py --map`):
+props, which our scene takes from the game's draws, with their sections' learned albedo and glow; candidates too the
+meshes cut finer as they come into view (654 a window in one run) and the bounce cache's cells there. Measure first:
+our input (B before Ray Reconstruction) through the look, each tile against its own end, the props' pixels apart; if
+it holds still, what is left is RR's after a turn (its guides). Checks: (1) the repeat look's still tiles more than
+10% off at 1 s at most half (11%), the first look's too (24%); (2) the settled picture as before; (3) no frame-time
+step.
 
 **Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK. Before it: the
 lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each
