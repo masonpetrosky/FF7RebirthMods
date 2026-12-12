@@ -4,7 +4,9 @@
 //     texels) at the triangle's UV, bilinear with wrap (as the game's sampler wraps), filtered in linear: base colour
 //     x (1 - metallic);
 //   - a character's or prop's section: its average as the G-buffer shows it (section_albedo.hlsli), once it was seen;
-//   - otherwise (no record, a material without a tile yet, a section not seen yet) a neutral grey.
+//   - an environment mesh whose material has no tile (not captured yet, or captured without a base colour): its own
+//     colour as the G-buffer showed it where it was seen (learned_albedo.hlsli), once it was;
+//   - otherwise (no record, such a mesh not seen yet, a section not seen yet) a neutral grey.
 // Include after alpha.hlsli; the includer declares, before including:
 //   ByteAddressBuffer AlbedoRecords;  // uint per mesh record (as Records): 0, kAlbedoNone, kAlbedoTile | tile, or
 //                                     // kAlbedoSection | slot
@@ -19,6 +21,7 @@
 static const float3 kNeutralAlbedo = float3(0.35, 0.35, 0.35);
 static const uint kAlbedoSide = 64, kAlbedoTileBytes = kAlbedoSide * kAlbedoSide * 4;
 static const uint kAlbedoKindSection = 2, kAlbedoKindTile = 3;  // a record's top two bits (survey.hpp)
+#include "learned_albedo.hlsli"
 
 float3 AlbedoFromSrgb(float3 c) { return select(c <= 0.04045, c / 12.92, pow((c + 0.055) / 1.055, 2.4)); }
 
@@ -47,6 +50,7 @@ float3 HitAlbedo(uint instance_id, uint geometry, uint primitive, float2 bary) {
     const float4 average = asfloat(SectionAlbedo.Load4(index * 64));
     return average.w > 0 ? average.rgb : kNeutralAlbedo;
   }
+  if (AlbedoLearned(record)) return LearnedAlbedo(record);
   if (kind != kAlbedoKindTile || index >= albedo_tiles) return kNeutralAlbedo;
   const uint soup_slot = Records.Load((instance_id + geometry) * 8) + primitive;
   if (soup_slot >= alpha_uv_slots || soup_slot < primitive) return kNeutralAlbedo;
@@ -71,6 +75,10 @@ float3 HitMaterialFast(uint instance_id, uint geometry, uint primitive, float2 b
     if (index >= section_slots) return kNeutralAlbedo;
     const float4 average = asfloat(SectionAlbedo.Load4(index * 64));
     base_color = average.w > 0 ? average.rgb : kNeutralAlbedo;
+    return base_color;
+  }
+  if (AlbedoLearned(record)) {
+    base_color = LearnedAlbedo(record);
     return base_color;
   }
   if (kind != kAlbedoKindTile || index >= albedo_tiles) return kNeutralAlbedo;

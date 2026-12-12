@@ -9,7 +9,8 @@
 //   SampleCS (8, 8): the offline test's compute form of the game form's sampling (SampleSection in our screen
 //                  passes): a thread a cell of the grid over the view rect, its pixel the cell's `sample_cell` place.
 // Bindings: the table t0-t2 (the scene depth, G-buffer A, G-buffer B) and t7 (G-buffer C, its sRGB view), the scene
-// and the alpha test's buffers t3-t6, AlbedoRecords t8, Resets t9, SectionAlbedo u2, View b1, the constants b0 space99.
+// and the alpha test's buffers t3-t6, AlbedoRecords t8 (u5 in SampleCS and EMISSIVE_UAV: they learn an environment
+// mesh's colour, learned_albedo.hlsli), Resets t9, SectionAlbedo u2, View b1, the constants b0 space99.
 // SPDX-License-Identifier: MIT
 
 #include "view_layout.h"
@@ -22,7 +23,12 @@ ByteAddressBuffer Records : register(t4);  // alpha.hlsli
 ByteAddressBuffer UvSoup : register(t5);
 ByteAddressBuffer Masks : register(t6);
 Texture2D<float4> GBufferC : register(t7);
+#if EMISSIVE
 ByteAddressBuffer AlbedoRecords : register(t8);
+#else
+RWByteAddressBuffer AlbedoRecords : register(u5);  // the sampling forms learn an environment mesh's colour into it
+#define LEARN_ENVIRONMENT_ALBEDO 1
+#endif
 ByteAddressBuffer Resets : register(t9);
 RWByteAddressBuffer SectionAlbedo : register(u2);
 RWByteAddressBuffer Fit : register(u3);  // scene_fit.hlsl's verdict (0 when our scene fits the view)
@@ -175,6 +181,19 @@ RWTexture2D<float4> SceneColorUav : register(u4);  // game's OutTextureColor UAV
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return;
   const float3 surface = SurfaceAt(int2(pixel), device_z);
+  // The albedo's sub-grid (a 16th of the 4 x 4 grid's pixels, a different one each frame).
+  const bool albedo_cell = (scene_pitch & 2u) != 0 && ((within.x >> 2) & 3u) == (reset_count & 3u) &&
+                           ((within.y >> 2) & 3u) == ((reset_count >> 8) & 3u);
+  if (albedo_cell) {
+    // The nearest surface where the depth's is: an environment mesh's without a tile learns its colour there.
+    RayQuery<RAY_FLAG_NONE> seen;
+    const uint seen_id = TraceCameraToNear(seen, surface) ? seen.CommittedInstanceID() : kAlphaNoRecord;
+    const uint seen_index = seen_id + seen.CommittedGeometryIndex();
+    if ((seen_id & kAlphaNoRecord) == 0 && seen_index < alpha_records && seen_index >= seen_id) {
+      const uint seen_record = AlbedoRecords.Load(seen_index * 4);
+      if ((seen_record >> 30) < kSectionRecordKind) LearnEnvironmentAlbedo(seen_index, seen_record, pixel);
+    }
+  }
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float distance = length(surface - camera);
   RayDesc ray;
@@ -214,8 +233,7 @@ RWTexture2D<float4> SceneColorUav : register(u4);  // game's OutTextureColor UAV
     if (q.z != 0) SectionAlbedo.InterlockedAdd(at + 8, q.z);
     SectionAlbedo.InterlockedAdd(at + 12, 1);
   }
-  if ((scene_pitch & 2u) != 0 && ((within.x >> 2) & 3u) == (reset_count & 3u) &&
-      ((within.y >> 2) & 3u) == ((reset_count >> 8) & 3u)) {
+  if (albedo_cell) {
     const float metallic = saturate(GBufferB.Load(int3(pixel, 0)).r);
     const float3 albedo = saturate(GBufferC.Load(int3(pixel, 0)).rgb) * (1 - metallic);
     const uint3 qa = uint3(albedo * kSectionSumScale + 0.5);

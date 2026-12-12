@@ -816,6 +816,43 @@ arm by turns: the median frame 23.11 ms against 23.02, frames 10 ms or more over
 ms over 14 a run against 11 (one run's 23, the others 9-10), the slowest 33.6 against 34.0, the turns' mean excess
 +2.1 to +2.2 ms in both, no spike with ours in it: no step.
 
+*A place first seen (brief, session 112).* Our input alone started too bright on the hall's first look (batch
+AD): 7.4% of the still tiles more than 10% off 0.1 s in, 3.7% at 1 s, 2.0% at 2 s (the game's own lighting 0.2, 0.1,
+0.1), on the bar's bottle shelves, the wall by the stairs and the plants. Ruled out, each filmed against 85b09e9 by
+turns: captures sooner (rounds that move on at once, batches AE/AF; the capture's idle 10 frames instead of 120,
+batch AJ: every material captured by +0.6 s, the first look through Ray Reconstruction 11.1% at 1 s against 12.5%),
+the bounce cache's young cells (read from 8 samples on, batch AI: 14.6% against 13.2%; cells forgotten, the same),
+the floor (batch AO, our input alone: off 3.5%, held 4.5%, against 5.9%) and the textures' variance (offline,
+`--albedo-flat`: a cold frame as with the tiles). Found: every environment mesh the neutral grey (`albedo_off`, batch
+AK) took the first look from 11.7% to 7.4% at 1 s, its too-bright tiles 7.1% -> 2.9%: the grey before a tile lands,
+0.35, brighter than most of the game's (its settled picture 1.16x ours at the median tile). Change: until its
+material's tile lands, an environment mesh's record learns its colour from the G-buffer where the sections' sampling
+meets it (`src/learned_albedo.hlsli`: sqrt-coded 9:9:9 in the record, an eighth a sample, the first whole; in the sun
+shadow and AO pixel passes and the path-traced mode's sampler), kept through a capture's rewrite of the records while
+the table has no tile; offline (`albedo`) every environment pixel took its mesh's colour, 0.022 from the G-buffer's
+at the median pixel against the tiles' means' 0.028 and the grey's 0.28.
+Checks: (1) our input alone (`rr_fresh`, batches AN and AR, six runs an arm by turns): 2.8% at 1 s against 5.2%
+(0.54), its too-bright tiles 2.1% against 4.2%; 1.0% at 2 s against 1.8%: about met. (2) Through Ray Reconstruction
+(batches AM and AP): 9.4% at 1 s against 9.0%: not met. The game's own lighting through the same is 0.4% (0.2% at
+the repeat look) and our input alone 2.8%: the rest is Ray Reconstruction settling our noise after a turn (the next
+brief). (3) Settled as before: the median still tile 1.02x, the still view's flicker through Ray Reconstruction 14.8%
+of its tiles past 5% against 14.7%, our input alone 45.2% against 45.8%. (4) The hall's route unfilmed on the user's
+ini, three runs an arm by turns: the median frame 23.01 ms against 23.24, one spike a run in both (39-44 ms, nothing
+of ours in it), our callbacks as before: no step.
+
+*Our noise after a turn (brief, session 112).* Through Ray Reconstruction the hall's first look keeps 9.0-9.9% of its
+still tiles more than 10% off 1 s in and the repeat look 6.5%, where the game's own lighting through the same keeps
+0.4% and 0.2% and our input alone 2.8% and about 1.9%: Ray Reconstruction settles a clean input at once and ours over
+1-2 s, longer after a turn than after a cut with the camera still (3.4% at 1 s on four rays, `docs/recon.md`). Its
+guide (DLSS-RR Integration Guide 3.5) asks for less noise (ReSTIR GI named) and samples uncorrelated between pixels.
+Our seeds are per-pixel white noise, but pixels share the bounce cache's cells (a running mean of 32: a cell's light
+moves about an eighth of a sample's spread a frame, the same over every pixel that reads it), the glow lights' pieces
+and the lamps' cells. First: which of our terms carry the noise it settles slowly, each term off in turn (the bounce
+cache, the glow lights, the floor, the lamps): our input alone in the still view by 80 px tiles, and the first look
+through Ray Reconstruction. Then the fix that term needs. Checks: (1) through Ray Reconstruction the first look under
+5% at 1 s and the repeat look under 3%; (2) the settled picture as before, and against the reference
+(`probes_test --pt-reference`); (3) no frame-time step.
+
 **Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK. Before it: the
 lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each
 frame, where build 46 leaves it in system memory (session 80: a crowd of lamps 3 ms slower there).

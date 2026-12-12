@@ -240,6 +240,9 @@ inline int g_bounce_cache_key = 0;
 // characters' and detail pixels' own pass, a prop's pixels the environment's rays (RR keeps the history of what stands
 // still); PropsKey (tests: 227, an OEM key on no US keyboard) switches it.
 inline std::atomic<bool> g_props_as_environment{true};
+// Tests (session 112, "A place first seen"): every environment material the neutral grey, as if none were captured
+// (toggle albedo_off): nothing our light reads changes when a place's materials land.
+inline std::atomic<bool> g_albedo_off{false};
 inline int g_props_key = 0;
 // The characters' glossy and metal parts' reflections (reflections.hpp, Settings: glossy_form; docs/plan.md "Ray
 // Reconstruction offline", session 89): RrGlossyForm 0 by their own motion (build 57: all the way while still, build

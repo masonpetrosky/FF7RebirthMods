@@ -25,7 +25,9 @@ ByteAddressBuffer Masks : register(t6);
 #if PIXEL
 // Stage 4 (section_albedo.hlsli): the sections' albedo sampled where they are seen.
 Texture2D<float4> GBufferC : register(t7);      // the game's sRGB view: the base colour, linear
-ByteAddressBuffer AlbedoRecords : register(t8);
+// And an environment mesh's colour learned where it has no tile (learned_albedo.hlsli).
+RWByteAddressBuffer AlbedoRecords : register(u5);
+#define LEARN_ENVIRONMENT_ALBEDO 1
 RWByteAddressBuffer SectionAlbedo : register(u2);
 RWByteAddressBuffer Fit : register(u3);         // scene_fit.hlsl's verdict: word 0, 0 when our scene fits the view
 #else

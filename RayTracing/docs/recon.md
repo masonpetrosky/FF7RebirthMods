@@ -1076,3 +1076,26 @@ person still at the end may have walked there 1 s in), the share more than 10% o
   game's own lighting's 0.3% through the same, where through Ray Reconstruction's history 5.7% stay off at 1 s
   (against 9.1%), mostly darker, as a cut with the camera still leaves them on four rays. The first look's input still
   starts too bright: 7.4% at 0.1 s, 3.7% at 1 s, 2.0% at 2 s (the game's own 0.2, 0.1, 0.1).
+
+## A place first seen (2026-12-12)
+
+The hall's first look, counted as in the section before (`docs/plan.md`, "A place first seen"; batches by turns
+against 85b09e9, our input alone with Ray Reconstruction's history anew every present, `rr_fresh`):
+- **The grey before a tile is the first look's too-bright light.** An environment mesh whose material has no tile
+  yet was the neutral 0.35, brighter than most of the game's: every mesh that grey (`albedo_off`) took the first look
+  through Ray Reconstruction from 11.7% of the still tiles off at 1 s to 7.4%, its too-bright tiles 7.1% -> 2.9%, its
+  settled picture 1.16x ours at the median tile. Not the captures' pace (every material captured by +0.6 s: 11.1%
+  against 12.5%), the bounce cache's young cells, the floor (off 3.5% of our input at 1 s, held 4.5%, against 5.9%)
+  or the textures' variance (offline, each tile its own mean: a cold frame as with the tiles).
+- **A mesh learns its colour where the game shows it.** Until its tile lands, a mesh's record takes the G-buffer's
+  base colour (times 1 - metallic) where the sections' sampling meets it, an eighth a sample (`src/learned_albedo.hlsli`;
+  the sun shadow and AO pixel passes in the hybrid mode, the path-traced mode's sampler): offline every environment
+  pixel took it, 0.022 from the G-buffer at the median pixel (the tiles' means 0.028, the grey 0.28). In game our input
+  alone at 1 s 2.8% against 5.2% (six runs an arm), its too-bright tiles 2.1% against 4.2%; the still view's flicker
+  and the settled picture as before (1.02x at the median tile), no frame-time step. A mesh only bounce rays meet (off
+  screen) stays grey until its tile lands.
+- **Through Ray Reconstruction the rest is its settle of our noise.** The first look 9.4% at 1 s against 9.0% (seven
+  runs against four), where the game's own lighting through the same holds 0.4% (the repeat look 0.2%, ours 6.5%) and
+  our input alone 2.8%: it settles a clean input at once and ours over 1-2 s, longer after a turn than after a cut with
+  the camera still (3.4% at 1 s on four rays, "Our light where Ray Reconstruction has no history"). Its guide asks for
+  less noise and samples uncorrelated between pixels (`docs/plan.md`, "Our noise after a turn").

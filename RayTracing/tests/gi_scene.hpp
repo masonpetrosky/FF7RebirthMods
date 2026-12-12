@@ -6,7 +6,8 @@
 // the View, the sun, PreExposure, our sky's buffer, the verdict on the scene's fit (scene_fit.hpp, made here), the
 // view rect).
 // Open takes the tests' first ten arguments: <survey reference> <depth folder> <View cbuffer> <draws reference>
-// <G-buffer A raw> <G-buffer B raw> <composite manifest> <SampleGI manifest> <sun's DeferredLightUniforms> <dxc folder>.
+// <G-buffer A raw> <G-buffer B raw> <composite manifest> <SampleGI manifest> <sun's DeferredLightUniforms>
+// <dxc folder>.
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -38,9 +39,10 @@ class GiScene {
   std::vector<uint8_t> gbuffer_a_raw;
   ID3D12Resource* gbuffer_a = nullptr;
   ID3D12Resource* gbuffer_b = nullptr;
-  ID3D12DescriptorHeap* heap = nullptr;  // the scene depth (0), G-buffers A (1) and B (2), motion vectors (3, SetVelocity)
-  capture::CheckResult traced;           // the check whose TLAS our rays trace
-  float pre_exposure = 0;                // the composite's View_PreExposure
+  // The scene depth (0), G-buffers A (1) and B (2), motion vectors (3, SetVelocity).
+  ID3D12DescriptorHeap* heap = nullptr;
+  capture::CheckResult traced;  // the check whose TLAS our rays trace
+  float pre_exposure = 0;       // the composite's View_PreExposure
   gi::LightInputs in;
   uint32_t width = 0, height = 0;
   size_t pixels = 0;
@@ -50,13 +52,18 @@ class GiScene {
   // Set before Open: the shadow passes' draws reference (tools/dump_shadow_draws_f8760.sh), drawn in every frame as
   // the game's shadow passes draw them, so that the TLAS holds what the game's does (its casters out of view too).
   std::string shadow_draws;
+  // Set before Open (session 112, "A place first seen"): 1 every material tile its texels' average (--albedo-flat: no
+  // texture within a material, each its own mean), 2 no tile (--albedo-grey: every environment material the neutral
+  // grey, as before its capture).
+  uint32_t albedo_form = 0;
+  ID3D12Resource* flat_tiles = nullptr;  // albedo_form 1's tiles
 
   GiScene() = default;
   GiScene(const GiScene&) = delete;
   GiScene& operator=(const GiScene&) = delete;
   ~GiScene() {
     for (IUnknown* p : {static_cast<IUnknown*>(gbuffer_a), static_cast<IUnknown*>(gbuffer_b),
-                        static_cast<IUnknown*>(heap)})
+                        static_cast<IUnknown*>(heap), static_cast<IUnknown*>(flat_tiles)})
       if (p != nullptr) p->Release();
   }
 
@@ -81,6 +88,30 @@ class GiScene {
     return h;
   }
 
+  // A material tile's bytes (survey.hpp kAlbedoTileBytes: 64 x 64 texels, base colour sRGB-encoded, metallic on top).
+  static constexpr size_t kTileTexels = 64 * 64, kTileBytes = kTileTexels * 4;
+
+  // Every tile of `tiles` its texels' average: the base colour averaged in linear and encoded back, metallic as is.
+  static void FlattenTiles(std::vector<uint8_t>& tiles) {
+    const auto linear = [](double c) { return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4); };
+    const auto srgb = [](double l) { return l <= 0.0031308 ? l * 12.92 : 1.055 * std::pow(l, 1 / 2.4) - 0.055; };
+    for (size_t t = 0; t + kTileBytes <= tiles.size(); t += kTileBytes) {
+      double sum[4] = {};
+      for (size_t i = 0; i < kTileTexels; ++i) {
+        uint32_t v = 0;
+        memcpy(&v, &tiles[t + i * 4], 4);
+        for (int k = 0; k < 3; ++k) sum[k] += linear(((v >> (8 * k)) & 255u) / 255.0);
+        sum[3] += (v >> 24) / 255.0;
+      }
+      uint32_t flat = 0;
+      for (int k = 0; k < 4; ++k) {
+        const double mean = sum[k] / kTileTexels, coded = k < 3 ? srgb(mean) : mean;
+        flat |= static_cast<uint32_t>(std::lround(std::clamp(coded, 0.0, 1.0) * 255.0)) << (8 * k);
+      }
+      for (size_t i = 0; i < kTileTexels; ++i) memcpy(&tiles[t + i * 4], &flat, 4);
+    }
+  }
+
   // 0 when set up; else the test's exit code (2: missing inputs, 1: a check failed), the reason printed.
   int Open(char* const* paths, bool gbv) {
     std::string error;
@@ -103,6 +134,8 @@ class GiScene {
       std::printf("missing inputs\n");
       return 2;
     }
+    gbuffer_a->SetName(L"gi scene G-buffer A");  // named for GPU-based validation's messages
+    gbuffer_b->SetName(L"gi scene G-buffer B");
     // Stage 4's albedo: the materials the base pass's batch draws captured (tests/albedo_test.cpp), the masked chains'
     // masks (KalmScene::CaptureMasks), then a check with the characters and props and every mask in: our rays trace
     // its TLAS, before any more frames run.
@@ -120,24 +153,25 @@ class GiScene {
       for (int i = 0; i < 5; ++i) frames.Run();  // the records written at a close after the round's readback
     {
       const capture::Manager::Stats st = manager.stats();
-      std::printf("the capture: %llu BLASes built (%llu triangles), copies done %llu, decodes done %llu, cuts done %llu; "
-                  "no room %llu, out of range %llu, sizes differ %llu, no status %llu; meshes finer %llu, coarser %llu, "
-                  "unexpected %llu; groups new %llu, dropped %llu\n",
-                  static_cast<unsigned long long>(st.blas_built), static_cast<unsigned long long>(st.blas_triangles),
-                  static_cast<unsigned long long>(st.copies_done), static_cast<unsigned long long>(st.decodes_done),
-                  static_cast<unsigned long long>(st.cuts_done), static_cast<unsigned long long>(st.no_room),
-                  static_cast<unsigned long long>(st.out_of_range), static_cast<unsigned long long>(st.sizes_differ),
-                  static_cast<unsigned long long>(st.no_status), static_cast<unsigned long long>(st.meshes_finer),
-                  static_cast<unsigned long long>(st.meshes_coarser),
-                  static_cast<unsigned long long>(st.meshes_unexpected),
-                  static_cast<unsigned long long>(st.groups_new), static_cast<unsigned long long>(st.groups_dropped));
+      std::printf(
+          "the capture: %llu BLASes built (%llu triangles), copies done %llu, decodes done %llu, cuts done %llu; "
+          "no room %llu, out of range %llu, sizes differ %llu, no status %llu; meshes finer %llu, coarser %llu, "
+          "unexpected %llu; groups new %llu, dropped %llu\n",
+          static_cast<unsigned long long>(st.blas_built), static_cast<unsigned long long>(st.blas_triangles),
+          static_cast<unsigned long long>(st.copies_done), static_cast<unsigned long long>(st.decodes_done),
+          static_cast<unsigned long long>(st.cuts_done), static_cast<unsigned long long>(st.no_room),
+          static_cast<unsigned long long>(st.out_of_range), static_cast<unsigned long long>(st.sizes_differ),
+          static_cast<unsigned long long>(st.no_status), static_cast<unsigned long long>(st.meshes_finer),
+          static_cast<unsigned long long>(st.meshes_coarser), static_cast<unsigned long long>(st.meshes_unexpected),
+          static_cast<unsigned long long>(st.groups_new), static_cast<unsigned long long>(st.groups_dropped));
     }
     if (!more_surveys.empty())
-      std::printf("the whole view: %zu more chains, %zu materials' albedo (%llu tiles, %llu none), %zu masks (%llu "
-                  "masked)\n",
-                  more_surveys.size(), drawn, static_cast<unsigned long long>(manager.stats().albedo_tiles),
-                  static_cast<unsigned long long>(manager.stats().albedo_none), masks,
-                  static_cast<unsigned long long>(manager.stats().masks_masked));
+      std::printf(
+          "the whole view: %zu more chains, %zu materials' albedo (%llu tiles, %llu none), %zu masks (%llu "
+          "masked)\n",
+          more_surveys.size(), drawn, static_cast<unsigned long long>(manager.stats().albedo_tiles),
+          static_cast<unsigned long long>(manager.stats().albedo_none), masks,
+          static_cast<unsigned long long>(manager.stats().masks_masked));
     if (!shadow_draws.empty()) frames.shadow_draws = &kalm.shadow_draws;
     kalm.CheckWithDraws(8, true);
     if (frames.checks.empty()) {
@@ -146,18 +180,19 @@ class GiScene {
     }
     traced = frames.checks.back();
     const KalmScene::DrawInstanceCounts placed = kalm.CountDrawInstances(traced);
-    std::printf("the scene: %u environment instances, %u character and prop instances (in the TLAS %u: %u of them "
-                "where another of the same BLAS stands, %u more placed exactly as another BLAS is); albedo tiles %u\n",
-                traced.instances, traced.draw_instances, placed.active, placed.stacked, placed.alike,
-                manager.albedo_tiles());
+    std::printf(
+        "the scene: %u environment instances, %u character and prop instances (in the TLAS %u: %u of them "
+        "where another of the same BLAS stands, %u more placed exactly as another BLAS is); albedo tiles %u\n",
+        traced.instances, traced.draw_instances, placed.active, placed.stacked, placed.alike, manager.albedo_tiles());
     {
       // What building a scene costs on the GPU (its environment's and draws' instances gathered, its TLAS built), the
       // log's "scenes at the light draws" offline: build 51's gather took it from 0.22 to 0.36 ms a present in game.
       const capture::Manager::Stats st = manager.stats();
       const uint64_t ns = st.gpu_ns[capture::Manager::kScene] + st.gpu_ns[capture::Manager::kTlas];
-      std::printf("the scenes' GPU time: %.3f ms a scene; the gather's copies left out in the last scene read back %u "
-                  "(the log's count)\n",
-                  ns / 1e6 / std::max<uint64_t>(st.scene_tlases, 1), manager.last_scene_copies());
+      std::printf(
+          "the scenes' GPU time: %.3f ms a scene; the gather's copies left out in the last scene read back %u "
+          "(the log's count)\n",
+          ns / 1e6 / std::max<uint64_t>(st.scene_tlases, 1), manager.last_scene_copies());
     }
     // The game's composite and SampleGI of the same frame.
     const std::filesystem::path dirs[] = {paths[9]};
@@ -214,6 +249,13 @@ class GiScene {
     in.masks = manager.masks()->GetGPUVirtualAddress();
     in.albedo_records = manager.albedo_records()->GetGPUVirtualAddress();
     in.albedo_tiles = manager.albedo()->GetGPUVirtualAddress();
+    if (albedo_form == 2) in.albedo_tile_count = 0;
+    if (albedo_form == 1) {
+      std::vector<uint8_t> tiles = kalm.gpu.Read(manager.albedo(), size_t{manager.albedo_tiles()} * kTileBytes);
+      FlattenTiles(tiles);
+      flat_tiles = kalm.gpu.Default(tiles.data(), tiles.size());
+      in.albedo_tiles = flat_tiles->GetGPUVirtualAddress();
+    }
     in.section_albedo = manager.section_albedo()->GetGPUVirtualAddress();
     in.soup = manager.soup()->GetGPUVirtualAddress();
     in.sky_level = gi::LevelBuffer()->GetGPUVirtualAddress();

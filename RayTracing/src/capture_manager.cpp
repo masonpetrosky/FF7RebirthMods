@@ -297,7 +297,7 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
       {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
-       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data), compute::RootConstants(0, 0, 9)},
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data), compute::RootConstants(0, 0, 10)},
       "records", error);
   D3D12_DESCRIPTOR_RANGE1 depth_range = {
       D3D12_DESCRIPTOR_RANGE_TYPE_SRV,

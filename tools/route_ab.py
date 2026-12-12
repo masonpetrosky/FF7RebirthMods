@@ -93,6 +93,19 @@ def now():
     return time.strftime("%H:%M:%S")
 
 
+def unmangled(path):
+    """An arm's path as given, where Git Bash's argument conversion mangled it: an argument with two ':' (an arm with
+    an ini change) is converted as a list of paths, so /c/Users/... comes as C:\\c\\Users\\... (2026-12-12)."""
+    drive, rest = os.path.splitdrive(path)
+    parts = rest.replace("\\", "/").split("/")
+    if drive and not os.path.exists(path) and len(parts) > 2 and len(parts[1]) == 1 and parts[1].isalpha():
+        given = os.path.normpath(parts[1] + ":/" + "/".join(parts[2:]))
+        if os.path.exists(given):
+            print(f"(Git Bash's conversion undone: {path} is {given})", flush=True)
+            return given
+    return path
+
+
 def parse_arm(spec):
     """NAME[:CHANGE+CHANGE...] -> (name, changes), each change ("ini", section, key, value), ("off", path),
     ("fresh", path), ("swap", path, file) or ("plain",)."""
@@ -109,7 +122,7 @@ def parse_arm(spec):
         elif change.startswith("fresh="):
             changes.append(("fresh", change[6:]))
         elif change.startswith("addon="):
-            changes.append(("swap", ADDON, os.path.abspath(change[6:])))
+            changes.append(("swap", ADDON, unmangled(os.path.abspath(change[6:]))))
         elif change.startswith("toggles=") and change[8:]:
             changes.append(("toggles", change[8:]))
         elif change.startswith("ini=") and ":" in change and "=" in change.split(":", 1)[1]:

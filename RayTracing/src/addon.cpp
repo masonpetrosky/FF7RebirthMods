@@ -251,6 +251,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_rr_character_hits.load(std::memory_order_relaxed));
   } else if (name == "props_env") {
     *out = g_props_as_environment.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "albedo_off") {
+    *out = g_albedo_off.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "glossy_form") {
     *out = g_rr_glossy_form.load(std::memory_order_relaxed);
   } else if (name == "skip_ssr") {
@@ -356,6 +358,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_character_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
   } else if (name == "props_env") {
     g_props_as_environment = value != 0;
+  } else if (name == "albedo_off") {
+    g_albedo_off = value != 0;
   } else if (name == "glossy_form") {
     g_rr_glossy_form = std::clamp(value, 0, 3);
   } else if (name == "path_traced") {

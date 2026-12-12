@@ -594,7 +594,7 @@ int main(int argc, char** argv) {
   for (UINT i = 3; i <= 6; ++i)
     sample_params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i, 0, none));
   sample_params.push_back(ff7rt::compute::RootTable(&sample_ranges[1]));
-  sample_params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 8, 0, none));
+  sample_params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 5, 0, none));  // learns into them
   sample_params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, none));
   sample_params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, none));
   sample_params.push_back(ff7rt::compute::RootConstants(0, 99, 6));
@@ -618,7 +618,7 @@ int main(int argc, char** argv) {
     list->SetComputeRootShaderResourceView(3, manager.soup_uv()->GetGPUVirtualAddress());
     list->SetComputeRootShaderResourceView(4, manager.masks()->GetGPUVirtualAddress());
     list->SetComputeRootDescriptorTable(5, game.arena.Gpu(sample_table + 3));
-    list->SetComputeRootShaderResourceView(6, manager.albedo_records()->GetGPUVirtualAddress());
+    list->SetComputeRootUnorderedAccessView(6, manager.albedo_records()->GetGPUVirtualAddress());
     list->SetComputeRootUnorderedAccessView(7, manager.section_albedo()->GetGPUVirtualAddress());
     list->SetComputeRootConstantBufferView(8, frames.view->GetGPUVirtualAddress());
     uint32_t constants[6] = {};
@@ -656,12 +656,20 @@ int main(int argc, char** argv) {
   // Each pixel's section, by a probe through the scene the sampling traced: a frame's own, with the characters and
   // props the game casts with (a check's scene also holds those drawn for checks alone, which the frames' leave out).
   // Every hit is taken as a character's or prop's (environment instances 0): only the sections' codes are read.
+  // The probe at a sun's draw whose scene samples (the sections' and the albedo records' buffers in unordered access):
+  // the frame's scene, `environment_instances` its instances taken as the environment's.
+  const auto probe_at_sun_draw = [&](ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS tlas,
+                                     uint32_t environment_instances) {
+    for (ID3D12Resource* r : {manager.section_albedo(), manager.albedo_records()})
+      ff7rt::compute::Transition(list, r, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    record_probe(list, game.arena.Gpu(sample_table), tlas, environment_instances);
+    for (ID3D12Resource* r : {manager.section_albedo(), manager.albedo_records()})
+      ff7rt::compute::Transition(list, r, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  };
   frames.at_sun_draw = [&](ID3D12GraphicsCommandList* list, const ff7rt::capture::Manager::SceneView& scene) {
-    ff7rt::compute::Transition(list, manager.section_albedo(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    record_probe(list, game.arena.Gpu(sample_table), scene.tlas, 0);
-    ff7rt::compute::Transition(list, manager.section_albedo(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    probe_at_sun_draw(list, scene.tlas, 0);
   };
   frames.sun_scene = true;
   frames.Run();
@@ -761,6 +769,82 @@ int main(int argc, char** argv) {
   check(!per_section.empty() && Quantile(per_section, 0.5f) < Quantile(per_grey, 0.5f) &&
             Quantile(per_section, 0.9f) < Quantile(per_grey, 0.9f),
         "the sections' averages no nearer the G-buffer than the neutral grey");
+
+  // Environment meshes whose material has no tile (src/learned_albedo.hlsli; docs/plan.md, "A place first seen"): with
+  // every tile taken from the records, as before a place's capture lands, 256 frames' sampling (every pixel once) learn
+  // each seen mesh's colour from the G-buffer; primary rays on the environment's pixels then take it: on 99% of them,
+  // nearer the G-buffer than the neutral grey, and about as near as each material's mean colour from its tile (the
+  // learned colour is a mesh's blend of samples, an eighth a sample). The records are given back after.
+  {
+    uint32_t limits[3] = {};
+    manager.AlphaLimits(limits);
+    const std::vector<uint32_t> saved = gpu.ReadArray<uint32_t>(manager.albedo_records(), limits[0]);
+    std::vector<uint32_t> untiled = saved;
+    size_t taken = 0;
+    for (uint32_t& r : untiled)
+      if ((r >> 30) == 3) r = 0, ++taken;
+    const auto write_records = [&](const std::vector<uint32_t>& records) {
+      ID3D12Resource* staging = gpu.Upload(records);
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->CopyBufferRegion(manager.albedo_records(), 0, staging, 0, records.size() * 4);
+      });
+      staging->Release();
+    };
+    write_records(untiled);
+    frames.at_sun_draw = [&](ID3D12GraphicsCommandList* list, const ff7rt::capture::Manager::SceneView& scene) {
+      if (scene.sample_cell != ff7rt::survey::kNoSampleCell) record_sampling(list, scene.tlas, scene.sample_cell);
+    };
+    frames.sun_scene = true;
+    for (int i = 0; i < 256; ++i) frames.Run();
+    frames.at_sun_draw = [&](ID3D12GraphicsCommandList* list, const ff7rt::capture::Manager::SceneView& scene) {
+      probe_at_sun_draw(list, scene.tlas, scene.environment_instances);
+    };
+    frames.Run();
+    frames.at_sun_draw = nullptr;
+    frames.sun_scene = false;
+    const std::vector<uint32_t> learned = gpu.ReadArray<uint32_t>(manager.albedo_records(), limits[0]);
+    const std::vector<uint32_t> probe_learned = gpu.ReadArray<uint32_t>(out, size_t{width} * height * 4);
+    size_t learned_records = 0, tiled_again = 0;
+    for (size_t i = 0; i < learned.size(); ++i) {
+      if ((saved[i] >> 30) != 3) continue;
+      learned_records += (learned[i] >> 30) == 0 && (learned[i] & ff7rt::survey::kAlbedoLearned) != 0;
+      tiled_again += (learned[i] >> 30) == 3;
+    }
+    std::vector<float> per_learned, per_grey;
+    size_t grey_pixels = 0;
+    for (uint32_t y = 0; y < rh; ++y)
+      for (uint32_t x = 0; x < rw; ++x) {
+        const uint32_t* p = probe_learned.data() + (size_t{y} * width + x) * 4;
+        if (p[3] != kProbeNeutral) continue;
+        float game_albedo[3], ours[3];
+        const float grey[3] = {0.35f, 0.35f, 0.35f};
+        game_albedo_at(x, y, game_albedo);
+        memcpy(ours, p, 12);
+        if (ours[0] == grey[0] && ours[1] == grey[1] && ours[2] == grey[2]) {
+          ++grey_pixels;
+          continue;
+        }
+        per_learned.push_back(difference(ours, game_albedo));
+        per_grey.push_back(difference(grey, game_albedo));
+      }
+    const size_t env_pixels = per_learned.size() + grey_pixels;
+    std::printf(
+        "environment meshes without their tile: %zu records' tiles taken, %zu of them learned a colour over 256 "
+        "samplings (%zu given their tile again meanwhile); on %zu environment pixels, %zu learned (%.2f%%): their "
+        "colour against the G-buffer's median %.4f, 90th percentile %.4f; the neutral grey's median %.4f, 90th "
+        "percentile %.4f (each material's mean colour from its tile: %.4f, %.4f)\n",
+        taken, learned_records, tiled_again, env_pixels, per_learned.size(),
+        env_pixels == 0 ? 0.0 : 100.0 * per_learned.size() / env_pixels, Quantile(per_learned, 0.5f),
+        Quantile(per_learned, 0.9f), Quantile(per_grey, 0.5f), Quantile(per_grey, 0.9f), median_material, p90_material);
+    check(env_pixels >= 1000 && per_learned.size() * 100 >= env_pixels * 99,
+          "the environment's meshes without a tile did not learn their colour on 99% of their pixels");
+    check(!per_learned.empty() && Quantile(per_learned, 0.5f) < Quantile(per_grey, 0.5f) &&
+              Quantile(per_learned, 0.9f) < Quantile(per_grey, 0.9f),
+          "the learned colours no nearer the G-buffer than the neutral grey");
+    check(Quantile(per_learned, 0.5f) <= median_material + 0.01f && Quantile(per_learned, 0.9f) <= p90_material + 0.02f,
+          "the learned colours further from the G-buffer than the materials' means");
+    write_records(saved);
+  }
 
   // The game form: the AO pass at its stand-in draw samples one cell (its pixel shader, src/screen_pass.cpp) and must
   // add exactly what the compute form adds there, both against a new check's scene (its BLASes current).

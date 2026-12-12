@@ -398,7 +398,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     in.section_albedo = scene.sections;
     in.soup = scene.soup;
     memcpy(in.alpha_limits, scene.alpha_limits, sizeof(in.alpha_limits));
-    in.albedo_tile_count = scene.albedo_tile_count;
+    in.albedo_tile_count = g_albedo_off.load(std::memory_order_relaxed) ? 0 : scene.albedo_tile_count;
     in.section_slots = scene.section_slots;
     in.environment_instances = scene.environment_instances;
     in.soup_triangles = scene.alpha_limits[1];
@@ -678,6 +678,9 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
         }
       };
       const D3D12_RESOURCE_STATES sec_state = state_of(data.work.sections);
+      // The albedo records too: an environment mesh's colour is learned into its record (learned_albedo.hlsli).
+      ID3D12Resource* records_res = g_manager.albedo_records();
+      const D3D12_RESOURCE_STATES rec_state = state_of(data.work.albedo_records);
       static std::atomic<uint32_t> pt_emissive_samplings{0};
       const uint32_t n = pt_emissive_samplings.fetch_add(1, std::memory_order_relaxed);
       ff7rt::screen::EmissiveUavInputs ein;
@@ -703,6 +706,8 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
       ein.sample_emissive = g_emissive_reflections.load(std::memory_order_relaxed);
       ein.sample_albedo = true;
       ff7rt::compute::Transition(list, sections_res, sec_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      if (records_res != nullptr && rec_state != D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+        ff7rt::compute::Transition(list, records_res, rec_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       ff7rt::scene_fit::BeginPrevPredicate(list, ff7rt::scene_fit::Run::kWhereFits);
       bool sampled = false;
       {
@@ -711,6 +716,9 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
       }
       ff7rt::scene_fit::EndPrevPredicate(list);
       ff7rt::compute::Transition(list, sections_res, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, sec_state);
+      if (records_res != nullptr && rec_state != D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+        ff7rt::compute::Transition(list, records_res, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, rec_state);
+      else ff7rt::compute::UavBarrier(list);
       if (sampled && ein.sample_emissive) ++g_emissive_passes;
     }
   }

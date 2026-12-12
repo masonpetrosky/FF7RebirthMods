@@ -31,17 +31,37 @@ namespace ff7rt::test {
 // Bytes a texel of the uncompressed formats the game's screen passes use (0: not one of them).
 inline uint32_t TexelBytes(DXGI_FORMAT format) {
   switch (format) {
-    case DXGI_FORMAT_R32G32B32A32_FLOAT: return 16;
-    case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R16G16B16A16_TYPELESS: case DXGI_FORMAT_R32G32_FLOAT:
-    case DXGI_FORMAT_R32G32_UINT: return 8;
-    case DXGI_FORMAT_R10G10B10A2_UNORM: case DXGI_FORMAT_R10G10B10A2_TYPELESS: case DXGI_FORMAT_R8G8B8A8_UNORM:
-    case DXGI_FORMAT_R8G8B8A8_TYPELESS: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: case DXGI_FORMAT_B8G8R8A8_UNORM:
-    case DXGI_FORMAT_B8G8R8A8_TYPELESS: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: case DXGI_FORMAT_R16G16_UNORM:
-    case DXGI_FORMAT_R16G16_FLOAT: case DXGI_FORMAT_R16G16_TYPELESS: case DXGI_FORMAT_R32_FLOAT:
-    case DXGI_FORMAT_R32_UINT: case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_R11G11B10_FLOAT: return 4;
-    case DXGI_FORMAT_R16_FLOAT: case DXGI_FORMAT_R16_UNORM: return 2;
-    case DXGI_FORMAT_R8_UNORM: case DXGI_FORMAT_R8_TYPELESS: return 1;
-    default: return 0;
+    case DXGI_FORMAT_R32G32B32A32_FLOAT:
+      return 16;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+    case DXGI_FORMAT_R32G32_FLOAT:
+    case DXGI_FORMAT_R32G32_UINT:
+      return 8;
+    case DXGI_FORMAT_R10G10B10A2_UNORM:
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R16G16_UNORM:
+    case DXGI_FORMAT_R16G16_FLOAT:
+    case DXGI_FORMAT_R16G16_TYPELESS:
+    case DXGI_FORMAT_R32_FLOAT:
+    case DXGI_FORMAT_R32_UINT:
+    case DXGI_FORMAT_R32_TYPELESS:
+    case DXGI_FORMAT_R11G11B10_FLOAT:
+      return 4;
+    case DXGI_FORMAT_R16_FLOAT:
+    case DXGI_FORMAT_R16_UNORM:
+      return 2;
+    case DXGI_FORMAT_R8_UNORM:
+    case DXGI_FORMAT_R8_TYPELESS:
+      return 1;
+    default:
+      return 0;
   }
 }
 
@@ -103,10 +123,8 @@ class DispatchHarness {
         s >> v.param >> v.slot >> what;
         v.texture = what == "texture";
         uint32_t format = 0;
-        if (v.texture)
-          s >> v.id >> format >> v.dim >> v.first_mip >> v.mips >> v.first_slice >> v.slices;
-        else
-          s >> v.file >> format >> v.stride >> v.first >> v.count;
+        if (v.texture) s >> v.id >> format >> v.dim >> v.first_mip >> v.mips >> v.first_slice >> v.slices;
+        else s >> v.file >> format >> v.stride >> v.first >> v.count;
         v.format = static_cast<DXGI_FORMAT>(format);
         srvs_.push_back(v);
       } else if (word == "uav") {
@@ -140,9 +158,10 @@ class DispatchHarness {
       const Uav* const uav = UavOf(id);
       for (uint32_t sl = 0; sl < t.slices; ++sl)
         for (uint32_t m = 0; m < t.mips; ++m) {
-          std::vector<uint8_t> bytes = uav != nullptr ? uav->before :
-              ReadFile(folder / ("tex" + std::to_string(id) + "_s" + std::to_string(sl) + "_m" + std::to_string(m) +
-                                 ".bin"));
+          std::vector<uint8_t> bytes = uav != nullptr
+                                           ? uav->before
+                                           : ReadFile(folder / ("tex" + std::to_string(id) + "_s" + std::to_string(sl) +
+                                                                "_m" + std::to_string(m) + ".bin"));
           if (t.depth) {  // D32S8 as RenderDoc saves it, 8 bytes a texel: its depth as R32_FLOAT
             std::vector<uint8_t> plane(size_t{t.width} * t.height * 4);
             for (size_t i = 0; i < size_t{t.width} * t.height && i * 8 + 4 <= bytes.size(); ++i)
@@ -151,12 +170,14 @@ class DispatchHarness {
           }
           subresources.push_back(std::move(bytes));
         }
-      t.resource = UploadTextureArray(gpu, t.format, t.width, t.height, t.slices, t.mips, subresources,
-                                      uav != nullptr ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
-                                                     : D3D12_RESOURCE_FLAG_NONE,
-                                      uav != nullptr ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
-                                                     : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      t.resource = UploadTextureArray(
+          gpu, t.format, t.width, t.height, t.slices, t.mips, subresources,
+          uav != nullptr ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE,
+          uav != nullptr ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       if (t.resource == nullptr) return Fail(error, "texture " + std::to_string(id) + " not made");
+      // Named as dumped, so that a GPU-based validation message names it (2026-12-12: one gi run of six under load
+      // met "Incompatible texture barrier layout" on an unnamed SRV, docs/harness-issues.md).
+      t.resource->SetName((L"dump tex" + std::to_wstring(id)).c_str());
     }
     if (!MakeRootSignature(error) || !MakeHeaps(error)) return false;
     return true;
@@ -205,8 +226,8 @@ class DispatchHarness {
     const Texture& t = textures_[uavs_[i].id];
     return ReadTexture(*gpu_, t.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, TexelBytes(uavs_[i].format));
   }
-  // The GPU handle of a table's slot in the harness's heap: where the game's descriptor of it is (a UAV's, for a pass of
-  // ours that writes through it).
+  // The GPU handle of a table's slot in the harness's heap: where the game's descriptor of it is (a UAV's, for a pass
+  // of ours that writes through it).
   D3D12_GPU_DESCRIPTOR_HANDLE SlotHandle(uint32_t param, uint32_t slot) const {
     D3D12_GPU_DESCRIPTOR_HANDLE h = heap_->GetGPUDescriptorHandleForHeapStart();
     h.ptr += UINT64{table_start_.at(param) + slot} * increment_;
@@ -225,10 +246,10 @@ class DispatchHarness {
   std::vector<uint8_t> TextureTexels(uint32_t id) {
     const auto it = textures_.find(id);
     if (it == textures_.end()) return {};
-    return ReadTexture(*gpu_, it->second.resource,
-                       UavOf(id) != nullptr ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
-                                            : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                       TexelBytes(it->second.format));
+    return ReadTexture(
+        *gpu_, it->second.resource,
+        UavOf(id) != nullptr ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        TexelBytes(it->second.format));
   }
 
   // An input texture's resource (NON_PIXEL_SHADER_RESOURCE between runs), for a pass of ours that writes it where the
@@ -349,9 +370,10 @@ class DispatchHarness {
       for (size_t i = 0; i < f.size(); i += 2) f[i] = 0xD0, f[i + 1] = 0x63;  // half 1000
     ID3D12Resource* t = UploadTextureArray(*gpu_, DXGI_FORMAT_R16G16B16A16_FLOAT, 4, 4, slices, 1, faces);
     v->Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    v->ViewDimension = kind == "TextureCube" ? D3D12_SRV_DIMENSION_TEXTURECUBE
+    v->ViewDimension = kind == "TextureCube"        ? D3D12_SRV_DIMENSION_TEXTURECUBE
                        : kind == "TextureCubeArray" ? D3D12_SRV_DIMENSION_TEXTURECUBEARRAY
-                       : kind == "Texture2DArray" ? D3D12_SRV_DIMENSION_TEXTURE2DARRAY : D3D12_SRV_DIMENSION_TEXTURE2D;
+                       : kind == "Texture2DArray"   ? D3D12_SRV_DIMENSION_TEXTURE2DARRAY
+                                                    : D3D12_SRV_DIMENSION_TEXTURE2D;
     v->Texture2D.MipLevels = 1;
     if (kind == "TextureCubeArray") v->TextureCubeArray.NumCubes = 1;
     if (kind == "Texture2DArray") v->Texture2DArray.ArraySize = 1;
@@ -397,14 +419,16 @@ class DispatchHarness {
     std::vector<std::vector<D3D12_DESCRIPTOR_RANGE1>> tables(params);
     for (const Range& r : ranges_) {
       D3D12_DESCRIPTOR_RANGE1 d = {};
-      d.RangeType = r.kind == "srv" ? D3D12_DESCRIPTOR_RANGE_TYPE_SRV : r.kind == "uav" ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV
-                    : r.kind == "sampler" ? D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER : D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+      d.RangeType = r.kind == "srv"       ? D3D12_DESCRIPTOR_RANGE_TYPE_SRV
+                    : r.kind == "uav"     ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV
+                    : r.kind == "sampler" ? D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER
+                                          : D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
       d.NumDescriptors = r.count == 0 ? UINT_MAX : r.count;
       d.BaseShaderRegister = r.base;
       d.RegisterSpace = r.space;
-      d.Flags = r.kind == "sampler" ? D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
-                                    : D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE |
-                                          D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
+      d.Flags = r.kind == "sampler"
+                    ? D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
+                    : D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
       d.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
       tables[r.param].push_back(d);
     }
@@ -437,8 +461,8 @@ class DispatchHarness {
       compute::Release(message);
       return Fail(error, "the root signature was not serialized: " + why);
     }
-    const HRESULT made = gpu_->device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
-                                                           IID_PPV_ARGS(&root_));
+    const HRESULT made =
+        gpu_->device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_));
     blob->Release();
     return SUCCEEDED(made) ? true : Fail(error, "the root signature was not made");
   }
@@ -500,10 +524,10 @@ class DispatchHarness {
           v.Buffer.NumElements = 1;
         } else {
           v.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-          v.ViewDimension = kind == "TextureCube" ? D3D12_SRV_DIMENSION_TEXTURECUBE
+          v.ViewDimension = kind == "TextureCube"        ? D3D12_SRV_DIMENSION_TEXTURECUBE
                             : kind == "TextureCubeArray" ? D3D12_SRV_DIMENSION_TEXTURECUBEARRAY
-                            : kind == "Texture2DArray" ? D3D12_SRV_DIMENSION_TEXTURE2DARRAY
-                                                       : D3D12_SRV_DIMENSION_TEXTURE2D;
+                            : kind == "Texture2DArray"   ? D3D12_SRV_DIMENSION_TEXTURE2DARRAY
+                                                         : D3D12_SRV_DIMENSION_TEXTURE2D;
           v.Texture2D.MipLevels = 1;  // (the same place in each dimension's member)
           if (kind == "TextureCubeArray") v.TextureCubeArray.NumCubes = 1;
           if (kind == "Texture2DArray") v.Texture2DArray.ArraySize = 1;

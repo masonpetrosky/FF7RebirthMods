@@ -2,8 +2,10 @@
 // masked materials", design 3): the UV soup slot of its first triangle (the generation's first + the mesh's base) and
 // its mask record (the group's mask table at the mesh's material, MeshInfo +0; 0 without a table, or past it); and in
 // AlbedoRecords its albedo record (stage 4: the group's albedo table at the same material, the same way).
-// Written whenever the generation or the group's masks or albedo change. Every offset the CPU gives is checked against
-// the buffers' sizes.
+// Written whenever the generation or the group's masks or albedo change. A mesh without a tile (its record's kind 0 or
+// 1) keeps the colour learned where it was seen (learned_albedo.hlsli) until its tile comes, except at the generation's
+// first writing (its records may have been another's). Every offset the CPU gives is checked against the buffers'
+// sizes.
 // SPDX-License-Identifier: MIT
 
 ByteAddressBuffer MeshInfos : register(t0);        // our copy: 112 bytes per mesh
@@ -21,6 +23,7 @@ cbuffer Constants : register(b0) {
   uint arena_bytes;
   uint mesh_infos_count;  // meshes in our copy
   uint albedo_offset;     // in Arena: the albedo table, 4096 records; ~0 none
+  uint fresh;             // 1: the generation's records written for the first time
 };
 
 // The record at `material` of a table of 4096 in the arena (0 without the table); a claim in flight is not captured.
@@ -37,5 +40,7 @@ uint TableRecord(uint table, uint material) {
   const uint base = base_ok ? Arena.Load(mesh_base_offset + m * 4) : 0;
   const uint material = m < mesh_infos_count ? MeshInfos.Load(m * 112) : 0xFFFFFFFFu;
   Records.Store2((records_first + m) * 8, uint2(soup_first + base, TableRecord(table_offset, material)));
-  AlbedoRecords.Store((records_first + m) * 4, TableRecord(albedo_offset, material));
+  const uint albedo = TableRecord(albedo_offset, material), before = AlbedoRecords.Load((records_first + m) * 4);
+  const bool keep = fresh == 0 && (albedo >> 30) < 2 && (before >> 30) < 2 && (before & 0x20000000u) != 0;
+  AlbedoRecords.Store((records_first + m) * 4, keep ? (albedo & 0xC0000000u) | (before & 0x3FFFFFFFu) : albedo);
 }

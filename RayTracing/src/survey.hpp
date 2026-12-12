@@ -115,6 +115,9 @@ constexpr uint32_t kAlbedoSide = 64;
 constexpr uint32_t kAlbedoTileBytes = kAlbedoSide * kAlbedoSide * 4;
 constexpr uint32_t kAlbedoClaimed = 0x80000000u, kAlbedoNone = 0x40000000u,
                    kAlbedoTile = 0xC0000000u;  // a tile: kAlbedoTile | tile
+// A mesh's albedo record without a tile (0 or kAlbedoNone) carrying the colour learned where the game shows the mesh:
+// this bit, three 9-bit square-root coded channels in bits 0-26 (src/learned_albedo.hlsli).
+constexpr uint32_t kAlbedoLearned = 0x20000000u;
 struct AlbedoRequest {
   uint64_t fingerprint = 0;
   uint32_t status_word = 0, ticket = 0;  // as for copy requests

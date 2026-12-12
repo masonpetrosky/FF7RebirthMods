@@ -373,10 +373,11 @@ bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work,
   scene->masks = masks_->GetGPUVirtualAddress();
   AlphaLimits(scene->alpha_limits);
   // Stage 4: the sections' albedo, sampled by the pass that comes with the scene's build (one a view's frame), when it
-  // is the sun's or the AO's: our ambient light's pass (stage 5) only reads it.
+  // is the sun's or the AO's, which learns an environment mesh's colour into its albedo record too where its material
+  // has no tile (learned_albedo.hlsli): our ambient light's pass (stage 5) only reads them.
   const bool ambient = pass == kGiSky;  // our ambient light's (AtGiPass)
   const bool samples = built && !ambient;
-  Use(list, albedo_records_, &work->albedo_records, ListWork::State::kReadPixel);
+  Use(list, albedo_records_, &work->albedo_records, samples ? ListWork::State::kUav : ListWork::State::kReadPixel);
   Use(list, section_albedo_, &work->sections, ambient ? ListWork::State::kReadPixel : ListWork::State::kUav);
   scene->albedo_records = albedo_records_->GetGPUVirtualAddress();
   scene->sections = section_albedo_->GetGPUVirtualAddress();

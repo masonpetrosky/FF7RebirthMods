@@ -21,17 +21,22 @@ namespace {
 
 const char* KindName(Kind kind) {
   switch (kind) {
-    case Kind::kSun: return "sun";
-    case Kind::kAo: return "AO";
-    case Kind::kLocal: return "local shadow";
-    case Kind::kLocalComposite: return "local shadow composite";
+    case Kind::kSun:
+      return "sun";
+    case Kind::kAo:
+      return "AO";
+    case Kind::kLocal:
+      return "local shadow";
+    case Kind::kLocalComposite:
+      return "local shadow composite";
   }
   return "screen";
 }
 
 }  // namespace
 
-void RestoreGame(ID3D12GraphicsCommandList* list, const GameState& game, bool restore_viewports, bool restore_scissors) {
+void RestoreGame(ID3D12GraphicsCommandList* list, const GameState& game, bool restore_viewports,
+                 bool restore_scissors) {
   if (restore_viewports && game.viewport_count > 0) list->RSSetViewports(game.viewport_count, game.viewports);
   if (restore_scissors && game.scissor_count > 0) list->RSSetScissorRects(game.scissor_count, game.scissors);
   list->OMSetRenderTargets(game.render_target_count, game.render_target_count != 0 ? game.render_targets : nullptr,
@@ -44,14 +49,21 @@ void RestoreGame(ID3D12GraphicsCommandList* list, const GameState& game, bool re
         case GameState::RootArg::Kind::kTable:
           list->SetGraphicsRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{a.value});
           break;
-        case GameState::RootArg::Kind::kCbv: list->SetGraphicsRootConstantBufferView(i, a.value); break;
-        case GameState::RootArg::Kind::kSrv: list->SetGraphicsRootShaderResourceView(i, a.value); break;
-        case GameState::RootArg::Kind::kUav: list->SetGraphicsRootUnorderedAccessView(i, a.value); break;
+        case GameState::RootArg::Kind::kCbv:
+          list->SetGraphicsRootConstantBufferView(i, a.value);
+          break;
+        case GameState::RootArg::Kind::kSrv:
+          list->SetGraphicsRootShaderResourceView(i, a.value);
+          break;
+        case GameState::RootArg::Kind::kUav:
+          list->SetGraphicsRootUnorderedAccessView(i, a.value);
+          break;
         case GameState::RootArg::Kind::kConstants:
           if (!a.constants.empty())
             list->SetGraphicsRoot32BitConstants(i, static_cast<UINT>(a.constants.size()), a.constants.data(), 0);
           break;
-        case GameState::RootArg::Kind::kNone: break;
+        case GameState::RootArg::Kind::kNone:
+          break;
       }
     }
   }
@@ -61,16 +73,26 @@ void RestoreGame(ID3D12GraphicsCommandList* list, const GameState& game, bool re
 
 DXGI_FORMAT TargetFormat(DXGI_FORMAT format) {
   switch (format) {
-    case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM;
-    case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM;
-    case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
-    case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
-    case DXGI_FORMAT_R16G16_TYPELESS: return DXGI_FORMAT_R16G16_FLOAT;
-    case DXGI_FORMAT_R8G8_TYPELESS: return DXGI_FORMAT_R8G8_UNORM;
-    case DXGI_FORMAT_R8_TYPELESS: return DXGI_FORMAT_R8_UNORM;
-    case DXGI_FORMAT_R16_TYPELESS: return DXGI_FORMAT_R16_FLOAT;
-    case DXGI_FORMAT_R32G32B32A32_TYPELESS: return DXGI_FORMAT_R32G32B32A32_FLOAT;
-    default: return format;
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+      return DXGI_FORMAT_B8G8R8A8_UNORM;
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+      return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+      return DXGI_FORMAT_R10G10B10A2_UNORM;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+      return DXGI_FORMAT_R16G16B16A16_FLOAT;
+    case DXGI_FORMAT_R16G16_TYPELESS:
+      return DXGI_FORMAT_R16G16_FLOAT;
+    case DXGI_FORMAT_R8G8_TYPELESS:
+      return DXGI_FORMAT_R8G8_UNORM;
+    case DXGI_FORMAT_R8_TYPELESS:
+      return DXGI_FORMAT_R8_UNORM;
+    case DXGI_FORMAT_R16_TYPELESS:
+      return DXGI_FORMAT_R16_FLOAT;
+    case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+      return DXGI_FORMAT_R32G32B32A32_FLOAT;
+    default:
+      return format;
   }
 }
 
@@ -112,20 +134,27 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
   // Root signature (sun_shadow.hlsl and ao.hlsl, PIXEL): t0-t2 one-descriptor tables (the game's scene depth, G-buffer
   // A and B), t3 the TLAS, t4-t6 records, UV soup and masks as root views, b1 the game's View, b2 its
   // DeferredLightUniforms (the sun's; the AO reads none), b0 space99 our constants; then the sections' sampling (stage
-  // 4): t7 a one-descriptor table (the game's G-buffer C), t8 the albedo records, u2 the sections' slots; then u3 the
-  // scene's fit (scene_fit.hpp). The game's descriptors are its own: volatile.
+  // 4): t7 a one-descriptor table (the game's G-buffer C), t8 a root view (the local shadows' composite: its rows), u2
+  // the sections' slots; then u3 the scene's fit (scene_fit.hpp) and u5 the albedo records. The game's descriptors are
+  // its own: volatile.
   D3D12_DESCRIPTOR_RANGE1 ranges[4] = {};
   for (UINT i = 0; i < 4; ++i)
-    ranges[i] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, i < 3 ? i : 7, 0,
-                 D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
+    ranges[i] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+                 1,
+                 i < 3 ? i : 7,
+                 0,
+                 D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+                 0};
   const auto pixel = D3D12_SHADER_VISIBILITY_PIXEL;
   std::vector<D3D12_ROOT_PARAMETER1> params;
   for (UINT i = 0; i < 3; ++i) params.push_back(compute::RootTable(&ranges[i], pixel));
   for (UINT i = 3; i < 7; ++i)
     params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i, 0,
                                        D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, pixel));
-  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
-  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
+  params.push_back(
+      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
+  params.push_back(
+      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
   params.push_back(compute::RootConstants(0, 99, kConstants, pixel));
   params.push_back(compute::RootTable(&ranges[3], pixel));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 8, 0,
@@ -134,12 +163,16 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
   params.push_back(
       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 3, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
+  // u5 the albedo records (the sections' sampling learns an environment mesh's colour into them: learned_albedo.hlsli).
+  params.push_back(
+      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 5, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
   root_ = compute::MakeRootSignature(device, params, "screen pass", error,
                                      D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS |
                                          D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS |
                                          D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS);
   if (root_ == nullptr) return false;
-  const D3D12_DESCRIPTOR_HEAP_DESC heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kTargets, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+  const D3D12_DESCRIPTOR_HEAP_DESC heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kTargets, D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+                                           0};
   if (FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&targets_)))) {
     *error = "the screen pass render target heap failed";
     return false;
@@ -149,8 +182,12 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
   // already-bound heap), t1 SceneColorRows root SRV, t3 TLAS, t4-t6 alpha buffers, t8 AlbedoRecords, u2 SectionAlbedo,
   // u3 Fit, b1 View, b0 space99 9 constants.
   D3D12_DESCRIPTOR_RANGE1 em_depth = {
-      D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0,
-      D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
+      D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+      1,
+      0,
+      0,
+      D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+      0};
   const auto srv_static = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
   const auto volatile_data = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE;
   emissive_root_ = compute::MakeRootSignature(
@@ -171,7 +208,8 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
   if (emissive_pso_ == nullptr) return false;
   // Zero-copy PathTraced emissive + section-albedo pass (section_albedo.hlsl SampleEmissiveUavCS):
   // t0 Depth, t2 GBufferB, t7 GBufferC, u4 SceneColorUav (1-descriptor tables on game's already-bound heap),
-  // t3 TLAS, t4-t6 alpha buffers, t8 AlbedoRecords, u2 SectionAlbedo, u3 Fit, b1 View, b0 space99 9 constants.
+  // t3 TLAS, t4-t6 alpha buffers, u5 AlbedoRecords (an environment mesh's colour learned into them), u2 SectionAlbedo,
+  // u3 Fit, b1 View, b0 space99 9 constants.
   D3D12_DESCRIPTOR_RANGE1 em_uav_ranges[4] = {
       {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0,
        D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0},
@@ -190,7 +228,7 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 4, 0, srv_static),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5, 0, srv_static),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 6, 0, srv_static),
-       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 8, 0, srv_static),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 5, 0, volatile_data),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 3, 0, volatile_data),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data), compute::RootConstants(0, 99, 9)},
@@ -300,7 +338,8 @@ bool Pass::RecordEmissive(ID3D12GraphicsCommandList* list, const Inputs& in, ID3
       emissive_cell == 0xFFFFFFFFu)
     return false;
   const D3D12_RESOURCE_DESC desc = scene_color->GetDesc();
-  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 || desc.DepthOrArraySize != 1 ||
+  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
+      desc.DepthOrArraySize != 1 ||
       (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT && desc.Format != DXGI_FORMAT_R16G16B16A16_TYPELESS) ||
       desc.Width == 0 || desc.Height == 0 || desc.Width > 0xFFFF || desc.Height > 0xFFFF)
     return false;
@@ -351,9 +390,15 @@ bool Pass::RecordEmissive(ID3D12GraphicsCommandList* list, const Inputs& in, ID3
   list->SetComputeRootUnorderedAccessView(7, in.sections);
   list->SetComputeRootUnorderedAccessView(8, in.fit);
   list->SetComputeRootConstantBufferView(9, in.view);
-  uint32_t constants[9] = {in.alpha_limits[0], in.alpha_limits[1], in.alpha_limits[2],
-                           emissive_cell,      in.section_slots,   0,
-                           pitch,              width | (height << 16), 0};
+  uint32_t constants[9] = {in.alpha_limits[0],
+                           in.alpha_limits[1],
+                           in.alpha_limits[2],
+                           emissive_cell,
+                           in.section_slots,
+                           0,
+                           pitch,
+                           width | (height << 16),
+                           0};
   memcpy(constants + 8, &inv_pre_exposure, 4);
   list->SetComputeRoot32BitConstants(10, 9, constants, 0);
   const uint32_t gw = (width + 3) / 4, gh = (height + 3) / 4;
@@ -380,7 +425,7 @@ bool Pass::RecordEmissiveUav(ID3D12GraphicsCommandList* list, const EmissiveUavI
   list->SetComputeRootShaderResourceView(5, in.records);
   list->SetComputeRootShaderResourceView(6, in.uv_soup);
   list->SetComputeRootShaderResourceView(7, in.masks);
-  list->SetComputeRootShaderResourceView(8, in.albedo_records);
+  list->SetComputeRootUnorderedAccessView(8, in.albedo_records);
   list->SetComputeRootUnorderedAccessView(9, in.sections);
   list->SetComputeRootUnorderedAccessView(10, in.fit);
   list->SetComputeRootConstantBufferView(11, in.view);
@@ -411,7 +456,8 @@ ID3D12PipelineState* Pass::PipelineFor(Kind kind, DXGI_FORMAT format, std::strin
   switch (kind) {
     case Kind::kSun:
       pso.PS = {kSunPS, sizeof(kSunPS)};
-      pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN;
+      pso.BlendState.RenderTarget[0].RenderTargetWriteMask =
+          D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN;
       break;
     case Kind::kAo:
       pso.PS = {kAoPS, sizeof(kAoPS)};
@@ -445,8 +491,8 @@ ID3D12PipelineState* Pass::PipelineFor(Kind kind, DXGI_FORMAT format, std::strin
   pso.SampleDesc.Count = 1;
   ID3D12PipelineState* pipeline = nullptr;
   if (FAILED(device_->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&pipeline)))) {
-    *why = std::string("no ") + KindName(kind) + " pass pipeline for format " +
-           std::to_string(static_cast<int>(format));
+    *why =
+        std::string("no ") + KindName(kind) + " pass pipeline for format " + std::to_string(static_cast<int>(format));
     pipelines_.push_back({kind, format, nullptr});  // not again
     return nullptr;
   }
@@ -524,9 +570,10 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
   if (section_pass && !sampling) constants[10] = 0xFFFFFFFFu;
   list->SetGraphicsRoot32BitConstants(9, kConstants, constants, 0);
   list->SetGraphicsRootDescriptorTable(10, sampling ? in.gbuffer_c : in.gbuffer_b);
-  list->SetGraphicsRootShaderResourceView(11, sampling ? in.albedo_records : in.records);
+  list->SetGraphicsRootShaderResourceView(11, in.records);  // the composite's rows: none read here
   list->SetGraphicsRootUnorderedAccessView(12, sampling ? in.sections : in.fit);
   list->SetGraphicsRootUnorderedAccessView(13, in.fit);
+  list->SetGraphicsRootUnorderedAccessView(14, sampling ? in.albedo_records : in.fit);
   list->SetPipelineState(pipeline);
   list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   list->DrawInstanced(3, 1, 0, 0);
@@ -598,8 +645,7 @@ bool Pass::RecordLocalUnshadowed(ID3D12GraphicsCommandList* list, const Inputs& 
   if (draw.indexed)
     list->DrawIndexedInstanced(draw.index_count, draw.instance_count, draw.first_index, draw.vertex_offset,
                                draw.first_instance);
-  else
-    list->DrawInstanced(draw.index_count, draw.instance_count, draw.first_index, draw.first_instance);
+  else list->DrawInstanced(draw.index_count, draw.instance_count, draw.first_index, draw.first_instance);
 
   // 2. Copy only `clamped_box` from scratch RT into linear buffer `rows` so LocalCompositePS reads it via root SRV t8
   //    without switching descriptor heaps.
@@ -623,8 +669,8 @@ bool Pass::RecordLocalUnshadowed(ID3D12GraphicsCommandList* list, const Inputs& 
   dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
   dst.PlacedFootprint.Offset = 0;
   dst.PlacedFootprint.Footprint = {rt_format, box_w, box_h, 1, row_pitch};
-  const D3D12_BOX src_box = {static_cast<UINT>(x0), static_cast<UINT>(y0), 0, static_cast<UINT>(x1),
-                             static_cast<UINT>(y1), 1};
+  const D3D12_BOX src_box = {static_cast<UINT>(x0), static_cast<UINT>(y0), 0,
+                             static_cast<UINT>(x1), static_cast<UINT>(y1), 1};
   list->CopyTextureRegion(&dst, 0, 0, 0, &src, &src_box);
   barrier2(temp_rt, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET, rows,
            D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -657,6 +703,7 @@ bool Pass::RecordLocalUnshadowed(ID3D12GraphicsCommandList* list, const Inputs& 
   list->SetGraphicsRootShaderResourceView(11, rows->GetGPUVirtualAddress());
   list->SetGraphicsRootUnorderedAccessView(12, in.fit);
   list->SetGraphicsRootUnorderedAccessView(13, in.fit);
+  list->SetGraphicsRootUnorderedAccessView(14, in.fit);  // the albedo records: none learned here
   list->SetPipelineState(composite_pso);
   list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   list->DrawInstanced(3, 1, 0, 0);

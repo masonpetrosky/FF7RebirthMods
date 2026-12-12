@@ -305,6 +305,7 @@ int main(int argc, char** argv) {
   bool rr_cut_cache = false;  // --rr-cut-cache: the bounce cache emptied at that cut too (every cell learned anew)
   bool rr_no_floor = false;   // --rr-no-floor: the path-traced frames without the floor's light (with the same rays)
   bool bounce_watch = false;  // --bounce-watch: the bounce cache's cells' light after each written frame
+  uint32_t albedo_form = 0;   // --albedo-flat (1) / --albedo-grey (2): tests/gi_scene.hpp's albedo_form
   bool rr_glow_learning = false;  // --rr-glow-learning: the RR frames learn the glow lights' visibility (R4)
   bool rr_dump_b = false;   // --rr-dump-b: each written frame's B too (b_NNN.bin, R16G16B16A16_FLOAT: our irradiance)
   std::string rr_upscaler;  // --rr-upscaler <file>: the capture's upscaler input, our light's change added to it
@@ -389,6 +390,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--rr-cut-cache") rr_cut_cache = true;
     if (std::string(argv[i]) == "--rr-no-floor") rr_no_floor = true;
     if (std::string(argv[i]) == "--bounce-watch") bounce_watch = true;
+    if (std::string(argv[i]) == "--albedo-flat") albedo_form = 1;
+    if (std::string(argv[i]) == "--albedo-grey") albedo_form = 2;
     if (std::string(argv[i]) == "--rr-glow-learning") rr_glow_learning = true;
     if (std::string(argv[i]) == "--bounce-test" && i + 1 < argc)  // <bits>: probes::SetBounceTest
       ff7rt::probes::SetBounceTest(static_cast<uint32_t>(std::atoi(argv[++i])));
@@ -518,6 +521,7 @@ int main(int argc, char** argv) {
   ff7rt::test::GiScene scene;
   scene.more_surveys = more_chains;
   scene.shadow_draws = shadow_draws;
+  scene.albedo_form = albedo_form;
   if (const int setup = scene.Open(argv + 1, gbv); setup != 0) return setup;
   ff7rt::test::Gpu& gpu = scene.kalm.gpu;
   ff7rt::test::Checks& check = scene.kalm.check;

@@ -561,7 +561,8 @@ void Manager::Impl::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* wor
         g.copies[kC][2].bytes == 0 || a.mesh_base.bytes == 0)
       continue;
     const uint32_t meshes = static_cast<uint32_t>(a.triangles.size());
-    if (a.records.bytes == 0 && (meshes == 0 || !records_alloc_.Allocate(meshes * 8, &a.records))) continue;
+    const bool fresh = a.records.bytes == 0;  // mesh_records.hlsl: a learned colour there may be another mesh's
+    if (fresh && (meshes == 0 || !records_alloc_.Allocate(meshes * 8, &a.records))) continue;
     if (!bound) {
       timing = BeginTiming(list);
       Use(list, copies_, &work->copies, ListWork::State::kRead);
@@ -576,16 +577,17 @@ void Manager::Impl::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* wor
       bound = true;
     }
     list->SetComputeRootShaderResourceView(0, copies_->GetGPUVirtualAddress() + g.copies[kC][2].offset);
-    const uint32_t constants[9] = {meshes,
-                                   a.soup.offset,
-                                   a.mesh_base.offset,
-                                   g.masks.table.bytes != 0 ? g.masks.table.offset : kNoWord,
-                                   a.records.offset / 8,
-                                   kRecords,
-                                   work_bytes_,
-                                   g.counts[kC][2],
-                                   g.albedo.table.bytes != 0 ? g.albedo.table.offset : kNoWord};
-    list->SetComputeRoot32BitConstants(4, 9, constants, 0);
+    const uint32_t constants[10] = {meshes,
+                                    a.soup.offset,
+                                    a.mesh_base.offset,
+                                    g.masks.table.bytes != 0 ? g.masks.table.offset : kNoWord,
+                                    a.records.offset / 8,
+                                    kRecords,
+                                    work_bytes_,
+                                    g.counts[kC][2],
+                                    g.albedo.table.bytes != 0 ? g.albedo.table.offset : kNoWord,
+                                    fresh ? 1u : 0u};
+    list->SetComputeRoot32BitConstants(4, 10, constants, 0);
     list->Dispatch((meshes + 63) / 64, 1, 1);
     a.records_masks = g.masks.version;
     a.records_albedo = g.albedo.version;
