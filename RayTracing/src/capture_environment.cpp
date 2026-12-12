@@ -275,15 +275,15 @@ void Manager::Impl::PlanPrefabs(Group& g) {
 // First generations start at once; a rebuild starts when the resident mips differ from the copy's, at most every
 // rebuild_frames per group and max_rebuilding at a time (the longest waiting first). A cut left as only coarser
 // (ProcessCut) is taken by a rebuild of its own once it has stood coarsen_frames or memory runs short: one such at a
-// time, after the groups whose mips changed, and only of a group the base pass draws (another's would wait for a pass
-// that does not come, and be swapped in when the group is looked at again: the coarse cut just when the finer one is
-// wanted).
+// time, after the groups whose mips changed, and only of a group the base pass draws (found by its last survey, a few
+// frames' readback allowed; another's would wait for a pass that does not come, and be swapped in when the group is
+// looked at again: the coarse cut just when the finer one is wanted).
 void Manager::Impl::PlanRebuilds() {
   uint32_t rebuilding = 0, coarsening = 0;
   int memory_short = -1;  // not asked yet
+  const uint64_t drawn_within = uint64_t{settings_.survey_every} + kSurveyReadFrames;
   const auto coarsen_due = [&](const Group& g) {
-    if (g.coarser_frame == 0 || g.found_frame[kB] == 0 || frame_ - g.found_frame[kB] > settings_.survey_every)
-      return false;
+    if (g.coarser_frame == 0 || g.found_frame[kB] == 0 || frame_ - g.found_frame[kB] > drawn_within) return false;
     if (frame_ - g.coarser_frame >= settings_.coarsen_frames) return true;
     if (memory_short < 0) memory_short = MemoryShort() ? 1 : 0;
     return memory_short == 1;

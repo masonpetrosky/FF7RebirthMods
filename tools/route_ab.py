@@ -34,7 +34,9 @@ OUT_DIR/NAME-<i>/gpu.etl; it can hold personal data: keep it out of the reposito
 picture alone if given: a whole picture at half size every second present is some 6 GB a run, and after about 30
 GB in a batch the drive fell behind and cut five films of twelve, 2026-12-10) into FOLDER/NAME-<i>.raw, the ini's
 DumpFolder set for the run; RayTracing/tools/film.py, still_noise.py --during and tile_ratio.py read the films with
-OUT_DIR/NAME-<i>/route.json. Each run starts the game afresh, so every film begins at the save's place.
+OUT_DIR/NAME-<i>/route.json. Each run starts the game afresh, so every film begins at the save's place. Each run's
+folder keeps its arm's changes (arm.json) and our add-on's Loaded lines from the game's log (loaded.txt: the settings
+the run had; the copy of the log it keeps begins at the route).
 
 Why by turns, and three runs or more an arm: one arm's slow-frame totals spread 2-3x from run to run (2026-12-09: 10
 to 155 ms of stalls a route on one build and ini), and what else the PC does drifts with the clock. Nothing else of
@@ -243,9 +245,19 @@ def last_line(path):
     return lines[-1][:160] if lines else ""
 
 
+def keep_loaded_lines(run_dir):
+    """Our add-on's Loaded lines from the game's whole log (the settings the run had) into the run's loaded.txt."""
+    log = os.path.join(GAME_DIR, "ReShade.log")
+    if os.path.exists(log):
+        lines = open(log, encoding="utf-8", errors="replace").read().splitlines()
+        kept = [line for line in lines if "[FF7 Rebirth Mods]" in line and " Loaded" in line]
+        open(os.path.join(run_dir, "loaded.txt"), "w", encoding="utf-8").write("".join(k + "\n" for k in kept))
+
+
 def run_once(name, changes, run_dir, args):
     """One run of an arm; False when the game was left open or never reached the world (the batch then stops)."""
     os.makedirs(run_dir, exist_ok=True)
+    json.dump({"arm": name, "changes": [list(c) for c in changes]}, open(os.path.join(run_dir, "arm.json"), "w"))
     made = Changes(changes, run_dir)
     sampler = None
     try:
@@ -286,6 +298,8 @@ def run_once(name, changes, run_dir, args):
                 sampler.wait(timeout=600)
         closed = tool("game.py", "close", "--force", log=os.path.join(run_dir, "close.log")) if game_running() else 0
         print(f"  close exit {closed}: {last_line(os.path.join(run_dir, 'close.log'))}", flush=True)
+        if not game_running():
+            keep_loaded_lines(run_dir)
         return code == 0 and not game_running()
     finally:
         if args.watch == "all":

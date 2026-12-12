@@ -5,16 +5,19 @@
 // not the one the window expects taken afresh), each its colour (absolute: E / pi) and whether it holds one. Each
 // frame the RR form's PixelLight adds the floor at its pixel where its ray met nothing within kFloorOcclusion, and, on
 // a 4 x 4 stride turning a frame, into its cell the bake (B as SampleGI wrote it) minus its own light, times how much
-// of it its rays left open (FloorFitSample), and that openness; then (probes.hlsl) FloorUpdate sets each cell's floor
-// to the sums' difference over their openness, blended over frames (kFloorKeep): the open pixels' own shortfall, so
-// our light + the floor then averages to the bake where the rays are open. (Fitted against our cascades' light
+// of it its rays left open (FloorFitSample), and that openness; then (probes.hlsl) FloorUpdate takes the sums'
+// difference over their openness as the frame's fit, the open pixels' own shortfall, and sets each cell's floor to the
+// mean of its frames' fits (the newest kFloorMemory frames'), so our light + the floor then averages to the bake where
+// the rays are open, over every surface the cell has shown, whichever view showed it. Blended 2% a frame toward the
+// frame's fit until session 112, a cell's floor followed the surfaces in view: a look away and back found it moved and
+// it drifted back over 2-3 s (docs/plan.md, "Light that comes back with the view"). (Fitted against our cascades' light
 // instead, the floor was a quarter short: our light is ~0.75x theirs indoors, near the reference, and the openness cut
 // the rest; ours + it 0.66x the bake.)
 // Until 2026-12-09 a pixel's whole difference went in whatever its openness, the cell's floor the sum over the
 // openness: the closed pixels' shortfall (the bake has no shade of the things a metre round a pixel) was handed to
 // the open ones, up to 20x where a cell was 5% open. A wall our scene still held a coarse mesh over (its rays all
-// closed) built that up, and flashed when the finer mesh came: 3x to 40x its light for a frame, gone at kFloorKeep a
-// frame (the films of session 110).
+// closed) built that up, and flashed when the finer mesh came: 3x to 40x its light for a frame, gone at 2% a frame
+// (the films of session 110).
 // Two floors a cell: the environment's, and the characters' and props' (channel 1: fitted from their pixels alone, whose
 // far light comes from the cascades: on the environment's floor they ran 1.17-1.38x the bake while it sat at 0.985x;
 // where a cell holds none of theirs, the environment's).
@@ -33,10 +36,11 @@ static const float kFloorCell = 200;  // cm (4 m: no smoother outdoors, the hall
 static const int3 kFloorDims = int3(64, 64, 32);  // +-64 m across, +-32 m up and down (+-32 m left the far deck without one)
 static const float kFloorScale = 4;      // the difference's fixed point (a 4 x 4 stride keeps a cell's sum within int)
 static const float kFloorClamp = 8192;   // a pixel's difference at most (absolute)
-static const float kFloorKeep = 0.98;    // a cell's floor: at least this share its last (0.95: 3.8% a frame at the 90th)
-static const float kFloorFullCount = 64;  // a frame's fit from this many pixels or more moves a cell's floor fully
+static const float kFloorMemory = 600;    // a cell's floor: the mean of its newest this many frames' fits
+static const float kFloorFullCount = 64;  // a frame's fit from this much openness or more counts as a whole frame's
 static const float kFloorOcclusion = 100;  // cm: the floor reaches a pixel along a ray that meets nothing this near
 static const float kFloorFitOpen = 0.5;    // a frame's fit needs this much openness summed over its pixels
+static const uint kFloorHoldTest = 128;  // bounce_flags (tests, bounce_test 32): a cell's floor held once it has one
 
 // What the floor counts for along an open ray, the environment's and the characters' and props', in both modes
 // (FloorAt is added on open rays alone: crevices, corners and contact shadows keep the rays' own shade). Over 1: a

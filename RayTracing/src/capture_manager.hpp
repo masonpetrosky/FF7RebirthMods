@@ -22,7 +22,12 @@ namespace ff7rt::capture {
 
 struct Settings {
   uint32_t copies_mb = 256, work_mb = 256, soup_mb = 512, blas_mb = 1024, scratch_mb = 256;
-  uint32_t survey_every = 60;  // frames between surveys of every dispatch
+  // Frames between surveys of every dispatch: they find the groups that come into view (to build, with their masks
+  // and albedo) and those the shadow passes alone draw (off screen, casting into it). Every 60 frames until session
+  // 112, a place first seen stood up to a second missing from our scene and then in the neutral grey (albedo.hlsli),
+  // brighter than most of the game's materials: its light too bright for a second or two (docs/plan.md, "Light that
+  // comes back with the view").
+  uint32_t survey_every = 5;
   uint32_t max_instances = 1u << 18;
   uint32_t check_step = 4;   // depth check pixel stride in x and y
   bool check_image = false;  // read depth-check distances back for an image

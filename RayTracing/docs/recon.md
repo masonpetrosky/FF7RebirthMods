@@ -32,6 +32,8 @@ Evergreen renderer findings from RenderDoc captures and DXIL analysis. Chronolog
 - The bake's extra light indoors (2026-12-09, capture 9367)
 - Glowing props as lights (2026-12-10, captures 9367 and 8760)
 - Our light where Ray Reconstruction has no history (2026-12-11)
+- The picture gone white: a section's running mean past its cap (2026-12-11)
+- Light that comes back with the view (2026-12-12)
 
 ## No ray tracing in the game (2026-11-08)
 
@@ -1053,3 +1055,24 @@ than a sample can be (2000 nits). `tests/albedo_test.cpp` gives a slot a frame o
 samples past their caps: the fix takes their means at once, the blend before gave -0.110 and 588 nits, then 0.769 and
 -1308. With the fix none of 8 hall runs went white (a film's brightest median 10.9-16.7 nits) and no glow light given
 was brighter than 274 nits.
+
+## Light that comes back with the view (2026-12-12)
+
+After a look away and back our light took some 3 s to settle (the hall's look route; `docs/plan.md`, "Light that comes
+back with the view"). Counted by `tools/tile_ratio.py`'s pattern-held column (the still tiles whose pattern held: a
+person still at the end may have walked there 1 s in), the share more than 10% off 1 s in, three runs an arm by turns:
+- **The floor followed the view.** A cell's floor blended 2% a frame toward the fit of its pixels in view, so a 2 m
+  cell seen from another side took that side's floor, and a look back met it learning its own again (our input alone,
+  Ray Reconstruction's history anew every present: the early drift halved with the floor held). A cell's floor is
+  now the mean of its newest 600 frames' fits: the view looked at again 9.2% -> 1.0% (the game's own lighting 0.7%).
+- **A place first seen stood a second in grey.** A material not captured yet is a neutral 0.35, brighter than most of
+  the game's; its capture starts once a survey finds its group, every 60 frames until now, and the groups only the
+  shadow passes draw (off screen, casting into the view) waited for the same survey. Every pass surveyed every 5
+  frames: the first look's too-bright tiles 17.4% -> 6.3% (all of its tiles off 23.7% -> 10.7%); the main view's
+  passes alone every 5 frames left 14.7%, the materials' alone 12.1%, so the shadow passes' groups count. Our
+  callbacks take 0.2-0.3 ms more a present.
+- **What is left of a look back is Ray Reconstruction's.** Our input alone (its history anew every present) holds
+  through the repeat look: 1.4% of the still tiles off 1 s in, against its own 0.9% in the still view after and the
+  game's own lighting's 0.3% through the same, where through Ray Reconstruction's history 5.7% stay off at 1 s
+  (against 9.1%), mostly darker, as a cut with the camera still leaves them on four rays. The first look's input still
+  starts too bright: 7.4% at 0.1 s, 3.7% at 1 s, 2.0% at 2 s (the game's own 0.2, 0.1, 0.1).

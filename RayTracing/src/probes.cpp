@@ -91,7 +91,7 @@ ID3D12PipelineState* g_bounce_list = nullptr;
 ID3D12PipelineState* g_bounce_update = nullptr;
 ID3D12PipelineState* g_bounce_emissive = nullptr;
 uint32_t g_bounce_flags = 0;                        // the next RecordTrace's bounce_flags
-uint32_t g_bounce_test = 0;                         // tests: bounce_flags bits 2-6 (SetBounceTest)
+uint32_t g_bounce_test = 0;                         // tests: bounce_flags bits 2-7 (SetBounceTest)
 uint32_t g_path_rays = 0;                           // tests: the environment's rays a pixel, 0 by the quality
 bool g_bounce_cleared = false;                      // the cache's slots cleared since Initialize
 ID3D12PipelineState* g_pixel = nullptr;             // the RR form's PixelLight, into B (two traced hits)
@@ -662,8 +662,8 @@ bool BounceCacheOn() {
 }
 
 void SetBounceTest(uint32_t bits) {
-  g_bounce_test = bits & 31u;
-  if (g_bounce_flags != 0) g_bounce_flags = (g_bounce_flags & ~(31u << 2)) | (g_bounce_test << 2);
+  g_bounce_test = bits & 63u;
+  if (g_bounce_flags != 0) g_bounce_flags = (g_bounce_flags & ~(63u << 2)) | (g_bounce_test << 2);
 }
 
 void SetPathRays(uint32_t rays) {

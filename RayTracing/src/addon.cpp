@@ -241,6 +241,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_bounce_test.load(std::memory_order_relaxed));
   } else if (name == "path_rays") {
     *out = static_cast<int>(g_path_rays.load(std::memory_order_relaxed));
+  } else if (name == "rr_fresh") {
+    *out = g_rr_fresh.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "bounce") {
     *out = g_bounce_cache.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "glow") {
@@ -341,9 +343,11 @@ bool CaptureSetToggle(const std::string& name, int value) {
   } else if (name == "rr_hits") {
     g_rr_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
   } else if (name == "bounce_test") {
-    g_bounce_test = static_cast<uint32_t>(std::clamp(value, 0, 31));
+    g_bounce_test = static_cast<uint32_t>(std::clamp(value, 0, 63));
   } else if (name == "path_rays") {
     g_path_rays = static_cast<uint32_t>(std::clamp(value, 0, 8));
+  } else if (name == "rr_fresh") {
+    g_rr_fresh = value != 0;
   } else if (name == "bounce") {
     g_bounce_cache = value != 0;
   } else if (name == "glow") {
@@ -643,6 +647,10 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   g_presents.fetch_add(1, std::memory_order_relaxed);  // OursRanLately's clock
   if (g_test_cut_in.load(std::memory_order_relaxed) > 0 && g_test_cut_in.fetch_sub(1, std::memory_order_relaxed) == 1)
     TestCut();
+  if (g_rr_fresh.load(std::memory_order_relaxed)) {  // (the capture toggle rr_fresh: RR's history anew, nothing else)
+    auto& link = ff7r::links::TestCut();
+    if (link.Find() == ff7r::links::Found::kYes) link.fn();
+  }
   // Frame-time spikes (frame_spikes.hpp): this present's time since the one before, with what we did in that frame:
   // our callbacks' time by kind and the capture's builds and staging (the log's "Frame spikes" line a window).
   static ff7rt::FrameSpikes frame_spikes;
@@ -1619,7 +1627,7 @@ void Initialize() {
   g_settings.check_step = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CheckStep", 4), 1, 64));
   g_dump_folder = g_part.ReadIniString(L"DumpFolder", L"");
   g_settings.check_image = !g_dump_folder.empty();
-  g_settings.survey_every = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"SurveyEvery", 60), 1, 600));
+  g_settings.survey_every = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"SurveyEvery", 5), 1, 600));
   g_settings.rebuild_frames = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RebuildFrames", 20), 0, 100000));
   g_settings.max_rebuilding = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"MaxRebuilding", 8), 1, 64));
   g_settings.coarsen_frames = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CoarsenFrames", 1800), 0, 1000000));

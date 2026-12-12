@@ -5,13 +5,19 @@ times into the step over its luminance at the step's end (the mean of the last h
 ratio over the picture's tiles (percentiles, shares below 0.5 / 0.8 and above 1.25 / 2, and the share more than 10%
 off the median tile's ratio either way). A picture whose light is still arriving has tiles well under 1; exposure
 adapting moves every tile alike (the median). People who walk or sway change their tiles under any lighting, so the
-last column counts the same share among the tiles that hold still at the end alone (every frame of the step's last
+next column counts the same share among the tiles that hold still at the end alone (every frame of the step's last
 second within STILL of the end's mean; how many do is printed, and a light that is still arriving there lowers it:
-compare with the game's own lighting on the same route). --map writes the ratio maps side by side (mid grey: 1;
-black: half or less; white: double or more). --squares even|odd: a film of the paired test (a change shown on one
-colour of squares of --square picture pixels, film.py --squares: pt_debug 32 / 32768 the glow lights), the table for
-the tiles wholly inside a square of that colour and then for those inside the others, each against its own median:
-both forms through the same turn in the same frames."""
+compare with the game's own lighting on the same route). A person still at the end may have stood elsewhere at the
+time, so the last columns count it among the still tiles whose pattern held too (session 112: those were most of
+what the column before counted): a light that drifts scales a tile, a person who moves changes its pattern, so a tile
+with texture (its end's spread over its mean at least FLAT) counts where its pixels at the time correlate with its
+end's by NCC or more; then that share split into the darker and the brighter, and the still tiles set aside as
+moved. In a still view the pattern-held share reads 0.2-0.6% (the hall's start view), the game's own light 0.3-0.7%
+1 s after its turns (batch V of session 112). --map writes the ratio maps side by side (mid grey: 1; black: half or
+less; white: double or more; a fine check: a still tile whose pattern changed). --squares even|odd: a film of the
+paired test (a change shown on one colour of squares of --square picture pixels, film.py --squares: pt_debug 32 /
+32768 the glow lights), the table for the tiles wholly inside a square of that colour and then for those inside the
+others, each against its own median: both forms through the same turn in the same frames."""
 
 import json
 import os
@@ -25,6 +31,8 @@ import film
 
 TILE = 20
 STILL = 0.05
+FLAT = 0.05
+NCC = 0.9
 
 
 def main():
@@ -43,14 +51,17 @@ def main():
     length = (end - start) / freq
     th, tw = meta["height"] // TILE, meta["width"] // TILE
 
-    def tiles_of(i):
+    def blocks_of(i):  # each tile's pixels (th, tw, TILE * TILE)
         rgb = film.frame(meta, raw, frame_bytes, i)
         lum = (0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]) * 80.0
-        return lum[: th * TILE, : tw * TILE].reshape(th, TILE, tw, TILE).mean(axis=(1, 3))
+        return lum[: th * TILE, : tw * TILE].reshape(th, TILE, tw, TILE).transpose(0, 2, 1, 3).reshape(th, tw, -1)
 
-    late = {i: tiles_of(i) for i, s in zip(inside, seconds) if s >= length - 1.0}
-    ref = np.mean([late[i] for i, s in zip(inside, seconds) if s >= length - 0.5], axis=0)
-    still = np.max([np.abs(tiles / np.maximum(ref, 1e-4) - 1) for tiles in late.values()], axis=0) <= STILL
+    late = {i: blocks_of(i) for i, s in zip(inside, seconds) if s >= length - 1.0}
+    end_px = np.mean([late[i] for i, s in zip(inside, seconds) if s >= length - 0.5], axis=0)
+    ref = end_px.mean(axis=2)
+    still = np.max([np.abs(b.mean(axis=2) / np.maximum(ref, 1e-4) - 1) for b in late.values()], axis=0) <= STILL
+    end_c = end_px - ref[..., None]
+    textured = np.sqrt((end_c * end_c).mean(axis=2)) / np.maximum(ref, 1e-4) >= FLAT
     print(
         f"{name} step {step} ({route['steps'][step]['step']}): each tile's nits over its nits at the step's end;"
         f" {100 * still.mean():.1f}% of the tiles hold still in its last second"
@@ -66,30 +77,42 @@ def main():
         changed = whole & (odd == (squares == "odd"))
         classes = [(f"the {squares} squares, the change", changed), ("the other squares", whole & ~changed)]
     maps = []
-    ratios = {}
+    ratios, held = {}, {}
+    check = (np.indices((th, tw)).sum(axis=0) % 2) * 0.3 + 0.35
     for t in [float(x) for x in times_arg.split(",")]:
         if t > length:
             continue
         k = int(np.argmin([abs(s - t) for s in seconds]))
-        ratios[t] = tiles_of(inside[k]) / np.maximum(ref, 1e-4)
+        b = blocks_of(inside[k])
+        mean = b.mean(axis=2)
+        c = b - mean[..., None]
+        ncc = (c * end_c).sum(axis=2) / np.maximum(np.sqrt((c * c).sum(axis=2) * (end_c * end_c).sum(axis=2)), 1e-9)
+        held[t] = ~textured | (ncc >= NCC)
+        ratios[t] = mean / np.maximum(ref, 1e-4)
         grey = np.clip(0.5 + 0.5 * np.log2(np.maximum(ratios[t], 1e-4)), 0, 1)
+        grey = np.where(still & ~held[t], check, grey)
         maps.append(np.kron(grey, np.ones((8, 8))))
     for label, kept in classes:
         if label:
             print(f"  {label}: {kept.sum()} tiles, {(kept & still).sum()} of them still")
         print(
             "   s     p5    p25  median   p75    p95   under 0.5  under 0.8  over 1.25  over 2  10% off the median"
-            "  of the still tiles"
+            "  of the still tiles  pattern held (darker, brighter; moved)"
         )
         for t, all_tiles in ratios.items():
-            ratio, held = all_tiles[kept], all_tiles[kept & still]
+            ratio, settled = all_tiles[kept], all_tiles[kept & still]
             p = np.percentile(ratio, [5, 25, 50, 75, 95])
+            same = all_tiles[kept & still & held[t]] / p[2]
+            moved = (kept & still & ~held[t]).sum() / max((kept & still).sum(), 1)
+            share = (lambda x: 100 * np.mean(x)) if same.size else (lambda x: 0.0)
             print(
                 f"  {t:4.2f} {p[0]:6.2f} {p[1]:6.2f} {p[2]:6.2f} {p[3]:6.2f} {p[4]:6.2f}"
                 f"   {100 * np.mean(ratio < 0.5):6.1f}%   {100 * np.mean(ratio < 0.8):6.1f}%"
                 f"   {100 * np.mean(ratio > 1.25):6.1f}%  {100 * np.mean(ratio > 2):5.1f}%"
                 f"   {100 * np.mean(np.abs(ratio / p[2] - 1) > 0.1):6.1f}%"
-                f"          {100 * np.mean(np.abs(held / p[2] - 1) > 0.1) if held.size else 0:6.1f}%"
+                f"          {100 * np.mean(np.abs(settled / p[2] - 1) > 0.1) if settled.size else 0:6.1f}%"
+                f"       {share(np.abs(same - 1) > 0.1):6.1f}% ({share(same < 0.9):4.1f}%, {share(same > 1.1):4.1f}%;"
+                f" {100 * moved:4.1f}%)"
             )
     if out_map and maps:
         gap = np.ones((maps[0].shape[0], 6))

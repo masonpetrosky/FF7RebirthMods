@@ -801,7 +801,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
 
 // The bake's floor's cells (floor.hlsli), after the RR form's PixelLight added this frame's sums: a thread a cell; a
 // cell the window now puts elsewhere taken afresh (none: rays_and_frame's bit 15 too), the sums' difference (each
-// pixel's by its openness: FloorFitSample) over their openness blended into its floor, the sums cleared.
+// pixel's by its openness: FloorFitSample) over their openness taken into its floor's mean, the sums cleared.
 #include "floor.hlsli"
 [numthreads(64, 1, 1)] void FloorUpdate(uint3 id : SV_DispatchThreadID) {
   const uint i = id.x;
@@ -824,12 +824,13 @@ uint PixelSurfaceKind(SurfaceRays s) {
       }
     }
     const float open = float(WorkBuf.Load(sums + 16)) / 256;  // the rays' openness summed over the pixels
-    if (s.w > 0 && open > kFloorFitOpen) {
+    if (s.w > 0 && open > kFloorFitOpen && !(weight > 0 && (bounce_flags & kFloorHoldTest) != 0)) {
       const float3 fit = float3(int3(s.xyz)) / (kFloorScale * open);
-      // A cell few open pixels saw this frame moves less (its fit is noisier).
-      const float take = (1 - kFloorKeep) * min(1.0, open / kFloorFullCount);
-      floor_rgb = weight > 0 ? lerp(floor_rgb, fit, take) : fit;
-      weight = 1;
+      // The mean of the cell's frames' fits, the newest kFloorMemory frames' (its weight their count; a frame's fit by
+      // its openness, a whole one from kFloorFullCount: a cell few open pixels saw is noisier); a new cell its first.
+      const float n = min(1.0, open / kFloorFullCount);
+      weight = min(weight + n, kFloorMemory);
+      floor_rgb = lerp(floor_rgb, fit, n / weight);
     }
     WorkBuf.Store4(value, asuint(float4(floor_rgb, weight)));
     if (channel == 0) HealthMost(kHealthFloorMost, Luminance(floor_rgb));

@@ -998,6 +998,7 @@ struct Manager::Impl {
   // the surveys of every dispatch (sessions 32 and 33: surveyed for any waiting request, 5,000-7,000 surveys in 10 s
   // while walking, 0.1-0.15 ms a frame).
   static constexpr uint64_t kShadowAfterFrames = 30;
+  static constexpr uint64_t kSurveyReadFrames = 4;  // a survey's readback, recorded to processed, at the most
   static constexpr uint64_t kShadowSeenFrames = 240;
   static constexpr uint32_t kCaptureRoundsPerClose = 4;  // per kind
   static constexpr uint64_t kCaptureSeenFrames = 300;  // a group gets rounds while a survey of its pass found it lately

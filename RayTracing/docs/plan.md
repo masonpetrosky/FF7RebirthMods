@@ -237,7 +237,8 @@ at the picture's edge that the game switches on while the camera stands comes un
 not observed); the lamps' light textures are not in the path-traced direct light (the bar: 0.08% of the view's lamp
 light, up to 4x in the 2.4% of tiles next to 3 textured lamps); a rebuild that makes some of a group's meshes finer
 still takes the coarser cuts of its others (it decodes the whole group from what the game holds), and a late
-coarsening begun within `SurveyEvery` frames of a group leaving the view waits for the base pass.
+coarsening begun within some 9 frames of a group leaving the view (a survey's pace, `SurveyEvery`, and its readback)
+waits for the base pass.
 
 *Stage 7 item 6 (brief, 2026-12-09, at the user's word before the launch): light from what glows.* A diffuse ray of
 ours keeps at most 8 nits of a glowing surface it meets (`diff_em_cap`, 61e84aa: a ray that meets a 1,000-nit bulb
@@ -651,7 +652,8 @@ them 0.1 s in, 30.7% at 1 s, 16.1% at 2 s, 6.4% at 3 s (the game's own 4.2, 3.1,
 later 31.5, 15.6, 7.7, 3.1. Which of ours (batches F to I, two or three runs an arm): with the game's own ambient light
 in place of ours (`gi=0`) 6.5, 3.9, 3.1, 1.6, so it is all the ambient light's; the game's own reflections in place
 of ours took a quarter of it, its lamps none; without the glow lights, the floor or the bounce cache, or with the
-survey every 4 frames, the same. Its too-bright and too-dark tiles fall by half about every second (1.4 s, some 65
+survey every 4 frames, the same (those still tiles counted the people; without them the floor and the survey's pace
+take half the first look's: "Light that comes back with the view", 2026-12-12). Its too-bright and too-dark tiles fall by half about every second (1.4 s, some 65
 frames at the films' 46 a second) in every arm. A camera cut on demand with the camera still (capture toggle `cut`:
 Ray Reconstruction's history anew, our world caches kept) gave the repeat look's settle: 20.4, 9.4, 4.5% (the game's
 own through the same cut 4.1, 3.5, 3.7), mostly too dark (those tiles at 0.84 of their light 0.25 s in, 0.90 at 1 s).
@@ -777,6 +779,42 @@ our input (B before Ray Reconstruction) through the look, each tile against its 
 it holds still, what is left is RR's after a turn (its guides). Checks: (1) the repeat look's still tiles more than
 10% off at 1 s at most half (11%), the first look's too (24%); (2) the settled picture as before; (3) no frame-time
 step.
+
+*Light that comes back with the view (session 112, 2026-12-12): the floor a mean, every pass surveyed every 5 frames.*
+The still tiles counted the people (one still at the end may have walked there 1 s in): `tools/tile_ratio.py`'s
+pattern-held column counts the still tiles whose pattern held (a tile with texture, its pixels' spread 5% of its mean
+or more, only where they correlate 0.9 or more with the end's). In a still view 0.2-0.6% of those are more than 10%
+off (the start view), 1.4-2.0% in the look view 5-10 s after it came, the game's own lighting 0.3-0.7% after its
+turns. By it the build before leaves the first look 20-27% off at 1 s, the start view looked at again 9-12%, the
+repeat look 8-10% (batches V, AA, AB, three runs an arm by turns), and our input alone (capture toggle `rr_fresh`:
+Ray Reconstruction's history anew at every present) drifted through the look too (batches R-T). Two causes:
+- *The floor followed the view.* A cell's floor took 2% a frame of the fit of its pixels in view, so a 2 m cell seen
+  from another side took another floor, and coming back had to learn its own again; held once set (`bounce_test` 32)
+  the input's early drift halved. A cell's floor is now the mean of its newest 600 frames' fits, a frame counted by its
+  openness (whole from 64 open pixels; `kFloorMemory`, `kFloorFullCount` in `src/floor.hlsli`): the start view again
+  9.2 -> 1.0% at 1 s, the repeat look 9.9 -> 5.1, the first look 22.1 -> 13.9 (batch V; the game's own lighting 0.7,
+  0.3, 0.4). Props' sections kept longer out of view (`SectionUnseenFrames` 3600) changed nothing.
+- *What first comes into view stood a second in the neutral grey.* A material whose albedo is not captured yet takes
+  0.35 (`src/albedo.hlsli`), brighter than most of the game's, and its group's capture rounds began once a survey had
+  found the group, every 60 frames; the groups the shadow passes alone draw (off screen, casting into the view) waited
+  for the same survey. Without the floor, the glow lights, the bounce cache or the lamps the first look was worse each
+  time (batch X: not one light's), and its window's log named 158 materials captured. Every pass surveyed every 5
+  frames (`SurveyEvery=5`, the code's default and the shipped ini's): the first look 20.3 -> 9.9% and 27.0 -> 11.5% at
+  1 s (batches AA and AB), its too-bright tiles a third as many (17.4 -> 6.3%); the masked prepass and base colour
+  alone every 5 frames 12.1%, the main view's passes alone 14.7%: the shadow passes' groups count too, so neither
+  became a setting of its own. Our callbacks take 0.2-0.3 ms more a present on the render thread.
+Checks: (1) the first look 10.7% at 1 s against 23.7% (both batches): met. The repeat look 5.7% against 9.1%, 0.63:
+short of half. Its rest is mostly darker tiles (3.5% darker, 2.2% brighter, the still look view's own 1.1-1.4%), as a
+cut with the camera still leaves them (2.9% at 1 s with four rays, `docs/recon.md`), and our input alone holds
+through it (batch AD, `rr_fresh`: 1.4% at 1 s against its own 0.9% in the still look view, the game's own lighting
+through the same 0.3%): the rest is Ray Reconstruction's settle after the turn on four rays, which recon.md's "Rays a
+pixel must stay steady" leaves as it is. The first look's input still starts too bright (7.4, 3.7, 2.0% at 0.1, 1, 2
+s, the game's own 0.2, 0.1, 0.1): the next brief's. (2) Settled, the
+repeat look's view is 1.02x the build before at the median still tile (the A/A pairs within 1.6%), toward the bake:
+our light at the fit pixels 0.92 of it against 0.91. (3) The hall's route unfilmed on the user's ini, three runs an
+arm by turns: the median frame 23.11 ms against 23.02, frames 10 ms or more over it one a run (12 ms) in both, 6-10
+ms over 14 a run against 11 (one run's 23, the others 9-10), the slowest 33.6 against 34.0, the turns' mean excess
++2.1 to +2.2 ms in both, no spike with ours in it: no step.
 
 **Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK. Before it: the
 lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each

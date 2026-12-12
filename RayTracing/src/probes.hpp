@@ -126,10 +126,11 @@ void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, co
 // frames our scene does not fit too (build 61's rule, which emptied it in the pause menu; build 62 ages them by the
 // frames it fits).
 void SetBounceCache(bool on, bool now = false, bool age_by_frame = false);
-// Tests: the build before's ways, a bit each (bounce_flags bits 2-6): 1 a ray's hit with no cell's light takes the
+// Tests: the build before's ways, a bit each (bounce_flags bits 2-7): 1 a ray's hit with no cell's light takes the
 // cascades' in place of being lit and traced on (probes_common.hlsli, GatherRaySharcFast and GatherRayAt); 2 a cell
 // unasked for 64 frames freed in place of kept (probes.hlsl, BounceList); 4 the update's misses alone the cascades';
-// 8 and 16 the update's hop without the glow lights and without the lamps.
+// 8 and 16 the update's hop without the glow lights and without the lamps; 32 the floor's cells held once they have
+// a floor, a new one still taking its first fit (probes.hlsl, FloorUpdate).
 void SetBounceTest(uint32_t bits);
 // The environment's rays a pixel in RecordPathIndirect, 1 to 8 (tests: the capture toggle path_rays, probes_test's
 // --path-rays); 0, as at the start, by the quality (one at low and medium, four at high, eight at ultra).

@@ -220,8 +220,8 @@ inline int g_rr_form_key = 0;
 // RrAoRays=1 (default): AO rays per pixel in RR-form (DLSS-RR denoises 1-spp white noise; halves AO GPU cost).
 inline std::atomic<uint32_t> g_rr_hits{1};
 // The bounce cache as the build before session 112's had it, a bit each (probes.hpp's SetBounceTest: 1 a miss the
-// cascades' light, 2 unasked cells freed after 64 frames, 4-16 the update's hop in parts; tests, CaptureSequence
-// toggle bounce_test=0..31).
+// cascades' light, 2 unasked cells freed after 64 frames, 4-16 the update's hop in parts; 32 the floor's cells held
+// once they have a floor; tests, CaptureSequence toggle bounce_test=0..63).
 inline std::atomic<uint32_t> g_bounce_test{0};
 // The environment's rays a pixel in the path-traced mode (probes::SetPathRays: 0 by the quality; tests,
 // CaptureSequence toggle path_rays=0..8).
@@ -400,6 +400,11 @@ inline std::atomic<uint32_t> g_pt_debug{0};
 // FF7NM_TestCut), as after a cut of the game's between two views of one room.
 inline std::atomic<bool> g_test_cut{false};
 inline std::atomic<bool> g_test_cut_ambient{false};  // the same for the ambient light's passes (FramesSinceCut)
+// Ray Reconstruction's history anew at every present (tests, CaptureSequence toggle rr_fresh=1; NPC Motion's
+// FF7NM_TestCut): each frame denoised from itself alone, so a film shows our light frame by frame without RR's settle
+// (docs/plan.md, "Light that comes back with the view"). Nothing else of a cut: our lamps' and ambient light's
+// histories go on, and NPC Motion's report of the game's cuts (FF7NM_InCameraCut) is the game's alone.
+inline std::atomic<bool> g_rr_fresh{false};
 // The frames since the last camera cut, 0 in a cut's first frame, 255 and more as 255 (addon_passes_gi.cpp's
 // FramesSinceCut, once a view frame at SampleGI's dispatch). Ray Reconstruction has no history of the picture in
 // that frame, so what only history cleans takes more rays then (probes.cpp, SubsurfaceRaysShift). g_cut_frame: the
