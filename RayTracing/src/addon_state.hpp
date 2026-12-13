@@ -396,7 +396,7 @@ inline std::atomic<uint32_t> g_rr_diag{0};
 // Which of the RR form's two passes g_rr_diag acts in (tests, CaptureSequence toggle diag_pass): 0 both, 1 the
 // environment's alone (PixelLight), 2 the characters' alone (PixelLightExtra); the hair sparkles of 2026-12-06.
 inline std::atomic<uint32_t> g_rr_diag_pass{0};
-// Path tracing's test switches (tests, CaptureSequence toggle pt_debug=0..2097151; 0 in play), each a sum of:
+// Path tracing's test switches (tests, CaptureSequence toggle pt_debug=0..16777215; 0 in play), each a sum of:
 //   1, 8  stop character rays at the static probes' reach even for moving surfaces, on even or odd squares
 //         respectively (both bits: everywhere). PathIndirectChar, the cabin test in docs/recon.md.
 //   2     no traced light on characters' diffuse (path_indirect.hlsl, which sees the low 16 bits)
@@ -424,6 +424,8 @@ inline std::atomic<uint32_t> g_rr_diag_pass{0};
 //   524288, 1048576  the glow lights' samples by the cone of a light's sphere alone, as before session 112, on one
 //         colour of squares only, the even ones or the odd; both bits, everywhere (glow_lights.hlsli, GlowSample; the
 //         bounce cache's samples take the box's way too whatever the bits)
+//   2097152, 4194304  glossy hits lit by the static scene alone on even or odd squares, both everywhere
+//   8388608  omit moving hits from character diffuse rays on even squares (cut 20 flash test)
 inline std::atomic<uint32_t> g_pt_debug{0};
 // A camera cut on demand (tests, CaptureSequence toggle cut=N: at the N-th present after the step began, so with
 // N = the step's settle + 4 the step's fifth frame is the first after the cut): that frame's lamps start without

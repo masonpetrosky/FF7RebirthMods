@@ -95,6 +95,7 @@ void HealthSum(uint field, float value) {
 }
 static const uint kStatic = 0x02;           // InstanceMask bit of the environment alone (draws.hpp)
 static const uint kDynamic = 0x04;          // InstanceMask bit of the characters and props alone (draws.hpp)
+static const float kMovingReach = 800.0;   // cm to check for moving walls missing from the static probes
 static const uint kActive = 1, kLit = 2;    // a probe's flags: not in geometry; blended since it took its cell
 // Lamps build 4: set by Trace when this update's rays meet the reach of a lamp the kept list marks (its coming, going
 // or a change of its colour is recent); Blend then takes the update as a change of light (the base hysteresis), and
@@ -1052,12 +1053,36 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
 #endif
 
 #if PATH_INDIRECT_SPEC
-// Ultra-lean direct-lit glossy/mirror reflection gather (roughness < 0.35): evaluates fresh per-pixel SunSeen +
-// unbiased LampsOverPiStochastic + rock-steady converged DDGI (ProbesIrradianceFast, zero ClampProbeLift rays) so
-// narrow glossy lobes on polished floors/pillars NEVER suffer low-frequency SHaRC voxel pulsing, while supporting
-// SHaRC-accelerated 2nd-bounce metallic continuation (hit_metal > 0.20) in the same loop (only 4 TraceRayInline sites).
+// The field is baked from static rays. At a moving hit, sample one cosine direction to see
+// whether the field reaches it. If another moving surface intervenes, use the light that
+// surface reflects instead. A closer static wall is already in the field and takes priority.
+// Keep this draw independent of the random sequence used for the next glossy sample.
+float3 MovingBounce(float3 hit, float3 normal, float bias, float3 pre, uint mask, uint state, float3 open_light) {
+  float3 tangent, bitangent;
+  Basis(normal, tangent, bitangent);
+  const float u = Random(state), phi = 2.0 * kPi * Random(state);
+  RayDesc ray;
+  ray.Origin = hit + normal * bias;
+  ray.Direction = sqrt(u) * (cos(phi) * tangent + sin(phi) * bitangent) + sqrt(1.0 - u) * normal;
+  ray.TMin = 0;
+  ray.TMax = min(max_distance, kMovingReach);
+  RayQuery<RAY_FLAG_NONE> q;
+  TraceScene(q, ray, mask);
+  if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT && q.CommittedInstanceIndex() >= environment_instances) {
+    const float3 p = ray.Origin + ray.Direction * q.CommittedRayT();
+    const float3 n = HitNormal(q, ray.Direction);
+    const float3 albedo = HitAlbedoFast(q.CommittedInstanceID(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex(),
+                                       q.CommittedTriangleBarycentrics());
+    float3 irradiance;
+    ProbesIrradianceFast(p - pre, n, -ray.Direction, state, irradiance);
+    return albedo * irradiance;
+  }
+  return open_light;
+}
+
+// Glossy reflections. Keep the static field on the environment and the metallic continuation.
 float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
-                           uint first_mask, bool first_sky, float emissive_cap) {
+                           uint first_mask, bool first_sky, float emissive_cap, bool static_only, float check_share) {
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float3 weight = 1, radiance = 0;
@@ -1119,10 +1144,12 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
     }
     // 1st hop: spatially independent direct sun + RIS-16 lamps + rock-steady DDGI bounce (zero SHaRC pulsing!).
     const float sun_facing = dot(normal, to_sun);
-    const float3 sun = (sun_facing > 0 && any(sun_color > 0) && SunSeen(hit, normal, bias, kStatic))
+    const bool moving = !env_hit && !static_only && (first_mask & kDynamic) != 0;
+    const uint shadow_mask = moving ? first_mask : kStatic;
+    const float3 sun = (sun_facing > 0 && any(sun_color > 0) && SunSeen(hit, normal, bias, shadow_mask))
                            ? sun_color * (sun_facing / kPi)
                            : 0;
-    const float3 lamps = LampsOverPiStochastic(hit, normal, bias, kStatic, pre, state);
+    const float3 lamps = LampsOverPiStochastic(hit, normal, bias, shadow_mask, pre, state);
     // The cascades' light read on a surface is the light in the open air in front of it: at these hits 1.2 times
     // (Kalm), 1.4 times (The Hold's bar and deck) and 1.8 times (the market) the bounced light of the tests'
     // reference, the reflections 4% to 15% over it (docs/plan.md, stage 7 item 5). Left so: the reference's hits are
@@ -1132,8 +1159,13 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
     // game's to 0.51. The cache holds the right amount and pulses in a reflection (commit 620e1dc); one more ray from
     // the hit (100 cm: the cache where it ends, the cascades in the open past it) came within 5% for 0.3 ms a frame.
     float3 bounced = 0;
-    if ((probe_flags & kOneBounce) == 0 && (samples_pitch & 64u) == 0)
+    if ((probe_flags & kOneBounce) == 0 && (samples_pitch & 64u) == 0) {
       ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, bounced);
+      if (moving && check_share > 0) {
+        const float3 checked = MovingBounce(hit, normal, bias, pre, first_mask, Hash(state ^ 0x19B53A91u), bounced);
+        bounced = lerp(bounced, checked, check_share);
+      }
+    }
     const float3 bounce_alb = env_hit || lambert_hits ? albedo : (albedo + hit_base * (hit_metal * 0.65));
     radiance += weight * bounce_alb * (sun + lamps + bounced);
     if (emissive_cap > 0.0) {

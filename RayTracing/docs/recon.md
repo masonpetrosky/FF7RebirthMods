@@ -1492,3 +1492,67 @@ and leave narrow specular highlights and surface detail on metal. Check the floo
   brightness adjustment warranted from these different poses. Test a visibility-aware
   bounce at the hit on complementary squares before changing the shipped path. The
   installed build remains 74c8a71.
+
+## Glossy light inside moving geometry (session 121)
+
+Keep moving occluders between a reflected hit and the sun, local lights and indirect light.
+Compare both assignments of a checkerboard in cut 20, plus continuous footage against session 120.
+Require a reduction of the broad bright areas on both bracelet and belt, with detail and narrow
+highlights left on metal and no black patches on the floor. Preserve the face correction and
+check open-air and room reference captures for a wider loss of specular energy. Check the pulses
+separately on consecutive frames. Reject attempts that dim all reflections or discard open sky.
+
+Replays in `../captures/2026-12-13-moving-reflections/`, using the same Chapter 12 save and
+`../tools/cabin_motion.py` as above. The `glossy` arm runs two ordinary samples, puts the
+old lighting on even then odd squares (pt_debug bits 21 and 22), then everywhere, then
+restores normal light. Each sample has four frames. Use only the interiors of the 128-pixel
+squares at 4K for the split measurements to limit mixing through Ray Reconstruction.
+
+- `hit-split` let moving objects block direct light and traced one cosine ray up to 8 m
+  from a glossy ray's moving hit. A moving surface blocking the static probe field gives
+  back the light it reflects, estimated by its diffuse albedo times the field there. A
+  closer static surface is already in the field. This removed the wide highlights but
+  also left black patches in the worn paint. The `materials` flight temporarily showed
+  roughness and metal content and tested easing into the rough path's probe estimate.
+  That path reuses diffuse samples on one side of the glossy queue's roughness cutoff.
+- `blend` kept the check for metals and tapered its probability for dielectrics over the
+  last 0.20 of roughness before each quality level's cutoff. One probe lookup either way.
+  The floor [2352,2587) by [1800,2150) at the repeat step went from 0.41 nits at p5 in
+  `hit-split` to 2.13 (`terms` from session 120 measured 2.45). The chipped areas again
+  have detail. Wrist p99 on old vs new squares was 174 vs 49 nits and 195 vs 52 with
+  assignments swapped. The belt measured 181 vs 39 and 218 vs 93. These are moving
+  regions at +3.88 and +4.36 s, with different pixels in each set. Reject this variant.
+  At full resolution its ordinary replay (`confirm`) showed a ragged dark fringe and
+  little engraving. Count pixels below 1 nit beside the wrist at [2572,2728) by
+  [1920,2092), +3.28 to +3.73 s. The median was 1,738 against 104 in the game's
+  lighting and zero in the previous build. The rest of the aisle had looked fine.
+- The earlier view of Barret omits character diffuse samples that hit moving geometry
+  on even squares (bit 23). At the pulse in `blend` frame 41 (+1.458 s), inside squares
+  excluding a 16-pixel margin, 52 sites rose on even squares vs 2,688 on odd. With a
+  fixed 5% of sky in place of those samples (`materials` frame 41), 114 vs 2,646.
+  Omitting these hits also darkens the cabin sharply. Inspect moving-hit radiance and
+  geometry at the pulse before attributing it to a specific surface or light.
+- `soft` blends the blocked and open estimates according to roughness, retaining
+  moving shadows on all moving hits. Metals use the high quality transition on every
+  preset. In the pullback (+3.28 to +4.17 s), the wrist region's median count over
+  100 nits fell from 10,964 to 344 (game 366), the belt's from 2,750 to 0 (game 0).
+  Their p99s were 82 and 50 nits, down from 225 and 251. Zero sub-nit pixels at the
+  edge in the median frame. The engraving shows at +3.43 s and softens as the camera
+  moves. At +3.538 s the same lower band and buckle patches as session 120 were still
+  brighter than the game, 17.44 and 58.48 nits. The short flashes persist on Barret
+  at +1.478 and +1.541 s (frames 39 and 41). No change to the normal diffuse path.
+- `soft-split` gave mixed results by square. At +4.08 s even static, the belt p99
+  was 11 on static squares and 195 on the others. At +4.57 s odd static it was 254
+  and 81. The buckle passes between squares and carries light over the boundaries.
+  Don't take p99s of different parts of a moving object as a paired measurement.
+  Inspect the same part in the uninterrupted films too. At +4.12 s and +4.62 s,
+  looking along the buckle's bottom edge at Y 2062–2084, p90 in 10-pixel-wide
+  strips on the metal is about 60–70 nits in `soft` and 270–310 in session 120's
+  `pt`. Mixed squares in the same positions can show intermediate values.
+- Offline 4K Ray Reconstruction, `out/s121-control` (pt_debug 6291456) and
+  `out/s121-soft` (default), both with the same hybrid comparison. Median character
+  metal relative to the game, old to new, was 0.686 to 0.681 in The Hold, 0.699 to
+  0.686 with motion, 0.242 to 0.242 on deck, 0.885 to 0.883 in Kalm and 1.579 to
+  1.578 in the market. No pixels over the 5x firefly threshold in either run.
+  Glossy tile pulsing at p90 moved by at most 0.02 percentage points. These check
+  for new regressions only. The existing gaps against the game remain.

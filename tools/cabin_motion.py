@@ -1,6 +1,6 @@
 """Chapter 12 cut 20. Report short bright pulses and the area of bright metal in 4K HDR captures.
 
-With the shared analysis Python, run tools/cabin_motion.py FOLDER [--replay pt|game|terms|dark].
+With the shared analysis Python, run tools/cabin_motion.py FOLDER [--replay pt|game|terms|dark|glossy].
 See RayTracing/docs/recon.md for the controls and the limits of the measurement.
 """
 
@@ -23,6 +23,7 @@ EARLY = (1536, 432, 2640, 1296)
 LATE = (2496, 984, 3840, 2160)
 TEST = (2352, 1020, 3840, 2160)
 SWITCHES = {"base": 0, "repeat": 0, "nobounce": 64, "diffuse": 4, "jewels": 0}
+GLOSSY = {"base": 0, "repeat": 0, "even_static": 1 << 21, "odd_static": 1 << 22, "static": 3 << 21, "jewels": 0}
 
 
 def sequence(arm):
@@ -30,7 +31,12 @@ def sequence(arm):
         return ",".join(f"{key}={value}" for key, value in zip(("x0", "y0", "x1", "y1"), box, strict=True))
 
     steps = [f"cabin:66:3:every={3 if arm == 'game' else 1},{crop(EARLY)}"]
-    if arm in ("terms", "dark"):
+    if arm == "glossy":
+        steps[0] += f",pt_debug={1 << 23}"
+        steps.extend(
+            f"{name}:4:{24 if name == 'base' else 14}:{crop(TEST)},pt_debug={bits}" for name, bits in GLOSSY.items()
+        )
+    elif arm in ("terms", "dark"):
         steps.extend(f"{name}:4:16:{crop(TEST)},pt_debug={bits}" for name, bits in SWITCHES.items())
     else:
         steps.append(f"jewels:46:4:every={5 if arm == 'game' else 2},{crop(LATE)}")
@@ -118,7 +124,8 @@ def measure(folder):
     index, start = location
     shot = log.split(cabin.CUT)[index]
     tests = (folder / "base.json").exists()
-    names = list(SWITCHES) if tests else ["jewels"]
+    switches = GLOSSY if (folder / "even_static.json").exists() else SWITCHES
+    names = list(switches) if tests else ["jewels"]
     if check_place.CRASH in log or any(
         f"Frame capture step written: {name} (" not in shot for name in ["cabin", *names]
     ):
@@ -131,6 +138,13 @@ def measure(folder):
         if keep.sum() < 4:
             raise ValueError("Insufficient frames during the pullback")
         print(f"{name}  cut +{times[keep].min():.3f} to {times[keep].max():.3f}s")
+        # A dark fringe can follow the bracelet even when the rest of the aisle looks right.
+        # Stop before the wrist covers the patch. Coordinates in the 4K display frame.
+        near_wrist = (times >= 3.28) & (times < 3.73)
+        if near_wrist.any():
+            x, y = 2572 - box[0], 1920 - box[1]
+            patch = nits(raw[near_wrist, y : y + 172, x : x + 156])
+            print(f"  beside wrist   {np.median((patch < 1).sum(axis=(1, 2))):.0f} pixels below 1 nit")
         # Broad moving regions. Skin and cloth also enter these boxes. This counts highlights,
         # not the median of the metal itself.
         for label, region in (("wrist", (2496, 1866, 2982, 2160)), ("belt", (3300, 1926, 3834, 2139))):
@@ -139,12 +153,24 @@ def measure(folder):
             peak = np.median(np.percentile(levels, 99, axis=(1, 2)))
             area = np.median((levels > 100).sum(axis=(1, 2)))
             print(f"  {label}   99th percentile {peak:.1f} nits   {area:.0f} pixels over 100 nits")
+            if name in ("even_static", "odd_static"):
+                # The same object can move across a boundary with its lighting history.
+                # Check against the uninterrupted replays at the same poses as well.
+                x, y, right, bottom = region
+                yy, xx = np.mgrid[y:bottom, x:right]
+                inside = (abs(xx % 128 - 64) < 44) & (abs(yy % 128 - 64) < 44)
+                old = ((xx // 128 + yy // 128) % 2) == int(name == "odd_static")
+                for title, select in (("static", old), ("moving", ~old)):
+                    values = levels[:, inside & select]
+                    print(
+                        f"    {title}  p99 {np.percentile(values, 99):.1f}  above 100 nits {100 * np.mean(values > 100):.2f}%"
+                    )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
-    parser.add_argument("--replay", choices=("game", "pt", "terms", "dark"))
+    parser.add_argument("--replay", choices=("game", "pt", "terms", "dark", "glossy"))
     args = parser.parse_args()
     folder = args.folder.resolve()
     if arm := args.replay:

@@ -17,6 +17,10 @@
 #include "game_surface.hlsli"
 #include "ggx.hlsli"
 
+float GlossyCut(uint quality) {
+  return quality == 0u ? 0.20 : quality == 1u ? 0.35 : 0.45;
+}
+
 // A frame's specular sample for Ray Reconstruction is the ray's light times the ray's weight over the weights' mean:
 // the frames' mean is then the lobe's weighted mean, which the composite's factor (that mean of the weights, by the
 // game's own fit, times the multiple-scattering term) turns into the specular light. Until stage 7 item 5 the sample
@@ -198,8 +202,7 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
     kind = is_char_model ? 2u : DynamicSurfaceKind(s.surface);
     is_metal = model != kGameHair && model != 0u && !is_skin && metallic >= 0.99;
     need_diff = !is_metal;
-    const float glossy_cut = quality == 0u ? 0.20 : quality == 1u ? 0.35 : 0.45;
-    need_spec = model != kGameHair && model != 0u && !is_skin && (metallic >= 0.10 || roughness < glossy_cut);
+    need_spec = model != kGameHair && model != 0u && !is_skin && (metallic >= 0.10 || roughness < GlossyCut(quality));
     reuse_rough_spec = !need_spec && model != kGameHair && model != 0u;
     if (reuse_rough_spec) f0 = GameF0(GBufferA.Load(int3(pixel, 0)).a, metallic, model, 0.7).x;
   }
@@ -397,6 +400,13 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   float3 ray_origin = OpenRayOrigin(s, start_checked);
   const float emissive_cap = PathEmissiveCap(emissive_on, model, emissive_code, alpha, is_char);
   const uint s_rays = (is_char && (metallic >= 0.20 || roughness < 0.35)) ? 2u : 1u;
+  const uint old_squares = (samples_pitch >> 23) & 3u;
+  const bool static_only = (old_squares & (1u << GlowSquare(id, rect_size))) != 0;
+  // Ease broad lobes into the probe estimate used by rough reflections. Otherwise worn
+  // paint switches light abruptly at the queue boundary. Metals always have their own
+  // rays, so use the high-quality transition for them on every preset.
+  const float cut = GlossyCut(metallic >= 0.10 ? 2u : (rays_and_frame >> 4) & 3u);
+  const float check_share = 1.0 - smoothstep(cut - 0.20, cut, roughness);
 
   float3 sum_rgb = 0;
   float sum_w = 0;
@@ -417,7 +427,8 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
           float first_t = -1.0;
           float3 s_rad = 0;
           [loop] for (uint attempt = 0u; attempt < 2u; ++attempt) {
-            s_rad = GatherRayDirectSpec(ray_origin, l, sky, state, first_t, trace_mask, !sky_to_composite, emissive_cap);
+            s_rad = GatherRayDirectSpec(ray_origin, l, sky, state, first_t, trace_mask, !sky_to_composite, emissive_cap,
+                                        static_only, check_share);
             float3 open_origin;
             if (start_checked || !SeenThroughSuspect(s, ray_origin, l, first_t)) break;
             start_checked = true;
@@ -519,7 +530,8 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   // Tests: pt_debug 1 and 8 keep the old reach on even and odd squares respectively, 9 everywhere.
   const uint short_reach = (test_bits & 1u) | ((test_bits >> 2) & 2u);
   const bool old = (short_reach & (1u << GlowSquare(id, rect_size))) != 0;
-  const float dynamic_reach = !old && (trace_mask & kDynamic) != 0 ? 800.0 : 0.0;
+  const float dynamic_reach = !old && (trace_mask & kDynamic) != 0 ? kMovingReach : 0.0;
+  const bool omit_moving = (samples_pitch & 0x2000000u) != 0 && GlowSquare(id, rect_size) == 0;
   const bool glow_here = GlowLightsAt(id, rect_size) &&
                          (char_off == 0u || (char_off != 3u && GlowSquare(id, rect_size) != char_off - 1u));
   [loop] for (uint r = 0u; r < d_rays; ++r) {
@@ -528,7 +540,8 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
                                  : RayDirectionStratified(s, pixel, frame, r, d_rays);
     const float3 rad = GatherRaySharcFast(ray_origin, direction, sky, state, first_t, trace_mask, true, diff_em_cap,
                                           false, 100.0, dynamic_reach);
-    diff_rad += rad - (glow_here ? g_first_glow : 0);  // (stage 7 item 6: the glow lights' light below in its place)
+    if (!omit_moving || !g_first_dynamic)
+      diff_rad += rad - (glow_here ? g_first_glow : 0);  // the glow lights' light below in its place
     open_sum += (first_t < 0.0 || first_t > kFloorOcclusion) ? 1.0 : 0.0;
     if (r == 0u) diff_first_t = first_t;
   }
