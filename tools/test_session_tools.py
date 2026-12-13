@@ -105,6 +105,38 @@ def test_cabin_cut():
     assert find(lines[1:]) == (7, 0.86)
 
 
+def test_cabin_trial():
+    import cabin_trial as trial
+    import numpy as np
+
+    source = (trial.ROOT / "RayTracing/src/path_indirect.hlsl").read_text(encoding="utf-8")
+    cases = json.loads((trial.ROOT / "tools/cabin_trial.json").read_text())
+    generated = trial.shader(source, cases, 3)
+    assert generated.count(trial.ANCHOR) == 1 and "^ 3u" in generated and "trial == 3u" in generated
+    try:
+        trial.shader(source.replace(trial.ANCHOR, ""), cases, 0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("A stale trial template must fail before building")
+
+    frames = np.zeros((3, 432, 552), np.float32)
+    whole, torso, sites = trial.scores(frames, 0)
+    with contextlib.redirect_stdout(io.StringIO()) as output:
+        trial.report({"cases": cases, "rotation": 0}, np.arange(3), whole, torso, sites, np.array([0]))
+    assert "Inconclusive" in output.getvalue()
+    frames[1] = 1
+    _, torso, sites = trial.scores(frames, 0)
+    assert np.all(sites > 0) and np.array_equal(torso[0], sites)
+    frames[1] = 0
+    # (2208, 864) is the centre of an odd-row, even-column square. Exclude the nearby edge.
+    frames[1, 216, 336] = 1
+    frames[1, 216, 320] = 1
+    for rotation in range(4):
+        _, torso, _ = trial.scores(frames, rotation)
+        assert torso.sum() == 1 and torso[0, 2 ^ rotation] == 1
+
+
 def test_steam_launches():
     launches = game.steam_launches("\n".join(QUICK + SLOW_HELD + SLOW_DONE))
     assert [launch["action"] for launch in launches] == ["107", "108"], launches
@@ -547,6 +579,7 @@ def main():
     try:
         test_world_clock()
         test_cabin_cut()
+        test_cabin_trial()
         test_steam_launches()
         test_place(root)
         test_replay_settings(root)

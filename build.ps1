@@ -5,7 +5,7 @@
 [CmdletBinding(PositionalBinding = $false)]
 param([Parameter(Position = 0, ValueFromRemainingArguments = $true)][string[]]$Target = @(),
       [ValidateSet('Release', 'Debug', 'RelWithDebInfo', 'MinSizeRel')][string]$Config = 'Release',
-      [string]$Log = '')
+      [string]$Log = '', [switch]$CabinTrial)
 $ErrorActionPreference = 'Stop'
 
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -19,13 +19,19 @@ Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-ar
 
 Push-Location $PSScriptRoot
 try {
+  $tree = 'build'
+  $options = @()
+  if ($CabinTrial) {
+    $tree = 'build/cabin-trial'
+    $options = @('-DFF7RT_CABIN_TRIAL=ON')
+  }
   if ($Log) {
     $logDir = Split-Path -Parent $Log
     if ($logDir -and -not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
     $failed = $false
-    cmake -S . -B build -G Ninja "-DCMAKE_BUILD_TYPE=$Config" *> $Log
+    cmake -S . -B $tree -G Ninja @options "-DCMAKE_BUILD_TYPE=$Config" *> $Log
     if ($LASTEXITCODE) { $failed = $true } else {
-      if ($Target) { cmake --build build --target @Target *>> $Log } else { cmake --build build *>> $Log }
+      if ($Target) { cmake --build $tree --target @Target *>> $Log } else { cmake --build $tree *>> $Log }
       if ($LASTEXITCODE) { $failed = $true }
     }
     Select-String -Path $Log -Pattern ' error |error:|FAILED:|fatal error' |
@@ -34,11 +40,11 @@ try {
     'build ok'
     return
   }
-  cmake -S . -B build -G Ninja "-DCMAKE_BUILD_TYPE=$Config"
+  cmake -S . -B $tree -G Ninja @options "-DCMAKE_BUILD_TYPE=$Config"
   if ($LASTEXITCODE) { throw 'CMake configure failed.' }
-  if ($Target) { cmake --build build --target @Target } else { cmake --build build }
+  if ($Target) { cmake --build $tree --target @Target } else { cmake --build $tree }
   if ($LASTEXITCODE) { throw 'Build failed.' }
-  Get-ChildItem build\*\*.addon64
+  Get-ChildItem "$tree\*\*.addon64"
 } finally {
   Pop-Location
 }

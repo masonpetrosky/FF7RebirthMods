@@ -1640,3 +1640,19 @@ holds the diagnostic flights. Controls are session 120's `game2` and 121's `soft
   threshold. Glossy tile pulsing at p90 moved up to 0.05 percentage points,
   skin jitter at p90 up to 0.26 points. The replay uses the game's direct light.
   It checks the indirect change. The cabin flights exercise the fill light rule.
+
+## Screening the cabin lining in one flight (session 123)
+
+Use `../tools/cabin_trial.py` with `../tools/cabin_trial.json` (see `../tools/README.md`).
+The question is whether a fallback for the last unresolved hits can remove the flash
+without changing measured materials. Require a flash in the control, swap the assignments,
+then verify a candidate on full frames for both brightness and flicker. This is a screen
+only. The tool reproduces all eight full-crop counts above for `components2` frames 36
+and 38. Its tighter torso counts exclude a different number of sites per assignment.
+
+In `../captures/2026-12-13-cabin-trials/run1`, +1.501 s, the current estimate had
+515 of 4,452 torso sites rise. None rose on the other three sets in that frame. The
+first candidate keeps the learned estimate when available, using 0.055 only in place
+of the remaining 0.35. The others substitute 0.055 or zero on all unmeasured hits.
+`run2` exchanges the first candidate and control (rotation 1). Inspect both recordings
+before any change to the renderer. A fixed value may be too dark elsewhere.

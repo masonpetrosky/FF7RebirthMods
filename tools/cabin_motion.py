@@ -22,6 +22,7 @@ LEAD_IN = (3.82, 2.50, 2.50, 2.00, 3.67, 5.35)
 EARLY = (1536, 432, 2640, 1296)
 LATE = (2496, 984, 3840, 2160)
 TEST = (2352, 1020, 3840, 2160)
+TORSO = (slice(132, 400), slice(215, 397))  # half-size EARLY crop
 SWITCHES = {"base": 0, "repeat": 0, "nobounce": 64, "diffuse": 4, "jewels": 0}
 GLOSSY = {"base": 0, "repeat": 0, "even_static": 1 << 21, "odd_static": 1 << 22, "static": 3 << 21, "jewels": 0}
 
@@ -132,24 +133,34 @@ def cabin_skin(raw, times):
             print(f"  {label:12s} {light:6.2f} nits   blue/red {ratio:.2f}")
 
 
+def small_nits(raw):
+    return np.stack([cv2.blur(nits(v[::2, ::2]), (5, 5)) for v in raw])
+
+
+def pulse_sites(small, gap, search, threshold):
+    # Both neighbours must be dimmer throughout the search area. Each site spans two display pixels.
+    kernel = np.ones((search * gap + 1,) * 2, np.uint8)
+    near = np.stack([cv2.dilate(v, kernel) for v in small])
+    bracket = np.maximum(near[: -2 * gap], near[2 * gap :])
+    return small[gap:-gap] - bracket > np.maximum(threshold, threshold * bracket)
+
+
+def torso_frames(times):
+    return np.flatnonzero((times[1:-1] > 0.75) & (times[1:-1] < 1.90))
+
+
 def pulses(raw, times):
-    # Let an edge move up to 12 display pixels per sample. Count a rise only if both
-    # neighbours are dimmer throughout that search area. Inspect the winning frame by eye.
-    small = np.stack([cv2.blur(nits(v[::2, ::2]), (5, 5)) for v in raw])
+    small = small_nits(raw)
     for gap in (1, 2, 3, 4):
-        kernel = np.ones((12 * gap + 1,) * 2, np.uint8)
-        near = np.stack([cv2.dilate(v, kernel) for v in small])
-        bracket = np.maximum(near[: -2 * gap], near[2 * gap :])
-        rise = small[gap:-gap] - bracket
-        bright = rise > np.maximum(0.5, 0.5 * bracket)
+        bright = pulse_sites(small, gap, search=12, threshold=0.5)
         area = bright.sum(axis=(1, 2))
         i = int(area.argmax()) + gap
         print(f"±{gap} samples  peak {area.max():5d} sites  frame {i:2d}  cut +{times[i]:.3f}s")
         if gap == 1:
             # Barret's torso during the pullback, excluding the initial cut and later camera motion.
-            keep = np.flatnonzero((times[1:-1] > 0.75) & (times[1:-1] < 1.90))
+            keep = torso_frames(times)
             if len(keep):
-                torso = bright[keep, 132:400, 215:397].sum(axis=(1, 2))
+                torso = bright[(keep, *TORSO)].sum(axis=(1, 2))
                 j = keep[torso.argmax()] + 1
                 print(f"  torso peak {torso.max():5d} sites  frame {j:2d}  cut +{times[j]:.3f}s")
                 # A lower peak can still mean several smaller flashes. Check the individual frames too.
@@ -157,7 +168,7 @@ def pulses(raw, times):
                 print(f"  torso total {torso.sum()} over {len(keep)} frames, above 100 sites on {peaks}")
 
 
-def measure(folder):
+def open_shot(folder):
     log = (folder / "ReShade.log").read_text(encoding="utf-8")
     location = cabin.find_shot(log, LEAD_IN)
     if not location:
@@ -171,6 +182,11 @@ def measure(folder):
         f"Frame capture step written: {name} (" not in shot for name in ["cabin", *names]
     ):
         raise ValueError("Capture missing, interrupted or crossed a camera cut")
+    return start, tests, names
+
+
+def measure(folder):
+    start, tests, names = open_shot(folder)
     early, early_times = read(folder, "cabin", EARLY, 66, start)
     pulses(early, early_times)
     if not tests:
@@ -211,25 +227,28 @@ def measure(folder):
                     )
 
 
+def replay(folder, arm):
+    save = cabin.ROOT / "build/test_saves/ch12_bronco_start.sav"
+    if not save.is_file() or installed_ini.value(installed_ini.RAY_TRACING, "CaptureKey") != "220":
+        raise ValueError("Expected the Chapter 12 test save and CaptureKey=220")
+    settings = {"DumpFolder": str(folder), "CaptureSequence": sequence(arm), "LogSeconds": "1"}
+    if arm == "game":
+        settings.update(Capture="0", Enabled="0")
+    else:
+        settings.update(Capture="1", Enabled="1", PathTraced="1", ProbesLamps="0" if arm == "dark" else "1")
+        if arm in ("terms", "dark"):
+            settings["LampLog"] = "1"
+    return check_place.replay(folder, save, lambda started: watch(started, arm == "game"), settings)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--replay", choices=("game", "pt", "terms", "dark", "glossy"))
     args = parser.parse_args()
     folder = args.folder.resolve()
-    if arm := args.replay:
-        save = cabin.ROOT / "build/test_saves/ch12_bronco_start.sav"
-        if not save.is_file() or installed_ini.value(installed_ini.RAY_TRACING, "CaptureKey") != "220":
-            parser.error("Expected the Chapter 12 test save and CaptureKey=220")
-        settings = {"DumpFolder": str(folder), "CaptureSequence": sequence(arm), "LogSeconds": "1"}
-        if arm == "game":
-            settings.update(Capture="0", Enabled="0")
-        else:
-            settings.update(Capture="1", Enabled="1", PathTraced="1", ProbesLamps="0" if arm == "dark" else "1")
-            if arm in ("terms", "dark"):
-                settings["LampLog"] = "1"
-        if not check_place.replay(folder, save, lambda started: watch(started, arm == "game"), settings):
-            return 1
+    if args.replay and not replay(folder, args.replay):
+        return 1
     measure(folder)
     return 0
 

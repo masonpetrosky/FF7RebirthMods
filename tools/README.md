@@ -7,6 +7,28 @@
 - `tools/test_load_trace.py` — Automated load/unload/INI-migration/coexistence contract suite driven by `tools/load_trace.cpp` + `tools/load_trace_reshade.cpp`.
 - `tools/fetch_dlss_sdk.ps1` / `tools/fetch_dxc.ps1` — Fetch git-ignored NVIDIA DLSS SDK headers and pinned DXC release into `third_party/`.
 
+## Cabin lighting trials
+
+Use the shared analysis Python. For a change to the temporary colour of an unseen moving hit,
+run `tools/cabin_trial.py captures/<fresh-folder> --replay tools/cabin_trial.json`. Each JSON
+entry names a candidate and gives a local HLSL float3 expression for reflectance. Keep three
+entries in order. The current shader in the working tree is the control. One flight includes
+all four. This is a development build in `build/cabin-trial` (`build.ps1 -CabinTrial`). Only
+its character diffuse shader uses the generated source. The runner backs up the installed
+add-on, swaps in the trial using `route_ab`, closes the game and checks restoration. Keep
+the run folder until restoration finishes. It holds the plan, generated shader, binary and film.
+To repeat the measurement, omit `--replay` and the plan.
+
+Use the 3840×2160 Chapter 12 opening. Each 2×2 block of 64-pixel squares holds the control
+and three candidates in reading order. The tool measures the inner 42 display pixels on each
+axis, where upscaling mixes less across boundaries. It counts a rise of over 40% and 0.4 nit
+above both neighbours within an 8-pixel search. Check the affected fraction per variant
+because the torso box covers unequal numbers of sites. Ten sites is a screening threshold.
+If the control does not flash, repeat. Swap assignments with `--rotate 3` in a fresh folder
+(XOR the square index with 1, 2 or 3). The squares cover different pixels and share history
+through reconstruction. Confirm a promising change on uninterrupted full frames using
+`cabin_motion.py`. This tool cannot screen arbitrary geometry, timing or scene-wide changes.
+
 ## In-Game Performance, Noise & Visual Sessions
 - `tools/game.py` — `start` (through Steam, loads the newest save, waits for the world; `--settle 45` before a film: the game streams from the drive for half a minute after a load; waits up to `--launch-timeout` while Steam's own log shows the launch under way, an update first), `close` (only a game it started, by its process or by Steam's log of a launch it asked for; exit code 3 when Windows recorded the exit as a crash), `status`. Never sends Esc. `start` keeps a copy of every save file in `build/saves_kept` and `close`, once it has closed its game, puts back any a session wrote or made (the session's own kept there as `session-<name>`): the user's slots and Continue stay theirs. `start --save FILE` brings a place's save (`build/test_saves`) in as a free slot from 28 for the session, which Continue loads; `close --put-back` puts the saves back when the session's game crashed (the game already ended).
 - `tools/check_cabin.py FOLDER --replay` compares short and extended character rays in the Chapter 12 cabin and checks the river cliff. `tools/cabin_motion.py FOLDER --replay pt` records the pullback, locates brief flashes and measures skin colour, brightness and highlights. Choose `game` for game lighting, `terms` to isolate reflection terms or `dark` to repeat without local lamps. The `glossy` replay omits moving hits from character diffuse rays on even squares during the first shot of Barret, then compares glossy lighting with and without moving blockers on alternating squares of the same frames. Both tools use the shared analysis Python and a fresh folder per flight. Omit `--replay` and its arguments to measure saved captures.

@@ -12,6 +12,7 @@ Ray-traced and path-traced lighting for FINAL FANTASY VII REBIRTH (`docs/commit-
 ## Build & Verification
 - `.\build.ps1 -Log build\compile.log [-Target <name>...]` builds the add-on and offline tests (or specific target(s)) with Ninja into `build\`.
 - **Fast iteration (use while developing):**
+  - For the cabin lining's unseen materials, screen three estimates and the current shader in one flight with `../tools/cabin_trial.py` (see `../tools/README.md`). Rotate squares, then confirm the best on uninterrupted frames. Run the full gate once on the final source before committing.
   - `bash tools/run_perf_tests.sh` (~15 s): static DXIL check (`check_shaders.py --fail-on-f64`) + serial offline GPU timings.
   - `bash tools/run_tests.sh --only <name[,name...]> [--gbv]` (Git Bash): run just the relevant test(s); `--list` prints all names.
   - `python tools/verify_pt_offline.py --dir <folder>` (see `docs/rr-offline.md`; `sh tools/rr_offline.sh <folder> <scene>` writes the folder): offline Path Tracing + DLSS-RR quality gates (`build/rr_verify.exe` across `8760`, `8760_move`, `9367`, `8775`, `7739`).

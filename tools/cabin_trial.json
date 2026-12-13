@@ -1,0 +1,5 @@
+{
+  "missing_only": "known.w > 0 ? known.rgb / known.w : 0.055",
+  "fixed": "0.055",
+  "no_unknown": "0.0"
+}

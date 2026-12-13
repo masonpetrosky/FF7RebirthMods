@@ -67,11 +67,17 @@ function(shader symbol file profile entry)
     list(APPEND defines -D ${define})
   endforeach()
   get_filename_component(src_abs "${CMAKE_CURRENT_SOURCE_DIR}/src/${file}" ABSOLUTE)
+  if(FF7RT_CABIN_TRIAL AND symbol STREQUAL "kPathIndirectChar")
+    if(NOT CMAKE_BINARY_DIR STREQUAL "${CMAKE_SOURCE_DIR}/build/cabin-trial")
+      message(FATAL_ERROR "Cabin trials require the separate build/cabin-trial tree")
+    endif()
+    set(src_abs "${CMAKE_BINARY_DIR}/trial.hlsl")
+  endif()
   collect_hlsl_deps("${src_abs}" shader_deps)
   add_custom_command(
     OUTPUT ${header}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
-    COMMAND ${DXC_EXE} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -I ${CMAKE_CURRENT_SOURCE_DIR}/src ${defines} -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
+    COMMAND ${DXC_EXE} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -I ${CMAKE_CURRENT_SOURCE_DIR}/src ${defines} -Vn ${symbol} -Fh ${header} ${src_abs}
     DEPENDS ${src_abs} ${shader_deps}
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
