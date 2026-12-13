@@ -1136,3 +1136,24 @@ the repeat look (step 6) at 1 s, three runs an arm by turns:
   the rails stay (brighter for the first 0.5 s). A slot held once it has a floor: 7.4% / 4.7% against 7.8% / 5.8%,
   so the floor no longer carries it; a slot's memory of 48 or 16 frames 10.4% / 10.6% (it follows the view's mix).
   The game's reflections in place of ours 6.6% / 5.6% against 9.8% / 5.9%; eight rays a pixel 8.1% / 4.7%.
+- **What is left is not one term (a702cb8, batches BE-BG, three or four runs an arm).** The bounce cache off
+  8.9% / 6.2% against 8.6% / 5.6%; the glow lights off 6.9% / 4.4%, the drop in the tiles still darker at 1 s
+  (2.7% against 4.7%: light that still comes in); the glow lights off with the game's reflections 6.1% / 5.5%
+  against 8.0% / 5.9%, eight rays a pixel with those no further. Our lamps' direct light left out made it worse
+  (9.8% / 8.6% against 9.2% / 6.5%: the indirect light, the noisiest, a larger share), and with everything above
+  8.6% / 7.0%. The repeat look's tiles off are mostly darker at 1 s in every arm (4-6%): Ray Reconstruction's
+  history from the turn runs dark and fills over 1-2 s, where our input alone (its history anew each frame) holds
+  all but 2-3% of the tiles within 10%.
+- **Ray Reconstruction settles our input at once; our input still learns the place (batches BH-BJ, three runs an
+  arm).** A cap on a pixel's diffuse light at 4x or 2x the bake's: 9.5% / 5.4% and 9.0% / 5.2% against 7.8% /
+  5.5% (fewer tiles off at 0.1 s, more at 2-3 s): no spikes to blame. Its history anew at each turn's end 5.8% /
+  4.8% against 8.0% / 5.2%, our input alone (its history anew every frame) 1.0% / 0.5%. The camera still 6 s and
+  its history anew (the test key F20 on an empty hold step, `:5+131/0.05`): 5.9% at 0.1 s, 0.6% at 1 s, as
+  without. Anew 0.25 s after a turn's camera stops: 6.5% at 1 s against 8.2%. Offline (the bar, four rays, one
+  frame's jitter held, `rr_frames --frames 320` over 64 frames of our input) from a reset 2.0% at frame 8 and
+  0.5% at 32, twice the samples a frame halving it. So no correlation in our settled noise holds it (RTXDI's
+  ReSTIR PT answer for Ray Reconstruction, a pixel's swap to its unresampled sample by how long it kept one,
+  with firefly replacement and a history cap by duplication, its sample's `ApplyDLSSRRPreset`, is for that); what
+  it averages after a turn is our input learning the place over its first second (our input alone by half-second
+  windows, the first look: 5% off at 0.5 s, 3% at 1 s). Unseen: the user on the installed build, "I don't see
+  any" (2026-12-12).

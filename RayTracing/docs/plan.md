@@ -871,6 +871,16 @@ eight rays a pixel 8.1% / 4.7% (three runs each; a run's spread about 2 points).
 running mean of 32 that every pixel reading a cell shares) and our reflections' bright edges after a turn (the
 counter's rim, the rails: brighter for 0.5 s, then settled).
 
+*Our noise after a turn, closed (session 112).* Ray Reconstruction settles our input at once: with the camera
+still and its history anew it is back within 0.6% of the still tiles at 1 s (offline from a reset 0.5% at frame
+32), so the correlated noise its guide warns of is not what lingers (RTXDI's answer to that, a pixel's swap to
+its unresampled sample by its stagnancy, would not touch it). What it averages after a turn is our input still
+learning the place over its first second: its history anew 0.25 s after the camera stops leaves 6.5% at 1 s
+against 8.2%, and our input alone, by half-second windows, is 5% off at 0.5 s and 3% at 1 s. A cap on a pixel's
+diffuse light at 2-4x the bake's did not help (9.0-9.5% against 7.8%). The brief stops short of its numbers (the
+first look 8.0% at 1 s, the repeat look 5.2%) because what is left is not seen: the bar's mural and shelves
+10-20% under for under a second, and the user, on the installed build: "I don't see any" (2026-12-12).
+
 **Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK. Before it: the
 lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each
 frame, where build 46 leaves it in system memory (session 80: a crowd of lamps 3 ms slower there).
