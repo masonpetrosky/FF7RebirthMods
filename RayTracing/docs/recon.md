@@ -1210,3 +1210,23 @@ The first places played past the ship (the tests' save, slot 27, through Chapter
   ours and take the sky. The ship's sea reflects only sky, so it never showed.
 - **The canyon's frames:** 1,505 in 27 s on the river, median 17.75 ms, no spike; our scene fit every frame; our GPU
   work 7.1 ms a present, 5.2 of it the path-traced light at the pixels (the ship's hall 7.6 with four rays).
+
+## When two lists offer the same Size (2026-12-13, session 116)
+
+A request can wait for its group for a thousand presents while each list that offers it runs promptly. The age in
+the Chapter 12 trail measures that wait. It cannot tell us how long a particular list waited for submission.
+
+- **Reproduction on Kalm's captured tables** (`manager_test`, late Size). Record group 12's B sizing pass twice.
+  Hold one list while the other finishes B, the 32-present quarantine passes, and cuts D and A replace it. A status
+  word means done only while it holds B's ticket. Once reused, the delayed list ran B again and changed 6,635 bytes
+  in the work buffer. This gives a writer that can change sizes. The old crash report cannot establish that it did.
+- **Recycling** (`capture_manager.cpp`, `Retirement`). After the normal quarantine, hold a range or word if a pending
+  record was made during its lifetime. Reset or destruction releases an unsubmitted record, fence completion a
+  submitted one. The old timeout freed a list's upload slot after 600 presents even though the game could still
+  submit it. The test now waits a further 601 presents, checks the survey comes back, requires the entire work
+  buffer unchanged, verifies A against the reference and checks the work allocation returns to its starting size.
+- **Completion order.** Read a queue's fence once per present. If it advances during a scan by slot number, sampling
+  it per slot can put an "already done" record in the ready set without the earlier one with the decode counters.
+- **In game.** `Capture` counts records still pending at 32 presents once each. `../tools/check_place.py` checks this
+  count and both decode counters through loading and play. Ordinary stale meshlets from streaming still get recut.
+  An old request alone is no evidence of a delayed list.

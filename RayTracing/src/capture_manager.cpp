@@ -33,6 +33,12 @@ using namespace internal;
 // ---------------------------------------------------------------------------------------------------------------
 // Allocator and status words
 
+bool Manager::Impl::Retirement::CanReuse(uint64_t taken, uint64_t freed) const {
+  if (frame - freed < kQuarantineFrames) return false;
+  const auto it = std::lower_bound(pending.begin(), pending.end(), taken);
+  return it == pending.end() || *it > freed;
+}
+
 bool Manager::Impl::Allocator::Allocate(uint32_t bytes, Range* range) {
   const uint32_t aligned = (bytes + 255) & ~255u;
   if (aligned < bytes) return false;
@@ -42,7 +48,7 @@ bool Manager::Impl::Allocator::Allocate(uint32_t bytes, Range* range) {
   }
   for (auto it = free_.begin(); it != free_.end(); ++it) {
     if (it->bytes < aligned) continue;
-    *range = Range{it->offset, aligned};
+    *range = Range{it->offset, aligned, frame_};
     it->offset += aligned;
     it->bytes -= aligned;
     if (it->bytes == 0) free_.erase(it);
@@ -75,11 +81,13 @@ void Manager::Impl::Allocator::FreeNow(const Range& range) {
   if (range.bytes != 0) Insert(range);
 }
 
-void Manager::Impl::Allocator::Tick(uint64_t frame) {
+void Manager::Impl::Allocator::Tick(const Retirement& retirement) {
+  frame_ = retirement.frame;
   size_t kept = 0;
   for (size_t i = 0; i < quarantine_.size(); ++i) {
-    if (frame - quarantine_[i].first < kQuarantineFrames) quarantine_[kept++] = quarantine_[i];
-    else Insert(quarantine_[i].second);
+    const auto& [freed, range] = quarantine_[i];
+    if (retirement.CanReuse(range.taken, freed)) Insert(range);
+    else quarantine_[kept++] = quarantine_[i];
   }
   quarantine_.resize(kept);
 }
@@ -144,6 +152,7 @@ bool Manager::Impl::StatusWords::Take(uint32_t* offset) {
   } else {
     return false;
   }
+  taken_[word] = frame_;
   ++in_use_;
   *offset = word * 4;
   return true;
@@ -155,11 +164,13 @@ void Manager::Impl::StatusWords::Give(uint32_t offset, uint64_t frame) {
   --in_use_;
 }
 
-void Manager::Impl::StatusWords::Tick(uint64_t frame) {
+void Manager::Impl::StatusWords::Tick(const Retirement& retirement) {
+  frame_ = retirement.frame;
   size_t kept = 0;
   for (size_t i = 0; i < quarantine_.size(); ++i) {
-    if (frame - quarantine_[i].first < kQuarantineFrames) quarantine_[kept++] = quarantine_[i];
-    else free_.push_back(quarantine_[i].second);
+    const auto& [freed, word] = quarantine_[i];
+    if (retirement.CanReuse(taken_[word], freed)) free_.push_back(word);
+    else quarantine_[kept++] = quarantine_[i];
   }
   quarantine_.resize(kept);
 }
@@ -1280,7 +1291,7 @@ void Manager::Impl::AtReset(ListWork* work) {
   ResetLocked(work);
 }
 
-// The work of a list that will not run (reset or destroyed without being submitted, never submitted, or our own list
+// The work of a list that will not run (reset or destroyed without being submitted, or our own list
 // that failed): its records freed, and what it would have done planned again.
 void Manager::Impl::ResetLocked(ListWork* work) {
   if (work->check_sampled && pending_check_.sampled) {  // its sample never runs
@@ -1682,18 +1693,29 @@ void Manager::Impl::AtPresent() {
     }
     q.submitted.clear();
   }
-  std::vector<uint32_t> lost;
+  // If a fence advances halfway through the scan, a later slot could otherwise report "already done"
+  // a present before the slot with the actual decode counters, even when both have the same fence value.
+  for (auto& [queue, q] : queues_)
+    if (q.fence != nullptr) q.completed = q.fence->GetCompletedValue();
+  Retirement retirement{frame_, {}};
   ready_slots_.clear();
   for (uint32_t i = 0; i < kSlots; ++i) {
     Slot& s = slots_[i];
+    if (s.state == SlotState::kFree) continue;
     if (s.state == SlotState::kInFlight) {
       const auto q = queues_.find(s.queue);
-      if (q == queues_.end() || q->second.fence->GetCompletedValue() < s.fence_value) continue;
-      ready_slots_.push_back(i);
-    } else if (s.state == SlotState::kRecorded && frame_ - s.frame > 600) {
-      lost.push_back(i);  // recorded but never submitted
+      if (q != queues_.end() && q->second.completed >= s.fence_value) {
+        ready_slots_.push_back(i);
+        continue;
+      }
     }
+    // A timeout cannot cancel a recorded list. Its upload slot, status words and destinations must
+    // survive until reset/destruction or fence completion, even if another list finished its requests.
+    const uint64_t age = frame_ - s.frame;
+    if (age == kQuarantineFrames) ++stats_.late_slots;
+    if (age >= kQuarantineFrames) retirement.pending.push_back(s.frame);
   }
+  std::sort(retirement.pending.begin(), retirement.pending.end());
   // Read in the order their lists were submitted, the order the GPU ran them in (build 3 (7c): a decode's counters
   // come from the dispatch that ran it, read before those that found it done).
   std::sort(ready_slots_.begin(), ready_slots_.end(),
@@ -1702,17 +1724,11 @@ void Manager::Impl::AtPresent() {
     Process(i);
     slots_[i].state = SlotState::kFree;
   }
-  if (!lost.empty()) {
-    stats_.dropped_slots += lost.size();
-    ListWork work;
-    work.records = lost;
-    ResetLocked(&work);
-  }
   for (Allocator* a : {&copies_alloc_, &work_alloc_, &soup_alloc_, &blas_alloc_, &scratch_alloc_, &bulk_alloc_,
                        &mask_alloc_, &albedo_alloc_, &section_alloc_, &records_alloc_})
-    a->Tick(frame_);
-  copy_words_.Tick(frame_);
-  work_words_.Tick(frame_);
+    a->Tick(retirement);
+  copy_words_.Tick(retirement);
+  work_words_.Tick(retirement);
   DropReplaced();
   for (auto& [fp, g] : groups_) Advance(g);
   PlanRebuilds();
@@ -1755,7 +1771,7 @@ std::vector<std::string> Manager::Impl::Report() {
            "(sizes differ %llu, out of range %llu, no room %llu, no status "
            "word %llu, arrays changed %llu); cuts %llu of %llu recorded, sizes %llu, decodes %llu, BLAS builds %llu "
            "(%.2f M triangles, most in a frame %u), checks %llu (skipped, depth touched: %llu); records read %llu "
-           "(stale %llu, no free slot %llu, never submitted %llu).",
+           "(stale %llu, no free slot %llu, pending after %u presents %llu).",
            groups_.size(), d(n.groups_new, o.groups_new), d(n.groups_dropped, o.groups_dropped), kept_groups_,
            d(n.kept_dropped_age, o.kept_dropped_age), d(n.kept_dropped_room, o.kept_dropped_room), complete, building,
            rebuilding, triangles / 1e6, blas_bytes / 1048576.0,
@@ -1772,7 +1788,7 @@ std::vector<std::string> Manager::Impl::Report() {
            d(n.sizes_done, o.sizes_done), d(n.decodes_done, o.decodes_done), d(n.blas_built, o.blas_built),
            (n.blas_triangles - o.blas_triangles) / 1e6, most_builds_, d(n.checks, o.checks),
            d(n.check_skipped_touched, o.check_skipped_touched), d(n.processed, o.processed), d(n.stale, o.stale),
-           d(n.no_slot, o.no_slot), d(n.dropped_slots, o.dropped_slots));
+           d(n.no_slot, o.no_slot), kQuarantineFrames, d(n.late_slots, o.late_slots));
   lines.push_back(line);
   {  // Build 61 (NoteFit)
     uint32_t absent = 0, fit_drawn = 0;

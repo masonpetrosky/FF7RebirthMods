@@ -1219,6 +1219,55 @@ int main(int argc, char** argv) {
         same ? "as before" : "CHANGED", moving.within, moving.samples, moving.draw_instances);
   }
 
+  // A second list records B's Size but waits while the first finishes it and two more cuts take its place.
+  // Even after the 32-present quarantine, submitting the duplicate must leave the whole work buffer unchanged.
+  {
+    frames.draws = false;
+    settle();
+    uint64_t initial[5], final[5];
+    manager.InUse(initial);
+    const auto start = manager.stats();
+    const uint32_t prior = serial(g12);
+    set_mips(g12, mips_b);
+    run_until([&]() { return manager.stats().cuts_done > start.cuts_done; }, 200, true, "late Size: cut B");
+    ID3D12CommandAllocator* allocator = nullptr;
+    ID3D12GraphicsCommandList* list = nullptr;
+    gpu.NewList(&allocator, &list);
+    list->SetDescriptorHeaps(1, &game.heap);
+    ff7rt::capture::ListWork work;
+    manager.AtBaseDispatch(&work, game.bindings[static_cast<int>(PassKind::kBase)], game.heap, {});
+    manager.AtClose(list, &work);
+    list->Close();
+    check(!work.records.empty() && manager.stats().sizes_done == start.sizes_done, "late Size: missed B's request");
+    run_until([&]() { return serial(g12) != prior; }, 200, true, "late Size: B");
+    settle();
+    rebuild_to(mips_d, "late Size: D");
+    settle();
+    rebuild_to(original_mips_first, "late Size: A");
+    // A recorded list is still the game's to submit past the old 600-present timeout.
+    for (int i = 0; i < 601; ++i) manager.AtPresent();
+    check(manager.stats().late_slots > start.late_slots, "late Size: the delayed list went unreported");
+    const auto read_work = [&]() { return gpu.Read(manager.work_buffer(), manager.work_buffer()->GetDesc().Width); };
+    const auto before = read_work();
+    const auto processed = manager.stats().processed;
+    manager.AtExecute(gpu.queue(), &work);
+    ID3D12CommandList* lists[] = {list};
+    gpu.queue()->ExecuteCommandLists(1, lists);
+    const auto after = read_work();
+    size_t changed = 0;
+    for (size_t i = 0; i < before.size(); ++i) changed += before[i] != after[i];
+    check(changed == 0, "late Size: B wrote " + std::to_string(changed) + " bytes after its replacement");
+    frames.Present();
+    manager.AtPresent();
+    check(manager.stats().processed > processed, "late Size: the recorded survey never came back");
+    list->Release();
+    allocator->Release();
+    settle();
+    verify(g12, cut_a, &stored, "late Size");
+    manager.InUse(final);
+    check(final[1] == initial[1] && manager.status_words_in_use() == 0, "late Size: work storage did not settle");
+  }
+
   manager.AtPresent();
   const std::vector<std::string> last = manager.Report();
   for (const std::string& line : last)

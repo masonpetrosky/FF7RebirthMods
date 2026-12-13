@@ -292,7 +292,7 @@ class Manager {
   std::vector<CheckResult> TakeChecks();
 
   struct Stats {
-    uint64_t surveys[kPassKinds] = {}, no_slot = 0, stale = 0, processed = 0, dropped_slots = 0;
+    uint64_t surveys[kPassKinds] = {}, no_slot = 0, stale = 0, processed = 0, late_slots = 0;
     uint64_t requests_sent = 0, copies_done = 0, sizes_differ = 0, out_of_range = 0, no_room = 0, no_status = 0;
     uint64_t arrays_changed = 0, cuts_recorded = 0, cuts_done = 0, sizes_done = 0, decodes_done = 0;
     uint64_t blas_built = 0, blas_triangles = 0;
