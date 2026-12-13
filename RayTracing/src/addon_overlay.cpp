@@ -21,18 +21,30 @@ namespace {
 // A key's name on the label, from its virtual-key code.
 std::string KeyName(int vk) {
   switch (vk) {
-    case VK_INSERT: return "Insert";
-    case VK_DELETE: return "Delete";
-    case VK_HOME: return "Home";
-    case VK_END: return "End";
-    case VK_PRIOR: return "Page Up";
-    case VK_NEXT: return "Page Down";
-    case VK_PAUSE: return "Pause";
-    case VK_SCROLL: return "Scroll Lock";
-    case VK_OEM_4: return "[";
-    case VK_OEM_5: return "\\";
-    case VK_OEM_6: return "]";
-    default: break;
+    case VK_INSERT:
+      return "Insert";
+    case VK_DELETE:
+      return "Delete";
+    case VK_HOME:
+      return "Home";
+    case VK_END:
+      return "End";
+    case VK_PRIOR:
+      return "Page Up";
+    case VK_NEXT:
+      return "Page Down";
+    case VK_PAUSE:
+      return "Pause";
+    case VK_SCROLL:
+      return "Scroll Lock";
+    case VK_OEM_4:
+      return "[";
+    case VK_OEM_5:
+      return "\\";
+    case VK_OEM_6:
+      return "]";
+    default:
+      break;
   }
   if (vk >= VK_F1 && vk <= VK_F24) return "F" + std::to_string(vk - VK_F1 + 1);
   if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) return std::string(1, static_cast<char>(vk));
@@ -58,36 +70,40 @@ void OnReshadeOverlay(effect_runtime*) {
                                  ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
   if (ImGui::Begin("##FF7RebirthRayTracingState", nullptr, flags)) {
     if (show_state && !show_debug) {
-      std::string line = LightingOn() ? "Path tracing: ON" : "Path tracing: OFF";
+      std::string line = LightingOn()    ? "Path tracing: ON"
+                         : g_session_off ? "Path tracing: off this session (no DLSS Ray Reconstruction)"
+                         : g_lighting_enabled.load(std::memory_order_relaxed)
+                             ? "Path tracing: waits for DLSS Ray Reconstruction"
+                             : "Path tracing: OFF";
       if (g_toggle_key != 0) line += " [" + KeyName(g_toggle_key) + "]";
       ImGui::TextUnformatted(line.c_str());
     } else if (show_debug) {
       const char* sun = !g_screen_ready ? "not available" : SunOn() ? "ours" : "the game's";
-      const char* local = !g_screen_ready ? "not available"
-                          : !LocalOn()    ? "the game's"
+      const char* local = !g_screen_ready      ? "not available"
+                          : !LocalOn()         ? "the game's"
                           : g_local_unshadowed ? "ours (all)"
                                                : "ours";
       const char* ao = !g_screen_ready ? "not available" : AoOn() ? "ours" : "the game's";
       static const char* const kQualityLabels[kQualities] = {"ours (low)", "ours (medium)", "ours (high)",
                                                              "ours (ultra)"};
       const AmbientEngine engine = ActiveAmbientEngine();
-      const char* ambient = !g_gi_ready || !g_probes_ready ? "not available"
-                            : !GiOn()                      ? "the game's"
-                            : engine == AmbientEngine::kPathIndirect
-                                ? "ours (PathIndirect)"
-                            : engine == AmbientEngine::kHybridRr
-                                ? kQualityLabels[g_ambient_quality.load() % kQualities]
-                                : "ours (DDGI probes)";
+      const char* ambient = !g_gi_ready || !g_probes_ready           ? "not available"
+                            : !GiOn()                                ? "the game's"
+                            : engine == AmbientEngine::kPathIndirect ? "ours (PathIndirect)"
+                            : engine == AmbientEngine::kHybridRr ? kQualityLabels[g_ambient_quality.load() % kQualities]
+                                                                 : "ours (DDGI probes)";
       const bool reflections_row = g_gi_enabled && g_reflections_enabled;
       const char* reflections = !g_gi_ready || g_reflections_failed || g_specular_clones == 0 ? "not available"
-                                : GiOn() && ReflectionsOn()       ? "ours"
-                                                                  : "the game's";
+                                : GiOn() && ReflectionsOn()                                   ? "ours"
+                                                                                              : "the game's";
       ff7rt::scene_fit::Counts fit;
       const bool unfit = g_fit_ready && ff7rt::scene_fit::Read(&fit) && fit.verdict != 0;
-      const bool any_ours =
-          (g_screen_ready && (SunOn() || LocalOn() || AoOn())) || (g_gi_ready && GiOn());
+      const bool any_ours = (g_screen_ready && (SunOn() || LocalOn() || AoOn())) || (g_gi_ready && GiOn());
 
-      ImGui::TextUnformatted(LightingOn() ? "Ray tracing: ON" : "Ray tracing: OFF");
+      ImGui::TextUnformatted(LightingOn() ? "Ray tracing: ON"
+                             : g_lighting_enabled.load(std::memory_order_relaxed)
+                                 ? "Ray tracing: waits for DLSS Ray Reconstruction"
+                                 : "Ray tracing: OFF");
       const int rows = g_gi_enabled ? (reflections_row ? 5 : 4) : 3;
       const char* whats[5] = {"Sun shadows", "Local shadows", "AO", "Ambient light", "Reflections"};
       const char* states[5] = {sun, local, ao, ambient, reflections};
@@ -107,8 +123,8 @@ void OnReshadeOverlay(effect_runtime*) {
       }
       if (unfit && any_ours) ImGui::TextUnformatted("This view: the game's (our scene does not fit it)");
       if (g_face_shadows_key != 0 || g_face_shadows.load(std::memory_order_relaxed)) {
-        std::string line = g_face_shadows.load(std::memory_order_relaxed) ? "Faces cast: yes (ours)"
-                                                                          : "Faces cast: as the game (no)";
+        std::string line =
+            g_face_shadows.load(std::memory_order_relaxed) ? "Faces cast: yes (ours)" : "Faces cast: as the game (no)";
         if (g_face_shadows_key != 0) line += "   " + KeyName(g_face_shadows_key);
         ImGui::TextUnformatted(line.c_str());
       }
@@ -122,13 +138,13 @@ void OnReshadeOverlay(effect_runtime*) {
         line += rr_hits <= 1 ? " (one bounce" : " (two bounces";
         if (g_bounce_cache.load(std::memory_order_relaxed)) line += " + bounce cache";
         if (g_bounce_cache_key != 0) line += " [" + KeyName(g_bounce_cache_key) + "]";
-        line += !(g_rr_effects & kRrAmbient) ? ")"
-                : g_rr_character_on.load(std::memory_order_relaxed) && g_rr_character_reach > 0
-                    ? (g_rr_far_on.load(std::memory_order_relaxed) &&
-                               g_rr_far_lookups.load(std::memory_order_relaxed) > 0
-                           ? ", characters' open directions"
-                           : ", characters' far field cached")
-                    : "";
+        line +=
+            !(g_rr_effects & kRrAmbient) ? ")"
+            : g_rr_character_on.load(std::memory_order_relaxed) && g_rr_character_reach > 0
+                ? (g_rr_far_on.load(std::memory_order_relaxed) && g_rr_far_lookups.load(std::memory_order_relaxed) > 0
+                       ? ", characters' open directions"
+                       : ", characters' far field cached")
+                : "";
         if (g_rr_effects & kRrAmbient)
           line += std::string(g_rr_floor.load(std::memory_order_relaxed) ? ", the bake's level" : "") +
                   (g_rr_contact.load(std::memory_order_relaxed) == 3   ? ", contact)"
@@ -149,16 +165,14 @@ void OnReshadeOverlay(effect_runtime*) {
         ImGui::TextUnformatted(("RR form: off (today's)   " + KeyName(g_rr_form_key)).c_str());
       }
       if (g_path_traced.load(std::memory_order_relaxed) || g_path_traced_key != 0) {
-        std::string pt = std::string("PathTraced direct: ") +
-                         (PathTracedActive() ? "ON (ReSTIR DI + sun)" : "OFF");
+        std::string pt = std::string("PathTraced direct: ") + (PathTracedActive() ? "ON (ReSTIR DI + sun)" : "OFF");
         if (g_path_traced_key != 0) pt += "   " + KeyName(g_path_traced_key);
         pt += std::string("   |   Preset: ") + kPresetNames[g_ambient_quality.load() % kQualities];
         if (g_quality_key != 0) pt += " [" + KeyName(g_quality_key) + "]";
         ImGui::TextUnformatted(pt.c_str());
       }
     }
-    if (!capture_status.empty())
-      ImGui::TextUnformatted(capture_status.c_str());
+    if (!capture_status.empty()) ImGui::TextUnformatted(capture_status.c_str());
     else if (show_debug && g_capture_key != 0)
       ImGui::TextUnformatted(("Frame capture: ready   " + KeyName(g_capture_key)).c_str());
   }
@@ -166,19 +180,26 @@ void OnReshadeOverlay(effect_runtime*) {
 }
 
 void DrawSettings(effect_runtime*) {
-  bool enabled = LightingOn();
+  bool enabled = g_lighting_enabled.load(std::memory_order_relaxed);
   if (ImGui::Checkbox("Path tracing", &enabled)) {
     g_lighting_enabled.store(enabled, std::memory_order_relaxed);
     SceneOnForOurs();
     g_part.WriteIniInt(L"Enabled", enabled ? 1 : 0);
-    g_part.Log(reshade::log::level::info,
-               enabled ? "Path tracing: ON (ours)." : "Path tracing: OFF (the game's).");
+    g_part.Log(reshade::log::level::info, enabled ? "Path tracing: ON (ours)." : "Path tracing: OFF (the game's).");
   }
-  ImGui::SetItemTooltip("Switches all path-traced lighting (shadows, AO, GI, reflections, water, direct light)\n"
-                        "between ours and the game's original lighting.");
+  ImGui::SetItemTooltip(
+      "Switches all path-traced lighting (shadows, AO, GI, reflections, water, direct light)\n"
+      "between ours and the game's original lighting.");
   if (g_toggle_key != 0) {
     ImGui::SameLine();
     ImGui::TextDisabled("[%s]", KeyName(g_toggle_key).c_str());
+  }
+  if (g_session_off) {
+    ImGui::TextWrapped("Off this session, the game's lighting in its place: %s.", RrMissingWhy().c_str());
+  } else if (enabled && g_rr_missing.load(std::memory_order_relaxed)) {  // our lighting is noise without it
+    const std::string why = RrMissingWhy();
+    ImGui::TextWrapped("Waits for DLSS Ray Reconstruction (NPC Motion), the game's lighting meanwhile%s%s.",
+                       why.empty() ? "" : ": ", why.c_str());
   }
   bool show_state = g_show_state.load(std::memory_order_relaxed);
   if (ImGui::Checkbox("Show top-left status label", &show_state)) {

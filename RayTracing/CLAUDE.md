@@ -5,7 +5,7 @@ Ray-traced and path-traced lighting for FINAL FANTASY VII REBIRTH (`docs/commit-
 ## Layout
 - `src/`: ReShade add-on (`addon*.cpp`, `addon_state.hpp`), capture manager (`capture_*.cpp`), passes & HLSL — see `docs/map.md` for the full pass → hook → shader → test → INI table.
 - `tests/`: Offline GPU tests on RenderDoc capture dumps (`gpu.hpp`, `textures.hpp`, `kalm_scene.hpp`, `rr_verify.cpp`).
-- `docs/`: `map.md` (code & tool index), `state.md` (milestone status), `plan.md` (Stages 7–8; Stages 0–6 in `archive/plan-stages-0-6.md`), `recon.md` (evergreen renderer findings; Nov 2026 sessions in `archive/recon-sessions.md`), `rr-offline.md` (offline RR pipeline), `archive/state-history.md`.
+- `docs/`: `map.md` (code & tool index), `state.md` (milestone status), `plan.md` (Stages 7–8; Stages 0–6 in `archive/plan-stages-0-6.md`), `recon.md` (evergreen renderer findings; Nov 2026 sessions in `archive/recon-sessions.md`), `rr-offline.md` (offline RR pipeline), `settings.md` (every setting the shipped ini leaves out, with its default), `archive/state-history.md`.
 - `tools/`: Active verification & session scripts (`run_tests.sh`, `run_perf_tests.sh`, `verify_pt_offline.py`, `test_baseline.py`, `capture_run.py`, `step_costs.py`, `step_pictures.py`, `session_summary.py`, `run_f*.sh`). Reusable RenderDoc extractors live in `tools/rdc/`; historical Stage 0–6 scripts live in `tools/archive/`.
 - `captures/`: Git-ignored capture dumps (`manifest.txt` uses absolute paths).
 

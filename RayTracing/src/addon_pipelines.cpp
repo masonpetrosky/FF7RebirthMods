@@ -556,6 +556,10 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
   }
   if (info.pass != ff7rt::PassKind::kNone) ++g_known_passes[static_cast<int>(info.pass)];
   if (info.draw != Draw::none) ++g_known_draws[static_cast<int>(info.draw)];
+  if (info.sample_gi) {
+    static std::atomic<uint32_t> next{0};
+    g_sample_gi_pipelines[next.fetch_add(1, std::memory_order_relaxed) % 4] = pipeline.handle;
+  }
   std::unique_lock lock(g_pipelines_mutex);
   g_pipelines[pipeline.handle] = info;
   g_pipelines_generation.fetch_add(1, std::memory_order_release);
@@ -619,6 +623,10 @@ void ShutdownWaterLayouts(device* dev) {
 }
 
 void OnDestroyPipeline(device* dev, pipeline pipeline) {
+  for (auto& p : g_sample_gi_pipelines) {
+    uint64_t gone = pipeline.handle;
+    p.compare_exchange_strong(gone, 0);
+  }
   uint64_t clones[4] = {};
   {
     std::unique_lock lock(g_pipelines_mutex);

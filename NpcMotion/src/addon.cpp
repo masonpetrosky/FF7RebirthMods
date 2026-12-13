@@ -58,6 +58,8 @@ using namespace reshade::api;
 extern "C" unsigned long long FF7NM_CameraCuts();
 extern "C" bool FF7NM_InCameraCut();
 extern "C" void FF7NM_TestCut();  // ray_reconstruction.cpp
+extern "C" unsigned long long FF7NM_RayReconstructionRuns(unsigned long long* dlss, bool* wanted);  // dlss_probe.cpp
+extern "C" void FF7NM_RayReconstructionWhyNot(char* text, int size);  // ray_reconstruction.cpp
 
 namespace {
 
@@ -102,7 +104,15 @@ float* g_bias_value = nullptr;   // {extra bias, 0, 0, 0}, read by the redirecte
 int g_interpolated_characters = -1;
 std::string g_budget_status = "the game's";
 int g_pre_exposure_key = 0;
-int g_rr_key = 0;        // switches DLSS Ray Reconstruction for the session (ray_reconstruction.hpp)
+int g_rr_key = 0;  // switches DLSS Ray Reconstruction for the session (ray_reconstruction.hpp)
+// RayReconstruction=-1 (the default) with Ray Tracing not yet loaded: the first presents look again.
+bool g_rr_auto = false;
+
+// Ray Tracing is loaded: in the combined add-on its part filled its links (common/addon.hpp); a separate add-on's
+// DLL is in the process.
+bool RayTracingLoaded() {
+  return ff7r::links::SpecularHitDistance().Find() == ff7r::links::Found::kYes;
+}
 int g_rr_guide_key = 0;  // development: steps through the guide views (off, diffuse, specular, normals, roughness,
                          // transparency)
 int g_rr_transparency_key = 0;  // tests: switches the colour before transparency (ray_reconstruction.hpp)
@@ -1105,8 +1115,15 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
   if (KeyPressed(g_pre_exposure_key, pre_exposure_down) && npcmotion::dlss_probe::enabled())
     SetPassPreExposure(!npcmotion::dlss_probe::pass_pre_exposure());
   static bool rr_down = false, rr_guide_down = false;
-  if (KeyPressed(g_rr_key, rr_down) && npcmotion::dlss_probe::enabled())
+  if (KeyPressed(g_rr_key, rr_down) && npcmotion::dlss_probe::enabled()) {
+    g_rr_auto = false;
     npcmotion::rr::SetWanted(!npcmotion::rr::wanted());
+  }
+  // ReShade loads every add-on before the game's first frames: ten seconds of presents is ample.
+  if (g_rr_auto && (g_presents > 600 || RayTracingLoaded())) {
+    g_rr_auto = false;
+    if (RayTracingLoaded()) npcmotion::rr::SetWanted(true);
+  }
   if (KeyPressed(g_rr_guide_key, rr_guide_down)) npcmotion::rr::SetGuideView((npcmotion::rr::guide_view() + 1) % 7);
   static bool rr_transparency_down = false;
   if (KeyPressed(g_rr_transparency_key, rr_transparency_down))
@@ -1229,7 +1246,10 @@ void OnOverlay(effect_runtime*) {
 
     ImGui::Spacing();
     bool rr = npcmotion::rr::wanted();
-    if (ImGui::Checkbox("DLSS Ray Reconstruction instead of super resolution", &rr)) npcmotion::rr::SetWanted(rr);
+    if (ImGui::Checkbox("DLSS Ray Reconstruction instead of super resolution", &rr)) {
+      g_rr_auto = false;
+      npcmotion::rr::SetWanted(rr);
+    }
     ImGui::SetItemTooltip(
         "NVIDIA's denoising DLSS, with guides from the game's G-buffer: the random per-pixel noise of\n"
         "screen-space effects (Shader Injector's SSGI and reflections) is denoised instead of\n"
@@ -1267,15 +1287,15 @@ void OnOverlay(effect_runtime*) {
 void Initialize() {
   const fs::path& dir = g_part.folder;
   g_enabled = g_part.ReadIniInt(L"Enabled", 1) != 0;
-  g_toggle_key = g_part.ReadIniInt(L"ToggleKey", 0);
+  g_toggle_key = g_part.ReadIniInt(L"ToggleKey", VK_F7);
   g_log_stats = g_part.ReadIniInt(L"LogStats", 0) != 0;
   g_animation_budget = g_part.ReadIniInt(L"AnimationBudget", 1);
-  g_interpolated_characters = g_part.ReadIniInt(L"InterpolatedCharacters", -1);
-  g_jitter_phases = g_part.ReadIniInt(L"JitterPhases", 0);
-  g_jitter_key = g_part.ReadIniInt(L"JitterKey", 0);
-  g_pre_exposure_key = g_part.ReadIniInt(L"PreExposureKey", 0);
-  g_extra_mip_bias = g_part.ReadIniFloat(L"ExtraMipBias", NAN);
-  g_mip_bias_key = g_part.ReadIniInt(L"MipBiasKey", 0);
+  g_interpolated_characters = g_part.ReadIniInt(L"InterpolatedCharacters", 64);
+  g_jitter_phases = g_part.ReadIniInt(L"JitterPhases", 32);
+  g_jitter_key = g_part.ReadIniInt(L"JitterKey", VK_F5);
+  g_pre_exposure_key = g_part.ReadIniInt(L"PreExposureKey", VK_F4);
+  g_extra_mip_bias = g_part.ReadIniFloat(L"ExtraMipBias", 0.0f);  // 0: the game's bias
+  g_mip_bias_key = g_part.ReadIniInt(L"MipBiasKey", VK_END);
   g_balanced_step = g_part.ReadIniInt(L"BalancedStep", 1) != 0;
   npcmotion::dlss_fg::SetLogger(RrLog);
   npcmotion::dlss_fg::SetDispatchHooks(BeginUiAlphaDispatch, EndUiAlphaDispatch);
@@ -1283,8 +1303,13 @@ void Initialize() {
                                  g_part.ReadIniInt(L"DlssFgHdrUiAlpha", 1) != 0,
                                  g_part.ReadIniInt(L"DlssFgLog", 0) != 0);
   const bool probe = g_part.ReadIniInt(L"DlssProbe", 0) != 0;
-  const bool pre_exposure = g_part.ReadIniInt(L"DlssPreExposure", 0) != 0;
-  const bool ray_reconstruction = g_part.ReadIniInt(L"RayReconstruction", 0) != 0;
+  const bool pre_exposure = g_part.ReadIniInt(L"DlssPreExposure", 1) != 0;
+  // 1 on, 0 off, -1 (the default) on wherever Ray Tracing is loaded: its lighting is noise without it. In the
+  // combined add-on the parts' links are filled before any part loads; a separate Ray Tracing add-on may load after
+  // this one, so the first presents look again (OnPresent).
+  const int rr_setting = g_part.ReadIniInt(L"RayReconstruction", -1);
+  const bool ray_reconstruction = rr_setting > 0 || (rr_setting < 0 && RayTracingLoaded());
+  g_rr_auto = rr_setting < 0 && !ray_reconstruction;
   g_rr_key = g_part.ReadIniInt(L"RayReconstructionKey", 0);
   g_rr_guide_key = g_part.ReadIniInt(L"RayReconstructionGuideKey", 0);
   npcmotion::rr::SetLogger(RrLog);
@@ -1299,7 +1324,7 @@ void Initialize() {
     npcmotion::rr::SetPreset(npcmotion::rr::PresetFromText(preset));
   }
   npcmotion::rr::SetWanted(ray_reconstruction);
-  if (probe || pre_exposure || ray_reconstruction || g_rr_key != 0) {
+  if (probe || pre_exposure || rr_setting != 0 || g_rr_key != 0) {
     g_probe_key = probe ? g_part.ReadIniInt(L"DlssProbeKey", 117) : 0;  // F6
     npcmotion::dlss_probe::Initialize(probe ? dir / "FF7RebirthNpcMotion_dlss.log" : fs::path(), pre_exposure);
   }
@@ -1360,6 +1385,8 @@ void Link() {
   ff7r::links::CameraCuts().fn = &FF7NM_CameraCuts;
   ff7r::links::InCameraCut().fn = &FF7NM_InCameraCut;
   ff7r::links::TestCut().fn = &FF7NM_TestCut;
+  ff7r::links::RayReconstructionRuns().fn = &FF7NM_RayReconstructionRuns;
+  ff7r::links::RayReconstructionWhyNot().fn = &FF7NM_RayReconstructionWhyNot;
 }
 
 }  // namespace

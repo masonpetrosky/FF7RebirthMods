@@ -267,8 +267,9 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
 
 bool OnDraw(command_list* cmd_list, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex,
             uint32_t first_instance) {
+  if (!OursLive()) return false;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr) return false;
+  if (data == nullptr || !data->live) return false;
   if (data->current.water) {
     auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
     if (AtWaterDraw(cmd_list, *data,
@@ -289,8 +290,9 @@ bool OnDraw(command_list* cmd_list, uint32_t vertex_count, uint32_t instance_cou
 
 bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index,
                    int32_t vertex_offset, uint32_t first_instance) {
+  if (!OursLive()) return false;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr) return false;
+  if (data == nullptr || !data->live) return false;
   if (data->current.water) {
     auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
     if (AtWaterDraw(cmd_list, *data, [&] {

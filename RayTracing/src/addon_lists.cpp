@@ -13,19 +13,22 @@ void OnInitCommandList(command_list* cmd_list) {
   auto* native = reinterpret_cast<ID3D12CommandList*>(cmd_list->get_native());
   const D3D12_COMMAND_LIST_TYPE type = native->GetType();
   data->usable = type == D3D12_COMMAND_LIST_TYPE_DIRECT || type == D3D12_COMMAND_LIST_TYPE_COMPUTE;
+  data->live = g_ours_live.load(std::memory_order_acquire);  // a list is created open, with no reset
   if (type == D3D12_COMMAND_LIST_TYPE_DIRECT)
     InstallExecuteIndirectHook(reinterpret_cast<ID3D12GraphicsCommandList*>(native));
 }
 
 void OnDestroyCommandList(command_list* cmd_list) {
-  if (auto* data = cmd_list->get_private_data<CommandListData>()) g_manager.AtReset(&data->work);
+  if (auto* data = cmd_list->get_private_data<CommandListData>(); data != nullptr && data->live)
+    g_manager.AtReset(&data->work);
   cmd_list->destroy_private_data<CommandListData>();
 }
 
 void OnResetCommandList(command_list* cmd_list) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return;
-  g_manager.AtReset(&data->work);
+  if (data->live) g_manager.AtReset(&data->work);  // (the capture's state, which lives with ours)
+  data->live = g_ours_live.load(std::memory_order_acquire);
   data->current = {};
   data->current_known = false;
   data->current_pipeline = 0;
@@ -79,8 +82,9 @@ void OnResetCommandList(command_list* cmd_list) {
 
 void OnBindRenderTargetsAndDepthStencil(command_list* cmd_list, uint32_t count, const resource_view* rtvs,
                                         resource_view dsv) {
+  if (!OursLive()) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr) return;
+  if (data == nullptr || !data->live) return;
   data->dsv = dsv.handle;
   data->render_targets = 0;
   for (uint32_t i = 0; i < count && rtvs != nullptr; ++i) data->render_targets += rtvs[i].handle != 0;
@@ -89,8 +93,9 @@ void OnBindRenderTargetsAndDepthStencil(command_list* cmd_list, uint32_t count, 
 }
 
 void OnBindPipelineStates(command_list* cmd_list, uint32_t count, const dynamic_state* states, const uint32_t* values) {
+  if (!OursLive()) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr) return;
+  if (data == nullptr || !data->live) return;
   for (uint32_t i = 0; i < count; ++i)
     if (states[i] == dynamic_state::primitive_topology)
       data->topology = static_cast<D3D12_PRIMITIVE_TOPOLOGY>(values[i]);
@@ -98,8 +103,9 @@ void OnBindPipelineStates(command_list* cmd_list, uint32_t count, const dynamic_
 
 // Direct3D 12 sets all of a list's viewports (or scissors) at once, from 0.
 void OnBindViewports(command_list* cmd_list, uint32_t first, uint32_t count, const viewport* viewports) {
+  if (!OursLive()) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr || viewports == nullptr) return;
+  if (data == nullptr || !data->live || viewports == nullptr) return;
   data->viewport_count = std::min<uint32_t>(first + count, 16);
   for (uint32_t i = first; i < data->viewport_count; ++i) {
     const viewport& v = viewports[i - first];
@@ -108,8 +114,9 @@ void OnBindViewports(command_list* cmd_list, uint32_t first, uint32_t count, con
 }
 
 void OnBindScissorRects(command_list* cmd_list, uint32_t first, uint32_t count, const rect* rects) {
+  if (!OursLive()) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr || rects == nullptr) return;
+  if (data == nullptr || !data->live || rects == nullptr) return;
   data->scissor_count = std::min<uint32_t>(first + count, 16);
   for (uint32_t i = first; i < data->scissor_count; ++i) {
     const rect& r = rects[i - first];
@@ -119,8 +126,9 @@ void OnBindScissorRects(command_list* cmd_list, uint32_t first, uint32_t count, 
 
 void OnBindVertexBuffers(command_list* cmd_list, uint32_t first, uint32_t count, const resource* buffers,
                          const uint64_t* offsets, const uint32_t* strides) {
+  if (!OursLive()) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr || buffers == nullptr) return;
+  if (data == nullptr || !data->live || buffers == nullptr) return;
   for (uint32_t i = 0; i < count && first + i < 16; ++i) {
     CommandListData::VertexBuffer& dst = data->vertex_buffers[first + i];
     const uint64_t handle = buffers[i].handle;
@@ -134,7 +142,8 @@ void OnBindVertexBuffers(command_list* cmd_list, uint32_t first, uint32_t count,
 }
 
 void OnBindIndexBuffer(command_list* cmd_list, resource buffer, uint64_t offset, uint32_t index_size) {
-  if (auto* data = cmd_list->get_private_data<CommandListData>()) {
+  if (!OursLive()) return;
+  if (auto* data = cmd_list->get_private_data<CommandListData>(); data != nullptr && data->live) {
     CommandListData::VertexBuffer& dst = data->index_buffer;
     if (dst.buffer != buffer.handle) {
       dst.buffer = buffer.handle;
@@ -148,8 +157,9 @@ void OnBindIndexBuffer(command_list* cmd_list, resource buffer, uint64_t offset,
 // The same through a Direct3D 12 render pass.
 bool OnBeginRenderPass(command_list* cmd_list, uint32_t count, const render_pass_render_target_desc* rts,
                        const render_pass_depth_stencil_desc* ds, render_pass_flags) {
+  if (!OursLive()) return false;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr) return false;
+  if (data == nullptr || !data->live) return false;
   data->dsv = ds != nullptr ? ds->view.handle : 0;
   data->render_targets = 0;
   for (uint32_t i = 0; i < count && rts != nullptr; ++i) data->render_targets += rts[i].view.handle != 0;
@@ -159,6 +169,7 @@ bool OnBeginRenderPass(command_list* cmd_list, uint32_t count, const render_pass
 }
 
 bool OnEndRenderPass(command_list* cmd_list) {
+  if (!OursLive()) return false;
   if (auto* data = cmd_list->get_private_data<CommandListData>()) data->in_render_pass = false;
   return false;
 }
@@ -179,8 +190,9 @@ D3D12_RESOURCE_STATES StatesOf(resource_usage usage) {
 // them.
 void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage*,
                const resource_usage* new_states) {
+  if (!OursLive()) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr) return;
+  if (data == nullptr || !data->live) return;
   for (uint32_t i = 0; i < count; ++i) {
     const auto* r = reinterpret_cast<ID3D12Resource*>(resources[i].handle);
     if (r == nullptr) continue;
@@ -192,6 +204,10 @@ void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources
 }
 
 void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipeline) {
+  if (!OursLive()) {  // before ours start: only the world's frames counted (FollowRayReconstruction)
+    if (IsSampleGiPipeline(pipeline.handle)) ++g_sample_gi_dispatches;
+    return;
+  }
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return;
   if (pipeline.handle == data->current_pipeline && data->current.clone == 0) return;
@@ -223,7 +239,7 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
   }
   // While our ambient light is on, bind the composite clone matching ActiveAmbientEngine(): kOurs for PathIndirect and
   // HybridRr (occlusion already in B), or kProbes for DDGI probes alone.
-  if (data->current.clone != 0 && data->usable && GiOn()) {
+  if (data->current.clone != 0 && data->usable && data->live && GiOn()) {
     const uint64_t clone =
         data->current.clone_ours != 0 && CompositeUsesOursClone() ? data->current.clone_ours : data->current.clone;
     cmd_list->bind_pipeline(stages, reshade::api::pipeline{clone});
@@ -242,8 +258,9 @@ Bound& BoundFor(CommandListData& data, shader_stage stages) {
 
 void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t first,
                             uint32_t count, const descriptor_table* tables, uint32_t, const uint32_t*) {
+  if (!OursLive()) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr) return;
+  if (data == nullptr || !data->live) return;
   Bound& bound = BoundFor(*data, stages);
   bound.Use(layout);
   if (bound.tables.size() < first + count) bound.tables.resize(first + count);
@@ -252,8 +269,9 @@ void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipelin
 
 void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
                        const descriptor_table_update& update) {
+  if (!OursLive()) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr || update.count == 0 || update.descriptors == nullptr) return;
+  if (data == nullptr || !data->live || update.count == 0 || update.descriptors == nullptr) return;
   Bound& bound = BoundFor(*data, stages);
   bound.Use(layout);
   if (bound.buffers.size() <= param) bound.buffers.resize(param + 1);
@@ -272,8 +290,9 @@ void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_lay
 
 void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
                      uint32_t first, uint32_t count, const void* values) {
+  if (!OursLive()) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr) return;
+  if (data == nullptr || !data->live) return;
   Bound& bound = BoundFor(*data, stages);
   bound.Use(layout);
   if (bound.constants.size() <= param) bound.constants.resize(param + 1);

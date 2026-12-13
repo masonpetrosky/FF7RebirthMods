@@ -65,7 +65,12 @@ MARKER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))
 STEAM_URL = "steam://rungameid/2909400"
 DEVICE_LINE = "Ray Tracing: Device"
 PLAIN_DEVICE_LINE = "Redirecting D3D12CreateDevice"  # ReShade's own, 3 s before the ray tracing's
-WORLD_LINE = re.compile(r"Lamps \(at the probes' hits\): local light draws [1-9]")
+# The ray tracing off for the session (Ray Reconstruction cannot run, known at its load): no line of its follows.
+SESSION_OFF_LINE = "Path tracing stays off this session"
+# The world's first lamps, or (ours waiting for Ray Reconstruction, so no line of their passes) the line that says so.
+WORLD_LINE = re.compile(
+    r"Lamps \(at the probes' hits\): local light draws [1-9]|Path tracing waits for Ray Reconstruction"
+)
 # Steam's console log: a launch is the lines of one ActionID, from its first task to "Completed"; the processes it
 # made are named after them (the launcher's, then the game's own a second or two later).
 STEAM_TASK = re.compile(
@@ -338,8 +343,11 @@ def start(args):
         if args.plain
         else (DEVICE_LINE, "the ray tracing has its device")
     )
-    if not wait_for(started, lambda text: device_line in text, 240, said):
+    if not wait_for(started, lambda text: device_line in text or SESSION_OFF_LINE in text, 240, said):
         return 1
+    if not args.plain and SESSION_OFF_LINE in log_since(started):
+        print(f"{now()} the ray tracing is off for the session: the world by the clock", flush=True)
+        args.plain = True
     claim()  # the launcher's process has made way for the game's own by now
     if args.title:
         return 0

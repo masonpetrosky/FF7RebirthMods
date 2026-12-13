@@ -112,6 +112,8 @@ inline bool g_glossy_motion_log = false;
 void OnReshadeOverlay(effect_runtime* runtime);
 void DrawSettings(effect_runtime* runtime);
 void SceneOnForOurs();
+// Our reflections and direct light made ahead of the first SampleGI, at ours' start (addon_passes_gi.cpp).
+void MakeAheadOfSampleGi(ID3D12Device* d3d, std::string& text);
 
 inline float g_normal_bias = 2.0f, g_normal_scale = 0.002f, g_light_bias = 1.0f, g_hair_bias = 8.0f;
 
@@ -289,8 +291,32 @@ inline std::atomic<uint64_t> g_direct_passes{0}, g_direct_skipped{0}, g_skipped_
     g_skipped_local_projections{0}, g_skipped_sun_lights{0};
 inline std::mutex g_direct_mutex;
 inline std::string g_direct_skip_why;
+// Our lighting is noise without Ray Reconstruction (docs/plan.md, stage 8, item 1): off until NPC Motion's runs and
+// while it does not (FollowRayReconstruction, addon.cpp), the player's switch (g_lighting_enabled) left as it is.
+// RequireRayReconstruction=0 in the ini (development: a capture tool where it cannot run) runs ours regardless.
+inline std::atomic<bool> g_rr_missing{true};
+// Ours started (StartOurs, addon.cpp: the capture, the passes' resources) and taken up at a present: at the device's
+// start with RequireRayReconstruction=0, else from Ray Reconstruction's first evaluation on (a player without it
+// pays nothing: the capture's 2.3 GB and a millisecond a frame, docs/plan.md, stage 8, item 1). Until then nothing
+// of ours runs in the game's command lists (CommandListData::live, read at each list's reset).
+inline std::atomic<bool> g_ours_live{false};
+// Off for the session, decided at the load where Ray Reconstruction cannot run (SessionOffWhy, addon.cpp): no event of
+// the game's registered, so not even ReShade's calls into our callbacks cost a frame anything.
+inline bool g_session_off = false;
+// For the game's per-list callbacks, before ReShade's lookup of the list's data: nothing to do before ours start.
+inline bool OursLive() {
+  return g_ours_live.load(std::memory_order_relaxed);
+}
+inline bool g_require_rr = true;
+inline std::mutex g_rr_missing_mutex;
+inline std::string g_rr_missing_why;  // for the overlay: why it does not run (empty: not known yet)
 inline bool LightingOn() {
-  return g_lighting_enabled.load(std::memory_order_relaxed);
+  return g_lighting_enabled.load(std::memory_order_relaxed) && !g_rr_missing.load(std::memory_order_relaxed) &&
+         g_ours_live.load(std::memory_order_acquire);
+}
+inline std::string RrMissingWhy() {
+  std::lock_guard lock(g_rr_missing_mutex);
+  return g_rr_missing_why;
 }
 inline bool SunOn() {
   return LightingOn() && g_sun_enabled.load(std::memory_order_relaxed);
@@ -723,6 +749,7 @@ struct Bound {
 
 struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData {
   bool usable = false;  // a direct or compute list (not a bundle or copy list)
+  bool live = false;    // g_ours_live at the list's creation or reset: ours follow and record in it
   PipelineInfo current;
   bool current_known = false;
   uint64_t current_pipeline = 0;
@@ -921,6 +948,15 @@ inline std::string g_ao_skip_why;
 
 // Stage 5: SampleGI's dispatches, our passes there, those skipped (the last reason) and the clone's binds.
 inline std::atomic<uint64_t> g_sample_gi_dispatches{0}, g_gi_passes{0}, g_gi_skipped{0}, g_clone_binds{0};
+// The latest SampleGI pipelines (OnInitPipeline), whose binds count the world's frames before ours start
+// (OnBindPipeline; FollowRayReconstruction reads the count).
+inline std::atomic<uint64_t> g_sample_gi_pipelines[4] = {};
+inline bool IsSampleGiPipeline(uint64_t handle) {
+  if (handle == 0) return false;
+  for (const auto& p : g_sample_gi_pipelines)
+    if (p.load(std::memory_order_relaxed) == handle) return true;
+  return false;
+}
 
 // Stage 5's lamps (docs/plan.md, "Lamps"): the local light pipelines known and refused, their draws and the reads of
 // their uniforms that failed; the kept list (updated at SampleGI's dispatch while the probes light) and the window's
@@ -948,7 +984,7 @@ inline LampWindow g_lamp_window;
 // kept in g_glow under g_lamps_mutex, their pieces given in the lamps' slot (UpdateLamps); the window's counts for
 // the log.
 inline std::atomic<bool> g_glow_lights{true};
-inline bool g_glow_ready = false;  // glow::Initialize done
+inline std::atomic<bool> g_glow_ready{false};  // glow::Initialize done
 inline ff7rt::glow::Lights g_glow;
 struct GlowWindow {
   uint32_t updates = 0, stale = 0, no_view = 0, most_found = 0, most_made = 0, most_props = 0, most_given = 0;

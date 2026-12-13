@@ -1192,6 +1192,14 @@ std::string Status() {
   return g_status;
 }
 
+std::string WhyNot() {
+  if (!g_wanted) return "NPC Motion has it off (its RayReconstruction setting, key or overlay)";
+  std::lock_guard lock(g_mutex);
+  if (g_unavailable) return "it is " + g_status;
+  if (!g_last_fallback.empty()) return "its frames go to the game's DLSS (the last because: " + g_last_fallback + ")";
+  return "it has made no evaluation yet";
+}
+
 void Shutdown() {
   std::lock_guard lock(g_mutex);
   ReleaseRetired(true);
@@ -1220,3 +1228,10 @@ extern "C" __declspec(dllexport) void FF7NM_TestCut() {
   npcmotion::rr::ResetHistory();
 }
 static_assert(std::is_same_v<decltype(&FF7NM_TestCut), ff7r::links::TestCutFn>);
+
+// For FF7RebirthRayTracing's log line when its lighting stays off: why Ray Reconstruction does not run.
+extern "C" __declspec(dllexport) void FF7NM_RayReconstructionWhyNot(char* text, int size) {
+  if (text == nullptr || size <= 0) return;
+  snprintf(text, static_cast<size_t>(size), "%s", npcmotion::rr::WhyNot().c_str());
+}
+static_assert(std::is_same_v<decltype(&FF7NM_RayReconstructionWhyNot), ff7r::links::RayReconstructionWhyNotFn>);

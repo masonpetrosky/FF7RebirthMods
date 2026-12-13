@@ -472,6 +472,18 @@ void WriteCrashReport(const std::string& report) {
   std::ofstream(g_dump_folder / name) << report << "\n";
 }
 
+// Ours start (StartOurs) where Ray Reconstruction first runs, on a thread of their own (BeginStart): the device they
+// start on, kept from its start to its end, and the device they started on (each under g_start_mutex, which a start
+// holds, so that the device's end waits for a start under way).
+std::mutex g_start_mutex;
+ID3D12Device* g_start_device = nullptr;
+ID3D12Device* g_ours_device = nullptr;
+enum StartState : int { kStartNone, kStarting, kStarted };
+std::atomic<int> g_start_state{kStartNone};
+void StartOurs(ID3D12Device* native, std::string& text);
+
+// The device's facts at its start; ours with it only where they need no Ray Reconstruction
+// (RequireRayReconstruction=0), else at its first evaluation (BeginStart).
 void OnInitDevice(device* dev) {
   if (dev->get_api() != device_api::d3d12) return;
   auto* native = reinterpret_cast<ID3D12Device*>(dev->get_native());
@@ -494,6 +506,22 @@ void OnInitDevice(device* dev) {
       }
     }
   }
+  if (!g_require_rr) {
+    StartOurs(native, text);
+    g_start_state = kStarted;
+    g_ours_live = true;
+  } else {
+    std::lock_guard lock(g_start_mutex);
+    g_start_device = native;
+    text += "; ours start at Ray Reconstruction's first evaluation";
+  }
+  g_part.Log(reshade::log::level::info, "Device: " + text + ".");
+}
+
+// Ours: the capture and its GPU crash watch, our passes' resources, the subsurface guide. `text` gets what started
+// and what did not, for the log.
+void StartOurs(ID3D12Device* native, std::string& text) {
+  g_ours_device = native;
   if (g_capture_enabled && !g_manager_ready) {
     std::string error;
     if (g_manager.Initialize(native, g_settings, &error)) {
@@ -575,6 +603,7 @@ void OnInitDevice(device* dev) {
       }
     } else text += "; the probes not available: " + probes_error;
   }
+  if (g_probes_ready) MakeAheadOfSampleGi(native, text);  // (on the probes' root signature)
   // Whether our scene fits the view (scene_fit.hpp): our sun, AO and ambient passes read its verdict on the GPU.
   if (g_manager_ready && !g_fit_ready) {
     std::string fit_error;
@@ -587,12 +616,45 @@ void OnInitDevice(device* dev) {
     if (ff7rt::sss_guide::Initialize(native, &sss_error)) g_sss_ready = true;
     else text += "; no subsurface guide for Ray Reconstruction: " + sss_error;
   }
-  g_part.Log(reshade::log::level::info, "Device: " + text + ".");
+}
+
+// Ours start on a thread of their own (a second of the GPU's resources and pipelines made: no long frame of the
+// game's), taken up at a present after it (FollowRayReconstruction).
+void BeginStart() {
+  int none = kStartNone;
+  if (!g_start_state.compare_exchange_strong(none, kStarting)) return;
+  std::thread([] {
+    std::lock_guard lock(g_start_mutex);
+    if (g_start_device == nullptr) {  // the device ended first
+      g_start_state = kStartNone;
+      return;
+    }
+    const uint64_t began = Now();
+    std::string text;
+    StartOurs(g_start_device, text);
+    char took[96];
+    snprintf(took, sizeof(took), "Started at Ray Reconstruction's first evaluation (%.0f ms, a thread of ours)",
+             1e3 * static_cast<double>(Now() - began) / Frequency());
+    g_part.Log(reshade::log::level::info, took + text + ".");
+    g_start_state = kStarted;
+  }).detach();
 }
 
 void OnDestroyDevice(device* dev) {
-  SaveLastSky();  // the last fitted sky, for the next run
   g_frame_capture.Shutdown();
+  {
+    auto* native = reinterpret_cast<ID3D12Device*>(dev->get_native());
+    std::lock_guard lock(g_start_mutex);  // a start under way ends first
+    if (g_start_device == native) g_start_device = nullptr;
+    if (g_ours_device != native) {  // ours never started on it
+      g_file_writer.Stop();
+      return;
+    }
+    g_ours_device = nullptr;
+  }
+  g_ours_live = false;
+  g_start_state = kStartNone;
+  SaveLastSky();  // the last fitted sky, for the next run
   if (g_watcher != nullptr) {
     g_watcher->Stop();
     delete g_watcher;
@@ -647,8 +709,123 @@ std::string VideoMemory() {
   return text;
 }
 
+// Why Ray Reconstruction does not run, for the log and the overlay: off in NPC Motion's settings, no DLSS in the
+// game's (`dlss_ran`: its evaluations moved while we waited), or NPC Motion's own reason.
+std::string RrWhyNot(bool wanted, bool dlss_ran) {
+  if (wanted && !dlss_ran) return "the game ran no DLSS: NVIDIA DLSS must be its upscaler (its graphics settings)";
+  char text[256] = {};
+  if (auto& why = ff7r::links::RayReconstructionWhyNot(); why.Find() == ff7r::links::Found::kYes)
+    why.fn(text, sizeof(text));
+  return text[0] != 0 ? std::string(text) : std::string("it does not run");
+}
+
+void SetRrMissingWhy(const std::string& why) {
+  std::lock_guard lock(g_rr_missing_mutex);
+  g_rr_missing_why = why;
+}
+
+// The player's switch (ToggleKey), at every present.
+void ToggleKeyAtPresent() {
+  static bool toggle_key_down = false;
+  if (g_toggle_key == 0 || !KeyPressed(g_toggle_key, toggle_key_down)) return;
+  const bool on = !g_lighting_enabled.load(std::memory_order_relaxed);
+  g_lighting_enabled = on;
+  SceneOnForOurs();
+  g_part.Log(reshade::log::level::info, !on            ? "Path tracing: OFF (the game's lighting)."
+                                        : LightingOn() ? "Path tracing: ON (ours)."
+                                                       : "Path tracing: ON once Ray Reconstruction runs.");
+}
+
+// Our lighting follows Ray Reconstruction (g_rr_missing): on at its first evaluation (the first: once ours have
+// started, BeginStart); off, the game's lighting in its
+// place, at once where NPC Motion has it off, else after 30 frames of ours with none (a frame left to the game's
+// DLSS now and then keeps it); back at its next evaluation. A line in the log at each change, and one when the game
+// draws its world while ours waits (at its first frame where it is off, else after 120). `frame`: the present's
+// count before this present, as our passes stamp it (OursRanLately).
+void FollowRayReconstruction(uint64_t frame) {
+  constexpr int kOffAfter = 30, kSayAfter = 120;
+  static uint64_t rr_seen = 0, dlss_seen = 0, world_seen = 0;
+  static int without = 0, lines = 0;
+  static bool said = false, no_link_said = false;
+  if (!g_require_rr) {
+    if (g_rr_missing.exchange(false)) SceneOnForOurs();
+    return;
+  }
+  auto& runs = ff7r::links::RayReconstructionRuns();
+  if (runs.Find() != ff7r::links::Found::kYes) {
+    if (!no_link_said && frame > 600) {  // ReShade loads every add-on before the game's first frames
+      no_link_said = true;
+      SetRrMissingWhy("NPC Motion, which runs Ray Reconstruction, is not loaded");
+      g_part.Log(reshade::log::level::warning,
+                 "Path tracing stays off, the game's lighting in its place: NPC Motion, which runs Ray "
+                 "Reconstruction, is not loaded (Load=1 in its section).");
+    }
+    return;
+  }
+  uint64_t dlss = 0;
+  bool wanted = false;
+  const uint64_t rr = runs.fn(&dlss, &wanted);
+  const uint64_t world = g_sample_gi_dispatches.load(std::memory_order_relaxed);
+  const bool rr_ran = rr != rr_seen, world_drawn = world != world_seen;
+  rr_seen = rr;
+  world_seen = world;
+  if (g_rr_missing.load(std::memory_order_relaxed)) {
+    if (rr_ran && !g_ours_live.load(std::memory_order_relaxed)) {
+      if (g_start_state.load(std::memory_order_acquire) != kStarted) {
+        BeginStart();
+        return;
+      }
+      g_ours_live = true;  // the lists reset from now on are ours too
+    }
+    if (rr_ran) {
+      g_rr_missing = false;
+      without = 0;
+      said = false;
+      SetRrMissingWhy({});
+      SceneOnForOurs();
+      if (lines++ < 40) g_part.Log(reshade::log::level::info, "Ray Reconstruction runs: path tracing on.");
+      return;
+    }
+    if (!world_drawn || said) return;
+    if (++without == 1) dlss_seen = dlss;
+    if (wanted && without < kSayAfter) return;
+    said = true;
+    const std::string why = RrWhyNot(wanted, dlss != dlss_seen);
+    SetRrMissingWhy(why);
+    if (lines++ < 40)
+      g_part.Log(reshade::log::level::warning,
+                 "Path tracing waits for Ray Reconstruction, the game's lighting in its place: " + why + ".");
+    return;
+  }
+  const bool ours_ran = g_direct_ran_at.load(std::memory_order_relaxed) == frame ||
+                        g_sun_ran_at.load(std::memory_order_relaxed) == frame ||
+                        g_ao_ran_at.load(std::memory_order_relaxed) == frame ||
+                        g_reflections_ran_at.load(std::memory_order_relaxed) == frame;
+  if (!ours_ran) return;
+  if (rr_ran) {
+    without = 0;
+    return;
+  }
+  if (++without == 1) dlss_seen = dlss;
+  if (wanted && without < kOffAfter) return;
+  g_rr_missing = true;
+  without = 0;
+  said = true;
+  SceneOnForOurs();
+  const std::string why = RrWhyNot(wanted, dlss != dlss_seen);
+  SetRrMissingWhy(why);
+  if (lines++ < 40)
+    g_part.Log(reshade::log::level::warning,
+               "Path tracing off until Ray Reconstruction runs again, the game's lighting in its place: " + why + ".");
+}
+
 void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, uint32_t, const rect*) {
-  g_presents.fetch_add(1, std::memory_order_relaxed);  // OursRanLately's clock
+  const uint64_t frame = g_presents.fetch_add(1, std::memory_order_relaxed);  // OursRanLately's clock
+  FollowRayReconstruction(frame);
+  if (!g_ours_live.load(std::memory_order_acquire)) {  // nothing of ours to tick, plan or log before they start
+    ToggleKeyAtPresent();
+    return;
+  }
   if (g_test_cut_in.load(std::memory_order_relaxed) > 0 && g_test_cut_in.fetch_sub(1, std::memory_order_relaxed) == 1)
     TestCut();
   if (g_rr_fresh.load(std::memory_order_relaxed)) {  // (the capture toggle rr_fresh: RR's history anew, nothing else)
@@ -739,14 +916,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     g_local_pick.EndFrame(g_local_unshadowed_max_count, g_local_unshadowed_max_screens);
   }
   // The keys first: the manager plans the next frame's work at the present.
-  static bool toggle_key_down = false;
-  if (g_toggle_key != 0 && KeyPressed(g_toggle_key, toggle_key_down)) {
-    const bool on = !LightingOn();
-    g_lighting_enabled = on;
-    SceneOnForOurs();
-    g_part.Log(reshade::log::level::info,
-               on ? "Ray-traced lighting: ON (ours)." : "Ray-traced lighting: OFF (the game's).");
-  }
+  ToggleKeyAtPresent();
   static bool sun_key_down = false, local_key_down = false, ao_key_down = false, gi_key_down = false;
   if (g_gi_enabled && KeyPressed(g_gi_key, gi_key_down)) {
     g_gi_on = !g_gi_on;
@@ -1623,11 +1793,11 @@ void Initialize() {
   g_log_seconds = std::max(1, g_part.ReadIniInt(L"LogSeconds", 10));
   g_lamp_log = g_part.ReadIniInt(L"LampLog", 0) != 0;
   g_capture_enabled = g_part.ReadIniInt(L"Capture", 1) != 0;
-  g_settings.copies_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CopiesMB", 256), 16, 2048));
-  g_settings.work_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"WorkMB", 256), 16, 2048));
+  g_settings.copies_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CopiesMB", 128), 16, 2048));
+  g_settings.work_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"WorkMB", 128), 16, 2048));
   g_settings.soup_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"SoupMB", 512), 16, 4000));
   g_settings.blas_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"BlasMB", 1024), 16, 4000));
-  g_settings.scratch_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"ScratchMB", 256), 16, 2048));
+  g_settings.scratch_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"ScratchMB", 128), 16, 2048));
   g_settings.check_step = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CheckStep", 4), 1, 64));
   g_dump_folder = g_part.ReadIniString(L"DumpFolder", L"");
   g_settings.check_image = !g_dump_folder.empty();
@@ -1646,6 +1816,7 @@ void Initialize() {
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AlbedoSections", 16384), 64, 65536));
   // Master ON/OFF switch for all our ray-traced lighting (Enabled=1, ToggleKey=F2 by default).
   g_lighting_enabled = g_part.ReadIniInt(L"Enabled", 1) != 0;
+  g_require_rr = g_part.ReadIniInt(L"RequireRayReconstruction", 1) != 0;
   g_toggle_key = std::clamp(g_part.ReadIniInt(L"ToggleKey", VK_F2), 0, 255);
   // Stage 2 and 3: the scene every frame, for our sun shadows, local-light shadows, and AO.
   g_sun_enabled = g_part.ReadIniInt(L"SunShadows", 1) != 0;
@@ -1693,10 +1864,11 @@ void Initialize() {
                                                       : ff7rt::probes::LampsMemory::kAuto);
   g_settings.frame_scene = g_sun_enabled || g_local_enabled || g_ao_enabled || g_gi_enabled;
   g_settings.character_rebuild_frames =
-      static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CharacterRebuildFrames", 128), 1, 100000));
+      static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
   g_gpu_crash_report = g_part.ReadIniInt(L"GpuCrashReport", 0) != 0;
-  g_sun_key = std::clamp(g_part.ReadIniInt(L"SunShadowsKey", VK_DELETE), 0, 255);
-  g_ao_key = std::clamp(g_part.ReadIniInt(L"RtAoKey", VK_INSERT), 0, 255);
+  // The hybrid mode's switches: no key by default, as in the path-traced mode they change nothing seen (stage 8).
+  g_sun_key = std::clamp(g_part.ReadIniInt(L"SunShadowsKey", 0), 0, 255);
+  g_ao_key = std::clamp(g_part.ReadIniInt(L"RtAoKey", 0), 0, 255);
   g_show_state = g_part.ReadIniInt(L"ShowState", 0) != 0;
   g_glossy_motion_log = g_part.ReadIniInt(L"GlossyMotionLog", 0) != 0;
   // The game's passes ours replace, under our scene's fit predicate where ours run; 0, the game's always drawn.
@@ -1848,7 +2020,8 @@ extern "C" __declspec(dllexport) int FF7RT_SubsurfaceGuide(void** texture, unsig
   *texture = nullptr;
   *stamp = 0;
   g_sss_asked_at = g_sss_draws.load(std::memory_order_relaxed);
-  if (!g_sss_guide.load(std::memory_order_relaxed)) return 0;
+  // (Before ours start, sss_guide is not made, or is being made on their thread: BeginStart.)
+  if (!g_sss_guide.load(std::memory_order_relaxed) || !g_ours_live.load(std::memory_order_acquire)) return 0;
   uint64_t s = 0;
   ID3D12Resource* guide = ff7rt::sss_guide::Texture(&s);
   if (guide == nullptr) return 0;
@@ -1861,8 +2034,40 @@ static_assert(std::is_same_v<decltype(&FF7RT_SubsurfaceGuide), ff7r::links::Subs
 namespace ff7rt::addon {
 namespace {
 
+// Where Ray Reconstruction cannot run this session, as known at the load: no NVIDIA graphics driver on this PC (its
+// nvapi64.dll in the system folder: a file's presence, nothing loaded under the loader's lock), or NPC Motion's Ray
+// Reconstruction off in its settings (in the combined add-on only: its links filled before any part loads and NPC
+// Motion loaded before this part, so its setting is final; a separate NPC Motion may decide later). Empty: ours
+// wait for it as usual (FollowRayReconstruction). Waiting costs 0.26 ms a frame in ReShade's calls into our
+// callbacks; off for the session, nothing (docs/plan.md, stage 8, item 1).
+std::string SessionOffWhy() {
+  if (!g_require_rr) return {};
+  wchar_t system_dir[MAX_PATH];
+  if (GetSystemDirectoryW(system_dir, MAX_PATH) != 0 &&
+      GetFileAttributesW((fs::path(system_dir) / L"nvapi64.dll").c_str()) == INVALID_FILE_ATTRIBUTES)
+    return "no NVIDIA graphics driver on this PC (DLSS Ray Reconstruction needs an NVIDIA RTX card)";
+  if (auto& runs = ff7r::links::RayReconstructionRuns(); runs.fn != nullptr) {
+    unsigned long long dlss = 0;
+    bool wanted = true;
+    runs.fn(&dlss, &wanted);
+    if (!wanted)
+      return "NPC Motion has Ray Reconstruction off (its RayReconstruction setting: -1 or 1, and the game started "
+             "again, turn it on)";
+  }
+  return {};
+}
+
 void Load(HMODULE) {
   Initialize();
+  if (const std::string why = SessionOffWhy(); !why.empty()) {
+    g_session_off = true;
+    SetRrMissingWhy(why);
+    g_part.Log(
+        reshade::log::level::warning,
+        "Path tracing stays off this session, the game's lighting in its place (nothing of it runs): " + why + ".");
+    reshade::register_event<reshade::addon_event::reshade_overlay>(OnReshadeOverlay);  // (ShowState's label)
+    return;
+  }
   ff7r::Layouts::RegisterEvents();
   reshade::register_event<reshade::addon_event::create_device>(OnCreateDevice);
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
@@ -1900,6 +2105,7 @@ void Load(HMODULE) {
 }
 
 void Unload() {
+  if (g_session_off) return;  // (its one event goes with the add-on)
   reshade::unregister_event<reshade::addon_event::create_device>(OnCreateDevice);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);

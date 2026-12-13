@@ -934,6 +934,21 @@ play it first"): what they note is fixed before anything here. Then, each found 
    in `docs/`; no test key in it (the session tools to add theirs to the installed ini); every key it binds does
    something in the path-traced mode (what Delete and Insert, the sun shadows' and the AO's, do there is to be found)
    and stands in `../docs/keys.md`.
+   Found (session 113): Insert only leaves the game's AO chain undrawn there, Delete the hybrid sun pass: neither
+   changes what is seen, so both unbound by default. Waiting costs (NPC Motion's `RayReconstruction=0`, two runs an
+   arm by turns, the save's place): 10.2 ms a frame against 9.1 with the part left out, GPU busy 7.1 against 6.9
+   ms, and the capture's 2.3 GB of video memory made at the device's start. So ours start at Ray Reconstruction's
+   first evaluation (on a thread of their own, the passes and the capture live from a present after it), and
+   nothing of ours runs in the game's command lists before.
+   Done (session 113): the start takes 1.1-1.4 s on its thread and comes at the title screen (Ray Reconstruction's
+   first evaluation is there, some 20 s before the world); started in play (NPC Motion's key), its first frame took
+   203 ms making our reflections and direct light for the view, now made ahead in the start (that frame only sizes
+   them, 4 ms). Waiting: 9.45 ms against 9.19, GPU busy and video memory as with the part left out (6.1 GB in use
+   on the GPU both, 10.3 with ours running), the rest ReShade's calls into our callbacks, which now return before a
+   list's data is looked up. Where Ray Reconstruction cannot run as known at the load (no NVIDIA driver: no
+   `nvapi64.dll` in the system folder; NPC Motion's `RayReconstruction=0`, in the combined add-on) none is
+   registered: 9.20 ms against 9.20, GPU busy 6.9 both (two runs an arm). Without the game's `nvngx_dlssd.dll` NGX runs the driver's own copy (310.9.0.0,
+   the driver store's `ngx-builtins`): not a case of ours.
 2. **The DLSS file a player has.** The game ships `nvngx_dlssd.dll` 310.3.0, whose default is preset D; ours was
    judged with NVIDIA's 310.9.16 and preset F (`../NpcMotion/docs/ray-reconstruction.md`). The path-traced mode
    through the game's own file (`..\..\Backups\FF7Rebirth\2026-11-08-before-dlssd-310.9.1`) offline
@@ -959,7 +974,9 @@ play it first"): what they note is fixed before anything here. Then, each found 
    the tag, the GitHub release, the Nexus page and its file, the notes on the four pages (2441-2443, 2498) pointing
    to it.
 Checks: (1) the contract check passes, the shipped ini's values the code's; in game with NPC Motion's
-`RayReconstruction=0` the game's lighting in every frame, one line in ReShade.log, no fault. (2) Through the game's
+`RayReconstruction=0` the game's lighting in every frame, one line in ReShade.log, no fault; the frame
+time as with the part left out (within the runs' spread), our video memory none; with RR, ours from its
+first evaluation's start on, no frame 10 ms over the median at the start. (2) Through the game's
 own DLSS file, offline against 310.9.16's: the whole view within 2%, fireflies above 5x none, the tiles' pulsing and
 the characters' jitter at p90 no more than 1.25x; else the README's way to F. (3) With `LampsMemory=1`, the route in
 game: no fault, the frame time and the picture within the runs' spread; our video memory measured and the need

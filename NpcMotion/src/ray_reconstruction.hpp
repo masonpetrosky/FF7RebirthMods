@@ -85,6 +85,9 @@ void SetTestHitDistance(bool use, ID3D12Resource* texture);
 
 // One line for the overlay and the log.
 std::string Status();
+// Why it does not run, for Ray Tracing's line when its lighting stays off (FF7NM_RayReconstructionWhyNot), as a
+// clause: switched off, not available (and why), or its frames left to the game's DLSS (and the last reason).
+std::string WhyNot();
 // Releases the RR feature, its parameters and the D3D12 objects (the add-on unloads while the game runs).
 void Shutdown();
 

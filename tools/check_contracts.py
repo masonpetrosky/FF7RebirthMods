@@ -6,6 +6,8 @@ Checks structural invariants that are cheap to verify statically before building
      Home, Page Down, 228) and no two mods collide on the same non-zero shipped key.
   3. Shipped INI contract: each shipped .ini starts with [Section], has no duplicate keys, and every key
      is actually referenced by that mod's C++ sources.
+     Each shipped value is the code's default (Read*(L"Key", default)), so an ini without the line behaves as the
+     shipped one (RayTracing/docs/plan.md, stage 8 item 1).
   4. Shipping shader hygiene: every concrete shader() in RayTracing/CMakeLists.txt is #included by RayTracing/src/.
   5. Cross-addon links: every Link<*Fn> in common/links.hpp has a static_assert signature check in a mod.
   6. DRED crash markers: every enum value in RayTracing/src/gpu_crash.hpp has a MarkerName() case in gpu_crash.cpp.
@@ -59,6 +61,7 @@ VK_MAP: dict[str, int] = {
     "VK_HOME": 36,
     "VK_INSERT": 45,
     "VK_DELETE": 46,
+    "VK_END": 35,
     "VK_F1": 112,
     "VK_F2": 113,
     "VK_F3": 114,
@@ -172,6 +175,110 @@ def check_ini_and_keys() -> list[str]:
         if len(owners) > 1:
             errors.append(f"shipped key conflict for VK {vk}: {', '.join(owners)}")
 
+    return errors
+
+
+READ_DEFAULT_RE = re.compile(r'\bRead\w*\s*\(\s*L?"([A-Za-z0-9_]+)"\s*(?:,\s*((?:[^()]|\([^()]*\))*?))?\s*\)')
+NUMBER_RE = re.compile(r"^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?[fF]?$")
+
+# Shipped keys whose code default the check cannot read from a Read*(L"Key", default) call, with that default by hand.
+DEFAULTS_BY_HAND: dict[tuple[str, str], tuple[str, str]] = {
+    ("VegetationAndHairFix", "Threshold"): ("0.4", "kDefaults[0] in src/addon.cpp, read through kThresholdKeys"),
+    ("VegetationAndHairFix", "DitherStrength"): ("1.0", "kDefaults[0], read through kDitherKeys"),
+    ("VegetationAndHairFix", "SceneryThreshold"): ("0.4", "kDefaults[1], read through kThresholdKeys"),
+    ("VegetationAndHairFix", "SceneryDitherStrength"): ("0.0", "kDefaults[1], read through kDitherKeys"),
+    ("RayTracing", "ProbeRays"): (
+        "64",
+        "probes::Settings::rays in src/probes.hpp (gi.hpp has a field of that name too)",
+    ),
+}
+
+
+def _resolve_default(token: str, corpus: str, depth: int = 0) -> str | None:
+    """A C++ default argument as the text an ini would hold, or None when it cannot be read statically."""
+    t = token.strip()
+    if depth > 4:
+        return None
+    if t.startswith(('L"', '"')) and t.endswith('"'):
+        return t[t.index('"') + 1 : -1]
+    if NUMBER_RE.match(t):
+        return t.rstrip("fF")
+    if m := re.fullmatch(r"(\d+)\s*<<\s*(\d+)", t):
+        return str(int(m.group(1)) << int(m.group(2)))
+    if m := re.fullmatch(r"static_cast<\w+>\((.+)\)", t):
+        return _resolve_default(m.group(1), corpus, depth + 1)
+    if t in VK_MAP:
+        return str(VK_MAP[t])
+    if t in ("true", "false"):
+        return "1" if t == "true" else "0"
+    if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?", t):
+        name = t.split(".")[-1]
+        # A constant, or the field a struct member is initialised with: one arithmetic declaration in the part.
+        arithmetic = r"(?:std::)?(?:u?int(?:8|16|32|64)?_t|int|unsigned|float|double|bool|size_t)"
+        found = re.findall(rf"\b(?:constexpr\s+)?(?:const\s+)?{arithmetic}\s+{name}\s*=\s*([^;,{{}}]+);", corpus)
+        if len(set(found)) == 1:
+            return _resolve_default(found[0], corpus, depth + 1)
+        for body in re.findall(r"\benum\b[^{;]*\{([^}]*)\}", corpus):  # an enumerator: its value or its place
+            value: int | None = -1
+            for entry in re.sub(r"//[^\n]*", "", body).split(","):
+                entry = entry.strip()
+                if not entry:
+                    continue
+                entry_name, _, entry_value = entry.partition("=")
+                if entry_value.strip():
+                    try:
+                        value = int(entry_value.strip(), 0)
+                    except ValueError:  # an expression: this one and those after it unknown
+                        value = None
+                elif value is not None:
+                    value += 1
+                if entry_name.strip() == name:
+                    return None if value is None else str(value)
+    return None
+
+
+def _same_value(shipped: str, code: str) -> bool:
+    if NUMBER_RE.match(shipped) and NUMBER_RE.match(code):
+        return float(shipped.rstrip("fF")) == float(code.rstrip("fF"))
+    vk = _parse_vk(shipped)
+    return shipped == code or (vk is not None and str(vk) == code)
+
+
+def check_ini_defaults() -> list[str]:
+    """Each shipped ini's value is the code's default: a player's ini that lacks a line gets what the shipped one says."""
+    errors: list[str] = []
+    for mod, src_rel, ini_rel in MODS:
+        ini_path = ROOT / ini_rel
+        if not ini_path.exists():
+            continue
+        corpus = "\n".join(
+            p.read_text(encoding="utf-8", errors="ignore")
+            for p in sorted((ROOT / src_rel).iterdir())
+            if p.suffix in (".cpp", ".hpp", ".h")
+        )
+        reads: dict[str, set[str | None]] = {}
+        for key, default in READ_DEFAULT_RE.findall(corpus):
+            reads.setdefault(key, set()).add(_resolve_default(default, corpus) if default else "")
+        for lineno, raw in enumerate(ini_path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+            stripped = raw.strip()
+            m = INI_KV_RE.match(stripped)
+            if not m or stripped.startswith(";"):
+                continue
+            key, val = m.group(1), m.group(2).split(";", 1)[0].strip()
+            if (mod, key) in DEFAULTS_BY_HAND:
+                defaults: set[str | None] = {DEFAULTS_BY_HAND[(mod, key)][0]}
+            else:
+                defaults = reads.get(key, set())
+            if not defaults:
+                errors.append(f"{ini_rel}:{lineno}: {key} is read with no default this check can see")
+            elif None in defaults:
+                errors.append(f"{ini_rel}:{lineno}: {key}'s code default is not a literal or a known constant")
+            else:
+                known = sorted(d for d in defaults if d is not None)
+                if len(known) > 1:
+                    errors.append(f"{ini_rel}:{lineno}: {key} is read with different defaults {known}")
+                elif not _same_value(val, known[0]):
+                    errors.append(f"{ini_rel}:{lineno}: {key}={val}, the code's default {known[0]}")
     return errors
 
 
@@ -308,6 +415,7 @@ def main() -> int:
     checks = [
         ("include boundaries", check_include_boundaries),
         ("shipped INI & key registry", check_ini_and_keys),
+        ("shipped INI values are the code's defaults", check_ini_defaults),
         ("shipping shader hygiene", check_shipping_shaders),
         ("cross-addon link contracts", check_links),
         ("DRED crash markers", check_dred_markers),

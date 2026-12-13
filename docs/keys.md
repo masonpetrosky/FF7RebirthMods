@@ -12,8 +12,8 @@ Check this list before adding any key binding. Avoid **F10** (Windows menu key),
 - **F6 / F8 / F9**: Vegetation and Hair Fix (installed ini only; shipped ini has no keys)
 - **Page Up**: Frame Limit (installed ini only)
 - **F2**: Ray Tracing master ON/OFF toggle (`ToggleKey`, default `113`; older installed inis also bound `GiKey=113`)
-- **Delete**: Ray Tracing sun shadows (`SunShadowsKey`, default `46`)
-- **Insert**: Ray Tracing AO (`RtAoKey`, default `45`)
+- **Delete**: Ray Tracing sun shadows in the hybrid mode (`SunShadowsKey`, default `0` since stage 8: in the path-traced mode it changes nothing seen; `46` binds it)
+- **Insert**: Ray Tracing AO in the hybrid mode (`RtAoKey`, default `0` since stage 8, likewise; `45` binds it)
 - **F1**: Ray Tracing quality preset cycle (`AmbientQualityKey`, debug-only when `ShowDebugState=1`; default `0` shipped, `112` in installed ini)
 
 ## Scripted / Test-Session-Only Keys (installed ini only)

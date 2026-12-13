@@ -456,8 +456,10 @@ void STDMETHODCALLTYPE HookedExecuteIndirect(ID3D12GraphicsCommandList* self, ID
 }  // namespace
 
 bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
+  if (!OursLive()) return false;
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return false;
+  if (!data->live) return false;
   ReplayKept(cmd_list, *data);
   if (data->current.ao_reader && data->ao_pending) AtAoReader(cmd_list, *data, true);
   if (data->current.sample_gi) return AtSampleGi(cmd_list, *data, x, y, z);
@@ -487,8 +489,9 @@ void InstallExecuteIndirectHook(ID3D12GraphicsCommandList* native) {
 }
 
 bool OnDispatchMesh(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
+  if (!OursLive()) return false;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr) return false;
+  if (data == nullptr || !data->live) return false;
   if (data->current.water) {
     if (AtWaterDraw(cmd_list, *data, [&] { cmd_list->dispatch_mesh(x, y, z); })) return true;
   }
@@ -510,8 +513,9 @@ bool OnDispatchMesh(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) 
 }
 
 bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource, uint64_t, uint32_t, uint32_t) {
+  if (!OursLive()) return false;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr) return false;
+  if (data == nullptr || !data->live) return false;
   if (type == indirect_command::dispatch || (type == indirect_command::unknown && IsChain(data->current.pass)))
     ReplayKept(cmd_list, *data);
   if (data->current.water && type != indirect_command::dispatch && g_orig_execute_indirect != nullptr) {
@@ -546,10 +550,11 @@ bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, res
 // followed their dispatches: ReplayKept), cuts and readback copies. Nothing of the game's follows in this list, so
 // nothing needs putting back.
 void OnCloseCommandList(command_list* cmd_list) {
+  if (!OursLive()) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
   // Lists with our work: readbacks, base pass or masked prepass dispatches (the masked prepass runs in lists of its
   // own, with no base pass) and their materials, or the check frame's draws.
-  if (data == nullptr || !data->usable ||
+  if (data == nullptr || !data->usable || !data->live ||
       (data->work.records.empty() && !data->work.mesh_pass && data->work.draws.empty()))
     return;
   const Timer timer(kCbClose);
@@ -558,8 +563,9 @@ void OnCloseCommandList(command_list* cmd_list) {
 }
 
 void OnExecuteCommandList(command_queue* queue, command_list* cmd_list) {
+  if (!OursLive()) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr || !data->work.HasWork()) return;
+  if (data == nullptr || !data->live || !data->work.HasWork()) return;
   const Timer timer(kCbSubmit);
   g_manager.AtExecute(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()), &data->work);
 }

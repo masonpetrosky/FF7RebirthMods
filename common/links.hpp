@@ -23,6 +23,14 @@ using InCameraCutFn = bool (*)();
 // NPC Motion, for tests: Ray Reconstruction's next evaluation starts its history anew, as the first after a camera cut
 // of the game's does. Ray Tracing's capture step toggle `cut` calls it.
 using TestCutFn = void (*)();
+// NPC Motion: how many evaluations Ray Reconstruction has made; through `dlss` how many DLSS evaluations the game has
+// made in all (Ray Reconstruction's and its super resolution's), through `wanted` whether it is on. Ray Tracing reads
+// them each present: its lighting is noise without Ray Reconstruction, so it stays off while that does not run
+// (RayTracing/docs/plan.md, stage 8).
+using RayReconstructionRunsFn = unsigned long long (*)(unsigned long long* dlss, bool* wanted);
+// NPC Motion: why Ray Reconstruction does not run, one line of at most `size` bytes with its 0, for Ray Tracing's log
+// line when its lighting stays off. Takes Ray Reconstruction's lock: not for every present.
+using RayReconstructionWhyNotFn = void (*)(char* text, int size);
 // Ray Tracing: its reflections' specular hit distance texture and the count of its writes, nonzero while it has one.
 // NPC Motion gives it to Ray Reconstruction.
 using SpecularHitDistanceFn = int (*)(void** texture, unsigned long long* stamp);
@@ -67,6 +75,16 @@ inline Link<InCameraCutFn>& InCameraCut() {
 
 inline Link<TestCutFn>& TestCut() {
   static Link<TestCutFn> link{L"FF7RebirthNpcMotion.addon64", "FF7NM_TestCut"};
+  return link;
+}
+
+inline Link<RayReconstructionRunsFn>& RayReconstructionRuns() {
+  static Link<RayReconstructionRunsFn> link{L"FF7RebirthNpcMotion.addon64", "FF7NM_RayReconstructionRuns"};
+  return link;
+}
+
+inline Link<RayReconstructionWhyNotFn>& RayReconstructionWhyNot() {
+  static Link<RayReconstructionWhyNotFn> link{L"FF7RebirthNpcMotion.addon64", "FF7NM_RayReconstructionWhyNot"};
   return link;
 }
 

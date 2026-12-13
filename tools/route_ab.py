@@ -275,7 +275,9 @@ def run_once(name, changes, run_dir, args):
     sampler = None
     try:
         made.apply()
-        plain = ["--plain"] if ("plain",) in changes else []
+        # Without the ray tracing (plain, or its part left out) no line of its says the device or the world came.
+        rt_out = ("plain",) in changes or ("ini", RAY_TRACING, "Load", "0") in changes
+        plain = ["--plain"] if rt_out else []
         code = tool("game.py", "start", *plain, "--settle", str(args.settle), log=os.path.join(run_dir, "start.log"))
         print(f"  start exit {code}: {last_line(os.path.join(run_dir, 'start.log'))}", flush=True)
         if code == 0:

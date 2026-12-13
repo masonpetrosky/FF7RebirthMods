@@ -7,8 +7,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-
 #include <d3d12.h>
+#include <share.h>
 
 #include <atomic>
 #include <cmath>
@@ -16,7 +16,6 @@
 #include <cstring>
 #include <mutex>
 #include <set>
-#include <share.h>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -70,6 +69,8 @@ std::atomic<uint64_t> g_pre_exposure_passed{0};
 std::atomic<uint64_t> g_pre_exposure_earlier{0};  // of those, a value read in an earlier frame
 // The previous evaluation was Ray Reconstruction's: the game's super resolution kept no history meanwhile.
 std::atomic<bool> g_rr_ran_last{false};
+// Ray Reconstruction's evaluations so far (FF7NM_RayReconstructionRuns).
+std::atomic<unsigned long long> g_rr_evaluations{0};
 // The game's camera cuts (FF7NM_CameraCuts): runs of evaluations with its history reset, counted at each run's first.
 std::atomic<unsigned long long> g_camera_cuts{0};
 std::atomic<bool> g_in_cut{false};  // the latest evaluation had the game's history reset (FF7NM_InCameraCut)
@@ -129,8 +130,8 @@ std::string Resource(const NgxParameter* p, const char* name) {
 
 std::string CreateFlags(long long flags) {
   if (flags < 0) return "?";
-  static const char* kNames[] = {"IsHDR", "MVLowRes", "MVJittered", "DepthInverted", "Reserved0", "DoSharpening",
-                                 "AutoExposure", "AlphaUpscaling"};
+  static const char* kNames[] = {"IsHDR",     "MVLowRes",     "MVJittered",   "DepthInverted",
+                                 "Reserved0", "DoSharpening", "AutoExposure", "AlphaUpscaling"};
   std::string out;
   for (int i = 0; i < 8; ++i)
     if (flags & (1ll << i)) out += std::string(out.empty() ? "" : "|") + kNames[i];
@@ -182,8 +183,8 @@ int EvaluateFeatureHook(ID3D12GraphicsCommandList* list, const void* handle, con
   }
   // The parameter block keeps the creation's values (size, mode) next to the evaluation's: sampled for the overlay.
   if (n % 30 == 1) {
-    g_mode_render = PackSize(GetU(p, "DLSS.Render.Subrect.Dimensions.Width"),
-                             GetU(p, "DLSS.Render.Subrect.Dimensions.Height"));
+    g_mode_render =
+        PackSize(GetU(p, "DLSS.Render.Subrect.Dimensions.Width"), GetU(p, "DLSS.Render.Subrect.Dimensions.Height"));
     g_mode_created = PackSize(GetU(p, "Width"), GetU(p, "Height"));
     g_mode_output = PackSize(GetU(p, "OutWidth"), GetU(p, "OutHeight"));
     g_mode_quality = static_cast<int>(GetI(p, "PerfQualityValue"));
@@ -213,6 +214,7 @@ int EvaluateFeatureHook(ID3D12GraphicsCommandList* list, const void* handle, con
                                 GetF(p, "DLSS.Pre.Exposure", 1.0f), view.has_matrices ? &matrices : nullptr,
                                 view_now)) {
       g_rr_ran_last = true;
+      g_rr_evaluations.fetch_add(1, std::memory_order_relaxed);
       return kNgxSuccess;
     }
   }
@@ -250,28 +252,29 @@ int EvaluateGame(ID3D12GraphicsCommandList* list, const void* handle, const NgxP
     const long long rh = GetU(p, "DLSS.Render.Subrect.Dimensions.Height");
     const double w = rw > 0 ? static_cast<double>(rw) : 1.0, h = rh > 0 ? static_cast<double>(rh) : 1.0;
     char line[2560];
-    snprintf(line, sizeof(line),
-             "eval #%llu frame=%llu handle=%p jitter=(%.4f,%.4f) view_now=%d proj_jitter_px=(%.4f,%.4f) "
-             "prev=(%.4f,%.4f) taa_params=(%.0f,%.0f,%.4f,%.4f) mip_bias=%.3f texture_bias=%.3f "
-             "view_pre_exposure=%.6g "
-             "game_pre_exposure=%.6g passed_pre_exposure=%.6g cvars samples=%d method=%d view_failures=%llu/%llu/%llu/%llu "
-             "mv_scale=(%.4f,%.4f) reset=%lld render_subrect=%lldx%lld size=%lldx%lld out=%lldx%lld sharpness=%.3f "
-             "exposure_scale=%.4f dt_ms=%.3f flags=%s %s %s %s %s %s %s distinct_jitter=%zu/%zu",
-             static_cast<unsigned long long>(n), static_cast<unsigned long long>(frame), handle, jx, jy,
-             view_now ? 1 : 0, view.jitter[0] * w / 2, view.jitter[1] * h / 2, view.jitter[2] * w / 2,
-             view.jitter[3] * h / 2, view.taa_params[0], view.taa_params[1], view.taa_params[2], view.taa_params[3],
-             view.mip_bias, view.sampler_bias[1], view.pre_exposure, game_pre_exposure, GetF(p, "DLSS.Pre.Exposure"),
-             g_taa_samples ? *g_taa_samples : -1, g_taa_method ? *g_taa_method : -1,
-             static_cast<unsigned long long>(g_view_failures[0].load()),
-             static_cast<unsigned long long>(g_view_failures[1].load()),
-             static_cast<unsigned long long>(g_view_failures[2].load()),
-             static_cast<unsigned long long>(g_view_failures[3].load()), GetF(p, "MV.Scale.X"), GetF(p, "MV.Scale.Y"),
-             GetI(p, "Reset"), rw, rh, GetU(p, "Width"), GetU(p, "Height"), GetU(p, "OutWidth"), GetU(p, "OutHeight"),
-             GetF(p, "Sharpness"), GetF(p, "DLSS.Exposure.Scale"), GetF(p, "FrameTimeDeltaInMsec"),
-             CreateFlags(GetI(p, "DLSS.Feature.Create.Flags")).c_str(), Resource(p, "Color").c_str(),
-             Resource(p, "Output").c_str(), Resource(p, "MotionVectors").c_str(), Resource(p, "Depth").c_str(),
-             Resource(p, "ExposureTexture").c_str(), Resource(p, "DLSS.Input.Bias.Current.Color.Mask").c_str(),
-             distinct, window);
+    snprintf(
+        line, sizeof(line),
+        "eval #%llu frame=%llu handle=%p jitter=(%.4f,%.4f) view_now=%d proj_jitter_px=(%.4f,%.4f) "
+        "prev=(%.4f,%.4f) taa_params=(%.0f,%.0f,%.4f,%.4f) mip_bias=%.3f texture_bias=%.3f "
+        "view_pre_exposure=%.6g "
+        "game_pre_exposure=%.6g passed_pre_exposure=%.6g cvars samples=%d method=%d view_failures=%llu/%llu/%llu/%llu "
+        "mv_scale=(%.4f,%.4f) reset=%lld render_subrect=%lldx%lld size=%lldx%lld out=%lldx%lld sharpness=%.3f "
+        "exposure_scale=%.4f dt_ms=%.3f flags=%s %s %s %s %s %s %s distinct_jitter=%zu/%zu",
+        static_cast<unsigned long long>(n), static_cast<unsigned long long>(frame), handle, jx, jy, view_now ? 1 : 0,
+        view.jitter[0] * w / 2, view.jitter[1] * h / 2, view.jitter[2] * w / 2, view.jitter[3] * h / 2,
+        view.taa_params[0], view.taa_params[1], view.taa_params[2], view.taa_params[3], view.mip_bias,
+        view.sampler_bias[1], view.pre_exposure, game_pre_exposure, GetF(p, "DLSS.Pre.Exposure"),
+        g_taa_samples ? *g_taa_samples : -1, g_taa_method ? *g_taa_method : -1,
+        static_cast<unsigned long long>(g_view_failures[0].load()),
+        static_cast<unsigned long long>(g_view_failures[1].load()),
+        static_cast<unsigned long long>(g_view_failures[2].load()),
+        static_cast<unsigned long long>(g_view_failures[3].load()), GetF(p, "MV.Scale.X"), GetF(p, "MV.Scale.Y"),
+        GetI(p, "Reset"), rw, rh, GetU(p, "Width"), GetU(p, "Height"), GetU(p, "OutWidth"), GetU(p, "OutHeight"),
+        GetF(p, "Sharpness"), GetF(p, "DLSS.Exposure.Scale"), GetF(p, "FrameTimeDeltaInMsec"),
+        CreateFlags(GetI(p, "DLSS.Feature.Create.Flags")).c_str(), Resource(p, "Color").c_str(),
+        Resource(p, "Output").c_str(), Resource(p, "MotionVectors").c_str(), Resource(p, "Depth").c_str(),
+        Resource(p, "ExposureTexture").c_str(), Resource(p, "DLSS.Input.Bias.Current.Color.Mask").c_str(), distinct,
+        window);
     Write(line);
   }
   return g_evaluate(list, handle, p, callback);
@@ -280,7 +283,8 @@ int EvaluateGame(ID3D12GraphicsCommandList* list, const void* handle, const NgxP
 // Swaps every pointer to `target` in the executable's writable sections; returns how many were replaced.
 int SwapPointers(void* target, void* replacement) {
   auto* const base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+  const auto* nt =
+      reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
   const IMAGE_SECTION_HEADER* sections = IMAGE_FIRST_SECTION(nt);
   int swapped = 0;
   for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
@@ -315,8 +319,12 @@ void Shutdown() {
   g_log = nullptr;
 }
 
-bool enabled() { return g_enabled; }
-bool logging() { return g_logging; }
+bool enabled() {
+  return g_enabled;
+}
+bool logging() {
+  return g_logging;
+}
 
 void OnPresent(uint64_t frame) {
   g_frame = frame;
@@ -385,15 +393,21 @@ ViewValues LatestViewValues() {
   return g_view;
 }
 
-void CountViewFailure(ViewFailure reason) { ++g_view_failures[static_cast<int>(reason)]; }
+void CountViewFailure(ViewFailure reason) {
+  ++g_view_failures[static_cast<int>(reason)];
+}
 
 void SetConsoleVariables(const int32_t* temporal_aa_samples, const int32_t* temporal_aa_method) {
   g_taa_samples = temporal_aa_samples;
   g_taa_method = temporal_aa_method;
 }
 
-void SetPassPreExposure(bool pass) { g_pass_pre_exposure = pass; }
-bool pass_pre_exposure() { return g_pass_pre_exposure; }
+void SetPassPreExposure(bool pass) {
+  g_pass_pre_exposure = pass;
+}
+bool pass_pre_exposure() {
+  return g_pass_pre_exposure;
+}
 
 std::string Status() {
   float pre_exposure;
@@ -436,6 +450,18 @@ extern "C" __declspec(dllexport) unsigned long long FF7NM_CameraCuts() {
 // For FF7RebirthRayTracing, read each present: whether the latest DLSS evaluation had the game's history reset, the
 // cut's run still going (the game draws the view the cut ends in the run's frames: the pause menu's stage in both of
 // its close's, session 99).
-extern "C" __declspec(dllexport) bool FF7NM_InCameraCut() { return npcmotion::dlss_probe::g_in_cut.load(); }
+extern "C" __declspec(dllexport) bool FF7NM_InCameraCut() {
+  return npcmotion::dlss_probe::g_in_cut.load();
+}
+// For FF7RebirthRayTracing, read each present: Ray Reconstruction's evaluations so far, through `dlss` the game's DLSS
+// evaluations in all (0 while the hook is not in), through `wanted` whether it is on. Its lighting is noise without
+// Ray Reconstruction: it stays off while that does not run.
+extern "C" __declspec(dllexport) unsigned long long FF7NM_RayReconstructionRuns(unsigned long long* dlss,
+                                                                                bool* wanted) {
+  if (dlss != nullptr) *dlss = npcmotion::dlss_probe::g_evaluations.load(std::memory_order_relaxed);
+  if (wanted != nullptr) *wanted = npcmotion::rr::wanted();
+  return npcmotion::dlss_probe::g_rr_evaluations.load(std::memory_order_relaxed);
+}
 static_assert(std::is_same_v<decltype(&FF7NM_CameraCuts), ff7r::links::CameraCutsFn>);
+static_assert(std::is_same_v<decltype(&FF7NM_RayReconstructionRuns), ff7r::links::RayReconstructionRunsFn>);
 static_assert(std::is_same_v<decltype(&FF7NM_InCameraCut), ff7r::links::InCameraCutFn>);

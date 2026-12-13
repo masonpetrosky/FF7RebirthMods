@@ -272,6 +272,29 @@ MadeAtSampleGi g_direct_made = {"our direct light",
                                 {},
                                 {}};
 
+}  // namespace
+
+// At ours' start (StartOurs, on their thread where Ray Reconstruction starts them): the two made ahead for a view of
+// 1 x 1, their pipelines the part that takes long (137 and 52 ms in the game's frame at the first SampleGI after a
+// start in play, session 113); that SampleGI then only sizes their buffers (EnsureSize). One not made here is made
+// there, as before.
+void MakeAheadOfSampleGi(ID3D12Device* d3d, std::string& text) {
+  for (MadeAtSampleGi* m : {&g_reflections_made, &g_direct_made}) {
+    if (m == &g_reflections_made && !g_reflections_enabled) continue;
+    std::lock_guard lock(m->mutex);
+    if (m->ready->load() || m->failed->load()) continue;
+    std::string error;
+    if (!m->initialize(d3d, 1, 1, &error)) {
+      text += std::string("; ") + m->name + " not made ahead (" + error + ")";
+      continue;
+    }
+    m->size[0] = m->size[1] = 1;
+    *m->ready = true;
+  }
+}
+
+namespace {
+
 // RecordPixelLight's `details` (probes.hpp): on with the characters' treatment, the view key's view, detail rays
 // (bits 2-5), each ray its own white noise (bit 6, g_rr_white), the threshold (bits 8-15), bits 16-21
 // term-isolation diagnostics (g_rr_diag), the characters' far field's lookups over 4 (bits 22-25, g_rr_far_lookups)
