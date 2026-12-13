@@ -914,13 +914,19 @@ float3 WallSafeOrigin(float3 at, float3 normal, float bias) {
   return origin;
 }
 
+#if PATH_INDIRECT_CHAR
+// Change in reflected light from checking a moving hit. For an unmeasured section
+// the caller applies its reflectance after collecting nearby material estimates.
+static float3 g_reflection_delta = 0;
+float3 MovingBounce(float3 hit, float3 normal, float bias, float3 pre, uint mask, uint state, float3 open_light);
+#endif
+
 #if PATH_INDIRECT_BASE || PATH_INDIRECT_CHAR
-// Ultra-lean SHaRC-only ray gather for Software-SER passes: ONLY 1 TraceRayInline site (zero SunSeen, zero LampsOverPi,
-// zero ClampProbeLift -> 3x smaller DXIL and higher SM occupancy on Blackwell). Supports optional far-field reach
-// (characters' 100 cm DDGI far field) and 2nd-bounce metallic reflections (hit_metal > 0.20) in the same loop.
+// Cached lighting at static hits, with optional far-field lookup, metallic continuation
+// and a moving occluder check for the reflection that shares the skin's diffuse rays.
 float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
                           uint first_mask, bool first_sky, float emissive_cap, bool allow_metal_bounce,
-                          float first_reach = 0.0, float dynamic_reach = 0.0) {
+                          float first_reach = 0.0, float dynamic_reach = 0.0, bool check_moving = false) {
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float3 weight = 1, radiance = 0;
@@ -1031,6 +1037,14 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
       }
     } else {
       if ((probe_flags & kOneBounce) == 0) ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr);
+#if PATH_INDIRECT_CHAR
+      g_reflection_delta = 0;
+      if (check_moving && h == 0 && (probe_flags & kOneBounce) == 0) {
+        const float bias = normal_bias + normal_scale * length(hit - camera);
+        const float3 checked = MovingBounce(hit, normal, bias, pre, first_mask, Hash(state ^ 0x19B53A91u), irr);
+        g_reflection_delta = (checked - irr) * (learned ? albedo : 1.0);
+      }
+#endif
       if (h == 0 && !learned) g_first_material = irr;
       if (h == 0 && emissive_cap > 0.0) {
         em = HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex());
@@ -1062,11 +1076,11 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
 }
 #endif
 
-#if PATH_INDIRECT_SPEC
+#if PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR
 // The field is baked from static rays. At a moving hit, sample one cosine direction to see
 // whether the field reaches it. If another moving surface intervenes, use the light that
 // surface reflects instead. A closer static wall is already in the field and takes priority.
-// Keep this draw independent of the random sequence used for the next glossy sample.
+// Keep this draw independent of the random sequence used for the next sample.
 float3 MovingBounce(float3 hit, float3 normal, float bias, float3 pre, uint mask, uint state, float3 open_light) {
   float3 tangent, bitangent;
   Basis(normal, tangent, bitangent);
@@ -1089,7 +1103,9 @@ float3 MovingBounce(float3 hit, float3 normal, float bias, float3 pre, uint mask
   }
   return open_light;
 }
+#endif
 
+#if PATH_INDIRECT_SPEC
 // Glossy reflections. Keep the static field on the environment and the metallic continuation.
 float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
                            uint first_mask, bool first_sky, float emissive_cap, bool static_only, float check_share) {

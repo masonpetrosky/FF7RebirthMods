@@ -515,7 +515,8 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   // SubsurfaceRaysShift): the game's subsurface pass blurs its light before Ray Reconstruction sees it, and noise
   // blurred into blotches is cleaned by history alone, of which a camera cut's first frames have none.
   const uint test_bits = samples_pitch & 0xFFFFu;
-  const bool subsurface = model == kGamePreintegratedSkin || model == kGameSubsurfaceProfile || model == kGameEye;
+  const bool skin = model == kGamePreintegratedSkin || model == kGameSubsurfaceProfile;
+  const bool subsurface = skin || model == kGameEye;
   const uint d_rays = ((test_bits & 16u) != 0 ? 8u : (quality >= 2u ? 4u : 2u)) << (subsurface ? (samples_pitch >> 16) & 3u : 0u);
   const bool net = (test_bits & 256u) == 0;
   float3 diff_rad = 0;
@@ -532,6 +533,10 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   const bool old = (short_reach & (1u << GlowSquare(id, rect_size))) != 0;
   const float dynamic_reach = !old && (trace_mask & kDynamic) != 0 ? kMovingReach : 0.0;
   const bool omit_moving = (samples_pitch & 0x2000000u) != 0 && GlowSquare(id, rect_size) == 0;
+  // Skin reuses these rays for its reflection. A moving wall lit by the static field
+  // alone puts an outdoor reflection over even the darkest marks on the skin.
+  const bool check_moving = skin && (trace_mask & kDynamic) != 0;
+  float3 reflection_delta = 0, unlearned_delta = 0;
   float4 known = 0;
   float3 unlearned = 0;
   const bool glow_here = GlowLightsAt(id, rect_size) &&
@@ -541,14 +546,17 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
     const float3 direction = net ? RayDirectionNet(s, pixel, frame, r, firstbithigh(d_rays))
                                  : RayDirectionStratified(s, pixel, frame, r, d_rays);
     const float3 rad = GatherRaySharcFast(ray_origin, direction, sky, state, first_t, trace_mask, true, diff_em_cap,
-                                          false, 100.0, dynamic_reach);
+                                          false, 100.0, dynamic_reach, check_moving);
     if (!omit_moving || !g_first_dynamic)
       diff_rad += rad - (glow_here ? g_first_glow : 0);  // the glow lights' light below in its place
     if (!omit_moving && g_first_dynamic) {
-      if (g_first_learned)
+      if (g_first_learned) {
         known += float4(g_first_material, 1);
-      else
+        reflection_delta += g_reflection_delta;
+      } else {
         unlearned += g_first_material;
+        unlearned_delta += g_reflection_delta;
+      }
     }
     open_sum += (first_t < 0.0 || first_t > kFloorOcclusion) ? 1.0 : 0.0;
     if (r == 0u) diff_first_t = first_t;
@@ -563,7 +571,9 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
     const float4 nearby = WaveActiveSum(known);
     if (known.w == 0) known = nearby;
   }
-  if (known.w > 0) diff_rad = max(0, diff_rad + (known.rgb / known.w - kNeutralAlbedo) * unlearned);
+  const float3 estimate = known.w > 0 ? known.rgb / known.w : kNeutralAlbedo;
+  if (known.w > 0) diff_rad = max(0, diff_rad + (estimate - kNeutralAlbedo) * unlearned);
+  reflection_delta += estimate * unlearned_delta;
   diff_rad *= inv_d;
   // One glow sample beside the 2-4 diffuse rays: a sample for each ray (session 112) gave 6 +- 3% fewer specks on
   // Cloud's sprint once the samples took the box's way too, no less grain, for 0.07-0.13 ms (docs/plan.md).
@@ -586,8 +596,13 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
 
   if (!has_spec) {
     if (model != kGameHair && model != 0u) {
-      Out.Store2(frame_at, uint2(f32tof16(min(diff_rad.r, 60000.0)) | (f32tof16(min(diff_rad.g, 60000.0)) << 16),
-                                 f32tof16(min(diff_rad.b, 60000.0)) | (f32tof16(1.0) << 16)));
+      // The extra hop has no direct light at its endpoint. Using it at full strength
+      // crushed the shadow side of the face. Keep some of the original field here,
+      // leaving diffuse fill, emission and the light through openings alone.
+      const float kSkinCheckShare = 0.60;
+      const float3 reflected = max(0, diff_rad + kSkinCheckShare * inv_d * reflection_delta);
+      Out.Store2(frame_at, uint2(f32tof16(min(reflected.r, 60000.0)) | (f32tof16(min(reflected.g, 60000.0)) << 16),
+                                 f32tof16(min(reflected.b, 60000.0)) | (f32tof16(1.0) << 16)));
       Out.Store(hit_at, asuint(diff_first_t >= 0.0 ? diff_first_t : 65504.0));
     } else {
       Out.Store2(frame_at, uint2(0u, f32tof16(1.0) << 16));

@@ -20,11 +20,12 @@ import route_ab
 
 ROOT = motion.cabin.ROOT
 TREE = ROOT / "build/cabin-trial"
-ANCHOR = "if (known.w > 0) diff_rad = max(0, diff_rad + (known.rgb / known.w - kNeutralAlbedo) * unlearned);"
+ANCHOR = "const float3 estimate = known.w > 0 ? known.rgb / known.w : kNeutralAlbedo;"
+UPDATE = "if (known.w > 0) diff_rad = max(0, diff_rad + (estimate - kNeutralAlbedo) * unlearned);"
 
 
 def shader(source, cases, rotation):
-    if source.count(ANCHOR) != 1:
+    if source.count(ANCHOR) != 1 or source.count(UPDATE) != 1:
         raise ValueError("PathIndirectChar changed. Check the material estimate before running trials.")
     if (
         not isinstance(cases, dict)
@@ -37,14 +38,13 @@ def shader(source, cases, rotation):
     code = [
         "const uint2 square = id * uint2(3840, 2160) / (rect_size * 64u);",
         f"const uint trial = ((square.x & 1u) | ((square.y & 1u) << 1)) ^ {rotation}u;",
-        "if (trial == 0u) { " + ANCHOR + " }",
+        # The same material must weight the diffuse light and the skin reflection correction.
+        ANCHOR.removeprefix("const "),
     ]
     for i, expr in enumerate(cases.values(), 1):
-        code.append(
-            f"else if (trial == {i}u) {{ float3 estimate = ({expr}); "
-            "diff_rad = max(0, diff_rad + (estimate - kNeutralAlbedo) * unlearned); }"
-        )
-    return source.replace(ANCHOR, "\n  ".join(code))
+        code.append(f"if (trial == {i}u) estimate = ({expr});")
+    update = UPDATE.replace("known.w > 0", "trial != 0u || known.w > 0")
+    return source.replace(ANCHOR, "\n  ".join(code)).replace(UPDATE, update)
 
 
 def replay(folder, cases, rotation):

@@ -1,6 +1,7 @@
 """Capture the Chapter 12 opening continuously for cross-shot comparisons (shared analysis Python)."""
 
 import argparse
+import subprocess
 import sys
 from pathlib import Path
 
@@ -82,8 +83,8 @@ PATCHES = {
         (4.3, "wall", (1552, 376, 1614, 424)),
     ],
     20: [
-        (0.45, "forehead", (1106, 327, 1144, 347)),
-        (0.45, "cheek", (1116, 369, 1140, 385)),
+        (0.55, "forehead", (1106, 327, 1144, 347)),
+        (0.55, "cheek", (1116, 369, 1140, 385)),
         (1.15, "forehead", (1092, 318, 1124, 336)),
         (1.15, "cheek", (1082, 350, 1106, 366)),
     ],
@@ -140,16 +141,21 @@ def load(folder, control):
     return np.memmap(raw, np.uint32, "r", shape=(len(t), 1080, 1920)), t, cuts
 
 
-def patch(shot, cut, offset, box):
+def at_pose(shot, cut, offset):
     raw, times, cuts = shot
     t = times - cuts[cut]
     i = int(np.argmin(abs(t - offset)))
     if abs(t[i] - offset) > 0.11 or t[i] < 0 or times[i] >= cuts[cut + 1]:
         raise ValueError(f"Missed pose at cut {cut} +{offset:.2f}s")
-    rgb = read_rgb(raw[i], box)
+    return raw[i], float(t[i])
+
+
+def patch(shot, cut, offset, box):
+    frame, actual = at_pose(shot, cut, offset)
+    rgb = read_rgb(frame, box)
     red, _, blue = np.median(rgb, axis=(0, 1))
     lum = np.median(luminance(rgb))
-    return float(t[i]), float(blue / max(red, 1e-6)), float(lum)
+    return actual, float(blue / max(red, 1e-6)), float(lum)
 
 
 def read_rgb(frame, box):
@@ -178,22 +184,122 @@ def turn(shot):
     return len(values), np.percentile(values, [10, 50, 90]), np.median(contrast)
 
 
-def compare(folder, game_folder):
-    pt = load(folder, False)
-    original = load(game_folder, True)
-    print("Cut and patch                  PT (+s, B/R, nits)       Game (+s, B/R, nits)")
+def bright_pulses(raw, times):
+    """Flag wide, short rises in the upper quartile. Supply only frames of a single shot."""
+    # Sparse grid, including walls and seats outside the face crops. Compare with both
+    # sides over a short interval so several consecutive bright frames count too.
+    samples = np.ascontiguousarray(raw[:, 24::48, 24::48])
+    count, rows, columns = samples.shape
+    rgb = frame_capture.decode_frame_to_scrgb(samples, columns, count * rows, 24, "hdr10_pq")
+    level = np.percentile(luminance(rgb).reshape(count, -1), 75, axis=1)
+    for i in range(1, count - 1):
+        lo, hi = np.searchsorted(times, (times[i] - 0.35, times[i] + 0.35))
+        if lo < i and hi > i + 1:
+            base = max(level[lo:i].min(), level[i + 1 : hi].min())
+            if level[i] > max(base * 2, base + 2):
+                yield i, base, level[i]
+
+
+def check_pulses(name, shot):
+    raw, times, cuts = shot
+    for cut in range(14, 27):
+        start, end = np.searchsorted(times, (cuts[cut], cuts[cut + 1]))
+        if end - start < 3:
+            print(f"{name} cut {cut} has too few frames to check for flashes")
+            continue
+        relative = times[start:end] - cuts[cut]
+        for i, base, peak in bright_pulses(raw[start:end], relative):
+            print(f"{name} cut {cut} +{relative[i]:.3f}s possible flash, p75 {base:.1f} to {peak:.1f} nits")
+
+
+def preview(path, captures):
+    """Review every measured angle with the same SDR mapping. Numbers come from the HDR frames."""
+    import cv2
+
+    if path.exists():
+        raise FileExistsError(path)
+    width = len(captures) * 640
+    command = [
+        "ffmpeg",
+        "-loglevel",
+        "error",
+        "-n",
+        "-f",
+        "rawvideo",
+        "-s",
+        f"{width}x408",
+        "-pix_fmt",
+        "rgb24",
+        "-r",
+        "8",
+        "-i",
+        "pipe:0",
+        "-c:v",
+        "libx264",
+        "-threads",
+        "4",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "12",
+        "-pix_fmt",
+        "yuv420p",
+        str(path),
+    ]
+    with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
+        assert encoder.stdin is not None
+        for cut, poses in sorted(PATCHES.items()):
+            # Fixed crop around all measured points in the shot. Leave room either side
+            # of each gesture, staying inside the part covered by every recording.
+            boxes = np.array([box for _, _, box in poses])
+            centre = (boxes[:, :2].min(0) + boxes[:, 2:].max(0)) // 2
+            x, y = np.clip(centre - [640, 360], [0, 0], [640, 360])
+            offsets = [t for t, _, _ in poses]
+            start = max(0.12, min(offsets) - 0.65, *(times[0] - cuts[cut] for _, (_, times, cuts) in captures))
+            end = min(
+                max(offsets) + 0.65,
+                *(min(cuts[cut + 1] - 0.1, times[-1]) - cuts[cut] for _, (_, times, cuts) in captures),
+            )
+            if end <= start:
+                raise ValueError(f"No common interval at cut {cut}")
+            for offset in np.arange(start, end, 0.125):
+                row = np.zeros((408, width, 3), np.uint8)
+                for col, (name, shot) in enumerate(captures):
+                    raw, actual = at_pose(shot, cut, offset)
+                    tile = np.ascontiguousarray(raw[y : y + 720 : 2, x : x + 1280 : 2])
+                    rgb = frame_capture.decode_frame_to_scrgb(tile, 640, 360, 24, "hdr10_pq")
+                    left = col * 640
+                    row[48:, left : left + 640] = frame_capture.to_sdr(rgb)
+                    label = f"{name}     Cut {cut}    +{actual:.2f}s"
+                    cv2.putText(
+                        row, label, (left + 14, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (245, 245, 245), 1, cv2.LINE_AA
+                    )
+                encoder.stdin.write(row.tobytes())
+        encoder.stdin.close()
+        if encoder.wait():
+            raise RuntimeError("Could not encode the comparison")
+
+
+def compare(folder, game_folder, previous=None, video=None):
+    captures = [("Previous PT", load(previous, False))] if previous else []
+    captures.extend([("Updated PT" if previous else "PT", load(folder, False)), ("Game", load(game_folder, True))])
+    print("Cut and patch".ljust(28), "  ".join(f"{name} (+s, B/R, nits)".ljust(26) for name, _ in captures))
     for cut, poses in sorted(PATCHES.items()):
         for offset, label, box in sorted(poses):
-            a = patch(pt, cut, offset, box)
-            b = patch(original, cut, offset, box)
+            values = [patch(shot, cut, offset, box) for _, shot in captures]
             print(
-                f"{cut:2d} {label:24s}  {a[0]:5.2f} {a[1]:5.2f} {a[2]:6.2f}       {b[0]:5.2f} {b[1]:5.2f} {b[2]:6.2f}"
+                f"{cut:2d} {label:24s} ",
+                "  ".join(f"{t:5.2f} {ratio:5.2f} {nits:6.2f}".ljust(26) for t, ratio, nits in values),
             )
 
-    for name, capture in [("PT", pt), ("game", original)]:
+    for name, capture in captures:
         count, values, contrast = turn(capture)
         print(f"Turn, upper arm, {name} over {count} frames, B/R p10, median, p90", values.round(2))
         print(f"  Tattoo contrast, median p90/p10 {contrast:.2f}x")
+    for name, capture in captures:
+        check_pulses(name, capture)
+    if video:
+        preview(video, captures)
 
 
 if __name__ == "__main__":
@@ -202,7 +308,11 @@ if __name__ == "__main__":
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--replay", choices=["game", "pt"])
     action.add_argument("--compare", type=Path, metavar="GAME_FOLDER")
+    parser.add_argument("--previous", type=Path, help="add an earlier PT sweep to the comparison")
+    parser.add_argument("--video", type=Path, help="write a labelled SDR comparison to a new MP4 file")
     args = parser.parse_args()
+    if args.replay and (args.previous or args.video):
+        parser.error("--previous and --video require --compare")
     if args.replay:
         sys.exit(0 if replay(args.folder.resolve(), args.replay == "game") else 1)
-    compare(args.folder, args.compare)
+    compare(args.folder, args.compare, args.previous, args.video)

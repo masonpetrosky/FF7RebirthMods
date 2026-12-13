@@ -18,6 +18,17 @@ are timed by the camera log. The two flights are sampled independently. See sess
 `RayTracing/docs/recon.md`. The continuous recording samples every fifth present (every tenth
 on game lighting), so keep `cabin_motion.py` for single-frame flashes.
 
+For the next build, record only the new PT flight. Run
+`tools/cabin_sweep.py NEW_PT --compare GAME_FOLDER --previous OLD_PT --video review.mp4`
+to measure all three and review the 12 angles side by side. Use a new filename.
+The optional video uses ffmpeg and OpenCV. Each panel shows its actual time
+from the cut, sampled nearest to 8 fps with the same HDR to SDR mapping.
+Judge brightness and colour from the HDR table. The comparison also reports possible
+flashes across cuts 14–26, including shots without skin measurements. Within a shot,
+the 75th percentile of a sparse brightness grid must more than double and gain over
+2 nits relative to samples on both sides within 0.35 seconds. Check the original
+frames and scene fit log at the reported time. A sweep can miss single-frame flashes.
+
 ## Cabin lighting trials
 
 Use the shared analysis Python. For a change to the temporary colour of an unseen moving hit,

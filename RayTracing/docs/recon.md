@@ -1686,3 +1686,100 @@ background faces and moving edges as leads only.
   over dark ink against the diffuse contribution, preserving nearby skin and
   comparing each with the original lighting. The measurements do not isolate
   the source of the excess yet.
+
+## Skin reflections inside moving sets (session 125)
+
+Reduce the excess blue and brightness early in the flight. Require improvement on
+the moving face and upper arm, better separation of the dark ink, and check the
+later close-up and outdoor shots for regressions. Use the 12 angles from session
+124 and review motion. The change must leave the surrounding light alone.
+
+In cut 16 the traced surface matched the game's depth to 1% at all 756 samples
+over the tattoo in both depth checks 89 and 90 (session 124, PT). The cause of
+the washout here was light. In `../captures/2026-12-13-skin-contrast/`, four
+frames per setting, 4K output recorded at half dimensions, HDR10 decoded to
+linear light. These temporary character shader tests switch during the turn,
+so compare the arm that stays in place. Each flight includes a return to the
+starting shader settings.
+
+- `terms`. The dark tenth of the tattoo patch was 5.56 nits, 0.24 without
+  reused rough reflections, 5.28 without direct highlights, 4.47 without
+  direct light and 5.54 restored. Cutting all reflections crushed the arm.
+- `paths`. Dropping moving hits gave 0.16 nits. Dropping open directions gave
+  5.48. The character rays reach the cabin wall, but the static probes there
+  give it outdoor light. Checking for a second moving surface, as for glossy
+  reflections, cut the tattoo median from 7.12 to 0.67 nits (game 3.64).
+  The same effect showed on alternating squares in a single picture.
+- `lamps`. Adding the local lights at the wall, even using static shadows
+  only, gave 0.68 nits. Including sun gave 0.69. Keeping the diffuse light
+  and checking just the reflection at full strength gave 1.00.
+- `weight`. Compare two partial corrections to the reflection alone. At 60%
+  the median was 3.05 nits, upper arm blue/red 1.05. At 75% they were 2.19
+  and 1.00. Sampling the GGX lobe and diffuse together gave 7.78 with the
+  original lighting, 3.27 with the 60% correction but weaker tattoo contrast
+  (1.73 vs 1.93). Use this flight only through cut 19. The next sequence
+  did not complete. Confirm with the continuous recording below.
+
+`PathIndirectChar` keeps the diffuse estimate and changes the reflected
+share on preintegrated skin and subsurface profiles. A moving first hit
+takes one more cosine ray, reusing `MovingBounce`. If another moving
+surface blocks the static field, mix in its reflected light at 60%.
+This is an empirical compromise for missing light on the last bounce.
+Apply the same estimated material to the correction for unmeasured hits.
+The check uses its own random sequence. Open rays, emission, direct light,
+eyes and the separate glossy pass keep their previous treatment.
+
+`confirm` vs session 124's `pt` and `game`, using `../tools/cabin_sweep.py`
+with `--previous` and `--video`. The three views in `updated.mp4` in session
+124's folder share one mapping to SDR. For the early cut 20 measurement
+move all three samples to +0.55 s. The new sweep jumped from +0.303 to
++0.575 s. The three frames now fall at +0.53, +0.58 and +0.58, and the same
+boxes still cover the face. Keep the 110 ms tolerance. 5,744 of 5,764 scene
+judgements fit, zero late records, oversized entries or unchecked decodes.
+
+- Across 38 cabin skin patch and time pairs (cuts 14–26, excluding the
+  wall), mean absolute error vs the game went from 0.169 to 0.108 blue/red
+  and 2.46 to 1.00 nits. Small patches, poses and lighting vary between
+  flights. This weights the patches equally, including several on one arm.
+- Cut 16 forehead near +2 s, 1.27 to 1.15 (game 0.86), 5.25 to 2.41 nits
+  (game 3.01). Cheek near +2.25 s, 1.06 to 0.90 (game 0.67). Upper arm over
+  the turn, 1.17 to 1.06 (game 1.07), 18/16/25 frames. Tattoo p10, median,
+  p90 in nits went from 5.55/6.95/10.01 to 2.18/3.02/4.30 vs 1.64/3.64/6.48.
+  Median frame contrast 1.81 to 1.99 vs 3.91. The bright part now falls
+  short. Test the diffuse light over the ink and adjacent skin next.
+- Cut 19 near +4.3 s, cheek 0.93 to 0.78 vs 0.70. The neck's colour error
+  grew. Cut 20 near +1.15 s, forehead 0.88 to 0.70 vs 0.62, 6.03 to 4.24
+  nits vs 4.29. Cut 24 near +2.5 s, forehead 0.73 to 0.62 vs 0.61, but
+  5.71 to 4.09 nits vs 5.43. Check fill before increasing occlusion again.
+  The blue cast persists on the small face in cut 10 and temple in 14.
+  Cuts 6 and 7 outdoors over ±0.25 s around each sample, median arm blue/red
+  0.58 to 0.59 and 0.85 to 0.83. Both remain brighter than the game.
+- Offline 4K RR in `out/s125` against `out/s122`, same hybrid control.
+  Skin medians moved under 0.5%, p90 jitter from 3.12% to 2.97–2.98%
+  in the bar and 0.83% to 0.84% in 7739. Character metal medians
+  moved at most 0.001. No pixels above the 5× firefly threshold.
+
+**Flashes.** The sweep samples every fifth present. Also recorded 104
+consecutive 1920×1248 crops of the 4K image at (1344,48) in each of cuts
+16, 20 and 24 (`motion`). Use only the first 70 frames for cut 16, before
+the next camera change. The upper arm measured 1.07 blue/red and tattoo
+contrast 1.99. Five-frame medians on the early forehead and cheek were
+1.15 and 0.91, the later forehead 0.59 at 4.05 nits (24 near +2.5 s).
+
+- Cut 16, +0.864 and +0.903 s, frames 15 and 18. Much of the cabin flashed
+  in the full-rate flight. Tattoo median 325 and 323 nits between frames
+  near 3 nits. The next log reports two losses of scene fit (4/2,250
+  and 5/2,251 points within 1%) and frame 6503 has no environment name
+  in any of the 36 rows. The reports lag the pictures. Inspect the moving
+  geometry and the one-frame unshadowed fallback in `DirectLightPT` when
+  the current fit fails after the game's light draws have been skipped.
+  Correlation only. Check the actual frame before changing the fallback.
+- Both PT sweeps show Cid's cabin flash in cut 18, the game control stays
+  steady. `cabin_sweep.py` now checks for wide brightness pulses in all
+  cabin shots, even between the video excerpts. On the earlier build it
+  flagged +1.829 and +1.938 s, on this one +1.834 and +2.045 s. The same
+  test on the full-rate crops flagged both cut 16 flashes, none in 20
+  or 24. It needs samples on both sides and can miss a flash at a cut.
+  Cut 20 still has the smaller torso flicker (1,804 sites at +1.587 s
+  with `cabin_motion.py`'s test on its usual crop). Keep the material
+  trial estimates consistent on both reflected and diffuse light.

@@ -105,6 +105,20 @@ def test_cabin_cut():
     assert find(lines[1:]) == (7, 0.86)
 
 
+def test_cabin_pulses():
+    import cabin_sweep as sweep
+    import numpy as np
+
+    # Neutral PQ samples. A flash may span two frames, unlike a sustained lighting change.
+    raw = np.zeros((6, 96, 144), np.uint32)
+    times = np.arange(6) / 10
+    raw[2:4] = 512 * (1 + 1024 + 1024**2)
+    assert [i for i, _, _ in sweep.bright_pulses(raw, times)] == [2, 3]
+    assert not list(sweep.bright_pulses(raw, times * 5))
+    raw[4:] = raw[2]
+    assert not list(sweep.bright_pulses(raw, times))
+
+
 def test_cabin_trial():
     import cabin_trial as trial
     import numpy as np
@@ -112,7 +126,9 @@ def test_cabin_trial():
     source = (trial.ROOT / "RayTracing/src/path_indirect.hlsl").read_text(encoding="utf-8")
     cases = json.loads((trial.ROOT / "tools/cabin_trial.json").read_text())
     generated = trial.shader(source, cases, 3)
-    assert generated.count(trial.ANCHOR) == 1 and "^ 3u" in generated and "trial == 3u" in generated
+    assert generated.count(trial.ANCHOR.removeprefix("const ")) == 1 and "^ 3u" in generated
+    assert "trial != 0u || known.w > 0" in generated
+    assert generated.index("trial == 3u") < generated.index("reflection_delta += estimate * unlearned_delta")
     try:
         trial.shader(source.replace(trial.ANCHOR, ""), cases, 0)
     except ValueError:
@@ -579,6 +595,7 @@ def main():
     try:
         test_world_clock()
         test_cabin_cut()
+        test_cabin_pulses()
         test_cabin_trial()
         test_steam_launches()
         test_place(root)
