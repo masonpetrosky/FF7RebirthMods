@@ -16,6 +16,7 @@ import shutil
 import sys
 import tempfile
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -394,7 +395,25 @@ def test_place(root):
 
     # Even a failed launch can have staged the save. Only a new session's marker warrants a close.
     folder = os.path.join(root, "failed")
+    ini = Path(root) / "settings.ini"
+    original = b"[FF7RebirthRayTracing]\r\nLastSky=1 2 3\r\nLogSeconds=10\n"
+    session = original.replace(b"1 2 3", b"4 5 6")
+    ini.write_bytes(session)
     with (
+        patch.object(check_place, "BACKUPS", Path(root) / "backups"),
+        patch.object(game, "game_running", return_value=True) as running,
+        contextlib.redirect_stdout(io.StringIO()),
+    ):
+        assert not check_place.restore_sky(ini, original)
+        assert ini.read_bytes() == session
+        running.return_value = False
+        assert not check_place.restore_sky(ini, original + b"Other=1\n")
+        assert ini.read_bytes() == session
+        assert check_place.restore_sky(ini, original)
+        assert ini.read_bytes() == original
+        assert next(check_place.BACKUPS.glob("*/settings.ini")).read_bytes() == session
+    with (
+        patch.object(check_place.installed_ini, "INI", str(ini)),
         patch.object(sys, "argv", ["check_place.py", folder, __file__]),
         patch.object(game, "game_running", return_value=False),
         patch.object(game, "save_files", return_value={"slot": "before"}),

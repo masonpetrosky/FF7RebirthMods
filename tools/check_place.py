@@ -14,9 +14,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import game
+import installed_ini
 
 WINDOW = "Ray Tracing: Stale decodes"
 CRASH = "Ray Tracing: GPU crash report"
+BACKUPS = Path(__file__).resolve().parents[3] / "Backups" / "FF7Rebirth"
 
 
 def picture(path):
@@ -76,6 +78,23 @@ def healthy(text, world):
     return ok
 
 
+def restore_sky(ini, original):
+    """Keep the next run's starting light identical. Never undo a player's edits."""
+    current = ini.read_bytes()
+    if original == current:
+        return True
+    sky = re.compile(rb"^LastSky=[^\r\n]*", re.MULTILINE)
+    if game.game_running() or sky.sub(b"", current) != sky.sub(b"", original):
+        print("Game running or settings other than LastSky changed. INI left alone.")
+        return False
+    backup = BACKUPS / time.strftime("%Y-%m-%d-%H%M%S-before-check-place-restore")
+    backup.mkdir(parents=True)
+    (backup / ini.name).write_bytes(current)
+    ini.write_bytes(original)
+    print(f"Restored LastSky after close. Session INI in {backup}")
+    return ini.read_bytes() == original
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
@@ -89,6 +108,8 @@ def main():
         sys.exit("Game running or saves from a previous session still pending")
     args.folder.mkdir(parents=True)
     saves = game.save_files()
+    ini = Path(installed_ini.INI)
+    original = ini.read_bytes()
     started = time.time()
     launch = argparse.Namespace(
         save=str(args.save), title=False, plain=False, launch_timeout=600, world_timeout=240, settle=0
@@ -100,6 +121,7 @@ def main():
     finally:
         if game.read_marker().get("saves"):
             ok &= game.close(argparse.Namespace(force=True, put_back=True)) == 0
+            ok &= restore_sky(ini, original)
         text = game.log_since(started)
         (args.folder / "ReShade.log").write_text(text, encoding="utf-8")
         ok &= CRASH not in text
