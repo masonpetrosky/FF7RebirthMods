@@ -13,7 +13,10 @@
 //   4. (build 3 (7c)) one vertex moved 1 km, as a pool slot the game gave to another mesh would hold it: every
 //      triangle using it stored inactive and counted stale, every other one as in case 1;
 //   5. (build 3 (7c)) a meshlet's triangle count lowered between the Size and the Decode: the sized ranges of the
-//      entries of that meshlet stored inactive and counted stale, every other triangle as in case 1.
+//      entries of that meshlet stored inactive and counted stale, every other triangle as in case 1;
+//   6. (2026-12-13, a GPU hang in game) a mesh's triangle total from another cut at the Decode, 100000 more than its
+//      Size gave: its last placed entry is sized past one meshlet, so nothing of it is written (its range stays as
+//      it was), it counts stale once and in counter 5, every other triangle as in case 1.
 // The Direct3D 12 debug layer is on (--gbv: GPU-based validation too). Exit code 0 when everything matches.
 // SPDX-License-Identifier: MIT
 
@@ -35,6 +38,7 @@ constexpr uint32_t kSkipped = 0xFFFFFFFFu;
 constexpr uint32_t kNaN = 0x7FC00000u;
 constexpr uint32_t kGuard = 64;  // triangles after the soup that must stay untouched
 constexpr uint8_t kFill = 0xCD;
+constexpr uint32_t kRaise = 100000;  // case 6: another cut's total, far past any one meshlet
 
 using Triangle = std::vector<uint32_t>;  // nine float bit patterns
 
@@ -49,11 +53,14 @@ struct Case {
   std::vector<uint32_t> cull;                            // 17 words per meshlet, its culling sphere first (or none)
   std::vector<uint32_t> meshlets_at_decode;              // the meshlets as the Decode finds them (empty: as Size)
   std::vector<std::vector<bool>> stale;                  // per entry, per triangle: stale (empty: none)
+  uint32_t raised_mesh = ~0u;                            // its total raised by kRaise between the Size and the Decode
   uint32_t mesh_count() const { return static_cast<uint32_t>(runs.size() / 4); }
   uint32_t entry_count() const { return static_cast<uint32_t>(entries.size() / 2); }
 };
 
-uint32_t Pack(uint32_t a, uint32_t b, uint32_t c) { return a | (b << 10) | (c << 20); }
+uint32_t Pack(uint32_t a, uint32_t b, uint32_t c) {
+  return a | (b << 10) | (c << 20);
+}
 
 Triangle Vertex3(const Case& c, uint32_t v) {
   Triangle t;
@@ -108,13 +115,13 @@ Case Corrupt(const Case& real) {
   const uint32_t uvi_end = uvi_n + 3, prim_end = prim_n + 4;
   const uint32_t first_meshlet = static_cast<uint32_t>(c.meshlets.size() / 4);
   const uint32_t added[][4] = {
-      {3, uvi_n, 4, prim_n},           // A: valid ranges; triangle 0 stored, 1-3 have bad vertices
-      {129, 0, 1, 0},                  // more vertices than the game's mesh shader draws
-      {3, 0, 129, 0},                  // more triangles than it draws
-      {3, 0xFFFFFFF0u, 1, 0},          // vertex range wraps
-      {3, 0, 10, prim_end - 2},        // triangles past the end
-      {3, 0, 1, 0xFFFFFFF8u},          // triangle range wraps
-      {3, uvi_end - 1, 1, 0},          // vertices past the end
+      {3, uvi_n, 4, prim_n},     // A: valid ranges; triangle 0 stored, 1-3 have bad vertices
+      {129, 0, 1, 0},            // more vertices than the game's mesh shader draws
+      {3, 0, 129, 0},            // more triangles than it draws
+      {3, 0xFFFFFFF0u, 1, 0},    // vertex range wraps
+      {3, 0, 10, prim_end - 2},  // triangles past the end
+      {3, 0, 1, 0xFFFFFFF8u},    // triangle range wraps
+      {3, uvi_end - 1, 1, 0},    // vertices past the end
   };
   for (const auto& m : added) c.meshlets.insert(c.meshlets.end(), {m[0], m[1], m[2], m[3]});
   const uint32_t meshlet_end = first_meshlet + static_cast<uint32_t>(std::size(added));
@@ -153,7 +160,9 @@ std::vector<uint32_t> TriangleVertices(const Case& c, const std::vector<uint32_t
   return v;
 }
 
-uint32_t CullCount(const Case& c) { return static_cast<uint32_t>(c.cull.size() / 17); }
+uint32_t CullCount(const Case& c) {
+  return static_cast<uint32_t>(c.cull.size() / 17);
+}
 
 // Case 4: the first vertex of the first triangle of the first entry with bounds moved 1 km along x.
 Case MoveVertex(const Case& real, uint32_t* moved_vertex) {
@@ -210,14 +219,26 @@ Case LowerCount(const Case& real, uint32_t* lowered_meshlet) {
   return c;
 }
 
+// Case 6: the first mesh with a good run and a placed entry has its total raised at the Decode (another cut's sizes);
+// its last placed entry, the one sized up to the total, must write nothing.
+Case RaiseTotal(const Case& real) {
+  Case c = real;
+  for (uint32_t mesh = 0; mesh < c.mesh_count() && c.raised_mesh == ~0u; ++mesh) {
+    if (c.run_bad[mesh]) continue;
+    for (uint32_t j = 0; j < c.runs[mesh * 4]; ++j)
+      if (!c.entry_skipped[c.runs[mesh * 4 + 1] + j]) c.raised_mesh = mesh;
+  }
+  return c;
+}
+
 struct Counts {
-  uint32_t skipped_entries = 0, inactive = 0, stored = 0, skipped_meshes = 0, stale = 0;
+  uint32_t skipped_entries = 0, inactive = 0, stored = 0, skipped_meshes = 0, stale = 0, past = 0;
   bool operator==(const Counts&) const = default;
 };
 
 // Sizes, places and decodes one case; `short_by` makes the soup that many triangles too small. True when it matches.
 bool RunCase(Gpu& gpu, const Case& c, uint32_t short_by, const char* label) {
-  ID3D12Resource* inputs[6] = {gpu.Upload(c.meshlets), gpu.Upload(c.uvi),     gpu.Upload(c.prim),
+  ID3D12Resource* inputs[6] = {gpu.Upload(c.meshlets),  gpu.Upload(c.uvi),     gpu.Upload(c.prim),
                                gpu.Upload(c.positions), gpu.Upload(c.entries), gpu.Upload(c.runs)};
   ff7rt::capture::DecodeInputs in;
   in.meshlets = inputs[0]->GetGPUVirtualAddress();
@@ -269,6 +290,17 @@ bool RunCase(Gpu& gpu, const Case& c, uint32_t short_by, const char* label) {
     if (got_offsets[e] != want_offsets[e] && ++wrong <= 3)
       std::printf("  %s: entry %u offset %u, expected %u\n", label, e, got_offsets[e], want_offsets[e]);
 
+  // Case 6: the arena's total for one mesh is another cut's when the Decode runs.
+  if (c.raised_mesh != ~0u) {
+    std::vector<uint32_t> raised = got_triangles;
+    raised[c.raised_mesh] += kRaise;
+    ID3D12Resource* staging = gpu.Upload(raised);
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      list->CopyBufferRegion(mesh_triangles, 0, staging, 0, raised.size() * 4);
+    });
+    staging->Release();
+  }
+
   // The CPU places the meshes, as the add-on will.
   std::vector<uint32_t> mesh_base(meshes);
   uint32_t total = 0;
@@ -285,7 +317,7 @@ bool RunCase(Gpu& gpu, const Case& c, uint32_t short_by, const char* label) {
   out.soup_triangles = total - short_by;
   gpu.Run([&](ID3D12GraphicsCommandList* list) { ff7rt::capture::RecordDecode(list, in, out); });
   const std::vector<uint32_t> got_soup = gpu.ReadArray<uint32_t>(soup, (size_t{total} + kGuard) * 9);
-  const std::vector<uint32_t> got_counters = gpu.ReadArray<uint32_t>(counters, 5);
+  const std::vector<uint32_t> got_counters = gpu.ReadArray<uint32_t>(counters, 6);
 
   // Every triangle in its place (or untouched past the end), nothing else written past the end, exact counts.
   Counts want;
@@ -295,10 +327,18 @@ bool RunCase(Gpu& gpu, const Case& c, uint32_t short_by, const char* label) {
       ++want.skipped_meshes;
       continue;
     }
+    uint32_t last_placed = ~0u;  // case 6: the entry sized up to the raised total
+    for (uint32_t j = 0; mesh == c.raised_mesh && j < c.runs[mesh * 4]; ++j)
+      if (!c.entry_skipped[c.runs[mesh * 4 + 1] + j]) last_placed = c.runs[mesh * 4 + 1] + j;
     for (uint32_t j = 0; j < c.runs[mesh * 4]; ++j) {
       const uint32_t e = c.runs[mesh * 4 + 1] + j;
       if (c.entry_skipped[e]) {
         ++want.skipped_entries;
+        continue;
+      }
+      if (e == last_placed) {  // nothing written: its slots stay uncovered, so the stray check sees any write
+        ++want.stale;
+        ++want.past;
         continue;
       }
       for (size_t t = 0; t < c.triangles[e].size(); ++t) {
@@ -320,14 +360,16 @@ bool RunCase(Gpu& gpu, const Case& c, uint32_t short_by, const char* label) {
     if (covered[slot]) continue;
     for (int i = 0; i < 9; ++i) stray += got_soup[slot * 9 + i] != 0xCDCDCDCDu;
   }
-  const Counts got = {got_counters[0], got_counters[1], got_counters[2], got_counters[3], got_counters[4]};
+  const Counts got = {got_counters[0], got_counters[1], got_counters[2],
+                      got_counters[3], got_counters[4], got_counters[5]};
   const bool pass = wrong == 0 && stray == 0 && got == want;
-  std::printf("%s: %u meshes, %u entries, %u triangles in the soup of %u: counters (skipped entries %u, inactive or "
-              "dropped %u, stored %u, skipped meshes %u, stale %u), expected (%u, %u, %u, %u, %u); %d wrong, %zu stray "
-              "words: %s\n",
-              label, meshes, entries, total, out.soup_triangles, got.skipped_entries, got.inactive, got.stored,
-              got.skipped_meshes, got.stale, want.skipped_entries, want.inactive, want.stored, want.skipped_meshes,
-              want.stale, wrong, stray, pass ? "ok" : "WRONG");
+  std::printf(
+      "%s: %u meshes, %u entries, %u triangles in the soup of %u: counters (skipped entries %u, inactive or "
+      "dropped %u, stored %u, skipped meshes %u, stale %u, sized past a meshlet %u), expected (%u, %u, %u, %u, "
+      "%u, %u); %d wrong, %zu stray words: %s\n",
+      label, meshes, entries, total, out.soup_triangles, got.skipped_entries, got.inactive, got.stored,
+      got.skipped_meshes, got.stale, got.past, want.skipped_entries, want.inactive, want.stored, want.skipped_meshes,
+      want.stale, want.past, wrong, stray, pass ? "ok" : "WRONG");
   for (ID3D12Resource* r : inputs) r->Release();
   for (ID3D12Resource* r : {mesh_triangles, entry_offsets, counters, base_buffer, soup}) r->Release();
   for (ID3D12Resource* r : {cull, meshlets_at_decode})
@@ -339,8 +381,9 @@ bool RunCase(Gpu& gpu, const Case& c, uint32_t short_by, const char* label) {
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::printf("usage: decode_test <folder written by export_decode_reference.py> [--cull <cut reference folder>] "
-                "[--gbv]\n");
+    std::printf(
+        "usage: decode_test <folder written by export_decode_reference.py> [--cull <cut reference folder>] "
+        "[--gbv]\n");
     return 2;
   }
   bool gbv = false;
@@ -366,6 +409,15 @@ int main(int argc, char** argv) {
     failed += !RunCase(gpu, real, 0, (name + (real.cull.empty() ? "" : ", bounded by its cull data")).c_str());
     failed += !RunCase(gpu, bad, 0, (name + " corrupted").c_str());
     failed += !RunCase(gpu, bad, 5, (name + " corrupted, soup 5 short").c_str());
+    const Case raised = RaiseTotal(real);
+    if (raised.raised_mesh == ~0u) {
+      std::printf("%s: no mesh with a placed entry to raise\n", name.c_str());
+      ++failed;
+    } else {
+      failed += !RunCase(
+          gpu, raised, 0,
+          (name + ", mesh " + std::to_string(raised.raised_mesh) + "'s total another cut's at the Decode").c_str());
+    }
     if (real.cull.empty()) continue;
     uint32_t vertex = 0, meshlet = 0;
     const Case moved = MoveVertex(real, &vertex);

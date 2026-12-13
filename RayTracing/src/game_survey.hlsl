@@ -195,7 +195,7 @@ static const uint kNotFound = 0xFFFFFFFFu;
 //           culling, base and shadow mesh passes: +48 the group's origin (three floats; the CPU takes the culling
 //           and base passes' alone: a shadow view's may differ)
 //   request r at +64 + 64 * 64 + 32 r: element found (or ~0), status (0 not here, 1 copied or done, 2 sizes differ,
-//           3 already done, 4 destination out of the arena), then (base pass decode requests) +8 five counters
+//           3 already done, 4 destination out of the arena), then (base pass decode requests) +8 six counters
 uint ElementAt(uint e) { return survey_offset + kHeader + e * kElementRecord; }
 uint RequestStatusAt(uint r) { return survey_offset + kHeader + kElements * kElementRecord + r * kRequestStatus; }
 

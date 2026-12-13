@@ -1094,9 +1094,10 @@ int main(int argc, char** argv) {
   // records are read in submission order (in slot order the frame's list's record, with none, would come first).
   {
     const ff7rt::capture::Manager::Stats start = manager.stats();
-    check(start.stale_decodes == 0 && start.decodes_unchecked == 0,
+    check(start.stale_decodes == 0 && start.decodes_unchecked == 0 && start.sized_past_meshlet == 0,
           "(7c): Kalm's decodes: " + std::to_string(start.stale_decodes) + " dropped as stale, " +
-              std::to_string(start.decodes_unchecked) + " taken without their counters");
+              std::to_string(start.decodes_unchecked) + " taken without their counters, " +
+              std::to_string(start.sized_past_meshlet) + " entries sized past one meshlet");
   }
   // A meshlet of a mesh whose cut B changes, in B's cut: its first triangle's first vertex.
   uint32_t vertex_7c = ~0u;

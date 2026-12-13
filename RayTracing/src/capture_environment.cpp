@@ -970,14 +970,16 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       // generation in use, if any, stays).
       ++stats_.stale_decodes;
       stats_.stale_triangles += n.decode_counters[4];
-      if (guard_notes_ < kGuardNotesPerWindow) {
+      stats_.sized_past_meshlet += n.decode_counters[5];
+      if (guard_notes_ < kGuardNotesPerWindow || n.decode_counters[5] != 0) {
         ++guard_notes_;
-        char line[400];
+        char line[512];
         snprintf(line, sizeof(line),
                  "Guard: group %s's decode found %u of its triangles stale (a meshlet whose triangle count or vertices "
-                 "are not what its cut and sizes saw: the game's mesh pool changed as it streamed); that %s is "
-                 "dropped, the group copied and cut again.",
-                 Hex(g.fingerprint).c_str(), n.decode_counters[4],
+                 "are not what its cut and sizes saw: the game's mesh pool changed as it streamed; %u entries sized "
+                 "past one meshlet, left unwritten: the arena's sizes not this cut's); that %s is dropped, the group "
+                 "copied and cut again.",
+                 Hex(g.fingerprint).c_str(), n.decode_counters[4], n.decode_counters[5],
                  g.active.stage == Stage::kComplete ? "rebuild" : "first generation");
         Note(line);
       }

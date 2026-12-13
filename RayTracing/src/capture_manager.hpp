@@ -335,7 +335,7 @@ class Manager {
     uint64_t draws_staged = 0, stage_bytes = 0, draws_unstaged = 0, bone_rows_learned = 0;
     uint64_t guarded_character_triangles = 0, guarded_prop_triangles = 0, guarded_instances = 0, checks_named = 0;
     uint64_t guarded_control_points = 0, pass_spikes = 0, spike_checks = 0;
-    uint64_t stale_decodes = 0, stale_triangles = 0, decodes_unchecked = 0;
+    uint64_t stale_decodes = 0, stale_triangles = 0, decodes_unchecked = 0, sized_past_meshlet = 0;
     uint64_t characters_built = 0, characters_refit = 0, characters_dropped = 0;
   };
   Stats stats();

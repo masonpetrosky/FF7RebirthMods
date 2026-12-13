@@ -7,6 +7,14 @@
 #include <vector>
 
 #include "compute.hpp"
+#include "kSurveyAlbedoClaim.h"
+#include "kSurveyAlbedoClear.h"
+#include "kSurveyAlbedoCopy.h"
+#include "kSurveyAlbedoCopyAlbedo.h"
+#include "kSurveyAlbedoDescribe.h"
+#include "kSurveyAlbedoFinish.h"
+#include "kSurveyAlbedoFinishAlbedo.h"
+#include "kSurveyAlbedoMark.h"
 #include "kSurveyBaseClear.h"
 #include "kSurveyBaseCopy.h"
 #include "kSurveyBaseDecode.h"
@@ -26,6 +34,14 @@
 #include "kSurveyLodDescribe.h"
 #include "kSurveyLodFinish.h"
 #include "kSurveyLodMark.h"
+#include "kSurveyMaskedClaim.h"
+#include "kSurveyMaskedClear.h"
+#include "kSurveyMaskedCopy.h"
+#include "kSurveyMaskedCopyMasks.h"
+#include "kSurveyMaskedDescribe.h"
+#include "kSurveyMaskedFinish.h"
+#include "kSurveyMaskedMark.h"
+#include "kSurveyMaskedMasksFinish.h"
 #include "kSurveyMeshletClear.h"
 #include "kSurveyMeshletCopy.h"
 #include "kSurveyMeshletDescribe.h"
@@ -40,22 +56,6 @@
 #include "kSurveyShadowMeshMark.h"
 #include "kSurveyShadowMeshPlace.h"
 #include "kSurveyShadowMeshSize.h"
-#include "kSurveyMaskedClaim.h"
-#include "kSurveyMaskedClear.h"
-#include "kSurveyMaskedCopy.h"
-#include "kSurveyMaskedCopyMasks.h"
-#include "kSurveyMaskedDescribe.h"
-#include "kSurveyMaskedFinish.h"
-#include "kSurveyMaskedMark.h"
-#include "kSurveyMaskedMasksFinish.h"
-#include "kSurveyAlbedoClaim.h"
-#include "kSurveyAlbedoClear.h"
-#include "kSurveyAlbedoCopy.h"
-#include "kSurveyAlbedoCopyAlbedo.h"
-#include "kSurveyAlbedoDescribe.h"
-#include "kSurveyAlbedoFinish.h"
-#include "kSurveyAlbedoFinishAlbedo.h"
-#include "kSurveyAlbedoMark.h"
 
 namespace ff7rt::survey {
 namespace {
@@ -76,21 +76,28 @@ struct KindPasses {
   ID3D12PipelineState* place = nullptr;
   ID3D12PipelineState* decode = nullptr;
   ID3D12PipelineState* decode_finish = nullptr;
-  ID3D12PipelineState* claim = nullptr;  // masked prepass: the masks; albedo: the materials
-  ID3D12PipelineState* copy_masks = nullptr;  // (albedo: CopyAlbedo)
+  ID3D12PipelineState* claim = nullptr;         // masked prepass: the masks; albedo: the materials
+  ID3D12PipelineState* copy_masks = nullptr;    // (albedo: CopyAlbedo)
   ID3D12PipelineState* masks_finish = nullptr;  // (albedo: AlbedoFinish)
   UINT resources = 0;
 };
 
 KindPasses g_kinds[kPassKinds];
 
-#define CODE(symbol) Code{symbol, sizeof(symbol)}
+#define CODE(symbol)       \
+  Code {                   \
+    symbol, sizeof(symbol) \
+  }
 
-int Index(PassKind kind) { return static_cast<int>(kind); }
+int Index(PassKind kind) {
+  return static_cast<int>(kind);
+}
 
 // The kinds that decode (the base pass and the shadow mesh passes) and those with a groups buffer at b2 (the culling
 // pass's for the groups' origins).
-bool Decodes(PassKind kind) { return kind == PassKind::kBase || kind == PassKind::kShadowMesh; }
+bool Decodes(PassKind kind) {
+  return kind == PassKind::kBase || kind == PassKind::kShadowMesh;
+}
 bool Batched(PassKind kind) {
   return kind == PassKind::kBase || kind == PassKind::kMasked || kind == PassKind::kAlbedo ||
          kind == PassKind::kShadowMesh || kind == PassKind::kCulling;
@@ -120,11 +127,13 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, PassKind kind, std::string* 
     r.OffsetInDescriptorsFromTableStart = 0;
     params.push_back(compute::RootTable(&ranges[i]));
   }
-  const auto root_buffer = [&](D3D12_ROOT_PARAMETER_TYPE type, UINT reg, UINT space, D3D12_ROOT_DESCRIPTOR_FLAGS flags) {
+  const auto root_buffer = [&](D3D12_ROOT_PARAMETER_TYPE type, UINT reg, UINT space,
+                               D3D12_ROOT_DESCRIPTOR_FLAGS flags) {
     params.push_back(compute::RootView(type, reg, space, flags));
   };
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // the game's $Globals
-  if (Batched(kind)) root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // groups
+  if (Batched(kind))
+    root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // groups
   if (kind == PassKind::kMasked || kind == PassKind::kAlbedo)  // the pixel shader's $Globals
     root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 3, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE);  // Survey
@@ -142,14 +151,22 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, PassKind kind, std::string* 
 
 uint32_t ArrayCount(PassKind kind) {
   switch (kind) {
-    case PassKind::kCulling: return 3;
-    case PassKind::kLod: return 2;
-    case PassKind::kMeshlet: return 2;
-    case PassKind::kBase: return 4;
-    case PassKind::kShadowMesh: return 4;
-    case PassKind::kMasked: return 0;
-    case PassKind::kAlbedo: return 0;
-    default: return 0;
+    case PassKind::kCulling:
+      return 3;
+    case PassKind::kLod:
+      return 2;
+    case PassKind::kMeshlet:
+      return 2;
+    case PassKind::kBase:
+      return 4;
+    case PassKind::kShadowMesh:
+      return 4;
+    case PassKind::kMasked:
+      return 0;
+    case PassKind::kAlbedo:
+      return 0;
+    default:
+      return 0;
   }
 }
 
@@ -158,14 +175,22 @@ uint32_t DwordsPerElement(PassKind kind, uint32_t array) {
                         base[] = {8, 4, 1, 1, 1}, masked[] = {8};
   if (array > ArrayCount(kind)) return 0;
   switch (kind) {
-    case PassKind::kCulling: return culling[array];
-    case PassKind::kLod: return lod[array];
-    case PassKind::kMeshlet: return meshlet[array];
-    case PassKind::kBase: return base[array];
-    case PassKind::kShadowMesh: return base[array];
-    case PassKind::kMasked: return masked[array];
-    case PassKind::kAlbedo: return masked[array];  // the control points alone, as the masked prepass
-    default: return 0;
+    case PassKind::kCulling:
+      return culling[array];
+    case PassKind::kLod:
+      return lod[array];
+    case PassKind::kMeshlet:
+      return meshlet[array];
+    case PassKind::kBase:
+      return base[array];
+    case PassKind::kShadowMesh:
+      return base[array];
+    case PassKind::kMasked:
+      return masked[array];
+    case PassKind::kAlbedo:
+      return masked[array];  // the control points alone, as the masked prepass
+    default:
+      return 0;
   }
 }
 
@@ -181,8 +206,8 @@ bool Initialize(ID3D12Device* device, std::string* error) {
        CODE(kSurveyLodFinish)},
       {PassKind::kMeshlet, CODE(kSurveyMeshletClear), CODE(kSurveyMeshletMark), CODE(kSurveyMeshletDescribe),
        CODE(kSurveyMeshletCopy), CODE(kSurveyMeshletFinish)},
-      {PassKind::kBase, CODE(kSurveyBaseClear), CODE(kSurveyBaseMark), CODE(kSurveyBaseDescribe),
-       CODE(kSurveyBaseCopy), CODE(kSurveyBaseFinish)},
+      {PassKind::kBase, CODE(kSurveyBaseClear), CODE(kSurveyBaseMark), CODE(kSurveyBaseDescribe), CODE(kSurveyBaseCopy),
+       CODE(kSurveyBaseFinish)},
       {PassKind::kMasked, CODE(kSurveyMaskedClear), CODE(kSurveyMaskedMark), CODE(kSurveyMaskedDescribe),
        CODE(kSurveyMaskedCopy), CODE(kSurveyMaskedFinish)},
       {PassKind::kAlbedo, CODE(kSurveyAlbedoClear), CODE(kSurveyAlbedoMark), CODE(kSurveyAlbedoDescribe),
@@ -216,33 +241,35 @@ bool Initialize(ID3D12Device* device, std::string* error) {
                                       "shadow mesh size", error);
   shadow.place = compute::MakePipeline(device, shadow.root, kSurveyShadowMeshPlace, sizeof(kSurveyShadowMeshPlace),
                                        "shadow mesh place", error);
-  shadow.decode = compute::MakePipeline(device, shadow.root, kSurveyShadowMeshDecode,
-                                        sizeof(kSurveyShadowMeshDecode), "shadow mesh decode", error);
-  shadow.decode_finish = compute::MakePipeline(device, shadow.root, kSurveyShadowMeshDecodeFinish,
-                                               sizeof(kSurveyShadowMeshDecodeFinish), "shadow mesh decode finish",
-                                               error);
+  shadow.decode = compute::MakePipeline(device, shadow.root, kSurveyShadowMeshDecode, sizeof(kSurveyShadowMeshDecode),
+                                        "shadow mesh decode", error);
+  shadow.decode_finish =
+      compute::MakePipeline(device, shadow.root, kSurveyShadowMeshDecodeFinish, sizeof(kSurveyShadowMeshDecodeFinish),
+                            "shadow mesh decode finish", error);
   KindPasses& masked = g_kinds[Index(PassKind::kMasked)];
-  masked.claim = compute::MakePipeline(device, masked.root, kSurveyMaskedClaim, sizeof(kSurveyMaskedClaim),
-                                       "claim masks", error);
-  masked.copy_masks = compute::MakePipeline(device, masked.root, kSurveyMaskedCopyMasks,
-                                            sizeof(kSurveyMaskedCopyMasks), "copy masks", error);
+  masked.claim =
+      compute::MakePipeline(device, masked.root, kSurveyMaskedClaim, sizeof(kSurveyMaskedClaim), "claim masks", error);
+  masked.copy_masks = compute::MakePipeline(device, masked.root, kSurveyMaskedCopyMasks, sizeof(kSurveyMaskedCopyMasks),
+                                            "copy masks", error);
   masked.masks_finish = compute::MakePipeline(device, masked.root, kSurveyMaskedMasksFinish,
                                               sizeof(kSurveyMaskedMasksFinish), "masks finish", error);
   KindPasses& albedo = g_kinds[Index(PassKind::kAlbedo)];
-  albedo.claim = compute::MakePipeline(device, albedo.root, kSurveyAlbedoClaim, sizeof(kSurveyAlbedoClaim),
-                                       "claim albedo", error);
+  albedo.claim =
+      compute::MakePipeline(device, albedo.root, kSurveyAlbedoClaim, sizeof(kSurveyAlbedoClaim), "claim albedo", error);
   albedo.copy_masks = compute::MakePipeline(device, albedo.root, kSurveyAlbedoCopyAlbedo,
                                             sizeof(kSurveyAlbedoCopyAlbedo), "copy albedo", error);
   albedo.masks_finish = compute::MakePipeline(device, albedo.root, kSurveyAlbedoFinishAlbedo,
                                               sizeof(kSurveyAlbedoFinishAlbedo), "albedo finish", error);
   return base.size != nullptr && base.place != nullptr && base.decode != nullptr && base.decode_finish != nullptr &&
          shadow.size != nullptr && shadow.place != nullptr && shadow.decode != nullptr &&
-         shadow.decode_finish != nullptr &&
-         masked.claim != nullptr && masked.copy_masks != nullptr && masked.masks_finish != nullptr &&
-         albedo.claim != nullptr && albedo.copy_masks != nullptr && albedo.masks_finish != nullptr;
+         shadow.decode_finish != nullptr && masked.claim != nullptr && masked.copy_masks != nullptr &&
+         masked.masks_finish != nullptr && albedo.claim != nullptr && albedo.copy_masks != nullptr &&
+         albedo.masks_finish != nullptr;
 }
 
-bool ready() { return g_kinds[Index(PassKind::kBase)].finish != nullptr; }
+bool ready() {
+  return g_kinds[Index(PassKind::kBase)].finish != nullptr;
+}
 
 void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Outputs& out) {
   const KindPasses& k = g_kinds[Index(game.kind)];
@@ -259,10 +286,8 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   // The soup is written only by the base pass decode, and requests are read only by the passes that run with
   // requests; otherwise these parameters stay unset (binding the survey or arena buffer there instead would make one
   // buffer a shader resource and a UAV at once).
-  if (out.soup != 0)
-    list->SetComputeRootUnorderedAccessView(param, out.soup);
-  else if (game.kind == PassKind::kMasked && out.masks != 0)
-    list->SetComputeRootUnorderedAccessView(param, out.masks);
+  if (out.soup != 0) list->SetComputeRootUnorderedAccessView(param, out.soup);
+  else if (game.kind == PassKind::kMasked && out.masks != 0) list->SetComputeRootUnorderedAccessView(param, out.masks);
   else if (game.kind == PassKind::kAlbedo && out.albedo != 0)
     list->SetComputeRootUnorderedAccessView(param, out.albedo);
   ++param;
@@ -277,9 +302,13 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   }
   const uint32_t request_count = out.requests != 0 ? out.request_count : 0;
   const uint32_t groups_x = std::max<uint32_t>(1, std::min<uint32_t>(out.max_entries, 65535));
-  const uint32_t constants[8] = {out.survey_offset,    request_count, out.arena_bytes,
-                                 out.list_capacity,    out.soup != 0 ? out.soup_triangles : 0,
-                                 groups_x,             copies ? out.copies_bytes : 0,
+  const uint32_t constants[8] = {out.survey_offset,
+                                 request_count,
+                                 out.arena_bytes,
+                                 out.list_capacity,
+                                 out.soup != 0 ? out.soup_triangles : 0,
+                                 groups_x,
+                                 copies ? out.copies_bytes : 0,
                                  game.texcoords ? 1u : 0u};
   list->SetComputeRoot32BitConstants(param, 8, constants, 0);
   list->SetPipelineState(k.clear);
@@ -336,22 +365,62 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
 }
 
 void WriteDecodeRequest(void* destination, const DecodeRequest& r) {
-  const uint32_t words[16] = {static_cast<uint32_t>(r.fingerprint), static_cast<uint32_t>(r.fingerprint >> 32),
-                              r.mode, r.status_word, r.runs, r.entries, r.mesh_triangles, r.entry_offsets, r.mesh_base,
-                              r.soup_first, r.soup_triangles, r.mesh_count, r.entry_count, r.cull_data, r.cull_count,
+  const uint32_t words[16] = {static_cast<uint32_t>(r.fingerprint),
+                              static_cast<uint32_t>(r.fingerprint >> 32),
+                              r.mode,
+                              r.status_word,
+                              r.runs,
+                              r.entries,
+                              r.mesh_triangles,
+                              r.entry_offsets,
+                              r.mesh_base,
+                              r.soup_first,
+                              r.soup_triangles,
+                              r.mesh_count,
+                              r.entry_count,
+                              r.cull_data,
+                              r.cull_count,
                               r.ticket};
   memcpy(destination, words, sizeof(words));
 }
 
 void WriteMaskRequest(void* destination, const MaskRequest& r) {
-  const uint32_t words[16] = {static_cast<uint32_t>(r.fingerprint), static_cast<uint32_t>(r.fingerprint >> 32), 3,
-                              r.status_word, r.table, r.list, r.first_slot, r.slots, 0, 0, 0, 0, 0, 0, 0, r.ticket};
+  const uint32_t words[16] = {static_cast<uint32_t>(r.fingerprint),
+                              static_cast<uint32_t>(r.fingerprint >> 32),
+                              3,
+                              r.status_word,
+                              r.table,
+                              r.list,
+                              r.first_slot,
+                              r.slots,
+                              0,
+                              0,
+                              0,
+                              0,
+                              0,
+                              0,
+                              0,
+                              r.ticket};
   memcpy(destination, words, sizeof(words));
 }
 
 void WriteAlbedoRequest(void* destination, const AlbedoRequest& r) {
-  const uint32_t words[16] = {static_cast<uint32_t>(r.fingerprint), static_cast<uint32_t>(r.fingerprint >> 32), 4,
-                              r.status_word, r.table, r.list, r.first_tile, r.tiles, 0, 0, 0, 0, 0, 0, 0, r.ticket};
+  const uint32_t words[16] = {static_cast<uint32_t>(r.fingerprint),
+                              static_cast<uint32_t>(r.fingerprint >> 32),
+                              4,
+                              r.status_word,
+                              r.table,
+                              r.list,
+                              r.first_tile,
+                              r.tiles,
+                              0,
+                              0,
+                              0,
+                              0,
+                              0,
+                              0,
+                              0,
+                              r.ticket};
   memcpy(destination, words, sizeof(words));
 }
 
@@ -397,7 +466,7 @@ bool Parse(const void* bytes, uint32_t request_count, SurveyRecord* record) {
     const uint32_t* r = w + (64 + kElements * 64 + i * 32) / 4;
     record->request_element[i] = r[0];
     record->request_status[i] = r[1];
-    memcpy(record->request_counters[i], r + 2, 20);
+    memcpy(record->request_counters[i], r + 2, sizeof(record->request_counters[i]));
   }
   return true;
 }
@@ -417,13 +486,12 @@ uint64_t Fingerprint(const void* control_points, uint32_t count, uint32_t stride
 
 void Shutdown() {
   for (KindPasses& k : g_kinds) {
-    for (IUnknown* p : {static_cast<IUnknown*>(k.clear), static_cast<IUnknown*>(k.mark),
-                        static_cast<IUnknown*>(k.describe), static_cast<IUnknown*>(k.copy),
-                        static_cast<IUnknown*>(k.finish), static_cast<IUnknown*>(k.size),
-                        static_cast<IUnknown*>(k.place), static_cast<IUnknown*>(k.decode),
-                        static_cast<IUnknown*>(k.decode_finish), static_cast<IUnknown*>(k.claim),
-                        static_cast<IUnknown*>(k.copy_masks), static_cast<IUnknown*>(k.masks_finish),
-                        static_cast<IUnknown*>(k.root)})
+    for (IUnknown* p :
+         {static_cast<IUnknown*>(k.clear), static_cast<IUnknown*>(k.mark), static_cast<IUnknown*>(k.describe),
+          static_cast<IUnknown*>(k.copy), static_cast<IUnknown*>(k.finish), static_cast<IUnknown*>(k.size),
+          static_cast<IUnknown*>(k.place), static_cast<IUnknown*>(k.decode), static_cast<IUnknown*>(k.decode_finish),
+          static_cast<IUnknown*>(k.claim), static_cast<IUnknown*>(k.copy_masks), static_cast<IUnknown*>(k.masks_finish),
+          static_cast<IUnknown*>(k.root)})
       compute::Release(p);
     k = KindPasses{};
   }

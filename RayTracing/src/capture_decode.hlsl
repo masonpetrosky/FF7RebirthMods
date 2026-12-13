@@ -23,7 +23,7 @@ RWByteAddressBuffer MeshTriangles : register(u0);  // Size: uint per mesh
 RWByteAddressBuffer EntryOffsets : register(u1);   // Size: uint per entry, first triangle within its mesh (~0: skipped)
 RWByteAddressBuffer Soup : register(u2);           // Decode: 36 bytes per triangle
 // 0 entries skipped, 4 triangles stored inactive or dropped (no room), 8 triangles stored, 12 meshes skipped, 16
-// triangles stale (decode_core.hlsli); 32 bytes.
+// triangles stale, 20 entries sized past one meshlet (decode_core.hlsli); 32 bytes.
 RWByteAddressBuffer Counters : register(u3);
 
 cbuffer Constants : register(b0) {

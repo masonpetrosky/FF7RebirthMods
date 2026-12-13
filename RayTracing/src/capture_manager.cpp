@@ -1974,9 +1974,10 @@ std::vector<std::string> Manager::Impl::Report() {
   {
     snprintf(line, sizeof(line),
              "Stale decodes (build 3 (7c)): dropped %llu (%llu triangles of meshlets not what their cut and sizes "
-             "saw); decodes taken as done without their counters %llu.",
+             "saw; entries sized past one meshlet, left unwritten, %llu); decodes taken as done without their "
+             "counters %llu.",
              d(n.stale_decodes, o.stale_decodes), d(n.stale_triangles, o.stale_triangles),
-             d(n.decodes_unchecked, o.decodes_unchecked));
+             d(n.sized_past_meshlet, o.sized_past_meshlet), d(n.decodes_unchecked, o.decodes_unchecked));
     lines.push_back(line);
   }
   {

@@ -25,7 +25,8 @@
 //   void StoreTriangle(uint slot, uint3 a, uint3 b, uint3 c);  // slot < soup_triangles
 //   void StoreTriangleUvs(uint slot, uint3 uvs);  // the same slot: the three vertices' LoadTexcoord
 //   void AddCounter(uint which, uint value);  // 0 entries skipped, 1 inactive or dropped, 2 stored, 3 meshes skipped,
-//                                             // 4 stale (the meshlet changed since the cut or the Size)
+//                                             // 4 stale (the meshlet changed since the cut or the Size),
+//                                             // 5 entries sized past one meshlet (sizes not this cut's)
 // SPDX-License-Identifier: MIT
 
 // The game's mesh shader runs 128 threads per meshlet, one vertex and one triangle each.
@@ -114,6 +115,17 @@ void DecodeEntry(DecodeSizes s, uint e, uint thread) {
                         : 0;
   const uint base = mesh_base + within;
   const uint sized = SizedTriangles(entry.x, run, e, within);
+  // An entry is one meshlet, so Size gave it at most kMaxTriangles. More: the arena's sizes are not this cut's (an
+  // older generation's, or a region given to another since), and its range would run over other entries' and meshes'
+  // triangles. On 2026-12-13 a decode with such ranges hung the GPU (the stale loop below ran to the end of the soup
+  // for each entry). Nothing is written; the entry counts stale (the CPU drops the decode) and apart (counter 5).
+  if (sized > kMaxTriangles) {
+    if (thread == 0) {
+      AddCounter(4, 1);
+      AddCounter(5, 1);
+    }
+    return;
+  }
   uint4 m;
   if (!ValidMeshlet(s, entry.y, m) || m.z != sized) {
     // The meshlet changed since Size: its sized range inactive, every triangle of it stale.

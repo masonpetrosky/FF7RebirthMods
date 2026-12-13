@@ -301,7 +301,7 @@ struct Manager::Impl {
     Range mesh_triangles, entry_offsets, mesh_base;  // in work_
     std::vector<uint32_t> triangles, bases;          // per mesh (read back) and their prefix sums
     Range soup;                                      // in soup_, in triangles
-    uint32_t decode_counters[5] = {};                // decode_core.hlsli's, of the dispatch that ran the decode
+    uint32_t decode_counters[6] = {};                // decode_core.hlsli's, of the dispatch that ran the decode
     bool planned = false;                            // the prefab states below are set
     std::vector<PrefabState> prefabs;
     std::vector<Range> blas;               // per prefab, its own (a reused one is the other generation's)

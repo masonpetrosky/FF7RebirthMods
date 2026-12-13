@@ -1178,3 +1178,35 @@ Ray Reconstruction 99% of the tiles within 4% with them or without (`docs/plan.m
 - **Measuring:** a lamp-lit view's tails need 768 frames to compare two builds (at 192 a run's 90th percentile moved
   0.05 with the fixed points, which made a bisect name the wrong commit), and the suite needs a lamp-lit scene:
   `pt_lamps`.
+
+## Beyond the boat: a decode's sizes and a river's waterline (2026-12-13)
+
+The first places played past the ship (the tests' save, slot 27, through Chapter Selection; the places' own saves in
+`../build/test_saves`, `../tools/game.py start --save`).
+- **The GPU lost twice in three chapter loads.** Kalm's inn, Chapter 2, about 50 s after the load: an MMU fault in
+  many SMs (System log `nvlddmkm` 13 and 153), the game's message `DXGI_ERROR_DEVICE_REMOVED`; no report (it was
+  off). Chapter 12's first cutscene (the Tiny Bronco, the world streaming under a flight), 2.5 min in, with
+  `GpuCrashReport=1`: `DXGI_ERROR_DEVICE_HUNG`, no page fault, the one list under way stopped in our work at a list's
+  close, the sixth dispatch after "the kept base pass and shadow mesh surveys and decodes": clear, mark, describe,
+  size, place, then **decode** (`DecodeFromGame`). Its trail: one survey with 28 size requests 700-1,279 frames old
+  and one decode, of a group the game had dropped and brought back three times in 40 s (8,294 to 27,084 meshlets
+  cut).
+- **What in the decode can run that long:** only the stale branch. An entry is one meshlet, so Size gives it at most
+  128 triangles, but the branch wrote `sized` of them (the entry's offset to the next placed one, or to the mesh's
+  total), bounded only by the request's whole soup: with sizes that are not this cut's (an older generation's, or a
+  region given to another since), up to a million triangles an entry, for each of 8,294 entries, over other meshes'
+  triangles. `decode_test`'s case 6 (a mesh's total 100,000 more at the Decode) shows it without the guard: 100,062
+  triangles written as stale, 540-558 words past the entry's range. Now an entry sized past one meshlet writes
+  nothing, counts stale (the decode is dropped, the group cut again) and in its own counter, which the log's "Stale
+  decodes" and "Guard" lines give (`src/decode_core.hlsli`, counter 5).
+- **Not yet known:** which writer leaves a decode sizes not its own. The tickets keep a finished request from running
+  again while its status word is its own; a request in a list that runs after its generation was freed and its word
+  given to another would run on regions that are someone else's. The guard's counter says whether and where it
+  happens; the Kalm fault's step is not known (the report was off: `GpuCrashReport=1` stays in the installed ini).
+- **The river's waterline (Chapter 12, the Bronco on the canyon river, daylight):** along the base of each cliff the
+  water shows a band near white where the game's own reflects the dark rock: 99 nits there against 25 with our
+  reflections off and 20 in the game's own, the open water 20 nits against 10 and 9. The band's level is what a sky
+  of about 3,000 nits gives at a grazing Fresnel: the reflection rays from the water at a cliff's foot meet nothing of
+  ours and take the sky. The ship's sea reflects only sky, so it never showed.
+- **The canyon's frames:** 1,505 in 27 s on the river, median 17.75 ms, no spike; our scene fit every frame; our GPU
+  work 7.1 ms a present, 5.2 of it the path-traced light at the pixels (the ship's hall 7.6 with four rays).

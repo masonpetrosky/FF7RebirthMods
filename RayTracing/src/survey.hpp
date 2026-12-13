@@ -167,7 +167,7 @@ struct SurveyRecord {
   uint32_t work_count = 0, scanned = 0, past_elements = 0, group_base = 0, count_index = 0;
   ElementInfo elements[kElements];
   uint32_t request_element[kMaxRequests] = {}, request_status[kMaxRequests] = {};
-  uint32_t request_counters[kMaxRequests][5] = {};  // base pass decode requests: decode_core.hlsli's counters
+  uint32_t request_counters[kMaxRequests][6] = {};  // base pass decode requests: decode_core.hlsli's counters
 };
 
 // Request status codes.
