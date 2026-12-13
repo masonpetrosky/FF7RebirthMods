@@ -551,25 +551,17 @@ uint PixelSurfaceKind(SurfaceRays s) {
 #if !GATHER_TAG && !ACCUMULATE
   if (floor_on) {
     const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
-    // The fit, on a 4 x 4 stride turning a frame: the bake minus our light, and our openness, into the cell's sums;
-    // not where a ray met a character or prop (build 49: the bake knows nothing of them, and their light or shade in
-    // the fit went onto the cell's other pixels).
+    // The fit, at every environment pixel (the characters' on a 4 x 4 stride turning a frame): the bake minus our
+    // light, and our openness, into the sums of the cell's slot; not where a ray met a character or prop (build 49:
+    // the bake knows nothing of them, and their light or shade in the fit went onto the cell's other pixels).
     const float4 bake = EnvironmentIrradianceB[pixel];
-    uint cell_i;
-    if (!met_dynamic && !prop && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u) && GameBake(bake) &&
-        pre_exposure > 0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
-      const float3 diff = FloorFitSample(bake.rgb / pre_exposure, irradiance, open / rays);
-      if (all(isfinite(diff))) {
-        const int3 q = int3(round(diff * kFloorScale));
-        const uint at = FloorSumsAt(cell_i, channel);
-        WorkBuf.InterlockedAdd(at, asuint(q.x));
-        WorkBuf.InterlockedAdd(at + 4, asuint(q.y));
-        WorkBuf.InterlockedAdd(at + 8, asuint(q.z));
-        WorkBuf.InterlockedAdd(at + 12, 1u);
-        WorkBuf.InterlockedAdd(at + 16, uint(round(open / rays * 256)));
-      }
-    }
-    irradiance += FloorAt(world, channel) * (open / rays * FloorGain(channel));
+    uint cell_i = 0;
+    const bool fits = !met_dynamic && !prop &&
+                      (channel == 0u || ((id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u))) &&
+                      GameBake(bake) && pre_exposure > 0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i);
+    const float3 diff = FloorFitSample(bake.rgb / pre_exposure, irradiance, open / rays);
+    FloorFitAdd(fits && all(isfinite(diff)), cell_i, FloorSlot(channel, s.normal), diff, open / rays, true);
+    irradiance += FloorAt(world, s.normal, channel) * (open / rays * FloorGain(channel));
   }
   if ((samples_pitch & 2u) != 0) irradiance = 500.0 * shown;
 #endif
@@ -667,8 +659,9 @@ uint PixelSurfaceKind(SurfaceRays s) {
   float3 fit_light = 0;
   float fit_open = 0;
   bool fit_skip = false;
-  // The fit's samples: a 4 x 4 stride turning a frame.
-  const bool fit_here = floor_on && !prop && (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u);
+  // The fit's samples: every environment pixel, the characters' on a 4 x 4 stride turning a frame.
+  const bool fit_here =
+      floor_on && !prop && (channel == 0u || ((id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u)));
   if (far_average) {
     // Build 49 (the characters' contact: a body closes many of its own directions). The light is the open share times
     // the far field's mean over the open directions plus the closed share times what the closed ones meet, each part
@@ -779,20 +772,12 @@ uint PixelSurfaceKind(SurfaceRays s) {
   if (floor_on) {
     const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
     const float4 bake = EnvironmentIrradianceB[pixel];
-    uint cell_i;
-    if (fit_here && !fit_skip && bake.a != 0 && pre_exposure > 0 && FloorIndex(int3(floor(world / kFloorCell)), cell_i)) {
-      const float3 diff = FloorFitSample(bake.rgb / pre_exposure, fit_light, fit_open);
-      if (all(isfinite(diff))) {
-        const int3 q = int3(round(diff * kFloorScale));
-        const uint at = FloorSumsAt(cell_i, channel);
-        WorkBuf.InterlockedAdd(at, asuint(q.x));
-        WorkBuf.InterlockedAdd(at + 4, asuint(q.y));
-        WorkBuf.InterlockedAdd(at + 8, asuint(q.z));
-        WorkBuf.InterlockedAdd(at + 12, 1u);
-        WorkBuf.InterlockedAdd(at + 16, uint(round(fit_open * 256)));
-      }
-    }
-    irradiance += FloorAt(world, channel) * (open / rays * FloorGain(channel));
+    uint cell_i = 0;
+    const bool fits = fit_here && !fit_skip && bake.a != 0 && pre_exposure > 0 &&
+                      FloorIndex(int3(floor(world / kFloorCell)), cell_i);
+    const float3 diff = FloorFitSample(bake.rgb / pre_exposure, fit_light, fit_open);
+    FloorFitAdd(fits && all(isfinite(diff)), cell_i, FloorSlot(channel, s.normal), diff, fit_open, true);
+    irradiance += FloorAt(world, s.normal, channel) * (open / rays * FloorGain(channel));
   }
   EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000), 2);
 }
@@ -800,8 +785,8 @@ uint PixelSurfaceKind(SurfaceRays s) {
 #elif PROBE_FLOOR_UPDATE
 
 // The bake's floor's cells (floor.hlsli), after the RR form's PixelLight added this frame's sums: a thread a cell; a
-// cell the window now puts elsewhere taken afresh (none: rays_and_frame's bit 15 too), the sums' difference (each
-// pixel's by its openness: FloorFitSample) over their openness taken into its floor's mean, the sums cleared.
+// cell the window now puts elsewhere taken afresh (none: rays_and_frame's bit 15 too), each slot's sums' difference
+// (each pixel's by its openness: FloorFitSample) over their openness taken into its floor's mean, the sums cleared.
 #include "floor.hlsli"
 [numthreads(64, 1, 1)] void FloorUpdate(uint3 id : SV_DispatchThreadID) {
   const uint i = id.x;
@@ -810,10 +795,10 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const int3 expected = FloorExpectedCell(i);
   const bool afresh = any(int3(WorkBuf.Load3(at)) != expected) || (rays_and_frame & 0x8000u) != 0;
   if (afresh) WorkBuf.Store3(at, asuint(expected));
-  [unroll] for (uint channel = 0; channel < 2; ++channel) {
-    const uint value = at + FloorValueAt(channel), sums = FloorSumsAt(i, channel);
-    const uint4 s = WorkBuf.Load4(sums);
-    if (!afresh && s.w == 0) continue;
+  [loop] for (uint slot = 0; slot < kFloorSlots; ++slot) {
+    const uint value = at + FloorValueAt(slot), sums = FloorSumsAt(i, slot);
+    const uint4 lo = WorkBuf.Load4(sums), hi = WorkBuf.Load4(sums + 16);  // x, y, z in two words each; count, open
+    if (!afresh && hi.z == 0) continue;
     float3 floor_rgb = 0;
     float weight = 0;
     if (!afresh) {
@@ -823,17 +808,18 @@ uint PixelSurfaceKind(SurfaceRays s) {
         weight = v.w;
       }
     }
-    const float open = float(WorkBuf.Load(sums + 16)) / 256;  // the rays' openness summed over the pixels
-    if (s.w > 0 && open > kFloorFitOpen && !(weight > 0 && (bounce_flags & kFloorHoldTest) != 0)) {
-      const float3 fit = float3(int3(s.xyz)) / (kFloorScale * open);
-      // The mean of the cell's frames' fits, the newest kFloorMemory frames' (its weight their count; a frame's fit by
-      // its openness, a whole one from kFloorFullCount: a cell few open pixels saw is noisier); a new cell its first.
-      const float n = min(1.0, open / kFloorFullCount);
+    const float open = float(hi.w) / 256;  // the rays' openness summed over the pixels
+    if (hi.z > 0 && open > FloorFitOpen(slot) && !(weight > 0 && (bounce_flags & kFloorHoldTest) != 0)) {
+      const float3 fit = float3(FloorRead64(lo.x, lo.y), FloorRead64(lo.z, lo.w), FloorRead64(hi.x, hi.y)) /
+                         (kFloorScale * open);
+      // The mean of the slot's frames' fits, the newest kFloorMemory frames' (its weight their count; a frame's fit by
+      // its openness, a whole one from FloorFullCount: a slot few open pixels saw is noisier); a new slot its first.
+      const float n = min(1.0, open / FloorFullCount(slot));
       weight = min(weight + n, kFloorMemory);
       floor_rgb = lerp(floor_rgb, fit, n / weight);
     }
     WorkBuf.Store4(value, asuint(float4(floor_rgb, weight)));
-    if (channel == 0) HealthMost(kHealthFloorMost, Luminance(floor_rgb));
+    if (slot < kFloorBins) HealthMost(kHealthFloorMost, Luminance(floor_rgb));
     WorkBuf.Store4(sums, uint4(0, 0, 0, 0));
     WorkBuf.Store4(sums + 16, uint4(0, 0, 0, 0));
   }

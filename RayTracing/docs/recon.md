@@ -1099,3 +1099,40 @@ against 85b09e9, our input alone with Ray Reconstruction's history anew every pr
   our input alone 2.8%: it settles a clean input at once and ours over 1-2 s, longer after a turn than after a cut with
   the camera still (3.4% at 1 s on four rays, "Our light where Ray Reconstruction has no history"). Its guide asks for
   less noise and samples uncorrelated between pixels (`docs/plan.md`, "Our noise after a turn").
+
+## Our noise after a turn (2026-12-12)
+
+The look route (`wait:5,:1.4@26,wait:5,:1.4@-26,wait:4,:1.4@26,wait:5,wait:5`) filmed through Ray Reconstruction,
+`s112_tiles2.py`'s still tiles whose pattern held, more than 10% off the step's last 0.5 s, the first look (step 2) and
+the repeat look (step 6) at 1 s, three runs an arm by turns:
+- **Not its inputs or its model.** Our specular hit distance withheld 10.3% / 6.4% against 10.7% / 6.1% (the rough
+  reflections' 0, as the surface's own motion: 10.7% / 5.5%); preset D 10.4% / 6.1% against F's 8.8% / 6.4% (the
+  game's own lighting through D 0.4% / 0.4%); the game's reflections in place of ours 8.9% / 4.9% against 9.1% / 6.5%.
+  The hybrid mode settles worse (12.7% / 9.5%).
+- **No one term off settles it.** The bounce cache off 7.3% against 8.7%, the glow lights 8.2%, the lamps' ReSTIR
+  history (M cap 0) 8.4% and 5: 7.6% against 9.7%, two together 9.0% and three 7.5% against 8.9%; eight rays a pixel
+  8.9% against 8.7%: not the pixels' own noise. The maps (`s112_strip.py`): blotches a few 32 px tiles across over the
+  whole view, strongest on the bar's shelves and ceiling, fading over 2 s; the game's own map flat but for the people.
+- **The repeat look's extra is what Ray Reconstruction keeps from the turn, the first look's is ours.** Its history
+  anew at each turn's end (a test key, F20, 1.38 s into the turn): the first look 8.0% against 8.4%, the repeat look
+  4.4% against 7.2%; a whole cut (our lamps' history too) 9.2% / 4.4%. From a fresh history at the turn's end it
+  reaches 8% at 1 s on a place first seen, where a cut with the camera still reaches 3.4%.
+- **The floor moves.** With Ray Reconstruction's history anew at each turn's end in every arm, each floor cell held
+  once it has a floor (`bounce_test=32`) took the first look to 3.5% (2.6-4.3) against 7.5% (6.9-8.1) and the repeat
+  look to 2.1% against 5.1%, every run of it under every run without; the bounce cache off 6.5% / 5.2%. The floor is
+  29% of our light at the fit pixels in the hall (the health line: 4.51 of 15.53), and a cell's floor is the mean of
+  one ray's difference from the bake at one pixel in 16 a frame where that ray was open: a cell the view shows by a
+  few dozen pixels gathers a few samples a frame, each about as spread as the floor itself, and its mean still moves
+  by tens of percent a second after it is first seen.
+- **Its samples and its mix.** With the history anew and the glow lights off in every arm (batch BA): every pixel
+  a fit pixel (16x the samples) took the first look to 6.5% against 9.0% and left the repeat look at 4.2% against
+  4.3%; each cell held 3.3% / 2.5%. More samples settle a place first seen, not a place seen again: a 2 m cell holds
+  floor, wall and shelf, whose shortfalls differ, and its one floor is the mean over the pixels the view shows of
+  each, so a turn that shows another mix moves it. Held from its first fits, the settled picture came 4-5% brighter
+  (7.7 against 7.35): holding is no fix, the early fits are the noisy ones.
+- **The floor's slots.** Every environment pixel fitting, into its cell's slot for the way it faces (batches BB-BD,
+  no history reset): the first look 8.8% over ten runs against 11.2% over four of the build before, the repeat look
+  6.3% against 6.7%. The ground's 2 m blocks are gone from the maps; the shelves' fine grain, the counter's rim and
+  the rails stay (brighter for the first 0.5 s). A slot held once it has a floor: 7.4% / 4.7% against 7.8% / 5.8%,
+  so the floor no longer carries it; a slot's memory of 48 or 16 frames 10.4% / 10.6% (it follows the view's mix).
+  The game's reflections in place of ours 6.6% / 5.6% against 9.8% / 5.9%; eight rays a pixel 8.1% / 4.7%.

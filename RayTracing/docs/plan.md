@@ -853,6 +853,24 @@ through Ray Reconstruction. Then the fix that term needs. Checks: (1) through Ra
 5% at 1 s and the repeat look under 3%; (2) the settled picture as before, and against the reference
 (`probes_test --pt-reference`); (3) no frame-time step.
 
+*Our noise after a turn, the floor (session 112).* The floor moved: each cell held once it had a floor took the
+first look to 3.5% and the repeat look to 2.1% (Ray Reconstruction's history anew at each turn's end in every arm,
+against 7.5% and 5.1%). Every pixel a fit pixel helped the first look (6.5% against 9.0%), not the repeat look: a
+2 m cell holds floor, wall and shelf, whose shortfalls differ, and a turn changes the mix. Now every environment
+pixel fits, into its cell's slot for the way it faces (six, the bounce cache's axes; the characters' and props' slot
+on its 4x4 stride as before), summed by the wave in 64 bits; the glow pass takes its sample's light off the same
+slot by four bits of its start (`src/floor.hlsli`). Through Ray Reconstruction on the look route, no history
+reset: the first look 8.8% against the installed build's 11.2% (four runs each; ten runs of the new 8.8%), the
+repeat look 6.3% against 6.7%; a slot held no better (7.4% / 4.7% against 7.8% / 5.8%), a slot's memory of 48 or
+16 frames worse (10.4% / 10.6%). (2) Against the reference the environment within its runs' spread (-0.053 -0.008
++0.039 at the 10th, 50th, 90th percentiles), the sums over the bake 0.920 (0.919); Kalm's hybrid form against the
+bake 0.097 / 0.297 (0.097 / 0.299), at rest 0.0006 a frame at the median (0.0007). (3) The hall route unfilmed,
+three runs each: 22.86 ms at the median against 23.08, the stalls alike; the hybrid form's light 0.19 ms more on
+Kalm at 4K. What is left is no one term: the game's reflections in place of ours 6.6% / 5.6% against 9.8% / 5.9%,
+eight rays a pixel 8.1% / 4.7% (three runs each; a run's spread about 2 points). Next: the bounce cache's cells (a
+running mean of 32 that every pixel reading a cell shares) and our reflections' bright edges after a turn (the
+counter's rim, the rails: brighter for 0.5 s, then settled).
+
 **Stage 8: release.** README, settings, Nexus page and zip. Every public step needs the user's OK. Before it: the
 lamps' ring on a PC without a GPU upload heap (Resizable BAR off; RTX 20 cards have none) copied into video memory each
 frame, where build 46 leaves it in system memory (session 80: a crowd of lamps 3 ms slower there).

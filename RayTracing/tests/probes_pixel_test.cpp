@@ -353,17 +353,25 @@ void RunProbesPixelChecks(Context& ctx) {
       st->Release();
       q->Release();
     }
-    // Stable (check 3): once settled, each cell's floor over 16 more frames: its change a frame (luminance) over its
-    // level, at the median and 90th percentile of the cells, and the largest.
+    // Stable (check 3): once settled, each cell's environment floors (a slot for each way a surface faces) over 16
+    // more frames: a slot's change a frame (luminance) over its level, at the median and 90th percentile, the largest.
+    using ff7rt::probes::kFloorBins, ff7rt::probes::kFloorCellBytes, ff7rt::probes::kFloorCells;
+    const auto floor_slot = [&](const std::vector<uint8_t>& c, size_t cell, uint32_t slot, float* rgb) {
+      const size_t at = 16 + cell * kFloorCellBytes + 16 + slot * 16;
+      float w;
+      memcpy(rgb, c.data() + at, 12);
+      memcpy(&w, c.data() + at + 12, 4);
+      return w > 0;
+    };
     {
       const auto levels_now = [&]() {
-        const std::vector<uint8_t> c = gpu.Read(ff7rt::probes::FloorBuffer(), 16 + 131072 * 48);
-        std::vector<double> l(131072, -1.0);
+        const std::vector<uint8_t> c =
+            gpu.Read(ff7rt::probes::FloorBuffer(), 16 + uint64_t{kFloorCells} * kFloorCellBytes);
+        std::vector<double> l(size_t{kFloorCells} * kFloorBins, -1.0);
         for (size_t i = 0; i < l.size(); ++i) {
-          float rgb[3], w;
-          memcpy(rgb, c.data() + 16 + i * 48 + 12, 12);
-          memcpy(&w, c.data() + 16 + i * 48 + 24, 4);
-          if (w > 0) l[i] = Luminance(std::max(0.0f, rgb[0]), std::max(0.0f, rgb[1]), std::max(0.0f, rgb[2]));
+          float rgb[3];
+          if (floor_slot(c, i / kFloorBins, static_cast<uint32_t>(i % kFloorBins), rgb))
+            l[i] = Luminance(std::max(0.0f, rgb[0]), std::max(0.0f, rgb[1]), std::max(0.0f, rgb[2]));
         }
         return l;
       };
@@ -384,34 +392,33 @@ void RunProbesPixelChecks(Context& ctx) {
         before = after;
       }
       std::printf(
-          "  the floor at rest: each cell's change a frame over its level %.4f at the median, %.4f at the 90th "
-          "percentile, %.4f at the most (%zu cell frames)\n",
+          "  the floor at rest: each slot's change a frame over its level %.4f at the median, %.4f at the 90th "
+          "percentile, %.4f at the most (%zu slot frames)\n",
           Percentile(changes, 0.5), Percentile(changes, 0.9), Percentile(changes, 1.0), changes.size());
     }
-    // The floor's cells: their level and the change to the next cell along x (where both hold one).
-    const std::vector<uint8_t> cells = gpu.Read(ff7rt::probes::FloorBuffer(), 16 + 131072 * 112);
+    // The floor's cells' environment slots: their level and the change to the next cell's along x (where both hold
+    // one).
+    const std::vector<uint8_t> cells =
+        gpu.Read(ff7rt::probes::FloorBuffer(), 16 + uint64_t{kFloorCells} * kFloorCellBytes);
     std::vector<double> levels, steps;
-    const auto cell = [&](int x, int y, int z, float* rgb) {
-      const size_t at = 16 + ((size_t(z) * 64 + y) * 64 + x) * 48;
-      float w;
-      memcpy(rgb, cells.data() + at + 12, 12);
-      memcpy(&w, cells.data() + at + 24, 4);
-      return w > 0;
+    const auto cell = [&](int x, int y, int z, uint32_t slot, float* rgb) {
+      return floor_slot(cells, (size_t(z) * 64 + y) * 64 + x, slot, rgb);
     };
-    for (int z = 0; z < 32; ++z)
-      for (int y = 0; y < 64; ++y)
-        for (int x = 0; x + 1 < 64; ++x) {
-          float a[3], b[3];
-          if (!cell(x, y, z, a)) continue;
-          const double la = Luminance(std::max(0.0f, a[0]), std::max(0.0f, a[1]), std::max(0.0f, a[2]));
-          levels.push_back(la);
-          if (cell(x + 1, y, z, b) && la > 0) {
-            const double lb = Luminance(std::max(0.0f, b[0]), std::max(0.0f, b[1]), std::max(0.0f, b[2]));
-            steps.push_back(std::fabs(lb - la) / std::max(la, lb));
+    for (uint32_t slot = 0; slot < kFloorBins; ++slot)
+      for (int z = 0; z < 32; ++z)
+        for (int y = 0; y < 64; ++y)
+          for (int x = 0; x + 1 < 64; ++x) {
+            float a[3], b[3];
+            if (!cell(x, y, z, slot, a)) continue;
+            const double la = Luminance(std::max(0.0f, a[0]), std::max(0.0f, a[1]), std::max(0.0f, a[2]));
+            levels.push_back(la);
+            if (cell(x + 1, y, z, slot, b) && la > 0) {
+              const double lb = Luminance(std::max(0.0f, b[0]), std::max(0.0f, b[1]), std::max(0.0f, b[2]));
+              steps.push_back(std::fabs(lb - la) / std::max(la, lb));
+            }
           }
-        }
     std::printf(
-        "  the floor: %zu cells hold one, their level %.1f %.1f %.1f at the 10th, 50th, 90th percentiles "
+        "  the floor: %zu slots hold one, their level %.1f %.1f %.1f at the 10th, 50th, 90th percentiles "
         "(absolute E / pi); the change to the next cell %.3f at the median, %.3f at the 90th\n",
         levels.size(), Percentile(levels, 0.1), Percentile(levels, 0.5), Percentile(levels, 0.9),
         Percentile(steps, 0.5), Percentile(steps, 0.9));

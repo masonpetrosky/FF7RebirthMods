@@ -52,6 +52,12 @@ FF7RT_PR_CONST kBounceSlots = 1u << 20;
 
 // Bake floor grid and compacted worklist dispatch width (floor.hlsli & probes.cpp).
 FF7RT_PR_CONST kFloorCells = 64u * 64u * 32u;
+// A cell's slots: the environment's floor by the way a surface faces (kFloorBins) and the characters' and props'; a
+// cell kFloorCellBytes (its key, then each slot's floor and weight), and each slot's sums of a frame kFloorSumBytes.
+FF7RT_PR_CONST kFloorBins = 6u;
+FF7RT_PR_CONST kFloorSlots = kFloorBins + 1u;
+FF7RT_PR_CONST kFloorCellBytes = 16u + kFloorSlots * 16u;
+FF7RT_PR_CONST kFloorSumBytes = 32u;
 FF7RT_PR_CONST kPixelExtraGroupsWide = 1024u;
 
 #ifdef __cplusplus

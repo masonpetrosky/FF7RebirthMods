@@ -107,7 +107,7 @@ ID3D12PipelineState* g_path_char = nullptr;  // Software-SER pass 2b: compacted 
 ID3D12PipelineState* g_path_glow = nullptr;  // pass 3 (R4): the glow lights' samples (PathGlow), a pixel a lane
 ID3D12PipelineState* g_pixel_tag = nullptr;  // tests only (RecordPixelTag)
 // The bake's floor (the RR form's PixelLight fits it, probes.hlsl FloorUpdate keeps it; floor.hlsli) and its buffer:
-// 16 bytes, a cell 48 bytes and 64 bytes of sums (floor.hlsli's), kFloorCells of them, followed by the compacted list.
+// 16 bytes, a cell kFloorCellBytes and its slots' sums (floor.hlsli's), kFloorCells of them, then the compacted list.
 ID3D12PipelineState* g_floor_update = nullptr;
 std::mutex g_floor_mutex;
 ID3D12Resource* g_floor = nullptr;
@@ -120,7 +120,7 @@ uint64_t g_floor_tick = 0;
 constexpr uint64_t kFloorRetireTicks = 32;
 uint64_t g_floor_pixels = 0;
 bool g_floor_fresh = false;  // made and not yet zeroed by an update
-constexpr uint64_t kFloorBytes = 16 + uint64_t{kFloorCells} * (48 + 64);
+constexpr uint64_t kFloorBytes = 16 + uint64_t{kFloorCells} * (kFloorCellBytes + kFloorSlots * kFloorSumBytes);
 // floor.hlsli's: the lists' counts (16 bytes), the glow samples' counts (R4), the lists.
 constexpr uint64_t kGlowSeenOffset = kFloorBytes + 16, kPixelListOffset = kGlowSeenOffset + FF7RT_GLOW_SEEN_BYTES;
 
@@ -922,9 +922,8 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   const uint64_t pixels = uint64_t{in.width} * in.height;
   // Two non-overlapping worklists in g_floor: [0..pixels) = all glossy/metal specular (env + char);
   // [pixels..2*pixels) = character diffuse (100% disjoint writes, zero collision even at 100% overlap); then the glow
-  // pass's starts (2 words a pixel) and fits (5 words a 4x4 block: floor.hlsli's GlowStartAt, GlowFitAt).
-  const uint64_t blocks = uint64_t{(in.width + 3) / 4} * ((in.height + 3) / 4);
-  MakeFloor(list, pixels * 4 + blocks * 5);
+  // pass's starts (2 words a pixel: floor.hlsli's GlowStartAt).
+  MakeFloor(list, pixels * 4);
   if (g_floor == nullptr) return false;
   gi::LightInputs p = in;
   const uint32_t ek = emissive_k >= 63u ? 31u : std::min(emissive_k, 30u);
