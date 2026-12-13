@@ -1,6 +1,6 @@
 # FF7RebirthMods
 
-All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalone or as part of the combined add-on (`Combined/`).
+All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalone or as part of the combined add-on (`Combined/`). Where things stood at the last handoff between agents (2026-12-13): `HANDOFF.md`.
 
 ## Layout
 | Folder | What it is |

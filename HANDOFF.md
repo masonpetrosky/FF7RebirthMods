@@ -1,0 +1,119 @@
+# Handoff (2026-12-13)
+
+Claude (Opus 5.5) did the work here up to 2026-12-13 and is handing it to the next agent.
+This page is a picture of where things stand. It does not set an order of work: the next steps are yours to judge.
+Everything here points into the repository's own docs, which stay the record (this page will age; they are kept
+current).
+
+## What this is
+
+All of our FINAL FANTASY VII REBIRTH (PC) mods in one repository, built by us from the game itself, public SDKs and
+libraries, never as patches to anyone else's mod. Six ReShade add-on parts ship together as one combined add-on,
+`FF7RebirthMods.addon64` (`Combined/`, `docs/one-addon.md`):
+
+| Part | In short | Public as a standalone |
+|---|---|---|
+| `VegetationAndHairFix/` | undithered foliage, soft-edged hair and fur | 0.3.1, Nexus 2443 |
+| `NpcMotion/` | NPC motion vectors, DLSS settings, DLSS-G, and the Ray Reconstruction our ray tracing is denoised by | 0.2.0, Nexus 2441 |
+| `Anisotropic/` | 16x anisotropic filtering | 0.1.0, Nexus 2442 |
+| `FrameLimit/` | one limit on displayed frames, frame generation included | 0.1.0, Nexus 2498 |
+| `StreamingFix/` | no long frames while the game streams (upload pages kept, ReShade's log cached) | no |
+| `RayTracing/` | ray-traced and path-traced lighting from the game's own geometry | no |
+
+`TextureUpscaler/` (Python, Nexus 2440) is separate. The combined add-on's 0.1.0 is a GitHub draft. Decided by the
+user: it launches when ray tracing and path tracing are ready, on one new Nexus page named for them; that launch
+deprecates the standalone add-ons, which get no point releases meanwhile, and nothing known is left for after it
+("let's make this mod excellent before launch"). Every public step (GitHub release, Nexus upload or edit) waits for
+the user's OK, each one.
+
+## Where the ray tracing stands
+
+The work of the last weeks is almost all `RayTracing/`. Read `RayTracing/CLAUDE.md`, then `RayTracing/docs/state.md`
+(a 40-line milestone page). `docs/plan.md` and `docs/recon.md` are over a thousand lines each: search them.
+
+- **What it does:** the path-traced mode is the default: direct light by ReSTIR DI, indirect light by a path tracer
+  with a world-space bounce cache, light from glowing props, ray-traced reflections and water, all from a scene built
+  each frame out of the game's own meshes (copied, cut and decoded from its mesh pool as it streams), denoised by DLSS
+  Ray Reconstruction (run by NPC Motion). The game's lighting takes over for any frame where our scene does not fit
+  the view.
+- **How it is judged:** offline, 36 GPU tests on RenderDoc captures of the game (Kalm by day, the market at sunset,
+  the ship's bar and deck among them), the shape held
+  against a reference path tracer of ours and the level against the game's bake (`RayTracing/docs/rr-offline.md`); in game, from logs, PresentMon and the add-on's own frame capturer.
+- **Played so far:** the user has only played on the cruise ship (Chapter 5) and said on 2026-12-13 "We're not ready
+  for launch" until other places seem right too. What looks wrong to them arrives as a ReShade screenshot (M6 / Page
+  Down) whose time is matched to the add-on's log.
+- **The last session (115, the first places past the boat):** the GPU was lost twice in three chapter loads. In
+  Chapter 12's first cutscene it was a hang in our base pass decode (a decode given sizes that were not its own cut's
+  could write up to the whole buffer for each entry); that is now guarded and counted (`79040f7`), but what hands a
+  decode stale sizes is not yet known. In Kalm's inn (Chapter 2) it was an MMU fault whose step is unknown (the crash
+  report was off then; it is on now). On a canyon river in daylight (Chapter 12), our reflections show a near-white
+  band along each cliff's foot (99 nits against the game's 20) and the open water twice the game's: reflection rays
+  there meet nothing of ours and fall back to the sky. Otherwise the canyon ran clean (no spikes, our scene fit every
+  frame, our GPU work 7.1 ms a present). Details: `RayTracing/docs/recon.md`, "Beyond the boat" (2026-12-13).
+- **Not yet seen at all:** the Grasslands (fast travel is closed at the start of Chapter 2 and of Chapter 12, the only
+  two chapter starts tried), riding, caves and night, neon (the Gold Saucer), most cutscenes, other PCs.
+- **Open before the launch, as the docs list it:** `RayTracing/docs/state.md` "Next" (with what each item stands on),
+  the "Left" lines of its sections, and the launch brief, `RayTracing/docs/plan.md` "Stage 8 (brief, 2026-12-09)"
+  (items 3-6: other PCs, the log, what a player reads, the zip).
+- **One loose end:** the last full gate (36/36 under GPU-based validation) passed, but its output was overwritten
+  before `RayTracing/tools/test_baseline.py diff` ran; the next full run should be compared with the baseline and the baseline
+  saved again (`decode_test` has a new case since).
+
+## This PC
+
+- RTX 5070 Ti (16 GB), a 4K 240 Hz HDR OLED, DLSS frame generation on (about 130 shown frames a second on the ship).
+  When the monitor is off, PresentMon and screen grabs record nothing.
+- **Installed in the game** (`...\FINAL FANTASY VII REBIRTH\End\Binaries\Win64`): the combined add-on built from
+  `79040f7`'s code (install tag `s115-decode-guard`) with its `FF7RebirthMods.ini` (the user's own settings plus test
+  keys; `GpuCrashReport=1` since session 115). Beside it, not ours: ReShade 6.8, RenoDX HDR, SCSKiller (`d3d12.dll`).
+- **Undo copies** of everything changed outside the repo live in `..\..\Backups\<Game>\<date>-before-<change>\`;
+  `..\README.md` (the Projects folder's) lists every project's installs and how to undo each.
+- **Saves:** the game's save folder is under `Documents\My Games\FINAL FANTASY VII REBIRTH\Steam\<SteamID>\` (OneDrive
+  syncs Documents). Slots 000 and 001 are the user's. Slot 27 is the tests' (another player's cleared save, Nexus mod
+  314, added at the user's OK): a cleared game offers Chapter Selection only. `build/test_saves/` holds places worth
+  returning to (`kalm_ch2_start`, `ch12_bronco_start`, `ch12_bronco_river`).
+- **Shared tools** live in `..\..\Tools\` (RenderDoc 1.47, PresentMon, Ghidra, a Python with numpy, scipy, OpenCV and
+  Pillow at `..\..\Tools\Python\analysis`).
+
+## How sessions with the game run
+
+The root `CLAUDE.md` holds the rules; `tools/README.md` indexes the tools. In short:
+
+- `tools/game.py start [--save FILE] [--title]` launches through Steam and waits for the world; `close` closes only
+  the game it started and puts every save file back as it was (`close --put-back` when that game crashed). Leave alone
+  a game the user launched to play. Install with `tools/install.ps1 [-Build] -Tag <label>` (it refuses while the game
+  runs, backs up the add-on, keeps the ini).
+- The game takes input only while it is in front, from system input (`tools/perf_session.py`'s `tap`). Bring it
+  forward once and never fight the user for the front. Claude never sent Esc, because Claude's own desktop app treats
+  any system-wide Esc as its Stop button; `perf_session.py` refuses Esc while that app shows a window.
+- Measuring and seeing: `tools/route_session.py` (scripted run-around with PresentMon and the add-on's log), the
+  add-on's own frame capturer (`RayTracing/tools/capture_run.py`, step toggles such as `enabled=0` for the game's
+  lighting or `reflections=0`; it needs `DumpFolder` set in the installed ini, `tools/installed_ini.py`), and films
+  (`route_session.py --film`, `RayTracing/tools/film.py`). One-frame ffmpeg `ddagrab` grabs of the screen work.
+- Offline GPU tests (`RayTracing/tools/run_tests.sh`, `--gbv` for the full gate) need the game closed and run one at a
+  time. New captures: `tools/launch_rdc.ps1`, `tools/rdc_trigger.py`, the extractors in `RayTracing/tools/rdc/`; the
+  recipe of an existing scene is in `RayTracing/tools/archive/dump_f9367.sh`.
+- Papercuts met so far are in `docs/harness-issues.md`.
+
+## How the user likes to work
+
+These came from the user over many sessions; the repository's `CLAUDE.md` files hold the project rulings.
+
+- Quality over speed: take the time to do it right, judge the work from several angles, and throw away a bad first
+  pass rather than patch it.
+- Do the work yourself, through to the end: build, test, install, commit, close the game. Hand back only what needs
+  the user (playing and watching). Don't end a report by telling the user to play or test.
+- Judge in game yourself, from recordings and logs; never ask the user to compare two versions by eye. Anything
+  switched on screen is labelled. Lighting shape is judged against the path-traced reference; its level follows the
+  game's bake.
+- Describe what is seen by brightness, contrast, shape or pattern, never by colour. Name keys by their labels; the
+  keyboard has no PrintScreen, Scroll Lock or Pause, and its macro keys M1-M6 are Insert, Home, Page Up, Delete, End,
+  Page Down. Check `docs/keys.md` before binding a key.
+- Fix small, reversible problems found on the way (back up first), and say so. Ask only for real choices and for
+  anything hard to undo. Recommend one option rather than offering a menu. Report what changed in the reply itself.
+- Pre-approved: pushing commits to this repository; installing new ray tracing (and NPC Motion) test builds, with the
+  game closed, a backup and a row in `..\README.md`; downloading and installing tools the work needs. Needs the
+  user's OK each time: anything public (Nexus, GitHub releases), and any other change to how the game looks or plays.
+- Keep personal details out of tracked files and commit messages; commits use the GitHub no-reply address (git sets
+  it for this folder).
+- A trap that bites twice gets a mechanical guard (a check, a wrapper), not another note.
