@@ -5,7 +5,7 @@ full accounts of the milestones below (and of builds 43-71) are in `docs/archive
 `docs/plan.md` and `docs/recon.md`.
 
 **Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from the code
-committed as `74c8a71` and installed 2026-12-13 14:16 (tag `s119-moving-walls`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
+committed as `49f5b73` and installed 2026-12-13 15:49 (tag `s121-moving-reflections`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
 `RayReconstruction=-1`, `SunShadowsKey=0`, `RtAoKey=0`, `GpuCrashReport=1`, and the keys sessions 110-112 set
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
@@ -35,17 +35,8 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 
 ## Done since the play notes of 2026-12-08
 - **The play notes** (flicker, skin noise, the sword's sparkle, pop-in, frame spikes): fixed.
-- **Stage 7 item 5** (session 110), the path-traced mode against the reference: the environment's diffuse light
-  within 1.3% of the reference at the median tile on four scenes; through Ray Reconstruction the whole view 0.99
-  (the bar), 0.88 (the deck) and 0.95 (Kalm) of the game's own. What it left: `docs/plan.md`, stage 7 item 5.
-- **Stage 7 item 6** (sessions 110-112), light from what glows: in the ship's hall +0.54 ms of our GPU work.
-- **Our noise after a turn** (session 112): the caches' cold start, the floor's slots, albedo from the G-buffer
-  (`docs/plan.md`, "Our noise after a turn, closed").
-- **Stage 8 items 1-2** (session 113): Ray Reconstruction on wherever Ray Tracing loads; the shipped ini a player's;
-  the DLSS file and preset above.
-- **Stage 7 item 7** (session 114): out of view our scene is whole but for the lamps the game has not drawn, which
-  the floor makes up (99% of the tiles within 4% through Ray Reconstruction); the bounce cache's light point fixed
-  (`pt_lamps`).
+- **Sessions 110–114**. Reference lighting, glowing props, noise after turns, DLSS presets and
+  offscreen lamps are covered in `docs/archive/state-history.md` and `docs/plan.md` (stages 7–8).
 - **Places beyond the boat** (session 115): Chapter 12's first cutscene hung the GPU in our base pass decode; an
   entry sized past one meshlet now writes nothing and counts apart (`decode_test` case 6). On the canyon river our
   scene fit every frame, no frame spikes, our GPU work 7.1 ms a present (`docs/recon.md`, "Beyond the boat").
@@ -60,8 +51,16 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   before taking light from the static probes. Barret's face in cut 24 measured 2.52 nits, down from
   23.14 (game 3.31). See "Cabin reflection test" in `docs/recon.md`, `../tools/check_cabin.py` and
   `../captures/2026-12-13-cabin-light/`.
+- **Cabin reflections** (session 121). Glossy rays hitting moving surfaces now check
+  for moving blockers of direct and indirect light. In the Chapter 12 pullback the
+  wrist region went from 10,964 pixels over 100 nits to 344 (game 366), the belt
+  from 2,750 to zero. See "Glossy light inside moving geometry" in `docs/recon.md`.
 
 ## Open before the launch
+- **Cabin flash** in cut 20. At +1.478 and +1.541 s in `soft` Barret lights up from
+  below. Follow the light returned by moving hits on consecutive frames. The engraving
+  on Aerith's bracelet also softens during the pullback. See `../tools/cabin_motion.py`
+  and `../captures/2026-12-13-moving-reflections/`.
 - **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
   screenshot, M6 (Page Down), its time matched to the log.
 - **Chapter 12 GPU fault** in `DecodeFromGame` with the game's lighting (F2), unresolved. The installed
