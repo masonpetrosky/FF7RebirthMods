@@ -1424,3 +1424,71 @@ references and all 36 GPU tests before committing. A ray that reaches open space
   reversed. The right seat at cut 14 was 26.28 vs 2.47 and 25.77 vs 2.53. Cut 20's seat was 12.84
   vs 4.68 and 15.09 vs 4.75. At the river, right cliff 10th percentile 19.49, 19.39, 19.35 for long,
   short and long. The separate cliff discrepancy remains.
+
+## Cabin in motion (session 120)
+
+Check for short pulses while Barret sits behind Tifa in cut 20. Distinguish local lighting from
+a camera cut or a scene fit transition. Check the metal on Aerith against the game, with the same
+display pipeline and the same shot. A correction should remove the pulses across repeated flights
+and leave narrow specular highlights and surface detail on metal. Check the floor and dress too.
+
+- From the root, with the shared analysis Python, run `tools/cabin_motion.py FOLDER --replay ARM`
+  with a fresh folder per flight. As in `check_cabin.py`, use the Chapter 12 test save, 4K HDR10 and
+  CaptureKey 220. `game` runs with capture of geometry and lighting both off from launch. `pt` uses
+  path tracing. Both film the pullback, first the seat at left and Barret behind, then the jewelry.
+  `terms` keeps the first film unchanged and samples the later shot at defaults twice, then with
+  pt_debug 64 (no first-hit bounce in GatherRayDirectSpec), 4 (diffuse hits only), and default
+  again. `dark` repeats that test without local lamps in the renderer (ProbesLamps=0, including
+  the list used by DirectLightPT). Omit --replay to read saved films. This is a diagnostic.
+  The script fails on incomplete recordings. A peak alone needs visual confirmation.
+- Original films in `../captures/2026-12-13-cabin-light/motion` kept every other frame. The two
+  bright intervals in cut 20 are at indices 14 and 16-18. Only the later close-up retained its
+  timestamps. The new captures under `../captures/2026-12-13-cabin-pulses` time each frame from
+  the logged cut. Inspect the raw median luminance of a surface in nits, using PQ decoded
+  independently per channel with BT.2020 weights. The pulse search samples a 2-pixel grid,
+  averaging 5 by 5 sites. Count a site over both neighbours' local maxima by more than 50%
+  and more than 0.5 nits, allowing motion up to 12 display pixels per sample along either axis.
+  The successive frames test catches a broad rise even when moving hands cross the view.
+- At one sample each side, `pt` peaked at 8,788 sites (frame 45, +1.509 s), `terms` at 7,006
+  (frame 8, +0.466 s), `game2` at 889. Barret lights from underneath for a single frame in
+  each of the first two films. Both pulses follow recovery of scene fit (by +0.263 and +0.228 s
+  respectively). In `terms` the fourth spot first appears at +1.068 s, well after the flash.
+  Spot 55, already present at the cut, is 11 m from the camera at world Z -607 cm, radius
+  15 m. The position makes it worth checking. No glow lights were active.
+- In the crops of Aerith at cut +3.526 s (`pt`) and +3.557 s (`game2`), use coordinates from
+  (2550,1146) in display pixels. The lower bracelet [182,280) by [890,912) was 60.65 vs 4.81
+  nits, the buckle's bottom edge [1124,1196) by [912,918) 259.70 vs 3.79, the adjacent dress
+  [380,452) by [828,918) 22.58 vs 47.55. Medians of hand-checked patches at similar poses.
+  Over +3.28 to +4.17 s the two larger boxes in the script include the fabric. Their median
+  counts of pixels over 100 nits were 10,964 vs 366 at the wrist and 2,750 vs 0 at the belt.
+  In check_104 of `pt`, the wrist area [334,357) by [242,260) and buckle area [459,468) by
+  [256,258) in the 480 by 270 depth check agree with both first hit and caster within 1%.
+- `terms`' first sample precedes the buckle's entrance. With the buckle in view, the belt box's
+  99th percentile was 251 nits, 208 without bounced light, 261 with diffuse hits, 268 restored.
+  The bracelet regains dark areas without the bounce but the floor loses light and the buckle
+  still appears luminous. These are successive poses, not a measurement of exact contributions.
+- The `dark3` flight with local lamps logged only still flashes (+1.422 s, frame 48, 8,193
+  sites at one sample each side). The belt is still bright at the restored step (266 nits at
+  the 99th percentile) and at the step without the first-hit bounce (210). Neither symptom
+  requires a local lamp. Scene fit recovered by +0.215 s. Earlier attempt `dark2` filmed the
+  preceding shot due to an extra reset at the title. The tools now recognize the durations
+  of the preceding shots. Only use the target shot for these comparisons.
+- **Diagnostic only**, `shadow` (temporary shader patch saved beside that folder, then removed,
+  installed add-on and ini restored byte for byte). The two offline GPU validation checks
+  probes_rr and pt_reference passed with the diagnostic build. This validates the ordinary
+  path, not the diagnostic switches. In the first film, on even squares discard the character
+  samples returning first_t below zero. An upward flash still crossed both sets of squares at
+  frame 24 (+0.964 s). Compare images 23, 24 and 25. This makes light from missed character
+  diffuse rays alone unlikely. Isolate lighting returned by actual moving hits next, checking
+  the geometry for the secondary rays on the very frame of the flash.
+- In the same build, let the glossy hit's shadow rays use the primary ray's mask for the sun
+  and lamps, including moving objects where the ray does. The first two samples used the
+  normal static-only shadows. At +3.42 s, the second sample's wrist and belt regions were
+  229 and 254 nits at p99. With moving blockers (+3.91) they were 138 and 128. Keeping
+  those blockers and suppressing the first-hit bounce (+4.40) gave 60 and 44. With
+  normal shadows and the sky share alone suppressed (+4.88) they were 170 and 196.
+  On restoration (+5.38) the camera was already moving past the belt. The metal still
+  looks luminous with moving blockers alone. The no-bounce test loses floor detail. No
+  brightness adjustment warranted from these different poses. Test a visibility-aware
+  bounce at the hit on complementary squares before changing the shipped path. The
+  installed build remains 74c8a71.

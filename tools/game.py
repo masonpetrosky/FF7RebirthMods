@@ -78,7 +78,7 @@ SESSION_OFF_LINE = "Path tracing stays off this session"
 CAPTURE_OFF_LINE = re.compile(r"Ray Tracing: Loaded, built from commit .*; capture off, survey every ")
 # The world's first lamps, or (ours waiting for Ray Reconstruction, so no line of their passes) the line that says so.
 WORLD_LINE = re.compile(
-    r"Lamps \(at the probes' hits\): local light draws [1-9]|Path tracing waits for Ray Reconstruction"
+    r"Lamps \((?:at the probes' hits|logged only)\): local light draws [1-9]|Path tracing waits for Ray Reconstruction"
 )
 # Steam's console log: a launch is the lines of one ActionID, from its first task to "Completed"; the processes it
 # made are named after them (the launcher's, then the game's own a second or two later).
@@ -487,8 +487,10 @@ def close(args):
             if args.put_back:  # the session's game ended by itself (a crash) and no one played since
                 settle_saves()
             else:
-                print(f"  (not put back, the user may have played since: the session's copy of the saves in "
-                      f"{SAVES_KEPT}; --put-back when the session's own game crashed)")
+                print(
+                    f"  (not put back, the user may have played since: the session's copy of the saves in "
+                    f"{SAVES_KEPT}; --put-back when the session's own game crashed)"
+                )
         return 1 if launch else 0
     if not ours():
         print("the running game was not started by this script (the user's own?): left alone")

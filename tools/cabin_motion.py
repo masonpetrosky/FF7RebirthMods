@@ -1,0 +1,168 @@
+"""Chapter 12 cut 20. Report short bright pulses and the area of bright metal in 4K HDR captures.
+
+With the shared analysis Python, run tools/cabin_motion.py FOLDER [--replay pt|game|terms|dark].
+See RayTracing/docs/recon.md for the controls and the limits of the measurement.
+"""
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+import check_cabin as cabin
+import check_place
+import cv2
+import film
+import game
+import installed_ini
+import numpy as np
+from frame_capture import PQ10_TO_NITS
+
+LEAD_IN = (3.82, 2.50, 2.50, 2.00, 3.67, 5.35)
+EARLY = (1536, 432, 2640, 1296)
+LATE = (2496, 984, 3840, 2160)
+TEST = (2352, 1020, 3840, 2160)
+SWITCHES = {"base": 0, "repeat": 0, "nobounce": 64, "diffuse": 4, "jewels": 0}
+
+
+def sequence(arm):
+    def crop(box):
+        return ",".join(f"{key}={value}" for key, value in zip(("x0", "y0", "x1", "y1"), box, strict=True))
+
+    steps = [f"cabin:66:3:every={3 if arm == 'game' else 1},{crop(EARLY)}"]
+    if arm in ("terms", "dark"):
+        steps.extend(f"{name}:4:16:{crop(TEST)},pt_debug={bits}" for name, bits in SWITCHES.items())
+    else:
+        steps.append(f"jewels:46:4:every={5 if arm == 'game' else 2},{crop(LATE)}")
+    return ";".join(steps)
+
+
+def watch(started, control):
+    initial = game.log_since(started)
+    if ("; capture off," if control else "; capture on,") not in initial:
+        return False
+    deadline = time.monotonic() + 210
+    cuts = 0
+    while time.monotonic() < deadline and game.game_running():
+        text = game.log_since(started)
+        if check_place.CRASH in text:
+            return False
+        count = text.count(cabin.CUT)
+        if count != cuts:
+            cuts = count
+            shot = cabin.find_shot(text, LEAD_IN)
+            if shot:
+                break
+        time.sleep(0.06)
+    else:
+        return False
+    if cuts != shot[0] or not game.tap(220, False, 0):
+        return False
+    done = "Frame capture step written: jewels ("
+    stops = ("Frame capture cancelled", check_place.CRASH, cabin.CUT)
+    if not game.wait_for(started, lambda log: any(s in log[len(text) :] for s in (done, *stops)), 20, "cut 20 film"):
+        return False
+    log = game.log_since(started)
+    return (
+        done in log[len(text) :]
+        and not any(s in log[len(text) :] for s in stops)
+        and (control or check_place.healthy(log, len(initial)))
+    )
+
+
+def read(folder, name, box, count, start):
+    meta, raw, size, times = film.load(folder, name)
+    x, y, right, bottom = box
+    if (
+        meta["crop"] != list(box)
+        or meta["scale"] != 1
+        or meta["dxgi_format"] != 24
+        or meta["color_space"] != "hdr10_pq"
+        or meta["frames"] != count
+        or len(times) != count
+        or Path(raw).stat().st_size != count * size
+        or size != (right - x) * (bottom - y) * 4
+    ):
+        raise ValueError(f"Wrong crop, format or incomplete capture at {folder}/{name}")
+    t = np.array([(film.seconds_of(clock) - start) % 86400 for _, clock in times])
+    if np.any(np.diff(t) < 0) or t[-1] > 6.4:
+        raise ValueError(f"Check cut 20 timestamps for {name}")
+    return np.memmap(raw, np.uint32, "r", shape=(count, bottom - y, right - x)), t
+
+
+def nits(v):
+    return (
+        0.2627 * PQ10_TO_NITS[v & 1023] + 0.678 * PQ10_TO_NITS[(v >> 10) & 1023] + 0.0593 * PQ10_TO_NITS[v >> 20 & 1023]
+    )
+
+
+def pulses(raw, times):
+    # Let an edge move up to 12 display pixels per sample. Count a rise only if both
+    # neighbours are dimmer throughout that search area. Inspect the winning frame by eye.
+    small = np.stack([cv2.blur(nits(v[::2, ::2]), (5, 5)) for v in raw])
+    for gap in (1, 2, 3, 4):
+        kernel = np.ones((12 * gap + 1,) * 2, np.uint8)
+        near = np.stack([cv2.dilate(v, kernel) for v in small])
+        bracket = np.maximum(near[: -2 * gap], near[2 * gap :])
+        rise = small[gap:-gap] - bracket
+        area = (rise > np.maximum(0.5, 0.5 * bracket)).sum(axis=(1, 2))
+        i = int(area.argmax()) + gap
+        print(f"±{gap} samples  peak {area.max():5d} sites  frame {i:2d}  cut +{times[i]:.3f}s")
+
+
+def measure(folder):
+    log = (folder / "ReShade.log").read_text(encoding="utf-8")
+    location = cabin.find_shot(log, LEAD_IN)
+    if not location:
+        raise ValueError("Missing the six shots leading to the cabin pullback")
+    index, start = location
+    shot = log.split(cabin.CUT)[index]
+    tests = (folder / "base.json").exists()
+    names = list(SWITCHES) if tests else ["jewels"]
+    if check_place.CRASH in log or any(
+        f"Frame capture step written: {name} (" not in shot for name in ["cabin", *names]
+    ):
+        raise ValueError("Capture missing, interrupted or crossed a camera cut")
+    pulses(*read(folder, "cabin", EARLY, 66, start))
+    box = TEST if tests else LATE
+    for name in names:
+        raw, times = read(folder, name, box, 4 if tests else 46, start)
+        keep = np.ones(len(times), dtype=bool) if tests else (times >= 3.28) & (times < 4.17)
+        if keep.sum() < 4:
+            raise ValueError("Insufficient frames during the pullback")
+        print(f"{name}  cut +{times[keep].min():.3f} to {times[keep].max():.3f}s")
+        # Broad moving regions. Skin and cloth also enter these boxes. This counts highlights,
+        # not the median of the metal itself.
+        for label, region in (("wrist", (2496, 1866, 2982, 2160)), ("belt", (3300, 1926, 3834, 2139))):
+            a, b, c, d = np.array(region) - np.tile(box[:2], 2)
+            levels = nits(raw[keep, b:d, a:c])
+            peak = np.median(np.percentile(levels, 99, axis=(1, 2)))
+            area = np.median((levels > 100).sum(axis=(1, 2)))
+            print(f"  {label}   99th percentile {peak:.1f} nits   {area:.0f} pixels over 100 nits")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--replay", choices=("game", "pt", "terms", "dark"))
+    args = parser.parse_args()
+    folder = args.folder.resolve()
+    if arm := args.replay:
+        save = cabin.ROOT / "build/test_saves/ch12_bronco_start.sav"
+        if not save.is_file() or installed_ini.value(installed_ini.RAY_TRACING, "CaptureKey") != "220":
+            parser.error("Expected the Chapter 12 test save and CaptureKey=220")
+        settings = {"DumpFolder": str(folder), "CaptureSequence": sequence(arm), "LogSeconds": "1"}
+        if arm == "game":
+            settings.update(Capture="0", Enabled="0")
+        else:
+            settings.update(Capture="1", Enabled="1", PathTraced="1", ProbesLamps="0" if arm == "dark" else "1")
+            if arm in ("terms", "dark"):
+                settings["LampLog"] = "1"
+        if not check_place.replay(folder, save, lambda started: watch(started, arm == "game"), settings):
+            return 1
+    measure(folder)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

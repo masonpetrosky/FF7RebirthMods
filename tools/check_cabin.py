@@ -17,6 +17,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "RayTracing" / "tools"))
 import check_place
+import film
 import frame_capture
 import game
 import installed_ini
@@ -29,16 +30,39 @@ SEQUENCE = ";".join(f"{name}:4:17:scale=2,pt_debug={bits}" for name, bits in STE
 BOXES = {14: (1314, 393, 1467, 600), 20: (754, 380, 909, 698), 24: (750, 165, 1095, 495), 27: (1218, 132, 1860, 446)}
 
 
+FIRST_SHOT = (4.01, 4.00, 1.67, 1.97, 2.18)
+
+
+def find_shot(log, lead_in):
+    # A reset at the title sometimes adds a cut before the flight.
+    times = [film.seconds_of(line[:12]) for line in log.splitlines() if CUT in line]
+    for i in range(len(lead_in), len(times)):
+        if all(
+            abs((times[j + 1] - times[j]) % 86400 - duration) < 0.22
+            for j, duration in enumerate(lead_in, i - len(lead_in))
+        ):
+            return i + 1, times[i]
+    return None
+
+
 def watch(started, folder):
     initial = game.log_since(started)
     deadline = time.monotonic() + 230
     river = None
+    offset = None
+    seen = 0
     for target in BOXES:
         while time.monotonic() < deadline:
             text = game.log_since(started)
             if check_place.CRASH in text or not game.game_running():
                 return False
-            cut = text.count(CUT)
+            count = text.count(CUT)
+            if offset is None and count != seen:
+                seen = count
+                match = find_shot(text, FIRST_SHOT)
+                if match:
+                    offset = match[0] - min(BOXES)
+            cut = count - offset if offset is not None else 0
             if cut > target:
                 print(f"Missed cut {target}")
                 return False
@@ -68,7 +92,7 @@ def watch(started, folder):
         dest = folder / str(target)
         dest.mkdir()
         for step in STEPS:
-            for ext in ("json", "raw"):
+            for ext in ("json", "raw", "times.txt"):
                 path = folder / f"{step}.{ext}"
                 path.rename(dest / path.name)
     return check_place.healthy(game.log_since(started), len(initial))
@@ -97,10 +121,16 @@ def squares(box, image, short_parity):
 
 def measure(folder):
     log = (folder / "ReShade.log").read_text(encoding="utf-8")
+    match = find_shot(log, FIRST_SHOT)
+    if not match:
+        raise ValueError("Missing the shots leading to the first seat")
+    offset = match[0] - min(BOXES)
     shots = log.split(CUT)
     ok = check_place.CRASH not in log and "; capture on," in log
     for cut, box in BOXES.items():
-        if cut >= len(shots) or not all(f"Frame capture step written: {step} (" in shots[cut] for step in STEPS):
+        if cut + offset >= len(shots) or not all(
+            f"Frame capture step written: {step} (" in shots[cut + offset] for step in STEPS
+        ):
             raise ValueError(f"Sequence absent or crossed a camera cut at {cut}")
         images = {s: luminance(folder / str(cut), s, box) for s in STEPS}
         new, old, again = (float(np.median(images[s])) for s in ("long", "short", "restored"))

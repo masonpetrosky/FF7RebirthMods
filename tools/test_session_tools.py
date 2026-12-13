@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import check_cabin
 import check_place
 import frame_spikes
 import game
@@ -75,6 +76,33 @@ def test_world_clock():
     assert game.CAPTURE_OFF_LINE.search(loaded + "off, survey every 5 frames")
     assert not game.CAPTURE_OFF_LINE.search(loaded + "on, survey every 5 frames")
     assert not game.CAPTURE_OFF_LINE.search("Frame capture off, survey every 5 frames")
+    for mode in ("at the probes' hits", "logged only"):
+        prefix = f"Lamps ({mode}): local light draws "
+        assert game.WORLD_LINE.search(prefix + "103 (uniforms not read 0)")
+        assert not game.WORLD_LINE.search(prefix + "0 (uniforms not read 0)")
+
+
+def test_cabin_cut():
+    # Extra reset before the sequence, midnight during it, then a cut after it.
+    clocks = (
+        "23:59:29:000",
+        "23:59:41:000",
+        "23:59:44:820",
+        "23:59:47:340",
+        "23:59:49:850",
+        "23:59:51:840",
+        "23:59:55:520",
+        "00:00:00:860",
+        "00:00:07:191",
+    )
+    lines = [f"{clock} {check_cabin.CUT}\n" for clock in clocks]
+
+    def find(frames):
+        return check_cabin.find_shot("".join(frames), (3.82, 2.50, 2.50, 2.00, 3.67, 5.35))
+
+    assert find(lines[:7]) is None
+    assert find(lines) == (8, 0.86)
+    assert find(lines[1:]) == (7, 0.86)
 
 
 def test_steam_launches():
@@ -518,6 +546,7 @@ def main():
     kept_saves = (game.SAVE_FOLDERS, game.SAVES_KEPT)
     try:
         test_world_clock()
+        test_cabin_cut()
         test_steam_launches()
         test_place(root)
         test_replay_settings(root)
