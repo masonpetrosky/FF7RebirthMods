@@ -5,7 +5,7 @@ full accounts of the milestones below (and of builds 43-71) are in `docs/archive
 `docs/plan.md` and `docs/recon.md`.
 
 **Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from the code
-committed as `0f124f5` and installed 2026-12-13 16:41 (tag `s122-cabin-skin`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
+committed as `20692d4` and installed 2026-12-13 17:51 (tag `s125-skin-contrast`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
 `RayReconstruction=-1`, `SunShadowsKey=0`, `RtAoKey=0`, `GpuCrashReport=1`, and the keys sessions 110-112 set
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
@@ -47,18 +47,19 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   resident mips changed is recut before it reads the game's vertices. Kalm's delayed return now goes straight to
   the current meshes. The default Chapter 12 opening reached the river on both builds tried in path tracing.
   See `docs/recon.md`, "Isolating the Chapter 12 decode", for the full-batch replay check and the controls.
-- **Tiny Bronco cabin** (session 119). Character rays now check for moving surfaces across the cabin
-  before taking light from the static probes. Barret's face in cut 24 measured 2.52 nits, down from
-  23.14 (game 3.31). See "Cabin reflection test" in `docs/recon.md`, `../tools/check_cabin.py` and
-  `../captures/2026-12-13-cabin-light/`.
-- **Cabin reflections and skin** (sessions 121–122). Moving objects shadow reflected light.
-  Broad spots with no game shadows now light actors through moving sets. In cut 20
-  Barret's forehead blue/red went from 1.42 to 0.89–0.91 (game 0.60). Watch for
-  spill in other scenes. See "Cabin skin and transient light" in `docs/recon.md`.
+- **Tiny Bronco cabin** (sessions 119–125). Moving walls now block character rays and
+  shadow reflections. Broad unshadowed spots light actors through moving sets.
+  Skin reflections use a partial visibility check at moving hits.
+  In cut 16 the upper arm's blue/red went from 1.17 to 1.06 (game 1.07), cheek
+  1.06 to 0.90 (game 0.67). The face still looks cool, the tattoo lacks contrast
+  and the later forehead is too dark. Compare all 12
+  angles with `../tools/cabin_sweep.py`, using session 125's `confirm` as the previous
+  PT sweep. See "Skin reflections inside moving sets" in `docs/recon.md`.
 
 ## Open before the launch
-- **Cabin flicker** in cut 20. New surfaces borrow reflectance from nearby hits
-  until measured. Torso peak down from 7,468 to 400–1,654 sites. Check section
+- **Cabin flashes** in cuts 16 and 18. Check moving geometry and the unshadowed
+  fallback on fit loss (session 125). Separate torso flicker in cut 20.
+  Torso peak down from 7,468 to 400–1,654 sites. Check section
   IDs on the jacket lining in `../captures/2026-12-13-cabin-skin/local`, frames 42,
   46 and 52. Aerith's wrist is back up to 1,748–1,991 pixels over 100 nits (344 in
   session 121, originally 10,964, game 366). Belt still zero. See `../tools/cabin_motion.py`.
