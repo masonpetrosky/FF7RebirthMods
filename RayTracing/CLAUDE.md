@@ -12,6 +12,7 @@ Ray-traced and path-traced lighting for FINAL FANTASY VII REBIRTH (`docs/commit-
 ## Build & Verification
 - `.\build.ps1 -Log build\compile.log [-Target <name>...]` builds the add-on and offline tests (or specific target(s)) with Ninja into `build\`.
 - **Fast iteration (use while developing):**
+  - Judge cabin lighting across the sequence with `../tools/cabin_sweep.py` (session 124). Include Barret's turn in cut 16, the fist bump, pullback and close-up. Compare skin, tattoo contrast and surroundings separately. Cut 20 alone missed the earlier cast.
   - For the cabin lining's unseen materials, screen three estimates and the current shader in one flight with `../tools/cabin_trial.py` (see `../tools/README.md`). Rotate squares, then confirm the best on uninterrupted frames. Run the full gate once on the final source before committing.
   - `bash tools/run_perf_tests.sh` (~15 s): static DXIL check (`check_shaders.py --fail-on-f64`) + serial offline GPU timings.
   - `bash tools/run_tests.sh --only <name[,name...]> [--gbv]` (Git Bash): run just the relevant test(s); `--list` prints all names.

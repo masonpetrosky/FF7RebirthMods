@@ -1656,3 +1656,33 @@ first candidate keeps the learned estimate when available, using 0.055 only in p
 of the remaining 0.35. The others substitute 0.055 or zero on all unmeasured hits.
 `run2` exchanges the first candidate and control (rotation 1). Inspect both recordings
 before any change to the renderer. A fixed value may be too dark elsewhere.
+
+## Cabin skin across shots (session 124)
+
+The user saw a much stronger blue cast earlier than the cut 20 still. Treat that
+still as evidence for one pose. Before judging any more cabin lighting changes,
+compare all angles and require the early face and upper arm to come closer to
+the game's colour and brightness without losing the tattoo or the later face.
+
+`../tools/cabin_sweep.py` recorded the opening twice (`pt` at 0f124f5, `game`
+with the add-on's lighting and geometry capture off). See
+`../captures/2026-12-13-cabin-sweep/` and `barret.mp4` there, the labelled
+six-shot SDR excerpt. Use the HDR measurements for comparisons. Anchor on the
+camera cuts leading to 14. The tool samples 12 angles in two 1920×1080
+recordings of the 4K picture. Poses can differ by a few frames. Treat small
+background faces and moving edges as leads only.
+
+- In cut 16, as Barret turns towards Cid (+1.97 s vs +1.98), his forehead
+  measured 1.27 blue/red and 5.25 nits vs 0.86 and 3.01 in the game. At +2.24
+  vs +2.28 the cheek gave 1.06 vs 0.67. The upper arm stayed in view through
+  all 18 sampled frames (25 on game lighting). Its median ratio was 1.17 vs
+  1.07, the tattoo region's median p90/p10 contrast 1.81 vs 3.91. The dark
+  tenth rose from 1.64 to 5.55 nits, the bright tenth from 6.48 to 10.01.
+- Cut 19 at the fist bump, cheek 0.93 vs 0.70, wall 1.35 vs 1.99. A uniform
+  shift would move these errors in opposite directions. Cut 20 at +1.11 s
+  forehead 0.88 vs 0.62. In the later close-up (24) the forehead gave
+  0.78, 0.73 and 0.69 vs 0.57, 0.61 and 0.54. The discrepancy varies by view.
+- Next isolate the lighting terms in cut 16. First test the glossy contribution
+  over dark ink against the diffuse contribution, preserving nearby skin and
+  comparing each with the original lighting. The measurements do not isolate
+  the source of the excess yet.

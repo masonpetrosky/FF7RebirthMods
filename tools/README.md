@@ -7,6 +7,17 @@
 - `tools/test_load_trace.py` — Automated load/unload/INI-migration/coexistence contract suite driven by `tools/load_trace.cpp` + `tools/load_trace_reshade.cpp`.
 - `tools/fetch_dlss_sdk.ps1` / `tools/fetch_dxc.ps1` — Fetch git-ignored NVIDIA DLSS SDK headers and pinned DXC release into `third_party/`.
 
+## Chapter 12 lighting across shots
+
+Use `tools/cabin_sweep.py FOLDER --replay pt` with the shared analysis Python for the opening through
+the cabin. Use another folder with `--replay game` for the control. The 1,140 HDR frames per flight
+take 9.5 GB each flight at half the 4K display dimensions. Use
+`tools/cabin_sweep.py PT_FOLDER --compare GAME_FOLDER` for matched blue/red ratios, brightness and
+tattoo contrast on the original save. Inspect the sampled patches after changes in framing. Cuts
+are timed by the camera log. The two flights are sampled independently. See session 124 in
+`RayTracing/docs/recon.md`. The continuous recording samples every fifth present (every tenth
+on game lighting), so keep `cabin_motion.py` for single-frame flashes.
+
 ## Cabin lighting trials
 
 Use the shared analysis Python. For a change to the temporary colour of an unseen moving hit,
