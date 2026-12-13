@@ -915,7 +915,7 @@ float3 WallSafeOrigin(float3 at, float3 normal, float bias) {
 // (characters' 100 cm DDGI far field) and 2nd-bounce metallic reflections (hit_metal > 0.20) in the same loop.
 float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
                           uint first_mask, bool first_sky, float emissive_cap, bool allow_metal_bounce,
-                          float first_reach = 0.0) {
+                          float first_reach = 0.0, float dynamic_reach = 0.0) {
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float3 weight = 1, radiance = 0;
@@ -934,7 +934,9 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
 #if NO_REACH
     ray.TMax = max_distance;
 #else
-    ray.TMax = reach > 0.0 ? min(reach, max_distance) : max_distance;
+    // The probes only see static geometry. Keep the same lookup distance, but look for a closer
+    // moving surface even beyond it. One closest-hit query keeps a wall in front of a character opaque.
+    ray.TMax = reach > 0.0 ? min(max(reach, dynamic_reach), max_distance) : max_distance;
 #endif
     RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(Scene, RAY_FLAG_NONE, h == 0 ? first_mask : kStatic, ray);
@@ -948,7 +950,10 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
       }
     }
 #if !NO_REACH
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT && reach > 0.0 && reach < max_distance) {
+    bool use_far = query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+    if (!use_far && reach > 0.0)
+      use_far = query.CommittedRayT() > reach && query.CommittedInstanceIndex() < environment_instances;
+    if (use_far && reach > 0.0 && reach < max_distance) {
       float3 far;
       if (FarFieldAt(origin, direction, reach, far)) {
         radiance += weight * far;

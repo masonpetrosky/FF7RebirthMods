@@ -514,6 +514,12 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   // Tests (the add-on's pt_debug 65536, 131072, here samples_pitch's bits 18, 19): the characters as without the
   // glow lights on one colour of squares only, the even ones or the odd, the environment's kept; both bits, everywhere.
   const uint char_off = (samples_pitch >> 18) & 3u;
+  // A moving interior can enclose the whole view and still be absent from the probes. Look across
+  // the cabin for its walls before handing an open direction to the static field at one metre.
+  // Tests: pt_debug 1 and 8 keep the old reach on even and odd squares respectively, 9 everywhere.
+  const uint short_reach = (test_bits & 1u) | ((test_bits >> 2) & 2u);
+  const bool old = (short_reach & (1u << GlowSquare(id, rect_size))) != 0;
+  const float dynamic_reach = !old && (trace_mask & kDynamic) != 0 ? 800.0 : 0.0;
   const bool glow_here = GlowLightsAt(id, rect_size) &&
                          (char_off == 0u || (char_off != 3u && GlowSquare(id, rect_size) != char_off - 1u));
   [loop] for (uint r = 0u; r < d_rays; ++r) {
@@ -521,7 +527,7 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
     const float3 direction = net ? RayDirectionNet(s, pixel, frame, r, firstbithigh(d_rays))
                                  : RayDirectionStratified(s, pixel, frame, r, d_rays);
     const float3 rad = GatherRaySharcFast(ray_origin, direction, sky, state, first_t, trace_mask, true, diff_em_cap,
-                                          false, 100.0);
+                                          false, 100.0, dynamic_reach);
     diff_rad += rad - (glow_here ? g_first_glow : 0);  // (stage 7 item 6: the glow lights' light below in its place)
     open_sum += (first_t < 0.0 || first_t > kFloorOcclusion) ? 1.0 : 0.0;
     if (r == 0u) diff_first_t = first_t;

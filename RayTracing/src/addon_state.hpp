@@ -397,6 +397,8 @@ inline std::atomic<uint32_t> g_rr_diag{0};
 // environment's alone (PixelLight), 2 the characters' alone (PixelLightExtra); the hair sparkles of 2026-12-06.
 inline std::atomic<uint32_t> g_rr_diag_pass{0};
 // Path tracing's test switches (tests, CaptureSequence toggle pt_debug=0..2097151; 0 in play), each a sum of:
+//   1, 8  stop character rays at the static probes' reach even for moving surfaces, on even or odd squares
+//         respectively (both bits: everywhere). PathIndirectChar, the cabin test in docs/recon.md.
 //   2     no traced light on characters' diffuse (path_indirect.hlsl, which sees the low 16 bits)
 //   4     a glossy ray's hit is a diffuse surface alone, as the hits of the tests' reference are: no reflection off a
 //         metal on from it, none of a metal's colour in what it gives back (probes_common.hlsli, GatherRayDirectSpec)

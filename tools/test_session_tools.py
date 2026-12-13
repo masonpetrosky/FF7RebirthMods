@@ -478,6 +478,40 @@ def test_place(root):
             assert log.read() == "failed launch"
 
 
+def test_replay_settings(root):
+    ini = Path(root) / "replay.ini"
+    original = b"[FF7RebirthRayTracing]\r\nLogSeconds=10\nLastSky=1 2 3\r\n"
+    ini.write_bytes(original)
+    backups = Path(root) / "replay_backups"
+
+    def interrupted(_started):
+        assert b"LogSeconds=1\r\n" in ini.read_bytes() and b"CaptureSequence=test" in ini.read_bytes()
+        ini.write_bytes(ini.read_bytes().replace(b"1 2 3", b"4 5 6"))
+        raise TimeoutError("capture")
+
+    with (
+        patch.object(check_place, "BACKUPS", backups),
+        patch.object(check_place.installed_ini, "INI", str(ini)),
+        patch.object(game, "game_running", return_value=False),
+        patch.object(game, "save_files", return_value={"slot": "before"}),
+        patch.object(game, "read_marker", side_effect=[{}, {"saves": {"slot": "before"}}]),
+        patch.object(game, "start", return_value=0),
+        patch.object(game, "close", return_value=0) as close,
+        contextlib.redirect_stdout(io.StringIO()),
+    ):
+        try:
+            check_place.replay(
+                Path(root) / "replay", __file__, interrupted, {"LogSeconds": "1", "CaptureSequence": "test"}
+            )
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError("capture timeout lost")
+        close.assert_called_once()
+        assert next(backups.glob("*-before-replay/replay.ini")).read_bytes() == original
+        assert ini.read_bytes() == original
+
+
 def main():
     root = tempfile.mkdtemp(prefix="session_tools_")
     kept = (game.steam_log, game.MARKER, game.game_pids, game.process_created, route_ab.GAME_ROOT)
@@ -486,6 +520,7 @@ def main():
         test_world_clock()
         test_steam_launches()
         test_place(root)
+        test_replay_settings(root)
         test_saves(os.path.join(root, "saves"))
         test_whose_game(os.path.join(root, "game_py"))
         test_swap(os.path.join(root, "swap"))

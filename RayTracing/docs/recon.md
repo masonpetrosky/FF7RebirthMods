@@ -1386,3 +1386,41 @@ The observed loss of shadows alone cannot distinguish a missing blocker from exc
   2.79 and 3.01 seconds into the same shot across runs. This identifies the reflections path as the first
   place to investigate. Next distinguish the light on a hit inside the moving cabin from a ray taking
   light from outside, including the far field. Keep the cliff and water tests separate.
+
+## Cabin reflection test (session 119)
+
+Check the light reused by skin reflections in cut 24 of Chapter 12. Isolate the character pass, separate
+light past the first metre from light on a hit, then keep moving surfaces in the ray's way before consulting
+the static probes. Compare the same face and seat areas from session 118, including a same-frame split and
+the full image in motion. A change must restore shadow detail on skin and the seat without blackening them
+or changing open sky and rock. Keep the game's lighting settings. Check the ordinary outdoor and interior
+references and all 36 GPU tests before committing. A ray that reaches open space must still receive light.
+
+- **Cause.** The skin models skip the glossy queue. Their rough reflections take the character
+  diffuse rays' radiance, even with `pt_debug=2` zeroing the diffuse output. At one metre a miss took
+  `FarFieldAt`. Its probes trace only `kStatic`. A moving interior behind that point could never block
+  that light. The first diagnostic build (`s119-cabin-test`, `../captures/2026-12-13-cabin-light/probe/`)
+  compared the original, a longer check for dynamic surfaces, no light from open directions, and no
+  reused character reflections. In the face box at cut 24 these gave 23.97, 2.34, 0.69 and 4.04 nits,
+  then 30.02 restored. Different poses. Suppressing all open directions loses the light through openings.
+- **Correction.** `PathIndirectChar` passes `GatherRaySharcFast` a second distance when its rays include
+  characters and props. One closest-hit query reaches across the cabin (8 m). Within 1 m it works as
+  before. A first hit on a moving surface in the extra distance now returns that surface's light. A
+  static surface there still takes the field at 1 m, as does a miss. An absent field retries to the full
+  ray limit as before. A moving mesh behind a static wall cannot take the wall's place. No name or
+  scene test, no gain change. This applies to path tracing's character diffuse and reused reflection
+  samples. The separate glossy rays, water and environment pass have their previous ranges.
+- **Replay.** From the repository root, use the shared analysis Python with
+  `tools/check_cabin.py captures/NEW_FOLDER --replay` (4K HDR10, the existing capture key and test save).
+  Without `--replay` it measures the recorded folder only. `pt_debug` 1 and 8 put the original reach on
+  even and odd squares, 9 everywhere. Each photograph averages four frames. Half-size captures give
+  64-pixel squares, compared without their outer 12 pixels. The checks require the whole sequence in
+  one cut, both assignments to show the contrast on the seats and face, the corrected face median
+  within a factor of two of the game's control, and the cliff's 10th percentile within 5% across the
+  full-frame switches. These are regression checks for this save and view, not lighting targets.
+- **Results.** `../captures/2026-12-13-cabin-light/proof/`, 7,928/7,942 scene judgements fit. Barret's
+  face (cut 24) 2.52 nits in the first full frame set vs 23.14 previously and 3.31 in the game.
+  Short vs long on the same frame sets, 21.46 vs 2.84 nits, then 27.83 vs 3.17 with the pattern
+  reversed. The right seat at cut 14 was 26.28 vs 2.47 and 25.77 vs 2.53. Cut 20's seat was 12.84
+  vs 4.68 and 15.09 vs 4.75. At the river, right cliff 10th percentile 19.49, 19.39, 19.35 for long,
+  short and long. The separate cliff discrepancy remains.
