@@ -919,6 +919,42 @@ halves 9.55 and 9.60). ReShade's shots differ only on the people who moved (the 
 device removed. PresentMon recorded no presents of any program and ffmpeg's grab hung (past midnight, the display off
 it seems), so the frame time is the add-on's own count; `perf_session.py` now says so instead of a traceback.
 
+*Stage 7 item 7 (brief, 2026-12-13): the lamps the game has not drawn.* The user, 2026-12-13: is light from what is
+out of view not ray tracing's main gain over screen-space effects? Our scene already holds what is out of view: the
+environment's every control point of each group the game culls (`capture_scene.cpp`), characters and props from the
+sun's cascades (out of view to some 55 m, `docs/recon.md` of 2026-11-15), each lamp for 300 s after its last draw
+(`lamps.hpp`), the glow lights of every prop in our scene. It lacks the lamps the game has not drawn since the camera
+came: the game draws a lamp only while its own bound of it meets the view (`docs/recon.md`, "Lamps that come into
+view"), so a lamp's direct light on what is seen is never missing, but the light it puts on what is out of view, which
+bounces into the view or shows in a reflection, is missing until the camera has faced it once, after a load and after
+every cut. On the deck (9367), 243 of the 245 level lights near the camera that no drawn lamp matched were out of
+view; with them the reference rose some 9% (the bake over the reference 3.35x -> 3.08x at the median tile, session 55:
+`../tools/level_lights.py`, `../tools/augment_lamps.py`, `captures/lights_f9367_all`). The floor puts back the level,
+not where the light comes from. Each step found out before it is built:
+1. **What it costs a player now (offline).** The deck (9367) and the market (7739), the ferry's level exported
+   (`../gamedata/levels`): ours with the capture's drawn lamps against ours with the level's too
+   (`augment_lamps.py`'s folder), each against the reference with all of them, per 64 px tile (`--pt-reference`,
+   192 frames), and through Ray Reconstruction (`tools/verify_pt_offline.py`): the share of tiles 5% and 10% off and
+   which (a reflection of a lit place behind, the bounce off a lit wall out of view). That is the first look after a
+   load or a cut.
+2. **Where the engine keeps every lamp.** Its scene holds every registered light (the render thread's list) and the
+   level holds them as light components (the game thread's objects, their properties found by name at run time, as
+   UE4SS reads them). Found from the executable (`../tools/` exe analysis, Ghidra in `Documents\Tools`), reached by a
+   search like the Frame Limit's and the Streaming Fix's (`../common/game_code.hpp`), its test in `check_fast` where
+   the game is installed. Of each light: position, colour, radius, cone, source size and whether the game lights with
+   it now (registered, visible, switched on, its time of day's sublevel loaded), read off the game's threads.
+3. **A lamp from it.** The 112 bytes a light draw gives (`lamps::GameUniforms`), computed as the engine computes them;
+   a lamp the game draws is still taken from its draw, the engine's list fills in the rest within the kept list's reach.
+Checks: (1) item 1's numbers stated before any code, and the fix's target from them. (2) In game at the save's place,
+the bar and the ship's hall: every drawn lamp matched by one of the engine's (position within 1 cm, colour within 1%,
+radius and cone exact), and over a route no lamp of the engine's list surely in view (`sure_share`) that the game does
+not draw (no switched-off lamp taken). (3) The first look: after the game's start at the save's place and after the
+cut into the hall, per tile against the same view after a full turn (`tools/tile_ratio.py`): the tiles 10% off at 1 s
+no more than the view's after the turn, where without the list they are more (item 1). (4) Nothing on the game's
+threads; the reading's CPU time off them stated; our GPU time in the hall within +0.3 ms. (5) Where the search finds
+nothing (another version of the game): the drawn lamps alone, as now, and one log line. (6) GBV clean, every other
+test as its baseline, `check_fast`.
+
 *Stage 8 (brief, 2026-12-09): the launch.* What a player gets from one zip: Ray Tracing loaded, the path-traced mode
 its default and NPC Motion's Ray Reconstruction its denoiser, in the combined add-on, on one Nexus page named for ray
 tracing and path tracing with the other parts' fixes in its description (the user, 2026-12-06); the launch deprecates
