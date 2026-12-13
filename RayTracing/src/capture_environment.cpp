@@ -195,6 +195,32 @@ void Manager::Impl::Advance(Group& g) {
       }
     }
   }
+  // A cut can refer to pool slots the game has already streamed out, even while a freshly sized request
+  // waits for soup space. Check the table after Size and while the Decode waits. On a long absence also
+  // require a recent survey when the base pass returns. Shadow-only groups may have no main-view survey.
+  if (n.stage == Stage::kDecode && n.cut_frame != 0) {
+    const uint64_t recent = uint64_t{settings_.survey_every} + kSurveyReadFrames;
+    const bool returning =
+        settings_.survey_every != 0 && g.found_frame[kB] != 0 && frame_ - g.found_frame[kB] <= recent;
+    const bool lost = returning && frame_ - n.cut_frame >= kShadowAfterFrames && frame_ - g.found_frame[kC] > recent;
+    if (g.mips_hash != g.copied_mips_hash || lost) {
+      if (gpu_crash::MarkersOn()) {
+        char line[256];
+        snprintf(line, sizeof(line),
+                 "Refresh before decode %s at present %llu, entries %u, cut age %llu, cull age %llu, mips %s to %s.",
+                 Hex(g.fingerprint).c_str(), static_cast<unsigned long long>(frame_), n.cut_counters[0],
+                 static_cast<unsigned long long>(frame_ - n.cut_frame),
+                 static_cast<unsigned long long>(frame_ - g.found_frame[kC]), Hex(g.copied_mips_hash).c_str(),
+                 Hex(g.mips_hash).c_str());
+        gpu_crash::Trail(line);
+        if (decode_notes_.size() < 256) decode_notes_.emplace_back(line);
+        else ++decode_notes_dropped_;
+      }
+      FreeGeneration(n);
+      g.redo_copy = true;
+      return;
+    }
+  }
   if (n.stage == Stage::kDecode && n.decode.mode == 0) {
     uint64_t total = 0;
     for (const uint32_t t : n.triangles) total += t;
@@ -941,6 +967,13 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       if (r.ticket != s.requests[i].second || !r.active || r.done) continue;  // an earlier request, or known
       if (status == survey::kCopied || status == survey::kAlreadyDone) {
         ++stats_.copies_done;
+        // The table can change between planning and the pass that actually copies it. Its survey saw the
+        // same descriptors as Copy. A later list that found the ticket already written cannot tell us this.
+        if (status == survey::kCopied && k == kC && (r.mask & kMipsMask) &&
+            record.request_element[i] < survey::kElements) {
+          g.copied_mips_hash = record.elements[record.request_element[i]].mips_hash;
+          g.mips_changed_frame = 0;
+        }
         r.done = true;
         copy_words_.Give(r.status_word, frame_);
         r.status_word = kNoWord;
@@ -1085,6 +1118,7 @@ void Manager::Impl::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
              Hex(g.fingerprint).c_str(), meshes, counters[0], counters[1], counters[2], counters[3]);
     Note(line);
   }
+  n.cut_frame = frame_;
   Enter(n, Stage::kSize);
 }
 

@@ -1268,3 +1268,55 @@ Pass checks: exercise all 32 slots with mixed modes, missing and already-served 
 and a second row. Check the last entry and its UVs, exact counters and no duplicate stores. Require the manager's
 Kalm reference, the GPU validation suite and fresh Chapter 12 runs past the flight. A clean replay without a
 matching full batch does not exercise the original case. The old reports show where execution stopped, not why.
+
+### What stopped and what to test next
+
+`3ed90ec` passed all 36 GPU validation tests. The first control with the game's lighting on hung again
+(`../captures/2026-12-13-decode-grid/game-lighting/ReShade.log`, present 10,554, slot 594). The first decode
+(#37, 13,397 entries) finished. The next (#38, request 19 of 30) stopped. Its group was `356869a438b3cbf8`,
+16,505 entries. This rules out a full batch as necessary. DRED reported no page fault, but the graphics driver
+reported MMU faults at 12:46:19, as at 12:14, 10:43 and Kalm's 10:31. These events identify no buffer.
+The path-traced replay passed the same 16,505-entry decode in a full batch and found 21,240 stale triangles
+(`path-traced/ReShade.log`, present 7,403). All three stopped lists followed a long wait between cut and Size.
+The last recorded Size ages were 195, 381 and 419 presents.
+
+Test whether the cut has gone out of date before the decode reads vertex data. Keep the mip hash from the
+survey that actually copied the table. If a delayed cut has since lost its match, recopy and cut again. Require
+Kalm to skip a superseded cut when the base pass comes back, keep the last good geometry, decode the replacement
+and recover all storage. An unchanged selection must still complete. Check for the refresh in the flight logs,
+follow the replacement and require travel past the hang with the game's lighting and with path tracing.
+
+### Refreshing selections and what still fails
+
+- In `manager_test` the base pass goes away, B is cut, then the game changes the resident mips to D before
+  drawing again. The original code decoded B first, with the wrong geometry and UVs on 26 of 278 meshes.
+  Now A stays in use until D is ready. Both a 196-frame wait before Size and a 15-frame wait after Size give
+  D's 88,635 triangles and UVs exactly, with only one decode, and returning to A recovers all five allocations
+  and the status words. Phase E still covers an unchanged selection through a long absence.
+- `ProcessSurvey` takes the resident mip hash when the culling copy runs, instead of assuming the table stayed
+  the same since planning. Phase D now avoids a redundant rebuild. `Advance` compares it with the latest survey
+  while waiting to decode, including waits for storage. A mismatch discards only the pending generation and
+  requests another copy. After a long absence the returning base pass also needs a recent culling survey.
+  This is a CPU readback. The contents of the GPU tables may still change before a dispatch.
+- With a refresh only after 30 frames, the control stopped at present 10,697, dispatch #37, group
+  `356869a438b3cbf8`, 15,631 entries in a **new** cut, 16 frames into its decode stage (`refresh-game/`).
+  Comparing on every pending decode caught that change at cut age 3 and two more in the same group.
+  The control then stopped at present 10,912, #37, slot 249, **another group** `6742fd001b83095e`, request 3
+  of 32, 3,218 entries (`current-game/`). No other decode in this batch. The renderer was still capturing
+  geometry with F2 off in all three controls. All six GPU losses since Kalm had 14 MMU fault events apiece
+  in the graphics driver log. The driver recovered after each fault. Stop repeating this
+  control unchanged. A stale cut was real but refreshing it does not resolve the GPU fault.
+- With path tracing, `current-path/` reached the river, as did `path-traced/` before the refresh. Each ran
+  17 windows after Continue. The new run rejected 16,505 entries at present 7,401 (cut age 188, the mip hash
+  changed), then 18,664 at 7,408. The group later decoded 19,189 entries at 8,640 (request 25 of 32),
+  1,080,562 triangles stored and zero stale. Across the log, 416 refreshes, 184 completed decodes, one rejected
+  for stale triangles (before, 381 completed, 53 rejected). The scene fit 8,417/8,479 judgements against
+  8,417/8,468 before. The previous session had 67 misses. These are individual runs. Neither timing nor the
+  scene's completeness away from the view follows from these counts. No late records, oversized entries or
+  unchecked decodes in either path-traced run.
+- Repeat with the shared analysis Python and `tools/check_place.py OUT build/test_saves/ch12_bronco_start.sav
+  --windows 17 --pictures --full-decode 356869a438b3cbf8` from the repository root. `--game-lighting` labels and
+  checks the F2 control in the log. `stopped_decodes` matches single-survey closes to the latest trail row
+  by list address. It reproduced all three dispatch identifications above. The first unfinished operation is
+  a clue, not proof of the faulting memory access. Next isolate the index, position and UV reads within the
+  decode using independent GPU steps, checked against the recorded Kalm tables first.

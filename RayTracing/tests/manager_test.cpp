@@ -748,7 +748,7 @@ int main(int argc, char** argv) {
   }
   {
     // From D to B, and to A's mips as soon as that rebuild has begun: its copy takes A's mips, so it is cut with
-    // them; the next rebuild (the mips are not the B the copy was planned for) must find nothing to rebuild.
+    // them. The survey that copied A should prevent a needless second rebuild.
     const uint32_t before = serial(g12);
     const ff7rt::capture::Manager::Stats s0 = manager.stats();
     set_mips(g12, mips_b);
@@ -756,9 +756,9 @@ int main(int argc, char** argv) {
     set_mips(g12, original_mips_first);
     run_until([&]() { return serial(g12) != before; }, 200, true, "D: the rebuild with A's mips");
     const uint32_t rebuilt = serial(g12);
-    run_until([&]() { return manager.stats().rebuilds_unchanged > s0.rebuilds_unchanged; }, 100, true,
-              "D: the next rebuild finding nothing to rebuild");
-    check(serial(g12) == rebuilt && building(g12) == 0, "D: a generation was swapped in that had nothing new");
+    settle();
+    check(serial(g12) == rebuilt && building(g12) == 0 && manager.stats().rebuilds == s0.rebuilds + 1,
+          "D: another rebuild after the copy took the current mips");
   }
   verify(g12, cut_a, &stored, "D");
   check(stored == stored_a[g12.element], "D: group 12's triangles are not stored as in A");
@@ -1217,6 +1217,43 @@ int main(int argc, char** argv) {
         static_cast<unsigned long long>(after.characters_dropped - before.characters_dropped),
         static_cast<unsigned long long>(after.sections_dropped - before.sections_dropped),
         same ? "as before" : "CHANGED", moving.within, moving.samples, moving.draw_instances);
+  }
+
+  // Chapter 12: the base pass disappears while the game replaces the mips of a pending cut. On its return
+  // A must remain in use until D is ready. Check the long wait and a shorter delay after Size.
+  frames.draws = false;
+  // Let unused character geometry expire before measuring the environment's allocations.
+  for (int i = 0; i < 196; ++i) frames.Run();
+  for (const bool sized : {false, true}) {
+    settle();
+    uint64_t initial[5], final[5];
+    manager.InUse(initial);
+    const auto start = manager.stats();
+    const uint32_t prior = serial(g12);
+    frames.base = false;
+    set_mips(g12, mips_b);
+    run_until([&]() { return manager.stats().cuts_done > start.cuts_done; }, 200, true, "return: B cut");
+    if (sized) {
+      frames.base = true;
+      run_until([&]() { return manager.stats().sizes_done > start.sizes_done; }, 40, true, "return: B sized");
+      frames.base = false;
+    }
+    set_mips(g12, mips_d);
+    const auto cut_d = CpuCut(g12);
+    for (int i = 0; i < (sized ? 15 : 196); ++i) frames.Run();
+    check(serial(g12) == prior && manager.stats().sizes_done == start.sizes_done + sized, "return: A left early");
+    frames.base = true;
+    run_until([&]() { return serial(g12) != prior; }, 200, true, "return: D ready");
+    verify(g12, cut_d, &stored, "return: straight to D");
+    settle();
+    check(manager.stats().decodes_done == start.decodes_done + 1, "return: decoded the obsolete cut");
+    rebuild_to(original_mips_first, "return: A");
+    settle();
+    manager.InUse(final);
+    for (int i = 0; i < 5; ++i)
+      check(initial[i] == final[i], std::string("return: ") + buffers[i] + " from " + std::to_string(initial[i]) +
+                                        " to " + std::to_string(final[i]));
+    check(manager.status_words_in_use() == 0, "return: status words held");
   }
 
   // A second list records B's Size but waits while the first finishes it and two more cuts take its place.

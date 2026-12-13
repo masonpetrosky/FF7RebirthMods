@@ -307,6 +307,7 @@ struct Manager::Impl {
     Stage stage = Stage::kNone;
     uint32_t serial = 0;
     uint64_t started = 0, since = 0;  // frames: when it started, when it entered its stage
+    uint64_t cut_frame = 0;           // when the cut was read back, including any wait for Size
     Range runs, entries;              // the cut, in work_
     uint32_t cut_counters[4] = {};
     std::vector<Run> cut;                // per mesh, read back

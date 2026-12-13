@@ -408,6 +408,23 @@ def test_place(root):
         assert not check_place.full_decode(match.replace("450837", "0"), group)
         assert not check_place.full_decode(f"{{{group} decode 0 #21 entries 8294 grid 8294x1}}", group)
 
+    # One list address reused, a Size between Decodes, the GPU stopped in the second one.
+    header = (
+        "- list 0xabc on queue q: the first not finished #38 Dispatch; after our marker "
+        '"the kept base pass and shadow mesh surveys and decodes" at #10, 10 operations before it'
+    )
+    row = (
+        "- list 000ABC at present 70, its close: {f1 decode 0 #0 entries 13 grid 13x1} "
+        "{f2 size 1} {f3 decode 2 #2 entries 12 grid 12x1} [0 base uv slot 77 heap h]"
+    )
+    report = "\n".join((header, row.replace("70,", "69,"), row))
+    assert list(check_place.stopped_decodes(report)) == [
+        "Dispatch #38 unfinished, latest trail at present 70, 3 requests, f3 decode 2 #2 entries 12 grid 12x1"
+    ]
+    assert not list(check_place.stopped_decodes(report + " [1 base slot 78 heap h]"))
+    assert not list(check_place.stopped_decodes(report.replace("10 operations", "12 operations")))
+    assert not list(check_place.stopped_decodes(report.replace(" grid ", " old ")))
+
     # Even a failed launch can have staged the save. Only a new session's marker warrants a close.
     folder = os.path.join(root, "failed")
     ini = Path(root) / "settings.ini"

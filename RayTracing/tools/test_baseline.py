@@ -24,6 +24,7 @@ Lines that differ from run to run of one build (a difference within these is not
 - albedo: the learned colours against the G-buffer at the median 0.0230-0.0257 (four runs of one build, 2026-12-13),
   0.0241-0.0295 (four runs of 79040f7's, 2026-12-13; the 90th percentile 0.0604-0.0629).
   Session 116, four runs (one full, three alone): 0.0237-0.0241 at the median, 0.0628-0.0659 at the 90th.
+  Session 117, four runs (one full, three alone) gave medians of 0.0239-0.0256 and 0.0605-0.0663 at the 90th.
 """
 import difflib
 import pathlib

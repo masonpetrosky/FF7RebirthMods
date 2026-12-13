@@ -39,6 +39,28 @@ def picture(path):
 LIGHTING_OFF = "Path tracing: OFF (the game's lighting)."
 
 
+def stopped_decodes(text):
+    """Match the first unfinished Dispatch to the latest trail row for a single-survey close."""
+    marker = "the kept base pass and shadow mesh surveys and decodes"
+    pattern = (
+        r"- list 0x([0-9a-fA-F]+) on queue .*?first not finished #(\d+) Dispatch; .*?"
+        rf'after our marker "{marker}" at #\d+, (\d+) operations before it'
+    )
+    for address, operation, preceding in re.findall(pattern, text):
+        rows = re.findall(rf"^- list 0*{address} at present (\d+), (.*)$", text, re.I | re.M)
+        if not rows:
+            continue
+        frame, row = rows[-1]
+        if not row.startswith("its close:") or row.count(" slot ") != 1:
+            continue
+        requests = re.findall(r"\{([^{}]+)\}", row)
+        # Clear, Mark and Describe with three barriers, optional Size, Place, barrier, then one grid per decode.
+        grids = [q for q in requests if " decode " in q]
+        index = int(preceding) - 8 - int(any(" size " in q for q in requests))
+        if 0 <= index < len(grids) and " grid " in grids[index]:
+            yield f"Dispatch #{operation} unfinished, latest trail at present {frame}, {len(requests)} requests, {grids[index]}"
+
+
 def full_decode(text, fingerprint):
     """A finished base-pass decode in a full batch, excluding shadow passes and offers in the crash trail."""
     pattern = (
@@ -47,7 +69,9 @@ def full_decode(text, fingerprint):
     )
     covered = False
     for frame, slot, batch, entries, x, y, stored, stale in re.findall(pattern, text):
-        print(f"{fingerprint} frame {frame} #{slot} of {batch}, {entries} entries {x}x{y}, stored {stored} stale {stale}")
+        print(
+            f"{fingerprint} frame {frame} #{slot} of {batch}, {entries} entries {x}x{y}, stored {stored} stale {stale}"
+        )
         covered |= batch == "32" and int(stored) + int(stale) > 0
     if not covered:
         print(f"No completed base decode of {fingerprint} in a full batch")
@@ -136,7 +160,9 @@ def main():
     parser.add_argument("--windows", type=int, default=8)
     parser.add_argument("--pictures", action="store_true")
     parser.add_argument("--game-lighting", action="store_true", help="confirm F2 off and check geometry capture only")
-    parser.add_argument("--full-decode", type=str.lower, metavar="FINGERPRINT", help="require this group in a full batch")
+    parser.add_argument(
+        "--full-decode", type=str.lower, metavar="FINGERPRINT", help="require this group in a full batch"
+    )
     args = parser.parse_args()
     section = installed_ini.RAY_TRACING
     if args.game_lighting and installed_ini.value(section, "ToggleKey") not in ("", "113"):
@@ -167,7 +193,10 @@ def main():
             ok &= restore_sky(ini, original)
         text = game.log_since(started)
         (args.folder / "ReShade.log").write_text(text, encoding="utf-8")
-        ok &= CRASH not in text
+        if CRASH in text:
+            ok = False
+            for diagnostic in stopped_decodes(text):
+                print(diagnostic)
         if game.save_files() != saves:
             sys.exit("Save files differ after the run")
     print("PASS" if ok else "FAIL")
