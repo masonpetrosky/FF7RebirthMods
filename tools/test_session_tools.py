@@ -16,8 +16,10 @@ import shutil
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import check_place
 import frame_spikes
 import game
 import route_ab
@@ -374,12 +376,48 @@ def test_saves(root):
     assert read("ff7rebirth000.sav") == b"user's ff7rebirth000.sav"
 
 
+def test_place(root):
+    report = (
+        "judged to fit 98 times this window, not to 2\n"
+        "pending after 32 presents 0\n"
+        "entries sized past one meshlet, left unwritten, 0\n"
+        "decodes taken as done without their counters 0\n"
+    )
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert check_place.healthy(report, 0)
+        assert not check_place.healthy(report, len(report))
+        assert not check_place.healthy(report.replace("fit 98", "fit 0"), 0)
+        assert not check_place.healthy(report.replace("presents 0", "presents 1"), 0)
+        assert not check_place.healthy(report.replace("counters 0", "counters 1"), 0)
+        assert not check_place.healthy(report.replace("unwritten, 0", "unwritten, 1") + report, len(report))
+        assert not check_place.healthy(check_place.CRASH + report, 0)
+
+    # Even a failed launch can have staged the save. Only a new session's marker warrants a close.
+    folder = os.path.join(root, "failed")
+    with (
+        patch.object(sys, "argv", ["check_place.py", folder, __file__]),
+        patch.object(game, "game_running", return_value=False),
+        patch.object(game, "save_files", return_value={"slot": "before"}),
+        patch.object(game, "read_marker", side_effect=[{}, {"saves": {"slot": "before"}}]),
+        patch.object(game, "start", return_value=1),
+        patch.object(game, "close", return_value=0) as close,
+        patch.object(game, "log_since", return_value="failed launch"),
+        contextlib.redirect_stdout(io.StringIO()),
+    ):
+        assert check_place.main() == 1
+        close.assert_called_once()
+        assert close.call_args.args[0].put_back
+        with open(os.path.join(folder, "ReShade.log"), encoding="utf-8") as log:
+            assert log.read() == "failed launch"
+
+
 def main():
     root = tempfile.mkdtemp(prefix="session_tools_")
     kept = (game.steam_log, game.MARKER, game.game_pids, game.process_created, route_ab.GAME_ROOT)
     kept_saves = (game.SAVE_FOLDERS, game.SAVES_KEPT)
     try:
         test_steam_launches()
+        test_place(root)
         test_saves(os.path.join(root, "saves"))
         test_whose_game(os.path.join(root, "game_py"))
         test_swap(os.path.join(root, "swap"))
