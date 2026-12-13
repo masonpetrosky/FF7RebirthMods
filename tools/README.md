@@ -72,7 +72,7 @@ through reconstruction. Confirm a promising change on uninterrupted full frames 
 - `tools/shot_bands.py` / `tools/decode_png16.ps1` — Still-view texture-detail comparison and 16-bit HDR PQ PNG decoding.
 
 ## RenderDoc Capture & Analysis
-- `tools/launch_rdc.ps1` / `tools/psopatch.py` / `tools/rdc_trigger.py` / `tools/wait_capture.sh` — Launch game under RenderDoc 1.47 (disabling SCSKiller + driver PSO cache), trigger, and wait for `.rdc`.
+- `tools/launch_rdc.ps1` / `tools/psopatch.py` / `tools/rdc_trigger.py` / `tools/wait_capture.sh` — Launch game under RenderDoc 1.47 (disabling the driver PSO cache and any local D3D12 proxy for the capture), trigger, and wait for `.rdc`.
 - `tools/rdc.sh` — Run any RenderDoc Python script headless (`RDC_FILE=... RDC_OUT=... tools/rdc.sh <script>`).
 - `tools/rdc_survey.py` / `tools/passes.py` — List draws/dispatches with bound resources and group them into passes.
 - `tools/rdc_inspect.py`, `tools/rdc_events.py`, `tools/rdc_flow.py`, `tools/rdc_rootsig.py`, `tools/rdc_pixhist.py`, `tools/rdc_drawbox.py` — Inspect draw state, API calls, data flow, root signatures, pixel history, and screen bounds.

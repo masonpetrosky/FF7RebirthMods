@@ -1008,11 +1008,12 @@ Use the launch brief below for the package and acceptance checks. Use this order
 The unit of work is a reproducible failure in a shared system. Keep each failing scene as a test.
 Before spending another flight on appearance, state what observation would distinguish two causes.
 
-1. **Establish the comparison.** Leave RenoDX and the separate Texture Upscaler out of both arms.
-   Keep the display, game HDR, DLSS and camera settings fixed. Record the actual capture colour space.
-   Re-record the game and PT controls once per setup, then reuse them. Sessions 119–125 retain diagnostic
-   value but their absolute measurements include the old setup. The development INI and additional local
-   software still differ from the final clean install in item 6 below.
+1. **Establish the comparison.** Leave RenoDX, the separate Texture Upscaler and SCSKiller out of
+   both arms. Keep the display, game HDR, DLSS and camera settings fixed. Record the capture colour
+   space. Re-record the game and PT controls once per setup, then reuse them. Sessions 119–125 used
+   all three extras. Session 126 still used SCSKiller. Its recorder was removed without clearing existing
+   shader caches. Separate first-run compilation from repeat runs when timing. Qualify the actual zip
+   with its own INI in item 6 below.
 2. **Stability and missing geometry first.** Use the Kalm and Chapter 12 starts, loading and switching
    lighting modes. Keep the unresolved decode fault open. Match a bright frame to its own geometry,
    fit verdict, skipped light draws and fallback, allowing for delayed log lines. Test the same mechanism

@@ -1800,3 +1800,15 @@ The logs report recovery 1.55 and 1.17 seconds later. The first run recorded
 Both had zero late records, oversized entries and unchecked decodes. Test the
 transition against the Chapter 12 failures at the point where the lighting
 decision is made. These logs alone do not establish a shared cause.
+
+## Kalm without SCSKiller (session 127)
+
+The per-game recorder for Rebirth is off. Its D3D12 proxy and eight other
+files stayed out of Win64 across a launch and exit. Existing shader caches
+remain. Use `../captures/2026-12-13-nexus-base/kalm-no-scs/` for the log.
+On 20692d4 the same Chapter 2 start lost scene fit again (2 of 2,304 points
+at 18:11:35.821, recovered at 18:11:37.118). The 12 reporting windows after
+loading had 497/497 fit, no late records, oversized entries or unchecked
+decodes. The transition is reproducible without the recorder. Its timing
+relative to visible frames still needs checking. No frame-time comparison
+was made in this run.
