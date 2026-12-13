@@ -1350,3 +1350,39 @@ The observed loss of shadows alone cannot distinguish a missing blocker from exc
   in each image also shows the loss of contrast (right cliff's 10th percentile 3.35 vs 10.43).
   `reflections=0` also selects the hybrid indirect light in `ActiveAmbientEngine`. Compare it with
   `path_indirect=0` to hold the indirect method fixed.
+
+- **Chapter 12 replay.** `../captures/2026-12-13-split-decode/pt`, build `ac3791c`, one-second log windows.
+  The 32-request batch at present 8,459 completed request 25, group `356869a438b3cbf8` with 19,189 entries,
+  1,080,562 triangles and none stale. 9,114/9,121 scene judgements fit. No late records, oversized entries or
+  unchecked decodes. Reached the river. No GPU loss to attribute to a step. No repeat of F2 during flight.
+- **Barret, camera cut 24.** `pt/24.png` and `game/24.png` are previews from separate runs timed to the same
+  NPC Motion camera cut. The control used `Capture=0` and `Enabled=0`, Ray Reconstruction on. It has no lamps
+  line for the launcher to wait for. That wait failed, but a separate watcher recorded cuts 13-25 from the
+  same run before close. `game.py` now uses the existing timed wait for that setting. Compare the 4K scRGB
+  samples in nits (`24.npy`), boxes in 1280x720 preview coordinates scaled by three. In [500,730) by
+  [110,330) the median was 23.14 vs 3.31 nits, the forehead [590,710) by [133,203) 28.47 vs 3.92.
+  At cut 20 the seat [503,606) by [253,465) measured 12.69 vs 1.85. These moving shots are close in time,
+  not frame-locked. The game's depth, first ray hit and caster hit agreed within 1% for all 7,138 points
+  of the face box in `check_114.bin` and 3,002 of the seat in `check_100.bin`. The log writes checks one
+  window after it requests them. This says nothing about what a ray leaving that surface will meet.
+  In `check_80.bin` a moving mesh (`a0f8d9c34519aeaa`, 7 sections) filled the raw camera rays at a median
+  1.67 cm. **Zero** of the 129,600 nearer hits remained with the game's visibility rules. Check the
+  "stay so seen" line before treating a raw near hit as a wrong mesh.
+- **River after the flight**, a different angle. Four HDR10 frames per step, 100 presents to settle each.
+  Within x 1218-1859, y 132-445 (1920x1080), the 10th percentile in nits was 19.22 and 19.31 for two
+  baselines, 19.35 without the fitted floor, 19.40 without glow, 18.90 for hybrid indirect, 18.37 for hybrid
+  with game reflections, 13.22 with the game's lighting, 19.26 restored. Right cliff depth and caster
+  agreement at least 99.9% in checks 149, 152, 157, 166, 172, 179, 184 and 188. The reflections alone
+  account for little of that view's difference on rock. The water is a separate problem.
+
+- **Isolating the cabin reflections.** Trigger the installed capture key on cut 24, each step 2 HDR10
+  frames at scale 2 after 23 presents. Use the same face box as above, now [750,1095) by [165,495).
+  The head turns across that box. Compare the order and size of the change, not exact ratios. In `terms/`,
+  default, `pt_debug=2` (zero the characters' diffuse irradiance), default again gave medians 23.64, 19.36
+  and 26.21 nits. With `path_indirect=0` (hybrid) and our reflections it was 33.59, with the same hybrid
+  and `reflections=0` it was 5.70, back to default 29.91. In `reverse/`, hold hybrid throughout and switch
+  only reflections. Game, ours, game, game, ours gave 2.97, 30.77, 6.59, 5.50, 32.81. Exclude the last
+  step labelled restored, which fell in the next shot. The 33.59 and 6.59 samples were logged as written
+  2.79 and 3.01 seconds into the same shot across runs. This identifies the reflections path as the first
+  place to investigate. Next distinguish the light on a hit inside the moving cabin from a ray taking
+  light from outside, including the far field. Keep the cliff and water tests separate.

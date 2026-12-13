@@ -70,6 +70,13 @@ SLOW_DONE = [
 ]
 
 
+def test_world_clock():
+    loaded = "FF7 Rebirth Ray Tracing: Loaded, built from commit abc1234; sun shadows on; capture "
+    assert game.CAPTURE_OFF_LINE.search(loaded + "off, survey every 5 frames")
+    assert not game.CAPTURE_OFF_LINE.search(loaded + "on, survey every 5 frames")
+    assert not game.CAPTURE_OFF_LINE.search("Frame capture off, survey every 5 frames")
+
+
 def test_steam_launches():
     launches = game.steam_launches("\n".join(QUICK + SLOW_HELD + SLOW_DONE))
     assert [launch["action"] for launch in launches] == ["107", "108"], launches
@@ -476,6 +483,7 @@ def main():
     kept = (game.steam_log, game.MARKER, game.game_pids, game.process_created, route_ab.GAME_ROOT)
     kept_saves = (game.SAVE_FOLDERS, game.SAVES_KEPT)
     try:
+        test_world_clock()
         test_steam_launches()
         test_place(root)
         test_saves(os.path.join(root, "saves"))

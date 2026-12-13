@@ -5,7 +5,7 @@ full accounts of the milestones below (and of builds 43-71) are in `docs/archive
 `docs/plan.md` and `docs/recon.md`.
 
 **Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from the code
-committed as `076d8b0` and installed 2026-12-13 12:57 (tag `s117-current-mips`, logged before commit as `3ed90ec+`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
+committed as `ac3791c` and installed 2026-12-13 13:38 (tag `s118-split-decode`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
 `RayReconstruction=-1`, `SunShadowsKey=0`, `RtAoKey=0`, `GpuCrashReport=1`, and the keys sessions 110-112 set
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
@@ -60,13 +60,18 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 ## Open before the launch
 - **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
   screenshot, M6 (Page Down), its time matched to the log.
-- **Chapter 12 still hangs** in `DecodeFromGame` with the game's lighting (F2). Separate dispatches isolated
-  two different groups. A full batch and a long wait are both unnecessary. Next separate index, position and
-  UV reads in the offline renderer before any further control runs. The graphics driver reported MMU faults
-  in each failure, including Kalm, without identifying a buffer. Evidence in
-  `../captures/2026-12-13-decode-grid/` and `docs/recon.md`, "Refreshing selections and what still fails".
-- **Tiny Bronco cabin** (Chapter 12 opening). Path tracing washes out faces, gloves and seat backs. The game's
-  lighting retains the shadows inside the plane. See the matched shots in `docs/recon.md` under "Cabin lighting".
+- **Chapter 12 GPU fault** in `DecodeFromGame` with the game's lighting (F2), unresolved. The installed
+  build separates index, position and UV reads for GPU reports. The split passed Kalm offline and the
+  Chapter 12 path-traced flight. Use `stopped_decodes` in `../tools/check_place.py` on any new report.
+  See `docs/recon.md`, "Separating the geometry reads", for the tests and controls.
+- **Tiny Bronco cabin** (Chapter 12 opening). Barret's face was seven times as bright as in the game,
+  even where the visible geometry and caster depth agreed. With hybrid indirect fixed, our reflections
+  brought the washout back twice. Next separate the cabin's reflection hits from sky and far-field light.
+  See cut 24 of `ch12_bronco_start.sav` in
+  `../captures/2026-12-13-split-decode/`.
+- **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
+  explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
+  the sun or sky.
 - **The river's waterline** (`../build/test_saves/ch12_bronco_river.sav`): our reflections show a band near white
   along each cliff's foot (99 nits against the game's 20): rays from the water there meet nothing of ours and take
   the sky; the open water is twice the game's.

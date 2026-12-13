@@ -25,7 +25,8 @@ start   refuses when the game already runs (it may be the user's own play: left 
         a film. --plain is for the game without our add-on (a control run: the add-on's file renamed away while the
         game is closed, to see what of a route's slow frames is the game's own): no line of the ray tracing's is
         there to wait for, so the device is ReShade's own line (3 s before ours) and the world is taken on the clock,
-        12 s after the third Enter (with the add-on it came 4 s after it on 2026-12-09).
+        12 s after the third Enter (with the add-on it came 4 s after it on 2026-12-09). With Capture=0 the
+        device still has its line, but the world's lamps do not. Only the world uses the clock then.
 close   asks the game's window to close (no key is sent) and waits for the process to end; --force ends it after 60 s.
         Then puts back any save file the session wrote or made (start keeps a copy: SAVE_FOLDERS below). When the game
         has already ended it puts them back only with --put-back (the session's own game crashed; without it the
@@ -73,6 +74,8 @@ DEVICE_LINE = "Ray Tracing: Device"
 PLAIN_DEVICE_LINE = "Redirecting D3D12CreateDevice"  # ReShade's own, 3 s before the ray tracing's
 # The ray tracing off for the session (Ray Reconstruction cannot run, known at its load): no line of its follows.
 SESSION_OFF_LINE = "Path tracing stays off this session"
+# With Capture=0 the manager never starts, even when the ray tracing part and Ray Reconstruction load.
+CAPTURE_OFF_LINE = re.compile(r"Ray Tracing: Loaded, built from commit .*; capture off, survey every ")
 # The world's first lamps, or (ours waiting for Ray Reconstruction, so no line of their passes) the line that says so.
 WORLD_LINE = re.compile(
     r"Lamps \(at the probes' hits\): local light draws [1-9]|Path tracing waits for Ray Reconstruction"
@@ -441,7 +444,7 @@ def start(args):
             return 1
         print(f"{now()} Enter {press + 1}", flush=True)
         time.sleep(4.0)
-    if args.plain:
+    if args.plain or CAPTURE_OFF_LINE.search(log_since(started)):
         time.sleep(12.0)
         print(f"{now()} in the world by the clock (no line of the ray tracing's to say so)", flush=True)
     elif not wait_for(started, lambda text: WORLD_LINE.search(text) is not None, args.world_timeout, "in the world"):
