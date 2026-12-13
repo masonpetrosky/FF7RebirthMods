@@ -324,8 +324,8 @@ def test_report_by_log(root):
 
 
 def test_saves(root):
-    """game.py's start keeps the user's saves and close puts back what a session wrote: the autosave slot 000
-    restored, a slot the session made moved aside, a test slot (TEST_SLOT up) left as the session left it."""
+    """game.py's start keeps the save files and close puts back what a session wrote: the autosave slot 000 and the
+    tests' slot 27 restored (the title's Continue loads the newest of any slot), a slot the session made moved aside."""
     folder = os.path.join(root, "Steam", "76500000000000000")
     os.makedirs(folder)
     game.SAVE_FOLDERS = [os.path.join(root, "Steam")]
@@ -346,6 +346,7 @@ def test_saves(root):
     assert sorted(os.path.basename(p) for p in saves) == [
         "ff7rebirth000.sav",
         "ff7rebirth001.sav",
+        "ff7rebirth027.sav",
         "ff7rebirthcommon.sav",
     ], saves
     game.write_marker({"asked": [1.0], "saves": saves})
@@ -357,10 +358,11 @@ def test_saves(root):
         game.settle_saves()
     assert read("ff7rebirth000.sav") == b"user's ff7rebirth000.sav", printed.getvalue()
     assert read("ff7rebirth001.sav") == b"user's ff7rebirth001.sav"
-    assert read("ff7rebirth027.sav") == b"the tests' place saved"
+    assert read("ff7rebirth027.sav") == b"the tests' cleared save"
     assert not os.path.exists(os.path.join(folder, "ff7rebirth002.sav")), printed.getvalue()
     aside = sorted(os.listdir(game.SAVES_KEPT))
-    assert "session-ff7rebirth000.sav" in aside and "session-ff7rebirth002.sav" in aside, aside
+    for name in ("000", "002", "027"):
+        assert f"session-ff7rebirth{name}.sav" in aside, aside
     assert "saves" not in game.read_marker() and game.read_marker()["asked"] == [1.0]
     with contextlib.redirect_stdout(io.StringIO()):
         game.settle_saves()  # a second close: nothing kept, nothing done
