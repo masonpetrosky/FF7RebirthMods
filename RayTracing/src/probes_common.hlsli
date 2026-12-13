@@ -997,8 +997,9 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
           float3 direct = (sun_facing > 0 && any(sun_color > 0) && SunSeen(at, normal, 0.0, kStatic))
                               ? sun_color * (sun_facing / kPi)
                               : 0;
-          direct += LampsOverPiStochastic(at, normal, 0.0, kStatic, pre, state);
-          direct += GlowsOverPi(at, normal, at, kStatic, pre, true, state);
+          // (At the hit, their shadow rays from the lifted origin, as the update's: probes.hlsl, BounceUpdate.)
+          direct += LampsOverPiStochastic(hit, normal, dot(at - hit, normal), kStatic, pre, state);
+          direct += GlowsOverPi(hit, normal, at, kStatic, pre, true, state);
           if (emissive_cap > 0.0 && any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
           radiance += weight * diffuse * direct;
           weight *= diffuse;

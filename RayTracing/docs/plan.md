@@ -968,11 +968,39 @@ the drawn lamps' picture over all lamps' is 1.000 for the whole view, 99% of the
 is a few percent at one edge: items 2-3 (reading the engine's memory off its threads, a search to keep working across
 the game's patches) are not built for a gain under the checks' resolution. Reopened if a view shows a tile 10% off
 through Ray Reconstruction with the level's lamps against the drawn ones (`../tools/augment_lamps.py`).
-Found on the way: the deck's environment diffuse light over the reference (no floor), at its 10th, 50th and 90th
-percentile tile, `fc9704a` (item 5) -0.125 / -0.022 / +0.109, `4a18451` -0.123 / -0.021 / +0.096, `195d185` (a miss
-lit as the update lights a cell) -0.084 / +0.022 / +0.177, `4aea2e9` -0.039 / +0.038 / +0.195: past item 5's marks
-since `195d185`, unseen because the suite's `pt_reference` is Kalm's (no lamps). The bar moved less (+0.013, +0.018,
-+0.023 at the median; 90th +0.101, +0.103, +0.082).
+
+*Found on the way: the deck's light over the reference, and the bounce cache's two causes (session 114).* The deck's
+environment diffuse light over the reference (no floor; the 10th, 50th and 90th percentile tile) was past item 5's
+marks on `4aea2e9`, unseen because the suite's `pt_reference` is Kalm's, which has no lamps. At 192 frames a run's
+tails move by up to 0.05, enough that a bisect named `195d185`, which at 768 frames stands where the builds before it
+do. Four runs each at 768 frames: `4a18451` -0.07 / -0.001 to -0.014 / +0.085 to +0.116, `195d185` -0.06 / +0.001 to
++0.012 / +0.089 to +0.129, `4aea2e9` -0.02 to -0.04 / +0.017 to +0.051 / +0.12 to +0.23 (seven runs, the rays a pixel
+and the cache's old ways as test bits changing nothing beyond that spread). The bar: +0.013 at the median before,
++0.023 on `4aea2e9`; Kalm as before. Two causes, both in the bounce cache:
+- *A cell's light was the light at one point.* The update samples the sun, the lamps and a bounce ray at the cell's
+  point, which was the hit of the ray that claimed the cell, kept for the cell's life (up to 4096 frames since
+  `195d185`, and with the camera still every cell in view is asked each frame, so never freed). A cell whose point
+  lay by a lamp stayed bright, one whose point lay in the shade dark, and which cells got which points was a race:
+  the run-to-run spread. Now one ray in 32 of those that ask for a cell makes its hit the cell's point
+  (`bounce_cache.hlsli`, `kBouncePointShare`; test bit 64 the way before), so the 32 samples of a cell's running mean
+  come from where rays meet it: four runs at 768 frames -0.020 / +0.049 to +0.051 / +0.175 to +0.181. Steady, and
+  high: the fixed points' typical cell had been under its mean (a light near a lamp is skewed), so their median sat
+  under the level the cells' mean gives. The deck lit by its glow (`pt_glow`'s view, 256 frames) rose the same: -0.088
+  / -0.010 / +0.082 before, -0.065 / +0.009 / +0.108 after; with the points fixed (test bit 64) -0.085 / -0.008 /
+  +0.084, and with one ray in 8 moving them -0.060 / +0.012 / +0.115: that a point moves matters, how often little.
+- *The lamps' light was taken off the surface.* The update and a miss's hop (`probes.hlsl`, BounceUpdate;
+  `probes_common.hlsli`, GatherRaySharcFast) took the lamps' and the glow lights' light at the lifted ray start
+  (`WallSafeOrigin`: 2 cm and 0.2% of the distance along the normal), that much nearer a lamp over the surface. They
+  are now taken at the point, with their shadow rays from the lifted start as before (the `bias` argument every other
+  caller already used).
+With both, at 768 frames: the deck -0.029 to -0.030 / +0.027 to +0.030 / +0.120 to +0.123 (one ray a pixel -0.046 /
++0.019 / +0.124: the four rays lift the dark tenth, the tail is not theirs), the bar -0.015 / +0.022 / +0.068 (within
+the marks, steady), Kalm -0.001 at the median (`pt_reference` passes). At 192 frames the deck -0.041 / +0.027 to +0.028
+/ +0.142 over three runs: the suite now has it as `pt_lamps` (`--diffuse-only 0.045 0.16`, the environment's diffuse
+light alone: the deck's specular light stands over item 5's marks as recorded there), which the drift (+0.038 / +0.195
+at 192 frames) fails. Cost: `PathIndirect` on the deck 6.31 ms against 6.23 at the median of three paired runs (the
+build before 6.11-6.34 on its own; one ray in 8 made points at +0.2 ms). What stands: the deck's 90th percentile tile
++0.12, 0.02 over item 5's mark (item 5's own deck 0.01 over).
 
 *Stage 8 (brief, 2026-12-09): the launch.* What a player gets from one zip: Ray Tracing loaded, the path-traced mode
 its default and NPC Motion's Ray Reconstruction its denoiser, in the combined add-on, on one Nexus page named for ray

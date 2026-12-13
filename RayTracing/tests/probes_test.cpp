@@ -271,6 +271,9 @@ int main(int argc, char** argv) {
   // and the control without them against the references with and without what glows, and their cost
   // (probes_pt_reference_test.cpp; tools/run_tests.sh's pt_glow).
   bool glow_only = false;
+  // --diffuse-only <median> <tails> (with --pt-reference): the environment's diffuse light alone against the
+  // reference, judged by these marks (tools/run_tests.sh's pt_lamps, the deck: session 114's drift went unseen).
+  float diffuse_median = 0, diffuse_tails = 0;
   // --no-glow-learning (with the glow lights): their tree as before R4, nothing learned between the frames;
   // --glow-learn-floor <f> and --glow-learn-power <p>: the learning's least factor and power (glow::Lights::Learning).
   bool no_glow_learning = false;
@@ -429,6 +432,11 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--glow-census") glow = glow_census = true;
     if (std::string(argv[i]) == "--no-glow-lights") no_glow_lights = true;
     if (std::string(argv[i]) == "--glow-only") glow = glow_only = true;
+    if (std::string(argv[i]) == "--diffuse-only" && i + 2 < argc) {
+      diffuse_median = static_cast<float>(std::atof(argv[i + 1]));
+      diffuse_tails = static_cast<float>(std::atof(argv[i + 2]));
+      i += 2;
+    }
     if (std::string(argv[i]) == "--no-glow-learning") no_glow_learning = true;
     if (std::string(argv[i]) == "--glow-learn-floor" && i + 1 < argc)
       glow_learn_floor = static_cast<float>(std::atof(argv[++i]));
@@ -1904,6 +1912,8 @@ int main(int argc, char** argv) {
   ctx.ref_plain = std::move(ref_plain);
   ctx.glow_lights = glow_count != 0;
   ctx.glow_only = glow_only;
+  ctx.diffuse_median = diffuse_median;
+  ctx.diffuse_tails = diffuse_tails;
   ctx.glow_learning = glow_count != 0 ? &glow_learning : nullptr;
   ctx.pt_seed = pt_seed;
   const uint32_t glow_given = glow_count;

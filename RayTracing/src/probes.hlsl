@@ -913,8 +913,13 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const float sun_facing = dot(normal, to_sun);
   if (sun_facing > 0 && any(sun_color > 0) && SunSeen(bounce_origin, normal, 0.0, kStatic))
     direct += sun_color * (sun_facing / kPi);
-  const float3 lamps = LampsOverPiStochastic(bounce_origin, normal, 0.0, kStatic, pre, state);
-  const float3 glows = GlowsOverPi(bounce_origin, normal, bounce_origin, kStatic, pre, true, state);  // stage 7 item 6
+  // The lamps' and the glow lights' light at the cell's point, their shadow rays from the lifted origin (WallSafeOrigin
+  // lifts along the normal alone). Taken at the lifted origin, 2 cm and more nearer a lamp over the surface, the deck's
+  // light was over the reference by the lamps' falloff (session 114: +5% at the median tile, +18% at the 90th; +3% and
+  // +12% taken here).
+  const float lift = dot(bounce_origin - at, normal);
+  const float3 lamps = LampsOverPiStochastic(at, normal, lift, kStatic, pre, state);
+  const float3 glows = GlowsOverPi(at, normal, bounce_origin, kStatic, pre, true, state);  // stage 7 item 6
   direct += lamps + glows;
   const float3 bounced = (probe_flags & kOneBounce) == 0
                              ? GatherRayAt(bounce_origin, 0, direction, 1, asfloat(SkyLevelIn.Load3(0)), state, first_t,

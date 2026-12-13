@@ -345,7 +345,7 @@ bool CaptureSetToggle(const std::string& name, int value) {
   } else if (name == "rr_hits") {
     g_rr_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
   } else if (name == "bounce_test") {
-    g_bounce_test = static_cast<uint32_t>(std::clamp(value, 0, 63));
+    g_bounce_test = static_cast<uint32_t>(std::clamp(value, 0, 127));  // probes::SetBounceTest's bits
   } else if (name == "path_rays") {
     g_path_rays = static_cast<uint32_t>(std::clamp(value, 0, 8));
   } else if (name == "rr_fresh") {

@@ -332,12 +332,15 @@ void RunProbesPtReference(Context& ctx) {
   // frames: the environment's fit and its sparkles no worse with them (checks 1 and 2), and their cost (check 4); item
   // 5's own checks are pt_reference's.
   const bool glow_only = ctx.glow_only && ctx.glow_lights && !ctx.ref_plain.empty() && ctx.give_glow;
+  // A lamp-lit scene's guard (--diffuse-only, tools/run_tests.sh's pt_lamps): the environment's diffuse light alone, by
+  // the marks given. Session 114: the deck's drifted 5% over the reference unseen, Kalm's (the sun's) as before.
+  const bool diffuse_only = ctx.diffuse_median > 0 && ctx.diffuse_tails > 0;
 
   // Checks 1 to 4: as the references see the scene.
   std::vector<float> diffuse, specular;
   Noise noise;
   const uint32_t first = 41000u + ctx.pt_seed;
-  if (!run(false, first, &diffuse, glow_only ? nullptr : &specular, &noise)) return end();
+  if (!run(false, first, &diffuse, glow_only || diffuse_only ? nullptr : &specular, &noise)) return end();
   // A view's array of `from` (ours) on the pixels of the class.
   const auto of_class = [&](bool character, const std::vector<float>& from) {
     std::vector<float> values = from;
@@ -351,7 +354,18 @@ void RunProbesPtReference(Context& ctx) {
       frames, kWarm, ctx.pt_test_bits != 0 ? ", with --pt-test-bits" : "");
   const Fitting env = ctx.fitting_report("the environment's diffuse light (no character, no metal)",
                                          of_class(false, diffuse), false, nullptr, "pt_diffuse");
-  if (!glow_only) {
+  if (diffuse_only) {
+    char what[200];
+    std::snprintf(what, sizeof(what),
+                  "the path-traced mode's diffuse light is off the reference (%.3f at the median tile, %.3f at the "
+                  "10th or 90th percentile)",
+                  ctx.diffuse_median, ctx.diffuse_tails);
+    check(std::fabs(env.median) <= ctx.diffuse_median && std::fabs(env.p10) <= ctx.diffuse_tails &&
+              std::fabs(env.p90) <= ctx.diffuse_tails,
+          what);
+    check(env.dark >= 0.85 && env.dark <= 1.15,
+          "the path-traced mode's diffuse light is off the reference in the darkest tenth of the tiles (15%)");
+  } else if (!glow_only) {
     check(std::fabs(env.median) <= 0.03 && std::fabs(env.p10) <= 0.10 && std::fabs(env.p90) <= 0.10,
           "the path-traced mode's diffuse light is off the reference (3% at the median tile, 10% at the 10th or 90th "
           "percentile)");
@@ -556,6 +570,7 @@ void RunProbesPtReference(Context& ctx) {
                 dark, held, held > 0 ? 100.0 * dark / held : 0.0);
     check(dark * 100 <= held, "more than 1% of the environment's pixels are dark where the reference has light");
   }
+  if (diffuse_only) return end();
   size_t people = 0;
   for (size_t r = 0; r < ref_pixels; ++r)
     people += ctx.fits[ref_pixel(r)] && surfaces[r].character && !surfaces[r].metal;

@@ -9,7 +9,7 @@
 #   -h | --help           show usage and exit
 # A full run writes run.txt (mode and failure count) at the end, which tools/test_baseline.py save|diff reads.
 
-ALL_TESTS="probes probes_rr pt_reference pt_glow gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
+ALL_TESTS="probes probes_rr pt_reference pt_lamps pt_glow gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
 
 jobs=${JOBS:-4}
 only=""
@@ -210,6 +210,11 @@ r probes_rr sh tools/run_f8775.sh --rr-only --contact 24 --pixel-light 32 --pixe
 # Reconstruction gets it, the mean of 64) against the tests' path tracer there: the diffuse light by tile and the
 # pixels it leaves dark, the specular light by class, the floor's level against the bake.
 r pt_reference sh tools/run_f8775.sh --pt-reference 64 "$@"
+# Session 114: the same on the lamp-lit deck, the environment's diffuse light alone (its specular stands over item 5's
+# marks, recorded), by marks from its state with a margin (192 frames: -0.04 / +0.03 / +0.14 over three runs): Kalm has
+# no lamps, and the deck's drifted 5% over the reference without a test seeing it.
+r pt_lamps sh tools/run_f9367.sh --day-lamps $C/lights_f9367 --sky 991.9 588.5 501.5 --pt-reference 192 \
+  --diffuse-only 0.045 0.16 "$@"
 # Stage 7 item 6: the glow lights (the deck's 45 glowing props as lights, where a ray took 8 nits off them before), ours
 # with them against the tests' path tracer with what glows beside ours without them against it without (the
 # environment's fit and its sparkles no worse with them), their cost, and the find's own checks (probes_glow_test.cpp:

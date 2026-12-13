@@ -1157,3 +1157,24 @@ the repeat look (step 6) at 1 s, three runs an arm by turns:
   it averages after a turn is our input learning the place over its first second (our input alone by half-second
   windows, the first look: 5% off at 0.5 s, 3% at 1 s). Unseen: the user on the installed build, "I don't see
   any" (2026-12-12).
+
+## Out of view, and a cache cell's one point (2026-12-13)
+
+The user: is light from what is out of view not ray tracing's main gain over screen-space effects? Our scene holds it:
+every control point of each environment group the game culls, characters and props out of view from the sun's
+cascades, each lamp 300 s after its last draw. It lacks the lamps the game has not drawn since a load or a cut (the game
+draws a lamp only while its bound meets the view, so a lamp's direct light on what is seen is never missing). On the
+deck those are 8% of our indirect light, but the floor, fitted to the bake that has every lamp, puts it back: through
+Ray Reconstruction 99% of the tiles within 4% with them or without (`docs/plan.md`, stage 7 item 7).
+- **A bounce cache cell's light was the light at one point:** the update samples a cell at its stored point, which
+  was the claiming ray's hit for the cell's life. With the camera still every cell in view is asked each frame and
+  never freed, so a cell whose point lay by a lamp stayed bright all run, and which cells got which points was a race
+  between threads: the deck's median tile 2-5% over the reference from run to run, its 90th percentile +0.12 to +0.23.
+  One ray in 32 of those asking for a cell now makes its hit the cell's point (`kBouncePointShare`): steady.
+- **Light near a lamp falls off fast:** the update and a miss's hop took the lamps' light at the lifted ray start
+  (`WallSafeOrigin`, 2 cm and 0.2% of the distance along the normal). A lamp's light belongs to the surface point; only
+  its shadow ray starts lifted (`LampsOverPiStochastic`'s `bias`). With both: the deck +0.03 / +0.12, the bar within
+  the marks, Kalm (the sun alone) as before.
+- **Measuring:** a lamp-lit view's tails need 768 frames to compare two builds (at 192 a run's 90th percentile moved
+  0.05 with the fixed points, which made a bisect name the wrong commit), and the suite needs a lamp-lit scene:
+  `pt_lamps`.

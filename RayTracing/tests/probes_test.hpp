@@ -178,6 +178,9 @@ struct Context {
   bool glow_lights = false;
   // --glow-only: the glow lights' suite check alone (tools/run_tests.sh's pt_glow), ours with and without them.
   bool glow_only = false;
+  // --diffuse-only <median> <tails>: the environment's diffuse light alone, judged by these marks (a lamp-lit scene's
+  // guard in the suite, tools/run_tests.sh's pt_lamps); 0: item 5's whole check.
+  float diffuse_median = 0, diffuse_tails = 0;
   // Check 4: an update of the probes with the glow lights (true) or without them (their count 0), the passes after it
   // reading its constants.
   std::function<void(bool)> give_glow;

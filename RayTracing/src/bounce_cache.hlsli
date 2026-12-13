@@ -14,7 +14,8 @@
 //   unlisted, until a ray asks for it again (a look back finds its light: docs/plan.md, "Fresh history"), a new
 //   cell in its full bucket takes its slot (the one unasked longest), or kBounceForgetFrames pass; on a frame our
 //   scene does not fit it lists nothing. BounceUpdate takes the sun and the lamps at each listed cell's
-//   point and traces one cosine ray from it, its hit with the cache's light there (the cascades where it has none:
+//   point (its claiming ray's hit, then that of one in 32 of the rays that ask for it: kBouncePointShare) and traces
+//   one cosine ray from it, its hit with the cache's light there (the cascades where it has none:
 //   further bounces come in through the cache), and mixes the sum into the cell's next light at 1/n, at least
 //   1/kBounceMaxSamples. The update's rays only read the cache: they neither claim cells nor keep them (claiming,
 //   they spread it over every surface their rays reach, each new cell's rays claiming more: 9367 filled the table,
@@ -41,6 +42,9 @@ static const uint kBounceForgetSoon = 8;  // bounce_flags (tests): a cell unaske
 static const uint kBounceUpdateMissCascades = 16;  // bounce_flags (tests): the update's misses alone the cascades'
 static const uint kBounceHopNoGlows = 32;          // bounce_flags (tests): the update's hop without the glow lights
 static const uint kBounceHopNoLamps = 64;          // bounce_flags (tests): the update's hop without the lamps
+static const uint kBouncePointFixed = 256;  // bounce_flags (tests, bounce_test 64): a cell's point its first ray's
+// The share of the rays asking for a cell that make their hit its point (BounceLight).
+static const float kBouncePointShare = 1.0 / 32;
 static const float kBounceMaxSamples = 32;
 static const uint kBounceKeepFrames = 64;
 static const uint kBounceForgetFrames = 4096;  // (under the 16-bit clock's turn)
@@ -198,6 +202,11 @@ bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, 
     if (slot == ~0u || !found) return false;
     const uint clock = BounceClock();
     if (State.Load(kBounceAskedAt + slot * 4) != clock) State.Store(kBounceAskedAt + slot * 4, clock);
+    // A share of the rays that ask for the cell make their hit its point: its updates then sample the light where rays
+    // meet it, their mean the cell's, not the light at the one point its first ray met for as long as it lives
+    // (session 114: a point by a lamp kept its cell's light high).
+    if ((bounce_flags & kBouncePointFixed) == 0 && Random(state) < kBouncePointShare)
+      State.Store4(kBouncePointsAt + slot * 16, uint4(asuint(world), BounceOct(normal)));
   } else
 #endif
   {
