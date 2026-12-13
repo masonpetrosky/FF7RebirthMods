@@ -27,6 +27,7 @@ start   refuses when the game already runs (it may be the user's own play: left 
         there to wait for, so the device is ReShade's own line (3 s before ours) and the world is taken on the clock,
         12 s after the third Enter (with the add-on it came 4 s after it on 2026-12-09).
 close   asks the game's window to close (no key is sent) and waits for the process to end; --force ends it after 60 s.
+        Then puts back any of the user's saves the session wrote or made (start keeps a copy: SAVE_FOLDERS below).
         Refuses a game this script did not start. Says so when Windows recorded the exit as a crash (an Application
         Error event: crash_offset.py names its offset), and then exits with code 3: the game is closed, but something
         of ours or the game's failed on the way out (2026-12-09: our add-on had aborted at every exit for days,
@@ -41,9 +42,12 @@ No Esc is ever sent (the Claude app takes a system-wide Esc as its Stop). Exit c
 
 import argparse
 import ctypes
+import glob
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -94,6 +98,19 @@ LAUNCH_GRACE = 30.0
 # 2026-12-09); one that has stood this long waits for a person.
 HELD_AFTER = 10.0
 WM_CLOSE = 0x0010
+# The saves (Documents\My Games\...\Steam\<the account's id>): slots under TEST_SLOT and the system files are the
+# user's own, slots from it up the tests' (27: another player's cleared save with Chapter Selection, at the user's OK
+# on 2026-12-13). A session may write the user's (the game autosaves into slot 000, and the title's Continue loads the
+# newest save), so start keeps a copy in SAVES_KEPT and close, once it has closed the game, puts back any the session
+# changed or made (the session's own beside the copy, "session-<name>"). With no game left to close it only says so:
+# the user may have played since.
+SAVE_FOLDERS = [
+    os.path.join(os.path.expanduser("~"), docs, "My Games", "FINAL FANTASY VII REBIRTH", "Steam")
+    for docs in (os.path.join("OneDrive", "Documents"), "Documents")
+]
+SAVE_SLOT = re.compile(r"ff7rebirth(\d{3})\.sav")
+TEST_SLOT = 27
+SAVES_KEPT = os.path.join(os.path.dirname(MARKER), "saves_kept")
 
 
 def now():
@@ -236,6 +253,46 @@ def coming(marker, when=None):
     )
 
 
+def user_saves():
+    """The user's own save files, {path: their bytes' SHA-256}: every slot under TEST_SLOT and the system files."""
+    found = {}
+    for root in SAVE_FOLDERS:
+        for path in glob.glob(os.path.join(root, "*", "ff7rebirth*.sav")):
+            slot = SAVE_SLOT.fullmatch(os.path.basename(path))
+            if slot is None or int(slot.group(1)) < TEST_SLOT:
+                found[path] = hashlib.sha256(open(path, "rb").read()).hexdigest()
+        if found:
+            return found
+    return found
+
+
+def keep_saves():
+    """start: a copy of the user's saves in SAVES_KEPT; their digests, for the marker."""
+    shutil.rmtree(SAVES_KEPT, ignore_errors=True)
+    os.makedirs(SAVES_KEPT)
+    saves = user_saves()
+    for path in saves:
+        shutil.copy2(path, os.path.join(SAVES_KEPT, os.path.basename(path)))
+    return saves
+
+
+def put_back_saves(kept):
+    """close, the game closed: the user's saves as they were at start (what the session wrote kept aside)."""
+    for path in sorted(set(kept) | set(user_saves())):
+        name = os.path.basename(path)
+        written = hashlib.sha256(open(path, "rb").read()).hexdigest() if os.path.exists(path) else None
+        if written == kept.get(path):
+            continue
+        if written is not None:
+            shutil.copy2(path, os.path.join(SAVES_KEPT, "session-" + name))
+        if path in kept:
+            shutil.copy2(os.path.join(SAVES_KEPT, name), path)
+            print(f"{now()} {name}: written in the session, the user's put back (the session's in {SAVES_KEPT})")
+        else:
+            os.remove(path)
+            print(f"{now()} {name}: made in the session, moved to {SAVES_KEPT}")
+
+
 def ours():
     """True when the running game is one this script started: a process the marker names (by its number and the
     time it began: Windows gives a number out again), or one of a launch this script asked for: Steam's log names
@@ -330,9 +387,13 @@ def start(args):
         print(f"{held_note(held)}: nothing started")
         return 1
     started = time.time()
+    if read_marker().get("saves"):
+        print(f"the last session's game was not closed by this script: its copy of the user's saves left in {SAVES_KEPT}")
+    saves = keep_saves()
     # The request goes into the marker before Steam has it: whatever Steam makes of it, and whenever, is this
     # script's (a day's requests are kept: Steam's log ties a late game to the one it came from).
-    write_marker({"asked": [t for t in read_marker().get("asked", []) if started - t < 86400.0] + [started]})
+    asked = [t for t in read_marker().get("asked", []) if started - t < 86400.0] + [started]
+    write_marker({"asked": asked, "saves": saves})
     os.startfile(STEAM_URL)
     print(f"{now()} started through Steam", flush=True)
     if not wait_for_process(started, args.launch_timeout):
@@ -386,10 +447,21 @@ def exit_crash(asked):
     return 0
 
 
+def settle_saves():
+    """The user's saves put back once this script has closed its game; the marker then forgets them."""
+    marker = read_marker()
+    kept = marker.pop("saves", None)
+    if kept is not None:
+        put_back_saves(kept)
+        write_marker(marker)
+
+
 def close(args):
     if not game_running():
         launch = under_way(read_marker())
         print("the game is not running" + (steam_note(launch) if launch else ""))
+        if read_marker().get("saves"):
+            print(f"  (not put back, the user may have played since: the session's copy of their saves in {SAVES_KEPT})")
         return 1 if launch else 0
     if not ours():
         print("the running game was not started by this script (the user's own?): left alone")
@@ -401,13 +473,17 @@ def close(args):
     while time.time() < end:
         if not game_running():
             print(f"{now()} the game closed")
+            settle_saves()
             return exit_crash(asked)
         time.sleep(1.0)
     if args.force:
         subprocess.run(["taskkill", "/F", "/IM", GAME], capture_output=True)
         time.sleep(3.0)
         print(f"{now()} the game did not close in 60 s and was ended: running now {game_running()}")
-        return 1 if game_running() else 0
+        if game_running():
+            return 1
+        settle_saves()
+        return 0
     print(f"{now()} the game did not close in 60 s (close --force ends it)")
     return 1
 

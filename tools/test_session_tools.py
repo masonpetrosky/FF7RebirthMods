@@ -323,17 +323,64 @@ def test_report_by_log(root):
     assert "new mean" in text and "new-3" not in text and "median" not in text, text
 
 
+def test_saves(root):
+    """game.py's start keeps the user's saves and close puts back what a session wrote: the autosave slot 000
+    restored, a slot the session made moved aside, a test slot (TEST_SLOT up) left as the session left it."""
+    folder = os.path.join(root, "Steam", "76500000000000000")
+    os.makedirs(folder)
+    game.SAVE_FOLDERS = [os.path.join(root, "Steam")]
+    game.SAVES_KEPT = os.path.join(root, "build", "saves_kept")
+    game.MARKER = os.path.join(root, "build", "game_session.json")
+
+    def write(name, data):
+        with open(os.path.join(folder, name), "wb") as out:
+            out.write(data)
+
+    def read(name):
+        return open(os.path.join(folder, name), "rb").read()
+
+    for name in ("ff7rebirth000.sav", "ff7rebirth001.sav", "ff7rebirthcommon.sav"):
+        write(name, b"user's " + name.encode())
+    write("ff7rebirth027.sav", b"the tests' cleared save")
+    saves = game.keep_saves()
+    assert sorted(os.path.basename(p) for p in saves) == [
+        "ff7rebirth000.sav",
+        "ff7rebirth001.sav",
+        "ff7rebirthcommon.sav",
+    ], saves
+    game.write_marker({"asked": [1.0], "saves": saves})
+    write("ff7rebirth000.sav", b"the session's autosave")
+    write("ff7rebirth002.sav", b"a slot the session made")
+    write("ff7rebirth027.sav", b"the tests' place saved")
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        game.settle_saves()
+    assert read("ff7rebirth000.sav") == b"user's ff7rebirth000.sav", printed.getvalue()
+    assert read("ff7rebirth001.sav") == b"user's ff7rebirth001.sav"
+    assert read("ff7rebirth027.sav") == b"the tests' place saved"
+    assert not os.path.exists(os.path.join(folder, "ff7rebirth002.sav")), printed.getvalue()
+    aside = sorted(os.listdir(game.SAVES_KEPT))
+    assert "session-ff7rebirth000.sav" in aside and "session-ff7rebirth002.sav" in aside, aside
+    assert "saves" not in game.read_marker() and game.read_marker()["asked"] == [1.0]
+    with contextlib.redirect_stdout(io.StringIO()):
+        game.settle_saves()  # a second close: nothing kept, nothing done
+    assert read("ff7rebirth000.sav") == b"user's ff7rebirth000.sav"
+
+
 def main():
     root = tempfile.mkdtemp(prefix="session_tools_")
     kept = (game.steam_log, game.MARKER, game.game_pids, game.process_created, route_ab.GAME_ROOT)
+    kept_saves = (game.SAVE_FOLDERS, game.SAVES_KEPT)
     try:
         test_steam_launches()
+        test_saves(os.path.join(root, "saves"))
         test_whose_game(os.path.join(root, "game_py"))
         test_swap(os.path.join(root, "swap"))
         test_fresh(os.path.join(root, "fresh"))
         test_report_by_log(root)
     finally:
         game.steam_log, game.MARKER, game.game_pids, game.process_created, route_ab.GAME_ROOT = kept
+        game.SAVE_FOLDERS, game.SAVES_KEPT = kept_saves
         shutil.rmtree(root, ignore_errors=True)
     print("session tools: all passed")
 
